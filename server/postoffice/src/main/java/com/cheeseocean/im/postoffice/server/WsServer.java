@@ -157,30 +157,6 @@ public class WsServer implements CommandLineRunner, Server {
         return channelFuture != null && channelFuture.channel().isActive();
     }
 
-    /**
-     * 获取服务器状态信息
-     */
-    public ServerStatus getStatus() {
-        ServerStatus status = new ServerStatus();
-        status.setRunning(isRunning());
-        status.setProtocol("WebSocket");
-        ServerProperties.WebSocketConfig currentConfig =
-                websocketConfig != null ? websocketConfig : serverProperties.getWebsocket();
-        status.setPort(currentConfig.getPort());
-        status.setSslEnabled(currentConfig.getSsl().isEnabled());
-        status.setWebsocketPath(currentConfig.getPath());
-        status.setBossThreads(currentConfig.getBossThreads());
-        status.setWorkerThreads(currentConfig.getActualWorkerThreads());
-        status.setStartTime(startTime);
-
-        if (connectionManager != null) {
-            status.setTotalConnections(connectionManager.getTotalConnectionCount());
-            status.setOnlineUsers(connectionManager.getOnlineUserCount());
-        }
-
-        return status;
-    }
-
     class WsChannelInitializer extends ChannelInitializer<SocketChannel> {
 
         private SslContext sslContext;

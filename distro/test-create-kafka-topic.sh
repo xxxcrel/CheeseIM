@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/usr/bin/env bash
 
 set -euo pipefail
 
@@ -13,7 +13,7 @@ fi
 output="$(
   KAFKA_TOPICS_BIN="/tmp/mock-kafka-topics.sh" \
   MOCK_ONLY=1 \
-  zsh "$SCRIPT_PATH" demo-topic --bootstrap-server localhost:29092 --partitions 6 \
+  bash "$SCRIPT_PATH" demo-topic --bootstrap-server localhost:29092 --partitions 6 \
     --replication-factor 3 --min-in-sync-replicas 2 --retention-ms 86400000
 )"
 

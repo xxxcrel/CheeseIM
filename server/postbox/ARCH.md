@@ -11,7 +11,6 @@
 | `MessageSendFingerprint` | `service/MessageSendFingerprint.java` | 归一化客户端载荷与发送身份的 SHA-256 指纹 |
 | `IngressMessagePublisher` | `service/IngressMessagePublisher.java:23` | 发布 ingress event（Protobuf bytes）到 `TopicNames.INGRESS` |
 | `HistoryQueryService` | `service/HistoryQueryService.java:53` | 历史消息查询 |
-| `BlockMessageQueryService` | `service/BlockMessageQueryService.java:23` | block 维度查询 + 附件候选（`attachment_metadata` 点查，2026-07-08 P1-10） |
 | `Postbox` | `Postbox.java:19` | 启动类，开 Kafka/Dubbo/Mongo Repos |
 
 ## 2. 发送热路径（`MessageSenderImpl.sendMessage`）
@@ -40,8 +39,6 @@
 - `pullMessagesBySeqRange`：用于 gap repair；按请求 limit 计算最大 block 窗口并下推 Mongo，Java 层再按
   精确 seq 截断；稀疏空洞下 continuation/Completed 的完整性仍需按R12验收。
   此方法是内部无主体查询port，调用方必须独立授权；business sync/pull通过实时授权后的视图限定会话集合。
-- `BlockMessageQueryService.findAttachmentCandidate`：按 `attachment_metadata._id = attachmentId` 点查后 `findSlot` 还原内容（2026-07-08 P1-10 修复，替代原 `message_id_mapping` 上的 `content.regex` 全扫——该 regex 查的 `content` 字段在 mapping 文档上并不存在，属死查询）。元数据由 postmaster `BlockHistoryPersistenceService` 对 `ContentType.hasAttachment()` 消息随历史持久化批量写入。
-- `BlockMessageQueryService.findSlot`：按 `BlockIndexUtil.docId` 点查 `_id`（修复原 `((seq-1)/100)+1` 与 `BlockIndexUtil.blockNo` 差一导致永远查错块的 bug）。
 - 历史页与 seq-range gap repair 会按本批 serverMsgId 一次查询 `message_mutation`，将 `REVOKED` overlay 合并为 tombstone；原 `message_block` 不物理改写。
 - postbox 只依赖 `MessageHistoryRepository` 与 `history.model`；Mongo `*Doc` 和 BSON Binary 在 adapter
   边界完成转换，不进入查询服务。Mongo 实现已物理归属 `storage-history`，由自动配置装配。

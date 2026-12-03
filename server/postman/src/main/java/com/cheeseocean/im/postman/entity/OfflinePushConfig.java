@@ -98,22 +98,6 @@ public class OfflinePushConfig implements Serializable {
         }
     }
     
-    /**
-     * 检查是否达到每日推送上限
-     */
-    public boolean isReachedDailyLimit() {
-        return currentDailyCount != null && maxDailyCount != null && 
-               currentDailyCount >= maxDailyCount;
-    }
-    
-    /**
-     * 重置每日推送计数
-     */
-    public void resetDailyCount() {
-        this.currentDailyCount = 0;
-        this.lastUpdateTime = System.currentTimeMillis();
-    }
-    
     // Getter and Setter methods
     public String getUserID() {
         return userID;

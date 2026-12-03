@@ -31,16 +31,6 @@ public interface QueueAdapter {
             QueueMessageHandler<T> handler
     );
 
-    default <T> Subscription subscribeKeyed(
-            String topic,
-            String group,
-            int concurrency,
-            Class<T> payloadType,
-            QueueMessageHandler<KeyedMessage<T>> handler
-    ) {
-        throw new UnsupportedOperationException("subscribeKeyed is not supported by this adapter");
-    }
-
     /**
      * 订阅原生批次。实现必须在 handler 成功返回前保留消费确认，并保证单批不超过 batchSize。
      */

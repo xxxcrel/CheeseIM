@@ -10,7 +10,6 @@ const (
 type localeKey string
 
 const (
-	keyAppTitle            localeKey = "app.title"
 	keyStatusLabel         localeKey = "status.label"
 	keyTabChats            localeKey = "tab.chats"
 	keyTabFriends          localeKey = "tab.friends"
@@ -22,8 +21,6 @@ const (
 	keyLoginHint           localeKey = "login.hint"
 	keyChatTitle           localeKey = "chat.title"
 	keyChatSelectPrompt    localeKey = "chat.select"
-	keyChatInput           localeKey = "chat.input"
-	keyChatInputFocused    localeKey = "chat.input_focused"
 	keyListEmpty           localeKey = "list.empty"
 	keySettingsTitle       localeKey = "settings.title"
 	keySettingsAPI         localeKey = "settings.api"
@@ -44,7 +41,6 @@ const (
 
 var localeTable = map[LocaleName]map[localeKey]string{
 	LocaleZhCN: {
-		keyAppTitle:            "CheeseBox",
 		keyStatusLabel:         "状态",
 		keyTabChats:            "会话",
 		keyTabFriends:          "好友",
@@ -56,8 +52,6 @@ var localeTable = map[LocaleName]map[localeKey]string{
 		keyLoginHint:           "Enter 提交，Tab 切换输入框",
 		keyChatTitle:           "聊天",
 		keyChatSelectPrompt:    "选择一个会话开始聊天",
-		keyChatInput:           "输入",
-		keyChatInputFocused:    "输入（焦点）",
 		keyListEmpty:           "（空）",
 		keySettingsTitle:       "设置",
 		keySettingsAPI:         "API",
@@ -76,7 +70,6 @@ var localeTable = map[LocaleName]map[localeKey]string{
 		keyOlderGroups:         "... %d 个更早的消息组",
 	},
 	LocaleEnUS: {
-		keyAppTitle:            "CheeseBox",
 		keyStatusLabel:         "Status",
 		keyTabChats:            "Chats",
 		keyTabFriends:          "Friends",
@@ -88,8 +81,6 @@ var localeTable = map[LocaleName]map[localeKey]string{
 		keyLoginHint:           "Enter submit, Tab switch field",
 		keyChatTitle:           "Chat",
 		keyChatSelectPrompt:    "Select a conversation",
-		keyChatInput:           "Input",
-		keyChatInputFocused:    "Input (focused)",
 		keyListEmpty:           "(empty)",
 		keySettingsTitle:       "Settings",
 		keySettingsAPI:         "API",

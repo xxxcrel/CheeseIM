@@ -47,13 +47,4 @@ public interface OfflinePushService {
      * @return 用户离线推送配置
      */
     OfflinePushConfig getUserOfflinePushConfig(String userID);
-    
-    /**
-     * 更新用户离线推送配置
-     * 
-     * @param userID 用户ID
-     * @param config 离线推送配置
-     * @return 是否更新成功
-     */
-    boolean updateUserOfflinePushConfig(String userID, OfflinePushConfig config);
 }

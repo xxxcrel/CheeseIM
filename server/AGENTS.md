@@ -1,7 +1,6 @@
 # server/AGENTS.md — Java 服务端开发约束
 
-> 本文件是改 CheeseIM Java 服务端的代理（Claude / Codex / Cursor 等）入门必读。
-> 由根 `AGENTS.md` 引导而来 +"server/.claude/rules/"（已废止）升级版。
+> 改 CheeseIM Java 服务端必读。
 > 改动前先读：根 `AGENTS.md` → 本文件 → 对应模块 `ARCH.md`（事实快照）→ 必要时跳源码。
 
 ## 0. 入门 3 步
@@ -233,7 +232,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 - Spring Bean 一律构造器注入，禁止 `@Autowired` / `@Resource` 字段注入。`@DubboReference` 是 Dubbo 代理注入例外，按第 5 节统一处理。
 - `Optional<T>` 不作字段、不作入参，只作返回值。
 - 公共方法参数校验优先 `jakarta.validation`，业务层补防御式。
-- 日志参数化，禁字符串拼接；不打印 token/password/手机号等敏感信息。
+- 日志统一优先使用 `CommonLoggers.<MODULE>`（由 `config/src/main/resources/logback-spring.xml` 按模块文件分流）；参数化日志，禁字符串拼接，不打印 token/password/手机号等敏感信息。
 - Lombok `@Data`/`@Builder` 可用，领域对象避免 `@Slf4j`。
 
 ## 13. 验证命令速查

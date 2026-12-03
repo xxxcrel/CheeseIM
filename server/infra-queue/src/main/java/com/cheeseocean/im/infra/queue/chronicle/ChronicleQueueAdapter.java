@@ -112,20 +112,6 @@ public class ChronicleQueueAdapter implements QueueAdapter {
     }
 
     @Override
-    public <T> Subscription subscribeKeyed(String topic, String group, int concurrency, Class<T> payloadType, QueueMessageHandler<KeyedMessage<T>> handler) {
-        ChronicleQueue    queue   = queue(topic);
-        AtomicBoolean     running = new AtomicBoolean(true);
-        ExcerptTailer     tailer  = queue.createTailer(group);
-        ExecutorService   poller  = Executors.newSingleThreadExecutor(r -> {
-            Thread thread = new Thread(r, "chronicle-queue-poller-" + topic + "-" + group);
-            thread.setDaemon(false);
-            return thread;
-        });
-        poller.submit(() -> pollLoopKeyed(topic, tailer, payloadType, handler, running));
-        return () -> stopPoller(poller, running, topic, group);
-    }
-
-    @Override
     public <T> Subscription subscribeBatch(String topic, String group, int concurrency, int batchSize,
                                            long batchIntervalMs, Class<T> payloadType,
                                            QueueMessageHandler<List<KeyedMessage<T>>> handler) {
@@ -191,34 +177,6 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             poller.shutdownNow();
-        }
-    }
-
-    private <T> void pollLoopKeyed(String topic,
-                                   ExcerptTailer tailer,
-                                   Class<T> payloadType,
-                                   QueueMessageHandler<KeyedMessage<T>> handler,
-                                   AtomicBoolean running) {
-        while (running.get()) {
-            boolean consumed = false;
-            long index = tailer.index();
-            try (DocumentContext context = tailer.readingDocument()) {
-                if (context.isPresent()) {
-                    consumed = true;
-                    String key     = context.wire().read("key").text();
-                    byte[] payload = readPayload(context);
-                    T value = deserialize(payloadType, payload);
-                    invokeWithRetry(() -> handler.handle(new KeyedMessage<>(key, value)),
-                            () -> send(topic + ".DLT", key, payload));
-                }
-            } catch (Exception e) {
-                logger.error("Failed to consume Chronicle Queue message; rewinding for supervised retry", e);
-                tailer.moveToIndex(index);
-                sleepQuietly(queueProperties.getPollIntervalMillis());
-            }
-            if (!consumed) {
-                sleepQuietly(queueProperties.getPollIntervalMillis());
-            }
         }
     }
 

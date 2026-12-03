@@ -20,14 +20,6 @@ public class RocksDbConversationStateStore implements ConversationStateStore {
     }
 
     @Override
-    public void setConversationMinSeqIfAbsent(String conversationId, long seq) {
-        String key = RedisKeys.convMinSeq(conversationId);
-        if (support.get(key, String.class) == null) {
-            support.put(key, String.valueOf(seq), null);
-        }
-    }
-
-    @Override
     public void setConversationMaxSeq(String conversationId, long seq) {
         support.put(RedisKeys.convMaxSeq(conversationId), String.valueOf(seq), null);
     }
@@ -93,7 +85,8 @@ public class RocksDbConversationStateStore implements ConversationStateStore {
     @Override
     public synchronized void incrementUnread(String userId, String conversationId) {
         String key = RedisKeys.userUnread(userId, conversationId);
-        long next = parseLong(support.get(key, String.class)) == null ? 1L : parseLong(support.get(key, String.class)) + 1L;
+        Long current = parseLong(support.get(key, String.class));
+        long next = current == null ? 1L : current + 1L;
         support.put(key, String.valueOf(next), null);
     }
 
@@ -106,16 +99,6 @@ public class RocksDbConversationStateStore implements ConversationStateStore {
     @Override
     public synchronized void setUnread(String userId, String conversationId, int unreadCount) {
         support.put(RedisKeys.userUnread(userId, conversationId), String.valueOf(Math.max(unreadCount, 0)), null);
-    }
-
-    @Override
-    public void setLastMessageSummary(String conversationId, String summary) {
-        support.put(RedisKeys.convLastMsg(conversationId), summary, null);
-    }
-
-    @Override
-    public String getLastMessageSummary(String conversationId) {
-        return support.get(RedisKeys.convLastMsg(conversationId), String.class);
     }
 
     private Long parseLong(String value) {

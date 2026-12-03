@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/usr/bin/env bash
 
 set -euo pipefail
 
@@ -12,7 +12,7 @@ fi
 
 output="$(
   MOCK_ONLY=1 \
-  zsh "$SCRIPT_PATH" --bootstrap-server localhost:29092 --partitions 4 \
+  bash "$SCRIPT_PATH" --bootstrap-server localhost:29092 --partitions 4 \
     --replication-factor 1 --min-in-sync-replicas 1 --retention-ms 86400000
 )"
 

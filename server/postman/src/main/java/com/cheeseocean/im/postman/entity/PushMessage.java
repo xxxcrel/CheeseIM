@@ -98,11 +98,6 @@ public class PushMessage implements Serializable {
      * 推送过期时间（毫秒时间戳）
      */
     private Long expireTime;
-
-    /**
-     * 是否生产环境（主要用于iOS推送）。
-     */
-    private Boolean production;
     
     /**
      * 扩展数据
@@ -275,14 +270,6 @@ public class PushMessage implements Serializable {
     public void setExpireTime(Long expireTime) {
         this.expireTime = expireTime;
     }
-
-    public Boolean getProduction() {
-        return production;
-    }
-
-    public void setProduction(Boolean production) {
-        this.production = production;
-    }
     
     public Map<String, Object> getExtras() {
         return extras;
@@ -298,22 +285,6 @@ public class PushMessage implements Serializable {
     
     public void setCreateTime(Long createTime) {
         this.createTime = createTime;
-    }
-
-    public static PushMessage createTextPush(String userID, Integer platformID, String senderNickname, String content) {
-        PushMessage pushMessage = new PushMessage(userID, senderNickname, content);
-        pushMessage.setPlatformID(platformID);
-        pushMessage.setPushType(1);
-        pushMessage.setPriority(1);
-        return pushMessage;
-    }
-
-    public static PushMessage createSystemPush(String userID, Integer platformID, String title, String content) {
-        PushMessage pushMessage = new PushMessage(userID, title, content);
-        pushMessage.setPlatformID(platformID);
-        pushMessage.setPushType(7);
-        pushMessage.setPriority(2);
-        return pushMessage;
     }
     
     @Override

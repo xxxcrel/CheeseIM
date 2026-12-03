@@ -197,34 +197,9 @@ public class UserConnection implements Serializable {
     }
 
     /**
-     * 获取连接持续时间（毫秒）
-     */
-    public long getConnectionDuration() {
-        return System.currentTimeMillis() - connectTime;
-    }
-
-    /**
      * 获取平台名称
      */
     public String getPlatformName() {
         return platformType == null ? PlatformType.UNKNOWN.getDisplayName() : platformType.getDisplayName();
-    }
-
-    /**
-     * 获取状态描述
-     */
-    public String getStatusDesc() {
-        switch (status) {
-            case STATUS_CONNECTING:
-                return "连接中";
-            case STATUS_CONNECTED:
-                return "已连接";
-            case STATUS_AUTHENTICATED:
-                return "已认证";
-            case STATUS_DISCONNECTED:
-                return "已断开";
-            default:
-                return "未知状态";
-        }
     }
 }

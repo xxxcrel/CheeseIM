@@ -54,7 +54,7 @@ public class AuthMessageHandler implements MessageHandler {
             }
 
             // 参数验证
-            if (ticket == null || ticket.trim().isEmpty()) {
+            if (ticket.trim().isEmpty()) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "ticket不能为空");
                 return HandleResult.failure("ticket不能为空", errorResp);
             }
@@ -75,9 +75,6 @@ public class AuthMessageHandler implements MessageHandler {
             // 发送认证成功响应
             ServerEnvelope successResp = ServerEnvelope.auth(operationID,
                     Map.of("userID", session.getUserId(), "message", "认证成功"));
-
-            // 发送用户上线通知给其他连接
-            notifyUserOnline(connection);
 
             return HandleResult.success(successResp);
             
@@ -109,25 +106,6 @@ public class AuthMessageHandler implements MessageHandler {
         } catch (Exception e) {
             logger.error("Failed to parse auth data: {}", data, e);
             return null;
-        }
-    }
-    
-    /**
-     * 通知用户上线
-     */
-    private void notifyUserOnline(UserConnection connection) {
-        try {
-            String userID = connection.getUserID();
-            String platformID = connection.getPlatformType() == null ? null : connection.getPlatformType().getDisplayName();
-
-            // 可以在这里添加通知好友上线的逻辑
-            // 例如：获取用户的好友列表，然后向在线的好友发送上线通知
-            
-            logger.debug("User online notification sent: userID={}, platformID={}", userID, platformID);
-            
-        } catch (Exception e) {
-            logger.error("Failed to notify user online: userID={}, platformID={}", 
-                        connection.getUserID(), connection.getPlatformType(), e);
         }
     }
 }

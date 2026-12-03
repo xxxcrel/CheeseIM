@@ -352,7 +352,7 @@ func (m AppModel) expandedTabView(theme Theme) string {
 func joinColumns(left, right string, leftW int, divider string) string {
 	leftLines := strings.Split(left, "\n")
 	rightLines := strings.Split(right, "\n")
-	n := maxInt(len(leftLines), len(rightLines))
+	n := max(len(leftLines), len(rightLines))
 	rows := make([]string, n)
 	for i := range rows {
 		l, r := "", ""
@@ -477,9 +477,9 @@ func (m AppModel) listView(theme Theme, height int) string {
 		for _, request := range m.store.OutgoingFriendRequests {
 			lines = append(lines, fmt.Sprintf("→ %s: %s  (/cancel %s)", request.UserID, request.RequestMessage, request.UserID))
 		}
-		friendSpace := maxInt(0, height-len(lines))
+		friendSpace := max(0, height-len(lines))
 		start := visibleOffset(m.selected, len(m.store.Friends), friendSpace)
-		end := minInt(len(m.store.Friends), start+friendSpace)
+		end := min(len(m.store.Friends), start+friendSpace)
 		for actualIndex := start; actualIndex < end; actualIndex++ {
 			lines = append(lines, m.renderListItem(actualIndex, m.store.Friends[actualIndex].DisplayName, theme))
 		}
@@ -490,7 +490,7 @@ func (m AppModel) listView(theme Theme, height int) string {
 		}
 		lines := []string{theme.sectionTitleStyle().Render(T(m.locale, keyTabGroups))}
 		start := visibleOffset(m.selected, len(m.store.Groups), height-1)
-		end := minInt(len(m.store.Groups), start+height-1)
+		end := min(len(m.store.Groups), start+height-1)
 		for actualIndex := start; actualIndex < end; actualIndex++ {
 			lines = append(lines, m.renderListItem(actualIndex, m.store.Groups[actualIndex].GroupName, theme))
 		}
@@ -509,7 +509,7 @@ func (m AppModel) listView(theme Theme, height int) string {
 		}
 		lines := []string{theme.sectionTitleStyle().Render(T(m.locale, keyTabChats))}
 		start := visibleOffset(m.selected, len(m.store.ConversationOrder), height-1)
-		end := minInt(len(m.store.ConversationOrder), start+height-1)
+		end := min(len(m.store.ConversationOrder), start+height-1)
 		for actualIndex := start; actualIndex < end; actualIndex++ {
 			conversationID := m.store.ConversationOrder[actualIndex]
 			lines = append(lines, m.renderConversationListItem(actualIndex, m.store.Conversations[conversationID], theme))
@@ -542,12 +542,12 @@ func (m AppModel) chatView(theme Theme, innerW, height int) string {
 	if m.store.ActiveConversation == "" {
 		return m.renderChatArea(header,
 			[]string{theme.chatEmptyStateStyle().Render(T(m.locale, keyChatSelectPrompt))},
-			msgSpace, sep, m.input.View(), innerW, contentW, theme)
+			msgSpace, sep, m.input.View(), innerW, contentW)
 	}
 
 	messages := m.store.MessagesByConv[m.store.ActiveConversation]
 	groups := buildChatGroups(messages)
-	start := maxInt(0, len(groups)-chatMessageGroups)
+	start := max(0, len(groups)-chatMessageGroups)
 
 	// 渲染消息组，考虑换行
 	var allMsgLines []string
@@ -563,7 +563,7 @@ func (m AppModel) chatView(theme Theme, innerW, height int) string {
 		allMsgLines = append(allMsgLines, groupLines...)
 	}
 
-	chatContent := m.renderChatArea(header, allMsgLines, msgSpace, sep, m.input.View(), innerW, contentW, theme)
+	chatContent := m.renderChatArea(header, allMsgLines, msgSpace, sep, m.input.View(), innerW, contentW)
 
 	// 使用 padLines 确保返回的内容恰好是 height 行
 	return padLines(strings.Split(chatContent, "\n"), height)
@@ -571,7 +571,7 @@ func (m AppModel) chatView(theme Theme, innerW, height int) string {
 
 // renderChatArea 将消息行填入固定高度区域，消息区顶部补空行，输入框始终在底部
 // 返回恰好 (1 + msgSpace + 2) 行
-func (m AppModel) renderChatArea(header string, msgLines []string, msgSpace int, sep, inputView string, innerW, contentW int, theme Theme) string {
+func (m AppModel) renderChatArea(header string, msgLines []string, msgSpace int, sep, inputView string, innerW, contentW int) string {
 	// 严格约束消息行数
 	if len(msgLines) > msgSpace {
 		msgLines = msgLines[len(msgLines)-msgSpace:]
@@ -789,18 +789,4 @@ func visibleOffset(selected, total, window int) int {
 		return maxOffset
 	}
 	return offset
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

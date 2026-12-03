@@ -1,8 +1,8 @@
-#!/bin/zsh
+#!/usr/bin/env bash
 
 set -euo pipefail
 
-DEFAULT_KAFKA_HOME="/Users/xxxcrel/Develop/middleware/kafka"
+DEFAULT_KAFKA_HOME=""
 DEFAULT_BOOTSTRAP_SERVER="localhost:9092"
 DEFAULT_PARTITIONS="12"
 DEFAULT_REPLICATION_FACTOR="3"
@@ -22,18 +22,29 @@ resolve_kafka_topics_bin() {
   local base_dir="$1"
   local candidate=""
 
-  if [[ -x "$base_dir/bin/kafka-topics.sh" ]]; then
-    echo "$base_dir/bin/kafka-topics.sh"
-    return 0
-  fi
-  if [[ -x "$base_dir/bin/kafka-topics" ]]; then
-    echo "$base_dir/bin/kafka-topics"
-    return 0
+  if [[ -n "$base_dir" ]]; then
+    if [[ -x "$base_dir/bin/kafka-topics.sh" ]]; then
+      echo "$base_dir/bin/kafka-topics.sh"
+      return 0
+    fi
+    if [[ -x "$base_dir/bin/kafka-topics" ]]; then
+      echo "$base_dir/bin/kafka-topics"
+      return 0
+    fi
+
+    candidate="$(find "$base_dir" -maxdepth 3 \( -name 'kafka-topics.sh' -o -name 'kafka-topics' \) 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$candidate" ]]; then
+      echo "$candidate"
+      return 0
+    fi
   fi
 
-  candidate="$(find "$base_dir" -maxdepth 3 \( -name 'kafka-topics.sh' -o -name 'kafka-topics' \) | head -n 1)"
-  if [[ -n "$candidate" ]]; then
-    echo "$candidate"
+  if command -v kafka-topics.sh >/dev/null 2>&1; then
+    command -v kafka-topics.sh
+    return 0
+  fi
+  if command -v kafka-topics >/dev/null 2>&1; then
+    command -v kafka-topics
     return 0
   fi
 
@@ -47,11 +58,11 @@ Usage:
 
 Options:
   --bootstrap-server <host:port>      Default: localhost:9092
-  --partitions <count>                Default: 3
+  --partitions <count>                Default: 12
   --replication-factor <count>        Default: 3
   --min-in-sync-replicas <count>     Default: 2
   --retention-ms <milliseconds>       Default: 604800000 (7 days)
-  --kafka-home <path>                 Default: /Users/xxxcrel/Develop/middleware/kafka
+  --kafka-home <path>                 Optional Kafka installation directory (otherwise resolved from PATH)
   -h, --help                          Show this help
 
 Environment overrides:
@@ -135,11 +146,15 @@ fi
 
 if [[ -z "$kafka_topics_bin" ]]; then
   if [[ "${MOCK_ONLY:-0}" == "1" ]]; then
-    kafka_topics_bin="$kafka_home/bin/kafka-topics.sh"
+    if [[ -n "$kafka_home" ]]; then
+      kafka_topics_bin="$kafka_home/bin/kafka-topics.sh"
+    else
+      kafka_topics_bin="kafka-topics.sh"
+    fi
   else
     kafka_topics_bin="$(resolve_kafka_topics_bin "$kafka_home" || true)"
     if [[ -z "$kafka_topics_bin" ]]; then
-      echo "Cannot find kafka-topics script under: $kafka_home" >&2
+      echo "Cannot find kafka-topics.sh/kafka-topics (set KAFKA_HOME, KAFKA_TOPICS_BIN, or add to PATH)." >&2
       exit 1
     fi
   fi

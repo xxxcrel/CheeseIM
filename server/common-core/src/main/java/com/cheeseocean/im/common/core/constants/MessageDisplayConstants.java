@@ -1,19 +1,9 @@
 package com.cheeseocean.im.common.core.constants;
 
+/**
+ * 离线推送展示文案常量。
+ */
 public final class MessageDisplayConstants {
-
-    public static final String CONVERSATION_TITLE_SYSTEM_NOTIFICATIONS = "System notifications";
-    public static final String CONVERSATION_SUBTITLE_DIRECT = "Direct conversation";
-    public static final String CONVERSATION_SUBTITLE_GROUP = "Group conversation";
-    public static final String CONVERSATION_SUBTITLE_NOTIFICATION = "Notification conversation";
-    public static final String CONVERSATION_SUBTITLE_CHANNEL = "Channel conversation";
-
-    public static final String PREVIEW_SYSTEM_NOTIFICATION = "系统通知";
-    public static final String PREVIEW_SECURITY_ALERT = "安全提醒";
-    public static final String PREVIEW_ATTACHMENT = "Attachment";
-    public static final String PREVIEW_UNSUPPORTED = "Unsupported message";
-
-    public static final String CONVERSATION_PREVIEW_EMPTY = "No messages yet";
 
     public static final String PUSH_TITLE_SYSTEM_NOTIFICATION = "系统通知";
     public static final String PUSH_TITLE_NEW_MESSAGE = "新消息";

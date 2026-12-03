@@ -1,6 +1,6 @@
 # Review 修复任务与验收标准（2026-09-30）
 
-> 需求来源：[整体 review](code-review-2026-09-30.md)。本文件是本次修复工作的任务/验收账本；架构事实仍维护在 ASSESSMENT 与各模块 ARCH。
+> 本文件是本次源码审查修复工作的任务/验收账本；架构事实维护在 `server/docs/architecture/ASSESSMENT.md` 与各模块 `ARCH.md`。
 > 任务稳定关联 R01–R25；虚实现和模块治理另列 V/M 编号，避免遗漏 review 表外的问题。
 
 ## 1. 完成定义

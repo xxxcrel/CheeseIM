@@ -46,7 +46,7 @@ go build ./...
 
 - [ ] 改 proto 字段后重新生成 + server 同步重生成
 - [ ] 改 HTTP 路径需同步 `api-server` Controller
-- [ ] 改 seq 同步语义需同步 `business/ARCH.md` §3 与 `docs/CheeseIM-数据同步设计文档.md`
+- [ ] 改 seq 同步语义需同步 `server/business/ARCH.md` §3 与 `docs/PROTOCOL.md`
 - [ ] 加新模块不要引入 Java 依赖或与 server 共享运行时
 
 ## 7. 勘误记录

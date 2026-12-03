@@ -874,21 +874,9 @@ func (f *fakePersister) SetControlEventCursor(cursor int64) error {
 	return nil
 }
 
-func (f *fakePersister) ClearMessages(conversationID string) {
-	delete(f.messages, conversationID)
-}
-
 func (f *fakePersister) DeleteConversation(conversationID string) {
 	delete(f.messages, conversationID)
 	delete(f.conversations, conversationID)
-}
-
-func (f *fakePersister) Clear() {
-	f.messages = make(map[string][]store.MessageRecord)
-	f.conversations = make(map[string]store.ConversationRecord)
-	f.cursor = sdktypes.ConversationSyncCursor{}
-	f.controlCursor = 0
-	f.pendingAcks = make(map[string]store.PendingDeliveryAck)
 }
 
 func TestRootModelHandlesRealtimeError(t *testing.T) {

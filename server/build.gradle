@@ -249,9 +249,6 @@ subprojects {
             dependency "org.apache.dubbo:dubbo-registry-nacos:${dubboVersion}"
             dependency "org.apache.dubbo:dubbo-configcenter-nacos:${dubboVersion}"
             dependency "org.apache.dubbo:dubbo-metadata-report-nacos:${dubboVersion}"
-            dependency "org.apache.dubbo:dubbo-registry-zookeeper:${dubboVersion}"
-            dependency "org.apache.dubbo:dubbo-configcenter-zookeeper:${dubboVersion}"
-            dependency "org.apache.dubbo:dubbo-metadata-report-zookeeper:${dubboVersion}"
 
             // 其他依赖版本管理
             dependency "org.apache.kafka:kafka-clients:${kafkaVersion}"

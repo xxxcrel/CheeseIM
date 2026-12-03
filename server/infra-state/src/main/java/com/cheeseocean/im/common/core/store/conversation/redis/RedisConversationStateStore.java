@@ -3,16 +3,10 @@ package com.cheeseocean.im.common.core.store.conversation.redis;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.RedisOperations;
-import org.springframework.data.redis.core.SessionCallback;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
-import java.nio.charset.StandardCharsets;
 
 public class RedisConversationStateStore implements ConversationStateStore {
 
@@ -32,11 +26,6 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     public RedisConversationStateStore(StringRedisTemplate redisTemplate) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
-    }
-
-    @Override
-    public void setConversationMinSeqIfAbsent(String conversationId, long seq) {
-        redisTemplate.opsForValue().setIfAbsent(RedisKeys.convMinSeq(conversationId), String.valueOf(seq));
     }
 
     @Override
@@ -104,12 +93,6 @@ public class RedisConversationStateStore implements ConversationStateStore {
     }
 
     @Override
-    public void incrementUnreadBy(String userId, String conversationId, int delta) {
-        if (delta <= 0) return;
-        redisTemplate.opsForValue().increment(RedisKeys.userUnread(userId, conversationId), delta);
-    }
-
-    @Override
     public int getUnread(String userId, String conversationId) {
         Long value = parseLong(redisTemplate.opsForValue().get(RedisKeys.userUnread(userId, conversationId)));
         return value == null ? 0 : value.intValue();
@@ -123,49 +106,6 @@ public class RedisConversationStateStore implements ConversationStateStore {
         );
     }
 
-    @Override
-    public void setLastMessageSummary(String conversationId, String summary) {
-        redisTemplate.opsForValue().set(RedisKeys.convLastMsg(conversationId), summary);
-    }
-
-    @Override
-    public String getLastMessageSummary(String conversationId) {
-        return redisTemplate.opsForValue().get(RedisKeys.convLastMsg(conversationId));
-    }
-
-    @Override
-    public Map<String, String> getLastMessageSummaries(List<String> conversationIds) {
-        if (conversationIds == null || conversationIds.isEmpty()) {
-            return new LinkedHashMap<>();
-        }
-        List<String> ids = new ArrayList<>();
-        for (String conversationId : conversationIds) {
-            if (conversationId != null && !conversationId.isBlank()) {
-                ids.add(conversationId);
-            }
-        }
-        if (ids.isEmpty()) {
-            return new LinkedHashMap<>();
-        }
-        List<String> keys = ids.stream().map(RedisKeys::convLastMsg).toList();
-        List<Object> values = redisTemplate.executePipelined(new SessionCallback<>() {
-            @Override
-            @SuppressWarnings({"rawtypes", "unchecked"})
-            public Object execute(RedisOperations operations) {
-                keys.forEach(key -> operations.opsForValue().get(key));
-                return null;
-            }
-        });
-        Map<String, String> result = new LinkedHashMap<>();
-        for (int i = 0; i < ids.size(); i++) {
-            String value = values == null ? null : stringValue(values.get(i));
-            if (value != null) {
-                result.put(ids.get(i), value);
-            }
-        }
-        return result;
-    }
-
     private Long parseLong(String value) {
         if (value == null || value.isBlank()) {
             return null;
@@ -175,16 +115,6 @@ public class RedisConversationStateStore implements ConversationStateStore {
         } catch (NumberFormatException e) {
             return null;
         }
-    }
-
-    private String stringValue(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof byte[] bytes) {
-            return new String(bytes, StandardCharsets.UTF_8);
-        }
-        return String.valueOf(value);
     }
 
     private static String advanceReadStateLua() {

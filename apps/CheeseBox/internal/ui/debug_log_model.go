@@ -93,7 +93,7 @@ func (m *DebugLogModel) SetEnabled(enabled bool) {
 func (m *DebugLogModel) AppendSend(conversationID, userID, requestID, content string) {
 	m.appendLog(debugLogEntry{
 		time:    time.Now().Format("15:04:05.000"),
-		message: formatSendLog(conversationID, userID, requestID, content),
+		message: formatSendLog(content),
 		kind:    debugLogKindSend,
 	})
 }
@@ -101,7 +101,7 @@ func (m *DebugLogModel) AppendSend(conversationID, userID, requestID, content st
 func (m *DebugLogModel) AppendRecv(conversationID, senderID, senderName, content, clientMsgID, serverMsgID string, seq int64) {
 	m.appendLog(debugLogEntry{
 		time:    time.Now().Format("15:04:05.000"),
-		message: formatRecvLog(conversationID, senderID, senderName, content, clientMsgID, serverMsgID, seq),
+		message: formatRecvLog(senderID, content, seq),
 		kind:    debugLogKindRecv,
 	})
 }
@@ -125,7 +125,7 @@ func (m *DebugLogModel) AppendError(message string) {
 func (m *DebugLogModel) AppendHistory(conversationID string, messageCount int, lastSenderID string, lastSeq int64) {
 	m.appendLog(debugLogEntry{
 		time:    time.Now().Format("15:04:05.000"),
-		message: formatHistoryLog(conversationID, messageCount, lastSenderID, lastSeq),
+		message: formatHistoryLog(conversationID, messageCount, lastSeq),
 		kind:    debugLogKindInfo,
 	})
 }
@@ -133,7 +133,7 @@ func (m *DebugLogModel) AppendHistory(conversationID string, messageCount int, l
 func (m *DebugLogModel) AppendSelfCheck(senderID, currentUserID string, self bool) {
 	m.appendLog(debugLogEntry{
 		time:    time.Now().Format("15:04:05.000"),
-		message: formatSelfCheckLog(senderID, currentUserID, self),
+		message: formatSelfCheckLog(self),
 		kind:    debugLogKindInfo,
 	})
 }
@@ -141,7 +141,7 @@ func (m *DebugLogModel) AppendSelfCheck(senderID, currentUserID string, self boo
 func (m *DebugLogModel) AppendConvTouch(conversationID, preview string) {
 	m.appendLog(debugLogEntry{
 		time:    time.Now().Format("15:04:05.000"),
-		message: formatConvTouchLog(conversationID, preview),
+		message: formatConvTouchLog(preview),
 		kind:    debugLogKindInfo,
 	})
 }
@@ -209,30 +209,29 @@ func (m DebugLogModel) ViewWithHeight(theme Theme, targetHeight int) string {
 		lines = append(lines, theme.debugInfoStyle().Render(""))
 	}
 
-	//log.Println("debug width", m.width, "height", height)
 	return theme.panelStyle().Width(width).Height(height).Render(strings.Join(lines, "\n"))
 }
 
-func formatSendLog(conversationID, userID, requestID, content string) string {
+func formatSendLog(content string) string {
 	return "[SEND] " + truncate(content, 30)
 }
 
-func formatRecvLog(conversationID, senderID, senderName, content, clientMsgID, serverMsgID string, seq int64) string {
+func formatRecvLog(senderID, content string, seq int64) string {
 	return "[RECV] " + senderID + ": " + truncate(content, 25) + "; seq: " + strconv.FormatInt(seq, 10)
 }
 
-func formatHistoryLog(conversationID string, messageCount int, lastSenderID string, lastSeq int64) string {
-	return "[HIST] " + conversationID + " (" + itoa(messageCount) + " msgs)"  + "lastSeq: " + strconv.FormatInt(lastSeq, 10)
+func formatHistoryLog(conversationID string, messageCount int, lastSeq int64) string {
+	return "[HIST] " + conversationID + " (" + strconv.Itoa(messageCount) + " msgs) lastSeq: " + strconv.FormatInt(lastSeq, 10)
 }
 
-func formatSelfCheckLog(senderID, currentUserID string, self bool) string {
+func formatSelfCheckLog(self bool) string {
 	if self {
 		return "[SELF] self=true (sent by me)"
 	}
 	return "[SELF] self=false"
 }
 
-func formatConvTouchLog(conversationID, preview string) string {
+func formatConvTouchLog(preview string) string {
 	return "[CONV] " + truncate(preview, 25)
 }
 
@@ -241,16 +240,4 @@ func truncate(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "..."
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	result := ""
-	for n > 0 {
-		result = string(rune('0'+n%10)) + result
-		n /= 10
-	}
-	return result
 }

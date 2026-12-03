@@ -144,13 +144,6 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     @Override
-    public List<MessageIdMapping> findRecentMappings(int limit) {
-        return mongoTemplate.find(new Query().with(Sort.by(Sort.Direction.DESC, "sendTime"))
-                        .limit(Math.max(1, limit)), MessageIdMappingDoc.class)
-                .stream().map(this::toModel).toList();
-    }
-
-    @Override
     public MessageSlot findSlot(String conversationId, long seq) {
         MessageBlockDoc block = mongoTemplate.findOne(Query.query(Criteria.where("_id")
                         .is(BlockIndexUtil.docId(conversationId, seq))
