@@ -70,7 +70,6 @@ public class ServerProperties {
     @Data
     public static class RouteHeartbeatConfig {
         private long persistIntervalMs = 60_000L;
-        private long flushIntervalMs = 1_000L;
         private int flushBatchSize = 20_000;
     }
 
@@ -117,7 +116,6 @@ public class ServerProperties {
         private       int       bossThreads       = 1;
         private       int       workerThreads     = 0;
         private       int       idleTimeout       = 300;
-        private       int       heartbeatInterval = 30;
         private       int       receiveBufferSize = 65536;
         private       int       sendBufferSize    = 65536;
         private       boolean   tcpNoDelay        = true;

@@ -38,8 +38,8 @@ node server/perf/k6/verify-summary.mjs server/perf/artifacts/smoke-001/summary.j
 
 ```bash
 CONFIRM_CHAOS=yes CHAOS_DURATION_SECONDS=15 \
-POSTOFFICE_RESTART_CMD='kubectl -n cheeseim rollout restart deployment/postoffice' \
-POSTOFFICE_HEAL_CMD='kubectl -n cheeseim rollout status deployment/postoffice --timeout=180s' \
+POSTOFFICE_RESTART_CMD='kubectl -n cheeseim rollout restart statefulset/postoffice' \
+POSTOFFICE_HEAL_CMD='kubectl -n cheeseim rollout status statefulset/postoffice --timeout=180s' \
 server/perf/chaos/run-chaos.sh postoffice-restart
 ```
 

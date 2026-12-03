@@ -14,7 +14,6 @@ const (
 	HeaderLength  = 32
 	MaxDataLength = 1024 * 1024
 
-	TCPConnectReq                 = byte(1)
 	TCPConnectSuccess             = byte(2)
 	TCPAuthReq                    = byte(10)
 	TCPAuthSuccess                = byte(11)
@@ -23,7 +22,6 @@ const (
 	TCPSendMsgReq                 = byte(30)
 	TCPSendMsgResp                = byte(31)
 	TCPRecvMsgNotify              = byte(32)
-	TCPReadMsgReq                 = byte(33)
 	TCPRevokeMsgReq               = byte(34)
 	TCPRevokeMsgNotify            = byte(35)
 	TCPReadMsgNotify              = byte(36)
@@ -39,13 +37,8 @@ const (
 )
 
 const (
-	CommandConnect            = byte(1)
-	CommandAuth               = byte(10)
-	CommandHeartbeat          = byte(20)
-	CommandChatSend           = byte(30)
 	CommandChatSendAck        = byte(31)
 	CommandChatRecv           = byte(32)
-	CommandChatRead           = byte(33)
 	CommandChatRevoke         = byte(34)
 	CommandChatRevokeNotify   = byte(35)
 	CommandChatReadNotify     = byte(36)
@@ -62,7 +55,6 @@ var (
 	ErrInvalidVersion   = errors.New("tcpim: invalid version")
 	ErrTruncatedFrame   = errors.New("tcpim: truncated frame")
 	ErrFrameTooLarge    = errors.New("tcpim: frame too large")
-	ErrUnknownCommand   = errors.New("tcpim: unknown command")
 	ErrRequestIDTooLong = errors.New("tcpim: request id too long")
 )
 

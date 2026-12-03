@@ -3,7 +3,7 @@ spring:
     name: cheese-im-postoffice
   data:
     redis:
-      database: 1
+      database: 0
 
 server:
   port: -1

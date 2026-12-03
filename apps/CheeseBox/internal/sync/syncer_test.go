@@ -58,7 +58,3 @@ type fakePuller struct {
 func (f *fakePuller) PullMessages(context.Context, []sdktypes.SeqRange, int64) ([]sdktypes.PulledConversationMessages, error) {
 	return f.pulled, nil
 }
-
-func (f *fakePuller) GetSyncedMaxSeq(string) int64 {
-	return 0
-}

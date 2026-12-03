@@ -48,6 +48,6 @@ feature ──compile──> common-core queue port
 
 - [ ] 新增后端必须实现相同的 ACK、重试、DLT、key 顺序和 batch 语义；
 - [ ] 不得在 feature 直接注入 `KafkaTemplate` 或 Chronicle API；
-- [ ] 调整 topic 契约需同步 `distro/kafka`、cluster 配置、DLT runbook 和容量模型；
+- [ ] 调整 topic 契约需同步 `distro/create-im-topics.sh`、cluster 配置、DLT runbook 和容量模型；
 - [ ] 自动配置变更需验证 Chronicle/Kafka 两种 context 以及 all-in-one 单 Bean 装配；
 - [ ] 大幅调整 consumer 并发前需确认 partition 数、下游 Mongo/Redis 容量与 rebalance 时间。

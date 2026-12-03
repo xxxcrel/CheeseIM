@@ -11,12 +11,10 @@ import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import javax.annotation.PostConstruct;
+import jakarta.annotation.PostConstruct;
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.util.Arrays;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -237,11 +235,6 @@ public class FCMPushProvider implements PushProvider {
     }
     
     @Override
-    public List<PlatformType> getSupportedPlatforms() {
-        return Arrays.asList(PlatformType.ANDROID);
-    }
-    
-    @Override
     public boolean supportsPlatform(PlatformType platformType) {
         return platformType == PlatformType.ANDROID;
     }
@@ -249,21 +242,6 @@ public class FCMPushProvider implements PushProvider {
     @Override
     public boolean isAvailable() {
         return enabled && firebaseMessaging != null;
-    }
-    
-    @Override
-    public ProviderConfig getConfig() {
-        ProviderConfig config = new ProviderConfig(getProviderName(), enabled);
-        
-        Map<String, Object> properties = new HashMap<>();
-        properties.put("serviceAccountKeyPath", serviceAccountKeyPath);
-        properties.put("projectId", projectId);
-        properties.put("appName", appName);
-        config.setProperties(properties);
-        
-        config.setSupportedPlatforms(getSupportedPlatforms());
-        
-        return config;
     }
     
     /**

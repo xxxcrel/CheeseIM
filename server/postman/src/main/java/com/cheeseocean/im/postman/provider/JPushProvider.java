@@ -19,10 +19,7 @@ import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import javax.annotation.PostConstruct;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
+import jakarta.annotation.PostConstruct;
 import java.util.Map;
 
 /**
@@ -297,11 +294,6 @@ public class JPushProvider implements PushProvider {
     }
     
     @Override
-    public List<PlatformType> getSupportedPlatforms() {
-        return Arrays.asList(PlatformType.IOS, PlatformType.ANDROID);
-    }
-    
-    @Override
     public boolean supportsPlatform(PlatformType platformType) {
         return platformType == PlatformType.IOS || platformType == PlatformType.ANDROID;
     }
@@ -309,21 +301,6 @@ public class JPushProvider implements PushProvider {
     @Override
     public boolean isAvailable() {
         return enabled && jpushClient != null;
-    }
-    
-    @Override
-    public ProviderConfig getConfig() {
-        ProviderConfig config = new ProviderConfig(getProviderName(), enabled);
-        
-        Map<String, Object> properties = new HashMap<>();
-        properties.put("appKey", appKey);
-        properties.put("production", production);
-        properties.put("timeToLive", timeToLive);
-        config.setProperties(properties);
-        
-        config.setSupportedPlatforms(getSupportedPlatforms());
-        
-        return config;
     }
     
     /**

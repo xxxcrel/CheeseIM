@@ -20,13 +20,12 @@
 | api-server | `REDIS_PASSWORD` |
 | authcenter | `MONGODB_URI`、`REDIS_PASSWORD`、`CHEESEIM_AUTH_JWT_SECRET`、登录 assertion secret |
 | business | `MONGODB_URI`、`REDIS_PASSWORD` |
-| postoffice | `MONGODB_URI`、`REDIS_PASSWORD` |
+| postoffice | `REDIS_PASSWORD` |
 | postbox | `MONGODB_URI`、`REDIS_PASSWORD` |
 | postmaster | `MONGODB_URI`、`REDIS_PASSWORD` |
 | postman | `MONGODB_URI`、`REDIS_PASSWORD`、启用厂商所需 push secret |
 
-当前 common-core 仍让部分服务装配并非其领域所有的 Mongo client，因此表中暂时保留 `MONGODB_URI`；
-后续 adapter 模块拆分完成后应按实际数据所有权进一步收紧。
+`postoffice` 与 `api-server` 已不再依赖 Mongo adapter，无需注入 `MONGODB_URI`。
 
 ## 渲染与安装
 

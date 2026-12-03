@@ -82,15 +82,6 @@ func (s *Service) UpdateSyncedMaxSeq(conversationID string, seq int64) {
 	}
 }
 
-// UpdateServerMaxSeq 更新服务端最大序列号快照。
-func (s *Service) UpdateServerMaxSeq(conversationID string, seq int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if seq > s.serverMaxSeqs[conversationID] {
-		s.serverMaxSeqs[conversationID] = seq
-	}
-}
-
 // GetConversationCursor 获取会话元数据同步游标。
 func (s *Service) GetConversationCursor() types.ConversationSyncCursor {
 	s.mu.RLock()

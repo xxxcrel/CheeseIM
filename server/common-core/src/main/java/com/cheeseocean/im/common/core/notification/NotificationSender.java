@@ -206,18 +206,4 @@ public class NotificationSender {
         copy.setPushExtras(template.getPushExtras());
         return copy;
     }
-
-    private Map<String, String> mergeAttributes(String notificationType, Map<String, String> attributes) {
-        if (!StringUtils.hasText(notificationType) && (attributes == null || attributes.isEmpty())) {
-            return null;
-        }
-        Map<String, String> merged = new LinkedHashMap<>();
-        if (attributes != null && !attributes.isEmpty()) {
-            merged.putAll(attributes);
-        }
-        if (StringUtils.hasText(notificationType)) {
-            merged.put("notificationType", notificationType);
-        }
-        return merged;
-    }
 }

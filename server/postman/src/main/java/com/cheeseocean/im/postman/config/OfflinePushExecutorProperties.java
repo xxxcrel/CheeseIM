@@ -10,5 +10,4 @@ public class OfflinePushExecutorProperties {
     private int corePoolSize = 8;
     private int maxPoolSize = 32;
     private int queueCapacity = 2_000;
-    private int batchSize = 500;
 }

@@ -115,21 +115,7 @@ func (c *Client) SendChatMessage(requestID string, message *pb.ProtoMessage) err
 	if message == nil {
 		return errors.New("tcpim: message is nil")
 	}
-	payload, err := gproto.Marshal(message)
-	if err != nil {
-		return fmt.Errorf("marshal chat message: %w", err)
-	}
-	frame, err := EncodeFrame(TCPSendMsgReq, requestID, time.Now().UnixMilli(), payload)
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.conn == nil {
-		return errors.New("tcpim: not connected")
-	}
-	_, err = c.conn.Write(frame)
-	return err
+	return c.sendProto(TCPSendMsgReq, requestID, message)
 }
 
 // AckDelivery confirms the highest message sequence accepted by this device.
@@ -345,7 +331,7 @@ func (c *Client) awaitAuth(ctx context.Context, conn net.Conn) (*pb.ProtoAuthRes
 				return nil, err
 			}
 			return &message, nil
-		case TCPErrorResp:
+		case CommandError:
 			return nil, errors.New(string(frame.Payload))
 		default:
 			return nil, fmt.Errorf("unexpected auth frame type: %d", frame.CommandType)

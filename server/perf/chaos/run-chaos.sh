@@ -35,10 +35,10 @@ fi
 
 cleanup() { bash -lc "$heal_cmd" || true; }
 trap cleanup EXIT INT TERM
-date -Ins > "$artifact_dir/${scenario}.started"
+date -u +%Y-%m-%dT%H:%M:%SZ > "$artifact_dir/${scenario}.started"
 bash -lc "$start_cmd"
 sleep "$duration"
 cleanup
 trap - EXIT INT TERM
-date -Ins > "$artifact_dir/${scenario}.healed"
+date -u +%Y-%m-%dT%H:%M:%SZ > "$artifact_dir/${scenario}.healed"
 echo "故障窗口结束；保持 k6 运行至恢复观察窗口结束，再执行 verify-summary.mjs。"

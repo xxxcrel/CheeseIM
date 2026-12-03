@@ -584,20 +584,6 @@ public class ConnectionManager {
     }
     
     /**
-     * 检查用户是否在线
-     */
-    public boolean isUserOnline(String userID) {
-        return userConnectionMap.containsKey(userID) && !getUserConnections(userID).isEmpty();
-    }
-    
-    /**
-     * 获取在线用户列表
-     */
-    public Set<String> getOnlineUsers() {
-        return new HashSet<>(userConnectionMap.keySet());
-    }
-
-    /**
      * 返回当前连接快照，供节点级 lease 续租等批处理使用；调用方不得修改内部索引。
      */
     public List<UserConnection> snapshotConnections() {
@@ -672,37 +658,6 @@ public class ConnectionManager {
             logger.error("Failed to send message to connection: {}", connection.getConnectionID(), e);
             return null;
         }
-    }
-
-    /**
-     * 向用户的所有连接发送消息
-     */
-    public int sendMessageToUser(String userID, ServerEnvelope envelope) {
-        List<UserConnection> connections = getUserConnections(userID);
-        int successCount = 0;
-        
-        for (UserConnection connection : connections) {
-            if (sendMessageToConnection(connection, envelope)) {
-                successCount++;
-            }
-        }
-        
-        return successCount;
-    }
-    
-    /**
-     * 广播消息给所有在线用户
-     */
-    public int broadcastMessage(ServerEnvelope envelope) {
-        int successCount = 0;
-        
-        for (UserConnection connection : connectionMap.values()) {
-            if (sendMessageToConnection(connection, envelope)) {
-                successCount++;
-            }
-        }
-        
-        return successCount;
     }
     
     /**
@@ -788,30 +743,9 @@ public class ConnectionManager {
     public long getTotalConnectionCount() {
         return totalConnectionCount.get();
     }
-
-    public long getRejectedConnectionCount() {
-        return rejectedConnectionCount.get();
-    }
-
-    public long getUnwritableWriteCount() {
-        return unwritableWriteCount.get();
-    }
     
     public MultiLoginStrategy getMultiLoginStrategy() {
         return multiLoginStrategy;
-    }
-    
-    public void setMultiLoginStrategy(MultiLoginStrategy multiLoginStrategy) {
-        this.multiLoginStrategy = multiLoginStrategy;
-        logger.info("MultiLoginStrategy changed to: {}", multiLoginStrategy.getName());
-    }
-    
-    public long getConnectionTimeoutMs() {
-        return connectionTimeoutMs;
-    }
-    
-    public void setConnectionTimeoutMs(long connectionTimeoutMs) {
-        this.connectionTimeoutMs = connectionTimeoutMs;
     }
     
     /**

@@ -156,7 +156,7 @@ curl -sS -X POST http://127.0.0.1:18079/api/im/ws-ticket \
 | 客户端 | Go SDK、CheeseBox 文本聊天与双端 E2E 场景 | TUI 富媒体及上传能力待补齐 |
 | 运维 | OCI / Helm、指标、DLT 运维、容量与 chaos 脚本 | 部署基线不等于生产容量或灾备演练已验收 |
 
-问题、修复状态和测试证据统一记录在 [修复验收账本](docs/review-remediation-plan-2026-09-30.md)，源码评审背景见 [整体 review](docs/code-review-2026-09-30.md)。
+问题、修复状态和测试证据统一记录在 [修复验收账本](docs/review-remediation-plan-2026-09-30.md)。
 
 ## 模块与仓库
 

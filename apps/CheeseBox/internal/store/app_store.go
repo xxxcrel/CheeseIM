@@ -23,9 +23,7 @@ type Persister interface {
 	StageDeliveryAck(ack PendingDeliveryAck) error
 	PendingDeliveryAcks() []PendingDeliveryAck
 	CompleteDeliveryAck(operationID string) error
-	ClearMessages(conversationID string)
 	DeleteConversation(conversationID string)
-	Clear()
 }
 
 func (s *AppStore) StageDeliveryAck(ack PendingDeliveryAck) error {
@@ -82,20 +80,6 @@ func New() *AppStore {
 		RevokesByServerID:  make(map[string]domain.RevokeInfo),
 		TypingByConv:       make(map[string]domain.TypingIndicator),
 	}
-}
-
-// NewWithPersister 创建带持久化的 AppStore
-func NewWithPersister(persister Persister) *AppStore {
-	store := New()
-	store.persister = persister
-	return store
-}
-
-// NewWithLoadedPersister 创建带持久化的 AppStore，并立即恢复本地会话快照。
-func NewWithLoadedPersister(persister Persister) *AppStore {
-	store := NewWithPersister(persister)
-	store.loadFromPersister()
-	return store
 }
 
 // UsePersister 切换本地持久化命名空间，并恢复该命名空间下的会话快照。
@@ -444,46 +428,6 @@ func messageIdentity(item domain.MessageItem) string {
 		return "id:" + item.ID
 	}
 	return ""
-}
-
-// LoadPersistedMessages 加载持久化的消息（用于首次打开会话时）
-func (s *AppStore) LoadPersistedMessages(conversationID string) bool {
-	if s.persister == nil {
-		return false
-	}
-	records := s.persister.GetMessages(conversationID)
-	if len(records) == 0 {
-		return false
-	}
-	items := make([]domain.MessageItem, len(records))
-	for i, rec := range records {
-		items[i] = domain.MessageItem{
-			ID:             rec.ID,
-			ConversationID: firstNonEmpty(rec.ConversationID, conversationID),
-			Sequence:       rec.Sequence,
-			ClientMsgID:    rec.ClientMsgID,
-			ServerMsgID:    rec.ServerMsgID,
-			SenderID:       rec.SenderID,
-			SenderLabel:    rec.SenderLabel,
-			Content:        rec.Content,
-			Self:           rec.Self,
-			SendTime:       rec.SendTime,
-			CreateTime:     rec.CreateTime,
-			DeliveryState:  rec.DeliveryState,
-			Revoked:        rec.Revoked, RevokedBy: rec.RevokedBy, RevokedAt: rec.RevokedAt,
-			MutationVersion: rec.MutationVersion,
-		}
-	}
-	s.MessagesByConv[conversationID] = items
-	return true
-}
-
-// GetPersistedMessages 获取持久化的消息记录（用于同步器）
-func (s *AppStore) GetPersistedMessages(conversationID string) []MessageRecord {
-	if s.persister == nil {
-		return nil
-	}
-	return s.persister.GetMessages(conversationID)
 }
 
 func (s *AppStore) SetConversationCursor(cursor sdktypes.ConversationSyncCursor) {

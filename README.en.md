@@ -156,7 +156,7 @@ curl -sS -X POST http://127.0.0.1:18079/api/im/ws-ticket \
 | Clients | Go SDK, CheeseBox text chat, dual-client E2E scenarios | TUI rich media and upload support are incomplete |
 | Operations | OCI / Helm, metrics, DLT tooling, capacity and chaos scripts | Deployment baselines do not establish production capacity or disaster-recovery acceptance |
 
-The [remediation ledger](docs/review-remediation-plan-2026-09-30.md) tracks issues, implementation status, and test evidence. See the [full review](docs/code-review-2026-09-30.md) for the original source findings.
+The [remediation ledger](docs/review-remediation-plan-2026-09-30.md) tracks issues, implementation status, and test evidence.
 
 ## Modules and repository
 

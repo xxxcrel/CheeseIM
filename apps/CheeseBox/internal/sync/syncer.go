@@ -11,9 +11,7 @@ import (
 // MessageStore 消息存储接口
 type MessageStore interface {
 	GetMessages(conversationID string) []sdktypes.Message
-	AppendMessage(conversationID string, msg sdktypes.Message)
 	SetMessages(conversationID string, msgs []sdktypes.Message)
-	Clear(conversationID string)
 }
 
 // Syncer 消息同步器，负责消息合并、gap repair 等业务逻辑
@@ -32,7 +30,6 @@ type RealtimeResult struct {
 
 type Puller interface {
 	PullMessages(ctx context.Context, ranges []sdktypes.SeqRange, limitPerConversation int64) ([]sdktypes.PulledConversationMessages, error)
-	GetSyncedMaxSeq(conversationID string) int64
 }
 
 // NewSyncer 创建同步器

@@ -79,7 +79,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - Redis 多 key 不变量：节点 ready/processing/lease/dead 共享 node tag；同一 `(userId, conversationId)` 的 read/max/unread 共享 `uc` tag；tag 对长度分隔身份做 URL-safe Base64，禁止直接拼接不可信 `{}` 字符
 - 跨任意 slot 的批量缓存读取/删除禁止使用 MGET/多 key DEL，统一使用按 key pipeline；pipeline 只降低 RTT，不提供跨 key 原子性
 
-## 5. 伸缩性约束（曰前）
+## 5. 伸缩性约束（目前）
 
 - ~~`ReadSeqPersistenceWriter` / `UserMaxSeqPersistenceWriter` 单线程 drain + 有界队列~~：**已修复 2026-07-09**，两个 writer 均按 userId hash 分桶多线程 drain；UserMaxSeq writer 于 2026-07-19 进一步接入 Mongo unordered bulk `$max`
 - `ConversationVersionLogDoc.createdAt` 有 180 天 TTL 索引，版本日志只保留增量同步窗口；长期历史仍以会话与消息主表为准。

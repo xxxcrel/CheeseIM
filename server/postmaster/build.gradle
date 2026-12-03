@@ -13,10 +13,7 @@ dependencies {
     implementation 'org.apache.dubbo:dubbo-registry-nacos'
     implementation 'com.google.protobuf:protobuf-java:3.25.3'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
-    implementation 'com.fasterxml.jackson.core:jackson-core'
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 
-    testImplementation 'org.springframework.boot:spring-boot-starter-test'
-    testImplementation 'org.springframework.kafka:spring-kafka-test'
     testRuntimeOnly 'ch.qos.logback:logback-core:1.5.3'
 }

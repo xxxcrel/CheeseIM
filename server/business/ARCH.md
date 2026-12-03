@@ -1,7 +1,6 @@
 # business/ARCH.md — 业务域事实快照
 
 > 用户 / 好友 / 黑名单 / 群 / 会话 / 同步点。缓存统一经 common-core `CacheStore`。
-> 详细同步设计见 `docs/CheeseIM-数据同步设计文档.md`。
 
 ## 1. 子包
 
@@ -44,7 +43,7 @@
 
 ## 3. 同步模型
 
-详细见 `docs/CheeseIM-数据同步设计文档.md`，要点：
+要点：
 
 - **会话元数据同步**：服务端维护 `ownerUserId` 维度的 `ConversationVersionLog`，客户端用 cursor 做增量同步，超过 200 条回退全量（`ConversationServiceImpl.fillFullSync` line 469）
 - **消息同步**：会话维度 seq/range/maxSeq，客户端按会话拉缺口消息

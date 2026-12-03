@@ -54,4 +54,4 @@ postbox/postmaster
 ./gradlew :storage-history:compileJava :postbox:compileJava :postmaster:compileJava
 ```
 
-当前阶段按用户约定可暂不跑测试，但正式合并前需补 adapter contract test 与真实 mongos targeted query smoke。
+正式合并前需执行 adapter contract test，并在真实 mongos 环境完成 targeted query smoke。

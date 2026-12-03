@@ -90,7 +90,6 @@ const (
 	ConnectionStatusConnecting   ConnectionStatus = "connecting"
 	ConnectionStatusSyncing      ConnectionStatus = "syncing"
 	ConnectionStatusConnected    ConnectionStatus = "connected"
-	ConnectionStatusError        ConnectionStatus = "error"
 )
 
 type ToastKind string
@@ -135,19 +134,4 @@ type ConversationSummary struct {
 	LastMessagePreview string
 	LastMessageTime    int64
 	UnreadCount        int
-}
-
-type HistoryMessage struct {
-	Sequence    int64
-	ServerMsgID string
-	SenderID    string
-	SenderName  string
-	Content     string
-	SendTime    int64
-}
-
-type WsTicket struct {
-	Ticket   string
-	ExpireAt int64
-	WSURL    string
 }

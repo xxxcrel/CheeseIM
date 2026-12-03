@@ -17,8 +17,6 @@ cheeseim:
   queue:
     type: chronicle
     data-dir: data/queue
-  cache:
-    data-dir: data/cache
   state:
     data-dir: data/state
   runtime:

@@ -334,26 +334,6 @@ public class OfflinePushServiceImpl implements OfflinePushService {
         }
     }
     
-    @Override
-    public boolean updateUserOfflinePushConfig(String userID, OfflinePushConfig config) {
-        try {
-            String configKey = OFFLINE_PUSH_CONFIG_KEY_PREFIX + userID;
-            
-            config.setLastUpdateTime(System.currentTimeMillis());
-            
-            Map<String, String> configData = offlinePushConfigToMap(config);
-            redisTemplate.opsForHash().putAll(configKey, configData);
-            redisTemplate.expire(configKey, CACHE_EXPIRE_HOURS, TimeUnit.HOURS);
-            
-            logger.debug("用户离线推送配置已更新: userID={}", userID);
-            return true;
-            
-        } catch (Exception e) {
-            logger.error("更新用户离线推送配置失败: userID={}", userID, e);
-            return false;
-        }
-    }
-    
     /**
      * 选择推送提供商
      */

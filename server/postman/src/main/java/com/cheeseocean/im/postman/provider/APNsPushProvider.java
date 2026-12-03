@@ -16,13 +16,10 @@ import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.PreDestroy;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import java.io.File;
 import java.time.Instant;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 
@@ -232,11 +229,6 @@ public class APNsPushProvider implements PushProvider {
     }
     
     @Override
-    public List<PlatformType> getSupportedPlatforms() {
-        return Arrays.asList(PlatformType.IOS);
-    }
-    
-    @Override
     public boolean supportsPlatform(PlatformType platformType) {
         return platformType == PlatformType.IOS;
     }
@@ -244,23 +236,6 @@ public class APNsPushProvider implements PushProvider {
     @Override
     public boolean isAvailable() {
         return enabled && apnsClient != null;
-    }
-    
-    @Override
-    public ProviderConfig getConfig() {
-        ProviderConfig config = new ProviderConfig(getProviderName(), enabled);
-        
-        Map<String, Object> properties = new HashMap<>();
-        properties.put("keyPath", keyPath);
-        properties.put("keyId", keyId);
-        properties.put("teamId", teamId);
-        properties.put("bundleId", bundleId);
-        properties.put("production", production);
-        config.setProperties(properties);
-        
-        config.setSupportedPlatforms(getSupportedPlatforms());
-        
-        return config;
     }
     
     /**

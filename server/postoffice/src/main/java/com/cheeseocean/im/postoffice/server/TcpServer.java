@@ -142,27 +142,6 @@ public class TcpServer implements CommandLineRunner, Server {
     }
 
     /**
-     * 获取服务器状态
-     */
-    public ServerStatus getStatus() {
-        ServerProperties.TcpConfig currentConfig = tcpConfig != null ? tcpConfig : serverProperties.getTcp();
-        ServerStatus               status        = new ServerStatus();
-        status.setRunning(channelFuture != null && channelFuture.channel().isActive());
-        status.setPort(currentConfig.getPort());
-        status.setProtocol("TCP");
-        status.setBossThreads(currentConfig.getBossThreads());
-        status.setWorkerThreads(currentConfig.getActualWorkerThreads());
-        status.setStartTime(startTime);
-
-        if (connectionManager != null) {
-            status.setTotalConnections(connectionManager.getTotalConnectionCount());
-            status.setOnlineUsers(connectionManager.getOnlineUserCount());
-        }
-
-        return status;
-    }
-
-    /**
      * TCP通道初始化器
      * 负责配置TCP连接的处理管道
      *

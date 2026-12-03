@@ -296,31 +296,11 @@ func (s *PersistedStore) SetControlEventCursor(cursor int64) error {
 	return nil
 }
 
-// ClearMessages 清除会话消息
-func (s *PersistedStore) ClearMessages(conversationID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.messages, conversationID)
-	_ = s.save()
-}
-
 // DeleteConversation 同时删除本地会话摘要与消息，避免重启后会话再次出现。
 func (s *PersistedStore) DeleteConversation(conversationID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.conversations, conversationID)
 	delete(s.messages, conversationID)
-	_ = s.save()
-}
-
-// Clear 清除所有数据
-func (s *PersistedStore) Clear() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.messages = make(map[string][]MessageRecord)
-	s.conversations = make(map[string]ConversationRecord)
-	s.cursor = sdktypes.ConversationSyncCursor{}
-	s.controlCursor = 0
-	s.pendingDeliveryAcks = make(map[string]PendingDeliveryAck)
 	_ = s.save()
 }

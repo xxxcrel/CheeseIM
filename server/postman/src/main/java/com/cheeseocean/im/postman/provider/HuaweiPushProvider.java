@@ -10,7 +10,7 @@ import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
-import javax.annotation.PostConstruct;
+import jakarta.annotation.PostConstruct;
 import java.util.*;
 
 /**
@@ -287,11 +287,6 @@ public class HuaweiPushProvider implements PushProvider {
     }
     
     @Override
-    public List<PlatformType> getSupportedPlatforms() {
-        return Arrays.asList(PlatformType.ANDROID);
-    }
-    
-    @Override
     public boolean supportsPlatform(PlatformType platformType) {
         return platformType == PlatformType.ANDROID;
     }
@@ -299,22 +294,6 @@ public class HuaweiPushProvider implements PushProvider {
     @Override
     public boolean isAvailable() {
         return enabled && appId != null && appSecret != null;
-    }
-    
-    @Override
-    public ProviderConfig getConfig() {
-        ProviderConfig config = new ProviderConfig(getProviderName(), enabled);
-        
-        Map<String, Object> properties = new HashMap<>();
-        properties.put("appId", appId);
-        properties.put("authUrl", authUrl);
-        properties.put("pushUrl", pushUrl);
-        properties.put("hasAccessToken", accessToken != null);
-        config.setProperties(properties);
-        
-        config.setSupportedPlatforms(getSupportedPlatforms());
-        
-        return config;
     }
     
     /**

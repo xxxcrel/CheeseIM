@@ -134,26 +134,6 @@ public class KafkaQueueAdapter implements QueueAdapter {
     }
 
     @Override
-    public <T> Subscription subscribeKeyed(String topic, String group, int concurrency, Class<T> payloadType, QueueMessageHandler<KeyedMessage<T>> handler) {
-        ContainerProperties containerProperties = new ContainerProperties(topic);
-        containerProperties.setGroupId(group);
-        configureReliableAcknowledgment(containerProperties);
-        containerProperties.setMessageListener((org.springframework.kafka.listener.MessageListener<String, byte[]>) record -> {
-            try {
-                handler.handle(new KeyedMessage<>(record.key(), deserialize(record.value(), payloadType)));
-            } catch (Exception e) {
-                throw new IllegalStateException("Failed to deserialize Kafka queue message", e);
-            }
-        });
-        ConcurrentMessageListenerContainer<String, byte[]> container =
-                new ConcurrentMessageListenerContainer<>(consumerFactory(group), containerProperties);
-        configureFailureHandling(container);
-        container.setConcurrency(Math.max(1, concurrency));
-        container.start();
-        return container::stop;
-    }
-
-    @Override
     public <T> Subscription subscribeBatch(String topic, String group, int concurrency, int batchSize,
                                            long batchIntervalMs, Class<T> payloadType,
                                            QueueMessageHandler<List<KeyedMessage<T>>> handler) {

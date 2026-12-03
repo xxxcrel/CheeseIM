@@ -10,7 +10,7 @@ import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
-import javax.annotation.PostConstruct;
+import jakarta.annotation.PostConstruct;
 import java.util.*;
 
 /**
@@ -242,11 +242,6 @@ public class XiaomiPushProvider implements PushProvider {
     }
     
     @Override
-    public List<PlatformType> getSupportedPlatforms() {
-        return Arrays.asList(PlatformType.ANDROID);
-    }
-    
-    @Override
     public boolean supportsPlatform(PlatformType platformType) {
         return platformType == PlatformType.ANDROID;
     }
@@ -254,20 +249,6 @@ public class XiaomiPushProvider implements PushProvider {
     @Override
     public boolean isAvailable() {
         return enabled && appSecret != null && packageName != null;
-    }
-    
-    @Override
-    public ProviderConfig getConfig() {
-        ProviderConfig config = new ProviderConfig(getProviderName(), enabled);
-        
-        Map<String, Object> properties = new HashMap<>();
-        properties.put("packageName", packageName);
-        properties.put("pushUrl", pushUrl);
-        config.setProperties(properties);
-        
-        config.setSupportedPlatforms(getSupportedPlatforms());
-        
-        return config;
     }
     
     /**

@@ -1,8 +1,7 @@
-# AGENTS.md — CheeseIM 跨 Agent 开发约束
+# AGENTS.md — CheeseIM 通用 AI 开发规范
 
-> 本文件是所有 AI 代理（Claude / Codex / Cursor / Cline / Continue 等）进入 CheeseIM 仓库的**唯一入口**。
-> 目的：用最少 token 让代理理解仓库全貌、命名分层约束、跨模块契约，避免凭旧记忆乱改代码。
-> 与代码冲突时以代码为准，并在文末「勘误记录」追加ault。
+> 本文件是所有 AI 编码代理进入 CheeseIM 仓库的**唯一入口**（通用 `AGENTS.md` 规范，不区分具体 AI 工具）。
+> 与代码冲突时以代码为准，并在文末「勘误记录」追加勘误。
 
 ## 0. 入门 3 步（每个 session 开始必做）
 
@@ -27,16 +26,17 @@ sdks/go      通用 IM Client SDK（Go 1.24.2）
 apps/        CheeseBox（Go TUI 主联调客户端）
 ```
 
-- 三块工程**不共享构建**，分别用 `./gradlew` / `go test` / `pnpm` 等。
+- 三块工程**不共享构建**，分别用 `./gradlew` / `go test`。
 - **不要给 Go 代码引入 Java 依赖**，反之亦然。
 - `server/common-api` 是所有 Java 模块的共享契约（领域模型 + Protobuf + 事件 + 枚举）；任何字段变更需评估对 postoffice/postbox/postmaster/postman/business/authcenter 的影响。
 
 ## 2. 架构心智模型（一句话版）
 
 ```
-Client ──TCP/WS──> postoffice ──> postbox ──ingress event──> postmaster ──delivery event──> postman ──> postoffice ──> Client
-                                          │                       │                          │
-                                          └──> Mongo history      └──> seq allocate         └──> APNs/FCM/Huawei/Xiaomi/JPush
+Client ──TCP/WS──> postoffice ──> postbox ──ingress──> postmaster ──delivery──> postman ──> postoffice ──> Client
+                                                             │                      │
+                                                             ├──> seq allocate      └──> APNs/FCM/Huawei/Xiaomi/JPush
+                                                             └──> Mongo history
 ```
 
 详细链路、模块边界、阻断性问题见 `server/docs/architecture/ASSESSMENT.md`。
@@ -63,7 +63,6 @@ Client ──TCP/WS──> postoffice ──> postbox ──ingress event──>
 | Java | `*Service` / `*ServiceImpl` / `*Repository` / `*DTO` / `*Request` / `*Response` / `*Enum` / `*Document` / `*Converter` / `*Exception` |
 | Java Dubbo | **禁止** `*DubboService` / `*RpcService` / `doIt` / `process` / `handle` / `test` |
 | Go | `CamelCase` 导出，包名小写；接口不加 `I` 前缀 |
-| React | `PascalCase` 组件，`camelCase` props |
 
 ### 4.2 错误码与异常
 
@@ -104,17 +103,12 @@ Client ──TCP/WS──> postoffice ──> postbox ──ingress event──>
 
 | 行为 | 原因 |
 | --- | --- |
-| ~~修改 `GatewayNode` 为任意字符串~~ | **已修复 2026-07-07**：`NodeIdentityProvider` 写入真实节点 ID，见 ASSESSMENT P0-1 |
-| ~~在 postman 启用群投递但未接通 `GroupFanoutPlanner`~~ | **已修复 2026-07-06**：群扩散闭环见 ASSESSMENT P0-2 |
-| ~~用 `RedisOnlineRouteService.register` 增删路由但未改为 Lua~~ | **已修复 2026-07-06**：路由表原子化见 ASSESSMENT P0-3 |
-| ~~把 `deliveredMessageKeys` 换成另一份本地 Set~~ | **已修复 2026-07-06**：必须上 Redis，见 ASSESSMENT P0-5 |
-| ~~在 `common.yml` 启用 Kafka 又不改 `QueueAdapter` 序列化~~ | **已修复 2026-07-07**：`KafkaQueueAdapter` 反序列化对齐 Chronicle + `byteKafkaTemplate`，见 ASSESSMENT P0-6 / postman ARCH §7 |
 | 新增 `ConversationId` 前缀 | 仅允许 `s:/g:/n:/ng:`；不得新增其它前缀 |
 | 在 `api-server` Controller 调用 Mongo Repository | 违反分层 |
 | 给新消息字段在 `message_protocol.proto` 用 `int32` 装复杂结构 | 用类型化 nested message |
-| 在 `MessageSender` 同步链路新增 Dubbo 调用 | 当前已有 3 次，新增需合并 |
-| 在 `DeliveryEventListener` 直连 `KafkaTemplate.send` | 必须经 `OfflinePushEventProducer` → `QueueAdapter.send`（见 ASSESSMENT P0-6） |
-| 不读 `RouteSnapshot.gatewayNode` 就调 `OnlineDispatcher.dispatchMessage` | 跨节点在线投递需按 node 路由（见 ASSESSMENT P0-1） |
+| 在 `MessageSender` 同步链路新增 Dubbo 调用 | 已有权限聚合单次调用，禁止再加同步 RPC |
+| 在 `DeliveryEventListener` 直连 `KafkaTemplate.send` | 必须经 `OfflinePushEventProducer` → `QueueAdapter.send` |
+| 不读 `RouteSnapshot.gatewayNode` 就调 `OnlineDispatcher.dispatchMessage` | 跨节点在线投递需按 node 路由 |
 
 ## 9. 验证命令速查
 

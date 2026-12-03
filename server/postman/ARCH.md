@@ -57,7 +57,7 @@ postoffice 的 `OnlineDispatcherImpl` 经 `DeliveryDedupStore` 执行 claim/comm
 `MessagePushServiceImpl` 已通过 `PushStateStore` 使用 Redis 维护 attempt 与 delivery state（2026-07-11，ASSESSMENT P4-24）。同一 `serverMsgId` 的状态放入一个 Redis HASH，Lua claim 会先拒绝 `ONLINE_CONFIRMED` / `READ`，再原子检查并写入 `attempt:{userId}`；多 postman 副本中只有一个能调用厂商推送。状态默认保留 24 小时，可用 `CHEESEIM_PUSH_STATE_TTL_SECONDS` 调整。
 
 **当前缺口（2026-09-30）**：厂商失败 PushResult 被 listener 忽略，而既有 attempt 阻止重试；该状态还不是可恢复的 vendor 执行租约。
-event→request→Message 还丢失 canonical conversationId/seq/groupId，provider payload 仍拼旧 single_/group_ 身份。详见 `docs/code-review-2026-09-30.md`。
+event→request→Message 还丢失 canonical conversationId/seq/groupId，provider payload 仍拼旧 single_/group_ 身份。详见 `docs/review-remediation-plan-2026-09-30.md`（R09/R10）。
 
 ## 5. 离线推送 5 厂商
 

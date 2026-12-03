@@ -24,7 +24,7 @@ public class FriendRealtimeNotifier {
     }
 
     public void friendRequestCreated(String fromUserId, String toUserId, String remark) {
-        notifyUsers(ContentType.FRIEND_REQUEST, fromUserId, toUserId, remark);
+        notifyUsers(ContentType.FRIEND_REQUEST, fromUserId, toUserId);
     }
 
     public void friendRequestAccepted(String userId, String friendUserId) {
@@ -39,14 +39,6 @@ public class FriendRealtimeNotifier {
         notifyUsers(ContentType.FRIEND_REQUEST_CANCELLED, userId, friendUserId);
     }
 
-    public void friendDeleted(String userId, String friendUserId) {
-        notifyUsers(ContentType.FRIEND_DELETED, userId, friendUserId);
-    }
-
-    public void friendRemarkModified(String userId, String friendUserId) {
-        notifyUsers(ContentType.FRIEND_REMARK_MODIFIED, userId, friendUserId);
-    }
-
     public void blackAdded(String userId, String targetUserId) {
         notifyUsers(ContentType.ADDED_TO_BLACKLIST, userId, targetUserId);
     }
@@ -55,15 +47,7 @@ public class FriendRealtimeNotifier {
         notifyUsers(ContentType.REMOVED_FROM_BLACKLIST, userId, targetUserId);
     }
 
-    public void friendInfoUpdated(String userId, String friendUserId) {
-        notifyUsers(ContentType.FRIEND_INFO_UPDATED, userId, friendUserId);
-    }
-
     private void notifyUsers(ContentType contentType, String actorUserId, String targetUserId) {
-        notifyUsers(contentType, actorUserId, targetUserId, null);
-    }
-
-    private void notifyUsers(ContentType contentType, String actorUserId, String targetUserId, String remark) {
         if (actorUserId == null || targetUserId == null) {
             return;
         }

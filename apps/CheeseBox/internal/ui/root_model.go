@@ -219,7 +219,6 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.applyConversationSyncResult(msg.result)
-		m.appStore.SetConversationCursor(msg.result.ConversationSyncCursor)
 		m.conversationSynced = true
 		m.markSessionReady()
 		return m, nil
@@ -325,7 +324,7 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.reconnectCmd()
 	}
 
-	// t/l 等单字母快捷键全部交给子 model 处理，避免干扰文本输入
+	// ctrl+t / ctrl+l 等交互快捷键交给子 model 处理，避免干扰文本输入
 	if !m.isAuthenticated() {
 		updated, cmd := m.login.Update(msg)
 		m.login = updated.(LoginModel)
@@ -421,13 +420,6 @@ func (m RootModel) openConversationCmd(conversationID string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-
-		// 从持久化存储恢复消息到同步器
-		if m.syncer != nil {
-			if records := m.appStore.GetPersistedMessages(conversationID); len(records) > 0 {
-				m.debugLog.AppendInfo("[LOCAL] loaded from local store: " + conversationID)
-			}
-		}
 
 		// 使用同步器拉取和合并消息；没有服务端 maxSeq 快照时降级到客户端历史接口。
 		if m.syncer != nil && m.client.GetServerMaxSeq(conversationID) > 0 {
@@ -790,9 +782,6 @@ func (m RootModel) handleRealtimeEvent(event sdktypes.Event) (tea.Model, tea.Cmd
 		m.appStore.SetConnectionStatus(domain.ConnectionStatusDisconnected)
 		m.appStore.PushToast(domain.ToastKindWarning, T(m.locale, keyToastDisconnected))
 		return m, nil
-	case sdktypes.EventKindGapRepaired:
-		m.appStore.PushToast(domain.ToastKindInfo, T(m.locale, keyToastGapRepaired))
-		return m, next
 	case sdktypes.EventKindError:
 		if event.Err != nil {
 			m.debugLog.AppendError("[ERR] " + event.Err.Error())
