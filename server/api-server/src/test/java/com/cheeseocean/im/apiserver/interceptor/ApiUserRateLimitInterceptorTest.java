@@ -1,0 +1,66 @@
+package com.cheeseocean.im.apiserver.interceptor;
+
+import com.cheeseocean.im.apiserver.auth.AccessTokenSessionResolver;
+import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class ApiUserRateLimitInterceptorTest {
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void enforcesPerUserQuotaIndependentlyOfIp() throws Exception {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        Clock fixedClock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
+        ApiUserRateLimitInterceptor interceptor = new ApiUserRateLimitInterceptor(
+                redisTemplate, fixedClock, true, 2L, 60L, 1_000L);
+
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any()))
+                .thenReturn(1L, 2L, 3L);
+
+        SessionPrincipal principal = new SessionPrincipal();
+        principal.setUserId("u-42");
+
+        for (int i = 1; i <= 2; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/conversations");
+            req.setAttribute(AccessTokenSessionResolver.REQUEST_PRINCIPAL_ATTRIBUTE, principal);
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            assertTrue(interceptor.preHandle(req, resp, new Object()));
+            assertEquals(200, resp.getStatus());
+        }
+
+        MockHttpServletRequest overReq = new MockHttpServletRequest("GET", "/api/conversations");
+        overReq.setAttribute(AccessTokenSessionResolver.REQUEST_PRINCIPAL_ATTRIBUTE, principal);
+        MockHttpServletResponse overResp = new MockHttpServletResponse();
+        assertFalse(interceptor.preHandle(overReq, overResp, new Object()));
+        assertEquals(429, overResp.getStatus());
+        assertEquals("60", overResp.getHeader("Retry-After"));
+    }
+
+    @Test
+    void skipsPublicRequestWithoutPrincipal() throws Exception {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        ApiUserRateLimitInterceptor interceptor = new ApiUserRateLimitInterceptor(
+                redisTemplate, Clock.systemUTC(), true, 1L, 60L, 1_000L);
+
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/auth/login");
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        assertTrue(interceptor.preHandle(req, resp, new Object()));
+    }
+}

@@ -2,8 +2,11 @@ package com.cheeseocean.im.apiserver.auth;
 
 import com.cheeseocean.im.apiserver.exception.ApiAuthenticationException;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
-import jakarta.servlet.http.HttpServletRequest;
 import com.cheeseocean.im.common.api.session.SessionQueryService;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -16,10 +19,18 @@ public class AccessTokenSessionResolver {
     public static final String REQUEST_PRINCIPAL_ATTRIBUTE = AccessTokenSessionResolver.class.getName() + ".principal";
 
     private final SessionQueryService sessionQueryService;
+    private final LocalAccessTokenVerifier localVerifier;
 
-    /** 会话查询代理由 API consumer 配置统一提供。 */
+    @Autowired
+    public AccessTokenSessionResolver(SessionQueryService sessionQueryService,
+                                      ObjectProvider<LocalAccessTokenVerifier> localVerifierProvider) {
+        this.sessionQueryService = sessionQueryService;
+        this.localVerifier = localVerifierProvider.getIfAvailable();
+    }
+
     public AccessTokenSessionResolver(SessionQueryService sessionQueryService) {
         this.sessionQueryService = sessionQueryService;
+        this.localVerifier = null;
     }
 
     public SessionPrincipal resolve(String authorization) {
@@ -27,6 +38,18 @@ public class AccessTokenSessionResolver {
             throw new ApiAuthenticationException("access token missing");
         }
         String token = authorization.substring("Bearer ".length()).trim();
+        if (localVerifier != null && localVerifier.isEnabled()) {
+            LocalAccessTokenVerifier.Outcome outcome = localVerifier.verify(token);
+            if (outcome.status() == LocalAccessTokenVerifier.Status.VERIFIED) {
+                ImMetrics.apiAuth("local_hit");
+                return outcome.principal();
+            }
+            if (outcome.status() == LocalAccessTokenVerifier.Status.REJECTED) {
+                ImMetrics.apiAuth("local_rejected");
+                throw new ApiAuthenticationException(outcome.reason());
+            }
+            ImMetrics.apiAuth("dubbo_fallback");
+        }
         SessionPrincipal session;
         try {
             session = sessionQueryService.getByAccessToken(token);

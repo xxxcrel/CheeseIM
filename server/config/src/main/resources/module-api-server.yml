@@ -24,10 +24,16 @@ management:
           include: readinessState,redis
 
 cheeseim:
+  api-server:
+    local-auth:
+      enabled: ${CHEESEIM_API_LOCAL_AUTH_ENABLED:false}
+      jwt-secret: ${CHEESEIM_AUTH_JWT_SECRET:}
   api:
     rate-limit:
       enabled: ${CHEESEIM_API_RATE_LIMIT_ENABLED:true}
       requests-per-window: ${CHEESEIM_API_RATE_LIMIT_REQUESTS_PER_WINDOW:120}
+      authenticated-ip-requests-per-window: ${CHEESEIM_API_RATE_LIMIT_AUTH_IP_REQUESTS_PER_WINDOW:1200}
+      user-requests-per-window: ${CHEESEIM_API_RATE_LIMIT_USER_REQUESTS_PER_WINDOW:120}
       window-seconds: ${CHEESEIM_API_RATE_LIMIT_WINDOW_SECONDS:60}
       trusted-proxy-hops: ${CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS:0}
       fail-open-retry-millis: ${CHEESEIM_API_RATE_LIMIT_FAIL_OPEN_RETRY_MILLIS:1000}
