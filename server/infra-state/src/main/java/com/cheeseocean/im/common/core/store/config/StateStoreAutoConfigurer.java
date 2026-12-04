@@ -136,8 +136,10 @@ public class StateStoreAutoConfigurer {
     @Bean
     @ConditionalOnMissingBean
     @Conditional(RedisConfigurationConditions.RedisConfigured.class)
-    public ConversationStateStore redisConversationStateStore(StringRedisTemplate redisTemplate) {
-        return new RedisConversationStateStore(redisTemplate);
+    public ConversationStateStore redisConversationStateStore(
+            StringRedisTemplate redisTemplate,
+            StateStoreProperties properties) {
+        return new RedisConversationStateStore(redisTemplate, properties.getConversation().getTtlSeconds());
     }
 
     @Bean

@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRe
 import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
 
 import java.util.Objects;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * 会话消息 seq 分配器。
@@ -74,8 +75,8 @@ public class ConversationSeqAllocator {
                     // 当前调用方获得扩段资格，继续向 Mongo 预留下一段。
                     return expandFromMongo(conversationId, size, result);
                 case LOCKED:
-                    // 其他调用方正在扩段，短暂等待后重试。
-                    waitBriefly();
+                    // 其他调用方正在扩段，带抖动指数退避后重试。
+                    waitBriefly(i);
                     break;
                 default:
                     throw new IllegalStateException("Unexpected cache state: " + result.state());
@@ -107,7 +108,7 @@ public class ConversationSeqAllocator {
                     cacheStore.install(conversationId, result.ownerToken(), maxSeq, maxSeq, nowMillis);
                     return maxSeq;
                 case LOCKED:
-                    waitBriefly();
+                    waitBriefly(i);
                     break;
                 default:
                     throw new IllegalStateException("Unexpected cache state: " + result.state());
@@ -176,11 +177,15 @@ public class ConversationSeqAllocator {
         return base + requestedSize;
     }
 
-    private void waitBriefly() {
+    private void waitBriefly(int attempt) {
         try {
-            // 这里使用固定短等待，先保证实现简单和可预测；
-            // 后续若需要可演进为带抖动的退避。
-            Thread.sleep(50L);
+            // 带随机抖动的指数退避（5ms -> 10ms -> 20ms -> 40ms -> 50ms 上限），
+            // 既缩短短锁竞争恢复延迟，又打散多节点同时撞锁的惊群重试。
+            long baseDelayMs = Math.min(50L, 5L << Math.min(attempt, 4));
+            long jitterMs = baseDelayMs > 1L
+                    ? ThreadLocalRandom.current().nextLong(baseDelayMs / 2L + 1L)
+                    : 0L;
+            Thread.sleep(baseDelayMs + jitterMs);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while waiting for seq cache lock", e);

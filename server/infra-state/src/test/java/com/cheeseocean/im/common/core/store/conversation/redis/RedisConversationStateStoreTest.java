@@ -2,32 +2,93 @@ package com.cheeseocean.im.common.core.store.conversation.redis;
 
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import io.lettuce.core.RedisFuture;
+import io.lettuce.core.ScriptOutputType;
+import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.connection.RedisClusterConnection;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class RedisConversationStateStoreTest {
 
     @Test
-    void advanceUserMaxShouldAtomicallyUpdateMaxAndUnread() {
+    void advanceUserMaxShouldAtomicallyUpdateMaxUnreadAndTtl() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate);
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 3600L);
 
         store.advanceUserMaxSeq("u1", "g:crew", 11L, 1);
 
         verify(redisTemplate).execute(any(), eq(List.of(
-                RedisKeys.userMaxSeq("u1", "g:crew"), RedisKeys.userUnread("u1", "g:crew"))),
-                eq("11"), eq("1"));
+                        RedisKeys.userMaxSeq("u1", "g:crew"), RedisKeys.userUnread("u1", "g:crew"))),
+                eq("11"), eq("1"), eq("3600"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void advanceUserMaxSeqBatchShouldExecuteClusterSafeBatchWithoutPipeline() throws Exception {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        RedisClusterConnection clusterConn = mock(RedisClusterConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        RedisFuture<Object> future = mock(RedisFuture.class);
+        when(future.get(anyLong(), any(TimeUnit.class))).thenReturn(11L);
+        when(clusterConn.getNativeConnection()).thenReturn(async);
+        when(async.evalsha(any(String.class), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class)))
+                .thenReturn(future);
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(clusterConn);
+        });
+
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 3600L);
+        store.advanceUserMaxSeqBatch(List.of(
+                new ConversationStateStore.UserMaxSeqAdvance("u1", "g:crew", 11L, 1),
+                new ConversationStateStore.UserMaxSeqAdvance("u2", "g:crew", 11L, 1)));
+
+        verify(clusterConn, never()).openPipeline();
+        verify(async, times(2)).evalsha(any(String.class), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void scalarWritesShouldApplyConfiguredTtlAndSkipWhenDisabled() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> valueOps = mock(ValueOperations.class);
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+
+        RedisConversationStateStore withTtl = new RedisConversationStateStore(redisTemplate, 604_800L);
+        withTtl.setConversationMaxSeq("g:crew", 42L);
+        withTtl.setUserMaxSeq("u1", "g:crew", 42L);
+        withTtl.setUserReadSeq("u1", "g:crew", 40L);
+        withTtl.setUnread("u1", "g:crew", 2);
+        withTtl.incrementUnread("u1", "g:crew");
+
+        verify(valueOps).set(RedisKeys.convMaxSeq("g:crew"), "42", Duration.ofSeconds(604_800L));
+        verify(valueOps).set(RedisKeys.userMaxSeq("u1", "g:crew"), "42", Duration.ofSeconds(604_800L));
+        verify(valueOps).set(RedisKeys.userReadSeq("u1", "g:crew"), "40", Duration.ofSeconds(604_800L));
+        verify(valueOps).set(RedisKeys.userUnread("u1", "g:crew"), "2", Duration.ofSeconds(604_800L));
+        verify(redisTemplate).expire(RedisKeys.userUnread("u1", "g:crew"), Duration.ofSeconds(604_800L));
+
+        RedisConversationStateStore noTtl = new RedisConversationStateStore(redisTemplate, 0L);
+        noTtl.setConversationMaxSeq("g:crew", 43L);
+        verify(valueOps).set(RedisKeys.convMaxSeq("g:crew"), "43");
     }
 
     @Test
@@ -37,7 +98,8 @@ class RedisConversationStateStoreTest {
                 RedisKeys.userReadSeq("u1", "g:crew"),
                 RedisKeys.userMaxSeq("u1", "g:crew"),
                 RedisKeys.userUnread("u1", "g:crew"));
-        when(redisTemplate.execute(any(), eq(keys), eq("9"), eq("4"), eq("8")))
+        when(redisTemplate.execute(any(), eq(keys), eq("9"), eq("4"), eq("8"),
+                eq(String.valueOf(RedisConversationStateStore.DEFAULT_TTL_SECONDS))))
                 .thenReturn(List.of(8L, 0L, 1L));
 
         ConversationStateStore.ReadState result = new RedisConversationStateStore(redisTemplate)
@@ -51,7 +113,8 @@ class RedisConversationStateStoreTest {
     @Test
     void advanceReadStateShouldReturnActualUnchangedCursor() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        when(redisTemplate.execute(any(), any(), eq("6"), eq("7"), eq("10")))
+        when(redisTemplate.execute(any(), any(), eq("6"), eq("7"), eq("10"),
+                eq(String.valueOf(RedisConversationStateStore.DEFAULT_TTL_SECONDS))))
                 .thenReturn(List.of(7L, 3L, 0L));
 
         ConversationStateStore.ReadState result = new RedisConversationStateStore(redisTemplate)
