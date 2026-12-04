@@ -22,7 +22,8 @@
 
 ## 3. 正确性与性能不变量
 
-- Redis 多 key Lua 必须使用同一 hash tag；跨 slot 批量只能 pipeline，不能 MGET/多 key DEL；
+- Redis 多 key Lua 必须使用同一 hash tag；跨 slot 批量必须通过 `RedisClusterSafeBatchExecutor`（Redis Cluster 走 Lettuce 异步命令、Standalone 走 pipeline，Lua 批执行默认 `EVALSHA` + `NOSCRIPT` 回退），禁止跨 slot 直接 `executePipelined` / `MGET` / 多 key `DEL`；
+- `uc:max` / `uc:read` / `uc:unread` / `conv:maxSeq` 热状态由 `cheeseim.state.conversation.ttl-seconds`（默认 7 天，`<=0` 关闭）控制 TTL，冷读回源 Mongo；
 - read/max/delivery 水位只允许单调推进，禁止 `$set`/read-modify-write 导致回退；
 - refresh token family 的 rotate/reuse/revoke 必须保持单 key 原子且只保存 token hash；
 - message/ingress inbox 必须保留 claim、稳定 ID/seq binding、complete/release 语义，不能退化成通用 SETNX；

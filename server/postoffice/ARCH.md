@@ -26,8 +26,10 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
-| `ConnectionManager` | `connection/ConnectionManager.java` | 6 张本地 `ConcurrentHashMap` 持连接态，connection/user 分片锁保护 pending 注册、认证提升、移除 |
-| `RedisOnlineRouteService` | `service/RedisOnlineRouteService.java` | 在线路由注册/刷新/踢下线（**Lua 原子脚本**，HASH + 双字段：route/heartbeat） |
+| `NettyTransportSupport` | `server/NettyTransportSupport.java` | 原生 Epoll（含 `SO_REUSEPORT`）/ KQueue / NIO 自动探测与 TCP/WS 共享 boss/worker EventLoopGroup |
+| `ConnectionManager` | `connection/ConnectionManager.java` | 本地 `ConcurrentHashMap` 持连接态；分片锁仅保护内存状态，远端 Redis 路由注销与租约释放移出锁外执行 |
+| `RedisOnlineRouteService` | `service/RedisOnlineRouteService.java` | 在线路由注册/刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
+| `NodeDeliveryPoller` | `delivery/NodeDeliveryPoller.java` | `CLAIM_BATCH` 控制优先队列批量领取 + 自适应退避（1–20ms）+ 独立控制线程与按 userId 分片多 worker 并发投递 |
 | `OnlineDispatcherImpl` | `api/OnlineDispatcherImpl.java:67` | Dubbo 投递入口，仅本地 dispatch |
 | `DeliveryWriteFinalizer` | `delivery/DeliveryWriteFinalizer.java` | 超出同步期限的 ChannelFuture 在有界业务线程池完成 dedup commit/abort |
 | `KickoffCommandServiceImpl` | `kickoff/KickoffCommandServiceImpl.java` | Dubbo 踢下线接口，按 `gatewayNode` 定向本地执行或节点队列转发 |
@@ -52,9 +54,9 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 - 路由是跨节点共享真相，读写都直连 Redis；不得接入业务 CacheStore 或本地 L1
 - `findByUser` 走 `HGETALL`，Java 侧合并 `route:` / `heartbeat:` 双字段，按 `deviceId` 排序
 - `gatewayNode` 经 `NodeIdentityProvider` 写入真实节点 ID；all-in-one 可使用进程内默认值，cluster 必须显式配置稳定 node-id（ASSESSMENT P0-1）
-- postman 按 `gatewayNode` 分组路由，通过 Redis 节点可靠队列投递到正确节点：生产者统一写
-  `NodeQueueMessage` envelope；消费者用 Lua 将 ready 原子领取到 processing HASH，并在 ZSET 记录 60 秒租约，
-  成功 ACK，失败原子重入队；同 node-id 的重启/替代实例每 5 秒回收过期 claim，超过 5 次进入 dead
+- 节点队列分两条同槽 LIST：`delivery:node:{tag}:control`（`KICKOFF` 优先控制队列）与 `delivery:node:{tag}`（普通聊天投递队列）；消费者用 `CLAIM_BATCH` 优先排空控制队列再批量领取普通队列（默认 64 条/批），在独立 `controlWorker` 与按 `userId` 分片的多 worker 中并发执行，成功 ACK，失败原子重入原队列，同 node-id 实例每 5 秒回收过期 claim，超过 5 次进入 dead
+- 网关传输默认参数：`SO_RCVBUF`/`SO_SNDBUF=0`（交由 OS 动态调优）、`SO_BACKLOG=16384`、WS 默认关闭 zlib 压缩且不含 `ChunkedWriteHandler`、`TcpEnvelopeEncoder`/`OutboundBackpressureHandler` `@Sharable` 单例复用、建连/握手后未认证 15s 自动断连、`write-timeout-ms=100`
+- 已认证且本地租约有效的心跳经 `HeartbeatMessageHandler.tryHandleFastPath` 在 Netty EventLoop 内直返 `pong`（零线程池切换与 RPC）；`LoginLeaseHeartbeatBuffer` 使用 Murmur3 哈希抖动将全量续租分散至半周期窗口
 - ready 最大 100,000 条、processing 最大 10,000 条、dead 最大 10,000 条，三者空闲 TTL 均为 24 小时。
   ready 满时生产者明确失败；重试/恢复遇 ready 满时保留 processing claim 并续租，不丢消息；dead 满时淘汰最老死信。
   因此永久下线节点的在途 key 最迟 24 小时释放，恢复同 node-id 后可继续处理

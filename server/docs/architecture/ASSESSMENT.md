@@ -2,7 +2,7 @@
 
 > 评估对象：`server/` 全模块（Java 17 + Spring Boot 3 + Dubbo 3 + Gradle + MongoDB + Redis + Kafka）
 > 事实基准：2026-12 源码全量审查与清理后的当前实现；**不含真实百万连接集群压测证据**。
-> 维护原则：与代码冲突时以代码为准；各模块具体契约以对应 `server/*/ARCH.md` 为准，缺陷修复追踪以 `docs/review-remediation-plan-2026-09-30.md` 为准。
+> 维护原则：与代码冲突时以代码为准；各模块具体契约以对应 `server/*/ARCH.md` 为准，缺陷修复追踪以 `docs/review-remediation-plan-2026-09-30.md` 为准，百万级重设计方案与验收标准见 [MILLION_SCALE_REDESIGN.md](MILLION_SCALE_REDESIGN.md)。
 
 ---
 
@@ -10,14 +10,13 @@
 
 CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `postmaster` / `postman` / `authcenter` / `business` / `api-server` + `infra-*` / `storage-*`），核心功能闭环已跑通（assertion 登录、refresh family、一次性 ticket、TCP/WS 统一 Protobuf、分段会话 seq 分配、块状历史存储、普通群异步写扩散 / 超级群读扩散、多端登录 lease、已读/撤回/送达控制流、五厂商推送适配与 OCI/Helm 基线）。
 
-**但当前实现尚不满足百万级并发连接与对应吞吐目标**，主要受限于以下硬瓶颈（而非模块骨架本身）：
+**综合现状（M1M-01 ~ M1M-06 代码级落地后）**：百万级架构第一、二批关键代码瓶颈（Redis Cluster 跨槽批量与 `EVALSHA`、Mongo E11000 死循环与 BulkWrite、群扇出批量水位、登录态权限 N+1、Netty 原生 Epoll/KQueue 与共享 EventLoop、OS 动态缓冲、WS 默认去压缩、连接锁外远端清理、心跳 EventLoop 快路径、Murmur3 抖动续租、Kafka 按主题独立分区与非事务/批提交开关、`IngressEventListener` 全批透传、`CLAIM_BATCH` 控制优先队列与用户分片多 worker 并发投递、`postman` 直读 Redis 路由、`delivery:pending` 终态瘦身、`uc:*` TTL 与控制事件空扫退避）**均已在代码与确定性单元测试层落地**（详情与逐项证据见 [MILLION_SCALE_REDESIGN.md](MILLION_SCALE_REDESIGN.md)）。
 
-1. **投递吞吐硬上限极低**：`NodeDeliveryPoller` 单线程、非批量、空轮询 sleep 100ms，且每次投递同步执行 Redis Lua + `writeFuture.await(1000ms)` + Kafka 事务发布 `DELIVERY_OUTCOME`，单 `postoffice` 节点理论上限仅 ~60–140 msg/s；叠加 `KafkaQueueAdapter.send` 单条本地事务、非批量 consumer `AckMode.RECORD + syncCommits=true` 与全 topic 固定 12 分区，集群级投递吞吐瓶颈在 ~1,000–2,400 msg/s。
-2. **Redis Cluster 实际不可用**：`RedisOnlineRouteService.refreshBatch`、`RedisLoginLeaseStore.renewBatch`、`RedisIngressMessageInboxStore`、`RedisCacheStore` 批操作在跨 slot key 上调用 `executePipelined`，在 Lettuce Cluster 模式下直接抛 `UnsupportedOperationException`。
-3. **网关连接内存与线程模型未按 C100K+/1M 调优**：硬编码 JDK `NioEventLoopGroup`（无 Epoll/`SO_REUSEPORT`）、显式 `SO_RCVBUF`/`SO_SNDBUF=64KB` 关闭 Linux 动态调优（1M 连接约 128–256GB 内核缓冲）、每 WS 连接挂 `WebSocketServerCompressionHandler`（zlib 原生堆外内存爆炸）、`SO_BACKLOG=1024`、无认证前短超时、TCP/WS 连接生命周期在 64 分片锁内同步做多次 Redis RTT 阻塞 EventLoop、`connectionCleanupExecutor` 仅 2 线程扛不住断线风暴。
-4. **心跳与刷新风暴**：默认 60s 的 `ConnectionSessionGuard` 在 1M 连接下产生 ~16,667 次/s 同步 Dubbo RPC 到 `authcenter`，并阻塞 16 个单线程 `BusinessMessageExecutor` 分片；`LoginLeaseHeartbeatBuffer` 每 60s 无抖动全量快照续租，批刷传输完整 Lua 源码而非 `EVALSHA`。
-5. **Redis 内存膨胀不可控**：`idem:message-send` / `idem:ingress-message` 7 天 TTL、`delivery:pending` 投递成功后仍保留 24 小时完整 `OfflinePushEvent` JSON、`uc:max/read/unread` 无 TTL，在万级 msg/s 下会膨胀至 TB 级内存。
-6. **控制事件与持久层写放大**：`CHAT_DELIVERY` 每次单聊送达落 180 天 Mongo `conversation_control_event`（6 次串行 Mongo 操作）；`ControlEventDeliveryScheduler` 每秒轮询 64 分片 × 2 状态（128 次/s Mongo 查询）；`ReadSeqPersistenceWriter` / `DeliverySeqPersistenceWriter` 尚未改用 Mongo `BulkOperations`，且 `updateReadSeq` 重复/回退水位触发 E11000 死循环重试；登录拉会话存在 N+1 群成员权限查询。
+**但尚未达到可宣称“真实百万级生产验收通过”的标准**，仍余以下二期演进与实测缺口：
+
+1. **投递面二期优化**：`NodeDeliveryPoller` 已从单线程单条 100ms 轮询升级为控制优先队列 + `CLAIM_BATCH`（64 条/批）+ 自适应退避（1–20ms）+ 用户分片多 worker 并发，但仍基于 Redis 节点队列 + `DELIVERY_OUTCOME` Kafka 回路；二期可演进为 `postman → postoffice` gRPC 双向流 / 持久 Netty 直连推送进一步砍掉中间跳数。
+2. **Redis 幂等长尾内存预算**：`delivery:pending` 终态已立即 `HDEL event` 并缩短为 10 分钟 TTL、`uc:*` 已补齐默认 7 天 TTL；`idem:message-send` / `idem:ingress-message` 仍有 7 天默认 TTL，集群高吞吐部署需结合 Mongo 唯一索引下调至 5–15 分钟。
+3. **Mongo 分片、边缘安全与真实多机压测**：真实 Mongo 分片键（`message_block` / `conversation` / `user_conversation_sync_point`）、`api-server` 本地 JWT 验签、真实 Redis Cluster + 10 节点 Linux Epoll 网关 1M 连接长压与 Chaos 演练尚未在分布式压测环境中实测。
 
 ---
 
@@ -45,26 +44,24 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 
 ## 三、百万级演进重构路线
 
-### 第一阶段：解除阻断性正确性与集群硬伤（上线前置）
+### 第一阶段：解除阻断性正确性与集群硬伤（代码级已落地 M1M-01 / M1M-02）
 
-1. **修通 Redis Cluster 批量路径**：将跨 slot `executePipelined` 改为按 slot 分组的 Lettuce async 批量 flush，热路径 Lua 统一 `EVALSHA`。
-2. **修复持久层写放大与死循环**：`updateReadSeq` 改纯 `_id` `$max` upsert 消除 E11000 重试循环；`ReadSeqPersistenceWriter` / `DeliverySeqPersistenceWriter` 改为多线程分桶 + Mongo `BulkOperations`；`GroupFanoutEventListener` 成员水位更新改为批量 pipeline；`ConversationPermissionServiceImpl` 批量/缓存用户群成员集合消除登录 N+1。
+1. **修通 Redis Cluster 批量路径（已完成）**：落地 `RedisClusterSafeBatchExecutor`，Cluster 下走 Lettuce 异步跨槽批发射与 `EVALSHA` + `NOSCRIPT` 按分片回退。
+2. **修复持久层写放大与死循环（已完成）**：`updateReadSeqBatch` 改纯 `_id` `$max` 批量 upsert 消除 E11000；`ReadSeqPersistenceWriter` / `DeliverySeqPersistenceWriter` 升级为多分桶 + Mongo `BulkOperations`；`GroupFanoutEventListener` 改调 `advanceUserMaxSeqBatch`；`ConversationPermissionServiceImpl.filterAccessible` 与 `ConversationSyncServiceImpl` 批量查 `findInGroups` 消除登录 N+1。
 3. **补齐 R07–R18 剩余一致性修复**（见修复验收账本）。
 
-### 第二阶段：重设计高吞吐投递面与网关连接层（冲击百万连接）
+### 第二阶段：重设计高吞吐投递面与网关连接层（代码级已落地 M1M-03 ~ M1M-06）
 
-4. **网关 C100K+/节点改造（`postoffice`）**：
-   - Linux 切换 Netty Native Epoll + `SO_REUSEPORT` + 共享 EventLoopGroup；移除显式 `SO_RCVBUF`/`SO_SNDBUF` 交由内核动态调优；`SO_BACKLOG` 提至 `16384+`；移除每连接 `WebSocketServerCompressionHandler` 与 `ChunkedWriteHandler`；无状态 handler 标 `@Sharable`；增加 5–10s 认证前超时并在 WS 握手前纳入准入计数。
-   - **快慢路径分离**：心跳纯内存处理留在 EventLoop（零 Dubbo RPC）；`ConnectionManager` 锁仅保护本地 Map，Redis 路由/租约 I/O 移出锁外并配合 generation fencing；以网关节点级心跳租约替代每连接 60s 全量续租风暴，并按时间轮抖动分批刷新；会话撤销改为推送广播 + 本地短缓存替代每分钟百万次 `isSessionValid` 轮询；清理线程池扩容并改为异步批注销。
-5. **重设计在线投递面（`postman` → `postoffice`）**：
-   - 用 **按 `gatewayNode` 直连异步 Push（gRPC 双向流 / 异步 Dubbo/Netty 通道）** 替代 `NodeDeliveryPoller` 单线程 Redis LIST 轮询与每条消息写 `DELIVERY_OUTCOME` Kafka 事务；立即返回 `{delivered | no_conn | unwritable}`，仅投递失败/离线时触发离线推送。
-   - `postman` 直读 Redis 在线路由，去掉 `postman → postoffice` 无谓 Dubbo 跳数；踢下线控制通道与普通聊天投递分离，避免优先级反转。
-6. **重设计 Kafka 吞吐模型（`infra-queue`）**：
-   - 移除 `KafkaQueueAdapter.send` 单条事务包装，改用幂等 producer（`enable.idempotence=true` + `acks=all` + `linger.ms` + 批量压缩）；业务端依赖 `serverMsgId` 幂等与下游去重。
-   - 消费端由 `AckMode.RECORD + syncCommits=true` 改为批量消费 + 批次提交；放开按 topic 独立分区数配置（如 `DELIVERY` 64–128 分区）；`QueueListenerBeanPostProcessor` 不再按单 key 拆散批量、隔离单条 poison pill。
-7. **压缩 Redis 内存占用与控制事件成本**：
-   - `idem:message-send` / `idem:ingress-message` Redis TTL 缩至 5–15 分钟，长尾幂等由 Mongo `message_id_mapping` 唯一索引兜底；在线投递成功后立即删除 `delivery:pending`（或直连 Push 彻底消除）；为 `uc:*` 热状态加 TTL + Mongo 回源。
-   - `CHAT_DELIVERY` 改为轻量在线推进 + 设备高水位写合并，不再为每条单聊消息落 180 天 `conversation_control_event`；控制通知改为 Kafka 事件驱动，取消每秒 128 次空轮询。
+4. **网关 C100K+/节点改造（已完成，见 M1M-03）**：
+   - `NettyTransportSupport` 自动选择 Linux Epoll（含 `SO_REUSEPORT`）/ KQueue / NIO 并共享 EventLoopGroup；`SO_RCVBUF`/`SO_SNDBUF` 默认 `0` 交由内核动态调优；`SO_BACKLOG=16384`；WS 默认关闭 zlib 压缩并移除 `ChunkedWriteHandler`；`@Sharable` 单例复用；认证前 15s 超时驱逐。
+   - **快慢路径分离**：心跳租约有效期内直返 EventLoop；`ConnectionManager` 断连远端 Redis I/O 移出分片锁；清理池扩容至 `max(4, cores)` + 50,000 队列；`LoginLeaseHeartbeatBuffer` Murmur3 抖动分散续租；`module-postoffice.yml` 周期复核调至 300s。
+5. **重设计在线投递面（一期已完成 M1M-05；二期直连流待演进）**：
+   - 一期落地：`KICKOFF` 独立控制优先队列 + `CLAIM_BATCH`（64 条/批）+ 自适应退避（1–20ms）+ 独立控制线程 & 用户分片多 worker 并发投递；`DirectRedisOnlineRouteReader` 让 `postman` 直读 Redis 路由消除 Dubbo 跳数；`delivery:pending` 终态立即 `HDEL event` 并缩短为 10min TTL。
+   - 二期演进：引入按 `gatewayNode` 的 gRPC 双向流 / 持久 Netty `GatewayPushTransport`，彻底省去 Redis 节点队列与 `DELIVERY_OUTCOME` Kafka 回路。
+6. **重设计 Kafka 吞吐模型（已完成，见 M1M-04）**：
+   - 支持 `KAFKA_TRANSACTIONAL_SEND=false` 非事务幂等直发与 `KAFKA_SINGLE_CONSUMER_ACK_MODE=BATCH` 批提交；`KafkaTopicProperties.topicPartitions` 支持按 topic 独立声明分区数且 `.DLT` 自动继承；`IngressEventListener` 启用 `@QueueListener(groupByKey=false)` 整批透传。
+7. **压缩 Redis 内存占用与控制事件成本（已完成主体，见 M1M-02 / M1M-05 / M1M-06）**：
+   - `uc:*` / `conv:maxSeq:*` 增加可配 7 天 TTL；`delivery:pending` 终态瘦身至 10min；`CHAT_DELIVERY` 改为确定性幂等 `eventId` + 7 天 TTL；`ControlEventDeliveryScheduler` 增加空扫指数退避；`ConversationSeqAllocator` 改抖动指数退避。剩余二期：`idem:*` 集群短 TTL 调优与控制通知事件化。
 
 ### 第三阶段：存储分片、边缘安全与实测验收
 
