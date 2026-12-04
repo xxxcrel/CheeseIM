@@ -120,6 +120,7 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         String stableEventId = "delivery:" + update.getRecipientUserId() + ":" + update.getDeviceId()
                 + ":" + update.getConversationId() + ":" + update.getDeliveredSeq();
         String deliveryId = stableEventId;
+        String persistedEventId = null;
         if (controlEventRepository != null && objectMapper != null) {
             try {
                 ConversationControlEvent event = new ConversationControlEvent();
@@ -130,7 +131,10 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
                 event.setPayload(objectMapper.writeValueAsString(body));
                 event.setExpiresAt(now + controlEventTtlMillis);
                 List<ConversationControlEvent> saved = controlEventRepository.appendPartitioned(event);
-                if (saved != null && !saved.isEmpty()) deliveryId = saved.get(0).getEventId();
+                if (saved != null && !saved.isEmpty()) {
+                    persistedEventId = saved.get(0).getEventId();
+                    deliveryId = persistedEventId;
+                }
             } catch (Exception ignored) {
                 // 实时路径仍尝试，客户端重复 ACK 会再次补写 outbox。
             }
@@ -140,7 +144,12 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             request.setUserId(conversation.getTargetId());
             request.setDeliveryId(deliveryId);
             request.setEnvelope(ServerEnvelope.of(CommandType.CHAT_DELIVERY, deliveryId, body));
-            try { notificationDispatcher.dispatch(request); } catch (RuntimeException ignored) { }
+            try {
+                boolean accepted = notificationDispatcher.dispatch(request);
+                if (accepted && persistedEventId != null && controlEventRepository != null) {
+                    controlEventRepository.markDeliveredDirectly(persistedEventId);
+                }
+            } catch (RuntimeException ignored) { }
         }
     }
 

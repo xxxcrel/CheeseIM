@@ -206,6 +206,22 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
         return mongoTemplate.updateFirst(query, update, ConversationControlEventDoc.class).getModifiedCount() == 1;
     }
 
+    @Override
+    public boolean markDeliveredDirectly(String eventId) {
+        if (isBlank(eventId)) {
+            return false;
+        }
+        Query query = Query.query(new Criteria().andOperator(
+                Criteria.where("_id").is(eventId),
+                Criteria.where("deliveryStateCode").is(ControlEventDeliveryStateEnum.PENDING.getCode())
+        ));
+        Update update = new Update()
+                .set("deliveryStateCode", ControlEventDeliveryStateEnum.DELIVERED.getCode())
+                .set("deliveredAt", Instant.now())
+                .inc("deliveryAttempt", 1);
+        return mongoTemplate.updateFirst(query, update, ConversationControlEventDoc.class).getModifiedCount() == 1;
+    }
+
     private long nextCursor(int shardId) {
         String cursorId = ConversationControlEventCursorDoc.shardCursorId(shardId);
         ConversationControlEventCursorDoc legacy = mongoTemplate.findById(

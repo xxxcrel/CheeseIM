@@ -52,4 +52,12 @@ public interface ConversationControlEventRepository {
      * 使用 claim 返回的 token 原子确认投递完成，过期领取者不得确认新的领取。
      */
     boolean markDelivered(String eventId, String claimToken);
+
+    /**
+     * 在线快路径全目标投递确认后将 PENDING 事件原子标记为 DELIVERED，避免补偿轮询重复投递。
+     * 仅作用于仍处于 PENDING 状态的事件，不覆盖已被调度器 CLAIMED 的租约。
+     */
+    default boolean markDeliveredDirectly(String eventId) {
+        return false;
+    }
 }

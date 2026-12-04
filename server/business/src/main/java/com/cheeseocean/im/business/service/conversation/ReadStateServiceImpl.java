@@ -175,25 +175,36 @@ public class ReadStateServiceImpl implements ReadStateService {
             return;
         }
         for (ConversationControlEvent event : events) {
-            dispatchReadPartition(event.getTargetUserIds(), event.getEventId(), body);
+            boolean allAccepted = dispatchReadPartition(event.getTargetUserIds(), event.getEventId(), body);
+            if (allAccepted && controlEventRepository != null) {
+                try {
+                    controlEventRepository.markDeliveredDirectly(event.getEventId());
+                } catch (RuntimeException ignored) {
+                    // 标记失败保留 PENDING，由补偿调度器去重收口。
+                }
+            }
         }
     }
 
-    private void dispatchReadPartition(List<String> targetUserIds, String deliveryId, Map<String, Object> body) {
+    private boolean dispatchReadPartition(List<String> targetUserIds, String deliveryId, Map<String, Object> body) {
         ServerEnvelope envelope = ServerEnvelope.of(CommandType.CHAT_READ, deliveryId, body);
+        boolean allAccepted = true;
+        boolean hasTarget = false;
         for (String userId : targetUserIds) {
             if (!isBlank(userId)) {
+                hasTarget = true;
                 ControlNotificationReq request = new ControlNotificationReq();
                 request.setUserId(userId);
                 request.setEnvelope(envelope);
                 request.setDeliveryId(deliveryId);
                 try {
-                    controlNotificationDispatcher.dispatch(request);
+                    allAccepted &= controlNotificationDispatcher.dispatch(request);
                 } catch (RuntimeException ignored) {
-                    // 控制通知失败由离线 read snapshot 收敛，不能回滚已提交的单调 readSeq。
+                    allAccepted = false;
                 }
             }
         }
+        return hasTarget && allAccepted;
     }
 
     private List<ConversationControlEvent> appendControlEvents(ReadSeqUpdate update, Map<String, Object> body) {
