@@ -59,11 +59,15 @@ public class KafkaQueueAdapter implements QueueAdapter {
     public void send(String topic, String key, byte[] message) {
         long started = ImMetrics.startTimer();
         try {
-            // RPC、调度任务和普通 consumer 均没有 Kafka 事务；单条发送也须自行提交后才返回受理成功。
-            kafkaTemplate.executeInTransaction(operations -> {
-                awaitBrokerAck(operations.send(topic, key, message), "message");
-                return null;
-            });
+            if (queueProperties.getKafka().isTransactionalSend()) {
+                // 默认开启事务以兼容强原子批语义；高吞吐场景可配置关闭走幂等直发。
+                kafkaTemplate.executeInTransaction(operations -> {
+                    awaitBrokerAck(operations.send(topic, key, message), "message");
+                    return null;
+                });
+            } else {
+                awaitBrokerAck(kafkaTemplate.send(topic, key, message), "message");
+            }
             ImMetrics.queuePublish("kafka", topic, true, started);
         } catch (RuntimeException exception) {
             ImMetrics.queuePublish("kafka", topic, false, started);
@@ -78,20 +82,30 @@ public class KafkaQueueAdapter implements QueueAdapter {
         }
         long started = ImMetrics.startTimer();
         try {
-            kafkaTemplate.executeInTransaction(operations -> {
-                List<CompletableFuture<SendResult<String, byte[]>>> sends = messages.stream()
-                        .filter(java.util.Objects::nonNull)
-                        .map(message -> operations.send(topic, message.key(), message.payload()))
-                        .toList();
-                for (CompletableFuture<SendResult<String, byte[]>> send : sends) {
-                    awaitBrokerAck(send, "message batch");
-                }
-                return null;
-            });
+            if (queueProperties.getKafka().isTransactionalSend()) {
+                kafkaTemplate.executeInTransaction(operations -> {
+                    publishAllAndAwait(operations, topic, messages);
+                    return null;
+                });
+            } else {
+                publishAllAndAwait(kafkaTemplate, topic, messages);
+            }
             ImMetrics.queuePublish("kafka", topic, true, started);
         } catch (RuntimeException exception) {
             ImMetrics.queuePublish("kafka", topic, false, started);
             throw exception;
+        }
+    }
+
+    private void publishAllAndAwait(org.springframework.kafka.core.KafkaOperations<String, byte[]> operations,
+                                    String topic,
+                                    List<KeyedMessage<byte[]>> messages) {
+        List<CompletableFuture<SendResult<String, byte[]>>> sends = messages.stream()
+                .filter(java.util.Objects::nonNull)
+                .map(message -> operations.send(topic, message.key(), message.payload()))
+                .toList();
+        for (CompletableFuture<SendResult<String, byte[]>> send : sends) {
+            awaitBrokerAck(send, "message batch");
         }
     }
 
@@ -213,8 +227,12 @@ public class KafkaQueueAdapter implements QueueAdapter {
     }
 
     void configureReliableAcknowledgment(ContainerProperties containerProperties) {
-        // 业务 handler 正常返回后才同步提交该记录；异常路径不会推进 offset。
-        containerProperties.setAckMode(ContainerProperties.AckMode.RECORD);
+        // 默认 RECORD 逐条同步提交；高吞吐场景可配置为 BATCH 按 poll 批次提交以降低 broker commit 频次。
+        ContainerProperties.AckMode ackMode = "BATCH".equalsIgnoreCase(
+                queueProperties.getKafka().getSingleConsumerAckMode())
+                ? ContainerProperties.AckMode.BATCH
+                : ContainerProperties.AckMode.RECORD;
+        containerProperties.setAckMode(ackMode);
         containerProperties.setSyncCommits(true);
     }
 

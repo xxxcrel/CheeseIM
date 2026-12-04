@@ -67,7 +67,8 @@ public class KafkaTopicConfiguration {
                     691_200L);
             if (properties.getPartitions() <= 0 || properties.getReplicationFactor() <= 0
                     || properties.getMinInSyncReplicas() <= 0
-                    || properties.getMinInSyncReplicas() > properties.getReplicationFactor()) {
+                    || properties.getMinInSyncReplicas() > properties.getReplicationFactor()
+                    || properties.getTopicPartitions().values().stream().anyMatch(p -> p == null || p <= 0)) {
                 throw new IllegalStateException("Kafka topic 分区、副本或 minISR 配置无效");
             }
             long minimumFanoutRetentionSeconds =
@@ -90,7 +91,8 @@ public class KafkaTopicConfiguration {
                 admin.describeTopics(names).allTopicNames().get();
         for (String name : names) {
             var description = descriptions.get(name);
-            if (description == null || description.partitions().size() != properties.getPartitions()
+            int expectedPartitions = properties.partitionsFor(name);
+            if (description == null || description.partitions().size() != expectedPartitions
                     || description.partitions().stream().anyMatch(partition ->
                     partition.replicas().size() != properties.getReplicationFactor())) {
                 throw new IllegalStateException("Kafka topic 分区或副本不符合契约: " + name);
@@ -117,7 +119,7 @@ public class KafkaTopicConfiguration {
 
     private NewTopic topic(String name, KafkaTopicProperties properties) {
         return TopicBuilder.name(name)
-                .partitions(properties.getPartitions())
+                .partitions(properties.partitionsFor(name))
                 .replicas(properties.getReplicationFactor())
                 .config(TopicConfig.RETENTION_MS_CONFIG, Long.toString(properties.getRetentionMs()))
                 .config(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG,

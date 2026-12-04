@@ -104,6 +104,17 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
                 settings.batchIntervalMillis(),
                 elementType,
                 messages -> {
+                    if (messages == null || messages.isEmpty()) {
+                        return;
+                    }
+                    if (!listener.groupByKey()) {
+                        List<Object> payloads = new ArrayList<>(messages.size());
+                        for (KeyedMessage<?> message : messages) {
+                            payloads.add(message.payload());
+                        }
+                        ReflectionUtils.invokeMethod(method, bean, payloads);
+                        return;
+                    }
                     Map<String, List<Object>> grouped = new LinkedHashMap<>();
                     for (KeyedMessage<?> message : messages) {
                         grouped.computeIfAbsent(message.key(), ignored -> new java.util.ArrayList<>())

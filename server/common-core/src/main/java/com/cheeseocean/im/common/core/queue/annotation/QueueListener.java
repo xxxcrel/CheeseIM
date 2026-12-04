@@ -22,4 +22,10 @@ public @interface QueueListener {
     int batchSize() default 100;
 
     long batchIntervalMs() default 500;
+
+    /**
+     * 批量消费时是否按消息 key 拆分成多组分别回调监听器；默认 true 兼容单 key 批次语义。
+     * 内部已支持按规范会话分组合并的监听器（如 IngressEventListener）应设为 false，避免把整批拆碎。
+     */
+    boolean groupByKey() default true;
 }
