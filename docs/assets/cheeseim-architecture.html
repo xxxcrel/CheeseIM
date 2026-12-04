@@ -3,33 +3,51 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CheeseIM 架构图预览</title>
+  <title>CheeseIM Architecture</title>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; padding: 32px 20px; background: #f1f5f9; color: #0f172a; font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    main { max-width: 1040px; margin: auto; }
-    h1 { margin: 0 0 8px; font-size: 24px; }
-    p { margin: 0 0 20px; color: #475569; }
-    .diagram { overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 16px; background: white; }
-    img { display: block; width: 100%; min-width: 720px; }
-    a { color: #1d4ed8; }
-    code { font-size: 0.9em; }
-    .notes { margin-top: 24px; }
-    @media (max-width: 600px) { body { padding: 16px 12px; } h1 { font-size: 20px; } }
+    body { margin: 0; padding: 28px 20px; background: #f1f5f9; color: #0f172a; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; }
+    main { max-width: 1240px; margin: auto; }
+    header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+    h1 { margin: 0; font-size: 22px; }
+    input[name="lang"] { display: none; }
+    .tabs { display: inline-flex; gap: 6px; padding: 4px; background: #e2e8f0; border-radius: 10px; }
+    .tabs label { padding: 6px 14px; border-radius: 7px; cursor: pointer; font-size: 13.5px; font-weight: 600; color: #334155; user-select: none; }
+    #lang-zh:checked ~ header .tabs label[for="lang-zh"],
+    #lang-en:checked ~ header .tabs label[for="lang-en"] { background: #ffffff; color: #0f172a; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1); }
+    .diagram { display: none; overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 16px; background: #ffffff; }
+    #lang-zh:checked ~ .diagram-zh,
+    #lang-en:checked ~ .diagram-en { display: block; }
+    img { display: block; width: 100%; min-width: 860px; }
+    nav { margin-top: 14px; font-size: 14px; color: #64748b; }
+    a { color: #1d4ed8; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    @media (max-width: 600px) { body { padding: 16px 12px; } h1 { font-size: 19px; } }
   </style>
 </head>
 <body>
   <main>
-    <h1>CheeseIM 服务总览</h1>
-    <p>实线：传输 / RPC；虚线：异步队列。图示为逻辑服务视图，单 JVM 联调与独立服务部署共用这些角色。</p>
-    <div class="diagram">
-      <img src="cheeseim-architecture.svg" alt="CheeseIM HTTP 控制面、消息主干、定向在线投递、异步历史与外部推送架构图">
+    <input type="radio" name="lang" id="lang-zh" checked>
+    <input type="radio" name="lang" id="lang-en">
+    <header>
+      <h1>CheeseIM Architecture</h1>
+      <div class="tabs" role="tablist" aria-label="Language">
+        <label for="lang-zh" role="tab">中文</label>
+        <label for="lang-en" role="tab">English</label>
+      </div>
+    </header>
+    <div class="diagram diagram-zh">
+      <img src="cheeseim-architecture.svg" alt="CheeseIM 系统架构图">
     </div>
-    <div class="notes">
-      <p><a href="cheeseim-architecture.svg">打开 SVG 原图</a> · <a href="../../README.md">中文 README</a> · <a href="../../README.en.md">English README</a></p>
-      <p>SVG 是唯一图源，本页直接引用它，无需导出步骤、联网字体或脚本。窄屏可横向滚动。README 内另有可展开的消息时序图，用于说明入队 ACK、异步历史和在线投递的不同完成时点。</p>
-      <p>为避免主图变成完整调用网，辅助鉴权 / 权限 RPC、投递结果、控制事件补偿的全部连线没有展开；详细边界见 <a href="../../server/docs/architecture/ASSESSMENT.md">架构评估</a> 与 <a href="../PROTOCOL.md">协议说明</a>。</p>
+    <div class="diagram diagram-en">
+      <img src="cheeseim-architecture.en.svg" alt="CheeseIM System Architecture">
     </div>
+    <nav>
+      <a href="cheeseim-architecture.svg">cheeseim-architecture.svg</a> ·
+      <a href="cheeseim-architecture.en.svg">cheeseim-architecture.en.svg</a> ·
+      <a href="../../README.md">README.md</a> ·
+      <a href="../../README.en.md">README.en.md</a>
+    </nav>
   </main>
 </body>
 </html>
