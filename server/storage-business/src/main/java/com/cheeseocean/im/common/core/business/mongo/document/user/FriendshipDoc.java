@@ -12,7 +12,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
  */
 @Document("friendships")
 @CompoundIndexes({
-        @CompoundIndex(name = "uk_friendship_pair", def = "{'ownerUserId': 1, 'friendUserId': 1}", unique = true)
+        @CompoundIndex(name = "uk_friendship_pair", def = "{'ownerUserId': 1, 'friendUserId': 1}", unique = true),
+        @CompoundIndex(name = "idx_friendship_owner_pinned_created", def = "{'ownerUserId': 1, 'isPinned': -1, 'createdAt': -1}")
 })
 @Data
 public class FriendshipDoc {

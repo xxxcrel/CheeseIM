@@ -7,7 +7,8 @@
 
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
-| `DeliveryEventListener` | `listener/DeliveryEventListener.java` | 消费 `TopicNames.DELIVERY`，优先通过 `DirectRedisOnlineRouteReader` 直读 Redis 路由（无 Redis 回退 Dubbo），做在线投递与离线补偿 |
+| `DeliveryEventListener` | `listener/DeliveryEventListener.java` | 消费 `TopicNames.DELIVERY`，优先通过 `DirectRedisOnlineRouteReader` 直读 Redis 路由（无 Redis 回退 Dubbo），开启直连推流时优先经 `NettyGatewayPushTransport` 直推目标网关，不可达/非确定失败回退节点队列与强结果补偿 |
+| `NettyGatewayPushTransport` | `push/NettyGatewayPushTransport.java` | 按 `gatewayNode` 维护持久多路复用 Netty TCP 连接、端点 TTL 缓存与节点断路器；读取 `gateway:push:node:{nodeId}` |
 | `DirectRedisOnlineRouteReader` | `route/DirectRedisOnlineRouteReader.java` | 只读 `online:user:v2:{userId}` Redis HASH，消除 `postman → postoffice` 查路由 Dubbo 跳数 |
 | `NodeDeliveryOutcomeListener` | `listener/NodeDeliveryOutcomeListener.java` | 幂等聚合各 postoffice 节点真实投递终态 |
 | `RedisNodeDeliveryPendingStore` | `state/RedisNodeDeliveryPendingStore.java` | 保存用户级 attempt、冻结节点和超时索引；转 `DELIVERED`/`PUBLISHED` 终态时立即 `HDEL event` 并缩短为默认 600s 短 TTL |

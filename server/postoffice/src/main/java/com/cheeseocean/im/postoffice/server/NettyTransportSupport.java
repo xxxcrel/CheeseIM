@@ -1,8 +1,10 @@
 package com.cheeseocean.im.postoffice.server;
 
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.ServerChannel;
 import io.netty.channel.epoll.Epoll;
@@ -15,6 +17,8 @@ import io.netty.channel.kqueue.KQueueServerSocketChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.util.concurrent.DefaultThreadFactory;
+import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.SingleThreadEventExecutor;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
@@ -54,6 +58,27 @@ public class NettyTransportSupport {
         this.workerThreads = Math.max(1, Math.max(
                 properties.getTcp().getActualWorkerThreads(),
                 properties.getWebsocket().getActualWorkerThreads()));
+        ImMetrics.registerNettyMemoryGauges(
+                () -> PooledByteBufAllocator.DEFAULT.metric().usedDirectMemory(),
+                () -> PooledByteBufAllocator.DEFAULT.metric().usedHeapMemory());
+        ImMetrics.registerEventLoopGauges(
+                mode.name().toLowerCase(),
+                () -> workerThreads,
+                this::pendingWorkerTasks);
+    }
+
+    public int pendingWorkerTasks() {
+        EventLoopGroup group = workerGroup;
+        if (group == null) {
+            return 0;
+        }
+        int total = 0;
+        for (EventExecutor executor : group) {
+            if (executor instanceof SingleThreadEventExecutor single) {
+                total += Math.max(0, single.pendingTasks());
+            }
+        }
+        return total;
     }
 
     public TransportMode transportMode() {
