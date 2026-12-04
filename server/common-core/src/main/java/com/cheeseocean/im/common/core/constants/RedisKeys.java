@@ -151,6 +151,14 @@ public final class RedisKeys {
         return "delivery:node:{" + hashTag("node", nodeId) + "}";
     }
 
+    /**
+     * 节点控制命令优先队列（如 KICKOFF），与主投递队列共享 hash tag 同槽，
+     * 防止海量聊天投递积压阻塞踢线与安全会话撤销。
+     */
+    public static String deliveryNodeControlQueue(String nodeId) {
+        return deliveryNodeQueue(nodeId) + ":control";
+    }
+
     /** 节点队列处理中列表，供 ACK、失败重试和进程重启恢复。 */
     public static String deliveryNodeProcessingQueue(String nodeId) {
         return deliveryNodeQueue(nodeId) + ":processing";

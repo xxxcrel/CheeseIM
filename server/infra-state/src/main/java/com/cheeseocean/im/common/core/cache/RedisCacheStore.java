@@ -1,14 +1,12 @@
 package com.cheeseocean.im.common.core.cache;
 
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.RedisOperations;
-import org.springframework.data.redis.core.SessionCallback;
 
 import java.time.Duration;
-import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -59,20 +57,13 @@ public class RedisCacheStore implements CacheStore {
         }
         List<String> logicalKeys = List.copyOf(keys);
         List<String> redisKeys = logicalKeys.stream().map(fullKey).toList();
-        List<Object> values = redisTemplate.executePipelined(new SessionCallback<>() {
-            @Override
-            @SuppressWarnings({"rawtypes", "unchecked"})
-            public Object execute(RedisOperations operations) {
-                redisKeys.forEach(key -> operations.opsForValue().get(key));
-                return null;
-            }
-        });
+        List<String> values = RedisClusterSafeBatchExecutor.executeGets(redisTemplate, redisKeys);
         if (values == null || values.isEmpty()) {
             return Map.of();
         }
         Map<String, T> result = new LinkedHashMap<>();
-        for (int index = 0; index < logicalKeys.size(); index++) {
-            String json = stringValue(values.get(index));
+        for (int index = 0; index < logicalKeys.size() && index < values.size(); index++) {
+            String json = values.get(index);
             if (json != null) {
                 String logicalKey = logicalKeys.get(index);
                 result.put(logicalKey, deserialize(fullKey.apply(logicalKey), json, valueType));
@@ -99,15 +90,7 @@ public class RedisCacheStore implements CacheStore {
         if (serialized.isEmpty()) {
             return;
         }
-        redisTemplate.executePipelined(new SessionCallback<>() {
-            @Override
-            @SuppressWarnings({"rawtypes", "unchecked"})
-            public Object execute(RedisOperations operations) {
-                serialized.forEach((key, json) ->
-                        operations.opsForValue().set(key, json, ttl));
-                return null;
-            }
-        });
+        RedisClusterSafeBatchExecutor.executeSets(redisTemplate, serialized, ttl);
     }
 
     void evict(String key) {
@@ -119,14 +102,7 @@ public class RedisCacheStore implements CacheStore {
             return;
         }
         List<String> redisKeys = keys.stream().map(fullKey).toList();
-        redisTemplate.executePipelined(new SessionCallback<>() {
-            @Override
-            @SuppressWarnings({"rawtypes", "unchecked"})
-            public Object execute(RedisOperations operations) {
-                redisKeys.forEach(operations::delete);
-                return null;
-            }
-        });
+        RedisClusterSafeBatchExecutor.executeDeletes(redisTemplate, redisKeys);
     }
 
     private String serialize(String key, Object value) {
@@ -143,15 +119,5 @@ public class RedisCacheStore implements CacheStore {
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("缓存反序列化失败，key=" + key, exception);
         }
-    }
-
-    private String stringValue(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof byte[] bytes) {
-            return new String(bytes, StandardCharsets.UTF_8);
-        }
-        return String.valueOf(value);
     }
 }

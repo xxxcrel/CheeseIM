@@ -48,6 +48,47 @@ public final class NodeQueueRedisScripts {
             return payload
             """, String.class);
 
+    /**
+     * 批量原子领取：优先排空控制队列 KEYS[1]（如 KICKOFF），再领取普通投递队列 KEYS[2]，
+     * 一次最多领取 ARGV[5] 条并受 processing 上限 ARGV[3] 约束。
+     *
+     * <p>返回扁平列表 {@code [claimId1, payload1, claimId2, payload2, ...]}。</p>
+     */
+    @SuppressWarnings("rawtypes")
+    public static final DefaultRedisScript<java.util.List> CLAIM_BATCH = new DefaultRedisScript<>("""
+            local maxProc = tonumber(ARGV[3])
+            local currentProc = redis.call('HLEN', KEYS[3])
+            if currentProc >= maxProc then
+                return {}
+            end
+            local maxBatch = tonumber(ARGV[5]) or 1
+            local budget = math.min(maxBatch, maxProc - currentProc)
+            local leaseUntil = tonumber(ARGV[2])
+            local ttlSeconds = tonumber(ARGV[4])
+            local claimed = {}
+            local idx = 0
+            while idx < budget do
+                local payload = redis.call('RPOP', KEYS[1])
+                if not payload then
+                    payload = redis.call('RPOP', KEYS[2])
+                end
+                if not payload then
+                    break
+                end
+                idx = idx + 1
+                local claimId = ARGV[1] .. ':' .. idx
+                redis.call('HSET', KEYS[3], claimId, payload)
+                redis.call('ZADD', KEYS[4], leaseUntil, claimId)
+                claimed[#claimed + 1] = claimId
+                claimed[#claimed + 1] = payload
+            end
+            if idx > 0 then
+                redis.call('EXPIRE', KEYS[3], ttlSeconds)
+                redis.call('EXPIRE', KEYS[4], ttlSeconds)
+            end
+            return claimed
+            """, java.util.List.class);
+
     /** ACK 当前 claim。 */
     public static final DefaultRedisScript<Long> ACK = new DefaultRedisScript<>("""
             local removed = redis.call('HDEL', KEYS[1], ARGV[1])

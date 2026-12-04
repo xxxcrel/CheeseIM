@@ -130,6 +130,28 @@ public final class ImMetrics {
         count("cheeseim.api.rate_limit", "result", result);
     }
 
+    /**
+     * 记录网关活跃连接/在线用户水位。state 仅允许固定低基数值（如 total/online_users）。
+     */
+    public static void gatewayConnections(String state, long count) {
+        setGauge("gateway:conn:" + state, "cheeseim.gateway.connections", Math.max(0L, count), "state", state);
+    }
+
+    /**
+     * 记录网关关键高并发事件（如 heartbeat_fastpath/auth_timeout/cleanup_overflow/business_queue_full）。
+     */
+    public static void gatewayEvent(String event) {
+        count("cheeseim.gateway.event", "event", event);
+    }
+
+    /**
+     * 记录节点投递 poller 单次批量拉取条数，用于观察批量收敛与背压。
+     */
+    public static void nodeDeliveryBatch(int size) {
+        count("cheeseim.node.delivery.batch", "bucket", size <= 1 ? "single" : "multi");
+        count("cheeseim.node.delivery.messages", Math.max(0, size));
+    }
+
     private static String result(boolean success) {
         return success ? "success" : "failure";
     }

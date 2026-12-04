@@ -1,0 +1,499 @@
+package com.cheeseocean.im.infra.state.redis;
+
+import io.lettuce.core.RedisFuture;
+import io.lettuce.core.RedisNoScriptException;
+import io.lettuce.core.ScriptOutputType;
+import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
+import org.springframework.data.redis.connection.RedisClusterConnection;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.connection.ReturnType;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * Redis Cluster 安全的批量执行器。
+ *
+ * <p>为什么需要单独封装：
+ * <ol>
+ *   <li>Spring Data Redis 的 {@code executePipelined} 在 Lettuce {@link RedisClusterConnection} 上会直接抛出
+ *       {@link UnsupportedOperationException}，跨 slot 批量心跳、lease 续期、缓存与 ingress inbox 在集群模式下会直接失效。</li>
+ *   <li>热点路径原本通过 {@code EVAL} 重复传输完整 Lua 源码，浪费带宽并增加 Redis 解析开销；
+ *       统一改为 {@code EVALSHA} 并在遇到 {@code NOSCRIPT} 时按节点/连接精确回退加载执行。</li>
+ *   <li>在 Standalone / Sentinel 模式下仍使用原生 pipeline，保持单 RTT 性能并兼容既有连接实现。</li>
+ * </ol>
+ */
+public final class RedisClusterSafeBatchExecutor {
+
+    private static final Duration DEFAULT_BATCH_TIMEOUT = Duration.ofSeconds(10);
+
+    private RedisClusterSafeBatchExecutor() {
+    }
+
+    /**
+     * 单次 Lua 脚本调用参数，所有 {@code keys} 必须落在同一 Redis Cluster hash slot 内。
+     */
+    public record LuaInvocation(List<String> keys, List<String> args) {
+        public LuaInvocation {
+            keys = keys == null ? List.of() : List.copyOf(keys);
+            args = args == null ? List.of() : List.copyOf(args);
+        }
+    }
+
+    /**
+     * 批量读取字符串值，返回结果与入参 {@code keys} 一一对应（缺失 key 位置为 {@code null}）。
+     */
+    public static List<String> executeGets(StringRedisTemplate redisTemplate, List<String> keys) {
+        Objects.requireNonNull(redisTemplate, "redisTemplate");
+        if (keys == null || keys.isEmpty()) {
+            return List.of();
+        }
+        List<String> result = redisTemplate.execute((RedisCallback<List<String>>) connection -> {
+            if (connection instanceof RedisClusterConnection clusterConnection) {
+                return executeClusterGets(clusterConnection, keys);
+            }
+            return executeStandaloneGets(connection, keys);
+        });
+        return result == null ? Collections.nCopies(keys.size(), null) : result;
+    }
+
+    /**
+     * 批量写入字符串键值；当 {@code ttl} 大于 0 时附带毫秒级 TTL，否则写入永久 key。
+     */
+    public static void executeSets(StringRedisTemplate redisTemplate,
+                                   Map<String, String> entries,
+                                   Duration ttl) {
+        Objects.requireNonNull(redisTemplate, "redisTemplate");
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        long ttlMillis = (ttl != null && !ttl.isZero() && !ttl.isNegative()) ? ttl.toMillis() : 0L;
+        redisTemplate.execute((RedisCallback<Void>) connection -> {
+            if (connection instanceof RedisClusterConnection clusterConnection) {
+                executeClusterSets(clusterConnection, entries, ttlMillis);
+            } else {
+                executeStandaloneSets(connection, entries, ttlMillis);
+            }
+            return null;
+        });
+    }
+
+    /**
+     * 按单 key 语义批量删除，避免 Redis Cluster 跨 slot {@code DEL} 触发 {@code CROSSSLOT}。
+     */
+    public static void executeDeletes(StringRedisTemplate redisTemplate, List<String> keys) {
+        Objects.requireNonNull(redisTemplate, "redisTemplate");
+        if (keys == null || keys.isEmpty()) {
+            return;
+        }
+        redisTemplate.execute((RedisCallback<Void>) connection -> {
+            if (connection instanceof RedisClusterConnection clusterConnection) {
+                executeClusterDeletes(clusterConnection, keys);
+            } else {
+                executeStandaloneDeletes(connection, keys);
+            }
+            return null;
+        });
+    }
+
+    /**
+     * 批量执行同一段 Lua 脚本，优先走 {@code EVALSHA}，遇到 {@code NOSCRIPT} 自动加载并重试。
+     */
+    public static List<Object> executeLuaBatch(StringRedisTemplate redisTemplate,
+                                               DefaultRedisScript<?> script,
+                                               ReturnType returnType,
+                                               List<LuaInvocation> invocations) {
+        Objects.requireNonNull(redisTemplate, "redisTemplate");
+        Objects.requireNonNull(script, "script");
+        Objects.requireNonNull(returnType, "returnType");
+        if (invocations == null || invocations.isEmpty()) {
+            return List.of();
+        }
+        List<Object> results = redisTemplate.execute((RedisCallback<List<Object>>) connection -> {
+            if (connection instanceof RedisClusterConnection clusterConnection) {
+                return executeClusterLuaBatch(clusterConnection, script, returnType, invocations);
+            }
+            return executeStandaloneLuaBatch(connection, script, returnType, invocations);
+        });
+        return results == null ? List.of() : results;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> executeClusterGets(RedisClusterConnection connection, List<String> keys) {
+        Object nativeConnection = connection.getNativeConnection();
+        if (nativeConnection instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
+            RedisClusterAsyncCommands<byte[], byte[]> async =
+                    (RedisClusterAsyncCommands<byte[], byte[]>) rawAsync;
+            List<RedisFuture<byte[]>> futures = new ArrayList<>(keys.size());
+            for (String key : keys) {
+                futures.add(async.get(utf8(key)));
+            }
+            long deadlineNanos = System.nanoTime() + DEFAULT_BATCH_TIMEOUT.toNanos();
+            List<String> values = new ArrayList<>(keys.size());
+            for (RedisFuture<byte[]> future : futures) {
+                try {
+                    values.add(decodeUtf8(awaitFuture(future, deadlineNanos)));
+                } catch (ExecutionException exception) {
+                    throw new IllegalStateException("Redis Cluster 批量 GET 失败", exception.getCause());
+                }
+            }
+            return values;
+        }
+        List<String> values = new ArrayList<>(keys.size());
+        for (String key : keys) {
+            values.add(decodeUtf8(connection.stringCommands().get(utf8(key))));
+        }
+        return values;
+    }
+
+    private static List<String> executeStandaloneGets(RedisConnection connection, List<String> keys) {
+        if (keys.size() == 1) {
+            return Collections.singletonList(decodeUtf8(connection.stringCommands().get(utf8(keys.get(0)))));
+        }
+        List<Object> raw = runStandalonePipeline(connection, () -> {
+            for (String key : keys) {
+                connection.stringCommands().get(utf8(key));
+            }
+        });
+        List<String> values = new ArrayList<>(keys.size());
+        for (Object item : raw) {
+            values.add(decodeUtf8(item));
+        }
+        return values;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void executeClusterSets(RedisClusterConnection connection,
+                                           Map<String, String> entries,
+                                           long ttlMillis) {
+        Object nativeConnection = connection.getNativeConnection();
+        if (nativeConnection instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
+            RedisClusterAsyncCommands<byte[], byte[]> async =
+                    (RedisClusterAsyncCommands<byte[], byte[]>) rawAsync;
+            List<RedisFuture<String>> futures = new ArrayList<>(entries.size());
+            for (Map.Entry<String, String> entry : entries.entrySet()) {
+                byte[] keyBytes = utf8(entry.getKey());
+                byte[] valueBytes = utf8(entry.getValue());
+                if (ttlMillis > 0L) {
+                    futures.add(async.psetex(keyBytes, ttlMillis, valueBytes));
+                } else {
+                    futures.add(async.set(keyBytes, valueBytes));
+                }
+            }
+            long deadlineNanos = System.nanoTime() + DEFAULT_BATCH_TIMEOUT.toNanos();
+            for (RedisFuture<String> future : futures) {
+                try {
+                    awaitFuture(future, deadlineNanos);
+                } catch (ExecutionException exception) {
+                    throw new IllegalStateException("Redis Cluster 批量 SET 失败", exception.getCause());
+                }
+            }
+            return;
+        }
+        for (Map.Entry<String, String> entry : entries.entrySet()) {
+            byte[] keyBytes = utf8(entry.getKey());
+            byte[] valueBytes = utf8(entry.getValue());
+            if (ttlMillis > 0L) {
+                connection.stringCommands().pSetEx(keyBytes, ttlMillis, valueBytes);
+            } else {
+                connection.stringCommands().set(keyBytes, valueBytes);
+            }
+        }
+    }
+
+    private static void executeStandaloneSets(RedisConnection connection,
+                                              Map<String, String> entries,
+                                              long ttlMillis) {
+        if (entries.size() == 1) {
+            Map.Entry<String, String> single = entries.entrySet().iterator().next();
+            if (ttlMillis > 0L) {
+                connection.stringCommands().pSetEx(utf8(single.getKey()), ttlMillis, utf8(single.getValue()));
+            } else {
+                connection.stringCommands().set(utf8(single.getKey()), utf8(single.getValue()));
+            }
+            return;
+        }
+        runStandalonePipeline(connection, () -> {
+            for (Map.Entry<String, String> entry : entries.entrySet()) {
+                if (ttlMillis > 0L) {
+                    connection.stringCommands().pSetEx(utf8(entry.getKey()), ttlMillis, utf8(entry.getValue()));
+                } else {
+                    connection.stringCommands().set(utf8(entry.getKey()), utf8(entry.getValue()));
+                }
+            }
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void executeClusterDeletes(RedisClusterConnection connection, List<String> keys) {
+        Object nativeConnection = connection.getNativeConnection();
+        if (nativeConnection instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
+            RedisClusterAsyncCommands<byte[], byte[]> async =
+                    (RedisClusterAsyncCommands<byte[], byte[]>) rawAsync;
+            List<RedisFuture<Long>> futures = new ArrayList<>(keys.size());
+            for (String key : keys) {
+                futures.add(async.del(utf8(key)));
+            }
+            long deadlineNanos = System.nanoTime() + DEFAULT_BATCH_TIMEOUT.toNanos();
+            for (RedisFuture<Long> future : futures) {
+                try {
+                    awaitFuture(future, deadlineNanos);
+                } catch (ExecutionException exception) {
+                    throw new IllegalStateException("Redis Cluster 批量 DEL 失败", exception.getCause());
+                }
+            }
+            return;
+        }
+        for (String key : keys) {
+            connection.keyCommands().del(utf8(key));
+        }
+    }
+
+    private static void executeStandaloneDeletes(RedisConnection connection, List<String> keys) {
+        if (keys.size() == 1) {
+            connection.keyCommands().del(utf8(keys.get(0)));
+            return;
+        }
+        runStandalonePipeline(connection, () -> {
+            for (String key : keys) {
+                connection.keyCommands().del(utf8(key));
+            }
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> executeClusterLuaBatch(RedisClusterConnection connection,
+                                                       DefaultRedisScript<?> script,
+                                                       ReturnType returnType,
+                                                       List<LuaInvocation> invocations) {
+        String sha1 = script.getSha1();
+        String scriptText = script.getScriptAsString();
+        byte[] scriptBytes = utf8(scriptText);
+        Object nativeConnection = connection.getNativeConnection();
+        if (nativeConnection instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
+            RedisClusterAsyncCommands<byte[], byte[]> async =
+                    (RedisClusterAsyncCommands<byte[], byte[]>) rawAsync;
+            ScriptOutputType outputType = toScriptOutputType(returnType);
+            List<RedisFuture<Object>> futures = new ArrayList<>(invocations.size());
+            for (LuaInvocation invocation : invocations) {
+                futures.add(async.evalsha(sha1, outputType,
+                        toByteArrays(invocation.keys()), toByteArrays(invocation.args())));
+            }
+            List<Object> results = new ArrayList<>(Collections.nCopies(invocations.size(), null));
+            List<Integer> noScriptIndices = new ArrayList<>();
+            long deadlineNanos = System.nanoTime() + DEFAULT_BATCH_TIMEOUT.toNanos();
+            for (int index = 0; index < futures.size(); index++) {
+                try {
+                    results.set(index, awaitFuture(futures.get(index), deadlineNanos));
+                } catch (ExecutionException exception) {
+                    if (isNoScript(exception.getCause())) {
+                        noScriptIndices.add(index);
+                    } else {
+                        throw new IllegalStateException("Redis Cluster 批量 EVALSHA 失败", exception.getCause());
+                    }
+                }
+            }
+            if (!noScriptIndices.isEmpty()) {
+                List<RedisFuture<Object>> retryFutures = new ArrayList<>(noScriptIndices.size());
+                for (int index : noScriptIndices) {
+                    LuaInvocation invocation = invocations.get(index);
+                    retryFutures.add(async.eval(scriptText, outputType,
+                            toByteArrays(invocation.keys()), toByteArrays(invocation.args())));
+                }
+                long retryDeadlineNanos = System.nanoTime() + DEFAULT_BATCH_TIMEOUT.toNanos();
+                for (int i = 0; i < noScriptIndices.size(); i++) {
+                    try {
+                        results.set(noScriptIndices.get(i), awaitFuture(retryFutures.get(i), retryDeadlineNanos));
+                    } catch (ExecutionException exception) {
+                        throw new IllegalStateException("Redis Cluster NOSCRIPT 回退执行失败", exception.getCause());
+                    }
+                }
+            }
+            return results;
+        }
+        List<Object> results = new ArrayList<>(invocations.size());
+        for (LuaInvocation invocation : invocations) {
+            results.add(evalSingleWithFallback(connection, sha1, scriptBytes, returnType, invocation));
+        }
+        return results;
+    }
+
+    private static List<Object> executeStandaloneLuaBatch(RedisConnection connection,
+                                                          DefaultRedisScript<?> script,
+                                                          ReturnType returnType,
+                                                          List<LuaInvocation> invocations) {
+        String sha1 = script.getSha1();
+        byte[] scriptBytes = utf8(script.getScriptAsString());
+        if (invocations.size() == 1) {
+            return Collections.singletonList(
+                    evalSingleWithFallback(connection, sha1, scriptBytes, returnType, invocations.get(0)));
+        }
+        try {
+            List<Object> results = runStandaloneEvalShaPipeline(connection, sha1, returnType, invocations);
+            if (containsNoScriptResult(results)) {
+                connection.scriptingCommands().scriptLoad(scriptBytes);
+                results = runStandaloneEvalShaPipeline(connection, sha1, returnType, invocations);
+            }
+            validatePipelineResults(results);
+            return results;
+        } catch (RuntimeException exception) {
+            if (!isNoScript(exception)) {
+                throw exception;
+            }
+            connection.scriptingCommands().scriptLoad(scriptBytes);
+            List<Object> results = runStandaloneEvalShaPipeline(connection, sha1, returnType, invocations);
+            validatePipelineResults(results);
+            return results;
+        }
+    }
+
+    private static List<Object> runStandaloneEvalShaPipeline(RedisConnection connection,
+                                                             String sha1,
+                                                             ReturnType returnType,
+                                                             List<LuaInvocation> invocations) {
+        return runStandalonePipeline(connection, () -> {
+            for (LuaInvocation invocation : invocations) {
+                connection.scriptingCommands().evalSha(
+                        sha1,
+                        returnType,
+                        invocation.keys().size(),
+                        toCombinedByteArrays(invocation));
+            }
+        });
+    }
+
+    private static Object evalSingleWithFallback(RedisConnection connection,
+                                                 String sha1,
+                                                 byte[] scriptBytes,
+                                                 ReturnType returnType,
+                                                 LuaInvocation invocation) {
+        byte[][] keysAndArgs = toCombinedByteArrays(invocation);
+        try {
+            return connection.scriptingCommands().evalSha(sha1, returnType, invocation.keys().size(), keysAndArgs);
+        } catch (RuntimeException exception) {
+            if (!isNoScript(exception)) {
+                throw exception;
+            }
+            return connection.scriptingCommands().eval(scriptBytes, returnType, invocation.keys().size(), keysAndArgs);
+        }
+    }
+
+    private static List<Object> runStandalonePipeline(RedisConnection connection, Runnable enqueueCommands) {
+        connection.openPipeline();
+        boolean closed = false;
+        try {
+            enqueueCommands.run();
+            List<Object> results = connection.closePipeline();
+            closed = true;
+            return results == null ? List.of() : results;
+        } finally {
+            if (!closed && connection.isPipelined()) {
+                try {
+                    connection.closePipeline();
+                } catch (RuntimeException ignored) {
+                    // 清理异常不覆盖主异常
+                }
+            }
+        }
+    }
+
+    private static boolean containsNoScriptResult(List<Object> results) {
+        for (Object item : results) {
+            if (item instanceof Throwable throwable && isNoScript(throwable)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void validatePipelineResults(List<Object> results) {
+        for (Object item : results) {
+            if (item instanceof Throwable throwable) {
+                throw new IllegalStateException("Redis pipeline Lua 执行失败", throwable);
+            }
+        }
+    }
+
+    private static <T> T awaitFuture(RedisFuture<T> future, long deadlineNanos) throws ExecutionException {
+        long remainingNanos = Math.max(1L, deadlineNanos - System.nanoTime());
+        try {
+            return future.get(remainingNanos, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("等待 Redis Cluster 批量执行被中断", exception);
+        } catch (TimeoutException exception) {
+            throw new IllegalStateException("等待 Redis Cluster 批量执行超时", exception);
+        }
+    }
+
+    private static boolean isNoScript(Throwable throwable) {
+        Throwable cursor = throwable;
+        while (cursor != null) {
+            if (cursor instanceof RedisNoScriptException) {
+                return true;
+            }
+            String message = cursor.getMessage();
+            if (message != null && message.contains("NOSCRIPT")) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
+    private static ScriptOutputType toScriptOutputType(ReturnType returnType) {
+        return switch (returnType) {
+            case BOOLEAN -> ScriptOutputType.BOOLEAN;
+            case INTEGER -> ScriptOutputType.INTEGER;
+            case MULTI -> ScriptOutputType.MULTI;
+            case STATUS -> ScriptOutputType.STATUS;
+            case VALUE -> ScriptOutputType.VALUE;
+        };
+    }
+
+    private static byte[][] toByteArrays(List<String> values) {
+        byte[][] encoded = new byte[values.size()][];
+        for (int index = 0; index < values.size(); index++) {
+            encoded[index] = utf8(values.get(index));
+        }
+        return encoded;
+    }
+
+    private static byte[][] toCombinedByteArrays(LuaInvocation invocation) {
+        int keyCount = invocation.keys().size();
+        int argCount = invocation.args().size();
+        byte[][] combined = new byte[keyCount + argCount][];
+        for (int i = 0; i < keyCount; i++) {
+            combined[i] = utf8(invocation.keys().get(i));
+        }
+        for (int i = 0; i < argCount; i++) {
+            combined[keyCount + i] = utf8(invocation.args().get(i));
+        }
+        return combined;
+    }
+
+    private static byte[] utf8(String value) {
+        return value == null ? new byte[0] : value.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String decodeUtf8(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof byte[] bytes) {
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+        return String.valueOf(value);
+    }
+}

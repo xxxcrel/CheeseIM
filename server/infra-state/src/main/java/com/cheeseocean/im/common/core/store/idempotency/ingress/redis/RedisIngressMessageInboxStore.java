@@ -2,8 +2,9 @@ package com.cheeseocean.im.common.core.store.idempotency.ingress.redis;
 
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxProperties;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
-import org.springframework.data.redis.core.RedisOperations;
-import org.springframework.data.redis.core.SessionCallback;
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor.LuaInvocation;
+import org.springframework.data.redis.connection.ReturnType;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
@@ -51,23 +52,17 @@ public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
         if (requests == null || requests.isEmpty()) {
             return List.of();
         }
-        List<Object> raw = redisTemplate.executePipelined(new SessionCallback<>() {
-            @Override
-            @SuppressWarnings({"rawtypes", "unchecked"})
-            public Object execute(RedisOperations operations) {
-                for (ClaimRequest request : requests) {
-                    operations.execute(
-                            CLAIM_SCRIPT,
-                            Collections.singletonList(request.key()),
-                            request.payloadFingerprint(),
-                            ownerToken,
-                            Long.toString(nowMillis),
-                            Long.toString(nowMillis + leaseMillis),
-                            Long.toString(ttlSeconds));
-                }
-                return null;
-            }
-        });
+        List<LuaInvocation> invocations = new ArrayList<>(requests.size());
+        String nowArg = Long.toString(nowMillis);
+        String leaseUntilArg = Long.toString(nowMillis + leaseMillis);
+        String ttlArg = Long.toString(ttlSeconds);
+        for (ClaimRequest request : requests) {
+            invocations.add(new LuaInvocation(
+                    Collections.singletonList(request.key()),
+                    List.of(request.payloadFingerprint(), ownerToken, nowArg, leaseUntilArg, ttlArg)));
+        }
+        List<Object> raw = RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, CLAIM_SCRIPT, ReturnType.MULTI, invocations);
         requireResultCount(raw, requests.size(), "claim");
         List<Claim> claims = new ArrayList<>(requests.size());
         for (int index = 0; index < requests.size(); index++) {
@@ -90,21 +85,15 @@ public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
         if (bindings == null || bindings.isEmpty()) {
             return Map.of();
         }
-        List<Object> raw = redisTemplate.executePipelined(new SessionCallback<>() {
-            @Override
-            @SuppressWarnings({"rawtypes", "unchecked"})
-            public Object execute(RedisOperations operations) {
-                for (SequenceBinding binding : bindings) {
-                    operations.execute(
-                            BIND_SEQ_SCRIPT,
-                            Collections.singletonList(binding.key()),
-                            ownerToken,
-                            Long.toString(binding.proposedSeq()),
-                            Long.toString(ttlSeconds));
-                }
-                return null;
-            }
-        });
+        List<LuaInvocation> invocations = new ArrayList<>(bindings.size());
+        String ttlArg = Long.toString(ttlSeconds);
+        for (SequenceBinding binding : bindings) {
+            invocations.add(new LuaInvocation(
+                    Collections.singletonList(binding.key()),
+                    List.of(ownerToken, Long.toString(binding.proposedSeq()), ttlArg)));
+        }
+        List<Object> raw = RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, BIND_SEQ_SCRIPT, ReturnType.INTEGER, invocations);
         requireResultCount(raw, bindings.size(), "bind seq");
         Map<String, Long> result = new LinkedHashMap<>();
         for (int index = 0; index < bindings.size(); index++) {
@@ -135,20 +124,15 @@ public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
         if (keys == null || keys.isEmpty()) {
             return;
         }
-        List<Object> raw = redisTemplate.executePipelined(new SessionCallback<>() {
-            @Override
-            @SuppressWarnings({"rawtypes", "unchecked"})
-            public Object execute(RedisOperations operations) {
-                for (String key : keys) {
-                    operations.execute(
-                            script,
-                            Collections.singletonList(key),
-                            ownerToken,
-                            Long.toString(ttlSeconds));
-                }
-                return null;
-            }
-        });
+        List<LuaInvocation> invocations = new ArrayList<>(keys.size());
+        String ttlArg = Long.toString(ttlSeconds);
+        for (String key : keys) {
+            invocations.add(new LuaInvocation(
+                    Collections.singletonList(key),
+                    List.of(ownerToken, ttlArg)));
+        }
+        List<Object> raw = RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, script, ReturnType.INTEGER, invocations);
         requireResultCount(raw, keys.size(), operation);
         if (requireSuccess && raw.stream().mapToLong(RedisIngressMessageInboxStore::number).anyMatch(value -> value != 1L)) {
             throw new IllegalStateException("Ingress inbox lost active lease while completing batch");
