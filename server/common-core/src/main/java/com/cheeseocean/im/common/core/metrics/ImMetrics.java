@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /**
  * CheeseIM 主链路指标统一入口。
@@ -145,11 +146,69 @@ public final class ImMetrics {
     }
 
     /**
-     * 记录节点投递 poller 单次批量拉取条数，用于观察批量收敛与背压。
+     * 节点投递 poller 单次批量拉取统计。
      */
     public static void nodeDeliveryBatch(int size) {
         count("cheeseim.node.delivery.batch", "bucket", size <= 1 ? "single" : "multi");
         count("cheeseim.node.delivery.messages", Math.max(0, size));
+    }
+
+    /**
+     * 网关直连推流结果与耗时。result 仅允许 delivered/no_conn/unwritable/fallback/rejected/failed。
+     */
+    public static void directPush(String result, long startedAtNanos) {
+        count("cheeseim.gateway.direct_push", "result", result);
+        time("cheeseim.gateway.direct_push.latency", System.nanoTime() - startedAtNanos, "result", result);
+    }
+
+    /**
+     * api-server 鉴权路径统计。mode 仅允许 local_hit/local_rejected/dubbo_fallback。
+     */
+    public static void apiAuth(String mode) {
+        count("cheeseim.api.auth", "mode", mode);
+    }
+
+    /**
+     * 绑定 Netty PooledByteBufAllocator 堆外与堆内内存水位。
+     */
+    public static void registerNettyMemoryGauges(Supplier<Number> usedDirectBytes, Supplier<Number> usedHeapBytes) {
+        Gauge.builder("cheeseim.netty.memory.used.bytes", usedDirectBytes, s -> s.get().doubleValue())
+                .tags("area", "direct")
+                .register(Metrics.globalRegistry);
+        Gauge.builder("cheeseim.netty.memory.used.bytes", usedHeapBytes, s -> s.get().doubleValue())
+                .tags("area", "heap")
+                .register(Metrics.globalRegistry);
+    }
+
+    /**
+     * 绑定网关分片业务执行器队列深度与容量水位。
+     */
+    public static void registerBusinessExecutorGauges(Supplier<Number> totalQueued,
+                                                      Supplier<Number> maxShardQueued,
+                                                      Supplier<Number> totalCapacity) {
+        Gauge.builder("cheeseim.gateway.business_executor.queue", totalQueued, s -> s.get().doubleValue())
+                .tags("stat", "total")
+                .register(Metrics.globalRegistry);
+        Gauge.builder("cheeseim.gateway.business_executor.queue", maxShardQueued, s -> s.get().doubleValue())
+                .tags("stat", "max_shard")
+                .register(Metrics.globalRegistry);
+        Gauge.builder("cheeseim.gateway.business_executor.queue", totalCapacity, s -> s.get().doubleValue())
+                .tags("stat", "capacity")
+                .register(Metrics.globalRegistry);
+    }
+
+    /**
+     * 绑定 Netty EventLoop 待执行任务数与线程数水位。
+     */
+    public static void registerEventLoopGauges(String transportMode,
+                                               Supplier<Number> workerThreads,
+                                               Supplier<Number> pendingTasks) {
+        Gauge.builder("cheeseim.gateway.eventloop.workers", workerThreads, s -> s.get().doubleValue())
+                .tags("transport", transportMode)
+                .register(Metrics.globalRegistry);
+        Gauge.builder("cheeseim.gateway.eventloop.pending_tasks", pendingTasks, s -> s.get().doubleValue())
+                .tags("transport", transportMode)
+                .register(Metrics.globalRegistry);
     }
 
     private static String result(boolean success) {

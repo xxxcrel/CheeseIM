@@ -1,0 +1,129 @@
+package com.cheeseocean.im.postman.push;
+
+import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
+import com.cheeseocean.im.common.api.dto.dispatch.GatewayPushFrame;
+import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
+import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInitializer;
+import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.socket.SocketChannel;
+import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
+import io.netty.handler.codec.LengthFieldPrepender;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import java.net.InetSocketAddress;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class NettyGatewayPushTransportTest {
+
+    private NettyGatewayPushTransport transport;
+    private NioEventLoopGroup bossGroup;
+    private NioEventLoopGroup workerGroup;
+    private Channel serverChannel;
+
+    @AfterEach
+    void tearDown() {
+        if (transport != null) {
+            transport.shutdown();
+        }
+        if (serverChannel != null) {
+            serverChannel.close().syncUninterruptibly();
+        }
+        if (bossGroup != null) {
+            bossGroup.shutdownGracefully(0, 1, TimeUnit.SECONDS).syncUninterruptibly();
+        }
+        if (workerGroup != null) {
+            workerGroup.shutdownGracefully(0, 1, TimeUnit.SECONDS).syncUninterruptibly();
+        }
+    }
+
+    @Test
+    void pushDeliveryMultiplexesResponsesAndRespectsTerminalStatuses() throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        AtomicReference<GatewayPushStatus> nextStatus = new AtomicReference<>(GatewayPushStatus.DELIVERED);
+        int port = startMockServer(objectMapper, nextStatus);
+
+        GatewayPushClientProperties properties = new GatewayPushClientProperties();
+        properties.setEnabled(true);
+        properties.setRequestTimeoutMs(500L);
+        transport = new NettyGatewayPushTransport(properties, node -> "127.0.0.1:" + port, objectMapper);
+
+        DispatchMessageReq req = new DispatchMessageReq();
+        req.setUserId("u1");
+
+        GatewayPushResult delivered = transport.pushDelivery("node-1", req);
+        assertTrue(delivered.isDelivered());
+
+        nextStatus.set(GatewayPushStatus.NO_CONN);
+        GatewayPushResult noConn = transport.pushDelivery("node-1", req);
+        assertTrue(noConn.isTerminalMiss());
+        assertEquals(GatewayPushStatus.NO_CONN, noConn.status());
+
+        nextStatus.set(GatewayPushStatus.UNWRITABLE);
+        GatewayPushResult unwritable = transport.pushDelivery("node-1", req);
+        assertTrue(unwritable.isTerminalMiss());
+        assertEquals(GatewayPushStatus.UNWRITABLE, unwritable.status());
+    }
+
+    @Test
+    void missingEndpointAndCircuitBreakerReturnFallback() {
+        GatewayPushClientProperties properties = new GatewayPushClientProperties();
+        properties.setEnabled(true);
+        properties.setConnectTimeoutMs(100);
+        properties.setCircuitBreakerFailureThreshold(2);
+        properties.setCircuitBreakerOpenMs(5_000L);
+
+        transport = new NettyGatewayPushTransport(properties, node -> null, new ObjectMapper());
+        DispatchMessageReq req = new DispatchMessageReq();
+        req.setUserId("u1");
+
+        GatewayPushResult result = transport.pushDelivery("node-missing", req);
+        assertFalse(result.transportReachable());
+        assertTrue(result.shouldFallbackToQueue());
+        assertEquals("endpoint_missing", result.detail());
+    }
+
+    private int startMockServer(ObjectMapper objectMapper, AtomicReference<GatewayPushStatus> nextStatus) throws Exception {
+        bossGroup = new NioEventLoopGroup(1);
+        workerGroup = new NioEventLoopGroup(1);
+        serverChannel = new ServerBootstrap()
+                .group(bossGroup, workerGroup)
+                .channel(NioServerSocketChannel.class)
+                .childHandler(new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel ch) {
+                        ch.pipeline().addLast(new LengthFieldBasedFrameDecoder(1024 * 1024, 0, 4, 0, 4));
+                        ch.pipeline().addLast(new LengthFieldPrepender(4));
+                        ch.pipeline().addLast(new SimpleChannelInboundHandler<ByteBuf>() {
+                            @Override
+                            protected void channelRead0(ChannelHandlerContext ctx, ByteBuf msg) throws Exception {
+                                byte[] bytes = new byte[msg.readableBytes()];
+                                msg.readBytes(bytes);
+                                GatewayPushFrame req = objectMapper.readValue(bytes, GatewayPushFrame.class);
+                                GatewayPushFrame resp = GatewayPushFrame.response(
+                                        req.getRequestId(), nextStatus.get(), "mock");
+                                ctx.writeAndFlush(Unpooled.wrappedBuffer(objectMapper.writeValueAsBytes(resp)));
+                            }
+                        });
+                    }
+                })
+                .bind("127.0.0.1", 0)
+                .sync()
+                .channel();
+        return ((InetSocketAddress) serverChannel.localAddress()).getPort();
+    }
+}

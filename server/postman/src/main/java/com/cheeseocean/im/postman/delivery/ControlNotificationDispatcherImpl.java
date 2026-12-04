@@ -10,6 +10,8 @@ import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.api.rpc.NodeDeliveryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
+import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
@@ -37,17 +39,28 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
 
     private final NodeDeliveryService nodeDeliveryService;
     private final DirectRedisOnlineRouteReader directRedisOnlineRouteReader;
+    private final GatewayPushTransport gatewayPushTransport;
 
     @Autowired
     public ControlNotificationDispatcherImpl(ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
-                                             ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider) {
+                                             ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
+                                             ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider) {
         this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
         this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
+        this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
+    }
+
+    ControlNotificationDispatcherImpl(ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
+                                      ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider) {
+        this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
+        this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
+        this.gatewayPushTransport = null;
     }
 
     ControlNotificationDispatcherImpl(ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider) {
         this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
         this.directRedisOnlineRouteReader = null;
+        this.gatewayPushTransport = null;
     }
 
     @Override
@@ -68,11 +81,23 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
         boolean accepted = false;
         for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
             DispatchMessageReq dispatchRequest = buildDispatchRequest(request, entry.getValue());
-            if (!entry.getKey().isEmpty() && nodeDeliveryService != null) {
-                accepted |= nodeDeliveryService.deliver(entry.getKey(), dispatchRequest);
-            } else {
-                accepted |= hasSuccessfulDispatch(onlineDispatcher.dispatchMessage(dispatchRequest));
+            if (!entry.getKey().isEmpty()) {
+                if (gatewayPushTransport != null && gatewayPushTransport.isAvailable()) {
+                    GatewayPushResult pushResult = gatewayPushTransport.pushDelivery(entry.getKey(), dispatchRequest);
+                    if (pushResult != null && pushResult.isDelivered()) {
+                        accepted = true;
+                        continue;
+                    }
+                    if (pushResult != null && pushResult.isTerminalMiss()) {
+                        continue;
+                    }
+                }
+                if (nodeDeliveryService != null) {
+                    accepted |= nodeDeliveryService.deliver(entry.getKey(), dispatchRequest);
+                    continue;
+                }
             }
+            accepted |= hasSuccessfulDispatch(onlineDispatcher.dispatchMessage(dispatchRequest));
         }
         return accepted;
     }
