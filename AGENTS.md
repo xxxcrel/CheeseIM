@@ -44,12 +44,12 @@ Client ──TCP/WS──> postoffice ──> postbox ──ingress──> postm
 ## 3. 全局硬约束（不分语言）
 
 1. **不要新增魔法值**：持久化、wire、跨进程或业务状态枚举需含稳定 `code`/`desc`/`fromCode`；仅用于 HTTP 展示或节点本地生命周期、且从不按 code 序列化的枚举可只含 `desc`，但必须在类注释说明边界。
-2. **中文注释优先**：公共类/接口/公共方法/枚举/重要字段必须中文注释，优先解释「为什么这样设计」。
+2. **中文注释优先**：公共类/接口/公共方法/枚举/重要字段使用中文注释，仅写简明的设计表述（职责、约束、边界、并发/幂等语义）。
 3. **领域与持久化分离**：领域对象（domain）不得依赖 Mongo `Document` / Spring Data MongoDB 反向：领域对象不得 import `org.springframework.data.*`。
 4. **构造器注入**，禁止字段注入（`@Autowired` 字段注入）。
 5. **不要把 HTTP Request/Response 下沉**：HTTP DTO 只允许存在于 `api-server` Controller 层，下层 Service 返回领域对象或基础结果。
 6. **不要降级到 JSON 命令体**：TCP/WS 协议以 `message_protocol.proto` 为准；两者当前均使用 typed Protobuf envelope，WS 使用 Binary Frame。节点内部 Redis 队列 JSON 不属于客户端命令协议。
-7. **不要写无意义注释**、不要重复样板注释、不要用注释替代 commit message。
+7. **禁止 AI 式解释文字**：文档（README、HTML、架构图）与代码注释只陈述架构与设计本身，禁止自我解释、免责声明、读图教学、样板重复注释或用注释替代 commit message。
 8. **不要尝试单测里硬连真实 Mongo/Redis**：用嵌入式或 mock，CI 不可依赖外部中间件。
 9. **会话 seq 只走 `ConversationSeqAllocator`**（Lua + Mongo `$inc`）：禁止用普通 `INCRBY` 或新增第二条分配路径，见 `server/AGENTS.md`。
 10. **不要新增 `mongodb://localhost` 等单机配置到默认 profile**：默认 profile 是 `all-in-one`，生产 profile 待落地。新中间件地址优先走环境变量。

@@ -14,7 +14,8 @@
 | `sdks/go/AGENTS.md` | Go SDK 开发约束与协议对齐规范 |
 | `apps/CheeseBox/AGENTS.md` | CheeseBox TUI 开发约束 |
 | `docs/INDEX.md` | 本文件，全仓文档地图 |
-| `docs/assets/cheeseim-architecture.svg` | README 服务总览唯一自包含图源（`cheeseim-architecture.html` 为离线预览页） |
+| `docs/assets/cheeseim-architecture.svg` | README 服务总览中文自包含矢量图源（`cheeseim-architecture.html` 为双语离线预览页） |
+| `docs/assets/cheeseim-architecture.en.svg` | README 服务总览英文自包含矢量图源，与中文版同步维护 |
 
 ## 二、架构评估、协议与修复账本
 

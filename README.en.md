@@ -13,7 +13,7 @@ Java 17 Distributed Messaging Server · Go Client SDK · CheeseBox TUI
 [![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
-[简体中文](README.md) · [Architecture & Invariants](#architecture--invariants) · [Million-Scale Design](#million-scale-evolution-design) · [Quick Start](#quick-start) · [Capabilities & Scope](#capabilities--verification-boundaries) · [Modules](#modules--repository-layout) · [Docs](#development--documentation)
+[简体中文](README.md) · [Architecture & Invariants](#architecture--invariants) · [High-Concurrency Design](#high-concurrency-hot-path-design) · [Quick Start](#quick-start) · [Capabilities](#capabilities) · [Modules](#modules--repository-layout) · [Docs](#development--documentation)
 
 </div>
 
@@ -28,8 +28,6 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
                                                                        ├─ HISTORY ──> Mongo 100-msg block storage
                                                                        └─ GROUP_FANOUT ──> keyset paginated fanout
 ```
-
-> **Project Status**: Core messaging flows, the million-scale architectural redesign (`M1M-01 ~ M1M-06`), and 4 Gradle architecture boundary gates are implemented and verified by deterministic unit tests and local E2E runs. Real multi-node 1M-connection load testing and distributed chaos drills have not yet been executed; see [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) and the [Remediation Plan](docs/review-remediation-plan-2026-09-30.md) for explicit verification boundaries.
 
 ---
 
@@ -48,21 +46,19 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
 
 ### Service Overview
 
-![CheeseIM Service Overview: HTTP control plane, async messaging backbone, targeted online delivery, and shared infrastructure](docs/assets/cheeseim-architecture.svg)
-
-> **How to read this diagram**: Solid lines indicate synchronous transport / RPC, dashed lines indicate async queues, and gray nodes denote shared storage or external push vendors. This is a logical service view rather than a mandatory per-process deployment layout.
+![CheeseIM Service Overview](docs/assets/cheeseim-architecture.en.svg)
 
 1. **Control Plane**: Clients authenticate, request one-time WS tickets, manage social relationships, and run incremental sync via `api-server`. Auth lives in `authcenter`, domain data & permissions in `business`, and history/revoke queries route to `postbox` and `postmaster`.
-2. **Messaging Backbone**: Messages flow through `postoffice → postbox → INGRESS → postmaster → DELIVERY → postman`. `postmaster` consumes full multi-key batches, claims the ingress inbox, allocates monotonic conversation `seq`, and advances hot/persisted watermarks.
-3. **Targeted Delivery & Offline Catch-Up**: `postman` reads online routes directly from Redis via `DirectRedisOnlineRouteReader` (falling back to Dubbo when Redis is absent) and pushes into each `gatewayNode`'s queue; `postoffice` drains via `CLAIM_BATCH` across user-sharded workers, triggering vendor offline push only when a user is offline or all nodes fail.
+2. **Messaging Backbone**: Messages flow through `postoffice → postbox → INGRESS → postmaster → DELIVERY → postman`. `postmaster` consumes full multi-key batches, claims the ingress inbox, allocates monotonic conversation `seq`, and advances watermarks.
+3. **Targeted Delivery & Offline Push**: `postman` reads online routes directly from Redis via `DirectRedisOnlineRouteReader` (falling back to Dubbo without Redis) and enqueues into each `gatewayNode`'s queue; `postoffice` drains via `CLAIM_BATCH` across user-sharded workers, triggering vendor offline push when a user is offline or all nodes fail.
 
-### What Does Message Success Mean?
+### Delivery & Receipt Semantics
 
-| Ack / Receipt | Guaranteed | Not Yet Guaranteed |
+| Ack / Receipt | Semantics | Boundary |
 | --- | --- | --- |
-| `CHAT_SEND_ACK / BROKER_ACCEPTED` | Entry point accepted the message into the queue with a stable `serverMsgId` | History persisted to MongoDB or received by peer |
-| Device delivery receipt `CHAT_DELIVERY` | Recipient device explicitly confirmed delivery high-watermark (after local persist in CheeseBox) | Read by the user |
-| Read receipt `CHAT_READ` | User conversation `readSeq` cursor advanced monotonically | Rendered on every active device |
+| `CHAT_SEND_ACK / BROKER_ACCEPTED` | Entry point accepted the message into the queue with a stable `serverMsgId` | Decoupled from history persistence and peer delivery |
+| `CHAT_DELIVERY` | Recipient device confirmed delivery high-watermark (after local persist in CheeseBox) | Distinct from read state |
+| `CHAT_READ` | User conversation `readSeq` cursor advanced monotonically | Synchronized asynchronously to other devices |
 
 <details>
 <summary><strong>Expand: Persisted Message End-to-End Sequence</strong></summary>
@@ -105,26 +101,24 @@ sequenceDiagram
     end
 ```
 
-The `HISTORY` consumer resides in `postmaster`; sender ACK, history persistence, and online delivery proceed asynchronously without assuming persistence completes before delivery. Kafka and Chronicle share the same queue port with different durability guarantees; see [infra-queue/ARCH.md](server/infra-queue/ARCH.md).
+The `HISTORY` consumer resides in `postmaster`; broker ACK, block persistence, and online delivery execute asynchronously. Queue semantics are documented in [infra-queue/ARCH.md](server/infra-queue/ARCH.md).
 
 </details>
 
 ---
 
-## Million-Scale Evolution Design
+## High-Concurrency Hot-Path Design
 
-Core bottlenecks identified for 1M-connection / high-throughput scale have been redesigned and verified at the code and deterministic test level (full architecture spec, pre-implementation review, and tiered acceptance criteria in [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md)):
+Full architecture specification in [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md):
 
-| Workstream | Key Redesign | Code-Level Status |
-| --- | --- | --- |
-| **M1M-01 · Redis Cluster Batching** | `RedisClusterSafeBatchExecutor` replaces cross-slot `executePipelined`; routes, login leases, caches, and ingress inbox execute via `EVALSHA` + per-shard `NOSCRIPT` fallback | Implemented & unit-tested |
-| **M1M-02 · Storage & Login N+1** | Eliminated `updateReadSeq` E11000 loop via `_id` + `$max` bulk writes; sharded multi-worker `ReadSeq`/`DeliverySeq` bulk writers; deterministic `eventId` + 7-day TTL for delivery control events; batched group `advanceUserMaxSeqBatch`; single `findInGroups` permission batching | Implemented & unit-tested |
-| **M1M-03 · C100K+ Gateway Transport** | Native Epoll/KQueue + shared EventLoop; OS autotuned socket buffers, `backlog=16384`, WS zlib compression off by default, 15s pre-auth timeout, `@Sharable` handler reuse; lock-free remote Redis cleanup; EventLoop heartbeat fast-path; Murmur3 jittered lease renewal | Implemented & unit-tested |
-| **M1M-04 · Kafka Throughput Model** | Per-topic partition overrides (`.DLT` inherits main topic count); configurable non-2PC idempotent publishing and `AckMode.BATCH`; `groupByKey=false` full-batch delivery on `IngressEventListener` | Implemented & unit-tested |
-| **M1M-05 · Concurrent Delivery Plane** | Dedicated `KICKOFF` control priority queue, `CLAIM_BATCH` (64/batch) + adaptive backoff (1–20ms), isolated control worker + user-sharded concurrent delivery workers; direct Redis route reader in `postman`; `delivery:pending` terminal payload eviction & 10-minute TTL | Implemented & unit-tested |
-| **M1M-06 · Hot-State Hygiene & Metrics** | Configurable 7-day TTL on `uc:*` / `conv:maxSeq:*`, exponential idle backoff in `ControlEventDeliveryScheduler`, jittered exponential backoff in `ConversationSeqAllocator`, low-cardinality gateway & delivery batch metrics | Implemented & unit-tested |
-
-> **Verification Boundary**: The table above covers **Tier-A deterministic code verification**. **Tier-B real-cluster verification** (3-master Redis Cluster, sharded MongoDB, 10-node Linux Epoll 1M-connection soak & chaos drills) and Phase-2 direct `postman → postoffice` streaming push remain ahead for real distributed test environments.
+| Area | Design |
+| --- | --- |
+| **Redis Cluster Batching** | `RedisClusterSafeBatchExecutor` replaces cross-slot `executePipelined`; routes, login leases, caches, and ingress inbox execute via `EVALSHA` + per-shard `NOSCRIPT` fallback |
+| **Storage & Login Path** | `updateReadSeq` uses `_id`-only `$max` unordered bulk writes; sharded multi-worker `ReadSeq`/`DeliverySeq` bulk writers; deterministic `eventId` + 7-day TTL for delivery control events; batched group `advanceUserMaxSeqBatch`; single `findInGroups` permission batching |
+| **Gateway Transport** | Native Epoll/KQueue + shared EventLoop; OS autotuned socket buffers, `backlog=16384`, WS zlib compression off by default, 15s pre-auth timeout, `@Sharable` handler reuse; lock-free remote Redis cleanup; EventLoop heartbeat fast-path; Murmur3 jittered lease renewal |
+| **Kafka Throughput Model** | Per-topic partition configuration (`.DLT` inherits main topic count); configurable non-2PC idempotent publishing and `AckMode.BATCH`; `groupByKey=false` full-batch delivery on `IngressEventListener` |
+| **Concurrent Delivery Plane** | Dedicated `KICKOFF` control priority queue, `CLAIM_BATCH` (64/batch) + adaptive backoff (1–20ms), isolated control worker + user-sharded concurrent delivery workers; direct Redis route reader in `postman`; `delivery:pending` terminal payload eviction & 10-minute TTL |
+| **Hot-State Governance & Metrics** | 7-day TTL on `uc:*` / `conv:maxSeq:*`, exponential idle backoff in `ControlEventDeliveryScheduler`, jittered exponential backoff in `ConversationSeqAllocator`, low-cardinality gateway & delivery batch metrics |
 
 ---
 
@@ -196,17 +190,17 @@ See [docs/client-runbook.md](docs/client-runbook.md) for replica-set setup and t
 
 ---
 
-## Capabilities & Verification Boundaries
+## Capabilities
 
-| Domain | Implemented Today | Known Gaps / Ongoing Verification |
-| --- | --- | --- |
-| **Auth & Connections** | Trusted assertion + jti replay protection, refresh family rotation & reuse detection, one-time WS ticket, unified TCP/WS Protobuf, EventLoop heartbeat fast-path, priority kickoff | Security cache monotonic version, concurrent device revocation, and cluster failover drills |
-| **Messaging & Groups** | Private chat, normal-group async keyset fanout, super-group read-on-pull, stable `serverMsgId`, range-allocated `seq`, 100-msg block history, node-targeted delivery | Exact unread cold recovery, legacy ID mapping migration, cross-resource recovery |
-| **Sync & Control Events** | Conversation list/settings, seq-range pull, read snapshots, delivery/read/revoke/typing notifications, cursor catch-up | SDK event overflow handling, connection generation fencing, control snapshot restore |
-| **Social** | Friend requests/approvals, friend lists, blacklist enforcement, group membership & permission queries | Global user receive-preference write path |
-| **Offline Push** | Real SDK adapters for APNs, FCM, Huawei, Xiaomi, JPush (disabled by default), Lua daily quota reservation | Live vendor credentials, canonical payload alignment, and retry-lease loop |
-| **Clients** | Go Client SDK, CheeseBox TUI text messaging, automated two-user E2E | Rich-media upload credentials and TUI media rendering |
-| **Operations** | Docker / Helm baseline, Micrometer + Prometheus metrics, `ops-cli` DLT redrive, k6 & chaos scripts | Deployment baselines do not substitute for live multi-node 1M capacity soak tests |
+| Domain | Architecture & Features |
+| --- | --- |
+| **Auth & Connections** | Trusted assertion + jti replay protection, refresh family rotation & reuse detection, one-time WS ticket, unified TCP/WS Protobuf, EventLoop heartbeat fast-path, priority kickoff |
+| **Messaging & Groups** | Private chat, normal-group async keyset fanout, super-group read-on-pull, stable `serverMsgId`, range-allocated `seq`, 100-msg block history, node-targeted delivery |
+| **Sync & Control Events** | Conversation list/settings, seq-range pull, read snapshots, delivery/read/revoke/typing notifications, control-event cursor catch-up |
+| **Social** | Friend requests/approvals, friend lists, blacklist enforcement, group membership & real-time permission queries |
+| **Offline Push** | Adapters for APNs, FCM, Huawei, Xiaomi, JPush (disabled by default), Lua daily quota reservation |
+| **Clients** | Go Client SDK, CheeseBox TUI text messaging, automated two-user E2E |
+| **Cloud-Native & Ops** | Docker Compose / Helm Chart, Micrometer + Prometheus metrics, `ops-cli` DLT redrive, k6 & chaos scripts |
 
 ---
 
@@ -286,6 +280,7 @@ cd apps/CheeseBox && go test ./... && go build ./...
 | Client debugging & E2E runbook | [docs/client-runbook.md](docs/client-runbook.md) |
 | Deployment modes & Helm chart | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) · [Helm README](distro/helm/cheeseim/README.md) |
 | Observability, DLT, DR & performance | [observability.md](docs/observability.md) · [dlt-runbook.md](docs/dlt-runbook.md) · [disaster-recovery.md](docs/disaster-recovery.md) · [perf README](server/perf/README.md) |
+| Architecture diagrams (ZH / EN / HTML) | [cheeseim-architecture.svg](docs/assets/cheeseim-architecture.svg) · [cheeseim-architecture.en.svg](docs/assets/cheeseim-architecture.en.svg) · [cheeseim-architecture.html](docs/assets/cheeseim-architecture.html) |
 | AI coding agent guidelines | [AGENTS.md](AGENTS.md) |
 
-The architecture diagram source lives at [docs/assets/cheeseim-architecture.svg](docs/assets/cheeseim-architecture.svg) (offline preview: [cheeseim-architecture.html](docs/assets/cheeseim-architecture.html)). Licensed under the [MIT License](LICENSE).
+License: [MIT](LICENSE)

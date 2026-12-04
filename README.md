@@ -13,7 +13,7 @@ Java 17 分布式消息服务端 · Go Client SDK · CheeseBox TUI
 [![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
-[English](README.en.md) · [架构与不变量](#架构与不变量) · [百万级设计](#百万级演进设计) · [快速开始](#快速开始) · [能力与边界](#能力与验收边界) · [模块与仓库](#模块与仓库) · [文档地图](#开发与文档)
+[English](README.en.md) · [架构与不变量](#架构与不变量) · [高并发设计](#高并发热路径设计) · [快速开始](#快速开始) · [核心能力](#核心能力) · [模块与仓库](#模块与仓库) · [文档地图](#开发与文档)
 
 </div>
 
@@ -28,8 +28,6 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
                                                                        ├─ HISTORY ──> Mongo 100-msg block storage
                                                                        └─ GROUP_FANOUT ──> keyset paginated fanout
 ```
-
-> **项目状态声明**：核心消息链路、百万级演进重设计（`M1M-01 ~ M1M-06`）与 4 项架构边界门禁均已在代码与确定性单测/本地 E2E 层落地；真实分布式集群下的百万连接长压与 Chaos 故障演练尚未执行，完整边界见 [架构评估](server/docs/architecture/ASSESSMENT.md) 与 [修复验收账本](docs/review-remediation-plan-2026-09-30.md)。
 
 ---
 
@@ -48,21 +46,19 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
 
 ### 服务总览
 
-![CheeseIM 服务总览：HTTP 控制面、异步消息主干、定向在线投递与共享基础设施](docs/assets/cheeseim-architecture.svg)
+![CheeseIM 服务总览](docs/assets/cheeseim-architecture.svg)
 
-> **读图说明**：实线表示同步传输 / RPC，虚线表示异步队列，灰色节点表示共享存储或外部推送厂商。此图为逻辑服务视图，不代表所有服务必须独立进程部署。
+1. **控制面**：客户端经 `api-server` 完成登录、一次性 WS ticket 签发、好友/群/会话管理与增量同步；鉴权归 `authcenter`，业务领域与访问权限归 `business`，历史与撤回路由至 `postbox` 与 `postmaster`。
+2. **消息主干**：消息经 `postoffice → postbox → INGRESS → postmaster → DELIVERY → postman` 流转，`postmaster` 整批消费多会话消息，完成 inbox claim、唯一 seq 分配与水位推进。
+3. **定向投递与离线推送**：`postman` 通过 `DirectRedisOnlineRouteReader` 直读 Redis 在线路由（无 Redis 回退 Dubbo），按 `gatewayNode` 写入目标网关节点队列；`postoffice` 经 `CLAIM_BATCH` 按用户分片并发投递，离线或全部节点失败时触发五厂商离线推送。
 
-1. **控制面**：客户端经 `api-server` 登录、签发一次性 WS ticket、管理好友/群/会话与增量同步；鉴权归 `authcenter`，业务与访问权限归 `business`，历史与撤回分别路由至 `postbox` 与 `postmaster`。
-2. **消息主干**：客户端经 `postoffice → postbox → INGRESS → postmaster → DELIVERY → postman`。`postmaster` 整批消费多会话消息，完成 inbox claim、唯一 seq 分配与水位推进。
-3. **定向投递与离线兜底**：`postman` 优先通过 `DirectRedisOnlineRouteReader` 直读 Redis 在线路由（无 Redis 自动回退 Dubbo），按 `gatewayNode` 写入目标网关节点队列；`postoffice` 通过 `CLAIM_BATCH` 按用户分片并发投递，离线或全部节点失败时再触发五厂商离线推送。
+### 回执与送达语义
 
-### 消息成功意味着什么？
-
-| 回执 / 状态 | 已经确认的语义 | 尚不代表 |
+| 回执 / 状态 | 语义 | 边界 |
 | --- | --- | --- |
-| `CHAT_SEND_ACK / BROKER_ACCEPTED` | 发送入口已确认入队并返回稳定 `serverMsgId` | 历史已落库、接收端已在线收到 |
-| 设备送达回执 `CHAT_DELIVERY` | 接收端设备显式确认送达高水位（CheeseBox 落盘后发送） | 用户已阅读 |
-| 已读回执 `CHAT_READ` | 用户会话已读水位单调推进 | 所有在线端均已渲染该回执 |
+| `CHAT_SEND_ACK / BROKER_ACCEPTED` | 发送入口已入队并返回稳定 `serverMsgId` | 与历史落库、对端在线接收解耦 |
+| `CHAT_DELIVERY` | 接收端设备确认送达高水位（CheeseBox 落盘后回传） | 不等同于已读 |
+| `CHAT_READ` | 用户会话已读水位单调推进 | 异步同步至其他在线端 |
 
 <details>
 <summary><strong>展开：普通持久化消息端到端时序图</strong></summary>
@@ -105,26 +101,24 @@ sequenceDiagram
     end
 ```
 
-`HISTORY` consumer 属于 `postmaster`；发送 ACK、历史落库与在线投递彼此异步推进，时序图不承诺落库先于接收。Kafka 与 Chronicle 共享队列 port，但可靠性语义不同，见 [infra-queue/ARCH.md](server/infra-queue/ARCH.md)。
+`HISTORY` 消费归属 `postmaster`，发送 ACK、历史落块与在线投递三条路径异步解耦。Kafka 与 Chronicle 队列语义见 [infra-queue/ARCH.md](server/infra-queue/ARCH.md)。
 
 </details>
 
 ---
 
-## 百万级演进设计
+## 高并发热路径设计
 
-围绕百万级并发连接与高吞吐目标，已完成第一、二阶段核心代码重构与确定性单测验收（详细方案、审查记录与分层验收标准见 [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md)）：
+详细设计见 [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md)：
 
-| 主题 | 核心改动 | 代码级验收状态 |
-| --- | --- | --- |
-| **M1M-01 · Redis Cluster 批处理** | `RedisClusterSafeBatchExecutor` 替代跨槽 `executePipelined`，热路径路由/租约/缓存/inbox 批量全面 `EVALSHA` + `NOSCRIPT` 分片回退 | 已落地并单测通过 |
-| **M1M-02 · 持久层与登录 N+1** | 修复 `updateReadSeq` E11000 死循环；`ReadSeq` / `DeliverySeq` 写入器多 worker + Mongo BulkWrite；送达控制事件确定性 `eventId` + 7 天 TTL；群扇出批量水位；登录态多群单次 `findInGroups` | 已落地并单测通过 |
-| **M1M-03 · C100K+ 网关传输层** | 原生 Epoll/KQueue + 共享 EventLoop；OS 动态 socket 缓冲、`backlog=16384`、WS 默认关闭 zlib 压缩、15s 认证前超时、`@Sharable` 单例复用；锁外远端清理；心跳 EventLoop 快路径；Murmur3 抖动续租 | 已落地并单测通过 |
-| **M1M-04 · Kafka 吞吐模型** | 支持按 topic 独立声明分区（`.DLT` 自动继承）、可配关闭 2PC 事务走幂等直发与单条 `AckMode.BATCH`、`IngressEventListener` 启用 `groupByKey=false` 整批消费 | 已落地并单测通过 |
-| **M1M-05 · 并发在线投递面** | `KICKOFF` 独立控制优先队列、`CLAIM_BATCH`（64 条/批）+ 自适应退避（1–20ms）+ 独立控制线程与按 `userId` 分片多 worker；`postman` 直读 Redis 路由；`delivery:pending` 终态瘦身与 10min TTL | 已落地并单测通过 |
-| **M1M-06 · 热状态治理与指标** | `uc:*` / `conv:maxSeq:*` 可配 7 天 TTL、控制事件空扫指数退避、seq 分配抖动指数退避、补齐网关与投递低基数 Micrometer 指标 | 已落地并单测通过 |
-
-> **演进边界**：以上为 **A 类代码级确定性验收**。真实 3 主 3 从 Redis Cluster、MongoDB 分片集与 10 节点 Linux Epoll 1M 长压 / Chaos 演练（B 类验收）以及二期 `postman → postoffice` 直连推流仍需在多机环境中实测推进。
+| 模块 | 设计 |
+| --- | --- |
+| **Redis Cluster 批处理** | `RedisClusterSafeBatchExecutor` 替代跨槽 `executePipelined`；路由、租约、缓存、inbox 批量统一走 `EVALSHA` + 分片 `NOSCRIPT` 回退 |
+| **持久层与登录路径** | `updateReadSeq` 按 `_id` + `$max` 无序 BulkWrite；`ReadSeq` / `DeliverySeq` 分片多 worker 批量落盘；送达控制事件采用确定性 `eventId` + 7 天 TTL；群扇出批量推进水位；登录多群单次 `findInGroups` 批查 |
+| **网关传输层** | 原生 Epoll/KQueue + 共享 EventLoop；OS 动态 socket 缓冲、`backlog=16384`、WS 默认关闭 zlib 压缩、15s 认证前超时、`@Sharable` 单例复用；断连远端清理移出分片锁；心跳 EventLoop 快路径；Murmur3 抖动续租 |
+| **Kafka 吞吐模型** | 按 topic 独立配置分区（`.DLT` 自动继承）；支持非 2PC 幂等直发与 `AckMode.BATCH`；`IngressEventListener` 启用 `groupByKey=false` 整批消费 |
+| **并发在线投递面** | `KICKOFF` 独立控制优先队列、`CLAIM_BATCH`（64 条/批）+ 自适应退避（1–20ms）+ 独立控制线程与按 `userId` 分片多 worker；`postman` 直读 Redis 路由；`delivery:pending` 终态剔除 `event` 并缩至 10min TTL |
+| **热状态治理与指标** | `uc:*` / `conv:maxSeq:*` 配置 7 天 TTL；控制事件空扫指数退避；seq 分配抖动指数退避；低基数 Micrometer 网关与投递指标 |
 
 ---
 
@@ -196,17 +190,17 @@ curl -sS -X POST http://127.0.0.1:18079/api/im/ws-ticket \
 
 ---
 
-## 能力与验收边界
+## 核心能力
 
-| 领域 | 当前已实现能力 | 已知边界 / 待继续完善 |
-| --- | --- | --- |
-| **鉴权与连接** | 可信 assertion + jti 防重放、refresh family 轮换与复用检测、一次性 WS ticket、TCP/WS 统一 Protobuf、心跳快路径、优先队列定向踢线 | 安全缓存单调版本、设备并发撤销与真实集群故障切换持续验收 |
-| **消息与群聊** | 单聊 / 普通群异步 keyset 写扩散 / 超级群读扩散、稳定 `serverMsgId`、分段 `seq`、100 条/块历史存储、定向节点投递 | 精确未读冷恢复、存量 mapping 迁移与跨资源恢复持续推进 |
-| **同步与控制流** | 会话列表/设置、seq range 补拉、read snapshot、设备送达/已读/撤回/输入中与控制事件 cursor 补拉 | SDK 事件溢出、连接代际与控制快照恢复持续打磨 |
-| **社交关系** | 好友申请与审批、好友列表、黑名单校验、群成员与权限聚合查询 | 用户全局接收偏好写入接口待接通 |
-| **离线推送** | APNs / FCM / Huawei / Xiaomi / JPush 五厂商真实 SDK 适配（默认关闭）、日配额 Lua 预占 | 各厂商真实凭据、canonical payload 与失败重试租约闭环需实测 |
-| **客户端** | Go Client SDK、CheeseBox TUI 文本聊天与双端 E2E 自动化 | 富媒体上传凭证与 TUI 富媒体渲染待补齐 |
-| **云原生与运维** | Docker / Helm 基线、Micrometer + Prometheus 指标、`ops-cli` DLT 受控 redrive、k6 / Chaos 脚本 | 部署与压测基线不代表 1M 真实集群容量已实测验收 |
+| 领域 | 架构与能力 |
+| --- | --- |
+| **鉴权与连接** | 可信 assertion + jti 防重放、refresh family 轮换与复用检测、一次性 WS ticket、TCP/WS 统一 Protobuf、EventLoop 心跳快路径、优先队列定向踢线 |
+| **消息与群聊** | 单聊、普通群异步 keyset 写扩散、超级群读扩散、稳定 `serverMsgId`、分段 `seq`、100 条/块历史存储、按 `gatewayNode` 定向投递 |
+| **同步与控制流** | 会话列表/设置、seq 区间补拉、read snapshot、设备送达/已读/撤回/输入中通知、控制事件 cursor 增量同步 |
+| **社交关系** | 好友申请与审批、好友列表、黑名单校验、群成员管理与实时权限聚合查询 |
+| **离线推送** | APNs / FCM / Huawei / Xiaomi / JPush 五厂商适配（默认关闭）、日配额 Lua 原子预占 |
+| **客户端** | Go Client SDK、CheeseBox TUI 文本聊天、双端自动化 E2E |
+| **云原生与运维** | Docker Compose / Helm Chart、Micrometer + Prometheus 指标、`ops-cli` DLT 受控 redrive、k6 / Chaos 压测与演练脚本 |
 
 ---
 
@@ -286,6 +280,7 @@ cd apps/CheeseBox && go test ./... && go build ./...
 | 客户端联调与 E2E 手册 | [docs/client-runbook.md](docs/client-runbook.md) |
 | 部署、运行模式与 Helm Chart | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) · [Helm README](distro/helm/cheeseim/README.md) |
 | 可观测性、DLT、灾备与压测 | [observability.md](docs/observability.md) · [dlt-runbook.md](docs/dlt-runbook.md) · [disaster-recovery.md](docs/disaster-recovery.md) · [perf README](server/perf/README.md) |
+| 系统架构图（中 / 英 / HTML 预览） | [cheeseim-architecture.svg](docs/assets/cheeseim-architecture.svg) · [cheeseim-architecture.en.svg](docs/assets/cheeseim-architecture.en.svg) · [cheeseim-architecture.html](docs/assets/cheeseim-architecture.html) |
 | AI 编码代理开发规范 | [AGENTS.md](AGENTS.md) |
 
-架构图源文件位于 [docs/assets/cheeseim-architecture.svg](docs/assets/cheeseim-architecture.svg)（离线预览见 [cheeseim-architecture.html](docs/assets/cheeseim-architecture.html)）。本项目基于 [MIT License](LICENSE) 开源。
+License: [MIT](LICENSE)
