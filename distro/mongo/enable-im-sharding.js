@@ -73,6 +73,9 @@
     // 先完成全量 preflight，避免执行一半才发现已有环境与计划不兼容。
     preflightShardKey("message_block", {conversationId: "hashed"});
     preflightShardKey("message_id_mapping", {serverMsgId: "hashed"});
+    preflightShardKey("conversation_sequence", {_id: "hashed"});
+    preflightShardKey("user_conversation_sync_point", {userId: 1, conversationId: 1});
+    preflightShardKey("device_conversation_delivery", {userId: 1, deviceId: 1, conversationId: 1});
     preflightShardKey("group_member_epoch", {groupId: 1});
     preflightShardKey("group_fanout_job", {_id: "hashed"});
     preflightShardKey("dlt_redrive_audit", {_id: "hashed"});
@@ -204,6 +207,86 @@
         {ownerUserId: 1, pinned: -1, updatedAt: -1},
         {name: "owner_pinned_updated"}
     );
+    ensureIndex(
+        "conversation_sequence",
+        {_id: "hashed"},
+        {name: "idx_conversation_sequence_id_hashed"}
+    );
+    ensureIndex(
+        "user_conversation_sync_point",
+        {userId: 1, conversationId: 1},
+        {name: "idx_user_conv", unique: true}
+    );
+    ensureIndex(
+        "device_conversation_delivery",
+        {userId: 1, deviceId: 1, conversationId: 1},
+        {name: "user_device_conversation", unique: true}
+    );
+    ensureIndex(
+        "conversation_control_event",
+        {targetUserIds: 1, cursor: 1},
+        {name: "target_cursor"}
+    );
+    ensureIndex(
+        "conversation_control_event",
+        {cursorShard: 1, deliveryStateCode: 1, cursor: 1, expiresAt: 1},
+        {name: "pending_by_shard"}
+    );
+    ensureIndex(
+        "conversation_control_event",
+        {cursorShard: 1, deliveryStateCode: 1, claimExpiresAt: 1, cursor: 1},
+        {name: "expired_claim_by_shard"}
+    );
+    ensureIndex(
+        "conversation_control_event",
+        {expiresAt: 1},
+        {name: "ttl_control_event_expires_at", expireAfterSeconds: 0}
+    );
+    ensureIndex(
+        "conversation_version_log",
+        {ownerUserId: 1, version: -1},
+        {name: "owner_version"}
+    );
+    ensureIndex(
+        "conversation_version_log",
+        {ownerUserId: 1, versionId: 1, version: 1},
+        {name: "owner_version_id_version"}
+    );
+    ensureIndex(
+        "conversation_version_log",
+        {createdAt: 1},
+        {name: "ttl_version_log_created_at", expireAfterSeconds: 15552000}
+    );
+    ensureIndex(
+        "message_mutation",
+        {conversationId: 1, createdAt: 1, _id: 1},
+        {name: "conversation_created_mutation_idx"}
+    );
+    ensureIndex(
+        "group_member",
+        {groupId: 1, userId: 1},
+        {name: "uk_group_member", unique: true}
+    );
+    ensureIndex(
+        "group_member",
+        {groupId: 1, roleLevel: -1, joinTime: 1},
+        {name: "idx_group_role_join"}
+    );
+    ensureIndex(
+        "group_member",
+        {userId: 1, roleLevel: -1, joinTime: 1},
+        {name: "idx_user_role_join"}
+    );
+    ensureIndex(
+        "friendships",
+        {ownerUserId: 1, friendUserId: 1},
+        {name: "uk_friendship_pair", unique: true}
+    );
+    ensureIndex(
+        "friendships",
+        {ownerUserId: 1, isPinned: -1, createdAt: -1},
+        {name: "idx_friendship_owner_pinned_created"}
+    );
 
     // 应用版本必须先双写该读模型；此处为存量 BLOCK(1) 偏好做幂等基线回填。
     appDb.getCollection("conversation").aggregate([
@@ -225,6 +308,9 @@
 
     ensureSharded("message_block", {conversationId: "hashed"});
     ensureSharded("message_id_mapping", {serverMsgId: "hashed"});
+    ensureSharded("conversation_sequence", {_id: "hashed"});
+    ensureSharded("user_conversation_sync_point", {userId: 1, conversationId: 1});
+    ensureSharded("device_conversation_delivery", {userId: 1, deviceId: 1, conversationId: 1});
     ensureSharded("group_member_epoch", {groupId: 1});
     ensureSharded("group_fanout_job", {_id: "hashed"});
     ensureSharded("dlt_redrive_audit", {_id: "hashed"});

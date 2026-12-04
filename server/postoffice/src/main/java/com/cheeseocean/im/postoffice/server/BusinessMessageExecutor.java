@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class BusinessMessageExecutor {
 
     private final ThreadPoolExecutor[] executors;
+    private final int totalCapacity;
 
     public BusinessMessageExecutor(ServerProperties serverProperties) {
         ServerProperties.BusinessConfig businessConfig = serverProperties.getBusiness();
@@ -31,6 +32,7 @@ public class BusinessMessageExecutor {
         int queueCapacity = Math.max(1, businessConfig.getQueueCapacity());
         int queueCapacityPerShard = Math.max(1, (queueCapacity + shardCount - 1) / shardCount);
         this.executors = new ThreadPoolExecutor[shardCount];
+        this.totalCapacity = queueCapacityPerShard * shardCount;
 
         for (int shard = 0; shard < shardCount; shard++) {
             executors[shard] = new ThreadPoolExecutor(
@@ -43,6 +45,27 @@ public class BusinessMessageExecutor {
                     new ThreadPoolExecutor.AbortPolicy()
             );
         }
+        ImMetrics.registerBusinessExecutorGauges(this::totalQueued, this::maxShardQueued, () -> totalCapacity);
+    }
+
+    public int totalQueued() {
+        int total = 0;
+        for (ThreadPoolExecutor executor : executors) {
+            total += executor.getQueue().size();
+        }
+        return total;
+    }
+
+    public int maxShardQueued() {
+        int max = 0;
+        for (ThreadPoolExecutor executor : executors) {
+            max = Math.max(max, executor.getQueue().size());
+        }
+        return max;
+    }
+
+    public int totalCapacity() {
+        return totalCapacity;
     }
 
     /**

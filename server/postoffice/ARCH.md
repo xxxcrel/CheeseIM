@@ -26,7 +26,8 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
-| `NettyTransportSupport` | `server/NettyTransportSupport.java` | 原生 Epoll（含 `SO_REUSEPORT`）/ KQueue / NIO 自动探测与 TCP/WS 共享 boss/worker EventLoopGroup |
+| `NettyTransportSupport` | `server/NettyTransportSupport.java` | 原生 Epoll（含 `SO_REUSEPORT`）/ KQueue / NIO 自动探测、TCP/WS/直连推流共享 EventLoopGroup，并绑定 `PooledByteBufAllocator` 堆外/堆内内存与 EventLoop 任务数指标 |
+| `GatewayPushServer` | `push/GatewayPushServer.java` | 内部直连推流 Netty TCP 服务端（默认端口 `5149`，`cheeseim.postoffice.direct-push.enabled` 控制），按 `requestId` 多路复用在线投递与踢线命令并向 Redis 注册 `gateway:push:node:{nodeId}` 心跳地址 |
 | `ConnectionManager` | `connection/ConnectionManager.java` | 本地 `ConcurrentHashMap` 持连接态；分片锁仅保护内存状态，远端 Redis 路由注销与租约释放移出锁外执行 |
 | `RedisOnlineRouteService` | `service/RedisOnlineRouteService.java` | 在线路由注册/刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
 | `NodeDeliveryPoller` | `delivery/NodeDeliveryPoller.java` | `CLAIM_BATCH` 控制优先队列批量领取 + 自适应退避（1–20ms）+ 独立控制线程与按 userId 分片多 worker 并发投递 |

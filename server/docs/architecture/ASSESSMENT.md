@@ -10,13 +10,12 @@
 
 CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `postmaster` / `postman` / `authcenter` / `business` / `api-server` + `infra-*` / `storage-*`），核心功能闭环已跑通（assertion 登录、refresh family、一次性 ticket、TCP/WS 统一 Protobuf、分段会话 seq 分配、块状历史存储、普通群异步写扩散 / 超级群读扩散、多端登录 lease、已读/撤回/送达控制流、五厂商推送适配与 OCI/Helm 基线）。
 
-**综合现状（M1M-01 ~ M1M-06 代码级落地后）**：百万级架构第一、二批关键代码瓶颈（Redis Cluster 跨槽批量与 `EVALSHA`、Mongo E11000 死循环与 BulkWrite、群扇出批量水位、登录态权限 N+1、Netty 原生 Epoll/KQueue 与共享 EventLoop、OS 动态缓冲、WS 默认去压缩、连接锁外远端清理、心跳 EventLoop 快路径、Murmur3 抖动续租、Kafka 按主题独立分区与非事务/批提交开关、`IngressEventListener` 全批透传、`CLAIM_BATCH` 控制优先队列与用户分片多 worker 并发投递、`postman` 直读 Redis 路由、`delivery:pending` 终态瘦身、`uc:*` TTL 与控制事件空扫退避）**均已在代码与确定性单元测试层落地**（详情与逐项证据见 [MILLION_SCALE_REDESIGN.md](MILLION_SCALE_REDESIGN.md)）。
+**综合现状（M1M-01 ~ M1M-06 与二期 M2M-01 ~ M2M-04 代码级落地后）**：百万级连接一期瓶颈与二期热路径优化（`postman → postoffice` Netty 多路复用直连推流与节点队列无缝回退、`idem:*` 集群 15 分钟短 TTL、在线控制事件快路径 CAS 去重、`api-server` 本地 HS256 JWT 验签 + Redis 单 key 安全直查 + 按 `userId` 两级限流、Mongo 热点排序复合索引/分片脚本补齐、Netty 堆外内存与执行器队列深度指标）**均已在代码与确定性单元测试层落地**（详情见 [MILLION_SCALE_REDESIGN.md](MILLION_SCALE_REDESIGN.md)）。
 
-**但尚未达到可宣称“真实百万级生产验收通过”的标准**，仍余以下二期演进与实测缺口：
+**剩余真实分布式环境实测项**：
 
-1. **投递面二期优化**：`NodeDeliveryPoller` 已从单线程单条 100ms 轮询升级为控制优先队列 + `CLAIM_BATCH`（64 条/批）+ 自适应退避（1–20ms）+ 用户分片多 worker 并发，但仍基于 Redis 节点队列 + `DELIVERY_OUTCOME` Kafka 回路；二期可演进为 `postman → postoffice` gRPC 双向流 / 持久 Netty 直连推送进一步砍掉中间跳数。
-2. **Redis 幂等长尾内存预算**：`delivery:pending` 终态已立即 `HDEL event` 并缩短为 10 分钟 TTL、`uc:*` 已补齐默认 7 天 TTL；`idem:message-send` / `idem:ingress-message` 仍有 7 天默认 TTL，集群高吞吐部署需结合 Mongo 唯一索引下调至 5–15 分钟。
-3. **Mongo 分片、边缘安全与真实多机压测**：真实 Mongo 分片键（`message_block` / `conversation` / `user_conversation_sync_point`）、`api-server` 本地 JWT 验签、真实 Redis Cluster + 10 节点 Linux Epoll 网关 1M 连接长压与 Chaos 演练尚未在分布式压测环境中实测。
+1. **多机集群压测与故障注入**：真实 3 主 3 从 Redis Cluster、MongoDB 分片集（执行 `enable-im-sharding.js`）、10 节点 Linux Epoll 网关 1M 连接长压与 Chaos 演练。
+2. **既有语义债务收敛**：`docs/review-remediation-plan-2026-09-30.md` 中剩余 R07–R18/R20–R25 一致性与客户端富媒体能力。
 
 ---
 
@@ -55,16 +54,16 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 4. **网关 C100K+/节点改造（已完成，见 M1M-03）**：
    - `NettyTransportSupport` 自动选择 Linux Epoll（含 `SO_REUSEPORT`）/ KQueue / NIO 并共享 EventLoopGroup；`SO_RCVBUF`/`SO_SNDBUF` 默认 `0` 交由内核动态调优；`SO_BACKLOG=16384`；WS 默认关闭 zlib 压缩并移除 `ChunkedWriteHandler`；`@Sharable` 单例复用；认证前 15s 超时驱逐。
    - **快慢路径分离**：心跳租约有效期内直返 EventLoop；`ConnectionManager` 断连远端 Redis I/O 移出分片锁；清理池扩容至 `max(4, cores)` + 50,000 队列；`LoginLeaseHeartbeatBuffer` Murmur3 抖动分散续租；`module-postoffice.yml` 周期复核调至 300s。
-5. **重设计在线投递面（一期已完成 M1M-05；二期直连流待演进）**：
-   - 一期落地：`KICKOFF` 独立控制优先队列 + `CLAIM_BATCH`（64 条/批）+ 自适应退避（1–20ms）+ 独立控制线程 & 用户分片多 worker 并发投递；`DirectRedisOnlineRouteReader` 让 `postman` 直读 Redis 路由消除 Dubbo 跳数；`delivery:pending` 终态立即 `HDEL event` 并缩短为 10min TTL。
-   - 二期演进：引入按 `gatewayNode` 的 gRPC 双向流 / 持久 Netty `GatewayPushTransport`，彻底省去 Redis 节点队列与 `DELIVERY_OUTCOME` Kafka 回路。
+5. **重设计在线投递面（一期 M1M-05 与二期 M2M-01 均已代码落地）**：
+   - 一期：`KICKOFF` 独立控制优先队列 + `CLAIM_BATCH`（64 条/批）+ 自适应退避（1–20ms）+ 独立控制线程 & 用户分片多 worker 并发投递；`DirectRedisOnlineRouteReader` 直读 Redis 路由；`delivery:pending` 终态 `HDEL event` + 10min TTL。
+   - 二期：`GatewayPushServer`（`postoffice:5149`）与 `NettyGatewayPushTransport`（`postman`）建立按 `gatewayNode` 持久多路复用直连通道，确定性送达跳过 Redis 节点队列与 Kafka 回路，全节点确定性未命中立即触发离线推送，通道不可达/熔断时无缝回退节点队列。
 6. **重设计 Kafka 吞吐模型（已完成，见 M1M-04）**：
    - 支持 `KAFKA_TRANSACTIONAL_SEND=false` 非事务幂等直发与 `KAFKA_SINGLE_CONSUMER_ACK_MODE=BATCH` 批提交；`KafkaTopicProperties.topicPartitions` 支持按 topic 独立声明分区数且 `.DLT` 自动继承；`IngressEventListener` 启用 `@QueueListener(groupByKey=false)` 整批透传。
-7. **压缩 Redis 内存占用与控制事件成本（已完成主体，见 M1M-02 / M1M-05 / M1M-06）**：
-   - `uc:*` / `conv:maxSeq:*` 增加可配 7 天 TTL；`delivery:pending` 终态瘦身至 10min；`CHAT_DELIVERY` 改为确定性幂等 `eventId` + 7 天 TTL；`ControlEventDeliveryScheduler` 增加空扫指数退避；`ConversationSeqAllocator` 改抖动指数退避。剩余二期：`idem:*` 集群短 TTL 调优与控制通知事件化。
+7. **压缩 Redis 内存占用与控制事件成本（已完成，见 M1M-02 / M1M-05 / M1M-06 / M2M-02）**：
+   - `uc:*` / `conv:maxSeq:*` 可配 7 天 TTL；`delivery:pending` 终态瘦身至 10min；集群 `idem:message-send` / `idem:ingress-message` 默认调优至 `900s`；`CHAT_DELIVERY` 确定性 `eventId` + 7 天 TTL；控制事件在线快路径全目标送达后 CAS 标记 `DELIVERED`，消除补偿轮询重复投递；`ControlEventDeliveryScheduler` 空扫指数退避；`ConversationSeqAllocator` 抖动指数退避。
 
 ### 第三阶段：存储分片、边缘安全与实测验收
 
-8. **Mongo 分片与索引补齐**：完成真实 mongos 分片验收；为热点集合落地分片键（`message_block` / `message_id_mapping` / `conversation_sequence` 按 `conversationId` hashed，`conversation` / `user_conversation_sync_point` / `device_conversation_delivery` 按 `userId`/`ownerUserId` hashed）；消除无索引 `sendTime` 排序扫描。
-9. **边缘鉴权与限流**：`api-server` 本地验签 JWT + 撤销事件缓存，去掉每 HTTP 请求一次 `authcenter` Dubbo；限流改为登录后按 `userId` + 边缘放宽 CGNAT IP 上限。
-10. **可观测性与 1M 长压/Chaos 验收**：补齐连接数、业务队列深度/拒绝率、Netty 堆外内存、投递延迟、Kafka lag 与分布式追踪，在多负载机环境完成 1M 连接与故障注入实测后才给出容量结论。
+8. **Mongo 分片与索引补齐（脚本与索引已落地 M2M-04，待真实 mongos 压测）**：补齐 `friendships`/`group_member`/`message_id_mapping` 复合索引，提供 `ensure-im-indexes.js` 与覆盖 `conversation_sequence`/`user_conversation_sync_point`/`device_conversation_delivery` 的 `enable-im-sharding.js`。
+9. **边缘鉴权与限流（已完成，见 M2M-03）**：`api-server` 支持 `LocalAccessTokenVerifier` 本地 HS256 验签 + Redis 单 key 安全/会话直查（冷缓存/故障 fail-closed 回退 Dubbo）；限流拆分为 CGNAT 宽松边缘 IP + 登录后按 `userId` 独立限流。
+10. **可观测性与 1M 长压/Chaos 验收（指标已补齐 M2M-04，待真实多机压测）**：已补齐连接数、业务队列深度/最大分片水位/拒绝率、Netty 堆外直接内存、EventLoop 待执行任务数、直连推流与 API 鉴权指标；真实多机 1M 长压与 Chaos 演练待在分布式环境执行。

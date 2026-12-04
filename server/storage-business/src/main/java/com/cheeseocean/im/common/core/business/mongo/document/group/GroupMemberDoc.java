@@ -15,6 +15,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
 @CompoundIndexes({
         @CompoundIndex(name = "uk_group_member", def = "{'groupId': 1, 'userId': 1}", unique = true),
         @CompoundIndex(name = "idx_group_role", def = "{'groupId': 1, 'roleLevel': 1}"),
+        @CompoundIndex(name = "idx_group_role_join", def = "{'groupId': 1, 'roleLevel': -1, 'joinTime': 1}"),
+        @CompoundIndex(name = "idx_user_role_join", def = "{'userId': 1, 'roleLevel': -1, 'joinTime': 1}"),
         @CompoundIndex(name = "idx_group_join_user", def = "{'groupId': 1, 'joinTime': 1, 'userId': 1}")
 })
 @Data

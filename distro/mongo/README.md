@@ -11,7 +11,15 @@
 4. 所有服务先升级到包含 `conversation_delivery_preference` 双写/读路径的版本；
    migration 会先从 `conversation.receiveOpt=BLOCK(1)` 回填该读模型，再分片两个集合。
 
-## 执行
+## 索引基线（副本集与分片集群通用）
+
+Spring Data MongoDB 默认关闭 `auto-index-creation`，上线或新环境初始化前可执行幂等索引脚本：
+
+```bash
+mongosh "$MONGODB_URI" --file distro/mongo/ensure-im-indexes.js
+```
+
+## 分片执行
 
 ```bash
 mongosh "mongodb://<mongos>/admin" \
@@ -19,13 +27,16 @@ mongosh "mongodb://<mongos>/admin" \
   distro/mongo/enable-im-sharding.js
 ```
 
-脚本当前启用：
+脚本当前启用 11 个热点集合分片：
 
 - `message_block`：`{conversationId: "hashed"}`；
 - `message_id_mapping`：`{serverMsgId: "hashed"}`；
+- `conversation_sequence`：`{_id: "hashed"}`；
+- `user_conversation_sync_point`：`{userId: 1, conversationId: 1}`；
+- `device_conversation_delivery`：`{userId: 1, deviceId: 1, conversationId: 1}`；
 - `conversation_version_cursor`：`{_id: "hashed"}`，为每个用户原子分配会话同步版本；
 - `group_member_epoch`：`{groupId: 1}`，保留群内分页局部性和唯一约束；
-- `group_fanout_job`：`{_id: "hashed"}`。
+- `group_fanout_job`：`{_id: "hashed"}`；
 - `dlt_redrive_audit`：`{_id: "hashed"}`，以 operationId 精确查询和抢占租约；
 - `conversation_delivery_preference`：`{conversationId: 1, ownerUserId: 1}`；
 - `conversation`：`{ownerUserId: 1, conversationId: 1}`。

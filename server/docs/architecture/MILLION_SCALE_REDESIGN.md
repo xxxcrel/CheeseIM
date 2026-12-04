@@ -177,3 +177,29 @@
 | M1M-04 | `infra-queue`、`postmaster`、`config` | `KafkaTopicProperties.topicPartitions`、非事务幂等开关、批量 ACK 消费、`@QueueListener(groupByKey=false)` 全批透传 | `KafkaTopicConfigurationTest`、`KafkaQueueAdapterTest`、`QueueListenerBeanPostProcessorTest` | 已完成（代码级） |
 | M1M-05 | `infra-state`、`postoffice`、`postman` | 控制优先队列、`CLAIM_BATCH`、独立控制线程 + 用户分片多 worker Poller、`DirectRedisOnlineRouteReader`、pending 终态瘦身 | `NodeDeliveryPollerTest`、`RedisNodeDeliveryPendingStoreTest`、`DeliveryEventListenerTest` | 已完成（代码级） |
 | M1M-06 | `infra-state`、`common-core`、`postman` | `uc:*`/`conv:maxSeq:*` 可配 7 天 TTL、控制轮询空扫退避、seq 抖动指数退避、`ImMetrics` 网关/投递指标 | `RedisConversationStateStoreTest`、`ControlEventDeliverySchedulerTest` + 全仓 `./gradlew check` + Go SDK/CheeseBox | 已完成（代码级） |
+| M2M-01 | `common-api`、`common-core`、`postoffice`、`postman`、`config` | `GatewayPushServer`（5149 多路复用 Netty TCP + Redis 端点心跳）+ `NettyGatewayPushTransport`（按 `gatewayNode` 持久连接、断路器、直推快路径与节点队列无缝回退） | `GatewayPushServerTest`、`NettyGatewayPushTransportTest`、`DeliveryEventListenerDirectPushTest` | 已完成（代码级） |
+| M2M-02 | `common-core`、`storage-business`、`business`、`postmaster`、`config` | 集群 `idem:message-send`/`idem:ingress-message` 默认 900s TTL；`markDeliveredDirectly` CAS 消除在线控制事件双发与无效 outbox 扫库 | `ConversationControlEventFastPathTest` | 已完成（代码级） |
+| M2M-03 | `api-server`、`config` | `LocalAccessTokenVerifier` 本地 HS256 验签 + Redis 单 key 安全/会话直查（冷缓存/故障回退 Dubbo fail-closed）；`ApiRateLimitFilter` CGNAT 宽松 IP 限流 + `ApiUserRateLimitInterceptor` 按 `userId` 限流 | `LocalAccessTokenVerifierTest`、`ApiUserRateLimitInterceptorTest` | 已完成（代码级） |
+| M2M-04 | `storage-business`、`storage-history`、`postoffice`、`common-core`、`distro/mongo` | 补齐好友/群成员/映射复合排序索引、`ensure-im-indexes.js` 与 `enable-im-sharding.js`（新增 `conversation_sequence`/`user_conversation_sync_point`/`device_conversation_delivery` 分片）、Netty 堆外内存与执行器队列深度 Micrometer 指标 | 全仓 `./gradlew check` + Go SDK/CheeseBox | 已完成（代码级） |
+
+---
+
+## 六、二期演进方案（M2M-01 ~ M2M-04）
+
+### M2M-01：`postman → postoffice` 直连推流通道（`GatewayPushTransport`）
+- **契约与状态**：`common-api` 定义 `GatewayPushStatus`（`DELIVERED`/`NO_CONN`/`UNWRITABLE`/`REJECTED`/`FAILED`）、`GatewayPushFrameType`、`GatewayPushFrame`；`common-core` 定义无驱动依赖 `GatewayPushTransport` 端口与 `RedisKeys.gatewayPushEndpoint(nodeId)`（`gateway:push:node:{nodeId}`）。
+- **网关服务端（`postoffice`）**：`GatewayPushServer` 复用 `NettyTransportSupport` 共享 EventLoop，监听 `cheeseim.postoffice.direct-push.port`（默认 `5149`，按开关启用），以 `LengthFieldBasedFrameDecoder(4 MiB)` + `requestId` 多路复用帧接收请求，常时间校验共享 `authToken`，`PING` 在 EventLoop 直返，投递与踢线派发至独立分片工作池；仅确定性结果返回 `DELIVERED`/`NO_CONN`/`UNWRITABLE`，`WRITE_PENDING`/`DELIVERY_IN_PROGRESS` 返回 `FAILED` 交由节点队列强聚合。
+- **投递客户端（`postman`）**：`NettyGatewayPushTransport` 按 `gatewayNode` 维护持久连接、本地端点 TTL 缓存、有界在途表与节点断路器；`DeliveryEventListener` 优先直推，确定性送达跳过 Redis 节点队列与 Kafka `DELIVERY_OUTCOME`，全节点确定性 `NO_CONN`/`UNWRITABLE` 立即触发离线推送（消除 90s 等待），传输不可达或非确定失败无缝回退既有节点队列 + `delivery:pending` 聚合。`ControlNotificationDispatcherImpl` 同步接入直推快路径。
+
+### M2M-02：Redis 幂等长尾治理与控制事件快路径去重
+- `application-cluster.yml` 将 `cheeseim.message-send-inbox.ttl-seconds` 与 `cheeseim.ingress-inbox.ttl-seconds` 调优至 `900s`（15 分钟），远期唯一性由 Mongo 唯一索引兜底。
+- `ConversationControlEventRepository.markDeliveredDirectly(eventId)` 按 `{_id, deliveryStateCode: PENDING}` 原子推进至 `DELIVERED`；`ReadStateServiceImpl`、`DeliveryStateServiceImpl`、`MessageMutationServiceImpl` 在线快路径全目标分发成功后即刻标记，保留离线 cursor 拉取且消除 `ControlEventDeliveryScheduler` 重复投递。
+
+### M2M-03：`api-server` 本地 JWT 验签与用户维度限流
+- `LocalAccessTokenVerifier` 本地校验 HS256 签名与过期后，分单 key 读取 `cheese_im:user_security:{userId}` 与 `cheese_im:user_session:{sessionId}`（避免 Redis Cluster `CROSSSLOT`），封禁/版本不一致/会话撤销直接拒绝，安全缓存冷缺失或 Redis 异常回退 Dubbo `SessionQueryService`（保持 fail-closed）。
+- 限流拆分为两级：`ApiRateLimitFilter` 对携带 `Bearer` 的请求放宽至 `authenticated-ip-requests-per-window`（默认 `1200/60s`，保护 CGNAT 出口），未认证接口保持 `120/60s`；`ApiUserRateLimitInterceptor` 在鉴权后复用 `SessionPrincipal` 按 `rate:api:user:{userId}:{bucket}` 独立限流（默认 `120/60s`）。
+
+### M2M-04：Mongo 热点索引、分片脚本与高阶可观测性
+- 补齐 `FriendshipDoc`（`{ownerUserId:1, isPinned:-1, createdAt:-1}`）、`GroupMemberDoc`（`{groupId:1, roleLevel:-1, joinTime:1}` 与 `{userId:1, roleLevel:-1, joinTime:1}`）、`MessageIdMappingDoc`（`{conversationId:1, seq:1}`）复合索引。
+- 新增 `distro/mongo/ensure-im-indexes.js` 幂等创建全量生产与 TTL 索引；`distro/mongo/enable-im-sharding.js` 补齐 `conversation_sequence`（`{_id:"hashed"}`）、`user_conversation_sync_point`（`{userId:1, conversationId:1}`）、`device_conversation_delivery`（`{userId:1, deviceId:1, conversationId:1}`）分片与 preflight 校验。
+- `ImMetrics` 新增 `cheeseim.gateway.direct_push`、`cheeseim.api.auth`、`cheeseim.netty.memory.used.bytes`（`direct`/`heap`）、`cheeseim.gateway.business_executor.queue`（`total`/`max_shard`/`capacity`）与 `cheeseim.gateway.eventloop.pending_tasks`，由 `NettyTransportSupport` 与 `BusinessMessageExecutor` 实时绑定。

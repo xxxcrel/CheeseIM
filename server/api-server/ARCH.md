@@ -36,18 +36,17 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 
 ## 3. 鉴权与 Principal
 
-- `AccessTokenSessionResolver`（`auth/AccessTokenSessionResolver.java:13`）：解析 `Authorization: Bearer <token>`，Dubbo 调 `sessionQueryService.getByAccessToken`
-- `ApiAuthenticationInterceptor`：覆盖 `/api/**`，除显式 `@PublicApi` 外默认要求有效 session，并把 principal 缓存在 request attribute
+- `AccessTokenSessionResolver`（`auth/AccessTokenSessionResolver.java`）：解析 `Authorization: Bearer <token>`；启用 `cheeseim.api-server.local-auth.enabled=true` 时经 `LocalAccessTokenVerifier` 本地校验 HS256 签名并分单 key 直查 Redis `user_security` 与 `user_session`（封禁/版本不一致/撤销直接拒绝，安全缓存冷缺失或 Redis 异常回退 Dubbo `sessionQueryService.getByAccessToken`）；未启用时走 Dubbo 校验
+- `ApiAuthenticationInterceptor`（order `-100`）：覆盖 `/api/**`，除显式 `@PublicApi` 外要求有效 session，并把 principal 缓存在 request attribute
+- `ApiUserRateLimitInterceptor`（order `-90`）：位于鉴权之后，复用 `SessionPrincipal` 按 `rate:api:user:{userId}:{bucket}` 执行固定窗口限流（默认 120 请求/60 秒）
 - `CurrentPrincipalArgumentResolver`：解析 `SessionPrincipal` 参数
 - `ApiExceptionHandler`：统一异常处理
-- `ApiRateLimitFilter`：`/api/**` 入口 Redis 固定窗口限流，默认每来源 120 请求/60 秒；使用 Lua 原子设置计数与 TTL，Redis 不可用时按可用性策略放行。可通过 `CHEESEIM_API_RATE_LIMIT_ENABLED`、`CHEESEIM_API_RATE_LIMIT_REQUESTS_PER_WINDOW`、`CHEESEIM_API_RATE_LIMIT_WINDOW_SECONDS` 覆盖。
+- `ApiRateLimitFilter`：`/api/**` 边缘固定窗口限流，未认证请求默认每来源 120 请求/60 秒，携带 `Bearer` 请求默认放宽至 1200 请求/60 秒（`CHEESEIM_API_RATE_LIMIT_AUTH_IP_REQUESTS_PER_WINDOW`，避免 CGNAT 出口同 IP 互相误伤）；Redis 不可用时短熔断 fail-open。
 - 限流来源默认只取 socket peer；只有受控代理会覆盖转发头时才设置
-  `CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS`。Redis 故障有节点本地短熔断，避免每个请求等待 Redis timeout。
+  `CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS`。
 - `ApiIdempotencyInterceptor`：携带 `Idempotency-Key` 的、声明 `SessionPrincipal` 的 POST/PUT/DELETE 以 `userId + method + path + key 指纹` 做跨副本 SETNX 占位，重复请求返回 409；默认 TTL 300 秒，可通过 `CHEESEIM_API_IDEMPOTENCY_ENABLED`、`CHEESEIM_API_IDEMPOTENCY_TTL_SECONDS` 覆盖。当前不缓存首次响应。
 - 当前只有 `/api/auth/login`、`/api/auth/refresh` 标记为 `@PublicApi`；新增公开端点必须显式标注并单独安全评审
 - logout、kickoff device、kickoff-all 的目标 user/session 从当前 principal 推导；兼容请求中的 ID 只用于所有权比对，不能作为授权主体
-
-⚠️ 每次 HTTP 都 Dubbo 一次查 session。理论上 JWT 可本地校验，`getByAccessToken` 缓存命中即可避免 Dubbo（`SessionQueryServiceImpl.java:32-39`），但目前仍走 Dubbo。
 
 ## 4. 不变量
 
