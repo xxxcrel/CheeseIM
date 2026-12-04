@@ -25,6 +25,30 @@ cheeseim:
         lease-millis: ${CHEESEIM_DLT_OPERATION_LEASE_MILLIS:60000}
   conversation-seq:
     deployment-mode: cluster
+  # 集群高吞吐默认缩短 Redis 幂等长尾 TTL 至 15 分钟，远期唯一性由 Mongo 唯一索引兜底。
+  message-send-inbox:
+    ttl-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_TTL_SECONDS:900}
+  ingress-inbox:
+    ttl-seconds: ${CHEESEIM_INGRESS_INBOX_TTL_SECONDS:900}
+  postoffice:
+    direct-push:
+      enabled: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ENABLED:false}
+      port: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_PORT:5149}
+      advertise-host: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ADVERTISE_HOST:}
+      auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
+  postman:
+    direct-push:
+      enabled: ${CHEESEIM_POSTMAN_DIRECT_PUSH_ENABLED:false}
+      auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
+      request-timeout-ms: ${CHEESEIM_POSTMAN_DIRECT_PUSH_TIMEOUT_MS:150}
+  api-server:
+    local-auth:
+      enabled: ${CHEESEIM_API_LOCAL_AUTH_ENABLED:false}
+      jwt-secret: ${CHEESEIM_AUTH_JWT_SECRET:}
+  api:
+    rate-limit:
+      authenticated-ip-requests-per-window: ${CHEESEIM_API_RATE_LIMIT_AUTH_IP_REQUESTS_PER_WINDOW:1200}
+      user-requests-per-window: ${CHEESEIM_API_RATE_LIMIT_USER_REQUESTS_PER_WINDOW:120}
 
 spring:
   config:

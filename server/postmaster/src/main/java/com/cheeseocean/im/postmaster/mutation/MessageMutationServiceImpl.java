@@ -188,24 +188,39 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         if (events.isEmpty()) {
             dispatchPartition(targets, "revoke:" + result.getMutationId(), body);
         } else {
-            events.forEach(event -> dispatchPartition(event.getTargetUserIds(), event.getEventId(), body));
+            for (ConversationControlEvent event : events) {
+                boolean allAccepted = dispatchPartition(event.getTargetUserIds(), event.getEventId(), body);
+                if (allAccepted && controlEventRepository != null) {
+                    try {
+                        controlEventRepository.markDeliveredDirectly(event.getEventId());
+                    } catch (RuntimeException ignored) {
+                        // 标记失败保留 PENDING，由补偿调度器去重收口。
+                    }
+                }
+            }
         }
         return result;
     }
 
-    private void dispatchPartition(List<String> targets, String deliveryId, Map<String, Object> body) {
+    private boolean dispatchPartition(List<String> targets, String deliveryId, Map<String, Object> body) {
         ServerEnvelope envelope = ServerEnvelope.of(CommandType.CHAT_REVOKE, deliveryId, body);
+        boolean allAccepted = true;
+        boolean hasTarget = false;
         for (String userId : targets) {
-            ControlNotificationReq request = new ControlNotificationReq();
-            request.setUserId(userId);
-            request.setEnvelope(envelope);
-            request.setDeliveryId(deliveryId);
-            try {
-                controlNotificationDispatcher.dispatch(request);
-            } catch (RuntimeException ignored) {
-                // mutation 已是持久化真相，离线端由 mutation 增量同步收敛。
+            if (userId != null && !userId.isBlank()) {
+                hasTarget = true;
+                ControlNotificationReq request = new ControlNotificationReq();
+                request.setUserId(userId);
+                request.setEnvelope(envelope);
+                request.setDeliveryId(deliveryId);
+                try {
+                    allAccepted &= controlNotificationDispatcher.dispatch(request);
+                } catch (RuntimeException ignored) {
+                    allAccepted = false;
+                }
             }
         }
+        return hasTarget && allAccepted;
     }
 
     private List<ConversationControlEvent> appendControlEvents(MessageMutationResult result,
