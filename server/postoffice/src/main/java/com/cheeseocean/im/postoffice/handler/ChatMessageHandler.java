@@ -104,7 +104,7 @@ public class ChatMessageHandler implements MessageHandler {
                 return HandleResult.failure(errorMessage, errorResp);
             }
 
-            logger.info("Message accepted successfully: userID={}, clientMsgID={}, serverMsgID={}",
+            logger.debug("Message accepted successfully: userID={}, clientMsgID={}, serverMsgID={}",
                     context.getUserId(), msgData.getClientMsgId(), deliveryResult.getServerMsgId());
 
             // 创建发送消息响应

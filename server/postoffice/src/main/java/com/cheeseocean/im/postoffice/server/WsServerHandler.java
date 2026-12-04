@@ -7,10 +7,13 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ConnectionState;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.util.IdGenerator;
+import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
+import com.cheeseocean.im.postoffice.handler.HeartbeatMessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
 import io.netty.channel.ChannelHandler;
@@ -22,10 +25,12 @@ import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.net.InetSocketAddress;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * WebSocket服务器处理器
@@ -42,13 +47,23 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
     private final ConnectionManager connectionManager;
     private final MessageHandlerFactory messageHandlerFactory;
     private final BusinessMessageExecutor businessMessageExecutor;
+    private final int authTimeoutSeconds;
+
+    @Autowired
+    public WsServerHandler(ConnectionManager connectionManager,
+                           MessageHandlerFactory messageHandlerFactory,
+                           BusinessMessageExecutor businessMessageExecutor,
+                           ServerProperties serverProperties) {
+        this.connectionManager = connectionManager;
+        this.messageHandlerFactory = messageHandlerFactory;
+        this.businessMessageExecutor = businessMessageExecutor;
+        this.authTimeoutSeconds = serverProperties.getWebsocket().getAuthTimeoutSeconds();
+    }
 
     public WsServerHandler(ConnectionManager connectionManager,
                            MessageHandlerFactory messageHandlerFactory,
                            BusinessMessageExecutor businessMessageExecutor) {
-        this.connectionManager = connectionManager;
-        this.messageHandlerFactory = messageHandlerFactory;
-        this.businessMessageExecutor = businessMessageExecutor;
+        this(connectionManager, messageHandlerFactory, businessMessageExecutor, new ServerProperties());
     }
 
     @Override
@@ -86,8 +101,22 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
             connection.updateLastActiveTime();
             connection.incrementRecvMsg();
 
+            // 已认证且本地租约有效的心跳直返 EventLoop，避免高频心跳打满业务队列。
+            MessageHandler preloadedHandler = null;
+            if (envelope.getCommand() == CommandType.HEARTBEAT) {
+                preloadedHandler = messageHandlerFactory.getHandler(CommandType.HEARTBEAT);
+                if (preloadedHandler instanceof HeartbeatMessageHandler heartbeatHandler) {
+                    ServerEnvelope fastResponse = heartbeatHandler.tryHandleFastPath(connection, envelope);
+                    if (fastResponse != null) {
+                        sendMessage(ctx, fastResponse);
+                        return;
+                    }
+                }
+            }
+
+            final MessageHandler resolvedHandler = preloadedHandler;
             if (!businessMessageExecutor.submit(ctx.channel(),
-                    () -> handleMessage(ctx, connection, envelope))) {
+                    () -> handleMessage(ctx, connection, envelope, resolvedHandler))) {
                 logger.warn("WebSocket business queue is full: connectionID={}, command={}",
                         connection.getConnectionID(), envelope.getCommand());
                 sendErrorResponse(ctx, envelope.getRequestId(), 503, "服务繁忙，请稍后重试");
@@ -101,13 +130,13 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
 
     @Override
     public void channelActive(ChannelHandlerContext ctx) throws Exception {
-        logger.info("Channel active: {}", ctx.channel().remoteAddress());
+        logger.debug("Channel active: {}", ctx.channel().remoteAddress());
         super.channelActive(ctx);
     }
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        logger.info("Channel inactive: {}", ctx.channel().remoteAddress());
+        logger.debug("Channel inactive: {}", ctx.channel().remoteAddress());
 
         // 移除连接
         connectionManager.removeConnectionByChannelAsync(ctx.channel());
@@ -162,7 +191,10 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
                 return;
             }
 
-            logger.info("WebSocket handshake complete: connectionID={}, clientIP={}, userAgent={}",
+            // 未认证连接定时超时驱逐，防止握手后不认证的空连接长期占满连接配额
+            scheduleAuthTimeoutCheck(ctx, connection);
+
+            logger.debug("WebSocket handshake complete: connectionID={}, clientIP={}, userAgent={}",
                     connectionID, clientIP, connection.getUserAgent());
 
         } catch (Exception e) {
@@ -189,7 +221,10 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
     /**
      * 处理WebSocket消息
      */
-    private void handleMessage(ChannelHandlerContext ctx, UserConnection connection, ClientEnvelope envelope) {
+    private void handleMessage(ChannelHandlerContext ctx,
+                               UserConnection connection,
+                               ClientEnvelope envelope,
+                               MessageHandler preloadedHandler) {
         CommandType commandType = envelope.getCommand();
         try {
             if (commandType == CommandType.CONNECT) {
@@ -197,7 +232,9 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
                 return;
             }
 
-            MessageHandler handler = messageHandlerFactory.getHandler(commandType);
+            MessageHandler handler = preloadedHandler != null
+                    ? preloadedHandler
+                    : messageHandlerFactory.getHandler(commandType);
             if (handler == null) {
                 logger.warn("Unsupported command type: {} from {}",
                         commandType, ctx.channel().remoteAddress());
@@ -287,6 +324,20 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
             logger.warn("Failed to get client IP", e);
             return "unknown";
         }
+    }
+
+    private void scheduleAuthTimeoutCheck(ChannelHandlerContext ctx, UserConnection connection) {
+        if (authTimeoutSeconds <= 0 || ctx.executor() == null) {
+            return;
+        }
+        ctx.executor().schedule(() -> {
+            if (ctx.channel().isActive() && !connection.isAuthenticated()) {
+                ImMetrics.gatewayEvent("auth_timeout");
+                logger.debug("Closing unauthenticated WebSocket connection after auth timeout: connectionID={}",
+                        connection.getConnectionID());
+                ctx.close();
+            }
+        }, authTimeoutSeconds, TimeUnit.SECONDS);
     }
 
     private ServerEnvelope buildConnectSuccessEnvelope(String requestId, UserConnection connection) {

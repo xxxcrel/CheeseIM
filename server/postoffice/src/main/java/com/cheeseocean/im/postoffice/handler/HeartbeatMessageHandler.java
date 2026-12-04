@@ -3,6 +3,7 @@ package com.cheeseocean.im.postoffice.handler;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.service.RouteHeartbeatBuffer;
@@ -35,6 +36,24 @@ public class HeartbeatMessageHandler implements MessageHandler {
         this.loginLeaseHeartbeatBuffer = loginLeaseHeartbeatBuffer;
     }
     
+    /**
+     * Netty EventLoop 非阻塞心跳快速路径。
+     *
+     * <p>为什么在 EventLoop 内直返 pong：当连接已认证且 session 本地租约未到期时，心跳只更新内存计数器
+     * 与两个无阻塞内存缓冲（routeHeartbeatBuffer / loginLeaseHeartbeatBuffer），无锁无 I/O；
+     * 省去百万连接下每秒数万次线程切换与队列争用。未认证或租约到期时返回 {@code null}，退回业务池复核。</p>
+     */
+    public ServerEnvelope tryHandleFastPath(UserConnection connection, ClientEnvelope envelope) {
+        if (connection == null || envelope == null || !connectionSessionGuard.isLeaseValid(connection)) {
+            return null;
+        }
+        connection.incrementHeartbeat();
+        routeHeartbeatBuffer.record(connection);
+        loginLeaseHeartbeatBuffer.record(connection);
+        ImMetrics.gatewayEvent("heartbeat_fastpath");
+        return ServerEnvelope.heartbeat(envelope.getRequestId(), "pong");
+    }
+
     @Override
     public HandleResult handle(UserConnection connection, ClientEnvelope envelope) {
         try {

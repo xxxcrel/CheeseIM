@@ -25,6 +25,11 @@ cheeseim:
       enabled: true
       port: 5147
       path: "/ws"
+      compression-enabled: ${CHEESEIM_POSTOFFICE_WS_COMPRESSION_ENABLED:false}
+      auth-timeout-seconds: ${CHEESEIM_POSTOFFICE_WS_AUTH_TIMEOUT_SECONDS:15}
+      backlog: ${CHEESEIM_POSTOFFICE_WS_BACKLOG:16384}
+      receive-buffer-size: ${CHEESEIM_POSTOFFICE_WS_RCVBUF:0}
+      send-buffer-size: ${CHEESEIM_POSTOFFICE_WS_SNDBUF:0}
       max-frame-length: ${CHEESEIM_POSTOFFICE_WS_MAX_FRAME_LENGTH:65536}
       write-buffer-low-water-mark: ${CHEESEIM_POSTOFFICE_WS_WRITE_BUFFER_LOW_WATER_MARK:32768}
       write-buffer-high-water-mark: ${CHEESEIM_POSTOFFICE_WS_WRITE_BUFFER_HIGH_WATER_MARK:65536}
@@ -35,6 +40,10 @@ cheeseim:
     tcp:
       enabled: true
       port: 5148
+      auth-timeout-seconds: ${CHEESEIM_POSTOFFICE_TCP_AUTH_TIMEOUT_SECONDS:15}
+      backlog: ${CHEESEIM_POSTOFFICE_TCP_BACKLOG:16384}
+      receive-buffer-size: ${CHEESEIM_POSTOFFICE_TCP_RCVBUF:0}
+      send-buffer-size: ${CHEESEIM_POSTOFFICE_TCP_SNDBUF:0}
       max-frame-length: ${CHEESEIM_POSTOFFICE_TCP_MAX_FRAME_LENGTH:65536}
       write-buffer-low-water-mark: ${CHEESEIM_POSTOFFICE_TCP_WRITE_BUFFER_LOW_WATER_MARK:32768}
       write-buffer-high-water-mark: ${CHEESEIM_POSTOFFICE_TCP_WRITE_BUFFER_HIGH_WATER_MARK:65536}
@@ -47,16 +56,21 @@ cheeseim:
       timeout-ms: ${CHEESEIM_POSTOFFICE_CONNECTION_TIMEOUT_MS:300000}
       max-connections: ${CHEESEIM_POSTOFFICE_MAX_CONNECTIONS:100000}
       max-connections-per-user: ${CHEESEIM_POSTOFFICE_MAX_CONNECTIONS_PER_USER:10}
+      cleanup-threads: ${CHEESEIM_POSTOFFICE_CLEANUP_THREADS:0}
+      cleanup-queue-capacity: ${CHEESEIM_POSTOFFICE_CLEANUP_QUEUE_CAPACITY:50000}
     business:
       threads: ${CHEESEIM_POSTOFFICE_BUSINESS_THREADS:0}
       queue-capacity: ${CHEESEIM_POSTOFFICE_BUSINESS_QUEUE_CAPACITY:20000}
     delivery:
-      write-timeout-ms: ${CHEESEIM_POSTOFFICE_DELIVERY_WRITE_TIMEOUT_MS:1000}
+      write-timeout-ms: ${CHEESEIM_POSTOFFICE_DELIVERY_WRITE_TIMEOUT_MS:100}
       completion-threads: ${CHEESEIM_POSTOFFICE_DELIVERY_COMPLETION_THREADS:2}
       completion-queue-capacity: ${CHEESEIM_POSTOFFICE_DELIVERY_COMPLETION_QUEUE_CAPACITY:10000}
+      poller-workers: ${CHEESEIM_POSTOFFICE_DELIVERY_POLLER_WORKERS:0}
+      poller-batch-size: ${CHEESEIM_POSTOFFICE_DELIVERY_POLLER_BATCH_SIZE:64}
+      poller-max-in-flight: ${CHEESEIM_POSTOFFICE_DELIVERY_POLLER_MAX_IN_FLIGHT:2048}
     session-validation:
       # 主动撤销走 kickoff；该周期只用于丢通知兜底，过小会把每次客户端心跳放大为 RPC。
-      interval-ms: ${CHEESEIM_POSTOFFICE_SESSION_VALIDATION_INTERVAL_MS:60000}
+      interval-ms: ${CHEESEIM_POSTOFFICE_SESSION_VALIDATION_INTERVAL_MS:300000}
     route-heartbeat:
       persist-interval-ms: ${CHEESEIM_POSTOFFICE_ROUTE_HEARTBEAT_PERSIST_INTERVAL_MS:60000}
       flush-interval-ms: ${CHEESEIM_POSTOFFICE_ROUTE_HEARTBEAT_FLUSH_INTERVAL_MS:1000}

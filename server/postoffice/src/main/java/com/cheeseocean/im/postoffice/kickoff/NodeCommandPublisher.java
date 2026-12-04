@@ -41,7 +41,8 @@ public class NodeCommandPublisher {
         try {
             String payload = objectMapper.writeValueAsString(command);
             String json = objectMapper.writeValueAsString(NodeQueueMessage.of(NodeQueueMessageType.KICKOFF, payload));
-            String queueKey = RedisKeys.deliveryNodeQueue(gatewayNode);
+            // 踢线命令进入节点控制优先队列，避免在海量聊天投递积压时产生队头阻塞。
+            String queueKey = RedisKeys.deliveryNodeControlQueue(gatewayNode);
             Long accepted = redisTemplate.execute(NodeQueueRedisScripts.ENQUEUE, List.of(queueKey),
                     json, Long.toString(NodeQueueRedisScripts.MAX_QUEUE_SIZE),
                     Long.toString(NodeQueueRedisScripts.QUEUE_TTL_SECONDS));

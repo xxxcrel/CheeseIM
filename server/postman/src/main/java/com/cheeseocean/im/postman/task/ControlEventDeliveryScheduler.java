@@ -35,11 +35,15 @@ public class ControlEventDeliveryScheduler {
 
     private static final Logger log = CommonLoggers.POSTMAN;
 
+    private static final int MAX_IDLE_SKIP_TICKS = 7;
+
     private final ConversationControlEventRepository controlEventRepository;
     private final ObjectMapper objectMapper;
     private final int batchSize;
     private final long claimLeaseMillis;
     private final int maxAttempts;
+    private int consecutiveEmptyPolls;
+    private int idleSkipsRemaining;
 
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher controlNotificationDispatcher;
@@ -58,8 +62,22 @@ public class ControlEventDeliveryScheduler {
 
     @Scheduled(fixedDelayString = "${cheeseim.control-event.delivery.poll-interval-ms:1000}")
     public void deliverClaimableEvents() {
+        // 空扫描退避：无待投递事件时按 1/2/4/7 个调度周期递增跳过，避免多实例每 1s 持续空扫 MongoDB；
+        // 一旦重新发现事件立即清零恢复全速扫描。
+        if (idleSkipsRemaining > 0) {
+            idleSkipsRemaining--;
+            return;
+        }
         List<ConversationControlEvent> candidates = controlEventRepository.findClaimable(
                 batchSize);
+        if (candidates == null || candidates.isEmpty()) {
+            int skip = Math.min(MAX_IDLE_SKIP_TICKS, 1 << Math.min(consecutiveEmptyPolls, 3));
+            consecutiveEmptyPolls = Math.min(consecutiveEmptyPolls + 1, 4);
+            idleSkipsRemaining = skip;
+            return;
+        }
+        consecutiveEmptyPolls = 0;
+        idleSkipsRemaining = 0;
         Set<String> claimedEventIds = new HashSet<>();
         for (ConversationControlEvent candidate : candidates) {
             if (candidate == null || candidate.getEventId() == null

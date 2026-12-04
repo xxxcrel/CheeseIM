@@ -11,10 +11,7 @@ import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.WriteBufferWaterMark;
-import io.netty.channel.EventLoopGroup;
-import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
@@ -42,21 +39,24 @@ public class TcpServer implements CommandLineRunner, Server {
     private final ServerProperties serverProperties;
     private final ConnectionManager connectionManager;
     private final TcpServerHandler tcpServerHandler;
+    private final NettyTransportSupport transportSupport;
+    private final TcpEnvelopeEncoder sharedTcpEncoder = new TcpEnvelopeEncoder();
+    private final OutboundBackpressureHandler sharedBackpressureHandler = new OutboundBackpressureHandler();
     /**
      * TCP服务相关配置
      */
     private ServerProperties.TcpConfig tcpConfig;
-    private EventLoopGroup             bossGroup;
-    private EventLoopGroup             workerGroup;
     private ChannelFuture              channelFuture;
     private long                       startTime;
 
     public TcpServer(ServerProperties serverProperties,
                      ConnectionManager connectionManager,
-                     TcpServerHandler tcpServerHandler) {
+                     TcpServerHandler tcpServerHandler,
+                     NettyTransportSupport transportSupport) {
         this.serverProperties = serverProperties;
         this.connectionManager = connectionManager;
         this.tcpServerHandler = tcpServerHandler;
+        this.transportSupport = transportSupport;
     }
 
     @Override
@@ -78,30 +78,33 @@ public class TcpServer implements CommandLineRunner, Server {
         TcpChannelInitializer channelInitializer = new TcpChannelInitializer();
         channelInitializer.initSslContext();
 
-        // 创建事件循环组
-        bossGroup = new NioEventLoopGroup(tcpConfig.getBossThreads());
-        workerGroup = new NioEventLoopGroup(tcpConfig.getActualWorkerThreads());
-
+        // 复用原生传输与共享 EventLoopGroup，避免 TCP/WS 重复创建线程组
         try {
             ServerBootstrap bootstrap = new ServerBootstrap();
-            bootstrap.group(bossGroup, workerGroup)
-                    .channel(NioServerSocketChannel.class)
+            bootstrap.group(transportSupport.bossGroup(), transportSupport.workerGroup())
+                    .channel(transportSupport.serverChannelClass())
                     .childHandler(channelInitializer)
                     .option(ChannelOption.SO_BACKLOG, tcpConfig.getBacklog())
                     .option(ChannelOption.SO_REUSEADDR, true)
                     .childOption(ChannelOption.SO_KEEPALIVE, tcpConfig.isKeepAlive())
                     .childOption(ChannelOption.TCP_NODELAY, tcpConfig.isTcpNoDelay())
-                    .childOption(ChannelOption.SO_RCVBUF, tcpConfig.getReceiveBufferSize())
-                    .childOption(ChannelOption.SO_SNDBUF, tcpConfig.getSendBufferSize())
                     .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(
                             tcpConfig.getWriteBufferLowWaterMark(),
                             tcpConfig.getWriteBufferHighWaterMark()));
+            transportSupport.configureNativeOptions(bootstrap);
+            if (tcpConfig.getReceiveBufferSize() > 0) {
+                bootstrap.childOption(ChannelOption.SO_RCVBUF, tcpConfig.getReceiveBufferSize());
+            }
+            if (tcpConfig.getSendBufferSize() > 0) {
+                bootstrap.childOption(ChannelOption.SO_SNDBUF, tcpConfig.getSendBufferSize());
+            }
 
             startTime = System.currentTimeMillis();
             // 绑定端口并启动服务器
             channelFuture = bootstrap.bind(tcpConfig.getPort()).sync();
 
-            logger.info("TCP Server started successfully on port: {}", tcpConfig.getPort());
+            logger.info("TCP Server started successfully on port: {} (transport={})",
+                    tcpConfig.getPort(), transportSupport.transportMode());
             logger.info("TCP Server configuration: bossThreads={}, workerThreads={}, backlog={}",
                     tcpConfig.getBossThreads(),
                     tcpConfig.getActualWorkerThreads(),
@@ -128,14 +131,6 @@ public class TcpServer implements CommandLineRunner, Server {
         } catch (InterruptedException e) {
             logger.warn("Interrupted while closing TCP server channel", e);
             Thread.currentThread().interrupt();
-        }
-
-        if (bossGroup != null) {
-            bossGroup.shutdownGracefully();
-        }
-
-        if (workerGroup != null) {
-            workerGroup.shutdownGracefully();
         }
 
         logger.info("TCP Server shutdown completed");
@@ -210,11 +205,11 @@ public class TcpServer implements CommandLineRunner, Server {
             // TCP消息解码器
             pipeline.addLast("tcp-decoder", new TcpEnvelopeDecoder(tcpConfig.getMaxFrameLength()));
 
-            // TCP消息编码器
-            pipeline.addLast("tcp-encoder", new TcpEnvelopeEncoder());
+            // TCP消息编码器（@Sharable 单例复用）
+            pipeline.addLast("tcp-encoder", sharedTcpEncoder);
 
-            // TCP服务器处理器
-            pipeline.addLast("outbound-backpressure", new OutboundBackpressureHandler());
+            // TCP服务器处理器（@Sharable 单例复用）
+            pipeline.addLast("outbound-backpressure", sharedBackpressureHandler);
             pipeline.addLast("tcp-handler", tcpServerHandler);
 
             logger.debug("TCP channel pipeline initialized for {}", ch.remoteAddress());

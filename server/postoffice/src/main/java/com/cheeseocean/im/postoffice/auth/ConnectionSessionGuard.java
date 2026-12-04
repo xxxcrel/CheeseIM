@@ -38,6 +38,24 @@ public class ConnectionSessionGuard {
     }
 
     /**
+     * 非阻塞检查连接是否已认证且本地 session 租约仍在有效期内。
+     *
+     * <p>供 Netty EventLoop 心跳快速路径调用，命中时无需切换业务线程池也不触发任何锁或 RPC。</p>
+     */
+    public boolean isLeaseValid(UserConnection connection) {
+        if (connection == null || !connection.isAuthenticated()) {
+            return false;
+        }
+        ConnectionContext context = connection.getContext();
+        if (context == null || !context.isAuthenticated()
+                || context.getSessionId() == null || context.getSessionId().isBlank()) {
+            return false;
+        }
+        long validatedAt = context.getSessionValidatedAt();
+        return validatedAt > 0L && (System.currentTimeMillis() - validatedAt) < validationIntervalMillis;
+    }
+
+    /**
      * 校验连接绑定的 session 在服务端是否仍然有效。
      */
     public void ensureSessionActive(UserConnection connection) {
