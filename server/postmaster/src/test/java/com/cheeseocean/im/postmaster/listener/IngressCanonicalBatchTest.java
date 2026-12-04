@@ -126,8 +126,9 @@ class IngressCanonicalBatchTest {
         f.fanouts.forEach(worker::handle);
         for (String convId : List.of("g:crew", "ng:crew")) {
             verify(f.conversations).createGroupChatConversations("crew", convId, List.of("A", "B"));
-            verify(f.state).advanceUserMaxSeq("A", convId, 1L, 0);
-            verify(f.state).advanceUserMaxSeq("B", convId, 1L, 1);
+            verify(f.state).advanceUserMaxSeqBatch(List.of(
+                    new ConversationStateStore.UserMaxSeqAdvance("A", convId, 1L, 0),
+                    new ConversationStateStore.UserMaxSeqAdvance("B", convId, 1L, 1)));
             verify(f.writer).enqueue("B", convId, 1L);
         }
         assertEquals(4, f.deliveries.size());

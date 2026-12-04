@@ -6,8 +6,13 @@ cheeseim:
     kafka:
       # 可显式设为包含 pod/节点唯一部分的前缀；留空时代码生成随机实例 ID，避免 producer fencing。
       transaction-id-prefix: ${KAFKA_TRANSACTION_ID_PREFIX:}
+      # 高吞吐集群在上下游幂等就绪后可置为 false 关闭 2PC 事务，仅保留幂等 producer + acks=all。
+      transactional-send: ${KAFKA_TRANSACTIONAL_SEND:true}
+      # 单条监听提交模式：RECORD（默认逐条提交）或 BATCH（按 poll 批提交）。
+      single-consumer-ack-mode: ${KAFKA_SINGLE_CONSUMER_ACK_MODE:RECORD}
       topics:
         # 生产默认由基础设施 migration 预创建；应用仍会在启动时强校验实际契约。
+        # 可通过 cheeseim.queue.kafka.topics.topic-partitions.<topic>=<N> 按主题独立覆盖分区数（.DLT 自动继承）。
         auto-create-enabled: ${KAFKA_TOPICS_AUTO_CREATE_ENABLED:false}
         partitions: ${KAFKA_TOPIC_PARTITIONS:12}
         replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:3}

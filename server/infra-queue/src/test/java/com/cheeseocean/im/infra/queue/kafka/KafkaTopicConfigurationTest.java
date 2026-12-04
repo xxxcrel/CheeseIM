@@ -77,6 +77,24 @@ class KafkaTopicConfigurationTest {
                 () -> configuration.validateActualTopics(admin, properties));
     }
 
+    @Test
+    void shouldApplyPerTopicPartitionOverridesToBothMainAndDltTopics() {
+        KafkaTopicProperties properties = properties();
+        properties.setPartitions(12);
+        properties.setTopicPartitions(Map.of("ingress", 64, "delivery", 128));
+
+        Map<String, Integer> declared = new KafkaTopicConfiguration().topicDeclarations(properties)
+                .stream()
+                .collect(Collectors.toMap(NewTopic::name, NewTopic::numPartitions));
+
+        assertEquals(64, declared.get("ingress"));
+        assertEquals(64, declared.get("ingress.DLT"));
+        assertEquals(128, declared.get("delivery"));
+        assertEquals(128, declared.get("delivery.DLT"));
+        assertEquals(12, declared.get("history"));
+        assertEquals(12, declared.get("history.DLT"));
+    }
+
     private static KafkaTopicProperties properties() {
         KafkaTopicProperties properties = new KafkaTopicProperties();
         properties.setAutoCreateEnabled(true);

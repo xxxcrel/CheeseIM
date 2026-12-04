@@ -231,19 +231,22 @@ public class GroupFanoutEventListener {
                              List<Message> messages,
                              long maxSeq,
                              List<String> batch) {
-            List<KeyedMessage<String>> targets = new ArrayList<>(batch.size());
-            for (String memberId : batch) {
-                targets.add(new KeyedMessage<>(planner.deliveryKey(event.getGroupId(), memberId), memberId));
-            }
-            messageProducer.publishForTargets(messages, targets);
-            for (String memberId : batch) {
-                int unreadDelta = (int) messages.stream()
-                        .filter(message -> !memberId.equals(message.getSenderId()))
-                        .count();
-                conversationStateStore.advanceUserMaxSeq(
-                        memberId, event.getConversationId(), maxSeq, unreadDelta);
-                persistenceWriter.enqueue(memberId, event.getConversationId(), maxSeq);
-            }
+        List<KeyedMessage<String>> targets = new ArrayList<>(batch.size());
+        List<ConversationStateStore.UserMaxSeqAdvance> advances = new ArrayList<>(batch.size());
+        for (String memberId : batch) {
+            targets.add(new KeyedMessage<>(planner.deliveryKey(event.getGroupId(), memberId), memberId));
+            int unreadDelta = (int) messages.stream()
+                    .filter(message -> !memberId.equals(message.getSenderId()))
+                    .count();
+            advances.add(new ConversationStateStore.UserMaxSeqAdvance(
+                    memberId, event.getConversationId(), maxSeq, unreadDelta));
+        }
+        messageProducer.publishForTargets(messages, targets);
+        // 整批推进成员热 maxSeq 与未读数，消除每批 200 次串行 Redis RTT。
+        conversationStateStore.advanceUserMaxSeqBatch(advances);
+        for (String memberId : batch) {
+            persistenceWriter.enqueue(memberId, event.getConversationId(), maxSeq);
+        }
     }
 
     private boolean cursorAdvanced(long previousVersion,

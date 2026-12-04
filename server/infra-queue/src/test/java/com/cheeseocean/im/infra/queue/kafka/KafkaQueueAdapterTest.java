@@ -228,6 +228,36 @@ class KafkaQueueAdapterTest {
                 .allMatch(record -> record.topic().equals("delivery.DLT"));
     }
 
+    @Test
+    void shouldBypassTransactionCoordinatorAndSupportBatchAckWhenConfigured() {
+        KafkaTemplate<String, byte[]> template = mock(KafkaTemplate.class);
+        when(template.send("topic", "k1", new byte[]{1}))
+                .thenReturn(CompletableFuture.completedFuture(mock(SendResult.class)));
+        when(template.send("topic", "k2", new byte[]{2}))
+                .thenReturn(CompletableFuture.completedFuture(mock(SendResult.class)));
+
+        com.cheeseocean.im.infra.queue.config.QueueProperties queueProps =
+                new com.cheeseocean.im.infra.queue.config.QueueProperties();
+        queueProps.getKafka().setTransactionalSend(false);
+        queueProps.getKafka().setSingleConsumerAckMode("BATCH");
+
+        KafkaQueueAdapter adapter = new KafkaQueueAdapter(template, new ObjectMapper(), new KafkaProperties(), queueProps);
+        adapter.send("topic", "k1", new byte[]{1});
+        adapter.sendBatch("topic", List.of(
+                new KeyedMessage<>("k1", new byte[]{1}),
+                new KeyedMessage<>("k2", new byte[]{2})));
+
+        verify(template, org.mockito.Mockito.never()).executeInTransaction(any());
+        verify(template, org.mockito.Mockito.times(2)).send("topic", "k1", new byte[]{1});
+        verify(template, org.mockito.Mockito.times(1)).send("topic", "k2", new byte[]{2});
+
+        ContainerProperties containerProps = new ContainerProperties("topic");
+        adapter.configureReliableAcknowledgment(containerProps);
+        org.assertj.core.api.Assertions.assertThat(containerProps.getAckMode())
+                .isEqualTo(ContainerProperties.AckMode.BATCH);
+        org.assertj.core.api.Assertions.assertThat(containerProps.isSyncCommits()).isTrue();
+    }
+
     private KafkaQueueAdapter adapter(KafkaTemplate<String, byte[]> template) {
         doAnswer(invocation -> {
             org.springframework.kafka.core.KafkaOperations.OperationsCallback<String, byte[], Object> callback =

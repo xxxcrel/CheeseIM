@@ -52,6 +52,26 @@ class QueueListenerBeanPostProcessorTest {
         }
     }
 
+    @Test
+    void shouldDeliverFullBatchWithoutKeySplittingWhenGroupByKeyIsFalse() {
+        TestQueueAdapter adapter = new TestQueueAdapter();
+
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(QueueAdapter.class, () -> adapter);
+            context.registerBean(QueueListenerBeanPostProcessor.class);
+            context.registerBean(TestFullBatchConsumer.class);
+            context.refresh();
+
+            adapter.dispatchBatch("topic-full", List.of(
+                    new com.cheeseocean.im.common.core.queue.KeyedMessage<>("c1", new DemoPayload("v1")),
+                    new com.cheeseocean.im.common.core.queue.KeyedMessage<>("c2", new DemoPayload("v2")),
+                    new com.cheeseocean.im.common.core.queue.KeyedMessage<>("c3", new DemoPayload("v3"))));
+
+            assertThat(context.getBean(TestFullBatchConsumer.class).received())
+                    .containsExactly(List.of("v1", "v2", "v3"));
+        }
+    }
+
     static final class TestQueueAdapter implements QueueAdapter {
         private final List<SubscriptionRequest> subscriptions = new CopyOnWriteArrayList<>();
 
@@ -125,6 +145,19 @@ class QueueListenerBeanPostProcessorTest {
         private final List<List<String>> received = new CopyOnWriteArrayList<>();
 
         @QueueListener(topic = "topic-b", group = "g2", concurrency = 2, batch = true, batchSize = 3)
+        public void consume(List<DemoPayload> payloads) {
+            received.add(payloads.stream().map(DemoPayload::value).toList());
+        }
+
+        List<List<String>> received() {
+            return received;
+        }
+    }
+
+    static final class TestFullBatchConsumer {
+        private final List<List<String>> received = new CopyOnWriteArrayList<>();
+
+        @QueueListener(topic = "topic-full", group = "g3", concurrency = 1, batch = true, batchSize = 500, groupByKey = false)
         public void consume(List<DemoPayload> payloads) {
             received.add(payloads.stream().map(DemoPayload::value).toList());
         }

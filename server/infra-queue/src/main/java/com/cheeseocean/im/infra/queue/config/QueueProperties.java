@@ -13,6 +13,7 @@ public class QueueProperties {
     private String dataDir = "data/queue";
     private int pollIntervalMillis = 100;
     private Consumer consumer = new Consumer();
+    private Kafka kafka = new Kafka();
     private Map<String, Listener> listeners = new HashMap<>();
 
     public String getType() {
@@ -47,6 +48,14 @@ public class QueueProperties {
         this.consumer = consumer == null ? new Consumer() : consumer;
     }
 
+    public Kafka getKafka() {
+        return kafka;
+    }
+
+    public void setKafka(Kafka kafka) {
+        this.kafka = kafka == null ? new Kafka() : kafka;
+    }
+
     public Map<String, Listener> getListeners() {
         return listeners;
     }
@@ -79,6 +88,30 @@ public class QueueProperties {
 
     private static long positive(Long configured, long fallback) {
         return configured == null ? Math.max(1L, fallback) : Math.max(1L, configured);
+    }
+
+    /** Kafka 吞吐与投递模式开关，默认保持强事务与单条 ACK 兼容既有行为。 */
+    public static class Kafka {
+        /** 是否对每次 send/sendBatch 开启 Kafka 2PC 事务；高吞吐场景配合上下游幂等可关闭以消除事务协调器瓶颈。 */
+        private boolean transactionalSend = true;
+        /** 单条监听器的提交粒度：RECORD（默认逐条同步提交）或 BATCH（按 poll 批提交）。 */
+        private String singleConsumerAckMode = "RECORD";
+
+        public boolean isTransactionalSend() {
+            return transactionalSend;
+        }
+
+        public void setTransactionalSend(boolean transactionalSend) {
+            this.transactionalSend = transactionalSend;
+        }
+
+        public String getSingleConsumerAckMode() {
+            return singleConsumerAckMode;
+        }
+
+        public void setSingleConsumerAckMode(String singleConsumerAckMode) {
+            this.singleConsumerAckMode = singleConsumerAckMode == null ? "RECORD" : singleConsumerAckMode;
+        }
     }
 
     /** 两种队列后端共享的消费失败策略。maxAttempts 包含首次执行。 */
