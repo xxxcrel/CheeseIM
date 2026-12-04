@@ -2,6 +2,7 @@ package com.cheeseocean.im.postoffice.codec;
 
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import io.netty.buffer.ByteBuf;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToByteEncoder;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
@@ -9,10 +10,11 @@ import org.slf4j.Logger;
 
 /**
  * TCP消息编码器
- * 负责将统一服务端消息包编码为TCP字节流
+ * 负责将统一服务端消息包编码为TCP字节流。无实例状态，标记 {@code @Sharable} 以全连接共享。
  * 
  * @author xxxcrel
  */
+@ChannelHandler.Sharable
 public class TcpEnvelopeEncoder extends MessageToByteEncoder<ServerEnvelope> {
     
     private static final Logger logger = CommonLoggers.POSTOFFICE;

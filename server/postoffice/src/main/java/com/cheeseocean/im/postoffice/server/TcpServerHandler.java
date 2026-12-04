@@ -4,9 +4,12 @@ import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.util.IdGenerator;
+import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
+import com.cheeseocean.im.postoffice.handler.HeartbeatMessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
 import io.netty.channel.ChannelHandler;
@@ -15,9 +18,11 @@ import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.net.InetSocketAddress;
+import java.util.concurrent.TimeUnit;
 
 /**
  * TCP服务器处理器
@@ -34,18 +39,28 @@ public class TcpServerHandler extends SimpleChannelInboundHandler<ClientEnvelope
     private final ConnectionManager connectionManager;
     private final MessageHandlerFactory messageHandlerFactory;
     private final BusinessMessageExecutor businessMessageExecutor;
+    private final int authTimeoutSeconds;
+
+    @Autowired
+    public TcpServerHandler(ConnectionManager connectionManager,
+                            MessageHandlerFactory messageHandlerFactory,
+                            BusinessMessageExecutor businessMessageExecutor,
+                            ServerProperties serverProperties) {
+        this.connectionManager = connectionManager;
+        this.messageHandlerFactory = messageHandlerFactory;
+        this.businessMessageExecutor = businessMessageExecutor;
+        this.authTimeoutSeconds = serverProperties.getTcp().getAuthTimeoutSeconds();
+    }
 
     public TcpServerHandler(ConnectionManager connectionManager,
                             MessageHandlerFactory messageHandlerFactory,
                             BusinessMessageExecutor businessMessageExecutor) {
-        this.connectionManager = connectionManager;
-        this.messageHandlerFactory = messageHandlerFactory;
-        this.businessMessageExecutor = businessMessageExecutor;
+        this(connectionManager, messageHandlerFactory, businessMessageExecutor, new ServerProperties());
     }
 
     @Override
     public void channelActive(ChannelHandlerContext ctx) throws Exception {
-        logger.info("TCP connection established: {}", ctx.channel().remoteAddress());
+        logger.debug("TCP connection established: {}", ctx.channel().remoteAddress());
 
         try {
             // 生成连接ID
@@ -68,7 +83,10 @@ public class TcpServerHandler extends SimpleChannelInboundHandler<ClientEnvelope
                 return;
             }
 
-            logger.info("TCP connection created: connectionID={}, clientIP={}", connectionID, clientIP);
+            logger.debug("TCP connection created: connectionID={}, clientIP={}", connectionID, clientIP);
+
+            // 未认证连接定时超时驱逐，避免空连接长期占满连接配额
+            scheduleAuthTimeoutCheck(ctx, connection);
 
             // 发送连接成功响应
             ServerEnvelope connectSuccessMsg = ServerEnvelope.connect("system", "连接成功");
@@ -82,7 +100,7 @@ public class TcpServerHandler extends SimpleChannelInboundHandler<ClientEnvelope
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        logger.info("TCP connection closed: {}", ctx.channel().remoteAddress());
+        logger.debug("TCP connection closed: {}", ctx.channel().remoteAddress());
 
         try {
             // 从连接管理器中移除连接
@@ -119,9 +137,23 @@ public class TcpServerHandler extends SimpleChannelInboundHandler<ClientEnvelope
             // 更新连接活跃时间
             connection.updateLastActiveTime();
 
+            // 已认证且本地租约有效的心跳直返 EventLoop，避免每秒数万次线程池切换与队列竞争。
+            MessageHandler preloadedHandler = null;
+            if (envelope.getCommand() == CommandType.HEARTBEAT) {
+                preloadedHandler = messageHandlerFactory.getHandler(CommandType.HEARTBEAT);
+                if (preloadedHandler instanceof HeartbeatMessageHandler heartbeatHandler) {
+                    ServerEnvelope fastResponse = heartbeatHandler.tryHandleFastPath(connection, envelope);
+                    if (fastResponse != null) {
+                        sendMessage(ctx, fastResponse);
+                        return;
+                    }
+                }
+            }
+
             // Dubbo/Redis 等阻塞业务离开 Netty EventLoop；同连接按分片保持顺序。
+            final MessageHandler resolvedHandler = preloadedHandler;
             if (!businessMessageExecutor.submit(ctx.channel(),
-                    () -> handleMessage(ctx, connection, envelope))) {
+                    () -> handleMessage(ctx, connection, envelope, resolvedHandler))) {
                 logger.warn("TCP business queue is full: connectionID={}, command={}",
                         connection.getConnectionID(), envelope.getCommand());
                 sendErrorResponse(ctx, envelope.getRequestId(), 503, "服务繁忙，请稍后重试");
@@ -158,13 +190,18 @@ public class TcpServerHandler extends SimpleChannelInboundHandler<ClientEnvelope
     /**
      * 处理TCP消息
      */
-    private void handleMessage(ChannelHandlerContext ctx, UserConnection connection, ClientEnvelope envelope) {
+    private void handleMessage(ChannelHandlerContext ctx,
+                               UserConnection connection,
+                               ClientEnvelope envelope,
+                               MessageHandler preloadedHandler) {
         CommandType commandType = null;
         try {
             commandType = envelope.getCommand();
 
             // 获取消息处理器
-            MessageHandler handler = messageHandlerFactory.getHandler(commandType);
+            MessageHandler handler = preloadedHandler != null
+                    ? preloadedHandler
+                    : messageHandlerFactory.getHandler(commandType);
             if (handler == null) {
                 logger.warn("Unsupported command type: {} from {}",
                         commandType, ctx.channel().remoteAddress());
@@ -232,6 +269,20 @@ public class TcpServerHandler extends SimpleChannelInboundHandler<ClientEnvelope
         } catch (Exception e) {
             logger.error("Failed to send error response to {}", ctx.channel().remoteAddress(), e);
         }
+    }
+
+    private void scheduleAuthTimeoutCheck(ChannelHandlerContext ctx, UserConnection connection) {
+        if (authTimeoutSeconds <= 0 || ctx.executor() == null) {
+            return;
+        }
+        ctx.executor().schedule(() -> {
+            if (ctx.channel().isActive() && !connection.isAuthenticated()) {
+                ImMetrics.gatewayEvent("auth_timeout");
+                logger.debug("Closing unauthenticated TCP connection after auth timeout: connectionID={}",
+                        connection.getConnectionID());
+                ctx.close();
+            }
+        }, authTimeoutSeconds, TimeUnit.SECONDS);
     }
 
     /**

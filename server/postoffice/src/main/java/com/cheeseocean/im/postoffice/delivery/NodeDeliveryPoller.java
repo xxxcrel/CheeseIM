@@ -4,55 +4,53 @@ import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageResp;
 import com.cheeseocean.im.common.api.dto.route.NodeQueueMessage;
 import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
-import com.cheeseocean.im.common.api.enums.NodeQueueMessageType;
 import com.cheeseocean.im.common.api.enums.DispatchResultCode;
 import com.cheeseocean.im.common.api.enums.NodeDeliveryOutcomeCode;
+import com.cheeseocean.im.common.api.enums.NodeQueueMessageType;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
-import com.cheeseocean.im.common.core.queue.NodeQueueRedisScripts;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.queue.NodeQueueRedisScripts;
 import com.cheeseocean.im.postoffice.api.OnlineDispatcherImpl;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
+import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 节点投递队列消费者：后台 daemon 线程通过 Lua 将本节点消息原子领取到带超时租约的 processing，
- * 将消息反序列化后委托给 {@link OnlineDispatcherImpl} 本地投递。
+ * 节点投递队列消费者：批量优先领取（控制队列优先于聊天队列）+ 自适应退避 + 按用户分片并发投递。
  *
- * <h3>设计要点</h3>
- * <ul>
- *   <li>执行成功后 ACK claim；失败重试，同 node-id 的实例周期回收过期租约</li>
- *   <li>单线程消费——在线投递的本质是从 Redis 搬到 Netty channel，
- *       瓶颈在 I/O 而非 CPU，单线程足够；多线程会增加 ConnectionManager 锁竞争</li>
- *   <li>daemon 线程：JVM 关闭时自动终止，不阻止进程退出</li>
- *   <li>异常安全：任何异常（Redis 断开、envelope 反序列化失败、dispatch 抛出）
- *       均被 catch 并 log，不中断消费循环；基础设施失败保留 claim 等待租约恢复</li>
- * </ul>
- *
- * <h3>all-in-one 兼容</h3>
- * <p>单 JVM 下 postman LPUSH 和 postoffice BRPOP 共享同一个 Redis LIST，
- * 投递路径与多节点一致，无需特殊处理。
- *
- * <p>实现 P0-1 跨节点在线投递修复（ASSESSMENT §3.1 P0-1 / §5 P0 §1）。
- *
- * @author xxxcrel
+ * <p>为什么从单线程单条轮询升级为批量分片并发：
+ * <ol>
+ *   <li>百万在线下每秒数万条在线投递若走单线程单条 Lua + 同步等待 writeFuture，
+ *       1 个慢客户端触发 writeTimeout 就会阻塞整个网关节点所有用户的消息下发。</li>
+ *   <li>通过 {@link NodeQueueRedisScripts#CLAIM_BATCH} 单 RTT 批量领取最多 64 条，
+ *       优先消费 {@code control} 队列中的 {@code KICKOFF} 并交给独立控制线程执行，彻底消除踢线队头阻塞。</li>
+ *   <li>普通投递按 {@code userId} 哈希到单线程分片 worker，同一用户严格保序，不同用户并行投递，
+ *       并由 {@code Semaphore(maxInFlight)} 提供背压防止慢客户端撑爆堆内存。</li>
+ *   <li>空闲轮询采用 {@code 1->2->5->10->20ms} 自适应退避，替代固定 100ms 休眠，显著降低消息端到端延迟。</li>
+ * </ol>
  */
 @Component
 public class NodeDeliveryPoller {
 
     private static final Logger log = CommonLoggers.POSTOFFICE;
     private static final int MAX_RETRY_COUNT = 5;
-    private static final long EMPTY_POLL_INTERVAL_MILLIS = 100L;
+    private static final long[] IDLE_BACKOFF_MILLIS = {1L, 2L, 5L, 10L, 20L};
     private static final long FAILURE_BACKOFF_MILLIS = 500L;
     private static final long RECOVERY_INTERVAL_MILLIS = 5_000L;
     private static final int MAX_RECOVERY_BATCH = 100;
@@ -62,65 +60,122 @@ public class NodeDeliveryPoller {
     private final OnlineDispatcherImpl onlineDispatcher;
     private final ConnectionManager connectionManager;
     private final NodeDeliveryOutcomeProducer outcomeProducer;
+    private final String controlQueueKey;
     private final String queueKey;
     private final String processingQueueKey;
     private final String processingLeaseKey;
     private final String deadLetterQueueKey;
     private final String nodeId;
+    private final int batchSize;
+    private final Semaphore inFlightPermits;
+    private final ExecutorService controlWorker;
+    private final ExecutorService[] deliveryWorkers;
     private final Thread pollerThread;
     private volatile boolean running = true;
     private volatile long lastDepthSampleAt;
     private volatile long lastRecoveryAt;
 
+    @Autowired
     public NodeDeliveryPoller(StringRedisTemplate redisTemplate,
                               ObjectMapper objectMapper,
                               OnlineDispatcherImpl onlineDispatcher,
                               ConnectionManager connectionManager,
                               NodeIdentityProvider nodeIdentityProvider,
-                              NodeDeliveryOutcomeProducer outcomeProducer) {
+                              NodeDeliveryOutcomeProducer outcomeProducer,
+                              ServerProperties serverProperties) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
         this.onlineDispatcher = onlineDispatcher;
         this.connectionManager = connectionManager;
         this.outcomeProducer = outcomeProducer;
         this.nodeId = nodeIdentityProvider.getNodeId();
+        this.controlQueueKey = RedisKeys.deliveryNodeControlQueue(nodeId);
         this.queueKey = RedisKeys.deliveryNodeQueue(nodeId);
         this.processingQueueKey = RedisKeys.deliveryNodeProcessingQueue(nodeId);
         this.processingLeaseKey = processingQueueKey + ":leases";
         this.deadLetterQueueKey = RedisKeys.deliveryNodeDeadLetterQueue(nodeId);
+
+        ServerProperties.DeliveryConfig deliveryConfig = serverProperties.getDelivery();
+        this.batchSize = Math.max(1, deliveryConfig.getPollerBatchSize());
+        int workerCount = Math.max(1, deliveryConfig.getActualPollerWorkers());
+        int maxInFlight = Math.max(batchSize, deliveryConfig.getPollerMaxInFlight());
+        this.inFlightPermits = new Semaphore(maxInFlight);
+        this.controlWorker = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "node-delivery-control");
+            thread.setDaemon(true);
+            return thread;
+        });
+        this.deliveryWorkers = new ExecutorService[workerCount];
+        for (int index = 0; index < workerCount; index++) {
+            final int shard = index;
+            this.deliveryWorkers[index] = Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "node-delivery-worker-" + shard);
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
         this.pollerThread = new Thread(this::pollLoop, "node-delivery-poller");
         this.pollerThread.setDaemon(true);
+    }
+
+    /** 兼容测试与不传 ServerProperties 的构造入口，采用默认百万级配置。 */
+    public NodeDeliveryPoller(StringRedisTemplate redisTemplate,
+                              ObjectMapper objectMapper,
+                              OnlineDispatcherImpl onlineDispatcher,
+                              ConnectionManager connectionManager,
+                              NodeIdentityProvider nodeIdentityProvider,
+                              NodeDeliveryOutcomeProducer outcomeProducer) {
+        this(redisTemplate, objectMapper, onlineDispatcher, connectionManager,
+                nodeIdentityProvider, outcomeProducer, new ServerProperties());
     }
 
     @PostConstruct
     void start() {
         pollerThread.start();
-        log.info("NodeDeliveryPoller started, queueKey={}", queueKey);
+        log.info("NodeDeliveryPoller started, queueKey={}, controlQueueKey={}, workers={}, batchSize={}",
+                queueKey, controlQueueKey, deliveryWorkers.length, batchSize);
     }
 
     @PreDestroy
     void stop() {
         running = false;
         pollerThread.interrupt();
+        controlWorker.shutdown();
+        for (ExecutorService worker : deliveryWorkers) {
+            worker.shutdown();
+        }
         log.info("NodeDeliveryPoller stopping, queueKey={}", queueKey);
     }
 
     private void pollLoop() {
         log.info("NodeDeliveryPoller poll loop started, queueKey={}", queueKey);
+        int emptyPolls = 0;
         while (running && !Thread.currentThread().isInterrupted()) {
             try {
                 recoverExpiredMessagesIfDue();
-                String claimId = UUID.randomUUID().toString();
-                String json = redisTemplate.execute(NodeQueueRedisScripts.CLAIM,
-                        List.of(queueKey, processingQueueKey, processingLeaseKey),
-                        claimId,
+                int budget = acquirePollBudget();
+                if (budget <= 0) {
+                    continue;
+                }
+                String batchPrefix = UUID.randomUUID().toString();
+                List<?> claimed = redisTemplate.execute(NodeQueueRedisScripts.CLAIM_BATCH,
+                        List.of(controlQueueKey, queueKey, processingQueueKey, processingLeaseKey),
+                        batchPrefix,
                         Long.toString(System.currentTimeMillis() + NodeQueueRedisScripts.PROCESSING_LEASE_MILLIS),
                         Long.toString(NodeQueueRedisScripts.MAX_PROCESSING_SIZE),
-                        Long.toString(NodeQueueRedisScripts.QUEUE_TTL_SECONDS));
-                if (json != null && !json.isEmpty()) {
-                    consume(claimId, json);
+                        Long.toString(NodeQueueRedisScripts.QUEUE_TTL_SECONDS),
+                        Integer.toString(budget));
+                int itemCount = claimed == null ? 0 : claimed.size() / 2;
+                if (itemCount > 0) {
+                    emptyPolls = 0;
+                    ImMetrics.nodeDeliveryBatch(itemCount);
+                    dispatchClaimedBatch(claimed, itemCount);
                 } else {
-                    TimeUnit.MILLISECONDS.sleep(EMPTY_POLL_INTERVAL_MILLIS);
+                    long sleepMs = IDLE_BACKOFF_MILLIS[Math.min(emptyPolls, IDLE_BACKOFF_MILLIS.length - 1)];
+                    if (emptyPolls < IDLE_BACKOFF_MILLIS.length - 1) {
+                        emptyPolls++;
+                    }
+                    TimeUnit.MILLISECONDS.sleep(sleepMs);
                 }
                 sampleQueueDepth();
             } catch (InterruptedException e) {
@@ -135,6 +190,91 @@ public class NodeDeliveryPoller {
             }
         }
         log.info("NodeDeliveryPoller poll loop stopped, queueKey={}", queueKey);
+    }
+
+    private int acquirePollBudget() throws InterruptedException {
+        int available = inFlightPermits.availablePermits();
+        if (available > 0) {
+            return Math.min(batchSize, available);
+        }
+        if (inFlightPermits.tryAcquire(1, 5, TimeUnit.MILLISECONDS)) {
+            inFlightPermits.release(1);
+            return Math.min(batchSize, Math.max(1, inFlightPermits.availablePermits()));
+        }
+        return 0;
+    }
+
+    private void dispatchClaimedBatch(List<?> claimed, int itemCount) throws InterruptedException {
+        for (int index = 0; index < itemCount; index++) {
+            String claimId = asString(claimed.get(index * 2));
+            String json = asString(claimed.get(index * 2 + 1));
+            if (claimId == null || json == null) {
+                continue;
+            }
+            inFlightPermits.acquire();
+            try {
+                routeToWorker(claimId, json);
+            } catch (RuntimeException exception) {
+                inFlightPermits.release();
+                throw exception;
+            }
+        }
+    }
+
+    private void routeToWorker(String claimId, String json) {
+        NodeQueueMessage message;
+        try {
+            message = objectMapper.readValue(json, NodeQueueMessage.class);
+        } catch (Exception malformed) {
+            // 非法 JSON 交由控制线程快速转入死信，避免占满普通投递分片
+            submitTask(controlWorker, () -> moveMalformedToDeadLetter(claimId, json, malformed));
+            return;
+        }
+        NodeQueueMessageType type;
+        try {
+            type = NodeQueueMessageType.fromCode(message.getType());
+        } catch (RuntimeException unsupported) {
+            submitTask(controlWorker, () -> retryOrDeadLetter(claimId, json, message, unsupported));
+            return;
+        }
+        if (type == NodeQueueMessageType.KICKOFF) {
+            submitTask(controlWorker, () -> consumeKickoff(claimId, json, message));
+            return;
+        }
+        if (type == NodeQueueMessageType.DELIVERY) {
+            DispatchMessageReq req;
+            try {
+                req = objectMapper.readValue(message.getPayload(), DispatchMessageReq.class);
+            } catch (Exception malformedPayload) {
+                submitTask(deliveryWorkers[0], () -> retryOrDeadLetter(claimId, json, message, malformedPayload));
+                return;
+            }
+            int shard = shardForUser(req.getUserId());
+            submitTask(deliveryWorkers[shard], () -> consumeDelivery(claimId, json, message, req));
+            return;
+        }
+        submitTask(controlWorker, () -> retryOrDeadLetter(
+                claimId, json, message,
+                new IllegalArgumentException("Unsupported node queue message type: " + message.getType())));
+    }
+
+    private void submitTask(ExecutorService worker, Runnable task) {
+        worker.execute(() -> {
+            try {
+                task.run();
+            } finally {
+                inFlightPermits.release();
+            }
+        });
+    }
+
+    private int shardForUser(String userId) {
+        if (deliveryWorkers.length <= 1 || userId == null) {
+            return 0;
+        }
+        int hash = userId.hashCode();
+        hash ^= (hash >>> 16);
+        return Math.floorMod(hash, deliveryWorkers.length);
     }
 
     private void recoverExpiredMessagesIfDue() {
@@ -153,60 +293,57 @@ public class NodeDeliveryPoller {
             if (result == null || result == 0L || result == -1L) {
                 break;
             }
-            if (result == 1L) count++;
+            if (result == 1L) {
+                count++;
+            }
         }
         if (count > 0) {
             log.warn("Recovered unacknowledged node messages, queueKey={}, count={}", queueKey, count);
         }
     }
 
-    private void consume(String claimId, String json) {
+    private void consumeKickoff(String claimId, String json, NodeQueueMessage message) {
         try {
-            NodeQueueMessage message = objectMapper.readValue(json, NodeQueueMessage.class);
-            dispatchLocally(message);
-            Long acknowledged = redisTemplate.execute(NodeQueueRedisScripts.ACK,
-                    List.of(processingQueueKey, processingLeaseKey), claimId);
-            if (!Long.valueOf(1L).equals(acknowledged)) {
-                throw new IllegalStateException("Node processing claim disappeared before ACK");
-            }
+            executeKickoff(message.getPayload());
+            ackClaim(claimId);
+        } catch (Exception exception) {
+            retryOrDeadLetter(claimId, json, message, exception);
+        }
+    }
+
+    private void consumeDelivery(String claimId, String json, NodeQueueMessage message, DispatchMessageReq req) {
+        try {
+            dispatchMessage(req);
+            ackClaim(claimId);
         } catch (DeliveryPendingException pending) {
             // 保留 processing claim，等待租约回收后再验证 dedup 终态，避免快速重试耗尽次数。
             log.debug("Node delivery still pending, claimId={}, queueKey={}", claimId, queueKey);
-        } catch (Exception e) {
-            retryOrDeadLetter(claimId, json, e);
+        } catch (Exception exception) {
+            retryOrDeadLetter(claimId, json, message, exception);
         }
     }
 
-    /**
-     * 将 JSON 反序列化并委托给本地 OnlineDispatcherImpl 投递。
-     *
-     * <p>直接调用 {@link OnlineDispatcherImpl#dispatchMessage(DispatchMessageReq)}，
-     * 复用已有的去重、编解码和 Channel 写入逻辑。
-     */
-    private void dispatchLocally(NodeQueueMessage message) throws Exception {
-        NodeQueueMessageType type = NodeQueueMessageType.fromCode(message.getType());
-        if (type == NodeQueueMessageType.KICKOFF) {
-            executeKickoff(message.getPayload());
-            return;
+    private void ackClaim(String claimId) {
+        Long acknowledged = redisTemplate.execute(NodeQueueRedisScripts.ACK,
+                List.of(processingQueueKey, processingLeaseKey), claimId);
+        if (!Long.valueOf(1L).equals(acknowledged)) {
+            throw new IllegalStateException("Node processing claim disappeared before ACK");
         }
-        if (type == NodeQueueMessageType.DELIVERY) {
-            dispatchMessage(message.getPayload());
-            return;
-        }
-        throw new IllegalArgumentException("Unsupported node queue message type: " + message.getType());
     }
 
-    private void retryOrDeadLetter(String claimId, String json, Exception cause) {
-        NodeQueueMessage message;
+    private void moveMalformedToDeadLetter(String claimId, String json, Exception malformed) {
         try {
-            message = objectMapper.readValue(json, NodeQueueMessage.class);
-        } catch (Exception malformed) {
             completeClaim(claimId, json, deadLetterQueueKey, true);
             ImMetrics.nodeRetry("malformed");
             log.error("Malformed node message moved to dead letter queue, queueKey={}", queueKey, malformed);
-            return;
+        } catch (Exception infrastructureFailure) {
+            ImMetrics.nodeRetry("infrastructure_error");
+            log.error("Failed to move malformed node claim to dead letter, queueKey={}, claimId={}",
+                    queueKey, claimId, infrastructureFailure);
         }
+    }
 
+    private void retryOrDeadLetter(String claimId, String json, NodeQueueMessage message, Exception cause) {
         message.setRetryCount(message.getRetryCount() + 1);
         try {
             boolean dead = message.getRetryCount() >= MAX_RETRY_COUNT;
@@ -214,7 +351,8 @@ public class NodeDeliveryPoller {
                 publishFinalFailure(message, cause);
             }
             String retriedJson = objectMapper.writeValueAsString(message);
-            Long result = completeClaim(claimId, retriedJson, dead ? deadLetterQueueKey : queueKey, dead);
+            String retryQueueKey = isKickoff(message) ? controlQueueKey : queueKey;
+            Long result = completeClaim(claimId, retriedJson, dead ? deadLetterQueueKey : retryQueueKey, dead);
             if (Long.valueOf(-1L).equals(result)) {
                 ImMetrics.nodeRetry("ready_overflow");
                 log.error("Node ready queue full; claim retained with renewed lease, queueKey={}", queueKey, cause);
@@ -233,12 +371,21 @@ public class NodeDeliveryPoller {
         }
     }
 
+    private boolean isKickoff(NodeQueueMessage message) {
+        try {
+            return NodeQueueMessageType.fromCode(message.getType()) == NodeQueueMessageType.KICKOFF;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     private void sampleQueueDepth() {
         long now = System.currentTimeMillis();
         if (now - lastDepthSampleAt < 1_000L) {
             return;
         }
         lastDepthSampleAt = now;
+        updateDepth("control", controlQueueKey);
         updateDepth("ready", queueKey);
         updateDepth("processing", processingQueueKey);
         updateDepth("dead", deadLetterQueueKey);
@@ -259,14 +406,15 @@ public class NodeDeliveryPoller {
                 deadLetter ? "1" : "0",
                 Long.toString(System.currentTimeMillis() + NodeQueueRedisScripts.PROCESSING_LEASE_MILLIS));
         if (!Long.valueOf(1L).equals(moved)) {
-            if (Long.valueOf(-1L).equals(moved)) return moved;
+            if (Long.valueOf(-1L).equals(moved)) {
+                return moved;
+            }
             throw new IllegalStateException("Node processing message disappeared before atomic move");
         }
         return moved;
     }
 
-    private void dispatchMessage(String json) throws Exception {
-        DispatchMessageReq req = objectMapper.readValue(json, DispatchMessageReq.class);
+    private void dispatchMessage(DispatchMessageReq req) throws Exception {
         DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
         if (resp == null || resp.getResults() == null || resp.getResults().isEmpty()) {
             throw new IllegalStateException("Local dispatch returned no result for userId=" + req.getUserId());
@@ -330,6 +478,16 @@ public class NodeDeliveryPoller {
                 NodeDeliveryOutcomeCode.FAILED_FINAL,
                 null,
                 cause == null ? "node delivery retry exhausted" : cause.getClass().getSimpleName());
+    }
+
+    private static String asString(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof byte[] bytes) {
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+        return String.valueOf(value);
     }
 
     private static final class DeliveryPendingException extends Exception {

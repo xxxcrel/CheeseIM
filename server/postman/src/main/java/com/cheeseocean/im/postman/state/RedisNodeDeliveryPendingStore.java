@@ -4,6 +4,8 @@ import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -28,10 +30,13 @@ public class RedisNodeDeliveryPendingStore implements NodeDeliveryPendingStore {
 
     private static final int SHARD_COUNT = 64;
     private static final long STATE_TTL_SECONDS = 86_400L;
+    /** 终态（DELIVERED / PUBLISHED）去重占位 TTL：10 分钟，同时立即 HDEL 掉大体积 event JSON。 */
+    static final long DEFAULT_TERMINAL_TTL_SECONDS = 600L;
     private static final String NODE_PREFIX = "node:";
 
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
+    private final long terminalTtlSeconds;
     private final DefaultRedisScript<String> registerScript =
             new DefaultRedisScript<>(registerLua(), String.class);
     private final DefaultRedisScript<String> outcomeScript =
@@ -45,9 +50,18 @@ public class RedisNodeDeliveryPendingStore implements NodeDeliveryPendingStore {
     private final DefaultRedisScript<Long> publishScript =
             new DefaultRedisScript<>(publishLua(), Long.class);
 
-    public RedisNodeDeliveryPendingStore(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
+    @Autowired
+    public RedisNodeDeliveryPendingStore(
+            StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper,
+            @Value("${cheeseim.delivery.pending.terminal-ttl-seconds:600}") long terminalTtlSeconds) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
+        this.terminalTtlSeconds = Math.max(60L, terminalTtlSeconds);
+    }
+
+    public RedisNodeDeliveryPendingStore(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
+        this(redisTemplate, objectMapper, DEFAULT_TERMINAL_TTL_SECONDS);
     }
 
     @Override
@@ -91,7 +105,8 @@ public class RedisNodeDeliveryPendingStore implements NodeDeliveryPendingStore {
                 keys(attempt),
                 nodeField(gatewayNode),
                 delivered ? "1" : "0",
-                Long.toString(STATE_TTL_SECONDS));
+                Long.toString(STATE_TTL_SECONDS),
+                Long.toString(terminalTtlSeconds));
         return Outcome.valueOf(state);
     }
 
@@ -143,7 +158,7 @@ public class RedisNodeDeliveryPendingStore implements NodeDeliveryPendingStore {
 
     @Override
     public boolean markOfflinePublished(AttemptRef attempt) {
-        Long result = redisTemplate.execute(publishScript, keys(attempt), Long.toString(STATE_TTL_SECONDS));
+        Long result = redisTemplate.execute(publishScript, keys(attempt), Long.toString(terminalTtlSeconds));
         return Long.valueOf(1L).equals(result);
     }
 
@@ -210,8 +225,9 @@ public class RedisNodeDeliveryPendingStore implements NodeDeliveryPendingStore {
                 if state == 'OFFLINE_READY' then
                     if ARGV[2] == '1' then
                         redis.call('HSET', KEYS[1], ARGV[1], 'DELIVERED', 'state', 'DELIVERED')
+                        redis.call('HDEL', KEYS[1], 'event')
                         redis.call('ZREM', KEYS[2], string.match(KEYS[1], '([^:]+)$'))
-                        redis.call('EXPIRE', KEYS[1], ARGV[3])
+                        redis.call('EXPIRE', KEYS[1], ARGV[4])
                         return 'DELIVERED'
                     end
                     return 'OFFLINE_READY'
@@ -220,8 +236,9 @@ public class RedisNodeDeliveryPendingStore implements NodeDeliveryPendingStore {
                 if nodeState ~= 'PENDING' then return 'WAITING' end
                 if ARGV[2] == '1' then
                     redis.call('HSET', KEYS[1], ARGV[1], 'DELIVERED', 'state', 'DELIVERED')
+                    redis.call('HDEL', KEYS[1], 'event')
                     redis.call('ZREM', KEYS[2], string.match(KEYS[1], '([^:]+)$'))
-                    redis.call('EXPIRE', KEYS[1], ARGV[3])
+                    redis.call('EXPIRE', KEYS[1], ARGV[4])
                     return 'DELIVERED'
                 end
                 redis.call('HSET', KEYS[1], ARGV[1], 'FAILED')
@@ -288,7 +305,7 @@ public class RedisNodeDeliveryPendingStore implements NodeDeliveryPendingStore {
         return """
                 if redis.call('HGET', KEYS[1], 'state') ~= 'PUBLISHING' then return 0 end
                 redis.call('HSET', KEYS[1], 'state', 'PUBLISHED')
-                redis.call('HDEL', KEYS[1], 'publishLeaseUntil')
+                redis.call('HDEL', KEYS[1], 'event', 'publishLeaseUntil')
                 redis.call('ZREM', KEYS[2], string.match(KEYS[1], '([^:]+)$'))
                 redis.call('EXPIRE', KEYS[1], ARGV[1])
                 return 1

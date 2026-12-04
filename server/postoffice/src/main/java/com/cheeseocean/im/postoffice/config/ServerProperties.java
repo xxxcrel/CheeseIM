@@ -48,12 +48,24 @@ public class ServerProperties {
         }
     }
 
-    /** 在线投递等待 ChannelFuture 与延迟终态收口的有界资源配置。 */
+    /** 在线投递等待 ChannelFuture、延迟终态收口与节点批量消费的有界资源配置。 */
     @Data
     public static class DeliveryConfig {
-        private long writeTimeoutMs = 1_000L;
+        private long writeTimeoutMs = 100L;
         private int completionThreads = 2;
         private int completionQueueCapacity = 10_000;
+        /** 节点投递 poller 并行 worker 分片数；<=0 时按 CPU 核数（至少 4）自动取值。 */
+        private int pollerWorkers = 0;
+        /** 单次 CLAIM_BATCH 最多拉取的节点投递消息数。 */
+        private int pollerBatchSize = 64;
+        /** 节点投递在途消息数上限，防止慢客户端耗尽堆内存。 */
+        private int pollerMaxInFlight = 2_048;
+
+        public int getActualPollerWorkers() {
+            return pollerWorkers <= 0
+                    ? Math.max(4, Runtime.getRuntime().availableProcessors())
+                    : pollerWorkers;
+        }
     }
 
     /**
@@ -93,6 +105,16 @@ public class ServerProperties {
         private int    maxConnections = 100_000;
         /** 单节点内单用户已认证连接上限；跨节点一致性由后续全局 login policy 负责。 */
         private int    maxConnectionsPerUser = 10;
+        /** 断连后远端 Redis 路由/租约清理线程数；<=0 时按 CPU 核数（至少 4）自动取值。 */
+        private int    cleanupThreads = 0;
+        /** 断连清理队列容量，吸收弱网重连风暴。 */
+        private int    cleanupQueueCapacity = 50_000;
+
+        public int getActualCleanupThreads() {
+            return cleanupThreads <= 0
+                    ? Math.max(4, Runtime.getRuntime().availableProcessors())
+                    : cleanupThreads;
+        }
     }
 
     @Data
@@ -106,7 +128,13 @@ public class ServerProperties {
     public static class WebSocketConfig extends BaseTransportConfig {
         private boolean enabled = true;
         private String  path    = "/ws";
-
+        /**
+         * 是否启用 permessage-deflate 压缩；默认关闭。
+         *
+         * <p>为什么默认关闭：zlib 压缩上下文每连接占用 64-256KB 堆外内存，
+         * 10 万连接仅压缩窗口就需要 6-25GB 内存，且 Protobuf 二进制帧压缩收益极低。</p>
+         */
+        private boolean compressionEnabled = false;
     }
 
     @Data
@@ -116,11 +144,15 @@ public class ServerProperties {
         private       int       bossThreads       = 1;
         private       int       workerThreads     = 0;
         private       int       idleTimeout       = 300;
-        private       int       receiveBufferSize = 65536;
-        private       int       sendBufferSize    = 65536;
+        /** 建连后未完成认证的最大宽限时间（秒），<=0 表示不启用。 */
+        private       int       authTimeoutSeconds = 15;
+        /** <=0 时不强制设置 SO_RCVBUF，交由 OS TCP 自动调优以降低每连接内核缓冲区内存占用。 */
+        private       int       receiveBufferSize = 0;
+        /** <=0 时不强制设置 SO_SNDBUF，交由 OS TCP 自动调优。 */
+        private       int       sendBufferSize    = 0;
         private       boolean   tcpNoDelay        = true;
         private       boolean   keepAlive         = true;
-        private       int       backlog           = 1024;
+        private       int       backlog           = 16_384;
         private       int       maxFrameLength    = 65536;
         /** Netty 待发送字节低水位，恢复 writable。 */
         private       int       writeBufferLowWaterMark = 32 * 1024;

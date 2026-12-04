@@ -19,6 +19,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
@@ -129,13 +130,8 @@ public class ConnectionManager {
      */
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
 
-    /** 连接关闭清理可能访问 Redis，必须与 Netty EventLoop 隔离。 */
-    private final ThreadPoolExecutor connectionCleanupExecutor = new ThreadPoolExecutor(
-            2, 2, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(10_000), runnable -> {
-                Thread thread = new Thread(runnable, "postoffice-connection-cleanup");
-                thread.setDaemon(true);
-                return thread;
-            }, new ThreadPoolExecutor.AbortPolicy());
+    /** 连接关闭清理可能访问 Redis，必须与 Netty EventLoop 隔离；支持按核数扩容以承接重连风暴。 */
+    private final ThreadPoolExecutor connectionCleanupExecutor;
 
     public ConnectionManager(ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
                              ObjectProvider<DeliveryDedupStore> deliveryDedupStoreProvider,
@@ -151,6 +147,24 @@ public class ConnectionManager {
         this.connectionTimeoutMs = Math.max(1_000L, config.getTimeoutMs());
         this.maxConnections = Math.max(1, config.getMaxConnections());
         this.maxConnectionsPerUser = Math.max(1, config.getMaxConnectionsPerUser());
+        int cleanupThreads = config.getActualCleanupThreads();
+        int cleanupQueueCapacity = Math.max(1_000, config.getCleanupQueueCapacity());
+        this.connectionCleanupExecutor = new ThreadPoolExecutor(
+                cleanupThreads,
+                cleanupThreads,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(cleanupQueueCapacity),
+                new java.util.concurrent.ThreadFactory() {
+                    private final java.util.concurrent.atomic.AtomicInteger seq = new java.util.concurrent.atomic.AtomicInteger();
+                    @Override
+                    public Thread newThread(Runnable runnable) {
+                        Thread thread = new Thread(runnable, "postoffice-connection-cleanup-" + seq.incrementAndGet());
+                        thread.setDaemon(true);
+                        return thread;
+                    }
+                },
+                new ThreadPoolExecutor.AbortPolicy());
         this.loginLeaseEnforced = serverProperties.getLoginLease().isEnforce();
         this.loginLeaseStore = loginLeaseStoreProvider.getIfAvailable();
         this.nodeCommandPublisher = nodeCommandPublisherProvider.getIfAvailable();
@@ -211,7 +225,7 @@ public class ConnectionManager {
                 throw exception;
             }
 
-            logger.info("Pending connection registered: connectionID={}, remoteAddress={}",
+            logger.debug("Pending connection registered: connectionID={}, remoteAddress={}",
                     connectionID, connection.getChannel().remoteAddress());
             return true;
         } catch (Exception e) {
@@ -329,7 +343,7 @@ public class ConnectionManager {
             registerOnlineRoute(connection);
             connection.setAuthenticated("ws-ticket");
             
-            logger.info("Connection added: userID={}, connectionID={}, platform={}, total={}", 
+            logger.debug("Connection added: userID={}, connectionID={}, platform={}, total={}",
                        userID, connectionID, connection.getPlatformName(), totalConnectionCount.get());
             added = true;
             
@@ -337,15 +351,16 @@ public class ConnectionManager {
             logger.error("Failed to add connection: {}",
                     connection == null ? null : connection.getConnectionID(), e);
             if (connection != null && connectionMap.get(connection.getConnectionID()) == connection) {
-                removeConnectionLocked(connection.getConnectionID());
+                removeConnectionLocalLocked(connection.getConnectionID());
             }
             return false;
         } finally {
-            if (leaseClaimed && !added && connectionMap.get(connection.getConnectionID()) == connection) {
-                releaseLoginLease(connection);
-            }
             userLock.unlock();
             connectionLock.unlock();
+            // 释放锁后再回收远端 lease，避免 Redis I/O 阻塞同分片锁上的其他连接操作。
+            if (leaseClaimed && !added) {
+                releaseLoginLease(connection);
+            }
         }
         if (loginLeaseEnforced && !dispatchEvictedConnections(globallyEvicted)) {
             removeConnection(connection.getConnectionID());
@@ -361,22 +376,32 @@ public class ConnectionManager {
     }
     
     /**
-     * 移除连接
+     * 移除连接：仅在分片锁内摘除本地索引与释放容量配额，远端 Redis 路由注销与租约释放在锁外执行，
+     * 防止 Redis 抖动放大为同分片所有连接的锁排队雪崩。
      */
     public boolean removeConnection(String connectionID) {
+        UserConnection removed = removeConnectionLocal(connectionID);
+        if (removed == null) {
+            return false;
+        }
+        cleanupRemoteState(removed);
+        return true;
+    }
+
+    private UserConnection removeConnectionLocal(String connectionID) {
         ReentrantLock connectionLock = connectionLock(connectionID);
         connectionLock.lock();
         try {
             UserConnection current = connectionMap.get(connectionID);
             if (current == null) {
-                return false;
+                return null;
             }
             ReentrantLock userLock = current.getUserID() == null ? null : userLock(current.getUserID());
             if (userLock != null) {
                 userLock.lock();
             }
             try {
-                return removeConnectionLocked(connectionID);
+                return removeConnectionLocalLocked(connectionID);
             } finally {
                 if (userLock != null) {
                     userLock.unlock();
@@ -384,63 +409,69 @@ public class ConnectionManager {
             }
         } catch (Exception e) {
             logger.error("Failed to remove connection: {}", connectionID, e);
-            return false;
+            return null;
         } finally {
             connectionLock.unlock();
         }
     }
 
-    private boolean removeConnectionLocked(String connectionID) {
-        return removeConnectionLocked(connectionID, true);
-    }
-
-    private boolean removeConnectionLocked(String connectionID, boolean cleanupRemoteState) {
+    private UserConnection removeConnectionLocalLocked(String connectionID) {
         UserConnection connection = connectionMap.remove(connectionID);
-            if (connection == null) {
-                return false;
-            }
-            
-            String userID = connection.getUserID();
-            connection.markClosed();
-            
-            // 移除Channel映射
-            channelConnectionMap.remove(connection.getChannel());
-            
-            // 更新用户连接映射
-            if (userID != null) {
-                Set<String> userConnections = userConnectionMap.get(userID);
-                if (userConnections != null) {
-                    userConnections.remove(connectionID);
-                    if (userConnections.isEmpty()) {
-                        userConnectionMap.remove(userID);
-                        onlineUserCount.decrementAndGet();
-                    }
+        if (connection == null) {
+            return null;
+        }
+
+        String userID = connection.getUserID();
+        connection.markClosed();
+
+        // 移除Channel映射
+        channelConnectionMap.remove(connection.getChannel());
+
+        // 更新用户连接映射
+        if (userID != null) {
+            Set<String> userConnections = userConnectionMap.get(userID);
+            if (userConnections != null) {
+                userConnections.remove(connectionID);
+                if (userConnections.isEmpty()) {
+                    userConnectionMap.remove(userID);
+                    onlineUserCount.decrementAndGet();
                 }
             }
+        }
 
-            if (connection.getSessionId() != null) {
-                removeIndex(sessionConnectionMap, connection.getSessionId(), connectionID);
-            }
+        if (connection.getSessionId() != null) {
+            removeIndex(sessionConnectionMap, connection.getSessionId(), connectionID);
+        }
 
-            String deviceKey = buildDeviceKey(connection.getUserID(), connection.getDeviceId());
-            if (deviceKey != null) {
-                removeIndex(deviceConnectionMap, deviceKey, connectionID);
-            }
-            
-            // 更新计数器
-            totalConnectionCount.decrementAndGet();
-            
-            if (cleanupRemoteState && userID != null) {
+        String deviceKey = buildDeviceKey(connection.getUserID(), connection.getDeviceId());
+        if (deviceKey != null) {
+            removeIndex(deviceConnectionMap, deviceKey, connectionID);
+        }
+
+        // 更新计数器
+        totalConnectionCount.decrementAndGet();
+
+        logger.debug("Connection removed: userID={}, connectionID={}, platform={}, total={}",
+                userID, connectionID, connection.getPlatformName(), totalConnectionCount.get());
+
+        return connection;
+    }
+
+    private void cleanupRemoteState(UserConnection connection) {
+        if (connection.getUserID() != null) {
+            try {
                 unregisterOnlineRoute(connection);
+            } catch (Exception exception) {
+                logger.warn("Failed to unregister online route after lock release: userID={}, connectionID={}",
+                        connection.getUserID(), connection.getConnectionID(), exception);
             }
-            if (cleanupRemoteState) {
-                releaseLoginLease(connection);
-            }
-            
-            logger.info("Connection removed: userID={}, connectionID={}, platform={}, total={}", 
-                       userID, connectionID, connection.getPlatformName(), totalConnectionCount.get());
-            
-            return true;
+        }
+        try {
+            releaseLoginLease(connection);
+        } catch (Exception exception) {
+            logger.warn("Failed to release login lease after lock release: userID={}, connectionID={}",
+                    connection.getUserID(), connection.getConnectionID(), exception);
+        }
     }
     
     /**
@@ -466,30 +497,9 @@ public class ConnectionManager {
             connectionCleanupExecutor.execute(() -> removeConnection(connectionID));
         } catch (RejectedExecutionException exception) {
             // 清理池过载时先释放本地容量；Redis 路由和登录租约由既有 TTL 收敛。
-            removeConnectionLocalOnly(connectionID);
+            ImMetrics.gatewayEvent("cleanup_overflow");
+            removeConnectionLocal(connectionID);
             logger.warn("Connection cleanup queue full; remote state left to TTL: connectionID={}", connectionID);
-        }
-    }
-
-    private void removeConnectionLocalOnly(String connectionID) {
-        ReentrantLock connectionLock = connectionLock(connectionID);
-        connectionLock.lock();
-        try {
-            UserConnection current = connectionMap.get(connectionID);
-            ReentrantLock userLock = current == null || current.getUserID() == null
-                    ? null : userLock(current.getUserID());
-            if (userLock != null) {
-                userLock.lock();
-            }
-            try {
-                removeConnectionLocked(connectionID, false);
-            } finally {
-                if (userLock != null) {
-                    userLock.unlock();
-                }
-            }
-        } finally {
-            connectionLock.unlock();
         }
     }
     
@@ -691,12 +701,13 @@ public class ConnectionManager {
      */
     private void updateStatistics() {
         try {
+            long total = totalConnectionCount.get();
+            long onlineUsers = onlineUserCount.get();
+            ImMetrics.gatewayConnections("total", total);
+            ImMetrics.gatewayConnections("online_users", onlineUsers);
             logger.debug("Connection statistics: totalConnections={}, onlineUsers={}, rejectedConnections={}, unwritableWrites={}",
-                    totalConnectionCount.get(), onlineUserCount.get(),
+                    total, onlineUsers,
                     rejectedConnectionCount.get(), unwritableWriteCount.get());
-            
-            // 可以在这里添加更多统计信息的更新逻辑
-            
         } catch (Exception e) {
             logger.error("Failed to update statistics", e);
         }

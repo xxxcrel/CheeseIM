@@ -10,9 +10,11 @@ import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.api.rpc.NodeDeliveryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.List;
 import java.util.Map;
@@ -34,9 +36,18 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
     private OnlineDispatcher onlineDispatcher;
 
     private final NodeDeliveryService nodeDeliveryService;
+    private final DirectRedisOnlineRouteReader directRedisOnlineRouteReader;
 
-    public ControlNotificationDispatcherImpl(ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider) {
+    @Autowired
+    public ControlNotificationDispatcherImpl(ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
+                                             ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider) {
         this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
+        this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
+    }
+
+    ControlNotificationDispatcherImpl(ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider) {
+        this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
+        this.directRedisOnlineRouteReader = null;
     }
 
     @Override
@@ -45,7 +56,9 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
                 || isBlank(request.getDeliveryId())) {
             return false;
         }
-        List<RouteSnapshot> routes = onlineRouteQueryService.findByUser(request.getUserId());
+        List<RouteSnapshot> routes = directRedisOnlineRouteReader != null
+                ? directRedisOnlineRouteReader.findByUser(request.getUserId())
+                : onlineRouteQueryService.findByUser(request.getUserId());
         if (routes == null || routes.isEmpty()) {
             return false;
         }

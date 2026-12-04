@@ -116,22 +116,57 @@ public class LoginLeaseHeartbeatBuffer {
 
     /**
      * 服务端主动扫描本地连接，不依赖客户端主动心跳，恶意静默连接也不能绕过 lease fencing。
+     *
+     * <p>为什么引入确定性抖动窗口：若把所有活跃连接统一排在同一毫秒（{@code renewAt = now}），
+     * 每 60s 会产生瞬时 10 万条续租惊群。按 {@code connectionId} 均匀分散到 {@code [now, now + renewIntervalMs/2)}，
+     * 把单秒尖峰打散为平滑小批次，同时仍在 {@code ttlMs >= 2 * renewIntervalMs} 安全窗口内完成续租与 fencing。</p>
      */
-    private void stageFullRenewalIfDue(long now) {
+    void stageFullRenewalIfDue(long now) {
         long expected = nextFullRenewAt.get();
         if (now < expected || !nextFullRenewAt.compareAndSet(expected, now + renewIntervalMs)) {
             return;
         }
+        long spreadWindowMs = Math.max(1_000L, renewIntervalMs / 2L);
         for (UserConnection connection : connectionManager.snapshotConnections()) {
-            if (connection.isAuthenticated() && connection.getLoginLeaseGeneration() != null) {
+            if (connection.isAuthenticated() && connection.getLoginLeaseGeneration() != null
+                    && connection.getConnectionID() != null && connection.getUserID() != null) {
                 LoginLeaseRenewal renewal = new LoginLeaseRenewal(
                         Objects.toString(connection.getTenantId(), "default"),
                         connection.getUserID(),
                         connection.getConnectionID(),
                         connection.getLoginLeaseGeneration());
-                pending.put(connection.getConnectionID(), new PendingRenewal(renewal, now));
+                long jitterMs = Math.floorMod(mixHash(connection.getConnectionID().hashCode()), spreadWindowMs);
+                long targetRenewAt = now + jitterMs;
+                pending.compute(connection.getConnectionID(), (ignored, current) ->
+                        current == null
+                                ? new PendingRenewal(renewal, targetRenewAt)
+                                : new PendingRenewal(renewal, Math.min(current.renewAt(), targetRenewAt)));
             }
         }
+    }
+
+    /** Murmur3 fmix32 哈希雪崩混合，防止顺序或同前缀 connectionId 在抖动窗口内扎堆。 */
+    private static int mixHash(int hash) {
+        hash ^= (hash >>> 16);
+        hash *= 0x85ebca6b;
+        hash ^= (hash >>> 13);
+        hash *= 0xc2b2ae35;
+        hash ^= (hash >>> 16);
+        return hash;
+    }
+
+    int pendingCount() {
+        return pending.size();
+    }
+
+    int countDueAt(long timestampMs) {
+        int count = 0;
+        for (PendingRenewal item : pending.values()) {
+            if (item.renewAt() <= timestampMs) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private record PendingRenewal(LoginLeaseRenewal renewal, long renewAt) {

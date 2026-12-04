@@ -15,13 +15,20 @@ import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.api.rpc.NodeDeliveryService;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
+import com.cheeseocean.im.postman.delivery.OfflinePushEventFactory;
+import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.data.redis.core.HashOperations;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -136,6 +143,51 @@ class DeliveryEventListenerTest {
         assertEquals(ChatType.NOTIFICATION.getCode(), offlinePushEvent.getSessionType());
         assertEquals(ContentType.SYSTEM_NOTIFY.getCode(), offlinePushEvent.getContentType());
         assertEquals("userA", offlinePushEvent.getSenderId());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deliveryListenerShouldPreferDirectRedisRouteReaderOverDubboRpc() throws Exception {
+        OnlineRouteQueryService routeQueryRpc = mock(OnlineRouteQueryService.class);
+        OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
+        NodeDeliveryService nodeDeliveryService = mock(NodeDeliveryService.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+        when(redisTemplate.opsForHash()).thenReturn(hashOps);
+
+        ObjectMapper mapper = new ObjectMapper();
+        RouteSnapshot active = route("userB", "ios-1");
+        active.setGatewayNode("node-a");
+        active.setConnectionId("conn-1");
+        active.setHeartbeatAt(System.currentTimeMillis());
+        Map<Object, Object> entries = new LinkedHashMap<>();
+        entries.put("route:ios-1", mapper.writeValueAsString(active));
+        entries.put("heartbeat:ios-1", Long.toString(System.currentTimeMillis()));
+        when(hashOps.entries(com.cheeseocean.im.common.core.constants.RedisKeys.onlineUser("userB")))
+                .thenReturn(entries);
+        when(nodeDeliveryService.deliver(eq("node-a"), any(DispatchMessageReq.class))).thenReturn(true);
+
+        DirectRedisOnlineRouteReader directReader = new DirectRedisOnlineRouteReader(redisTemplate, mapper, 1800L);
+        ObjectProvider<DirectRedisOnlineRouteReader> readerProvider = mock(ObjectProvider.class);
+        when(readerProvider.getIfAvailable()).thenReturn(directReader);
+        ObjectProvider<com.cheeseocean.im.postman.delivery.OfflinePushCompensationService> compProvider =
+                mock(ObjectProvider.class);
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQueryRpc,
+                readerProvider,
+                onlineDispatcher,
+                new OfflinePushEventProducer(queueAdapter),
+                provider(nodeDeliveryService),
+                compProvider,
+                new OfflinePushEventFactory(),
+                90_000L);
+
+        listener.handle(message(true));
+
+        verify(nodeDeliveryService).deliver(eq("node-a"), any(DispatchMessageReq.class));
+        verify(routeQueryRpc, never()).findByUser(any());
     }
 
     private static Message message(boolean needOfflinePush) {

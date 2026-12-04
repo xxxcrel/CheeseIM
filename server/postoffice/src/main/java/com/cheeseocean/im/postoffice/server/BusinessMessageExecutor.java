@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postoffice.server;
 
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import io.netty.channel.Channel;
 import jakarta.annotation.PreDestroy;
@@ -58,6 +59,7 @@ public class BusinessMessageExecutor {
             executors[shardIndex(channel)].execute(task);
             return true;
         } catch (RejectedExecutionException exception) {
+            ImMetrics.gatewayEvent("business_queue_full");
             return false;
         }
     }
@@ -70,7 +72,8 @@ public class BusinessMessageExecutor {
     }
 
     private int shardIndex(Channel channel) {
-        int hash = channel.id().asLongText().hashCode();
+        // ChannelId.hashCode() 是 O(1) 缓存值，避免每次命令分配 asLongText() 长字符串。
+        int hash = channel.id().hashCode();
         hash ^= hash >>> 16;
         return (hash & Integer.MAX_VALUE) % executors.length;
     }

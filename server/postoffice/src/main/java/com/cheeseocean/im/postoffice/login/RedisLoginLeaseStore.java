@@ -1,6 +1,8 @@
 package com.cheeseocean.im.postoffice.login;
 
 import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor.LuaInvocation;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.MultiLoginStrategy;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -8,12 +10,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.data.redis.connection.ReturnType;
-import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -31,8 +31,10 @@ public class RedisLoginLeaseStore implements LoginLeaseStore {
 
     private static final DefaultRedisScript<String> CLAIM =
             new DefaultRedisScript<>(claimLua(), String.class);
-    private static final byte[] RENEW = renewLua().getBytes(StandardCharsets.UTF_8);
-    private static final byte[] RELEASE = releaseLua().getBytes(StandardCharsets.UTF_8);
+    private static final DefaultRedisScript<Long> RENEW =
+            new DefaultRedisScript<>(renewLua(), Long.class);
+    private static final DefaultRedisScript<Long> RELEASE =
+            new DefaultRedisScript<>(releaseLua(), Long.class);
 
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
@@ -85,22 +87,22 @@ public class RedisLoginLeaseStore implements LoginLeaseStore {
         if (renewals == null || renewals.isEmpty()) {
             return Set.of();
         }
-        long expireAt = System.currentTimeMillis() + leaseTtlMs;
-        List<Object> results = redisTemplate.executePipelined((RedisCallback<Object>) connection -> {
-            for (LoginLeaseRenewal renewal : renewals) {
-                connection.scriptingCommands().eval(
-                        RENEW,
-                        ReturnType.INTEGER,
-                        2,
-                        bytes(RedisKeys.loginLeaseActive(renewal.tenantId(), renewal.userId())),
-                        bytes(RedisKeys.loginLeaseMetadata(renewal.tenantId(), renewal.userId())),
-                        bytes(renewal.connectionId()),
-                        bytes(Long.toString(renewal.generation())),
-                        bytes(Long.toString(expireAt)),
-                        bytes(Long.toString(keyTtlMs)));
-            }
-            return null;
-        });
+        String expireAtArg = Long.toString(System.currentTimeMillis() + leaseTtlMs);
+        String keyTtlArg = Long.toString(keyTtlMs);
+        List<LuaInvocation> invocations = new ArrayList<>(renewals.size());
+        for (LoginLeaseRenewal renewal : renewals) {
+            invocations.add(new LuaInvocation(
+                    List.of(
+                            RedisKeys.loginLeaseActive(renewal.tenantId(), renewal.userId()),
+                            RedisKeys.loginLeaseMetadata(renewal.tenantId(), renewal.userId())),
+                    List.of(
+                            renewal.connectionId(),
+                            Long.toString(renewal.generation()),
+                            expireAtArg,
+                            keyTtlArg)));
+        }
+        List<Object> results = RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, RENEW, ReturnType.INTEGER, invocations);
         Set<String> fenced = new LinkedHashSet<>();
         for (int i = 0; i < renewals.size(); i++) {
             Object result = i < results.size() ? results.get(i) : null;
@@ -116,10 +118,7 @@ public class RedisLoginLeaseStore implements LoginLeaseStore {
         if (renewal == null) {
             return;
         }
-        redisTemplate.executePipelined((RedisCallback<Object>) connection -> {
-            evalRelease(connection, renewal);
-            return null;
-        });
+        releaseBatch(List.of(renewal));
     }
 
     @Override
@@ -127,24 +126,24 @@ public class RedisLoginLeaseStore implements LoginLeaseStore {
         if (renewals == null || renewals.isEmpty()) {
             return;
         }
-        redisTemplate.executePipelined((RedisCallback<Object>) connection -> {
-            for (LoginLeaseRenewal renewal : renewals) {
-                evalRelease(connection, renewal);
+        List<LuaInvocation> invocations = new ArrayList<>(renewals.size());
+        for (LoginLeaseRenewal renewal : renewals) {
+            if (renewal == null) {
+                continue;
             }
-            return null;
-        });
-    }
-
-    private void evalRelease(org.springframework.data.redis.connection.RedisConnection connection,
-                             LoginLeaseRenewal renewal) {
-        connection.scriptingCommands().eval(
-                RELEASE,
-                ReturnType.INTEGER,
-                2,
-                bytes(RedisKeys.loginLeaseActive(renewal.tenantId(), renewal.userId())),
-                bytes(RedisKeys.loginLeaseMetadata(renewal.tenantId(), renewal.userId())),
-                bytes(renewal.connectionId()),
-                bytes(Long.toString(renewal.generation())));
+            invocations.add(new LuaInvocation(
+                    List.of(
+                            RedisKeys.loginLeaseActive(renewal.tenantId(), renewal.userId()),
+                            RedisKeys.loginLeaseMetadata(renewal.tenantId(), renewal.userId())),
+                    List.of(
+                            renewal.connectionId(),
+                            Long.toString(renewal.generation()))));
+        }
+        if (invocations.isEmpty()) {
+            return;
+        }
+        RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, RELEASE, ReturnType.INTEGER, invocations);
     }
 
     private LoginLeaseClaim parseClaim(String result) throws JsonProcessingException {
@@ -173,10 +172,6 @@ public class RedisLoginLeaseStore implements LoginLeaseStore {
         return List.of(
                 RedisKeys.loginLeaseActive(lease.tenantId(), lease.userId()),
                 RedisKeys.loginLeaseMetadata(lease.tenantId(), lease.userId()));
-    }
-
-    private byte[] bytes(String value) {
-        return redisTemplate.getStringSerializer().serialize(value);
     }
 
     private static String claimLua() {

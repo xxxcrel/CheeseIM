@@ -42,7 +42,6 @@ public class OnlineDispatcherImpl implements OnlineDispatcher {
             return resp;
         }
 
-        List<UserConnection> targets = resolveTargets(req);
         List<DispatchResult> results = new ArrayList<>();
         DispatchPayload payload = req.getPayload();
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(writeTimeoutMs);
@@ -60,25 +59,12 @@ public class OnlineDispatcherImpl implements OnlineDispatcher {
             return resp;
         }
 
+        List<UserConnection> targets = connectionManager.getUserConnections(req.getUserId());
         for (UserConnection connection : targets) {
             results.add(dispatch(connection, req.getUserId(), payload, deadlineNanos));
         }
         resp.setResults(results);
         return resp;
-    }
-
-    private List<UserConnection> resolveTargets(DispatchMessageReq req) {
-        if (req.getConnectionIds() != null && !req.getConnectionIds().isEmpty()) {
-            List<UserConnection> targets = new ArrayList<>();
-            for (String connectionId : req.getConnectionIds()) {
-                UserConnection connection = connectionManager.getConnection(connectionId);
-                if (connection != null && req.getUserId().equals(connection.getUserID())) {
-                    targets.add(connection);
-                }
-            }
-            return targets;
-        }
-        return connectionManager.getUserConnections(req.getUserId());
     }
 
     private DispatchResult dispatch(UserConnection connection,

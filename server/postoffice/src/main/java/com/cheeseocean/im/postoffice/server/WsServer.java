@@ -9,10 +9,7 @@ import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.WriteBufferWaterMark;
-import io.netty.channel.EventLoopGroup;
-import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
@@ -20,7 +17,6 @@ import io.netty.handler.codec.http.websocketx.extensions.compression.WebSocketSe
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
-import io.netty.handler.stream.ChunkedWriteHandler;
 import io.netty.handler.timeout.IdleStateHandler;
 import org.slf4j.Logger;
 import org.springframework.boot.CommandLineRunner;
@@ -46,18 +42,20 @@ public class WsServer implements CommandLineRunner, Server {
     private final ServerProperties serverProperties;
     private final ConnectionManager connectionManager;
     private final WsServerHandler wsServerHandler;
+    private final NettyTransportSupport transportSupport;
+    private final OutboundBackpressureHandler sharedBackpressureHandler = new OutboundBackpressureHandler();
     private ServerProperties.WebSocketConfig websocketConfig;
-    private EventLoopGroup                   bossGroup;
-    private EventLoopGroup                   workerGroup;
     private ChannelFuture                    channelFuture;
     private long                             startTime;
 
     public WsServer(ServerProperties serverProperties,
                     ConnectionManager connectionManager,
-                    WsServerHandler wsServerHandler) {
+                    WsServerHandler wsServerHandler,
+                    NettyTransportSupport transportSupport) {
         this.serverProperties = serverProperties;
         this.connectionManager = connectionManager;
         this.wsServerHandler = wsServerHandler;
+        this.transportSupport = transportSupport;
     }
 
     @Override
@@ -80,14 +78,10 @@ public class WsServer implements CommandLineRunner, Server {
         WsChannelInitializer channelInitializer = new WsChannelInitializer();
         channelInitializer.initSslContext();
 
-        // 创建事件循环组
-        bossGroup = new NioEventLoopGroup(websocketConfig.getBossThreads());
-        workerGroup = new NioEventLoopGroup(websocketConfig.getActualWorkerThreads());
-
         try {
             ServerBootstrap bootstrap = new ServerBootstrap();
-            bootstrap.group(bossGroup, workerGroup)
-                    .channel(NioServerSocketChannel.class)
+            bootstrap.group(transportSupport.bossGroup(), transportSupport.workerGroup())
+                    .channel(transportSupport.serverChannelClass())
                     .childHandler(channelInitializer)
                     // 服务器选项
                     .option(ChannelOption.SO_BACKLOG, websocketConfig.getBacklog())
@@ -95,25 +89,32 @@ public class WsServer implements CommandLineRunner, Server {
                     // 子Channel选项
                     .childOption(ChannelOption.TCP_NODELAY, websocketConfig.isTcpNoDelay())
                     .childOption(ChannelOption.SO_KEEPALIVE, websocketConfig.isKeepAlive())
-                    .childOption(ChannelOption.SO_RCVBUF, websocketConfig.getReceiveBufferSize())
-                    .childOption(ChannelOption.SO_SNDBUF, websocketConfig.getSendBufferSize())
                     .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(
                             websocketConfig.getWriteBufferLowWaterMark(),
                             websocketConfig.getWriteBufferHighWaterMark()));
+            transportSupport.configureNativeOptions(bootstrap);
+            if (websocketConfig.getReceiveBufferSize() > 0) {
+                bootstrap.childOption(ChannelOption.SO_RCVBUF, websocketConfig.getReceiveBufferSize());
+            }
+            if (websocketConfig.getSendBufferSize() > 0) {
+                bootstrap.childOption(ChannelOption.SO_SNDBUF, websocketConfig.getSendBufferSize());
+            }
 
             startTime = System.currentTimeMillis();
             // 绑定端口并启动服务器
             channelFuture = bootstrap.bind(websocketConfig.getPort()).sync();
 
-            logger.info("WebSocket Server started successfully on port {}", websocketConfig.getPort());
+            logger.info("WebSocket Server started successfully on port {} (transport={})",
+                    websocketConfig.getPort(), transportSupport.transportMode());
             logger.info("WebSocket endpoint: {}://localhost:{}{}",
                     websocketConfig.getSsl().isEnabled() ? "wss" : "ws",
                     websocketConfig.getPort(),
                     websocketConfig.getPath());
-            logger.info("Server configuration: bossThreads={}, workerThreads={}, maxConnections={}",
+            logger.info("Server configuration: bossThreads={}, workerThreads={}, maxConnections={}, compression={}",
                     websocketConfig.getBossThreads(),
                     websocketConfig.getActualWorkerThreads(),
-                    serverProperties.getConnection().getMaxConnections());
+                    serverProperties.getConnection().getMaxConnections(),
+                    websocketConfig.isCompressionEnabled());
 
         } catch (Exception e) {
             logger.error("Failed to start WebSocket Server", e);
@@ -137,14 +138,6 @@ public class WsServer implements CommandLineRunner, Server {
 
         } catch (Exception e) {
             logger.error("Error during server shutdown", e);
-        } finally {
-            // 关闭事件循环组
-            if (workerGroup != null) {
-                workerGroup.shutdownGracefully();
-            }
-            if (bossGroup != null) {
-                bossGroup.shutdownGracefully();
-            }
         }
 
         logger.info("WebSocket Server shutdown completed");
@@ -201,11 +194,10 @@ public class WsServer implements CommandLineRunner, Server {
             // HTTP对象聚合器，将多个HTTP消息聚合成一个完整的HTTP消息
             pipeline.addLast("http-aggregator", new HttpObjectAggregator(websocketConfig.getMaxFrameLength()));
 
-            // 支持大文件传输
-            pipeline.addLast("http-chunked", new ChunkedWriteHandler());
-
-            // WebSocket压缩处理器
-            pipeline.addLast("websocket-compression", new WebSocketServerCompressionHandler());
+            // 仅在显式开启时启用 permessage-deflate，避免默认每连接分配 64-256KB zlib 压缩窗口。
+            if (websocketConfig.isCompressionEnabled()) {
+                pipeline.addLast("websocket-compression", new WebSocketServerCompressionHandler());
+            }
 
             // WebSocket协议处理器
             pipeline.addLast("websocket-protocol",
@@ -221,8 +213,8 @@ public class WsServer implements CommandLineRunner, Server {
                             websocketConfig.getIdleTimeout(),
                             TimeUnit.SECONDS));
 
-            // 自定义WebSocket处理器
-            pipeline.addLast("outbound-backpressure", new OutboundBackpressureHandler());
+            // 自定义WebSocket处理器（@Sharable 单例复用）
+            pipeline.addLast("outbound-backpressure", sharedBackpressureHandler);
             pipeline.addLast("websocket-handler", wsServerHandler);
 
             logger.debug("Channel initialized: {}", ch.remoteAddress());

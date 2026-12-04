@@ -3,13 +3,14 @@ package com.cheeseocean.im.postoffice.service;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor.LuaInvocation;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.connection.ReturnType;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
@@ -66,6 +67,8 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
 
     private final DefaultRedisScript<Long> registerScript;
     private final DefaultRedisScript<Long> refreshScript;
+    private final DefaultRedisScript<Long> refreshGuardedScript;
+    private final DefaultRedisScript<Long> refreshSessionGuardedScript;
     private final DefaultRedisScript<Long> unregisterScript;
     private final DefaultRedisScript<Long> unregisterSessionScript;
 
@@ -97,6 +100,8 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
         this.currentTimeMillis = Objects.requireNonNull(currentTimeMillis, "currentTimeMillis");
         this.registerScript = new DefaultRedisScript<>(registerLua(), Long.class);
         this.refreshScript = new DefaultRedisScript<>(refreshLua(), Long.class);
+        this.refreshGuardedScript = new DefaultRedisScript<>(refreshGuardedLua(), Long.class);
+        this.refreshSessionGuardedScript = new DefaultRedisScript<>(refreshSessionGuardedLua(), Long.class);
         this.unregisterScript = new DefaultRedisScript<>(unregisterLua(), Long.class);
         this.unregisterSessionScript = new DefaultRedisScript<>(unregisterSessionLua(), Long.class);
     }
@@ -153,35 +158,35 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
     }
 
     /**
-     * 将同一调度周期的连接心跳用 pipeline 写入 Redis；每条 Lua 仍是单 key，兼容 Redis Cluster。
+     * 将同一调度周期的连接心跳批量写入 Redis；通过 {@link RedisClusterSafeBatchExecutor}
+     * 使用 EVALSHA 执行单 key Lua，在 Redis Cluster 跨槽与 Standalone 模式下均可工作。
      */
     @Override
     public void refreshBatch(List<RouteHeartbeat> heartbeats) {
         if (heartbeats == null || heartbeats.isEmpty()) {
             return;
         }
-        byte[] userScript = refreshGuardedLua().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] sessionScript = refreshSessionGuardedLua().getBytes(java.nio.charset.StandardCharsets.UTF_8);
         List<RouteHeartbeat> valid = heartbeats.stream()
                 .filter(heartbeat -> heartbeat != null
                         && heartbeat.userId() != null
                         && heartbeat.deviceId() != null
                         && heartbeat.connectionId() != null)
                 .toList();
-        List<Object> userResults = redisTemplate.executePipelined((RedisCallback<Object>) connection -> {
-            for (RouteHeartbeat heartbeat : valid) {
-                connection.scriptingCommands().eval(
-                        userScript,
-                        ReturnType.INTEGER,
-                        1,
-                        bytes(RedisKeys.onlineUser(heartbeat.userId())),
-                        bytes(heartbeat.deviceId()),
-                        bytes(heartbeat.connectionId()),
-                        bytes(Long.toString(heartbeat.heartbeatAt())),
-                        bytes(Long.toString(routeTtl.toSeconds())));
-            }
-            return null;
-        });
+        if (valid.isEmpty()) {
+            return;
+        }
+        String ttlArg = Long.toString(routeTtl.toSeconds());
+        List<LuaInvocation> userInvocations = new ArrayList<>(valid.size());
+        for (RouteHeartbeat heartbeat : valid) {
+            userInvocations.add(new LuaInvocation(
+                    Collections.singletonList(RedisKeys.onlineUser(heartbeat.userId())),
+                    List.of(heartbeat.deviceId(),
+                            heartbeat.connectionId(),
+                            Long.toString(heartbeat.heartbeatAt()),
+                            ttlArg)));
+        }
+        List<Object> userResults = RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, refreshGuardedScript, ReturnType.INTEGER, userInvocations);
         List<RouteHeartbeat> accepted = new ArrayList<>();
         for (int i = 0; i < valid.size() && i < userResults.size(); i++) {
             Object result = userResults.get(i);
@@ -194,21 +199,18 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
         if (accepted.isEmpty()) {
             return;
         }
-        redisTemplate.executePipelined((RedisCallback<Object>) connection -> {
-            for (RouteHeartbeat heartbeat : accepted) {
-                String field = sessionField(heartbeat.userId(), heartbeat.deviceId());
-                connection.scriptingCommands().eval(
-                        sessionScript,
-                        ReturnType.INTEGER,
-                        1,
-                        bytes(RedisKeys.onlineSession(heartbeat.sessionId())),
-                        bytes(field),
-                        bytes(heartbeat.connectionId()),
-                        bytes(Long.toString(heartbeat.heartbeatAt())),
-                        bytes(Long.toString(routeTtl.toSeconds())));
-            }
-            return null;
-        });
+        List<LuaInvocation> sessionInvocations = new ArrayList<>(accepted.size());
+        for (RouteHeartbeat heartbeat : accepted) {
+            String field = sessionField(heartbeat.userId(), heartbeat.deviceId());
+            sessionInvocations.add(new LuaInvocation(
+                    Collections.singletonList(RedisKeys.onlineSession(heartbeat.sessionId())),
+                    List.of(field,
+                            heartbeat.connectionId(),
+                            Long.toString(heartbeat.heartbeatAt()),
+                            ttlArg)));
+        }
+        RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, refreshSessionGuardedScript, ReturnType.INTEGER, sessionInvocations);
     }
 
     @Override
@@ -511,9 +513,5 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
             return true;
         }
         return connectionId.equals(snapshot.getConnectionId());
-    }
-
-    private byte[] bytes(String value) {
-        return redisTemplate.getStringSerializer().serialize(value);
     }
 }

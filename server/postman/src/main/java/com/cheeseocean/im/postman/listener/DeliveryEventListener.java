@@ -15,6 +15,7 @@ import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postman.delivery.OfflinePushCompensationService;
 import com.cheeseocean.im.postman.delivery.OfflinePushEventFactory;
+import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
@@ -31,6 +32,7 @@ import java.util.stream.Collectors;
 public class DeliveryEventListener {
     private static final Logger       log = CommonLoggers.POSTMAN;
     private final OnlineRouteQueryService onlineRouteQueryService;
+    private final DirectRedisOnlineRouteReader directRedisOnlineRouteReader;
     private final OnlineDispatcher        onlineDispatcher;
     private final OfflinePushEventProducer offlinePushProducer;
     private final NodeDeliveryService nodeDeliveryService;
@@ -40,6 +42,7 @@ public class DeliveryEventListener {
 
     @Autowired
     public DeliveryEventListener(OnlineRouteQueryService onlineRouteQueryService,
+                                 ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
                                  OnlineDispatcher onlineDispatcher,
                                  OfflinePushEventProducer offlinePushProducer,
                                  ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
@@ -48,6 +51,7 @@ public class DeliveryEventListener {
                                  @Value("${cheeseim.delivery.outcome.deadline-ms:90000}")
                                  long outcomeDeadlineMillis) {
         this.onlineRouteQueryService = onlineRouteQueryService;
+        this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
         this.onlineDispatcher = onlineDispatcher;
         this.offlinePushProducer = offlinePushProducer;
         this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
@@ -65,6 +69,7 @@ public class DeliveryEventListener {
                           OfflinePushEventProducer offlinePushProducer,
                           ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider) {
         this.onlineRouteQueryService = onlineRouteQueryService;
+        this.directRedisOnlineRouteReader = null;
         this.onlineDispatcher = onlineDispatcher;
         this.offlinePushProducer = offlinePushProducer;
         this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
@@ -124,7 +129,7 @@ public class DeliveryEventListener {
      * </ol>
      */
     private void deliverToUser(String userId, Message message) {
-        List<RouteSnapshot> routes = onlineRouteQueryService.findByUser(userId);
+        List<RouteSnapshot> routes = findUserRoutes(userId);
         if (routes == null || routes.isEmpty()) {
             emitOfflinePushIfNeeded(userId, message, OfflinePushTriggerReason.ROUTE_ABSENT);
             return;
@@ -206,6 +211,13 @@ public class DeliveryEventListener {
         if (!anyAccepted && !compensationRequired) {
             emitOfflinePushIfNeeded(userId, message, OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
         }
+    }
+
+    private List<RouteSnapshot> findUserRoutes(String userId) {
+        if (directRedisOnlineRouteReader != null) {
+            return directRedisOnlineRouteReader.findByUser(userId);
+        }
+        return onlineRouteQueryService.findByUser(userId);
     }
 
     /**

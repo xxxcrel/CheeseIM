@@ -3,9 +3,14 @@ package com.cheeseocean.im.postoffice.service;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lettuce.core.RedisFuture;
+import io.lettuce.core.ScriptOutputType;
+import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.connection.RedisClusterConnection;
 import org.springframework.data.redis.core.HashOperations;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
@@ -14,15 +19,18 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -277,6 +285,31 @@ class RedisOnlineRouteServiceTest {
                 eq(""));
         verify(hashOps, never()).delete(
                 RedisKeys.onlineUser("u1"), "route:active-device", "heartbeat:active-device");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void refreshBatchShouldUseEvalShaAcrossClusterWithoutPipelineAndRefreshOnlyAcceptedSessions() throws Exception {
+        RedisClusterConnection clusterConn = mock(RedisClusterConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        RedisFuture<Object> accepted = mock(RedisFuture.class);
+        RedisFuture<Object> rejected = mock(RedisFuture.class);
+        when(accepted.get(anyLong(), any(TimeUnit.class))).thenReturn(1L);
+        when(rejected.get(anyLong(), any(TimeUnit.class))).thenReturn(0L);
+        when(clusterConn.getNativeConnection()).thenReturn(async);
+        when(async.evalsha(any(String.class), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class)))
+                .thenReturn(accepted, rejected, accepted);
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(clusterConn);
+        });
+
+        service.refreshBatch(List.of(
+                new RouteHeartbeat("u1", "ios-1", "c1", "s1", 1000L),
+                new RouteHeartbeat("u2", "ios-2", "c2", "s2", 1000L)));
+
+        verify(clusterConn, never()).openPipeline();
+        verify(async, times(3)).evalsha(any(String.class), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class));
     }
 
     private static RouteSnapshot route(String userId, String deviceId, long heartbeatAt) {
