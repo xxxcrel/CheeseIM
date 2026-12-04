@@ -52,6 +52,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
     private final Clock clock;
     private final boolean enabled;
     private final long requestsPerWindow;
+    private final long authenticatedIpRequestsPerWindow;
     private final long windowMillis;
     private final int trustedProxyHops;
     private final long failOpenRetryMillis;
@@ -63,6 +64,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             StringRedisTemplate redisTemplate,
             @Value("${cheeseim.api.rate-limit.enabled:true}") boolean enabled,
             @Value("${cheeseim.api.rate-limit.requests-per-window:120}") long requestsPerWindow,
+            @Value("${cheeseim.api.rate-limit.authenticated-ip-requests-per-window:1200}") long authenticatedIpRequestsPerWindow,
             @Value("${cheeseim.api.rate-limit.window-seconds:60}") long windowSeconds,
             @Value("${cheeseim.api.rate-limit.trusted-proxy-hops:0}") int trustedProxyHops,
             @Value("${cheeseim.api.rate-limit.fail-open-retry-millis:1000}") long failOpenRetryMillis) {
@@ -70,6 +72,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
                 Clock.systemUTC(),
                 enabled,
                 requestsPerWindow,
+                authenticatedIpRequestsPerWindow,
                 windowSeconds,
                 trustedProxyHops,
                 failOpenRetryMillis);
@@ -83,10 +86,25 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             long windowSeconds,
             int trustedProxyHops,
             long failOpenRetryMillis) {
+        this(redisTemplate, clock, enabled, requestsPerWindow, requestsPerWindow,
+                windowSeconds, trustedProxyHops, failOpenRetryMillis);
+    }
+
+    ApiRateLimitFilter(
+            StringRedisTemplate redisTemplate,
+            Clock clock,
+            boolean enabled,
+            long requestsPerWindow,
+            long authenticatedIpRequestsPerWindow,
+            long windowSeconds,
+            int trustedProxyHops,
+            long failOpenRetryMillis) {
         this.redisTemplate = redisTemplate;
         this.clock = clock;
         this.enabled = enabled;
         this.requestsPerWindow = Math.min(1_000_000_000L, Math.max(1L, requestsPerWindow));
+        this.authenticatedIpRequestsPerWindow = Math.min(
+                1_000_000_000L, Math.max(this.requestsPerWindow, authenticatedIpRequestsPerWindow));
         this.windowMillis = Math.min(86_400L, Math.max(1L, windowSeconds)) * 1_000L;
         this.trustedProxyHops = Math.min(10, Math.max(0, trustedProxyHops));
         this.failOpenRetryMillis = Math.min(60_000L, Math.max(100L, failOpenRetryMillis));
@@ -145,7 +163,11 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             return;
         }
         redisUnavailableUntil.set(0L);
-        if (current <= requestsPerWindow) {
+        String authHeader = request.getHeader("Authorization");
+        long effectiveLimit = (authHeader != null && authHeader.startsWith("Bearer "))
+                ? authenticatedIpRequestsPerWindow
+                : requestsPerWindow;
+        if (current <= effectiveLimit) {
             ImMetrics.apiRateLimit("allowed");
             filterChain.doFilter(request, response);
             return;
