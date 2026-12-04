@@ -31,23 +31,37 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
 
     @Override
     public void updateReadSeq(String userId, String conversationId, long readSeq) {
-        String id = docId(userId, conversationId);
-        // readSeq 只允许前进，避免异步乱序写把已读水位回退。
-        Query query = Query.query(new Criteria().andOperator(
-                Criteria.where("_id").is(id),
-                new Criteria().orOperator(
-                        Criteria.where("readSeq").lt(readSeq),
-                        Criteria.where("readSeq").exists(false)
-                )
-        ));
-        Update update = new Update()
-                .setOnInsert("_id", id)
-                .setOnInsert("userId", userId)
-                .setOnInsert("conversationId", conversationId)
-                .setOnInsert("maxSeq", 0L)
-                .setOnInsert("minSeq", 0L)
-                .set("readSeq", readSeq);
-        mongoTemplate.upsert(query, update, UserConversationSyncPointDoc.class);
+        updateReadSeqBatch(List.of(new ReadSeqUpdate(userId, conversationId, readSeq)));
+    }
+
+    @Override
+    public void updateReadSeqBatch(List<ReadSeqUpdate> updates) {
+        if (updates == null || updates.isEmpty()) {
+            return;
+        }
+        // 只按 _id 过滤并用 $max 单调推进，彻底避免乱序/重复 readSeq 触发 upsert E11000。
+        BulkOperations bulk = mongoTemplate.bulkOps(
+                BulkOperations.BulkMode.UNORDERED, UserConversationSyncPointDoc.class);
+        int accepted = 0;
+        for (ReadSeqUpdate update : updates) {
+            if (update == null || update.userId() == null || update.conversationId() == null) {
+                continue;
+            }
+            String id = docId(update.userId(), update.conversationId());
+            Query query = Query.query(Criteria.where("_id").is(id));
+            Update mongoUpdate = new Update()
+                    .setOnInsert("_id", id)
+                    .setOnInsert("userId", update.userId())
+                    .setOnInsert("conversationId", update.conversationId())
+                    .setOnInsert("maxSeq", 0L)
+                    .setOnInsert("minSeq", 0L)
+                    .max("readSeq", update.readSeq());
+            bulk.upsert(query, mongoUpdate);
+            accepted++;
+        }
+        if (accepted > 0) {
+            bulk.execute();
+        }
     }
 
     @Override

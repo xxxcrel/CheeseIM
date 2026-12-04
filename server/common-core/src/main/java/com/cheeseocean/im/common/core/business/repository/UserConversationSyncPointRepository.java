@@ -24,6 +24,25 @@ public interface UserConversationSyncPointRepository {
      */
     void updateReadSeq(String userId, String conversationId, long readSeq);
 
+    /**
+     * 批量单调推进用户已读水位线（readSeq）。
+     *
+     * <p>实现必须仅按主键定位并使用 {@code $max} 语义，避免过期/乱序写触发唯一键冲突（E11000）。</p>
+     */
+    default void updateReadSeqBatch(List<ReadSeqUpdate> updates) {
+        if (updates == null || updates.isEmpty()) {
+            return;
+        }
+        for (ReadSeqUpdate update : updates) {
+            if (update != null) {
+                updateReadSeq(update.userId(), update.conversationId(), update.readSeq());
+            }
+        }
+    }
+
+    record ReadSeqUpdate(String userId, String conversationId, long readSeq) {
+    }
+
     /** 查询用户在指定会话中的已同步最大序列号。 */
     long getMaxSeq(String userId, String conversationId);
 

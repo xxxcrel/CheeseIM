@@ -193,16 +193,62 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         if (conversations == null || conversations.isEmpty()) {
             return new ArrayList<>();
         }
+        // 批量实时校验群成员事实，消除登录全量同步时的 N+1 群成员查询。
+        java.util.Set<String> allowedGroupIds = resolveAccessibleGroupIds(userId, conversations);
         List<String> visibleConversationIds = new ArrayList<>(conversations.size());
         for (UserConversation conversation : conversations) {
-            if (conversation != null && canAccessConversation(userId, conversation)) {
+            if (conversation != null && canAccessConversation(userId, conversation, allowedGroupIds)) {
                 visibleConversationIds.add(conversation.getConversationId());
             }
         }
         return visibleConversationIds;
     }
 
-    private boolean canAccessConversation(String userId, UserConversation conversation) {
+    private java.util.Set<String> resolveAccessibleGroupIds(String userId, List<UserConversation> conversations) {
+        if (groupMemberRepository == null) {
+            return java.util.Set.of();
+        }
+        java.util.LinkedHashSet<String> groupIds = new java.util.LinkedHashSet<>();
+        for (UserConversation conversation : conversations) {
+            if (conversation == null || isBlank(conversation.getConversationId())) {
+                continue;
+            }
+            String conversationId = conversation.getConversationId();
+            if (conversationId.startsWith("g:") || conversationId.startsWith("ng:")) {
+                String groupId = conversationId.substring(conversationId.startsWith("ng:") ? 3 : 2);
+                if (!groupId.isBlank()) {
+                    groupIds.add(groupId);
+                }
+            }
+        }
+        if (groupIds.isEmpty()) {
+            return java.util.Set.of();
+        }
+        try {
+            if (groupIds.size() == 1) {
+                String onlyGroupId = groupIds.iterator().next();
+                return groupMemberRepository.existsByGroupAndUser(onlyGroupId, userId)
+                        ? java.util.Set.of(onlyGroupId) : java.util.Set.of();
+            }
+            java.util.Set<String> allowed = new java.util.LinkedHashSet<>();
+            List<com.cheeseocean.im.common.api.business.domain.GroupMember> memberships =
+                    groupMemberRepository.findInGroups(userId, new ArrayList<>(groupIds));
+            if (memberships != null) {
+                for (com.cheeseocean.im.common.api.business.domain.GroupMember member : memberships) {
+                    if (member != null && !isBlank(member.getGroupId())) {
+                        allowed.add(member.getGroupId());
+                    }
+                }
+            }
+            return allowed;
+        } catch (RuntimeException exception) {
+            return java.util.Set.of();
+        }
+    }
+
+    private boolean canAccessConversation(String userId,
+                                          UserConversation conversation,
+                                          java.util.Set<String> allowedGroupIds) {
         String conversationId = conversation.getConversationId();
         if (isBlank(conversationId)) {
             return false;
@@ -216,9 +262,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         }
         if (conversationId.startsWith("g:") || conversationId.startsWith("ng:")) {
             String groupId = conversationId.substring(conversationId.startsWith("ng:") ? 3 : 2);
-            return groupMemberRepository != null
-                    && !groupId.isBlank()
-                    && groupMemberRepository.existsByGroupAndUser(groupId, userId);
+            return !groupId.isBlank() && allowedGroupIds.contains(groupId);
         }
         return false;
     }

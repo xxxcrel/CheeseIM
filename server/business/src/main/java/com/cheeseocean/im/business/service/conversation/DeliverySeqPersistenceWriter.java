@@ -1,68 +1,112 @@
 package com.cheeseocean.im.business.service.conversation;
 
 import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
-import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository.DeliveredSeqUpdate;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import jakarta.annotation.PreDestroy;
-import org.springframework.stereotype.Component;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** deliveredSeq 有界批量 write-behind；批内按用户、设备、会话聚合最大水位。 */
+/**
+ * deliveredSeq 按 userId 分桶的多 worker 有界批量 write-behind。
+ *
+ * <p>为什么改用多分桶 + Mongo BulkWrite：百万在线下送达回执高频涌入，
+ * 单线程逐条 upsert 的 Mongo RTT 上界无法承压；按 userId 分桶保持单用户有序聚合，
+ * 并通过 {@code updateDeliveredSeqBatch} 将每批最多 500 条收敛为 1 次无序 BulkWrite。</p>
+ */
 @Component
 public class DeliverySeqPersistenceWriter {
+
     private static final Logger log = CommonLoggers.SOCIAL;
+    private static final int DEFAULT_WORKER_COUNT = 4;
+    private static final int DEFAULT_QUEUE_CAPACITY_PER_WORKER = 20_000;
+    private static final int DRAIN_BATCH_SIZE = 500;
     private static final int MAX_RETRY_ATTEMPTS = 3;
     private static final long SHUTDOWN_JOIN_TIMEOUT_MS = 30_000L;
+
     record Entry(String userId, String deviceId, String conversationId, long seq, int attempts,
                  long queuedAtMillis) {
         Entry(String userId, String deviceId, String conversationId, long seq, int attempts) {
             this(userId, deviceId, conversationId, seq, attempts, System.currentTimeMillis());
         }
     }
+
     private final DeviceConversationDeliveryRepository repository;
-    private final LinkedBlockingQueue<Entry> queue;
-    private final LinkedBlockingQueue<Entry> fallbackQueue;
-    private final Thread worker;
+    private final List<LinkedBlockingQueue<Entry>> queues;
+    private final List<LinkedBlockingQueue<Entry>> fallbackQueues;
+    private final List<Thread> workers;
     private final AtomicLong inFlight = new AtomicLong();
     private final AtomicLong inFlightOldestQueuedAtMillis = new AtomicLong();
     private final AtomicLong nextBacklogObservationMillis = new AtomicLong();
     private volatile boolean running = true;
 
     @Autowired
+    public DeliverySeqPersistenceWriter(
+            DeviceConversationDeliveryRepository repository,
+            @Value("${cheeseim.delivery-state.writer-workers:4}") int workerCount,
+            @Value("${cheeseim.delivery-state.writer-queue-capacity:20000}") int queueCapacityPerWorker) {
+        this(repository, Math.max(1, workerCount), Math.max(1, queueCapacityPerWorker), true);
+    }
+
     public DeliverySeqPersistenceWriter(DeviceConversationDeliveryRepository repository) {
-        this(repository, true);
+        this(repository, DEFAULT_WORKER_COUNT, DEFAULT_QUEUE_CAPACITY_PER_WORKER, true);
     }
 
-    DeliverySeqPersistenceWriter(DeviceConversationDeliveryRepository repository, boolean startWorker) {
-        this(repository, 20_000, startWorker);
+    DeliverySeqPersistenceWriter(DeviceConversationDeliveryRepository repository, boolean startWorkers) {
+        this(repository, 1, DEFAULT_QUEUE_CAPACITY_PER_WORKER, startWorkers);
     }
 
-    DeliverySeqPersistenceWriter(DeviceConversationDeliveryRepository repository, int queueCapacity, boolean startWorker) {
-        if (queueCapacity <= 0) throw new IllegalArgumentException("queueCapacity must be positive");
+    DeliverySeqPersistenceWriter(DeviceConversationDeliveryRepository repository, int queueCapacity, boolean startWorkers) {
+        this(repository, 1, queueCapacity, startWorkers);
+    }
+
+    DeliverySeqPersistenceWriter(DeviceConversationDeliveryRepository repository,
+                                 int workerCount,
+                                 int queueCapacityPerWorker,
+                                 boolean startWorkers) {
+        if (workerCount <= 0) {
+            throw new IllegalArgumentException("workerCount must be positive");
+        }
+        if (queueCapacityPerWorker <= 0) {
+            throw new IllegalArgumentException("queueCapacity must be positive");
+        }
         this.repository = repository;
-        this.queue = new LinkedBlockingQueue<>(queueCapacity);
-        this.fallbackQueue = new LinkedBlockingQueue<>(queueCapacity);
-        worker = new Thread(this::drainLoop, "delivery-seq-drain");
-        worker.setDaemon(true);
-        if (startWorker) worker.start();
+        this.queues = new ArrayList<>(workerCount);
+        this.fallbackQueues = new ArrayList<>(workerCount);
+        this.workers = new ArrayList<>(workerCount);
+        for (int index = 0; index < workerCount; index++) {
+            LinkedBlockingQueue<Entry> queue = new LinkedBlockingQueue<>(queueCapacityPerWorker);
+            LinkedBlockingQueue<Entry> fallbackQueue = new LinkedBlockingQueue<>(queueCapacityPerWorker);
+            queues.add(queue);
+            fallbackQueues.add(fallbackQueue);
+            Thread worker = new Thread(() -> drainLoop(queue, fallbackQueue), "delivery-seq-drain-" + index);
+            worker.setDaemon(true);
+            workers.add(worker);
+            if (startWorkers) {
+                worker.start();
+            }
+        }
     }
 
     public boolean enqueue(String userId, String deviceId, String conversationId, long seq) {
+        int bucket = bucketIndex(userId);
         Entry entry = new Entry(userId, deviceId, conversationId, seq, 0);
-        if (queue.offer(entry)) {
+        if (queues.get(bucket).offer(entry)) {
             observeBacklog(false);
             return true;
         }
-        if (fallbackQueue.offer(entry)) {
+        if (fallbackQueues.get(bucket).offer(entry)) {
             ImMetrics.writer("delivery_seq", "fallback");
             observeBacklog(false);
             return true;
@@ -72,19 +116,29 @@ public class DeliverySeqPersistenceWriter {
         return true;
     }
 
-    private void drainLoop() {
+    int bucketIndex(String userId) {
+        return Math.floorMod(userId == null ? 0 : userId.hashCode(), queues.size());
+    }
+
+    private void drainLoop(LinkedBlockingQueue<Entry> queue, LinkedBlockingQueue<Entry> fallbackQueue) {
         while (running) {
             try {
                 Entry first = fallbackQueue.poll();
-                if (first == null) first = queue.poll(1, TimeUnit.SECONDS);
-                if (first == null) continue;
-                List<Entry> entries = new ArrayList<>(500);
+                if (first == null) {
+                    first = queue.poll(1, TimeUnit.SECONDS);
+                }
+                if (first == null) {
+                    continue;
+                }
+                List<Entry> entries = new ArrayList<>(DRAIN_BATCH_SIZE);
                 entries.add(first);
-                fallbackQueue.drainTo(entries, 499);
-                if (entries.size() < 500) queue.drainTo(entries, 500 - entries.size());
+                fallbackQueue.drainTo(entries, DRAIN_BATCH_SIZE - 1);
+                if (entries.size() < DRAIN_BATCH_SIZE) {
+                    queue.drainTo(entries, DRAIN_BATCH_SIZE - entries.size());
+                }
                 beginInFlight(entries);
                 try {
-                    persist(entries);
+                    persist(entries, fallbackQueue, true);
                 } finally {
                     endInFlight(entries.size());
                     observeBacklog(true);
@@ -99,28 +153,40 @@ public class DeliverySeqPersistenceWriter {
     }
 
     void persist(List<Entry> entries) {
-        persist(entries, true);
+        persist(entries, null, true);
     }
 
-    private void persist(List<Entry> entries, boolean allowRetry) {
-        Map<String, Entry> maxByDeviceConversation = new HashMap<>();
+    private void persist(List<Entry> entries, LinkedBlockingQueue<Entry> shardFallbackQueue, boolean allowRetry) {
+        Map<String, Entry> maxByDeviceConversation = new LinkedHashMap<>();
         for (Entry entry : entries) {
             String key = entry.userId() + '\0' + entry.deviceId() + '\0' + entry.conversationId();
             maxByDeviceConversation.merge(key, entry, (left, right) -> left.seq() >= right.seq() ? left : right);
         }
-        for (Entry entry : maxByDeviceConversation.values()) {
-            try {
-                repository.updateDeliveredSeq(entry.userId(), entry.deviceId(), entry.conversationId(), entry.seq());
-            } catch (RuntimeException exception) {
-                if (allowRetry && entry.attempts() < MAX_RETRY_ATTEMPTS && fallbackQueue.offer(new Entry(
+        if (maxByDeviceConversation.isEmpty()) {
+            return;
+        }
+        List<Entry> aggregated = new ArrayList<>(maxByDeviceConversation.values());
+        List<DeliveredSeqUpdate> batch = new ArrayList<>(aggregated.size());
+        for (Entry entry : aggregated) {
+            batch.add(new DeliveredSeqUpdate(
+                    entry.userId(), entry.deviceId(), entry.conversationId(), entry.seq()));
+        }
+        try {
+            repository.updateDeliveredSeqBatch(batch);
+        } catch (RuntimeException exception) {
+            for (Entry entry : aggregated) {
+                LinkedBlockingQueue<Entry> targetFallback = shardFallbackQueue != null
+                        ? shardFallbackQueue
+                        : fallbackQueues.get(bucketIndex(entry.userId()));
+                if (allowRetry && entry.attempts() < MAX_RETRY_ATTEMPTS && targetFallback.offer(new Entry(
                         entry.userId(), entry.deviceId(), entry.conversationId(), entry.seq(),
                         entry.attempts() + 1, entry.queuedAtMillis()))) {
                     ImMetrics.writer("delivery_seq", "retry");
                     log.warn("deliveredSeq 持久化失败，已进入重试队列：userId={} deviceId={} convId={} attempt={}",
                             entry.userId(), entry.deviceId(), entry.conversationId(), entry.attempts() + 1, exception);
                 } else if (allowRetry) {
-                    putReliably(new Entry(entry.userId(), entry.deviceId(), entry.conversationId(), entry.seq(), 0,
-                            entry.queuedAtMillis()));
+                    putReliably(targetFallback, new Entry(entry.userId(), entry.deviceId(), entry.conversationId(),
+                            entry.seq(), 0, entry.queuedAtMillis()));
                     ImMetrics.writer("delivery_seq", "retry_exhausted_backpressure");
                 } else {
                     ImMetrics.writer("delivery_seq", "shutdown_drop");
@@ -132,12 +198,16 @@ public class DeliverySeqPersistenceWriter {
     }
 
     int pendingRetryCount() {
-        return fallbackQueue.size();
+        int total = 0;
+        for (LinkedBlockingQueue<Entry> fallbackQueue : fallbackQueues) {
+            total += fallbackQueue.size();
+        }
+        return total;
     }
 
-    private void putReliably(Entry entry) {
+    private void putReliably(LinkedBlockingQueue<Entry> targetFallback, Entry entry) {
         try {
-            fallbackQueue.put(entry);
+            targetFallback.put(entry);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("deliveredSeq retry interrupted", exception);
@@ -153,19 +223,24 @@ public class DeliverySeqPersistenceWriter {
         }
     }
 
-
     @PreDestroy
     public void shutdown() {
         running = false;
-        worker.interrupt();
-        awaitWorker();
+        for (Thread worker : workers) {
+            worker.interrupt();
+        }
+        awaitWorkers();
         List<Entry> remaining = new ArrayList<>();
-        queue.drainTo(remaining);
-        fallbackQueue.drainTo(remaining);
+        for (LinkedBlockingQueue<Entry> queue : queues) {
+            queue.drainTo(remaining);
+        }
+        for (LinkedBlockingQueue<Entry> fallbackQueue : fallbackQueues) {
+            fallbackQueue.drainTo(remaining);
+        }
         if (!remaining.isEmpty()) {
             beginInFlight(remaining);
             try {
-                persist(remaining, false);
+                persist(remaining, null, false);
             } finally {
                 endInFlight(remaining.size());
             }
@@ -173,17 +248,24 @@ public class DeliverySeqPersistenceWriter {
         observeBacklog(true);
     }
 
-    private void awaitWorker() {
-        try {
-            worker.join(SHUTDOWN_JOIN_TIMEOUT_MS);
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            ImMetrics.writer("delivery_seq", "shutdown_interrupted");
-            return;
+    private void awaitWorkers() {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SHUTDOWN_JOIN_TIMEOUT_MS);
+        for (Thread worker : workers) {
+            long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remainingMillis <= 0L) {
+                break;
+            }
+            try {
+                worker.join(remainingMillis);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                ImMetrics.writer("delivery_seq", "shutdown_interrupted");
+                return;
+            }
         }
-        if (worker.isAlive()) {
+        if (workers.stream().anyMatch(Thread::isAlive)) {
             ImMetrics.writer("delivery_seq", "shutdown_timeout");
-            log.error("deliveredSeq 停机等待 drain 超时，持久化线程仍未退出");
+            log.error("deliveredSeq 停机等待 drain 超时，仍有持久化线程未退出");
         }
     }
 
@@ -217,12 +299,23 @@ public class DeliverySeqPersistenceWriter {
         } else {
             nextBacklogObservationMillis.set(now + 1_000L);
         }
-        Entry primaryHead = queue.peek();
-        Entry fallbackHead = fallbackQueue.peek();
+        long depth = 0L;
         long oldestQueuedAt = Long.MAX_VALUE;
-        if (primaryHead != null) oldestQueuedAt = Math.min(oldestQueuedAt, primaryHead.queuedAtMillis());
-        if (fallbackHead != null) oldestQueuedAt = Math.min(oldestQueuedAt, fallbackHead.queuedAtMillis());
-        ImMetrics.writerBacklog("delivery_seq", "queued", queue.size() + fallbackQueue.size(),
+        for (LinkedBlockingQueue<Entry> queue : queues) {
+            depth += queue.size();
+            Entry head = queue.peek();
+            if (head != null) {
+                oldestQueuedAt = Math.min(oldestQueuedAt, head.queuedAtMillis());
+            }
+        }
+        for (LinkedBlockingQueue<Entry> fallbackQueue : fallbackQueues) {
+            depth += fallbackQueue.size();
+            Entry head = fallbackQueue.peek();
+            if (head != null) {
+                oldestQueuedAt = Math.min(oldestQueuedAt, head.queuedAtMillis());
+            }
+        }
+        ImMetrics.writerBacklog("delivery_seq", "queued", depth,
                 oldestQueuedAt == Long.MAX_VALUE ? 0L : oldestQueuedAt);
     }
 }

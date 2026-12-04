@@ -1,5 +1,6 @@
 package com.cheeseocean.im.business.service.permission;
 
+import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
@@ -7,6 +8,10 @@ import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
@@ -58,6 +63,37 @@ class ConversationPermissionServiceImplTest {
         assertThat(service.check(request(null, "s:A:B")).isAllowed()).isFalse();
         assertThat(service.check(request(" ", "s:A:B")).isAllowed()).isFalse();
         assertThat(service.check(request("A", null)).isAllowed()).isFalse();
+    }
+
+    @Test
+    void filterAccessibleShouldBatchFiftyGroupsIntoSingleInQueryAndKeepFailClosed() {
+        GroupMemberRepository members = mock(GroupMemberRepository.class);
+        List<String> conversations = new ArrayList<>();
+        conversations.add("s:A:B");
+        conversations.add("s:C:D");
+        conversations.add("n:A");
+        conversations.add("n:B");
+        for (int i = 1; i <= 50; i++) {
+            conversations.add("g:group-" + i);
+        }
+        GroupMember m1 = new GroupMember();
+        m1.setGroupId("group-1");
+        m1.setUserId("A");
+        GroupMember m50 = new GroupMember();
+        m50.setGroupId("group-50");
+        m50.setUserId("A");
+        when(members.findInGroups(eq("A"), anyList())).thenReturn(List.of(m1, m50));
+
+        ConversationPermissionServiceImpl service = new ConversationPermissionServiceImpl(members);
+        Set<String> allowed = service.filterAccessible("A", conversations);
+
+        assertThat(allowed).containsExactlyInAnyOrder("s:A:B", "n:A", "g:group-1", "g:group-50");
+        verify(members, times(1)).findInGroups(eq("A"), argThat(ids -> ids.size() == 50));
+        verify(members, never()).existsByGroupAndUser(anyString(), anyString());
+
+        when(members.findInGroups(eq("A"), anyList())).thenThrow(new IllegalStateException("mongo unavailable"));
+        Set<String> failedClosed = service.filterAccessible("A", conversations);
+        assertThat(failedClosed).containsExactlyInAnyOrder("s:A:B", "n:A");
     }
 
     private ConversationPermissionRequest request(String userId, String conversationId) {

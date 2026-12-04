@@ -215,40 +215,55 @@ public class ReadSeqPersistenceWriter {
 
     private void persist(List<ReadSeqEntry> entries, LinkedBlockingQueue<ReadSeqEntry> fallbackQueue) {
         // 按 (userId, conversationId) 聚合，取最大 readSeq
-        Map<String, ReadSeqEntry> aggregated = new HashMap<>();
+        Map<String, ReadSeqEntry> aggregated = new java.util.LinkedHashMap<>();
         for (ReadSeqEntry e : entries) {
             String key = e.userId() + ":" + e.conversationId();
             aggregated.merge(key, e,
                     (existing, incoming) -> incoming.readSeq() > existing.readSeq() ? incoming : existing);
         }
-        for (ReadSeqEntry e : aggregated.values()) {
-            try {
-                // 更新偏移量表的 readSeq
-                offsetRepository.updateReadSeq(e.userId(), e.conversationId(), e.readSeq());
-                // 重置业务表的未读计数
-                Map<String, Object> fields = new HashMap<>();
-                fields.put("unreadCount", 0);
-                stateRepository.updateFields(e.userId(), e.conversationId(), fields);
-            } catch (Exception ex) {
-                if (fallbackQueue != null && e.attempts() < MAX_RETRY_ATTEMPTS
-                        && fallbackQueue.offer(new ReadSeqEntry(
-                        e.userId(), e.conversationId(), e.readSeq(), e.attempts() + 1, e.queuedAtMillis()))) {
-                    retryScheduled.incrementAndGet();
-                    ImMetrics.writer("read_seq", "retry");
-                    log.warn("readSeq 持久化失败，已进入回退队列：userId={} convId={} seq={} attempt={}",
-                            e.userId(), e.conversationId(), e.readSeq(), e.attempts() + 1, ex);
-                } else if (fallbackQueue != null) {
-                    putReliably(fallbackQueue,
-                            new ReadSeqEntry(e.userId(), e.conversationId(), e.readSeq(), 0, e.queuedAtMillis()),
-                            "readSeq retry");
-                    ImMetrics.writer("read_seq", "retry_exhausted_backpressure");
-                } else {
-                    exhaustedFailures.incrementAndGet();
-                    ImMetrics.writer("read_seq", "shutdown_drop");
-                    log.error("readSeq 持久化最终失败：userId={} convId={} seq={} attempts={}",
-                            e.userId(), e.conversationId(), e.readSeq(), e.attempts(), ex);
-                }
+        if (aggregated.isEmpty()) {
+            return;
+        }
+        List<ReadSeqEntry> batch = new ArrayList<>(aggregated.values());
+        List<UserConversationSyncPointRepository.ReadSeqUpdate> readUpdates = new ArrayList<>(batch.size());
+        List<UserConversationRepository.ConversationKey> conversationKeys = new ArrayList<>(batch.size());
+        for (ReadSeqEntry e : batch) {
+            readUpdates.add(new UserConversationSyncPointRepository.ReadSeqUpdate(
+                    e.userId(), e.conversationId(), e.readSeq()));
+            conversationKeys.add(new UserConversationRepository.ConversationKey(
+                    e.userId(), e.conversationId()));
+        }
+        try {
+            // 整批走无序 BulkWrite，将 2N 次单文档写压缩为 2 次批量写。
+            offsetRepository.updateReadSeqBatch(readUpdates);
+            stateRepository.resetUnreadCountBatch(conversationKeys);
+        } catch (Exception ex) {
+            for (ReadSeqEntry e : batch) {
+                requeueOrRecordFailure(e, fallbackQueue, ex);
             }
+        }
+    }
+
+    private void requeueOrRecordFailure(ReadSeqEntry e,
+                                        LinkedBlockingQueue<ReadSeqEntry> fallbackQueue,
+                                        Exception ex) {
+        if (fallbackQueue != null && e.attempts() < MAX_RETRY_ATTEMPTS
+                && fallbackQueue.offer(new ReadSeqEntry(
+                e.userId(), e.conversationId(), e.readSeq(), e.attempts() + 1, e.queuedAtMillis()))) {
+            retryScheduled.incrementAndGet();
+            ImMetrics.writer("read_seq", "retry");
+            log.warn("readSeq 持久化失败，已进入回退队列：userId={} convId={} seq={} attempt={}",
+                    e.userId(), e.conversationId(), e.readSeq(), e.attempts() + 1, ex);
+        } else if (fallbackQueue != null) {
+            putReliably(fallbackQueue,
+                    new ReadSeqEntry(e.userId(), e.conversationId(), e.readSeq(), 0, e.queuedAtMillis()),
+                    "readSeq retry");
+            ImMetrics.writer("read_seq", "retry_exhausted_backpressure");
+        } else {
+            exhaustedFailures.incrementAndGet();
+            ImMetrics.writer("read_seq", "shutdown_drop");
+            log.error("readSeq 持久化最终失败：userId={} convId={} seq={} attempts={}",
+                    e.userId(), e.conversationId(), e.readSeq(), e.attempts(), ex);
         }
     }
 
