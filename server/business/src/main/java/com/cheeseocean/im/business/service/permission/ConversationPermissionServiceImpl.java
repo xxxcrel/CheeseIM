@@ -1,14 +1,23 @@
 package com.cheeseocean.im.business.service.permission;
 
+import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
-import lombok.extern.slf4j.Slf4j;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 会话访问权限的唯一领域实现。
@@ -35,16 +44,14 @@ public class ConversationPermissionServiceImpl implements ConversationPermission
         String userId = request.getUserId();
         String conversationId = request.getConversationId();
         if (conversationId.startsWith("s:")) {
-            String peer = ConversationIdUtil.peerUser(conversationId, userId);
-            return peer != null && !blank(peer) && conversationId.equals(ConversationIdUtil.single(userId, peer))
+            return isOwnedSingle(userId, conversationId)
                     ? PermissionCheckResult.allow() : deny(ErrorCode.CONVERSATION_ACCESS_DENIED);
         }
         if (conversationId.startsWith("n:")) {
-            return conversationId.equals(ConversationIdUtil.notification(userId))
+            return isOwnedNotification(userId, conversationId)
                     ? PermissionCheckResult.allow() : deny(ErrorCode.CONVERSATION_ACCESS_DENIED);
         }
-        String groupId = conversationId.startsWith("g:") ? conversationId.substring(2)
-                : conversationId.startsWith("ng:") ? conversationId.substring(3) : null;
+        String groupId = extractGroupId(conversationId);
         if (blank(groupId)) {
             return deny(ErrorCode.CONVERSATION_ACCESS_DENIED);
         }
@@ -63,6 +70,94 @@ public class ConversationPermissionServiceImpl implements ConversationPermission
         request.setUserId(userId);
         request.setConversationId(conversationId);
         return check(request).isAllowed();
+    }
+
+    /**
+     * 批量实时过滤用户有权限访问的会话 ID 集合。
+     *
+     * <p>为什么批量化：登录会话列表同步常含数十至数百个群会话，逐条调 {@code existsByGroupAndUser}
+     * 会在百万登录峰值下造成严重 Mongo N+1 读放大。此处对 {@code s:/n:} 做 O(1) 规范校验，
+     * 对多个群会话合并为单次 {@code findInGroups} 实时查询；不缓存正授权，仓储异常时对群会话 fail-closed。</p>
+     */
+    public Set<String> filterAccessible(String userId, Collection<String> conversationIds) {
+        if (blank(userId) || conversationIds == null || conversationIds.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> allowed = new LinkedHashSet<>();
+        Map<String, List<String>> groupConversations = new LinkedHashMap<>();
+        for (String conversationId : conversationIds) {
+            if (blank(conversationId)) {
+                continue;
+            }
+            if (conversationId.startsWith("s:")) {
+                if (isOwnedSingle(userId, conversationId)) {
+                    allowed.add(conversationId);
+                }
+                continue;
+            }
+            if (conversationId.startsWith("n:")) {
+                if (isOwnedNotification(userId, conversationId)) {
+                    allowed.add(conversationId);
+                }
+                continue;
+            }
+            String groupId = extractGroupId(conversationId);
+            if (!blank(groupId)) {
+                groupConversations.computeIfAbsent(groupId, ignored -> new ArrayList<>()).add(conversationId);
+            }
+        }
+        if (groupConversations.isEmpty()) {
+            return allowed;
+        }
+        if (groupConversations.size() == 1) {
+            Map.Entry<String, List<String>> single = groupConversations.entrySet().iterator().next();
+            try {
+                if (groupMemberRepository.existsByGroupAndUser(single.getKey(), userId)) {
+                    allowed.addAll(single.getValue());
+                }
+            } catch (RuntimeException exception) {
+                log.warn("单群成员事实查询失败，拒绝访问: groupId={}", single.getKey(), exception);
+            }
+            return allowed;
+        }
+        List<String> groupIds = new ArrayList<>(groupConversations.keySet());
+        try {
+            List<GroupMember> memberships = groupMemberRepository.findInGroups(userId, groupIds);
+            if (memberships != null) {
+                for (GroupMember membership : memberships) {
+                    if (membership == null || blank(membership.getGroupId())) {
+                        continue;
+                    }
+                    List<String> matched = groupConversations.get(membership.getGroupId());
+                    if (matched != null) {
+                        allowed.addAll(matched);
+                    }
+                }
+            }
+        } catch (RuntimeException exception) {
+            log.warn("批量群成员事实查询失败，群会话全部 fail-closed: userId={} groupCount={}",
+                    userId, groupIds.size(), exception);
+        }
+        return allowed;
+    }
+
+    private boolean isOwnedSingle(String userId, String conversationId) {
+        String peer = ConversationIdUtil.peerUser(conversationId, userId);
+        return peer != null && !blank(peer) && conversationId.equals(ConversationIdUtil.single(userId, peer));
+    }
+
+    private boolean isOwnedNotification(String userId, String conversationId) {
+        return conversationId.equals(ConversationIdUtil.notification(userId));
+    }
+
+    private static String extractGroupId(String conversationId) {
+        if (conversationId.startsWith("g:")) {
+            return conversationId.substring(2);
+        }
+        if (conversationId.startsWith("ng:")) {
+            return conversationId.substring(3);
+        }
+        return null;
     }
 
     private PermissionCheckResult deny(ErrorCode errorCode) {

@@ -127,11 +127,15 @@ public class ConversationServiceImpl implements ConversationService {
             return new ArrayList<>();
         }
         List<String> dedupedConversationIds = visibleIds(ownerUserId, dedupeConversationIds(conversationIds));
-        if (dedupedConversationIds.isEmpty()) {
+        return loadAuthorizedConversations(ownerUserId, dedupedConversationIds);
+    }
+
+    private List<UserConversation> loadAuthorizedConversations(String ownerUserId, List<String> authorizedIds) {
+        if (authorizedIds.isEmpty()) {
             return new ArrayList<>();
         }
         Map<String, String> keyToConversationId = new LinkedHashMap<>();
-        for (String conversationId : dedupedConversationIds) {
+        for (String conversationId : authorizedIds) {
             keyToConversationId.put(detailKey(ownerUserId, conversationId), conversationId);
         }
         Map<String, UserConversation> cached = conversationDetailCache.getAll(keyToConversationId.keySet());
@@ -159,7 +163,7 @@ public class ConversationServiceImpl implements ConversationService {
             }
         }
 
-        return dedupedConversationIds.stream()
+        return authorizedIds.stream()
                 .map(conversationId -> resolved.get(detailKey(ownerUserId, conversationId)))
                 .filter(Objects::nonNull)
                 .map(conversation -> authorizedCopy(ownerUserId, conversation.getConversationId(), conversation))
@@ -178,8 +182,9 @@ public class ConversationServiceImpl implements ConversationService {
         if (conversationIds.isEmpty()) {
             return new ArrayList<>();
         }
-        List<UserConversation> conversations = getConversations(ownerUserId, conversationIds);
-        if (conversations == null || conversations.isEmpty()) {
+        // conversationIds 已经过实时权限过滤，直接加载详情，避免一次全量拉取重复校验两遍权限。
+        List<UserConversation> conversations = loadAuthorizedConversations(ownerUserId, conversationIds);
+        if (conversations.isEmpty()) {
             return new ArrayList<>();
         }
         return conversations.stream()
@@ -491,11 +496,19 @@ public class ConversationServiceImpl implements ConversationService {
     private void fillFullSync(String ownerUserId, ConversationIncrementalSyncResult result) {
         result.setFull(true);
         List<UserConversation> conversations = stateRepository.findAll(ownerUserId);
-        result.setInsert(conversations == null ? new ArrayList<>() : conversations.stream()
-                .filter(conversation -> conversation != null
-                        && accessPermissionService.canAccess(ownerUserId, conversation.getConversationId()))
-                .map(conversation -> authorizedCopy(ownerUserId, conversation.getConversationId(), conversation))
-                .collect(Collectors.toCollection(ArrayList::new)));
+        if (conversations == null || conversations.isEmpty()) {
+            result.setInsert(new ArrayList<>());
+        } else {
+            List<String> allIds = conversations.stream()
+                    .filter(Objects::nonNull)
+                    .map(UserConversation::getConversationId)
+                    .toList();
+            Set<String> allowed = accessPermissionService.filterAccessible(ownerUserId, allIds);
+            result.setInsert(conversations.stream()
+                    .filter(conversation -> conversation != null && allowed.contains(conversation.getConversationId()))
+                    .map(conversation -> authorizedCopy(ownerUserId, conversation.getConversationId(), conversation))
+                    .collect(Collectors.toCollection(ArrayList::new)));
+        }
         result.setUpdate(new ArrayList<>());
         result.setDelete(new ArrayList<>());
     }
@@ -530,6 +543,7 @@ public class ConversationServiceImpl implements ConversationService {
                         (left, right) -> left,
                         LinkedHashMap::new
                 ));
+        Set<String> allowedUpserts = accessPermissionService.filterAccessible(ownerUserId, current.keySet());
         for (Map.Entry<String, ConversationVersionOperation> entry : lastOperationByConversation.entrySet()) {
             String conversationId = entry.getKey();
             ConversationVersionOperation operation = entry.getValue();
@@ -538,7 +552,7 @@ public class ConversationServiceImpl implements ConversationService {
                 continue;
             }
             UserConversation conversation = current.get(conversationId);
-            if (conversation == null || !accessPermissionService.canAccess(ownerUserId, conversationId)) {
+            if (conversation == null || !allowedUpserts.contains(conversationId)) {
                 result.getDelete().add(conversationId);
                 continue;
             }
@@ -563,10 +577,14 @@ public class ConversationServiceImpl implements ConversationService {
         return state;
     }
 
-    /** 每次读取都按当前成员事实过滤，兼容库中和缓存中残留的旧伪视图。 */
+    /** 每次读取都按当前成员事实批量过滤，兼容库中和缓存中残留的旧伪视图同时避免 N+1 查询。 */
     private List<String> visibleIds(String ownerUserId, List<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Set<String> allowed = accessPermissionService.filterAccessible(ownerUserId, conversationIds);
         return conversationIds.stream()
-                .filter(conversationId -> accessPermissionService.canAccess(ownerUserId, conversationId))
+                .filter(allowed::contains)
                 .distinct()
                 .collect(Collectors.toCollection(ArrayList::new));
     }

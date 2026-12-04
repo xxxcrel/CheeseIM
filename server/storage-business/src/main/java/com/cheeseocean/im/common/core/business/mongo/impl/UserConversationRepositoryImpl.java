@@ -127,6 +127,29 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
     }
 
     @Override
+    public void resetUnreadCountBatch(List<ConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return;
+        }
+        BulkOperations bulkOps = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, UserConversationDoc.class);
+        Instant now = Instant.now();
+        int accepted = 0;
+        for (ConversationKey key : keys) {
+            if (key == null || isBlank(key.ownerUserId()) || isBlank(key.conversationId())) {
+                continue;
+            }
+            Update update = new Update()
+                    .set("unreadCount", 0)
+                    .set("updatedAt", now);
+            bulkOps.updateOne(identity(key.ownerUserId(), key.conversationId()), update);
+            accepted++;
+        }
+        if (accepted > 0) {
+            bulkOps.execute();
+        }
+    }
+
+    @Override
     public void delete(String ownerUserId, String conversationId) {
         if (isBlank(ownerUserId) || isBlank(conversationId)) {
             return;

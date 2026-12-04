@@ -20,6 +20,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.Map;
@@ -28,6 +30,11 @@ import java.util.Map;
 @Service
 @DubboService
 public class DeliveryStateServiceImpl implements DeliveryStateService {
+
+    /** 送达回执控制事件默认保留 7 天，避免 180 天长保留引发 outbox 集合无限膨胀。 */
+    static final long DEFAULT_CONTROL_EVENT_TTL_DAYS = 7L;
+    private static final long MILLIS_PER_DAY = 24L * 60 * 60 * 1000;
+
     private final ConversationService conversationService;
     private final ConversationStateStore conversationStateStore;
     private final DeliveryStateStore deliveryStateStore;
@@ -36,9 +43,31 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
     private final ConversationSequenceRepository sequenceRepository;
     private final ConversationControlEventRepository controlEventRepository;
     private final ObjectMapper objectMapper;
+    private final long controlEventTtlMillis;
 
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher notificationDispatcher;
+
+    @Autowired
+    public DeliveryStateServiceImpl(ConversationService conversationService,
+                                    ConversationStateStore conversationStateStore,
+                                    DeliveryStateStore deliveryStateStore,
+                                    DeliverySeqPersistenceWriter persistenceWriter,
+                                    UserConversationSyncPointRepository syncPointRepository,
+                                    ConversationSequenceRepository sequenceRepository,
+                                    ConversationControlEventRepository controlEventRepository,
+                                    ObjectMapper objectMapper,
+                                    @Value("${cheeseim.delivery-state.control-event-ttl-days:7}") long controlEventTtlDays) {
+        this.conversationService = conversationService;
+        this.conversationStateStore = conversationStateStore;
+        this.deliveryStateStore = deliveryStateStore;
+        this.persistenceWriter = persistenceWriter;
+        this.syncPointRepository = syncPointRepository;
+        this.sequenceRepository = sequenceRepository;
+        this.controlEventRepository = controlEventRepository;
+        this.objectMapper = objectMapper;
+        this.controlEventTtlMillis = Math.max(1L, controlEventTtlDays) * MILLIS_PER_DAY;
+    }
 
     public DeliveryStateServiceImpl(ConversationService conversationService,
                                     ConversationStateStore conversationStateStore,
@@ -48,14 +77,9 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
                                     ConversationSequenceRepository sequenceRepository,
                                     ConversationControlEventRepository controlEventRepository,
                                     ObjectMapper objectMapper) {
-        this.conversationService = conversationService;
-        this.conversationStateStore = conversationStateStore;
-        this.deliveryStateStore = deliveryStateStore;
-        this.persistenceWriter = persistenceWriter;
-        this.syncPointRepository = syncPointRepository;
-        this.sequenceRepository = sequenceRepository;
-        this.controlEventRepository = controlEventRepository;
-        this.objectMapper = objectMapper;
+        this(conversationService, conversationStateStore, deliveryStateStore, persistenceWriter,
+                syncPointRepository, sequenceRepository, controlEventRepository, objectMapper,
+                DEFAULT_CONTROL_EVENT_TTL_DAYS);
     }
 
     @Override
@@ -92,15 +116,19 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         Map<String, Object> body = Map.of(
                 "conversationId", update.getConversationId(), "recipientId", update.getRecipientUserId(),
                 "deviceId", update.getDeviceId(), "deliveredSeq", update.getDeliveredSeq(), "updatedAt", now);
-        String deliveryId = "delivery:" + update.getRecipientUserId() + ":" + update.getDeviceId() + ":" + opId;
+        // 使用稳定幂等 eventId：同一 (recipient, device, conv, deliveredSeq) 的重复/修复 ACK 命中既有文档不产生重复写入。
+        String stableEventId = "delivery:" + update.getRecipientUserId() + ":" + update.getDeviceId()
+                + ":" + update.getConversationId() + ":" + update.getDeliveredSeq();
+        String deliveryId = stableEventId;
         if (controlEventRepository != null && objectMapper != null) {
             try {
                 ConversationControlEvent event = new ConversationControlEvent();
+                event.setEventId(stableEventId);
                 event.setConversationId(update.getConversationId());
                 event.setType(ControlEventTypeEnum.DELIVERY_ADVANCED);
                 event.setTargetUserIds(List.of(conversation.getTargetId()));
                 event.setPayload(objectMapper.writeValueAsString(body));
-                event.setExpiresAt(now + 180L * 24 * 60 * 60 * 1000);
+                event.setExpiresAt(now + controlEventTtlMillis);
                 List<ConversationControlEvent> saved = controlEventRepository.appendPartitioned(event);
                 if (saved != null && !saved.isEmpty()) deliveryId = saved.get(0).getEventId();
             } catch (Exception ignored) {

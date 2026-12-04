@@ -90,13 +90,19 @@ class DeliveryStateServiceImplTest {
                 mock(UserConversationSyncPointRepository.class), mock(ConversationSequenceRepository.class),
                 controlEvents, new ObjectMapper());
 
+        long before = System.currentTimeMillis();
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 12L, "op-retry");
+        long after = System.currentTimeMillis();
 
         assertEquals(false, result.isChanged());
         verify(writer).enqueue("u2", "ios-1", "s:u1:u2", 12L);
+        long sevenDaysMs = 7L * 24 * 60 * 60 * 1000;
         verify(controlEvents).appendPartitioned(argThat(event ->
-                event.getType() == ControlEventTypeEnum.DELIVERY_ADVANCED
+                "delivery:u2:ios-1:s:u1:u2:12".equals(event.getEventId())
+                        && event.getType() == ControlEventTypeEnum.DELIVERY_ADVANCED
                         && event.getTargetUserIds().equals(List.of("u1"))
-                        && event.getPayload().contains("\"deliveredSeq\":12")));
+                        && event.getPayload().contains("\"deliveredSeq\":12")
+                        && event.getExpiresAt() >= before + sevenDaysMs
+                        && event.getExpiresAt() <= after + sevenDaysMs + 1_000L));
     }
 }

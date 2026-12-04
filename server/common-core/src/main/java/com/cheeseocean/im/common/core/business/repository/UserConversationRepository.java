@@ -37,6 +37,27 @@ public interface UserConversationRepository {
      */
     void updateBatchFields(List<String> ownerUserIds, String conversationId, Map<String, Object> fields);
 
+    /** 用户会话主键定位项。 */
+    record ConversationKey(String ownerUserId, String conversationId) {
+    }
+
+    /**
+     * 批量将多个不同 (ownerUserId, conversationId) 的未读计数归零。
+     *
+     * <p>用于 {@code ReadSeqPersistenceWriter} 异步刷库，把 N 次单文档更新收敛为 1 次无序 BulkWrite。</p>
+     */
+    default void resetUnreadCountBatch(List<ConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return;
+        }
+        Map<String, Object> fields = Map.of("unreadCount", 0);
+        for (ConversationKey key : keys) {
+            if (key != null) {
+                updateFields(key.ownerUserId(), key.conversationId(), fields);
+            }
+        }
+    }
+
     /**
      * 删除指定用户维度的会话状态。
      *
