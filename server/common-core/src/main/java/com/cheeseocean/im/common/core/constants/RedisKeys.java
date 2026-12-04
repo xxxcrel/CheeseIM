@@ -133,15 +133,29 @@ public final class RedisKeys {
     }
 
     /**
-     * HTTP API 固定窗口限流计数器。
+     * HTTP API 按边缘客户端固定窗口限流计数器。
      */
     public static String apiRateLimit(String clientFingerprint, long windowBucket) {
         return "rate:api:" + clientFingerprint + ":" + windowBucket;
     }
 
+    /**
+     * HTTP API 已认证用户的固定窗口限流计数器，避免 CGNAT 同出口 IP 互相误伤。
+     */
+    public static String apiUserRateLimit(String userId, long windowBucket) {
+        return "rate:api:user:" + userId + ":" + windowBucket;
+    }
+
     /** HTTP 写接口幂等占位 key。 */
     public static String apiIdempotency(String userId, String method, String path, String keyFingerprint) {
         return "idem:api:" + userId + ":" + method + ":" + path + ":" + keyFingerprint;
+    }
+
+    /**
+     * 网关节点直连推流服务地址注册 key（value 为 host:port，带心跳续期 TTL）。
+     */
+    public static String gatewayPushEndpoint(String nodeId) {
+        return "gateway:push:node:" + nodeId;
     }
 
     /**

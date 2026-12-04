@@ -21,6 +21,14 @@ cheeseim:
   postoffice:
     # 节点唯一标识。all-in-one 可留空；cluster 必须显式设置且重启后保持稳定。
     node-id: ${CHEESEIM_POSTOFFICE_NODE_ID:}
+    direct-push:
+      enabled: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ENABLED:false}
+      host: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_HOST:0.0.0.0}
+      advertise-host: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ADVERTISE_HOST:}
+      port: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_PORT:5149}
+      auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
+      endpoint-ttl-seconds: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ENDPOINT_TTL_SECONDS:60}
+      heartbeat-interval-ms: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_HEARTBEAT_INTERVAL_MS:20000}
     websocket:
       enabled: true
       port: 5147

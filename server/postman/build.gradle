@@ -7,6 +7,7 @@ dependencies {
     implementation project(':config')
     implementation 'org.springframework.boot:spring-boot-starter'
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
+    implementation 'io.netty:netty-all'
     implementation 'org.apache.dubbo:dubbo-spring-boot-starter'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
     implementation 'org.springframework.boot:spring-boot-starter-web'

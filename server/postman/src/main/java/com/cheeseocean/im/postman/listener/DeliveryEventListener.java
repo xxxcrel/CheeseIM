@@ -11,6 +11,9 @@ import com.cheeseocean.im.common.api.rpc.NodeDeliveryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
+import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
+import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postman.delivery.OfflinePushCompensationService;
@@ -36,6 +39,7 @@ public class DeliveryEventListener {
     private final OnlineDispatcher        onlineDispatcher;
     private final OfflinePushEventProducer offlinePushProducer;
     private final NodeDeliveryService nodeDeliveryService;
+    private final GatewayPushTransport gatewayPushTransport;
     private final OfflinePushCompensationService compensationService;
     private final OfflinePushEventFactory offlinePushEventFactory;
     private final long outcomeDeadlineMillis;
@@ -46,6 +50,7 @@ public class DeliveryEventListener {
                                  OnlineDispatcher onlineDispatcher,
                                  OfflinePushEventProducer offlinePushProducer,
                                  ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
+                                 ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider,
                                  ObjectProvider<OfflinePushCompensationService> compensationServiceProvider,
                                  OfflinePushEventFactory offlinePushEventFactory,
                                  @Value("${cheeseim.delivery.outcome.deadline-ms:90000}")
@@ -55,9 +60,32 @@ public class DeliveryEventListener {
         this.onlineDispatcher = onlineDispatcher;
         this.offlinePushProducer = offlinePushProducer;
         this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
+        this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
         this.compensationService = compensationServiceProvider.getIfAvailable();
         this.offlinePushEventFactory = offlinePushEventFactory;
         // 必须覆盖 postoffice 60 秒 processing lease，避免租约恢复前就误判用户离线。
+        this.outcomeDeadlineMillis = Math.max(75_000L, outcomeDeadlineMillis);
+    }
+
+    /**
+     * 保留给不装配直连推流器的单测构造入口。
+     */
+    DeliveryEventListener(OnlineRouteQueryService onlineRouteQueryService,
+                          ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
+                          OnlineDispatcher onlineDispatcher,
+                          OfflinePushEventProducer offlinePushProducer,
+                          ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
+                          ObjectProvider<OfflinePushCompensationService> compensationServiceProvider,
+                          OfflinePushEventFactory offlinePushEventFactory,
+                          long outcomeDeadlineMillis) {
+        this.onlineRouteQueryService = onlineRouteQueryService;
+        this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
+        this.onlineDispatcher = onlineDispatcher;
+        this.offlinePushProducer = offlinePushProducer;
+        this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
+        this.gatewayPushTransport = null;
+        this.compensationService = compensationServiceProvider.getIfAvailable();
+        this.offlinePushEventFactory = offlinePushEventFactory;
         this.outcomeDeadlineMillis = Math.max(75_000L, outcomeDeadlineMillis);
     }
 
@@ -73,6 +101,7 @@ public class DeliveryEventListener {
         this.onlineDispatcher = onlineDispatcher;
         this.offlinePushProducer = offlinePushProducer;
         this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
+        this.gatewayPushTransport = null;
         this.compensationService = null;
         this.offlinePushEventFactory = new OfflinePushEventFactory();
         this.outcomeDeadlineMillis = 90_000L;
@@ -168,12 +197,38 @@ public class DeliveryEventListener {
             return;
         }
 
+        // 优先走直连推流通道，确定性送达或全节点确定性离线时跳过 Redis 节点队列与 Kafka 回路。
+        List<Map.Entry<String, List<RouteSnapshot>>> queueFallbackNodes = outcomeCapableNodes;
+        if (gatewayPushTransport != null && gatewayPushTransport.isAvailable()) {
+            queueFallbackNodes = new ArrayList<>();
+            for (Map.Entry<String, List<RouteSnapshot>> entry : outcomeCapableNodes) {
+                long startedAt = ImMetrics.startTimer();
+                GatewayPushResult pushResult = gatewayPushTransport.pushDelivery(
+                        entry.getKey(), buildDispatchReq(userId, entry.getValue(), message));
+                if (pushResult == null) {
+                    pushResult = GatewayPushResult.fallback("null_result");
+                }
+                ImMetrics.directPush(metricLabel(pushResult), startedAt);
+                if (pushResult.isDelivered()) {
+                    anyDeliveredOrLegacyAccepted = true;
+                } else if (pushResult.shouldFallbackToQueue()) {
+                    queueFallbackNodes.add(entry);
+                }
+            }
+            if (queueFallbackNodes.isEmpty()) {
+                if (!anyDeliveredOrLegacyAccepted) {
+                    emitOfflinePushIfNeeded(userId, message, OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
+                }
+                return;
+            }
+        }
+
         boolean compensationRequired = !anyDeliveredOrLegacyAccepted
                 && needsOfflinePush(message)
                 && compensationService != null;
         String deliveryId = message.getServerMsgId();
         if (compensationRequired) {
-            List<String> expectedNodes = outcomeCapableNodes.stream().map(Map.Entry::getKey).sorted().toList();
+            List<String> expectedNodes = queueFallbackNodes.stream().map(Map.Entry::getKey).sorted().toList();
             var registration = compensationService.register(
                     deliveryId,
                     userId,
@@ -194,7 +249,7 @@ public class DeliveryEventListener {
         }
 
         boolean anyAccepted = anyDeliveredOrLegacyAccepted;
-        for (Map.Entry<String, List<RouteSnapshot>> entry : outcomeCapableNodes) {
+        for (Map.Entry<String, List<RouteSnapshot>> entry : queueFallbackNodes) {
             boolean accepted = nodeDeliveryService.deliver(
                     entry.getKey(), buildDispatchReq(userId, entry.getValue(), message));
             anyAccepted |= accepted;
@@ -211,6 +266,19 @@ public class DeliveryEventListener {
         if (!anyAccepted && !compensationRequired) {
             emitOfflinePushIfNeeded(userId, message, OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
         }
+    }
+
+    private String metricLabel(GatewayPushResult result) {
+        if (!result.transportReachable()) {
+            return "fallback";
+        }
+        return switch (result.status()) {
+            case DELIVERED -> "delivered";
+            case NO_CONN -> "no_conn";
+            case UNWRITABLE -> "unwritable";
+            case REJECTED -> "rejected";
+            case FAILED -> "failed";
+        };
     }
 
     private List<RouteSnapshot> findUserRoutes(String userId) {

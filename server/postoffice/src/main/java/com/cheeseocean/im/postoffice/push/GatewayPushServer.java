@@ -1,0 +1,224 @@
+package com.cheeseocean.im.postoffice.push;
+
+import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
+import com.cheeseocean.im.postoffice.connection.ConnectionManager;
+import com.cheeseocean.im.postoffice.server.NettyTransportSupport;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.netty.bootstrap.ServerBootstrap;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelOption;
+import io.netty.channel.socket.SocketChannel;
+import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
+import io.netty.handler.codec.LengthFieldPrepender;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Component;
+
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.time.Duration;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * postoffice 内部直连推流服务端。
+ *
+ * <p>复用网关共享 Netty EventLoop，接收来自 postman 的持久 TCP 多路复用帧，
+ * 并在 Redis 注册 {@code gateway:push:node:{nodeId} -> host:port} 带 TTL 心跳续期。</p>
+ */
+@Component
+@ConditionalOnProperty(prefix = "cheeseim.postoffice.direct-push", name = "enabled", havingValue = "true")
+public class GatewayPushServer {
+
+    private static final Logger log = CommonLoggers.POSTOFFICE;
+
+    private final GatewayPushServerProperties properties;
+    private final NettyTransportSupport transportSupport;
+    private final OnlineDispatcher onlineDispatcher;
+    private final ConnectionManager connectionManager;
+    private final NodeIdentityProvider nodeIdentityProvider;
+    private final StringRedisTemplate redisTemplate;
+    private final ObjectMapper objectMapper;
+
+    private ExecutorService controlExecutor;
+    private ExecutorService[] deliveryShards;
+    private ScheduledExecutorService endpointScheduler;
+    private Channel serverChannel;
+    private volatile int boundPort = -1;
+    private volatile String advertisedEndpoint;
+
+    public GatewayPushServer(GatewayPushServerProperties properties,
+                             NettyTransportSupport transportSupport,
+                             OnlineDispatcher onlineDispatcher,
+                             ConnectionManager connectionManager,
+                             NodeIdentityProvider nodeIdentityProvider,
+                             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+                             ObjectMapper objectMapper) {
+        this.properties = properties;
+        this.transportSupport = transportSupport;
+        this.onlineDispatcher = onlineDispatcher;
+        this.connectionManager = connectionManager;
+        this.nodeIdentityProvider = nodeIdentityProvider;
+        this.redisTemplate = redisTemplateProvider.getIfAvailable();
+        this.objectMapper = objectMapper;
+    }
+
+    @PostConstruct
+    public void start() throws InterruptedException {
+        int shardCount = properties.getWorkerThreads();
+        int queueCap = Math.max(64, properties.getWorkerQueueCapacity() / shardCount);
+        this.controlExecutor = createSingleWorker("gateway-push-control", queueCap);
+        this.deliveryShards = new ExecutorService[shardCount];
+        for (int i = 0; i < shardCount; i++) {
+            this.deliveryShards[i] = createSingleWorker("gateway-push-worker-" + i, queueCap);
+        }
+
+        GatewayPushServerHandler handler = new GatewayPushServerHandler(
+                onlineDispatcher,
+                connectionManager,
+                objectMapper,
+                controlExecutor,
+                deliveryShards,
+                properties.getAuthToken());
+
+        ServerBootstrap bootstrap = new ServerBootstrap();
+        bootstrap.group(transportSupport.bossGroup(), transportSupport.workerGroup())
+                .channel(transportSupport.serverChannelClass())
+                .option(ChannelOption.SO_BACKLOG, 1024)
+                .option(ChannelOption.SO_REUSEADDR, true)
+                .childOption(ChannelOption.TCP_NODELAY, true)
+                .childOption(ChannelOption.SO_KEEPALIVE, true)
+                .childHandler(new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel ch) {
+                        ch.pipeline().addLast(
+                                "frame-decoder",
+                                new LengthFieldBasedFrameDecoder(properties.getMaxFrameBytes(), 0, 4, 0, 4));
+                        ch.pipeline().addLast("frame-encoder", new LengthFieldPrepender(4));
+                        ch.pipeline().addLast("push-handler", handler);
+                    }
+                });
+        transportSupport.configureNativeOptions(bootstrap);
+
+        this.serverChannel = bootstrap.bind(properties.getHost(), properties.getPort()).sync().channel();
+        this.boundPort = ((InetSocketAddress) serverChannel.localAddress()).getPort();
+        this.advertisedEndpoint = resolveAdvertiseHost() + ":" + boundPort;
+
+        registerEndpoint();
+        this.endpointScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "gateway-push-endpoint-heartbeat");
+            thread.setDaemon(true);
+            return thread;
+        });
+        this.endpointScheduler.scheduleWithFixedDelay(
+                this::registerEndpointSafely,
+                properties.getHeartbeatIntervalMs(),
+                properties.getHeartbeatIntervalMs(),
+                TimeUnit.MILLISECONDS);
+
+        log.info("postoffice 直连推流服务启动完成，nodeId={}, endpoint={}, transport={}",
+                nodeIdentityProvider.getNodeId(), advertisedEndpoint, transportSupport.transportMode());
+    }
+
+    @PreDestroy
+    public void stop() {
+        if (endpointScheduler != null) {
+            endpointScheduler.shutdownNow();
+        }
+        unregisterEndpointSafely();
+        if (serverChannel != null) {
+            serverChannel.close().syncUninterruptibly();
+        }
+        if (controlExecutor != null) {
+            controlExecutor.shutdownNow();
+        }
+        if (deliveryShards != null) {
+            for (ExecutorService shard : deliveryShards) {
+                shard.shutdownNow();
+            }
+        }
+    }
+
+    public int getBoundPort() {
+        return boundPort;
+    }
+
+    public String getAdvertisedEndpoint() {
+        return advertisedEndpoint;
+    }
+
+    private void registerEndpoint() {
+        if (redisTemplate == null || advertisedEndpoint == null) {
+            return;
+        }
+        String key = RedisKeys.gatewayPushEndpoint(nodeIdentityProvider.getNodeId());
+        redisTemplate.opsForValue().set(key, advertisedEndpoint, Duration.ofSeconds(properties.getEndpointTtlSeconds()));
+    }
+
+    private void registerEndpointSafely() {
+        try {
+            registerEndpoint();
+        } catch (Exception exception) {
+            log.warn("刷新直连推流节点地址失败，nodeId={}", nodeIdentityProvider.getNodeId(), exception);
+        }
+    }
+
+    private void unregisterEndpointSafely() {
+        if (redisTemplate == null) {
+            return;
+        }
+        try {
+            String key = RedisKeys.gatewayPushEndpoint(nodeIdentityProvider.getNodeId());
+            String current = redisTemplate.opsForValue().get(key);
+            if (advertisedEndpoint != null && advertisedEndpoint.equals(current)) {
+                redisTemplate.delete(key);
+            }
+        } catch (Exception exception) {
+            log.warn("注销直连推流节点地址失败，nodeId={}", nodeIdentityProvider.getNodeId(), exception);
+        }
+    }
+
+    private String resolveAdvertiseHost() {
+        if (properties.getAdvertiseHost() != null && !properties.getAdvertiseHost().isBlank()) {
+            return properties.getAdvertiseHost().trim();
+        }
+        String host = properties.getHost();
+        if (host != null && !host.isBlank() && !"0.0.0.0".equals(host) && !"::".equals(host)) {
+            return host.trim();
+        }
+        try {
+            return InetAddress.getLocalHost().getHostAddress();
+        } catch (Exception ignored) {
+            return "127.0.0.1";
+        }
+    }
+
+    private ExecutorService createSingleWorker(String name, int queueCapacity) {
+        AtomicInteger idx = new AtomicInteger(1);
+        return new ThreadPoolExecutor(
+                1,
+                1,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(queueCapacity),
+                r -> {
+                    Thread t = new Thread(r, name + "-" + idx.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+    }
+}
