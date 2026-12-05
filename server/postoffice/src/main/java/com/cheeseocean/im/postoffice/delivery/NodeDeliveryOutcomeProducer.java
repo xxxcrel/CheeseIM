@@ -26,11 +26,12 @@ public class NodeDeliveryOutcomeProducer {
         this.objectMapper = objectMapper;
     }
 
-    public void publish(String gatewayNode,
-                        DispatchMessageReq request,
-                        NodeDeliveryOutcomeCode code,
-                        DispatchMessageResp response,
-                        String failureReason) {
+    public void publish(
+            String gatewayNode,
+            DispatchMessageReq request,
+            NodeDeliveryOutcomeCode code,
+            DispatchMessageResp response,
+            String failureReason) {
         String deliveryId = deliveryId(request);
         if (deliveryId == null || request == null || request.getUserId() == null || code == null) {
             throw new IllegalArgumentException("node delivery outcome identity required");

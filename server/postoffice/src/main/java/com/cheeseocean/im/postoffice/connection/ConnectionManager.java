@@ -26,9 +26,16 @@ import org.springframework.stereotype.Component;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -43,7 +50,7 @@ import java.util.stream.Collectors;
  */
 @Component
 public class ConnectionManager {
-    
+
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
     /**
@@ -55,7 +62,7 @@ public class ConnectionManager {
      * 未认证连接没有 userId，用 connectionId 分片保护 pending 索引。
      */
     private static final int CONNECTION_LOCK_SHARDS = 64;
-    
+
     private final OnlineRouteService onlineRouteService;
 
     /**
@@ -73,12 +80,12 @@ public class ConnectionManager {
     private final boolean loginLeaseEnforced;
     private final LoginLeaseStore loginLeaseStore;
     private final NodeCommandPublisher nodeCommandPublisher;
-    
+
     /**
      * Connection ID to connection metadata.
      */
     private final Map<String, UserConnection> connectionMap = new ConcurrentHashMap<>();
-    
+
     /**
      * User ID to active connection IDs.
      */
@@ -93,7 +100,7 @@ public class ConnectionManager {
      * userId:deviceId to active authenticated connection IDs.
      */
     private final Map<String, Set<String>> deviceConnectionMap = new ConcurrentHashMap<>();
-    
+
     /**
      * Netty channel to connection ID.
      */
@@ -103,7 +110,7 @@ public class ConnectionManager {
      * Distinct online-user count.
      */
     private final AtomicLong onlineUserCount = new AtomicLong(0);
-    
+
     /**
      * Total active connection count.
      */
@@ -114,17 +121,17 @@ public class ConnectionManager {
     private final ReentrantLock[] userLocks = createLocks(USER_LOCK_SHARDS);
 
     private final ReentrantLock[] connectionLocks = createLocks(CONNECTION_LOCK_SHARDS);
-    
+
     /**
      * Active multi-device conflict policy.
      */
     private MultiLoginStrategy multiLoginStrategy = MultiLoginStrategy.SAME_TERMINAL_KICK;
-    
+
     /**
      * Connection timeout in milliseconds.
      */
     private long connectionTimeoutMs = 5 * 60 * 1000;
-    
+
     /**
      * Background scheduler for cleanup and metrics updates.
      */
@@ -133,12 +140,13 @@ public class ConnectionManager {
     /** 连接关闭清理可能访问 Redis，必须与 Netty EventLoop 隔离；支持按核数扩容以承接重连风暴。 */
     private final ThreadPoolExecutor connectionCleanupExecutor;
 
-    public ConnectionManager(ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
-                             ObjectProvider<DeliveryDedupStore> deliveryDedupStoreProvider,
-                             NodeIdentityProvider nodeIdentityProvider,
-                             ServerProperties serverProperties,
-                             ObjectProvider<LoginLeaseStore> loginLeaseStoreProvider,
-                             ObjectProvider<NodeCommandPublisher> nodeCommandPublisherProvider) {
+    public ConnectionManager(
+            ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
+            ObjectProvider<DeliveryDedupStore> deliveryDedupStoreProvider,
+            NodeIdentityProvider nodeIdentityProvider,
+            ServerProperties serverProperties,
+            ObjectProvider<LoginLeaseStore> loginLeaseStoreProvider,
+            ObjectProvider<NodeCommandPublisher> nodeCommandPublisherProvider) {
         this.onlineRouteService = onlineRouteServiceProvider.getIfAvailable();
         this.deliveryDedupStore = deliveryDedupStoreProvider.getIfAvailable();
         this.nodeIdentityProvider = nodeIdentityProvider;
@@ -172,7 +180,7 @@ public class ConnectionManager {
             throw new IllegalStateException("login lease enforce requires Redis LoginLeaseStore");
         }
     }
-    
+
     /**
      * 初始化连接管理器
      */
@@ -180,14 +188,14 @@ public class ConnectionManager {
     public void init() {
         // 启动定时清理任务，每分钟执行一次
         scheduler.scheduleAtFixedRate(this::cleanupTimeoutConnections, 1, 1, TimeUnit.MINUTES);
-        
+
         // 启动统计任务，每30秒执行一次
         scheduler.scheduleAtFixedRate(this::updateStatistics, 30, 30, TimeUnit.SECONDS);
-        
+
         logger.info("ConnectionManager initialized, multiLoginStrategy={}, timeoutMs={}, maxConnections={}, maxConnectionsPerUser={}",
                 multiLoginStrategy.getName(), connectionTimeoutMs, maxConnections, maxConnectionsPerUser);
     }
-    
+
     /**
      * 注册未认证连接，仅建立 connectionId 和 channel 的索引。
      */
@@ -257,7 +265,7 @@ public class ConnectionManager {
             }
             String connectionID = connection.getConnectionID();
             String userID = session.getUserId();
-            
+
             // RPC 返回时 pending 可能已被断线清理，缺失与不同实例都不得重新占位。
             UserConnection existingConnection = connectionMap.get(connectionID);
             if (existingConnection != connection || !connection.isActive()
@@ -282,7 +290,7 @@ public class ConnectionManager {
                 return false;
             }
             bindIdentityLocked(connection, session);
-            
+
             // 获取用户现有连接
             List<UserConnection> existingConnections = getUserConnections(userID);
 
@@ -315,14 +323,14 @@ public class ConnectionManager {
                     return false;
                 }
             }
-            
+
             // 添加或提升连接
             connectionMap.put(connectionID, connection);
             channelConnectionMap.put(connection.getChannel(), connectionID);
-            
+
             // 更新用户连接映射
             userConnectionMap.computeIfAbsent(userID, k -> ConcurrentHashMap.newKeySet())
-                             .add(connectionID);
+                    .add(connectionID);
 
             if (connection.getSessionId() != null && !connection.getSessionId().isBlank()) {
                 sessionConnectionMap.computeIfAbsent(connection.getSessionId(), k -> ConcurrentHashMap.newKeySet())
@@ -334,19 +342,19 @@ public class ConnectionManager {
                 deviceConnectionMap.computeIfAbsent(deviceKey, k -> ConcurrentHashMap.newKeySet())
                         .add(connectionID);
             }
-            
+
             // 更新计数器
             if (getUserConnections(userID).size() == 1) {
                 onlineUserCount.incrementAndGet();
             }
-            
+
             registerOnlineRoute(connection);
             connection.setAuthenticated("ws-ticket");
-            
+
             logger.debug("Connection added: userID={}, connectionID={}, platform={}, total={}",
-                       userID, connectionID, connection.getPlatformName(), totalConnectionCount.get());
+                    userID, connectionID, connection.getPlatformName(), totalConnectionCount.get());
             added = true;
-            
+
         } catch (Exception e) {
             logger.error("Failed to add connection: {}",
                     connection == null ? null : connection.getConnectionID(), e);
@@ -374,7 +382,7 @@ public class ConnectionManager {
         }
         return added;
     }
-    
+
     /**
      * 移除连接：仅在分片锁内摘除本地索引与释放容量配额，远端 Redis 路由注销与租约释放在锁外执行，
      * 防止 Redis 抖动放大为同分片所有连接的锁排队雪崩。
@@ -473,7 +481,7 @@ public class ConnectionManager {
                     connection.getUserID(), connection.getConnectionID(), exception);
         }
     }
-    
+
     /**
      * 根据Channel移除连接
      */
@@ -502,14 +510,14 @@ public class ConnectionManager {
             logger.warn("Connection cleanup queue full; remote state left to TTL: connectionID={}", connectionID);
         }
     }
-    
+
     /**
      * 获取连接
      */
     public UserConnection getConnection(String connectionID) {
         return connectionMap.get(connectionID);
     }
-    
+
     /**
      * 根据Channel获取连接
      */
@@ -517,7 +525,7 @@ public class ConnectionManager {
         String connectionID = channelConnectionMap.get(channel);
         return connectionID != null ? connectionMap.get(connectionID) : null;
     }
-    
+
     /**
      * 获取用户的所有连接
      */
@@ -526,7 +534,7 @@ public class ConnectionManager {
         if (connectionIDs == null || connectionIDs.isEmpty()) {
             return new ArrayList<>();
         }
-        
+
         return connectionIDs.stream()
                 .map(connectionMap::get)
                 .filter(Objects::nonNull)
@@ -592,14 +600,14 @@ public class ConnectionManager {
     public boolean abortDelivery(DeliveryDedupStore.Claim claim) {
         return deliveryDedupStore == null || deliveryDedupStore.abort(claim);
     }
-    
+
     /**
      * 返回当前连接快照，供节点级 lease 续租等批处理使用；调用方不得修改内部索引。
      */
     public List<UserConnection> snapshotConnections() {
         return List.copyOf(connectionMap.values());
     }
-    
+
     /**
      * 踢掉连接
      */
@@ -607,23 +615,23 @@ public class ConnectionManager {
         try {
             // 发送强制下线通知
             sendMessageToConnection(connection, ServerEnvelope.forceLogout("system", reason));
-            
+
             // 关闭连接
             if (connection.getChannel() != null && connection.getChannel().isActive()) {
                 connection.getChannel().close();
             }
-            
+
             // 移除连接
             removeConnection(connection.getConnectionID());
-            
-            logger.info("Connection kicked: userID={}, connectionID={}, reason={}", 
-                       connection.getUserID(), connection.getConnectionID(), reason);
-            
+
+            logger.info("Connection kicked: userID={}, connectionID={}, reason={}",
+                    connection.getUserID(), connection.getConnectionID(), reason);
+
         } catch (Exception e) {
             logger.error("Failed to kick connection: {}", connection.getConnectionID(), e);
         }
     }
-    
+
     /**
      * 向连接发送消息
      */
@@ -663,13 +671,13 @@ public class ConnectionManager {
                 }
             });
             return writeFuture;
-            
+
         } catch (Exception e) {
             logger.error("Failed to send message to connection: {}", connection.getConnectionID(), e);
             return null;
         }
     }
-    
+
     /**
      * 清理超时连接
      */
@@ -678,24 +686,24 @@ public class ConnectionManager {
             List<UserConnection> timeoutConnections = connectionMap.values().stream()
                     .filter(conn -> conn.isTimeout(connectionTimeoutMs))
                     .collect(Collectors.toList());
-            
+
             for (UserConnection connection : timeoutConnections) {
-                logger.warn("Connection timeout, removing: userID={}, connectionID={}, lastActive={}", 
-                           connection.getUserID(), connection.getConnectionID(), 
-                           new Date(connection.getLastActiveTime()));
-                
+                logger.warn("Connection timeout, removing: userID={}, connectionID={}, lastActive={}",
+                        connection.getUserID(), connection.getConnectionID(),
+                        new Date(connection.getLastActiveTime()));
+
                 kickConnection(connection, "连接超时");
             }
-            
+
             if (!timeoutConnections.isEmpty()) {
                 logger.info("Cleaned up {} timeout connections", timeoutConnections.size());
             }
-            
+
         } catch (Exception e) {
             logger.error("Failed to cleanup timeout connections", e);
         }
     }
-    
+
     /**
      * 更新统计信息
      */
@@ -712,7 +720,7 @@ public class ConnectionManager {
             logger.error("Failed to update statistics", e);
         }
     }
-    
+
     private void registerOnlineRoute(UserConnection connection) {
         String deviceId = routeDeviceId(connection);
         if (onlineRouteService == null || connection.getUserID() == null || deviceId == null) {
@@ -744,21 +752,21 @@ public class ConnectionManager {
         }
         onlineRouteService.unregister(connection.getUserID(), deviceId, connection.getConnectionID());
     }
-    
+
     // ============ Getter and Setter ============
-    
+
     public long getOnlineUserCount() {
         return onlineUserCount.get();
     }
-    
+
     public long getTotalConnectionCount() {
         return totalConnectionCount.get();
     }
-    
+
     public MultiLoginStrategy getMultiLoginStrategy() {
         return multiLoginStrategy;
     }
-    
+
     /**
      * 销毁连接管理器
      */

@@ -28,9 +28,10 @@ public class NodeIdentityProvider {
     private final String nodeId;
 
     @Autowired
-    public NodeIdentityProvider(@Value("${cheeseim.postoffice.node-id:}") String configuredId,
-                                @Value("${spring.profiles.active:}") String activeProfiles,
-                                @Value("${cheeseim.runtime.mode:}") String runtimeMode) {
+    public NodeIdentityProvider(
+            @Value("${cheeseim.postoffice.node-id:}") String configuredId,
+            @Value("${spring.profiles.active:}") String activeProfiles,
+            @Value("${cheeseim.runtime.mode:}") String runtimeMode) {
         if (configuredId != null && !configuredId.isBlank()) {
             this.nodeId = configuredId;
             return;

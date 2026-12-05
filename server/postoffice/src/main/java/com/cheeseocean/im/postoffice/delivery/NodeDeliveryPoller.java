@@ -76,13 +76,14 @@ public class NodeDeliveryPoller {
     private volatile long lastRecoveryAt;
 
     @Autowired
-    public NodeDeliveryPoller(StringRedisTemplate redisTemplate,
-                              ObjectMapper objectMapper,
-                              OnlineDispatcherImpl onlineDispatcher,
-                              ConnectionManager connectionManager,
-                              NodeIdentityProvider nodeIdentityProvider,
-                              NodeDeliveryOutcomeProducer outcomeProducer,
-                              ServerProperties serverProperties) {
+    public NodeDeliveryPoller(
+            StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper,
+            OnlineDispatcherImpl onlineDispatcher,
+            ConnectionManager connectionManager,
+            NodeIdentityProvider nodeIdentityProvider,
+            NodeDeliveryOutcomeProducer outcomeProducer,
+            ServerProperties serverProperties) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
         this.onlineDispatcher = onlineDispatcher;
@@ -119,12 +120,13 @@ public class NodeDeliveryPoller {
     }
 
     /** 兼容测试与不传 ServerProperties 的构造入口，采用默认百万级配置。 */
-    public NodeDeliveryPoller(StringRedisTemplate redisTemplate,
-                              ObjectMapper objectMapper,
-                              OnlineDispatcherImpl onlineDispatcher,
-                              ConnectionManager connectionManager,
-                              NodeIdentityProvider nodeIdentityProvider,
-                              NodeDeliveryOutcomeProducer outcomeProducer) {
+    public NodeDeliveryPoller(
+            StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper,
+            OnlineDispatcherImpl onlineDispatcher,
+            ConnectionManager connectionManager,
+            NodeIdentityProvider nodeIdentityProvider,
+            NodeDeliveryOutcomeProducer outcomeProducer) {
         this(redisTemplate, objectMapper, onlineDispatcher, connectionManager,
                 nodeIdentityProvider, outcomeProducer, new ServerProperties());
     }

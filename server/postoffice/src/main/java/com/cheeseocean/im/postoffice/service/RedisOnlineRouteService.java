@@ -2,13 +2,14 @@ package com.cheeseocean.im.postoffice.service;
 
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
 import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor.LuaInvocation;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.connection.ReturnType;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -49,7 +50,7 @@ import java.util.function.LongSupplier;
 @Service
 public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteHeartbeatWriter {
 
-    private static final Logger logger = LoggerFactory.getLogger(RedisOnlineRouteService.class);
+    private static final Logger logger = CommonLoggers.POSTOFFICE;
 
     private static final Duration DEFAULT_ROUTE_TTL = Duration.ofMinutes(30);
 
@@ -72,7 +73,7 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
     private final DefaultRedisScript<Long> unregisterScript;
     private final DefaultRedisScript<Long> unregisterSessionScript;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public RedisOnlineRouteService(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
         this(redisTemplate, objectMapper, DEFAULT_ROUTE_TTL);
     }
@@ -84,16 +85,17 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
      * @param objectMapper  JSON 序列化器，非空
      * @param routeTtl      路由 key TTL，非空
      */
-    public RedisOnlineRouteService(StringRedisTemplate redisTemplate,
-                                   ObjectMapper objectMapper,
-                                   Duration routeTtl) {
+    public RedisOnlineRouteService(
+            StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper,
+            Duration routeTtl) {
         this(redisTemplate, objectMapper, routeTtl, System::currentTimeMillis);
     }
 
     RedisOnlineRouteService(StringRedisTemplate redisTemplate,
-                            ObjectMapper objectMapper,
-                            Duration routeTtl,
-                            LongSupplier currentTimeMillis) {
+            ObjectMapper objectMapper,
+            Duration routeTtl,
+            LongSupplier currentTimeMillis) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         this.routeTtl = Objects.requireNonNull(routeTtl, "routeTtl");

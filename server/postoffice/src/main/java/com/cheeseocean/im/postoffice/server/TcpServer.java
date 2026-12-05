@@ -46,13 +46,14 @@ public class TcpServer implements CommandLineRunner, Server {
      * TCP服务相关配置
      */
     private ServerProperties.TcpConfig tcpConfig;
-    private ChannelFuture              channelFuture;
-    private long                       startTime;
+    private ChannelFuture channelFuture;
+    private long startTime;
 
-    public TcpServer(ServerProperties serverProperties,
-                     ConnectionManager connectionManager,
-                     TcpServerHandler tcpServerHandler,
-                     NettyTransportSupport transportSupport) {
+    public TcpServer(
+            ServerProperties serverProperties,
+            ConnectionManager connectionManager,
+            TcpServerHandler tcpServerHandler,
+            NettyTransportSupport transportSupport) {
         this.serverProperties = serverProperties;
         this.connectionManager = connectionManager;
         this.tcpServerHandler = tcpServerHandler;
@@ -214,7 +215,6 @@ public class TcpServer implements CommandLineRunner, Server {
 
             logger.debug("TCP channel pipeline initialized for {}", ch.remoteAddress());
         }
-
 
     }
 }

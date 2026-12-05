@@ -18,14 +18,14 @@ import java.util.Map;
 /**
  * 认证消息处理器
  * 处理用户认证相关的WebSocket消息
- * 
+ *
  * @author xxxcrel
  */
 @Component
 public class AuthMessageHandler implements MessageHandler {
-    
+
     private static final Logger logger = CommonLoggers.POSTOFFICE;
-    
+
     @DubboReference(check = false, retries = 0)
     private ConnectionAuthService connectionAuthService;
 
@@ -34,18 +34,18 @@ public class AuthMessageHandler implements MessageHandler {
     public AuthMessageHandler(ConnectionBindService connectionBindService) {
         this.connectionBindService = connectionBindService;
     }
-    
+
     @Override
     public HandleResult handle(UserConnection connection, ClientEnvelope envelope) {
         try {
             String operationID = envelope.getRequestId();
-            
+
             // 检查消息数据
             if (envelope.getBody() == null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "认证数据不能为空");
                 return HandleResult.failure("认证数据不能为空", errorResp);
             }
-            
+
             // 解析认证数据
             String ticket = parseTicket(envelope.getBody());
             if (ticket == null) {
@@ -58,13 +58,13 @@ public class AuthMessageHandler implements MessageHandler {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "ticket不能为空");
                 return HandleResult.failure("ticket不能为空", errorResp);
             }
-            
+
             SessionPrincipal session = connectionAuthService.authenticateWsTicket(ticket);
-            
+
             boolean added = connectionBindService.bindAuthenticated(connection, session);
             if (!added) {
                 logger.warn("Failed to bind connection to manager: userID={}, connectionID={}",
-                           session.getUserId(), connection.getConnectionID());
+                        session.getUserId(), connection.getConnectionID());
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "连接添加失败");
                 return HandleResult.failureAndClose("连接添加失败", errorResp);
             }
@@ -77,26 +77,26 @@ public class AuthMessageHandler implements MessageHandler {
                     Map.of("userID", session.getUserId(), "message", "认证成功"));
 
             return HandleResult.success(successResp);
-            
+
         } catch (IllegalStateException e) {
             logger.warn("Authentication failed: connectionID={}, reason={}",
                     connection.getConnectionID(), e.getMessage());
             ServerEnvelope errorResp = ServerEnvelope.error(envelope.getRequestId(), 401, e.getMessage());
             return HandleResult.failureAndClose("认证失败: " + e.getMessage(), errorResp);
         } catch (Exception e) {
-            logger.error("Failed to handle auth message: connectionID={}", 
+            logger.error("Failed to handle auth message: connectionID={}",
                         connection.getConnectionID(), e);
-            
+
             ServerEnvelope errorResp = ServerEnvelope.error(envelope.getRequestId(), 500, "服务器内部错误");
             return HandleResult.failureAndClose("处理认证消息失败", errorResp);
         }
     }
-    
+
     @Override
     public CommandType getSupportedCommand() {
         return CommandType.AUTH;
     }
-    
+
     /**
      * 解析认证数据
      */

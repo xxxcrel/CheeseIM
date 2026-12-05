@@ -44,12 +44,13 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
     private final ExecutorService[] deliveryShards;
     private final byte[] expectedTokenBytes;
 
-    public GatewayPushServerHandler(OnlineDispatcher onlineDispatcher,
-                                   ConnectionManager connectionManager,
-                                   ObjectMapper objectMapper,
-                                   ExecutorService controlExecutor,
-                                   ExecutorService[] deliveryShards,
-                                   String authToken) {
+    public GatewayPushServerHandler(
+            OnlineDispatcher onlineDispatcher,
+            ConnectionManager connectionManager,
+            ObjectMapper objectMapper,
+            ExecutorService controlExecutor,
+            ExecutorService[] deliveryShards,
+            String authToken) {
         this.onlineDispatcher = onlineDispatcher;
         this.connectionManager = connectionManager;
         this.objectMapper = objectMapper;

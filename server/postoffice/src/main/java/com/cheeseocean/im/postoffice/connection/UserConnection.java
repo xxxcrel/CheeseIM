@@ -18,97 +18,97 @@ import java.util.concurrent.atomic.AtomicLong;
 public class UserConnection implements Serializable {
 
     // 连接状态常量
-    public static final  int               STATUS_CONNECTING    = 0;
-    public static final  int               STATUS_CONNECTED     = 1;
-    public static final  int               STATUS_AUTHENTICATED = 2;
-    public static final  int               STATUS_DISCONNECTED  = 3;
-    private static final long              serialVersionUID     = 1L;
+    public static final int STATUS_CONNECTING = 0;
+    public static final int STATUS_CONNECTED = 1;
+    public static final int STATUS_AUTHENTICATED = 2;
+    public static final int STATUS_DISCONNECTED = 3;
+    private static final long serialVersionUID = 1L;
     /**
      * 心跳计数器
      */
-    private final        AtomicLong        heartbeatCount       = new AtomicLong(0);
+    private final AtomicLong heartbeatCount = new AtomicLong(0);
     /**
      * 发送消息计数器
      */
-    private final        AtomicLong        sendMsgCount         = new AtomicLong(0);
+    private final AtomicLong sendMsgCount = new AtomicLong(0);
     /**
      * 接收消息计数器
      */
-    private final        AtomicLong        recvMsgCount         = new AtomicLong(0);
+    private final AtomicLong recvMsgCount = new AtomicLong(0);
     /**
      * 连接ID，全局唯一
      */
-    private              String            connectionID;
+    private String connectionID;
     /**
      * 用户ID
      */
-    private              String            userID;
+    private String userID;
     /**
      * 平台ID (1:iOS 2:Android 3:Windows 4:OSX 5:WEB 6:MiniWeb 7:Linux)
      */
-    private              PlatformType      platformType;
+    private PlatformType platformType;
     /**
      * 会话ID
      */
-    private              String            sessionId;
+    private String sessionId;
     /**
      * 设备ID
      */
-    private              String            deviceId;
+    private String deviceId;
     /**
      * 租户ID
      */
-    private              String            tenantId;
+    private String tenantId;
     /**
      * 平台标识
      */
-    private              String            platform;
+    private String platform;
     /**
      * token版本
      */
-    private              Long              tokenVersion;
+    private Long tokenVersion;
     /** Redis 全局登录 lease 的 fencing generation；未启用 lease 时为 null。 */
-    private              Long              loginLeaseGeneration;
+    private Long loginLeaseGeneration;
     /**
      * 协议类型 (WebSocket/TCP)
      */
-    private              String            protocol;
+    private String protocol;
     /**
      * Netty Channel
      */
-    private transient    Channel           channel;
+    private transient Channel channel;
     /**
      * JWT Token
      */
-    private              String            token;
+    private String token;
     /**
      * 连接建立时间
      */
-    private              Long              connectTime;
+    private Long connectTime;
     /**
      * 最后活跃时间
      */
-    private volatile     Long              lastActiveTime;
+    private volatile Long lastActiveTime;
     /**
      * 是否已认证
      */
-    private volatile     boolean           authenticated;
+    private volatile boolean authenticated;
     /**
      * 客户端IP地址
      */
-    private              String            clientIP;
+    private String clientIP;
     /**
      * 用户代理信息
      */
-    private              String            userAgent;
+    private String userAgent;
     /**
      * 连接状态 (0:连接中 1:已连接 2:已认证 3:已断开)
      */
-    private volatile     int               status;
+    private volatile int status;
     /**
      * 连接身份上下文
      */
-    private              ConnectionContext context;
+    private ConnectionContext context;
 
     public UserConnection() {
         this.connectTime = System.currentTimeMillis();

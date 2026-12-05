@@ -60,13 +60,14 @@ public class GatewayPushServer {
     private volatile int boundPort = -1;
     private volatile String advertisedEndpoint;
 
-    public GatewayPushServer(GatewayPushServerProperties properties,
-                             NettyTransportSupport transportSupport,
-                             OnlineDispatcher onlineDispatcher,
-                             ConnectionManager connectionManager,
-                             NodeIdentityProvider nodeIdentityProvider,
-                             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
-                             ObjectMapper objectMapper) {
+    public GatewayPushServer(
+            GatewayPushServerProperties properties,
+            NettyTransportSupport transportSupport,
+            OnlineDispatcher onlineDispatcher,
+            ConnectionManager connectionManager,
+            NodeIdentityProvider nodeIdentityProvider,
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectMapper objectMapper) {
         this.properties = properties;
         this.transportSupport = transportSupport;
         this.onlineDispatcher = onlineDispatcher;
