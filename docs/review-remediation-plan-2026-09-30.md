@@ -53,10 +53,10 @@
 | R10 推送canonical身份 | P1 / 代码验收通过 | s:/g:/n:/ng:离线事件→event/request/编排/provider payload→身份与seq原样保留，群ID正确，无single_/group_null | 厂商payload与客户端点击补拉；旧payload兼容 |
 | R13 安全缓存单调 | P1 / 代码验收通过 | 旧回源阻塞→ban/tokenVersion写入→旧回源完成，或写者逆序回填→不能覆盖新安全版本；故障不能延长旧授权 | Redis重启/主从切换与Mongo恢复；版本化专用Store，不能仅删缓存 |
 | R14 设备所有凭证撤销 | P1 / 代码验收通过 | 同设备两次登录→kickoff device→所有旧access/session/refresh family拒绝；并发login/revoke有明确先后边界；其他设备不受影响 | Redis原子边界、generation/key migration及滚动升级 |
-| R15 同步版本与窗口 | P1 / 待处理 | 同owner并发append、晚提交、部分日志TTL过期、客户端版本超前/idHash不符→不漏变化；超可用窗口强制全量；版本不重复/回退 | replica transaction/并发验收；owner锚点迁移与保留epoch |
-| R16 统一事务开关 | P1/P2 / 待处理 | 单机关闭事务→所有业务路径不建立Mongo事务；cluster开启→多集合写任一失败全部回滚；不存在绕过开关的注解路径 | standalone与replica分别启动/写入；配置语义一致 |
-| R17 提交后缓存补偿 | P1/P2 / 待处理 | DB提交→第一个cache失效失败→其他区域仍失效，失败任务可重试且有指标；不假装回滚已提交业务，不重做非幂等写 | Redis短断后恢复、补偿backlog上界与重启恢复 |
-| R18 已读事件补齐 | P1 / 待处理 | hot read推进→version-log/outbox失败→相同ACK重试→水位不变仍补齐缺失事件，稳定eventId不重复；在线通知失败可通过outbox/cursor恢复 | Mongo/Redis故障、客户端多端增量补齐 |
+| R15 同步版本与窗口 | P1 / 代码验收通过 | 同owner并发append、晚提交、部分日志TTL过期、客户端版本超前/idHash不符→不漏变化；超可用窗口强制全量；版本不重复/回退 | replica transaction/并发验收；owner锚点迁移与保留epoch |
+| R16 统一事务开关 | P1/P2 / 代码验收通过 | 单机关闭事务→所有业务路径不建立Mongo事务；cluster开启→多集合写任一失败全部回滚；不存在绕过开关的注解路径 | standalone与replica分别启动/写入；配置语义一致 |
+| R17 提交后缓存补偿 | P1/P2 / 代码验收通过 | DB提交→第一个cache失效失败→其他区域仍失效，失败任务可重试且有指标；不假装回滚已提交业务，不重做非幂等写 | Redis短断后恢复、补偿backlog上界与重启恢复 |
+| R18 已读事件补齐 | P1 / 代码验收通过 | hot read推进→version-log/outbox失败→相同ACK重试→水位不变仍补齐缺失事件，稳定eventId不重复；在线通知失败可通过outbox/cursor恢复 | Mongo/Redis故障、客户端多端增量补齐 |
 
 ### D. SDK、应用和网关压力边界
 
@@ -109,6 +109,10 @@
 | R14 | `DeviceSessionRevocationConcurrencyTest`（4项）、`RocksDbSessionStateStoreTest`、`LocalAccessTokenVerifierTest`、`AuthRedisKeysTest` | 真实 RocksDB 会话/refresh family + JWT 链路；同设备双登录全凭证撤销、他设备隔离、并发 login/revoke 代际边界、存量无代际会话兼容、api-server 本地代际拦截与同槽 hash tag |
 | R09 | `OfflinePushRecoveryTest`（9项）、`RedisPushStateStoreTest`（4项） | 真实 listener/编排/executor + 确定性时钟与租约状态机 + Redis 单 key Lua；厂商 retryable 失败重试、executor 拒绝/排队超时中止与恢复、厂商调用中超时模糊结果保留去重与晚成功收敛、claim 后崩溃租约恢复与 ownerToken 围栏、重试耗尽/永久拒绝进终态与 DLT、用户重上线与 ONLINE_CONFIRMED 抑制 |
 | R10 | `CanonicalPushPayloadTest`（3项） | `s:/g:/n:/ng:` 及 PRIVATE+notification 事件经 Factory → Protobuf → `MessagePushServiceImpl` → `OfflinePushServiceImpl` → 全部 5 家 provider（APNs/FCM/Huawei/Xiaomi/JPush）payload 构造，验证规范 `conversationId`/`seq`/`groupId` 原样保留、无 `single_`/`group_null` 与内部属性泄漏 |
+| R15 | `ConversationSyncAndTransactionTest`（5项）、`ConversationVersionLogRepositoryImplTest`（3项） | 独立 cursor 锚点（含全量 TTL 过期）、部分 TTL 过期强制全量、同 owner 并发 append 唯一确定 `_id` 与 `DuplicateKeyException` 安全初始化、晚提交空洞（宽限期内截断安全水位与超宽限期全量回退）、客户端超前/负版本与最新态 `idHash` 不符强制全量 |
+| R16 | `CommonMongoPersistenceConfigurationTest`（4项）、`ConversationSyncAndTransactionTest`（1项）、Gradle `verifyBusinessStorageArchitectureBoundary` | 单机/all-in-one 关闭事务时不创建 `MongoTransactionManager` 与 Mongo session；cluster 开启事务时创建 `TransactionTemplate` 并经 `PersistenceTransactionExecutor` 执行多集合原子写与回滚；业务模块移除 `spring-tx` 与 `@Transactional` 并由源码门禁拦截 |
+| R17 | `PostCommitCacheInvalidatorTest`（4项）、`ConversationSyncAndTransactionTest`（2项） | DB 提交后首区域 cache 失效失败不阻断其余区域失效且不向上抛错；失败 `(region, key)` 合并入有界指数退避重试队列、恢复后清空并上报 Micrometer 指标；达重试上限进入耗尽终态 |
+| R18 | `ReadStateServiceImplTest`（7项）、`ConversationControlEventRepositoryImplTest`（1项） | hot read 推进后 version-log/outbox 失败时同水位 ACK 重试补齐缺失记录且不递增版本/不重复 outbox；并发 `DuplicateKeyException` 读取胜出记录；已 `DELIVERED` 跳过在线投递；在线投递失败保持 `PENDING` 供调度器与 `/control-events` 游标恢复 |
 
 统一验证已通过（`server`）：
 
@@ -128,6 +132,11 @@
 - R04保留默认60秒租约和主动kickoff；R19本地fencing不能回滚已经完成的全局lease替换决策。
 - R06保留topic/key/wire及唯一seq allocator。新消息/同版本重放已验收；升级前已错误归属的history、fanout job及旧assignedSeq须另行审计，不可盲目改会话后复用旧seq。这类数据修复/迁移属于R07/R11环境验收。
 - R09/R10 不修改 `message_protocol.proto` 与既有 Redis key 前缀（`cheese_im:push_state:{serverMsgId}`）；`RedisPushStateStore` v2 字段格式兼容旧 `createdAt|0`/`createdAt|1` 记录；5 家厂商 payload 同时保留旧键名（`conversationID`/`messageID`/`senderID`）与新规范键名（`conversationId`/`seq`/`groupId`/`messageId`/`senderId`/`conversationType`）。
+- R15–R18 兼容边界：
+  - `ConversationVersionCursorDoc.updatedAt` 为可选字段，存量无该字段文档读取时兼容回退；`ConversationVersionLogDoc` 新写入使用确定性 `_id = {owner}:{versionId}:{version}` 与唯一索引 `(ownerUserId, versionId, version)`，并新增可选 `idempotencyKey` 部分唯一索引 `(ownerUserId, idempotencyKey)`（仅在 `idempotencyKey` 存在时生效，不影响存量日志）。
+  - `cheeseim.mongo.transactions-enabled` 在 `common.yml`/`application-all.yml` 默认 `false`、`application-cluster.yml` 默认 `true`，关闭时不再注册 `MongoTransactionManager` Bean；特征模块禁止 `@Transactional` 与 `org.springframework.transaction.*` 依赖。
+  - `PostCommitCacheInvalidator` 在单进程内存维护有界合并重试队列（上限 4,096 项），节点重启后依赖各 `CacheRegion` 有限 TTL 收敛，不影响已提交 DB 状态。
+  - 已读补齐使用稳定幂等键 `read:{user}:{conv}:{seq}`，不改变 `readSeq` 单调语义或 `/control-events` 游标协议。
 
 ## 6. 新增文件登记
 
@@ -148,6 +157,9 @@
 - `server/postman/src/test/java/com/cheeseocean/im/postman/state/RedisPushStateStoreTest.java`
 - `server/postman/src/test/java/com/cheeseocean/im/postman/service/OfflinePushRecoveryTest.java`
 - `server/postman/src/test/java/com/cheeseocean/im/postman/provider/CanonicalPushPayloadTest.java`
+- `server/common-core/src/main/java/com/cheeseocean/im/common/core/cache/PostCommitCacheInvalidator.java`
+- `server/common-core/src/test/java/com/cheeseocean/im/common/core/cache/PostCommitCacheInvalidatorTest.java`
+- `server/business/src/test/java/com/cheeseocean/im/business/service/conversation/ConversationSyncAndTransactionTest.java`
 
 ## 7. 提交前远端整合记录
 
