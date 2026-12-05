@@ -28,20 +28,72 @@ public class RocksDbSessionStateStore implements SessionStateStore {
     }
 
     @Override
-    public void save(SessionPrincipal session, long ttlMs) {
+    public synchronized void save(SessionPrincipal session, long ttlMs) {
         Duration ttl = Duration.ofMillis(ttlMs);
         support.put(RedisKeys.userSession(session.getSessionId()), session, ttl);
         support.addToSet(RedisKeys.userSessions(session.getUserId()), session.getSessionId(), ttl);
-        support.put(RedisKeys.deviceSession(session.getUserId(), session.getDeviceId()), session.getSessionId(), ttl);
+        if (session.getDeviceId() != null && !session.getDeviceId().isBlank()) {
+            support.put(RedisKeys.deviceSession(session.getUserId(), session.getDeviceId()), session.getSessionId(), ttl);
+            support.addToSet(RedisKeys.deviceSessions(session.getUserId(), session.getDeviceId()), session.getSessionId(), ttl);
+        }
     }
 
     @Override
-    public void save(SessionPrincipal session) {
+    public synchronized void save(SessionPrincipal session) {
         support.put(RedisKeys.userSession(session.getSessionId()), session, null);
     }
 
     @Override
-    public void updateSession(SessionPrincipal session, long ttlMs) {
+    public synchronized boolean saveForDeviceGeneration(SessionPrincipal session, long expectedGeneration, long ttlMs) {
+        Duration ttl = Duration.ofMillis(ttlMs);
+        session.setDeviceGeneration(expectedGeneration);
+        support.put(RedisKeys.userSession(session.getSessionId()), session, ttl);
+        support.addToSet(RedisKeys.userSessions(session.getUserId()), session.getSessionId(), ttl);
+        if (session.getDeviceId() == null || session.getDeviceId().isBlank()) {
+            return true;
+        }
+        long currentGen = getDeviceGeneration(session.getUserId(), session.getDeviceId());
+        if (currentGen > expectedGeneration) {
+            return false;
+        }
+        support.addToSet(RedisKeys.deviceSessions(session.getUserId(), session.getDeviceId()), session.getSessionId(), ttl);
+        support.put(RedisKeys.deviceSession(session.getUserId(), session.getDeviceId()), session.getSessionId(), ttl);
+        return true;
+    }
+
+    @Override
+    public synchronized long getDeviceGeneration(String userId, String deviceId) {
+        if (userId == null || userId.isBlank() || deviceId == null || deviceId.isBlank()) {
+            return 0L;
+        }
+        Long generation = support.get(RedisKeys.deviceRevokeGeneration(userId, deviceId), Long.class);
+        return generation == null ? 0L : Math.max(0L, generation);
+    }
+
+    @Override
+    public synchronized DeviceRevocationSnapshot advanceDeviceGeneration(String userId, String deviceId, long generationTtlMs) {
+        if (userId == null || userId.isBlank() || deviceId == null || deviceId.isBlank()) {
+            return new DeviceRevocationSnapshot(0L, List.of());
+        }
+        long nextGeneration = getDeviceGeneration(userId, deviceId) + 1L;
+        Duration ttl = generationTtlMs > 0 ? Duration.ofMillis(generationTtlMs) : null;
+        support.putWithMaxTtl(RedisKeys.deviceRevokeGeneration(userId, deviceId), nextGeneration, ttl);
+        Set<String> members = support.members(RedisKeys.deviceSessions(userId, deviceId));
+        return new DeviceRevocationSnapshot(nextGeneration, new ArrayList<>(members));
+    }
+
+    @Override
+    public synchronized void removeDeviceSessionIndex(String userId, String deviceId, String sessionId) {
+        if (userId == null || userId.isBlank()
+                || deviceId == null || deviceId.isBlank()
+                || sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        support.removeFromSet(RedisKeys.deviceSessions(userId, deviceId), sessionId);
+    }
+
+    @Override
+    public synchronized void updateSession(SessionPrincipal session, long ttlMs) {
         support.put(
                 RedisKeys.userSession(session.getSessionId()),
                 session,
@@ -49,12 +101,12 @@ public class RocksDbSessionStateStore implements SessionStateStore {
     }
 
     @Override
-    public SessionPrincipal findBySessionId(String sessionId) {
+    public synchronized SessionPrincipal findBySessionId(String sessionId) {
         return support.get(RedisKeys.userSession(sessionId), SessionPrincipal.class);
     }
 
     @Override
-    public List<SessionPrincipal> findByUserId(String userId) {
+    public synchronized List<SessionPrincipal> findByUserId(String userId) {
         Set<String> sessionIds = support.members(RedisKeys.userSessions(userId));
         if (sessionIds.isEmpty()) {
             return new ArrayList<>();
@@ -70,18 +122,18 @@ public class RocksDbSessionStateStore implements SessionStateStore {
     }
 
     @Override
-    public SessionPrincipal findByDevice(String userId, String deviceId) {
+    public synchronized SessionPrincipal findByDevice(String userId, String deviceId) {
         String sessionId = support.get(RedisKeys.deviceSession(userId, deviceId), String.class);
         return sessionId == null ? null : findBySessionId(String.valueOf(sessionId));
     }
 
     @Override
-    public void saveWsTicket(WsTicketPrincipal ticket, long ttlMs) {
+    public synchronized void saveWsTicket(WsTicketPrincipal ticket, long ttlMs) {
         support.put(RedisKeys.wsTicket(ticket.getTicket()), ticket, Duration.ofMillis(ttlMs));
     }
 
     @Override
-    public WsTicketPrincipal findWsTicket(String ticket) {
+    public synchronized WsTicketPrincipal findWsTicket(String ticket) {
         return support.get(RedisKeys.wsTicket(ticket), WsTicketPrincipal.class);
     }
 

@@ -84,6 +84,19 @@ public class RocksDbSupport implements Closeable {
         }, "Failed to delete RocksDB key " + key);
     }
 
+    public synchronized void putWithMaxTtl(String key, Object value, Duration ttl) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(value, "value");
+        Long nextExpiry = ttl == null ? null : System.currentTimeMillis() + ttl.toMillis();
+        StoredEntry existing = read(key);
+        if (existing != null && !existing.isExpired() && existing.expiresAtEpochMillis() != null) {
+            if (nextExpiry == null || existing.expiresAtEpochMillis() > nextExpiry) {
+                nextExpiry = existing.expiresAtEpochMillis();
+            }
+        }
+        write(key, new StoredEntry(objectToJson(value), nextExpiry));
+    }
+
     public synchronized void addToSet(String key, String member, Duration ttl) {
         Objects.requireNonNull(member, "member");
         SetValue setValue = get(key, SetValue.class);
@@ -91,7 +104,24 @@ public class RocksDbSupport implements Closeable {
                 ? new LinkedHashSet<>()
                 : new LinkedHashSet<>(setValue.members());
         members.add(member);
-        put(key, new SetValue(members), ttl);
+        putWithMaxTtl(key, new SetValue(members), ttl);
+    }
+
+    public synchronized void removeFromSet(String key, String member) {
+        if (member == null) {
+            return;
+        }
+        StoredEntry existing = read(key);
+        if (existing == null || existing.isExpired()) {
+            return;
+        }
+        SetValue setValue = get(key, SetValue.class);
+        if (setValue == null || setValue.members() == null || !setValue.members().contains(member)) {
+            return;
+        }
+        LinkedHashSet<String> members = new LinkedHashSet<>(setValue.members());
+        members.remove(member);
+        write(key, new StoredEntry(objectToJson(new SetValue(members)), existing.expiresAtEpochMillis()));
     }
 
     public synchronized Set<String> members(String key) {
