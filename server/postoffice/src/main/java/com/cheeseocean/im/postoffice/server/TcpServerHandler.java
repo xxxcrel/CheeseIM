@@ -110,6 +110,8 @@ public class TcpServerHandler extends SimpleChannelInboundHandler<ClientEnvelope
 
         } catch (Exception e) {
             logger.error("Failed to handle TCP connection inactive", e);
+        } finally {
+            super.channelInactive(ctx);
         }
     }
 
@@ -125,6 +127,11 @@ public class TcpServerHandler extends SimpleChannelInboundHandler<ClientEnvelope
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, ClientEnvelope envelope) throws Exception {
         try {
+            if (!ctx.channel().isActive() || !ctx.channel().isWritable()) {
+                ImMetrics.gatewayEvent("outbound_unwritable");
+                ctx.close();
+                return;
+            }
             logger.debug("Received TCP message from {}: command={}, requestId={}",
                     ctx.channel().remoteAddress(), envelope.getCommand(), envelope.getRequestId());
 
@@ -248,6 +255,11 @@ public class TcpServerHandler extends SimpleChannelInboundHandler<ClientEnvelope
      */
     private void sendMessage(ChannelHandlerContext ctx, ServerEnvelope message) {
         try {
+            if (!ctx.channel().isActive() || !ctx.channel().isWritable()) {
+                ImMetrics.gatewayEvent("outbound_unwritable");
+                ctx.close();
+                return;
+            }
             ctx.writeAndFlush(message);
             logger.debug("Sent TCP message to {}: command={}, requestId={}",
                     ctx.channel().remoteAddress(), message.getCommand(), message.getRequestId());

@@ -30,6 +30,8 @@ class TcpServerHandlerTest {
         ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
         Channel channel = mock(Channel.class);
         when(ctx.channel()).thenReturn(channel);
+        when(channel.isActive()).thenReturn(true);
+        when(channel.isWritable()).thenReturn(true);
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5148));
         when(manager.getConnectionByChannel(channel)).thenReturn(connection());
         when(factory.getHandler(CommandType.HEARTBEAT)).thenReturn(handler);

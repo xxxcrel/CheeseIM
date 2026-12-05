@@ -58,6 +58,8 @@ class HeartbeatFastPathTest {
         Channel channel = mock(Channel.class);
         ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
         when(ctx.channel()).thenReturn(channel);
+        when(channel.isActive()).thenReturn(true);
+        when(channel.isWritable()).thenReturn(true);
         when(ctx.alloc()).thenReturn(ByteBufAllocator.DEFAULT);
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5148));
         when(manager.getConnectionByChannel(channel)).thenReturn(conn);
@@ -107,6 +109,8 @@ class HeartbeatFastPathTest {
         Channel channel = mock(Channel.class);
         ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
         when(ctx.channel()).thenReturn(channel);
+        when(channel.isActive()).thenReturn(true);
+        when(channel.isWritable()).thenReturn(true);
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5148));
         when(manager.getConnectionByChannel(channel)).thenReturn(conn);
 

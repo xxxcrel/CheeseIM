@@ -67,6 +67,7 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
     private final LongSupplier currentTimeMillis;
 
     private final DefaultRedisScript<Long> registerScript;
+    private final DefaultRedisScript<Long> registerSessionScript;
     private final DefaultRedisScript<Long> refreshScript;
     private final DefaultRedisScript<Long> refreshGuardedScript;
     private final DefaultRedisScript<Long> refreshSessionGuardedScript;
@@ -101,6 +102,7 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
         this.routeTtl = Objects.requireNonNull(routeTtl, "routeTtl");
         this.currentTimeMillis = Objects.requireNonNull(currentTimeMillis, "currentTimeMillis");
         this.registerScript = new DefaultRedisScript<>(registerLua(), Long.class);
+        this.registerSessionScript = new DefaultRedisScript<>(registerSessionLua(), Long.class);
         this.refreshScript = new DefaultRedisScript<>(refreshLua(), Long.class);
         this.refreshGuardedScript = new DefaultRedisScript<>(refreshGuardedLua(), Long.class);
         this.refreshSessionGuardedScript = new DefaultRedisScript<>(refreshSessionGuardedLua(), Long.class);
@@ -378,9 +380,9 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
     }
 
     /**
-     * 注销：原子删除 route:{deviceId} 和 heartbeat:{deviceId}。
-     * 如果删除后 HASH 已无任何字段，则 DEL 整个 key 以免留空 key 占内存；否则续期。
-     * 返回剩余成对 route 字段数量。
+     * 注销：原子校验 connectionId 并删除 route:{deviceId}、heartbeat:{deviceId} 与 connection:{deviceId}。
+     * 若删除后 HASH 为空则 DEL 整个 key，否则续期。
+     * 返回 1 表示匹配并已注销，返回 0 表示无记录或 connectionId 不匹配（不误删新连接）。
      */
     private String unregisterLua() {
         return """
@@ -393,13 +395,29 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
                 elseif ARGV[3] ~= '' then
                     return 0
                 end
-                redis.call('HDEL', key, 'route:' .. deviceId, 'heartbeat:' .. deviceId, 'connection:' .. deviceId)
+                local deleted = redis.call('HDEL', key, 'route:' .. deviceId, 'heartbeat:' .. deviceId, 'connection:' .. deviceId)
+                if deleted == 0 then
+                    return 0
+                end
                 local remaining = redis.call('HLEN', key)
                 if remaining == 0 then
                     redis.call('DEL', key)
-                    return 0
+                    return 1
                 end
                 redis.call('EXPIRE', key, ttlSeconds)
+                return 1
+                """;
+    }
+
+    /**
+     * 原子写入 session 反向路由索引及其 connectionId/heartbeat 保护字段，避免旧注销脚本并发误删。
+     */
+    private String registerSessionLua() {
+        return """
+                local key = KEYS[1]
+                local field = ARGV[1]
+                redis.call('HSET', key, field, ARGV[2], 'heartbeat:' .. field, ARGV[3], 'connection:' .. field, ARGV[4])
+                redis.call('EXPIRE', key, tonumber(ARGV[5]))
                 return 1
                 """;
     }
@@ -410,12 +428,16 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
         }
         String sessionKey = RedisKeys.onlineSession(snapshot.getSessionId());
         String field = sessionField(snapshot.getUserId(), snapshot.getDeviceId());
-        redisTemplate.opsForHash().put(sessionKey, field, routeJson);
-        redisTemplate.opsForHash().put(sessionKey, HEARTBEAT_PREFIX + field,
-                Objects.toString(snapshot.getHeartbeatAt(), Objects.toString(snapshot.getConnectedAt(), "0")));
-        redisTemplate.opsForHash().put(sessionKey, CONNECTION_PREFIX + field,
-                Objects.toString(snapshot.getConnectionId(), ""));
-        redisTemplate.expire(sessionKey, routeTtl);
+        String heartbeat = Objects.toString(snapshot.getHeartbeatAt(), Objects.toString(snapshot.getConnectedAt(), "0"));
+        redisTemplate.execute(
+                registerSessionScript,
+                Collections.singletonList(sessionKey),
+                field,
+                routeJson,
+                heartbeat,
+                Objects.toString(snapshot.getConnectionId(), ""),
+                String.valueOf(routeTtl.toSeconds())
+        );
     }
 
     private void refreshSessionIndex(String userId, String deviceId, long heartbeatAt) {
@@ -425,15 +447,7 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
         }
         snapshot.setHeartbeatAt(heartbeatAt);
         try {
-            String sessionKey = RedisKeys.onlineSession(snapshot.getSessionId());
-            redisTemplate.opsForHash().put(sessionKey,
-                    sessionField(snapshot.getUserId(), snapshot.getDeviceId()),
-                    objectMapper.writeValueAsString(snapshot));
-            String field = sessionField(snapshot.getUserId(), snapshot.getDeviceId());
-            redisTemplate.opsForHash().put(sessionKey, HEARTBEAT_PREFIX + field, Long.toString(heartbeatAt));
-            redisTemplate.opsForHash().put(sessionKey, CONNECTION_PREFIX + field,
-                    Objects.toString(snapshot.getConnectionId(), ""));
-            redisTemplate.expire(sessionKey, routeTtl);
+            registerSessionIndex(snapshot, objectMapper.writeValueAsString(snapshot));
         } catch (JsonProcessingException e) {
             logger.warn("Failed to refresh session route index: userId={}, deviceId={}", userId, deviceId, e);
         }

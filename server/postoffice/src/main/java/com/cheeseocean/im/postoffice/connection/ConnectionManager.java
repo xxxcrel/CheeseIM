@@ -156,7 +156,7 @@ public class ConnectionManager {
         this.maxConnections = Math.max(1, config.getMaxConnections());
         this.maxConnectionsPerUser = Math.max(1, config.getMaxConnectionsPerUser());
         int cleanupThreads = config.getActualCleanupThreads();
-        int cleanupQueueCapacity = Math.max(1_000, config.getCleanupQueueCapacity());
+        int cleanupQueueCapacity = Math.max(1, config.getCleanupQueueCapacity());
         this.connectionCleanupExecutor = new ThreadPoolExecutor(
                 cleanupThreads,
                 cleanupThreads,
@@ -494,21 +494,87 @@ public class ConnectionManager {
     }
 
     /**
-     * 从 Netty 生命周期回调异步清理连接，避免 Redis 故障阻塞 EventLoop。
+     * 从 Netty 生命周期回调异步清理连接：优先在无阻塞拿到分片锁时立即摘除本地状态与容量配额，
+     * 并将 Redis 路由注销与登录租约释放提交到有界清理池；锁竞争时整段回退异步执行，绝不阻塞 EventLoop。
      */
     public void removeConnectionByChannelAsync(Channel channel) {
         String connectionID = channelConnectionMap.get(channel);
         if (connectionID == null) {
             return;
         }
+        LocalDetachResult detach = tryRemoveConnectionLocalNonBlocking(connectionID);
+        if (detach.status() == LocalDetachStatus.NOT_FOUND) {
+            channelConnectionMap.remove(channel, connectionID);
+            return;
+        }
+        if (detach.status() == LocalDetachStatus.REMOVED) {
+            UserConnection removed = detach.connection();
+            if (removed.getUserID() == null && removed.getLoginLeaseGeneration() == null) {
+                return;
+            }
+            try {
+                connectionCleanupExecutor.execute(() -> cleanupRemoteState(removed));
+            } catch (RejectedExecutionException exception) {
+                // 清理池过载时本地容量已释放，远端路由与租约由既有 TTL 收敛。
+                ImMetrics.gatewayEvent("cleanup_overflow");
+                logger.warn("Connection cleanup queue full; remote state left to TTL: connectionID={}", connectionID);
+            }
+            return;
+        }
         try {
             connectionCleanupExecutor.execute(() -> removeConnection(connectionID));
         } catch (RejectedExecutionException exception) {
-            // 清理池过载时先释放本地容量；Redis 路由和登录租约由既有 TTL 收敛。
+            // 锁竞争且清理池满时绝不在 EventLoop 阻塞等锁，仅无锁标记关闭并摘除 channel 索引。
             ImMetrics.gatewayEvent("cleanup_overflow");
-            removeConnectionLocal(connectionID);
-            logger.warn("Connection cleanup queue full; remote state left to TTL: connectionID={}", connectionID);
+            channelConnectionMap.remove(channel, connectionID);
+            UserConnection current = connectionMap.get(connectionID);
+            if (current != null) {
+                current.markClosed();
+            }
+            logger.warn("Connection cleanup queue full under lock contention; remote state left to TTL: connectionID={}",
+                    connectionID);
         }
+    }
+
+    private LocalDetachResult tryRemoveConnectionLocalNonBlocking(String connectionID) {
+        ReentrantLock connectionLock = connectionLock(connectionID);
+        if (!connectionLock.tryLock()) {
+            return new LocalDetachResult(LocalDetachStatus.LOCK_BUSY, null);
+        }
+        try {
+            UserConnection current = connectionMap.get(connectionID);
+            if (current == null) {
+                return new LocalDetachResult(LocalDetachStatus.NOT_FOUND, null);
+            }
+            ReentrantLock userLock = current.getUserID() == null ? null : userLock(current.getUserID());
+            if (userLock != null && !userLock.tryLock()) {
+                return new LocalDetachResult(LocalDetachStatus.LOCK_BUSY, null);
+            }
+            try {
+                UserConnection removed = removeConnectionLocalLocked(connectionID);
+                return removed == null
+                        ? new LocalDetachResult(LocalDetachStatus.NOT_FOUND, null)
+                        : new LocalDetachResult(LocalDetachStatus.REMOVED, removed);
+            } finally {
+                if (userLock != null) {
+                    userLock.unlock();
+                }
+            }
+        } catch (Exception e) {
+            logger.error("Failed to detach connection locally: {}", connectionID, e);
+            return new LocalDetachResult(LocalDetachStatus.LOCK_BUSY, null);
+        } finally {
+            connectionLock.unlock();
+        }
+    }
+
+    private enum LocalDetachStatus {
+        REMOVED,
+        NOT_FOUND,
+        LOCK_BUSY
+    }
+
+    private record LocalDetachResult(LocalDetachStatus status, UserConnection connection) {
     }
 
     /**
@@ -653,7 +719,9 @@ public class ConnectionManager {
             }
             if (!connection.getChannel().isWritable()) {
                 unwritableWriteCount.incrementAndGet();
-                logger.debug("Skip write to unwritable channel: connectionID={}", connection.getConnectionID());
+                ImMetrics.gatewayEvent("outbound_unwritable");
+                logger.debug("Closing unwritable channel on outbound write: connectionID={}", connection.getConnectionID());
+                connection.getChannel().close();
                 return null;
             }
 
