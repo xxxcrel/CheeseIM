@@ -83,6 +83,11 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, BinaryWebSocketFrame frame) throws Exception {
         try {
+            if (!ctx.channel().isActive() || !ctx.channel().isWritable()) {
+                ImMetrics.gatewayEvent("outbound_unwritable");
+                ctx.close();
+                return;
+            }
             ByteBuf content = frame.content();
             byte[] payload = new byte[content.readableBytes()];
             content.getBytes(content.readerIndex(), payload);
@@ -290,6 +295,11 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
      */
     private void sendMessage(ChannelHandlerContext ctx, ServerEnvelope envelope) {
         try {
+            if (!ctx.channel().isActive() || !ctx.channel().isWritable()) {
+                ImMetrics.gatewayEvent("outbound_unwritable");
+                ctx.close();
+                return;
+            }
             byte[] payload = ProtoEnvelopeMapper.toProto(envelope).toByteArray();
             ctx.writeAndFlush(new BinaryWebSocketFrame(ctx.alloc().buffer(payload.length).writeBytes(payload)));
 

@@ -133,8 +133,15 @@ class RedisOnlineRouteServiceTest {
         stored.setUserId("u1");
         stored.setConnectionId("conn-1");
         stored.setDeviceId("ios-1");
+        stored.setSessionId("sess-1");
         when(hashOps.get(RedisKeys.onlineUser("u1"), "route:ios-1"))
                 .thenReturn(new ObjectMapper().writeValueAsString(stored));
+        when(redisTemplate.execute(
+                any(RedisScript.class),
+                eq(List.of(RedisKeys.onlineUser("u1"))),
+                eq("ios-1"),
+                eq(String.valueOf(TTL.toSeconds())),
+                eq("conn-1"))).thenReturn(1L);
 
         service.unregister("u1", "ios-1", "conn-1");
 
@@ -144,6 +151,60 @@ class RedisOnlineRouteServiceTest {
                 eq("ios-1"),
                 eq(String.valueOf(TTL.toSeconds())),
                 eq("conn-1"));
+        verify(redisTemplate).execute(
+                any(RedisScript.class),
+                eq(List.of(RedisKeys.onlineSession("sess-1"))),
+                eq("u1:ios-1"),
+                eq("conn-1"));
+    }
+
+    @Test
+    void unregisterWithStaleConnectionIdMustNotDeleteNewRouteOrSession() throws Exception {
+        RouteSnapshot current = new RouteSnapshot();
+        current.setUserId("u1");
+        current.setConnectionId("conn-new");
+        current.setDeviceId("ios-1");
+        current.setSessionId("sess-1");
+        when(hashOps.get(RedisKeys.onlineUser("u1"), "route:ios-1"))
+                .thenReturn(new ObjectMapper().writeValueAsString(current));
+
+        service.unregister("u1", "ios-1", "conn-old");
+
+        verify(redisTemplate, never()).execute(
+                any(RedisScript.class),
+                eq(List.of(RedisKeys.onlineUser("u1"))),
+                any(),
+                any(),
+                any());
+        verify(redisTemplate, never()).execute(
+                any(RedisScript.class),
+                eq(List.of(RedisKeys.onlineSession("sess-1"))),
+                any(),
+                any());
+    }
+
+    @Test
+    void registerWithSessionIdShouldWriteSessionIndexAtomicallyViaLua() {
+        RouteSnapshot snapshot = new RouteSnapshot();
+        snapshot.setUserId("u1");
+        snapshot.setDeviceId("ios-1");
+        snapshot.setSessionId("sess-1");
+        snapshot.setConnectionId("conn-1");
+        snapshot.setGatewayNode("gateway-a");
+        snapshot.setConnectedAt(100L);
+        snapshot.setHeartbeatAt(200L);
+
+        service.register(snapshot);
+
+        verify(redisTemplate).execute(
+                any(RedisScript.class),
+                eq(List.of(RedisKeys.onlineSession("sess-1"))),
+                eq("u1:ios-1"),
+                any(String.class),
+                eq("200"),
+                eq("conn-1"),
+                eq(String.valueOf(TTL.toSeconds())));
+        verify(hashOps, never()).put(any(), any(), any());
     }
 
     @Test

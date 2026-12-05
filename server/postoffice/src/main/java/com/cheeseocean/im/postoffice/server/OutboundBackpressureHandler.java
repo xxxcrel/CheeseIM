@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postoffice.server;
 
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
@@ -23,6 +24,7 @@ final class OutboundBackpressureHandler extends ChannelOutboundHandlerAdapter {
     public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
         if (!ctx.channel().isActive() || !ctx.channel().isWritable()) {
             ReferenceCountUtil.release(message);
+            ImMetrics.gatewayEvent("outbound_unwritable");
             promise.tryFailure(new IOException("Channel unavailable for outbound write"));
             ctx.close();
             return;
