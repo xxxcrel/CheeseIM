@@ -42,6 +42,8 @@ public class AuthCenterConfig {
         @Size(min = 32, message = "CHEESEIM_AUTH_JWT_SECRET must contain at least 32 characters")
         private String jwtSecret;
         private long tokenExpiration = 86_400_000L;
+        /** 安全状态缓存 TTL，默认 15 分钟，限制故障窗口内旧授权的最长滞留时间。 */
+        private long securityCacheTtlMs = 900_000L;
 
         public String getJwtSecret() {
             return jwtSecret;
@@ -57,6 +59,14 @@ public class AuthCenterConfig {
 
         public void setTokenExpiration(long tokenExpiration) {
             this.tokenExpiration = tokenExpiration;
+        }
+
+        public long getSecurityCacheTtlMs() {
+            return securityCacheTtlMs;
+        }
+
+        public void setSecurityCacheTtlMs(long securityCacheTtlMs) {
+            this.securityCacheTtlMs = securityCacheTtlMs;
         }
     }
 

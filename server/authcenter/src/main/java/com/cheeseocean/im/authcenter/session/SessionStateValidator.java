@@ -22,5 +22,8 @@ public class SessionStateValidator {
         if (tokenVersion == null || !sessionQueryService.matchesTokenVersion(session.getSessionId(), tokenVersion)) {
             throw new IllegalStateException("token version mismatch");
         }
+        if (!sessionQueryService.isSessionValid(session.getSessionId())) {
+            throw new IllegalStateException("session invalid");
+        }
     }
 }

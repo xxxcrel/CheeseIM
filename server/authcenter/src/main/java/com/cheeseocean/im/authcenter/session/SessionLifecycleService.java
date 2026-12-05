@@ -70,11 +70,13 @@ public class SessionLifecycleService implements AuthenticationService {
         principal.setAccessToken("login-bootstrap");
         principal.setTokenVersion(userSecurityRepository.tokenVersion(userId));
 
+        long deviceGeneration = sessionRepository.getDeviceGeneration(userId, request.getDeviceId());
         SessionPrincipal session = sessionTicketService.buildSession(principal, request.getDeviceId(),
                 principal.getPlatform(), request.getClientVersion());
         session.setSessionId("sess:" + UUID.randomUUID());
         principal.setSessionId(session.getSessionId());
         session.setStatus(SessionStatus.ACTIVE);
+        session.setDeviceGeneration(deviceGeneration);
 
         long nowMillis = System.currentTimeMillis();
         RefreshTokenStateStore.IssuedToken issuedToken = refreshTokenRepository.createFamily(
@@ -88,7 +90,13 @@ public class SessionLifecycleService implements AuthenticationService {
                     session,
                     issuedToken.refreshToken(),
                     issuedToken.expiresAt());
-            sessionRepository.save(session);
+            boolean registered = sessionRepository.saveForDeviceGeneration(session, deviceGeneration);
+            if (!registered) {
+                session.setStatus(SessionStatus.REVOKED);
+                sessionRepository.updateSession(session);
+                refreshTokenRepository.revokeFamily(issuedToken.familyId());
+                throw new BusinessException(ErrorCode.AUTHENTICATION_FAILED);
+            }
             return buildResult(session, tokenPair);
         } catch (RuntimeException exception) {
             refreshTokenRepository.revokeFamily(issuedToken.familyId());
@@ -153,6 +161,10 @@ public class SessionLifecycleService implements AuthenticationService {
             refreshTokenRepository.revokeFamily(familyId);
             throw new IllegalStateException("session invalid");
         }
+        if (isDeviceGenerationRevoked(session)) {
+            refreshTokenRepository.revokeFamily(familyId);
+            throw new IllegalStateException("session invalid");
+        }
         if (!familyId.equals(session.getRefreshTokenFamilyId())) {
             refreshTokenRepository.revokeFamily(familyId);
             throw new IllegalStateException("refresh token family mismatch");
@@ -166,6 +178,14 @@ public class SessionLifecycleService implements AuthenticationService {
             throw new IllegalStateException("token version mismatch");
         }
         return session;
+    }
+
+    private boolean isDeviceGenerationRevoked(SessionPrincipal session) {
+        if (session.getUserId() == null || session.getDeviceId() == null || session.getDeviceId().isBlank()) {
+            return false;
+        }
+        long currentGeneration = sessionRepository.getDeviceGeneration(session.getUserId(), session.getDeviceId());
+        return session.effectiveDeviceGeneration() < currentGeneration;
     }
 
     private void compromiseSession(String sessionId) {
