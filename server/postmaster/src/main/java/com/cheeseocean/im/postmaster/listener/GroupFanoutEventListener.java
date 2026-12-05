@@ -81,7 +81,8 @@ public class GroupFanoutEventListener {
                 || event.getGroupId() == null || event.getGroupId().isBlank() || messages.isEmpty()) {
             throw new IllegalArgumentException("Group fanout identity and messages are required");
         }
-        long maxSeq = messages.get(messages.size() - 1).getSeq();
+        long minSeq = messages.stream().mapToLong(Message::getSeq).min().orElseThrow();
+        long maxSeq = messages.stream().mapToLong(Message::getSeq).max().orElseThrow();
         if (event.getMembershipVersion() <= 0L) {
             throw new IllegalStateException(
                     "Group membership version is required: jobId=" + event.getJobId());
@@ -94,7 +95,7 @@ public class GroupFanoutEventListener {
                 "",
                 memberPageSize);
         if (firstPage == null || !firstPage.isHasMore()) {
-            processPage(event, messages, maxSeq, firstPage);
+            processPage(event, messages, minSeq, maxSeq, firstPage);
             return;
         }
         String ownerToken = UUID.randomUUID().toString();
@@ -141,7 +142,7 @@ public class GroupFanoutEventListener {
                     requireCompleted(event.getJobId(), ownerToken, claim.generation());
                     return;
                 }
-                processPage(event, messages, maxSeq, page);
+                processPage(event, messages, minSeq, maxSeq, page);
                 if (!page.isHasMore()) {
                     requireCompleted(event.getJobId(), ownerToken, claim.generation());
                     return;
@@ -180,6 +181,7 @@ public class GroupFanoutEventListener {
     private void processPage(
             GroupFanoutEvent event,
             List<Message> messages,
+            long minSeq,
             long maxSeq,
             GroupMemberPage page) {
         List<String> members = page == null ? List.of() : page.getUserIds();
@@ -194,7 +196,7 @@ public class GroupFanoutEventListener {
                     event.getGroupId(), event.getConversationId(), members);
         }
         for (List<String> batch : planner.partition(members)) {
-            fanoutBatch(event, messages, maxSeq, batch);
+            fanoutBatch(event, messages, minSeq, maxSeq, batch);
         }
     }
 
@@ -233,20 +235,26 @@ public class GroupFanoutEventListener {
     private void fanoutBatch(
             GroupFanoutEvent event,
             List<Message> messages,
+            long minSeq,
             long maxSeq,
             List<String> batch) {
         List<KeyedMessage<String>> targets = new ArrayList<>(batch.size());
         List<ConversationStateStore.UserMaxSeqAdvance> advances = new ArrayList<>(batch.size());
         for (String memberId : batch) {
             targets.add(new KeyedMessage<>(planner.deliveryKey(event.getGroupId(), memberId), memberId));
-            int unreadDelta = (int) messages.stream()
-                    .filter(message -> !memberId.equals(message.getSenderId()))
-                    .count();
+            List<Long> unreadSeqs = messages.stream()
+                    .filter(message -> message != null
+                            && !memberId.equals(message.getSenderId())
+                            && (message.getOptions() == null
+                            || !Boolean.FALSE.equals(message.getOptions().getNeedUnreadCount())))
+                    .map(Message::getSeq)
+                    .sorted()
+                    .toList();
             advances.add(new ConversationStateStore.UserMaxSeqAdvance(
-                    memberId, event.getConversationId(), maxSeq, unreadDelta));
+                    memberId, event.getConversationId(), maxSeq, unreadSeqs.size(), minSeq, unreadSeqs));
         }
         messageProducer.publishForTargets(messages, targets);
-        // 整批推进成员热 maxSeq 与未读数，消除每批 200 次串行 Redis RTT。
+        // 整批推进成员热 maxSeq 与按 seq 去重的未读增量，消除每批 200 次串行 Redis RTT。
         conversationStateStore.advanceUserMaxSeqBatch(advances);
         for (String memberId : batch) {
             persistenceWriter.enqueue(memberId, event.getConversationId(), maxSeq);

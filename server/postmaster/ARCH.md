@@ -25,9 +25,9 @@
 3. 群消息按 `(groupId, unique senderIds)` 一次防御性权限查询；拒绝非成员/禁言/异常群，并复用返回的 groupType；
 4. `DefaultMessagePolicyEngine.decide` 输出每条消息的策略位，逐条计算 canonical conversationId：普通 PRIVATE → `s:`，纯 NOTIFICATION → 接收方 `n:`；notification flag 的 PRIVATE → 接收方 `n:`，GROUP → `ng:`，普通 GROUP → `g:`；
 5. 先按 canonical 会话分桶，再按 `(chatType, notification 决策位)` 切分连续执行语义段。同属 `n:` 的 PRIVATE + notification flag 与纯 NOTIFICATION 不混用创建/状态更新语义；同会话 A/B/A 语义交错保持原顺序，各段内部再按持久化/瞬时分类；
-6. 仅为 inbox 尚未绑定 seq 的持久化消息批量申请 seq，并在任何外部副作用前固定；重放直接复用原 seq；
-7. 普通群首会话创建交给独立 fanout worker；超级群不枚举全量成员创建用户会话；
-8. publish history event（per-batch）；
+6. 仅为 inbox 尚未绑定 seq 且 Mongo `message_id_mapping` 中无既有 `serverMsgId` 映射的持久化消息批量申请 seq；若 Redis ingress inbox 已过期但 Mongo 已持久化则直接复用原 seq，并在任何外部副作用前固定；
+7. 先发布 `TopicNames.HISTORY` 事件（per-batch），再更新用户/会话热状态、创建会话并发布 delivery 或群 fanout 任务；HISTORY 发布失败时不暴露未持久化消息水位或在线投递；
+8. 普通群首会话创建交给独立 fanout worker；超级群不枚举全量成员创建用户会话；
 9. delivery 发布分两路（2026-07-13 已接入 `QueueAdapter.sendBatch`），持久化群 fanout 任务携带本执行段 canonical conversationId（`g:` 或 `ng:`），但保留 `g:{groupId}` fanout key 和 `g:{groupId}:{memberId}` delivery key：
    - 群聊（`ChatType.GROUP`）根据权限聚合返回的 `GroupTypeEnum` 选择
      - `NORMAL_GROUP`：ingress 只发布按 groupId 分区的 `GROUP_FANOUT` 紧凑任务；独立 worker 查询成员、
@@ -39,8 +39,7 @@
 
 Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批量网络往返；RocksDB 实现保持相同接口。进程在副作用完成后、inbox 完成前崩溃时仍可能重复发布相同 `serverMsgId + seq`，但不会再分配第二个 seq；history Mongo upsert 和 postoffice delivery dedup 负责承受下游重放。
 
-用户热状态推进时，maxSeq 与本批真实接收消息数在 Redis Lua/RocksDB 临界区内原子更新；未读不再按
-seq 差值推算，因为 seq 允许空洞。`UserMaxSeqPersistenceWriter` 的 drain batch 会先按用户-会话取最大值，再通过
+用户热状态推进采用 seq 感知原子更新（传入 `minBatchSeq` 与排除自身和 `needUnreadCount=false` 后的收件 `unreadSeqs`）：Redis Lua / RocksDB 仅统计 `seq > currentMaxSeq` 的新收件消息以抵御整批或部分批重放；冷缓存下仅在 `minBatchSeq == 1` 时初始化未读键，否则保持未读键缺失交由历史精确回算。撤回成功后主动失效非发送方目标的热未读缓存。`UserMaxSeqPersistenceWriter` 的 drain batch 会先按用户-会话取最大值，再通过
 `UserConversationSyncPointRepository.updateMaxSeqBatch` 执行一次 Mongo unordered bulk upsert；
 Mongo 使用 `$max`，多副本与 fallback 乱序不会回退水位。writer 上报 queued/inflight depth 与
 动态 oldest age；停机先等待当前批次最多 30 秒，再 drain 剩余队列，超时/最终失败进入固定结果指标。
@@ -51,12 +50,12 @@ Mongo 使用 `$max`，多副本与 fallback 乱序不会回退水位。writer �
 
 ## 4. 历史块持久化
 
-- 持久化点：`HistoryEventListener` 消费 `TopicNames.HISTORY`
+- 持久化点：`HistoryEventListener` 消费 `TopicNames.HISTORY`，区分载荷解析异常（`IllegalArgumentException`）与存储持久化异常传播
 - 块切分：`blockNo = ConversationSeqUtil.blockNo(seq)`，`message_block._id = {conversationId}:{blockNo}`
 - 每条消息块内字段：`messages.{seq-offset}`
 - 单独 `MessageIdMappingDoc` 保存 `serverMsgId ⇄ {convId, seq, blockNo, offset}` 映射
 
-**批量写（2026-07-08 P1-8 修复）**：一个 `HistoryEvent` 内先把全部 id mapping 合入一个 unordered `bulkOps` upsert（`_id = {convId}:{senderId}:{clientMsgId}` 幂等，与发送 inbox 身份作用域一致），再把按 blockNo 分桶后的块更新合入第二个 unordered `bulkOps` upsert；不再循环逐条 `save`/`upsert`。原 `MessageIdMappingRepository` 已删除（无其它使用点）。
+**块先于映射批量写（R07）**：一个 `HistoryEvent` 内先将按 `blockNo` 分桶的块更新合入 unordered `bulkOps` upsert，再写附件元数据，最后写 `message_id_mapping` unordered `bulkOps` upsert（`_id` 按发送者作用域隔离，全部不可变字段仅用 `$setOnInsert`，并发 `E11000` 校验已存储 `(serverMsgId, seq)` 一致后收敛）。块写失败不会留下阻断重试的幽灵 mapping。
 
 **附件元数据（2026-07-08 P1-10）**：`ContentType.hasAttachment()`（IMAGE/VOICE/VIDEO/FILE）的消息，从 content JSON 提取 `attachmentId` 后批量 upsert `attachment_metadata`（`_id = attachmentId`，含 conversationId/serverMsgId/seq/senderId/contentType/sendTime）；content 非 JSON 或缺 `attachmentId` 静默跳过。postbox 附件鉴权按 `_id` 点查（见 `postbox/ARCH.md` §4）。
 

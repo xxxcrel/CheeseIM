@@ -11,6 +11,8 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecisi
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
@@ -51,6 +53,7 @@ public class IngressEventListener {
     private final ConversationStateStore conversationStateStore;
     private final UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter;
     private final IngressMessageInboxStore ingressMessageInboxStore;
+    private final MessageHistoryRepository messageHistoryRepository;
     @DubboReference(check = false, retries = 0)
     private ConversationService conversationService;
 
@@ -64,7 +67,8 @@ public class IngressEventListener {
             GroupFanoutPlanner groupFanoutPlanner,
             ConversationStateStore conversationStateStore,
             UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
-            IngressMessageInboxStore ingressMessageInboxStore) {
+            IngressMessageInboxStore ingressMessageInboxStore,
+            MessageHistoryRepository messageHistoryRepository) {
         this.messageProducer = messageProducer;
         this.historyEventProducer = historyEventProducer;
         this.groupMembershipFacade = groupMembershipFacade;
@@ -74,6 +78,22 @@ public class IngressEventListener {
         this.conversationStateStore = conversationStateStore;
         this.userMaxSeqPersistenceWriter = userMaxSeqPersistenceWriter;
         this.ingressMessageInboxStore = ingressMessageInboxStore;
+        this.messageHistoryRepository = messageHistoryRepository;
+    }
+
+    public IngressEventListener(
+            MessageProducer messageProducer,
+            HistoryEventProducer historyEventProducer,
+            GroupMembershipFacade groupMembershipFacade,
+            ConversationSeqService conversationSeqService,
+            MessagePolicyEngine messagePolicyEngine,
+            GroupFanoutPlanner groupFanoutPlanner,
+            ConversationStateStore conversationStateStore,
+            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
+            IngressMessageInboxStore ingressMessageInboxStore) {
+        this(messageProducer, historyEventProducer, groupMembershipFacade,
+                conversationSeqService, messagePolicyEngine, groupFanoutPlanner,
+                conversationStateStore, userMaxSeqPersistenceWriter, ingressMessageInboxStore, null);
     }
 
     // 包级可见，供测试注入 ConversationService（生产路径由 @DubboReference 注入字段）
@@ -87,7 +107,7 @@ public class IngressEventListener {
             ConversationService conversationService) {
         this(messageProducer, historyEventProducer, groupMembershipFacade,
                 conversationSeqService, messagePolicyEngine, groupFanoutPlanner, null, null,
-                ingressMessageInboxStore);
+                ingressMessageInboxStore, null);
         this.conversationService = conversationService;
     }
 
@@ -216,17 +236,27 @@ public class IngressEventListener {
         SeqAssignmentResult seqBatch             = null;
         SeqAssignmentResult notificationSeqBatch = null;
 
-        // 处理普通消息(单聊、群聊)
+        // 1. 绑定稳定 seq（优先复用 Redis inbox 租约或已落盘 Mongo 映射，避免 inbox 过期重放重复分配 seq）
         if (!storageMsgList.isEmpty()) {
-            // 持久化消息需分配序列号（会话严格递增）
-            EventCtx msgSample = storageMsgList.get(0);
             seqBatch = bindStableSeqs(storageMsgList, ownerToken);
+        }
+        if (!storageNotificationList.isEmpty()) {
+            notificationSeqBatch = bindStableSeqs(storageNotificationList, ownerToken);
+        }
+
+        // 2. 持久化事件先进入 HISTORY 队列并取得 broker ACK，再暴露水位/未读与在线投递，
+        // 避免 HISTORY 发布失败时客户端提前看到不可查的 maxSeq 或收到无法落库的消息。
+        publishHistoryEvent(storageMsgList, seqBatch);
+        publishHistoryEvent(storageNotificationList, notificationSeqBatch);
+
+        // 3. 更新会话热水位、精确未读与首次会话视图
+        if (!storageMsgList.isEmpty() && seqBatch != null) {
+            EventCtx msgSample = storageMsgList.get(0);
             long currentMaxSeq = seqBatch.endSeq();
-            updateDirectUserState(storageMsgList, currentMaxSeq);
+            updateDirectUserState(storageMsgList, seqBatch.beginSeq(), currentMaxSeq);
             if (conversationStateStore != null) {
                 conversationStateStore.setConversationMaxSeq(msgSample.convId(), currentMaxSeq);
             }
-            // 首次会话需为用户创建会话状态
             createConversationIfNeeded(
                     msgSample.msg(),
                     msgSample.convId(),
@@ -234,18 +264,8 @@ public class IngressEventListener {
                     groupPermissions);
         }
 
-        // 处理通知消息
-        if (!storageNotificationList.isEmpty()) {
-            notificationSeqBatch = bindStableSeqs(storageNotificationList, ownerToken);
-        }
-
-        // 同组持久化消息的 seq 固定后再发布，避免瞬时投递成功而 seq 绑定失败。
+        // 4. 瞬时消息与在线投递 / 群扩散在 HISTORY 受理后再发出
         pushTransient(transientList);
-
-        // fanout: ingress -> history; ingress -> online_push
-        // 持久化先入队列
-        publishHistoryEvent(storageMsgList, seqBatch);
-        publishHistoryEvent(storageNotificationList, notificationSeqBatch);
 
         // 在线推送：按批次聚合，群聊同一 groupId 只查询一次群类型和成员。
         List<KeyedMessage<Message>> directDeliveries = new ArrayList<>();
@@ -342,27 +362,41 @@ public class IngressEventListener {
         messageProducer.publishGroupFanout(groupFanoutPlanner.fanoutKey(groupId), event);
     }
 
-    private void updateDirectUserState(List<EventCtx> messages, long maxSeq) {
+    private void updateDirectUserState(List<EventCtx> messages, long minBatchSeq, long maxSeq) {
         if (conversationStateStore == null || userMaxSeqPersistenceWriter == null) return;
-        Map<String, Integer> unreadByUser = new LinkedHashMap<>();
+        Map<String, List<Long>> unreadSeqsByUser = new LinkedHashMap<>();
         for (EventCtx ctx : messages) {
             Message message = ctx.msg();
             if (message.getChatType() == ChatType.GROUP) continue;
-            unreadByUser.putIfAbsent(message.getSenderId(), 0);
+            unreadSeqsByUser.computeIfAbsent(message.getSenderId(), ignored -> new ArrayList<>());
             if (message.getReceiverId() != null && !message.getReceiverId().equals(message.getSenderId())) {
-                unreadByUser.merge(message.getReceiverId(), 1, Integer::sum);
+                List<Long> receiverSeqs = unreadSeqsByUser.computeIfAbsent(
+                        message.getReceiverId(), ignored -> new ArrayList<>());
+                if (countsTowardUnread(message)) {
+                    receiverSeqs.add(message.getSeq());
+                }
             }
         }
         if (messages.isEmpty()) return;
         String conversationId = messages.get(0).convId();
-        unreadByUser.forEach((userId, unreadDelta) ->
-                advanceUserState(userId, conversationId, maxSeq, unreadDelta));
+        unreadSeqsByUser.forEach((userId, unreadSeqs) ->
+                advanceUserState(userId, conversationId, maxSeq, minBatchSeq, unreadSeqs));
     }
 
-    private void advanceUserState(String userId, String conversationId, long maxSeq, int unreadDelta) {
+    private boolean countsTowardUnread(Message message) {
+        return message != null
+                && (message.getOptions() == null || !Boolean.FALSE.equals(message.getOptions().getNeedUnreadCount()));
+    }
+
+    private void advanceUserState(
+            String userId,
+            String conversationId,
+            long maxSeq,
+            long minBatchSeq,
+            List<Long> unreadSeqs) {
         if (conversationStateStore == null || userMaxSeqPersistenceWriter == null
                 || userId == null || userId.isBlank()) return;
-        conversationStateStore.advanceUserMaxSeq(userId, conversationId, maxSeq, unreadDelta);
+        conversationStateStore.advanceUserMaxSeq(userId, conversationId, maxSeq, minBatchSeq, unreadSeqs);
         userMaxSeqPersistenceWriter.enqueue(userId, conversationId, maxSeq);
     }
 
@@ -383,11 +417,31 @@ public class IngressEventListener {
                 .toList();
         ConversationSeqService.SeqBatch allocated = null;
         if (!missing.isEmpty()) {
-            allocated = conversationSeqService.allocateBatch(missing.get(0).convId(), missing.size());
-            long proposedSeq = allocated.range().startInclusive();
-            List<IngressMessageInboxStore.SequenceBinding> bindings = new ArrayList<>(missing.size());
+            Map<String, MessageIdMapping> persistedMappings = findPersistedMappings(missing);
+            List<EventCtx> recovered = new ArrayList<>();
+            List<EventCtx> unpersisted = new ArrayList<>();
             for (EventCtx ctx : missing) {
-                bindings.add(new IngressMessageInboxStore.SequenceBinding(ctx.inboxKey(), proposedSeq++));
+                MessageIdMapping mapping = persistedMappings.get(ctx.msg().getServerMsgId());
+                if (mapping != null
+                        && mapping.getSeq() != null
+                        && mapping.getSeq() > 0L
+                        && ctx.convId().equals(mapping.getConversationId())) {
+                    recovered.add(ctx);
+                } else {
+                    unpersisted.add(ctx);
+                }
+            }
+            List<IngressMessageInboxStore.SequenceBinding> bindings = new ArrayList<>(missing.size());
+            for (EventCtx ctx : recovered) {
+                MessageIdMapping mapping = persistedMappings.get(ctx.msg().getServerMsgId());
+                bindings.add(new IngressMessageInboxStore.SequenceBinding(ctx.inboxKey(), mapping.getSeq()));
+            }
+            if (!unpersisted.isEmpty()) {
+                allocated = conversationSeqService.allocateBatch(unpersisted.get(0).convId(), unpersisted.size());
+                long proposedSeq = allocated.range().startInclusive();
+                for (EventCtx ctx : unpersisted) {
+                    bindings.add(new IngressMessageInboxStore.SequenceBinding(ctx.inboxKey(), proposedSeq++));
+                }
             }
             Map<String, Long> stableSequences = ingressMessageInboxStore.bindSequences(
                     bindings,
@@ -411,6 +465,22 @@ public class IngressEventListener {
         long lastMaxSeq = allocated == null ? Math.max(0L, beginSeq - 1L) : allocated.lastMaxSeq();
         boolean newConversation = messages.stream().anyMatch(ctx -> ctx.msg().getSeq() == 1L);
         return new SeqAssignmentResult(beginSeq, endSeq, lastMaxSeq, newConversation);
+    }
+
+    private Map<String, MessageIdMapping> findPersistedMappings(List<EventCtx> missing) {
+        if (messageHistoryRepository == null || missing.isEmpty()) {
+            return Map.of();
+        }
+        List<String> serverMsgIds = missing.stream()
+                .map(ctx -> ctx.msg().getServerMsgId())
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (serverMsgIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, MessageIdMapping> found = messageHistoryRepository.findMappingsByServerMessageIds(serverMsgIds);
+        return found == null ? Map.of() : found;
     }
 
     private Map<String, Message> uniqueMessages(List<Message> messages) {
