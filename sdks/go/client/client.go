@@ -24,18 +24,38 @@ type Config struct {
 	Timeout    time.Duration
 }
 
+const (
+	defaultClientEventsBufferSize   = 32
+	defaultClientMaxReliablePending = 256
+	defaultClientMaxTypingPending   = 64
+)
+
 type Client struct {
-	cfg         Config
-	httpClient  *httpapi.Client
-	tcpClient   *tcpim.Client
-	authService *auth.AuthService
-	social      *social.RosterService
-	sync        *imsync.Service
-	events      chan types.Event
-	sessionMu   sync.RWMutex
-	accessToken string
-	currentUser string
-	stopChan    chan struct{}
+	cfg                Config
+	httpClient         *httpapi.Client
+	tcpClient          *tcpim.Client
+	authService        *auth.AuthService
+	social             *social.RosterService
+	sync               *imsync.Service
+	events             chan types.Event
+	maxReliablePending int
+	sessionMu          sync.RWMutex
+	accessToken        string
+	currentUser        string
+	stopChan           chan struct{}
+
+	qmu                sync.Mutex
+	reliable           []types.Event
+	typing             map[string]types.Event
+	typingOrder        []string
+	pendingForceLogout *types.Event
+	pendingDisconnect  bool
+	overflowPending    bool
+	overflowDropped    int
+	notify             chan struct{}
+	pumpRunning        bool
+	pumpStop           chan struct{}
+	pumpDone           chan struct{}
 }
 
 func New(cfg Config) *Client {
@@ -43,12 +63,15 @@ func New(cfg Config) *Client {
 	tcpClient := tcpim.NewClient(nil, 30*time.Second)
 	authService := auth.NewAuthService(httpClient, httpClient, tcpClient)
 	return &Client{
-		cfg:         cfg,
-		httpClient:  httpClient,
-		tcpClient:   tcpClient,
-		authService: authService,
-		social:      social.NewRosterService(httpClient),
-		events:      make(chan types.Event, 32),
+		cfg:                cfg,
+		httpClient:         httpClient,
+		tcpClient:          tcpClient,
+		authService:        authService,
+		social:             social.NewRosterService(httpClient),
+		events:             make(chan types.Event, defaultClientEventsBufferSize),
+		maxReliablePending: defaultClientMaxReliablePending,
+		typing:             make(map[string]types.Event),
+		notify:             make(chan struct{}, 1),
 	}
 }
 
@@ -156,6 +179,22 @@ func (c *Client) SyncControlEvents(ctx context.Context, cursor int64, limit int)
 	return c.httpClient.SyncControlEvents(ctx, token, cursor, limit)
 }
 
+// GetConversationMaxSeqs 拉取服务端最新会话 maxSeq 快照，用于事件溢出后的末尾消息收敛。
+func (c *Client) GetConversationMaxSeqs(ctx context.Context) ([]types.ReadSnapshot, error) {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return nil, fmt.Errorf("sdk client not initialized")
+	}
+	snapshots, err := c.httpClient.GetConversationMaxSeqs(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if c.sync != nil {
+		c.sync.UpdateServerMaxSeqs(snapshots)
+	}
+	return snapshots, nil
+}
+
 // DeleteConversation 删除当前用户维度的会话元数据；历史消息仍保留在服务端。
 func (c *Client) DeleteConversation(ctx context.Context, conversationID string) error {
 	token := c.accessTokenSnapshot()
@@ -247,6 +286,7 @@ func (c *Client) Close() error {
 		close(stop)
 	}
 	c.clearSession()
+	c.stopEventPump()
 	if c.tcpClient != nil {
 		return c.tcpClient.Close()
 	}
@@ -441,6 +481,8 @@ func (c *Client) handleTransportEvent(event tcpim.Event) {
 		}})
 	case tcpim.EventDisconnect:
 		c.emit(types.Event{Kind: types.EventKindDisconnected})
+	case tcpim.EventOverflow:
+		c.emit(types.Event{Kind: types.EventKindOverflow, DroppedCount: event.DroppedCount})
 	case tcpim.EventError:
 		c.emit(types.Event{Kind: types.EventKindError, Err: event.Err})
 	case tcpim.EventMessage:
@@ -476,10 +518,172 @@ func (c *Client) clearSession() {
 	}
 }
 
+// emit 通过有界可靠队列 + 粘性生命周期/溢出标记 + typing 合并投递事件，防止慢消费静默丢弃可靠事件。
 func (c *Client) emit(event types.Event) {
-	select {
-	case c.events <- event:
+	c.qmu.Lock()
+	if !c.hasBacklogLocked() {
+		select {
+		case c.events <- event:
+			c.qmu.Unlock()
+			return
+		default:
+		}
+	}
+
+	switch event.Kind {
+	case types.EventKindTypingUpdated:
+		c.enqueueTypingLocked(event)
+	case types.EventKindForcedLogout:
+		ev := event
+		c.pendingForceLogout = &ev
+	case types.EventKindDisconnected:
+		c.pendingDisconnect = true
+	case types.EventKindOverflow:
+		dropped := event.DroppedCount
+		if dropped <= 0 {
+			dropped = 1
+		}
+		c.overflowPending = true
+		c.overflowDropped += dropped
 	default:
+		limit := c.maxReliablePending
+		if limit <= 0 {
+			limit = defaultClientMaxReliablePending
+		}
+		if len(c.reliable) < limit {
+			c.reliable = append(c.reliable, event)
+		} else {
+			c.overflowPending = true
+			c.overflowDropped++
+		}
+	}
+	c.ensurePumpLocked()
+	c.qmu.Unlock()
+
+	select {
+	case c.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Client) enqueueTypingLocked(event types.Event) {
+	if c.typing == nil {
+		c.typing = make(map[string]types.Event)
+	}
+	key := event.ConversationID
+	if key == "" && event.Typing != nil {
+		key = event.Typing.ConversationID
+	}
+	if _, exists := c.typing[key]; !exists {
+		if len(c.typingOrder) >= defaultClientMaxTypingPending {
+			oldest := c.typingOrder[0]
+			c.typingOrder = c.typingOrder[1:]
+			delete(c.typing, oldest)
+		}
+		c.typingOrder = append(c.typingOrder, key)
+	}
+	c.typing[key] = event
+}
+
+func (c *Client) hasBacklogLocked() bool {
+	return c.pendingForceLogout != nil ||
+		len(c.reliable) > 0 ||
+		c.overflowPending ||
+		c.pendingDisconnect ||
+		len(c.typingOrder) > 0
+}
+
+func (c *Client) popNextEventLocked() (types.Event, bool) {
+	if c.pendingForceLogout != nil {
+		ev := *c.pendingForceLogout
+		c.pendingForceLogout = nil
+		return ev, true
+	}
+	if len(c.reliable) > 0 {
+		ev := c.reliable[0]
+		copy(c.reliable, c.reliable[1:])
+		c.reliable[len(c.reliable)-1] = types.Event{}
+		c.reliable = c.reliable[:len(c.reliable)-1]
+		return ev, true
+	}
+	if c.overflowPending {
+		dropped := c.overflowDropped
+		c.overflowPending = false
+		c.overflowDropped = 0
+		return types.Event{Kind: types.EventKindOverflow, DroppedCount: dropped}, true
+	}
+	if c.pendingDisconnect {
+		c.pendingDisconnect = false
+		return types.Event{Kind: types.EventKindDisconnected}, true
+	}
+	if len(c.typingOrder) > 0 {
+		key := c.typingOrder[0]
+		c.typingOrder = c.typingOrder[1:]
+		ev := c.typing[key]
+		delete(c.typing, key)
+		return ev, true
+	}
+	return types.Event{}, false
+}
+
+func (c *Client) ensurePumpLocked() {
+	if c.pumpRunning {
+		return
+	}
+	if c.notify == nil {
+		c.notify = make(chan struct{}, 1)
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	c.pumpRunning = true
+	c.pumpStop = stop
+	c.pumpDone = done
+	go c.eventPump(stop, done)
+}
+
+func (c *Client) eventPump(stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	for {
+		c.qmu.Lock()
+		ev, ok := c.popNextEventLocked()
+		c.qmu.Unlock()
+		if !ok {
+			select {
+			case <-stop:
+				return
+			case <-c.notify:
+				continue
+			}
+		}
+		select {
+		case c.events <- ev:
+		case <-stop:
+			return
+		}
+	}
+}
+
+func (c *Client) stopEventPump() {
+	c.qmu.Lock()
+	running := c.pumpRunning
+	stop := c.pumpStop
+	done := c.pumpDone
+	c.pumpRunning = false
+	c.pumpStop = nil
+	c.pumpDone = nil
+	c.reliable = nil
+	if c.typing != nil {
+		clear(c.typing)
+	}
+	c.typingOrder = nil
+	c.pendingForceLogout = nil
+	c.pendingDisconnect = false
+	c.overflowPending = false
+	c.overflowDropped = 0
+	c.qmu.Unlock()
+	if running && stop != nil {
+		close(stop)
+		<-done
 	}
 }
 

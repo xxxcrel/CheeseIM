@@ -13,16 +13,61 @@ import (
 	gproto "google.golang.org/protobuf/proto"
 )
 
+const (
+	defaultEventsBufferSize   = 16
+	defaultMaxReliablePending = 256
+	defaultMaxTypingPending   = 64
+)
+
+var (
+	// ErrConnectSuperseded 表示连接建连期间已被更新的 Connect 或 Close 取代。
+	ErrConnectSuperseded = errors.New("tcpim: connect superseded by newer connection or close")
+)
+
 type DialFunc func(context.Context, string, string) (net.Conn, error)
+
+// connSession 隔离单代 TCP 连接的 socket、写互斥锁与退出信号，防止旧连接退出污染新连接。
+type connSession struct {
+	gen       uint64
+	conn      net.Conn
+	done      chan struct{}
+	writeMu   sync.Mutex
+	closeOnce sync.Once
+}
+
+func (s *connSession) close() {
+	if s == nil {
+		return
+	}
+	s.closeOnce.Do(func() {
+		close(s.done)
+		_ = s.conn.Close()
+	})
+}
 
 type Client struct {
 	dial      DialFunc
 	heartbeat time.Duration
 
-	mu     sync.Mutex
-	conn   net.Conn
-	events chan Event
-	done   chan struct{}
+	mu      sync.Mutex
+	gen     uint64
+	current *connSession
+
+	events             chan Event
+	maxReliablePending int
+
+	qmu                sync.Mutex
+	reliable           []Event
+	typing             map[string]Event
+	typingOrder        []string
+	pendingForceLogout *Event
+	pendingDisconnect  bool
+	overflowPending    bool
+	overflowDropped    int
+	notify             chan struct{}
+	pumpRunning        bool
+	pumpStop           chan struct{}
+	pumpDone           chan struct{}
 }
 
 type EventKind string
@@ -38,21 +83,23 @@ const (
 	EventRoster      EventKind = "roster"
 	EventForceLogout EventKind = "force_logout"
 	EventDisconnect  EventKind = "disconnect"
+	EventOverflow    EventKind = "overflow"
 	EventError       EventKind = "error"
 )
 
 type Event struct {
-	Kind        EventKind
-	RequestID   string
-	UserID      string
-	Ack         *pb.ProtoChatSendAck
-	Message     *pb.ProtoMessage
-	Delivery    *pb.ProtoChatDeliveryNotify
-	Read        *pb.ProtoChatReadNotify
-	Revoke      *pb.ProtoChatRevokeNotify
-	Typing      *pb.ProtoChatTypingNotify
-	ForceLogout *pb.ProtoForceLogoutNotify
-	Err         error
+	Kind         EventKind
+	RequestID    string
+	UserID       string
+	Ack          *pb.ProtoChatSendAck
+	Message      *pb.ProtoMessage
+	Delivery     *pb.ProtoChatDeliveryNotify
+	Read         *pb.ProtoChatReadNotify
+	Revoke       *pb.ProtoChatRevokeNotify
+	Typing       *pb.ProtoChatTypingNotify
+	ForceLogout  *pb.ProtoForceLogoutNotify
+	DroppedCount int
+	Err          error
 }
 
 func NewClient(dial DialFunc, heartbeat time.Duration) *Client {
@@ -63,9 +110,12 @@ func NewClient(dial DialFunc, heartbeat time.Duration) *Client {
 		heartbeat = 30 * time.Second
 	}
 	return &Client{
-		dial:      dial,
-		heartbeat: heartbeat,
-		events:    make(chan Event, 16),
+		dial:               dial,
+		heartbeat:          heartbeat,
+		events:             make(chan Event, defaultEventsBufferSize),
+		maxReliablePending: defaultMaxReliablePending,
+		typing:             make(map[string]Event),
+		notify:             make(chan struct{}, 1),
 	}
 }
 
@@ -74,6 +124,11 @@ func (c *Client) Events() <-chan Event {
 }
 
 func (c *Client) Connect(ctx context.Context, address, ticket string) (string, error) {
+	c.mu.Lock()
+	c.gen++
+	attemptGen := c.gen
+	c.mu.Unlock()
+
 	conn, err := c.dial(ctx, "tcp", address)
 	if err != nil {
 		return "", err
@@ -100,14 +155,29 @@ func (c *Client) Connect(ctx context.Context, address, ticket string) (string, e
 		return "", err
 	}
 
+	sess := &connSession{
+		gen:  attemptGen,
+		conn: conn,
+		done: make(chan struct{}),
+	}
+
 	c.mu.Lock()
-	c.conn = conn
-	c.done = make(chan struct{})
+	if c.gen != attemptGen {
+		c.mu.Unlock()
+		sess.close()
+		return "", ErrConnectSuperseded
+	}
+	prev := c.current
+	c.current = sess
 	c.mu.Unlock()
 
-	go c.readLoop(conn)
-	go c.heartbeatLoop(conn)
-	c.emit(Event{Kind: EventAuthSuccess, RequestID: "auth", UserID: authMessage.GetUserId()})
+	if prev != nil {
+		prev.close()
+	}
+
+	go c.readLoopSession(sess)
+	go c.heartbeatLoopSession(sess)
+	c.emitForSession(sess, Event{Kind: EventAuthSuccess, RequestID: "auth", UserID: authMessage.GetUserId()})
 	return authMessage.GetUserId(), nil
 }
 
@@ -152,153 +222,346 @@ func (c *Client) sendProto(commandType byte, requestID string, message gproto.Me
 		return err
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.conn == nil {
+	sess := c.current
+	c.mu.Unlock()
+	if sess == nil {
 		return errors.New("tcpim: not connected")
 	}
-	_, err = c.conn.Write(frame)
+	sess.writeMu.Lock()
+	defer sess.writeMu.Unlock()
+	_, err = sess.conn.Write(frame)
 	return err
 }
 
+// Close 主动关闭当前连接并终止后台事件派发协程；调用方未消费 Events 时也不会死锁。
 func (c *Client) Close() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.done != nil {
-		close(c.done)
-		c.done = nil
+	c.gen++
+	sess := c.current
+	c.current = nil
+	c.mu.Unlock()
+
+	if sess != nil {
+		sess.close()
 	}
-	if c.conn == nil {
-		return nil
-	}
-	err := c.conn.Close()
-	c.conn = nil
-	return err
+	c.stopEventPump()
+	return nil
 }
 
-func (c *Client) heartbeatLoop(conn net.Conn) {
+func (c *Client) isCurrent(sess *connSession) bool {
+	if sess == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.current == sess
+}
+
+func (c *Client) heartbeatLoopSession(sess *connSession) {
 	ticker := time.NewTicker(c.heartbeat)
 	defer ticker.Stop()
 	for {
-		c.mu.Lock()
-		done := c.done
-		c.mu.Unlock()
 		select {
 		case <-ticker.C:
 			frame, err := EncodeFrame(TCPHeartbeatReq, "heartbeat", time.Now().UnixMilli(), nil)
 			if err != nil {
-				c.emit(Event{Kind: EventError, Err: err})
+				c.emitForSession(sess, Event{Kind: EventError, Err: err})
 				return
 			}
-			if _, err := conn.Write(frame); err != nil {
+			sess.writeMu.Lock()
+			_, err = sess.conn.Write(frame)
+			sess.writeMu.Unlock()
+			if err != nil {
 				return
 			}
-		case <-done:
+		case <-sess.done:
 			return
 		}
 	}
 }
 
+// readLoop 保留供包内测试直调单连接读循环使用。
 func (c *Client) readLoop(conn net.Conn) {
+	c.mu.Lock()
+	c.gen++
+	sess := &connSession{
+		gen:  c.gen,
+		conn: conn,
+		done: make(chan struct{}),
+	}
+	prev := c.current
+	c.current = sess
+	c.mu.Unlock()
+	if prev != nil {
+		prev.close()
+	}
+	c.readLoopSession(sess)
+}
+
+func (c *Client) readLoopSession(sess *connSession) {
 	defer func() {
-		_ = conn.Close()
+		sess.close()
 		c.mu.Lock()
-		if c.conn == conn {
-			c.conn = nil
-		}
-		if c.done != nil {
-			close(c.done)
-			c.done = nil
+		wasCurrent := c.current == sess
+		if wasCurrent {
+			c.current = nil
 		}
 		c.mu.Unlock()
-		c.emit(Event{Kind: EventDisconnect})
+		if wasCurrent {
+			c.emit(Event{Kind: EventDisconnect})
+		}
 	}()
 
 	for {
-		frame, err := readFrame(conn)
+		frame, err := readFrame(sess.conn)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
-				c.emit(Event{Kind: EventError, Err: err})
+				c.emitForSession(sess, Event{Kind: EventError, Err: err})
 			}
 			return
 		}
-		c.handleFrame(frame)
+		c.handleFrameForSession(sess, frame)
 	}
 }
 
-func (c *Client) handleFrame(frame Frame) {
+func (c *Client) handleFrameForSession(sess *connSession, frame Frame) {
+	if !c.isCurrent(sess) {
+		return
+	}
 	switch frame.CommandType {
 	case TCPAuthSuccess:
 		var message pb.ProtoAuthResponse
 		if err := gproto.Unmarshal(frame.Payload, &message); err != nil {
-			c.emit(Event{Kind: EventError, Err: err})
+			c.emitForSession(sess, Event{Kind: EventError, Err: err})
 			return
 		}
-		c.emit(Event{Kind: EventAuthSuccess, RequestID: frame.RequestID, UserID: message.GetUserId()})
+		c.emitForSession(sess, Event{Kind: EventAuthSuccess, RequestID: frame.RequestID, UserID: message.GetUserId()})
 	case CommandChatSendAck:
 		var ack pb.ProtoChatSendAck
 		if err := gproto.Unmarshal(frame.Payload, &ack); err != nil {
-			c.emit(Event{Kind: EventError, Err: err})
+			c.emitForSession(sess, Event{Kind: EventError, Err: err})
 			return
 		}
-		c.emit(Event{Kind: EventAck, RequestID: frame.RequestID, Ack: &ack})
+		c.emitForSession(sess, Event{Kind: EventAck, RequestID: frame.RequestID, Ack: &ack})
 	case CommandChatRecv:
 		var message pb.ProtoMessage
 		if err := gproto.Unmarshal(frame.Payload, &message); err != nil {
-			c.emit(Event{Kind: EventError, Err: err})
+			c.emitForSession(sess, Event{Kind: EventError, Err: err})
 			return
 		}
-		c.emit(Event{Kind: EventMessage, RequestID: frame.RequestID, Message: &message})
+		c.emitForSession(sess, Event{Kind: EventMessage, RequestID: frame.RequestID, Message: &message})
 	case TCPFriendApplicationNotify, TCPFriendApplicationProcessed, TCPFriendInfoChangeNotify:
 		var message pb.ProtoMessage
 		if err := gproto.Unmarshal(frame.Payload, &message); err != nil {
-			c.emit(Event{Kind: EventError, Err: err})
+			c.emitForSession(sess, Event{Kind: EventError, Err: err})
 			return
 		}
-		c.emit(Event{Kind: EventRoster, RequestID: frame.RequestID, Message: &message})
+		c.emitForSession(sess, Event{Kind: EventRoster, RequestID: frame.RequestID, Message: &message})
 	case CommandChatDeliveryNotify:
 		var notify pb.ProtoChatDeliveryNotify
 		if err := gproto.Unmarshal(frame.Payload, &notify); err != nil {
-			c.emit(Event{Kind: EventError, Err: err})
+			c.emitForSession(sess, Event{Kind: EventError, Err: err})
 			return
 		}
-		c.emit(Event{Kind: EventDelivery, RequestID: frame.RequestID, Delivery: &notify})
+		c.emitForSession(sess, Event{Kind: EventDelivery, RequestID: frame.RequestID, Delivery: &notify})
 	case CommandChatReadNotify:
 		var notify pb.ProtoChatReadNotify
 		if err := gproto.Unmarshal(frame.Payload, &notify); err != nil {
-			c.emit(Event{Kind: EventError, Err: err})
+			c.emitForSession(sess, Event{Kind: EventError, Err: err})
 			return
 		}
-		c.emit(Event{Kind: EventRead, RequestID: frame.RequestID, Read: &notify})
+		c.emitForSession(sess, Event{Kind: EventRead, RequestID: frame.RequestID, Read: &notify})
 	case CommandChatRevokeNotify:
 		var notify pb.ProtoChatRevokeNotify
 		if err := gproto.Unmarshal(frame.Payload, &notify); err != nil {
-			c.emit(Event{Kind: EventError, Err: err})
+			c.emitForSession(sess, Event{Kind: EventError, Err: err})
 			return
 		}
-		c.emit(Event{Kind: EventRevoke, RequestID: frame.RequestID, Revoke: &notify})
+		c.emitForSession(sess, Event{Kind: EventRevoke, RequestID: frame.RequestID, Revoke: &notify})
 	case CommandChatTypingNotify:
 		var notify pb.ProtoChatTypingNotify
 		if err := gproto.Unmarshal(frame.Payload, &notify); err != nil {
-			c.emit(Event{Kind: EventError, Err: err})
+			c.emitForSession(sess, Event{Kind: EventError, Err: err})
 			return
 		}
-		c.emit(Event{Kind: EventTyping, RequestID: frame.RequestID, Typing: &notify})
+		c.emitForSession(sess, Event{Kind: EventTyping, RequestID: frame.RequestID, Typing: &notify})
 	case CommandForceLogout:
 		var notify pb.ProtoForceLogoutNotify
 		if err := gproto.Unmarshal(frame.Payload, &notify); err != nil {
-			c.emit(Event{Kind: EventError, Err: err})
+			c.emitForSession(sess, Event{Kind: EventError, Err: err})
 			return
 		}
-		c.emit(Event{Kind: EventForceLogout, RequestID: frame.RequestID, ForceLogout: &notify})
+		c.emitForSession(sess, Event{Kind: EventForceLogout, RequestID: frame.RequestID, ForceLogout: &notify})
 	case CommandError:
-		c.emit(Event{Kind: EventError, RequestID: frame.RequestID, Err: errors.New(string(frame.Payload))})
+		c.emitForSession(sess, Event{Kind: EventError, RequestID: frame.RequestID, Err: errors.New(string(frame.Payload))})
 	}
 }
 
+func (c *Client) emitForSession(sess *connSession, event Event) {
+	if !c.isCurrent(sess) {
+		return
+	}
+	c.emit(event)
+}
+
+// emit 通过有界可靠队列 + 粘性生命周期/溢出标记 + typing 合并投递事件，永不静默丢弃可靠事件或阻塞调用方。
 func (c *Client) emit(event Event) {
-	select {
-	case c.events <- event:
+	c.qmu.Lock()
+	if !c.hasBacklogLocked() {
+		select {
+		case c.events <- event:
+			c.qmu.Unlock()
+			return
+		default:
+		}
+	}
+
+	switch event.Kind {
+	case EventTyping:
+		c.enqueueTypingLocked(event)
+	case EventForceLogout:
+		ev := event
+		c.pendingForceLogout = &ev
+	case EventDisconnect:
+		c.pendingDisconnect = true
+	case EventOverflow:
+		dropped := event.DroppedCount
+		if dropped <= 0 {
+			dropped = 1
+		}
+		c.overflowPending = true
+		c.overflowDropped += dropped
 	default:
+		limit := c.maxReliablePending
+		if limit <= 0 {
+			limit = defaultMaxReliablePending
+		}
+		if len(c.reliable) < limit {
+			c.reliable = append(c.reliable, event)
+		} else {
+			c.overflowPending = true
+			c.overflowDropped++
+		}
+	}
+	c.ensurePumpLocked()
+	c.qmu.Unlock()
+
+	select {
+	case c.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Client) enqueueTypingLocked(event Event) {
+	key := ""
+	if event.Typing != nil {
+		key = event.Typing.GetConversationId()
+	}
+	if _, exists := c.typing[key]; !exists {
+		if len(c.typingOrder) >= defaultMaxTypingPending {
+			oldest := c.typingOrder[0]
+			c.typingOrder = c.typingOrder[1:]
+			delete(c.typing, oldest)
+		}
+		c.typingOrder = append(c.typingOrder, key)
+	}
+	c.typing[key] = event
+}
+
+func (c *Client) hasBacklogLocked() bool {
+	return c.pendingForceLogout != nil ||
+		len(c.reliable) > 0 ||
+		c.overflowPending ||
+		c.pendingDisconnect ||
+		len(c.typingOrder) > 0
+}
+
+func (c *Client) popNextEventLocked() (Event, bool) {
+	if c.pendingForceLogout != nil {
+		ev := *c.pendingForceLogout
+		c.pendingForceLogout = nil
+		return ev, true
+	}
+	if len(c.reliable) > 0 {
+		ev := c.reliable[0]
+		copy(c.reliable, c.reliable[1:])
+		c.reliable[len(c.reliable)-1] = Event{}
+		c.reliable = c.reliable[:len(c.reliable)-1]
+		return ev, true
+	}
+	if c.overflowPending {
+		dropped := c.overflowDropped
+		c.overflowPending = false
+		c.overflowDropped = 0
+		return Event{Kind: EventOverflow, DroppedCount: dropped}, true
+	}
+	if c.pendingDisconnect {
+		c.pendingDisconnect = false
+		return Event{Kind: EventDisconnect}, true
+	}
+	if len(c.typingOrder) > 0 {
+		key := c.typingOrder[0]
+		c.typingOrder = c.typingOrder[1:]
+		ev := c.typing[key]
+		delete(c.typing, key)
+		return ev, true
+	}
+	return Event{}, false
+}
+
+func (c *Client) ensurePumpLocked() {
+	if c.pumpRunning {
+		return
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	c.pumpRunning = true
+	c.pumpStop = stop
+	c.pumpDone = done
+	go c.eventPump(stop, done)
+}
+
+func (c *Client) eventPump(stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	for {
+		c.qmu.Lock()
+		ev, ok := c.popNextEventLocked()
+		c.qmu.Unlock()
+		if !ok {
+			select {
+			case <-stop:
+				return
+			case <-c.notify:
+				continue
+			}
+		}
+		select {
+		case c.events <- ev:
+		case <-stop:
+			return
+		}
+	}
+}
+
+func (c *Client) stopEventPump() {
+	c.qmu.Lock()
+	running := c.pumpRunning
+	stop := c.pumpStop
+	done := c.pumpDone
+	c.pumpRunning = false
+	c.pumpStop = nil
+	c.pumpDone = nil
+	c.reliable = nil
+	clear(c.typing)
+	c.typingOrder = nil
+	c.pendingForceLogout = nil
+	c.pendingDisconnect = false
+	c.overflowPending = false
+	c.overflowDropped = 0
+	c.qmu.Unlock()
+	if running && stop != nil {
+		close(stop)
+		<-done
 	}
 }
 
@@ -320,21 +583,17 @@ func (c *Client) awaitAuth(ctx context.Context, conn net.Conn) (*pb.ProtoAuthRes
 	for {
 		frame, err := readFrame(conn)
 		if err != nil {
-			return nil, fmt.Errorf("read auth frame: %w", err)
+			return nil, err
 		}
 		switch frame.CommandType {
-		case TCPConnectSuccess:
-			continue
 		case TCPAuthSuccess:
-			var message pb.ProtoAuthResponse
-			if err := gproto.Unmarshal(frame.Payload, &message); err != nil {
-				return nil, err
+			var response pb.ProtoAuthResponse
+			if err := gproto.Unmarshal(frame.Payload, &response); err != nil {
+				return nil, fmt.Errorf("unmarshal auth response: %w", err)
 			}
-			return &message, nil
+			return &response, nil
 		case CommandError:
-			return nil, errors.New(string(frame.Payload))
-		default:
-			return nil, fmt.Errorf("unexpected auth frame type: %d", frame.CommandType)
+			return nil, fmt.Errorf("tcpim auth failed: %s", string(frame.Payload))
 		}
 	}
 }

@@ -82,6 +82,29 @@ func (s *Service) UpdateSyncedMaxSeq(conversationID string, seq int64) {
 	}
 }
 
+// SetServerMaxSeq 单调推进会话服务端已知最大序列号。
+func (s *Service) SetServerMaxSeq(conversationID string, seq int64) {
+	if conversationID == "" || seq <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if seq > s.serverMaxSeqs[conversationID] {
+		s.serverMaxSeqs[conversationID] = seq
+	}
+}
+
+// UpdateServerMaxSeqs 用服务端最新快照单调更新各会话 maxSeq。
+func (s *Service) UpdateServerMaxSeqs(snapshots []types.ReadSnapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, snap := range snapshots {
+		if snap.ConversationID != "" && snap.MaxSeq > s.serverMaxSeqs[snap.ConversationID] {
+			s.serverMaxSeqs[snap.ConversationID] = snap.MaxSeq
+		}
+	}
+}
+
 // GetConversationCursor 获取会话元数据同步游标。
 func (s *Service) GetConversationCursor() types.ConversationSyncCursor {
 	s.mu.RLock()

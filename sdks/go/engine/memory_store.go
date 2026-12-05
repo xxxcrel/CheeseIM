@@ -5,14 +5,22 @@ import (
 	"sort"
 	"sync"
 
+	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
+
+type controlWatermark struct {
+	peerDeliveredSeq int64
+	peerReadSeq      int64
+}
 
 // MemoryStore 提供线程安全的纯内存 Store 实现，用于单元测试与无落盘运行模式。
 type MemoryStore struct {
 	mu                  sync.RWMutex
 	conversations       map[string]ConversationRecord
 	messages            map[string][]MessageRecord
+	coveredRanges       map[string][]imsync.SeqInterval
+	controlWatermarks   map[string]controlWatermark
 	pendingDeliveryAcks map[string]PendingDeliveryAck
 	tombstones          map[string]RevokeTombstone
 	conversationCursor  sdktypes.ConversationSyncCursor
@@ -24,6 +32,8 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		conversations:       make(map[string]ConversationRecord),
 		messages:            make(map[string][]MessageRecord),
+		coveredRanges:       make(map[string][]imsync.SeqInterval),
+		controlWatermarks:   make(map[string]controlWatermark),
 		pendingDeliveryAcks: make(map[string]PendingDeliveryAck),
 		tombstones:          make(map[string]RevokeTombstone),
 	}
@@ -31,11 +41,39 @@ func NewMemoryStore() *MemoryStore {
 
 func (s *MemoryStore) Close() error { return nil }
 
+func (s *MemoryStore) GetCoveredRanges(conversationID string) ([]imsync.SeqInterval, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	src := s.coveredRanges[conversationID]
+	if len(src) == 0 {
+		return nil, nil
+	}
+	out := make([]imsync.SeqInterval, len(src))
+	copy(out, src)
+	return out, nil
+}
+
+func (s *MemoryStore) SaveCoveredRanges(conversationID string, ranges []imsync.SeqInterval) error {
+	if conversationID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	norm := imsync.NormalizeIntervals(ranges)
+	s.coveredRanges[conversationID] = norm
+	if conv, ok := s.conversations[conversationID]; ok {
+		conv.CoveredRanges = append([]imsync.SeqInterval(nil), norm...)
+		s.conversations[conversationID] = conv
+	}
+	return nil
+}
+
 func (s *MemoryStore) ListConversations() ([]ConversationRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]ConversationRecord, 0, len(s.conversations))
 	for _, conv := range s.conversations {
+		s.hydrateConversationLocked(&conv)
 		result = append(result, conv)
 	}
 	sortConversations(result)
@@ -46,7 +84,27 @@ func (s *MemoryStore) GetConversation(conversationID string) (ConversationRecord
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	conv, ok := s.conversations[conversationID]
+	if ok {
+		s.hydrateConversationLocked(&conv)
+	}
 	return conv, ok, nil
+}
+
+func (s *MemoryStore) hydrateConversationLocked(conv *ConversationRecord) {
+	if conv == nil {
+		return
+	}
+	if wm, ok := s.controlWatermarks[conv.ConversationID]; ok {
+		if wm.peerDeliveredSeq > conv.PeerDeliveredSeq {
+			conv.PeerDeliveredSeq = wm.peerDeliveredSeq
+		}
+		if wm.peerReadSeq > conv.PeerReadSeq {
+			conv.PeerReadSeq = wm.peerReadSeq
+		}
+	}
+	if ranges := s.coveredRanges[conv.ConversationID]; len(ranges) > 0 {
+		conv.CoveredRanges = append([]imsync.SeqInterval(nil), ranges...)
+	}
 }
 
 func (s *MemoryStore) UpsertConversations(items []ConversationRecord) error {
@@ -76,6 +134,24 @@ func (s *MemoryStore) UpsertConversations(items []ConversationRecord) error {
 				item.LastMessageTime = existing.LastMessageTime
 			}
 		}
+		wm := s.controlWatermarks[item.ConversationID]
+		if item.PeerDeliveredSeq > wm.peerDeliveredSeq {
+			wm.peerDeliveredSeq = item.PeerDeliveredSeq
+		} else {
+			item.PeerDeliveredSeq = wm.peerDeliveredSeq
+		}
+		if item.PeerReadSeq > wm.peerReadSeq {
+			wm.peerReadSeq = item.PeerReadSeq
+		} else {
+			item.PeerReadSeq = wm.peerReadSeq
+		}
+		s.controlWatermarks[item.ConversationID] = wm
+		if len(item.CoveredRanges) > 0 {
+			s.coveredRanges[item.ConversationID] = imsync.NormalizeIntervals(
+				append(append([]imsync.SeqInterval(nil), s.coveredRanges[item.ConversationID]...), item.CoveredRanges...),
+			)
+		}
+		item.CoveredRanges = append([]imsync.SeqInterval(nil), s.coveredRanges[item.ConversationID]...)
 		s.conversations[item.ConversationID] = item
 	}
 	return nil
@@ -86,6 +162,7 @@ func (s *MemoryStore) DeleteConversation(conversationID string) error {
 	defer s.mu.Unlock()
 	delete(s.conversations, conversationID)
 	delete(s.messages, conversationID)
+	delete(s.coveredRanges, conversationID)
 	for opID, ack := range s.pendingDeliveryAcks {
 		if ack.ConversationID == conversationID {
 			delete(s.pendingDeliveryAcks, opID)
@@ -329,9 +406,12 @@ func (s *MemoryStore) updatePeerDeliveredLocked(conversationID string, delivered
 	if conversationID == "" || deliveredSeq <= 0 {
 		return
 	}
-	conv := s.conversations[conversationID]
-	if deliveredSeq > conv.PeerDeliveredSeq {
-		conv.ConversationID = conversationID
+	wm := s.controlWatermarks[conversationID]
+	if deliveredSeq > wm.peerDeliveredSeq {
+		wm.peerDeliveredSeq = deliveredSeq
+		s.controlWatermarks[conversationID] = wm
+	}
+	if conv, ok := s.conversations[conversationID]; ok && deliveredSeq > conv.PeerDeliveredSeq {
 		conv.PeerDeliveredSeq = deliveredSeq
 		s.conversations[conversationID] = conv
 	}
@@ -349,9 +429,12 @@ func (s *MemoryStore) updatePeerReadLocked(conversationID string, readSeq int64)
 	if conversationID == "" || readSeq <= 0 {
 		return
 	}
-	conv := s.conversations[conversationID]
-	if readSeq > conv.PeerReadSeq {
-		conv.ConversationID = conversationID
+	wm := s.controlWatermarks[conversationID]
+	if readSeq > wm.peerReadSeq {
+		wm.peerReadSeq = readSeq
+		s.controlWatermarks[conversationID] = wm
+	}
+	if conv, ok := s.conversations[conversationID]; ok && readSeq > conv.PeerReadSeq {
 		conv.PeerReadSeq = readSeq
 		s.conversations[conversationID] = conv
 	}
@@ -388,10 +471,19 @@ func (s *MemoryStore) applyDecorationsLocked(conversationID string, msg *Message
 		return
 	}
 	conv := s.conversations[conversationID]
+	wm := s.controlWatermarks[conversationID]
+	peerRead := conv.PeerReadSeq
+	if wm.peerReadSeq > peerRead {
+		peerRead = wm.peerReadSeq
+	}
+	peerDelivered := conv.PeerDeliveredSeq
+	if wm.peerDeliveredSeq > peerDelivered {
+		peerDelivered = wm.peerDeliveredSeq
+	}
 	if msg.Self && msg.Sequence > 0 {
-		if conv.PeerReadSeq > 0 && msg.Sequence <= conv.PeerReadSeq {
+		if peerRead > 0 && msg.Sequence <= peerRead {
 			msg.DeliveryState = string(sdktypes.MessageDeliveryRead)
-		} else if conv.PeerDeliveredSeq > 0 && msg.Sequence <= conv.PeerDeliveredSeq &&
+		} else if peerDelivered > 0 && msg.Sequence <= peerDelivered &&
 			msg.DeliveryState != string(sdktypes.MessageDeliveryRead) {
 			msg.DeliveryState = string(sdktypes.MessageDeliveryDelivered)
 		}

@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 
+	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
@@ -52,19 +53,20 @@ type MessageRecord struct {
 
 // ConversationRecord 是客户端本地持久化的会话摘要与高水位快照。
 type ConversationRecord struct {
-	ConversationID     string `json:"conversationId"`
-	Title              string `json:"title"`
-	Subtitle           string `json:"subtitle,omitempty"`
-	Kind               int    `json:"kind"`
-	LastMessagePreview string `json:"lastMessagePreview"`
-	LastMessageTime    int64  `json:"lastMessageTime"`
-	UnreadCount        int    `json:"unreadCount"`
-	SyncedMaxSeq       int64  `json:"syncedMaxSeq"`
-	ServerMaxSeq       int64  `json:"serverMaxSeq"`
-	PeerDeliveredSeq   int64  `json:"peerDeliveredSeq"`
-	PeerReadSeq        int64  `json:"peerReadSeq"`
-	Pinned             bool   `json:"pinned"`
-	NotNotify          bool   `json:"notNotify"`
+	ConversationID     string               `json:"conversationId"`
+	Title              string               `json:"title"`
+	Subtitle           string               `json:"subtitle,omitempty"`
+	Kind               int                  `json:"kind"`
+	LastMessagePreview string               `json:"lastMessagePreview"`
+	LastMessageTime    int64                `json:"lastMessageTime"`
+	UnreadCount        int                  `json:"unreadCount"`
+	SyncedMaxSeq       int64                `json:"syncedMaxSeq"`
+	ServerMaxSeq       int64                `json:"serverMaxSeq"`
+	CoveredRanges      []imsync.SeqInterval `json:"coveredRanges,omitempty"`
+	PeerDeliveredSeq   int64                `json:"peerDeliveredSeq"`
+	PeerReadSeq        int64                `json:"peerReadSeq"`
+	Pinned             bool                 `json:"pinned"`
+	NotNotify          bool                 `json:"notNotify"`
 }
 
 // PendingDeliveryAck 表示消息已落盘、待服务端确认的设备送达高水位。
@@ -120,6 +122,7 @@ const (
 	EventTypingUpdated       EventKind = "typing_updated"
 	EventRosterUpdated       EventKind = "roster_updated"
 	EventForcedLogout        EventKind = "forced_logout"
+	EventResyncRequired      EventKind = "resync_required"
 	EventError               EventKind = "error"
 )
 

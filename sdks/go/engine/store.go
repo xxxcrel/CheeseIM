@@ -1,6 +1,7 @@
 package engine
 
 import (
+	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
@@ -41,6 +42,12 @@ type Store interface {
 		deliveries []sdktypes.DeliveryUpdate,
 		revokes []sdktypes.RevokeUpdate,
 	) error
+}
+
+// CoverageStore 是 Store 的可选扩展，用于独立持久化每个会话的已覆盖 seq 区间。
+type CoverageStore interface {
+	GetCoveredRanges(conversationID string) ([]imsync.SeqInterval, error)
+	SaveCoveredRanges(conversationID string, ranges []imsync.SeqInterval) error
 }
 
 // StoreFactory 按 userID 打开独立的本地持久化命名空间。

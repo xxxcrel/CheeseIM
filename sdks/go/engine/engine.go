@@ -7,7 +7,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
+)
+
+type maxSeqRefresher interface {
+	GetConversationMaxSeqs(ctx context.Context) ([]sdktypes.ReadSnapshot, error)
+}
+
+const (
+	defaultEngineMaxReliablePending = 256
+	defaultEngineMaxTypingPending   = 64
 )
 
 // SDKClient 定义 Engine 依赖的通用 IM SDK 能力边界，由 *client.Client 直接满足。
@@ -82,7 +92,19 @@ type Engine struct {
 	activeConvID      string
 	loopStop          chan struct{}
 
-	events    chan Event
+	events             chan Event
+	maxReliablePending int
+	qmu                sync.Mutex
+	reliable           []Event
+	typingPending      map[string]Event
+	typingOrder        []string
+	pendingForceLogout *Event
+	resyncPending      bool
+	notify             chan struct{}
+	pumpRunning        bool
+	pumpStop           chan struct{}
+	pumpDone           chan struct{}
+
 	opCounter atomic.Uint64
 }
 
@@ -121,6 +143,9 @@ func New(sdk SDKClient, cfg Config) *Engine {
 		typing:               make(map[string]TypingIndicator),
 		lastTypingStartAt:    make(map[string]time.Time),
 		events:               make(chan Event, bufSize),
+		maxReliablePending:   defaultEngineMaxReliablePending,
+		typingPending:        make(map[string]Event),
+		notify:               make(chan struct{}, 1),
 	}
 }
 
@@ -197,6 +222,7 @@ func (e *Engine) Logout() error {
 	e.stopLoops()
 	closeErr := e.sdk.Close()
 	storeErr := e.resetMemorySession(ConnectionLoggedOut)
+	e.stopEventPump()
 	if closeErr != nil {
 		return closeErr
 	}
@@ -258,7 +284,7 @@ func (e *Engine) RefreshRoster(ctx context.Context) (RosterSnapshot, error) {
 	return snapshot, nil
 }
 
-// OpenConversation 打开会话并返回最新一页消息；若本地为空或落后于服务端 maxSeq，先拉取缺口并落盘。
+// OpenConversation 打开会话并返回最新一页消息；按覆盖区间补齐目标窗口内所有缺口并落盘。
 func (e *Engine) OpenConversation(ctx context.Context, conversationID string, limit int) ([]MessageRecord, error) {
 	if conversationID == "" {
 		return nil, fmt.Errorf("%w: conversationID required", ErrInvalidArgument)
@@ -270,23 +296,19 @@ func (e *Engine) OpenConversation(ctx context.Context, conversationID string, li
 	if st == nil {
 		return nil, ErrStoreUnavailable
 	}
-	localMax, err := st.GetMaxMessageSeq(conversationID)
-	if err != nil {
-		return nil, err
-	}
 	serverMax := e.sdk.GetServerMaxSeq(conversationID)
 	if conv, ok, err := st.GetConversation(conversationID); err == nil && ok && conv.ServerMaxSeq > serverMax {
 		serverMax = conv.ServerMaxSeq
 	}
-	if serverMax > 0 && localMax < serverMax {
-		beginSeq := localMax + 1
-		if localMax == 0 && serverMax > int64(limit) {
-			beginSeq = serverMax - int64(limit) + 1
-		}
+	if localMax, err := st.GetMaxMessageSeq(conversationID); err == nil && localMax > serverMax {
+		serverMax = localMax
+	}
+	if serverMax > 0 {
+		beginSeq := serverMax - int64(limit) + 1
 		if beginSeq < 1 {
 			beginSeq = 1
 		}
-		if err := e.pullAndPersistRange(ctx, st, conversationID, beginSeq, serverMax, int64(limit)); err != nil {
+		if _, err := e.catchUpRange(ctx, st, conversationID, beginSeq, serverMax, int64(limit)); err != nil {
 			return nil, err
 		}
 	}
@@ -294,16 +316,17 @@ func (e *Engine) OpenConversation(ctx context.Context, conversationID string, li
 	if err != nil {
 		return nil, err
 	}
-	if len(msgs) > 0 {
-		lastSeq := msgs[len(msgs)-1].Sequence
-		if lastSeq > 0 {
-			e.sdk.UpdateSyncedMaxSeq(conversationID, lastSeq)
+	if covered, supported, err := getCoveredRanges(st, conversationID); err == nil && supported {
+		if contiguous := imsync.ContiguousEndFrom(covered, 1); contiguous > 0 {
+			e.sdk.UpdateSyncedMaxSeq(conversationID, contiguous)
 		}
+	} else if localMax, err := st.GetMaxMessageSeq(conversationID); err == nil && localMax > 0 {
+		e.sdk.UpdateSyncedMaxSeq(conversationID, localMax)
 	}
 	return msgs, nil
 }
 
-// LoadOlderMessages 向上翻页加载 beforeSeq 之前的历史消息；本地不足且存在更早序列时向服务端补拉。
+// LoadOlderMessages 向上翻页加载 beforeSeq 之前的历史消息；按覆盖区间多页补拉缺口并识别合法空洞。
 func (e *Engine) LoadOlderMessages(ctx context.Context, conversationID string, beforeSeq int64, limit int) ([]MessageRecord, error) {
 	if conversationID == "" {
 		return nil, fmt.Errorf("%w: conversationID required", ErrInvalidArgument)
@@ -315,24 +338,17 @@ func (e *Engine) LoadOlderMessages(ctx context.Context, conversationID string, b
 	if st == nil {
 		return nil, ErrStoreUnavailable
 	}
-	localMsgs, err := st.ListMessages(conversationID, beforeSeq, limit)
-	if err != nil {
-		return nil, err
-	}
-	if beforeSeq > 1 && len(localMsgs) < limit {
+	if beforeSeq > 1 {
 		endSeq := beforeSeq - 1
 		beginSeq := endSeq - int64(limit) + 1
 		if beginSeq < 1 {
 			beginSeq = 1
 		}
-		if err := e.pullAndPersistRange(ctx, st, conversationID, beginSeq, endSeq, int64(limit)); err == nil {
-			localMsgs, err = st.ListMessages(conversationID, beforeSeq, limit)
-			if err != nil {
-				return nil, err
-			}
+		if _, err := e.catchUpRange(ctx, st, conversationID, beginSeq, endSeq, int64(limit)); err != nil {
+			return nil, err
 		}
 	}
-	return localMsgs, nil
+	return st.ListMessages(conversationID, beforeSeq, limit)
 }
 
 // SendText 发送文本消息，先以 sending 状态落盘并回推前端，等待服务端 BROKER_ACCEPTED 回执。
@@ -515,6 +531,7 @@ func (e *Engine) finishSessionSetup(ctx context.Context, data sdktypes.Bootstrap
 		e.setState(ConnectionDisconnected)
 		return e.Session(), err
 	}
+	e.seedSyncFromStore(st)
 	if err := e.syncOfflineControlEvents(ctx, st); err != nil {
 		e.setState(ConnectionDisconnected)
 		return e.Session(), err
@@ -526,6 +543,30 @@ func (e *Engine) finishSessionSetup(ctx context.Context, data sdktypes.Bootstrap
 	roster := e.Roster()
 	e.emit(Event{Kind: EventBootstrapCompleted, UserID: userID, Roster: &roster})
 	return e.Session(), nil
+}
+
+func (e *Engine) seedSyncFromStore(st Store) {
+	if st == nil {
+		return
+	}
+	convs, err := st.ListConversations()
+	if err != nil {
+		return
+	}
+	for _, conv := range convs {
+		covered, supported, err := getCoveredRanges(st, conv.ConversationID)
+		if err == nil && supported {
+			if contiguous := imsync.ContiguousEndFrom(covered, 1); contiguous > 0 {
+				e.sdk.UpdateSyncedMaxSeq(conv.ConversationID, contiguous)
+			}
+			continue
+		}
+		if conv.SyncedMaxSeq > 0 {
+			e.sdk.UpdateSyncedMaxSeq(conv.ConversationID, conv.SyncedMaxSeq)
+		} else if localMax, err := st.GetMaxMessageSeq(conv.ConversationID); err == nil && localMax > 0 {
+			e.sdk.UpdateSyncedMaxSeq(conv.ConversationID, localMax)
+		}
+	}
 }
 
 func (e *Engine) ensureUserStore(userID string) error {
@@ -629,6 +670,7 @@ func (e *Engine) syncOfflineControlEvents(ctx context.Context, st Store) error {
 	if err != nil {
 		return err
 	}
+	userID := e.Session().UserID
 	for {
 		page, err := e.sdk.SyncControlEvents(ctx, cursor, e.controlEventPageSize)
 		if err != nil {
@@ -636,15 +678,21 @@ func (e *Engine) syncOfflineControlEvents(ctx context.Context, st Store) error {
 		}
 		var reads []sdktypes.ReadUpdate
 		var deliveries []sdktypes.DeliveryUpdate
+		var selfDeliveries []sdktypes.DeliveryUpdate
 		var revokes []sdktypes.RevokeUpdate
 		for _, ev := range page.Events {
 			switch ev.Type {
 			case sdktypes.ControlEventReadAdvanced:
-				if ev.Read != nil {
+				if ev.Read != nil && (userID == "" || ev.Read.ReaderID != userID) {
 					reads = append(reads, *ev.Read)
 				}
 			case sdktypes.ControlEventDeliveryAdvanced:
-				if ev.Delivery != nil {
+				if ev.Delivery == nil {
+					continue
+				}
+				if userID != "" && ev.Delivery.RecipientID == userID {
+					selfDeliveries = append(selfDeliveries, *ev.Delivery)
+				} else {
 					deliveries = append(deliveries, *ev.Delivery)
 				}
 			case sdktypes.ControlEventMessageRevoked:
@@ -660,6 +708,17 @@ func (e *Engine) syncOfflineControlEvents(ctx context.Context, st Store) error {
 		// 每页先原子应用已读/送达/撤回再推进游标；落盘失败立即终止后续分页。
 		if err := st.ApplyControlEventPage(nextCursor, reads, deliveries, revokes); err != nil {
 			return err
+		}
+		if len(selfDeliveries) > 0 {
+			if pendings, err := st.PendingDeliveryAcks(); err == nil {
+				for _, d := range selfDeliveries {
+					for _, p := range pendings {
+						if p.ConversationID == d.ConversationID && p.DeliveredSeq <= d.DeliveredSeq {
+							_ = st.CompleteDeliveryAck(p.OperationID)
+						}
+					}
+				}
+			}
 		}
 		if !page.HasMore || nextCursor <= cursor {
 			return nil
@@ -713,7 +772,7 @@ func (e *Engine) eventDrainLoop(stop <-chan struct{}) {
 				e.setState(ConnectionDisconnected)
 				return
 			}
-			e.handleSDKEvent(ev)
+			e.handleSDKEvent(ev, stop)
 		}
 	}
 }
@@ -747,7 +806,7 @@ func (e *Engine) sweepExpiredTyping() {
 	}
 }
 
-func (e *Engine) handleSDKEvent(ev sdktypes.Event) {
+func (e *Engine) handleSDKEvent(ev sdktypes.Event, stop <-chan struct{}) {
 	switch ev.Kind {
 	case sdktypes.EventKindRealtime:
 		if ev.Message != nil {
@@ -775,10 +834,12 @@ func (e *Engine) handleSDKEvent(ev sdktypes.Event) {
 		}
 	case sdktypes.EventKindRosterUpdated:
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := ctxWithStop(stop, 10*time.Second)
 			defer cancel()
 			_, _ = e.RefreshRoster(ctx)
 		}()
+	case sdktypes.EventKindOverflow:
+		e.handleEventOverflow(stop)
 	case sdktypes.EventKindForcedLogout:
 		e.handleForcedLogout(ev.ForceLogout)
 	case sdktypes.EventKindDisconnected:
@@ -790,6 +851,107 @@ func (e *Engine) handleSDKEvent(ev sdktypes.Event) {
 	}
 }
 
+func (e *Engine) handleEventOverflow(stop <-chan struct{}) {
+	st := e.Store()
+	if st == nil {
+		return
+	}
+	ctx, cancel := ctxWithStop(stop, 15*time.Second)
+	defer cancel()
+
+	if err := e.syncIncrementalConversations(ctx, st); err != nil {
+		e.emit(Event{Kind: EventError, Err: err})
+	}
+	// 刷新服务端各会话最新 maxSeq，确保无后续 seq 到达的尾消息也能被收敛补拉。
+	if refresher, ok := e.sdk.(maxSeqRefresher); ok {
+		snapshots, err := refresher.GetConversationMaxSeqs(ctx)
+		if err != nil {
+			e.emit(Event{Kind: EventError, Err: err})
+		} else {
+			for _, snap := range snapshots {
+				if snap.ConversationID == "" || snap.MaxSeq <= 0 {
+					continue
+				}
+				conv, exists, _ := st.GetConversation(snap.ConversationID)
+				if !exists {
+					conv = ConversationRecord{
+						ConversationID: snap.ConversationID,
+						Title:          snap.ConversationID,
+					}
+				}
+				if snap.MaxSeq > conv.ServerMaxSeq {
+					conv.ServerMaxSeq = snap.MaxSeq
+					_ = st.UpsertConversations([]ConversationRecord{conv})
+				}
+			}
+		}
+	}
+
+	e.mu.RLock()
+	activeConvID := e.activeConvID
+	e.mu.RUnlock()
+
+	if convs, err := st.ListConversations(); err == nil {
+		for _, conv := range convs {
+			serverMax := e.sdk.GetServerMaxSeq(conv.ConversationID)
+			if conv.ServerMaxSeq > serverMax {
+				serverMax = conv.ServerMaxSeq
+			}
+			if serverMax <= 0 {
+				continue
+			}
+			covered, supported, _ := getCoveredRanges(st, conv.ConversationID)
+			highest := imsync.HighestCoveredEnd(covered)
+			if !supported && highest == 0 {
+				highest, _ = st.GetMaxMessageSeq(conv.ConversationID)
+			}
+			var beginSeq int64
+			if highest > 0 && serverMax > highest {
+				beginSeq = highest + 1
+			} else if highest == 0 {
+				beginSeq = serverMax - 49
+				if beginSeq < 1 {
+					beginSeq = 1
+				}
+			}
+			if conv.ConversationID == activeConvID {
+				winStart := serverMax - 49
+				if winStart < 1 {
+					winStart = 1
+				}
+				if beginSeq == 0 || winStart < beginSeq {
+					beginSeq = winStart
+				}
+			}
+			if beginSeq <= 0 || beginSeq > serverMax {
+				continue
+			}
+			res, err := e.catchUpRange(ctx, st, conv.ConversationID, beginSeq, serverMax, imsync.DefaultCatchUpPageLimit)
+			if err != nil {
+				e.emit(Event{Kind: EventError, ConversationID: conv.ConversationID, Err: err})
+				continue
+			}
+			if len(res.Messages) > 0 {
+				userID := e.Session().UserID
+				recs := make([]MessageRecord, 0, len(res.Messages))
+				for _, m := range res.Messages {
+					recs = append(recs, e.toMessageRecord(conv.ConversationID, m, userID))
+				}
+				latest := recs[len(recs)-1]
+				updatedConv := e.touchConversationPreview(st, conv.ConversationID, latest, false)
+				e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conv.ConversationID, Messages: recs})
+				e.emit(Event{Kind: EventConversationUpdated, ConversationID: conv.ConversationID, Conversation: &updatedConv})
+			}
+		}
+	}
+
+	if err := e.syncOfflineControlEvents(ctx, st); err != nil {
+		e.emit(Event{Kind: EventError, Err: err})
+	}
+	e.replayPendingDeliveryAcks(st)
+	e.emit(Event{Kind: EventResyncRequired})
+}
+
 func (e *Engine) handleRealtimeMessage(conversationID string, msg sdktypes.Message) {
 	st := e.Store()
 	if st == nil || conversationID == "" {
@@ -797,11 +959,15 @@ func (e *Engine) handleRealtimeMessage(conversationID string, msg sdktypes.Messa
 	}
 	userID := e.Session().UserID
 
-	// 检测并补齐 seq 空洞，确保本地历史连续。
-	localMax, _ := st.GetMaxMessageSeq(conversationID)
-	if msg.Sequence > 0 && localMax > 0 && msg.Sequence > localMax+1 {
+	// 基于覆盖区间检测并补齐 [highestCovered+1, msg.Sequence-1] 空洞；未完成补拉不提前标记覆盖。
+	covered, supported, _ := getCoveredRanges(st, conversationID)
+	highestCovered := imsync.HighestCoveredEnd(covered)
+	if !supported && highestCovered == 0 {
+		highestCovered, _ = st.GetMaxMessageSeq(conversationID)
+	}
+	if msg.Sequence > 0 && highestCovered > 0 && msg.Sequence > highestCovered+1 {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = e.pullAndPersistRange(ctx, st, conversationID, localMax+1, msg.Sequence-1, msg.Sequence-localMax)
+		_, _ = e.catchUpRange(ctx, st, conversationID, highestCovered+1, msg.Sequence-1, imsync.DefaultCatchUpPageLimit)
 		cancel()
 	}
 
@@ -820,7 +986,14 @@ func (e *Engine) handleRealtimeMessage(conversationID string, msg sdktypes.Messa
 		return
 	}
 	if saved.Sequence > 0 {
-		e.sdk.UpdateSyncedMaxSeq(conversationID, saved.Sequence)
+		if supported {
+			updatedCovered, _ := recordCoveredSeq(st, conversationID, saved.Sequence)
+			if contiguous := imsync.ContiguousEndFrom(updatedCovered, 1); contiguous > 0 {
+				e.sdk.UpdateSyncedMaxSeq(conversationID, contiguous)
+			}
+		} else {
+			e.sdk.UpdateSyncedMaxSeq(conversationID, saved.Sequence)
+		}
 	}
 	// 只有在消息与待确认高水位原子落盘成功后，才向服务端提交设备送达 ACK。
 	if pendingAck != nil {
@@ -866,7 +1039,10 @@ func (e *Engine) handleDeliveryUpdate(requestID string, update sdktypes.Delivery
 		}
 		return
 	}
-	_ = st.UpdatePeerDelivered(update.ConversationID, update.DeliveredSeq)
+	if err := st.UpdatePeerDelivered(update.ConversationID, update.DeliveredSeq); err != nil {
+		e.emit(Event{Kind: EventError, ConversationID: update.ConversationID, Err: err})
+		return
+	}
 	e.emit(Event{Kind: EventDeliveryUpdated, ConversationID: update.ConversationID, Delivery: &update})
 }
 
@@ -876,7 +1052,10 @@ func (e *Engine) handleReadUpdate(update sdktypes.ReadUpdate) {
 		return
 	}
 	if update.ReaderID != "" && update.ReaderID != e.Session().UserID {
-		_ = st.UpdatePeerRead(update.ConversationID, update.ReadSeq)
+		if err := st.UpdatePeerRead(update.ConversationID, update.ReadSeq); err != nil {
+			e.emit(Event{Kind: EventError, ConversationID: update.ConversationID, Err: err})
+			return
+		}
 	}
 	e.emit(Event{Kind: EventReadUpdated, ConversationID: update.ConversationID, Read: &update})
 }
@@ -959,38 +1138,93 @@ func (e *Engine) resetMemorySession(nextState ConnectionState) error {
 	return closeErr
 }
 
-func (e *Engine) pullAndPersistRange(ctx context.Context, st Store, conversationID string, beginSeq, endSeq, limit int64) error {
-	if beginSeq > endSeq || endSeq <= 0 {
-		return nil
-	}
-	pulled, err := e.sdk.PullMessages(ctx, []sdktypes.SeqRange{
-		{ConversationID: conversationID, BeginSeq: beginSeq, EndSeq: endSeq},
-	}, limit)
-	if err != nil {
-		return err
-	}
-	userID := e.Session().UserID
-	for _, conv := range pulled {
-		if conv.ConversationID != conversationID || len(conv.Messages) == 0 {
-			continue
-		}
-		records := make([]MessageRecord, 0, len(conv.Messages))
-		var maxSeq int64
-		for _, m := range conv.Messages {
-			rec := e.toMessageRecord(conversationID, m, userID)
-			records = append(records, rec)
-			if rec.Sequence > maxSeq {
-				maxSeq = rec.Sequence
-			}
-		}
-		if _, err := st.UpsertMessages(conversationID, records); err != nil {
-			return err
-		}
-		if maxSeq > 0 {
-			e.sdk.UpdateSyncedMaxSeq(conversationID, maxSeq)
-		}
+type engineCatchUpAdapter struct {
+	engine *Engine
+	store  Store
+	userID string
+}
+
+func (a *engineCatchUpAdapter) GetCoveredRanges(conversationID string) ([]imsync.SeqInterval, error) {
+	ranges, _, err := getCoveredRanges(a.store, conversationID)
+	return ranges, err
+}
+
+func (a *engineCatchUpAdapter) SaveCoveredRanges(conversationID string, ranges []imsync.SeqInterval) error {
+	if cs, ok := a.store.(CoverageStore); ok {
+		return cs.SaveCoveredRanges(conversationID, ranges)
 	}
 	return nil
+}
+
+func (a *engineCatchUpAdapter) UpsertPulledMessages(conversationID string, messages []sdktypes.Message) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	records := make([]MessageRecord, 0, len(messages))
+	for _, m := range messages {
+		records = append(records, a.engine.toMessageRecord(conversationID, m, a.userID))
+	}
+	_, err := a.store.UpsertMessages(conversationID, records)
+	return err
+}
+
+func (e *Engine) catchUpRange(ctx context.Context, st Store, conversationID string, beginSeq, endSeq, limit int64) (imsync.CatchUpResult, error) {
+	adapter := &engineCatchUpAdapter{
+		engine: e,
+		store:  st,
+		userID: e.Session().UserID,
+	}
+	res, err := imsync.CatchUpRange(ctx, e.sdk, adapter, conversationID, beginSeq, endSeq, limit)
+	if contiguous := imsync.ContiguousEndFrom(res.CoveredRanges, 1); contiguous > 0 {
+		e.sdk.UpdateSyncedMaxSeq(conversationID, contiguous)
+	}
+	return res, err
+}
+
+func getCoveredRanges(st Store, conversationID string) ([]imsync.SeqInterval, bool, error) {
+	if cs, ok := st.(CoverageStore); ok {
+		ranges, err := cs.GetCoveredRanges(conversationID)
+		return imsync.NormalizeIntervals(ranges), true, err
+	}
+	return nil, false, nil
+}
+
+func recordCoveredSeq(st Store, conversationID string, seq int64) ([]imsync.SeqInterval, error) {
+	if seq <= 0 {
+		return nil, nil
+	}
+	cs, ok := st.(CoverageStore)
+	if !ok {
+		return nil, nil
+	}
+	existing, err := cs.GetCoveredRanges(conversationID)
+	if err != nil {
+		return nil, err
+	}
+	merged := imsync.MergeInterval(existing, seq, seq)
+	if err := cs.SaveCoveredRanges(conversationID, merged); err != nil {
+		return existing, err
+	}
+	return merged, nil
+}
+
+func ctxWithStop(stop <-chan struct{}, timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if stop == nil {
+		return ctx, cancel
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-stop:
+			cancel()
+		case <-done:
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		cancel()
+	}
 }
 
 func (e *Engine) touchConversationPreview(st Store, conversationID string, msg MessageRecord, incrementUnread bool) ConversationRecord {
@@ -1013,7 +1247,12 @@ func (e *Engine) touchConversationPreview(st Store, conversationID string, msg M
 		conv.LastMessagePreview = preview
 		conv.LastMessageTime = msgTime
 	}
-	if msg.Sequence > conv.SyncedMaxSeq {
+	if covered, supported, err := getCoveredRanges(st, conversationID); err == nil && supported {
+		conv.CoveredRanges = covered
+		if contiguous := imsync.ContiguousEndFrom(covered, 1); contiguous > conv.SyncedMaxSeq {
+			conv.SyncedMaxSeq = contiguous
+		}
+	} else if msg.Sequence > conv.SyncedMaxSeq {
 		conv.SyncedMaxSeq = msg.Sequence
 	}
 	if msg.Sequence > conv.ServerMaxSeq {
@@ -1073,9 +1312,138 @@ func (e *Engine) setState(next ConnectionState) {
 }
 
 func (e *Engine) emit(ev Event) {
-	select {
-	case e.events <- ev:
+	e.qmu.Lock()
+	if !e.hasPendingLocked() {
+		select {
+		case e.events <- ev:
+			e.qmu.Unlock()
+			return
+		default:
+		}
+	}
+	switch ev.Kind {
+	case EventTypingUpdated:
+		key := ev.ConversationID
+		if _, exists := e.typingPending[key]; !exists {
+			if len(e.typingOrder) >= defaultEngineMaxTypingPending {
+				oldest := e.typingOrder[0]
+				e.typingOrder = e.typingOrder[1:]
+				delete(e.typingPending, oldest)
+			}
+			e.typingOrder = append(e.typingOrder, key)
+		}
+		e.typingPending[key] = ev
+	case EventForcedLogout:
+		copyEv := ev
+		e.pendingForceLogout = &copyEv
+	case EventResyncRequired:
+		e.resyncPending = true
 	default:
+		if len(e.reliable) >= e.maxReliablePending {
+			e.reliable = e.reliable[1:]
+			e.resyncPending = true
+		}
+		e.reliable = append(e.reliable, ev)
+	}
+	e.ensureEventPumpLocked()
+	e.qmu.Unlock()
+	e.signalPump()
+}
+
+func (e *Engine) hasPendingLocked() bool {
+	return e.pendingForceLogout != nil || len(e.reliable) > 0 || e.resyncPending || len(e.typingOrder) > 0
+}
+
+func (e *Engine) ensureEventPumpLocked() {
+	if e.pumpRunning {
+		return
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	e.pumpRunning = true
+	e.pumpStop = stop
+	e.pumpDone = done
+	go e.eventPumpLoop(stop, done)
+}
+
+func (e *Engine) stopEventPump() {
+	e.qmu.Lock()
+	if !e.pumpRunning {
+		e.reliable = nil
+		e.typingPending = make(map[string]Event)
+		e.typingOrder = nil
+		e.pendingForceLogout = nil
+		e.resyncPending = false
+		e.qmu.Unlock()
+		return
+	}
+	stop := e.pumpStop
+	done := e.pumpDone
+	e.pumpRunning = false
+	e.pumpStop = nil
+	e.pumpDone = nil
+	e.reliable = nil
+	e.typingPending = make(map[string]Event)
+	e.typingOrder = nil
+	e.pendingForceLogout = nil
+	e.resyncPending = false
+	e.qmu.Unlock()
+
+	close(stop)
+	<-done
+}
+
+func (e *Engine) signalPump() {
+	select {
+	case e.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) popNextEventLocked() (Event, bool) {
+	if e.pendingForceLogout != nil {
+		ev := *e.pendingForceLogout
+		e.pendingForceLogout = nil
+		return ev, true
+	}
+	if len(e.reliable) > 0 {
+		ev := e.reliable[0]
+		e.reliable = e.reliable[1:]
+		return ev, true
+	}
+	if e.resyncPending {
+		e.resyncPending = false
+		return Event{Kind: EventResyncRequired}, true
+	}
+	if len(e.typingOrder) > 0 {
+		key := e.typingOrder[0]
+		e.typingOrder = e.typingOrder[1:]
+		ev := e.typingPending[key]
+		delete(e.typingPending, key)
+		return ev, true
+	}
+	return Event{}, false
+}
+
+func (e *Engine) eventPumpLoop(stop <-chan struct{}, done chan struct{}) {
+	defer close(done)
+	for {
+		e.qmu.Lock()
+		ev, ok := e.popNextEventLocked()
+		e.qmu.Unlock()
+		if !ok {
+			select {
+			case <-stop:
+				return
+			case <-e.notify:
+				continue
+			}
+		}
+		select {
+		case <-stop:
+			return
+		case e.events <- ev:
+		}
 	}
 }
 
