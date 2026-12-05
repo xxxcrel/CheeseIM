@@ -1,0 +1,520 @@
+package engine
+
+import (
+	"fmt"
+	"sort"
+	"sync"
+
+	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
+)
+
+// MemoryStore 提供线程安全的纯内存 Store 实现，用于单元测试与无落盘运行模式。
+type MemoryStore struct {
+	mu                  sync.RWMutex
+	conversations       map[string]ConversationRecord
+	messages            map[string][]MessageRecord
+	pendingDeliveryAcks map[string]PendingDeliveryAck
+	tombstones          map[string]RevokeTombstone
+	conversationCursor  sdktypes.ConversationSyncCursor
+	controlCursor       int64
+}
+
+// NewMemoryStore 创建新的内存持久化实现。
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{
+		conversations:       make(map[string]ConversationRecord),
+		messages:            make(map[string][]MessageRecord),
+		pendingDeliveryAcks: make(map[string]PendingDeliveryAck),
+		tombstones:          make(map[string]RevokeTombstone),
+	}
+}
+
+func (s *MemoryStore) Close() error { return nil }
+
+func (s *MemoryStore) ListConversations() ([]ConversationRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := make([]ConversationRecord, 0, len(s.conversations))
+	for _, conv := range s.conversations {
+		result = append(result, conv)
+	}
+	sortConversations(result)
+	return result, nil
+}
+
+func (s *MemoryStore) GetConversation(conversationID string) (ConversationRecord, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	conv, ok := s.conversations[conversationID]
+	return conv, ok, nil
+}
+
+func (s *MemoryStore) UpsertConversations(items []ConversationRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range items {
+		if item.ConversationID == "" {
+			continue
+		}
+		if existing, ok := s.conversations[item.ConversationID]; ok {
+			if item.SyncedMaxSeq < existing.SyncedMaxSeq {
+				item.SyncedMaxSeq = existing.SyncedMaxSeq
+			}
+			if item.ServerMaxSeq < existing.ServerMaxSeq {
+				item.ServerMaxSeq = existing.ServerMaxSeq
+			}
+			if item.PeerDeliveredSeq < existing.PeerDeliveredSeq {
+				item.PeerDeliveredSeq = existing.PeerDeliveredSeq
+			}
+			if item.PeerReadSeq < existing.PeerReadSeq {
+				item.PeerReadSeq = existing.PeerReadSeq
+			}
+			if item.LastMessagePreview == "" {
+				item.LastMessagePreview = existing.LastMessagePreview
+			}
+			if item.LastMessageTime == 0 {
+				item.LastMessageTime = existing.LastMessageTime
+			}
+		}
+		s.conversations[item.ConversationID] = item
+	}
+	return nil
+}
+
+func (s *MemoryStore) DeleteConversation(conversationID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.conversations, conversationID)
+	delete(s.messages, conversationID)
+	for opID, ack := range s.pendingDeliveryAcks {
+		if ack.ConversationID == conversationID {
+			delete(s.pendingDeliveryAcks, opID)
+		}
+	}
+	return nil
+}
+
+func (s *MemoryStore) ListMessages(conversationID string, beforeSeq int64, limit int) ([]MessageRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if limit <= 0 {
+		limit = 50
+	}
+	all := s.messages[conversationID]
+	if len(all) == 0 {
+		return nil, nil
+	}
+	filtered := make([]MessageRecord, 0, len(all))
+	for _, msg := range all {
+		if beforeSeq > 0 && msg.Sequence > 0 && msg.Sequence >= beforeSeq {
+			continue
+		}
+		if beforeSeq > 0 && msg.Sequence == 0 {
+			continue
+		}
+		filtered = append(filtered, msg)
+	}
+	if len(filtered) > limit {
+		filtered = filtered[len(filtered)-limit:]
+	}
+	result := make([]MessageRecord, len(filtered))
+	copy(result, filtered)
+	return result, nil
+}
+
+func (s *MemoryStore) GetMaxMessageSeq(conversationID string) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var maxSeq int64
+	for _, msg := range s.messages[conversationID] {
+		if msg.Sequence > maxSeq {
+			maxSeq = msg.Sequence
+		}
+	}
+	return maxSeq, nil
+}
+
+func (s *MemoryStore) UpsertMessages(conversationID string, msgs []MessageRecord) ([]MessageRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.upsertMessagesLocked(conversationID, msgs), nil
+}
+
+func (s *MemoryStore) SaveIncomingWithDeliveryAck(msg MessageRecord, ack *PendingDeliveryAck) (MessageRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ack != nil {
+		if ack.OperationID == "" || ack.ConversationID == "" || ack.DeliveredSeq <= 0 {
+			return MessageRecord{}, fmt.Errorf("%w: invalid pending delivery ack", ErrInvalidArgument)
+		}
+	}
+	saved := s.upsertMessagesLocked(msg.ConversationID, []MessageRecord{msg})
+	if ack != nil {
+		s.stageDeliveryAckLocked(*ack)
+	}
+	if len(saved) > 0 {
+		return saved[0], nil
+	}
+	return msg, nil
+}
+
+func (s *MemoryStore) PendingDeliveryAcks() ([]PendingDeliveryAck, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := make([]PendingDeliveryAck, 0, len(s.pendingDeliveryAcks))
+	for _, ack := range s.pendingDeliveryAcks {
+		result = append(result, ack)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].ConversationID != result[j].ConversationID {
+			return result[i].ConversationID < result[j].ConversationID
+		}
+		return result[i].DeliveredSeq < result[j].DeliveredSeq
+	})
+	return result, nil
+}
+
+func (s *MemoryStore) CompleteDeliveryAck(operationID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.pendingDeliveryAcks, operationID)
+	return nil
+}
+
+func (s *MemoryStore) ApplySendAck(clientMsgID, serverMsgID string) (MessageRecord, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for convID, items := range s.messages {
+		for i := range items {
+			if items[i].ClientMsgID != clientMsgID {
+				continue
+			}
+			items[i].ServerMsgID = serverMsgID
+			if items[i].DeliveryState == "" || items[i].DeliveryState == string(sdktypes.MessageDeliverySending) {
+				items[i].DeliveryState = string(sdktypes.MessageDeliveryBrokerAccepted)
+			}
+			// 合并可能已经先到的同 serverMsgID 实时回显消息。
+			for j := range items {
+				if j == i || serverMsgID == "" || items[j].ServerMsgID != serverMsgID {
+					continue
+				}
+				if items[j].Sequence > items[i].Sequence {
+					items[i].Sequence = items[j].Sequence
+				}
+				if items[j].CreateTime > 0 {
+					items[i].CreateTime = items[j].CreateTime
+				}
+				items = append(items[:j], items[j+1:]...)
+				if j < i {
+					i--
+				}
+				break
+			}
+			s.applyDecorationsLocked(convID, &items[i])
+			sortMessages(items)
+			s.messages[convID] = items
+			return items[i], true, nil
+		}
+	}
+	return MessageRecord{}, false, nil
+}
+
+func (s *MemoryStore) UpdatePeerDelivered(conversationID string, deliveredSeq int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.updatePeerDeliveredLocked(conversationID, deliveredSeq)
+	return nil
+}
+
+func (s *MemoryStore) UpdatePeerRead(conversationID string, readSeq int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.updatePeerReadLocked(conversationID, readSeq)
+	return nil
+}
+
+func (s *MemoryStore) ApplyRevoke(tombstone RevokeTombstone) (MessageRecord, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	msg, updated := s.applyRevokeLocked(tombstone)
+	return msg, updated, nil
+}
+
+func (s *MemoryStore) GetConversationCursor() (sdktypes.ConversationSyncCursor, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.conversationCursor, nil
+}
+
+func (s *MemoryStore) SetConversationCursor(cursor sdktypes.ConversationSyncCursor) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.conversationCursor = cursor
+	return nil
+}
+
+func (s *MemoryStore) GetControlEventCursor() (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.controlCursor, nil
+}
+
+func (s *MemoryStore) ApplyControlEventPage(
+	nextCursor int64,
+	reads []sdktypes.ReadUpdate,
+	deliveries []sdktypes.DeliveryUpdate,
+	revokes []sdktypes.RevokeUpdate,
+) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range reads {
+		s.updatePeerReadLocked(r.ConversationID, r.ReadSeq)
+	}
+	for _, d := range deliveries {
+		s.updatePeerDeliveredLocked(d.ConversationID, d.DeliveredSeq)
+	}
+	for _, rv := range revokes {
+		s.applyRevokeLocked(RevokeTombstone{
+			ConversationID:  rv.ConversationID,
+			ServerMsgID:     rv.ServerMsgID,
+			MutationVersion: rv.MutationVersion,
+			RevokedBy:       firstNonEmpty(rv.OperatorName, rv.OperatorUserID),
+			RevokedAt:       rv.RevokedAt,
+		})
+	}
+	if nextCursor > s.controlCursor {
+		s.controlCursor = nextCursor
+	}
+	return nil
+}
+
+func (s *MemoryStore) stageDeliveryAckLocked(ack PendingDeliveryAck) {
+	for opID, existing := range s.pendingDeliveryAcks {
+		if existing.ConversationID != ack.ConversationID {
+			continue
+		}
+		if existing.DeliveredSeq >= ack.DeliveredSeq {
+			return
+		}
+		delete(s.pendingDeliveryAcks, opID)
+	}
+	s.pendingDeliveryAcks[ack.OperationID] = ack
+}
+
+func (s *MemoryStore) upsertMessagesLocked(conversationID string, incoming []MessageRecord) []MessageRecord {
+	existing := s.messages[conversationID]
+	result := make([]MessageRecord, 0, len(incoming))
+	for _, msg := range incoming {
+		if msg.ConversationID == "" {
+			msg.ConversationID = conversationID
+		}
+		idx := findMatchingMessage(existing, msg)
+		if idx >= 0 {
+			merged := mergeMessageRecord(existing[idx], msg)
+			s.applyDecorationsLocked(conversationID, &merged)
+			existing[idx] = merged
+			result = append(result, merged)
+		} else {
+			s.applyDecorationsLocked(conversationID, &msg)
+			existing = append(existing, msg)
+			result = append(result, msg)
+		}
+	}
+	sortMessages(existing)
+	s.messages[conversationID] = existing
+	return result
+}
+
+func (s *MemoryStore) updatePeerDeliveredLocked(conversationID string, deliveredSeq int64) {
+	if conversationID == "" || deliveredSeq <= 0 {
+		return
+	}
+	conv := s.conversations[conversationID]
+	if deliveredSeq > conv.PeerDeliveredSeq {
+		conv.ConversationID = conversationID
+		conv.PeerDeliveredSeq = deliveredSeq
+		s.conversations[conversationID] = conv
+	}
+	items := s.messages[conversationID]
+	for i := range items {
+		if items[i].Self && items[i].Sequence > 0 && items[i].Sequence <= deliveredSeq &&
+			items[i].DeliveryState != string(sdktypes.MessageDeliveryRead) {
+			items[i].DeliveryState = string(sdktypes.MessageDeliveryDelivered)
+		}
+	}
+	s.messages[conversationID] = items
+}
+
+func (s *MemoryStore) updatePeerReadLocked(conversationID string, readSeq int64) {
+	if conversationID == "" || readSeq <= 0 {
+		return
+	}
+	conv := s.conversations[conversationID]
+	if readSeq > conv.PeerReadSeq {
+		conv.ConversationID = conversationID
+		conv.PeerReadSeq = readSeq
+		s.conversations[conversationID] = conv
+	}
+	items := s.messages[conversationID]
+	for i := range items {
+		if items[i].Self && items[i].Sequence > 0 && items[i].Sequence <= readSeq {
+			items[i].DeliveryState = string(sdktypes.MessageDeliveryRead)
+		}
+	}
+	s.messages[conversationID] = items
+}
+
+func (s *MemoryStore) applyRevokeLocked(tombstone RevokeTombstone) (MessageRecord, bool) {
+	if tombstone.ServerMsgID == "" {
+		return MessageRecord{}, false
+	}
+	if prev, ok := s.tombstones[tombstone.ServerMsgID]; ok && prev.MutationVersion > tombstone.MutationVersion {
+		return MessageRecord{}, false
+	}
+	s.tombstones[tombstone.ServerMsgID] = tombstone
+	items := s.messages[tombstone.ConversationID]
+	for i := range items {
+		if items[i].ServerMsgID == tombstone.ServerMsgID {
+			s.applyTombstoneToMessage(&items[i], tombstone)
+			s.messages[tombstone.ConversationID] = items
+			return items[i], true
+		}
+	}
+	return MessageRecord{}, false
+}
+
+func (s *MemoryStore) applyDecorationsLocked(conversationID string, msg *MessageRecord) {
+	if msg == nil {
+		return
+	}
+	conv := s.conversations[conversationID]
+	if msg.Self && msg.Sequence > 0 {
+		if conv.PeerReadSeq > 0 && msg.Sequence <= conv.PeerReadSeq {
+			msg.DeliveryState = string(sdktypes.MessageDeliveryRead)
+		} else if conv.PeerDeliveredSeq > 0 && msg.Sequence <= conv.PeerDeliveredSeq &&
+			msg.DeliveryState != string(sdktypes.MessageDeliveryRead) {
+			msg.DeliveryState = string(sdktypes.MessageDeliveryDelivered)
+		}
+	}
+	if msg.ServerMsgID != "" {
+		if tombstone, ok := s.tombstones[msg.ServerMsgID]; ok && tombstone.MutationVersion >= msg.MutationVersion {
+			s.applyTombstoneToMessage(msg, tombstone)
+		}
+	}
+}
+
+func (s *MemoryStore) applyTombstoneToMessage(msg *MessageRecord, tombstone RevokeTombstone) {
+	if msg == nil || tombstone.MutationVersion < msg.MutationVersion {
+		return
+	}
+	msg.Revoked = true
+	msg.RevokedBy = tombstone.RevokedBy
+	msg.RevokedAt = tombstone.RevokedAt
+	msg.MutationVersion = tombstone.MutationVersion
+	msg.Content = RevokedPlaceholder
+}
+
+func findMatchingMessage(items []MessageRecord, target MessageRecord) int {
+	for i, item := range items {
+		if target.ServerMsgID != "" && item.ServerMsgID == target.ServerMsgID {
+			return i
+		}
+		if target.ClientMsgID != "" && item.ClientMsgID == target.ClientMsgID {
+			return i
+		}
+		if target.Sequence > 0 && item.Sequence == target.Sequence {
+			return i
+		}
+	}
+	return -1
+}
+
+func mergeMessageRecord(existing, incoming MessageRecord) MessageRecord {
+	merged := existing
+	if incoming.Sequence > merged.Sequence {
+		merged.Sequence = incoming.Sequence
+	}
+	if incoming.ServerMsgID != "" {
+		merged.ServerMsgID = incoming.ServerMsgID
+	}
+	if incoming.ClientMsgID != "" {
+		merged.ClientMsgID = incoming.ClientMsgID
+	}
+	if incoming.SenderID != "" {
+		merged.SenderID = incoming.SenderID
+	}
+	if incoming.SenderLabel != "" {
+		merged.SenderLabel = incoming.SenderLabel
+	}
+	if incoming.ContentType != 0 {
+		merged.ContentType = incoming.ContentType
+	}
+	if !merged.Revoked && incoming.Content != "" {
+		merged.Content = incoming.Content
+	}
+	if incoming.SendTime > 0 {
+		merged.SendTime = incoming.SendTime
+	}
+	if incoming.CreateTime > 0 {
+		merged.CreateTime = incoming.CreateTime
+	}
+	if incoming.DeliveryState != "" && deliveryRank(incoming.DeliveryState) > deliveryRank(merged.DeliveryState) {
+		merged.DeliveryState = incoming.DeliveryState
+	}
+	if incoming.Revoked && incoming.MutationVersion >= merged.MutationVersion {
+		merged.Revoked = true
+		merged.RevokedBy = incoming.RevokedBy
+		merged.RevokedAt = incoming.RevokedAt
+		merged.MutationVersion = incoming.MutationVersion
+		merged.Content = RevokedPlaceholder
+	}
+	return merged
+}
+
+func deliveryRank(state string) int {
+	switch state {
+	case string(sdktypes.MessageDeliverySending):
+		return 1
+	case string(sdktypes.MessageDeliveryBrokerAccepted):
+		return 2
+	case string(sdktypes.MessageDeliveryDelivered):
+		return 3
+	case string(sdktypes.MessageDeliveryRead):
+		return 4
+	default:
+		return 0
+	}
+}
+
+func sortMessages(items []MessageRecord) {
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].Sequence > 0 && items[j].Sequence > 0 && items[i].Sequence != items[j].Sequence {
+			return items[i].Sequence < items[j].Sequence
+		}
+		if items[i].SendTime != items[j].SendTime {
+			return items[i].SendTime < items[j].SendTime
+		}
+		return items[i].ID < items[j].ID
+	})
+}
+
+func sortConversations(items []ConversationRecord) {
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].Pinned != items[j].Pinned {
+			return items[i].Pinned
+		}
+		if items[i].LastMessageTime != items[j].LastMessageTime {
+			return items[i].LastMessageTime > items[j].LastMessageTime
+		}
+		return items[i].ConversationID < items[j].ConversationID
+	})
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}

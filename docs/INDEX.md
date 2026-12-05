@@ -55,6 +55,9 @@
 | `docs/client-runbook.md` | Go SDK / CheeseBox 与服务端联调及双端 E2E 手册 |
 | `apps/CheeseBox/README.md` | CheeseBox TUI 使用指南与命令说明 |
 | `apps/CheeseBox/arch.md` | CheeseBox TUI 架构与本地状态边界 |
+| `apps/CheeseDesk/README.md` | CheeseDesk 桌面端运行、环境变量与构建说明 |
+| `apps/CheeseDesk/AGENTS.md` | CheeseDesk 桌面端开发约束与验证命令 |
+| `apps/CheeseDesk/arch.md` | CheeseDesk（Wails v3 + React/TS）轻内存桌面端架构与存储边界 |
 
 ## 五、部署、观测、运维与压测
 

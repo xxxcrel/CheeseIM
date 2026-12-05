@@ -1,0 +1,1108 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
+)
+
+// SDKClient 定义 Engine 依赖的通用 IM SDK 能力边界，由 *client.Client 直接满足。
+type SDKClient interface {
+	Events() <-chan sdktypes.Event
+	CurrentUserID() string
+	Login(ctx context.Context, userID, identityAssertion string) (sdktypes.BootstrapData, error)
+	LoginWithToken(ctx context.Context, accessToken string) (sdktypes.BootstrapData, error)
+	Reconnect(ctx context.Context) (sdktypes.BootstrapData, error)
+	Close() error
+
+	GetConversationCursor() sdktypes.ConversationSyncCursor
+	UpdateConversationCursor(cursor sdktypes.ConversationSyncCursor)
+	SyncConversations(ctx context.Context) (sdktypes.ConversationSyncResult, error)
+	SyncControlEvents(ctx context.Context, cursor int64, limit int) (sdktypes.ControlEventSyncResult, error)
+	DeleteConversation(ctx context.Context, conversationID string) error
+
+	PullMessages(ctx context.Context, ranges []sdktypes.SeqRange, limitPerConversation int64) ([]sdktypes.PulledConversationMessages, error)
+	GetSyncedMaxSeq(conversationID string) int64
+	GetServerMaxSeq(conversationID string) int64
+	UpdateSyncedMaxSeq(conversationID string, seq int64)
+
+	SendText(requestID, conversationID, text string) (sdktypes.Message, error)
+	MarkRead(ctx context.Context, conversationID string, readSeq int64) error
+	AckDeliveredWithOperationID(opID, conversationID string, deliveredSeq int64) error
+	RevokeMessage(conversationID, serverMsgID, reason string) error
+	SendTyping(conversationID string, action sdktypes.TypingAction) error
+
+	AddFriend(ctx context.Context, friendUserID, message string) error
+	ListFriends(ctx context.Context) ([]sdktypes.Friend, error)
+	ListGroups(ctx context.Context) ([]sdktypes.Group, error)
+	ListIncomingFriendRequests(ctx context.Context) ([]sdktypes.FriendRequest, error)
+	ListOutgoingFriendRequests(ctx context.Context) ([]sdktypes.FriendRequest, error)
+	AcceptFriendRequest(ctx context.Context, friendUserID string) error
+	RejectFriendRequest(ctx context.Context, friendUserID string) error
+	CancelFriendRequest(ctx context.Context, friendUserID string) error
+}
+
+// Config 定义通用客户端引擎运行配置。
+type Config struct {
+	// StoreFactory 为每个登录账号打开用户隔离的持久化存储；为空时回退到内存 Store。
+	StoreFactory StoreFactory
+	// ControlEventPageSize 控制离线控制事件分页大小，默认 100。
+	ControlEventPageSize int
+	// TypingThrottle 限制同一会话连续发送 Typing START 的最小间隔，默认 2s。
+	TypingThrottle time.Duration
+	// EventBufferSize 为上层订阅事件缓冲大小，默认 128。
+	EventBufferSize int
+	// DeviceID 用于区分自身设备送达回执与对端设备送达通知。
+	DeviceID string
+	// Now 便于测试注入时钟，默认 time.Now。
+	Now func() time.Time
+}
+
+// Engine 封装跨客户端（TUI / Desktop）通用的 IM 会话状态机、可靠送达确认、
+// 离线控制事件分页补偿、撤回 Tombstone 与纯内存输入中管理。
+type Engine struct {
+	sdk                  SDKClient
+	storeFactory         StoreFactory
+	controlEventPageSize int
+	typingThrottle       time.Duration
+	deviceID             string
+	now                  func() time.Time
+
+	mu                sync.RWMutex
+	state             ConnectionState
+	userID            string
+	store             Store
+	roster            RosterSnapshot
+	typing            map[string]TypingIndicator
+	lastTypingStartAt map[string]time.Time
+	activeConvID      string
+	loopStop          chan struct{}
+
+	events    chan Event
+	opCounter atomic.Uint64
+}
+
+// New 创建通用 IM 客户端引擎实例。
+func New(sdk SDKClient, cfg Config) *Engine {
+	pageSize := cfg.ControlEventPageSize
+	if pageSize <= 0 {
+		pageSize = 100
+	}
+	typingThrottle := cfg.TypingThrottle
+	if typingThrottle <= 0 {
+		typingThrottle = 2 * time.Second
+	}
+	bufSize := cfg.EventBufferSize
+	if bufSize <= 0 {
+		bufSize = 128
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	factory := cfg.StoreFactory
+	if factory == nil {
+		factory = func(string) (Store, error) {
+			return NewMemoryStore(), nil
+		}
+	}
+	return &Engine{
+		sdk:                  sdk,
+		storeFactory:         factory,
+		controlEventPageSize: pageSize,
+		typingThrottle:       typingThrottle,
+		deviceID:             cfg.DeviceID,
+		now:                  nowFn,
+		state:                ConnectionLoggedOut,
+		typing:               make(map[string]TypingIndicator),
+		lastTypingStartAt:    make(map[string]time.Time),
+		events:               make(chan Event, bufSize),
+	}
+}
+
+// Events 返回引擎向上层发布的事件通道。
+func (e *Engine) Events() <-chan Event {
+	return e.events
+}
+
+// Session 返回当前连接状态与登录用户快照。
+func (e *Engine) Session() SessionSnapshot {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return SessionSnapshot{
+		State:  e.state,
+		UserID: e.userID,
+	}
+}
+
+// Store 返回当前登录账号对应的本地持久化存储，未登录时返回 nil。
+func (e *Engine) Store() Store {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.store
+}
+
+// SetActiveConversation 记录当前前台激活会话，用于新消息未读数判断。
+func (e *Engine) SetActiveConversation(conversationID string) {
+	e.mu.Lock()
+	e.activeConvID = conversationID
+	e.mu.Unlock()
+}
+
+// Login 使用用户 ID 与身份断言登录，依次完成建连、用户隔离存储打开、会话与控制事件同步以及待确认送达重放。
+func (e *Engine) Login(ctx context.Context, userID, identityAssertion string) (SessionSnapshot, error) {
+	if userID == "" || identityAssertion == "" {
+		return SessionSnapshot{}, fmt.Errorf("%w: userID and identityAssertion required", ErrInvalidArgument)
+	}
+	e.setState(ConnectionConnecting)
+	data, err := e.sdk.Login(ctx, userID, identityAssertion)
+	if err != nil {
+		e.setState(ConnectionLoggedOut)
+		return e.Session(), err
+	}
+	return e.finishSessionSetup(ctx, data)
+}
+
+// LoginWithToken 使用已有 access token 建立长连接并同步。
+func (e *Engine) LoginWithToken(ctx context.Context, accessToken string) (SessionSnapshot, error) {
+	if accessToken == "" {
+		return SessionSnapshot{}, fmt.Errorf("%w: accessToken required", ErrInvalidArgument)
+	}
+	e.setState(ConnectionConnecting)
+	data, err := e.sdk.LoginWithToken(ctx, accessToken)
+	if err != nil {
+		e.setState(ConnectionLoggedOut)
+		return e.Session(), err
+	}
+	return e.finishSessionSetup(ctx, data)
+}
+
+// Reconnect 在普通断线后手工重连，恢复会话与控制事件增量并重放待确认送达。
+func (e *Engine) Reconnect(ctx context.Context) (SessionSnapshot, error) {
+	e.setState(ConnectionConnecting)
+	data, err := e.sdk.Reconnect(ctx)
+	if err != nil {
+		e.setState(ConnectionDisconnected)
+		return e.Session(), err
+	}
+	return e.finishSessionSetup(ctx, data)
+}
+
+// Logout 主动退出当前账号，关闭连接与本地存储句柄，但保留磁盘历史供下次登录恢复。
+func (e *Engine) Logout() error {
+	e.stopLoops()
+	closeErr := e.sdk.Close()
+	storeErr := e.resetMemorySession(ConnectionLoggedOut)
+	if closeErr != nil {
+		return closeErr
+	}
+	return storeErr
+}
+
+// Conversations 返回本地持久化的会话列表。
+func (e *Engine) Conversations() ([]ConversationRecord, error) {
+	st := e.Store()
+	if st == nil {
+		return nil, ErrStoreUnavailable
+	}
+	return st.ListConversations()
+}
+
+// Roster 返回当前内存中的好友、好友申请与群列表快照。
+func (e *Engine) Roster() RosterSnapshot {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return RosterSnapshot{
+		Friends:          append([]sdktypes.Friend(nil), e.roster.Friends...),
+		IncomingRequests: append([]sdktypes.FriendRequest(nil), e.roster.IncomingRequests...),
+		OutgoingRequests: append([]sdktypes.FriendRequest(nil), e.roster.OutgoingRequests...),
+		Groups:           append([]sdktypes.Group(nil), e.roster.Groups...),
+	}
+}
+
+// RefreshRoster 从服务端拉取最新好友、好友申请与群列表。
+func (e *Engine) RefreshRoster(ctx context.Context) (RosterSnapshot, error) {
+	if e.Session().UserID == "" {
+		return RosterSnapshot{}, ErrNotLoggedIn
+	}
+	friends, err := e.sdk.ListFriends(ctx)
+	if err != nil {
+		return RosterSnapshot{}, err
+	}
+	incoming, err := e.sdk.ListIncomingFriendRequests(ctx)
+	if err != nil {
+		return RosterSnapshot{}, err
+	}
+	outgoing, err := e.sdk.ListOutgoingFriendRequests(ctx)
+	if err != nil {
+		return RosterSnapshot{}, err
+	}
+	groups, err := e.sdk.ListGroups(ctx)
+	if err != nil {
+		return RosterSnapshot{}, err
+	}
+	snapshot := RosterSnapshot{
+		Friends:          friends,
+		IncomingRequests: incoming,
+		OutgoingRequests: outgoing,
+		Groups:           groups,
+	}
+	e.mu.Lock()
+	e.roster = snapshot
+	e.mu.Unlock()
+	e.emit(Event{Kind: EventRosterUpdated, Roster: &snapshot})
+	return snapshot, nil
+}
+
+// OpenConversation 打开会话并返回最新一页消息；若本地为空或落后于服务端 maxSeq，先拉取缺口并落盘。
+func (e *Engine) OpenConversation(ctx context.Context, conversationID string, limit int) ([]MessageRecord, error) {
+	if conversationID == "" {
+		return nil, fmt.Errorf("%w: conversationID required", ErrInvalidArgument)
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	st := e.Store()
+	if st == nil {
+		return nil, ErrStoreUnavailable
+	}
+	localMax, err := st.GetMaxMessageSeq(conversationID)
+	if err != nil {
+		return nil, err
+	}
+	serverMax := e.sdk.GetServerMaxSeq(conversationID)
+	if conv, ok, err := st.GetConversation(conversationID); err == nil && ok && conv.ServerMaxSeq > serverMax {
+		serverMax = conv.ServerMaxSeq
+	}
+	if serverMax > 0 && localMax < serverMax {
+		beginSeq := localMax + 1
+		if localMax == 0 && serverMax > int64(limit) {
+			beginSeq = serverMax - int64(limit) + 1
+		}
+		if beginSeq < 1 {
+			beginSeq = 1
+		}
+		if err := e.pullAndPersistRange(ctx, st, conversationID, beginSeq, serverMax, int64(limit)); err != nil {
+			return nil, err
+		}
+	}
+	msgs, err := st.ListMessages(conversationID, 0, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(msgs) > 0 {
+		lastSeq := msgs[len(msgs)-1].Sequence
+		if lastSeq > 0 {
+			e.sdk.UpdateSyncedMaxSeq(conversationID, lastSeq)
+		}
+	}
+	return msgs, nil
+}
+
+// LoadOlderMessages 向上翻页加载 beforeSeq 之前的历史消息；本地不足且存在更早序列时向服务端补拉。
+func (e *Engine) LoadOlderMessages(ctx context.Context, conversationID string, beforeSeq int64, limit int) ([]MessageRecord, error) {
+	if conversationID == "" {
+		return nil, fmt.Errorf("%w: conversationID required", ErrInvalidArgument)
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	st := e.Store()
+	if st == nil {
+		return nil, ErrStoreUnavailable
+	}
+	localMsgs, err := st.ListMessages(conversationID, beforeSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	if beforeSeq > 1 && len(localMsgs) < limit {
+		endSeq := beforeSeq - 1
+		beginSeq := endSeq - int64(limit) + 1
+		if beginSeq < 1 {
+			beginSeq = 1
+		}
+		if err := e.pullAndPersistRange(ctx, st, conversationID, beginSeq, endSeq, int64(limit)); err == nil {
+			localMsgs, err = st.ListMessages(conversationID, beforeSeq, limit)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return localMsgs, nil
+}
+
+// SendText 发送文本消息，先以 sending 状态落盘并回推前端，等待服务端 BROKER_ACCEPTED 回执。
+func (e *Engine) SendText(conversationID, text string) (MessageRecord, error) {
+	if conversationID == "" || text == "" {
+		return MessageRecord{}, fmt.Errorf("%w: conversationID and text required", ErrInvalidArgument)
+	}
+	st := e.Store()
+	if st == nil {
+		return MessageRecord{}, ErrStoreUnavailable
+	}
+	userID := e.Session().UserID
+	if userID == "" {
+		return MessageRecord{}, ErrNotLoggedIn
+	}
+	requestID := e.nextOpID("m")
+	sent, err := e.sdk.SendText(requestID, conversationID, text)
+	if err != nil {
+		return MessageRecord{}, err
+	}
+	record := e.toMessageRecord(conversationID, sent, userID)
+	record.Self = true
+	record.DeliveryState = string(sdktypes.MessageDeliverySending)
+	saved, err := st.UpsertMessages(conversationID, []MessageRecord{record})
+	if err != nil {
+		return MessageRecord{}, err
+	}
+	if len(saved) > 0 {
+		record = saved[0]
+	}
+	conv := e.touchConversationPreview(st, conversationID, record, false)
+	e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conversationID, Messages: []MessageRecord{record}})
+	e.emit(Event{Kind: EventConversationUpdated, ConversationID: conversationID, Conversation: &conv})
+	_ = e.SendTyping(conversationID, sdktypes.TypingActionStop)
+	return record, nil
+}
+
+// MarkRead 提交会话已读高水位并清零本地未读计数。
+func (e *Engine) MarkRead(ctx context.Context, conversationID string, readSeq int64) error {
+	if conversationID == "" || readSeq <= 0 {
+		return fmt.Errorf("%w: conversationID and positive readSeq required", ErrInvalidArgument)
+	}
+	if err := e.sdk.MarkRead(ctx, conversationID, readSeq); err != nil {
+		return err
+	}
+	st := e.Store()
+	if st == nil {
+		return nil
+	}
+	if conv, ok, err := st.GetConversation(conversationID); err == nil && ok {
+		conv.UnreadCount = 0
+		_ = st.UpsertConversations([]ConversationRecord{conv})
+		e.emit(Event{Kind: EventConversationUpdated, ConversationID: conversationID, Conversation: &conv})
+	}
+	return nil
+}
+
+// RevokeMessage 请求撤回服务端消息，实际展示覆盖由服务端撤回通知幂等驱动。
+func (e *Engine) RevokeMessage(conversationID, serverMsgID, reason string) error {
+	return e.sdk.RevokeMessage(conversationID, serverMsgID, reason)
+}
+
+// SendTyping 发送瞬时输入中信号；START 在节流窗口内自动去重，STOP 立即尽力发送。
+func (e *Engine) SendTyping(conversationID string, action sdktypes.TypingAction) error {
+	if conversationID == "" {
+		return fmt.Errorf("%w: conversationID required", ErrInvalidArgument)
+	}
+	if action == sdktypes.TypingActionStart {
+		now := e.now()
+		e.mu.Lock()
+		last := e.lastTypingStartAt[conversationID]
+		if !last.IsZero() && now.Sub(last) < e.typingThrottle {
+			e.mu.Unlock()
+			return nil
+		}
+		e.lastTypingStartAt[conversationID] = now
+		e.mu.Unlock()
+	} else if action == sdktypes.TypingActionStop {
+		e.mu.Lock()
+		delete(e.lastTypingStartAt, conversationID)
+		e.mu.Unlock()
+	}
+	return e.sdk.SendTyping(conversationID, action)
+}
+
+// ActiveTyping 返回会话当前未过期的输入中提示。
+func (e *Engine) ActiveTyping(conversationID string) (TypingIndicator, bool) {
+	nowMs := e.now().UnixMilli()
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	indicator, ok := e.typing[conversationID]
+	if !ok || indicator.ExpiresAt <= nowMs {
+		return TypingIndicator{}, false
+	}
+	return indicator, true
+}
+
+// DeleteConversation 先经服务端确认删除当前用户维度会话元数据，成功后才清理本地缓存。
+func (e *Engine) DeleteConversation(ctx context.Context, conversationID string) error {
+	if conversationID == "" {
+		return fmt.Errorf("%w: conversationID required", ErrInvalidArgument)
+	}
+	if err := e.sdk.DeleteConversation(ctx, conversationID); err != nil {
+		return err
+	}
+	st := e.Store()
+	if st != nil {
+		if err := st.DeleteConversation(conversationID); err != nil {
+			return err
+		}
+	}
+	e.mu.Lock()
+	delete(e.typing, conversationID)
+	if e.activeConvID == conversationID {
+		e.activeConvID = ""
+	}
+	e.mu.Unlock()
+	e.emit(Event{Kind: EventConversationRemoved, ConversationID: conversationID})
+	return nil
+}
+
+// AddFriend 发起好友申请。
+func (e *Engine) AddFriend(ctx context.Context, friendUserID, message string) error {
+	if err := e.sdk.AddFriend(ctx, friendUserID, message); err != nil {
+		return err
+	}
+	_, _ = e.RefreshRoster(ctx)
+	return nil
+}
+
+// AcceptFriendRequest 同意好友申请并刷新本地社交快照。
+func (e *Engine) AcceptFriendRequest(ctx context.Context, friendUserID string) error {
+	if err := e.sdk.AcceptFriendRequest(ctx, friendUserID); err != nil {
+		return err
+	}
+	_, _ = e.RefreshRoster(ctx)
+	return nil
+}
+
+// RejectFriendRequest 拒绝好友申请并刷新本地社交快照。
+func (e *Engine) RejectFriendRequest(ctx context.Context, friendUserID string) error {
+	if err := e.sdk.RejectFriendRequest(ctx, friendUserID); err != nil {
+		return err
+	}
+	_, _ = e.RefreshRoster(ctx)
+	return nil
+}
+
+// CancelFriendRequest 撤回发出的好友申请并刷新本地社交快照。
+func (e *Engine) CancelFriendRequest(ctx context.Context, friendUserID string) error {
+	if err := e.sdk.CancelFriendRequest(ctx, friendUserID); err != nil {
+		return err
+	}
+	_, _ = e.RefreshRoster(ctx)
+	return nil
+}
+
+func (e *Engine) finishSessionSetup(ctx context.Context, data sdktypes.BootstrapData) (SessionSnapshot, error) {
+	userID := e.sdk.CurrentUserID()
+	if userID == "" {
+		e.setState(ConnectionDisconnected)
+		return e.Session(), ErrNotLoggedIn
+	}
+	if err := e.ensureUserStore(userID); err != nil {
+		e.setState(ConnectionDisconnected)
+		return e.Session(), err
+	}
+	e.setState(ConnectionSyncing)
+
+	st := e.Store()
+	if savedCursor, err := st.GetConversationCursor(); err == nil {
+		e.sdk.UpdateConversationCursor(savedCursor)
+	}
+
+	if err := e.applyBootstrapData(ctx, st, data); err != nil {
+		e.setState(ConnectionDisconnected)
+		return e.Session(), err
+	}
+	if err := e.syncIncrementalConversations(ctx, st); err != nil {
+		e.setState(ConnectionDisconnected)
+		return e.Session(), err
+	}
+	if err := e.syncOfflineControlEvents(ctx, st); err != nil {
+		e.setState(ConnectionDisconnected)
+		return e.Session(), err
+	}
+	e.replayPendingDeliveryAcks(st)
+	e.startLoops()
+	e.setState(ConnectionConnected)
+
+	roster := e.Roster()
+	e.emit(Event{Kind: EventBootstrapCompleted, UserID: userID, Roster: &roster})
+	return e.Session(), nil
+}
+
+func (e *Engine) ensureUserStore(userID string) error {
+	e.mu.Lock()
+	if e.store != nil && e.userID == userID {
+		e.mu.Unlock()
+		return nil
+	}
+	prevStore := e.store
+	e.store = nil
+	e.userID = userID
+	e.typing = make(map[string]TypingIndicator)
+	e.lastTypingStartAt = make(map[string]time.Time)
+	e.mu.Unlock()
+
+	if prevStore != nil {
+		_ = prevStore.Close()
+	}
+	newStore, err := e.storeFactory(userID)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.store = newStore
+	e.mu.Unlock()
+	return nil
+}
+
+func (e *Engine) applyBootstrapData(ctx context.Context, st Store, data sdktypes.BootstrapData) error {
+	incoming, _ := e.sdk.ListIncomingFriendRequests(ctx)
+	outgoing, _ := e.sdk.ListOutgoingFriendRequests(ctx)
+	e.mu.Lock()
+	e.roster = RosterSnapshot{
+		Friends:          append([]sdktypes.Friend(nil), data.Friends...),
+		IncomingRequests: incoming,
+		OutgoingRequests: outgoing,
+		Groups:           append([]sdktypes.Group(nil), data.Groups...),
+	}
+	e.mu.Unlock()
+
+	convs := make([]ConversationRecord, 0, len(data.Conversations))
+	for _, conv := range data.Conversations {
+		record := toConversationRecord(conv, data.MaxSeqs[conv.ConversationID], data.ReadSnapshots[conv.ConversationID])
+		convs = append(convs, record)
+	}
+	if len(convs) > 0 {
+		if err := st.UpsertConversations(convs); err != nil {
+			return err
+		}
+	}
+	if data.ConversationCursor.VersionID != "" || data.ConversationCursor.Version > 0 {
+		if err := st.SetConversationCursor(data.ConversationCursor); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) syncIncrementalConversations(ctx context.Context, st Store) error {
+	result, err := e.sdk.SyncConversations(ctx)
+	if err != nil {
+		return err
+	}
+	if result.Full {
+		existing, _ := st.ListConversations()
+		keep := make(map[string]struct{}, len(result.Insert)+len(result.Update))
+		for _, conv := range result.Insert {
+			keep[conv.ConversationID] = struct{}{}
+		}
+		for _, conv := range result.Update {
+			keep[conv.ConversationID] = struct{}{}
+		}
+		for _, conv := range existing {
+			if _, ok := keep[conv.ConversationID]; !ok {
+				_ = st.DeleteConversation(conv.ConversationID)
+			}
+		}
+	}
+	upserts := make([]ConversationRecord, 0, len(result.Insert)+len(result.Update))
+	for _, conv := range result.Insert {
+		upserts = append(upserts, toConversationRecord(conv, e.sdk.GetServerMaxSeq(conv.ConversationID), sdktypes.ReadSnapshot{}))
+	}
+	for _, conv := range result.Update {
+		upserts = append(upserts, toConversationRecord(conv, e.sdk.GetServerMaxSeq(conv.ConversationID), sdktypes.ReadSnapshot{}))
+	}
+	if len(upserts) > 0 {
+		if err := st.UpsertConversations(upserts); err != nil {
+			return err
+		}
+	}
+	for _, deletedID := range result.Delete {
+		if err := st.DeleteConversation(deletedID); err != nil {
+			return err
+		}
+	}
+	return st.SetConversationCursor(result.ConversationSyncCursor)
+}
+
+func (e *Engine) syncOfflineControlEvents(ctx context.Context, st Store) error {
+	cursor, err := st.GetControlEventCursor()
+	if err != nil {
+		return err
+	}
+	for {
+		page, err := e.sdk.SyncControlEvents(ctx, cursor, e.controlEventPageSize)
+		if err != nil {
+			return err
+		}
+		var reads []sdktypes.ReadUpdate
+		var deliveries []sdktypes.DeliveryUpdate
+		var revokes []sdktypes.RevokeUpdate
+		for _, ev := range page.Events {
+			switch ev.Type {
+			case sdktypes.ControlEventReadAdvanced:
+				if ev.Read != nil {
+					reads = append(reads, *ev.Read)
+				}
+			case sdktypes.ControlEventDeliveryAdvanced:
+				if ev.Delivery != nil {
+					deliveries = append(deliveries, *ev.Delivery)
+				}
+			case sdktypes.ControlEventMessageRevoked:
+				if ev.Revoke != nil {
+					revokes = append(revokes, *ev.Revoke)
+				}
+			}
+		}
+		nextCursor := page.NextCursor
+		if nextCursor < cursor {
+			nextCursor = cursor
+		}
+		// 每页先原子应用已读/送达/撤回再推进游标；落盘失败立即终止后续分页。
+		if err := st.ApplyControlEventPage(nextCursor, reads, deliveries, revokes); err != nil {
+			return err
+		}
+		if !page.HasMore || nextCursor <= cursor {
+			return nil
+		}
+		cursor = nextCursor
+	}
+}
+
+func (e *Engine) replayPendingDeliveryAcks(st Store) {
+	acks, err := st.PendingDeliveryAcks()
+	if err != nil {
+		return
+	}
+	for _, ack := range acks {
+		_ = e.sdk.AckDeliveredWithOperationID(ack.OperationID, ack.ConversationID, ack.DeliveredSeq)
+	}
+}
+
+func (e *Engine) startLoops() {
+	e.stopLoops()
+	stop := make(chan struct{})
+	e.mu.Lock()
+	e.loopStop = stop
+	e.mu.Unlock()
+
+	go e.eventDrainLoop(stop)
+	go e.typingSweeperLoop(stop)
+}
+
+func (e *Engine) stopLoops() {
+	e.mu.Lock()
+	stop := e.loopStop
+	e.loopStop = nil
+	e.mu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+}
+
+func (e *Engine) eventDrainLoop(stop <-chan struct{}) {
+	events := e.sdk.Events()
+	if events == nil {
+		return
+	}
+	for {
+		select {
+		case <-stop:
+			return
+		case ev, ok := <-events:
+			if !ok {
+				e.setState(ConnectionDisconnected)
+				return
+			}
+			e.handleSDKEvent(ev)
+		}
+	}
+}
+
+func (e *Engine) typingSweeperLoop(stop <-chan struct{}) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			e.sweepExpiredTyping()
+		}
+	}
+}
+
+func (e *Engine) sweepExpiredTyping() {
+	nowMs := e.now().UnixMilli()
+	var expired []string
+	e.mu.Lock()
+	for convID, indicator := range e.typing {
+		if indicator.ExpiresAt <= nowMs {
+			delete(e.typing, convID)
+			expired = append(expired, convID)
+		}
+	}
+	e.mu.Unlock()
+	for _, convID := range expired {
+		e.emit(Event{Kind: EventTypingUpdated, ConversationID: convID, TypingCleared: true})
+	}
+}
+
+func (e *Engine) handleSDKEvent(ev sdktypes.Event) {
+	switch ev.Kind {
+	case sdktypes.EventKindRealtime:
+		if ev.Message != nil {
+			e.handleRealtimeMessage(ev.ConversationID, *ev.Message)
+		}
+	case sdktypes.EventKindAck:
+		if ev.SendAck != nil {
+			e.handleSendAck(*ev.SendAck)
+		}
+	case sdktypes.EventKindDeliveryUpdated:
+		if ev.Delivery != nil {
+			e.handleDeliveryUpdate(ev.RequestID, *ev.Delivery)
+		}
+	case sdktypes.EventKindReadUpdated:
+		if ev.Read != nil {
+			e.handleReadUpdate(*ev.Read)
+		}
+	case sdktypes.EventKindRevokeUpdated:
+		if ev.Revoke != nil {
+			e.handleRevokeUpdate(*ev.Revoke)
+		}
+	case sdktypes.EventKindTypingUpdated:
+		if ev.Typing != nil {
+			e.handleTypingUpdate(*ev.Typing)
+		}
+	case sdktypes.EventKindRosterUpdated:
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, _ = e.RefreshRoster(ctx)
+		}()
+	case sdktypes.EventKindForcedLogout:
+		e.handleForcedLogout(ev.ForceLogout)
+	case sdktypes.EventKindDisconnected:
+		if e.Session().State != ConnectionLoggedOut {
+			e.setState(ConnectionDisconnected)
+		}
+	case sdktypes.EventKindError:
+		e.emit(Event{Kind: EventError, Err: ev.Err})
+	}
+}
+
+func (e *Engine) handleRealtimeMessage(conversationID string, msg sdktypes.Message) {
+	st := e.Store()
+	if st == nil || conversationID == "" {
+		return
+	}
+	userID := e.Session().UserID
+
+	// 检测并补齐 seq 空洞，确保本地历史连续。
+	localMax, _ := st.GetMaxMessageSeq(conversationID)
+	if msg.Sequence > 0 && localMax > 0 && msg.Sequence > localMax+1 {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = e.pullAndPersistRange(ctx, st, conversationID, localMax+1, msg.Sequence-1, msg.Sequence-localMax)
+		cancel()
+	}
+
+	record := e.toMessageRecord(conversationID, msg, userID)
+	var pendingAck *PendingDeliveryAck
+	if !record.Self && record.Sequence > 0 {
+		pendingAck = &PendingDeliveryAck{
+			OperationID:    e.nextOpID("d"),
+			ConversationID: conversationID,
+			DeliveredSeq:   record.Sequence,
+		}
+	}
+	saved, err := st.SaveIncomingWithDeliveryAck(record, pendingAck)
+	if err != nil {
+		e.emit(Event{Kind: EventError, ConversationID: conversationID, Err: err})
+		return
+	}
+	if saved.Sequence > 0 {
+		e.sdk.UpdateSyncedMaxSeq(conversationID, saved.Sequence)
+	}
+	// 只有在消息与待确认高水位原子落盘成功后，才向服务端提交设备送达 ACK。
+	if pendingAck != nil {
+		_ = e.sdk.AckDeliveredWithOperationID(pendingAck.OperationID, pendingAck.ConversationID, pendingAck.DeliveredSeq)
+	}
+
+	e.mu.RLock()
+	incrementUnread := !saved.Self && e.activeConvID != conversationID
+	e.mu.RUnlock()
+	conv := e.touchConversationPreview(st, conversationID, saved, incrementUnread)
+	e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conversationID, Messages: []MessageRecord{saved}})
+	e.emit(Event{Kind: EventConversationUpdated, ConversationID: conversationID, Conversation: &conv})
+}
+
+func (e *Engine) handleSendAck(ack sdktypes.SendAck) {
+	st := e.Store()
+	if st == nil {
+		return
+	}
+	updated, ok, err := st.ApplySendAck(ack.ClientMsgID, ack.ServerMsgID)
+	if err != nil || !ok {
+		return
+	}
+	e.emit(Event{Kind: EventMessagesUpserted, ConversationID: updated.ConversationID, Messages: []MessageRecord{updated}})
+}
+
+func (e *Engine) handleDeliveryUpdate(requestID string, update sdktypes.DeliveryUpdate) {
+	st := e.Store()
+	if st == nil {
+		return
+	}
+	if requestID != "" {
+		_ = st.CompleteDeliveryAck(requestID)
+	}
+	// 若收到的送达回执对应本账号设备且覆盖了本地 pending 高水位，也完成对应 pending。
+	if update.RecipientID == e.Session().UserID {
+		if pendings, err := st.PendingDeliveryAcks(); err == nil {
+			for _, p := range pendings {
+				if p.ConversationID == update.ConversationID && p.DeliveredSeq <= update.DeliveredSeq {
+					_ = st.CompleteDeliveryAck(p.OperationID)
+				}
+			}
+		}
+		return
+	}
+	_ = st.UpdatePeerDelivered(update.ConversationID, update.DeliveredSeq)
+	e.emit(Event{Kind: EventDeliveryUpdated, ConversationID: update.ConversationID, Delivery: &update})
+}
+
+func (e *Engine) handleReadUpdate(update sdktypes.ReadUpdate) {
+	st := e.Store()
+	if st == nil {
+		return
+	}
+	if update.ReaderID != "" && update.ReaderID != e.Session().UserID {
+		_ = st.UpdatePeerRead(update.ConversationID, update.ReadSeq)
+	}
+	e.emit(Event{Kind: EventReadUpdated, ConversationID: update.ConversationID, Read: &update})
+}
+
+func (e *Engine) handleRevokeUpdate(update sdktypes.RevokeUpdate) {
+	st := e.Store()
+	if st == nil {
+		return
+	}
+	tombstone := RevokeTombstone{
+		ConversationID:  update.ConversationID,
+		ServerMsgID:     update.ServerMsgID,
+		MutationVersion: update.MutationVersion,
+		RevokedBy:       firstNonEmpty(update.OperatorName, update.OperatorUserID),
+		RevokedAt:       update.RevokedAt,
+	}
+	msg, updated, err := st.ApplyRevoke(tombstone)
+	if err != nil {
+		e.emit(Event{Kind: EventError, ConversationID: update.ConversationID, Err: err})
+		return
+	}
+	if updated {
+		e.emit(Event{Kind: EventMessagesUpserted, ConversationID: update.ConversationID, Messages: []MessageRecord{msg}})
+	}
+	e.emit(Event{Kind: EventRevokeUpdated, ConversationID: update.ConversationID, Revoke: &update})
+}
+
+func (e *Engine) handleTypingUpdate(update sdktypes.TypingUpdate) {
+	if update.ConversationID == "" || update.SenderID == "" {
+		return
+	}
+	nowMs := e.now().UnixMilli()
+	if update.Action == sdktypes.TypingActionStop || update.ExpiresAt <= nowMs {
+		e.mu.Lock()
+		if current, ok := e.typing[update.ConversationID]; ok && current.SenderID == update.SenderID {
+			delete(e.typing, update.ConversationID)
+		}
+		e.mu.Unlock()
+		e.emit(Event{Kind: EventTypingUpdated, ConversationID: update.ConversationID, TypingCleared: true})
+		return
+	}
+	indicator := TypingIndicator{
+		ConversationID: update.ConversationID,
+		SenderID:       update.SenderID,
+		SenderLabel:    e.resolveSenderLabel(update.SenderID, ""),
+		ExpiresAt:      update.ExpiresAt,
+	}
+	e.mu.Lock()
+	e.typing[update.ConversationID] = indicator
+	e.mu.Unlock()
+	e.emit(Event{Kind: EventTypingUpdated, ConversationID: update.ConversationID, Typing: &indicator})
+}
+
+func (e *Engine) handleForcedLogout(fl *sdktypes.ForceLogout) {
+	e.stopLoops()
+	_ = e.resetMemorySession(ConnectionLoggedOut)
+	e.emit(Event{Kind: EventForcedLogout, State: ConnectionLoggedOut, ForceLogout: fl})
+}
+
+func (e *Engine) resetMemorySession(nextState ConnectionState) error {
+	e.mu.Lock()
+	st := e.store
+	e.store = nil
+	e.userID = ""
+	e.activeConvID = ""
+	e.roster = RosterSnapshot{}
+	e.typing = make(map[string]TypingIndicator)
+	e.lastTypingStartAt = make(map[string]time.Time)
+	changed := e.state != nextState
+	e.state = nextState
+	e.mu.Unlock()
+
+	var closeErr error
+	if st != nil {
+		closeErr = st.Close()
+	}
+	if changed {
+		e.emit(Event{Kind: EventSessionStateChanged, State: nextState})
+	}
+	return closeErr
+}
+
+func (e *Engine) pullAndPersistRange(ctx context.Context, st Store, conversationID string, beginSeq, endSeq, limit int64) error {
+	if beginSeq > endSeq || endSeq <= 0 {
+		return nil
+	}
+	pulled, err := e.sdk.PullMessages(ctx, []sdktypes.SeqRange{
+		{ConversationID: conversationID, BeginSeq: beginSeq, EndSeq: endSeq},
+	}, limit)
+	if err != nil {
+		return err
+	}
+	userID := e.Session().UserID
+	for _, conv := range pulled {
+		if conv.ConversationID != conversationID || len(conv.Messages) == 0 {
+			continue
+		}
+		records := make([]MessageRecord, 0, len(conv.Messages))
+		var maxSeq int64
+		for _, m := range conv.Messages {
+			rec := e.toMessageRecord(conversationID, m, userID)
+			records = append(records, rec)
+			if rec.Sequence > maxSeq {
+				maxSeq = rec.Sequence
+			}
+		}
+		if _, err := st.UpsertMessages(conversationID, records); err != nil {
+			return err
+		}
+		if maxSeq > 0 {
+			e.sdk.UpdateSyncedMaxSeq(conversationID, maxSeq)
+		}
+	}
+	return nil
+}
+
+func (e *Engine) touchConversationPreview(st Store, conversationID string, msg MessageRecord, incrementUnread bool) ConversationRecord {
+	conv, ok, _ := st.GetConversation(conversationID)
+	if !ok {
+		conv = ConversationRecord{
+			ConversationID: conversationID,
+			Title:          conversationID,
+		}
+	}
+	preview := msg.Content
+	if msg.Revoked {
+		preview = RevokedPlaceholder
+	}
+	msgTime := msg.SendTime
+	if msgTime == 0 {
+		msgTime = msg.CreateTime
+	}
+	if msgTime >= conv.LastMessageTime {
+		conv.LastMessagePreview = preview
+		conv.LastMessageTime = msgTime
+	}
+	if msg.Sequence > conv.SyncedMaxSeq {
+		conv.SyncedMaxSeq = msg.Sequence
+	}
+	if msg.Sequence > conv.ServerMaxSeq {
+		conv.ServerMaxSeq = msg.Sequence
+	}
+	if incrementUnread {
+		conv.UnreadCount++
+	}
+	_ = st.UpsertConversations([]ConversationRecord{conv})
+	return conv
+}
+
+func (e *Engine) toMessageRecord(conversationID string, msg sdktypes.Message, currentUserID string) MessageRecord {
+	id := firstNonEmpty(msg.ServerMsgID, msg.ClientMsgID)
+	if id == "" && msg.Sequence > 0 {
+		id = fmt.Sprintf("%s:%d", conversationID, msg.Sequence)
+	}
+	return MessageRecord{
+		ID:             id,
+		ConversationID: conversationID,
+		Sequence:       msg.Sequence,
+		ClientMsgID:    msg.ClientMsgID,
+		ServerMsgID:    msg.ServerMsgID,
+		SenderID:       msg.SenderID,
+		SenderLabel:    e.resolveSenderLabel(msg.SenderID, msg.SenderName),
+		ContentType:    msg.ContentType,
+		Content:        string(msg.Content),
+		Self:           currentUserID != "" && msg.SenderID == currentUserID,
+		SendTime:       msg.SendTime,
+		CreateTime:     msg.CreateTime,
+	}
+}
+
+func (e *Engine) resolveSenderLabel(senderID, fallbackName string) string {
+	if fallbackName != "" {
+		return fallbackName
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, f := range e.roster.Friends {
+		if f.UserID == senderID && f.DisplayName != "" {
+			return f.DisplayName
+		}
+	}
+	return senderID
+}
+
+func (e *Engine) setState(next ConnectionState) {
+	e.mu.Lock()
+	changed := e.state != next
+	userID := e.userID
+	e.state = next
+	e.mu.Unlock()
+	if changed {
+		e.emit(Event{Kind: EventSessionStateChanged, State: next, UserID: userID})
+	}
+}
+
+func (e *Engine) emit(ev Event) {
+	select {
+	case e.events <- ev:
+	default:
+	}
+}
+
+func (e *Engine) nextOpID(prefix string) string {
+	seq := e.opCounter.Add(1)
+	return fmt.Sprintf("%s%012x%03x", prefix, e.now().UnixNano()&0xffffffffffff, seq&0xfff)
+}
+
+func toConversationRecord(conv sdktypes.Conversation, serverMaxSeq int64, readSnapshot sdktypes.ReadSnapshot) ConversationRecord {
+	unread := conv.UnreadCount
+	if readSnapshot.UnreadCount > 0 {
+		unread = int(readSnapshot.UnreadCount)
+	}
+	maxSeq := serverMaxSeq
+	if readSnapshot.MaxSeq > maxSeq {
+		maxSeq = readSnapshot.MaxSeq
+	}
+	return ConversationRecord{
+		ConversationID:     conv.ConversationID,
+		Title:              firstNonEmpty(conv.Title, conv.TargetID, conv.ConversationID),
+		Subtitle:           conv.Subtitle,
+		Kind:               int(conv.Kind),
+		LastMessagePreview: conv.LastMessagePreview,
+		LastMessageTime:    conv.LastMessageTime,
+		UnreadCount:        unread,
+		ServerMaxSeq:       maxSeq,
+		Pinned:             conv.Pinned,
+		NotNotify:          conv.ReceiveOpt != 0,
+	}
+}

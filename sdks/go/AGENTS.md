@@ -8,6 +8,7 @@
 | 包 | 职责 |
 | --- | --- |
 | `client` | 顶层 `Client` 装配各子模块，对应用层暴露统一入口 |
+| `engine` | 通用客户端状态机、可靠送达确认、离线控制事件分页、撤回 Tombstone 与纯内存 Typing 引擎（通过 `Store` 接口解耦本地存储） |
 | `auth` | HTTP 登录、token 刷新、登出、ws-ticket 申请 |
 | `transport/httpapi` | HTTP 调用封装 |
 | `transport/tcpim` | TCP 长连接（Protobuf），心跳、重连 |

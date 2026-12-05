@@ -232,6 +232,27 @@ func (c *Client) ListFriends(ctx context.Context) ([]types.Friend, error) {
 	return c.httpClient.ListFriends(ctx, c.accessTokenSnapshot())
 }
 
+// ListGroups 查询当前用户所属群列表。
+func (c *Client) ListGroups(ctx context.Context) ([]types.Group, error) {
+	return c.httpClient.ListGroups(ctx, c.accessTokenSnapshot())
+}
+
+// Close 关闭长连接、停止实时事件循环并清空当前会话内存态。
+func (c *Client) Close() error {
+	c.sessionMu.Lock()
+	stop := c.stopChan
+	c.stopChan = nil
+	c.sessionMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	c.clearSession()
+	if c.tcpClient != nil {
+		return c.tcpClient.Close()
+	}
+	return nil
+}
+
 func (c *Client) ListOutgoingFriendRequests(ctx context.Context) ([]types.FriendRequest, error) {
 	return c.httpClient.ListOutgoingFriendRequests(ctx, c.accessTokenSnapshot())
 }
@@ -325,11 +346,15 @@ func (c *Client) bootstrap(ctx context.Context, session auth.AuthSession) (types
 }
 
 func (c *Client) restartRealtimeLoop() {
-	if c.stopChan != nil {
-		close(c.stopChan)
+	c.sessionMu.Lock()
+	prev := c.stopChan
+	stop := make(chan struct{})
+	c.stopChan = stop
+	c.sessionMu.Unlock()
+	if prev != nil {
+		close(prev)
 	}
-	c.stopChan = make(chan struct{})
-	go c.realtimeLoop(c.stopChan)
+	go c.realtimeLoop(stop)
 }
 
 func (c *Client) realtimeLoop(stop <-chan struct{}) {
