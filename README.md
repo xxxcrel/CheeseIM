@@ -4,11 +4,11 @@
 
 **面向自托管与高并发演进的模块化即时通信系统**
 
-Java 17 分布式消息服务端 · Go Client SDK · CheeseBox TUI
+Java 25 分布式消息服务端 · Go Client SDK · CheeseBox TUI
 
-[![Java](https://img.shields.io/badge/Java-17-orange?style=flat-square)](server/build.gradle)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2.4-6DB33F?style=flat-square)](server/build.gradle)
-[![Dubbo](https://img.shields.io/badge/Apache%20Dubbo-3.2.8-1890FF?style=flat-square)](server/build.gradle)
+[![Java](https://img.shields.io/badge/Java-25-orange?style=flat-square)](server/build.gradle)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
+[![Dubbo](https://img.shields.io/badge/Apache%20Dubbo-3.3.7-1890FF?style=flat-square)](server/build.gradle)
 [![Go SDK](https://img.shields.io/badge/Go%20SDK-1.24-00ADD8?style=flat-square)](sdks/go/go.mod)
 [![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
@@ -42,15 +42,15 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
 | **热路径并发隔离** | Linux 自动启用 Netty Epoll + `SO_REUSEPORT`（macOS KQueue / 其余 NIO）并共享 EventLoop；租约有效内心跳直返 EventLoop；断连远端 Redis 清理移出分片锁；`KICKOFF` 走控制优先队列避免队头阻塞。 | [`NettyTransportSupport`](server/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/NettyTransportSupport.java) · [`NodeDeliveryPoller`](server/postoffice/src/main/java/com/cheeseocean/im/postoffice/delivery/NodeDeliveryPoller.java) |
 | **Redis Cluster 与有界内存** | 跨 slot 批操作统一经 Lettuce 异步批执行 + `EVALSHA`（`NOSCRIPT` 分片回退）；`delivery:pending` 终态立即 `HDEL event` 并缩至 10min TTL；`uc:*` 热状态默认 7 天 TTL、冷读回源 Mongo。 | [`RedisClusterSafeBatchExecutor`](server/infra-state/src/main/java/com/cheeseocean/im/infra/state/redis/RedisClusterSafeBatchExecutor.java) · [`RedisNodeDeliveryPendingStore`](server/postman/src/main/java/com/cheeseocean/im/postman/state/RedisNodeDeliveryPendingStore.java) |
 | **零正授权缓存** | 会话访问权限按规范 ID（`s:/n:`）与实时群成员事实（多群单次 `findInGroups` 批查）判定，仓储异常严格 fail-closed，退出群立即生效。 | [`ConversationPermissionServiceImpl`](server/business/src/main/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImpl.java) |
-| **构建期边界门禁** | `./gradlew check` 强制执行 4 项源码边界校验（History / Queue / BusinessStorage / State），禁止业务模块越过 port 直连持久化或状态驱动。 | [`server/build.gradle`](server/build.gradle) |
+| **构建期边界门禁** | `./gradlew check` 强制执行 4 项架构边界校验（History / Queue / BusinessStorage / State）与代码规范校验，禁止业务模块越过 port 直连驱动。 | [`server/build.gradle`](server/build.gradle) |
 
 ### 服务总览
 
 ![CheeseIM 服务总览](docs/assets/cheeseim-architecture.svg)
 
-1. **控制面**：客户端经 `api-server` 完成登录、一次性 WS ticket 签发、好友/群/会话管理与增量同步；鉴权归 `authcenter`，业务领域与访问权限归 `business`，历史与撤回路由至 `postbox` 与 `postmaster`。
-2. **消息主干**：消息经 `postoffice → postbox → INGRESS → postmaster → DELIVERY → postman` 流转，`postmaster` 整批消费多会话消息，完成 inbox claim、唯一 seq 分配与水位推进。
-3. **定向投递与离线推送**：`postman` 通过 `DirectRedisOnlineRouteReader` 直读 Redis 在线路由（无 Redis 回退 Dubbo），按 `gatewayNode` 写入目标网关节点队列；`postoffice` 经 `CLAIM_BATCH` 按用户分片并发投递，离线或全部节点失败时触发五厂商离线推送。
+- **控制面**：`api-server` 承接 HTTP 入口，委托 `authcenter`（鉴权 / WS ticket）与 `business`（社交 / 权限 / 同步），历史与撤回分别路由至 `postbox` / `postmaster`。
+- **消息主干**：`postoffice → postbox → INGRESS → postmaster → DELIVERY → postman`，`postmaster` 负责整批 inbox 幂等、唯一 `seq` 分配、历史落块与普通群扩散。
+- **投递与兜底**：`postman` 直读 Redis 在线路由写入目标 `gatewayNode` 队列，`postoffice` 分片消费下发；离线或失败时触发五厂商推送。
 
 ### 回执与送达语义
 
@@ -126,7 +126,7 @@ sequenceDiagram
 
 ### 1. 一行脚本跑通真实双端 E2E
 
-前置依赖：**JDK 17 · Go 1.24.2 · Docker & Docker Compose**。在仓库根目录执行：
+前置依赖：**JDK 25 · Go 1.24.2 · Docker & Docker Compose**。在仓库根目录执行：
 
 ```bash
 ./distro/docker/run-cheesebox-e2e.sh
@@ -208,7 +208,7 @@ curl -sS -X POST http://127.0.0.1:18079/api/im/ws-ticket \
 
 ```text
 CheeseIM/
-├── server/          Java 17 · Spring Boot 3 · Dubbo 3 · Gradle（16 个子模块）
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3 · Gradle（16 个子模块）
 ├── sdks/go/         通用 Go Client SDK（独立构建，零 Java 依赖）
 ├── apps/CheeseBox/  基于 Go SDK 的终端聊天客户端与本地 assertion 工具
 ├── distro/          Docker Compose · Helm Chart · Mongo 迁移 · E2E 脚本
@@ -259,7 +259,7 @@ CheeseIM/
 ### 全仓构建与验收命令
 
 ```bash
-# Java 服务端全量测试 + 4 项架构边界门禁
+# Java 服务端全量测试 + 架构边界与代码规范门禁
 cd server && ./gradlew check
 
 # Go SDK 测试与构建
