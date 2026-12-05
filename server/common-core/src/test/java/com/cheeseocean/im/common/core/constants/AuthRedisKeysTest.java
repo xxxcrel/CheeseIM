@@ -18,5 +18,13 @@ class AuthRedisKeysTest {
         assertEquals("rate:api:fingerprint:42", RedisKeys.apiRateLimit("fingerprint", 42L));
         assertEquals("idem:api:u-1:PUT:/api/test:fingerprint",
                 RedisKeys.apiIdempotency("u-1", "PUT", "/api/test", "fingerprint"));
+
+        String genKey = RedisKeys.deviceRevokeGeneration("u-1", "dev:{1}");
+        String sessionsKey = RedisKeys.deviceSessions("u-1", "dev:{1}");
+        String genTag = genKey.substring(genKey.indexOf('{'), genKey.indexOf('}') + 1);
+        String sessionsTag = sessionsKey.substring(sessionsKey.indexOf('{'), sessionsKey.indexOf('}') + 1);
+        assertEquals(genTag, sessionsTag);
+        assertEquals(genKey.substring(0, genKey.lastIndexOf(':')),
+                sessionsKey.substring(0, sessionsKey.lastIndexOf(':')));
     }
 }

@@ -90,4 +90,112 @@ public final class ConversationIdUtil {
         }
         return null;
     }
+
+    /**
+     * 按规范前缀（s:/g:/n:/ng:）解析消息归属会话 ID；若消息已显式携带规范 conversationId 则原样保留。
+     */
+    public static String resolveCanonicalConversationId(Message message, String fallbackReceiverId) {
+        if (message == null) {
+            return null;
+        }
+        if (isCanonical(message.getConversationId())) {
+            return message.getConversationId();
+        }
+        ChatType chatType = message.getChatType();
+        if (chatType == null) {
+            return null;
+        }
+        boolean notification = chatType == ChatType.NOTIFICATION
+                || (message.getOptions() != null && Boolean.TRUE.equals(message.getOptions().getNotification()));
+        String receiverId = firstNonBlank(message.getReceiverId(), fallbackReceiverId);
+        String groupId = message.getGroupId();
+        if (notification) {
+            if (chatType == ChatType.GROUP) {
+                return isBlank(groupId) ? null : "ng:" + groupId;
+            }
+            return isBlank(receiverId) ? null : notification(receiverId);
+        }
+        return switch (chatType) {
+            case PRIVATE -> (isBlank(message.getSenderId()) || isBlank(receiverId))
+                    ? null
+                    : single(message.getSenderId(), receiverId);
+            case GROUP -> isBlank(groupId) ? null : group(groupId);
+            case NOTIFICATION -> isBlank(receiverId) ? null : notification(receiverId);
+        };
+    }
+
+    /**
+     * 判断会话 ID 是否符合 s:/g:/n:/ng: 规范前缀。
+     */
+    public static boolean isCanonical(String conversationId) {
+        if (isBlank(conversationId)) {
+            return false;
+        }
+        if (conversationId.startsWith("s:")) {
+            String[] parts = conversationId.split(":", -1);
+            return parts.length == 3 && !isBlank(parts[1]) && !isBlank(parts[2]);
+        }
+        if (conversationId.startsWith("g:")) {
+            return conversationId.length() > 2 && !isBlank(conversationId.substring(2));
+        }
+        if (conversationId.startsWith("ng:")) {
+            return conversationId.length() > 3 && !isBlank(conversationId.substring(3));
+        }
+        if (conversationId.startsWith("n:")) {
+            return conversationId.length() > 2 && !isBlank(conversationId.substring(2));
+        }
+        return false;
+    }
+
+    /**
+     * 从群聊或群通知规范会话 ID（g:/ng:）提取真实 groupId；非群会话返回 null。
+     */
+    public static String extractGroupId(String conversationId) {
+        if (isBlank(conversationId)) {
+            return null;
+        }
+        if (conversationId.startsWith("ng:")) {
+            String groupId = conversationId.substring(3);
+            return isBlank(groupId) ? null : groupId;
+        }
+        if (conversationId.startsWith("g:")) {
+            String groupId = conversationId.substring(2);
+            return isBlank(groupId) ? null : groupId;
+        }
+        return null;
+    }
+
+    /**
+     * 判断规范会话 ID 是否属于通知通道（n: 或 ng:）。
+     */
+    public static boolean isNotificationConversation(String conversationId) {
+        return conversationId != null && (conversationId.startsWith("n:") || conversationId.startsWith("ng:"));
+    }
+
+    /**
+     * 从规范会话 ID 推断会话类型，无法识别时返回 null。
+     */
+    public static ChatType inferChatType(String conversationId) {
+        if (isBlank(conversationId)) {
+            return null;
+        }
+        if (conversationId.startsWith("s:")) {
+            return ChatType.PRIVATE;
+        }
+        if (conversationId.startsWith("g:") || conversationId.startsWith("ng:")) {
+            return ChatType.GROUP;
+        }
+        if (conversationId.startsWith("n:")) {
+            return ChatType.NOTIFICATION;
+        }
+        return null;
+    }
+
+    private static String firstNonBlank(String primary, String fallback) {
+        return !isBlank(primary) ? primary : (!isBlank(fallback) ? fallback : null);
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
 }
