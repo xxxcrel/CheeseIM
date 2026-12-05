@@ -45,8 +45,9 @@
 要点：
 
 - **会话元数据同步**：服务端维护 `ownerUserId` 维度的 `ConversationVersionCursor` 锚点与 `ConversationVersionLog`，客户端按 `(versionId, version, idHash)` 增量同步；单次增量超过 200 条、日志窗口截断或客户端版本超前/不合法时回退全量；未提交尾洞在宽限期（5s）内截断安全水位避免漏读，超宽限期回退全量。
-- **消息同步**：会话维度 seq/range/maxSeq，客户端按会话拉缺口消息
+- **消息同步**：会话维度 seq/range/maxSeq，客户端按会话拉缺口消息；`pullMessagesBySeqRanges` 消费 postbox `SeqRangePage`（`limitPerConversation` 上限 200），透传真实 `coveredEndSeq` 与 `completed` 标志避免稀疏空洞提前终止。
 - sync/pull 在用户会话视图之外再次校验 conversationId 归属；群会话实时校验当前成员身份，历史脏视图不能获得消息权限。
+- **精确未读与已读（R08）**：`getConversationReadSnapshots` 优先读取热未读（含精确值 `0`）；热未读缺失且 `maxSeq > readSeq` 时调用 `MessageHistoryQueryService.countUnreadMessages` 按历史精确回算，并经 CAS `warmUnreadState` 回填（并发水位前进时放弃回填），不再使用 `maxSeq - readSeq` 近似。`ReadStateServiceImpl.acknowledge` 在部分已读时按历史计算剩余精确未读写入热状态，历史查询短时不可用或并发 `maxSeq` 推进时主动失效热未读键而不阻塞 `readSeq` 单调推进；`ReadSeqPersistenceWriter` 仅在追平时清零 `UserConversation.unreadCount`。
 - **readSeq / deliveredSeq**：Redis 即写 + Mongo write-behind。writer 使用有界主/回退队列，
   上报 queued/inflight depth 与动态 oldest age；停机先等待当前批次最多 30 秒，再 drain 剩余队列。
   `ReadSeqPersistenceWriter` 按 userId 分桶并聚合最大 readSeq，`DeliverySeqPersistenceWriter`

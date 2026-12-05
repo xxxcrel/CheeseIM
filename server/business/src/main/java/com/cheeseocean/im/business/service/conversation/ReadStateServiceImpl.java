@@ -11,6 +11,7 @@ import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
+import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
@@ -53,6 +54,9 @@ public class ReadStateServiceImpl implements ReadStateService {
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher controlNotificationDispatcher;
 
+    @DubboReference(check = false)
+    private MessageHistoryQueryService messageHistoryQueryService;
+
     @Autowired
     public ReadStateServiceImpl(
             ConversationService conversationService,
@@ -64,7 +68,7 @@ public class ReadStateServiceImpl implements ReadStateService {
             ConversationControlEventRepository controlEventRepository,
             ObjectMapper objectMapper) {
         this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, objectMapper, null);
+                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, objectMapper, null, null);
     }
 
     ReadStateServiceImpl(ConversationService conversationService,
@@ -76,6 +80,21 @@ public class ReadStateServiceImpl implements ReadStateService {
             ConversationControlEventRepository controlEventRepository,
             ObjectMapper objectMapper,
             ControlNotificationDispatcher controlNotificationDispatcher) {
+        this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
+                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, objectMapper,
+                controlNotificationDispatcher, null);
+    }
+
+    ReadStateServiceImpl(ConversationService conversationService,
+            ConversationSequenceRepository conversationSequenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore conversationStateStore,
+            ReadSeqPersistenceWriter readSeqPersistenceWriter,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ObjectMapper objectMapper,
+            ControlNotificationDispatcher controlNotificationDispatcher,
+            MessageHistoryQueryService messageHistoryQueryService) {
         this.conversationService = conversationService;
         this.conversationSequenceRepository = conversationSequenceRepository;
         this.syncPointRepository = syncPointRepository;
@@ -85,6 +104,7 @@ public class ReadStateServiceImpl implements ReadStateService {
         this.controlEventRepository = controlEventRepository;
         this.objectMapper = objectMapper;
         this.controlNotificationDispatcher = controlNotificationDispatcher;
+        this.messageHistoryQueryService = messageHistoryQueryService;
     }
 
     ReadStateServiceImpl(ConversationService conversationService,
@@ -94,7 +114,7 @@ public class ReadStateServiceImpl implements ReadStateService {
             ReadSeqPersistenceWriter readSeqPersistenceWriter,
             ConversationVersionLogRepository versionLogRepository) {
         this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readSeqPersistenceWriter, versionLogRepository, null, null, null);
+                readSeqPersistenceWriter, versionLogRepository, null, null, null, null);
     }
 
     @Override
@@ -111,11 +131,21 @@ public class ReadStateServiceImpl implements ReadStateService {
 
         long knownReadSeq = resolveReadSeq(userId, conversationId);
         long knownMaxSeq = resolveMaxSeq(userId, conversationId);
-        ConversationStateStore.ReadState state = conversationStateStore.advanceReadState(
+        Integer exactUnreadAfterRead = resolveExactUnreadAfterPartialRead(
                 userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq);
-        // 重复 ACK 同样补写 Mongo，避免首次推进后进程在持久化入队前退出造成永久缺口。
+        ConversationStateStore.ReadState state = exactUnreadAfterRead == null
+                ? conversationStateStore.advanceReadState(
+                        userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq)
+                : conversationStateStore.advanceReadState(
+                        userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq, exactUnreadAfterRead);
+        // 重复 ACK 同样补写 Mongo，避免首次推进后进程在持久化入队前退出造成永久缺口；仅追平时清零会话未读快照。
         if (state.readSeq() > 0) {
-            readSeqPersistenceWriter.enqueue(userId, conversationId, state.readSeq());
+            boolean caughtUp = state.readSeq() >= knownMaxSeq && state.unread() == 0;
+            if (caughtUp) {
+                readSeqPersistenceWriter.enqueue(userId, conversationId, state.readSeq());
+            } else {
+                readSeqPersistenceWriter.enqueue(userId, conversationId, state.readSeq(), false);
+            }
         }
 
         // 热状态已推进但上次 version-log / outbox 失败时，相同水位重试（requestedReadSeq >= readSeq）
@@ -139,6 +169,26 @@ public class ReadStateServiceImpl implements ReadStateService {
         }
         ImMetrics.readAdvance("advanced");
         return result(userId, conversationId, state.readSeq(), true, targets);
+    }
+
+    private Integer resolveExactUnreadAfterPartialRead(
+            String userId,
+            String conversationId,
+            long requestedReadSeq,
+            long knownReadSeq,
+            long knownMaxSeq) {
+        long clampedTarget = Math.min(requestedReadSeq, knownMaxSeq);
+        if (clampedTarget <= knownReadSeq || clampedTarget >= knownMaxSeq || messageHistoryQueryService == null) {
+            return null;
+        }
+        try {
+            long remaining = messageHistoryQueryService.countUnreadMessages(
+                    conversationId, userId, clampedTarget, knownMaxSeq);
+            return remaining >= 0L ? (int) Math.min(Integer.MAX_VALUE, remaining) : null;
+        } catch (RuntimeException ignored) {
+            // 历史查询短时不可用不阻塞已读推进；存储层会失效未读缓存，待下次快照按历史精确回算。
+            return null;
+        }
     }
 
     private long resolveMaxSeq(String userId, String conversationId) {

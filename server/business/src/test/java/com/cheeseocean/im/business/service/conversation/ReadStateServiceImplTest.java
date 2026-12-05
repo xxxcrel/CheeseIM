@@ -109,7 +109,7 @@ class ReadStateServiceImplTest {
         assertEquals(7L, result.getReadSeq());
         assertTrue(result.getNotifyUserIds().isEmpty());
         verify(stateStore).advanceReadState("u1", "g:crew", 6L, 7L, 10L);
-        verify(writer).enqueue("u1", "g:crew", 7L);
+        verify(writer).enqueue("u1", "g:crew", 7L, false);
         verify(stateStore, never()).setUserReadSeq("u1", "g:crew", 6L);
         verify(versionLogRepository, never()).appendIdempotent(any(), any(), any(), any());
         verify(outbox, never()).appendPartitioned(any());
@@ -137,9 +137,68 @@ class ReadStateServiceImplTest {
 
         assertEquals(10L, result.getReadSeq());
         assertTrue(result.isChanged());
-        verify(writer).enqueue("u1", "g:crew", 10L);
+        verify(writer).enqueue("u1", "g:crew", 10L, false);
         verify(versionLogRepository).appendIdempotent(
                 "u1", "g:crew", ConversationVersionOperation.READ_STATE_UPDATED, "read:u1:g:crew:10");
+    }
+
+    @Test
+    void partialReadShouldComputeExactRemainingUnreadFromHistoryAndSkipMongoUnreadReset() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
+        ConversationVersionLogRepository versionLogRepository = mock(ConversationVersionLogRepository.class);
+        com.cheeseocean.im.common.api.message.MessageHistoryQueryService historyQueryService =
+                mock(com.cheeseocean.im.common.api.message.MessageHistoryQueryService.class);
+        UserConversation conversation = privateConversation("s:u1:u2", "u2");
+        when(conversationService.getConversation("u1", "s:u1:u2")).thenReturn(conversation);
+        when(stateStore.getUserReadSeq("u1", "s:u1:u2")).thenReturn(2L);
+        when(stateStore.getUserMaxSeq("u1", "s:u1:u2")).thenReturn(10L);
+        when(historyQueryService.countUnreadMessages("s:u1:u2", "u1", 6L, 10L)).thenReturn(1L);
+        when(stateStore.advanceReadState("u1", "s:u1:u2", 6L, 2L, 10L, 1))
+                .thenReturn(new ConversationStateStore.ReadState(6L, 1, true));
+
+        ReadStateServiceImpl service = new ReadStateServiceImpl(
+                conversationService, mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class), stateStore, writer,
+                versionLogRepository, null, null, null, historyQueryService);
+
+        ReadSeqUpdate result = service.acknowledge("u1", "s:u1:u2", 6L);
+
+        assertTrue(result.isChanged());
+        assertEquals(6L, result.getReadSeq());
+        verify(stateStore).advanceReadState("u1", "s:u1:u2", 6L, 2L, 10L, 1);
+        verify(writer).enqueue("u1", "s:u1:u2", 6L, false);
+    }
+
+    @Test
+    void partialReadShouldStillAdvanceReadSeqWhenHistoryCountThrows() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
+        ConversationVersionLogRepository versionLogRepository = mock(ConversationVersionLogRepository.class);
+        com.cheeseocean.im.common.api.message.MessageHistoryQueryService historyQueryService =
+                mock(com.cheeseocean.im.common.api.message.MessageHistoryQueryService.class);
+        UserConversation conversation = privateConversation("s:u1:u2", "u2");
+        when(conversationService.getConversation("u1", "s:u1:u2")).thenReturn(conversation);
+        when(stateStore.getUserReadSeq("u1", "s:u1:u2")).thenReturn(2L);
+        when(stateStore.getUserMaxSeq("u1", "s:u1:u2")).thenReturn(10L);
+        when(historyQueryService.countUnreadMessages("s:u1:u2", "u1", 6L, 10L))
+                .thenThrow(new IllegalStateException("history timeout"));
+        when(stateStore.advanceReadState("u1", "s:u1:u2", 6L, 2L, 10L))
+                .thenReturn(new ConversationStateStore.ReadState(6L, 0, true));
+
+        ReadStateServiceImpl service = new ReadStateServiceImpl(
+                conversationService, mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class), stateStore, writer,
+                versionLogRepository, null, null, null, historyQueryService);
+
+        ReadSeqUpdate result = service.acknowledge("u1", "s:u1:u2", 6L);
+
+        assertTrue(result.isChanged());
+        assertEquals(6L, result.getReadSeq());
+        verify(stateStore).advanceReadState("u1", "s:u1:u2", 6L, 2L, 10L);
+        verify(writer).enqueue("u1", "s:u1:u2", 6L, false);
     }
 
     @Test

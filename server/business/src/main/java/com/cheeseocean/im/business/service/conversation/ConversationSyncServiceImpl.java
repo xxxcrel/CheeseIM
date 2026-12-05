@@ -9,6 +9,7 @@ import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
@@ -32,13 +33,14 @@ import java.util.Set;
  * 会话消息同步服务实现。
  *
  * <p>负责组织 Redis 热状态、Mongo 同步位点和历史块查询，
- * 为客户端提供基于 seq 的增量同步能力。
+ * 为客户端提供基于 seq 的增量同步与精确未读快照能力。
  */
 @Service
 @DubboService
 public class ConversationSyncServiceImpl implements ConversationSyncService {
 
     private static final int DEFAULT_PULL_LIMIT = 100;
+    private static final int MAX_PULL_LIMIT = 200;
 
     private final ConversationService conversationService;
     private final ConversationSequenceRepository conversationSequenceRepository;
@@ -105,7 +107,9 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         if (isBlank(userId) || ranges == null || ranges.isEmpty()) {
             return response;
         }
-        int effectiveLimit = limitPerConversation <= 0 ? DEFAULT_PULL_LIMIT : limitPerConversation;
+        int effectiveLimit = limitPerConversation <= 0
+                ? DEFAULT_PULL_LIMIT
+                : Math.min(limitPerConversation, MAX_PULL_LIMIT);
         Set<String> visibleIds = new LinkedHashSet<>(resolveVisibleConversationIds(
                 userId,
                 ranges.stream()
@@ -133,16 +137,34 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                 continue;
             }
 
-            List<Message> messages = messageHistoryQueryService.pullMessagesBySeqRange(
+            SeqRangePage page = messageHistoryQueryService.pullMessagesPageBySeqRange(
                     conversationId,
                     range.getBeginSeq(),
                     effectiveEndSeq,
                     effectiveLimit
             );
-            long returnedEndSeq = messages.isEmpty()
-                    ? Math.max(0L, range.getBeginSeq() - 1L)
-                    : messages.get(messages.size() - 1).getSeq();
-            boolean completed = returnedEndSeq >= effectiveEndSeq || messages.size() < effectiveLimit;
+            List<Message> messages;
+            long returnedEndSeq;
+            boolean completed;
+            if (page != null) {
+                messages = page.getMessages() == null ? new ArrayList<>() : page.getMessages();
+                returnedEndSeq = page.getCoveredEndSeq();
+                completed = page.isCompleted();
+            } else {
+                messages = messageHistoryQueryService.pullMessagesBySeqRange(
+                        conversationId,
+                        range.getBeginSeq(),
+                        effectiveEndSeq,
+                        effectiveLimit
+                );
+                if (messages == null) {
+                    messages = new ArrayList<>();
+                }
+                returnedEndSeq = messages.isEmpty()
+                        ? Math.max(0L, range.getBeginSeq() - 1L)
+                        : messages.get(messages.size() - 1).getSeq();
+                completed = returnedEndSeq >= effectiveEndSeq || messages.size() < effectiveLimit;
+            }
 
             response.getMessagesByConversation().put(conversationId, messages);
             response.getEndSeqByConversation().put(conversationId, returnedEndSeq);
@@ -158,11 +180,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         for (String conversationId : visibleConversationIds) {
             long readSeq = resolveReadSeq(userId, conversationId);
             long maxSeq = resolveUserMaxSeq(userId, conversationId);
-            long unread = Math.max(0L, maxSeq - readSeq);
-            int hotUnread = conversationStateStore.getUnread(userId, conversationId);
-            if (hotUnread > 0 || unread == 0L) {
-                unread = hotUnread;
-            }
+            long unread = resolveExactUnread(userId, conversationId, readSeq, maxSeq);
 
             ConversationReadSnapshot snapshot = new ConversationReadSnapshot();
             snapshot.setConversationId(conversationId);
@@ -172,6 +190,26 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             snapshots.put(conversationId, snapshot);
         }
         return snapshots;
+    }
+
+    private long resolveExactUnread(String userId, String conversationId, long readSeq, long maxSeq) {
+        Integer hotUnread = conversationStateStore.getUnreadOrNull(userId, conversationId);
+        if (hotUnread != null) {
+            return Math.max(0L, hotUnread);
+        }
+        if (maxSeq <= readSeq) {
+            conversationStateStore.warmUnreadState(userId, conversationId, maxSeq, readSeq, 0);
+            return 0L;
+        }
+        if (messageHistoryQueryService != null) {
+            long exact = messageHistoryQueryService.countUnreadMessages(conversationId, userId, readSeq, maxSeq);
+            if (exact >= 0L) {
+                int clamped = (int) Math.min(Integer.MAX_VALUE, exact);
+                conversationStateStore.warmUnreadState(userId, conversationId, maxSeq, readSeq, clamped);
+                return exact;
+            }
+        }
+        return Math.max(0L, conversationStateStore.getUnread(userId, conversationId));
     }
 
     @Override
