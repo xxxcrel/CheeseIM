@@ -26,9 +26,10 @@ public class UserSecurityRepository {
     private final UserSecurityStateRepository userSecurityStateRepository;
     private final long securityCacheTtlMs;
 
-    public UserSecurityRepository(UserSecurityStateStore securityStateStore,
-                                  UserSecurityStateRepository userSecurityStateRepository,
-                                  AuthCenterConfig authCenterConfig) {
+    public UserSecurityRepository(
+            UserSecurityStateStore securityStateStore,
+            UserSecurityStateRepository userSecurityStateRepository,
+            AuthCenterConfig authCenterConfig) {
         this.securityStateStore = securityStateStore;
         this.userSecurityStateRepository = userSecurityStateRepository;
         long configured = authCenterConfig == null ? DEFAULT_SECURITY_CACHE_TTL_MS

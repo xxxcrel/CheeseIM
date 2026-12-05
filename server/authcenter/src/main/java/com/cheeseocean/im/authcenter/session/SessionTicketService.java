@@ -16,8 +16,9 @@ public class SessionTicketService {
     private final AuthCenterConfig authCenterConfig;
     private final UserSecurityRepository userSecurityRepository;
 
-    public SessionTicketService(AuthCenterConfig authCenterConfig,
-                                UserSecurityRepository userSecurityRepository) {
+    public SessionTicketService(
+            AuthCenterConfig authCenterConfig,
+            UserSecurityRepository userSecurityRepository) {
         this.authCenterConfig = authCenterConfig;
         this.userSecurityRepository = userSecurityRepository;
     }

@@ -21,9 +21,10 @@ public class ConnectionAuthServiceImpl implements ConnectionAuthService {
     private final SessionQueryService sessionQueryService;
     private final SessionStateValidator sessionStateValidator;
 
-    public ConnectionAuthServiceImpl(SessionIssueService sessionIssueService,
-                                     SessionQueryService sessionQueryService,
-                                     SessionStateValidator sessionStateValidator) {
+    public ConnectionAuthServiceImpl(
+            SessionIssueService sessionIssueService,
+            SessionQueryService sessionQueryService,
+            SessionStateValidator sessionStateValidator) {
         this.sessionIssueService = sessionIssueService;
         this.sessionQueryService = sessionQueryService;
         this.sessionStateValidator = sessionStateValidator;

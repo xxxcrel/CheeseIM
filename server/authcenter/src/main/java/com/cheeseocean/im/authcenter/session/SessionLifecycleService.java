@@ -36,14 +36,15 @@ public class SessionLifecycleService implements AuthenticationService {
     private final AuthCenterConfig authCenterConfig;
     private final LoginIdentityVerifier loginIdentityVerifier;
 
-    public SessionLifecycleService(SessionRepository sessionRepository,
-                                   RefreshTokenRepository refreshTokenRepository,
-                                   UserSecurityRepository userSecurityRepository,
-                                   SessionTicketService sessionTicketService,
-                                   JwtTokenIssuer jwtTokenIssuer,
-                                   SessionRevocationService sessionRevocationService,
-                                   AuthCenterConfig authCenterConfig,
-                                   LoginIdentityVerifier loginIdentityVerifier) {
+    public SessionLifecycleService(
+            SessionRepository sessionRepository,
+            RefreshTokenRepository refreshTokenRepository,
+            UserSecurityRepository userSecurityRepository,
+            SessionTicketService sessionTicketService,
+            JwtTokenIssuer jwtTokenIssuer,
+            SessionRevocationService sessionRevocationService,
+            AuthCenterConfig authCenterConfig,
+            LoginIdentityVerifier loginIdentityVerifier) {
         this.sessionRepository = sessionRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.userSecurityRepository = userSecurityRepository;

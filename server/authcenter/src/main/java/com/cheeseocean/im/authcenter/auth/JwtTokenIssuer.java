@@ -1,11 +1,12 @@
 package com.cheeseocean.im.authcenter.auth;
 
 import com.cheeseocean.im.authcenter.config.AuthCenterConfig;
-import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.enums.PlatformType;
+import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.security.Keys;
+import lombok.Data;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.SecretKey;
@@ -55,42 +56,11 @@ public class JwtTokenIssuer {
         return PlatformType.fromName(platform).getCode();
     }
 
+    @Data
     public static class TokenPair {
         private String accessToken;
         private String refreshToken;
         private Long accessExpireAt;
         private Long refreshExpireAt;
-
-        public String getAccessToken() {
-            return accessToken;
-        }
-
-        public void setAccessToken(String accessToken) {
-            this.accessToken = accessToken;
-        }
-
-        public String getRefreshToken() {
-            return refreshToken;
-        }
-
-        public void setRefreshToken(String refreshToken) {
-            this.refreshToken = refreshToken;
-        }
-
-        public Long getAccessExpireAt() {
-            return accessExpireAt;
-        }
-
-        public void setAccessExpireAt(Long accessExpireAt) {
-            this.accessExpireAt = accessExpireAt;
-        }
-
-        public Long getRefreshExpireAt() {
-            return refreshExpireAt;
-        }
-
-        public void setRefreshExpireAt(Long refreshExpireAt) {
-            this.refreshExpireAt = refreshExpireAt;
-        }
     }
 }

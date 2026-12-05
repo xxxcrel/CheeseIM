@@ -19,10 +19,11 @@ public class SessionIssueServiceImpl implements SessionIssueService {
     private final SessionRepository sessionRepository;
     private final UserSecurityRepository userSecurityRepository;
 
-    public SessionIssueServiceImpl(AccessTokenService accessTokenService,
-                                   SessionTicketService sessionTicketService,
-                                   SessionRepository sessionRepository,
-                                   UserSecurityRepository userSecurityRepository) {
+    public SessionIssueServiceImpl(
+            AccessTokenService accessTokenService,
+            SessionTicketService sessionTicketService,
+            SessionRepository sessionRepository,
+            UserSecurityRepository userSecurityRepository) {
         this.accessTokenService = accessTokenService;
         this.sessionTicketService = sessionTicketService;
         this.sessionRepository = sessionRepository;

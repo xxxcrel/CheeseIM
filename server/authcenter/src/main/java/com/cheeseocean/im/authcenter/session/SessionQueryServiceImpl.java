@@ -18,10 +18,11 @@ public class SessionQueryServiceImpl implements SessionQueryService {
     private final SessionTicketService sessionTicketService;
     private final UserSecurityRepository userSecurityRepository;
 
-    public SessionQueryServiceImpl(SessionRepository sessionRepository,
-                                   AccessTokenService accessTokenService,
-                                   SessionTicketService sessionTicketService,
-                                   UserSecurityRepository userSecurityRepository) {
+    public SessionQueryServiceImpl(
+            SessionRepository sessionRepository,
+            AccessTokenService accessTokenService,
+            SessionTicketService sessionTicketService,
+            UserSecurityRepository userSecurityRepository) {
         this.sessionRepository = sessionRepository;
         this.accessTokenService = accessTokenService;
         this.sessionTicketService = sessionTicketService;
