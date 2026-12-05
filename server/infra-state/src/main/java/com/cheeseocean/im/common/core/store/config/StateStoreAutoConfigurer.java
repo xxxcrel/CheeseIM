@@ -15,11 +15,14 @@ import com.cheeseocean.im.common.core.store.idempotency.message.rocksdb.RocksDbM
 import com.cheeseocean.im.common.core.store.idempotency.redis.RedisIdempotencyStore;
 import com.cheeseocean.im.common.core.store.idempotency.rocksdb.RocksDbIdempotencyStore;
 import com.cheeseocean.im.common.core.store.session.SessionStateStore;
+import com.cheeseocean.im.common.core.store.session.UserSecurityStateStore;
 import com.cheeseocean.im.common.core.store.session.refresh.RefreshTokenStateStore;
 import com.cheeseocean.im.common.core.store.session.refresh.redis.RedisRefreshTokenStateStore;
 import com.cheeseocean.im.common.core.store.session.refresh.rocksdb.RocksDbRefreshTokenStateStore;
 import com.cheeseocean.im.common.core.store.session.redis.RedisSessionStateStore;
+import com.cheeseocean.im.common.core.store.session.redis.RedisUserSecurityStateStore;
 import com.cheeseocean.im.common.core.store.session.rocksdb.RocksDbSessionStateStore;
+import com.cheeseocean.im.common.core.store.session.rocksdb.RocksDbUserSecurityStateStore;
 import com.cheeseocean.im.common.core.store.typing.TypingStateStore;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
 import com.cheeseocean.im.common.core.store.delivery.redis.RedisDeliveryStateStore;
@@ -57,6 +60,20 @@ public class StateStoreAutoConfigurer {
     @Conditional(RedisConfigurationConditions.RedisNotConfigured.class)
     public SessionStateStore rocksDbSessionStateStore(StateStoreProperties properties, ObjectMapper objectMapper) {
         return new RocksDbSessionStateStore(properties.resolve("session"), objectMapper);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @Conditional(RedisConfigurationConditions.RedisConfigured.class)
+    public UserSecurityStateStore redisUserSecurityStateStore(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
+        return new RedisUserSecurityStateStore(redisTemplate, objectMapper);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @Conditional(RedisConfigurationConditions.RedisNotConfigured.class)
+    public UserSecurityStateStore rocksDbUserSecurityStateStore(StateStoreProperties properties, ObjectMapper objectMapper) {
+        return new RocksDbUserSecurityStateStore(properties.resolve("session"), objectMapper);
     }
 
     @Bean
