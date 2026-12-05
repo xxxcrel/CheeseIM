@@ -36,7 +36,7 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 
 ## 3. 鉴权与 Principal
 
-- `AccessTokenSessionResolver`（`auth/AccessTokenSessionResolver.java`）：解析 `Authorization: Bearer <token>`；启用 `cheeseim.api-server.local-auth.enabled=true` 时经 `LocalAccessTokenVerifier` 本地校验 HS256 签名并分单 key 直查 Redis `user_security` 与 `user_session`（封禁/版本不一致/撤销直接拒绝，安全缓存冷缺失或 Redis 异常回退 Dubbo `sessionQueryService.getByAccessToken`）；未启用时走 Dubbo 校验
+- `AccessTokenSessionResolver`（`auth/AccessTokenSessionResolver.java`）：解析 `Authorization: Bearer <token>`；启用 `cheeseim.api-server.local-auth.enabled=true` 时经 `LocalAccessTokenVerifier` 本地校验 HS256 签名并分单 key 直查 Redis `user_security`、`user_session` 与同设备撤销代际 `device_gen`（封禁/版本不一致/设备代际过期/会话注销直接拒绝，安全缓存冷缺失或 Redis 异常回退 Dubbo `sessionQueryService.getByAccessToken`）；未启用时走 Dubbo 校验
 - `ApiAuthenticationInterceptor`（order `-100`）：覆盖 `/api/**`，除显式 `@PublicApi` 外要求有效 session，并把 principal 缓存在 request attribute
 - `ApiUserRateLimitInterceptor`（order `-90`）：位于鉴权之后，复用 `SessionPrincipal` 按 `rate:api:user:{userId}:{bucket}` 执行固定窗口限流（默认 120 请求/60 秒）
 - `CurrentPrincipalArgumentResolver`：解析 `SessionPrincipal` 参数

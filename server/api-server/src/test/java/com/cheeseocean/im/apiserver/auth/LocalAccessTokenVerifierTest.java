@@ -112,6 +112,28 @@ class LocalAccessTokenVerifierTest {
         verify(sessionQueryService).getByAccessToken(token);
     }
 
+    @Test
+    void staleDeviceGenerationRejectedLocallyWithoutDubbo() throws Exception {
+        String token = signToken("u1", "sid-1", 1L, 60_000L);
+        SessionPrincipal oldGenSession = activeSession("u1", "sid-1", 1L);
+        oldGenSession.setDeviceGeneration(0L);
+
+        when(valueOps.get(RedisKeys.userSecurity("u1"))).thenReturn("{\"tokenVersion\":1,\"banned\":false}");
+        when(valueOps.get(RedisKeys.userSession("sid-1"))).thenReturn(objectMapper.writeValueAsString(oldGenSession));
+        when(valueOps.get(RedisKeys.deviceRevokeGeneration("u1", "dev-1"))).thenReturn("1");
+
+        assertThrows(ApiAuthenticationException.class, () -> resolver.resolve("Bearer " + token));
+        verify(sessionQueryService, never()).getByAccessToken(any());
+
+        SessionPrincipal freshGenSession = activeSession("u1", "sid-1", 1L);
+        freshGenSession.setDeviceGeneration(1L);
+        when(valueOps.get(RedisKeys.userSession("sid-1"))).thenReturn(objectMapper.writeValueAsString(freshGenSession));
+
+        SessionPrincipal resolved = resolver.resolve("Bearer " + token);
+        assertEquals("sid-1", resolved.getSessionId());
+        verify(sessionQueryService, never()).getByAccessToken(any());
+    }
+
     private static String signToken(String userId, String sid, long tokenVersion, long ttlMs) {
         SecretKey key = Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8));
         long now = System.currentTimeMillis();
