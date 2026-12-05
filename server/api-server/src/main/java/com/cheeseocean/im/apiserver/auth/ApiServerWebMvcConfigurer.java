@@ -23,19 +23,21 @@ public class ApiServerWebMvcConfigurer implements WebMvcConfigurer {
     private final ApiIdempotencyInterceptor apiIdempotencyInterceptor;
 
     @Autowired
-    public ApiServerWebMvcConfigurer(CurrentPrincipalArgumentResolver currentPrincipalArgumentResolver,
-                                     ApiAuthenticationInterceptor apiAuthenticationInterceptor,
-                                     ObjectProvider<ApiUserRateLimitInterceptor> apiUserRateLimitInterceptorProvider,
-                                     ApiIdempotencyInterceptor apiIdempotencyInterceptor) {
+    public ApiServerWebMvcConfigurer(
+            CurrentPrincipalArgumentResolver currentPrincipalArgumentResolver,
+            ApiAuthenticationInterceptor apiAuthenticationInterceptor,
+            ObjectProvider<ApiUserRateLimitInterceptor> apiUserRateLimitInterceptorProvider,
+            ApiIdempotencyInterceptor apiIdempotencyInterceptor) {
         this.currentPrincipalArgumentResolver = currentPrincipalArgumentResolver;
         this.apiAuthenticationInterceptor = apiAuthenticationInterceptor;
         this.apiUserRateLimitInterceptor = apiUserRateLimitInterceptorProvider.getIfAvailable();
         this.apiIdempotencyInterceptor = apiIdempotencyInterceptor;
     }
 
-    public ApiServerWebMvcConfigurer(CurrentPrincipalArgumentResolver currentPrincipalArgumentResolver,
-                                     ApiAuthenticationInterceptor apiAuthenticationInterceptor,
-                                     ApiIdempotencyInterceptor apiIdempotencyInterceptor) {
+    public ApiServerWebMvcConfigurer(
+            CurrentPrincipalArgumentResolver currentPrincipalArgumentResolver,
+            ApiAuthenticationInterceptor apiAuthenticationInterceptor,
+            ApiIdempotencyInterceptor apiIdempotencyInterceptor) {
         this.currentPrincipalArgumentResolver = currentPrincipalArgumentResolver;
         this.apiAuthenticationInterceptor = apiAuthenticationInterceptor;
         this.apiUserRateLimitInterceptor = null;

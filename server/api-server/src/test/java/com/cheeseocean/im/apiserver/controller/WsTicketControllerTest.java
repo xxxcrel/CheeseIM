@@ -40,8 +40,8 @@ class WsTicketControllerTest {
                 .thenReturn(principal);
 
         mockMvc.perform(post("/api/im/ws-ticket")
-                        .header("Authorization", "Bearer access")
-                        .contentType(MediaType.APPLICATION_JSON)
+                .header("Authorization", "Bearer access")
+                .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"device_id":"dev-1","platform":"desktop","client_version":"1.0.0"}
                                 """))
@@ -54,9 +54,9 @@ class WsTicketControllerTest {
     @Test
     void invalidBearerShouldReturnUnauthorized() throws Exception {
         mockMvc.perform(post("/api/im/ws-ticket")
-                        .header("Authorization", "Basic access")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
+                .header("Authorization", "Basic access")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(40101));
     }
@@ -67,7 +67,7 @@ class WsTicketControllerTest {
                 .when(sessionIssueService).issueWsTicket(eq("access"), eq(null), eq(null), eq(null));
 
         mockMvc.perform(post("/api/im/ws-ticket")
-                        .header("Authorization", "Bearer access"))
+                .header("Authorization", "Bearer access"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(40101))
                 .andExpect(jsonPath("$.message").value("invalid token"));

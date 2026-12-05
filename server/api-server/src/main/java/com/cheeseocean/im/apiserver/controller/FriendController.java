@@ -39,26 +39,30 @@ public class FriendController {
     }
 
     @PostMapping("/requests")
-    public FriendRequestResponse add(SessionPrincipal session,
-                                     @RequestBody SendFriendRequestRequest request) {
+    public FriendRequestResponse add(
+            SessionPrincipal session,
+            @RequestBody SendFriendRequestRequest request) {
         return friendFacade.sendFriendRequest(session, request);
     }
 
     @PostMapping("/requests/accept")
-    public FriendshipResponse accept(SessionPrincipal session,
-                                     @RequestBody HandleFriendRequestRequest request) {
+    public FriendshipResponse accept(
+            SessionPrincipal session,
+            @RequestBody HandleFriendRequestRequest request) {
         return friendFacade.acceptFriendRequest(session, request);
     }
 
     @PostMapping("/requests/reject")
-    public FriendRequestResponse reject(SessionPrincipal session,
-                                        @RequestBody HandleFriendRequestRequest request) {
+    public FriendRequestResponse reject(
+            SessionPrincipal session,
+            @RequestBody HandleFriendRequestRequest request) {
         return friendFacade.rejectFriendRequest(session, request);
     }
 
     @PostMapping("/requests/cancel")
-    public FriendRequestResponse cancel(SessionPrincipal session,
-                                        @RequestBody HandleFriendRequestRequest request) {
+    public FriendRequestResponse cancel(
+            SessionPrincipal session,
+            @RequestBody HandleFriendRequestRequest request) {
         return friendFacade.cancelFriendRequest(session, request);
     }
 }

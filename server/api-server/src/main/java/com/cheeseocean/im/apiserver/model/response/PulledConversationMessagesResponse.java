@@ -11,8 +11,8 @@ import java.util.List;
 @Data
 public class PulledConversationMessagesResponse {
 
-    private String                    conversationId;
-    private long                      endSeq;
-    private boolean                   completed;
+    private String conversationId;
+    private long endSeq;
+    private boolean completed;
     private List<SyncMessageResponse> messages = new ArrayList<>();
 }

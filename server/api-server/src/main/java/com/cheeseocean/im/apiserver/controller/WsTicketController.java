@@ -25,8 +25,9 @@ public class WsTicketController {
     }
 
     @PostMapping("/ws-ticket")
-    public Map<String, Object> issue(@RequestHeader("Authorization") String authorization,
-                                     @RequestBody(required = false) Map<String, Object> body) {
+    public Map<String, Object> issue(
+            @RequestHeader("Authorization") String authorization,
+            @RequestBody(required = false) Map<String, Object> body) {
         String accessToken = extractBearerToken(authorization);
         String deviceId = body == null ? null : stringValue(body.get("device_id"));
         String platform = body == null ? null : stringValue(body.get("platform"));

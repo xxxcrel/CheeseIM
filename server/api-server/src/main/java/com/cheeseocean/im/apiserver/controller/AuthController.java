@@ -50,8 +50,9 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public Map<String, Object> logout(SessionPrincipal session,
-                                      @RequestBody(required = false) LogoutRequest request) {
+    public Map<String, Object> logout(
+            SessionPrincipal session,
+            @RequestBody(required = false) LogoutRequest request) {
         if (request != null && request.getSessionId() != null) {
             requireOwned(request.getSessionId(), session.getSessionId(), "session");
         }
@@ -60,9 +61,10 @@ public class AuthController {
     }
 
     @PostMapping("/devices/{deviceId}/kickoff")
-    public Map<String, Object> kickoffDevice(SessionPrincipal session,
-                                             @PathVariable String deviceId,
-                                             @RequestBody(required = false) KickoffDeviceRequest request) {
+    public Map<String, Object> kickoffDevice(
+            SessionPrincipal session,
+            @PathVariable String deviceId,
+            @RequestBody(required = false) KickoffDeviceRequest request) {
         if (request != null && request.getUserId() != null) {
             requireOwned(request.getUserId(), session.getUserId(), "user");
         }
@@ -71,8 +73,9 @@ public class AuthController {
     }
 
     @PostMapping("/kickoff-all/{userId}")
-    public Map<String, Object> kickoffAll(SessionPrincipal session,
-                                         @PathVariable String userId) {
+    public Map<String, Object> kickoffAll(
+            SessionPrincipal session,
+            @PathVariable String userId) {
         requireOwned(userId, session.getUserId(), "user");
         authenticationService.kickoffAll(session.getUserId());
         return Map.of("success", true);

@@ -30,8 +30,9 @@ public class UserController {
 
     @PutMapping("/settings")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void updateSettings(SessionPrincipal session,
-                               @RequestBody @Valid UpdateUserSettingsRequest request) {
+    public void updateSettings(
+            SessionPrincipal session,
+            @RequestBody @Valid UpdateUserSettingsRequest request) {
         userFacade.updateUserSettings(session, request);
     }
 }

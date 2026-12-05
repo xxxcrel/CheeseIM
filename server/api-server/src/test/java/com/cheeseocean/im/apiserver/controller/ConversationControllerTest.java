@@ -66,8 +66,8 @@ class ConversationControllerTest {
         MockMvc mockMvc = mockMvc(conversationFacade);
 
         mockMvc.perform(get("/api/im/conversations/g:crew/messages")
-                        .param("limit", "30")
-                        .header("Authorization", "Bearer token"))
+                .param("limit", "30")
+                .header("Authorization", "Bearer token"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].sequence").value(102))
                 .andExpect(jsonPath("$[0].senderName").value("Casey"))
@@ -184,9 +184,9 @@ class ConversationControllerTest {
         MockMvc mockMvc = mockMvc(conversationFacade);
 
         mockMvc.perform(put("/api/im/conversations")
-                        .contentType("application/json")
-                        .content(new ObjectMapper().writeValueAsBytes(request))
-                        .header("Authorization", "Bearer token"))
+                .contentType("application/json")
+                .content(new ObjectMapper().writeValueAsBytes(request))
+                .header("Authorization", "Bearer token"))
                 .andExpect(status().isOk());
 
         verify(conversationFacade).setConversations(any(SessionPrincipal.class), any(SetConversationsRequest.class));
@@ -215,7 +215,7 @@ class ConversationControllerTest {
         MockMvc mockMvc = mockMvc(conversationFacade);
 
         mockMvc.perform(delete("/api/im/conversations/s:user-1:user-2")
-                        .header("Authorization", "Bearer token"))
+                .header("Authorization", "Bearer token"))
                 .andExpect(status().isOk());
 
         verify(conversationFacade).deleteConversation(any(SessionPrincipal.class), any(String.class));
@@ -236,10 +236,10 @@ class ConversationControllerTest {
         MockMvc mockMvc = mockMvc(conversationFacade);
 
         mockMvc.perform(get("/api/im/conversations/sync/incremental")
-                        .param("versionId", "v1")
-                        .param("version", "2")
-                        .param("idHash", "88")
-                        .header("Authorization", "Bearer token"))
+                .param("versionId", "v1")
+                .param("version", "2")
+                .param("idHash", "88")
+                .header("Authorization", "Bearer token"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.versionId").value("v1"))
                 .andExpect(jsonPath("$.version").value(3))
@@ -259,11 +259,12 @@ class ConversationControllerTest {
                 .build();
     }
 
-    private static HistoryMessageResponse history(long sequence,
-                                                  String serverMsgId,
-                                                  String senderId,
-                                                  String senderName,
-                                                  String content) {
+    private static HistoryMessageResponse history(
+            long sequence,
+            String serverMsgId,
+            String senderId,
+            String senderName,
+            String content) {
         HistoryMessageResponse response = new HistoryMessageResponse();
         response.setSequence(sequence);
         response.setServerMsgId(serverMsgId);
@@ -275,10 +276,11 @@ class ConversationControllerTest {
         return response;
     }
 
-    private static ConversationResponse conversationResponse(String conversationId,
-                                                             int conversationType,
-                                                             String targetId,
-                                                             String preview) {
+    private static ConversationResponse conversationResponse(
+            String conversationId,
+            int conversationType,
+            String targetId,
+            String preview) {
         ConversationResponse response = new ConversationResponse();
         response.setConversationId(conversationId);
         response.setConversationType(conversationType);
