@@ -8,21 +8,21 @@ package com.cheeseocean.im.common.core.queue.dlt;
 public interface DltRedriveAuditStore {
 
     Claim claim(DltRedriveCommand command,
-                String checksum,
-                String ownerToken,
-                long nowMillis,
-                long leaseMillis);
+            String checksum,
+            String ownerToken,
+            long nowMillis,
+            long leaseMillis);
 
     boolean complete(String operationId,
-                     String ownerToken,
-                     long generation,
-                     long completedAt);
+            String ownerToken,
+            long generation,
+            long completedAt);
 
     void fail(String operationId,
-              String ownerToken,
-              long generation,
-              long failedAt,
-              String error);
+            String ownerToken,
+            long generation,
+            long failedAt,
+            String error);
 
     enum ClaimStatus {
         ACQUIRED,

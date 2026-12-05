@@ -10,10 +10,10 @@ package com.cheeseocean.im.common.core.store.idempotency.message;
 public interface MessageSendInboxStore {
 
     Claim claim(String key,
-                String payloadFingerprint,
-                String proposedServerMsgId,
-                String ownerToken,
-                long nowMillis);
+            String payloadFingerprint,
+            String proposedServerMsgId,
+            String ownerToken,
+            long nowMillis);
 
     /**
      * 固定首次权限检查得到的离线推送决策。
@@ -24,8 +24,8 @@ public interface MessageSendInboxStore {
      * @return 首次已固定的值；并发重复调用不会覆盖
      */
     boolean bindEffectiveOfflinePush(String key,
-                                     String ownerToken,
-                                     boolean needOfflinePush);
+            String ownerToken,
+            boolean needOfflinePush);
 
     /**
      * 将已获得 broker ACK 的消息标记为 ACCEPTED。
@@ -33,9 +33,9 @@ public interface MessageSendInboxStore {
      * @return inbox 仍存在且消息身份匹配时返回稳定的 acceptedAt，否则抛出异常
      */
     long markAccepted(String key,
-                      String payloadFingerprint,
-                      String serverMsgId,
-                      long acceptedAt);
+            String payloadFingerprint,
+            String serverMsgId,
+            long acceptedAt);
 
     /**
      * 发布明确失败时释放当前 owner 的租约，但保留 serverMsgId，供客户端重试复用。
@@ -49,10 +49,11 @@ public interface MessageSendInboxStore {
         CONFLICT
     }
 
-    record Claim(ClaimStatus status,
-                 String serverMsgId,
-                 long createdAt,
-                 long acceptedAt,
-                 Boolean effectiveOfflinePush) {
+    record Claim(
+            ClaimStatus status,
+            String serverMsgId,
+            long createdAt,
+            long acceptedAt,
+            Boolean effectiveOfflinePush) {
     }
 }

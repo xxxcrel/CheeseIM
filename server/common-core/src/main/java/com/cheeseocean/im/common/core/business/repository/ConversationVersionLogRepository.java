@@ -17,6 +17,27 @@ public interface ConversationVersionLogRepository {
     ConversationVersionLog append(String ownerUserId, String conversationId, ConversationVersionOperation operation);
 
     /**
+     * 按幂等键追加会话变更日志：已存在同 owner 幂等键时直接返回既有日志，不递增版本号。
+     */
+    default ConversationVersionLog appendIdempotent(String ownerUserId,
+            String conversationId,
+            ConversationVersionOperation operation,
+            String idempotencyKey) {
+        return append(ownerUserId, conversationId, operation);
+    }
+
+    /**
+     * 查询用户当前版本锚点（优先来自持久 cursor 文档，不随日志 TTL 消失）。
+     */
+    default Optional<ConversationVersionAnchor> findAnchor(String ownerUserId) {
+        return findLatest(ownerUserId).map(log -> new ConversationVersionAnchor(
+                log.getOwnerUserId(),
+                log.getVersionId(),
+                log.getVersion(),
+                log.getCreatedAt()));
+    }
+
+    /**
      * 查询用户当前最新会话版本。
      */
     Optional<ConversationVersionLog> findLatest(String ownerUserId);
@@ -28,4 +49,12 @@ public interface ConversationVersionLogRepository {
      * 查询指定版本之后的会话变更日志。
      */
     List<ConversationVersionLog> findAfter(String ownerUserId, String versionId, long version, int limit);
+
+    /**
+     * 用户会话同步版本锚点快照。
+     *
+     * @param updatedAtMillis 最近一次分配版本的时间戳；存量未记录时为 0
+     */
+    record ConversationVersionAnchor(String ownerUserId, String versionId, long version, long updatedAtMillis) {
+    }
 }

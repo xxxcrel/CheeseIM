@@ -31,9 +31,9 @@ public interface GroupMemberEpochRepository {
      * 按版本快照和三元 keyset 游标读取，最多返回 {@code limit + 1} 条。
      */
     List<GroupMemberEpoch> findPage(String groupId,
-                                    long snapshotVersion,
-                                    long afterJoinedVersion,
-                                    String afterUserId,
-                                    String afterEpochId,
-                                    int limit);
+            long snapshotVersion,
+            long afterJoinedVersion,
+            String afterUserId,
+            String afterEpochId,
+            int limit);
 }

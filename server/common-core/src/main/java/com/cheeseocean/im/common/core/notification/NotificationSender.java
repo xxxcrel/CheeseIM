@@ -47,21 +47,23 @@ public class NotificationSender {
     /**
      * 向单个用户发送通知会话消息。
      */
-    public SendMessageResp sendToUser(String sendUserId,
-                                      String recvUserId,
-                                      ContentType contentType,
-                                      Object payload) {
+    public SendMessageResp sendToUser(
+            String sendUserId,
+            String recvUserId,
+            ContentType contentType,
+            Object payload) {
         return sendToUser(sendUserId, recvUserId, contentType, payload, null);
     }
 
     /**
      * 向单个用户发送带业务通知类型的通知消息。
      */
-    public SendMessageResp sendToUser(String sendUserId,
-                                      String recvUserId,
-                                      ContentType contentType,
-                                      Object payload,
-                                      Map<String, String> attributes) {
+    public SendMessageResp sendToUser(
+            String sendUserId,
+            String recvUserId,
+            ContentType contentType,
+            Object payload,
+            Map<String, String> attributes) {
         NotificationRule rule = NotificationRules.get(contentType);
         return send(sendUserId, recvUserId, null, contentType, rule.chatType(), payload, attributes);
     }
@@ -69,21 +71,23 @@ public class NotificationSender {
     /**
      * 向多个用户逐个发送通知会话消息。
      */
-    public List<SendMessageResp> sendToUsers(String sendUserId,
-                                             Collection<String> recvUserIds,
-                                             ContentType contentType,
-                                             Object payload) {
+    public List<SendMessageResp> sendToUsers(
+            String sendUserId,
+            Collection<String> recvUserIds,
+            ContentType contentType,
+            Object payload) {
         return sendToUsers(sendUserId, recvUserIds, contentType, payload, null);
     }
 
     /**
      * 向多个用户逐个发送带业务通知类型的通知消息。
      */
-    public List<SendMessageResp> sendToUsers(String sendUserId,
-                                             Collection<String> recvUserIds,
-                                             ContentType contentType,
-                                             Object payload,
-                                             Map<String, String> attributes) {
+    public List<SendMessageResp> sendToUsers(
+            String sendUserId,
+            Collection<String> recvUserIds,
+            ContentType contentType,
+            Object payload,
+            Map<String, String> attributes) {
         if (recvUserIds == null || recvUserIds.isEmpty()) {
             return new ArrayList<>();
         }
@@ -99,25 +103,27 @@ public class NotificationSender {
      *
      * <p>单聊/通知使用 {@code recvUserId}，群聊使用 {@code groupId}。
      */
-    public SendMessageResp send(String sendUserId,
-                                String recvUserId,
-                                String groupId,
-                                ContentType contentType,
-                                ChatType chatType,
-                                Object payload) {
+    public SendMessageResp send(
+            String sendUserId,
+            String recvUserId,
+            String groupId,
+            ContentType contentType,
+            ChatType chatType,
+            Object payload) {
         return send(sendUserId, recvUserId, groupId, contentType, chatType, payload, null);
     }
 
     /**
      * 按显式会话类型与业务通知类型发送通知。
      */
-    public SendMessageResp send(String sendUserId,
-                                String recvUserId,
-                                String groupId,
-                                ContentType contentType,
-                                ChatType chatType,
-                                Object payload,
-                                Map<String, String> attributes) {
+    public SendMessageResp send(
+            String sendUserId,
+            String recvUserId,
+            String groupId,
+            ContentType contentType,
+            ChatType chatType,
+            Object payload,
+            Map<String, String> attributes) {
         Message message = buildMessage(sendUserId, recvUserId, groupId, contentType, chatType, payload, attributes);
         return messageSender.sendMessage(new SendMessageReq(message));
     }
@@ -125,13 +131,14 @@ public class NotificationSender {
     /**
      * 构造通知消息模型，交由统一消息发送链路补齐默认选项和后续投递。
      */
-    private Message buildMessage(String sendUserId,
-                                 String recvUserId,
-                                 String groupId,
-                                 ContentType contentType,
-                                 ChatType chatType,
-                                 Object payload,
-                                 Map<String, String> attributes) {
+    private Message buildMessage(
+            String sendUserId,
+            String recvUserId,
+            String groupId,
+            ContentType contentType,
+            ChatType chatType,
+            Object payload,
+            Map<String, String> attributes) {
         validateRouting(recvUserId, groupId, chatType);
         NotificationRule rule    = NotificationRules.get(contentType);
         Message          message = new Message();
@@ -160,9 +167,10 @@ public class NotificationSender {
         }
     }
 
-    private void validateRouting(String recvUserId,
-                                 String groupId,
-                                 ChatType chatType) {
+    private void validateRouting(
+            String recvUserId,
+            String groupId,
+            ChatType chatType) {
         if (chatType == ChatType.GROUP) {
             if (!StringUtils.hasText(groupId)) {
                 throw new IllegalArgumentException("groupId required for group notification");

@@ -15,8 +15,8 @@ public interface IngressMessageInboxStore {
      * 批量申请消息处理租约，返回顺序必须与 requests 一致。
      */
     List<Claim> claimBatch(List<ClaimRequest> requests,
-                           String ownerToken,
-                           long nowMillis);
+            String ownerToken,
+            long nowMillis);
 
     /**
      * 首次分配后固定 seq；已有 seq 时返回原值，不允许覆盖。
@@ -24,7 +24,7 @@ public interface IngressMessageInboxStore {
      * @return key 到稳定 seq 的映射
      */
     Map<String, Long> bindSequences(List<SequenceBinding> bindings,
-                                    String ownerToken);
+            String ownerToken);
 
     /**
      * 下游 HISTORY/DELIVERY 均取得 broker ACK 后批量完成。
@@ -49,10 +49,11 @@ public interface IngressMessageInboxStore {
     record ClaimRequest(String key, String payloadFingerprint) {
     }
 
-    record Claim(String key,
-                 ClaimStatus status,
-                 long assignedSeq,
-                 long leaseUntil) {
+    record Claim(
+            String key,
+            ClaimStatus status,
+            long assignedSeq,
+            long leaseUntil) {
     }
 
     record SequenceBinding(String key, long proposedSeq) {

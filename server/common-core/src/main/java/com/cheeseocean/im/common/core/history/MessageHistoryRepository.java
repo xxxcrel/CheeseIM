@@ -26,5 +26,5 @@ public interface MessageHistoryRepository {
     MessageMutation findMutationById(String mutationId);
     MessageMutation upsertMutation(MessageMutation mutation);
     List<MessageMutation> findMutationsAfter(String conversationId, Instant afterCreatedAt,
-                                              String afterMutationId, int limit);
+            String afterMutationId, int limit);
 }

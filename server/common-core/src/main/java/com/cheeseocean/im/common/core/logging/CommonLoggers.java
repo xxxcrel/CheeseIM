@@ -32,19 +32,19 @@ public final class CommonLoggers {
     public static final Logger POSTMASTER = LoggerFactory.getLogger("cheese-im-postmaster");
 
     /** 接入网关模块：WebSocket / TCP 长连接管理、在线路由维护 */
-    public static final Logger POSTOFFICE  = LoggerFactory.getLogger("cheese-im-postoffice");
+    public static final Logger POSTOFFICE = LoggerFactory.getLogger("cheese-im-postoffice");
 
     /** 推送模块：在线投递（DeliveryEvent）、离线推送（APNs / FCM / 厂商通道） */
-    public static final Logger POSTMAN     = LoggerFactory.getLogger("cheese-im-postman");
+    public static final Logger POSTMAN = LoggerFactory.getLogger("cheese-im-postman");
 
     /** 邮箱模块：消息历史查询、会话列表 REST API、附件鉴权 */
-    public static final Logger POSTBOX     = LoggerFactory.getLogger("cheese-im-postbox");
+    public static final Logger POSTBOX = LoggerFactory.getLogger("cheese-im-postbox");
 
     /** 认证中心：JWT 签发、WsTicket 颁发、Session 管理 */
-    public static final Logger AUTHCENTER  = LoggerFactory.getLogger("cheese-im-authcenter");
+    public static final Logger AUTHCENTER = LoggerFactory.getLogger("cheese-im-authcenter");
 
     /** 社交关系模块：好友申请、好友关系维护、实时通知 */
-    public static final Logger SOCIAL      = LoggerFactory.getLogger("cheese-im-social");
+    public static final Logger SOCIAL = LoggerFactory.getLogger("cheese-im-social");
 
     private CommonLoggers() {}
 }
