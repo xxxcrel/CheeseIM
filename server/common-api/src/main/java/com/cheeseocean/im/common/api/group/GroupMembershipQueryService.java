@@ -32,11 +32,11 @@ public interface GroupMembershipQueryService {
      * {@code snapshotVersion <= 0} 属于未迁移数据，必须失败，禁止静默回退到当前成员集合。</p>
      */
     GroupMemberPage queryGroupMembersPage(String groupId,
-                                          long snapshotVersion,
-                                          long afterJoinedVersion,
-                                          String afterUserId,
-                                          String afterEpochId,
-                                          int limit);
+            long snapshotVersion,
+            long afterJoinedVersion,
+            String afterUserId,
+            String afterEpochId,
+            int limit);
 
     /**
      * 判断指定用户是否为群成员。

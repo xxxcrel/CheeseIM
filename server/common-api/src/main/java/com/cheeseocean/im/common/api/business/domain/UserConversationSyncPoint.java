@@ -29,17 +29,17 @@ public class UserConversationSyncPoint implements Serializable {
      * 用户已读水位线（用户明确已读到的最大序列号）。
      * 默认值 0L。
      */
-    private long   readSeq = 0L;
+    private long readSeq = 0L;
     /**
      * 用户收到的最大序列号（已下发到该用户设备的最新 seq）。
      * 默认值 0L。
      */
-    private long   maxSeq  = 0L;
+    private long maxSeq = 0L;
     /**
      * 用户可见的最小序列号（被加入会话时的消息起始位点）。
      * 默认值 0L。
      */
-    private long   minSeq  = 0L;
+    private long minSeq = 0L;
 
     // ── 领域方法 ─────────────────────────────────────────────────────────────
 

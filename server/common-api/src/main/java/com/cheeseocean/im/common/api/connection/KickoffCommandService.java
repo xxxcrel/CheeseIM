@@ -1,6 +1,5 @@
 package com.cheeseocean.im.common.api.connection;
 
-
 import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 
 public interface KickoffCommandService {

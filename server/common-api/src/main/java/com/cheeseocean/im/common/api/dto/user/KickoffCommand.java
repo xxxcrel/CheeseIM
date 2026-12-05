@@ -1,7 +1,10 @@
 package com.cheeseocean.im.common.api.dto.user;
 
+import lombok.Data;
+
 import java.io.Serializable;
 
+@Data
 public class KickoffCommand implements Serializable {
 
     private String userId;
@@ -14,52 +17,4 @@ public class KickoffCommand implements Serializable {
     /** 登录 lease generation；存在时必须与本地连接匹配后才能执行精确踢线。 */
     private Long loginLeaseGeneration;
     private String reason;
-
-    public String getUserId() {
-        return userId;
-    }
-
-    public void setUserId(String userId) {
-        this.userId = userId;
-    }
-
-    public String getSessionId() {
-        return sessionId;
-    }
-
-    public void setSessionId(String sessionId) {
-        this.sessionId = sessionId;
-    }
-
-    public String getDeviceId() {
-        return deviceId;
-    }
-
-    public void setDeviceId(String deviceId) {
-        this.deviceId = deviceId;
-    }
-
-    public String getConnectionId() {
-        return connectionId;
-    }
-
-    public void setConnectionId(String connectionId) {
-        this.connectionId = connectionId;
-    }
-
-    public Long getLoginLeaseGeneration() {
-        return loginLeaseGeneration;
-    }
-
-    public void setLoginLeaseGeneration(Long loginLeaseGeneration) {
-        this.loginLeaseGeneration = loginLeaseGeneration;
-    }
-
-    public String getReason() {
-        return reason;
-    }
-
-    public void setReason(String reason) {
-        this.reason = reason;
-    }
 }

@@ -19,9 +19,9 @@ public class SeqRangeRequest implements Serializable {
     /**
      * 拉取起始位点，包含。
      */
-    private long   beginSeq;
+    private long beginSeq;
     /**
      * 拉取结束位点，包含。
      */
-    private long   endSeq;
+    private long endSeq;
 }

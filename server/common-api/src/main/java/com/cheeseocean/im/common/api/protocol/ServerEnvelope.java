@@ -16,8 +16,8 @@ public class ServerEnvelope implements Serializable {
     private static final long serialVersionUID = 1L;
 
     private CommandType command;
-    private String      requestId;
-    private Object      body;
+    private String requestId;
+    private Object body;
 
     public static ServerEnvelope of(CommandType command, String requestId, Object body) {
         ServerEnvelope envelope = new ServerEnvelope();

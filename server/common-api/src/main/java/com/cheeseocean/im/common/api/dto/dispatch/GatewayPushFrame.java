@@ -3,6 +3,7 @@ package com.cheeseocean.im.common.api.dto.dispatch;
 import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.api.enums.GatewayPushFrameType;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
+import lombok.Data;
 
 import java.io.Serializable;
 
@@ -11,7 +12,9 @@ import java.io.Serializable;
  *
  * <p>通过 requestId 在单条持久 TCP 连接上多路复用并发请求与响应。</p>
  */
+@Data
 public class GatewayPushFrame implements Serializable {
+
     private static final long serialVersionUID = 1L;
 
     private long requestId;
@@ -62,61 +65,5 @@ public class GatewayPushFrame implements Serializable {
         frame.setRequestId(requestId);
         frame.setFrameType(GatewayPushFrameType.PONG.getCode());
         return frame;
-    }
-
-    public long getRequestId() {
-        return requestId;
-    }
-
-    public void setRequestId(long requestId) {
-        this.requestId = requestId;
-    }
-
-    public int getFrameType() {
-        return frameType;
-    }
-
-    public void setFrameType(int frameType) {
-        this.frameType = frameType;
-    }
-
-    public String getAuthToken() {
-        return authToken;
-    }
-
-    public void setAuthToken(String authToken) {
-        this.authToken = authToken;
-    }
-
-    public DispatchMessageReq getDeliveryReq() {
-        return deliveryReq;
-    }
-
-    public void setDeliveryReq(DispatchMessageReq deliveryReq) {
-        this.deliveryReq = deliveryReq;
-    }
-
-    public KickoffCommand getKickoffCommand() {
-        return kickoffCommand;
-    }
-
-    public void setKickoffCommand(KickoffCommand kickoffCommand) {
-        this.kickoffCommand = kickoffCommand;
-    }
-
-    public Integer getStatusCode() {
-        return statusCode;
-    }
-
-    public void setStatusCode(Integer statusCode) {
-        this.statusCode = statusCode;
-    }
-
-    public String getMessage() {
-        return message;
-    }
-
-    public void setMessage(String message) {
-        this.message = message;
     }
 }

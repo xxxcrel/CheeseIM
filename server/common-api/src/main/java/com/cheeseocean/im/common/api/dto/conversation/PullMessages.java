@@ -23,9 +23,9 @@ public class PullMessages implements Serializable {
     /**
      * 会话 -> 当前批次返回的结束 seq。
      */
-    private Map<String, Long>          endSeqByConversation = new LinkedHashMap<>();
+    private Map<String, Long> endSeqByConversation = new LinkedHashMap<>();
     /**
      * 会话 -> 是否已经完成当前请求区间。
      */
-    private Map<String, Boolean>       completedByConversation = new LinkedHashMap<>();
+    private Map<String, Boolean> completedByConversation = new LinkedHashMap<>();
 }

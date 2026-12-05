@@ -1,7 +1,10 @@
 package com.cheeseocean.im.common.api.dto.route;
 
+import lombok.Data;
+
 import java.io.Serializable;
 
+@Data
 public class RouteSnapshot implements Serializable {
 
     private static final long serialVersionUID = 1L;
@@ -31,96 +34,8 @@ public class RouteSnapshot implements Serializable {
     private Long connectedAt;
     private Long heartbeatAt;
 
-    public String getUserId() {
-        return userId;
-    }
-
-    public void setUserId(String userId) {
-        this.userId = userId;
-    }
-
-    public String getConnectionId() {
-        return connectionId;
-    }
-
-    public void setConnectionId(String connectionId) {
-        this.connectionId = connectionId;
-    }
-
-    public String getSessionId() {
-        return sessionId;
-    }
-
-    public void setSessionId(String sessionId) {
-        this.sessionId = sessionId;
-    }
-
-    public String getDeviceId() {
-        return deviceId;
-    }
-
-    public void setDeviceId(String deviceId) {
-        this.deviceId = deviceId;
-    }
-
-    public Integer getPlatformId() {
-        return platformId;
-    }
-
-    public void setPlatformId(Integer platformId) {
-        this.platformId = platformId;
-    }
-
-    public Integer getLoginLeaseVersion() {
-        return loginLeaseVersion;
-    }
-
-    public void setLoginLeaseVersion(Integer loginLeaseVersion) {
-        this.loginLeaseVersion = loginLeaseVersion;
-    }
-
-    public Long getLoginLeaseGeneration() {
-        return loginLeaseGeneration;
-    }
-
-    public void setLoginLeaseGeneration(Long loginLeaseGeneration) {
-        this.loginLeaseGeneration = loginLeaseGeneration;
-    }
-
-    public String getGatewayNode() {
-        return gatewayNode;
-    }
-
-    public void setGatewayNode(String gatewayNode) {
-        this.gatewayNode = gatewayNode;
-    }
-
-    public Integer getDeliveryOutcomeVersion() {
-        return deliveryOutcomeVersion;
-    }
-
-    public void setDeliveryOutcomeVersion(Integer deliveryOutcomeVersion) {
-        this.deliveryOutcomeVersion = deliveryOutcomeVersion;
-    }
-
     public boolean supportsDeliveryOutcomeV1() {
         return deliveryOutcomeVersion != null
                 && deliveryOutcomeVersion >= DELIVERY_OUTCOME_VERSION_1;
-    }
-
-    public Long getConnectedAt() {
-        return connectedAt;
-    }
-
-    public void setConnectedAt(Long connectedAt) {
-        this.connectedAt = connectedAt;
-    }
-
-    public Long getHeartbeatAt() {
-        return heartbeatAt;
-    }
-
-    public void setHeartbeatAt(Long heartbeatAt) {
-        this.heartbeatAt = heartbeatAt;
     }
 }

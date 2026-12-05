@@ -17,15 +17,15 @@ public class FriendRequest implements Serializable {
     /**
      * 文档唯一标识（"{fromUserId}:{toUserId}"）
      */
-    private String           id;
+    private String id;
     /**
      * 发起申请的用户 ID
      */
-    private String           fromUserId;
+    private String fromUserId;
     /**
      * 接收申请的用户 ID
      */
-    private String           toUserId;
+    private String toUserId;
     /**
      * 处理结果。
      * PENDING=待处理，ACCEPTED=已同意，REJECTED=已拒绝。
@@ -34,31 +34,31 @@ public class FriendRequest implements Serializable {
     /**
      * 申请附言
      */
-    private String           reqMsg;
+    private String reqMsg;
     /**
      * 实际处理者用户 ID
      */
-    private String           handlerUserId;
+    private String handlerUserId;
     /**
      * 处理回复/原因
      */
-    private String           handleMsg;
+    private String handleMsg;
     /**
      * 处理时间（毫秒时间戳），0 表示尚未处理
      */
-    private long             handleTime;
+    private long handleTime;
     /**
      * 扩展字段（JSON 字符串）
      */
-    private String           ex;
+    private String ex;
     /**
      * 申请提交时间（毫秒时间戳）
      */
-    private long             createTime;
+    private long createTime;
     /**
      * 最近更新时间（毫秒时间戳）
      */
-    private long             updatedAt;
+    private long updatedAt;
 
     // ── 领域方法 ─────────────────────────────────────────────────────────────
 

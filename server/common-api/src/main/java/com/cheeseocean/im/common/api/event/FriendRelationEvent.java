@@ -8,8 +8,8 @@ import java.io.Serializable;
 @Data
 public class FriendRelationEvent implements Serializable {
 
-    private String      recipientUserId;
-    private String      actorUserId;
-    private String      peerUserId;
-    private Long        occurredAt;
+    private String recipientUserId;
+    private String actorUserId;
+    private String peerUserId;
+    private Long occurredAt;
 }

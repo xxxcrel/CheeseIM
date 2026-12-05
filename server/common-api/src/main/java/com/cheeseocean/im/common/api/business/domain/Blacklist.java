@@ -26,7 +26,7 @@ public class Blacklist {
     /**
      * 拉黑来源（业务方自定义，如 1=主动拉黑，2=举报触发）
      */
-    private int    addSource;
+    private int addSource;
     /**
      * 执行操作的操作者 ID（管理员代操作时与 ownerUserId 不同）
      */
@@ -38,6 +38,6 @@ public class Blacklist {
     /**
      * 拉黑时间（毫秒时间戳）
      */
-    private long   createdAt;
+    private long createdAt;
 
 }

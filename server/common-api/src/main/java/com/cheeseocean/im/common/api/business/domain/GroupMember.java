@@ -17,23 +17,23 @@ public class GroupMember implements Serializable {
     /**
      * 文档唯一标识（"{groupId}:{userId}"）
      */
-    private String              id;
+    private String id;
     /**
      * 所属群组 ID
      */
-    private String              groupId;
+    private String groupId;
     /**
      * 成员用户 ID
      */
-    private String              userId;
+    private String userId;
     /**
      * 在群里的昵称（空时显示用户昵称）
      */
-    private String              nickname;
+    private String nickname;
     /**
      * 在群里的头像 URL
      */
-    private String              avatarUrl;
+    private String avatarUrl;
     /**
      * 成员角色：普通成员 / 群主 / 管理员
      */
@@ -41,28 +41,28 @@ public class GroupMember implements Serializable {
     /**
      * 入群方式来源（业务方自定义）
      */
-    private int                 joinSource;
+    private int joinSource;
     /**
      * 邀请人用户 ID（主动申请时为空）
      */
-    private String              inviterUserId;
+    private String inviterUserId;
     /**
      * 执行此操作的操作者 ID
      */
-    private String              operatorUserId;
+    private String operatorUserId;
     /**
      * 禁言到期时间（毫秒时间戳）。
      * 0 或小于当前时间表示未被禁言。
      */
-    private long                muteEndTime;
+    private long muteEndTime;
     /**
      * 扩展字段（JSON 字符串）
      */
-    private String              ex;
+    private String ex;
     /**
      * 入群时间（毫秒时间戳）
      */
-    private long                joinTime;
+    private long joinTime;
 
     // ── 领域方法 ─────────────────────────────────────────────────────────────
 
