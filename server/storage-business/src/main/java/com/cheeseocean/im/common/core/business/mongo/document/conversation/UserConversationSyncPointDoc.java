@@ -26,9 +26,9 @@ public class UserConversationSyncPointDoc {
     /** 会话唯一标识。 */
     private String conversationId;
     /** 用户已读水位线。 */
-    private long   readSeq;
+    private long readSeq;
     /** 用户当前已同步到的最大序列号。 */
-    private long   maxSeq;
+    private long maxSeq;
     /** 用户当前可见的最小序列号。 */
-    private long   minSeq;
+    private long minSeq;
 }

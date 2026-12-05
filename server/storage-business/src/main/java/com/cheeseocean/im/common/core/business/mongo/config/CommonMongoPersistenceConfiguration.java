@@ -35,27 +35,25 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class CommonMongoPersistenceConfiguration {
 
     /**
-     * Mongo 驱动的事务管理器。
+     * 统一持久化事务执行器。
      *
-     * <p>事务是否启用由执行器决定：集群默认启用，all-in-one 默认降级，
-     * 从而不要求本地联调 Mongo 必须以副本集形式启动。
+     * <p>不向容器无条件暴露 {@link MongoTransactionManager} Bean，避免任何 {@code @Transactional}
+     * 旁路在单机/all-in-one 模式下隐式开启 Mongo 事务。</p>
      */
     @Bean
     @ConditionalOnMissingBean
-    public MongoTransactionManager mongoTransactionManager(MongoDatabaseFactory databaseFactory) {
-        return new MongoTransactionManager(databaseFactory);
-    }
-
-    @Bean
-    @ConditionalOnMissingBean
     public PersistenceTransactionExecutor persistenceTransactionExecutor(
-            MongoTransactionManager mongoTransactionManager,
+            MongoDatabaseFactory databaseFactory,
             Environment environment) {
-        TransactionTemplate transactionTemplate = new TransactionTemplate(mongoTransactionManager);
-        return new MongoPersistenceTransactionExecutor(transactionTemplate, transactionsEnabled(environment));
+        boolean enabled = resolveTransactionsEnabled(environment);
+        if (!enabled) {
+            return new MongoPersistenceTransactionExecutor(null, false);
+        }
+        TransactionTemplate transactionTemplate = new TransactionTemplate(new MongoTransactionManager(databaseFactory));
+        return new MongoPersistenceTransactionExecutor(transactionTemplate, true);
     }
 
-    private boolean transactionsEnabled(Environment environment) {
+    static boolean resolveTransactionsEnabled(Environment environment) {
         Boolean configured = environment.getProperty("cheeseim.mongo.transactions-enabled", Boolean.class);
         if (configured != null) {
             return configured;

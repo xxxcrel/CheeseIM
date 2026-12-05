@@ -16,7 +16,9 @@ import java.time.Instant;
 @Document("conversation_version_log")
 @CompoundIndexes({
         @CompoundIndex(name = "owner_version", def = "{'ownerUserId': 1, 'version': -1}"),
-        @CompoundIndex(name = "owner_version_id_version", def = "{'ownerUserId': 1, 'versionId': 1, 'version': 1}")
+        @CompoundIndex(name = "owner_version_id_version", def = "{'ownerUserId': 1, 'versionId': 1, 'version': 1}", unique = true),
+        @CompoundIndex(name = "owner_idempotency_key", def = "{'ownerUserId': 1, 'idempotencyKey': 1}",
+                unique = true, partialFilter = "{'idempotencyKey': {'$exists': true}}")
 })
 @Data
 public class ConversationVersionLogDoc {
@@ -32,6 +34,8 @@ public class ConversationVersionLogDoc {
     private long version;
     private String conversationId;
     private ConversationVersionOperation operation;
+    /** 可选幂等键（如已读补齐事件），为空时不参与唯一约束。 */
+    private String idempotencyKey;
 
     @Indexed(name = "idx_conversation_version_log_created_at_ttl",
             expireAfterSeconds = VERSION_LOG_TTL_SECONDS)

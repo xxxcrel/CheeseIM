@@ -33,7 +33,7 @@ public class FriendRequestDoc {
     /**
      * 处理结果
      */
-    private int    handleResult;
+    private int handleResult;
     /**
      * 请求消息
      */
@@ -49,7 +49,7 @@ public class FriendRequestDoc {
     /**
      * 处理时间。
      */
-    private long   handleTime;
+    private long handleTime;
     /**
      * 扩展信息 JSON。
      */
@@ -57,10 +57,10 @@ public class FriendRequestDoc {
     /**
      * 申请创建时间。
      */
-    private long   createTime;
+    private long createTime;
     /**
      * 最近更新时间。
      */
-    private long   updatedAt;
+    private long updatedAt;
 
 }

@@ -41,7 +41,7 @@ public class GroupDoc {
     /**
      * 群状态编码。
      */
-    private int    status;
+    private int status;
     /**
      * 群创建者用户 ID。
      */
@@ -49,23 +49,23 @@ public class GroupDoc {
     /**
      * 群类型编码。
      */
-    private int    groupType;
+    private int groupType;
     /**
      * 入群验证方式编码。
      */
-    private int    needVerification;
+    private int needVerification;
     /**
      * 是否允许查看成员资料。
      */
-    private int    lookMemberInfo;
+    private int lookMemberInfo;
     /**
      * 是否允许加群成员为好友。
      */
-    private int    applyMemberFriend;
+    private int applyMemberFriend;
     /**
      * 群公告最近更新时间。
      */
-    private long   notificationUpdateTime;
+    private long notificationUpdateTime;
     /**
      * 最近更新群公告的用户 ID。
      */
@@ -73,10 +73,10 @@ public class GroupDoc {
     /**
      * 群创建时间。
      */
-    private long   createTime;
+    private long createTime;
     /**
      * 成员集合单调版本；0 表示尚未完成 epoch 基线迁移。
      */
-    private long   membershipVersion;
+    private long membershipVersion;
 
 }

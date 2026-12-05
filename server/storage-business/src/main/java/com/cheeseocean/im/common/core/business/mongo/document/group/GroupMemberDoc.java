@@ -48,11 +48,11 @@ public class GroupMemberDoc {
     /**
      * 成员角色等级编码。
      */
-    private int    roleLevel;
+    private int roleLevel;
     /**
      * 入群来源编码。
      */
-    private int    joinSource;
+    private int joinSource;
     /**
      * 邀请人用户 ID。
      */
@@ -64,7 +64,7 @@ public class GroupMemberDoc {
     /**
      * 禁言结束时间戳。
      */
-    private long   muteEndTime;
+    private long muteEndTime;
     /**
      * 扩展信息 JSON。
      */
@@ -72,5 +72,5 @@ public class GroupMemberDoc {
     /**
      * 入群时间。
      */
-    private long   joinTime;
+    private long joinTime;
 }

@@ -27,7 +27,7 @@ public class ConversationSequenceDoc {
     /** 会话唯一标识。 */
     private String conversationId;
     /** 当前会话已分配的最大消息序列号。 */
-    private long   maxSeq;
+    private long maxSeq;
     /** 当前会话历史消息仍可见的最小序列号。 */
-    private long   minSeq;
+    private long minSeq;
 }

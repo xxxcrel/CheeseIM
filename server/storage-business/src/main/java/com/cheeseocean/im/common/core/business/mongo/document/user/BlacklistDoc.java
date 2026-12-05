@@ -29,12 +29,12 @@ public class BlacklistDoc {
     /** 被拉黑用户 ID。 */
     private String blockUserId;
     /** 拉黑来源编码。 */
-    private int    addSource;
+    private int addSource;
     /** 操作者用户 ID。 */
     private String operatorUserId;
     /** 扩展信息 JSON。 */
     private String ex;
     /** 创建时间。 */
-    private Long   createdAt;
+    private Long createdAt;
 
 }

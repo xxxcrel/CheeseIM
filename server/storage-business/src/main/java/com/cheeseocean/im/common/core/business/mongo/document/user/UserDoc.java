@@ -36,15 +36,15 @@ public class UserDoc {
     /**
      * 应用管理等级。
      */
-    private int    appManagerLevel;
+    private int appManagerLevel;
     /**
      * 全局免打扰设置，存储整数 code
      * {@link com.cheeseocean.im.common.api.enums.ReceiveOption}
      */
-    private int    receiveOpt;
+    private int receiveOpt;
     /**
      * 用户创建时间。
      */
-    private long   createTime;
+    private long createTime;
 
 }

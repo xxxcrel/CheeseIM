@@ -75,12 +75,13 @@ public class GroupMemberEpochRepositoryImpl implements GroupMemberEpochRepositor
     }
 
     @Override
-    public List<GroupMemberEpoch> findPage(String groupId,
-                                           long snapshotVersion,
-                                           long afterJoinedVersion,
-                                           String afterUserId,
-                                           String afterEpochId,
-                                           int limit) {
+    public List<GroupMemberEpoch> findPage(
+            String groupId,
+            long snapshotVersion,
+            long afterJoinedVersion,
+            String afterUserId,
+            String afterEpochId,
+            int limit) {
         int pageLimit = Math.min(2_000, Math.max(1, limit));
         String userCursor = afterUserId == null ? "" : afterUserId;
         String epochCursor = afterEpochId == null ? "" : afterEpochId;
