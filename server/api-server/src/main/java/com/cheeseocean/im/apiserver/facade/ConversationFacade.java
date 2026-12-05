@@ -187,14 +187,19 @@ public class ConversationFacade {
     public PullMessagesResponse pullMessages(
             SessionPrincipal session,
             PullMessagesRequest request) {
-        List<SeqRangeRequest> ranges = request.getRanges().stream()
+        List<SeqRangeRequest> ranges = request.getRanges() == null
+                ? List.of()
+                : request.getRanges().stream()
+                .limit(100)
                 .map(this::toSeqRangeRequest)
                 .toList();
+        int requestedLimit = request.getLimitPerConversation();
+        int boundedLimit = requestedLimit <= 0 ? 100 : Math.min(requestedLimit, 200);
         PullMessages pulled =
                 conversationSyncService.pullMessagesBySeqRanges(
                         session.getUserId(),
                         ranges,
-                        request.getLimitPerConversation()
+                        boundedLimit
                 );
         PullMessagesResponse response = new PullMessagesResponse();
         for (Map.Entry<String, List<Message>> entry : pulled.getMessagesByConversation().entrySet()) {
