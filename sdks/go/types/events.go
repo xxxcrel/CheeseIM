@@ -12,6 +12,7 @@ const (
 	EventKindForcedLogout    EventKind = "forced_logout"
 	EventKindDeliveryUpdated EventKind = "delivery_updated"
 	EventKindDisconnected    EventKind = "disconnected"
+	EventKindOverflow        EventKind = "overflow"
 	EventKindError           EventKind = "error"
 )
 
@@ -26,5 +27,6 @@ type Event struct {
 	Revoke         *RevokeUpdate
 	Typing         *TypingUpdate
 	ForceLogout    *ForceLogout
+	DroppedCount   int
 	Err            error
 }
