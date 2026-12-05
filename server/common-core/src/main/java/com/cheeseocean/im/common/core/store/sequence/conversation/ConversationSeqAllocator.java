@@ -22,17 +22,18 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 public class ConversationSeqAllocator {
 
-    private final ConversationSeqCacheStore      cacheStore;
+    private final ConversationSeqCacheStore cacheStore;
     private final ConversationSequenceRepository conversationSequenceRepository;
-    private final int                            singleReserveSize;
+    private final int singleReserveSize;
     private final int groupReserveSize;
     private final int maxRetries;
 
-    public ConversationSeqAllocator(ConversationSeqCacheStore cacheStore,
-                                    ConversationSequenceRepository conversationSequenceRepository,
-                                    int singleReserveSize,
-                                    int groupReserveSize,
-                                    int maxRetries) {
+    public ConversationSeqAllocator(
+            ConversationSeqCacheStore cacheStore,
+            ConversationSequenceRepository conversationSequenceRepository,
+            int singleReserveSize,
+            int groupReserveSize,
+            int maxRetries) {
         this.cacheStore = Objects.requireNonNull(cacheStore, "cacheStore");
         this.conversationSequenceRepository = Objects.requireNonNull(conversationSequenceRepository, "conversationRangeRepository");
         if (singleReserveSize <= 0 || groupReserveSize <= 0 || maxRetries <= 0) {
@@ -117,10 +118,11 @@ public class ConversationSeqAllocator {
         throw new IllegalStateException("Timed out waiting for conversation max seq");
     }
 
-    private SequenceRange initializeFromMongo(String conversationId,
-                                              int size,
-                                              long nowMillis,
-                                              ConversationSeqCacheResult result) {
+    private SequenceRange initializeFromMongo(
+            String conversationId,
+            int size,
+            long nowMillis,
+            ConversationSeqCacheResult result) {
         // ConversationRangeRepository.allocate 返回的是分配前 maxSeq。
         long reserveSize = getReserveSize(conversationId, size);
         long previousMaxSeq = conversationSequenceRepository.allocate(conversationId, reserveSize);

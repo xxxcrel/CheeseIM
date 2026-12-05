@@ -15,4 +15,11 @@ public interface PersistenceTransactionExecutor {
      * @param action 需要原子提交的持久化操作
      */
     void execute(Runnable action);
+
+    /**
+     * 当前运行环境是否启用底层持久化事务。
+     */
+    default boolean isTransactionsEnabled() {
+        return false;
+    }
 }

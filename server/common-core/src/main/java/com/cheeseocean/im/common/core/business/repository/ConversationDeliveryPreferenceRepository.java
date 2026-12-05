@@ -11,8 +11,8 @@ public interface ConversationDeliveryPreferenceRepository {
      * 写入非默认偏好；默认 RECEIVE 会删除冗余读模型记录。
      */
     void setReceiveOptions(List<String> ownerUserIds,
-                           String conversationId,
-                           int receiveOption);
+            String conversationId,
+            int receiveOption);
 
     /**
      * 删除指定用户会话的偏好记录。

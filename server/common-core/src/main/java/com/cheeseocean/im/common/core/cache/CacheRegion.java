@@ -29,4 +29,11 @@ public interface CacheRegion<T> {
     void evict(String key);
 
     void evictAll(Collection<String> keys);
+
+    /**
+     * 低基数缓存区域标识（通常为固定 key 前缀），仅用于指标标签与失效补偿归类。
+     */
+    default String name() {
+        return getClass().getSimpleName();
+    }
 }

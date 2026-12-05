@@ -183,9 +183,10 @@ public final class ImMetrics {
     /**
      * 绑定网关分片业务执行器队列深度与容量水位。
      */
-    public static void registerBusinessExecutorGauges(Supplier<Number> totalQueued,
-                                                      Supplier<Number> maxShardQueued,
-                                                      Supplier<Number> totalCapacity) {
+    public static void registerBusinessExecutorGauges(
+            Supplier<Number> totalQueued,
+            Supplier<Number> maxShardQueued,
+            Supplier<Number> totalCapacity) {
         Gauge.builder("cheeseim.gateway.business_executor.queue", totalQueued, s -> s.get().doubleValue())
                 .tags("stat", "total")
                 .register(Metrics.globalRegistry);
@@ -200,15 +201,43 @@ public final class ImMetrics {
     /**
      * 绑定 Netty EventLoop 待执行任务数与线程数水位。
      */
-    public static void registerEventLoopGauges(String transportMode,
-                                               Supplier<Number> workerThreads,
-                                               Supplier<Number> pendingTasks) {
+    public static void registerEventLoopGauges(
+            String transportMode,
+            Supplier<Number> workerThreads,
+            Supplier<Number> pendingTasks) {
         Gauge.builder("cheeseim.gateway.eventloop.workers", workerThreads, s -> s.get().doubleValue())
                 .tags("transport", transportMode)
                 .register(Metrics.globalRegistry);
         Gauge.builder("cheeseim.gateway.eventloop.pending_tasks", pendingTasks, s -> s.get().doubleValue())
                 .tags("transport", transportMode)
                 .register(Metrics.globalRegistry);
+    }
+
+    /**
+     * 提交后缓存失效与补偿结果统计。region 为固定前缀，result 仅允许有限状态值。
+     */
+    public static void cacheInvalidation(String region, String result) {
+        count("cheeseim.cache.invalidation",
+                "region", region == null || region.isBlank() ? "unknown" : region,
+                "result", result);
+    }
+
+    /**
+     * 提交后缓存失效补偿队列深度与最老待补偿任务时长。
+     */
+    public static void cacheInvalidationBacklog(long depth, long oldestQueuedAtMillis) {
+        setGauge("cache:invalidation:depth", "cheeseim.cache.invalidation.backlog.depth", Math.max(0L, depth));
+        String key = "cache:invalidation:oldest";
+        AtomicLong holder = GAUGES.computeIfAbsent(key, ignored -> {
+            AtomicLong gauge = new AtomicLong();
+            Gauge.builder("cheeseim.cache.invalidation.backlog.oldest.age.milliseconds", gauge,
+                            timestamp -> timestamp.get() <= 0
+                                    ? 0D
+                                    : (double) Math.max(0L, System.currentTimeMillis() - timestamp.get()))
+                    .register(Metrics.globalRegistry);
+            return gauge;
+        });
+        holder.set(Math.max(0L, oldestQueuedAtMillis));
     }
 
     private static String result(boolean success) {

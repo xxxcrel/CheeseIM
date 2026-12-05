@@ -45,23 +45,26 @@ public interface RefreshTokenStateStore {
         INVALID
     }
 
-    record IssuedToken(String familyId,
-                       String refreshToken,
-                       String sessionId,
-                       long expiresAt) {
+    record IssuedToken(
+            String familyId,
+            String refreshToken,
+            String sessionId,
+            long expiresAt) {
     }
 
-    record Inspection(TokenStatus status,
-                      String familyId,
-                      String sessionId,
-                      long expiresAt) {
+    record Inspection(
+            TokenStatus status,
+            String familyId,
+            String sessionId,
+            long expiresAt) {
     }
 
-    record Rotation(RotationStatus status,
-                    String familyId,
-                    String sessionId,
-                    String refreshToken,
-                    long expiresAt,
-                    long generation) {
+    record Rotation(
+            RotationStatus status,
+            String familyId,
+            String sessionId,
+            String refreshToken,
+            long expiresAt,
+            long generation) {
     }
 }

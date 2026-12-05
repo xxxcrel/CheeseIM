@@ -1,13 +1,12 @@
 package com.cheeseocean.im.common.core.notification;
 
 import com.cheeseocean.im.common.api.dto.message.OfflinePushInfo;
-import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.ContentType;
 
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
-
-import static com.cheeseocean.im.common.api.enums.ContentType.*;
 
 /**
  * 通知规则注册表。
@@ -105,41 +104,41 @@ public final class NotificationRules {
     }
 
     private static Map<ContentType, NotificationRule> createFriendDefaults() {
-        Map<ContentType, NotificationRule> rules = new java.util.LinkedHashMap<>();
+        Map<ContentType, NotificationRule> rules = new LinkedHashMap<>();
         rules.put(
-                FRIEND_REQUEST,
+                ContentType.FRIEND_REQUEST,
                 friendRule("New friend request", "You have a new friend request")
         );
         rules.put(
-                FRIEND_REQUEST_ACCEPTED,
+                ContentType.FRIEND_REQUEST_ACCEPTED,
                 friendRule("Friend request accepted", "Your friend request has been accepted")
         );
         rules.put(
-                FRIEND_REQUEST_REJECTED,
+                ContentType.FRIEND_REQUEST_REJECTED,
                 friendRule("Friend request rejected", "Your friend request has been rejected")
         );
         rules.put(
-                FRIEND_REQUEST_CANCELLED,
+                ContentType.FRIEND_REQUEST_CANCELLED,
                 friendRule("Friend request cancelled", "A friend request has been cancelled")
         );
         rules.put(
-                FRIEND_DELETED,
+                ContentType.FRIEND_DELETED,
                 friendRule("Friend removed", "A friend relationship has been removed")
         );
         rules.put(
-                FRIEND_REMARK_MODIFIED,
+                ContentType.FRIEND_REMARK_MODIFIED,
                 friendRule("Friend remark updated", "Your friend's remark has been updated")
         );
         rules.put(
-                ADDED_TO_BLACKLIST,
+                ContentType.ADDED_TO_BLACKLIST,
                 friendRule("Blacklist updated", "A user has been added to your blacklist")
         );
         rules.put(
-                REMOVED_FROM_BLACKLIST,
+                ContentType.REMOVED_FROM_BLACKLIST,
                 friendRule("Blacklist updated", "A user has been removed from your blacklist")
         );
         rules.put(
-                FRIEND_INFO_UPDATED,
+                ContentType.FRIEND_INFO_UPDATED,
                 friendRule("Friend profile updated", "Your friend's profile has been changed")
         );
         return Map.copyOf(rules);

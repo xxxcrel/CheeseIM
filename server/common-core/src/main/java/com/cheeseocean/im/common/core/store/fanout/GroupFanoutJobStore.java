@@ -8,18 +8,18 @@ package com.cheeseocean.im.common.core.store.fanout;
 public interface GroupFanoutJobStore {
 
     Claim claim(String jobId,
-                long membershipVersion,
-                String ownerToken,
-                long nowMillis,
-                long leaseMillis);
+            long membershipVersion,
+            String ownerToken,
+            long nowMillis,
+            long leaseMillis);
 
     boolean checkpoint(String jobId,
-                       String ownerToken,
-                       long generation,
-                       long joinedVersion,
-                       String userId,
-                       String epochId,
-                       long leaseUntil);
+            String ownerToken,
+            long generation,
+            long joinedVersion,
+            String userId,
+            String epochId,
+            long leaseUntil);
 
     boolean complete(String jobId, String ownerToken, long generation, long completedAt);
 
@@ -31,12 +31,13 @@ public interface GroupFanoutJobStore {
         COMPLETED
     }
 
-    record Claim(ClaimStatus status,
-                 long generation,
-                 long leaseUntil,
-                 long membershipVersion,
-                 long joinedVersion,
-                 String userId,
-                 String epochId) {
+    record Claim(
+            ClaimStatus status,
+            long generation,
+            long leaseUntil,
+            long membershipVersion,
+            long joinedVersion,
+            String userId,
+            String epochId) {
     }
 }

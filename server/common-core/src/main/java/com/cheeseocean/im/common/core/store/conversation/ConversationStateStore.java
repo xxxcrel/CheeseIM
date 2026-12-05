@@ -50,7 +50,7 @@ public interface ConversationStateStore {
      * 实现必须保证已读水位不回退，并返回存储层实际采用的结果。
      */
     ReadState advanceReadState(String userId, String conversationId, long requestedReadSeq,
-                               long knownReadSeq, long knownMaxSeq);
+            long knownReadSeq, long knownMaxSeq);
 
     void incrementUnread(String userId, String conversationId);
 
