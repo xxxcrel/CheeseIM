@@ -2,6 +2,7 @@ package com.cheeseocean.im.common.api.message;
 
 import com.cheeseocean.im.common.api.dto.message.HistoryMessage;
 import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 
 import java.util.List;
@@ -22,4 +23,19 @@ public interface MessageHistoryQueryService {
      * 按会话序列区间拉取消息，用于断线同步和 gap repair。
      */
     List<Message> pullMessagesBySeqRange(String conversationId, long beginSeq, long endSeq, int limit);
+
+    /**
+     * 按会话序列区间执行有界块扫描，返回消息列表及真实已覆盖区间与续拉位点。
+     */
+    default SeqRangePage pullMessagesPageBySeqRange(String conversationId, long beginSeq, long endSeq, int limit) {
+        return null;
+    }
+
+    /**
+     * 统计指定读者在 {@code (afterSeq, upToSeq]} 区间内真实未读收件消息数
+     *（排除自身发送、明确不计未读与已撤回消息，且不计 seq 空洞）；返回负数表示当前实现不支持。
+     */
+    default long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
+        return -1L;
+    }
 }

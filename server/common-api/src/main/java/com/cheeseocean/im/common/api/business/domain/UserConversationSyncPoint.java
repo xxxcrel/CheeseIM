@@ -44,7 +44,8 @@ public class UserConversationSyncPoint implements Serializable {
     // ── 领域方法 ─────────────────────────────────────────────────────────────
 
     /**
-     * 根据当前最大水位和已读水位计算未读条数。
+     * 返回最大水位与已读水位的序列跨度（不含发送者过滤、撤回与 seq 空洞排除）；
+     * 精确未读数由热未读状态或持久化历史统计提供。
      */
     public long getUnreadCount() {
         return Math.max(0L, maxSeq - readSeq);
