@@ -4,11 +4,11 @@
 
 **A Modular, Self-Hostable Instant Messaging System Built for High-Concurrency Evolution**
 
-Java 17 Distributed Messaging Server · Go Client SDK · CheeseBox TUI
+Java 25 Distributed Messaging Server · Go Client SDK · CheeseBox TUI
 
-[![Java](https://img.shields.io/badge/Java-17-orange?style=flat-square)](server/build.gradle)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2.4-6DB33F?style=flat-square)](server/build.gradle)
-[![Dubbo](https://img.shields.io/badge/Apache%20Dubbo-3.2.8-1890FF?style=flat-square)](server/build.gradle)
+[![Java](https://img.shields.io/badge/Java-25-orange?style=flat-square)](server/build.gradle)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
+[![Dubbo](https://img.shields.io/badge/Apache%20Dubbo-3.3.7-1890FF?style=flat-square)](server/build.gradle)
 [![Go SDK](https://img.shields.io/badge/Go%20SDK-1.24-00ADD8?style=flat-square)](sdks/go/go.mod)
 [![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
@@ -42,15 +42,15 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
 | **Hot-Path Isolation** | Native Netty Epoll + `SO_REUSEPORT` on Linux (KQueue on macOS, NIO fallback) with shared EventLoops; in-lease heartbeats reply directly on the EventLoop; disconnect remote Redis cleanup runs outside shard locks; `KICKOFF` uses a dedicated control priority queue. | [`NettyTransportSupport`](server/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/NettyTransportSupport.java) · [`NodeDeliveryPoller`](server/postoffice/src/main/java/com/cheeseocean/im/postoffice/delivery/NodeDeliveryPoller.java) |
 | **Redis Cluster Safety & Bounded Memory** | Cross-slot batches execute via Lettuce async fanout + `EVALSHA` (per-shard `NOSCRIPT` fallback); terminal `delivery:pending` entries immediately `HDEL event` with a 10-minute TTL; `uc:*` hot cursors carry a configurable 7-day TTL backed by MongoDB. | [`RedisClusterSafeBatchExecutor`](server/infra-state/src/main/java/com/cheeseocean/im/infra/state/redis/RedisClusterSafeBatchExecutor.java) · [`RedisNodeDeliveryPendingStore`](server/postman/src/main/java/com/cheeseocean/im/postman/state/RedisNodeDeliveryPendingStore.java) |
 | **Fail-Closed Authorization** | Conversation access is validated from canonical IDs (`s:/n:`) and real-time group membership (`findInGroups` batch query for multi-group lists) with zero positive authorization caching. | [`ConversationPermissionServiceImpl`](server/business/src/main/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImpl.java) |
-| **Build-Time Boundary Gates** | `./gradlew check` enforces 4 module-boundary checks (History / Queue / BusinessStorage / State), blocking feature modules from bypassing ports to import storage or Redis/RocksDB drivers directly. | [`server/build.gradle`](server/build.gradle) |
+| **Build-Time Boundary Gates** | `./gradlew check` enforces 4 architecture boundary gates (History / Queue / BusinessStorage / State) plus code convention checks, blocking direct storage/driver imports from feature modules. | [`server/build.gradle`](server/build.gradle) |
 
 ### Service Overview
 
 ![CheeseIM Service Overview](docs/assets/cheeseim-architecture.en.svg)
 
-1. **Control Plane**: Clients authenticate, request one-time WS tickets, manage social relationships, and run incremental sync via `api-server`. Auth lives in `authcenter`, domain data & permissions in `business`, and history/revoke queries route to `postbox` and `postmaster`.
-2. **Messaging Backbone**: Messages flow through `postoffice → postbox → INGRESS → postmaster → DELIVERY → postman`. `postmaster` consumes full multi-key batches, claims the ingress inbox, allocates monotonic conversation `seq`, and advances watermarks.
-3. **Targeted Delivery & Offline Push**: `postman` reads online routes directly from Redis via `DirectRedisOnlineRouteReader` (falling back to Dubbo without Redis) and enqueues into each `gatewayNode`'s queue; `postoffice` drains via `CLAIM_BATCH` across user-sharded workers, triggering vendor offline push when a user is offline or all nodes fail.
+- **Control Plane**: `api-server` fronts HTTP traffic, delegating to `authcenter` (auth / WS tickets) and `business` (social / ACL / sync); history and revoke route to `postbox` and `postmaster`.
+- **Messaging Backbone**: `postoffice → postbox → INGRESS → postmaster → DELIVERY → postman`; `postmaster` runs batch inbox claims, monotonic `seq` allocation, block history writes, and normal-group fanout.
+- **Delivery & Fallback**: `postman` reads Redis online routes directly and enqueues to each `gatewayNode`; `postoffice` drains via sharded workers, falling back to 5-vendor offline push.
 
 ### Delivery & Receipt Semantics
 
@@ -126,7 +126,7 @@ Full architecture specification in [MILLION_SCALE_REDESIGN.md](server/docs/archi
 
 ### 1. Run the Full Two-User E2E Loop in One Command
 
-Prerequisites: **JDK 17 · Go 1.24.2 · Docker & Docker Compose**. From the repository root:
+Prerequisites: **JDK 25 · Go 1.24.2 · Docker & Docker Compose**. From the repository root:
 
 ```bash
 ./distro/docker/run-cheesebox-e2e.sh
@@ -208,7 +208,7 @@ See [docs/client-runbook.md](docs/client-runbook.md) for replica-set setup and t
 
 ```text
 CheeseIM/
-├── server/          Java 17 · Spring Boot 3 · Dubbo 3 · Gradle (16 submodules)
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3 · Gradle (16 submodules)
 ├── sdks/go/         General-purpose Go Client SDK (zero Java dependencies)
 ├── apps/CheeseBox/  Terminal IM client built on the Go SDK + local assertion tool
 ├── distro/          Docker Compose · Helm Chart · Mongo migrations · E2E scripts
@@ -259,7 +259,7 @@ CheeseIM/
 ### Build & Verification Commands
 
 ```bash
-# Full Java verification suite + all 4 architecture boundary gates
+# Full Java verification suite + architecture boundary & code convention gates
 cd server && ./gradlew check
 
 # Go SDK tests & build

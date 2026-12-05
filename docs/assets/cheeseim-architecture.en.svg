@@ -1,283 +1,305 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 974" role="img" aria-labelledby="architecture-title architecture-desc">
-  <title id="architecture-title">CheeseIM System Architecture Overview (English)</title>
-  <desc id="architecture-desc">Logical overview of CheeseIM's seven service roles and shared infrastructure. Clients access the HTTP control plane via api-server (backed by authcenter and business). Realtime messages flow through postoffice, postbox, INGRESS, postmaster, DELIVERY, and postman. HISTORY persists 100-message blocks to MongoDB asynchronously; ONLINE routes back to the target gatewayNode via Redis node queues; OFFLINE_PUSH fans out to five push vendors. Shared infrastructure is isolated behind ports/adapters and build-time boundary gates.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 776" role="img" aria-labelledby="architecture-title architecture-desc">
+  <title id="architecture-title">CheeseIM Architecture</title>
+  <desc id="architecture-desc">Logical architecture of CheeseIM's seven core services and shared infrastructure: HTTP control plane (api-server, authcenter, business), realtime pipeline (postoffice, postbox, postmaster, postman), async queues, Redis node-targeted delivery, MongoDB history blocks, and offline push providers.</desc>
   <defs>
-    <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="118%">
-      <feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0f172a" flood-opacity="0.06"/>
-    </filter>
     <marker id="rpc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M0 0L10 5L0 10Z" fill="#475569"/>
+      <path d="M0 0L10 5L0 10Z" fill="#1e3a5f"/>
     </marker>
-    <marker id="message-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M0 0L10 5L0 10Z" fill="#2563eb"/>
+    <marker id="amber-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10Z" fill="#d97706"/>
     </marker>
     <marker id="queue-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M0 0L10 5L0 10Z" fill="#7c3aed"/>
+      <path d="M0 0L10 5L0 10Z" fill="#4f46e5"/>
     </marker>
     <marker id="online-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M0 0L10 5L0 10Z" fill="#0f766e"/>
     </marker>
+
+    <!-- Storage & Middleware Vector Logos -->
+    <symbol id="logo-redis" viewBox="0 0 24 24">
+      <path d="M21.2 15.7c-1.1.6-6.8 2.9-8 3.5-1.2.6-1.9.6-2.9.1-1-.5-6.6-2.7-7.7-3.2-.6-.3-.9-.5-.9-.8v2c0 .3.3.6.9.9 1.1.5 6.7 2.7 7.7 3.2 1 .5 1.7.5 2.9-.1 1.2-.6 6.9-2.9 8-3.5.6-.3.9-.6.9-.9v-2c0 .3-.3.6-.9.8z" fill="#a41e11"/>
+      <path d="M21.2 12.2c-1.1.6-6.8 2.9-8 3.5-1.2.6-1.9.6-2.9.1-1-.5-6.6-2.7-7.7-3.2-.6-.3-.9-.5-.9-.8v2c0 .3.3.6.9.9 1.1.5 6.7 2.7 7.7 3.2 1 .5 1.7.5 2.9-.1 1.2-.6 6.9-2.9 8-3.5.6-.3.9-.6.9-.9v-2c0 .3-.3.6-.9.8z" fill="#c6302b"/>
+      <path d="M21.2 8.7c-1.1.6-6.8 2.9-8 3.5-1.2.6-1.9.6-2.9.1-1-.5-6.6-2.7-7.7-3.2-.6-.3-.9-.5-.9-.8v2c0 .3.3.6.9.9 1.1.5 6.7 2.7 7.7 3.2 1 .5 1.7.5 2.9-.1 1.2-.6 6.9-2.9 8-3.5.6-.3.9-.6.9-.9v-2c0 .3-.3.6-.9.8z" fill="#a41e11"/>
+      <path d="M21.2 7.5c1.1.5 1.1 1.3 0 1.9-1.1.6-6.8 2.9-8 3.5-1.2.6-1.9.6-2.9.1-1-.5-6.6-2.7-7.7-3.2-1.1-.5-1.1-1.3 0-1.9 1.1-.6 6.8-2.9 8-3.5 1.2-.6 1.9-.6 2.9-.1 1 .5 6.6 2.7 7.7 3.2z" fill="#dc382d"/>
+      <polygon points="8.3,7.3 9.2,7.9 10.3,7.7 9.6,8.5 10.2,9.3 9.0,9.0 8.1,9.5 8.2,8.6 7.3,8.1 8.4,7.9" fill="#ffffff"/>
+      <polygon points="11.6,9.5 13.5,10.3 11.6,11.1 9.7,10.3" fill="#ffffff"/>
+      <ellipse cx="12.2" cy="6.6" rx="1.6" ry="0.75" fill="#ffffff"/>
+      <polygon points="15.8,7.6 18.2,8.4 15.8,9.2" fill="#ffffff"/>
+    </symbol>
+
+    <symbol id="logo-kafka" viewBox="0 0 24 24">
+      <line x1="9" y1="6.4" x2="9" y2="8.8" stroke="#1c1917" stroke-width="2"/>
+      <line x1="9" y1="15.2" x2="9" y2="17.6" stroke="#1c1917" stroke-width="2"/>
+      <line x1="11.8" y1="10.4" x2="14.9" y2="8.6" stroke="#1c1917" stroke-width="2"/>
+      <line x1="11.8" y1="13.6" x2="14.9" y2="15.4" stroke="#1c1917" stroke-width="2"/>
+      <circle cx="9" cy="12" r="3.2" fill="#ffffff" stroke="#1c1917" stroke-width="2"/>
+      <circle cx="9" cy="4.2" r="2.2" fill="#ffffff" stroke="#1c1917" stroke-width="2"/>
+      <circle cx="9" cy="19.8" r="2.2" fill="#ffffff" stroke="#1c1917" stroke-width="2"/>
+      <circle cx="16.8" cy="7.5" r="2.2" fill="#ffffff" stroke="#1c1917" stroke-width="2"/>
+      <circle cx="16.8" cy="16.5" r="2.2" fill="#ffffff" stroke="#1c1917" stroke-width="2"/>
+    </symbol>
+
+    <symbol id="logo-mongo" viewBox="0 0 24 24">
+      <path d="M12 2.2C9.1 5.6 6.8 9.2 6.8 13.1c0 3.3 2.1 5.9 4.7 6.9l.5-17.8z" fill="#13aa52"/>
+      <path d="M12 2.2c2.9 3.4 5.2 7 5.2 10.9 0 3.3-2.1 5.9-4.7 6.9l-.5-17.8z" fill="#00684a"/>
+      <line x1="12" y1="4.5" x2="12" y2="19.4" stroke="#6ee7b7" stroke-width="0.9" stroke-opacity="0.75"/>
+      <line x1="12" y1="18.6" x2="12" y2="21.8" stroke="#78716c" stroke-width="1.6" stroke-linecap="round"/>
+    </symbol>
+
+    <symbol id="logo-push" viewBox="0 0 24 24">
+      <path d="M12 3a6 6 0 0 0-6 6v3.6L4.5 15a1 1 0 0 0 .85 1.5h13.3a1 1 0 0 0 .85-1.5L18 12.6V9a6 6 0 0 0-6-6z" fill="#fef3c7" stroke="#d97706" stroke-width="1.7" stroke-linejoin="round"/>
+      <path d="M9.6 18.5a2.6 2.6 0 0 0 4.8 0" fill="none" stroke="#b45309" stroke-width="1.7" stroke-linecap="round"/>
+      <circle cx="18.2" cy="5.8" r="2.2" fill="#d97706"/>
+    </symbol>
+
     <style>
-      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Arial, sans-serif; fill: #0f172a; }
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Arial, sans-serif; fill: #1c1917; }
       .mono { font-family: "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
-      .title { font-size: 25px; font-weight: 700; letter-spacing: -0.3px; }
-      .subtitle { font-size: 13.5px; fill: #475569; }
-      .section { font-size: 12px; font-weight: 700; letter-spacing: 0.7px; }
-      .name { font-size: 16.5px; font-weight: 700; }
-      .role { font-size: 12.5px; font-weight: 600; fill: #1e293b; }
-      .detail { font-size: 11.5px; fill: #475569; }
-      .small { font-size: 11px; fill: #64748b; }
-      .edge-label { font-size: 11.5px; font-weight: 600; fill: #475569; text-anchor: middle; }
-      .queue-pill-text { font-size: 11px; font-weight: 700; fill: #6d28d9; text-anchor: middle; }
-      .online-pill-text { font-size: 11.2px; font-weight: 600; fill: #0f766e; text-anchor: middle; }
-      .gate-text { font-size: 11.5px; font-weight: 600; fill: #334155; }
-      .panel { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.2; }
-      .control-panel { fill: #f0fdfa; stroke: #99f6e4; stroke-width: 1.2; }
-      .client-panel { fill: #eff6ff; stroke: #bfdbfe; stroke-width: 1.2; }
-      .client-sub { fill: #ffffff; stroke: #dbeafe; stroke-width: 1; }
-      .service { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.4; filter: url(#card-shadow); }
-      .control-service { fill: #ffffff; stroke: #0d9488; stroke-width: 1.4; filter: url(#card-shadow); }
-      .core-service { fill: #eff6ff; stroke: #2563eb; stroke-width: 2; filter: url(#card-shadow); }
-      .resource { fill: #f1f5f9; stroke: #cbd5e1; stroke-width: 1.3; }
-      .callout { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1.2; }
-      .rpc { fill: none; stroke: #475569; stroke-width: 2; marker-end: url(#rpc-arrow); }
-      .transport { fill: none; stroke: #2563eb; stroke-width: 2.2; marker-start: url(#message-arrow); marker-end: url(#message-arrow); }
-      .send { fill: none; stroke: #2563eb; stroke-width: 2; marker-end: url(#message-arrow); }
-      .queue { fill: none; stroke: #7c3aed; stroke-width: 2; stroke-dasharray: 6 4; marker-end: url(#queue-arrow); }
+      .title { font-size: 24px; font-weight: 700; letter-spacing: -0.3px; fill: #1c1917; }
+      .section { font-size: 11.5px; font-weight: 700; letter-spacing: 0.7px; }
+      .name { font-size: 15.5px; font-weight: 700; fill: #1c1917; }
+      .role { font-size: 12.5px; font-weight: 600; fill: #44403c; }
+      .detail { font-size: 11.5px; fill: #57534e; }
+      .small { font-size: 11px; fill: #78716c; }
+      .edge-label { font-size: 11px; font-weight: 600; fill: #1e3a5f; text-anchor: middle; }
+      .amber-label { font-size: 11px; font-weight: 700; fill: #b45309; text-anchor: middle; }
+      .queue-pill-text { font-size: 10.5px; font-weight: 700; fill: #4338ca; text-anchor: middle; }
+      .online-pill-text { font-size: 10.8px; font-weight: 600; fill: #0f766e; text-anchor: middle; }
+      .gate-text { font-size: 11px; font-weight: 600; fill: #44403c; }
+      .panel { fill: #f7f4ee; stroke: #e5dfd3; stroke-width: 1.2; }
+      .control-panel { fill: #f1f5f9; stroke: #cbd5e1; stroke-width: 1.2; }
+      .client-panel { fill: #fffbeb; stroke: #fde68a; stroke-width: 1.2; }
+      .client-sub { fill: #ffffff; stroke: #f3e8c8; stroke-width: 1.1; }
+      .service { fill: #ffffff; stroke: #d6cfc2; stroke-width: 1.4; }
+      .control-service { fill: #ffffff; stroke: #1e3a5f; stroke-width: 1.4; }
+      .core-service { fill: #fef3c7; stroke: #d97706; stroke-width: 2; }
+      .resource { fill: #f3efe6; stroke: #d6cfc2; stroke-width: 1.2; }
+      .logo-tile { fill: #ffffff; stroke: #e5dfd3; stroke-width: 1.1; }
+      .callout { fill: #ffffff; stroke: #e5dfd3; stroke-width: 1.2; }
+      .rpc { fill: none; stroke: #1e3a5f; stroke-width: 1.9; marker-end: url(#rpc-arrow); }
+      .transport { fill: none; stroke: #d97706; stroke-width: 2.2; marker-start: url(#amber-arrow); marker-end: url(#amber-arrow); }
+      .send { fill: none; stroke: #d97706; stroke-width: 2; marker-end: url(#amber-arrow); }
+      .queue { fill: none; stroke: #4f46e5; stroke-width: 2; stroke-dasharray: 6 4; marker-end: url(#queue-arrow); }
       .online { fill: none; stroke: #0f766e; stroke-width: 2; stroke-dasharray: 6 4; marker-end: url(#online-arrow); }
-      .guide { stroke: #c4b5fd; stroke-width: 1.2; }
-      .step-num { font-size: 11.5px; font-weight: 700; fill: #ffffff; text-anchor: middle; }
-      .badge-bg { fill: #f3e8ff; stroke: #d8b4fe; stroke-width: 1; }
+      .guide { stroke: #c7d2fe; stroke-width: 1.2; }
+      .step-num { font-size: 11px; font-weight: 700; fill: #ffffff; text-anchor: middle; }
+      .badge-bg { fill: #eef2ff; stroke: #c7d2fe; stroke-width: 1; }
       .online-bg { fill: #f0fdfa; stroke: #99f6e4; stroke-width: 1; }
-      .mode-tag { font-size: 11.5px; font-weight: 700; fill: #1d4ed8; }
+      .mode-tag { font-size: 11.5px; font-weight: 700; fill: #b45309; }
     </style>
   </defs>
 
-  <!-- Outer Canvas -->
-  <rect x="0.5" y="0.5" width="1239" height="973" rx="18" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <!-- Canvas -->
+  <rect x="0.5" y="0.5" width="1239" height="775" rx="16" fill="#fffdf9" stroke="#e7e2d8" stroke-width="1"/>
 
   <!-- Header & Legend -->
-  <text class="title" x="28" y="42">CheeseIM System Architecture</text>
-  <text class="subtitle" x="28" y="68">HTTP control plane · async messaging backbone · targeted online delivery · million-scale hot paths</text>
-  <rect x="640" y="24" width="572" height="44" rx="10" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
-  <line x1="658" y1="46" x2="690" y2="46" stroke="#475569" stroke-width="2.2"/>
-  <text class="detail" x="698" y="50">Transport / RPC</text>
-  <line x1="804" y1="46" x2="836" y2="46" stroke="#7c3aed" stroke-width="2.2" stroke-dasharray="6 4"/>
-  <text class="detail" x="844" y="50">Async Queue</text>
-  <line x1="934" y1="46" x2="966" y2="46" stroke="#0f766e" stroke-width="2.2" stroke-dasharray="6 4"/>
-  <text class="detail" x="974" y="50">Node Queue Delivery</text>
-  <rect x="1104" y="38" width="16" height="16" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.2"/>
-  <text class="detail" x="1126" y="50">Storage/Ext</text>
-  <line x1="28" y1="92" x2="1212" y2="92" stroke="#e2e8f0" stroke-width="1"/>
+  <text class="title" x="28" y="47">CheeseIM Architecture</text>
+  <rect x="616" y="20" width="596" height="40" rx="10" fill="#f7f4ee" stroke="#e5dfd3" stroke-width="1"/>
+  <line x1="634" y1="40" x2="662" y2="40" stroke="#1e3a5f" stroke-width="2"/>
+  <text class="detail" x="670" y="44">HTTP / RPC</text>
+  <line x1="752" y1="40" x2="780" y2="40" stroke="#d97706" stroke-width="2.2"/>
+  <text class="detail" x="788" y="44">Realtime</text>
+  <line x1="854" y1="40" x2="882" y2="40" stroke="#4f46e5" stroke-width="2" stroke-dasharray="6 4"/>
+  <text class="detail" x="890" y="44">Async Queue</text>
+  <line x1="978" y1="40" x2="1006" y2="40" stroke="#0f766e" stroke-width="2" stroke-dasharray="6 4"/>
+  <text class="detail" x="1014" y="44">Node Delivery</text>
+  <rect x="1108" y="32" width="14" height="14" rx="3" fill="#f3efe6" stroke="#d6cfc2" stroke-width="1.2"/>
+  <text class="detail" x="1128" y="44">Storage / Ext</text>
+  <line x1="28" y1="74" x2="1212" y2="74" stroke="#e7e2d8" stroke-width="1"/>
 
   <!-- Section Panels -->
-  <rect class="client-panel" x="28" y="112" width="200" height="610" rx="14"/>
-  <rect class="control-panel" x="280" y="112" width="932" height="186" rx="14"/>
-  <rect class="panel" x="280" y="318" width="932" height="404" rx="14"/>
-  <rect class="panel" x="28" y="742" width="200" height="180" rx="14"/>
-  <rect class="panel" x="280" y="742" width="932" height="180" rx="14"/>
+  <rect class="client-panel" x="28" y="92" width="204" height="490" rx="14"/>
+  <rect class="control-panel" x="268" y="92" width="944" height="156" rx="14"/>
+  <rect class="panel" x="268" y="266" width="944" height="316" rx="14"/>
+  <rect class="panel" x="28" y="600" width="204" height="148" rx="14"/>
+  <rect class="panel" x="268" y="600" width="944" height="148" rx="14"/>
 
   <!-- Section Headers -->
-  <text class="section" x="46" y="138" fill="#1d4ed8">CLIENTS</text>
-  <text class="section" x="300" y="138" fill="#0f766e">HTTP CONTROL PLANE</text>
-  <text class="section" x="300" y="344" fill="#1e293b">REALTIME MESSAGE PIPELINE &amp; DELIVERY</text>
-  <text class="section" x="46" y="768" fill="#334155">DEPLOYMENT MODES</text>
-  <text class="section" x="300" y="768" fill="#334155">SHARED INFRASTRUCTURE &amp; ADAPTERS (PORT-ISOLATED)</text>
+  <text class="section" x="42" y="116" fill="#b45309">CLIENTS</text>
+  <text class="section" x="286" y="116" fill="#1e3a5f">HTTP CONTROL PLANE</text>
+  <text class="section" x="286" y="290" fill="#92400e">REALTIME MESSAGE PIPELINE</text>
+  <text class="section" x="42" y="622" fill="#44403c">RUNTIME MODES</text>
+  <text class="section" x="286" y="622" fill="#44403c">SHARED INFRASTRUCTURE</text>
 
   <!-- Left Column: Clients -->
-  <text class="name" x="46" y="168">CheeseBox TUI</text>
-  <text class="role" x="46" y="188">+ Go SDK (1.24)</text>
+  <rect class="client-sub" x="40" y="126" width="180" height="84" rx="10"/>
+  <text class="name" x="52" y="150">CheeseBox</text>
+  <text class="role" x="52" y="171">Go SDK · HTTP Control</text>
+  <text class="small" x="52" y="192">Auth · tickets · sync</text>
 
-  <rect class="client-sub" x="44" y="204" width="168" height="92" rx="10"/>
-  <text class="role" x="56" y="226">HTTP Control</text>
-  <text class="detail" x="56" y="246">Auth · one-time WS ticket</text>
-  <text class="detail" x="56" y="264">Friends · groups · chats</text>
-  <text class="detail" x="56" y="282">Incremental &amp; history sync</text>
+  <rect class="client-sub" x="40" y="318" width="180" height="104" rx="10"/>
+  <text class="role" x="52" y="344">Persistent Channel</text>
+  <text class="detail" x="52" y="366">TCP / WS Binary</text>
+  <text class="small mono" x="52" y="386">message_protocol.proto</text>
+  <text class="small" x="52" y="405">Heartbeat · reconnect</text>
 
-  <rect class="client-sub" x="44" y="382" width="168" height="132" rx="10"/>
-  <text class="role" x="56" y="405">Persistent Transport</text>
-  <text class="detail" x="56" y="427">TCP / WS Binary Frame</text>
-  <text class="small mono" x="56" y="447" fill="#334155">message_protocol.proto</text>
-  <text class="detail" x="56" y="468">Zero JSON cmd fallback</text>
-  <text class="detail" x="56" y="488">Heartbeat &amp; auto-reconnect</text>
+  <rect class="client-sub" x="40" y="496" width="180" height="70" rx="10"/>
+  <text class="role" x="52" y="520">Local Cursors</text>
+  <text class="small" x="52" y="539">CHAT_DELIVERY after save</text>
+  <text class="small" x="52" y="555">Seq &amp; control catch-up</text>
 
-  <rect class="client-sub" x="44" y="592" width="168" height="114" rx="10"/>
-  <text class="role" x="56" y="615">Local State &amp; Sync</text>
-  <text class="detail" x="56" y="637">Local messages &amp; cursors</text>
-  <text class="detail" x="56" y="657">CHAT_DELIVERY after save</text>
-  <text class="detail" x="56" y="677">Idempotent seq &amp; control</text>
-  <text class="detail" x="56" y="694">gap catch-up on reconnect</text>
+  <!-- Bottom Left: Modes -->
+  <rect class="client-sub" x="40" y="632" width="180" height="46" rx="8"/>
+  <text class="mode-tag mono" x="52" y="651">all-in-one</text>
+  <text class="small" x="52" y="668">1 JVM · Chronicle · injvm</text>
 
-  <!-- Bottom Left: Deployment Modes -->
-  <rect class="client-sub" x="44" y="782" width="168" height="58" rx="8"/>
-  <text class="mode-tag mono" x="56" y="801">all-in-one</text>
-  <text class="detail" x="56" y="818">1 JVM · Chronicle · injvm</text>
-  <text class="small" x="56" y="833">Local dev without Kafka</text>
-
-  <rect class="client-sub" x="44" y="850" width="168" height="58" rx="8"/>
-  <text class="mode-tag mono" x="56" y="869">cluster</text>
-  <text class="detail" x="56" y="886">7 scalable roles · Dubbo</text>
-  <text class="small" x="56" y="901">Kafka + Redis Cluster + Helm</text>
+  <rect class="client-sub" x="40" y="688" width="180" height="46" rx="8"/>
+  <text class="mode-tag mono" x="52" y="707">cluster</text>
+  <text class="small" x="52" y="724">7 roles · Kafka · Redis</text>
 
   <!-- Control Plane Arrows -->
-  <path class="rpc" d="M228 203H298"/>
-  <text class="edge-label" x="263" y="193">HTTP</text>
-  <path class="rpc" d="M564 203H612"/>
-  <text class="edge-label" x="588" y="193">RPC</text>
-  <path class="rpc" d="M432 254V279H1060V256"/>
-  <rect x="612" y="268" width="268" height="21" rx="6" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1"/>
-  <text class="edge-label" x="746" y="282" fill="#0f766e">Dubbo RPC · social / live access / sync</text>
+  <path class="rpc" d="M232 168H284"/>
+  <text class="edge-label" x="258" y="159">HTTP</text>
+  <path class="rpc" d="M566 168H598"/>
+  <text class="edge-label" x="582" y="159">RPC</text>
+  <path class="rpc" d="M426 210V232H1054V212"/>
+  <rect x="650" y="222" width="180" height="20" rx="6" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+  <text class="edge-label" x="740" y="236">Dubbo RPC · social / sync</text>
 
   <!-- Control Plane Services -->
   <g>
-    <rect class="control-service" x="300" y="152" width="264" height="102" rx="10"/>
-    <text class="name" x="316" y="179">api-server</text>
-    <text class="role" x="316" y="201">HTTP Entry · Controller / Facade</text>
-    <text class="detail" x="316" y="222">Auth · social · sync · rate limit &amp; idempotency</text>
-    <text class="small" x="316" y="241">Explicit Dubbo consumer · no direct DB</text>
+    <rect class="control-service" x="286" y="126" width="280" height="84" rx="10"/>
+    <text class="name" x="302" y="152">api-server</text>
+    <text class="role" x="302" y="174">HTTP Entry · Controller / Facade</text>
+    <text class="small" x="302" y="195">Auth · rate limit · Dubbo consumer</text>
   </g>
   <g>
-    <rect class="control-service" x="614" y="152" width="264" height="102" rx="10"/>
-    <text class="name" x="630" y="179">authcenter</text>
-    <text class="role" x="630" y="201">Identity &amp; Session Security</text>
-    <text class="detail" x="630" y="222">Assertion login · JWT / Refresh Family</text>
-    <text class="small" x="630" y="241">One-time WS ticket · session leases</text>
+    <rect class="control-service" x="600" y="126" width="280" height="84" rx="10"/>
+    <text class="name" x="616" y="152">authcenter</text>
+    <text class="role" x="616" y="174">Identity &amp; Session Security</text>
+    <text class="small" x="616" y="195">Assertion · JWT · Refresh · WS Ticket</text>
   </g>
   <g>
-    <rect class="control-service" x="928" y="152" width="264" height="102" rx="10"/>
-    <text class="name" x="944" y="179">business</text>
-    <text class="role" x="944" y="201">Domain, Access &amp; Sync Model</text>
-    <text class="detail" x="944" y="222">Users · friends · groups · control outbox</text>
-    <text class="small" x="944" y="241">Live findInGroups batch · fail-closed ACL</text>
+    <rect class="control-service" x="914" y="126" width="280" height="84" rx="10"/>
+    <text class="name" x="930" y="152">business</text>
+    <text class="role" x="930" y="174">Domain &amp; Live ACL</text>
+    <text class="small" x="930" y="195">Users · friends · groups · outbox</text>
   </g>
 
   <!-- Pipeline Arrows -->
-  <path class="transport" d="M230 448H298"/>
-  <text class="edge-label" x="264" y="434" fill="#1d4ed8">TCP / WS</text>
-  <text class="small" x="264" y="466" text-anchor="middle" fill="#2563eb">Protobuf</text>
+  <path class="transport" d="M234 370H284"/>
+  <text class="amber-label" x="259" y="358">TCP / WS</text>
+  <text class="small" x="259" y="387" text-anchor="middle">Protobuf</text>
 
-  <path class="send" d="M496 448H530"/>
-  <text class="edge-label" x="513" y="434" fill="#1d4ed8">RPC</text>
+  <path class="send" d="M492 370H518"/>
+  <text class="amber-label" x="505" y="358">RPC</text>
 
-  <path class="queue" d="M728 448H762"/>
-  <line class="guide" x1="745" y1="370" x2="745" y2="438"/>
-  <rect class="badge-bg" x="708" y="348" width="74" height="22" rx="6"/>
-  <text class="queue-pill-text mono" x="745" y="363">INGRESS</text>
+  <path class="queue" d="M726 370H752"/>
+  <line class="guide" x1="740" y1="308" x2="740" y2="361"/>
+  <rect class="badge-bg" x="704" y="287" width="72" height="21" rx="6"/>
+  <text class="queue-pill-text mono" x="740" y="301">INGRESS</text>
 
-  <path class="queue" d="M960 448H994"/>
-  <line class="guide" x1="977" y1="370" x2="977" y2="438"/>
-  <rect class="badge-bg" x="938" y="348" width="78" height="22" rx="6"/>
-  <text class="queue-pill-text mono" x="977" y="363">DELIVERY</text>
+  <path class="queue" d="M960 370H986"/>
+  <line class="guide" x1="974" y1="308" x2="974" y2="361"/>
+  <rect class="badge-bg" x="936" y="287" width="76" height="21" rx="6"/>
+  <text class="queue-pill-text mono" x="974" y="301">DELIVERY</text>
 
   <!-- Targeted Online Delivery Return Loop -->
-  <path class="online" d="M1054 514V556H398V516"/>
-  <rect class="online-bg" x="404" y="544" width="438" height="24" rx="7"/>
-  <text class="online-pill-text" x="623" y="560" style="font-size: 10.6px;">ONLINE · Redis node queue (control priority / CLAIM_BATCH) → gatewayNode</text>
+  <path class="online" d="M1036 422V456H389V424"/>
+  <rect class="online-bg" x="424" y="444" width="372" height="23" rx="7"/>
+  <text class="online-pill-text" x="610" y="459">ONLINE · Redis node queue (CLAIM_BATCH) → gatewayNode</text>
 
-  <!-- HISTORY Async Branch (white crossing bridge) -->
-  <path d="M862 544V568" stroke="#f8fafc" stroke-width="10"/>
-  <path class="queue" d="M862 514V600"/>
-  <rect class="badge-bg" x="825" y="566" width="74" height="22" rx="6"/>
-  <text class="queue-pill-text mono" x="862" y="581">HISTORY</text>
+  <!-- HISTORY Async Branch -->
+  <path d="M857 446V466" stroke="#f7f4ee" stroke-width="10"/>
+  <path class="queue" d="M857 422V494"/>
+  <rect class="badge-bg" x="821" y="465" width="72" height="21" rx="6"/>
+  <text class="queue-pill-text mono" x="857" y="479">HISTORY</text>
 
   <!-- OFFLINE_PUSH Async Branch -->
-  <path class="queue" d="M1126 514V600"/>
-  <rect class="badge-bg" x="1072" y="546" width="108" height="22" rx="6"/>
-  <text class="queue-pill-text mono" x="1126" y="561">OFFLINE_PUSH</text>
+  <path class="queue" d="M1120 422V494"/>
+  <rect class="badge-bg" x="1068" y="446" width="104" height="21" rx="6"/>
+  <text class="queue-pill-text mono" x="1120" y="460">OFFLINE_PUSH</text>
 
-  <!-- 4 Pipeline Service Cards -->
+  <!-- 4 Pipeline Services -->
   <g>
-    <rect class="service" x="300" y="382" width="196" height="132" rx="10"/>
-    <circle cx="318" cy="404" r="10.5" fill="#2563eb"/>
-    <text class="step-num" x="318" y="408">1</text>
-    <text class="name" x="336" y="410">postoffice</text>
-    <text class="role" x="314" y="434">TCP / WS Gateway</text>
-    <text class="detail" x="314" y="455">Native Epoll/KQueue transport</text>
-    <text class="detail" x="314" y="474">EventLoop heartbeat fast-path</text>
-    <text class="small" x="314" y="494">KICKOFF priority · sharded push</text>
+    <rect class="service" x="286" y="318" width="206" height="104" rx="10"/>
+    <circle cx="304" cy="340" r="10" fill="#d97706"/>
+    <text class="step-num" x="304" y="344">1</text>
+    <text class="name" x="321" y="345">postoffice</text>
+    <text class="role" x="300" y="370">TCP / WS Gateway</text>
+    <text class="small" x="300" y="390">Epoll/KQueue · fast heartbeat</text>
+    <text class="small" x="300" y="407">KICKOFF priority · sharded push</text>
   </g>
   <g>
-    <rect class="service" x="532" y="382" width="196" height="132" rx="10"/>
-    <circle cx="550" cy="404" r="10.5" fill="#2563eb"/>
-    <text class="step-num" x="550" y="408">2</text>
-    <text class="name" x="568" y="410">postbox</text>
-    <text class="role" x="546" y="434">Send Ingress &amp; Queries</text>
-    <text class="detail" x="546" y="455">Ingress validation &amp; send inbox</text>
-    <text class="detail" x="546" y="474">Single-RPC permission check</text>
-    <text class="small" x="546" y="494">Returns BROKER_ACCEPTED</text>
+    <rect class="service" x="520" y="318" width="206" height="104" rx="10"/>
+    <circle cx="538" cy="340" r="10" fill="#d97706"/>
+    <text class="step-num" x="538" y="344">2</text>
+    <text class="name" x="555" y="345">postbox</text>
+    <text class="role" x="534" y="370">Send Ingress &amp; Queries</text>
+    <text class="small" x="534" y="390">ACL check · send inbox</text>
+    <text class="small" x="534" y="407">Returns BROKER_ACCEPTED</text>
   </g>
   <g>
-    <rect class="core-service" x="764" y="382" width="196" height="132" rx="10"/>
-    <circle cx="782" cy="404" r="10.5" fill="#1d4ed8"/>
-    <text class="step-num" x="782" y="408">3</text>
-    <text class="name" x="800" y="410">postmaster</text>
-    <text class="role" x="778" y="434">Sequencing &amp; Orchestration</text>
-    <text class="detail" x="778" y="455">Full-batch INGRESS consumer</text>
-    <text class="detail" x="778" y="474">Range-buffered seq allocator</text>
-    <text class="small" x="778" y="494">History · group fanout · revoke</text>
+    <rect class="core-service" x="754" y="318" width="206" height="104" rx="10"/>
+    <circle cx="772" cy="340" r="10" fill="#b45309"/>
+    <text class="step-num" x="772" y="344">3</text>
+    <text class="name" x="789" y="345">postmaster</text>
+    <text class="role" x="768" y="370">Sequencing &amp; Core</text>
+    <text class="small" x="768" y="390">Batch INGRESS · monotonic seq</text>
+    <text class="small" x="768" y="407">History · group fanout · revoke</text>
   </g>
   <g>
-    <rect class="service" x="996" y="382" width="196" height="132" rx="10"/>
-    <circle cx="1014" cy="404" r="10.5" fill="#2563eb"/>
-    <text class="step-num" x="1014" y="408">4</text>
-    <text class="name" x="1032" y="410">postman</text>
-    <text class="role" x="1010" y="434">Delivery &amp; Offline Push</text>
-    <text class="detail" x="1010" y="455">Direct Redis online route reader</text>
-    <text class="detail" x="1010" y="474">Outcome aggregation · outbox</text>
-    <text class="small" x="1010" y="494">Offline fallback push policy</text>
+    <rect class="service" x="988" y="318" width="206" height="104" rx="10"/>
+    <circle cx="1006" cy="340" r="10" fill="#d97706"/>
+    <text class="step-num" x="1006" y="344">4</text>
+    <text class="name" x="1023" y="345">postman</text>
+    <text class="role" x="1002" y="370">Routing &amp; Offline Push</text>
+    <text class="small" x="1002" y="390">Direct Redis routes · aggregation</text>
+    <text class="small" x="1002" y="407">Outbox retry · vendor push</text>
   </g>
 
-  <!-- Pipeline Lower Row: Semantics Callout + History Blocks + Push Providers -->
+  <!-- Pipeline Lower Row -->
   <g>
-    <rect class="callout" x="300" y="602" width="428" height="104" rx="10"/>
-    <text class="role" x="316" y="625">Fanout &amp; Recovery Semantics</text>
-    <text class="detail" x="316" y="647">• Normal group: async GROUP_FANOUT (keyset paging + bulk maxSeq)</text>
-    <text class="detail" x="316" y="667">• Super group: persist history blocks only; clients pull asynchronously by seq</text>
-    <text class="detail" x="316" y="687">• Reconnect recovery: clients catch up via HTTP seq &amp; control-event cursors</text>
+    <rect class="callout" x="286" y="496" width="440" height="70" rx="10"/>
+    <text class="role" x="302" y="519">Fanout &amp; Recovery</text>
+    <text class="detail" x="302" y="538">Normal group: async GROUP_FANOUT · Super group: pull by seq</text>
+    <text class="detail" x="302" y="555">Reconnect: HTTP idempotent catch-up via seq &amp; control cursors</text>
   </g>
   <g>
-    <rect class="resource" x="764" y="602" width="196" height="104" rx="10"/>
-    <text class="name" x="780" y="628">History Blocks</text>
-    <text class="role" x="780" y="651">MongoDB Archive</text>
-    <text class="detail" x="780" y="672">Dedicated HISTORY consumer</text>
-    <text class="small" x="780" y="691">100 msgs/block · unordered Bulk</text>
+    <rect class="resource" x="754" y="496" width="206" height="70" rx="10"/>
+    <rect class="logo-tile" x="766" y="513" width="36" height="36" rx="8"/>
+    <use href="#logo-mongo" x="772" y="519" width="24" height="24"/>
+    <text class="name" x="812" y="520">History Blocks</text>
+    <text class="detail" x="812" y="539">MongoDB · 100/block</text>
+    <text class="small" x="812" y="555">BulkWrite · ID map</text>
   </g>
   <g>
-    <rect class="resource" x="996" y="602" width="196" height="104" rx="10"/>
-    <text class="name" x="1012" y="628">Push Providers</text>
-    <text class="role" x="1012" y="651">APNs · FCM</text>
-    <text class="detail" x="1012" y="672">Huawei · Xiaomi · JPush</text>
-    <text class="small" x="1012" y="691">When offline or all nodes fail</text>
-  </g>
-
-  <!-- Shared Infrastructure Cards -->
-  <g>
-    <rect class="resource" x="300" y="782" width="284" height="98" rx="10"/>
-    <text class="name" x="316" y="807">Redis Cluster / RocksDB</text>
-    <text class="role" x="316" y="827">infra-state Hot State &amp; Node Queues</text>
-    <text class="detail" x="316" y="847">Async EVALSHA batch · routes · leases</text>
-    <text class="small" x="316" y="866">uc:* 7d TTL · pending 10m terminal TTL</text>
-  </g>
-  <g>
-    <rect class="resource" x="604" y="782" width="284" height="98" rx="10"/>
-    <text class="name" x="620" y="807">Kafka / Chronicle Queue</text>
-    <text class="role" x="620" y="827">infra-queue Unified Event Bus</text>
-    <text class="detail" x="620" y="847">QueueAdapter · per-topic partitions &amp; DLT</text>
-    <text class="small" x="620" y="866">Configurable tx / batch ACK · Kafka in cluster</text>
-  </g>
-  <g>
-    <rect class="resource" x="908" y="782" width="284" height="98" rx="10"/>
-    <text class="name" x="924" y="807">MongoDB</text>
-    <text class="role" x="924" y="827">storage-business / storage-history</text>
-    <text class="detail" x="924" y="847">Domain · 100-msg history · seq segments</text>
-    <text class="small" x="924" y="866">sync_point _id-only $max bulk writes</text>
+    <rect class="resource" x="988" y="496" width="206" height="70" rx="10"/>
+    <rect class="logo-tile" x="1000" y="513" width="36" height="36" rx="8"/>
+    <use href="#logo-push" x="1006" y="519" width="24" height="24"/>
+    <text class="name" x="1046" y="520">Push Providers</text>
+    <text class="detail" x="1046" y="539">APNs · FCM · Huawei</text>
+    <text class="small" x="1046" y="555">Xiaomi · JPush</text>
   </g>
 
-  <!-- Build-Time Boundary Gate Strip -->
-  <rect x="300" y="889" width="892" height="23" rx="6" fill="#e2e8f0"/>
-  <text class="gate-text" x="746" y="904" text-anchor="middle">Build-Time Boundary Gates (./gradlew check): History / Queue / BusinessStorage / State checks prevent direct driver imports</text>
+  <!-- Shared Infrastructure (with Redis / Kafka / MongoDB Vector Logos) -->
+  <g>
+    <rect class="resource" x="286" y="632" width="290" height="76" rx="10"/>
+    <rect class="logo-tile" x="298" y="650" width="40" height="40" rx="9"/>
+    <use href="#logo-redis" x="305" y="657" width="26" height="26"/>
+    <text class="name" x="348" y="656">Redis / RocksDB</text>
+    <text class="detail" x="348" y="676">infra-state · routes · leases · queues</text>
+    <text class="small" x="348" y="694">EVALSHA batch · 7d hot-state TTL</text>
+  </g>
+  <g>
+    <rect class="resource" x="595" y="632" width="290" height="76" rx="10"/>
+    <rect class="logo-tile" x="607" y="650" width="40" height="40" rx="9"/>
+    <use href="#logo-kafka" x="614" y="657" width="26" height="26"/>
+    <text class="name" x="657" y="656">Kafka / Chronicle</text>
+    <text class="detail" x="657" y="676">infra-queue · QueueAdapter</text>
+    <text class="small" x="657" y="694">Topic partitions · batch ACK · DLT</text>
+  </g>
+  <g>
+    <rect class="resource" x="904" y="632" width="290" height="76" rx="10"/>
+    <rect class="logo-tile" x="916" y="650" width="40" height="40" rx="9"/>
+    <use href="#logo-mongo" x="923" y="657" width="26" height="26"/>
+    <text class="name" x="966" y="656">MongoDB</text>
+    <text class="detail" x="966" y="676">storage-business / storage-history</text>
+    <text class="small" x="966" y="694">Domain · history blocks · seq segments</text>
+  </g>
 
-  <!-- Footer -->
-  <text class="small" x="28" y="954">CheeseIM logical service view · all-in-one: single JVM / Chronicle / Dubbo injvm · cluster: 7 service roles / Kafka / Redis Cluster / remote Dubbo</text>
+  <!-- Boundary Gate Strip -->
+  <rect x="286" y="718" width="908" height="22" rx="6" fill="#ebe5d9"/>
+  <text class="gate-text" x="740" y="733" text-anchor="middle">Port / Adapter Isolation · ./gradlew check: History / Queue / BusinessStorage / State / CodeConventions</text>
 </svg>

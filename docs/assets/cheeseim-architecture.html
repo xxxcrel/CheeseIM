@@ -6,21 +6,21 @@
   <title>CheeseIM Architecture</title>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; padding: 28px 20px; background: #f1f5f9; color: #0f172a; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; }
+    body { margin: 0; padding: 28px 20px; background: #f4f0e8; color: #1c1917; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; }
     main { max-width: 1240px; margin: auto; }
     header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
     h1 { margin: 0; font-size: 22px; }
     input[name="lang"] { display: none; }
-    .tabs { display: inline-flex; gap: 6px; padding: 4px; background: #e2e8f0; border-radius: 10px; }
-    .tabs label { padding: 6px 14px; border-radius: 7px; cursor: pointer; font-size: 13.5px; font-weight: 600; color: #334155; user-select: none; }
+    .tabs { display: inline-flex; gap: 6px; padding: 4px; background: #e7e2d8; border-radius: 10px; }
+    .tabs label { padding: 6px 14px; border-radius: 7px; cursor: pointer; font-size: 13.5px; font-weight: 600; color: #44403c; user-select: none; }
     #lang-zh:checked ~ header .tabs label[for="lang-zh"],
-    #lang-en:checked ~ header .tabs label[for="lang-en"] { background: #ffffff; color: #0f172a; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1); }
-    .diagram { display: none; overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 16px; background: #ffffff; }
+    #lang-en:checked ~ header .tabs label[for="lang-en"] { background: #fffdf9; color: #1c1917; box-shadow: 0 1px 2px rgba(28, 25, 23, 0.1); }
+    .diagram { display: none; overflow-x: auto; border: 1px solid #e7e2d8; border-radius: 16px; background: #fffdf9; }
     #lang-zh:checked ~ .diagram-zh,
     #lang-en:checked ~ .diagram-en { display: block; }
     img { display: block; width: 100%; min-width: 860px; }
-    nav { margin-top: 14px; font-size: 14px; color: #64748b; }
-    a { color: #1d4ed8; text-decoration: none; }
+    nav { margin-top: 14px; font-size: 14px; color: #78716c; }
+    a { color: #b45309; text-decoration: none; }
     a:hover { text-decoration: underline; }
     @media (max-width: 600px) { body { padding: 16px 12px; } h1 { font-size: 19px; } }
   </style>
