@@ -18,12 +18,20 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionService;
 import com.cheeseocean.im.common.api.rpc.MessageSender;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
+import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.common.core.util.IdGenerator;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Objects;
 
 @Service
 @DubboService
@@ -31,6 +39,7 @@ public class MessageSenderImpl implements MessageSender {
 
     private final IngressMessagePublisher ingressMessagePublisher;
     private final MessageSendInboxStore messageSendInboxStore;
+    private final MessageHistoryRepository messageHistoryRepository;
 
     @DubboReference(check = false, retries = 0)
     private MessageSendPermissionService messageSendPermissionService;
@@ -38,11 +47,20 @@ public class MessageSenderImpl implements MessageSender {
     @DubboReference(check = false, retries = 0)
     private GroupMessageSendPermissionService groupMessageSendPermissionService;
 
+    @Autowired
+    public MessageSenderImpl(
+            IngressMessagePublisher ingressMessagePublisher,
+            MessageSendInboxStore messageSendInboxStore,
+            MessageHistoryRepository messageHistoryRepository) {
+        this.ingressMessagePublisher = ingressMessagePublisher;
+        this.messageSendInboxStore = messageSendInboxStore;
+        this.messageHistoryRepository = messageHistoryRepository;
+    }
+
     public MessageSenderImpl(
             IngressMessagePublisher ingressMessagePublisher,
             MessageSendInboxStore messageSendInboxStore) {
-        this.ingressMessagePublisher = ingressMessagePublisher;
-        this.messageSendInboxStore = messageSendInboxStore;
+        this(ingressMessagePublisher, messageSendInboxStore, null);
     }
 
     /**
@@ -111,6 +129,13 @@ public class MessageSenderImpl implements MessageSender {
             return rejectedResp(msg, ErrorCode.MESSAGE_IN_PROGRESS);
         }
 
+        // Redis send-inbox 过期后的远期重放：回查 Mongo 持久映射，复用既有 serverMsgId 并检测 payload 冲突。
+        SendMessageResp durableReplayResp = tryRecoverFromDurableMapping(
+                msg, conversationId, inboxKey, payloadFingerprint, ownerToken);
+        if (durableReplayResp != null) {
+            return durableReplayResp;
+        }
+
         Boolean effectiveOfflinePush = claim.effectiveOfflinePush();
         // 首次允许结果会固定有效推送策略；租约恢复复用该结果，不让动态配置变化改写同一消息。
         if (effectiveOfflinePush == null) {
@@ -154,6 +179,75 @@ public class MessageSenderImpl implements MessageSender {
                 claim.serverMsgId(),
                 System.currentTimeMillis());
         return buildResp(msg, true, acceptedAt, ErrorCode.SUCCESS);
+    }
+
+    private SendMessageResp tryRecoverFromDurableMapping(
+            Message msg,
+            String conversationId,
+            String inboxKey,
+            String payloadFingerprint,
+            String ownerToken) {
+        if (messageHistoryRepository == null) {
+            return null;
+        }
+        MessageIdMapping existing = messageHistoryRepository.findMappingByClientMessageId(
+                conversationId, msg.getSenderId(), msg.getClientMsgId());
+        if (existing == null || existing.getServerMsgId() == null || existing.getServerMsgId().isBlank()) {
+            return null;
+        }
+        if (existing.getSeq() != null && existing.getSeq() > 0L) {
+            MessageSlot slot = messageHistoryRepository.findSlot(conversationId, existing.getSeq());
+            if (slot != null && !matchesPersistedPayload(msg, slot)) {
+                messageSendInboxStore.release(inboxKey, ownerToken);
+                msg.setServerMsgId(null);
+                return rejectedResp(msg, ErrorCode.IDEMPOTENCY_CONFLICT);
+            }
+        }
+        msg.setServerMsgId(existing.getServerMsgId());
+        if (existing.getSendTime() != null && existing.getSendTime() > 0L) {
+            msg.setSendTime(existing.getSendTime());
+            msg.setCreateTime(existing.getSendTime());
+        }
+        long acceptedAt = existing.getSendTime() != null && existing.getSendTime() > 0L
+                ? existing.getSendTime()
+                : System.currentTimeMillis();
+        long recordedAcceptedAt = messageSendInboxStore.markAccepted(
+                inboxKey,
+                payloadFingerprint,
+                existing.getServerMsgId(),
+                acceptedAt);
+        return buildResp(msg, true, recordedAcceptedAt > 0L ? recordedAcceptedAt : acceptedAt, ErrorCode.SUCCESS);
+    }
+
+    private boolean matchesPersistedPayload(Message incoming, MessageSlot persisted) {
+        Integer incomingChatType = incoming.getChatType() == null ? null : incoming.getChatType().getCode();
+        Integer incomingContentType = incoming.getContentType() == null ? null : incoming.getContentType().getCode();
+        if (!Objects.equals(incomingChatType, persisted.getSessionType())
+                || !Objects.equals(incomingContentType, persisted.getContentType())
+                || !Objects.equals(normalizeBlank(incoming.getReceiverId()), normalizeBlank(persisted.getReceiverId()))
+                || !Objects.equals(normalizeBlank(incoming.getGroupId()), normalizeBlank(persisted.getGroupId()))) {
+            return false;
+        }
+        byte[] persistedContent = toBytes(persisted.getContent());
+        byte[] incomingContent = incoming.getContent() == null ? new byte[0] : incoming.getContent();
+        return Arrays.equals(incomingContent, persistedContent);
+    }
+
+    private byte[] toBytes(Object value) {
+        if (value == null) {
+            return new byte[0];
+        }
+        if (value instanceof byte[] bytes) {
+            return bytes;
+        }
+        if (value instanceof String text) {
+            return text.getBytes(StandardCharsets.UTF_8);
+        }
+        return new byte[0];
+    }
+
+    private String normalizeBlank(String value) {
+        return value == null || value.isBlank() ? "" : value;
     }
 
     private SendMessageResp checkMessagePermission(
