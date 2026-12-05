@@ -21,6 +21,8 @@ cheeseim:
     data-dir: data/state
   runtime:
     mode: all-in-one
+  mongo:
+    transactions-enabled: ${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:false}
   push:
     scheduled-tasks:
       enabled: true
