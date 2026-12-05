@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.core.store.rocksdb.RocksDbSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 
 public class RocksDbConversationStateStore implements ConversationStateStore {
@@ -51,6 +52,39 @@ public class RocksDbConversationStateStore implements ConversationStateStore {
     }
 
     @Override
+    public synchronized void advanceUserMaxSeq(
+            String userId,
+            String conversationId,
+            long maxSeq,
+            long minBatchSeq,
+            List<Long> unreadSeqs) {
+        String maxKey = RedisKeys.userMaxSeq(userId, conversationId);
+        String unreadKey = RedisKeys.userUnread(userId, conversationId);
+        Long storedMax = parseLong(support.get(maxKey, String.class));
+        long current = storedMax == null ? 0L : storedMax;
+        if (maxSeq <= current) {
+            return;
+        }
+        support.put(maxKey, String.valueOf(maxSeq), null);
+        int delta = 0;
+        if (unreadSeqs != null) {
+            for (Long seq : unreadSeqs) {
+                if (seq != null && seq > current) {
+                    delta++;
+                }
+            }
+        }
+        Long storedUnread = parseLong(support.get(unreadKey, String.class));
+        if (storedUnread != null) {
+            if (delta > 0) {
+                support.put(unreadKey, String.valueOf(storedUnread + delta), null);
+            }
+        } else if (storedMax == null && minBatchSeq == 1L) {
+            support.put(unreadKey, String.valueOf(delta), null);
+        }
+    }
+
+    @Override
     public Long getUserMaxSeq(String userId, String conversationId) {
         return parseLong(support.get(RedisKeys.userMaxSeq(userId, conversationId), String.class));
     }
@@ -67,20 +101,65 @@ public class RocksDbConversationStateStore implements ConversationStateStore {
 
     @Override
     public synchronized ReadState advanceReadState(
-            String userId, String conversationId, long requestedReadSeq,
-            long knownReadSeq, long knownMaxSeq) {
+            String userId,
+            String conversationId,
+            long requestedReadSeq,
+            long knownReadSeq,
+            long knownMaxSeq) {
+        return advanceReadState(userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq, null);
+    }
+
+    @Override
+    public synchronized ReadState advanceReadState(
+            String userId,
+            String conversationId,
+            long requestedReadSeq,
+            long knownReadSeq,
+            long knownMaxSeq,
+            Integer exactUnreadAfterRead) {
         String readKey = RedisKeys.userReadSeq(userId, conversationId);
         String maxKey = RedisKeys.userMaxSeq(userId, conversationId);
         String unreadKey = RedisKeys.userUnread(userId, conversationId);
         Long storedReadSeq = parseLong(support.get(readKey, String.class));
         Long storedMaxSeq = parseLong(support.get(maxKey, String.class));
+        Long storedUnread = parseLong(support.get(unreadKey, String.class));
         long currentReadSeq = Math.max(storedReadSeq == null ? 0L : storedReadSeq, Math.max(knownReadSeq, 0L));
         long currentMaxSeq = Math.max(storedMaxSeq == null ? 0L : storedMaxSeq, Math.max(knownMaxSeq, 0L));
         long nextReadSeq = Math.max(currentReadSeq, Math.min(requestedReadSeq, currentMaxSeq));
-        int unread = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, currentMaxSeq - nextReadSeq));
+        boolean changed = nextReadSeq > currentReadSeq;
+
+        int unread = storedUnread == null ? 0 : (int) Math.min(Integer.MAX_VALUE, Math.max(0L, storedUnread));
+        boolean writeUnread = false;
+        boolean deleteUnread = false;
+        if (changed) {
+            if (nextReadSeq >= currentMaxSeq) {
+                unread = 0;
+                writeUnread = true;
+            } else if (exactUnreadAfterRead != null && exactUnreadAfterRead >= 0 && currentMaxSeq <= knownMaxSeq) {
+                unread = exactUnreadAfterRead;
+                writeUnread = true;
+            } else {
+                unread = 0;
+                deleteUnread = true;
+            }
+        } else if (storedUnread == null) {
+            if (nextReadSeq >= currentMaxSeq) {
+                unread = 0;
+                writeUnread = true;
+            } else if (exactUnreadAfterRead != null && exactUnreadAfterRead >= 0 && currentMaxSeq <= knownMaxSeq) {
+                unread = exactUnreadAfterRead;
+                writeUnread = true;
+            }
+        }
+
         support.put(readKey, String.valueOf(nextReadSeq), null);
-        support.put(unreadKey, String.valueOf(unread), null);
-        return new ReadState(nextReadSeq, unread, nextReadSeq > currentReadSeq);
+        support.put(maxKey, String.valueOf(currentMaxSeq), null);
+        if (deleteUnread) {
+            support.delete(unreadKey);
+        } else if (writeUnread) {
+            support.put(unreadKey, String.valueOf(unread), null);
+        }
+        return new ReadState(nextReadSeq, unread, changed);
     }
 
     @Override
@@ -93,8 +172,45 @@ public class RocksDbConversationStateStore implements ConversationStateStore {
 
     @Override
     public int getUnread(String userId, String conversationId) {
+        Integer value = getUnreadOrNull(userId, conversationId);
+        return value == null ? 0 : value;
+    }
+
+    @Override
+    public Integer getUnreadOrNull(String userId, String conversationId) {
         Long value = parseLong(support.get(RedisKeys.userUnread(userId, conversationId), String.class));
-        return value == null ? 0 : value.intValue();
+        return value == null ? null : (int) Math.min(Integer.MAX_VALUE, Math.max(0L, value));
+    }
+
+    @Override
+    public synchronized void warmUnreadState(
+            String userId,
+            String conversationId,
+            long expectedMaxSeq,
+            long expectedReadSeq,
+            int exactUnread) {
+        String readKey = RedisKeys.userReadSeq(userId, conversationId);
+        String maxKey = RedisKeys.userMaxSeq(userId, conversationId);
+        String unreadKey = RedisKeys.userUnread(userId, conversationId);
+        Long storedRead = parseLong(support.get(readKey, String.class));
+        Long storedMax = parseLong(support.get(maxKey, String.class));
+        long currentRead = storedRead == null ? 0L : storedRead;
+        long currentMax = storedMax == null ? 0L : storedMax;
+        if (currentMax > expectedMaxSeq || currentRead > expectedReadSeq) {
+            return;
+        }
+        if (expectedReadSeq > currentRead) {
+            support.put(readKey, String.valueOf(expectedReadSeq), null);
+        }
+        if (expectedMaxSeq > currentMax) {
+            support.put(maxKey, String.valueOf(expectedMaxSeq), null);
+        }
+        support.put(unreadKey, String.valueOf(Math.max(0, exactUnread)), null);
+    }
+
+    @Override
+    public synchronized void invalidateUnread(String userId, String conversationId) {
+        support.delete(RedisKeys.userUnread(userId, conversationId));
     }
 
     @Override
