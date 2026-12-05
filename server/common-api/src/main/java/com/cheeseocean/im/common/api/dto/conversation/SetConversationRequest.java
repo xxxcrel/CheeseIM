@@ -1,6 +1,5 @@
 package com.cheeseocean.im.common.api.dto.conversation;
 
-
 import lombok.Data;
 
 /**

@@ -19,13 +19,13 @@ public class ConversationReadSnapshot implements Serializable {
     /**
      * 用户已读位点。
      */
-    private long   readSeq;
+    private long readSeq;
     /**
      * 当前服务端最大消息位点。
      */
-    private long   maxSeq;
+    private long maxSeq;
     /**
      * 当前未读数。
      */
-    private long   unreadCount;
+    private long unreadCount;
 }

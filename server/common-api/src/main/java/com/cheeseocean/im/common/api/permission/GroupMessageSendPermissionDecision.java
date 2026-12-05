@@ -23,9 +23,10 @@ public class GroupMessageSendPermissionDecision implements Serializable {
         return GroupSendPermissionCode.fromCode(permissionCode);
     }
 
-    public static GroupMessageSendPermissionDecision of(String senderId,
-                                                        GroupSendPermissionCode permission,
-                                                        long muteEndTime) {
+    public static GroupMessageSendPermissionDecision of(
+            String senderId,
+            GroupSendPermissionCode permission,
+            long muteEndTime) {
         GroupMessageSendPermissionDecision decision = new GroupMessageSendPermissionDecision();
         decision.setSenderId(senderId);
         decision.setPermissionCode(permission.getCode());

@@ -18,24 +18,24 @@ public class OfflinePushInfo implements Serializable {
     /**
      * 标题
      */
-    private String  title;
+    private String title;
     /**
      * 标题
      */
-    private String  desc;
+    private String desc;
     /**
      * 附加信息
      */
-    private String  ex;
+    private String ex;
     /**
      * IOS 推送声音
      */
-    private String  iOSPushSound;
+    private String iOSPushSound;
     /**
      * IOS 小圆点统计
      */
     private Boolean iOSBadgeCount;
-    private String  signalInfo;
+    private String signalInfo;
 
     private Map<String, Object> pushExtras;
 

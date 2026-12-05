@@ -18,27 +18,27 @@ public class Friendship implements Serializable {
     /**
      * 文档唯一标识（"{ownerUserId}:{friendUserId}"）
      */
-    private String  id;
+    private String id;
     /**
      * 关系所属者（"我"的视角）
      */
-    private String  userId;
+    private String userId;
     /**
      * 好友的用户 ID
      */
-    private String  friendId;
+    private String friendId;
     /**
      * 好友备注名（仅对 ownerUserId 可见）
      */
-    private String  remark;
+    private String remark;
     /**
      * 加好友来源（业务方自定义，如 1=搜索，2=扫码，3=群内添加）。
      */
-    private int     addSource;
+    private int addSource;
     /**
      * 执行操作的操作者 ID（管理员代操作时与 ownerUserId 不同）
      */
-    private String  operatorId;
+    private String operatorId;
     /**
      * 是否置顶该好友
      */
@@ -46,10 +46,10 @@ public class Friendship implements Serializable {
     /**
      * 扩展字段（JSON 字符串）
      */
-    private String  ex;
+    private String ex;
     /**
      * 成为好友的时间（毫秒时间戳）
      */
-    private long    createdAt;
+    private long createdAt;
 
 }

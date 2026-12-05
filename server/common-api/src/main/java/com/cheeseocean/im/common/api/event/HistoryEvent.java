@@ -16,10 +16,10 @@ public class HistoryEvent implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    private String        conversationId;
-    private Long          lastMaxSeq;
-    private Long          beginSeq;
-    private Long          endSeq;
+    private String conversationId;
+    private Long lastMaxSeq;
+    private Long beginSeq;
+    private Long endSeq;
     private List<Message> messages = new ArrayList<>();
 
 }

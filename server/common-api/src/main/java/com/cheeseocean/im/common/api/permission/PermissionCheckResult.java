@@ -1,8 +1,11 @@
 package com.cheeseocean.im.common.api.permission;
 
+import lombok.Data;
+
 import java.io.Serializable;
 
 /** 会话权限校验的跨模块结果。 */
+@Data
 public class PermissionCheckResult implements Serializable {
 
     private boolean allowed;
@@ -24,8 +27,4 @@ public class PermissionCheckResult implements Serializable {
         result.message = message;
         return result;
     }
-
-    public boolean isAllowed() { return allowed; }
-    public String getCode() { return code; }
-    public String getMessage() { return message; }
 }

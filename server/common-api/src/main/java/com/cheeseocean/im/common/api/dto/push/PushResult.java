@@ -1,20 +1,22 @@
 package com.cheeseocean.im.common.api.dto.push;
 
 import com.cheeseocean.im.common.api.enums.PushOutcomeType;
+import lombok.Data;
 
 import java.io.Serializable;
 
 /**
  * 离线推送调用结果。
  */
+@Data
 public class PushResult implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    private boolean         success;
-    private String          userId;
-    private String          provider;
-    private String          traceId;
+    private boolean success;
+    private String userId;
+    private String provider;
+    private String traceId;
     private PushOutcomeType outcome;
 
     public static PushResult success(String userId, String provider) {
@@ -64,22 +66,6 @@ public class PushResult implements Serializable {
         result.traceId = reason;
         result.outcome = PushOutcomeType.TERMINAL_FAILED;
         return result;
-    }
-
-    public boolean isSuccess() {
-        return success;
-    }
-
-    public String getUserId() {
-        return userId;
-    }
-
-    public String getProvider() {
-        return provider;
-    }
-
-    public String getTraceId() {
-        return traceId;
     }
 
     public PushOutcomeType getOutcome() {

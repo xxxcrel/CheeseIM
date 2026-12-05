@@ -17,15 +17,15 @@ public class GroupRequest implements Serializable {
     /**
      * 文档唯一标识
      */
-    private String           id;
+    private String id;
     /**
      * 申请人用户 ID
      */
-    private String           userId;
+    private String userId;
     /**
      * 目标群组 ID
      */
-    private String           groupId;
+    private String groupId;
     /**
      * 处理结果：PENDING / ACCEPTED / REJECTED
      */
@@ -33,35 +33,35 @@ public class GroupRequest implements Serializable {
     /**
      * 申请附言
      */
-    private String           reqMsg;
+    private String reqMsg;
     /**
      * 处理说明
      */
-    private String           handledMsg;
+    private String handledMsg;
     /**
      * 实际处理者用户 ID
      */
-    private String           handleUserId;
+    private String handleUserId;
     /**
      * 处理时间（毫秒时间戳），0 表示尚未处理
      */
-    private long             handledTime;
+    private long handledTime;
     /**
      * 申请来源方式（业务方自定义）
      */
-    private int              joinSource;
+    private int joinSource;
     /**
      * 邀请人用户 ID（被动邀请时填写）
      */
-    private String           inviterUserId;
+    private String inviterUserId;
     /**
      * 扩展字段（JSON 字符串）
      */
-    private String           ex;
+    private String ex;
     /**
      * 申请提交时间（毫秒时间戳）
      */
-    private long             reqTime;
+    private long reqTime;
 
     // ── 领域方法 ─────────────────────────────────────────────────────────────
 

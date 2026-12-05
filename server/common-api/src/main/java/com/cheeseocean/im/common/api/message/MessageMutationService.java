@@ -15,11 +15,11 @@ public interface MessageMutationService {
      * 撤回指定服务端消息 ID 的消息。
      */
     MessageMutationResult revoke(String operatorUserId, String conversationId,
-                                 String serverMsgId, String reason);
+            String serverMsgId, String reason);
 
     /**
      * 按稳定复合游标拉取会话撤回增量。
      */
     MessageMutationSyncResult sync(String userId, String conversationId,
-                                   long afterCreatedAt, String afterMutationId, int limit);
+            long afterCreatedAt, String afterMutationId, int limit);
 }

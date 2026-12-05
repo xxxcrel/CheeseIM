@@ -34,17 +34,17 @@ public class User implements Serializable {
      * 管理员级别。
      * 0=普通用户，1=超管，≥2=通知/系统账号。
      */
-    private int    appManagerLevel;
+    private int appManagerLevel;
     /**
      * 全局消息接收设置。
      * 0=正常接收，1=不收消息，2=收不提醒。
      * 取值见 {@link ReceiveOption}。
      */
-    private int    receiveOpt;
+    private int receiveOpt;
     /**
      * 注册时间（毫秒时间戳）
      */
-    private long   createTime;
+    private long createTime;
 
     // ── 领域方法 ─────────────────────────────────────────────────────────────
 

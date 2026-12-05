@@ -22,9 +22,9 @@ public class ConversationSequence implements Serializable {
     /**
      * 当前会话已分配的最大消息序列号
      */
-    private long   maxSeq;
+    private long maxSeq;
     /**
      * 当前会话仍可见的最小消息序列号
      */
-    private long   minSeq;
+    private long minSeq;
 }

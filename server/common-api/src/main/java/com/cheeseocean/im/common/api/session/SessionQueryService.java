@@ -1,6 +1,5 @@
 package com.cheeseocean.im.common.api.session;
 
-
 public interface SessionQueryService {
 
     SessionPrincipal getByAccessToken(String accessToken);

@@ -11,7 +11,7 @@ public class ClientEnvelope implements Serializable {
     private static final long serialVersionUID = 1L;
 
     private CommandType command;
-    private String      requestId;
-    private byte[]      body;
+    private String requestId;
+    private byte[] body;
 
 }
