@@ -102,8 +102,9 @@ class GroupMembershipQueryServiceImplTest {
         assertEquals(List.of(), service.queryConversationMembers("unknown:legacy"));
     }
 
-    private GroupMembershipQueryServiceImpl service(GroupMemberRepository memberRepo,
-                                                    GroupRepository groupRepo) {
+    private GroupMembershipQueryServiceImpl service(
+            GroupMemberRepository memberRepo,
+            GroupRepository groupRepo) {
         return new GroupMembershipQueryServiceImpl(
                 memberRepo,
                 mock(GroupMemberEpochRepository.class),

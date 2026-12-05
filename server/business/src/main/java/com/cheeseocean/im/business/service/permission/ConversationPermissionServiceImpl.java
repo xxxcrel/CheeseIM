@@ -6,9 +6,10 @@ import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.slf4j.Logger;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -25,10 +26,11 @@ import java.util.Set;
  * <p>会话视图是用户设置，不是授权凭证。单聊和个人通知按规范 ID 判定归属，群及群通知读取当前成员事实；
  * 不缓存正授权，保证退出群及仓储故障不会复用旧放行结果。当前契约只判定访问关系，不定义入群历史窗口。</p>
  */
-@Slf4j
 @Service
 @DubboService
 public class ConversationPermissionServiceImpl implements ConversationPermissionService {
+
+    private static final Logger log = CommonLoggers.SOCIAL;
 
     private final GroupMemberRepository groupMemberRepository;
 

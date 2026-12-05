@@ -22,9 +22,10 @@ public class GroupMembershipQueryServiceImpl implements GroupMembershipQueryServ
     private final GroupMemberEpochRepository groupMemberEpochRepository;
     private final GroupRepository groupRepository;
 
-    public GroupMembershipQueryServiceImpl(GroupMemberRepository groupMemberRepository,
-                                          GroupMemberEpochRepository groupMemberEpochRepository,
-                                          GroupRepository groupRepository) {
+    public GroupMembershipQueryServiceImpl(
+            GroupMemberRepository groupMemberRepository,
+            GroupMemberEpochRepository groupMemberEpochRepository,
+            GroupRepository groupRepository) {
         this.groupMemberRepository = groupMemberRepository;
         this.groupMemberEpochRepository = groupMemberEpochRepository;
         this.groupRepository = groupRepository;
@@ -57,12 +58,13 @@ public class GroupMembershipQueryServiceImpl implements GroupMembershipQueryServ
     }
 
     @Override
-    public GroupMemberPage queryGroupMembersPage(String groupId,
-                                                 long snapshotVersion,
-                                                 long afterJoinedVersion,
-                                                 String afterUserId,
-                                                 String afterEpochId,
-                                                 int limit) {
+    public GroupMemberPage queryGroupMembersPage(
+            String groupId,
+            long snapshotVersion,
+            long afterJoinedVersion,
+            String afterUserId,
+            String afterEpochId,
+            int limit) {
         GroupMemberPage page = new GroupMemberPage();
         if (groupId == null || groupId.isBlank()) {
             return page;

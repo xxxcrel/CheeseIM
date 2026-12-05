@@ -36,8 +36,8 @@ public class ReadSeqPersistenceWriter {
 
     private static final Logger log = CommonLoggers.SOCIAL;
 
-    private static final int  DRAIN_BATCH_SIZE = 100;
-    private static final long POLL_TIMEOUT_MS  = 1000;
+    private static final int DRAIN_BATCH_SIZE = 100;
+    private static final long POLL_TIMEOUT_MS = 1000;
 
     private static final int MAX_RETRY_ATTEMPTS = 3;
     private static final long SHUTDOWN_JOIN_TIMEOUT_MS = 30_000L;
@@ -48,7 +48,8 @@ public class ReadSeqPersistenceWriter {
         }
     }
 
-    public record WriterStats(long accepted, long overflowFallbacks, long retryScheduled, long exhaustedFailures) {}
+    public record WriterStats(long accepted, long overflowFallbacks, long retryScheduled, long exhaustedFailures) {
+    }
 
     private final UserConversationSyncPointRepository offsetRepository;
     private final UserConversationRepository stateRepository;
@@ -65,9 +66,10 @@ public class ReadSeqPersistenceWriter {
     private volatile boolean running = true;
 
     @Autowired
-    public ReadSeqPersistenceWriter(UserConversationSyncPointRepository offsetRepository,
-                                    UserConversationRepository stateRepository,
-                                    ReadSeqPersistenceWriterProperties properties) {
+    public ReadSeqPersistenceWriter(
+            UserConversationSyncPointRepository offsetRepository,
+            UserConversationRepository stateRepository,
+            ReadSeqPersistenceWriterProperties properties) {
         this(offsetRepository,
                 stateRepository,
                 properties.getWorkerCount(),
@@ -76,10 +78,10 @@ public class ReadSeqPersistenceWriter {
     }
 
     ReadSeqPersistenceWriter(UserConversationSyncPointRepository offsetRepository,
-                             UserConversationRepository stateRepository,
-                             int workerCount,
-                             int queueCapacityPerWorker,
-                             boolean startWorkers) {
+            UserConversationRepository stateRepository,
+            int workerCount,
+            int queueCapacityPerWorker,
+            boolean startWorkers) {
         if (workerCount <= 0) {
             throw new IllegalArgumentException("workerCount must be positive");
         }
@@ -178,8 +180,9 @@ public class ReadSeqPersistenceWriter {
 
     // ── 内部实现 ──────────────────────────────────────────────────────────────
 
-    private void drainLoop(LinkedBlockingQueue<ReadSeqEntry> queue,
-                           LinkedBlockingQueue<ReadSeqEntry> fallbackQueue) {
+    private void drainLoop(
+            LinkedBlockingQueue<ReadSeqEntry> queue,
+            LinkedBlockingQueue<ReadSeqEntry> fallbackQueue) {
         while (running) {
             try {
                 ReadSeqEntry first = fallbackQueue.poll();
@@ -244,9 +247,10 @@ public class ReadSeqPersistenceWriter {
         }
     }
 
-    private void requeueOrRecordFailure(ReadSeqEntry e,
-                                        LinkedBlockingQueue<ReadSeqEntry> fallbackQueue,
-                                        Exception ex) {
+    private void requeueOrRecordFailure(
+            ReadSeqEntry e,
+            LinkedBlockingQueue<ReadSeqEntry> fallbackQueue,
+            Exception ex) {
         if (fallbackQueue != null && e.attempts() < MAX_RETRY_ATTEMPTS
                 && fallbackQueue.offer(new ReadSeqEntry(
                 e.userId(), e.conversationId(), e.readSeq(), e.attempts() + 1, e.queuedAtMillis()))) {

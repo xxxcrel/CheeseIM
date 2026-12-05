@@ -13,15 +13,16 @@ import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.business.service.permission.ConversationPermissionServiceImpl;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
+import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
+import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository.ConversationVersionAnchor;
 import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
+import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -34,13 +35,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.time.Duration;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 /**
  * 会话统一服务实现。
  *
- * <p>统一承载会话查询、会话创建和会话配置更新，
- * 并在内部完成会话相关类型化远端缓存的读穿透与批量失效。
+ * <p>统一承载会话查询、会话创建和会话配置更新，多集合写经 {@link PersistenceTransactionExecutor}
+ * 遵守统一事务开关，提交后经 {@link PostCommitCacheInvalidator} 隔离失效并有界补偿。</p>
  */
 @Service
 @DubboService
@@ -48,11 +50,17 @@ public class ConversationServiceImpl implements ConversationService {
 
     private static final Duration CACHE_TTL = Duration.ofHours(12);
     private static final int VERSION_SYNC_LIMIT = 200;
+    /** 同 owner 并发写晚提交宽限窗口；窗口内遇到版本空洞时保守停留在连续前缀，超时后强制全量收敛。 */
+    static final long DEFAULT_LATE_COMMIT_GRACE_MILLIS = 5_000L;
 
     private final UserConversationRepository stateRepository;
     private final ConversationVersionLogRepository versionLogRepository;
     private final ConversationDeliveryPreferenceRepository deliveryPreferenceRepository;
     private final ConversationPermissionServiceImpl accessPermissionService;
+    private final PersistenceTransactionExecutor transactionExecutor;
+    private final PostCommitCacheInvalidator cacheInvalidator;
+    private final LongSupplier clockMillis;
+    private final long lateCommitGraceMillis;
     /**
      * 单条会话配置缓存。
      * key: ownerUserId:conversationId
@@ -84,15 +92,48 @@ public class ConversationServiceImpl implements ConversationService {
      */
     private final CacheRegion<List<String>> conversationNotReceiveUserIdsCache;
 
-    public ConversationServiceImpl(UserConversationRepository stateRepository,
-                                   ConversationVersionLogRepository versionLogRepository,
-                                   ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
-                                   CacheStore cacheStore,
-                                   ConversationPermissionServiceImpl accessPermissionService) {
+    @Autowired
+    public ConversationServiceImpl(
+            UserConversationRepository stateRepository,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
+            CacheStore cacheStore,
+            ConversationPermissionServiceImpl accessPermissionService,
+            PersistenceTransactionExecutor transactionExecutor,
+            PostCommitCacheInvalidator cacheInvalidator) {
+        this(stateRepository, versionLogRepository, deliveryPreferenceRepository, cacheStore,
+                accessPermissionService, transactionExecutor, cacheInvalidator,
+                System::currentTimeMillis, DEFAULT_LATE_COMMIT_GRACE_MILLIS);
+    }
+
+    public ConversationServiceImpl(
+            UserConversationRepository stateRepository,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
+            CacheStore cacheStore,
+            ConversationPermissionServiceImpl accessPermissionService) {
+        this(stateRepository, versionLogRepository, deliveryPreferenceRepository, cacheStore,
+                accessPermissionService, Runnable::run, PostCommitCacheInvalidator.manual(),
+                System::currentTimeMillis, DEFAULT_LATE_COMMIT_GRACE_MILLIS);
+    }
+
+    ConversationServiceImpl(UserConversationRepository stateRepository,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
+            CacheStore cacheStore,
+            ConversationPermissionServiceImpl accessPermissionService,
+            PersistenceTransactionExecutor transactionExecutor,
+            PostCommitCacheInvalidator cacheInvalidator,
+            LongSupplier clockMillis,
+            long lateCommitGraceMillis) {
         this.stateRepository = stateRepository;
         this.versionLogRepository = versionLogRepository;
         this.deliveryPreferenceRepository = deliveryPreferenceRepository;
         this.accessPermissionService = accessPermissionService;
+        this.transactionExecutor = Objects.requireNonNull(transactionExecutor, "transactionExecutor");
+        this.cacheInvalidator = Objects.requireNonNull(cacheInvalidator, "cacheInvalidator");
+        this.clockMillis = Objects.requireNonNull(clockMillis, "clockMillis");
+        this.lateCommitGraceMillis = Math.max(0L, lateCommitGraceMillis);
         this.conversationDetailCache = cacheStore.region("im:conv:detail:", UserConversation.class, CACHE_TTL);
         this.conversationIdsCache = cacheStore.listRegion("im:conv:ids:", String.class, CACHE_TTL);
         this.conversationIdsHashCache = cacheStore.region("im:conv:ids_hash:", Long.class, CACHE_TTL);
@@ -276,37 +317,169 @@ public class ConversationServiceImpl implements ConversationService {
             return result;
         }
 
-        ConversationVersionLog latest = versionLogRepository.findLatest(ownerUserId).orElse(null);
+        ConversationVersionAnchor anchor = resolveAnchor(ownerUserId);
         long currentHash = getConversationIdsHash(ownerUserId);
         result.setIdHash(currentHash);
-        if (latest != null) {
-            result.setVersionId(latest.getVersionId());
-            result.setVersion(latest.getVersion());
-        }
-
-        if (latest == null || isBlank(versionId) || !Objects.equals(latest.getVersionId(), versionId) || version > latest.getVersion()) {
+        if (anchor == null) {
             fillFullSync(ownerUserId, result);
             return result;
         }
-        if (version == latest.getVersion()) {
+
+        result.setVersionId(anchor.versionId());
+        long now = clockMillis.getAsLong();
+
+        if (isBlank(versionId)
+                || !Objects.equals(anchor.versionId(), versionId)
+                || version < 0L
+                || version > anchor.version()) {
+            result.setVersion(resolveFullSyncSafeVersion(ownerUserId, anchor, now));
+            fillFullSync(ownerUserId, result);
+            return result;
+        }
+        if (version == anchor.version()) {
+            if (idHash != currentHash) {
+                result.setVersion(resolveFullSyncSafeVersion(ownerUserId, anchor, now));
+                fillFullSync(ownerUserId, result);
+                return result;
+            }
+            result.setVersion(anchor.version());
             result.setFull(false);
             return result;
         }
 
-        ConversationVersionLog earliest = versionLogRepository.findEarliest(ownerUserId, versionId).orElse(null);
-        if (earliest == null || version < earliest.getVersion() - 1L) {
+        ConversationVersionLog earliest = versionLogRepository.findEarliest(ownerUserId, anchor.versionId()).orElse(null);
+        if (earliest == null) {
+            // 若唯一待可见版本刚分配仍处于晚提交窗口，保持客户端版本不前移，避免跳过未落盘日志；否则视为日志已过期强制全量。
+            if (version == anchor.version() - 1L && isWithinLateCommitGrace(anchor.updatedAtMillis(), now)) {
+                result.setVersion(version);
+                result.setFull(false);
+                return result;
+            }
+            result.setVersion(resolveFullSyncSafeVersion(ownerUserId, anchor, now));
+            fillFullSync(ownerUserId, result);
+            return result;
+        }
+        if (version < earliest.getVersion() - 1L) {
             // TTL 已删除客户端游标后的首段日志时，必须回退全量，不能返回不完整增量。
+            result.setVersion(resolveFullSyncSafeVersion(ownerUserId, anchor, now));
             fillFullSync(ownerUserId, result);
             return result;
         }
 
-        List<ConversationVersionLog> logs = versionLogRepository.findAfter(ownerUserId, versionId, version, VERSION_SYNC_LIMIT);
+        List<ConversationVersionLog> logs = versionLogRepository.findAfter(ownerUserId, anchor.versionId(), version, VERSION_SYNC_LIMIT);
         if (logs.size() >= VERSION_SYNC_LIMIT) {
+            result.setVersion(resolveFullSyncSafeVersion(ownerUserId, anchor, now));
             fillFullSync(ownerUserId, result);
             return result;
         }
-        fillIncrementalSync(ownerUserId, logs, result);
+
+        List<ConversationVersionLog> contiguous = new ArrayList<>(logs.size());
+        long expected = version + 1L;
+        ConversationVersionLog gapLog = null;
+        for (ConversationVersionLog log : logs) {
+            if (log == null) {
+                continue;
+            }
+            if (log.getVersion() < expected) {
+                continue;
+            }
+            if (log.getVersion() > expected) {
+                gapLog = log;
+                break;
+            }
+            contiguous.add(log);
+            expected++;
+        }
+        long contiguousVersion = expected - 1L;
+
+        if (gapLog != null) {
+            if (isWithinLateCommitGrace(gapLog.getCreatedAt(), now)) {
+                // 活跃晚提交空洞：只返回空洞前的连续前缀并停在该水位，待晚提交落盘后下轮补齐。
+                result.setVersion(contiguousVersion);
+                fillIncrementalSync(ownerUserId, contiguous, result);
+                return result;
+            }
+            // 超出晚提交宽限期的永久空洞（回滚或部分过期）：强制全量收敛。
+            result.setVersion(resolveFullSyncSafeVersion(ownerUserId, anchor, now));
+            fillFullSync(ownerUserId, result);
+            return result;
+        }
+
+        if (contiguousVersion < anchor.version()) {
+            // 锚点领先于已可见日志尾部（尾部晚提交或尾部缺失）：宽限期内停留在已连续水位，超时则全量收敛。
+            if (isWithinLateCommitGrace(anchor.updatedAtMillis(), now)) {
+                result.setVersion(contiguousVersion);
+                fillIncrementalSync(ownerUserId, contiguous, result);
+                return result;
+            }
+            result.setVersion(resolveFullSyncSafeVersion(ownerUserId, anchor, now));
+            fillFullSync(ownerUserId, result);
+            return result;
+        }
+
+        result.setVersion(contiguousVersion);
+        fillIncrementalSync(ownerUserId, contiguous, result);
         return result;
+    }
+
+    private ConversationVersionAnchor resolveAnchor(String ownerUserId) {
+        return versionLogRepository.findAnchor(ownerUserId)
+                .orElseGet(() -> versionLogRepository.findLatest(ownerUserId)
+                        .map(latest -> new ConversationVersionAnchor(
+                                latest.getOwnerUserId(),
+                                latest.getVersionId(),
+                                latest.getVersion(),
+                                latest.getCreatedAt()))
+                        .orElse(null));
+    }
+
+    /**
+     * 计算全量同步可安全返回的锚点水位：若当前尾部存在活跃晚提交空洞，则保守停在空洞前的连续水位，
+     * 防止全量快照读在晚提交落盘前完成却将客户端版本跳过未提交版本。
+     */
+    private long resolveFullSyncSafeVersion(String ownerUserId, ConversationVersionAnchor anchor, long now) {
+        long anchorVersion = anchor.version();
+        if (anchorVersion <= 0L) {
+            return 0L;
+        }
+        ConversationVersionLog earliest = versionLogRepository.findEarliest(ownerUserId, anchor.versionId()).orElse(null);
+        if (earliest == null) {
+            if (anchorVersion == 1L && isWithinLateCommitGrace(anchor.updatedAtMillis(), now)) {
+                return 0L;
+            }
+            return anchorVersion;
+        }
+        long scanFrom = Math.max(0L, anchorVersion - VERSION_SYNC_LIMIT);
+        List<ConversationVersionLog> tailLogs = versionLogRepository.findAfter(
+                ownerUserId, anchor.versionId(), scanFrom, VERSION_SYNC_LIMIT);
+        if (tailLogs == null || tailLogs.isEmpty()) {
+            return anchorVersion;
+        }
+        long expected = Math.max(scanFrom + 1L, earliest.getVersion());
+        for (ConversationVersionLog log : tailLogs) {
+            if (log == null || log.getVersion() < expected) {
+                continue;
+            }
+            if (log.getVersion() > expected) {
+                if (isWithinLateCommitGrace(log.getCreatedAt(), now)) {
+                    return expected - 1L;
+                }
+                expected = log.getVersion() + 1L;
+                continue;
+            }
+            expected++;
+        }
+        long visibleHead = expected - 1L;
+        if (visibleHead < anchorVersion && isWithinLateCommitGrace(anchor.updatedAtMillis(), now)) {
+            return visibleHead;
+        }
+        return anchorVersion;
+    }
+
+    private boolean isWithinLateCommitGrace(long timestampMillis, long nowMillis) {
+        return lateCommitGraceMillis > 0L
+                && timestampMillis > 0L
+                && nowMillis - timestampMillis < lateCommitGraceMillis;
     }
 
     @Override
@@ -342,23 +515,23 @@ public class ConversationServiceImpl implements ConversationService {
     }
 
     @Override
-    @Transactional
     /**
      * 单聊创建时为双方初始化用户维度会话记录；通知会话只为接收方创建。
      */
     public void createSingleChatConversation(String senderId, String recvId, String conversationId, int conversationType) {
         ConversationCacheEvictPlan plan = new ConversationCacheEvictPlan();
-        if (conversationType == ChatType.PRIVATE.getCode()) {
-            createParticipantConversation(buildExplicitState(senderId, conversationId, conversationType, recvId), plan);
-            createParticipantConversation(buildExplicitState(recvId, conversationId, conversationType, senderId), plan);
-        } else {
-            createParticipantConversation(buildExplicitState(recvId, conversationId, conversationType, senderId), plan);
-        }
+        transactionExecutor.execute(() -> {
+            if (conversationType == ChatType.PRIVATE.getCode()) {
+                createParticipantConversation(buildExplicitState(senderId, conversationId, conversationType, recvId), plan);
+                createParticipantConversation(buildExplicitState(recvId, conversationId, conversationType, senderId), plan);
+            } else {
+                createParticipantConversation(buildExplicitState(recvId, conversationId, conversationType, senderId), plan);
+            }
+        });
         evictAfterCommit(plan);
     }
 
     @Override
-    @Transactional
     /**
      * 群会话创建只为缺失会话记录的成员补建用户会话。
      * 已存在记录的成员保持原个性化配置不变。
@@ -376,23 +549,24 @@ public class ConversationServiceImpl implements ConversationService {
         if (dedupedUserIds.isEmpty()) {
             return;
         }
-        List<String> existingUserIds = stateRepository.findExistingOwnerUserIds(dedupedUserIds, conversationId);
-        Set<String> existingUserIdSet = new HashSet<>(existingUserIds);
         ConversationCacheEvictPlan plan = new ConversationCacheEvictPlan();
-        for (String userId : dedupedUserIds) {
-            if (existingUserIdSet.contains(userId)) {
-                continue;
+        transactionExecutor.execute(() -> {
+            List<String> existingUserIds = stateRepository.findExistingOwnerUserIds(dedupedUserIds, conversationId);
+            Set<String> existingUserIdSet = new HashSet<>(existingUserIds);
+            for (String userId : dedupedUserIds) {
+                if (existingUserIdSet.contains(userId)) {
+                    continue;
+                }
+                createParticipantConversation(
+                        buildExplicitState(userId, conversationId, ChatType.GROUP.getCode(), groupId),
+                        plan
+                );
             }
-            createParticipantConversation(
-                    buildExplicitState(userId, conversationId, ChatType.GROUP.getCode(), groupId),
-                    plan
-            );
-        }
+        });
         evictAfterCommit(plan);
     }
 
     @Override
-    @Transactional
     /**
      * 配置写入只更新已有且当前授权的视图，创建会话由消息/群业务入口负责。
      * 批量请求在任何副作用前整体预检，避免单机无事务模式下写入部分未授权偏好。
@@ -426,49 +600,52 @@ public class ConversationServiceImpl implements ConversationService {
         }
         Map<String, Object> fields = buildUpdateFields(request);
         ConversationCacheEvictPlan plan = new ConversationCacheEvictPlan();
-        if (request.getRecvMsgOpt() != null) {
-            deliveryPreferenceRepository.setReceiveOptions(
-                    owners, request.getConversationId(), request.getRecvMsgOpt());
-        }
-        for (String userId : owners) {
-            if (!fields.isEmpty()) {
-                stateRepository.updateFields(userId, request.getConversationId(), fields);
-            }
-            versionLogRepository.append(
-                    userId,
-                    request.getConversationId(),
-                    ConversationVersionOperation.UPDATE
-            );
-            plan.addDetail(userId, request.getConversationId());
-            plan.addConversationIdsUser(userId);
-            plan.addConversationIdsHashUser(userId);
-            if (request.getPinned() != null) {
-                plan.addPinnedUser(userId);
-            }
+        transactionExecutor.execute(() -> {
             if (request.getRecvMsgOpt() != null) {
-                plan.addNotNotifyUser(userId);
-                plan.addNotReceiveConversation(request.getConversationId());
+                deliveryPreferenceRepository.setReceiveOptions(
+                        owners, request.getConversationId(), request.getRecvMsgOpt());
             }
-        }
+            for (String userId : owners) {
+                if (!fields.isEmpty()) {
+                    stateRepository.updateFields(userId, request.getConversationId(), fields);
+                }
+                versionLogRepository.append(
+                        userId,
+                        request.getConversationId(),
+                        ConversationVersionOperation.UPDATE
+                );
+                plan.addDetail(userId, request.getConversationId());
+                plan.addConversationIdsUser(userId);
+                plan.addConversationIdsHashUser(userId);
+                if (request.getPinned() != null) {
+                    plan.addPinnedUser(userId);
+                }
+                if (request.getRecvMsgOpt() != null) {
+                    plan.addNotNotifyUser(userId);
+                    plan.addNotReceiveConversation(request.getConversationId());
+                }
+            }
+        });
         evictAfterCommit(plan);
     }
 
     @Override
-    @Transactional
     public void deleteConversation(String ownerUserId, String conversationId) {
         if (isBlank(ownerUserId) || isBlank(conversationId)) {
             return;
         }
-        stateRepository.delete(ownerUserId, conversationId);
-        deliveryPreferenceRepository.remove(ownerUserId, conversationId);
-        versionLogRepository.append(ownerUserId, conversationId, ConversationVersionOperation.DELETE);
         ConversationCacheEvictPlan plan = new ConversationCacheEvictPlan();
-        plan.addDetail(ownerUserId, conversationId);
-        plan.addConversationIdsUser(ownerUserId);
-        plan.addConversationIdsHashUser(ownerUserId);
-        plan.addPinnedUser(ownerUserId);
-        plan.addNotNotifyUser(ownerUserId);
-        plan.addNotReceiveConversation(conversationId);
+        transactionExecutor.execute(() -> {
+            stateRepository.delete(ownerUserId, conversationId);
+            deliveryPreferenceRepository.remove(ownerUserId, conversationId);
+            versionLogRepository.append(ownerUserId, conversationId, ConversationVersionOperation.DELETE);
+            plan.addDetail(ownerUserId, conversationId);
+            plan.addConversationIdsUser(ownerUserId);
+            plan.addConversationIdsHashUser(ownerUserId);
+            plan.addPinnedUser(ownerUserId);
+            plan.addNotNotifyUser(ownerUserId);
+            plan.addNotReceiveConversation(conversationId);
+        });
         evictAfterCommit(plan);
     }
 
@@ -513,9 +690,10 @@ public class ConversationServiceImpl implements ConversationService {
         result.setDelete(new ArrayList<>());
     }
 
-    private void fillIncrementalSync(String ownerUserId,
-                                     List<ConversationVersionLog> logs,
-                                     ConversationIncrementalSyncResult result) {
+    private void fillIncrementalSync(
+            String ownerUserId,
+            List<ConversationVersionLog> logs,
+            ConversationIncrementalSyncResult result) {
         result.setFull(false);
         if (logs == null || logs.isEmpty()) {
             return;
@@ -627,40 +805,20 @@ public class ConversationServiceImpl implements ConversationService {
     }
 
     /**
-     * 若当前存在事务，则在事务提交后统一删缓存；否则立即失效。
+     * 持久化提交成功后按区域隔离执行缓存失效；单区域异常不阻断其余区域，失败键进入有界重试补偿。
      */
     private void evictAfterCommit(ConversationCacheEvictPlan plan) {
         if (plan.isEmpty()) {
             return;
         }
-        Runnable task = () -> {
-            removeKeys(conversationDetailCache, plan.detailKeys);
-            removeKeys(conversationIdsCache, plan.conversationIdsUsers);
-            removeKeys(conversationIdsHashCache, plan.conversationIdsHashUsers);
-            removeKeys(pinnedConversationIdsCache, plan.pinnedUsers);
-            removeKeys(notNotifyConversationIdsCache, plan.notNotifyUsers);
-            removeKeys(conversationNotReceiveUserIdsCache, plan.notReceiveConversationIds);
-        };
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    task.run();
-                }
-            });
-        } else {
-            task.run();
-        }
-    }
-
-    /**
-     * 批量移除指定缓存键。
-     */
-    private <T> void removeKeys(CacheRegion<T> cache, Set<String> keys) {
-        if (keys.isEmpty()) {
-            return;
-        }
-        cache.evictAll(keys);
+        cacheInvalidator.batch()
+                .evictAll(conversationDetailCache, plan.detailKeys)
+                .evictAll(conversationIdsCache, plan.conversationIdsUsers)
+                .evictAll(conversationIdsHashCache, plan.conversationIdsHashUsers)
+                .evictAll(pinnedConversationIdsCache, plan.pinnedUsers)
+                .evictAll(notNotifyConversationIdsCache, plan.notNotifyUsers)
+                .evictAll(conversationNotReceiveUserIdsCache, plan.notReceiveConversationIds)
+                .execute();
     }
 
     /**

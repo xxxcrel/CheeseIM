@@ -49,15 +49,16 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
     private ControlNotificationDispatcher notificationDispatcher;
 
     @Autowired
-    public DeliveryStateServiceImpl(ConversationService conversationService,
-                                    ConversationStateStore conversationStateStore,
-                                    DeliveryStateStore deliveryStateStore,
-                                    DeliverySeqPersistenceWriter persistenceWriter,
-                                    UserConversationSyncPointRepository syncPointRepository,
-                                    ConversationSequenceRepository sequenceRepository,
-                                    ConversationControlEventRepository controlEventRepository,
-                                    ObjectMapper objectMapper,
-                                    @Value("${cheeseim.delivery-state.control-event-ttl-days:7}") long controlEventTtlDays) {
+    public DeliveryStateServiceImpl(
+            ConversationService conversationService,
+            ConversationStateStore conversationStateStore,
+            DeliveryStateStore deliveryStateStore,
+            DeliverySeqPersistenceWriter persistenceWriter,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationSequenceRepository sequenceRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ObjectMapper objectMapper,
+            @Value("${cheeseim.delivery-state.control-event-ttl-days:7}") long controlEventTtlDays) {
         this.conversationService = conversationService;
         this.conversationStateStore = conversationStateStore;
         this.deliveryStateStore = deliveryStateStore;
@@ -69,22 +70,24 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         this.controlEventTtlMillis = Math.max(1L, controlEventTtlDays) * MILLIS_PER_DAY;
     }
 
-    public DeliveryStateServiceImpl(ConversationService conversationService,
-                                    ConversationStateStore conversationStateStore,
-                                    DeliveryStateStore deliveryStateStore,
-                                    DeliverySeqPersistenceWriter persistenceWriter,
-                                    UserConversationSyncPointRepository syncPointRepository,
-                                    ConversationSequenceRepository sequenceRepository,
-                                    ConversationControlEventRepository controlEventRepository,
-                                    ObjectMapper objectMapper) {
+    public DeliveryStateServiceImpl(
+            ConversationService conversationService,
+            ConversationStateStore conversationStateStore,
+            DeliveryStateStore deliveryStateStore,
+            DeliverySeqPersistenceWriter persistenceWriter,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationSequenceRepository sequenceRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ObjectMapper objectMapper) {
         this(conversationService, conversationStateStore, deliveryStateStore, persistenceWriter,
                 syncPointRepository, sequenceRepository, controlEventRepository, objectMapper,
                 DEFAULT_CONTROL_EVENT_TTL_DAYS);
     }
 
     @Override
-    public DeliverySeqUpdate acknowledge(String userId, String deviceId, String conversationId,
-                                         long maxDeliveredSeq, String opId) {
+    public DeliverySeqUpdate acknowledge(
+            String userId, String deviceId, String conversationId,
+            long maxDeliveredSeq, String opId) {
         if (blank(userId) || blank(deviceId) || blank(conversationId) || blank(opId) || maxDeliveredSeq <= 0) return null;
         UserConversation conversation = conversationService.getConversation(userId, conversationId);
         if (conversation == null) return null;
@@ -153,8 +156,9 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         }
     }
 
-    private DeliverySeqUpdate result(String userId, String deviceId, String conversationId,
-                                     DeliveryStateStore.AdvanceResult state) {
+    private DeliverySeqUpdate result(
+            String userId, String deviceId, String conversationId,
+            DeliveryStateStore.AdvanceResult state) {
         DeliverySeqUpdate update = new DeliverySeqUpdate();
         update.setRecipientUserId(userId); update.setDeviceId(deviceId); update.setConversationId(conversationId);
         update.setDeliveredSeq(state.deliveredSeq()); update.setChanged(state.changed());
