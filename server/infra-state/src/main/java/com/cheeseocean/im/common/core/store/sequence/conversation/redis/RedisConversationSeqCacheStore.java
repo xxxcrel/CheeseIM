@@ -87,11 +87,12 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
     }
 
     @Override
-    public void install(String conversationId,
-                        String ownerToken,
-                        long currentSeq,
-                        long lastSeq,
-                        long timestampMillis) {
+    public void install(
+            String conversationId,
+            String ownerToken,
+            long currentSeq,
+            long lastSeq,
+            long timestampMillis) {
         // install 负责把 Mongo 已预留出的新号段写回 Redis，并释放锁。
         Long result = redisTemplate.execute(
                 installScript,

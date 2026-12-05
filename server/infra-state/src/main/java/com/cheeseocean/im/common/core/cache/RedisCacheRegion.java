@@ -76,6 +76,11 @@ final class RedisCacheRegion<T> implements CacheRegion<T> {
         store.evictAll(keys, this::fullKey);
     }
 
+    @Override
+    public String name() {
+        return keyPrefix;
+    }
+
     private String fullKey(String key) {
         return keyPrefix + Objects.requireNonNull(key, "key");
     }

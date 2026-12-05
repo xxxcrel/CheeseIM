@@ -1,6 +1,7 @@
 package com.cheeseocean.im.common.core.cache.config;
 
 import com.cheeseocean.im.common.core.cache.CacheStore;
+import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.cheeseocean.im.common.core.cache.RedisCacheStore;
 import com.cheeseocean.im.common.core.store.config.RedisConfigurationConditions;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -21,5 +22,11 @@ public class CacheAutoConfigurer {
     @Conditional(RedisConfigurationConditions.RedisConfigured.class)
     public CacheStore cacheStore(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
         return new RedisCacheStore(redisTemplate, objectMapper);
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean
+    public PostCommitCacheInvalidator postCommitCacheInvalidator() {
+        return new PostCommitCacheInvalidator();
     }
 }

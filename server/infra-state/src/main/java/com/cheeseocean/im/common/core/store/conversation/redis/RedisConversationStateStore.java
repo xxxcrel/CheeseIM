@@ -127,8 +127,9 @@ public class RedisConversationStateStore implements ConversationStateStore {
     }
 
     @Override
-    public ReadState advanceReadState(String userId, String conversationId, long requestedReadSeq,
-                                      long knownReadSeq, long knownMaxSeq) {
+    public ReadState advanceReadState(
+            String userId, String conversationId, long requestedReadSeq,
+            long knownReadSeq, long knownMaxSeq) {
         List<String> keys = List.of(
                 RedisKeys.userReadSeq(userId, conversationId),
                 RedisKeys.userMaxSeq(userId, conversationId),

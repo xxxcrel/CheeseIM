@@ -66,8 +66,9 @@ public class RocksDbConversationStateStore implements ConversationStateStore {
     }
 
     @Override
-    public synchronized ReadState advanceReadState(String userId, String conversationId, long requestedReadSeq,
-                                                   long knownReadSeq, long knownMaxSeq) {
+    public synchronized ReadState advanceReadState(
+            String userId, String conversationId, long requestedReadSeq,
+            long knownReadSeq, long knownMaxSeq) {
         String readKey = RedisKeys.userReadSeq(userId, conversationId);
         String maxKey = RedisKeys.userMaxSeq(userId, conversationId);
         String unreadKey = RedisKeys.userUnread(userId, conversationId);

@@ -95,11 +95,12 @@ public class RocksDbConversationSeqCacheStore implements ConversationSeqCacheSto
     }
 
     @Override
-    public synchronized void install(String conversationId,
-                                     String ownerToken,
-                                     long currentSeq,
-                                     long lastSeq,
-                                     long timestampMillis) {
+    public synchronized void install(
+            String conversationId,
+            String ownerToken,
+            long currentSeq,
+            long lastSeq,
+            long timestampMillis) {
         SeqCacheState state = load(conversationId);
         if (state != null && state.lockOwner() != null && !state.lockOwner().equals(ownerToken)) {
             // 其他调用方已经取得扩段权，当前结果直接丢弃，避免覆盖更新段。
@@ -131,11 +132,12 @@ public class RocksDbConversationSeqCacheStore implements ConversationSeqCacheSto
         return "conversation-seq:" + conversationId;
     }
 
-    public record SeqCacheState(long currentSeq,
-                                long lastSeq,
-                                long timestampMillis,
-                                String lockOwner,
-                                long lockExpiresAtMillis) {
+    public record SeqCacheState(
+            long currentSeq,
+            long lastSeq,
+            long timestampMillis,
+            String lockOwner,
+            long lockExpiresAtMillis) {
         /**
          * 仅识别锁是否已经失效。
          * RocksDB 版不对数据本身做短 TTL 管理。

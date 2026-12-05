@@ -29,9 +29,10 @@ public class ConversationSeqAllocatorConfigurer {
 
     @Bean
     @ConditionalOnMissingBean
-    public ConversationSeqCacheStore conversationSeqCacheStore(@Nullable StringRedisTemplate redisTemplate,
-                                                               StateStoreProperties stateStoreProperties,
-                                                               ConversationSeqAllocatorProperties properties) {
+    public ConversationSeqCacheStore conversationSeqCacheStore(
+            @Nullable StringRedisTemplate redisTemplate,
+            StateStoreProperties stateStoreProperties,
+            ConversationSeqAllocatorProperties properties) {
         if (redisTemplate != null) {
             // Redis 是首选实现，单机和集群都可以使用。
             return new RedisConversationSeqCacheStore(
@@ -49,9 +50,10 @@ public class ConversationSeqAllocatorConfigurer {
 
     @Bean
     @ConditionalOnMissingBean
-    public ConversationSeqAllocator conversationSeqAllocator(ConversationSeqCacheStore cacheStore,
-                                                             ConversationSequenceRepository conversationSequenceRepository,
-                                                             ConversationSeqAllocatorProperties properties) {
+    public ConversationSeqAllocator conversationSeqAllocator(
+            ConversationSeqCacheStore cacheStore,
+            ConversationSequenceRepository conversationSequenceRepository,
+            ConversationSeqAllocatorProperties properties) {
         return new ConversationSeqAllocator(
                 cacheStore,
                 conversationSequenceRepository,

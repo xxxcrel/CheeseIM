@@ -21,9 +21,10 @@ public class RocksDbIngressMessageInboxStore implements IngressMessageInboxStore
     private final Duration ttl;
     private final long leaseMillis;
 
-    public RocksDbIngressMessageInboxStore(Path dataDirectory,
-                                           ObjectMapper objectMapper,
-                                           IngressMessageInboxProperties properties) {
+    public RocksDbIngressMessageInboxStore(
+            Path dataDirectory,
+            ObjectMapper objectMapper,
+            IngressMessageInboxProperties properties) {
         support = new RocksDbSupport(
                 Objects.requireNonNull(dataDirectory, "dataDirectory").resolve("ingress-inbox"),
                 Objects.requireNonNull(objectMapper, "objectMapper"));
@@ -33,17 +34,19 @@ public class RocksDbIngressMessageInboxStore implements IngressMessageInboxStore
     }
 
     @Override
-    public synchronized List<Claim> claimBatch(List<ClaimRequest> requests,
-                                               String ownerToken,
-                                               long nowMillis) {
+    public synchronized List<Claim> claimBatch(
+            List<ClaimRequest> requests,
+            String ownerToken,
+            long nowMillis) {
         return requests.stream()
                 .map(request -> claim(request, ownerToken, nowMillis))
                 .toList();
     }
 
     @Override
-    public synchronized Map<String, Long> bindSequences(List<SequenceBinding> bindings,
-                                                        String ownerToken) {
+    public synchronized Map<String, Long> bindSequences(
+            List<SequenceBinding> bindings,
+            String ownerToken) {
         Map<String, Long> result = new LinkedHashMap<>();
         for (SequenceBinding binding : bindings) {
             State state = requireOwned(binding.key(), ownerToken, "bind seq");
@@ -139,10 +142,11 @@ public class RocksDbIngressMessageInboxStore implements IngressMessageInboxStore
         return new Claim(key, status, state.assignedSeq(), state.leaseUntil());
     }
 
-    private record State(String fingerprint,
-                         String status,
-                         String owner,
-                         long leaseUntil,
-                         long assignedSeq) {
+    private record State(
+            String fingerprint,
+            String status,
+            String owner,
+            long leaseUntil,
+            long assignedSeq) {
     }
 }
