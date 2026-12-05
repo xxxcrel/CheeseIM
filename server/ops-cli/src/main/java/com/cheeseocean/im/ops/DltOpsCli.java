@@ -47,9 +47,9 @@ public class DltOpsCli {
     }
 
     static void execute(DltOperations operations,
-                        ObjectMapper objectMapper,
-                        String[] args,
-                        Map<String, String> environment) {
+            ObjectMapper objectMapper,
+            String[] args,
+            Map<String, String> environment) {
         if (args == null || args.length == 0) {
             throw new IllegalArgumentException(usage());
         }
@@ -119,9 +119,10 @@ public class DltOpsCli {
         return value == null ? defaultValue : Integer.parseInt(value);
     }
 
-    private static long longValue(Map<String, String> options,
-                                  String name,
-                                  Long defaultValue) {
+    private static long longValue(
+            Map<String, String> options,
+            String name,
+            Long defaultValue) {
         String value = options.get(name);
         if (value == null) {
             if (defaultValue == null) {
