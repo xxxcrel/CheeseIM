@@ -68,7 +68,11 @@ public class UserSecurityStateRepositoryImpl implements UserSecurityStateReposit
                 .setOnInsert("tokenVersion", INITIAL_TOKEN_VERSION)
                 .setOnInsert("banned", false)
                 .setOnInsert("updatedAt", now);
-        mongoTemplate.upsert(query, update, UserSecurityStateDoc.class);
+        try {
+            mongoTemplate.upsert(query, update, UserSecurityStateDoc.class);
+        } catch (org.springframework.dao.DuplicateKeyException ignored) {
+            // 并发首次初始化命中唯一 _id 时文档已存在，直接进入后续原子 findAndModify。
+        }
     }
 
     private FindAndModifyOptions options() {
