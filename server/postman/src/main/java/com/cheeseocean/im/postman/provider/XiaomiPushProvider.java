@@ -70,14 +70,14 @@ public class XiaomiPushProvider implements PushProvider {
     @Override
     public PushResult sendPush(PushMessage pushMessage) {
         if (!isAvailable()) {
-            return PushResult.failure("小米推送服务不可用", getProviderName());
+            return PushResult.terminalFailure("小米推送服务不可用", getProviderName());
         }
         
         try {
             // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
-                return PushResult.failure("设备Token不能为空", getProviderName());
+                return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
             
             // 构建推送消息
@@ -112,9 +112,10 @@ public class XiaomiPushProvider implements PushProvider {
                 // 推送失败
                 String description = responseMap.get("description") != null ? 
                         responseMap.get("description").toString() : "未知错误";
-                
-                PushResult pushResult = PushResult.failure(
-                        "小米推送失败: " + result + " - " + description, getProviderName());
+                String code = responseMap.get("code") != null ? responseMap.get("code").toString() : "";
+                PushResult pushResult = isRetryableXiaomiError(code)
+                        ? PushResult.retryableFailure("小米推送失败: " + result + " - " + description, getProviderName())
+                        : PushResult.terminalFailure("小米推送失败: " + result + " - " + description, getProviderName());
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
                 
@@ -129,14 +130,18 @@ public class XiaomiPushProvider implements PushProvider {
             
         } catch (Exception e) {
             logger.error("小米推送异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.failure("小米推送异常: " + e.getMessage(), getProviderName());
+            return PushResult.fromException("小米推送异常: ", e, getProviderName());
         }
+    }
+
+    private boolean isRetryableXiaomiError(String code) {
+        return "20301".equals(code) || "20302".equals(code) || "66001".equals(code);
     }
     
     /**
      * 构建推送消息
      */
-    private Map<String, Object> buildPushMessage(PushMessage pushMessage) {
+    Map<String, Object> buildPushMessage(PushMessage pushMessage) {
         Map<String, Object> message = new HashMap<>();
         
         // 设置目标设备
@@ -183,24 +188,7 @@ public class XiaomiPushProvider implements PushProvider {
         }
         
         // 设置自定义数据
-        Map<String, String> extra = new HashMap<>();
-        if (pushMessage.getMessageID() != null) {
-            extra.put("messageID", pushMessage.getMessageID());
-        }
-        if (pushMessage.getConversationID() != null) {
-            extra.put("conversationID", pushMessage.getConversationID());
-        }
-        if (pushMessage.getSenderID() != null) {
-            extra.put("senderID", pushMessage.getSenderID());
-        }
-
-        // 添加自定义扩展数据
-        if (pushMessage.getExtras() != null && !pushMessage.getExtras().isEmpty()) {
-            for (Map.Entry<String, Object> entry : pushMessage.getExtras().entrySet()) {
-                extra.put(entry.getKey(), String.valueOf(entry.getValue()));
-            }
-        }
-        
+        Map<String, String> extra = PushPayloadFields.toStringMap(pushMessage);
         if (!extra.isEmpty()) {
             message.put("extra", extra);
         }

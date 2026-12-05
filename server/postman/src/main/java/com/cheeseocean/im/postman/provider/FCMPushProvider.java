@@ -92,14 +92,14 @@ public class FCMPushProvider implements PushProvider {
     @Override
     public PushResult sendPush(PushMessage pushMessage) {
         if (!isAvailable()) {
-            return PushResult.failure("FCM服务不可用", getProviderName());
+            return PushResult.terminalFailure("FCM服务不可用", getProviderName());
         }
         
         try {
             // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
-                return PushResult.failure("设备Token不能为空", getProviderName());
+                return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
             
             // 构建FCM消息
@@ -122,24 +122,7 @@ public class FCMPushProvider implements PushProvider {
             messageBuilder.setNotification(notificationBuilder.build());
             
             // 构建数据负载
-            Map<String, String> data = new HashMap<>();
-            if (pushMessage.getMessageID() != null) {
-                data.put("messageID", pushMessage.getMessageID());
-            }
-            if (pushMessage.getConversationID() != null) {
-                data.put("conversationID", pushMessage.getConversationID());
-            }
-            if (pushMessage.getSenderID() != null) {
-                data.put("senderID", pushMessage.getSenderID());
-            }
-
-            // 添加自定义数据
-            if (pushMessage.getExtras() != null && !pushMessage.getExtras().isEmpty()) {
-                for (Map.Entry<String, Object> entry : pushMessage.getExtras().entrySet()) {
-                    data.put(entry.getKey(), String.valueOf(entry.getValue()));
-                }
-            }
-            
+            Map<String, String> data = buildDataPayload(pushMessage);
             if (!data.isEmpty()) {
                 messageBuilder.putAllData(data);
             }
@@ -209,10 +192,13 @@ public class FCMPushProvider implements PushProvider {
             return result;
             
         } catch (FirebaseMessagingException e) {
-            String errorCode = e.getErrorCode().toString();
+            MessagingErrorCode messagingErrorCode = e.getMessagingErrorCode();
+            String errorCode = messagingErrorCode != null ? messagingErrorCode.name() : String.valueOf(e.getErrorCode());
             String errorMessage = "FCM推送失败: " + errorCode + " - " + e.getMessage();
-            
-            PushResult result = PushResult.failure(errorMessage, getProviderName());
+
+            PushResult result = isRetryableFcmError(messagingErrorCode)
+                    ? PushResult.retryableFailure(errorMessage, getProviderName())
+                    : PushResult.terminalFailure(errorMessage, getProviderName());
             result.setMessageID(pushMessage.getMessageID());
             
             logger.warn("FCM推送失败: userID={}, deviceToken={}, errorCode={}, message={}", 
@@ -225,8 +211,19 @@ public class FCMPushProvider implements PushProvider {
             
         } catch (Exception e) {
             logger.error("FCM推送异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.failure("FCM推送异常: " + e.getMessage(), getProviderName());
+            return PushResult.fromException("FCM推送异常: ", e, getProviderName());
         }
+    }
+
+    Map<String, String> buildDataPayload(PushMessage pushMessage) {
+        return PushPayloadFields.toStringMap(pushMessage);
+    }
+
+    private boolean isRetryableFcmError(MessagingErrorCode code) {
+        return code == null
+                || code == MessagingErrorCode.INTERNAL
+                || code == MessagingErrorCode.UNAVAILABLE
+                || code == MessagingErrorCode.QUOTA_EXCEEDED;
     }
     
     @Override

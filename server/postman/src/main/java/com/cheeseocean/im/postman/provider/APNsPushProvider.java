@@ -100,64 +100,17 @@ public class APNsPushProvider implements PushProvider {
     @Override
     public PushResult sendPush(PushMessage pushMessage) {
         if (!isAvailable()) {
-            return PushResult.failure("APNs服务不可用", getProviderName());
+            return PushResult.terminalFailure("APNs服务不可用", getProviderName());
         }
         
         try {
             // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
-                return PushResult.failure("设备Token不能为空", getProviderName());
+                return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
             
-            // 构建APNs负载
-            ApnsPayloadBuilder payloadBuilder = new SimpleApnsPayloadBuilder();
-            
-            // 设置通知内容
-            if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
-                payloadBuilder.setAlertTitle(pushMessage.getTitle());
-            }
-            
-            if (pushMessage.getContent() != null && !pushMessage.getContent().trim().isEmpty()) {
-                payloadBuilder.setAlertBody(pushMessage.getContent());
-            }
-            
-            // 设置角标
-            if (pushMessage.getBadge() != null && pushMessage.getBadge() > 0) {
-                payloadBuilder.setBadgeNumber(pushMessage.getBadge());
-            }
-            
-            // 设置声音
-            if (pushMessage.getSound() != null && !pushMessage.getSound().trim().isEmpty()) {
-                payloadBuilder.setSoundFileName(pushMessage.getSound());
-            } else {
-                payloadBuilder.setSoundFileName("default");
-            }
-            
-            // 设置分类
-            if (pushMessage.getCategory() != null && !pushMessage.getCategory().trim().isEmpty()) {
-                payloadBuilder.setCategoryName(pushMessage.getCategory());
-            }
-            
-            // 设置自定义数据
-            if (pushMessage.getExtras() != null && !pushMessage.getExtras().isEmpty()) {
-                for (Map.Entry<String, Object> entry : pushMessage.getExtras().entrySet()) {
-                    payloadBuilder.addCustomProperty(entry.getKey(), entry.getValue());
-                }
-            }
-            
-            // 添加消息相关数据
-            if (pushMessage.getMessageID() != null) {
-                payloadBuilder.addCustomProperty("messageID", pushMessage.getMessageID());
-            }
-            if (pushMessage.getConversationID() != null) {
-                payloadBuilder.addCustomProperty("conversationID", pushMessage.getConversationID());
-            }
-            if (pushMessage.getSenderID() != null) {
-                payloadBuilder.addCustomProperty("senderID", pushMessage.getSenderID());
-            }
-            
-            String payload = payloadBuilder.build();
+            String payload = buildPayload(pushMessage);
             
             // 创建推送通知
             SimpleApnsPushNotification pushNotification = new SimpleApnsPushNotification(
@@ -192,10 +145,10 @@ public class APNsPushProvider implements PushProvider {
                 
                 return result;
             } else {
-                String rejectionReason = response.getRejectionReason().get();
-                
-                PushResult result = PushResult.failure(
-                        "APNs推送被拒绝: " + rejectionReason, getProviderName());
+                String rejectionReason = response.getRejectionReason().orElse("Unknown");
+                PushResult result = isRetryableApnsRejection(rejectionReason)
+                        ? PushResult.retryableFailure("APNs推送被拒绝: " + rejectionReason, getProviderName())
+                        : PushResult.terminalFailure("APNs推送被拒绝: " + rejectionReason, getProviderName());
                 result.setResponseTime(responseTime);
                 result.setMessageID(pushMessage.getMessageID());
                 
@@ -210,17 +163,50 @@ public class APNsPushProvider implements PushProvider {
             
         } catch (ExecutionException e) {
             logger.error("APNs推送执行异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.failure("APNs推送执行异常: " + e.getMessage(), getProviderName());
+            return PushResult.ambiguousFailure("APNs推送执行异常: " + e.getMessage(), getProviderName());
             
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             logger.error("APNs推送被中断: userID={}", pushMessage.getUserID(), e);
-            return PushResult.failure("APNs推送被中断: " + e.getMessage(), getProviderName());
+            return PushResult.ambiguousFailure("APNs推送被中断: " + e.getMessage(), getProviderName());
             
         } catch (Exception e) {
             logger.error("APNs推送异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.failure("APNs推送异常: " + e.getMessage(), getProviderName());
+            return PushResult.retryableFailure("APNs推送异常: " + e.getMessage(), getProviderName());
         }
+    }
+
+    String buildPayload(PushMessage pushMessage) {
+        ApnsPayloadBuilder payloadBuilder = new SimpleApnsPayloadBuilder();
+        if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
+            payloadBuilder.setAlertTitle(pushMessage.getTitle());
+        }
+        if (pushMessage.getContent() != null && !pushMessage.getContent().trim().isEmpty()) {
+            payloadBuilder.setAlertBody(pushMessage.getContent());
+        }
+        if (pushMessage.getBadge() != null && pushMessage.getBadge() > 0) {
+            payloadBuilder.setBadgeNumber(pushMessage.getBadge());
+        }
+        if (pushMessage.getSound() != null && !pushMessage.getSound().trim().isEmpty()) {
+            payloadBuilder.setSoundFileName(pushMessage.getSound());
+        } else {
+            payloadBuilder.setSoundFileName("default");
+        }
+        if (pushMessage.getCategory() != null && !pushMessage.getCategory().trim().isEmpty()) {
+            payloadBuilder.setCategoryName(pushMessage.getCategory());
+        }
+        for (Map.Entry<String, Object> entry : PushPayloadFields.toObjectMap(pushMessage).entrySet()) {
+            payloadBuilder.addCustomProperty(entry.getKey(), entry.getValue());
+        }
+        return payloadBuilder.build();
+    }
+
+    private boolean isRetryableApnsRejection(String reason) {
+        return "TooManyRequests".equals(reason)
+                || "InternalServerError".equals(reason)
+                || "ServiceUnavailable".equals(reason)
+                || "Shutdown".equals(reason)
+                || "ExpiredProviderToken".equals(reason);
     }
     
     @Override

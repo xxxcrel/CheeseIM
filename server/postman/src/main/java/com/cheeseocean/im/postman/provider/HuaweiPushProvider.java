@@ -79,14 +79,14 @@ public class HuaweiPushProvider implements PushProvider {
     @Override
     public PushResult sendPush(PushMessage pushMessage) {
         if (!isAvailable()) {
-            return PushResult.failure("华为推送服务不可用", getProviderName());
+            return PushResult.terminalFailure("华为推送服务不可用", getProviderName());
         }
         
         try {
             // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
-                return PushResult.failure("设备Token不能为空", getProviderName());
+                return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
             
             // 检查并刷新访问令牌
@@ -125,9 +125,9 @@ public class HuaweiPushProvider implements PushProvider {
             } else {
                 // 推送失败
                 String msg = responseMap.get("msg") != null ? responseMap.get("msg").toString() : "未知错误";
-                
-                PushResult result = PushResult.failure(
-                        "华为推送失败: " + code + " - " + msg, getProviderName());
+                PushResult result = isRetryableHuaweiCode(code)
+                        ? PushResult.retryableFailure("华为推送失败: " + code + " - " + msg, getProviderName())
+                        : PushResult.terminalFailure("华为推送失败: " + code + " - " + msg, getProviderName());
                 result.setResponseTime(responseTime);
                 result.setMessageID(pushMessage.getMessageID());
                 
@@ -142,14 +142,18 @@ public class HuaweiPushProvider implements PushProvider {
             
         } catch (Exception e) {
             logger.error("华为推送异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.failure("华为推送异常: " + e.getMessage(), getProviderName());
+            return PushResult.fromException("华为推送异常: ", e, getProviderName());
         }
+    }
+
+    private boolean isRetryableHuaweiCode(String code) {
+        return "81000001".equals(code) || "82000005".equals(code) || "80200003".equals(code);
     }
     
     /**
      * 构建推送消息
      */
-    private Map<String, Object> buildPushMessage(PushMessage pushMessage) {
+    Map<String, Object> buildPushMessage(PushMessage pushMessage) {
         Map<String, Object> message = new HashMap<>();
         
         // 设置通知消息
@@ -178,25 +182,9 @@ public class HuaweiPushProvider implements PushProvider {
         message.put("notification", notification);
         
         // 设置数据消息
-        Map<String, String> data = new HashMap<>();
-        if (pushMessage.getMessageID() != null) {
-            data.put("messageID", pushMessage.getMessageID());
-        }
-        if (pushMessage.getConversationID() != null) {
-            data.put("conversationID", pushMessage.getConversationID());
-        }
-        if (pushMessage.getSenderID() != null) {
-            data.put("senderID", pushMessage.getSenderID());
-        }
+        Map<String, String> data = PushPayloadFields.toStringMap(pushMessage);
         if (pushMessage.getPushType() != null) {
             data.put("pushType", pushMessage.getPushType().toString());
-        }
-        
-        // 添加自定义数据
-        if (pushMessage.getExtras() != null && !pushMessage.getExtras().isEmpty()) {
-            for (Map.Entry<String, Object> entry : pushMessage.getExtras().entrySet()) {
-                data.put(entry.getKey(), String.valueOf(entry.getValue()));
-            }
         }
         
         if (!data.isEmpty()) {

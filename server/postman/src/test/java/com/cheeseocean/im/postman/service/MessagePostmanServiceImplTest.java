@@ -46,7 +46,8 @@ class MessagePostmanServiceImplTest {
     @Test
     void sameServerMsgIdShouldNotCreateDuplicatePushAttempt() {
         OfflinePushService offlinePushService = mock(OfflinePushService.class);
-        when(offlinePushService.pushMessageToUser(any(), eq("userB"))).thenReturn(OfflinePushResult.success(java.util.List.of("userB")));
+        when(offlinePushService.pushMessageToUser(any(), eq("userB"), any()))
+                .thenReturn(OfflinePushResult.success(java.util.List.of("userB")));
 
         MessagePushServiceImpl service = service(offlinePushService, new PushDecisionService());
 
@@ -59,13 +60,14 @@ class MessagePostmanServiceImplTest {
 
         assertTrue(first.isSuccess());
         assertFalse(second.isSuccess());
-        verify(offlinePushService).pushMessageToUser(any(), eq("userB"));
+        verify(offlinePushService).pushMessageToUser(any(), eq("userB"), any());
     }
 
     @Test
     void cancelPendingShouldMarkAttemptCancelled() {
         OfflinePushService offlinePushService = mock(OfflinePushService.class);
-        when(offlinePushService.pushMessageToUser(any(), eq("userB"))).thenReturn(OfflinePushResult.success(java.util.List.of("userB")));
+        when(offlinePushService.pushMessageToUser(any(), eq("userB"), any()))
+                .thenReturn(OfflinePushResult.success(java.util.List.of("userB")));
 
         MessagePushServiceImpl service = service(offlinePushService, new PushDecisionService());
 
@@ -83,13 +85,14 @@ class MessagePostmanServiceImplTest {
     @Test
     void offlinePushEventShouldMapIntoExistingPushFlow() {
         OfflinePushService offlinePushService = mock(OfflinePushService.class);
-        when(offlinePushService.pushMessageToUser(any(), eq("userB"))).thenReturn(OfflinePushResult.success(java.util.List.of("userB")));
+        when(offlinePushService.pushMessageToUser(any(), eq("userB"), any()))
+                .thenReturn(OfflinePushResult.success(java.util.List.of("userB")));
 
         MessagePushServiceImpl service = service(offlinePushService, new PushDecisionService());
 
         OfflinePushEvent task = new OfflinePushEvent();
         task.setServerMsgId("s-4");
-        task.setConversationId("single:userA:userB");
+        task.setConversationId("n:userB");
         task.setSeq(17L);
         task.setUserId("userB");
         task.setSenderId("system");
@@ -102,11 +105,13 @@ class MessagePostmanServiceImplTest {
 
         assertTrue(result.isSuccess());
         var messageCaptor = forClass(com.cheeseocean.im.common.api.dto.message.Message.class);
-        verify(offlinePushService).pushMessageToUser(messageCaptor.capture(), eq("userB"));
+        verify(offlinePushService).pushMessageToUser(messageCaptor.capture(), eq("userB"), any());
         MessageOptions options = messageCaptor.getValue().getOptions();
         assertTrue(options != null && Boolean.TRUE.equals(options.getNotification()));
         assertEquals(ChatType.NOTIFICATION, messageCaptor.getValue().getChatType());
         assertEquals(ContentType.SYSTEM_NOTIFY, messageCaptor.getValue().getContentType());
+        assertEquals("n:userB", messageCaptor.getValue().getConversationId());
+        assertEquals(17L, messageCaptor.getValue().getSeq());
     }
 
     private static MessagePushServiceImpl service(OfflinePushService offlinePushService,
