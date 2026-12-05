@@ -15,9 +15,9 @@ public interface NodeDeliveryPendingStore {
     AttemptRef identity(String deliveryId, String userId);
 
     Registration register(AttemptRef attempt,
-                          List<String> expectedNodes,
-                          OfflinePushEvent offlineEvent,
-                          long deadlineMillis);
+            List<String> expectedNodes,
+            OfflinePushEvent offlineEvent,
+            long deadlineMillis);
 
     Outcome recordNodeOutcome(AttemptRef attempt, String gatewayNode, boolean delivered);
 

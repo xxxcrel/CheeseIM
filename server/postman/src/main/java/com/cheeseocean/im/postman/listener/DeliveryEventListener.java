@@ -33,10 +33,10 @@ import java.util.stream.Collectors;
 
 @Component
 public class DeliveryEventListener {
-    private static final Logger       log = CommonLoggers.POSTMAN;
+    private static final Logger log = CommonLoggers.POSTMAN;
     private final OnlineRouteQueryService onlineRouteQueryService;
     private final DirectRedisOnlineRouteReader directRedisOnlineRouteReader;
-    private final OnlineDispatcher        onlineDispatcher;
+    private final OnlineDispatcher onlineDispatcher;
     private final OfflinePushEventProducer offlinePushProducer;
     private final NodeDeliveryService nodeDeliveryService;
     private final GatewayPushTransport gatewayPushTransport;
@@ -45,16 +45,17 @@ public class DeliveryEventListener {
     private final long outcomeDeadlineMillis;
 
     @Autowired
-    public DeliveryEventListener(OnlineRouteQueryService onlineRouteQueryService,
-                                 ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
-                                 OnlineDispatcher onlineDispatcher,
-                                 OfflinePushEventProducer offlinePushProducer,
-                                 ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
-                                 ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider,
-                                 ObjectProvider<OfflinePushCompensationService> compensationServiceProvider,
-                                 OfflinePushEventFactory offlinePushEventFactory,
-                                 @Value("${cheeseim.delivery.outcome.deadline-ms:90000}")
-                                 long outcomeDeadlineMillis) {
+    public DeliveryEventListener(
+            OnlineRouteQueryService onlineRouteQueryService,
+            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
+            OnlineDispatcher onlineDispatcher,
+            OfflinePushEventProducer offlinePushProducer,
+            ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
+            ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider,
+            ObjectProvider<OfflinePushCompensationService> compensationServiceProvider,
+            OfflinePushEventFactory offlinePushEventFactory,
+            @Value("${cheeseim.delivery.outcome.deadline-ms:90000}")
+            long outcomeDeadlineMillis) {
         this.onlineRouteQueryService = onlineRouteQueryService;
         this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
         this.onlineDispatcher = onlineDispatcher;
@@ -71,13 +72,13 @@ public class DeliveryEventListener {
      * 保留给不装配直连推流器的单测构造入口。
      */
     DeliveryEventListener(OnlineRouteQueryService onlineRouteQueryService,
-                          ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
-                          OnlineDispatcher onlineDispatcher,
-                          OfflinePushEventProducer offlinePushProducer,
-                          ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
-                          ObjectProvider<OfflinePushCompensationService> compensationServiceProvider,
-                          OfflinePushEventFactory offlinePushEventFactory,
-                          long outcomeDeadlineMillis) {
+            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
+            OnlineDispatcher onlineDispatcher,
+            OfflinePushEventProducer offlinePushProducer,
+            ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
+            ObjectProvider<OfflinePushCompensationService> compensationServiceProvider,
+            OfflinePushEventFactory offlinePushEventFactory,
+            long outcomeDeadlineMillis) {
         this.onlineRouteQueryService = onlineRouteQueryService;
         this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
         this.onlineDispatcher = onlineDispatcher;
@@ -93,9 +94,9 @@ public class DeliveryEventListener {
      * 保留给不装配 Redis 补偿器的轻量测试与单机嵌入场景。
      */
     DeliveryEventListener(OnlineRouteQueryService onlineRouteQueryService,
-                          OnlineDispatcher onlineDispatcher,
-                          OfflinePushEventProducer offlinePushProducer,
-                          ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider) {
+            OnlineDispatcher onlineDispatcher,
+            OfflinePushEventProducer offlinePushProducer,
+            ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider) {
         this.onlineRouteQueryService = onlineRouteQueryService;
         this.directRedisOnlineRouteReader = null;
         this.onlineDispatcher = onlineDispatcher;
@@ -318,9 +319,10 @@ public class DeliveryEventListener {
         return false;
     }
 
-    private void emitOfflinePushIfNeeded(String userId,
-                                         Message message,
-                                         OfflinePushTriggerReason reason) {
+    private void emitOfflinePushIfNeeded(
+            String userId,
+            Message message,
+            OfflinePushTriggerReason reason) {
         if (!needsOfflinePush(message)) {
             return;
         }

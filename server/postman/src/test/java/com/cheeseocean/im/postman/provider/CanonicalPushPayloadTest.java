@@ -98,12 +98,13 @@ class CanonicalPushPayloadTest {
     }
 
     @SuppressWarnings("unchecked")
-    private void assertEndToEndCanonicalPayload(Message sourceMessage,
-                                                String targetUserId,
-                                                String expectedConversationId,
-                                                String expectedGroupId,
-                                                long expectedSeq,
-                                                int expectedConversationType) throws Exception {
+    private void assertEndToEndCanonicalPayload(
+            Message sourceMessage,
+            String targetUserId,
+            String expectedConversationId,
+            String expectedGroupId,
+            long expectedSeq,
+            int expectedConversationType) throws Exception {
         OfflinePushEventFactory factory = new OfflinePushEventFactory();
         OfflinePushEvent createdEvent = factory.create(
                 targetUserId, sourceMessage, OfflinePushTriggerReason.ROUTE_ABSENT);
@@ -204,12 +205,13 @@ class CanonicalPushPayloadTest {
         }
     }
 
-    private static void assertStringPayload(Map<String, String> map,
-                                            String expectedMsgId,
-                                            String expectedConversationId,
-                                            String expectedGroupId,
-                                            long expectedSeq,
-                                            int expectedConversationType) {
+    private static void assertStringPayload(
+            Map<String, String> map,
+            String expectedMsgId,
+            String expectedConversationId,
+            String expectedGroupId,
+            long expectedSeq,
+            int expectedConversationType) {
         assertEquals(expectedConversationId, map.get("conversationID"));
         assertEquals(expectedConversationId, map.get("conversationId"));
         assertEquals(Long.toString(expectedSeq), map.get("seq"));
@@ -235,13 +237,14 @@ class CanonicalPushPayloadTest {
         assertFalse(text.contains(OfflinePushEvent.TRIGGER_REASON_ATTRIBUTE), "内部触发原因不得泄漏到厂商负载: " + text);
     }
 
-    private static Message buildMessage(String serverMsgId,
-                                        ChatType chatType,
-                                        String senderId,
-                                        String receiverId,
-                                        String groupId,
-                                        long seq,
-                                        boolean notification) {
+    private static Message buildMessage(
+            String serverMsgId,
+            ChatType chatType,
+            String senderId,
+            String receiverId,
+            String groupId,
+            long seq,
+            boolean notification) {
         Message message = new Message();
         message.setServerMsgId(serverMsgId);
         message.setChatType(chatType);
@@ -260,8 +263,9 @@ class CanonicalPushPayloadTest {
     }
 
     @SuppressWarnings("unchecked")
-    private static OfflinePushServiceImpl createOfflinePushService(List<PushProvider> providers,
-                                                                   DeviceTokenServiceImpl deviceTokenService) {
+    private static OfflinePushServiceImpl createOfflinePushService(
+            List<PushProvider> providers,
+            DeviceTokenServiceImpl deviceTokenService) {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
         when(redisTemplate.opsForHash()).thenReturn(hashOps);
@@ -282,17 +286,19 @@ class CanonicalPushPayloadTest {
                 500L);
     }
 
-    private static PushMessage invokeBuild(OfflinePushServiceImpl service,
-                                           String userId,
-                                           Integer platformId,
-                                           Message message) {
+    private static PushMessage invokeBuild(
+            OfflinePushServiceImpl service,
+            String userId,
+            Integer platformId,
+            Message message) {
         return org.springframework.test.util.ReflectionTestUtils.invokeMethod(
                 service, "createPushMessageForPlatform", userId, platformId, "title", "body", message);
     }
 
-    private static PushProvider captureProvider(PlatformType platform,
-                                                String name,
-                                                AtomicReference<PushMessage> sink) {
+    private static PushProvider captureProvider(
+            PlatformType platform,
+            String name,
+            AtomicReference<PushMessage> sink) {
         return new PushProvider() {
             @Override
             public PushResult sendPush(PushMessage pushMessage) {
@@ -329,8 +335,9 @@ class CanonicalPushPayloadTest {
         }
 
         @Override
-        public void recordDeliveryState(String serverMsgId, String userId,
-                                        com.cheeseocean.im.common.api.enums.DeliveryState state) {
+        public void recordDeliveryState(
+                String serverMsgId, String userId,
+                com.cheeseocean.im.common.api.enums.DeliveryState state) {
         }
 
         @Override

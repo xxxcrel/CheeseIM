@@ -47,27 +47,28 @@ public class OfflinePushServiceImpl implements OfflinePushService {
     private static final Logger logger = CommonLoggers.POSTMAN;
 
     private static final String OFFLINE_PUSH_CONFIG_KEY_PREFIX = "cheese_im:offline_push_config:";
-    private static final String INTERNAL_ATTRIBUTE_PREFIX      = "_cheeseim_";
-    private static final long   CACHE_EXPIRE_HOURS             = 24;
-    private static final int    PHASE_PENDING                  = 0;
-    private static final int    PHASE_DISPATCHED               = 1;
-    private static final int    PHASE_ABORTED                  = 2;
+    private static final String INTERNAL_ATTRIBUTE_PREFIX = "_cheeseim_";
+    private static final long CACHE_EXPIRE_HOURS = 24;
+    private static final int PHASE_PENDING = 0;
+    private static final int PHASE_DISPATCHED = 1;
+    private static final int PHASE_ABORTED = 2;
 
-    private final List<PushProvider>     pushProviders;
+    private final List<PushProvider> pushProviders;
     private final DeviceTokenServiceImpl deviceTokenService;
-    private final StringRedisTemplate    redisTemplate;
-    private final PushStateStore         pushStateStore;
-    private final Executor               offlinePushExecutor;
-    private final int                    submissionBatchSize;
-    private final long                   submissionBatchTimeoutMillis;
+    private final StringRedisTemplate redisTemplate;
+    private final PushStateStore pushStateStore;
+    private final Executor offlinePushExecutor;
+    private final int submissionBatchSize;
+    private final long submissionBatchTimeoutMillis;
 
-    public OfflinePushServiceImpl(List<PushProvider> pushProviders,
-                                  DeviceTokenServiceImpl deviceTokenService,
-                                  StringRedisTemplate redisTemplate,
-                                  PushStateStore pushStateStore,
-                                  @Qualifier("offlinePushExecutor") Executor offlinePushExecutor,
-                                  @Value("${cheeseim.push.executor.batch-size:500}") int submissionBatchSize,
-                                  @Value("${cheeseim.push.executor.batch-timeout-ms:30000}") long submissionBatchTimeoutMillis) {
+    public OfflinePushServiceImpl(
+            List<PushProvider> pushProviders,
+            DeviceTokenServiceImpl deviceTokenService,
+            StringRedisTemplate redisTemplate,
+            PushStateStore pushStateStore,
+            @Qualifier("offlinePushExecutor") Executor offlinePushExecutor,
+            @Value("${cheeseim.push.executor.batch-size:500}") int submissionBatchSize,
+            @Value("${cheeseim.push.executor.batch-timeout-ms:30000}") long submissionBatchTimeoutMillis) {
         this.pushProviders = pushProviders;
         this.deviceTokenService = deviceTokenService;
         this.redisTemplate = redisTemplate;
@@ -82,9 +83,10 @@ public class OfflinePushServiceImpl implements OfflinePushService {
         return pushMessageToUsers(message, targetUsers, null);
     }
 
-    private OfflinePushResult pushMessageToUsers(Message message,
-                                                 List<String> targetUsers,
-                                                 LateSettlementCallback lateSettlementCallback) {
+    private OfflinePushResult pushMessageToUsers(
+            Message message,
+            List<String> targetUsers,
+            LateSettlementCallback lateSettlementCallback) {
         try {
             if (message == null || targetUsers == null || targetUsers.isEmpty()) {
                 OfflinePushResult invalid = OfflinePushResult.failure("参数无效");
@@ -297,10 +299,11 @@ public class OfflinePushServiceImpl implements OfflinePushService {
         }
     }
 
-    private void recordOutcome(Map<String, UserPushOutcome> outcomes,
-                               String userId,
-                               UserPushOutcome outcome,
-                               LateSettlementCallback lateSettlementCallback) {
+    private void recordOutcome(
+            Map<String, UserPushOutcome> outcomes,
+            String userId,
+            UserPushOutcome outcome,
+            LateSettlementCallback lateSettlementCallback) {
         boolean recordedFirst = outcomes.putIfAbsent(userId, outcome) == null;
         if (!recordedFirst && lateSettlementCallback != null) {
             lateSettlementCallback.onSettled(userId, outcome.outcomeType(), outcome.error());
@@ -322,8 +325,9 @@ public class OfflinePushServiceImpl implements OfflinePushService {
         }
     }
 
-    private void awaitBatch(Map<CompletableFuture<Void>, SubmittedTask> futures,
-                            Map<String, UserPushOutcome> outcomes) {
+    private void awaitBatch(
+            Map<CompletableFuture<Void>, SubmittedTask> futures,
+            Map<String, UserPushOutcome> outcomes) {
         if (futures.isEmpty()) {
             return;
         }
@@ -381,9 +385,10 @@ public class OfflinePushServiceImpl implements OfflinePushService {
     }
 
     @Override
-    public OfflinePushResult pushMessageToUser(Message message,
-                                               String userID,
-                                               LateSettlementCallback lateSettlementCallback) {
+    public OfflinePushResult pushMessageToUser(
+            Message message,
+            String userID,
+            LateSettlementCallback lateSettlementCallback) {
         List<String> targetUsers = new ArrayList<>();
         targetUsers.add(userID);
         return pushMessageToUsers(message, targetUsers, lateSettlementCallback);

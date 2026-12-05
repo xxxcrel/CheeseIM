@@ -44,10 +44,11 @@ public class PushDecisionService {
         };
     }
 
-    public record PushDecision(boolean shouldPush,
-                               PushAttempt attempt,
-                               String reason,
-                               PushOutcomeType rejectionOutcome) {
+    public record PushDecision(
+            boolean shouldPush,
+            PushAttempt attempt,
+            String reason,
+            PushOutcomeType rejectionOutcome) {
         public PushDecision(boolean shouldPush, PushAttempt attempt, String reason) {
             this(shouldPush, attempt, reason,
                     shouldPush ? PushOutcomeType.SUCCEEDED : PushOutcomeType.SUPPRESSED);

@@ -42,16 +42,17 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
     private final GatewayPushTransport gatewayPushTransport;
 
     @Autowired
-    public ControlNotificationDispatcherImpl(ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
-                                             ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
-                                             ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider) {
+    public ControlNotificationDispatcherImpl(
+            ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
+            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
+            ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider) {
         this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
         this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
         this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
     }
 
     ControlNotificationDispatcherImpl(ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
-                                      ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider) {
+            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider) {
         this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
         this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
         this.gatewayPushTransport = null;
@@ -102,8 +103,9 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
         return accepted;
     }
 
-    private DispatchMessageReq buildDispatchRequest(ControlNotificationReq request,
-                                                    List<RouteSnapshot> routes) {
+    private DispatchMessageReq buildDispatchRequest(
+            ControlNotificationReq request,
+            List<RouteSnapshot> routes) {
         DispatchPayload payload = new DispatchPayload();
         payload.setEnvelope(request.getEnvelope());
         payload.setDeliveryId(request.getDeliveryId());

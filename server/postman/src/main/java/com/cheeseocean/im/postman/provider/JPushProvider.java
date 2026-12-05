@@ -25,192 +25,192 @@ import java.util.Map;
 /**
  * 极光推送服务实现
  * 基于JPush SDK实现多平台推送
- * 
+ *
  * @author xxxcrel
  */
 @Service
 public class JPushProvider implements PushProvider {
-    
+
     private static final Logger logger = CommonLoggers.POSTMAN;
-    
+
     @Value("${cheeseim.push.jpush.enabled:false}")
     private boolean enabled;
-    
+
     @Value("${cheeseim.push.jpush.app-key:}")
     private String appKey;
-    
+
     @Value("${cheeseim.push.jpush.master-secret:}")
     private String masterSecret;
-    
+
     @Value("${cheeseim.push.jpush.production:true}")
     private boolean production;
-    
+
     @Value("${cheeseim.push.jpush.time-to-live:86400}")
     private int timeToLive;
-    
+
     private JPushClient jpushClient;
-    
+
     @PostConstruct
     public void init() {
         if (!enabled) {
             logger.info("极光推送服务已禁用");
             return;
         }
-        
+
         try {
             if (appKey == null || appKey.trim().isEmpty() ||
-                masterSecret == null || masterSecret.trim().isEmpty()) {
+                    masterSecret == null || masterSecret.trim().isEmpty()) {
                 logger.warn("极光推送配置不完整，跳过初始化");
                 return;
             }
-            
+
             // 创建极光推送客户端
             ClientConfig clientConfig = ClientConfig.getInstance();
             clientConfig.setTimeToLive(timeToLive);
             clientConfig.setApnsProduction(production);
-            
+
             jpushClient = new JPushClient(masterSecret, appKey, null, clientConfig);
-            
-            logger.info("极光推送服务初始化成功: appKey={}, production={}, timeToLive={}", 
-                       appKey, production, timeToLive);
-            
+
+            logger.info("极光推送服务初始化成功: appKey={}, production={}, timeToLive={}",
+                    appKey, production, timeToLive);
+
         } catch (Exception e) {
             logger.error("极光推送服务初始化失败", e);
             enabled = false;
         }
     }
-    
+
     @Override
     public PushResult sendPush(PushMessage pushMessage) {
         if (!isAvailable()) {
             return PushResult.terminalFailure("极光推送服务不可用", getProviderName());
         }
-        
+
         try {
             // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
                 return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
-            
+
             // 构建推送负载
             PushPayload payload = buildPushPayload(pushMessage);
-            
+
             // 发送推送
             long startTime = System.currentTimeMillis();
             cn.jpush.api.push.PushResult result = jpushClient.sendPush(payload);
             long responseTime = System.currentTimeMillis() - startTime;
-            
+
             if (result.isResultOK()) {
                 PushResult pushResult = PushResult.success(
                         String.valueOf(result.msg_id), getProviderName());
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
-                
-                logger.info("极光推送成功: userID={}, deviceToken={}, msgId={}, responseTime={}ms", 
-                           pushMessage.getUserID(), 
-                           maskToken(deviceToken),
-                           result.msg_id, 
-                           responseTime);
-                
+
+                logger.info("极光推送成功: userID={}, deviceToken={}, msgId={}, responseTime={}ms",
+                        pushMessage.getUserID(),
+                        maskToken(deviceToken),
+                        result.msg_id,
+                        responseTime);
+
                 return pushResult;
             } else {
                 PushResult pushResult = PushResult.terminalFailure(
                         "极光推送失败: " + result.error.getMessage(), getProviderName());
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
-                
-                logger.warn("极光推送失败: userID={}, deviceToken={}, error={}, responseTime={}ms", 
-                           pushMessage.getUserID(), 
-                           maskToken(deviceToken),
-                           result.error.getMessage(), 
-                           responseTime);
-                
+
+                logger.warn("极光推送失败: userID={}, deviceToken={}, error={}, responseTime={}ms",
+                        pushMessage.getUserID(),
+                        maskToken(deviceToken),
+                        result.error.getMessage(),
+                        responseTime);
+
                 return pushResult;
             }
-            
+
         } catch (APIConnectionException e) {
             logger.error("极光推送连接异常: userID={}", pushMessage.getUserID(), e);
             return e.isReadTimedout()
                     ? PushResult.ambiguousFailure("极光推送读超时: " + e.getMessage(), getProviderName())
                     : PushResult.retryableFailure("极光推送连接异常: " + e.getMessage(), getProviderName());
-            
+
         } catch (APIRequestException e) {
-            logger.error("极光推送请求异常: userID={}, errorCode={}", 
+            logger.error("极光推送请求异常: userID={}, errorCode={}",
                         pushMessage.getUserID(), e.getErrorCode(), e);
             boolean retryable = e.getStatus() >= 500 || e.getStatus() == 429 || e.getErrorCode() == 2002;
             String message = "极光推送请求异常: " + e.getErrorCode() + " - " + e.getErrorMessage();
             return retryable
                     ? PushResult.retryableFailure(message, getProviderName())
                     : PushResult.terminalFailure(message, getProviderName());
-            
+
         } catch (Exception e) {
             logger.error("极光推送异常: userID={}", pushMessage.getUserID(), e);
             return PushResult.retryableFailure("极光推送异常: " + e.getMessage(), getProviderName());
         }
     }
-    
+
     /**
      * 构建推送负载
      */
     PushPayload buildPushPayload(PushMessage pushMessage) {
         PushPayload.Builder builder = PushPayload.newBuilder();
         Map<String, String> payloadExtras = PushPayloadFields.toStringMap(pushMessage);
-        
+
         // 设置平台
         PlatformType platformType = pushMessage.getPlatformType();
         Platform platform = determinePlatform(platformType);
         builder.setPlatform(platform);
-        
+
         // 设置目标设备
         builder.setAudience(Audience.registrationId(pushMessage.getDeviceToken()));
-        
+
         // 构建通知
         Notification.Builder notificationBuilder = Notification.newBuilder();
-        
+
         if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
             notificationBuilder.setAlert(pushMessage.getTitle());
         } else if (pushMessage.getContent() != null && !pushMessage.getContent().trim().isEmpty()) {
             notificationBuilder.setAlert(pushMessage.getContent());
         }
-        
+
         // 根据平台设置特定通知
         if (platformType == PlatformType.IOS) {
             // iOS通知
             IosNotification.Builder iosBuilder = IosNotification.newBuilder();
-            
+
             if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
                 iosBuilder.setAlert(pushMessage.getTitle());
             }
-            
+
             if (pushMessage.getBadge() != null && pushMessage.getBadge() > 0) {
                 iosBuilder.setBadge(pushMessage.getBadge());
             }
-            
+
             if (pushMessage.getSound() != null && !pushMessage.getSound().trim().isEmpty()) {
                 iosBuilder.setSound(pushMessage.getSound());
             } else {
                 iosBuilder.setSound("default");
             }
-            
+
             for (Map.Entry<String, String> entry : payloadExtras.entrySet()) {
                 iosBuilder.addExtra(entry.getKey(), entry.getValue());
             }
-            
+
             notificationBuilder.addPlatformNotification(iosBuilder.build());
-            
+
         } else if (platformType == PlatformType.ANDROID) {
             // Android通知
             AndroidNotification.Builder androidBuilder = AndroidNotification.newBuilder();
-            
+
             if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
                 androidBuilder.setTitle(pushMessage.getTitle());
             }
-            
+
             if (pushMessage.getContent() != null && !pushMessage.getContent().trim().isEmpty()) {
                 androidBuilder.setAlert(pushMessage.getContent());
             }
-            
+
             // 设置优先级
             if (pushMessage.getPriority() != null) {
                 switch (pushMessage.getPriority()) {
@@ -225,38 +225,38 @@ public class JPushProvider implements PushProvider {
                         break;
                 }
             }
-            
+
             for (Map.Entry<String, String> entry : payloadExtras.entrySet()) {
                 androidBuilder.addExtra(entry.getKey(), entry.getValue());
             }
-            
+
             notificationBuilder.addPlatformNotification(androidBuilder.build());
         }
-        
+
         builder.setNotification(notificationBuilder.build());
-        
+
         // 设置消息（透传消息）
         if (!payloadExtras.isEmpty()) {
             Message.Builder messageBuilder = Message.newBuilder();
             messageBuilder.setMsgContent(pushMessage.getContent() != null ? pushMessage.getContent() : "");
-            
+
             for (Map.Entry<String, String> entry : payloadExtras.entrySet()) {
                 messageBuilder.addExtra(entry.getKey(), entry.getValue());
             }
-            
+
             builder.setMessage(messageBuilder.build());
         }
-        
+
         // 设置选项
         Options.Builder optionsBuilder = Options.newBuilder();
         optionsBuilder.setApnsProduction(production);
         optionsBuilder.setTimeToLive(timeToLive);
-        
+
         builder.setOptions(optionsBuilder.build());
-        
+
         return builder.build();
     }
-    
+
     /**
      * 确定推送平台
      */
@@ -270,22 +270,22 @@ public class JPushProvider implements PushProvider {
             default -> Platform.all();
         };
     }
-    
+
     @Override
     public String getProviderName() {
         return "JPush";
     }
-    
+
     @Override
     public boolean supportsPlatform(PlatformType platformType) {
         return platformType == PlatformType.IOS || platformType == PlatformType.ANDROID;
     }
-    
+
     @Override
     public boolean isAvailable() {
         return enabled && jpushClient != null;
     }
-    
+
     /**
      * 掩码Token用于日志输出
      */

@@ -34,8 +34,8 @@ public interface OfflinePushService {
      * 推送消息给单个用户，并在批次超时后异步收敛模糊在途结果时通知调用方。
      */
     default OfflinePushResult pushMessageToUser(Message message,
-                                                String userID,
-                                                LateSettlementCallback lateSettlementCallback) {
+            String userID,
+            LateSettlementCallback lateSettlementCallback) {
         return pushMessageToUser(message, userID);
     }
 

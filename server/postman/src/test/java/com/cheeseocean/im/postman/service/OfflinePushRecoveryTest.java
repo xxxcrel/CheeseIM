@@ -369,11 +369,12 @@ class OfflinePushRecoveryTest {
         assertEquals(PushAttemptState.SKIPPED, harness.store.findAttempt("msg-disabled", "userB").orElseThrow().getState());
     }
 
-    private static byte[] encodeEvent(String serverMsgId,
-                                      String userId,
-                                      String conversationId,
-                                      long seq,
-                                      OfflinePushTriggerReason triggerReason) {
+    private static byte[] encodeEvent(
+            String serverMsgId,
+            String userId,
+            String conversationId,
+            long seq,
+            OfflinePushTriggerReason triggerReason) {
         OfflinePushEvent event = new OfflinePushEvent();
         event.setServerMsgId(serverMsgId);
         event.setUserId(userId);
@@ -408,12 +409,13 @@ class OfflinePushRecoveryTest {
         final MessagePushServiceImpl         messagePushService;
         final OfflinePushEventListener       listener;
 
-        private TestHarness(AtomicLong nowMillis,
-                            LeaseInMemoryPushStateStore store,
-                            Map<String, List<RouteSnapshot>> onlineRoutes,
-                            Map<Object, Object> userPushConfig,
-                            MessagePushServiceImpl messagePushService,
-                            OfflinePushEventListener listener) {
+        private TestHarness(
+                AtomicLong nowMillis,
+                LeaseInMemoryPushStateStore store,
+                Map<String, List<RouteSnapshot>> onlineRoutes,
+                Map<Object, Object> userPushConfig,
+                MessagePushServiceImpl messagePushService,
+                OfflinePushEventListener listener) {
             this.nowMillis = nowMillis;
             this.store = store;
             this.onlineRoutes = onlineRoutes;
@@ -428,10 +430,10 @@ class OfflinePushRecoveryTest {
 
         @SuppressWarnings("unchecked")
         static TestHarness create(long leaseMillis,
-                                  int maxAttempts,
-                                  long batchTimeoutMillis,
-                                  Executor executor,
-                                  Function<PushMessage, PushProvider.PushResult> vendorHandler) {
+                int maxAttempts,
+                long batchTimeoutMillis,
+                Executor executor,
+                Function<PushMessage, PushProvider.PushResult> vendorHandler) {
             AtomicLong nowMillis = new AtomicLong(1_700_000_000_000L);
             LeaseInMemoryPushStateStore store = new LeaseInMemoryPushStateStore(nowMillis, leaseMillis, maxAttempts);
 
@@ -499,13 +501,13 @@ class OfflinePushRecoveryTest {
      * 与 {@code RedisPushStateStore} Lua 语义等价的内存租约状态机，用于确定性时钟与并发交错验证。
      */
     private static final class LeaseInMemoryPushStateStore implements PushStateStore {
-        private final AtomicLong                 nowMillis;
-        private final long                       leaseMillis;
-        private final int                        maxAttempts;
-        private final AtomicInteger              tokenSeq = new AtomicInteger();
-        private final Map<String, PushAttempt>   attempts = new HashMap<>();
-        private final Map<String, DeliveryState> states   = new HashMap<>();
-        private final Map<String, Integer>       quotas   = new HashMap<>();
+        private final AtomicLong nowMillis;
+        private final long leaseMillis;
+        private final int maxAttempts;
+        private final AtomicInteger tokenSeq = new AtomicInteger();
+        private final Map<String, PushAttempt> attempts = new HashMap<>();
+        private final Map<String, DeliveryState> states = new HashMap<>();
+        private final Map<String, Integer> quotas = new HashMap<>();
 
         LeaseInMemoryPushStateStore(AtomicLong nowMillis, long leaseMillis, int maxAttempts) {
             this.nowMillis = nowMillis;
@@ -590,12 +592,13 @@ class OfflinePushRecoveryTest {
             return transition(serverMsgId, userId, ownerToken, PushAttemptState.SKIPPED, null, reason) != null;
         }
 
-        private PushAttemptState transition(String serverMsgId,
-                                            String userId,
-                                            String ownerToken,
-                                            PushAttemptState target,
-                                            DeliveryState deliveryState,
-                                            String errorMessage) {
+        private PushAttemptState transition(
+                String serverMsgId,
+                String userId,
+                String ownerToken,
+                PushAttemptState target,
+                DeliveryState deliveryState,
+                String errorMessage) {
             String key = key(serverMsgId, userId);
             PushAttempt current = attempts.get(key);
             if (current == null || !current.getOwnerToken().equals(ownerToken)) {

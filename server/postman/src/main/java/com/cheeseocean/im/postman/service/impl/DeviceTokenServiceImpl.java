@@ -28,8 +28,9 @@ public class DeviceTokenServiceImpl {
     private final StringRedisTemplate redisTemplate;
     private final int cacheExpireDays;
 
-    public DeviceTokenServiceImpl(StringRedisTemplate redisTemplate,
-                                  @Value("${cheeseim.push.device-token.cache-expire-days:30}") int cacheExpireDays) {
+    public DeviceTokenServiceImpl(
+            StringRedisTemplate redisTemplate,
+            @Value("${cheeseim.push.device-token.cache-expire-days:30}") int cacheExpireDays) {
         this.redisTemplate = redisTemplate;
         this.cacheExpireDays = cacheExpireDays;
     }

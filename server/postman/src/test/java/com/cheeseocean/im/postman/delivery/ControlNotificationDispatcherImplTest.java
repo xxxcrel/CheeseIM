@@ -67,9 +67,10 @@ class ControlNotificationDispatcherImplTest {
         verify(onlineDispatcher, never()).dispatchMessage(any());
     }
 
-    private static ControlNotificationDispatcherImpl dispatcher(OnlineRouteQueryService routeQuery,
-                                                                 OnlineDispatcher onlineDispatcher,
-                                                                 NodeDeliveryService nodeDelivery) {
+    private static ControlNotificationDispatcherImpl dispatcher(
+            OnlineRouteQueryService routeQuery,
+            OnlineDispatcher onlineDispatcher,
+            NodeDeliveryService nodeDelivery) {
         @SuppressWarnings("unchecked")
         ObjectProvider<NodeDeliveryService> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(nodeDelivery);

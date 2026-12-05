@@ -1,13 +1,13 @@
 package com.cheeseocean.im.postman.task;
 
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postman.delivery.OfflinePushCompensationService;
 import com.cheeseocean.im.postman.state.NodeDeliveryPendingStore;
+import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * 扫描投递 attempt 超时索引。
@@ -18,7 +18,7 @@ import org.slf4j.LoggerFactory;
 @ConditionalOnBean(NodeDeliveryPendingStore.class)
 public class NodeDeliveryTimeoutScheduler {
 
-    private static final Logger log = LoggerFactory.getLogger(NodeDeliveryTimeoutScheduler.class);
+    private static final Logger log = CommonLoggers.POSTMAN;
     private static final int SHARD_COUNT = 64;
 
     private final OfflinePushCompensationService compensationService;

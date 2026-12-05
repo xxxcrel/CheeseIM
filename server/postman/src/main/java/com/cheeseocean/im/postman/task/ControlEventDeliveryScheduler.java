@@ -48,11 +48,12 @@ public class ControlEventDeliveryScheduler {
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher controlNotificationDispatcher;
 
-    public ControlEventDeliveryScheduler(ConversationControlEventRepository controlEventRepository,
-                                         ObjectMapper objectMapper,
-                                         @Value("${cheeseim.control-event.delivery.batch-size:100}") int batchSize,
-                                         @Value("${cheeseim.control-event.delivery.claim-lease-ms:30000}") long claimLeaseMillis,
-                                         @Value("${cheeseim.control-event.delivery.max-attempts:3}") int maxAttempts) {
+    public ControlEventDeliveryScheduler(
+            ConversationControlEventRepository controlEventRepository,
+            ObjectMapper objectMapper,
+            @Value("${cheeseim.control-event.delivery.batch-size:100}") int batchSize,
+            @Value("${cheeseim.control-event.delivery.claim-lease-ms:30000}") long claimLeaseMillis,
+            @Value("${cheeseim.control-event.delivery.max-attempts:3}") int maxAttempts) {
         this.controlEventRepository = controlEventRepository;
         this.objectMapper = objectMapper;
         this.batchSize = Math.max(1, batchSize);
