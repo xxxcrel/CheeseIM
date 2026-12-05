@@ -13,8 +13,8 @@ import java.util.Set;
 public interface LoginLeaseStore {
 
     LoginLeaseClaim claim(LoginLease requested,
-                          MultiLoginStrategy strategy,
-                          int maxConnections);
+            MultiLoginStrategy strategy,
+            int maxConnections);
 
     /**
      * 批量续租并返回已被 fencing 或不存在的 connectionId。

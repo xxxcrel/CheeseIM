@@ -1,12 +1,12 @@
 package com.cheeseocean.im.postoffice.delivery;
 
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.dedup.DeliveryDedupStore;
 import io.netty.channel.ChannelFuture;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.concurrent.ArrayBlockingQueue;
@@ -25,13 +25,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 @Component
 public class DeliveryWriteFinalizer {
 
-    private static final Logger log = LoggerFactory.getLogger(DeliveryWriteFinalizer.class);
+    private static final Logger log = CommonLoggers.POSTOFFICE;
 
     private final ConnectionManager connectionManager;
     private final ThreadPoolExecutor executor;
 
-    public DeliveryWriteFinalizer(ConnectionManager connectionManager,
-                                  ServerProperties serverProperties) {
+    public DeliveryWriteFinalizer(
+            ConnectionManager connectionManager,
+            ServerProperties serverProperties) {
         this.connectionManager = connectionManager;
         ServerProperties.DeliveryConfig config = serverProperties.getDelivery();
         this.executor = new ThreadPoolExecutor(

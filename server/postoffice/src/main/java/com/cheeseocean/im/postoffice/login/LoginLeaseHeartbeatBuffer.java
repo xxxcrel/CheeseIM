@@ -1,10 +1,10 @@
 package com.cheeseocean.im.postoffice.login;
 
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicLong;
 @Component
 public class LoginLeaseHeartbeatBuffer {
 
-    private static final Logger log = LoggerFactory.getLogger(LoginLeaseHeartbeatBuffer.class);
+    private static final Logger log = CommonLoggers.POSTOFFICE;
 
     private final LoginLeaseStore store;
     private final ConnectionManager connectionManager;
@@ -34,9 +34,10 @@ public class LoginLeaseHeartbeatBuffer {
     private final ConcurrentHashMap<String, PendingRenewal> pending = new ConcurrentHashMap<>();
     private final AtomicLong nextFullRenewAt;
 
-    public LoginLeaseHeartbeatBuffer(ObjectProvider<LoginLeaseStore> storeProvider,
-                                     ConnectionManager connectionManager,
-                                     ServerProperties properties) {
+    public LoginLeaseHeartbeatBuffer(
+            ObjectProvider<LoginLeaseStore> storeProvider,
+            ConnectionManager connectionManager,
+            ServerProperties properties) {
         this.store = storeProvider.getIfAvailable();
         this.connectionManager = connectionManager;
         this.enforce = properties.getLoginLease().isEnforce();

@@ -50,19 +50,21 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
     private final int authTimeoutSeconds;
 
     @Autowired
-    public WsServerHandler(ConnectionManager connectionManager,
-                           MessageHandlerFactory messageHandlerFactory,
-                           BusinessMessageExecutor businessMessageExecutor,
-                           ServerProperties serverProperties) {
+    public WsServerHandler(
+            ConnectionManager connectionManager,
+            MessageHandlerFactory messageHandlerFactory,
+            BusinessMessageExecutor businessMessageExecutor,
+            ServerProperties serverProperties) {
         this.connectionManager = connectionManager;
         this.messageHandlerFactory = messageHandlerFactory;
         this.businessMessageExecutor = businessMessageExecutor;
         this.authTimeoutSeconds = serverProperties.getWebsocket().getAuthTimeoutSeconds();
     }
 
-    public WsServerHandler(ConnectionManager connectionManager,
-                           MessageHandlerFactory messageHandlerFactory,
-                           BusinessMessageExecutor businessMessageExecutor) {
+    public WsServerHandler(
+            ConnectionManager connectionManager,
+            MessageHandlerFactory messageHandlerFactory,
+            BusinessMessageExecutor businessMessageExecutor) {
         this(connectionManager, messageHandlerFactory, businessMessageExecutor, new ServerProperties());
     }
 
@@ -158,8 +160,9 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
     /**
      * 处理WebSocket握手完成事件
      */
-    private void handleHandshakeComplete(ChannelHandlerContext ctx,
-                                         WebSocketServerProtocolHandler.HandshakeComplete evt) {
+    private void handleHandshakeComplete(
+            ChannelHandlerContext ctx,
+            WebSocketServerProtocolHandler.HandshakeComplete evt) {
         try {
             // 生成连接ID
             String connectionID = IdGenerator.generateUUID();
@@ -221,10 +224,11 @@ public class WsServerHandler extends SimpleChannelInboundHandler<BinaryWebSocket
     /**
      * 处理WebSocket消息
      */
-    private void handleMessage(ChannelHandlerContext ctx,
-                               UserConnection connection,
-                               ClientEnvelope envelope,
-                               MessageHandler preloadedHandler) {
+    private void handleMessage(
+            ChannelHandlerContext ctx,
+            UserConnection connection,
+            ClientEnvelope envelope,
+            MessageHandler preloadedHandler) {
         CommandType commandType = envelope.getCommand();
         try {
             if (commandType == CommandType.CONNECT) {

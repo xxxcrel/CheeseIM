@@ -45,13 +45,14 @@ public class WsServer implements CommandLineRunner, Server {
     private final NettyTransportSupport transportSupport;
     private final OutboundBackpressureHandler sharedBackpressureHandler = new OutboundBackpressureHandler();
     private ServerProperties.WebSocketConfig websocketConfig;
-    private ChannelFuture                    channelFuture;
-    private long                             startTime;
+    private ChannelFuture channelFuture;
+    private long startTime;
 
-    public WsServer(ServerProperties serverProperties,
-                    ConnectionManager connectionManager,
-                    WsServerHandler wsServerHandler,
-                    NettyTransportSupport transportSupport) {
+    public WsServer(
+            ServerProperties serverProperties,
+            ConnectionManager connectionManager,
+            WsServerHandler wsServerHandler,
+            NettyTransportSupport transportSupport) {
         this.serverProperties = serverProperties;
         this.connectionManager = connectionManager;
         this.wsServerHandler = wsServerHandler;

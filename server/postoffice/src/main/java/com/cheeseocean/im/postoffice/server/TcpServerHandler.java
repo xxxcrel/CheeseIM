@@ -42,19 +42,21 @@ public class TcpServerHandler extends SimpleChannelInboundHandler<ClientEnvelope
     private final int authTimeoutSeconds;
 
     @Autowired
-    public TcpServerHandler(ConnectionManager connectionManager,
-                            MessageHandlerFactory messageHandlerFactory,
-                            BusinessMessageExecutor businessMessageExecutor,
-                            ServerProperties serverProperties) {
+    public TcpServerHandler(
+            ConnectionManager connectionManager,
+            MessageHandlerFactory messageHandlerFactory,
+            BusinessMessageExecutor businessMessageExecutor,
+            ServerProperties serverProperties) {
         this.connectionManager = connectionManager;
         this.messageHandlerFactory = messageHandlerFactory;
         this.businessMessageExecutor = businessMessageExecutor;
         this.authTimeoutSeconds = serverProperties.getTcp().getAuthTimeoutSeconds();
     }
 
-    public TcpServerHandler(ConnectionManager connectionManager,
-                            MessageHandlerFactory messageHandlerFactory,
-                            BusinessMessageExecutor businessMessageExecutor) {
+    public TcpServerHandler(
+            ConnectionManager connectionManager,
+            MessageHandlerFactory messageHandlerFactory,
+            BusinessMessageExecutor businessMessageExecutor) {
         this(connectionManager, messageHandlerFactory, businessMessageExecutor, new ServerProperties());
     }
 
@@ -190,10 +192,11 @@ public class TcpServerHandler extends SimpleChannelInboundHandler<ClientEnvelope
     /**
      * 处理TCP消息
      */
-    private void handleMessage(ChannelHandlerContext ctx,
-                               UserConnection connection,
-                               ClientEnvelope envelope,
-                               MessageHandler preloadedHandler) {
+    private void handleMessage(
+            ChannelHandlerContext ctx,
+            UserConnection connection,
+            ClientEnvelope envelope,
+            MessageHandler preloadedHandler) {
         CommandType commandType = null;
         try {
             commandType = envelope.getCommand();

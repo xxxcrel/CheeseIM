@@ -41,9 +41,10 @@ public class RedisLoginLeaseStore implements LoginLeaseStore {
     private final long leaseTtlMs;
     private final long keyTtlMs;
 
-    public RedisLoginLeaseStore(StringRedisTemplate redisTemplate,
-                                ObjectMapper objectMapper,
-                                ServerProperties properties) {
+    public RedisLoginLeaseStore(
+            StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper,
+            ServerProperties properties) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
         this.leaseTtlMs = Math.max(30_000L, properties.getLoginLease().getTtlMs());
@@ -51,9 +52,10 @@ public class RedisLoginLeaseStore implements LoginLeaseStore {
     }
 
     @Override
-    public LoginLeaseClaim claim(LoginLease requested,
-                                 MultiLoginStrategy strategy,
-                                 int maxConnections) {
+    public LoginLeaseClaim claim(
+            LoginLease requested,
+            MultiLoginStrategy strategy,
+            int maxConnections) {
         long now = System.currentTimeMillis();
         LoginLease candidate = new LoginLease(
                 requested.tenantId(),

@@ -15,10 +15,10 @@ import org.springframework.context.annotation.Configuration;
 @Data
 public class ServerProperties {
 
-    private final TcpConfig        tcp        = new TcpConfig();
-    private final WebSocketConfig  websocket  = new WebSocketConfig();
+    private final TcpConfig tcp = new TcpConfig();
+    private final WebSocketConfig websocket = new WebSocketConfig();
     private final ConnectionConfig connection = new ConnectionConfig();
-    private final BusinessConfig   business   = new BusinessConfig();
+    private final BusinessConfig business = new BusinessConfig();
     private final DeliveryConfig delivery = new DeliveryConfig();
     private final SessionValidationConfig sessionValidation = new SessionValidationConfig();
     private final RouteHeartbeatConfig routeHeartbeat = new RouteHeartbeatConfig();
@@ -100,15 +100,15 @@ public class ServerProperties {
     @Data
     public static class ConnectionConfig {
         private String multiLoginStrategy = "SAME_TERMINAL_KICK";
-        private long   timeoutMs = 300_000L;
+        private long timeoutMs = 300_000L;
         /** 单 postoffice 节点的 TCP + WS 总连接上限，包含未认证连接。 */
-        private int    maxConnections = 100_000;
+        private int maxConnections = 100_000;
         /** 单节点内单用户已认证连接上限；跨节点一致性由后续全局 login policy 负责。 */
-        private int    maxConnectionsPerUser = 10;
+        private int maxConnectionsPerUser = 10;
         /** 断连后远端 Redis 路由/租约清理线程数；<=0 时按 CPU 核数（至少 4）自动取值。 */
-        private int    cleanupThreads = 0;
+        private int cleanupThreads = 0;
         /** 断连清理队列容量，吸收弱网重连风暴。 */
-        private int    cleanupQueueCapacity = 50_000;
+        private int cleanupQueueCapacity = 50_000;
 
         public int getActualCleanupThreads() {
             return cleanupThreads <= 0
@@ -127,7 +127,7 @@ public class ServerProperties {
     @EqualsAndHashCode(callSuper = true)
     public static class WebSocketConfig extends BaseTransportConfig {
         private boolean enabled = true;
-        private String  path    = "/ws";
+        private String path = "/ws";
         /**
          * 是否启用 permessage-deflate 压缩；默认关闭。
          *
@@ -139,25 +139,25 @@ public class ServerProperties {
 
     @Data
     public abstract static class BaseTransportConfig {
-        private final SslConfig ssl               = new SslConfig();
-        private       int       port;
-        private       int       bossThreads       = 1;
-        private       int       workerThreads     = 0;
-        private       int       idleTimeout       = 300;
+        private final SslConfig ssl = new SslConfig();
+        private int port;
+        private int bossThreads = 1;
+        private int workerThreads = 0;
+        private int idleTimeout = 300;
         /** 建连后未完成认证的最大宽限时间（秒），<=0 表示不启用。 */
-        private       int       authTimeoutSeconds = 15;
+        private int authTimeoutSeconds = 15;
         /** <=0 时不强制设置 SO_RCVBUF，交由 OS TCP 自动调优以降低每连接内核缓冲区内存占用。 */
-        private       int       receiveBufferSize = 0;
+        private int receiveBufferSize = 0;
         /** <=0 时不强制设置 SO_SNDBUF，交由 OS TCP 自动调优。 */
-        private       int       sendBufferSize    = 0;
-        private       boolean   tcpNoDelay        = true;
-        private       boolean   keepAlive         = true;
-        private       int       backlog           = 16_384;
-        private       int       maxFrameLength    = 65536;
+        private int sendBufferSize = 0;
+        private boolean tcpNoDelay = true;
+        private boolean keepAlive = true;
+        private int backlog = 16_384;
+        private int maxFrameLength = 65536;
         /** Netty 待发送字节低水位，恢复 writable。 */
-        private       int       writeBufferLowWaterMark = 32 * 1024;
+        private int writeBufferLowWaterMark = 32 * 1024;
         /** Netty 待发送字节高水位，超过后变为 unwritable。 */
-        private       int       writeBufferHighWaterMark = 64 * 1024;
+        private int writeBufferHighWaterMark = 64 * 1024;
 
         public int getActualWorkerThreads() {
             return workerThreads <= 0
@@ -169,7 +169,7 @@ public class ServerProperties {
     @Data
     public static class SslConfig {
         private boolean enabled;
-        private String  certPath = "";
-        private String  keyPath  = "";
+        private String certPath = "";
+        private String keyPath = "";
     }
 }

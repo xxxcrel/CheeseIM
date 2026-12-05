@@ -26,9 +26,10 @@ public class OnlineDispatcherImpl implements OnlineDispatcher {
     private final DeliveryWriteFinalizer deliveryWriteFinalizer;
     private final long writeTimeoutMs;
 
-    public OnlineDispatcherImpl(ConnectionManager connectionManager,
-                                DeliveryWriteFinalizer deliveryWriteFinalizer,
-                                ServerProperties serverProperties) {
+    public OnlineDispatcherImpl(
+            ConnectionManager connectionManager,
+            DeliveryWriteFinalizer deliveryWriteFinalizer,
+            ServerProperties serverProperties) {
         this.connectionManager = connectionManager;
         this.deliveryWriteFinalizer = deliveryWriteFinalizer;
         this.writeTimeoutMs = Math.max(1L, serverProperties.getDelivery().getWriteTimeoutMs());
@@ -67,10 +68,11 @@ public class OnlineDispatcherImpl implements OnlineDispatcher {
         return resp;
     }
 
-    private DispatchResult dispatch(UserConnection connection,
-                                    String userId,
-                                    DispatchPayload payload,
-                                    long deadlineNanos) {
+    private DispatchResult dispatch(
+            UserConnection connection,
+            String userId,
+            DispatchPayload payload,
+            long deadlineNanos) {
         String connectionId = connection.getConnectionID();
         String deliveryId = payload.getDeliveryId();
         if (deliveryId == null && payload.getMsg() != null) {

@@ -15,12 +15,12 @@ import org.springframework.stereotype.Component;
 /**
  * 心跳消息处理器
  * 处理客户端心跳请求，维持连接活跃状态
- * 
+ *
  * @author xxxcrel
  */
 @Component
 public class HeartbeatMessageHandler implements MessageHandler {
-    
+
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
     private final RouteHeartbeatBuffer routeHeartbeatBuffer;
@@ -28,14 +28,15 @@ public class HeartbeatMessageHandler implements MessageHandler {
     private final ConnectionSessionGuard connectionSessionGuard;
     private final LoginLeaseHeartbeatBuffer loginLeaseHeartbeatBuffer;
 
-    public HeartbeatMessageHandler(RouteHeartbeatBuffer routeHeartbeatBuffer,
-                                   ConnectionSessionGuard connectionSessionGuard,
-                                   LoginLeaseHeartbeatBuffer loginLeaseHeartbeatBuffer) {
+    public HeartbeatMessageHandler(
+            RouteHeartbeatBuffer routeHeartbeatBuffer,
+            ConnectionSessionGuard connectionSessionGuard,
+            LoginLeaseHeartbeatBuffer loginLeaseHeartbeatBuffer) {
         this.routeHeartbeatBuffer = routeHeartbeatBuffer;
         this.connectionSessionGuard = connectionSessionGuard;
         this.loginLeaseHeartbeatBuffer = loginLeaseHeartbeatBuffer;
     }
-    
+
     /**
      * Netty EventLoop 非阻塞心跳快速路径。
      *
@@ -68,30 +69,30 @@ public class HeartbeatMessageHandler implements MessageHandler {
             connection.incrementHeartbeat();
             routeHeartbeatBuffer.record(connection);
             loginLeaseHeartbeatBuffer.record(connection);
-            
+
             String operationID = envelope.getRequestId();
-            
+
             // 创建心跳响应
             ServerEnvelope heartbeatResp = ServerEnvelope.heartbeat(operationID, "pong");
-            
-            logger.debug("Heartbeat processed: userID={}, connectionID={}, count={}", 
-                        connection.getUserID(), connection.getConnectionID(), 
+
+            logger.debug("Heartbeat processed: userID={}, connectionID={}, count={}",
+                        connection.getUserID(), connection.getConnectionID(),
                         connection.getHeartbeatCount());
-            
+
             return HandleResult.success(heartbeatResp);
-            
+
         } catch (IllegalStateException e) {
             ServerEnvelope errorResp = ServerEnvelope.error(envelope.getRequestId(), 403, e.getMessage());
             return HandleResult.failureAndClose(e.getMessage(), errorResp);
         } catch (Exception e) {
-            logger.error("Failed to handle heartbeat message: connectionID={}", 
+            logger.error("Failed to handle heartbeat message: connectionID={}",
                         connection.getConnectionID(), e);
-            
+
             ServerEnvelope errorResp = ServerEnvelope.error(envelope.getRequestId(), 500, "心跳处理失败");
             return HandleResult.failure("心跳处理失败", errorResp);
         }
     }
-    
+
     @Override
     public CommandType getSupportedCommand() {
         return CommandType.HEARTBEAT;

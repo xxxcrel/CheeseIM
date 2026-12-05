@@ -25,10 +25,11 @@ public class KickoffCommandServiceImpl implements KickoffCommandService {
     private final NodeIdentityProvider nodeIdentityProvider;
     private final NodeCommandPublisher nodeCommandPublisher;
 
-    public KickoffCommandServiceImpl(ConnectionManager connectionManager,
-                                     ObjectProvider<OnlineRouteService> onlineRouteService,
-                                     NodeIdentityProvider nodeIdentityProvider,
-                                     ObjectProvider<NodeCommandPublisher> nodeCommandPublisher) {
+    public KickoffCommandServiceImpl(
+            ConnectionManager connectionManager,
+            ObjectProvider<OnlineRouteService> onlineRouteService,
+            NodeIdentityProvider nodeIdentityProvider,
+            ObjectProvider<NodeCommandPublisher> nodeCommandPublisher) {
         this.connectionManager = connectionManager;
         this.onlineRouteService = onlineRouteService.getIfAvailable();
         this.nodeIdentityProvider = nodeIdentityProvider;

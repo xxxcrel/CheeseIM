@@ -1,9 +1,9 @@
 package com.cheeseocean.im.postoffice.dedup;
 
 import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -17,7 +17,7 @@ import java.util.UUID;
 @Service
 public class RedisDeliveryDedupStore implements DeliveryDedupStore {
 
-    private static final Logger logger = LoggerFactory.getLogger(RedisDeliveryDedupStore.class);
+    private static final Logger logger = CommonLoggers.POSTOFFICE;
     private static final String CLAIM_PREFIX = "claim:";
 
     private static final DefaultRedisScript<Long> CLAIM_SCRIPT = new DefaultRedisScript<>("""
@@ -47,9 +47,10 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
     private final long deliveredTtlSeconds;
     private final long claimTtlSeconds;
 
-    public RedisDeliveryDedupStore(StringRedisTemplate redisTemplate,
-                                   @Value("${cheeseim.delivery.dedup.ttl-seconds:600}") long deliveredTtlSeconds,
-                                   @Value("${cheeseim.delivery.dedup.claim-ttl-seconds:30}") long claimTtlSeconds) {
+    public RedisDeliveryDedupStore(
+            StringRedisTemplate redisTemplate,
+            @Value("${cheeseim.delivery.dedup.ttl-seconds:600}") long deliveredTtlSeconds,
+            @Value("${cheeseim.delivery.dedup.claim-ttl-seconds:30}") long claimTtlSeconds) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
         this.deliveredTtlSeconds = Math.max(1L, deliveredTtlSeconds);
         this.claimTtlSeconds = Math.max(1L, claimTtlSeconds);
