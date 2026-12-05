@@ -4,7 +4,7 @@
 set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
-proto_dir="$repo_root/server/common-api/src/main/proto"
+proto_dir="$repo_root/server/common/common-api/src/main/proto"
 output_dir="$repo_root/sdks/go/proto"
 
 command -v protoc >/dev/null 2>&1 || {

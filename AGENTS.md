@@ -82,13 +82,13 @@ Client ──TCP/WS──> postoffice ──> postbox ──ingress──> postm
 2. **不主动 commit/push**：除非用户明确要求；commit message 风格见 `git log --oneline -20`。
 3. **不修改 `server/.claude/settings.local.json` 与 `.claude/settings.local.json`**：这些是本地权限配置。
 4. **跑测试**：完成改动后按 `server/AGENTS.md` / `sdks/go/AGENTS.md` 的「验证」章节跑对应命令，证据先于断言。
-5. **不修改协议文件**未与人对齐前：`server/common-api/src/main/proto/message_protocol.proto` 任何字段增删需要先评估所有消费方；改完必须 `./gradlew :common-api:generateProto` 重生成。
+5. **不修改协议文件**未与人对齐前：`server/common/common-api/src/main/proto/message_protocol.proto` 任何字段增删需要先评估所有消费方；改完必须 `./gradlew :common-api:generateProto` 重生成。
 
 ## 6. 文档维护协议
 
 - 改动涉及**架构/模块边界/链路流向**：同步更新 `server/docs/architecture/ASSESSMENT.md`。
 - 改动涉及**新文件/新文档**：在 `docs/INDEX.md` 登记。
-- 改动涉及**协议字段**：同步更新 `server/postoffice/docs/TCP_PROTOCOL.md`。
+- 改动涉及**协议字段**：同步更新 `server/services/postoffice/docs/TCP_PROTOCOL.md`。
 - 改动涉及**部署端口/中间件**：同步更新 `server/AGENTS.md` 配置矩阵。
 - **过时文档**不要直接删，先在 `docs/INDEX.md` 标记状态降级（草案/过程/废弃），下季度评估是否删除。
 

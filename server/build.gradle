@@ -31,12 +31,12 @@ ext {
 }
 
 def historyBoundarySources = files(
-        fileTree('common-api/src/main/java') { include '**/*.java' },
-        fileTree('common-core/src/main/java/com/cheeseocean/im/common/core/history/model') { include '**/*.java' },
-        fileTree('common-core/src/main/java') { include '**/*.java' },
-        fileTree('postbox/src/main/java') { include '**/*.java' },
-        fileTree('postmaster/src/main/java') { include '**/*.java' },
-        fileTree('business/src/main/java') { include '**/*.java' }
+        fileTree('common/common-api/src/main/java') { include '**/*.java' },
+        fileTree('common/common-core/src/main/java/com/cheeseocean/im/common/core/history/model') { include '**/*.java' },
+        fileTree('common/common-core/src/main/java') { include '**/*.java' },
+        fileTree('services/postbox/src/main/java') { include '**/*.java' },
+        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
+        fileTree('services/business/src/main/java') { include '**/*.java' }
 )
 
 tasks.register('verifyHistoryArchitectureBoundary') {
@@ -78,13 +78,13 @@ tasks.named('check') {
 }
 
 def queueBoundarySources = files(
-        fileTree('common-core/src') { include '**/*.java' },
-        fileTree('infra-queue/src/main/java') { include '**/*.java' },
-        fileTree('postoffice/src/main/java') { include '**/*.java' },
-        fileTree('postbox/src/main/java') { include '**/*.java' },
-        fileTree('postmaster/src/main/java') { include '**/*.java' },
-        fileTree('postman/src/main/java') { include '**/*.java' },
-        fileTree('business/src/main/java') { include '**/*.java' }
+        fileTree('common/common-core/src') { include '**/*.java' },
+        fileTree('infra/infra-queue/src/main/java') { include '**/*.java' },
+        fileTree('services/postoffice/src/main/java') { include '**/*.java' },
+        fileTree('services/postbox/src/main/java') { include '**/*.java' },
+        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
+        fileTree('services/postman/src/main/java') { include '**/*.java' },
+        fileTree('services/business/src/main/java') { include '**/*.java' }
 )
 
 tasks.register('verifyQueueArchitectureBoundary') {
@@ -124,12 +124,12 @@ tasks.named('check') {
 }
 
 def businessStorageBoundarySources = files(
-        fileTree('common-core/src') { include '**/*.java' },
-        fileTree('storage-business/src/main/java') { include '**/*.java' },
-        fileTree('authcenter/src/main/java') { include '**/*.java' },
-        fileTree('business/src/main/java') { include '**/*.java' },
-        fileTree('postmaster/src/main/java') { include '**/*.java' },
-        fileTree('postman/src/main/java') { include '**/*.java' }
+        fileTree('common/common-core/src') { include '**/*.java' },
+        fileTree('infra/storage-business/src/main/java') { include '**/*.java' },
+        fileTree('services/authcenter/src/main/java') { include '**/*.java' },
+        fileTree('services/business/src/main/java') { include '**/*.java' },
+        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
+        fileTree('services/postman/src/main/java') { include '**/*.java' }
 )
 
 tasks.register('verifyBusinessStorageArchitectureBoundary') {
@@ -176,15 +176,15 @@ tasks.named('check') {
 }
 
 def stateBoundarySources = files(
-        fileTree('common-core/src') { include '**/*.java' },
-        fileTree('infra-state/src/main/java') { include '**/*.java' },
-        fileTree('api-server/src/main/java') { include '**/*.java' },
-        fileTree('authcenter/src/main/java') { include '**/*.java' },
-        fileTree('business/src/main/java') { include '**/*.java' },
-        fileTree('postbox/src/main/java') { include '**/*.java' },
-        fileTree('postmaster/src/main/java') { include '**/*.java' },
-        fileTree('postman/src/main/java') { include '**/*.java' },
-        fileTree('postoffice/src/main/java') { include '**/*.java' }
+        fileTree('common/common-core/src') { include '**/*.java' },
+        fileTree('infra/infra-state/src/main/java') { include '**/*.java' },
+        fileTree('services/api-server/src/main/java') { include '**/*.java' },
+        fileTree('services/authcenter/src/main/java') { include '**/*.java' },
+        fileTree('services/business/src/main/java') { include '**/*.java' },
+        fileTree('services/postbox/src/main/java') { include '**/*.java' },
+        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
+        fileTree('services/postman/src/main/java') { include '**/*.java' },
+        fileTree('services/postoffice/src/main/java') { include '**/*.java' }
 )
 
 tasks.register('verifyStateArchitectureBoundary') {
@@ -226,9 +226,9 @@ tasks.register('verifyStateArchitectureBoundary') {
 }
 
 def codeConventionSources = fileTree(projectDir) {
-    include '*/src/main/java/**/*.java'
-    include '*/src/test/java/**/*.java'
-    exclude '*/build/**'
+    include '**/src/main/java/**/*.java'
+    include '**/src/test/java/**/*.java'
+    exclude '**/build/**'
     exclude '**/protocol/proto/**'
 }
 

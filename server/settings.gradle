@@ -53,19 +53,42 @@ dependencyResolutionManagement {
 
 rootProject.name = 'CheeseIMServer'
 
+// 共享契约与核心端口
 include 'common-api'
 include 'common-core'
+project(':common-api').projectDir = file('common/common-api')
+project(':common-core').projectDir = file('common/common-core')
+
+// 基础设施、存储适配器与公共配置
 include 'infra-queue'
 include 'infra-state'
 include 'storage-history'
 include 'storage-business'
-include 'postoffice'
-include 'postmaster'
-include 'postbox'
-include 'postman'
+include 'config'
+project(':infra-queue').projectDir = file('infra/infra-queue')
+project(':infra-state').projectDir = file('infra/infra-state')
+project(':storage-history').projectDir = file('infra/storage-history')
+project(':storage-business').projectDir = file('infra/storage-business')
+project(':config').projectDir = file('infra/config')
+
+// 独立可部署业务服务
+include 'api-server'
 include 'authcenter'
 include 'business'
-include 'api-server'
-include 'config'
+include 'postoffice'
+include 'postbox'
+include 'postmaster'
+include 'postman'
+project(':api-server').projectDir = file('services/api-server')
+project(':authcenter').projectDir = file('services/authcenter')
+project(':business').projectDir = file('services/business')
+project(':postoffice').projectDir = file('services/postoffice')
+project(':postbox').projectDir = file('services/postbox')
+project(':postmaster').projectDir = file('services/postmaster')
+project(':postman').projectDir = file('services/postman')
+
+// 运行入口与运维工具
 include 'bootstrap-all'
 include 'ops-cli'
+project(':bootstrap-all').projectDir = file('runtime/bootstrap-all')
+project(':ops-cli').projectDir = file('runtime/ops-cli')

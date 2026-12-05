@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CREATE_TOPIC_SCRIPT="$ROOT_DIR/create-kafka-topic.sh"
-TOPIC_NAMES_FILE="$ROOT_DIR/../server/common-core/src/main/java/com/cheeseocean/im/common/core/constants/TopicNames.java"
+TOPIC_NAMES_FILE="$ROOT_DIR/../server/common/common-core/src/main/java/com/cheeseocean/im/common/core/constants/TopicNames.java"
 
 bootstrap_server=""
 partitions=""
@@ -30,7 +30,7 @@ Options:
   -h, --help
 
 This script reads topic names from:
-  server/common-core/src/main/java/com/cheeseocean/im/common/core/constants/TopicNames.java
+  server/common/common-core/src/main/java/com/cheeseocean/im/common/core/constants/TopicNames.java
 EOF
 }
 

@@ -25,28 +25,28 @@
 | `server/docs/architecture/MILLION_SCALE_REDESIGN.md` | 百万级连接重设计架构文档、分层验收标准与实现 Review |
 | `docs/review-remediation-plan-2026-09-30.md` | 源码审查修复任务（R01–R25 / V / M）验收标准与执行状态 |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
-| `server/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
-| `server/common-api/src/main/proto/message_protocol.proto` | 客户端长连接与控制面唯一 Protobuf 源 |
+| `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
+| `server/common/common-api/src/main/proto/message_protocol.proto` | 客户端长连接与控制面唯一 Protobuf 源 |
 
-## 三、Java 服务端模块事实快照（`server/*/ARCH.md`）
+## 三、Java 服务端模块事实快照（`server/*/*/ARCH.md`）
 
 | 模块 | 文档 | 职责 |
 | --- | --- | --- |
-| `api-server` | `server/api-server/ARCH.md` | 独立 HTTP 入口、Controller/Facade、显式 Dubbo consumer |
-| `authcenter` | `server/authcenter/ARCH.md` | assertion 登录、JWT/refresh family、session、ticket |
-| `business` | `server/business/ARCH.md` | 用户、好友、黑名单、群、会话、访问权限与同步模型 |
-| `postoffice` | `server/postoffice/ARCH.md` | TCP/WS 网关、连接生命周期、在线路由与本地投递 |
-| `postbox` | `server/postbox/ARCH.md` | 消息发送接入、发送 inbox、INGRESS 发布与历史查询 |
-| `postmaster` | `server/postmaster/ARCH.md` | seq 分配、ingress 编排、历史块持久化、群 fanout 与撤回 |
-| `postman` | `server/postman/ARCH.md` | 节点在线投递调度、结果聚合、离线推送与控制事件补偿 |
-| `common-api` | `server/common-api/ARCH.md` | 跨模块领域模型、RPC 契约、事件、枚举与 Protobuf 源 |
-| `common-core` | `server/common-core/ARCH.md` | 共享 port/model、序列状态机与核心不变量 |
-| `infra-queue` | `server/infra-queue/ARCH.md` | Kafka / Chronicle 队列运行时与 DLT 实现 |
-| `infra-state` | `server/infra-state/ARCH.md` | Redis / RocksDB 状态、缓存、seq 与节点队列运行时 |
-| `storage-history` | `server/storage-history/ARCH.md` | 消息历史、映射、附件与撤回 Mongo adapter |
-| `storage-business` | `server/storage-business/ARCH.md` | 用户、群、会话与同步点业务 Mongo adapter |
-| `bootstrap-all` | `server/bootstrap-all/ARCH.md` | 单 JVM 开发联调装配（Chronicle + injvm） |
-| `ops-cli` | `server/ops-cli/ARCH.md` | 独立 Kafka DLT 查询与受控单条 redrive 工具 |
+| `api-server` | `server/services/api-server/ARCH.md` | 独立 HTTP 入口、Controller/Facade、显式 Dubbo consumer |
+| `authcenter` | `server/services/authcenter/ARCH.md` | assertion 登录、JWT/refresh family、session、ticket |
+| `business` | `server/services/business/ARCH.md` | 用户、好友、黑名单、群、会话、访问权限与同步模型 |
+| `postoffice` | `server/services/postoffice/ARCH.md` | TCP/WS 网关、连接生命周期、在线路由与本地投递 |
+| `postbox` | `server/services/postbox/ARCH.md` | 消息发送接入、发送 inbox、INGRESS 发布与历史查询 |
+| `postmaster` | `server/services/postmaster/ARCH.md` | seq 分配、ingress 编排、历史块持久化、群 fanout 与撤回 |
+| `postman` | `server/services/postman/ARCH.md` | 节点在线投递调度、结果聚合、离线推送与控制事件补偿 |
+| `common-api` | `server/common/common-api/ARCH.md` | 跨模块领域模型、RPC 契约、事件、枚举与 Protobuf 源 |
+| `common-core` | `server/common/common-core/ARCH.md` | 共享 port/model、序列状态机与核心不变量 |
+| `infra-queue` | `server/infra/infra-queue/ARCH.md` | Kafka / Chronicle 队列运行时与 DLT 实现 |
+| `infra-state` | `server/infra/infra-state/ARCH.md` | Redis / RocksDB 状态、缓存、seq 与节点队列运行时 |
+| `storage-history` | `server/infra/storage-history/ARCH.md` | 消息历史、映射、附件与撤回 Mongo adapter |
+| `storage-business` | `server/infra/storage-business/ARCH.md` | 用户、群、会话与同步点业务 Mongo adapter |
+| `bootstrap-all` | `server/runtime/bootstrap-all/ARCH.md` | 单 JVM 开发联调装配（Chronicle + injvm） |
+| `ops-cli` | `server/runtime/ops-cli/ARCH.md` | 独立 Kafka DLT 查询与受控单条 redrive 工具 |
 
 ## 四、客户端与联调
 
