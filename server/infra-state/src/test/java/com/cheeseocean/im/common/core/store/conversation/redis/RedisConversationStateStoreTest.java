@@ -124,4 +124,39 @@ class RedisConversationStateStoreTest {
         assertEquals(3, result.unread());
         assertFalse(result.changed());
     }
+
+    @Test
+    void seqAwareAdvanceShouldPassMinBatchSeqAndUnreadSeqsToLua() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 3600L);
+
+        store.advanceUserMaxSeq("u1", "s:u1:u2", 12L, 10L, List.of(10L, 12L));
+
+        verify(redisTemplate).execute(any(), eq(List.of(
+                        RedisKeys.userMaxSeq("u1", "s:u1:u2"), RedisKeys.userUnread("u1", "s:u1:u2"))),
+                eq("12"), eq("3600"), eq("10"), eq("10"), eq("12"));
+    }
+
+    @Test
+    void advanceReadStateWithExactUnreadAndWarmInvalidateShouldUseAtomicLuaAndDelete() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        List<String> keys = List.of(
+                RedisKeys.userReadSeq("u1", "g:crew"),
+                RedisKeys.userMaxSeq("u1", "g:crew"),
+                RedisKeys.userUnread("u1", "g:crew"));
+        when(redisTemplate.execute(any(), eq(keys), eq("6"), eq("2"), eq("10"), eq("3600"), eq("2")))
+                .thenReturn(List.of(6L, 2L, 1L));
+
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 3600L);
+        ConversationStateStore.ReadState result = store.advanceReadState("u1", "g:crew", 6L, 2L, 10L, 2);
+        store.warmUnreadState("u1", "g:crew", 10L, 6L, 2);
+        store.invalidateUnread("u1", "g:crew");
+
+        assertEquals(6L, result.readSeq());
+        assertEquals(2, result.unread());
+        assertTrue(result.changed());
+        verify(redisTemplate).execute(any(), eq(keys), eq("6"), eq("10"), eq("2"), eq("3600"));
+        verify(redisTemplate).delete(RedisKeys.userUnread("u1", "g:crew"));
+    }
 }
+
