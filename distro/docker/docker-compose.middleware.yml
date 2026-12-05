@@ -1,16 +1,12 @@
 version: '3'
 services:
-  nacos:
-    image: nacos/nacos-server:v2.0.4-slim
-    container_name: cheeseim-nacos
-    env_file:
-      - ./env/nacos.env
+  consul:
+    image: hashicorp/consul:2.1.1
+    container_name: cheeseim-consul
+    command: agent -dev -client=0.0.0.0 -ui
     ports:
-      - "8848:8848"
-      - "9848:9848"
-      - "9849:9849"
-    volumes:
-      - "./conf/nacos.properties:/home/nacos/conf/application.properties"
+      - "8500:8500"
+      - "8600:8600/udp"
   kafka:
     image: bitnami/kafka:2.8 
     container_name: cheeseim-kafka 

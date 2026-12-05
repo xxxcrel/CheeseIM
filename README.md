@@ -249,8 +249,8 @@ CheeseIM/
 | 模式 | 队列与调用 | 适用场景 |
 | --- | --- | --- |
 | `all-in-one` | Chronicle Queue + Dubbo injvm + 单机 Redis/Mongo | 本地快速开发与双端功能联调 |
-| `standalone` | 可选 Chronicle/Kafka + Nacos + Dubbo | 按模块拆分调试与服务边界验证 |
-| `cluster` | Kafka + Nacos + Dubbo + Redis Cluster/Sentinel + Mongo 副本/分片 | 多副本集群部署、容量压测与故障演练 |
+| `standalone` | 可选 Chronicle/Kafka + Consul + Dubbo | 按模块拆分调试与服务边界验证 |
+| `cluster` | Kafka + Consul + Dubbo + Redis Cluster/Sentinel + Mongo 副本/分片 | 多副本集群部署、容量压测与故障演练 |
 
 ---
 

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM eclipse-temurin:17-jdk-jammy AS builder
+FROM eclipse-temurin:25-jdk AS builder
 
 ARG MODULE
 WORKDIR /workspace
@@ -20,7 +20,7 @@ RUN case "${MODULE}" in \
     && java -Djarmode=layertools -jar /workspace/app.jar \
         extract --destination /workspace/layers
 
-FROM eclipse-temurin:17-jre-jammy
+FROM eclipse-temurin:25-jre
 
 ARG MODULE
 ARG VERSION=dev
@@ -43,6 +43,6 @@ COPY --from=builder --chown=cheeseim:cheeseim /workspace/layers/application/ ./
 USER 10001:10001
 
 ENV SPRING_PROFILES_ACTIVE=cluster \
-    JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0 -XX:+ExitOnOutOfMemoryError"
+    JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0 -XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow"
 
 ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]

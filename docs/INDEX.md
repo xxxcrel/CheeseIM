@@ -63,7 +63,7 @@
 | `docs/DEPLOYMENT.md` | all-in-one / standalone / cluster 部署矩阵与端口说明 |
 | `docs/observability.md` | Micrometer `cheeseim_*` 指标目录与 Grafana 面板说明 |
 | `docs/dlt-runbook.md` | Kafka DLT 摘要查询、受控 redrive 与审计处置手册 |
-| `docs/disaster-recovery.md` | Mongo / Redis / Kafka / Nacos 分级灾备与恢复边界 |
+| `docs/disaster-recovery.md` | Mongo / Redis / Kafka / Consul 分级灾备与恢复边界 |
 | `distro/helm/cheeseim/README.md` | 七服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
 | `distro/mongo/README.md` | Mongo 分片 migration（`enable-im-sharding.js`）执行与回滚约束 |
 | `server/perf/README.md` | k6 长连接容量压测与多节点 chaos 验证手册 |

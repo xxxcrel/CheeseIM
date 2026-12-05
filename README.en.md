@@ -249,8 +249,8 @@ CheeseIM/
 | Mode | Queue & RPC | Intended Use |
 | --- | --- | --- |
 | `all-in-one` | Chronicle Queue + Dubbo injvm + local Redis/Mongo | Fast local development and two-client E2E debugging |
-| `standalone` | Configurable queue + Nacos + Dubbo | Running split services locally to verify service boundaries |
-| `cluster` | Kafka + Nacos + Dubbo + Redis Cluster/Sentinel + Mongo replica/sharded | Multi-replica deployment, capacity testing, and failover drills |
+| `standalone` | Configurable queue + Consul + Dubbo | Running split services locally to verify service boundaries |
+| `cluster` | Kafka + Consul + Dubbo + Redis Cluster/Sentinel + Mongo replica/sharded | Multi-replica deployment, capacity testing, and failover drills |
 
 ---
 

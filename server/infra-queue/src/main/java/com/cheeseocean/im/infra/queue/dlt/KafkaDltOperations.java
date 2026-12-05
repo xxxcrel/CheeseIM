@@ -19,7 +19,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
-import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.KafkaHeaders;
 
@@ -232,7 +232,7 @@ public class KafkaDltOperations implements DltOperations {
 
     private KafkaConsumer<String, byte[]> newConsumer() {
         Map<String, Object> properties =
-                new java.util.HashMap<>(kafkaProperties.buildConsumerProperties(null));
+                new java.util.HashMap<>(kafkaProperties.buildConsumerProperties());
         properties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
         // DLT 同样由事务 producer 发布，运维查询及 redrive 不能看到已 abort 的记录。
         properties.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed");

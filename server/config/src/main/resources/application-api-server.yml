@@ -14,12 +14,12 @@ dubbo:
   application:
     name: cheese-im-api-server
   registry:
-    address: nacos://${nacos.server-addr:localhost:8848}
+    address: consul://${consul.server-addr:localhost:8500}
     register: false
     subscribe: true
   config-center:
-    address: nacos://${nacos.server-addr:localhost:8848}
+    address: consul://${consul.server-addr:localhost:8500}
   metadata-report:
-    address: nacos://${nacos.server-addr:localhost:8848}
+    address: consul://${consul.server-addr:localhost:8500}
   consumer:
     injvm: false

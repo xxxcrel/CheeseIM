@@ -81,21 +81,18 @@ spring:
 
 dubbo:
   registry:
-    address: nacos://${NACOS_SERVER_ADDR}
+    address: consul://${CONSUL_SERVER_ADDR}
     register: true
     subscribe: true
     parameters:
-      namespace: ${NACOS_NAMESPACE}
-      group: ${NACOS_GROUP:DEFAULT_GROUP}
+      group: ${CONSUL_GROUP:cheeseim}
   config-center:
-    address: nacos://${NACOS_SERVER_ADDR}
-    namespace: ${NACOS_NAMESPACE}
-    group: ${NACOS_GROUP:DEFAULT_GROUP}
+    address: consul://${CONSUL_SERVER_ADDR}
+    group: ${CONSUL_GROUP:cheeseim}
   metadata-report:
-    address: nacos://${NACOS_SERVER_ADDR}
+    address: consul://${CONSUL_SERVER_ADDR}
     parameters:
-      namespace: ${NACOS_NAMESPACE}
-      group: ${NACOS_GROUP:DEFAULT_GROUP}
+      group: ${CONSUL_GROUP:cheeseim}
   protocol:
     name: dubbo
     injvm: false

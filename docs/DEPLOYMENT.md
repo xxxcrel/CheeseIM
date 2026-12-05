@@ -9,8 +9,8 @@
 | 模式 | 启动入口 | 队列与 Dubbo | 必需中间件 | 适用场景 |
 | --- | --- | --- | --- | --- |
 | `all-in-one` | `./gradlew :bootstrap-all:bootRun` | Chronicle + injvm | Redis；Mongo 用于消息历史与 authcenter | 本地联调 |
-| `standalone` | 各模块的 `main` 方法 | 本地默认值 + Nacos/Dubbo 远程 | Mongo、Redis、Nacos；Kafka 按队列配置 | 拆分模块本地联调 |
-| `cluster` | 独立模块加 `cluster` profile | Kafka + Dubbo 远程 | Mongo 副本集、Redis Sentinel/Cluster、Kafka、Nacos | 集群部署 |
+| `standalone` | 各模块的 `main` 方法 | 本地默认值 + Consul/Dubbo 远程 | Mongo、Redis、Consul；Kafka 按队列配置 | 拆分模块本地联调 |
+| `cluster` | 独立模块加 `cluster` profile | Kafka + Dubbo 远程 | Mongo 副本集、Redis Sentinel/Cluster、Kafka、Consul | 集群部署 |
 
 `application-all.yml` 显式设置 `all-in-one`；`application-cluster.yml` 显式设置 `cluster`。不要新增 `app.runtime.*`、`app.modules.*` 或按配置导入顺序推断运行模式。
 
@@ -43,7 +43,7 @@ cluster profile 不提供任何中间件的 `localhost` 默认值，部署时必
 | `KAFKA_BOOTSTRAP_SERVERS` | Kafka broker 列表 |
 | `KAFKA_TRANSACTION_ID_PREFIX` | 可选；Kafka 事务 producer 前缀，显式配置时必须包含 pod/节点唯一部分 |
 | `KAFKA_TOPICS_AUTO_CREATE_ENABLED` | 生产保持 false；topic 由 migration 预创建，应用启动仍强校验契约 |
-| `NACOS_SERVER_ADDR`、`NACOS_NAMESPACE` | 服务注册、配置与元数据中心 |
+| `CONSUL_SERVER_ADDR`（可选 `CONSUL_GROUP`） | 服务注册、配置与元数据中心 |
 | `REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` | Redis 高可用拓扑 |
 | `REDIS_PASSWORD` | Redis 认证（如启用） |
 | `CHEESEIM_AUTH_JWT_SECRET` | authcenter JWT 签名密钥 |
@@ -72,7 +72,7 @@ replica reassignment 或 `kafka-configs` migration，不能由业务 Pod 自动�
 
 ## 4. 中间件 compose 边界
 
-`distro/docker/docker-compose.middleware.yml` 只启动 Nacos、Kafka、Zookeeper 与 Kafka Console，用于本地拆分模块联调；它**不**包含 MongoDB 与 Redis。Mongo 和 Redis 必须由开发者或目标部署环境单独提供，不能把该 compose 误当成完整生产编排。
+`distro/docker/docker-compose.middleware.yml` 只启动 Consul、Kafka、Zookeeper 与 Kafka Console，用于本地拆分模块联调；它**不**包含 MongoDB 与 Redis。Mongo 和 Redis 必须由开发者或目标部署环境单独提供，不能把该 compose 误当成完整生产编排。
 
 该 compose 中 Kafka 为容器网络与宿主机分别暴露监听器：Console 使用 `kafka:9092`，宿主机启动的模块应使用 `localhost:9094`。生产环境必须以实际 broker 地址设置 `KAFKA_BOOTSTRAP_SERVERS`，不要沿用本地端口。
 
@@ -129,7 +129,7 @@ api-server 默认按 socket peer 做 120 请求/60 秒的应用层限流。只�
 ## 7. Kubernetes / Helm
 
 [`distro/helm/cheeseim`](../distro/helm/cheeseim/README.md) 提供七服务 Chart。它只部署应用，
-不在同一 Chart 搭建 Mongo、Redis、Kafka 或 Nacos，也不创建任何 Secret。
+不在同一 Chart 搭建 Mongo、Redis、Kafka 或 Consul，也不创建任何 Secret。
 
 关键约束：
 
@@ -140,7 +140,7 @@ api-server 默认按 socket peer 做 120 请求/60 秒的应用层限流。只�
 - image 必须在生产 values 中改为不可变 digest；
 - 每个服务引用独立 Secret，authcenter JWT/assertion secret 禁止进入其它 Pod；
 - NetworkPolicy 默认只允许同 namespace Dubbo、ingress namespace 的外部入口和 monitoring namespace 的管理端口；
-- egress 暂不限制，待列全 DNS/Nacos/Kafka/Mongo/Redis/厂商推送地址后再收紧。
+- egress 暂不限制，待列全 DNS/Consul/Kafka/Mongo/Redis/厂商推送地址后再收紧。
 
 正式安装前必须执行 `helm lint`、`helm template` 和 `kubectl apply --dry-run=server`。当前仓库环境
 没有 Helm/kubectl，因此 Chart 只完成 values/YAML/模板人工审计，不能据此宣称集群验收通过。
