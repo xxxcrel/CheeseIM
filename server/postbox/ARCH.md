@@ -17,15 +17,16 @@
 
 1. 归一化消息选项，以 `(senderId, conversationId, clientMsgId)` claim 发送 inbox；
 2. 已确认请求直接返回首次 `serverMsgId/acceptedAt`；并发请求返回处理中；载荷变化返回冲突；
-3. 首次执行调用一次权限聚合 Dubbo：单聊返回黑名单/receiveOpt，群聊返回群状态/成员/禁言/groupType；
-4. 复用 inbox 固定的 `serverMsgId/createTime` 发布 ingress event；
-5. 取得 broker ACK 后将 inbox 标记为 `ACCEPTED`，明确发布失败则释放短租约。
+3. 若发送 inbox 过期后重新 `ACQUIRED`，先查询持久 `message_id_mapping`（`(conversationId, senderId, clientMsgId)`）及对应 `message_block` 槽位：命中且载荷一致直接回填 inbox 并返回原 `serverMsgId/sendTime`，载荷不一致返回 `IDEMPOTENCY_CONFLICT`；
+4. 首次执行调用一次权限聚合 Dubbo：单聊返回黑名单/receiveOpt，群聊返回群状态/成员/禁言/groupType；
+5. 复用 inbox 固定的 `serverMsgId/createTime` 发布 ingress event；
+6. 取得 broker ACK 后将 inbox 标记为 `ACCEPTED`，明确发布失败则释放短租约。
 
 拒绝响应使用稳定 `ErrorCode` 区分参数非法、幂等冲突、处理中、群不存在、群不可用、非成员和禁言；postoffice 不再统一压成 `1004`。
 
 ~~三次同步 Dubbo 是发送 RTT 瓶颈。~~ **已修复 2026-07-09**：发送热路径不再分别调用 `FriendRelationService` / `UserInfoService` / `ConversationService`，统一由 business 聚合。
 
-发送 inbox 已于 2026-07-19 接入。它保证客户端重试和并发请求使用稳定消息身份，但 broker ACK 后、inbox 确认前仍可能重发同一 `serverMsgId`；postmaster 必须继续按稳定 ID 建立 ingress inbox，才能关闭端到端重复分配 seq 的窗口。
+发送 inbox 已于 2026-07-19 接入，并配合 Mongo `message_id_mapping` 兜底覆盖超过 inbox TTL 的延迟重放。broker ACK 后、inbox 确认前仍可能重发同一 `serverMsgId`；postmaster 按稳定 ID 维护 ingress inbox 并在过期后从 Mongo 恢复已落盘 `seq`，关闭端到端重复分配 seq 的窗口。
 
 ## 3. Ingress 事件分区
 
@@ -36,9 +37,8 @@
 ## 4. 历史查询链路
 
 - `getConversationMessages`：已改为先查 latest `blockNo`，再按 `conversationId + blockNo range` 窗口读取并按 seq 倒序裁剪 limit；`limit` 最大 200，最近页最多扫描 16 个窗口，避免长会话全扫和恶意大分页。
-- `pullMessagesBySeqRange`：用于 gap repair；按请求 limit 计算最大 block 窗口并下推 Mongo，Java 层再按
-  精确 seq 截断；稀疏空洞下 continuation/Completed 的完整性仍需按R12验收。
-  此方法是内部无主体查询port，调用方必须独立授权；business sync/pull通过实时授权后的视图限定会话集合。
+- `pullMessagesPageBySeqRange` / `pullMessagesBySeqRange`：用于 gap repair；单次 `limit` 硬上限 200，单次 Mongo 块扫描硬上限 16 块并通过多探测 1 块返回真实 `SeqRangePage`（`coveredEndSeq`/`nextBeginSeq`/`completed`/`scannedBlocks`），稀疏空洞空页仍单调推进游标而不提前置 `completed=true`。此方法是内部无主体查询 port，调用方必须独立授权；business sync/pull 通过实时授权后的视图限定会话集合。
+- `countUnreadMessages`：委托 `MessageHistoryRepository.countUnreadMessages` 计算 `(afterSeq, upToSeq]` 内对读者的精确未读收件数，用于热缓存冷启动与部分已读精确重算。
 - 历史页与 seq-range gap repair 会按本批 serverMsgId 一次查询 `message_mutation`，将 `REVOKED` overlay 合并为 tombstone；原 `message_block` 不物理改写。
 - postbox 只依赖 `MessageHistoryRepository` 与 `history.model`；Mongo `*Doc` 和 BSON Binary 在 adapter
   边界完成转换，不进入查询服务。Mongo 实现已物理归属 `storage-history`，由自动配置装配。
