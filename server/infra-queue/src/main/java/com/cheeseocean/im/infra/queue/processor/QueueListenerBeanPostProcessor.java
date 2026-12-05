@@ -85,11 +85,12 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private void registerBatchListener(Object bean,
-                                       Method method,
-                                       QueueListener listener,
-                                       QueueProperties.ListenerSettings settings,
-                                       QueueAdapter queueAdapter) {
+    private void registerBatchListener(
+            Object bean,
+            Method method,
+            QueueListener listener,
+            QueueProperties.ListenerSettings settings,
+            QueueAdapter queueAdapter) {
         Type paramType = method.getGenericParameterTypes()[0];
         if (!(paramType instanceof ParameterizedType pt) || !List.class.isAssignableFrom((Class<?>) pt.getRawType())) {
             throw new IllegalStateException(

@@ -91,9 +91,10 @@ class QueueListenerBeanPostProcessorTest {
         }
 
         @Override
-        public <T> Subscription subscribeBatch(String topic, String group, int concurrency, int batchSize,
-                                               long batchIntervalMs, Class<T> payloadType,
-                                               QueueMessageHandler<List<com.cheeseocean.im.common.core.queue.KeyedMessage<T>>> handler) {
+        public <T> Subscription subscribeBatch(
+                String topic, String group, int concurrency, int batchSize,
+                long batchIntervalMs, Class<T> payloadType,
+                QueueMessageHandler<List<com.cheeseocean.im.common.core.queue.KeyedMessage<T>>> handler) {
             subscriptions.add(new SubscriptionRequest(topic, group, concurrency, payloadType, handler));
             return () -> subscriptions.removeIf(subscription -> subscription.handler() == handler);
         }

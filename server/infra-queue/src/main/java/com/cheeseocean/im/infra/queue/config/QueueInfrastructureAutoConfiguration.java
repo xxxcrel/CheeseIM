@@ -39,10 +39,11 @@ public class QueueInfrastructureAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(QueueAdapter.class)
     @ConditionalOnProperty(prefix = "cheeseim.queue", name = "type", havingValue = "kafka")
-    public QueueAdapter kafkaQueueAdapter(KafkaTemplate<String, byte[]> byteKafkaTemplate,
-                                          ObjectMapper objectMapper,
-                                          KafkaProperties kafkaProperties,
-                                          QueueProperties queueProperties) {
+    public QueueAdapter kafkaQueueAdapter(
+            KafkaTemplate<String, byte[]> byteKafkaTemplate,
+            ObjectMapper objectMapper,
+            KafkaProperties kafkaProperties,
+            QueueProperties queueProperties) {
         return new KafkaQueueAdapter(byteKafkaTemplate, objectMapper, kafkaProperties, queueProperties);
     }
 

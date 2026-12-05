@@ -31,9 +31,9 @@ import java.util.concurrent.TimeUnit;
 public class ChronicleQueueAdapter implements QueueAdapter {
     private static final Logger logger = LoggerFactory.getLogger(ChronicleQueueAdapter.class);
 
-    private final ObjectMapper                              objectMapper;
-    private final QueueProperties                           queueProperties;
-    private final Map<String, ChronicleQueue>               queues    = new ConcurrentHashMap<>();
+    private final ObjectMapper objectMapper;
+    private final QueueProperties queueProperties;
+    private final Map<String, ChronicleQueue> queues = new ConcurrentHashMap<>();
     private final Map<String, ThreadLocal<ExcerptAppender>> appenders = new ConcurrentHashMap<>();
 
     public ChronicleQueueAdapter(ObjectMapper objectMapper) {
@@ -112,9 +112,10 @@ public class ChronicleQueueAdapter implements QueueAdapter {
     }
 
     @Override
-    public <T> Subscription subscribeBatch(String topic, String group, int concurrency, int batchSize,
-                                           long batchIntervalMs, Class<T> payloadType,
-                                           QueueMessageHandler<List<KeyedMessage<T>>> handler) {
+    public <T> Subscription subscribeBatch(
+            String topic, String group, int concurrency, int batchSize,
+            long batchIntervalMs, Class<T> payloadType,
+            QueueMessageHandler<List<KeyedMessage<T>>> handler) {
         ChronicleQueue queue = queue(topic);
         AtomicBoolean running = new AtomicBoolean(true);
         ExcerptTailer tailer = queue.createTailer(group);
@@ -161,10 +162,11 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         return () -> stopPoller(poller, running, topic, group);
     }
 
-    private void stopPoller(ExecutorService poller,
-                            AtomicBoolean running,
-                            String topic,
-                            String group) {
+    private void stopPoller(
+            ExecutorService poller,
+            AtomicBoolean running,
+            String topic,
+            String group) {
         if (!running.compareAndSet(true, false)) {
             return;
         }
@@ -180,11 +182,12 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         }
     }
 
-    private <T> void pollLoop(String topic,
-                              ExcerptTailer tailer,
-                              Class<T> payloadType,
-                              QueueMessageHandler<T> handler,
-                              AtomicBoolean running) {
+    private <T> void pollLoop(
+            String topic,
+            ExcerptTailer tailer,
+            Class<T> payloadType,
+            QueueMessageHandler<T> handler,
+            AtomicBoolean running) {
         while (running.get()) {
             boolean consumed = false;
             long index = tailer.index();
