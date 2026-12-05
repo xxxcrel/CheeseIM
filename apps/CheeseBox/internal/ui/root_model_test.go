@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/cheeseim/cheesebox/internal/domain"
 	"github.com/cheeseim/cheesebox/internal/store"
 	"github.com/cheeseim/cheesebox/internal/sync"
+	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
@@ -541,9 +543,10 @@ func TestRootModelRealtimeAppliesSyncerMergedMessages(t *testing.T) {
 	memory.SetMessages("s:user-1:user-2", []sdktypes.Message{
 		{Sequence: 1, SenderID: "user-1", ReceiverID: "user-2", ChatType: 1, Content: []byte("one")},
 	})
+	model.syncMem = memory
 	model.syncer = sync.NewSyncer(memory, sync.NewSDKPuller(client), client.GetServerMaxSeq, client.UpdateSyncedMaxSeq)
 
-	updated, _ := model.Update(realtimeEventMsg{event: sdktypes.Event{
+	updated, cmd := model.Update(realtimeEventMsg{event: sdktypes.Event{
 		Kind:           sdktypes.EventKindRealtime,
 		ConversationID: "s:user-1:user-2",
 		Message: &sdktypes.Message{
@@ -555,6 +558,39 @@ func TestRootModelRealtimeAppliesSyncerMergedMessages(t *testing.T) {
 			Content:     []byte("three"),
 		},
 	}})
+	model = updated.(RootModel)
+
+	// Update() 不得在 UI 主循环内同步触发网络补洞。
+	if client.pullCalls != 0 {
+		t.Fatalf("pullCalls during Update() = %d, want 0 (non-blocking UI)", client.pullCalls)
+	}
+	if cmd == nil {
+		t.Fatal("expected async repair cmd for seq gap [2,2]")
+	}
+	var repairMsg tea.Msg
+	switch result := cmd().(type) {
+	case gapRepairedMsg:
+		repairMsg = result
+	case tea.BatchMsg:
+		for _, sub := range result {
+			if sub == nil {
+				continue
+			}
+			if subMsg := sub(); subMsg != nil {
+				if _, ok := subMsg.(gapRepairedMsg); ok {
+					repairMsg = subMsg
+					break
+				}
+			}
+		}
+	}
+	if repairMsg == nil {
+		t.Fatal("expected gapRepairedMsg from async cmd")
+	}
+	if client.pullCalls != 1 {
+		t.Fatalf("pullCalls after async cmd = %d, want 1", client.pullCalls)
+	}
+	updated, _ = model.Update(repairMsg)
 	model = updated.(RootModel)
 
 	items := model.appStore.MessagesByConv["s:user-1:user-2"]
@@ -628,6 +664,8 @@ type fakeIMClient struct {
 	friendActionUserID     string
 	events                 chan sdktypes.Event
 	pulled                 []sdktypes.PulledConversationMessages
+	pullCalls              int
+	maxSeqSnapshots        []sdktypes.ReadSnapshot
 	serverMaxSeqs          map[string]int64
 	syncedMaxSeqs          map[string]int64
 	conversationCursor     sdktypes.ConversationSyncCursor
@@ -653,7 +691,20 @@ func (f *fakeIMClient) OpenConversation(context.Context, string, int) ([]sdktype
 }
 
 func (f *fakeIMClient) PullMessages(context.Context, []sdktypes.SeqRange, int64) ([]sdktypes.PulledConversationMessages, error) {
+	f.pullCalls++
 	return f.pulled, nil
+}
+
+func (f *fakeIMClient) GetConversationMaxSeqs(context.Context) ([]sdktypes.ReadSnapshot, error) {
+	for _, snap := range f.maxSeqSnapshots {
+		if f.serverMaxSeqs == nil {
+			f.serverMaxSeqs = make(map[string]int64)
+		}
+		if snap.MaxSeq > f.serverMaxSeqs[snap.ConversationID] {
+			f.serverMaxSeqs[snap.ConversationID] = snap.MaxSeq
+		}
+	}
+	return f.maxSeqSnapshots, nil
 }
 
 func (f *fakeIMClient) SendText(_ string, conversationID, text string) (sdktypes.Message, error) {
@@ -927,5 +978,157 @@ func TestRootModelLoginInputReceivesTypedCharacters(t *testing.T) {
 	}
 	if model.login.inputs[0].Value() != "lt" {
 		t.Fatalf("input = %q, want \"lt\"", model.login.inputs[0].Value())
+	}
+}
+
+type failingControlPersister struct {
+	*fakePersister
+	err error
+}
+
+func (f *failingControlPersister) SetControlEventCursor(int64) error {
+	return f.err
+}
+
+func TestRootModelControlSyncPersistFailureDoesNotCommitCursorOrSnapshots(t *testing.T) {
+	persister := &failingControlPersister{fakePersister: &fakePersister{}, err: errors.New("io error")}
+	client := &fakeIMClient{currentUserID: "user-1"}
+	model := NewRootModel(config.RuntimeConfig{}, client)
+	model.appStore.UsePersister(persister)
+	model.appStore.SetCurrentUserID("user-1")
+	model.appStore.SetConnectionStatus(domain.ConnectionStatusSyncing)
+
+	updated, _ := model.Update(controlEventSyncSuccessMsg{
+		result: sdktypes.ControlEventSyncResult{
+			NextCursor: 15,
+			Events: []sdktypes.ControlEvent{
+				{
+					Type: sdktypes.ControlEventReadAdvanced,
+					Read: &sdktypes.ReadUpdate{ConversationID: "s:user-1:user-2", ReaderID: "user-2", ReadSeq: 7},
+				},
+				{
+					Type:     sdktypes.ControlEventDeliveryAdvanced,
+					Delivery: &sdktypes.DeliveryUpdate{ConversationID: "s:user-1:user-2", RecipientID: "user-2", DeliveredSeq: 9},
+				},
+			},
+		},
+	})
+	model = updated.(RootModel)
+	if model.appStore.ControlEventCursor != 0 {
+		t.Fatalf("ControlEventCursor = %d, want 0", model.appStore.ControlEventCursor)
+	}
+	if len(model.appStore.ReadSeqByConv) != 0 || len(model.appStore.DeliveredSeqByConv) != 0 {
+		t.Fatalf("snapshots mutated on failure: read=%#v deliv=%#v", model.appStore.ReadSeqByConv, model.appStore.DeliveredSeqByConv)
+	}
+	if model.appStore.ConnectionStatus != domain.ConnectionStatusDisconnected {
+		t.Fatalf("status = %q, want disconnected", model.appStore.ConnectionStatus)
+	}
+}
+
+func TestRootModelLoginSuccessImportsPersistedHistoryAndCoverage(t *testing.T) {
+	dir := t.TempDir()
+	pre, err := store.NewPersistedStore(dir)
+	if err != nil {
+		t.Fatalf("NewPersistedStore() error = %v", err)
+	}
+	pre.SetMessages("s:user-1:user-2", []store.MessageRecord{
+		{ID: "srv-1", ConversationID: "s:user-1:user-2", Sequence: 1, ServerMsgID: "srv-1", SenderID: "user-2", Content: "cached-1"},
+		{ID: "srv-2", ConversationID: "s:user-1:user-2", Sequence: 2, ServerMsgID: "srv-2", SenderID: "user-2", Content: "cached-2"},
+	})
+	if err := pre.SaveCoveredRanges("s:user-1:user-2", []imsync.SeqInterval{{Start: 1, End: 2}}); err != nil {
+		t.Fatalf("SaveCoveredRanges() error = %v", err)
+	}
+
+	reloaded, err := store.NewPersistedStore(dir)
+	if err != nil {
+		t.Fatalf("reload error = %v", err)
+	}
+	withPersistedStoreFactory(t, func(string) store.Persister { return reloaded })
+
+	client := &fakeIMClient{
+		currentUserID: "user-1",
+		events:        make(chan sdktypes.Event, 1),
+	}
+	model := NewRootModel(config.RuntimeConfig{}, client)
+	updated, _ := model.Update(loginSuccessMsg{data: sdktypes.BootstrapData{}})
+	model = updated.(RootModel)
+
+	if len(model.appStore.MessagesByConv["s:user-1:user-2"]) != 2 {
+		t.Fatalf("AppStore imported messages = %#v, want 2", model.appStore.MessagesByConv["s:user-1:user-2"])
+	}
+	if len(model.syncMem.GetMessages("s:user-1:user-2")) != 2 {
+		t.Fatalf("syncMem imported messages = %#v, want 2", model.syncMem.GetMessages("s:user-1:user-2"))
+	}
+	gotCovered, _ := model.syncMem.GetCoveredRanges("s:user-1:user-2")
+	wantCovered := []imsync.SeqInterval{{Start: 1, End: 2}}
+	if !reflect.DeepEqual(gotCovered, wantCovered) {
+		t.Fatalf("syncMem covered = %#v, want %#v", gotCovered, wantCovered)
+	}
+	if got := client.GetSyncedMaxSeq("s:user-1:user-2"); got != 2 {
+		t.Fatalf("client syncedMaxSeq = %d, want 2", got)
+	}
+}
+
+func TestRootModelOverflowSchedulesResyncWhileConnected(t *testing.T) {
+	const convID = "s:user-1:user-2"
+	client := &fakeIMClient{
+		currentUserID: "user-1",
+		events:        make(chan sdktypes.Event, 1),
+		maxSeqSnapshots: []sdktypes.ReadSnapshot{
+			{ConversationID: convID, MaxSeq: 2},
+		},
+		pulled: []sdktypes.PulledConversationMessages{
+			{
+				ConversationID: convID,
+				Messages: []sdktypes.Message{
+					{Sequence: 1, ServerMsgID: "srv-1", SenderID: "user-2", Content: []byte("m1")},
+					{Sequence: 2, ServerMsgID: "srv-2", SenderID: "user-2", Content: []byte("m2-tail")},
+				},
+			},
+		},
+		controlEventPages: map[int64]sdktypes.ControlEventSyncResult{
+			0: {
+				NextCursor: 8,
+				Events: []sdktypes.ControlEvent{
+					{
+						Type:   sdktypes.ControlEventMessageRevoked,
+						Revoke: &sdktypes.RevokeUpdate{ConversationID: convID, ServerMsgID: "srv-1", MutationVersion: 1},
+					},
+				},
+			},
+		},
+	}
+	model := NewRootModel(config.RuntimeConfig{}, client)
+	model.appStore.SetCurrentUserID("user-1")
+	model.appStore.UpsertConversation(domain.ConversationSummary{ConversationID: convID})
+	model.appStore.SetActiveConversation(convID)
+	model.appStore.SetConnectionStatus(domain.ConnectionStatusConnected)
+
+	updated, cmd := model.Update(realtimeEventMsg{event: sdktypes.Event{
+		Kind:         sdktypes.EventKindOverflow,
+		DroppedCount: 12,
+	}})
+	model = updated.(RootModel)
+	if cmd == nil {
+		t.Fatal("expected resync batch cmd on overflow")
+	}
+	// 执行除 waitRealtimeEventCmd 外的异步同步命令并回灌 Update()。
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("expected tea.BatchMsg, got %T", cmd())
+	}
+	for i := 1; i < len(batch); i++ {
+		if batch[i] == nil {
+			continue
+		}
+		updated, _ = model.Update(batch[i]())
+		model = updated.(RootModel)
+	}
+	if model.appStore.ControlEventCursor != 8 {
+		t.Fatalf("ControlEventCursor = %d, want 8", model.appStore.ControlEventCursor)
+	}
+	items := model.appStore.MessagesByConv[convID]
+	if len(items) != 2 || !items[0].Revoked || items[1].Content != "m2-tail" {
+		t.Fatalf("overflow resynced items = %#v", items)
 	}
 }

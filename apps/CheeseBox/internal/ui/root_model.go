@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	sdkclient "github.com/cheeseim/cheeseim-go-sdk/client"
+	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 
 	"github.com/cheeseim/cheesebox/internal/config"
@@ -38,6 +39,22 @@ type sessionSyncErrorMsg struct {
 type historyLoadedMsg struct {
 	conversationID string
 	items          []sdktypes.Message
+}
+
+type gapRepairedMsg struct {
+	conversationID string
+	items          []sdktypes.Message
+	err            error
+}
+
+type overflowResyncMsg struct {
+	conversationID string
+	items          []sdktypes.Message
+	err            error
+}
+
+type maxSeqRefresher interface {
+	GetConversationMaxSeqs(ctx context.Context) ([]sdktypes.ReadSnapshot, error)
 }
 
 type sendMessageSuccessMsg struct {
@@ -117,6 +134,7 @@ type RootModel struct {
 	login               LoginModel
 	app                 AppModel
 	client              IMClient
+	syncMem             *sync.MemoryStore
 	syncer              *sync.Syncer
 	appStore            *store.AppStore
 	theme               ThemeName
@@ -135,12 +153,14 @@ type RootModel struct {
 
 func NewRootModel(cfg config.RuntimeConfig, client IMClient) RootModel {
 	appStore := store.New()
+	syncMem := sync.NewMemoryStore()
 	root := RootModel{
 		cfg:      cfg,
 		login:    NewLoginModel(),
 		appStore: appStore,
 		app:      NewAppModel(appStore, cfg),
 		client:   client,
+		syncMem:  syncMem,
 		theme:    defaultTheme().Name,
 		locale:   defaultLocale(),
 		expanded: false,
@@ -155,7 +175,7 @@ func NewRootModel(cfg config.RuntimeConfig, client IMClient) RootModel {
 	root.debugLog.SetEnabled(false)
 	root.app.SetDebugLog(root.debugLog)
 	root.syncer = sync.NewSyncer(
-		sync.NewMemoryStore(),
+		syncMem,
 		sync.NewSDKPuller(client),
 		client.GetServerMaxSeq,
 		client.UpdateSyncedMaxSeq,
@@ -215,7 +235,8 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(commands...)
 	case conversationSyncSuccessMsg:
-		if msg.generation != m.syncGeneration || m.appStore.ConnectionStatus != domain.ConnectionStatusSyncing {
+		if msg.generation != m.syncGeneration ||
+			(m.appStore.ConnectionStatus != domain.ConnectionStatusSyncing && m.appStore.ConnectionStatus != domain.ConnectionStatusConnected) {
 			return m, nil
 		}
 		m.applyConversationSyncResult(msg.result)
@@ -223,11 +244,11 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.markSessionReady()
 		return m, nil
 	case controlEventSyncSuccessMsg:
-		if msg.generation != m.syncGeneration || m.appStore.ConnectionStatus != domain.ConnectionStatusSyncing {
+		if msg.generation != m.syncGeneration ||
+			(m.appStore.ConnectionStatus != domain.ConnectionStatusSyncing && m.appStore.ConnectionStatus != domain.ConnectionStatusConnected) {
 			return m, nil
 		}
-		m.applyControlEvents(msg.result.Events)
-		if err := m.appStore.SetControlEventCursor(msg.result.NextCursor); err != nil {
+		if err := m.applyControlEventsPage(msg.result.NextCursor, msg.result.Events); err != nil {
 			m.appStore.SetConnectionStatus(domain.ConnectionStatusDisconnected)
 			m.appStore.PushToast(domain.ToastKindError, "persist control event cursor: "+err.Error())
 			return m, nil
@@ -274,6 +295,33 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		summary.ConversationID = msg.conversationID
 		summary.UnreadCount = 0
 		m.appStore.UpsertConversation(summary)
+		return m, nil
+	case gapRepairedMsg:
+		if msg.err != nil {
+			m.debugLog.AppendError("[SYNC] " + msg.err.Error())
+			return m, nil
+		}
+		if len(msg.items) > 0 {
+			items := make([]domain.MessageItem, 0, len(msg.items))
+			for _, item := range msg.items {
+				items = append(items, toMessageItem(msg.conversationID, item, m.appStore.CurrentUserID))
+			}
+			m.appStore.SetMessages(msg.conversationID, items)
+			m.appStore.PushToast(domain.ToastKindInfo, T(m.locale, keyToastGapRepaired))
+		}
+		return m, nil
+	case overflowResyncMsg:
+		if msg.err != nil {
+			m.debugLog.AppendError("[SYNC] overflow resync: " + msg.err.Error())
+			return m, nil
+		}
+		if msg.conversationID != "" && len(msg.items) > 0 {
+			items := make([]domain.MessageItem, 0, len(msg.items))
+			for _, item := range msg.items {
+				items = append(items, toMessageItem(msg.conversationID, item, m.appStore.CurrentUserID))
+			}
+			m.appStore.SetMessages(msg.conversationID, items)
+		}
 		return m, nil
 	case sendMessageSuccessMsg:
 		m.debugLog.AppendSend(msg.conversationID, m.appStore.CurrentUserID, "", msg.item.Content)
@@ -421,8 +469,8 @@ func (m RootModel) openConversationCmd(conversationID string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		// 使用同步器拉取和合并消息；没有服务端 maxSeq 快照时降级到客户端历史接口。
-		if m.syncer != nil && m.client.GetServerMaxSeq(conversationID) > 0 {
+		// 使用同步器按覆盖区间补齐窗口内缺失消息；无服务端 maxSeq 且无本地历史时降级到客户端历史接口。
+		if m.syncer != nil && (m.client.GetServerMaxSeq(conversationID) > 0 || (m.syncMem != nil && len(m.syncMem.GetMessages(conversationID)) > 0)) {
 			messages, err := m.syncer.OpenConversation(ctx, conversationID, 50)
 			if err != nil {
 				return appErrorMsg{err: err}
@@ -690,30 +738,25 @@ func (m RootModel) handleRealtimeEvent(event sdktypes.Event) (tea.Model, tea.Cmd
 
 		item := toMessageItem(conversationID, *event.Message, m.appStore.CurrentUserID)
 		messagesApplied := false
+		var repairCmd tea.Cmd
 
-		// 使用同步器处理消息（合并、gap repair）
+		// 仅执行纯本地记录与覆盖区间标记，缺口补拉异步走 tea.Cmd，避免阻塞 BubbleTea Update 循环。
 		if m.syncer != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			result, err := m.syncer.HandleRealtime(ctx, *event.Message)
-			if err != nil {
-				m.debugLog.AppendError("[SYNC] " + err.Error())
-			} else {
-				if result.ConversationID != "" {
-					conversationID = result.ConversationID
-					item = toMessageItem(conversationID, *event.Message, m.appStore.CurrentUserID)
+			rec := m.syncer.RecordRealtime(conversationID, *event.Message)
+			if rec.ConversationID != "" {
+				conversationID = rec.ConversationID
+				item = toMessageItem(conversationID, *event.Message, m.appStore.CurrentUserID)
+			}
+			if len(rec.Messages) > 0 {
+				items := make([]domain.MessageItem, 0, len(rec.Messages))
+				for _, message := range rec.Messages {
+					items = append(items, toMessageItem(conversationID, message, m.appStore.CurrentUserID))
 				}
-				if len(result.Messages) > 0 {
-					items := make([]domain.MessageItem, 0, len(result.Messages))
-					for _, message := range result.Messages {
-						items = append(items, toMessageItem(conversationID, message, m.appStore.CurrentUserID))
-					}
-					m.appStore.SetMessages(conversationID, items)
-					messagesApplied = true
-				}
-				if result.Repaired {
-					m.appStore.PushToast(domain.ToastKindInfo, T(m.locale, keyToastGapRepaired))
-				}
+				m.appStore.SetMessages(conversationID, items)
+				messagesApplied = true
+			}
+			if rec.GapBegin > 0 && rec.GapBegin <= rec.GapEnd {
+				repairCmd = m.repairGapCmd(conversationID, rec.GapBegin, rec.GapEnd)
 			}
 		}
 
@@ -729,10 +772,17 @@ func (m RootModel) handleRealtimeEvent(event sdktypes.Event) (tea.Model, tea.Cmd
 			summary.UnreadCount++
 			m.appStore.UpsertConversation(summary)
 		}
-		if event.Message.Sequence > 0 {
-			return m, tea.Batch(next, m.ackDeliveredCmd(conversationID, event.Message.Sequence))
+		cmds := []tea.Cmd{next}
+		if repairCmd != nil {
+			cmds = append(cmds, repairCmd)
 		}
-		return m, next
+		if event.Message.Sequence > 0 {
+			cmds = append(cmds, m.ackDeliveredCmd(conversationID, event.Message.Sequence))
+		}
+		if len(cmds) == 1 {
+			return m, next
+		}
+		return m, tea.Batch(cmds...)
 	case sdktypes.EventKindAck:
 		if event.SendAck != nil {
 			m.appStore.UpdateSendAck(event.SendAck.ClientMsgID, event.SendAck.ServerMsgID)
@@ -740,7 +790,9 @@ func (m RootModel) handleRealtimeEvent(event sdktypes.Event) (tea.Model, tea.Cmd
 		return m, next
 	case sdktypes.EventKindDeliveryUpdated:
 		if event.Delivery != nil {
-			m.appStore.UpdateDeliveredThrough(event.Delivery.ConversationID, event.Delivery.DeliveredSeq)
+			if event.Delivery.RecipientID != m.appStore.CurrentUserID {
+				m.appStore.UpdateDeliveredThrough(event.Delivery.ConversationID, event.Delivery.DeliveredSeq)
+			}
 			if err := m.appStore.CompleteDeliveryAck(event.RequestID); err != nil {
 				m.debugLog.AppendError("[STORE] complete delivery ack: " + err.Error())
 			}
@@ -767,6 +819,14 @@ func (m RootModel) handleRealtimeEvent(event sdktypes.Event) (tea.Model, tea.Cmd
 		return m, next
 	case sdktypes.EventKindRosterUpdated:
 		return m, tea.Batch(next, m.refreshFriendStateCmd())
+	case sdktypes.EventKindOverflow:
+		m.debugLog.AppendError(fmt.Sprintf("[EVENT] overflow dropped=%d, scheduling resync", event.DroppedCount))
+		return m, tea.Batch(
+			next,
+			m.syncConversationsCmd(),
+			m.syncControlEventsCmd(m.appStore.ControlEventCursor),
+			m.overflowResyncCmd(m.appStore.ActiveConversation),
+		)
 	case sdktypes.EventKindForcedLogout:
 		reason := T(m.locale, keyToastForcedLogout)
 		if event.ForceLogout != nil && strings.TrimSpace(event.ForceLogout.Reason) != "" {
@@ -793,6 +853,46 @@ func (m RootModel) handleRealtimeEvent(event sdktypes.Event) (tea.Model, tea.Cmd
 	}
 }
 
+func (m RootModel) repairGapCmd(conversationID string, beginSeq, endSeq int64) tea.Cmd {
+	syncer := m.syncer
+	return func() tea.Msg {
+		if syncer == nil || conversationID == "" || beginSeq <= 0 || beginSeq > endSeq {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		msgs, _, err := syncer.RepairGap(ctx, conversationID, beginSeq, endSeq)
+		return gapRepairedMsg{
+			conversationID: conversationID,
+			items:          msgs,
+			err:            err,
+		}
+	}
+}
+
+func (m RootModel) overflowResyncCmd(activeConversation string) tea.Cmd {
+	client := m.client
+	syncer := m.syncer
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if refresher, ok := client.(maxSeqRefresher); ok {
+			if _, err := refresher.GetConversationMaxSeqs(ctx); err != nil {
+				return overflowResyncMsg{conversationID: activeConversation, err: err}
+			}
+		}
+		if activeConversation == "" || syncer == nil {
+			return overflowResyncMsg{conversationID: activeConversation}
+		}
+		msgs, err := syncer.OpenConversation(ctx, activeConversation, 50)
+		return overflowResyncMsg{
+			conversationID: activeConversation,
+			items:          msgs,
+			err:            err,
+		}
+	}
+}
+
 func (m *RootModel) resetSessionView() {
 	m.appStore.ResetSession()
 	m.login = NewLoginModel()
@@ -808,8 +908,9 @@ func (m *RootModel) resetSessionView() {
 	m.lastTypingSentAt = time.Time{}
 	m.conversationSynced = false
 	m.controlEventsSynced = false
+	m.syncMem = sync.NewMemoryStore()
 	m.syncer = sync.NewSyncer(
-		sync.NewMemoryStore(),
+		m.syncMem,
 		sync.NewSDKPuller(m.client),
 		m.client.GetServerMaxSeq,
 		m.client.UpdateSyncedMaxSeq,
@@ -893,6 +994,30 @@ func (m *RootModel) useUserPersister(userID string) {
 		return
 	}
 	m.appStore.UsePersister(persister)
+	m.syncMem = sync.NewMemoryStore()
+	if covp, ok := persister.(store.CoveragePersister); ok {
+		m.syncMem.SetCoveragePersistHook(covp.SaveCoveredRanges)
+	}
+	m.syncer = sync.NewSyncer(
+		m.syncMem,
+		sync.NewSDKPuller(m.client),
+		m.client.GetServerMaxSeq,
+		m.client.UpdateSyncedMaxSeq,
+	)
+	convIDs := make(map[string]struct{}, len(m.appStore.MessagesByConv)+len(m.appStore.CoveredRangesByConv))
+	for convID := range m.appStore.MessagesByConv {
+		convIDs[convID] = struct{}{}
+	}
+	for convID := range m.appStore.CoveredRangesByConv {
+		convIDs[convID] = struct{}{}
+	}
+	for convID := range convIDs {
+		covered := m.appStore.GetCoveredRanges(convID)
+		m.syncMem.Seed(convID, toSDKMessages(m.appStore.MessagesByConv[convID]), covered)
+		if contiguous := imsync.ContiguousEndFrom(covered, 1); contiguous > 0 {
+			m.client.UpdateSyncedMaxSeq(convID, contiguous)
+		}
+	}
 }
 
 func (m RootModel) touchConversation(conversationID, preview string) {
@@ -966,34 +1091,64 @@ func (m *RootModel) applyConversationSyncResult(result sdktypes.ConversationSync
 	for _, conversationID := range result.Delete {
 		m.appStore.RemoveConversation(conversationID)
 	}
-	m.appStore.SetActiveConversation("")
-	m.appStore.SetActiveNav(domain.NavKeyChats)
+	if m.appStore.ConnectionStatus != domain.ConnectionStatusConnected {
+		m.appStore.SetActiveConversation("")
+		m.appStore.SetActiveNav(domain.NavKeyChats)
+	} else if m.appStore.ActiveConversation != "" {
+		if _, ok := m.appStore.Conversations[m.appStore.ActiveConversation]; !ok {
+			m.appStore.SetActiveConversation("")
+		}
+	}
 	m.appStore.SetConversationCursor(result.ConversationSyncCursor)
 }
 
-func (m *RootModel) applyControlEvents(events []sdktypes.ControlEvent) {
+func (m *RootModel) applyControlEventsPage(nextCursor int64, events []sdktypes.ControlEvent) error {
+	var reads []sdktypes.ReadUpdate
+	var deliveries []sdktypes.DeliveryUpdate
+	var revokes []sdktypes.RevokeUpdate
 	for _, event := range events {
 		switch event.Type {
 		case sdktypes.ControlEventReadAdvanced:
 			if event.Read != nil && event.Read.ReaderID != m.appStore.CurrentUserID {
-				m.appStore.UpdateReadThrough(event.Read.ConversationID, event.Read.ReadSeq)
+				reads = append(reads, *event.Read)
 			}
 		case sdktypes.ControlEventMessageRevoked:
 			if event.Revoke != nil {
-				m.appStore.ApplyRevoke(*event.Revoke)
+				revokes = append(revokes, *event.Revoke)
 			}
 		case sdktypes.ControlEventDeliveryAdvanced:
-			if event.Delivery != nil {
-				m.appStore.UpdateDeliveredThrough(event.Delivery.ConversationID, event.Delivery.DeliveredSeq)
+			if event.Delivery != nil && event.Delivery.RecipientID != m.appStore.CurrentUserID {
+				deliveries = append(deliveries, *event.Delivery)
 			}
 		}
 	}
+	return m.appStore.ApplyControlEventPage(nextCursor, reads, deliveries, revokes)
 }
 
 func (m *RootModel) markSessionReady() {
 	if m.appStore.ConnectionStatus == domain.ConnectionStatusSyncing && m.conversationSynced && m.controlEventsSynced {
 		m.appStore.SetConnectionStatus(domain.ConnectionStatusConnected)
 	}
+}
+
+func toSDKMessages(items []domain.MessageItem) []sdktypes.Message {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]sdktypes.Message, 0, len(items))
+	for _, item := range items {
+		out = append(out, sdktypes.Message{
+			Sequence:    item.Sequence,
+			ClientMsgID: item.ClientMsgID,
+			ServerMsgID: item.ServerMsgID,
+			SenderID:    item.SenderID,
+			SenderName:  item.SenderLabel,
+			Content:     []byte(item.Content),
+			SendTime:    item.SendTime,
+			CreateTime:  item.CreateTime,
+		})
+	}
+	return out
 }
 
 func toMessageItem(conversationID string, message sdktypes.Message, currentUserID string) domain.MessageItem {
