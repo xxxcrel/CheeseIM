@@ -39,16 +39,18 @@ public class KafkaQueueAdapter implements QueueAdapter {
     private final KafkaProperties kafkaProperties;
     private final QueueProperties queueProperties;
 
-    public KafkaQueueAdapter(KafkaTemplate<String, byte[]> kafkaTemplate,
-                             ObjectMapper objectMapper,
-                             KafkaProperties kafkaProperties) {
+    public KafkaQueueAdapter(
+            KafkaTemplate<String, byte[]> kafkaTemplate,
+            ObjectMapper objectMapper,
+            KafkaProperties kafkaProperties) {
         this(kafkaTemplate, objectMapper, kafkaProperties, new QueueProperties());
     }
 
-    public KafkaQueueAdapter(KafkaTemplate<String, byte[]> kafkaTemplate,
-                             ObjectMapper objectMapper,
-                             KafkaProperties kafkaProperties,
-                             QueueProperties queueProperties) {
+    public KafkaQueueAdapter(
+            KafkaTemplate<String, byte[]> kafkaTemplate,
+            ObjectMapper objectMapper,
+            KafkaProperties kafkaProperties,
+            QueueProperties queueProperties) {
         this.kafkaTemplate = kafkaTemplate;
         this.objectMapper = objectMapper;
         this.kafkaProperties = kafkaProperties;
@@ -97,9 +99,10 @@ public class KafkaQueueAdapter implements QueueAdapter {
         }
     }
 
-    private void publishAllAndAwait(org.springframework.kafka.core.KafkaOperations<String, byte[]> operations,
-                                    String topic,
-                                    List<KeyedMessage<byte[]>> messages) {
+    private void publishAllAndAwait(
+            org.springframework.kafka.core.KafkaOperations<String, byte[]> operations,
+            String topic,
+            List<KeyedMessage<byte[]>> messages) {
         List<CompletableFuture<SendResult<String, byte[]>>> sends = messages.stream()
                 .filter(java.util.Objects::nonNull)
                 .map(message -> operations.send(topic, message.key(), message.payload()))
@@ -124,11 +127,12 @@ public class KafkaQueueAdapter implements QueueAdapter {
     }
 
     @Override
-    public <T> Subscription subscribe(String topic,
-                                      String group,
-                                      int concurrency,
-                                      Class<T> payloadType,
-                                      QueueMessageHandler<T> handler) {
+    public <T> Subscription subscribe(
+            String topic,
+            String group,
+            int concurrency,
+            Class<T> payloadType,
+            QueueMessageHandler<T> handler) {
         ContainerProperties containerProperties = new ContainerProperties(topic);
         containerProperties.setGroupId(group);
         configureReliableAcknowledgment(containerProperties);
@@ -148,9 +152,10 @@ public class KafkaQueueAdapter implements QueueAdapter {
     }
 
     @Override
-    public <T> Subscription subscribeBatch(String topic, String group, int concurrency, int batchSize,
-                                           long batchIntervalMs, Class<T> payloadType,
-                                           QueueMessageHandler<List<KeyedMessage<T>>> handler) {
+    public <T> Subscription subscribeBatch(
+            String topic, String group, int concurrency, int batchSize,
+            long batchIntervalMs, Class<T> payloadType,
+            QueueMessageHandler<List<KeyedMessage<T>>> handler) {
         ContainerProperties properties = new ContainerProperties(topic);
         properties.setGroupId(group);
         properties.setAckMode(ContainerProperties.AckMode.BATCH);

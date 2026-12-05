@@ -56,9 +56,10 @@ public class KafkaTopicConfiguration {
     }
 
     @Bean
-    public ApplicationRunner kafkaTopicContractValidator(KafkaTopicProperties properties,
-                                                          Environment environment,
-                                                          Admin admin) {
+    public ApplicationRunner kafkaTopicContractValidator(
+            KafkaTopicProperties properties,
+            Environment environment,
+            Admin admin) {
         return arguments -> {
             boolean cluster = "cluster".equalsIgnoreCase(environment.getProperty("cheeseim.runtime.mode"));
             long fanoutCompletedRetentionSeconds = environment.getProperty(

@@ -52,12 +52,13 @@ public class KafkaDltOperations implements DltOperations {
     private final long pollTimeoutMillis;
     private final long operationLeaseMillis;
 
-    public KafkaDltOperations(KafkaTemplate<String, byte[]> kafkaTemplate,
-                              KafkaProperties kafkaProperties,
-                              DltRedriveAuditStore auditStore,
-                              int maxQueryRecords,
-                              long pollTimeoutMillis,
-                              long operationLeaseMillis) {
+    public KafkaDltOperations(
+            KafkaTemplate<String, byte[]> kafkaTemplate,
+            KafkaProperties kafkaProperties,
+            DltRedriveAuditStore auditStore,
+            int maxQueryRecords,
+            long pollTimeoutMillis,
+            long operationLeaseMillis) {
         this.kafkaTemplate = kafkaTemplate;
         this.kafkaProperties = kafkaProperties;
         this.auditStore = auditStore;
@@ -67,10 +68,11 @@ public class KafkaDltOperations implements DltOperations {
     }
 
     @Override
-    public DltPage list(String sourceTopic,
-                        int partition,
-                        long afterOffset,
-                        int limit) {
+    public DltPage list(
+            String sourceTopic,
+            int partition,
+            long afterOffset,
+            int limit) {
         long startedAt = ImMetrics.startTimer();
         boolean success = false;
         try {
@@ -82,10 +84,11 @@ public class KafkaDltOperations implements DltOperations {
         }
     }
 
-    private DltPage listInternal(String sourceTopic,
-                                 int partition,
-                                 long afterOffset,
-                                 int limit) {
+    private DltPage listInternal(
+            String sourceTopic,
+            int partition,
+            long afterOffset,
+            int limit) {
         requireManagedTopic(sourceTopic);
         requireNonNegativePartition(partition);
         int pageSize = Math.min(maxQueryRecords, Math.max(1, limit));
