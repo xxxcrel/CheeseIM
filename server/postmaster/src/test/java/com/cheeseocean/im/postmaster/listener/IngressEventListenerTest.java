@@ -347,17 +347,19 @@ class IngressEventListenerTest {
         return captor.getValue();
     }
 
-    private static IngressEventListener listener(QueueAdapter queueAdapter,
-                                                 GroupMembershipFacade groupMembershipFacade,
-                                                 ConversationSeqService conversationSeqService) {
+    private static IngressEventListener listener(
+            QueueAdapter queueAdapter,
+            GroupMembershipFacade groupMembershipFacade,
+            ConversationSeqService conversationSeqService) {
         return listener(queueAdapter, groupMembershipFacade, conversationSeqService,
                 mock(ConversationService.class));
     }
 
-    private static IngressEventListener listener(QueueAdapter queueAdapter,
-                                                 GroupMembershipFacade groupMembershipFacade,
-                                                 ConversationSeqService conversationSeqService,
-                                                 ConversationService conversationService) {
+    private static IngressEventListener listener(
+            QueueAdapter queueAdapter,
+            GroupMembershipFacade groupMembershipFacade,
+            ConversationSeqService conversationSeqService,
+            ConversationService conversationService) {
         when(groupMembershipFacade.checkSendPermissions(anyString(), anyList())).thenAnswer(invocation -> {
             String groupId = invocation.getArgument(0);
             List<String> senderIds = invocation.getArgument(1);

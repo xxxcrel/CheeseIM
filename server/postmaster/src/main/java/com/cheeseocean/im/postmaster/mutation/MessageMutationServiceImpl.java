@@ -55,11 +55,12 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher controlNotificationDispatcher;
 
-    public MessageMutationServiceImpl(MessageHistoryRepository messageHistoryRepository,
-                                      @Value("${cheeseim.message-mutation.revoke-window-seconds:120}") long revokeWindowSeconds,
-                                      GroupMembershipFacade groupMembershipFacade,
-                                      ConversationControlEventRepository controlEventRepository,
-                                      ObjectMapper objectMapper) {
+    public MessageMutationServiceImpl(
+            MessageHistoryRepository messageHistoryRepository,
+            @Value("${cheeseim.message-mutation.revoke-window-seconds:120}") long revokeWindowSeconds,
+            GroupMembershipFacade groupMembershipFacade,
+            ConversationControlEventRepository controlEventRepository,
+            ObjectMapper objectMapper) {
         this.messageHistoryRepository = messageHistoryRepository;
         this.revokeWindowMillis = Math.max(1L, revokeWindowSeconds) * 1_000L;
         this.groupMembershipFacade = groupMembershipFacade;
@@ -68,8 +69,9 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     }
 
     @Override
-    public MessageMutationResult revoke(String operatorUserId, String conversationId,
-                                        String serverMsgId, String reason) {
+    public MessageMutationResult revoke(
+            String operatorUserId, String conversationId,
+            String serverMsgId, String reason) {
         if (isBlank(operatorUserId) || isBlank(conversationId) || isBlank(serverMsgId)) {
             return MessageMutationResult.rejected("INVALID_ARGUMENT", "撤回参数不完整");
         }
@@ -117,8 +119,9 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     }
 
     @Override
-    public MessageMutationSyncResult sync(String userId, String conversationId,
-                                          long afterCreatedAt, String afterMutationId, int limit) {
+    public MessageMutationSyncResult sync(
+            String userId, String conversationId,
+            long afterCreatedAt, String afterMutationId, int limit) {
         if (isBlank(userId) || isBlank(conversationId)) {
             return MessageMutationSyncResult.rejected("INVALID_ARGUMENT", "同步参数不完整");
         }

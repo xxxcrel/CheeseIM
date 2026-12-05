@@ -45,10 +45,11 @@ public class TypingStateServiceImpl implements TypingStateService {
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher controlNotificationDispatcher;
 
-    public TypingStateServiceImpl(GroupMembershipFacade groupMembershipFacade,
-                                  TypingStateStore typingStateStore,
-                                  @Value("${cheeseim.typing.default-ttl-seconds:4}") int defaultTtlSeconds,
-                                  @Value("${cheeseim.typing.max-normal-group-members:100}") int maxNormalGroupMembers) {
+    public TypingStateServiceImpl(
+            GroupMembershipFacade groupMembershipFacade,
+            TypingStateStore typingStateStore,
+            @Value("${cheeseim.typing.default-ttl-seconds:4}") int defaultTtlSeconds,
+            @Value("${cheeseim.typing.max-normal-group-members:100}") int maxNormalGroupMembers) {
         this.groupMembershipFacade = groupMembershipFacade;
         this.typingStateStore = typingStateStore;
         this.defaultTtlSeconds = clampTtl(defaultTtlSeconds);

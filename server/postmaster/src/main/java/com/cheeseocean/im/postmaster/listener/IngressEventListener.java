@@ -29,6 +29,7 @@ import com.cheeseocean.im.postmaster.service.MessageRouteDecision;
 import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -40,29 +41,30 @@ import java.util.stream.Collectors;
 @Component
 public class IngressEventListener {
 
-    private static final Logger                 log = CommonLoggers.POSTMASTER;
-    private final        MessageProducer        messageProducer;
-    private final        HistoryEventProducer   historyEventProducer;
-    private final        GroupMembershipFacade  groupMembershipFacade;
-    private final        ConversationSeqService conversationSeqService;
-    private final        MessagePolicyEngine    messagePolicyEngine;
-    private final        GroupFanoutPlanner    groupFanoutPlanner;
-    private final        ConversationStateStore conversationStateStore;
-    private final        UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter;
-    private final        IngressMessageInboxStore ingressMessageInboxStore;
+    private static final Logger log = CommonLoggers.POSTMASTER;
+    private final MessageProducer messageProducer;
+    private final HistoryEventProducer historyEventProducer;
+    private final GroupMembershipFacade groupMembershipFacade;
+    private final ConversationSeqService conversationSeqService;
+    private final MessagePolicyEngine messagePolicyEngine;
+    private final GroupFanoutPlanner groupFanoutPlanner;
+    private final ConversationStateStore conversationStateStore;
+    private final UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter;
+    private final IngressMessageInboxStore ingressMessageInboxStore;
     @DubboReference(check = false, retries = 0)
-    private              ConversationService    conversationService;
+    private ConversationService conversationService;
 
-    @org.springframework.beans.factory.annotation.Autowired
-    public IngressEventListener(MessageProducer messageProducer,
-                                HistoryEventProducer historyEventProducer,
-                                GroupMembershipFacade groupMembershipFacade,
-                                ConversationSeqService conversationSeqService,
-                                MessagePolicyEngine messagePolicyEngine,
-                                GroupFanoutPlanner groupFanoutPlanner,
-                                ConversationStateStore conversationStateStore,
-                                UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
-                                IngressMessageInboxStore ingressMessageInboxStore) {
+    @Autowired
+    public IngressEventListener(
+            MessageProducer messageProducer,
+            HistoryEventProducer historyEventProducer,
+            GroupMembershipFacade groupMembershipFacade,
+            ConversationSeqService conversationSeqService,
+            MessagePolicyEngine messagePolicyEngine,
+            GroupFanoutPlanner groupFanoutPlanner,
+            ConversationStateStore conversationStateStore,
+            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
+            IngressMessageInboxStore ingressMessageInboxStore) {
         this.messageProducer = messageProducer;
         this.historyEventProducer = historyEventProducer;
         this.groupMembershipFacade = groupMembershipFacade;
@@ -76,13 +78,13 @@ public class IngressEventListener {
 
     // 包级可见，供测试注入 ConversationService（生产路径由 @DubboReference 注入字段）
     IngressEventListener(MessageProducer messageProducer,
-                         HistoryEventProducer historyEventProducer,
-                         GroupMembershipFacade groupMembershipFacade,
-                         ConversationSeqService conversationSeqService,
-                         MessagePolicyEngine messagePolicyEngine,
-                         GroupFanoutPlanner groupFanoutPlanner,
-                         IngressMessageInboxStore ingressMessageInboxStore,
-                         ConversationService conversationService) {
+            HistoryEventProducer historyEventProducer,
+            GroupMembershipFacade groupMembershipFacade,
+            ConversationSeqService conversationSeqService,
+            MessagePolicyEngine messagePolicyEngine,
+            GroupFanoutPlanner groupFanoutPlanner,
+            IngressMessageInboxStore ingressMessageInboxStore,
+            ConversationService conversationService) {
         this(messageProducer, historyEventProducer, groupMembershipFacade,
                 conversationSeqService, messagePolicyEngine, groupFanoutPlanner, null, null,
                 ingressMessageInboxStore);
@@ -154,11 +156,12 @@ public class IngressEventListener {
         }
     }
 
-    private void handleClaimed(List<Message> acceptedMessages,
-                               Map<String, IngressMessageInboxStore.Claim> claimByKey,
-                               Map<String, GroupMessageSendPermissionResult> groupPermissions,
-                               String ownerToken,
-                               List<String> pendingKeys) {
+    private void handleClaimed(
+            List<Message> acceptedMessages,
+            Map<String, IngressMessageInboxStore.Claim> claimByKey,
+            Map<String, GroupMessageSendPermissionResult> groupPermissions,
+            String ownerToken,
+            List<String> pendingKeys) {
         Map<String, List<List<EventCtx>>> groups = new LinkedHashMap<>();
         for (Message msg : acceptedMessages) {
             MessageRouteDecision d = messagePolicyEngine.decide(msg);
@@ -196,10 +199,11 @@ public class IngressEventListener {
         return new ExecutionKey(ctx.convId(), ctx.msg().getChatType(), ctx.decision().notification());
     }
 
-    private void handleMessage(List<EventCtx> storageList,
-                               List<EventCtx> transientList,
-                               Map<String, GroupMessageSendPermissionResult> groupPermissions,
-                               String ownerToken) {
+    private void handleMessage(
+            List<EventCtx> storageList,
+            List<EventCtx> transientList,
+            Map<String, GroupMessageSendPermissionResult> groupPermissions,
+            String ownerToken) {
         if (storageList.isEmpty() && transientList.isEmpty()) return;
 
         // 持久化消息：单聊、群聊、需保存的通知消息（群公告、拍一拍、群成员加入等）
@@ -287,12 +291,13 @@ public class IngressEventListener {
      *
      * <p>任务发布必须取得 broker ACK；成员依赖故障只重试 fanout consumer，不再占用 ingress。
      */
-    private void publishGroupFanoutJob(String groupId,
-                                       String conversationId,
-                                       List<Message> groupMessages,
-                                       GroupTypeEnum groupType,
-                                       long membershipVersion,
-                                       boolean createConversation) {
+    private void publishGroupFanoutJob(
+            String groupId,
+            String conversationId,
+            List<Message> groupMessages,
+            GroupTypeEnum groupType,
+            long membershipVersion,
+            boolean createConversation) {
         Message sample = groupMessages == null || groupMessages.isEmpty() ? null : groupMessages.get(0);
         if (groupId == null || groupId.isBlank()) {
             log.warn("Group delivery skipped: groupId is missing, serverMsgId={}",
@@ -319,11 +324,12 @@ public class IngressEventListener {
         }
     }
 
-    private void publishGroupFanoutJobChunk(String groupId,
-                                            String conversationId,
-                                            List<Message> groupMessages,
-                                            long membershipVersion,
-                                            boolean createConversation) {
+    private void publishGroupFanoutJobChunk(
+            String groupId,
+            String conversationId,
+            List<Message> groupMessages,
+            long membershipVersion,
+            boolean createConversation) {
         GroupFanoutEvent event = new GroupFanoutEvent();
         event.setJobId(groupFanoutJobId(groupId, groupMessages));
         event.setGroupId(groupId);
@@ -460,8 +466,9 @@ public class IngressEventListener {
         return results;
     }
 
-    private List<IngressMessageInboxStore.Claim> acquireClaims(Map<String, Message> messages,
-                                                               String ownerToken) {
+    private List<IngressMessageInboxStore.Claim> acquireClaims(
+            Map<String, Message> messages,
+            String ownerToken) {
         List<IngressMessageInboxStore.ClaimRequest> requests = messages.entrySet().stream()
                 .map(entry -> new IngressMessageInboxStore.ClaimRequest(
                         entry.getKey(),
@@ -594,22 +601,23 @@ public class IngressEventListener {
     /**
      * 路由决策结果与原始事件的绑定，避免对同一条消息重复调用 decide()
      */
-    private record EventCtx(Message msg,
-                            String convId,
-                            MessageRouteDecision decision,
-                            String inboxKey,
-                            long assignedSeq) {
+    private record EventCtx(
+            Message msg,
+            String convId,
+            MessageRouteDecision decision,
+            String inboxKey,
+            long assignedSeq) {
     }
 
     /** 节点内分组身份，不进入 wire；隔离不同会话和不同创建/状态更新语义。 */
     private record ExecutionKey(String conversationId, ChatType chatType, boolean notification) {
     }
 
-    private record SeqAssignmentResult(long beginSeq,
-                                       long endSeq,
-                                       long lastMaxSeq,
-                                       boolean newConversation) {
+    private record SeqAssignmentResult(
+            long beginSeq,
+            long endSeq,
+            long lastMaxSeq,
+            boolean newConversation) {
     }
-
 
 }
