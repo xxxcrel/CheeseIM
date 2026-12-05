@@ -229,11 +229,13 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 
 ## 12. 代码风格补丁
 
-- Spring Bean 一律构造器注入，禁止 `@Autowired` / `@Resource` 字段注入。`@DubboReference` 是 Dubbo 代理注入例外，按第 5 节统一处理。
+- 缩进与对齐以 `server/.editorconfig` 为准：UTF-8、LF、4 空格缩进、8 空格续行缩进；禁止按 `(` 做非 4 倍数列对齐，禁止字段声明多空格水平对齐，禁止尾随空白与通配符 import（`import ...*`）。
+- Spring Bean 一律构造器注入，禁止 `@Autowired` / `@Resource` / `@Inject` 字段注入；单构造器 Bean 省略 `@Autowired`，多构造器 Bean 统一导入并在主注入构造器上标注 `@Autowired`（禁止全限定名 `@org.springframework.beans.factory.annotation.Autowired`）。`@DubboReference` 是 Dubbo 代理注入例外，按第 5 节统一处理。
+- 可变数据载体（`*Doc`、`common-api` DTO/Event/Auth/Group、`api-server` Request/Response、`*Properties` 及内部可变 POJO）统一使用 Lombok `@Data`（保留定制构造器、校验/归一化 setter 与脱敏 `toString`）；纯内部不可变值对象统一使用 `record`，多行组件列表按 `base + 8` 续行，空体使用换行 `{\n}`。
 - `Optional<T>` 不作字段、不作入参，只作返回值。
 - 公共方法参数校验优先 `jakarta.validation`，业务层补防御式。
-- 日志统一优先使用 `CommonLoggers.<MODULE>`（由 `config/src/main/resources/logback-spring.xml` 按模块文件分流）；参数化日志，禁字符串拼接，不打印 token/password/手机号等敏感信息。
-- Lombok `@Data`/`@Builder` 可用，领域对象避免 `@Slf4j`。
+- 业务与服务模块日志统一使用 `CommonLoggers.<MODULE>`（由 `config/src/main/resources/logback-spring.xml` 按模块文件分流），禁止在 `src/main/java` 使用 `@Slf4j`；参数化日志，禁字符串拼接，不打印 token/password/手机号等敏感信息。
+- `server/build.gradle` 的 `verifyCodeConventions` 在 `compileJava` 与 `check` 阶段自动校验上述硬约束。
 
 ## 13. 验证命令速查
 
