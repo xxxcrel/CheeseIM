@@ -128,6 +128,11 @@
         {conversationId: 1, seq: 1},
         {name: "idx_message_mapping_conversation_seq"}
     );
+    ensureIndex(
+        "message_id_mapping",
+        {conversationId: 1, senderId: 1, clientMsgId: 1},
+        {name: "idx_message_mapping_conv_sender_client"}
+    );
 
     ensureIndex(
         "group_member_epoch",
