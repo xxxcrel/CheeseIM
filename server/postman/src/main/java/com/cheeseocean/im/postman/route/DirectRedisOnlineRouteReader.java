@@ -54,9 +54,9 @@ public class DirectRedisOnlineRouteReader {
     }
 
     DirectRedisOnlineRouteReader(StringRedisTemplate redisTemplate,
-                                 ObjectMapper objectMapper,
-                                 Duration routeTtl,
-                                 LongSupplier currentTimeMillis) {
+            ObjectMapper objectMapper,
+            Duration routeTtl,
+            LongSupplier currentTimeMillis) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         this.routeTtl = Objects.requireNonNull(routeTtl, "routeTtl");

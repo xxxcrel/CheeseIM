@@ -11,14 +11,14 @@ import java.time.Instant;
  */
 public class PushAttempt {
 
-    private final String           serverMsgId;
-    private final String           userId;
-    private final Instant          createdAt;
-    private       PushAttemptState state;
-    private final int              attemptCount;
-    private final long             leaseUntilMillis;
-    private final String           ownerToken;
-    private final String           lastError;
+    private final String serverMsgId;
+    private final String userId;
+    private final Instant createdAt;
+    private PushAttemptState state;
+    private final int attemptCount;
+    private final long leaseUntilMillis;
+    private final String ownerToken;
+    private final String lastError;
 
     public PushAttempt(String serverMsgId, String userId) {
         this(serverMsgId, userId, Instant.now(), PushAttemptState.CLAIMED, 1, 0L, "", null);
@@ -30,14 +30,15 @@ public class PushAttempt {
                 1, 0L, "", null);
     }
 
-    public PushAttempt(String serverMsgId,
-                       String userId,
-                       Instant createdAt,
-                       PushAttemptState state,
-                       int attemptCount,
-                       long leaseUntilMillis,
-                       String ownerToken,
-                       String lastError) {
+    public PushAttempt(
+            String serverMsgId,
+            String userId,
+            Instant createdAt,
+            PushAttemptState state,
+            int attemptCount,
+            long leaseUntilMillis,
+            String ownerToken,
+            String lastError) {
         this.serverMsgId = serverMsgId;
         this.userId = userId;
         this.createdAt = createdAt;

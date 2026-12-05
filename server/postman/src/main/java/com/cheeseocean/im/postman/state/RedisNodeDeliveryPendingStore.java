@@ -74,10 +74,11 @@ public class RedisNodeDeliveryPendingStore implements NodeDeliveryPendingStore {
     }
 
     @Override
-    public Registration register(AttemptRef attempt,
-                                 List<String> expectedNodes,
-                                 OfflinePushEvent offlineEvent,
-                                 long deadlineMillis) {
+    public Registration register(
+            AttemptRef attempt,
+            List<String> expectedNodes,
+            OfflinePushEvent offlineEvent,
+            long deadlineMillis) {
         if (expectedNodes == null || expectedNodes.isEmpty()) {
             throw new IllegalArgumentException("expectedNodes must not be empty");
         }

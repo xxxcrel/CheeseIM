@@ -36,13 +36,14 @@ public class MessagePushServiceImpl implements OfflinePusher {
 
     private static final String INTERNAL_ATTRIBUTE_PREFIX = "_cheeseim_";
 
-    private final OfflinePushService  offlinePushService;
+    private final OfflinePushService offlinePushService;
     private final PushDecisionService decisionService;
-    private final PushStateStore      pushStateStore;
+    private final PushStateStore pushStateStore;
 
-    public MessagePushServiceImpl(OfflinePushService offlinePushService,
-                                  PushDecisionService decisionService,
-                                  PushStateStore pushStateStore) {
+    public MessagePushServiceImpl(
+            OfflinePushService offlinePushService,
+            PushDecisionService decisionService,
+            PushStateStore pushStateStore) {
         this.offlinePushService = offlinePushService;
         this.decisionService = decisionService;
         this.pushStateStore = pushStateStore;
@@ -120,11 +121,12 @@ public class MessagePushServiceImpl implements OfflinePusher {
         return pushStateStore.findAttempt(serverMsgId, userId);
     }
 
-    private PushResult settleAttempt(String serverMsgId,
-                                     String userId,
-                                     String ownerToken,
-                                     PushOutcomeType outcome,
-                                     String error) {
+    private PushResult settleAttempt(
+            String serverMsgId,
+            String userId,
+            String ownerToken,
+            PushOutcomeType outcome,
+            String error) {
         return switch (outcome) {
             case SUCCEEDED -> {
                 pushStateStore.completeSuccess(serverMsgId, userId, ownerToken);

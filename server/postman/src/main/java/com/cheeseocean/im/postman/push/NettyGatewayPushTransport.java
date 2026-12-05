@@ -34,6 +34,7 @@ import io.netty.handler.codec.LengthFieldPrepender;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
@@ -69,15 +70,18 @@ public class NettyGatewayPushTransport implements GatewayPushTransport {
     private final ConcurrentHashMap<String, NodeSession> nodeSessions = new ConcurrentHashMap<>();
     private volatile boolean closed;
 
-    public NettyGatewayPushTransport(GatewayPushClientProperties properties,
-                                     ObjectProvider<StringRedisTemplate> redisTemplateProvider,
-                                     ObjectMapper objectMapper) {
+    @Autowired
+    public NettyGatewayPushTransport(
+            GatewayPushClientProperties properties,
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectMapper objectMapper) {
         this(properties, buildRedisEndpointResolver(redisTemplateProvider.getIfAvailable()), objectMapper);
     }
 
-    public NettyGatewayPushTransport(GatewayPushClientProperties properties,
-                                     Function<String, String> endpointResolver,
-                                     ObjectMapper objectMapper) {
+    public NettyGatewayPushTransport(
+            GatewayPushClientProperties properties,
+            Function<String, String> endpointResolver,
+            ObjectMapper objectMapper) {
         this.properties = properties;
         this.endpointResolver = endpointResolver;
         this.objectMapper = objectMapper;

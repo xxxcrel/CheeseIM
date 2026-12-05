@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postman.entity;
 
 import com.cheeseocean.im.common.api.enums.PushOutcomeType;
+import lombok.Data;
 
 import java.io.Serializable;
 import java.util.HashMap;
@@ -13,19 +14,20 @@ import java.util.Map;
  * <p>保留原有按用户成功/失败列表与错误文案，同时记录每个用户的细粒度 {@link PushOutcomeType}
  * 以便编排层决定租约收敛、重试或进入终态/DLT。</p>
  */
+@Data
 public class OfflinePushResult implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    private boolean                      success;
-    private String                       errorMessage;
-    private List<String>                 successUsers;
-    private List<String>                 failedUsers;
-    private Map<String, String>          userErrors;
+    private boolean success;
+    private String errorMessage;
+    private List<String> successUsers;
+    private List<String> failedUsers;
+    private Map<String, String> userErrors;
     private Map<String, PushOutcomeType> userOutcomes;
-    private Map<String, String>          providerResults;
-    private Long                         totalResponseTime;
-    private PushResultType               resultType;
+    private Map<String, String> providerResults;
+    private Long totalResponseTime;
+    private PushResultType resultType;
 
     /**
      * 批次聚合结果类型（仅限 postman 本地结果汇总，不跨进程持久化）。
@@ -78,9 +80,10 @@ public class OfflinePushResult implements Serializable {
         return result;
     }
 
-    public static OfflinePushResult partial(List<String> successUsers,
-                                            List<String> failedUsers,
-                                            Map<String, String> userErrors) {
+    public static OfflinePushResult partial(
+            List<String> successUsers,
+            List<String> failedUsers,
+            Map<String, String> userErrors) {
         OfflinePushResult result = new OfflinePushResult();
         result.success = successUsers != null && !successUsers.isEmpty();
         result.successUsers = successUsers;
@@ -108,78 +111,6 @@ public class OfflinePushResult implements Serializable {
             return userErrors.get(userId);
         }
         return errorMessage;
-    }
-
-    public boolean isSuccess() {
-        return success;
-    }
-
-    public void setSuccess(boolean success) {
-        this.success = success;
-    }
-
-    public String getErrorMessage() {
-        return errorMessage;
-    }
-
-    public void setErrorMessage(String errorMessage) {
-        this.errorMessage = errorMessage;
-    }
-
-    public List<String> getSuccessUsers() {
-        return successUsers;
-    }
-
-    public void setSuccessUsers(List<String> successUsers) {
-        this.successUsers = successUsers;
-    }
-
-    public List<String> getFailedUsers() {
-        return failedUsers;
-    }
-
-    public void setFailedUsers(List<String> failedUsers) {
-        this.failedUsers = failedUsers;
-    }
-
-    public Map<String, String> getUserErrors() {
-        return userErrors;
-    }
-
-    public void setUserErrors(Map<String, String> userErrors) {
-        this.userErrors = userErrors;
-    }
-
-    public Map<String, PushOutcomeType> getUserOutcomes() {
-        return userOutcomes;
-    }
-
-    public void setUserOutcomes(Map<String, PushOutcomeType> userOutcomes) {
-        this.userOutcomes = userOutcomes;
-    }
-
-    public Map<String, String> getProviderResults() {
-        return providerResults;
-    }
-
-    public void setProviderResults(Map<String, String> providerResults) {
-        this.providerResults = providerResults;
-    }
-
-    public Long getTotalResponseTime() {
-        return totalResponseTime;
-    }
-
-    public void setTotalResponseTime(Long totalResponseTime) {
-        this.totalResponseTime = totalResponseTime;
-    }
-
-    public PushResultType getResultType() {
-        return resultType;
-    }
-
-    public void setResultType(PushResultType resultType) {
-        this.resultType = resultType;
     }
 
     @Override

@@ -26,123 +26,123 @@ import java.util.concurrent.ExecutionException;
 /**
  * APNs推送服务实现
  * 基于Apple Push Notification service实现iOS推送
- * 
+ *
  * @author xxxcrel
  */
 @Service
 public class APNsPushProvider implements PushProvider {
-    
+
     private static final Logger logger = CommonLoggers.POSTMAN;
-    
+
     @Value("${cheeseim.push.apns.enabled:false}")
     private boolean enabled;
-    
+
     @Value("${cheeseim.push.apns.key-path:}")
     private String keyPath;
-    
+
     @Value("${cheeseim.push.apns.key-id:}")
     private String keyId;
-    
+
     @Value("${cheeseim.push.apns.team-id:}")
     private String teamId;
-    
+
     @Value("${cheeseim.push.apns.bundle-id:}")
     private String bundleId;
-    
+
     @Value("${cheeseim.push.apns.production:true}")
     private boolean production;
-    
+
     private ApnsClient apnsClient;
-    
+
     @PostConstruct
     public void init() {
         if (!enabled) {
             logger.info("APNs推送服务已禁用");
             return;
         }
-        
+
         try {
             if (keyPath == null || keyPath.trim().isEmpty() ||
-                keyId == null || keyId.trim().isEmpty() ||
-                teamId == null || teamId.trim().isEmpty() ||
-                bundleId == null || bundleId.trim().isEmpty()) {
+                    keyId == null || keyId.trim().isEmpty() ||
+                    teamId == null || teamId.trim().isEmpty() ||
+                    bundleId == null || bundleId.trim().isEmpty()) {
                 logger.warn("APNs推送配置不完整，跳过初始化");
                 return;
             }
-            
+
             // 加载APNs签名密钥
             File keyFile = new File(keyPath);
             if (!keyFile.exists()) {
                 logger.error("APNs密钥文件不存在: {}", keyPath);
                 return;
             }
-            
+
             ApnsSigningKey signingKey = ApnsSigningKey.loadFromPkcs8File(keyFile, teamId, keyId);
-            
+
             // 创建APNs客户端
             ApnsClientBuilder clientBuilder = new ApnsClientBuilder()
-                    .setApnsServer(production ? 
-                            ApnsClientBuilder.PRODUCTION_APNS_HOST : 
+                    .setApnsServer(production ?
+                            ApnsClientBuilder.PRODUCTION_APNS_HOST :
                             ApnsClientBuilder.DEVELOPMENT_APNS_HOST)
                     .setSigningKey(signingKey);
-            
+
             apnsClient = clientBuilder.build();
-            
-            logger.info("APNs推送服务初始化成功: bundleId={}, production={}, keyId={}", 
-                       bundleId, production, keyId);
-            
+
+            logger.info("APNs推送服务初始化成功: bundleId={}, production={}, keyId={}",
+                    bundleId, production, keyId);
+
         } catch (Exception e) {
             logger.error("APNs推送服务初始化失败", e);
             enabled = false;
         }
     }
-    
+
     @Override
     public PushResult sendPush(PushMessage pushMessage) {
         if (!isAvailable()) {
             return PushResult.terminalFailure("APNs服务不可用", getProviderName());
         }
-        
+
         try {
             // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
                 return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
-            
+
             String payload = buildPayload(pushMessage);
-            
+
             // 创建推送通知
             SimpleApnsPushNotification pushNotification = new SimpleApnsPushNotification(
                     deviceToken, bundleId, payload);
-            
+
             // 设置过期时间
             if (pushMessage.getExpireTime() != null) {
                 pushNotification = new SimpleApnsPushNotification(
-                        deviceToken, bundleId, payload, 
+                        deviceToken, bundleId, payload,
                         Instant.ofEpochMilli(pushMessage.getExpireTime()),
                         (DeliveryPriority) null, (PushType) null);
             }
-            
+
             // 发送推送
             long startTime = System.currentTimeMillis();
-            PushNotificationResponse<SimpleApnsPushNotification> response = 
+            PushNotificationResponse<SimpleApnsPushNotification> response =
                     apnsClient.sendNotification(pushNotification).get();
             long responseTime = System.currentTimeMillis() - startTime;
-            
+
             if (response.isAccepted()) {
                 PushResult result = PushResult.success(
-                        response.getApnsId() != null ? response.getApnsId().toString() : null, 
+                        response.getApnsId() != null ? response.getApnsId().toString() : null,
                         getProviderName());
                 result.setResponseTime(responseTime);
                 result.setMessageID(pushMessage.getMessageID());
-                
-                logger.info("APNs推送成功: userID={}, deviceToken={}, apnsId={}, responseTime={}ms", 
-                           pushMessage.getUserID(), 
-                           maskToken(deviceToken),
-                           response.getApnsId(), 
-                           responseTime);
-                
+
+                logger.info("APNs推送成功: userID={}, deviceToken={}, apnsId={}, responseTime={}ms",
+                        pushMessage.getUserID(),
+                        maskToken(deviceToken),
+                        response.getApnsId(),
+                        responseTime);
+
                 return result;
             } else {
                 String rejectionReason = response.getRejectionReason().orElse("Unknown");
@@ -151,25 +151,25 @@ public class APNsPushProvider implements PushProvider {
                         : PushResult.terminalFailure("APNs推送被拒绝: " + rejectionReason, getProviderName());
                 result.setResponseTime(responseTime);
                 result.setMessageID(pushMessage.getMessageID());
-                
-                logger.warn("APNs推送被拒绝: userID={}, deviceToken={}, reason={}, responseTime={}ms", 
-                           pushMessage.getUserID(), 
-                           maskToken(deviceToken),
-                           rejectionReason, 
-                           responseTime);
-                
+
+                logger.warn("APNs推送被拒绝: userID={}, deviceToken={}, reason={}, responseTime={}ms",
+                        pushMessage.getUserID(),
+                        maskToken(deviceToken),
+                        rejectionReason,
+                        responseTime);
+
                 return result;
             }
-            
+
         } catch (ExecutionException e) {
             logger.error("APNs推送执行异常: userID={}", pushMessage.getUserID(), e);
             return PushResult.ambiguousFailure("APNs推送执行异常: " + e.getMessage(), getProviderName());
-            
+
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             logger.error("APNs推送被中断: userID={}", pushMessage.getUserID(), e);
             return PushResult.ambiguousFailure("APNs推送被中断: " + e.getMessage(), getProviderName());
-            
+
         } catch (Exception e) {
             logger.error("APNs推送异常: userID={}", pushMessage.getUserID(), e);
             return PushResult.retryableFailure("APNs推送异常: " + e.getMessage(), getProviderName());
@@ -208,22 +208,22 @@ public class APNsPushProvider implements PushProvider {
                 || "Shutdown".equals(reason)
                 || "ExpiredProviderToken".equals(reason);
     }
-    
+
     @Override
     public String getProviderName() {
         return "APNs";
     }
-    
+
     @Override
     public boolean supportsPlatform(PlatformType platformType) {
         return platformType == PlatformType.IOS;
     }
-    
+
     @Override
     public boolean isAvailable() {
         return enabled && apnsClient != null;
     }
-    
+
     /**
      * 掩码Token用于日志输出
      */
@@ -233,7 +233,7 @@ public class APNsPushProvider implements PushProvider {
         }
         return token.substring(0, 6) + "***" + token.substring(token.length() - 4);
     }
-    
+
     /**
      * 销毁服务
      */

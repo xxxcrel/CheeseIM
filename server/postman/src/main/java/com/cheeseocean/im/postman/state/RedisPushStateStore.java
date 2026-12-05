@@ -35,14 +35,14 @@ public class RedisPushStateStore implements PushStateStore {
     private static final String ATTEMPT_FIELD_PREFIX = "attempt:";
     private static final String STATE_FIELD_PREFIX = "state:";
     private static final String FORMAT_VERSION = "v2";
-    private static final int    MAX_ERROR_LENGTH = 200;
+    private static final int MAX_ERROR_LENGTH = 200;
 
-    private final StringRedisTemplate      redisTemplate;
-    private final long                     stateTtlSeconds;
-    private final long                     leaseMillis;
-    private final int                      maxAttempts;
-    private final Clock                    clock;
-    private final Supplier<String>         ownerTokenGenerator;
+    private final StringRedisTemplate redisTemplate;
+    private final long stateTtlSeconds;
+    private final long leaseMillis;
+    private final int maxAttempts;
+    private final Clock clock;
+    private final Supplier<String> ownerTokenGenerator;
     private final DefaultRedisScript<List> claimPushScript;
     private final DefaultRedisScript<List> completeAttemptScript;
     private final DefaultRedisScript<Long> cancelAttemptScript;
@@ -51,20 +51,21 @@ public class RedisPushStateStore implements PushStateStore {
     private final DefaultRedisScript<Long> releaseDailyQuotaScript;
 
     @Autowired
-    public RedisPushStateStore(StringRedisTemplate redisTemplate,
-                               @Value("${cheeseim.push-state.ttl-seconds:86400}") long stateTtlSeconds,
-                               @Value("${cheeseim.push-state.lease-ms:30000}") long leaseMillis,
-                               @Value("${cheeseim.push-state.max-attempts:3}") int maxAttempts) {
+    public RedisPushStateStore(
+            StringRedisTemplate redisTemplate,
+            @Value("${cheeseim.push-state.ttl-seconds:86400}") long stateTtlSeconds,
+            @Value("${cheeseim.push-state.lease-ms:30000}") long leaseMillis,
+            @Value("${cheeseim.push-state.max-attempts:3}") int maxAttempts) {
         this(redisTemplate, stateTtlSeconds, leaseMillis, maxAttempts,
                 Clock.systemUTC(), () -> UUID.randomUUID().toString());
     }
 
     RedisPushStateStore(StringRedisTemplate redisTemplate,
-                        long stateTtlSeconds,
-                        long leaseMillis,
-                        int maxAttempts,
-                        Clock clock,
-                        Supplier<String> ownerTokenGenerator) {
+            long stateTtlSeconds,
+            long leaseMillis,
+            int maxAttempts,
+            Clock clock,
+            Supplier<String> ownerTokenGenerator) {
         this.redisTemplate = redisTemplate;
         this.stateTtlSeconds = Math.max(1L, stateTtlSeconds);
         this.leaseMillis = Math.max(100L, leaseMillis);
@@ -135,10 +136,11 @@ public class RedisPushStateStore implements PushStateStore {
     }
 
     @Override
-    public PushAttemptState completeRetryableFailure(String serverMsgId,
-                                                     String userId,
-                                                     String ownerToken,
-                                                     String errorMessage) {
+    public PushAttemptState completeRetryableFailure(
+            String serverMsgId,
+            String userId,
+            String ownerToken,
+            String errorMessage) {
         CompletionResult result = completeAttempt(serverMsgId, userId, ownerToken,
                 PushAttemptState.RETRYABLE_FAILED, DeliveryState.FAILED_RECOVERABLE, errorMessage);
         if (result.resultingState() != null) {
@@ -148,30 +150,33 @@ public class RedisPushStateStore implements PushStateStore {
     }
 
     @Override
-    public boolean completeAmbiguous(String serverMsgId,
-                                     String userId,
-                                     String ownerToken,
-                                     String errorMessage) {
+    public boolean completeAmbiguous(
+            String serverMsgId,
+            String userId,
+            String ownerToken,
+            String errorMessage) {
         return completeAttempt(serverMsgId, userId, ownerToken,
                 PushAttemptState.AMBIGUOUS, DeliveryState.FAILED_RECOVERABLE, errorMessage)
                 .updated();
     }
 
     @Override
-    public boolean completeTerminalFailure(String serverMsgId,
-                                           String userId,
-                                           String ownerToken,
-                                           String errorMessage) {
+    public boolean completeTerminalFailure(
+            String serverMsgId,
+            String userId,
+            String ownerToken,
+            String errorMessage) {
         return completeAttempt(serverMsgId, userId, ownerToken,
                 PushAttemptState.TERMINAL_FAILED, DeliveryState.FAILED_FINAL, errorMessage)
                 .updated();
     }
 
     @Override
-    public boolean completeSkipped(String serverMsgId,
-                                   String userId,
-                                   String ownerToken,
-                                   String reason) {
+    public boolean completeSkipped(
+            String serverMsgId,
+            String userId,
+            String ownerToken,
+            String reason) {
         return completeAttempt(serverMsgId, userId, ownerToken,
                 PushAttemptState.SKIPPED, null, reason)
                 .updated();
@@ -254,12 +259,13 @@ public class RedisPushStateStore implements PushStateStore {
         }
     }
 
-    private CompletionResult completeAttempt(String serverMsgId,
-                                             String userId,
-                                             String ownerToken,
-                                             PushAttemptState targetState,
-                                             DeliveryState deliveryState,
-                                             String errorMessage) {
+    private CompletionResult completeAttempt(
+            String serverMsgId,
+            String userId,
+            String ownerToken,
+            PushAttemptState targetState,
+            DeliveryState deliveryState,
+            String errorMessage) {
         if (isBlank(serverMsgId) || isBlank(userId) || isBlank(ownerToken) || targetState == null) {
             return new CompletionResult(false, null);
         }

@@ -19,9 +19,9 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class OfflinePushEventListener {
-    private final MessagePushServiceImpl  messagePushService;
+    private final MessagePushServiceImpl messagePushService;
     @DubboReference(check = false)
-    private       OnlineRouteQueryService onlineRouteQueryService;
+    private OnlineRouteQueryService onlineRouteQueryService;
 
     public OfflinePushEventListener(MessagePushServiceImpl messagePushService) {
         this.messagePushService = messagePushService;

@@ -21,8 +21,9 @@ public class NodeDeliveryOutcomeListener {
     private final ObjectMapper objectMapper;
     private final OfflinePushCompensationService compensationService;
 
-    public NodeDeliveryOutcomeListener(ObjectMapper objectMapper,
-                                       OfflinePushCompensationService compensationService) {
+    public NodeDeliveryOutcomeListener(
+            ObjectMapper objectMapper,
+            OfflinePushCompensationService compensationService) {
         this.objectMapper = objectMapper;
         this.compensationService = compensationService;
     }

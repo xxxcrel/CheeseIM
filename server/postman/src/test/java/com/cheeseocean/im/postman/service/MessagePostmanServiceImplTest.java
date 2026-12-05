@@ -114,8 +114,9 @@ class MessagePostmanServiceImplTest {
         assertEquals(17L, messageCaptor.getValue().getSeq());
     }
 
-    private static MessagePushServiceImpl service(OfflinePushService offlinePushService,
-                                                  PushDecisionService decisionService) {
+    private static MessagePushServiceImpl service(
+            OfflinePushService offlinePushService,
+            PushDecisionService decisionService) {
         return new MessagePushServiceImpl(offlinePushService, decisionService, new InMemoryPushStateStore());
     }
 

@@ -2,6 +2,7 @@ package com.cheeseocean.im.postman.provider;
 
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.postman.entity.PushMessage;
+import lombok.Data;
 
 /**
  * 推送提供商服务接口
@@ -64,12 +65,13 @@ public interface PushProvider {
     /**
      * 推送结果类
      */
+    @Data
     class PushResult {
-        private boolean            success;
-        private String             errorMessage;
-        private String             messageID;
-        private Long               responseTime;
-        private String             platformCode;
+        private boolean success;
+        private String errorMessage;
+        private String messageID;
+        private Long responseTime;
+        private String platformCode;
         private FailureDisposition failureDisposition;
 
         public PushResult() {
@@ -80,10 +82,11 @@ public interface PushProvider {
                     success ? FailureDisposition.NONE : FailureDisposition.RETRYABLE);
         }
 
-        public PushResult(boolean success,
-                          String errorMessage,
-                          String platformCode,
-                          FailureDisposition failureDisposition) {
+        public PushResult(
+                boolean success,
+                String errorMessage,
+                String platformCode,
+                FailureDisposition failureDisposition) {
             this.success = success;
             this.errorMessage = errorMessage;
             this.platformCode = platformCode;
@@ -132,11 +135,6 @@ public interface PushProvider {
             return retryableFailure(message, platformCode);
         }
 
-        // Getter and Setter methods
-        public boolean isSuccess() {
-            return success;
-        }
-
         public void setSuccess(boolean success) {
             this.success = success;
             if (success) {
@@ -144,47 +142,11 @@ public interface PushProvider {
             }
         }
 
-        public String getErrorMessage() {
-            return errorMessage;
-        }
-
-        public void setErrorMessage(String errorMessage) {
-            this.errorMessage = errorMessage;
-        }
-
-        public String getMessageID() {
-            return messageID;
-        }
-
-        public void setMessageID(String messageID) {
-            this.messageID = messageID;
-        }
-
-        public Long getResponseTime() {
-            return responseTime;
-        }
-
-        public void setResponseTime(Long responseTime) {
-            this.responseTime = responseTime;
-        }
-
-        public String getPlatformCode() {
-            return platformCode;
-        }
-
-        public void setPlatformCode(String platformCode) {
-            this.platformCode = platformCode;
-        }
-
         public FailureDisposition getFailureDisposition() {
             if (failureDisposition != null) {
                 return failureDisposition;
             }
             return success ? FailureDisposition.NONE : FailureDisposition.RETRYABLE;
-        }
-
-        public void setFailureDisposition(FailureDisposition failureDisposition) {
-            this.failureDisposition = failureDisposition;
         }
 
         public boolean isRetryable() {
@@ -197,18 +159,6 @@ public interface PushProvider {
 
         public boolean isTerminal() {
             return !success && getFailureDisposition() == FailureDisposition.TERMINAL;
-        }
-
-        @Override
-        public String toString() {
-            return "PushResult{" +
-                    "success=" + success +
-                    ", errorMessage='" + errorMessage + '\'' +
-                    ", messageID='" + messageID + '\'' +
-                    ", responseTime=" + responseTime +
-                    ", platformCode='" + platformCode + '\'' +
-                    ", failureDisposition=" + failureDisposition +
-                    '}';
         }
     }
 }

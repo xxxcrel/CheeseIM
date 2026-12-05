@@ -30,9 +30,9 @@ public interface PushStateStore {
      * 按 ownerToken 校验后将尝试标记为可重试失败；若已达重试上限则原子转入 {@link PushAttemptState#TERMINAL_FAILED}。
      */
     default PushAttemptState completeRetryableFailure(String serverMsgId,
-                                                      String userId,
-                                                      String ownerToken,
-                                                      String errorMessage) {
+            String userId,
+            String ownerToken,
+            String errorMessage) {
         return PushAttemptState.RETRYABLE_FAILED;
     }
 
@@ -40,9 +40,9 @@ public interface PushStateStore {
      * 按 ownerToken 校验后将尝试标记为模糊结果，保留租约与去重记录而不直接删除。
      */
     default boolean completeAmbiguous(String serverMsgId,
-                                      String userId,
-                                      String ownerToken,
-                                      String errorMessage) {
+            String userId,
+            String ownerToken,
+            String errorMessage) {
         return true;
     }
 
@@ -50,9 +50,9 @@ public interface PushStateStore {
      * 按 ownerToken 校验后将尝试提交为最终失败终态。
      */
     default boolean completeTerminalFailure(String serverMsgId,
-                                            String userId,
-                                            String ownerToken,
-                                            String errorMessage) {
+            String userId,
+            String ownerToken,
+            String errorMessage) {
         return true;
     }
 
@@ -60,9 +60,9 @@ public interface PushStateStore {
      * 按 ownerToken 校验后将尝试提交为业务跳过终态（如用户关闭离线推送、免打扰、无设备 Token、达到配额上限）。
      */
     default boolean completeSkipped(String serverMsgId,
-                                    String userId,
-                                    String ownerToken,
-                                    String reason) {
+            String userId,
+            String ownerToken,
+            String reason) {
         return true;
     }
 
@@ -130,10 +130,11 @@ public interface PushStateStore {
     /**
      * 一次 claim 的原子判定结果。
      */
-    record PushClaim(PushAttempt claimedAttempt,
-                     DeliveryState deliveryState,
-                     boolean duplicateAttempt,
-                     ClaimStatus status) {
+    record PushClaim(
+            PushAttempt claimedAttempt,
+            DeliveryState deliveryState,
+            boolean duplicateAttempt,
+            ClaimStatus status) {
 
         public PushClaim(PushAttempt claimedAttempt, DeliveryState deliveryState, boolean duplicateAttempt) {
             this(claimedAttempt, deliveryState, duplicateAttempt,
@@ -144,9 +145,10 @@ public interface PushStateStore {
             return claimedAttempt != null && status == ClaimStatus.CLAIMED;
         }
 
-        private static ClaimStatus inferStatus(PushAttempt claimedAttempt,
-                                               DeliveryState deliveryState,
-                                               boolean duplicateAttempt) {
+        private static ClaimStatus inferStatus(
+                PushAttempt claimedAttempt,
+                DeliveryState deliveryState,
+                boolean duplicateAttempt) {
             if (deliveryState == DeliveryState.ONLINE_CONFIRMED || deliveryState == DeliveryState.READ) {
                 return ClaimStatus.ALREADY_CONFIRMED;
             }

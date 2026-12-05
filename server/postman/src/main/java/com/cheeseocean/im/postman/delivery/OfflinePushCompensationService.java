@@ -24,26 +24,29 @@ public class OfflinePushCompensationService {
     private final NodeDeliveryPendingStore pendingStore;
     private final OfflinePushEventProducer offlinePushProducer;
 
-    public OfflinePushCompensationService(NodeDeliveryPendingStore pendingStore,
-                                          OfflinePushEventProducer offlinePushProducer) {
+    public OfflinePushCompensationService(
+            NodeDeliveryPendingStore pendingStore,
+            OfflinePushEventProducer offlinePushProducer) {
         this.pendingStore = pendingStore;
         this.offlinePushProducer = offlinePushProducer;
     }
 
-    public NodeDeliveryPendingStore.Registration register(String deliveryId,
-                                                          String userId,
-                                                          List<String> expectedNodes,
-                                                          OfflinePushEvent offlineEvent,
-                                                          long deadlineMillis) {
+    public NodeDeliveryPendingStore.Registration register(
+            String deliveryId,
+            String userId,
+            List<String> expectedNodes,
+            OfflinePushEvent offlineEvent,
+            long deadlineMillis) {
         return pendingStore.register(
                 pendingStore.identity(deliveryId, userId), expectedNodes, offlineEvent, deadlineMillis);
     }
 
-    public void record(String deliveryId,
-                       String userId,
-                       String gatewayNode,
-                       boolean delivered,
-                       OfflinePushTriggerReason failureReason) {
+    public void record(
+            String deliveryId,
+            String userId,
+            String gatewayNode,
+            boolean delivered,
+            OfflinePushTriggerReason failureReason) {
         var attempt = pendingStore.identity(deliveryId, userId);
         var outcome = pendingStore.recordNodeOutcome(attempt, gatewayNode, delivered);
         if (outcome == NodeDeliveryPendingStore.Outcome.OFFLINE_READY) {
@@ -65,8 +68,9 @@ public class OfflinePushCompensationService {
         publishReady(pendingStore.identity(deliveryId, userId), reason);
     }
 
-    private void publishReady(NodeDeliveryPendingStore.AttemptRef attempt,
-                              OfflinePushTriggerReason reason) {
+    private void publishReady(
+            NodeDeliveryPendingStore.AttemptRef attempt,
+            OfflinePushTriggerReason reason) {
         if (!pendingStore.claimOfflinePublish(
                 attempt, System.currentTimeMillis(), PUBLISH_LEASE_MILLIS)) {
             return;
