@@ -1,0 +1,89 @@
+package main
+
+import (
+	"embed"
+	"log"
+	"net/http"
+	"path/filepath"
+	"strings"
+
+	"github.com/cheeseim/cheesedesk/internal/config"
+	"github.com/cheeseim/cheesedesk/internal/service"
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+)
+
+//go:embed all:frontend/dist
+var assets embed.FS
+
+func init() {
+	service.RegisterEvents()
+}
+
+func main() {
+	cfg := config.Load()
+	rt := service.NewDeskRuntime(cfg)
+
+	mediaDir := filepath.Join(cfg.DataDir, "media-cache")
+	mediaServer := http.StripPrefix("/local-media/", http.FileServer(http.Dir(mediaDir)))
+
+	app := application.New(application.Options{
+		Name:        "CheeseDesk",
+		Description: "CheeseIM Lightweight Desktop Client",
+		Services: []application.Service{
+			application.NewService(service.NewAuthService(rt)),
+			application.NewService(service.NewChatService(rt)),
+			application.NewService(service.NewRosterService(rt)),
+			application.NewService(service.NewSearchService(rt)),
+			application.NewService(service.NewWindowService(rt)),
+		},
+		Assets: application.AssetOptions{
+			Handler: application.AssetFileServerFS(assets),
+			Middleware: func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasPrefix(r.URL.Path, "/local-media/") {
+						mediaServer.ServeHTTP(w, r)
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
+			},
+		},
+		Mac: application.MacOptions{
+			// 关闭主窗后允许应用继续驻留系统托盘维持 TCP 长连接，释放 WebView 内存。
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
+		},
+		OnShutdown: func() {
+			rt.MarkQuitting()
+		},
+	})
+
+	rt.AttachApp(app)
+
+	tray := app.SystemTray.New()
+	tray.SetLabel("CheeseIM")
+	tray.SetTooltip("CheeseDesk — 轻内存桌面客户端")
+	trayMenu := app.NewMenu()
+	trayMenu.Add("打开 CheeseDesk").OnClick(func(_ *application.Context) {
+		rt.ShowOrCreateMainWindow()
+	})
+	trayMenu.AddSeparator()
+	trayMenu.Add("退出 CheeseDesk").OnClick(func(_ *application.Context) {
+		rt.MarkQuitting()
+		app.Quit()
+	})
+	tray.SetMenu(trayMenu)
+	tray.OnClick(func() {
+		rt.ShowOrCreateMainWindow()
+	})
+
+	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
+		rt.ShowOrCreateMainWindow()
+	})
+
+	rt.ShowOrCreateMainWindow()
+
+	if err := app.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

@@ -1,0 +1,386 @@
+package service
+
+import (
+	"fmt"
+	"net/url"
+	"sync"
+	"time"
+
+	"github.com/cheeseim/cheesedesk/internal/config"
+	"github.com/cheeseim/cheesedesk/internal/store"
+	sdkclient "github.com/cheeseim/cheeseim-go-sdk/client"
+	"github.com/cheeseim/cheeseim-go-sdk/engine"
+	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+)
+
+// DeskRuntime 持有桌面端唯一共享的 SDK/Engine 运行时、当前 SQLite 存储及 Wails 窗口状态。
+type DeskRuntime struct {
+	mu                    sync.RWMutex
+	cfg                   config.Config
+	app                   *application.App
+	sdk                   *sdkclient.Client
+	eng                   *engine.Engine
+	sqliteStore           *store.SQLiteStore
+	mainWindow            *application.WebviewWindow
+	releaseWebViewOnClose bool
+	quitting              bool
+	forwardStop           chan struct{}
+}
+
+// NewDeskRuntime 创建桌面端共享运行时。
+func NewDeskRuntime(cfg config.Config) *DeskRuntime {
+	rt := &DeskRuntime{
+		cfg:                   cfg,
+		releaseWebViewOnClose: true,
+	}
+	rt.rebuildEngineLocked(cfg.APIBaseURL, cfg.TCPAddr)
+	return rt
+}
+
+// AttachApp 绑定 Wails 应用实例并启动引擎事件合批转发循环。
+func (r *DeskRuntime) AttachApp(app *application.App) {
+	r.mu.Lock()
+	r.app = app
+	r.mu.Unlock()
+	r.restartForwarder()
+}
+
+// Config 返回当前运行时配置快照。
+func (r *DeskRuntime) Config() config.Config {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.cfg
+}
+
+// Engine 返回当前通用 IM 客户端引擎。
+func (r *DeskRuntime) Engine() *engine.Engine {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.eng
+}
+
+// SQLiteStore 返回当前登录用户的 SQLite 存储句柄（用于 FTS5 搜索）。
+func (r *DeskRuntime) SQLiteStore() *store.SQLiteStore {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.sqliteStore
+}
+
+// ReconfigureEndpoints 在登录地址变更时重建 SDK 与 Engine。
+func (r *DeskRuntime) ReconfigureEndpoints(apiBaseURL, tcpAddr string) {
+	r.mu.Lock()
+	if apiBaseURL == "" {
+		apiBaseURL = r.cfg.APIBaseURL
+	}
+	if tcpAddr == "" {
+		tcpAddr = r.cfg.TCPAddr
+	}
+	same := apiBaseURL == r.cfg.APIBaseURL && tcpAddr == r.cfg.TCPAddr && r.eng != nil
+	if same {
+		r.mu.Unlock()
+		return
+	}
+	oldEng := r.eng
+	r.cfg.APIBaseURL = apiBaseURL
+	r.cfg.TCPAddr = tcpAddr
+	r.rebuildEngineLocked(apiBaseURL, tcpAddr)
+	r.mu.Unlock()
+
+	if oldEng != nil {
+		_ = oldEng.Logout()
+	}
+	r.restartForwarder()
+}
+
+// MarkQuitting 标记应用进入真正退出流程，关闭窗口时不再拦截到托盘。
+func (r *DeskRuntime) MarkQuitting() {
+	r.mu.Lock()
+	r.quitting = true
+	eng := r.eng
+	stop := r.forwardStop
+	r.forwardStop = nil
+	r.mu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	if eng != nil {
+		_ = eng.Logout()
+	}
+}
+
+// SetReleaseWebViewOnClose 控制关闭主窗口时是否销毁 WebView 以将常驻内存压低到托盘模式。
+func (r *DeskRuntime) SetReleaseWebViewOnClose(enabled bool) {
+	r.mu.Lock()
+	r.releaseWebViewOnClose = enabled
+	r.mu.Unlock()
+}
+
+// ReleaseWebViewOnClose 返回当前关闭窗口释放 WebView 策略。
+func (r *DeskRuntime) ReleaseWebViewOnClose() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.releaseWebViewOnClose
+}
+
+// ShowOrCreateMainWindow 唤醒已有主窗；若主窗已在托盘省内存模式下销毁，则瞬间重建并由 SQLite 恢复视图。
+func (r *DeskRuntime) ShowOrCreateMainWindow() *application.WebviewWindow {
+	r.mu.Lock()
+	app := r.app
+	win := r.mainWindow
+	r.mu.Unlock()
+	if app == nil {
+		return nil
+	}
+	if win != nil {
+		win.Show()
+		win.Focus()
+		return win
+	}
+
+	win = app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             "main",
+		Title:            "CheeseDesk",
+		Width:            1140,
+		Height:           740,
+		MinWidth:         840,
+		MinHeight:        560,
+		BackgroundColour: application.NewRGB(15, 23, 42),
+		Mac: application.MacWindow{
+			InvisibleTitleBarHeight: 40,
+			Backdrop:                application.MacBackdropTranslucent,
+			TitleBar:                application.MacTitleBarHiddenInset,
+		},
+		URL: "/",
+	})
+
+	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		r.mu.RLock()
+		quitting := r.quitting
+		release := r.releaseWebViewOnClose
+		r.mu.RUnlock()
+		if quitting {
+			return
+		}
+		if !release {
+			win.Hide()
+			e.Cancel()
+			return
+		}
+		// 允许窗口销毁以释放 WebView 内存，Go 引擎继续在托盘中保持 TCP 长连接。
+		r.mu.Lock()
+		if r.mainWindow == win {
+			r.mainWindow = nil
+		}
+		r.mu.Unlock()
+	})
+
+	r.mu.Lock()
+	r.mainWindow = win
+	r.mu.Unlock()
+	return win
+}
+
+// OpenPopoutConversation 为指定会话打开独立轻量副窗，关闭即销毁不留后台内存。
+func (r *DeskRuntime) OpenPopoutConversation(conversationID, title string) {
+	r.mu.RLock()
+	app := r.app
+	r.mu.RUnlock()
+	if app == nil || conversationID == "" {
+		return
+	}
+	if title == "" {
+		title = conversationID
+	}
+	windowURL := fmt.Sprintf("/#/popout/%s", url.PathEscape(conversationID))
+	app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:            "CheeseDesk · " + title,
+		Width:            560,
+		Height:           680,
+		MinWidth:         420,
+		MinHeight:        480,
+		BackgroundColour: application.NewRGB(15, 23, 42),
+		Mac: application.MacWindow{
+			InvisibleTitleBarHeight: 38,
+			Backdrop:                application.MacBackdropTranslucent,
+			TitleBar:                application.MacTitleBarHiddenInset,
+		},
+		URL: windowURL,
+	})
+}
+
+func (r *DeskRuntime) rebuildEngineLocked(apiBaseURL, tcpAddr string) {
+	sdk := sdkclient.New(sdkclient.Config{
+		APIBaseURL: apiBaseURL,
+		TCPAddr:    tcpAddr,
+		DeviceID:   r.cfg.DeviceID,
+		Platform:   r.cfg.Platform,
+		Timeout:    r.cfg.Timeout,
+	})
+	eng := engine.New(sdk, engine.Config{
+		DeviceID: r.cfg.DeviceID,
+		StoreFactory: func(userID string) (engine.Store, error) {
+			st, err := store.OpenForUser(r.cfg.DataDir, userID)
+			if err != nil {
+				return nil, err
+			}
+			r.mu.Lock()
+			r.sqliteStore = st
+			r.mu.Unlock()
+			return st, nil
+		},
+	})
+	r.sdk = sdk
+	r.eng = eng
+	r.sqliteStore = nil
+}
+
+func (r *DeskRuntime) restartForwarder() {
+	r.mu.Lock()
+	prev := r.forwardStop
+	stop := make(chan struct{})
+	r.forwardStop = stop
+	eng := r.eng
+	app := r.app
+	r.mu.Unlock()
+
+	if prev != nil {
+		close(prev)
+	}
+	if eng == nil || app == nil {
+		return
+	}
+	go r.forwardEngineEvents(stop, eng, app)
+}
+
+// forwardEngineEvents 在 24ms 窗口内合批高频消息与会话摘要变更，降低 WebView IPC 与重绘压力。
+func (r *DeskRuntime) forwardEngineEvents(stop <-chan struct{}, eng *engine.Engine, app *application.App) {
+	ticker := time.NewTicker(24 * time.Millisecond)
+	defer ticker.Stop()
+
+	var pending ChatBatchEvent
+	dirty := false
+
+	flush := func() {
+		if !dirty {
+			return
+		}
+		app.Event.Emit(EventChatBatch, pending)
+		pending = ChatBatchEvent{}
+		dirty = false
+	}
+
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			flush()
+		case ev, ok := <-eng.Events():
+			if !ok {
+				flush()
+				return
+			}
+			switch ev.Kind {
+			case engine.EventSessionStateChanged:
+				flush()
+				app.Event.Emit(EventSessionState, SessionStateEvent{
+					State:  string(ev.State),
+					UserID: ev.UserID,
+				})
+			case engine.EventBootstrapCompleted:
+				flush()
+				if ev.Roster != nil {
+					app.Event.Emit(EventRosterUpdated, *ev.Roster)
+				}
+				app.Event.Emit(EventSessionState, SessionStateEvent{
+					State:  string(engine.ConnectionConnected),
+					UserID: ev.UserID,
+				})
+			case engine.EventMessagesUpserted:
+				if pending.MessagesByConv == nil {
+					pending.MessagesByConv = make(map[string][]engine.MessageRecord)
+				}
+				pending.MessagesByConv[ev.ConversationID] = append(pending.MessagesByConv[ev.ConversationID], ev.Messages...)
+				dirty = true
+			case engine.EventConversationUpdated:
+				if ev.Conversation != nil {
+					pending.Conversations = upsertConversationSlice(pending.Conversations, *ev.Conversation)
+					dirty = true
+				}
+			case engine.EventConversationRemoved:
+				pending.RemovedConversations = append(pending.RemovedConversations, ev.ConversationID)
+				dirty = true
+			case engine.EventDeliveryUpdated:
+				if ev.Delivery != nil {
+					pending.DeliveryUpdates = append(pending.DeliveryUpdates, *ev.Delivery)
+					dirty = true
+				}
+			case engine.EventReadUpdated:
+				if ev.Read != nil {
+					pending.ReadUpdates = append(pending.ReadUpdates, *ev.Read)
+					dirty = true
+				}
+			case engine.EventRevokeUpdated:
+				if ev.Revoke != nil {
+					pending.RevokeUpdates = append(pending.RevokeUpdates, *ev.Revoke)
+					dirty = true
+				}
+			case engine.EventTypingUpdated:
+				if ev.TypingCleared || ev.Typing == nil {
+					app.Event.Emit(EventChatTyping, TypingEvent{
+						ConversationID: ev.ConversationID,
+						Cleared:        true,
+					})
+				} else {
+					app.Event.Emit(EventChatTyping, TypingEvent{
+						ConversationID: ev.ConversationID,
+						SenderID:       ev.Typing.SenderID,
+						SenderLabel:    ev.Typing.SenderLabel,
+						ExpiresAt:      ev.Typing.ExpiresAt,
+						Cleared:        false,
+					})
+				}
+			case engine.EventRosterUpdated:
+				if ev.Roster != nil {
+					app.Event.Emit(EventRosterUpdated, *ev.Roster)
+				}
+			case engine.EventForcedLogout:
+				flush()
+				r.mu.Lock()
+				r.sqliteStore = nil
+				r.mu.Unlock()
+				payload := ForceLogoutEvent{Reason: "forced_logout"}
+				if ev.ForceLogout != nil {
+					payload = ForceLogoutEvent{
+						Reason:     ev.ForceLogout.Reason,
+						SessionID:  ev.ForceLogout.SessionID,
+						DeviceID:   ev.ForceLogout.DeviceID,
+						OccurredAt: ev.ForceLogout.OccurredAt,
+					}
+				}
+				app.Event.Emit(EventForceLogout, payload)
+			case engine.EventError:
+				if ev.Err != nil {
+					app.Event.Emit(EventAppError, AppErrorEvent{
+						ConversationID: ev.ConversationID,
+						Message:        ev.Err.Error(),
+					})
+				}
+			}
+		}
+	}
+}
+
+func upsertConversationSlice(items []engine.ConversationRecord, next engine.ConversationRecord) []engine.ConversationRecord {
+	for i := range items {
+		if items[i].ConversationID == next.ConversationID {
+			items[i] = next
+			return items
+		}
+	}
+	return append(items, next)
+}
+
+var _ sdktypes.Event
