@@ -28,8 +28,9 @@ public class SignedAssertionLoginIdentityVerifier implements LoginIdentityVerifi
     private final AuthCenterConfig authCenterConfig;
     private final LoginAssertionReplayGuard replayGuard;
 
-    public SignedAssertionLoginIdentityVerifier(AuthCenterConfig authCenterConfig,
-                                                LoginAssertionReplayGuard replayGuard) {
+    public SignedAssertionLoginIdentityVerifier(
+            AuthCenterConfig authCenterConfig,
+            LoginAssertionReplayGuard replayGuard) {
         this.authCenterConfig = authCenterConfig;
         this.replayGuard = replayGuard;
     }
@@ -67,9 +68,10 @@ public class SignedAssertionLoginIdentityVerifier implements LoginIdentityVerifi
         }
     }
 
-    private void validateClaims(Claims claims,
-                                AuthCenterConfig.IdentityAssertion config,
-                                String requestedUserId) {
+    private void validateClaims(
+            Claims claims,
+            AuthCenterConfig.IdentityAssertion config,
+            String requestedUserId) {
         String userId = claims.getSubject();
         Date issuedAt = claims.getIssuedAt();
         Date expiration = claims.getExpiration();

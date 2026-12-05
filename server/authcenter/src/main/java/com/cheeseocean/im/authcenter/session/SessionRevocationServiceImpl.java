@@ -32,10 +32,11 @@ public class SessionRevocationServiceImpl implements SessionRevocationService {
     @DubboReference(check = false, retries = 0)
     private KickoffCommandService kickoffCommandService;
 
-    public SessionRevocationServiceImpl(SessionRepository sessionRepository,
-                                        UserSecurityRepository userSecurityRepository,
-                                        RefreshTokenRepository refreshTokenRepository,
-                                        AuthCenterConfig authCenterConfig) {
+    public SessionRevocationServiceImpl(
+            SessionRepository sessionRepository,
+            UserSecurityRepository userSecurityRepository,
+            RefreshTokenRepository refreshTokenRepository,
+            AuthCenterConfig authCenterConfig) {
         this.sessionRepository = sessionRepository;
         this.userSecurityRepository = userSecurityRepository;
         this.refreshTokenRepository = refreshTokenRepository;
