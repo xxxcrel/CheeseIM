@@ -9,6 +9,6 @@ import lombok.Data;
 public class SeqRangeItemRequest {
 
     private String conversationId;
-    private long   beginSeq;
-    private long   endSeq;
+    private long beginSeq;
+    private long endSeq;
 }

@@ -59,16 +59,18 @@ public class ConversationController {
     }
 
     @GetMapping("/{conversationId}")
-    public ConversationResponse getConversation(SessionPrincipal session,
-                                                @PathVariable String conversationId) {
+    public ConversationResponse getConversation(
+            SessionPrincipal session,
+            @PathVariable String conversationId) {
         GetConversationRequest request = new GetConversationRequest();
         request.setConversationId(conversationId);
         return conversationFacade.getConversation(session, request);
     }
 
     @GetMapping("/batch")
-    public List<ConversationResponse> getConversations(SessionPrincipal session,
-                                                       @RequestParam List<String> conversationIds) {
+    public List<ConversationResponse> getConversations(
+            SessionPrincipal session,
+            @RequestParam List<String> conversationIds) {
         BatchGetConversationsRequest request = new BatchGetConversationsRequest();
         request.setConversationIds(conversationIds);
         return conversationFacade.getConversations(session, request);
@@ -85,29 +87,33 @@ public class ConversationController {
     }
 
     @GetMapping("/sync/incremental")
-    public ConversationIncrementalSyncResponse syncConversations(SessionPrincipal session,
-                                                                 @RequestParam(required = false) String versionId,
-                                                                 @RequestParam(defaultValue = "0") long version,
-                                                                 @RequestParam(defaultValue = "0") long idHash) {
+    public ConversationIncrementalSyncResponse syncConversations(
+            SessionPrincipal session,
+            @RequestParam(required = false) String versionId,
+            @RequestParam(defaultValue = "0") long version,
+            @RequestParam(defaultValue = "0") long idHash) {
         return conversationFacade.syncConversations(session, versionId, version, idHash);
     }
 
     @GetMapping("/control-events")
-    public ConversationControlEventSyncResponse syncControlEvents(SessionPrincipal session,
-                                                                  @RequestParam(defaultValue = "0") long cursor,
-                                                                  @RequestParam(defaultValue = "100") int limit) {
+    public ConversationControlEventSyncResponse syncControlEvents(
+            SessionPrincipal session,
+            @RequestParam(defaultValue = "0") long cursor,
+            @RequestParam(defaultValue = "100") int limit) {
         return conversationFacade.syncControlEvents(session, cursor, limit);
     }
 
     @GetMapping("/max-seqs")
-    public List<ConversationMaxSeqResponse> getConversationMaxSeqs(SessionPrincipal session,
-                                                                   @RequestParam(required = false) List<String> conversationIds) {
+    public List<ConversationMaxSeqResponse> getConversationMaxSeqs(
+            SessionPrincipal session,
+            @RequestParam(required = false) List<String> conversationIds) {
         return conversationFacade.getConversationMaxSeqs(session, conversationIds);
     }
 
     @GetMapping("/read-snapshots")
-    public List<ConversationReadSnapshotResponse> getConversationReadSnapshots(SessionPrincipal session,
-                                                                               @RequestParam(required = false) List<String> conversationIds) {
+    public List<ConversationReadSnapshotResponse> getConversationReadSnapshots(
+            SessionPrincipal session,
+            @RequestParam(required = false) List<String> conversationIds) {
         return conversationFacade.getConversationReadSnapshots(session, conversationIds);
     }
 
@@ -122,43 +128,49 @@ public class ConversationController {
     }
 
     @PutMapping
-    public void setConversations(SessionPrincipal session,
-                                 @RequestBody SetConversationRequest payload) {
+    public void setConversations(
+            SessionPrincipal session,
+            @RequestBody SetConversationRequest payload) {
         SetConversationsRequest request = new SetConversationsRequest();
         request.setPayload(payload);
         conversationFacade.setConversations(session, request);
     }
 
     @DeleteMapping("/{conversationId}")
-    public void deleteConversation(SessionPrincipal session,
-                                   @PathVariable String conversationId) {
+    public void deleteConversation(
+            SessionPrincipal session,
+            @PathVariable String conversationId) {
         conversationFacade.deleteConversation(session, conversationId);
     }
 
     @PostMapping("/sync/pull")
-    public PullMessagesResponse pullMessages(SessionPrincipal session,
-                                             @RequestBody PullMessagesRequest request) {
+    public PullMessagesResponse pullMessages(
+            SessionPrincipal session,
+            @RequestBody PullMessagesRequest request) {
         return conversationFacade.pullMessages(session, request);
     }
 
     @PutMapping("/{conversationId}/read-seq")
-    public void ackReadSeq(SessionPrincipal session,
-                           @PathVariable String conversationId,
-                           @RequestBody AckReadSeqRequest request) {
+    public void ackReadSeq(
+            SessionPrincipal session,
+            @PathVariable String conversationId,
+            @RequestBody AckReadSeqRequest request) {
         conversationFacade.ackReadSeq(session, conversationId, request);
     }
 
     @PostMapping("/{conversationId}/messages/revoke")
-    public MessageMutationResponse revokeMessage(SessionPrincipal session,
-                                                  @PathVariable String conversationId,
-                                                  @Valid @RequestBody RevokeMessageRequest request) {
+    public MessageMutationResponse revokeMessage(
+            SessionPrincipal session,
+            @PathVariable String conversationId,
+            @Valid @RequestBody RevokeMessageRequest request) {
         return conversationFacade.revokeMessage(session, conversationId, request);
     }
 
     @GetMapping("/{conversationId}/messages")
-    public List<HistoryMessageResponse> messages(SessionPrincipal session,
-                                                 @PathVariable String conversationId,
-                                                 @RequestParam(defaultValue = "50") int limit) {
+    public List<HistoryMessageResponse> messages(
+            SessionPrincipal session,
+            @PathVariable String conversationId,
+            @RequestParam(defaultValue = "50") int limit) {
         ListConversationMessagesRequest request = new ListConversationMessagesRequest();
         request.setConversationId(conversationId);
         request.setLimit(limit);
@@ -166,11 +178,12 @@ public class ConversationController {
     }
 
     @GetMapping("/{conversationId}/mutations")
-    public MessageMutationSyncResponse syncMutations(SessionPrincipal session,
-                                                     @PathVariable String conversationId,
-                                                     @RequestParam(defaultValue = "0") long afterCreatedAt,
-                                                     @RequestParam(required = false) String afterMutationId,
-                                                     @RequestParam(defaultValue = "100") int limit) {
+    public MessageMutationSyncResponse syncMutations(
+            SessionPrincipal session,
+            @PathVariable String conversationId,
+            @RequestParam(defaultValue = "0") long afterCreatedAt,
+            @RequestParam(required = false) String afterMutationId,
+            @RequestParam(defaultValue = "100") int limit) {
         return conversationFacade.syncMessageMutations(
                 session, conversationId, afterCreatedAt, afterMutationId, limit);
     }

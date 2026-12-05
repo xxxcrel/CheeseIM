@@ -23,9 +23,10 @@ public class ApiAuthenticationInterceptor implements HandlerInterceptor {
     }
 
     @Override
-    public boolean preHandle(HttpServletRequest request,
-                             HttpServletResponse response,
-                             Object handler) {
+    public boolean preHandle(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            Object handler) {
         if (!(handler instanceof HandlerMethod handlerMethod) || isPublic(handlerMethod)) {
             return true;
         }

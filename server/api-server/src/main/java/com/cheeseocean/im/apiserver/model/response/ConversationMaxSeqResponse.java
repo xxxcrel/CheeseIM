@@ -9,5 +9,5 @@ import lombok.Data;
 public class ConversationMaxSeqResponse {
 
     private String conversationId;
-    private long   maxSeq;
+    private long maxSeq;
 }

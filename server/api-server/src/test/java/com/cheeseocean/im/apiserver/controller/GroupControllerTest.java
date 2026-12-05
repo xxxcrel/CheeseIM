@@ -58,7 +58,7 @@ class GroupControllerTest {
         when(groupMembershipQueryService.queryGroup("crew")).thenReturn(Optional.of(group("crew", "Crew")));
 
         mockMvc.perform(get("/api/im/groups")
-                        .header("Authorization", "Bearer token"))
+                .header("Authorization", "Bearer token"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].groupId").value("crew"))
                 .andExpect(jsonPath("$[0].groupName").value("Crew"));
@@ -74,7 +74,7 @@ class GroupControllerTest {
                 .thenThrow(new RpcException("conversation query unavailable"));
 
         mockMvc.perform(get("/api/im/groups")
-                        .header("Authorization", "Bearer token"))
+                .header("Authorization", "Bearer token"))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$").isMap())
                 .andExpect(jsonPath("$.success").value(false))
@@ -96,7 +96,7 @@ class GroupControllerTest {
                 .thenThrow(new RpcException("group query unavailable"));
 
         mockMvc.perform(get("/api/im/groups")
-                        .header("Authorization", "Bearer token"))
+                .header("Authorization", "Bearer token"))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$").isMap())
                 .andExpect(jsonPath("$.success").value(false))

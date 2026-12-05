@@ -58,7 +58,7 @@ class AuthControllerTest {
         when(sessionLifecycleService.login(any(AuthenticationCommand.class))).thenReturn(response);
 
         mockMvc.perform(post("/api/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
+                .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"userId":"u100","platformId":1,"deviceId":"dev-1","clientVersion":"1.0.0"}
                                 """))
@@ -78,7 +78,7 @@ class AuthControllerTest {
         when(sessionLifecycleService.refresh(any(String.class))).thenReturn(response);
 
         mockMvc.perform(post("/api/auth/refresh")
-                        .contentType(MediaType.APPLICATION_JSON)
+                .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"refreshToken":"refresh"}
                                 """))
@@ -92,8 +92,8 @@ class AuthControllerTest {
         request.setSessionId("sid-1");
 
         mockMvc.perform(post("/api/auth/logout")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
@@ -106,8 +106,8 @@ class AuthControllerTest {
         request.setUserId("u100");
 
         mockMvc.perform(post("/api/auth/devices/dev-1/kickoff")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
@@ -129,7 +129,7 @@ class AuthControllerTest {
                 .when(sessionLifecycleService).login(any(AuthenticationCommand.class));
 
         mockMvc.perform(post("/api/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
+                .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"userId":"u100","platformId":1,"deviceId":"dev-1"}
                                 """))
@@ -151,10 +151,11 @@ class AuthControllerTest {
         }
 
         @Override
-        public Object resolveArgument(MethodParameter parameter,
-                                      ModelAndViewContainer mavContainer,
-                                      NativeWebRequest webRequest,
-                                      WebDataBinderFactory binderFactory) {
+        public Object resolveArgument(
+                MethodParameter parameter,
+                ModelAndViewContainer mavContainer,
+                NativeWebRequest webRequest,
+                WebDataBinderFactory binderFactory) {
             return principal;
         }
     }

@@ -9,7 +9,7 @@ import lombok.Data;
 public class ConversationReadSnapshotResponse {
 
     private String conversationId;
-    private long   readSeq;
-    private long   maxSeq;
-    private long   unreadCount;
+    private long readSeq;
+    private long maxSeq;
+    private long unreadCount;
 }

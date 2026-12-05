@@ -46,9 +46,9 @@ class BlacklistControllerTest {
         MockMvc mockMvc = mockMvc(service);
 
         mockMvc.perform(post("/api/im/blacklist")
-                        .header("Authorization", "Bearer token")
-                        .contentType("application/json")
-                        .content(new ObjectMapper().writeValueAsBytes(request)))
+                .header("Authorization", "Bearer token")
+                .contentType("application/json")
+                .content(new ObjectMapper().writeValueAsBytes(request)))
                 .andExpect(status().isCreated());
 
         verify(service).blockUser("u100", "u200");

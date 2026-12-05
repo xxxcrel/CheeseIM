@@ -35,10 +35,11 @@ public class ApiIdempotencyInterceptor implements HandlerInterceptor {
     private final boolean enabled;
     private final Duration ttl;
 
-    public ApiIdempotencyInterceptor(AccessTokenSessionResolver accessTokenSessionResolver,
-                                     IdempotencyStore idempotencyStore,
-                                     @Value("${cheeseim.api.idempotency.enabled:true}") boolean enabled,
-                                     @Value("${cheeseim.api.idempotency.ttl-seconds:300}") long ttlSeconds) {
+    public ApiIdempotencyInterceptor(
+            AccessTokenSessionResolver accessTokenSessionResolver,
+            IdempotencyStore idempotencyStore,
+            @Value("${cheeseim.api.idempotency.enabled:true}") boolean enabled,
+            @Value("${cheeseim.api.idempotency.ttl-seconds:300}") long ttlSeconds) {
         this.accessTokenSessionResolver = accessTokenSessionResolver;
         this.idempotencyStore = idempotencyStore;
         this.enabled = enabled;

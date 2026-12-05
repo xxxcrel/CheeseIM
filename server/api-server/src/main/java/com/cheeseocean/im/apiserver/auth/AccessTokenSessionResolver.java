@@ -22,8 +22,9 @@ public class AccessTokenSessionResolver {
     private final LocalAccessTokenVerifier localVerifier;
 
     @Autowired
-    public AccessTokenSessionResolver(SessionQueryService sessionQueryService,
-                                      ObjectProvider<LocalAccessTokenVerifier> localVerifierProvider) {
+    public AccessTokenSessionResolver(
+            SessionQueryService sessionQueryService,
+            ObjectProvider<LocalAccessTokenVerifier> localVerifierProvider) {
         this.sessionQueryService = sessionQueryService;
         this.localVerifier = localVerifierProvider.getIfAvailable();
     }

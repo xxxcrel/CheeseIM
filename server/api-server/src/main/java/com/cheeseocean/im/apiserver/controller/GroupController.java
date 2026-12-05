@@ -1,5 +1,6 @@
 package com.cheeseocean.im.apiserver.controller;
 
+import com.cheeseocean.im.apiserver.model.response.GroupSummaryResponse;
 import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
@@ -22,8 +23,9 @@ public class GroupController {
     private final ConversationService conversationService;
 
     /** 群查询与会话查询均由 consumer 装配，避免依赖同 JVM 的业务实现。 */
-    public GroupController(GroupMembershipQueryService groupMembershipQueryService,
-                           ConversationService conversationService) {
+    public GroupController(
+            GroupMembershipQueryService groupMembershipQueryService,
+            ConversationService conversationService) {
         this.groupMembershipQueryService = groupMembershipQueryService;
         this.conversationService = conversationService;
     }
@@ -40,7 +42,11 @@ public class GroupController {
             if (group.isEmpty()) {
                 continue;
             }
-            responses.add(new GroupSummaryResponse(groupId, group.get().getGroupName(), group.get().getAvatarUrl()));
+            GroupSummaryResponse response = new GroupSummaryResponse();
+            response.setGroupId(groupId);
+            response.setGroupName(group.get().getGroupName());
+            response.setAvatarUrl(group.get().getAvatarUrl());
+            responses.add(response);
         }
         return responses;
     }
@@ -61,8 +67,5 @@ public class GroupController {
             return conversationId.substring("g:".length());
         }
         return null;
-    }
-
-    public record GroupSummaryResponse(String groupId, String groupName, String avatarUrl) {
     }
 }

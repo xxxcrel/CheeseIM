@@ -30,9 +30,10 @@ public class LocalAccessTokenVerifier {
     private final ObjectMapper objectMapper;
     private final SecretKey secretKey;
 
-    public LocalAccessTokenVerifier(ApiLocalAuthProperties properties,
-                                    ObjectProvider<StringRedisTemplate> redisTemplateProvider,
-                                    ObjectMapper objectMapper) {
+    public LocalAccessTokenVerifier(
+            ApiLocalAuthProperties properties,
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectMapper objectMapper) {
         this.properties = properties;
         this.redisTemplate = redisTemplateProvider.getIfAvailable();
         this.objectMapper = objectMapper;

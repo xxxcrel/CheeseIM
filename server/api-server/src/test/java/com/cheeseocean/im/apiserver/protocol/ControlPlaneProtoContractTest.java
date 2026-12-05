@@ -1,12 +1,12 @@
 package com.cheeseocean.im.apiserver.protocol;
 
-import com.cheeseocean.im.apiserver.controller.GroupController;
+import com.cheeseocean.im.apiserver.model.request.HandleFriendRequestRequest;
+import com.cheeseocean.im.apiserver.model.request.SendFriendRequestRequest;
 import com.cheeseocean.im.apiserver.model.response.ConversationIncrementalSyncResponse;
 import com.cheeseocean.im.apiserver.model.response.ConversationResponse;
 import com.cheeseocean.im.apiserver.model.response.FriendRequestResponse;
 import com.cheeseocean.im.apiserver.model.response.FriendshipResponse;
-import com.cheeseocean.im.apiserver.model.request.HandleFriendRequestRequest;
-import com.cheeseocean.im.apiserver.model.request.SendFriendRequestRequest;
+import com.cheeseocean.im.apiserver.model.response.GroupSummaryResponse;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoConversation;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoConversationSyncResult;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoFriend;
@@ -36,7 +36,7 @@ class ControlPlaneProtoContractTest {
     void responseFieldsMatchProtoJsonNames() {
         assertContract(FriendshipResponse.class, ProtoFriend.getDescriptor());
         assertContract(FriendRequestResponse.class, ProtoFriendRequest.getDescriptor());
-        assertContract(GroupController.GroupSummaryResponse.class, ProtoGroupSummary.getDescriptor());
+        assertContract(GroupSummaryResponse.class, ProtoGroupSummary.getDescriptor());
         assertContract(ConversationResponse.class, ProtoConversation.getDescriptor());
         assertContract(ConversationIncrementalSyncResponse.class, ProtoConversationSyncResult.getDescriptor());
         assertContract(SendFriendRequestRequest.class, ProtoSendFriendRequestCommand.getDescriptor());

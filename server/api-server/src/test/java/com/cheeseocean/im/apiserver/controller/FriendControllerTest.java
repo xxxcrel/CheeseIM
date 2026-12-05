@@ -68,9 +68,9 @@ class FriendControllerTest {
         MockMvc mockMvc = mockMvc(facade);
 
         mockMvc.perform(post("/api/im/friends/requests")
-                        .header("Authorization", "Bearer token")
-                        .contentType("application/json")
-                        .content(new ObjectMapper().writeValueAsBytes(request)))
+                .header("Authorization", "Bearer token")
+                .contentType("application/json")
+                .content(new ObjectMapper().writeValueAsBytes(request)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.fromUserId").value("u100"))
                 .andExpect(jsonPath("$.toUserId").value("u200"));
@@ -88,9 +88,9 @@ class FriendControllerTest {
         MockMvc mockMvc = mockMvc(facade);
 
         mockMvc.perform(post("/api/im/friends/requests/accept")
-                        .header("Authorization", "Bearer token")
-                        .contentType("application/json")
-                        .content(new ObjectMapper().writeValueAsBytes(request)))
+                .header("Authorization", "Bearer token")
+                .contentType("application/json")
+                .content(new ObjectMapper().writeValueAsBytes(request)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.friendId").value("u200"));
     }

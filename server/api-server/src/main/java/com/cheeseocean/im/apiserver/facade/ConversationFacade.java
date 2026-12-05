@@ -69,14 +69,15 @@ public class ConversationFacade {
     private final MessageMutationService messageMutationService;
 
     /** 所有远程依赖由 consumer 配置提供，纯构造器也可直接注入测试替身。 */
-    public ConversationFacade(ConversationService conversationService,
-                              ConversationSyncService conversationSyncService,
-                              ReadStateService readStateService,
-                              ConversationPermissionService permissionService,
-                              MessageHistoryQueryService messageHistoryQueryService,
-                              ConversationControlEventQueryService controlEventQueryService,
-                              UserInfoService userInfoService,
-                              MessageMutationService messageMutationService) {
+    public ConversationFacade(
+            ConversationService conversationService,
+            ConversationSyncService conversationSyncService,
+            ReadStateService readStateService,
+            ConversationPermissionService permissionService,
+            MessageHistoryQueryService messageHistoryQueryService,
+            ConversationControlEventQueryService controlEventQueryService,
+            UserInfoService userInfoService,
+            MessageMutationService messageMutationService) {
         this.conversationService = conversationService;
         this.conversationSyncService = conversationSyncService;
         this.readStateService = readStateService;
@@ -127,10 +128,11 @@ public class ConversationFacade {
         return response;
     }
 
-    public ConversationIncrementalSyncResponse syncConversations(SessionPrincipal session,
-                                                                 String versionId,
-                                                                 Long version,
-                                                                 Long idHash) {
+    public ConversationIncrementalSyncResponse syncConversations(
+            SessionPrincipal session,
+            String versionId,
+            Long version,
+            Long idHash) {
         ConversationIncrementalSyncResult result = conversationService.syncConversations(
                 session.getUserId(),
                 versionId,
@@ -182,8 +184,9 @@ public class ConversationFacade {
                 .toList();
     }
 
-    public PullMessagesResponse pullMessages(SessionPrincipal session,
-                                                                                         PullMessagesRequest request) {
+    public PullMessagesResponse pullMessages(
+            SessionPrincipal session,
+            PullMessagesRequest request) {
         List<SeqRangeRequest> ranges = request.getRanges().stream()
                 .map(this::toSeqRangeRequest)
                 .toList();
@@ -206,8 +209,9 @@ public class ConversationFacade {
         return response;
     }
 
-    public List<ConversationReadSnapshotResponse> getConversationReadSnapshots(SessionPrincipal session,
-                                                                               List<String> conversationIds) {
+    public List<ConversationReadSnapshotResponse> getConversationReadSnapshots(
+            SessionPrincipal session,
+            List<String> conversationIds) {
         return conversationSyncService.getConversationReadSnapshots(session.getUserId(), conversationIds)
                 .values()
                 .stream()
@@ -219,9 +223,10 @@ public class ConversationFacade {
         readStateService.acknowledge(session.getUserId(), conversationId, request.getReadSeq());
     }
 
-    public MessageMutationResponse revokeMessage(SessionPrincipal session,
-                                                 String conversationId,
-                                                 RevokeMessageRequest request) {
+    public MessageMutationResponse revokeMessage(
+            SessionPrincipal session,
+            String conversationId,
+            RevokeMessageRequest request) {
         MessageMutationResult result = messageMutationService.revoke(
                 session.getUserId(), conversationId, request.getServerMsgId(), request.getReason());
         if (result == null || !result.isSuccess()) {
@@ -251,11 +256,12 @@ public class ConversationFacade {
                 .toList();
     }
 
-    public MessageMutationSyncResponse syncMessageMutations(SessionPrincipal session,
-                                                            String conversationId,
-                                                            long afterCreatedAt,
-                                                            String afterMutationId,
-                                                            int limit) {
+    public MessageMutationSyncResponse syncMessageMutations(
+            SessionPrincipal session,
+            String conversationId,
+            long afterCreatedAt,
+            String afterMutationId,
+            int limit) {
         MessageMutationSyncResult result = messageMutationService.sync(
                 session.getUserId(), conversationId, afterCreatedAt, afterMutationId, limit);
         if (result == null || !result.isSuccess()) {
@@ -269,9 +275,10 @@ public class ConversationFacade {
         return response;
     }
 
-    public ConversationControlEventSyncResponse syncControlEvents(SessionPrincipal session,
-                                                                   long cursor,
-                                                                   int limit) {
+    public ConversationControlEventSyncResponse syncControlEvents(
+            SessionPrincipal session,
+            long cursor,
+            int limit) {
         if (controlEventQueryService == null) {
             throw new IllegalStateException("控制事件同步暂不可用");
         }

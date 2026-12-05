@@ -32,8 +32,9 @@ public class ApiExceptionHandler {
      * 处理需要保留既有业务错误码的非法状态异常。
      */
     @ExceptionHandler(IllegalStateException.class)
-    public ResponseEntity<Map<String, Object>> handleIllegalState(IllegalStateException e,
-                                                                  HttpServletRequest request) {
+    public ResponseEntity<Map<String, Object>> handleIllegalState(
+            IllegalStateException e,
+            HttpServletRequest request) {
         String path = request.getRequestURI();
         if (path.startsWith("/api/auth")) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
@@ -64,8 +65,9 @@ public class ApiExceptionHandler {
      * 处理请求体校验异常。
      */
     @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<Map<String, Object>> handleValidationException(MethodArgumentNotValidException e,
-                                                                         HttpServletRequest request) {
+    public ResponseEntity<Map<String, Object>> handleValidationException(
+            MethodArgumentNotValidException e,
+            HttpServletRequest request) {
         log.warn("参数验证失败: {}", e.getMessage());
         Map<String, Object> error = new HashMap<>();
         error.put("success", false);
@@ -97,8 +99,9 @@ public class ApiExceptionHandler {
      * 处理参数类型不匹配异常。
      */
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
-    public ResponseEntity<Map<String, Object>> handleTypeMismatchException(MethodArgumentTypeMismatchException e,
-                                                                           HttpServletRequest request) {
+    public ResponseEntity<Map<String, Object>> handleTypeMismatchException(
+            MethodArgumentTypeMismatchException e,
+            HttpServletRequest request) {
         String requiredType = e.getRequiredType() == null ? "unknown" : e.getRequiredType().getSimpleName();
         log.warn("参数类型不匹配: parameter={}, value={}, requiredType={}", e.getName(), e.getValue(), requiredType);
         Map<String, Object> error = new HashMap<>();
@@ -114,8 +117,9 @@ public class ApiExceptionHandler {
      * 处理空指针异常。
      */
     @ExceptionHandler(NullPointerException.class)
-    public ResponseEntity<Map<String, Object>> handleNullPointerException(NullPointerException e,
-                                                                          HttpServletRequest request) {
+    public ResponseEntity<Map<String, Object>> handleNullPointerException(
+            NullPointerException e,
+            HttpServletRequest request) {
         log.error("空指针异常: {}", request.getRequestURI(), e);
         Map<String, Object> error = new HashMap<>();
         error.put("success", false);
@@ -130,8 +134,9 @@ public class ApiExceptionHandler {
      * 处理运行时异常。
      */
     @ExceptionHandler(RuntimeException.class)
-    public ResponseEntity<Map<String, Object>> handleRuntimeException(RuntimeException e,
-                                                                      HttpServletRequest request) {
+    public ResponseEntity<Map<String, Object>> handleRuntimeException(
+            RuntimeException e,
+            HttpServletRequest request) {
         log.error("运行时异常: {}", request.getRequestURI(), e);
         Map<String, Object> error = new HashMap<>();
         error.put("success", false);
