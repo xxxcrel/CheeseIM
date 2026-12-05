@@ -15,6 +15,7 @@
     ensureIndex("message_block", {conversationId: 1, blockNo: -1}, {name: "idx_message_block_conversation_block"});
     ensureIndex("message_id_mapping", {serverMsgId: 1}, {name: "idx_message_mapping_server_msg_id"});
     ensureIndex("message_id_mapping", {conversationId: 1, seq: 1}, {name: "idx_message_mapping_conversation_seq"});
+    ensureIndex("message_id_mapping", {conversationId: 1, senderId: 1, clientMsgId: 1}, {name: "idx_message_mapping_conv_sender_client"});
     ensureIndex("message_mutation", {conversationId: 1, createdAt: 1, _id: 1}, {name: "conversation_created_mutation_idx"});
 
     // 会话、同步水位与控制事件
