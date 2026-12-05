@@ -34,7 +34,7 @@ public class SessionQueryServiceImpl implements SessionQueryService {
         validatePrincipalSecurity(principal);
         SessionPrincipal cached = principal.getSessionId() == null ? null : getBySessionId(principal.getSessionId());
         if (cached != null) {
-            if (!cached.isActive()) {
+            if (!cached.isActive() || isDeviceGenerationRevoked(cached)) {
                 throw new IllegalStateException("session invalid");
             }
             if (!userSecurityRepository.matchesTokenVersion(cached.getUserId(), principal.getTokenVersion())) {
@@ -59,8 +59,17 @@ public class SessionQueryServiceImpl implements SessionQueryService {
         SessionPrincipal session = getBySessionId(sessionId);
         return session != null
                 && session.isActive()
+                && !isDeviceGenerationRevoked(session)
                 && !userSecurityRepository.isBanned(session.getUserId())
                 && userSecurityRepository.matchesTokenVersion(session.getUserId(), session.getTokenVersion());
+    }
+
+    private boolean isDeviceGenerationRevoked(SessionPrincipal session) {
+        if (session.getUserId() == null || session.getDeviceId() == null || session.getDeviceId().isBlank()) {
+            return false;
+        }
+        long currentGeneration = sessionRepository.getDeviceGeneration(session.getUserId(), session.getDeviceId());
+        return session.effectiveDeviceGeneration() < currentGeneration;
     }
 
     @Override

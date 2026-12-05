@@ -56,6 +56,23 @@ public class SessionRepository {
         return sessionStateStore.consumeWsTicket(ticket);
     }
 
+    public long getDeviceGeneration(String userId, String deviceId) {
+        return sessionStateStore.getDeviceGeneration(userId, deviceId);
+    }
+
+    public boolean saveForDeviceGeneration(SessionPrincipal session, long expectedGeneration) {
+        return sessionStateStore.saveForDeviceGeneration(session, expectedGeneration, remainingTtl(session));
+    }
+
+    public SessionStateStore.DeviceRevocationSnapshot advanceDeviceGeneration(
+            String userId, String deviceId, long generationTtlMs) {
+        return sessionStateStore.advanceDeviceGeneration(userId, deviceId, generationTtlMs);
+    }
+
+    public void removeDeviceSessionIndex(String userId, String deviceId, String sessionId) {
+        sessionStateStore.removeDeviceSessionIndex(userId, deviceId, sessionId);
+    }
+
     private long remainingTtl(SessionPrincipal session) {
         Long expireAt = session.getRefreshTokenExpireAt();
         if (expireAt == null) {

@@ -55,12 +55,20 @@ public class SessionIssueServiceImpl implements SessionIssueService {
             return sessionTicketService.buildSession(principal, deviceId, platform, clientVersion);
         }
         SessionPrincipal session = sessionRepository.findBySessionId(principal.getSessionId());
-        if (session == null || !session.isActive()) {
+        if (session == null || !session.isActive() || isDeviceGenerationRevoked(session)) {
             throw new IllegalStateException("session invalid");
         }
         if (!userSecurityRepository.matchesTokenVersion(session.getUserId(), principal.getTokenVersion())) {
             throw new IllegalStateException("token version mismatch");
         }
         return session;
+    }
+
+    private boolean isDeviceGenerationRevoked(SessionPrincipal session) {
+        if (session.getUserId() == null || session.getDeviceId() == null || session.getDeviceId().isBlank()) {
+            return false;
+        }
+        long currentGeneration = sessionRepository.getDeviceGeneration(session.getUserId(), session.getDeviceId());
+        return session.effectiveDeviceGeneration() < currentGeneration;
     }
 }

@@ -35,10 +35,10 @@
 
 | 状态 | Redis Key |
 | --- | --- |
-| session | `userSession:<sid>` / `userSessions:<uid>` set / `deviceSession:<uid>:<did>` |
+| session | `userSession:<sid>` / `userSessions:<uid>` set / `deviceSession:<uid>:<did>` / 同槽 `cheese_im:device:{<tag>}:gen` 与 `cheese_im:device:{<tag>}:sessions` |
 | WS ticket | `wsTicket:<ticket>` |
 | refresh token family | `cheese_im:refresh_family:{<familyId>}` HASH，保存 session、当前 hash、已用 hash、generation、状态与绝对过期时间 |
-| user security | `UserSecurityRepository` via typed `CacheStore` + Mongo `user_security_state` |
+| user security | 专用版本化 `UserSecurityStateStore`（`cheese_im:user_security:<uid>`，单 key Lua 按 `(tokenVersion, updatedAt)` 单调覆写，默认 TTL 15 分钟）+ Mongo `user_security_state` |
 | login assertion replay | `cheese_im:login_assertion:<sha256(jti)>` String，TTL 截止 assertion 过期 |
 
 ## 4. 已知缺陷
@@ -50,8 +50,8 @@
 | ~~ban flag 仅存缓存，`loader=null`~~ | ~~`UserSecurityRepository.java:16`~~ | **已修复 2026-07-08**：封禁状态落 Mongo `user_security_state`，缓存 flush 后可回源 |
 | ~~session + refresh 写无事务~~ | ~~`SessionLifecycleService`~~ | **已修复 2026-07-19**：先创建 family，再保存 session；后续失败显式 revoke family，session 与 family 共享绝对期限 |
 | refresh 严格复用策略无宽限窗口 | `SessionLifecycleService.refresh` | 并发刷新或服务端成功但响应丢失后用旧 token 重试，会按疑似泄漏撤销整个 session；后续可引入短时、绑定请求指纹的幂等结果 |
-| `findByUserId` O(session_count) RTT | `RedisSessionStateStore.java:42-55` | kickoffAll 风暴延迟 |
-| ~~设备撤销只覆盖最新 session~~ | `SessionRevocationServiceImpl` | **已修复 2026-09-07**：枚举用户 session 并撤销全部同设备记录 |
+| ~~`findByUserId` O(session_count) RTT~~ | ~~`RedisSessionStateStore.java`~~ | **已修复 2026-12-05**：`findByUserId` 改经 `RedisClusterSafeBatchExecutor.executeGets` 批量读取 |
+| ~~设备撤销只覆盖最新 session~~ | `SessionRevocationServiceImpl` | **已修复 2026-12-05**：同槽 Lua 推进设备撤销代际并登记设备会话集合，覆盖同设备全部凭证并隔离并发 login/revoke 边界，兼容存量无代际会话 |
 | assertion 当前为单 HS256 密钥 | `SignedAssertionLoginIdentityVerifier` | 多 issuer/kid 与无共享密钥部署需升级 JWKS/公钥轮换 |
 | 仓库内无 assertion 签发端 | 外部账户域 | 生产启用前必须完成账户系统签发与客户端交换流程 |
 
