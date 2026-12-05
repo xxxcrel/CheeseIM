@@ -207,8 +207,9 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     @Override
-    public List<MessageMutation> findMutationsAfter(String conversationId, Instant afterCreatedAt,
-                                                     String afterMutationId, int limit) {
+    public List<MessageMutation> findMutationsAfter(
+            String conversationId, Instant afterCreatedAt,
+            String afterMutationId, int limit) {
         Criteria afterCursor = new Criteria().orOperator(
                 Criteria.where("createdAt").gt(afterCreatedAt),
                 new Criteria().andOperator(Criteria.where("createdAt").is(afterCreatedAt),
