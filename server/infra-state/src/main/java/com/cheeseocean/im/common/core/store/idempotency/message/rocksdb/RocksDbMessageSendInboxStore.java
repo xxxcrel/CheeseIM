@@ -18,9 +18,10 @@ public class RocksDbMessageSendInboxStore implements MessageSendInboxStore {
     private final Duration ttl;
     private final long leaseMillis;
 
-    public RocksDbMessageSendInboxStore(Path dataDirectory,
-                                        ObjectMapper objectMapper,
-                                        MessageSendInboxProperties properties) {
+    public RocksDbMessageSendInboxStore(
+            Path dataDirectory,
+            ObjectMapper objectMapper,
+            MessageSendInboxProperties properties) {
         this.support = new RocksDbSupport(
                 Objects.requireNonNull(dataDirectory, "dataDirectory").resolve("message-send-inbox"),
                 Objects.requireNonNull(objectMapper, "objectMapper"));
@@ -30,11 +31,12 @@ public class RocksDbMessageSendInboxStore implements MessageSendInboxStore {
     }
 
     @Override
-    public synchronized Claim claim(String key,
-                                    String payloadFingerprint,
-                                    String proposedServerMsgId,
-                                    String ownerToken,
-                                    long nowMillis) {
+    public synchronized Claim claim(
+            String key,
+            String payloadFingerprint,
+            String proposedServerMsgId,
+            String ownerToken,
+            long nowMillis) {
         State state = support.get(key, State.class);
         if (state == null) {
             State created = new State(
@@ -73,9 +75,10 @@ public class RocksDbMessageSendInboxStore implements MessageSendInboxStore {
     }
 
     @Override
-    public synchronized boolean bindEffectiveOfflinePush(String key,
-                                                         String ownerToken,
-                                                         boolean needOfflinePush) {
+    public synchronized boolean bindEffectiveOfflinePush(
+            String key,
+            String ownerToken,
+            boolean needOfflinePush) {
         State state = support.get(key, State.class);
         if (state == null
                 || !"PENDING".equals(state.status())
@@ -98,10 +101,11 @@ public class RocksDbMessageSendInboxStore implements MessageSendInboxStore {
     }
 
     @Override
-    public synchronized long markAccepted(String key,
-                                          String payloadFingerprint,
-                                          String serverMsgId,
-                                          long acceptedAt) {
+    public synchronized long markAccepted(
+            String key,
+            String payloadFingerprint,
+            String serverMsgId,
+            long acceptedAt) {
         State state = support.get(key, State.class);
         if (state == null
                 || !Objects.equals(state.fingerprint(), payloadFingerprint)
@@ -149,13 +153,14 @@ public class RocksDbMessageSendInboxStore implements MessageSendInboxStore {
                 state.effectiveOfflinePush());
     }
 
-    private record State(String fingerprint,
-                         String serverMsgId,
-                         String status,
-                         String owner,
-                         long leaseUntil,
-                         long createdAt,
-                         long acceptedAt,
-                         Boolean effectiveOfflinePush) {
+    private record State(
+            String fingerprint,
+            String serverMsgId,
+            String status,
+            String owner,
+            long leaseUntil,
+            long createdAt,
+            long acceptedAt,
+            Boolean effectiveOfflinePush) {
     }
 }

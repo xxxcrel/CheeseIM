@@ -27,8 +27,9 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
     private final long ttlSeconds;
     private final long leaseMillis;
 
-    public RedisMessageSendInboxStore(StringRedisTemplate redisTemplate,
-                                      MessageSendInboxProperties properties) {
+    public RedisMessageSendInboxStore(
+            StringRedisTemplate redisTemplate,
+            MessageSendInboxProperties properties) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
         Objects.requireNonNull(properties, "properties");
         this.ttlSeconds = properties.normalizedTtlSeconds();
@@ -36,11 +37,12 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
     }
 
     @Override
-    public Claim claim(String key,
-                       String payloadFingerprint,
-                       String proposedServerMsgId,
-                       String ownerToken,
-                       long nowMillis) {
+    public Claim claim(
+            String key,
+            String payloadFingerprint,
+            String proposedServerMsgId,
+            String ownerToken,
+            long nowMillis) {
         List<?> result = redisTemplate.execute(
                 CLAIM_SCRIPT,
                 Collections.singletonList(key),
@@ -62,9 +64,10 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
     }
 
     @Override
-    public boolean bindEffectiveOfflinePush(String key,
-                                            String ownerToken,
-                                            boolean needOfflinePush) {
+    public boolean bindEffectiveOfflinePush(
+            String key,
+            String ownerToken,
+            boolean needOfflinePush) {
         Long result = redisTemplate.execute(
                 BIND_OFFLINE_PUSH_SCRIPT,
                 Collections.singletonList(key),
@@ -78,10 +81,11 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
     }
 
     @Override
-    public long markAccepted(String key,
-                             String payloadFingerprint,
-                             String serverMsgId,
-                             long acceptedAt) {
+    public long markAccepted(
+            String key,
+            String payloadFingerprint,
+            String serverMsgId,
+            long acceptedAt) {
         List<?> result = redisTemplate.execute(
                 ACCEPT_SCRIPT,
                 Collections.singletonList(key),

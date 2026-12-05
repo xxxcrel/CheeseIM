@@ -155,10 +155,11 @@ public class RocksDbRefreshTokenStateStore implements RefreshTokenStateStore {
                 Duration.ofMillis(Math.max(1L, state.expiresAt() - nowMillis)));
     }
 
-    private static Rotation result(RotationStatus status,
-                                   String familyId,
-                                   State state,
-                                   String refreshToken) {
+    private static Rotation result(
+            RotationStatus status,
+            String familyId,
+            State state,
+            String refreshToken) {
         return new Rotation(
                 status,
                 familyId,
@@ -176,11 +177,12 @@ public class RocksDbRefreshTokenStateStore implements RefreshTokenStateStore {
         return new Rotation(RotationStatus.INVALID, null, null, null, 0L, 0L);
     }
 
-    private record State(String sessionId,
-                         String status,
-                         String currentHash,
-                         long generation,
-                         long expiresAt,
-                         Map<String, Long> usedHashes) {
+    private record State(
+            String sessionId,
+            String status,
+            String currentHash,
+            long generation,
+            long expiresAt,
+            Map<String, Long> usedHashes) {
     }
 }

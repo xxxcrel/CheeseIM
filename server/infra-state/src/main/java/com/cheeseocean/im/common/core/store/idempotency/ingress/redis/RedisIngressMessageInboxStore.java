@@ -37,8 +37,9 @@ public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
     private final long ttlSeconds;
     private final long leaseMillis;
 
-    public RedisIngressMessageInboxStore(StringRedisTemplate redisTemplate,
-                                         IngressMessageInboxProperties properties) {
+    public RedisIngressMessageInboxStore(
+            StringRedisTemplate redisTemplate,
+            IngressMessageInboxProperties properties) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
         Objects.requireNonNull(properties, "properties");
         ttlSeconds = properties.normalizedTtlSeconds();
@@ -46,9 +47,10 @@ public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
     }
 
     @Override
-    public List<Claim> claimBatch(List<ClaimRequest> requests,
-                                  String ownerToken,
-                                  long nowMillis) {
+    public List<Claim> claimBatch(
+            List<ClaimRequest> requests,
+            String ownerToken,
+            long nowMillis) {
         if (requests == null || requests.isEmpty()) {
             return List.of();
         }
@@ -80,8 +82,9 @@ public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
     }
 
     @Override
-    public Map<String, Long> bindSequences(List<SequenceBinding> bindings,
-                                           String ownerToken) {
+    public Map<String, Long> bindSequences(
+            List<SequenceBinding> bindings,
+            String ownerToken) {
         if (bindings == null || bindings.isEmpty()) {
             return Map.of();
         }
@@ -116,11 +119,12 @@ public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
         transition(keys, ownerToken, RELEASE_SCRIPT, false, "release");
     }
 
-    private void transition(List<String> keys,
-                            String ownerToken,
-                            DefaultRedisScript<Long> script,
-                            boolean requireSuccess,
-                            String operation) {
+    private void transition(
+            List<String> keys,
+            String ownerToken,
+            DefaultRedisScript<Long> script,
+            boolean requireSuccess,
+            String operation) {
         if (keys == null || keys.isEmpty()) {
             return;
         }

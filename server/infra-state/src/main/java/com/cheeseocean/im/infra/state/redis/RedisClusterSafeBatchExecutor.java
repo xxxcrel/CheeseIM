@@ -71,9 +71,10 @@ public final class RedisClusterSafeBatchExecutor {
     /**
      * 批量写入字符串键值；当 {@code ttl} 大于 0 时附带毫秒级 TTL，否则写入永久 key。
      */
-    public static void executeSets(StringRedisTemplate redisTemplate,
-                                   Map<String, String> entries,
-                                   Duration ttl) {
+    public static void executeSets(
+            StringRedisTemplate redisTemplate,
+            Map<String, String> entries,
+            Duration ttl) {
         Objects.requireNonNull(redisTemplate, "redisTemplate");
         if (entries == null || entries.isEmpty()) {
             return;
@@ -110,10 +111,11 @@ public final class RedisClusterSafeBatchExecutor {
     /**
      * 批量执行同一段 Lua 脚本，优先走 {@code EVALSHA}，遇到 {@code NOSCRIPT} 自动加载并重试。
      */
-    public static List<Object> executeLuaBatch(StringRedisTemplate redisTemplate,
-                                               DefaultRedisScript<?> script,
-                                               ReturnType returnType,
-                                               List<LuaInvocation> invocations) {
+    public static List<Object> executeLuaBatch(
+            StringRedisTemplate redisTemplate,
+            DefaultRedisScript<?> script,
+            ReturnType returnType,
+            List<LuaInvocation> invocations) {
         Objects.requireNonNull(redisTemplate, "redisTemplate");
         Objects.requireNonNull(script, "script");
         Objects.requireNonNull(returnType, "returnType");
@@ -174,9 +176,10 @@ public final class RedisClusterSafeBatchExecutor {
     }
 
     @SuppressWarnings("unchecked")
-    private static void executeClusterSets(RedisClusterConnection connection,
-                                           Map<String, String> entries,
-                                           long ttlMillis) {
+    private static void executeClusterSets(
+            RedisClusterConnection connection,
+            Map<String, String> entries,
+            long ttlMillis) {
         Object nativeConnection = connection.getNativeConnection();
         if (nativeConnection instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
             RedisClusterAsyncCommands<byte[], byte[]> async =
@@ -212,9 +215,10 @@ public final class RedisClusterSafeBatchExecutor {
         }
     }
 
-    private static void executeStandaloneSets(RedisConnection connection,
-                                              Map<String, String> entries,
-                                              long ttlMillis) {
+    private static void executeStandaloneSets(
+            RedisConnection connection,
+            Map<String, String> entries,
+            long ttlMillis) {
         if (entries.size() == 1) {
             Map.Entry<String, String> single = entries.entrySet().iterator().next();
             if (ttlMillis > 0L) {
@@ -273,10 +277,11 @@ public final class RedisClusterSafeBatchExecutor {
     }
 
     @SuppressWarnings("unchecked")
-    private static List<Object> executeClusterLuaBatch(RedisClusterConnection connection,
-                                                       DefaultRedisScript<?> script,
-                                                       ReturnType returnType,
-                                                       List<LuaInvocation> invocations) {
+    private static List<Object> executeClusterLuaBatch(
+            RedisClusterConnection connection,
+            DefaultRedisScript<?> script,
+            ReturnType returnType,
+            List<LuaInvocation> invocations) {
         String sha1 = script.getSha1();
         String scriptText = script.getScriptAsString();
         byte[] scriptBytes = utf8(scriptText);
@@ -329,10 +334,11 @@ public final class RedisClusterSafeBatchExecutor {
         return results;
     }
 
-    private static List<Object> executeStandaloneLuaBatch(RedisConnection connection,
-                                                          DefaultRedisScript<?> script,
-                                                          ReturnType returnType,
-                                                          List<LuaInvocation> invocations) {
+    private static List<Object> executeStandaloneLuaBatch(
+            RedisConnection connection,
+            DefaultRedisScript<?> script,
+            ReturnType returnType,
+            List<LuaInvocation> invocations) {
         String sha1 = script.getSha1();
         byte[] scriptBytes = utf8(script.getScriptAsString());
         if (invocations.size() == 1) {
@@ -358,10 +364,11 @@ public final class RedisClusterSafeBatchExecutor {
         }
     }
 
-    private static List<Object> runStandaloneEvalShaPipeline(RedisConnection connection,
-                                                             String sha1,
-                                                             ReturnType returnType,
-                                                             List<LuaInvocation> invocations) {
+    private static List<Object> runStandaloneEvalShaPipeline(
+            RedisConnection connection,
+            String sha1,
+            ReturnType returnType,
+            List<LuaInvocation> invocations) {
         return runStandalonePipeline(connection, () -> {
             for (LuaInvocation invocation : invocations) {
                 connection.scriptingCommands().evalSha(
@@ -373,11 +380,12 @@ public final class RedisClusterSafeBatchExecutor {
         });
     }
 
-    private static Object evalSingleWithFallback(RedisConnection connection,
-                                                 String sha1,
-                                                 byte[] scriptBytes,
-                                                 ReturnType returnType,
-                                                 LuaInvocation invocation) {
+    private static Object evalSingleWithFallback(
+            RedisConnection connection,
+            String sha1,
+            byte[] scriptBytes,
+            ReturnType returnType,
+            LuaInvocation invocation) {
         byte[][] keysAndArgs = toCombinedByteArrays(invocation);
         try {
             return connection.scriptingCommands().evalSha(sha1, returnType, invocation.keys().size(), keysAndArgs);
