@@ -4,31 +4,41 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.dto.push.OfflinePushReq;
 import com.cheeseocean.im.common.api.dto.push.PushResult;
-import com.cheeseocean.im.common.api.event.OfflinePushEvent;
-import com.cheeseocean.im.common.api.enums.ContentType;
-import com.cheeseocean.im.common.api.rpc.OfflinePusher;
-import com.cheeseocean.im.common.api.enums.DeliveryState;
 import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.enums.DeliveryState;
+import com.cheeseocean.im.common.api.enums.PushAttemptState;
+import com.cheeseocean.im.common.api.enums.PushOutcomeType;
+import com.cheeseocean.im.common.api.event.OfflinePushEvent;
+import com.cheeseocean.im.common.api.rpc.OfflinePusher;
+import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.postman.entity.OfflinePushResult;
 import com.cheeseocean.im.postman.entity.PushAttempt;
 import com.cheeseocean.im.postman.service.OfflinePushService;
 import com.cheeseocean.im.postman.service.PushDecisionService;
+import com.cheeseocean.im.postman.state.PushStateStore;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
 
-import java.util.HashMap;
-import java.util.Optional;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.Map;
-import com.cheeseocean.im.postman.state.PushStateStore;
+import java.util.Optional;
 
+/**
+ * 离线推送编排入口。
+ *
+ * <p>负责租约申请、规范会话身份（s:/g:/n:/ng:）与 seq 透传、厂商推送调用以及按 ownerToken 围栏提交尝试状态。</p>
+ */
 @Service
 @DubboService(interfaceClass = OfflinePusher.class)
 public class MessagePushServiceImpl implements OfflinePusher {
 
-    private final OfflinePushService offlinePushService;
+    private static final String INTERNAL_ATTRIBUTE_PREFIX = "_cheeseim_";
+
+    private final OfflinePushService  offlinePushService;
     private final PushDecisionService decisionService;
-    private final PushStateStore pushStateStore;
+    private final PushStateStore      pushStateStore;
 
     public MessagePushServiceImpl(OfflinePushService offlinePushService,
                                   PushDecisionService decisionService,
@@ -41,17 +51,45 @@ public class MessagePushServiceImpl implements OfflinePusher {
     @Override
     public PushResult pushOffline(OfflinePushReq req) {
         if (req == null || req.getUserId() == null || req.getServerMsgId() == null) {
-            return PushResult.failed(req == null ? null : req.getUserId(), "invalid-request");
+            return PushResult.terminalFailed(req == null ? null : req.getUserId(), "invalid-request");
         }
         PushDecisionService.PushDecision decision = decisionService.decide(
                 pushStateStore.claimPush(req.getServerMsgId(), req.getUserId()));
 
         if (!decision.shouldPush()) {
-            return PushResult.failed(req.getUserId(), decision.reason());
+            return rejectedResult(req.getUserId(), decision);
         }
 
-        OfflinePushResult result = offlinePushService.pushMessageToUser(toMessage(req), req.getUserId());
-        return result.isSuccess() ? PushResult.success(req.getUserId(), "offline-push") : PushResult.failed(req.getUserId(), result.getErrorMessage());
+        String serverMsgId = req.getServerMsgId();
+        String userId = req.getUserId();
+        String ownerToken = decision.attempt() == null ? "" : decision.attempt().getOwnerToken();
+
+        OfflinePushResult result;
+        try {
+            result = offlinePushService.pushMessageToUser(
+                    toMessage(req),
+                    userId,
+                    (settledUserId, lateOutcome, lateError) ->
+                            settleAttempt(serverMsgId, settledUserId, ownerToken, lateOutcome, lateError));
+        } catch (RuntimeException exception) {
+            PushAttemptState settled = pushStateStore.completeRetryableFailure(
+                    serverMsgId, userId, ownerToken, exception.getMessage());
+            return settled == PushAttemptState.TERMINAL_FAILED
+                    ? PushResult.terminalFailed(userId, exception.getMessage())
+                    : PushResult.retryableFailed(userId, exception.getMessage());
+        }
+
+        if (result == null) {
+            PushAttemptState settled = pushStateStore.completeRetryableFailure(
+                    serverMsgId, userId, ownerToken, "empty-offline-push-result");
+            return settled == PushAttemptState.TERMINAL_FAILED
+                    ? PushResult.terminalFailed(userId, "empty-offline-push-result")
+                    : PushResult.retryableFailed(userId, "empty-offline-push-result");
+        }
+
+        PushOutcomeType outcome = result.outcomeFor(userId);
+        String error = result.errorFor(userId);
+        return settleAttempt(serverMsgId, userId, ownerToken, outcome, error);
     }
 
     public PushResult pushOffline(OfflinePushEvent event) {
@@ -82,22 +120,92 @@ public class MessagePushServiceImpl implements OfflinePusher {
         return pushStateStore.findAttempt(serverMsgId, userId);
     }
 
-    private Message toMessage(OfflinePushReq proto) {
+    private PushResult settleAttempt(String serverMsgId,
+                                     String userId,
+                                     String ownerToken,
+                                     PushOutcomeType outcome,
+                                     String error) {
+        return switch (outcome) {
+            case SUCCEEDED -> {
+                pushStateStore.completeSuccess(serverMsgId, userId, ownerToken);
+                yield PushResult.success(userId, "offline-push");
+            }
+            case SUPPRESSED -> {
+                pushStateStore.completeSkipped(serverMsgId, userId, ownerToken, error);
+                yield PushResult.suppressed(userId, error);
+            }
+            case AMBIGUOUS -> {
+                pushStateStore.completeAmbiguous(serverMsgId, userId, ownerToken, error);
+                yield PushResult.ambiguous(userId, error);
+            }
+            case TERMINAL_FAILED -> {
+                pushStateStore.completeTerminalFailure(serverMsgId, userId, ownerToken, error);
+                yield PushResult.terminalFailed(userId, error);
+            }
+            case RETRYABLE_FAILED -> {
+                PushAttemptState settled = pushStateStore.completeRetryableFailure(
+                        serverMsgId, userId, ownerToken, error);
+                yield settled == PushAttemptState.TERMINAL_FAILED
+                        ? PushResult.terminalFailed(userId, error)
+                        : PushResult.retryableFailed(userId, error);
+            }
+        };
+    }
+
+    private PushResult rejectedResult(String userId, PushDecisionService.PushDecision decision) {
+        PushOutcomeType outcome = decision.rejectionOutcome();
+        if (outcome == null) {
+            return PushResult.suppressed(userId, decision.reason());
+        }
+        return switch (outcome) {
+            case SUPPRESSED -> PushResult.suppressed(userId, decision.reason());
+            case RETRYABLE_FAILED -> PushResult.retryableFailed(userId, decision.reason());
+            case AMBIGUOUS -> PushResult.ambiguous(userId, decision.reason());
+            case TERMINAL_FAILED -> PushResult.terminalFailed(userId, decision.reason());
+            case SUCCEEDED -> PushResult.success(userId, "offline-push");
+        };
+    }
+
+    private Message toMessage(OfflinePushReq req) {
         Message message = new Message();
-        message.setServerMsgId(proto.getServerMsgId());
-        message.setSenderId(proto.getSenderId());
-        message.setReceiverId(proto.getUserId());
-        message.setContent(proto.getContent() == null ? null : proto.getContent().getBytes(StandardCharsets.UTF_8));
-        if (proto.getContentType() != null) {
-            message.setContentType(ContentType.fromCode(proto.getContentType()));
+        message.setServerMsgId(req.getServerMsgId());
+        message.setSenderId(req.getSenderId());
+        message.setReceiverId(req.getUserId());
+        message.setSeq(req.getSeq());
+        message.setConversationId(req.getConversationId());
+        String groupId = (req.getGroupId() != null && !req.getGroupId().isBlank())
+                ? req.getGroupId()
+                : ConversationIdUtil.extractGroupId(req.getConversationId());
+        message.setGroupId(groupId);
+        message.setContent(req.getContent() == null ? null : req.getContent().getBytes(StandardCharsets.UTF_8));
+        if (req.getContentType() != null) {
+            message.setContentType(ContentType.fromCode(req.getContentType()));
         }
-        if (proto.getSessionType() != null) {
-            message.setChatType(ChatType.fromCode(proto.getSessionType()));
+        if (req.getSessionType() != null) {
+            message.setChatType(ChatType.fromCode(req.getSessionType()));
+        } else {
+            message.setChatType(ConversationIdUtil.inferChatType(req.getConversationId()));
         }
-        message.setAttributes(proto.getExt());
-        MessageOptions options = new MessageOptions();
-        if (proto.getExt() != null && proto.getExt().containsKey("notification")) {
-            options.setNotification(Boolean.parseBoolean(proto.getExt().get("notification")));
+
+        Map<String, String> cleanAttributes = new HashMap<>();
+        if (req.getExt() != null) {
+            for (Map.Entry<String, String> entry : req.getExt().entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null
+                        && !entry.getKey().startsWith(INTERNAL_ATTRIBUTE_PREFIX)) {
+                    cleanAttributes.put(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        message.setAttributes(cleanAttributes);
+
+        boolean notificationFromExt = req.getExt() != null && req.getExt().containsKey("notification")
+                && Boolean.parseBoolean(req.getExt().get("notification"));
+        boolean notification = notificationFromExt
+                || ConversationIdUtil.isNotificationConversation(req.getConversationId())
+                || message.getChatType() == ChatType.NOTIFICATION;
+        if (notification || (req.getExt() != null && req.getExt().containsKey("notification"))) {
+            MessageOptions options = new MessageOptions();
+            options.setNotification(notification);
             message.setOptions(options);
         }
         return message;
@@ -107,14 +215,22 @@ public class MessagePushServiceImpl implements OfflinePusher {
         OfflinePushReq req = new OfflinePushReq();
         req.setUserId(event.getUserId());
         req.setConversationId(event.getConversationId());
+        req.setGroupId(ConversationIdUtil.extractGroupId(event.getConversationId()));
         req.setSeq(event.getSeq());
         req.setServerMsgId(event.getServerMsgId());
         req.setContent(event.getContent());
         Map<String, String> ext = new HashMap<>();
         if (event.getAttributes() != null) {
-            ext.putAll(event.getAttributes());
+            for (Map.Entry<String, String> entry : event.getAttributes().entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null
+                        && !entry.getKey().startsWith(INTERNAL_ATTRIBUTE_PREFIX)) {
+                    ext.put(entry.getKey(), entry.getValue());
+                }
+            }
         }
-        ext.put("notification", String.valueOf(event.isNotification()));
+        boolean notification = event.isNotification()
+                || ConversationIdUtil.isNotificationConversation(event.getConversationId());
+        ext.put("notification", String.valueOf(notification));
         req.setExt(ext);
         req.setSenderId(event.getSenderId());
         req.setSessionType(event.getSessionType());

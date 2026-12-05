@@ -83,14 +83,14 @@ public class JPushProvider implements PushProvider {
     @Override
     public PushResult sendPush(PushMessage pushMessage) {
         if (!isAvailable()) {
-            return PushResult.failure("极光推送服务不可用", getProviderName());
+            return PushResult.terminalFailure("极光推送服务不可用", getProviderName());
         }
         
         try {
             // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
-                return PushResult.failure("设备Token不能为空", getProviderName());
+                return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
             
             // 构建推送负载
@@ -115,7 +115,7 @@ public class JPushProvider implements PushProvider {
                 
                 return pushResult;
             } else {
-                PushResult pushResult = PushResult.failure(
+                PushResult pushResult = PushResult.terminalFailure(
                         "极光推送失败: " + result.error.getMessage(), getProviderName());
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
@@ -131,26 +131,31 @@ public class JPushProvider implements PushProvider {
             
         } catch (APIConnectionException e) {
             logger.error("极光推送连接异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.failure("极光推送连接异常: " + e.getMessage(), getProviderName());
+            return e.isReadTimedout()
+                    ? PushResult.ambiguousFailure("极光推送读超时: " + e.getMessage(), getProviderName())
+                    : PushResult.retryableFailure("极光推送连接异常: " + e.getMessage(), getProviderName());
             
         } catch (APIRequestException e) {
             logger.error("极光推送请求异常: userID={}, errorCode={}", 
                         pushMessage.getUserID(), e.getErrorCode(), e);
-            return PushResult.failure(
-                    "极光推送请求异常: " + e.getErrorCode() + " - " + e.getErrorMessage(), 
-                    getProviderName());
+            boolean retryable = e.getStatus() >= 500 || e.getStatus() == 429 || e.getErrorCode() == 2002;
+            String message = "极光推送请求异常: " + e.getErrorCode() + " - " + e.getErrorMessage();
+            return retryable
+                    ? PushResult.retryableFailure(message, getProviderName())
+                    : PushResult.terminalFailure(message, getProviderName());
             
         } catch (Exception e) {
             logger.error("极光推送异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.failure("极光推送异常: " + e.getMessage(), getProviderName());
+            return PushResult.retryableFailure("极光推送异常: " + e.getMessage(), getProviderName());
         }
     }
     
     /**
      * 构建推送负载
      */
-    private PushPayload buildPushPayload(PushMessage pushMessage) {
+    PushPayload buildPushPayload(PushMessage pushMessage) {
         PushPayload.Builder builder = PushPayload.newBuilder();
+        Map<String, String> payloadExtras = PushPayloadFields.toStringMap(pushMessage);
         
         // 设置平台
         PlatformType platformType = pushMessage.getPlatformType();
@@ -188,19 +193,8 @@ public class JPushProvider implements PushProvider {
                 iosBuilder.setSound("default");
             }
             
-            // 添加自定义数据
-            if (pushMessage.getExtras() != null && !pushMessage.getExtras().isEmpty()) {
-                for (Map.Entry<String, Object> entry : pushMessage.getExtras().entrySet()) {
-                    iosBuilder.addExtra(entry.getKey(), entry.getValue().toString());
-                }
-            }
-            
-            // 添加消息相关数据
-            if (pushMessage.getMessageID() != null) {
-                iosBuilder.addExtra("messageID", pushMessage.getMessageID());
-            }
-            if (pushMessage.getConversationID() != null) {
-                iosBuilder.addExtra("conversationID", pushMessage.getConversationID());
+            for (Map.Entry<String, String> entry : payloadExtras.entrySet()) {
+                iosBuilder.addExtra(entry.getKey(), entry.getValue());
             }
             
             notificationBuilder.addPlatformNotification(iosBuilder.build());
@@ -232,19 +226,8 @@ public class JPushProvider implements PushProvider {
                 }
             }
             
-            // 添加自定义数据
-            if (pushMessage.getExtras() != null && !pushMessage.getExtras().isEmpty()) {
-                for (Map.Entry<String, Object> entry : pushMessage.getExtras().entrySet()) {
-                    androidBuilder.addExtra(entry.getKey(), entry.getValue().toString());
-                }
-            }
-            
-            // 添加消息相关数据
-            if (pushMessage.getMessageID() != null) {
-                androidBuilder.addExtra("messageID", pushMessage.getMessageID());
-            }
-            if (pushMessage.getConversationID() != null) {
-                androidBuilder.addExtra("conversationID", pushMessage.getConversationID());
+            for (Map.Entry<String, String> entry : payloadExtras.entrySet()) {
+                androidBuilder.addExtra(entry.getKey(), entry.getValue());
             }
             
             notificationBuilder.addPlatformNotification(androidBuilder.build());
@@ -253,12 +236,12 @@ public class JPushProvider implements PushProvider {
         builder.setNotification(notificationBuilder.build());
         
         // 设置消息（透传消息）
-        if (pushMessage.getExtras() != null && !pushMessage.getExtras().isEmpty()) {
+        if (!payloadExtras.isEmpty()) {
             Message.Builder messageBuilder = Message.newBuilder();
             messageBuilder.setMsgContent(pushMessage.getContent() != null ? pushMessage.getContent() : "");
             
-            for (Map.Entry<String, Object> entry : pushMessage.getExtras().entrySet()) {
-                messageBuilder.addExtra(entry.getKey(), entry.getValue().toString());
+            for (Map.Entry<String, String> entry : payloadExtras.entrySet()) {
+                messageBuilder.addExtra(entry.getKey(), entry.getValue());
             }
             
             builder.setMessage(messageBuilder.build());

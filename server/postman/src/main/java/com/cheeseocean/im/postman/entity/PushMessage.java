@@ -55,12 +55,22 @@ public class PushMessage implements Serializable {
     private String senderNickname;
     
     /**
-     * 会话ID
+     * 规范会话 ID（s:/g:/n:/ng:）
      */
     private String conversationID;
+
+    /**
+     * 群组 ID，仅群聊（g:）与群通知（ng:）场景携带
+     */
+    private String groupID;
+
+    /**
+     * 会话内消息序列号，供客户端点击推送后按 seq 补拉
+     */
+    private Long seq;
     
     /**
-     * 会话类型（1:单聊, 2:群聊）
+     * 会话类型（1:单聊, 2:群聊, 3:通知）
      */
     private Integer conversationType;
     
@@ -202,6 +212,22 @@ public class PushMessage implements Serializable {
     
     public void setConversationID(String conversationID) {
         this.conversationID = conversationID;
+    }
+
+    public String getGroupID() {
+        return groupID;
+    }
+
+    public void setGroupID(String groupID) {
+        this.groupID = groupID;
+    }
+
+    public Long getSeq() {
+        return seq;
+    }
+
+    public void setSeq(Long seq) {
+        this.seq = seq;
     }
     
     public Integer getConversationType() {

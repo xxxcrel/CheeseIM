@@ -56,10 +56,12 @@ postman `DeliveryEventListener.resolveTargets` 已**移除** `ChatType.GROUP` �
 postoffice 的 `OnlineDispatcherImpl` 经 `DeliveryDedupStore` 执行 claim/commit/abort，只有 ChannelFuture 成功才提交；
 生产 `RedisDeliveryDedupStore` 使用单 key Lua 与 TTL，失败释放、超时恢复。不能把旧 SET NX 受理直接解释为已投递。
 
-`MessagePushServiceImpl` 已通过 `PushStateStore` 使用 Redis 维护 attempt 与 delivery state（2026-07-11，ASSESSMENT P4-24）。同一 `serverMsgId` 的状态放入一个 Redis HASH，Lua claim 会先拒绝 `ONLINE_CONFIRMED` / `READ`，再原子检查并写入 `attempt:{userId}`；多 postman 副本中只有一个能调用厂商推送。状态默认保留 24 小时，可用 `CHEESEIM_PUSH_STATE_TTL_SECONDS` 调整。
+`MessagePushServiceImpl` 通过 `PushStateStore`（生产实现 `RedisPushStateStore`）在单 key Redis HASH（`cheese_im:push_state:{serverMsgId}`）内维护用户级推送租约状态机（`CLAIMED` / `RETRYABLE_FAILED` / `AMBIGUOUS` / `SUCCEEDED` / `SKIPPED` / `TERMINAL_FAILED` / `CANCELLED`）与 `DeliveryState`：
 
-**当前缺口（2026-09-30）**：厂商失败 PushResult 被 listener 忽略，而既有 attempt 阻止重试；该状态还不是可恢复的 vendor 执行租约。
-event→request→Message 还丢失 canonical conversationId/seq/groupId，provider payload 仍拼旧 single_/group_ 身份。详见 `docs/review-remediation-plan-2026-09-30.md`（R09/R10）。
+- `claimPush` 原子拒绝 `ONLINE_CONFIRMED` / `READ` / `SUCCEEDED` / `SKIPPED` / `CANCELLED` / `TERMINAL_FAILED` 以及仍在租约期内的 `CLAIMED` / `AMBIGUOUS`；对 `RETRYABLE_FAILED` 及租约到期的 `CLAIMED` / `AMBIGUOUS` 在未达 `max-attempts`（默认 3，可配 `cheeseim.push-state.max-attempts`）时递增重试计数并签发新 `ownerToken` 与新租约（默认 30s，可配 `cheeseim.push-state.lease-ms`），达到上限时原子收敛为 `TERMINAL_FAILED` + `DeliveryState.FAILED_FINAL`。
+- 所有提交均按 `ownerToken` 围栏校验，旧租约晚到结果无法覆盖新租约；模糊发送结果（厂商调用中超时或读超时）进入 `AMBIGUOUS` 并保留原租约与去重字段而不删除，租约期内若原调用晚成功则收敛为 `SUCCEEDED`。
+- `OfflinePushEventListener` 仅对成功或业务抑制结果正常返回，对可重试失败、模糊结果与最终失败显式抛出 `OfflinePushDeliveryException` 交由 `QueueAdapter` 重试或路由至 `OFFLINE_PUSH.DLT`；普通离线事件每次重试前复检在线路由，重新上线或收到 `ONLINE_CONFIRMED` / `READ` 不再触发厂商推送。
+- 规范身份透传：`OfflinePushEventFactory` → `OfflinePushEvent` → `OfflinePushReq` → `Message` → `PushMessage` → `PushPayloadFields` 全链路保留规范 `conversationId`（`s:/g:/n:/ng:`）、`seq` 与群组 ID（`g:`/`ng:`），5 家厂商负载同时输出规范键名（`conversationId`/`seq`/`groupId`/`messageId`/`senderId`/`conversationType`）与兼容旧键名（`conversationID`/`messageID`/`senderID`），不再拼装 `single_` 或 `group_null`，并过滤内部 `_cheeseim_*` 控制属性。状态默认保留 24 小时，可用 `CHEESEIM_PUSH_STATE_TTL_SECONDS` 调整，并兼容升级前旧 `createdAt|0` / `createdAt|1` 字段格式。
 
 ## 5. 离线推送 5 厂商
 

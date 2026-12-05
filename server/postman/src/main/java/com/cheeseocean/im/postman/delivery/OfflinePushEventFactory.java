@@ -17,14 +17,19 @@ public class OfflinePushEventFactory {
     public OfflinePushEvent create(String userId, Message message, OfflinePushTriggerReason reason) {
         OfflinePushEvent event = new OfflinePushEvent();
         event.setUserId(userId);
-        event.setConversationId(ConversationIdUtil.buildConversationId(message));
+        String canonicalConversationId = ConversationIdUtil.resolveCanonicalConversationId(message, userId);
+        event.setConversationId(canonicalConversationId != null
+                ? canonicalConversationId
+                : ConversationIdUtil.buildConversationId(message));
         event.setSeq(message.getSeq());
         event.setServerMsgId(message.getServerMsgId());
         event.setSenderId(message.getSenderId());
         event.setSessionType(message.getChatType() == null ? null : message.getChatType().getCode());
         event.setContentType(message.getContentType() == null ? null : message.getContentType().getCode());
-        event.setNotification(message.getOptions() != null
-                && Boolean.TRUE.equals(message.getOptions().getNotification()));
+        boolean isNotification = (message.getOptions() != null
+                && Boolean.TRUE.equals(message.getOptions().getNotification()))
+                || ConversationIdUtil.isNotificationConversation(event.getConversationId());
+        event.setNotification(isNotification);
         event.setTitle(message.getSenderId());
         event.setContent(message.getContent() == null
                 ? null
