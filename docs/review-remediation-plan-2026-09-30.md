@@ -62,12 +62,12 @@
 
 | 任务 | 优先级/状态 | 代码验收 | 环境验收/兼容约束 |
 | --- | --- | --- | --- |
-| R20 可靠事件不静默丢失 | P1 / 待处理 | 两级事件队列灌满→message/ACK/revoke/disconnect/forceLogout→可靠交付或显式溢出并触发可证明收敛；末尾消息无后续seq也恢复；Close不死锁 | 慢消费与突发；typing可合并；SDK API兼容 |
-| R21 连接代际隔离 | P1 / 待处理 | 新连接安装→旧readLoop/heartbeat延迟退出→新done/conn不被关闭、旧disconnect不污染新会话；并发Connect/Close race通过 | 重连风暴、慢旧连接与TCP断连 |
-| R22 同步覆盖区间 | P1 / 待处理 | 空store+bootstrap max100→实时101→打开会话→历史仍catch-up；多页/部分repair/合法空洞→覆盖游标正确，未完成不提前推进 | catch-up下沉SDK，存储adapter注入；UI不阻塞Update做HTTP |
-| R23 控制快照恢复 | P1 / 待处理 | 控制事件先到→cursor保存→重启→消息后到→delivery/read/revoke效果恢复；快照写失败cursor不提前提交；本地历史真实导入 | 磁盘故障及旧格式migration、回滚/降级 |
+| R20 可靠事件不静默丢失 | P1 / 代码验收通过 | 两级事件队列灌满→message/ACK/revoke/disconnect/forceLogout→可靠交付或显式溢出并触发可证明收敛；末尾消息无后续seq也恢复；Close不死锁 | 慢消费与突发；typing可合并；SDK API兼容 |
+| R21 连接代际隔离 | P1 / 代码验收通过 | 新连接安装→旧readLoop/heartbeat延迟退出→新done/conn不被关闭、旧disconnect不污染新会话；并发Connect/Close race通过 | 重连风暴、慢旧连接与TCP断连 |
+| R22 同步覆盖区间 | P1 / 代码验收通过 | 空store+bootstrap max100→实时101→打开会话→历史仍catch-up；多页/部分repair/合法空洞→覆盖游标正确，未完成不提前推进 | catch-up下沉SDK，存储adapter注入；UI不阻塞Update做HTTP |
+| R23 控制快照恢复 | P1 / 代码验收通过 | 控制事件先到→cursor保存→重启→消息后到→delivery/read/revoke效果恢复；快照写失败cursor不提前提交；本地历史真实导入 | 磁盘故障及旧格式migration、回滚/降级 |
 | R24 TCP头部限界 | P1 / 代码验收通过（首批） | 仅非法magic/version/超大uint32头→即时拒绝、不读body；正常、截断、分片及认证/readLoop入口回归 | TCP服务端兼容联调；无wire变更 |
-| R25 生命周期与响应背压 | P1/P2 / 待处理 | Redis阻塞→channelInactive→EventLoop仍可处理其他连接；旧远端清理不删新路由；unwritable→命令响应不无限堆积；拒绝/关闭策略一致 | 慢读、断线风暴、Redis故障长压；记录线程阻塞/heap/backlog |
+| R25 生命周期与响应背压 | P1/P2 / 代码验收通过 | Redis阻塞→channelInactive→EventLoop仍可处理其他连接；旧远端清理不删新路由；unwritable→命令响应不无限堆积；拒绝/关闭策略一致 | 慢读、断线风暴、Redis故障长压；记录线程阻塞/heap/backlog |
 
 ### E. 虚实现、旧代码与模块治理
 
@@ -117,14 +117,27 @@
 | R16 | `CommonMongoPersistenceConfigurationTest`（4项）、`ConversationSyncAndTransactionTest`（1项）、Gradle `verifyBusinessStorageArchitectureBoundary` | 单机/all-in-one 关闭事务时不创建 `MongoTransactionManager` 与 Mongo session；cluster 开启事务时创建 `TransactionTemplate` 并经 `PersistenceTransactionExecutor` 执行多集合原子写与回滚；业务模块移除 `spring-tx` 与 `@Transactional` 并由源码门禁拦截 |
 | R17 | `PostCommitCacheInvalidatorTest`（4项）、`ConversationSyncAndTransactionTest`（2项） | DB 提交后首区域 cache 失效失败不阻断其余区域失效且不向上抛错；失败 `(region, key)` 合并入有界指数退避重试队列、恢复后清空并上报 Micrometer 指标；达重试上限进入耗尽终态 |
 | R18 | `ReadStateServiceImplTest`（7项）、`ConversationControlEventRepositoryImplTest`（1项） | hot read 推进后 version-log/outbox 失败时同水位 ACK 重试补齐缺失记录且不递增版本/不重复 outbox；并发 `DuplicateKeyException` 读取胜出记录；已 `DELIVERED` 跳过在线投递；在线投递失败保持 `PENDING` 供调度器与 `/control-events` 游标恢复 |
+| R20 | `sdks/go/transport/tcpim/lifecycle_reliability_test.go`、`sdks/go/client/client_test.go`、`sdks/go/engine/remediation_test.go`、`apps/CheeseBox/internal/ui/root_model_test.go` | 三级有界可靠事件泵（`tcpim`/`client`/`engine`）：队列灌满不静默丢失，`typing` 合并，粘滞 `forceLogout`/`disconnect`/`overflow` 必达，显式溢出触发 `GetConversationMaxSeqs` + `CatchUpRange` 恢复含无后续 seq 的末尾消息，`Close()`/`Logout()` 不死锁 |
+| R21 | `sdks/go/transport/tcpim/lifecycle_reliability_test.go` | `connSession` 连接代际隔离：新连接安装后旧 `readLoop`/`heartbeatLoop` 延迟退出不关闭新 `done`/`conn`、不发射陈旧 `disconnect`，并发 `Connect`/`Close` 通过 `-race` |
+| R22 | `sdks/go/sync/coverage_test.go`、`sdks/go/engine/remediation_test.go`、`apps/CheeseBox/internal/sync/syncer_test.go`、`apps/CheeseBox/internal/ui/root_model_test.go` | 覆盖区间算法与 `imsync.CatchUpRange` 下沉 SDK：空库 + bootstrap `maxSeq=100` + live `101` 打开会话补齐 `1..100`，多页/合法 seq 空洞/部分失败不提前推进覆盖区间；CheeseBox `Update()` 零同步 HTTP，缺口补拉异步走 `tea.Cmd` |
+| R23 | `sdks/go/engine/remediation_test.go`、`apps/CheeseDesk/internal/store/sqlite_store_test.go`、`apps/CheeseBox/internal/store/persisted_store_test.go`、`apps/CheeseBox/internal/ui/root_model_test.go` | 控制快照（delivery/read/revoke）与 `controlCursor` 原子提交、跨重启与删除会话后对晚到消息生效；写入/触发器失败不推进游标不污染内存；启动真实导入本地历史与覆盖区间；SQLite v0→v2 与 JSON v0/v1→v2 迁移及损坏文件显式报错 |
+| R25 | `GatewayLifecycleAndBackpressureTest`（4项）、`RedisOnlineRouteServiceTest`、`TcpServerHandlerTest`、`WsServerHandlerTest`、`HeartbeatFastPathTest` | Redis 阻塞下 `channelInactive` 在 EventLoop 仅执行无阻塞本地摘除且清理池满载仍释放连接槽；旧连接延迟清理经 `connectionId` + `session` 反向索引 Lua 围栏不误删新路由；TCP/WS 命令响应与在线投递统一采用 `OutboundBackpressureHandler` + 不可写关闭/失败策略 |
 
-统一验证已通过（`server`）：
+统一验证已通过：
 
 ```bash
-./gradlew check --no-daemon
-```
+# Java 服务端（16 模块 + 四项架构门禁 + 代码规范门禁）
+cd server && ./gradlew check --no-daemon
 
-四项架构边界门禁、代码规范门禁与全量 16 模块测试均已执行通过；无新增真实中间件依赖。
+# Go SDK（10 包）
+cd sdks/go && go test -race -count=1 ./... && go build ./...
+
+# CheeseBox
+cd apps/CheeseBox && go test -race -count=1 ./... && go build ./...
+
+# CheeseDesk
+cd apps/CheeseDesk && go test -race -count=1 ./internal/... && go build ./internal/...
+```
 
 ## 5. 本批兼容与发布边界
 
@@ -145,6 +158,11 @@
   - `cheeseim.mongo.transactions-enabled` 在 `common.yml`/`application-all.yml` 默认 `false`、`application-cluster.yml` 默认 `true`，关闭时不再注册 `MongoTransactionManager` Bean；特征模块禁止 `@Transactional` 与 `org.springframework.transaction.*` 依赖。
   - `PostCommitCacheInvalidator` 在单进程内存维护有界合并重试队列（上限 4,096 项），节点重启后依赖各 `CacheRegion` 有限 TTL 收敛，不影响已提交 DB 状态。
   - 已读补齐使用稳定幂等键 `read:{user}:{conv}:{seq}`，不改变 `readSeq` 单调语义或 `/control-events` 游标协议。
+- R20–R23 与 R25 兼容与迁移边界：
+  - Go SDK 新增 `types.EventKindOverflow`、`engine.EventResyncRequired` 与可选接口 `engine.CoverageStore`，保留既有 `Client`/`Engine`/`Store` 公开签名与 wire 协议兼容；未实现 `CoverageStore` 的第三方自定义 Store 回退到基于单点/已有消息的保守区间推导。
+  - CheeseDesk SQLite 通过 `PRAGMA user_version` 从 `0` 自动迁移至 `2`：新增独立 `control_watermarks` 与 `conversation_coverage` 表，从存量 `conversations`/`messages` 回填水位与覆盖区间；`DeleteConversation` 仅删除会话与消息记录，保留 `control_watermarks` 供已推进游标对晚到消息生效。
+  - CheeseBox JSON 存储引入 `schema_version = 2`（新增 `delivered_seq_by_conv`/`read_seq_by_conv`/`revokes_by_server_id`/`covered_ranges_by_conv`），以临时文件 + `fsync` + `rename` 原子落盘；加载旧版 v0/v1 文件时自动推导 `[seq, seq]` 覆盖区间与撤回快照，损坏文件显式返回错误而非静默清空。
+  - postoffice 不修改 `online:user:{userId}` / `online:session:{sessionId}` key 命名；会话反向索引删除切换为单 key Lua 比对 `connectionId`，旧连接延迟注销不覆盖新连接索引。
 
 ## 6. 新增文件登记
 
@@ -153,6 +171,7 @@
 - `server/api-server/src/main/java/com/cheeseocean/im/apiserver/config/ApiServerConsumerConfiguration.java`
 - `server/api-server/src/test/java/com/cheeseocean/im/apiserver/config/ApiServerConsumerContextTest.java`
 - `server/postoffice/src/test/java/com/cheeseocean/im/postoffice/handler/CommandSessionValidationTest.java`
+- `server/postoffice/src/test/java/com/cheeseocean/im/postoffice/server/GatewayLifecycleAndBackpressureTest.java`
 - `server/business/src/main/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImpl.java`（替换并移除postbox默认放行provider）
 - `server/business/src/test/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImplTest.java`
 - `server/business/src/test/java/com/cheeseocean/im/business/service/conversation/ConversationAuthorizationTest.java`
@@ -171,16 +190,20 @@
 - `server/common-api/src/main/java/com/cheeseocean/im/common/api/dto/message/SeqRangePage.java`
 - `server/postbox/src/test/java/com/cheeseocean/im/postbox/service/HistoryQueryGapRepairTest.java`
 - `server/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressDurabilityAndUnreadTest.java`
+- `sdks/go/sync/coverage.go`
+- `sdks/go/sync/coverage_test.go`
+- `sdks/go/transport/tcpim/lifecycle_reliability_test.go`
+- `sdks/go/engine/remediation_test.go`
 
 ## 7. 提交前远端整合记录
 
 push前发现远端新增 `78555eb`、`644549b`，保留并合并，未覆盖远端提交。
-R07/R08/R11/R12/R14/R15 已按完整标准完成代码验收；表中仍标记待处理的任务按原验收条件继续推进。
+R01–R25 全部 25 项审查修复均已完成代码验收；V/M 项与真实环境验收按表中条件继续推进。
 
 - 保留sender维度mapping ID、真实收件数unreadDelta、原子版本cursor/保留窗口检查、同设备全部session扫描、Mongo block窗口下推、有界连接清理池与出站writable守卫。
 - 配置写的两份授权逻辑合并为统一领域规则及写前全量预检，保留仅更新已有视图与稳定403/1201；保留sync独立读前校验，并对齐规范s:与g:/ng:。
 - R06回归适配seq感知 `advanceUserMaxSeq`；双消息部分发布/重放按实际收件seq列表传入。新增sync的g:/ng:当前成员与退出成员回归。
 - KafkaTemplate保留非事务兼容开关；QueueAdapter仍显式事务并强制read_committed。
-- R25清理池过载与R20–R23客户端恢复按原任务标准继续验收。
+- R25（无阻塞 EventLoop 摘除、清理池过载槽位释放、session 反向索引 Lua 围栏、TCP/WS/投递统一背压）与 R20–R23（连接代际隔离、有界可靠事件与尾部收敛、覆盖区间补洞、原子控制快照与旧格式迁移）已完成跨语言代码验收。
 
-整合后已通过Java全模块编译与全量16模块测试（`./gradlew check --no-daemon`）。
+整合后已通过 Java 全量 16 模块检查（`./gradlew check --no-daemon`）及 Go SDK / CheeseBox / CheeseDesk `-race` 测试与构建。

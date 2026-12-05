@@ -50,8 +50,10 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
   - Field `heartbeat:{deviceId}` = 最近持久化心跳
   - Field `connection:{deviceId}` = 当前连接身份，保护批刷、注销和 stale cleanup 不覆盖新连接
 - 原子性：`register` / `refresh` / `unregister` 均走单 key Lua；refresh/unregister 在 Redis 内比较
-  connectionId。心跳先在 `RouteHeartbeatBuffer` 按 connection 合并，默认 60 秒持久化一次，再用两阶段
-  pipeline 先刷用户主路由、后刷成功项的 session 反向索引
+  connectionId；会话反向索引 `online:session:{sessionId}` 的写入/注销同样走单 key Lua 仅当当前值匹配
+  `connectionId` 时删除，防止旧连接延迟清理误删同 session/device 新连接的反向索引。心跳先在
+  `RouteHeartbeatBuffer` 按 connection 合并，默认 60 秒持久化一次，再用两阶段 pipeline 先刷用户主路由、
+  后刷成功项的 session 反向索引
 - 路由是跨节点共享真相，读写都直连 Redis；不得接入业务 CacheStore 或本地 L1
 - `findByUser` 走 `HGETALL`，Java 侧合并 `route:` / `heartbeat:` 双字段，按 `deviceId` 排序
 - `gatewayNode` 经 `NodeIdentityProvider` 写入真实节点 ID；all-in-one 可使用进程内默认值，cluster 必须显式配置稳定 node-id（ASSESSMENT P0-1）
@@ -70,15 +72,15 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 包含未认证连接；单用户上限在认证提升的 user 分片锁内执行。当前仍是**每节点**策略，跨节点超限不会触发。
 
 TCP/WS 各自设置默认 32/64 KiB Netty write-buffer watermark。在线投递经
-`ConnectionManager.writeMessageToConnection` 检查 `channel.isWritable()`；不可写视为投递失败并进入
-既有 claim abort/retry/补偿，禁止继续堆积 outbound buffer。
+`ConnectionManager.writeMessageToConnection` 检查 `channel.isWritable()`；不可写时与命令响应采用
+统一策略：拒绝入队、使 write promise 失败并主动关闭慢连接，触发既有 claim abort/retry/补偿，
+由客户端重连补齐。
 
 TCP/WS pipeline 在业务 handler 前安装 `OutboundBackpressureHandler`，在 EventLoop 中检查
 active/writable，覆盖命令 ACK、错误、建连响应及在线投递；不可写时释放消息、失败 write promise
-并关闭连接，由客户端重连补齐。它使用既有 write-buffer watermark，不新增应用层重试队列；
-不代表 EventLoop 待执行任务或单条消息大小已获得额外硬上限。
-channelInactive 已将路由和登录租约清理移入有界清理池；清理池过载时立即释放本地连接状态，
-远端状态由 TTL 收敛。
+并关闭连接。`TcpServerHandler` / `WsServerHandler` 通过 `ConnectionManager.detachAndScheduleCleanup`
+在 EventLoop 内仅执行无阻塞本地摘除并释放连接槽，远端路由与登录租约清理由有界清理池异步执行；
+清理池满载拒绝时本地状态与连接槽仍已释放，远端状态由既有连接/代际围栏与 TTL 收敛。
 
 跨节点替换命令使用 `KickoffCommand.connectionId` 精确定位旧连接。消费端只在该字段缺失时才回退到
 device/session/user 范围；精确目标已消失时 NOOP，禁止迟到命令误踢同设备的新连接。路由快照同步发布
