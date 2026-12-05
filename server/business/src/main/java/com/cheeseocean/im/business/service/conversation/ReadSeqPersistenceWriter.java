@@ -42,9 +42,15 @@ public class ReadSeqPersistenceWriter {
     private static final int MAX_RETRY_ATTEMPTS = 3;
     private static final long SHUTDOWN_JOIN_TIMEOUT_MS = 30_000L;
 
-    record ReadSeqEntry(String userId, String conversationId, long readSeq, int attempts, long queuedAtMillis) {
-        ReadSeqEntry(String userId, String conversationId, long readSeq, int attempts) {
-            this(userId, conversationId, readSeq, attempts, System.currentTimeMillis());
+    record ReadSeqEntry(
+            String userId,
+            String conversationId,
+            long readSeq,
+            int attempts,
+            long queuedAtMillis,
+            boolean resetUnreadCount) {
+        ReadSeqEntry(String userId, String conversationId, long readSeq, int attempts, boolean resetUnreadCount) {
+            this(userId, conversationId, readSeq, attempts, System.currentTimeMillis(), resetUnreadCount);
         }
     }
 
@@ -108,11 +114,18 @@ public class ReadSeqPersistenceWriter {
     }
 
     /**
-     * 将一条 readSeq 更新入队。两级有界队列都满时同步落 Mongo，失败则明确抛错由请求重试。
+     * 将一条已追平的 readSeq 更新入队。两级有界队列都满时同步落 Mongo，失败则明确抛错由请求重试。
      */
     public void enqueue(String userId, String conversationId, long readSeq) {
+        enqueue(userId, conversationId, readSeq, true);
+    }
+
+    /**
+     * 将一条 readSeq 更新入队；仅当 {@code resetUnreadCount} 为 true（已追平）时清零会话未读快照。
+     */
+    public void enqueue(String userId, String conversationId, long readSeq, boolean resetUnreadCount) {
         int bucket = bucketIndex(userId);
-        ReadSeqEntry entry = new ReadSeqEntry(userId, conversationId, readSeq, 0);
+        ReadSeqEntry entry = new ReadSeqEntry(userId, conversationId, readSeq, 0, resetUnreadCount);
         if (queues.get(bucket).offer(entry)) {
             accepted.incrementAndGet();
             observeBacklog(false);
@@ -217,12 +230,26 @@ public class ReadSeqPersistenceWriter {
     }
 
     private void persist(List<ReadSeqEntry> entries, LinkedBlockingQueue<ReadSeqEntry> fallbackQueue) {
-        // 按 (userId, conversationId) 聚合，取最大 readSeq
+        // 按 (userId, conversationId) 聚合，取最大 readSeq；同水位只要存在未追平条目就不清零未读快照。
         Map<String, ReadSeqEntry> aggregated = new java.util.LinkedHashMap<>();
         for (ReadSeqEntry e : entries) {
             String key = e.userId() + ":" + e.conversationId();
-            aggregated.merge(key, e,
-                    (existing, incoming) -> incoming.readSeq() > existing.readSeq() ? incoming : existing);
+            aggregated.merge(key, e, (existing, incoming) -> {
+                if (incoming.readSeq() > existing.readSeq()) {
+                    return incoming;
+                }
+                if (incoming.readSeq() == existing.readSeq()) {
+                    boolean resetUnread = existing.resetUnreadCount() && incoming.resetUnreadCount();
+                    return new ReadSeqEntry(
+                            existing.userId(),
+                            existing.conversationId(),
+                            existing.readSeq(),
+                            Math.min(existing.attempts(), incoming.attempts()),
+                            Math.min(existing.queuedAtMillis(), incoming.queuedAtMillis()),
+                            resetUnread);
+                }
+                return existing;
+            });
         }
         if (aggregated.isEmpty()) {
             return;
@@ -233,13 +260,17 @@ public class ReadSeqPersistenceWriter {
         for (ReadSeqEntry e : batch) {
             readUpdates.add(new UserConversationSyncPointRepository.ReadSeqUpdate(
                     e.userId(), e.conversationId(), e.readSeq()));
-            conversationKeys.add(new UserConversationRepository.ConversationKey(
-                    e.userId(), e.conversationId()));
+            if (e.resetUnreadCount()) {
+                conversationKeys.add(new UserConversationRepository.ConversationKey(
+                        e.userId(), e.conversationId()));
+            }
         }
         try {
-            // 整批走无序 BulkWrite，将 2N 次单文档写压缩为 2 次批量写。
+            // 整批走无序 BulkWrite，将 2N 次单文档写压缩为至多 2 次批量写。
             offsetRepository.updateReadSeqBatch(readUpdates);
-            stateRepository.resetUnreadCountBatch(conversationKeys);
+            if (!conversationKeys.isEmpty()) {
+                stateRepository.resetUnreadCountBatch(conversationKeys);
+            }
         } catch (Exception ex) {
             for (ReadSeqEntry e : batch) {
                 requeueOrRecordFailure(e, fallbackQueue, ex);
@@ -253,14 +284,16 @@ public class ReadSeqPersistenceWriter {
             Exception ex) {
         if (fallbackQueue != null && e.attempts() < MAX_RETRY_ATTEMPTS
                 && fallbackQueue.offer(new ReadSeqEntry(
-                e.userId(), e.conversationId(), e.readSeq(), e.attempts() + 1, e.queuedAtMillis()))) {
+                e.userId(), e.conversationId(), e.readSeq(), e.attempts() + 1,
+                e.queuedAtMillis(), e.resetUnreadCount()))) {
             retryScheduled.incrementAndGet();
             ImMetrics.writer("read_seq", "retry");
             log.warn("readSeq 持久化失败，已进入回退队列：userId={} convId={} seq={} attempt={}",
                     e.userId(), e.conversationId(), e.readSeq(), e.attempts() + 1, ex);
         } else if (fallbackQueue != null) {
             putReliably(fallbackQueue,
-                    new ReadSeqEntry(e.userId(), e.conversationId(), e.readSeq(), 0, e.queuedAtMillis()),
+                    new ReadSeqEntry(e.userId(), e.conversationId(), e.readSeq(), 0,
+                            e.queuedAtMillis(), e.resetUnreadCount()),
                     "readSeq retry");
             ImMetrics.writer("read_seq", "retry_exhausted_backpressure");
         } else {
@@ -283,9 +316,11 @@ public class ReadSeqPersistenceWriter {
     private void persistSynchronously(ReadSeqEntry entry) {
         try {
             offsetRepository.updateReadSeq(entry.userId(), entry.conversationId(), entry.readSeq());
-            Map<String, Object> fields = new HashMap<>();
-            fields.put("unreadCount", 0);
-            stateRepository.updateFields(entry.userId(), entry.conversationId(), fields);
+            if (entry.resetUnreadCount()) {
+                Map<String, Object> fields = new HashMap<>();
+                fields.put("unreadCount", 0);
+                stateRepository.updateFields(entry.userId(), entry.conversationId(), fields);
+            }
         } catch (RuntimeException exception) {
             exhaustedFailures.incrementAndGet();
             ImMetrics.writer("read_seq", "sync_failed");

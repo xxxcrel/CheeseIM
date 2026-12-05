@@ -238,6 +238,91 @@ class ConversationSyncServiceImplTest {
         org.mockito.Mockito.verify(readStateService).acknowledge("u100", "s:u100:u200", 9L);
     }
 
+    @Test
+    void getConversationReadSnapshotsShouldRecoverExactUnreadFromHistoryInsteadOfMaxMinusRead() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+        UserConversation conversation = new UserConversation();
+        conversation.setConversationId("s:u100:u200");
+        when(conversationService.getConversations("u100", List.of("s:u100:u200")))
+                .thenReturn(List.of(conversation));
+        when(stateStore.getUserReadSeq("u100", "s:u100:u200")).thenReturn(2L);
+        when(stateStore.getUserMaxSeq("u100", "s:u100:u200")).thenReturn(10L);
+        when(stateStore.getUnreadOrNull("u100", "s:u100:u200")).thenReturn(null);
+        when(historyQueryService.countUnreadMessages("s:u100:u200", "u100", 2L, 10L)).thenReturn(3L);
+
+        ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
+                conversationService, mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class), stateStore,
+                historyQueryService, mock(ReadStateService.class));
+
+        var snapshots = service.getConversationReadSnapshots("u100", List.of("s:u100:u200"));
+
+        assertEquals(3L, snapshots.get("s:u100:u200").getUnreadCount());
+        org.mockito.Mockito.verify(stateStore).warmUnreadState("u100", "s:u100:u200", 10L, 2L, 3);
+    }
+
+    @Test
+    void getConversationReadSnapshotsShouldRespectCachedZeroUnreadEvenWhenMaxExceedsRead() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+        UserConversation conversation = new UserConversation();
+        conversation.setConversationId("s:u100:u200");
+        when(conversationService.getConversations("u100", List.of("s:u100:u200")))
+                .thenReturn(List.of(conversation));
+        when(stateStore.getUserReadSeq("u100", "s:u100:u200")).thenReturn(2L);
+        when(stateStore.getUserMaxSeq("u100", "s:u100:u200")).thenReturn(10L);
+        when(stateStore.getUnreadOrNull("u100", "s:u100:u200")).thenReturn(0);
+
+        ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
+                conversationService, mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class), stateStore,
+                historyQueryService, mock(ReadStateService.class));
+
+        var snapshots = service.getConversationReadSnapshots("u100", List.of("s:u100:u200"));
+
+        assertEquals(0L, snapshots.get("s:u100:u200").getUnreadCount());
+        org.mockito.Mockito.verifyNoInteractions(historyQueryService);
+    }
+
+    @Test
+    void pullMessagesBySeqRangesShouldPreserveBoundedPageCursorAndIncompleteFlagOnSparseGaps() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+        UserConversation conversation = new UserConversation();
+        conversation.setConversationId("s:u100:u200");
+        when(conversationService.getConversations("u100", List.of("s:u100:u200")))
+                .thenReturn(List.of(conversation));
+        when(stateStore.getUserMaxSeq("u100", "s:u100:u200")).thenReturn(100_000L);
+        com.cheeseocean.im.common.api.dto.message.SeqRangePage page =
+                new com.cheeseocean.im.common.api.dto.message.SeqRangePage();
+        page.setMessages(List.of());
+        page.setCoveredEndSeq(1600L);
+        page.setNextBeginSeq(1601L);
+        page.setCompleted(false);
+        page.setScannedBlocks(16);
+        when(historyQueryService.pullMessagesPageBySeqRange("s:u100:u200", 1L, 100_000L, 200))
+                .thenReturn(page);
+
+        ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
+                conversationService, mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class), stateStore,
+                historyQueryService, mock(ReadStateService.class));
+
+        SeqRangeRequest range = new SeqRangeRequest();
+        range.setConversationId("s:u100:u200");
+        range.setBeginSeq(1L);
+        range.setEndSeq(100_000L);
+        PullMessages response = service.pullMessagesBySeqRanges("u100", List.of(range), 999);
+
+        assertTrue(response.getMessagesByConversation().get("s:u100:u200").isEmpty());
+        assertEquals(1600L, response.getEndSeqByConversation().get("s:u100:u200"));
+        assertEquals(Boolean.FALSE, response.getCompletedByConversation().get("s:u100:u200"));
+    }
+
     private static Message message(long seq) {
         Message message = new Message();
         message.setSeq(seq);
@@ -248,3 +333,4 @@ class ConversationSyncServiceImplTest {
         return message;
     }
 }
+

@@ -109,4 +109,20 @@ class ReadSeqPersistenceWriterTest {
         assertEquals(0L, writer.stats().exhaustedFailures());
         writer.shutdown();
     }
+
+    @Test
+    void partialReadShouldPersistReadSeqWithoutResettingConversationUnreadCount() {
+        UserConversationSyncPointRepository offsetRepository = mock(UserConversationSyncPointRepository.class);
+        UserConversationRepository stateRepository = mock(UserConversationRepository.class);
+        ReadSeqPersistenceWriter writer = new ReadSeqPersistenceWriter(
+                offsetRepository, stateRepository, 1, 8, false);
+
+        writer.enqueue("u1", "s:u1:u2", 5L, false);
+        writer.shutdown();
+
+        verify(offsetRepository).updateReadSeqBatch(
+                List.of(new UserConversationSyncPointRepository.ReadSeqUpdate("u1", "s:u1:u2", 5L)));
+        org.mockito.Mockito.verifyNoInteractions(stateRepository);
+    }
 }
+
