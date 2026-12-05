@@ -22,11 +22,12 @@ public class HistoryEventListener {
 
     @QueueListener(topic = TopicNames.HISTORY, group = "postmaster-history", concurrency = 1)
     public void onMessage(byte[] payload) {
+        HistoryEvent event;
         try {
-            HistoryEvent event = ProtoHistoryEventMapper.parse(payload);
-            persistenceService.persist(event);
+            event = ProtoHistoryEventMapper.parse(payload);
         } catch (Exception e) {
-            throw new IllegalStateException("failed to parse history event payload", e);
+            throw new IllegalArgumentException("failed to parse history event payload", e);
         }
+        persistenceService.persist(event);
     }
 }

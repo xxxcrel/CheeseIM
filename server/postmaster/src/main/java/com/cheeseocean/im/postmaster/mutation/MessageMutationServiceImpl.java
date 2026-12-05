@@ -16,11 +16,13 @@ import com.cheeseocean.im.common.core.business.repository.ConversationControlEve
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
+import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -48,6 +50,7 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     private final GroupMembershipFacade groupMembershipFacade;
     private final ConversationControlEventRepository controlEventRepository;
     private final ObjectMapper objectMapper;
+    private final ConversationStateStore conversationStateStore;
 
     @DubboReference(check = false)
     private ConversationPermissionService conversationPermissionService;
@@ -55,17 +58,30 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher controlNotificationDispatcher;
 
+    @Autowired
     public MessageMutationServiceImpl(
             MessageHistoryRepository messageHistoryRepository,
             @Value("${cheeseim.message-mutation.revoke-window-seconds:120}") long revokeWindowSeconds,
             GroupMembershipFacade groupMembershipFacade,
             ConversationControlEventRepository controlEventRepository,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            ConversationStateStore conversationStateStore) {
         this.messageHistoryRepository = messageHistoryRepository;
         this.revokeWindowMillis = Math.max(1L, revokeWindowSeconds) * 1_000L;
         this.groupMembershipFacade = groupMembershipFacade;
         this.controlEventRepository = controlEventRepository;
         this.objectMapper = objectMapper;
+        this.conversationStateStore = conversationStateStore;
+    }
+
+    public MessageMutationServiceImpl(
+            MessageHistoryRepository messageHistoryRepository,
+            long revokeWindowSeconds,
+            GroupMembershipFacade groupMembershipFacade,
+            ConversationControlEventRepository controlEventRepository,
+            ObjectMapper objectMapper) {
+        this(messageHistoryRepository, revokeWindowSeconds, groupMembershipFacade,
+                controlEventRepository, objectMapper, null);
     }
 
     @Override
@@ -184,6 +200,7 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         body.put("revokedAt", result.getRevokedAt());
         body.put("mutationVersion", result.getMutationVersion());
         List<String> targets = notificationTargets(result.getConversationId());
+        invalidateRecipientUnreadCaches(result.getConversationId(), result.getTargetSenderId(), targets);
         List<ConversationControlEvent> events = appendControlEvents(result, targets, body);
         if (controlNotificationDispatcher == null) {
             return result;
@@ -203,6 +220,24 @@ public class MessageMutationServiceImpl implements MessageMutationService {
             }
         }
         return result;
+    }
+
+    private void invalidateRecipientUnreadCaches(
+            String conversationId,
+            String senderId,
+            List<String> targets) {
+        if (conversationStateStore == null || isBlank(conversationId) || targets == null || targets.isEmpty()) {
+            return;
+        }
+        for (String target : targets) {
+            if (!isBlank(target) && !target.equals(senderId)) {
+                try {
+                    conversationStateStore.invalidateUnread(target, conversationId);
+                } catch (RuntimeException ignored) {
+                    // 失效失败不影响撤回主流程，下次冷恢复/已读 ACK 仍按持久化历史收敛。
+                }
+            }
+        }
     }
 
     private boolean dispatchPartition(List<String> targets, String deliveryId, Map<String, Object> body) {
