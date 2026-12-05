@@ -25,9 +25,16 @@ public class SessionPrincipal implements Serializable {
     private String        refreshTokenFamilyId;
     /** refresh token family 的绝对过期时间，轮换不得延长。 */
     private Long          refreshTokenExpireAt;
+    /** 会话签发时的同设备撤销代际；低于设备当前代际即视为已撤销（存量 null 按 0 处理）。 */
+    private Long          deviceGeneration;
 
     @JsonIgnore
     public boolean isActive() {
         return SessionStatus.ACTIVE == status;
+    }
+
+    @JsonIgnore
+    public long effectiveDeviceGeneration() {
+        return deviceGeneration == null ? 0L : deviceGeneration;
     }
 }

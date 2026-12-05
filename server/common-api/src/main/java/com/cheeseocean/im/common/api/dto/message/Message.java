@@ -101,4 +101,8 @@ public class Message implements Serializable {
      * 消息序列号，会话内严格递增、唯一
      */
     private              Long                seq;
+    /**
+     * 规范会话标识（s:/g:/n:/ng:），透传给下游投递与离线推送避免二次拼装漂移。
+     */
+    private              String              conversationId;
 }

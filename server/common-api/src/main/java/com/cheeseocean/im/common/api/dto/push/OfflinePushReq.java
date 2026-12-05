@@ -10,6 +10,7 @@ public class OfflinePushReq implements Serializable {
 
     private String userId;
     private String conversationId;
+    private String groupId;
     private Long seq;
     private String serverMsgId;
     private String senderId;
@@ -32,6 +33,14 @@ public class OfflinePushReq implements Serializable {
 
     public void setConversationId(String conversationId) {
         this.conversationId = conversationId;
+    }
+
+    public String getGroupId() {
+        return groupId;
+    }
+
+    public void setGroupId(String groupId) {
+        this.groupId = groupId;
     }
 
     public Long getSeq() {
