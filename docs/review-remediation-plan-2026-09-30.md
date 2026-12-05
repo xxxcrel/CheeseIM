@@ -49,10 +49,10 @@
 
 | 任务 | 优先级/状态 | 代码验收 | 环境验收/兼容约束 |
 | --- | --- | --- | --- |
-| R09 vendor attempt可恢复 | P1 / 待处理 | 厂商retryable失败、executor拒绝/超时、claim后崩溃→租约恢复后可重试；成功不重复；最终失败明确进入终态/DLT；重新上线不误推 | 厂商sandbox与Redis故障；模糊发送结果不以无条件删去重处理 |
-| R10 推送canonical身份 | P1 / 待处理 | s:/g:/n:/ng:离线事件→event/request/编排/provider payload→身份与seq原样保留，群ID正确，无single_/group_null | 厂商payload与客户端点击补拉；旧payload兼容 |
-| R13 安全缓存单调 | P1 / 待处理 | 旧回源阻塞→ban/tokenVersion写入→旧回源完成，或写者逆序回填→不能覆盖新安全版本；故障不能延长旧授权 | Redis重启/主从切换与Mongo恢复；版本化专用Store，不能仅删缓存 |
-| R14 设备所有凭证撤销 | P1 / 待处理 | 同设备两次登录→kickoff device→所有旧access/session/refresh family拒绝；并发login/revoke有明确先后边界；其他设备不受影响 | Redis原子边界、generation/key migration及滚动升级 |
+| R09 vendor attempt可恢复 | P1 / 代码验收通过 | 厂商retryable失败、executor拒绝/超时、claim后崩溃→租约恢复后可重试；成功不重复；最终失败明确进入终态/DLT；重新上线不误推 | 厂商sandbox与Redis故障；模糊发送结果不以无条件删去重处理 |
+| R10 推送canonical身份 | P1 / 代码验收通过 | s:/g:/n:/ng:离线事件→event/request/编排/provider payload→身份与seq原样保留，群ID正确，无single_/group_null | 厂商payload与客户端点击补拉；旧payload兼容 |
+| R13 安全缓存单调 | P1 / 代码验收通过 | 旧回源阻塞→ban/tokenVersion写入→旧回源完成，或写者逆序回填→不能覆盖新安全版本；故障不能延长旧授权 | Redis重启/主从切换与Mongo恢复；版本化专用Store，不能仅删缓存 |
+| R14 设备所有凭证撤销 | P1 / 代码验收通过 | 同设备两次登录→kickoff device→所有旧access/session/refresh family拒绝；并发login/revoke有明确先后边界；其他设备不受影响 | Redis原子边界、generation/key migration及滚动升级 |
 | R15 同步版本与窗口 | P1 / 待处理 | 同owner并发append、晚提交、部分日志TTL过期、客户端版本超前/idHash不符→不漏变化；超可用窗口强制全量；版本不重复/回退 | replica transaction/并发验收；owner锚点迁移与保留epoch |
 | R16 统一事务开关 | P1/P2 / 待处理 | 单机关闭事务→所有业务路径不建立Mongo事务；cluster开启→多集合写任一失败全部回滚；不存在绕过开关的注解路径 | standalone与replica分别启动/写入；配置语义一致 |
 | R17 提交后缓存补偿 | P1/P2 / 待处理 | DB提交→第一个cache失效失败→其他区域仍失效，失败任务可重试且有指标；不假装回滚已提交业务，不重做非幂等写 | Redis短断后恢复、补偿backlog上界与重启恢复 |
@@ -105,14 +105,18 @@
 | R03 | `ApiServerConsumerContextTest` | 生产Application、真实Spring/Dubbo MVC consumer-only context，13个唯一代理，8个含写契约retries=0，5个查询继承retries=2/timeout5000 |
 | R04/R19 | `CommandSessionValidationTest`（17项）、`ConnectionBindServiceTest`（11项） | 真实guard/manager，确定性单飞及AUTH/断线交错；远端route/lease为mock |
 | R06 | `IngressCanonicalBatchTest`（20项） | 真实Protobuf/JSON及内存inbox状态机；三类混批、语义交错、绑定/发布/完成失败与重放 |
+| R13 | `UserSecurityRepositoryMonotonicTest`（4项）、`RocksDbUserSecurityStateStoreTest`、`RedisUserSecurityStateStoreTest` | 真实 RocksDB 单调 Store + Redis 单 key Lua；慢回源阻塞、写者逆序、写失败兜底删缓存并抛错、读故障回源 Mongo 与双重故障 fail-closed |
+| R14 | `DeviceSessionRevocationConcurrencyTest`（4项）、`RocksDbSessionStateStoreTest`、`LocalAccessTokenVerifierTest`、`AuthRedisKeysTest` | 真实 RocksDB 会话/refresh family + JWT 链路；同设备双登录全凭证撤销、他设备隔离、并发 login/revoke 代际边界、存量无代际会话兼容、api-server 本地代际拦截与同槽 hash tag |
+| R09 | `OfflinePushRecoveryTest`（9项）、`RedisPushStateStoreTest`（4项） | 真实 listener/编排/executor + 确定性时钟与租约状态机 + Redis 单 key Lua；厂商 retryable 失败重试、executor 拒绝/排队超时中止与恢复、厂商调用中超时模糊结果保留去重与晚成功收敛、claim 后崩溃租约恢复与 ownerToken 围栏、重试耗尽/永久拒绝进终态与 DLT、用户重上线与 ONLINE_CONFIRMED 抑制 |
+| R10 | `CanonicalPushPayloadTest`（3项） | `s:/g:/n:/ng:` 及 PRIVATE+notification 事件经 Factory → Protobuf → `MessagePushServiceImpl` → `OfflinePushServiceImpl` → 全部 5 家 provider（APNs/FCM/Huawei/Xiaomi/JPush）payload 构造，验证规范 `conversationId`/`seq`/`groupId` 原样保留、无 `single_`/`group_null` 与内部属性泄漏 |
 
 统一验证已通过（`server`）：
 
 ```bash
-./gradlew compileJava :business:test :postbox:test :api-server:test :postoffice:test :postmaster:test
+./gradlew check --no-daemon
 ```
 
-四项架构边界门禁通过；postmaster模块47项测试已实际执行通过，统一验证时结果为UP-TO-DATE；无新增真实中间件依赖。
+四项架构边界门禁与全量 16 模块测试均已执行通过；无新增真实中间件依赖。
 
 ## 5. 本批兼容与发布边界
 
@@ -123,6 +127,7 @@
 - R03的Primary consumer在all-in-one中选择统一引用；真实injvm调用仍须联调，不以consumer-only context替代。
 - R04保留默认60秒租约和主动kickoff；R19本地fencing不能回滚已经完成的全局lease替换决策。
 - R06保留topic/key/wire及唯一seq allocator。新消息/同版本重放已验收；升级前已错误归属的history、fanout job及旧assignedSeq须另行审计，不可盲目改会话后复用旧seq。这类数据修复/迁移属于R07/R11环境验收。
+- R09/R10 不修改 `message_protocol.proto` 与既有 Redis key 前缀（`cheese_im:push_state:{serverMsgId}`）；`RedisPushStateStore` v2 字段格式兼容旧 `createdAt|0`/`createdAt|1` 记录；5 家厂商 payload 同时保留旧键名（`conversationID`/`messageID`/`senderID`）与新规范键名（`conversationId`/`seq`/`groupId`/`messageId`/`senderId`/`conversationType`）。
 
 ## 6. 新增文件登记
 
@@ -136,6 +141,13 @@
 - `server/business/src/test/java/com/cheeseocean/im/business/service/conversation/ConversationAuthorizationTest.java`
 - `server/postbox/src/test/java/com/cheeseocean/im/postbox/service/HistoryQueryAuthorizationTest.java`
 - `server/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressCanonicalBatchTest.java`
+- `server/common-api/src/main/java/com/cheeseocean/im/common/api/enums/PushOutcomeType.java`
+- `server/common-api/src/main/java/com/cheeseocean/im/common/api/enums/PushAttemptState.java`
+- `server/postman/src/main/java/com/cheeseocean/im/postman/listener/OfflinePushDeliveryException.java`
+- `server/postman/src/main/java/com/cheeseocean/im/postman/provider/PushPayloadFields.java`
+- `server/postman/src/test/java/com/cheeseocean/im/postman/state/RedisPushStateStoreTest.java`
+- `server/postman/src/test/java/com/cheeseocean/im/postman/service/OfflinePushRecoveryTest.java`
+- `server/postman/src/test/java/com/cheeseocean/im/postman/provider/CanonicalPushPayloadTest.java`
 
 ## 7. 提交前远端整合记录
 
