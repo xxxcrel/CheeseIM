@@ -152,6 +152,14 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
                     && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl)\./) {
                 violations << "feature imports business persistence type: ${source}"
             }
+            if ((path.contains('/authcenter/src/main/java/')
+                    || path.contains('/business/src/main/java/')
+                    || path.contains('/postmaster/src/main/java/')
+                    || path.contains('/postman/src/main/java/'))
+                    && (text =~ /(?m)^\s*import\s+org\.springframework\.transaction\./
+                    || text =~ /(?m)^\s*@Transactional\b/)) {
+                violations << "feature bypasses PersistenceTransactionExecutor with Spring transaction API: ${source}"
+            }
             if (path.contains('/storage-business/src/main/java/')
                     && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(authcenter|business\.service|postmaster|postman)\./) {
                 violations << "storage-business depends back on feature: ${source}"
@@ -217,8 +225,59 @@ tasks.register('verifyStateArchitectureBoundary') {
     }
 }
 
+def codeConventionSources = fileTree(projectDir) {
+    include '*/src/main/java/**/*.java'
+    include '*/src/test/java/**/*.java'
+    exclude '*/build/**'
+    exclude '**/protocol/proto/**'
+}
+
+tasks.register('verifyCodeConventions') {
+    group = 'verification'
+    description = '校验 server 模块缩进格式、@Autowired、通配符 import、record 与日志规范。'
+    inputs.files(codeConventionSources)
+    doLast { task ->
+        def violations = []
+        task.inputs.files.files.each { File source ->
+            def path = source.path.replace('\\', '/')
+            def text = source.getText('UTF-8')
+            if (text.contains('\r\n')) {
+                violations << "CRLF line endings forbidden: ${source}"
+            }
+            if (text.contains('\t')) {
+                violations << "Tab indentation forbidden: ${source}"
+            }
+            if (text =~ /(?m)[ \t]+$/) {
+                violations << "Trailing whitespace forbidden: ${source}"
+            }
+            if (text =~ /(?m)^\s*import\s+(static\s+)?[^\s;]+\*\s*;/) {
+                violations << "Wildcard import forbidden: ${source}"
+            }
+            if (text.contains('@org.springframework.beans.factory.annotation.Autowired')) {
+                violations << "Fully-qualified @Autowired forbidden (import @Autowired instead): ${source}"
+            }
+            if (text =~ /(?m)^\s*@(Resource|Inject)\b/) {
+                violations << "Use constructor injection instead of @Resource/@Inject: ${source}"
+            }
+            if (text =~ /(?m)^\s*@Autowired\s*\n\s*(?:private|protected|public)\s+[^({;\n]+[;=]/) {
+                violations << "@Autowired field injection forbidden (use constructor injection): ${source}"
+            }
+            if (path.contains('/src/main/java/') && text =~ /(?m)^\s*@Slf4j\b/) {
+                violations << "Use CommonLoggers.<MODULE> instead of @Slf4j in src/main/java: ${source}"
+            }
+            if (text =~ /(?m)^[ \t]*(?:(?:public|private|protected)\s+)?(?:static\s+)?record\s+\w+[^{;\n]*\{[ \t]*\}[ \t]*$/) {
+                violations << "Use multi-line empty record body '{\\n}' instead of '{}': ${source}"
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException(violations.join(System.lineSeparator()))
+        }
+    }
+}
+
 tasks.named('check') {
     dependsOn tasks.named('verifyStateArchitectureBoundary')
+    dependsOn tasks.named('verifyCodeConventions')
 }
 
 subprojects {
@@ -331,6 +390,7 @@ subprojects {
         dependsOn rootProject.tasks.named('verifyQueueArchitectureBoundary')
         dependsOn rootProject.tasks.named('verifyBusinessStorageArchitectureBoundary')
         dependsOn rootProject.tasks.named('verifyStateArchitectureBoundary')
+        dependsOn rootProject.tasks.named('verifyCodeConventions')
     }
 
     tasks.withType(JavaExec).configureEach {
