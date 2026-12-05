@@ -7,10 +7,9 @@ global:
   imageTag: "dev"
   imagePullPolicy: IfNotPresent
   springProfiles: "cluster,redis-cluster"
-  nacos:
-    serverAddr: "nacos:8848"
-    namespace: "cheeseim"
-    group: "DEFAULT_GROUP"
+  consul:
+    serverAddr: "consul:8500"
+    group: "cheeseim"
   kafka:
     bootstrapServers: "kafka:9092"
     autoCreateTopics: false

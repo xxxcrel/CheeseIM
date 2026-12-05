@@ -5,8 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.data.mongo.MongoDataAutoConfiguration;
-import org.springframework.boot.autoconfigure.mongo.MongoAutoConfiguration;
+import org.springframework.boot.data.mongodb.autoconfigure.DataMongoAutoConfiguration;
+import org.springframework.boot.mongodb.autoconfigure.MongoAutoConfiguration;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.context.annotation.Bean;
 
@@ -15,7 +15,7 @@ import org.springframework.context.annotation.Bean;
  *
  * <p>只有显式依赖 storage-history 且已有 MongoTemplate 的进程才会获得历史仓储实现。</p>
  */
-@AutoConfiguration(after = {MongoAutoConfiguration.class, MongoDataAutoConfiguration.class})
+@AutoConfiguration(after = {MongoAutoConfiguration.class, DataMongoAutoConfiguration.class})
 @ConditionalOnBean(MongoTemplate.class)
 public class HistoryMongoAutoConfiguration {
 

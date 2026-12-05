@@ -13,15 +13,18 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
-    implementation 'io.jsonwebtoken:jjwt-api:0.12.6'
-    runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.12.6'
-    runtimeOnly 'io.jsonwebtoken:jjwt-jackson:0.12.6'
+    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'
+    implementation "io.jsonwebtoken:jjwt-api:${jjwtVersion}"
+    runtimeOnly "io.jsonwebtoken:jjwt-impl:${jjwtVersion}"
+    runtimeOnly "io.jsonwebtoken:jjwt-jackson:${jjwtVersion}"
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
     implementation 'org.apache.dubbo:dubbo-spring-boot-starter'
-    implementation 'org.apache.dubbo:dubbo-registry-nacos'
+    implementation 'org.apache.dubbo.extensions:dubbo-registry-consul'
+    implementation 'org.apache.dubbo.extensions:dubbo-configcenter-consul'
+    implementation 'org.apache.dubbo.extensions:dubbo-metadata-report-consul'
 
     // 仅用于校验 Controller JSON 字段与公共 proto descriptor 一致，不进入生产 runtime。
-    testImplementation 'com.google.protobuf:protobuf-java:3.25.3'
+    testImplementation 'com.google.protobuf:protobuf-java'
 }
 
 springBoot {

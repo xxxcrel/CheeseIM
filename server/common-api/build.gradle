@@ -1,5 +1,17 @@
 
+apply plugin: 'com.google.protobuf'
+
 dependencies {
-    implementation 'com.google.protobuf:protobuf-java:3.25.3'
+    implementation 'com.google.protobuf:protobuf-java'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
+}
+
+protobuf {
+    protoc {
+        artifact = "com.google.protobuf:protoc:${protobufVersion}"
+    }
+}
+
+tasks.withType(Copy).configureEach {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }

@@ -9,13 +9,13 @@ dubbo:
   application:
     name: cheese-im-postman
   registry:
-    address: nacos://${nacos.server-addr:localhost:8848}
+    address: consul://${consul.server-addr:localhost:8500}
     register: true
     subscribe: true
   config-center:
-    address: nacos://${nacos.server-addr:localhost:8848}
+    address: consul://${consul.server-addr:localhost:8500}
   metadata-report:
-    address: nacos://${nacos.server-addr:localhost:8848}
+    address: consul://${consul.server-addr:localhost:8500}
   protocol:
     name: dubbo
     port: 20883

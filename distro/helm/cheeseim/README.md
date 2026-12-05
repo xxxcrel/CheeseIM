@@ -1,13 +1,13 @@
 # CheeseIM Helm 基线
 
-该 Chart 部署七个独立服务，不部署 Mongo、Redis、Kafka、Nacos，也不创建 Secret。
+该 Chart 部署七个独立服务，不部署 Mongo、Redis、Kafka、Consul，也不创建 Secret。
 中间件必须由生产级托管服务或独立集群提供。
 
 ## 发布前
 
 1. 为每个服务创建独立 Secret，名称与 `values.yaml` 的 `secretName` 一致；
 2. Secret 只放该服务所需凭据，禁止把 authcenter JWT/identity assertion secret 注入其它 Pod；
-3. 覆盖 Nacos namespace、Kafka、Redis 拓扑；
+3. 覆盖 Consul、Kafka、Redis 拓扑；
 4. 使用不可变 image digest；`dev` tag 只用于渲染示例；
 5. 按压测结果调整 replicas/resources，默认值不是百万 DAU 容量证明。
 6. 在应用发布前运行 `distro/create-im-topics.sh` 或等价 IaC；Pod 默认无 Kafka topic DDL 权限，
@@ -76,6 +76,6 @@ NetworkPolicy 默认启用：
 - 同 namespace Pod 只访问 Dubbo/内部 business HTTP；
 - ingress namespace 只访问 api-server HTTP 与 postoffice TCP/WS；
 - monitoring namespace 只访问 management；
-- 不限制 egress，避免在未列全 Nacos/Kafka/Mongo/Redis/DNS 地址前误断主链路。
+- 不限制 egress，避免在未列全 Consul/Kafka/Mongo/Redis/DNS 地址前误断主链路。
 
 部署前必须按集群真实 namespace label 修改两个 selector。CNI 对 node→Pod 探针流量的处理也必须在预发布验证。

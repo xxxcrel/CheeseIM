@@ -6,9 +6,8 @@ metadata:
     {{- include "cheeseim.labels" . | nindent 4 }}
 data:
   SPRING_PROFILES_ACTIVE: {{ .Values.global.springProfiles | quote }}
-  NACOS_SERVER_ADDR: {{ required "global.nacos.serverAddr is required" .Values.global.nacos.serverAddr | quote }}
-  NACOS_NAMESPACE: {{ required "global.nacos.namespace is required" .Values.global.nacos.namespace | quote }}
-  NACOS_GROUP: {{ .Values.global.nacos.group | quote }}
+  CONSUL_SERVER_ADDR: {{ required "global.consul.serverAddr is required" .Values.global.consul.serverAddr | quote }}
+  CONSUL_GROUP: {{ .Values.global.consul.group | quote }}
   KAFKA_BOOTSTRAP_SERVERS: {{ required "global.kafka.bootstrapServers is required" .Values.global.kafka.bootstrapServers | quote }}
   KAFKA_TOPICS_AUTO_CREATE_ENABLED: {{ .Values.global.kafka.autoCreateTopics | quote }}
   REDIS_CLUSTER_NODES: {{ .Values.global.redis.clusterNodes | quote }}

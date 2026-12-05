@@ -5,7 +5,7 @@ dependencies {
     // common-core 只提供 RestTemplate 客户端，不应向所有业务模块传递嵌入式 Web Server。
     implementation 'org.springframework:spring-web'
     implementation 'org.apache.dubbo:dubbo-spring-boot-starter'
-    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.15.4'
+    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'
 
     implementation 'io.micrometer:micrometer-core'
 }

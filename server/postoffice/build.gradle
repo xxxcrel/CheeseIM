@@ -4,10 +4,13 @@ dependencies {
     implementation project(':infra-queue')
     implementation project(':common-api')
     implementation project(':config')
-    implementation 'com.google.protobuf:protobuf-java:3.25.3'
+    implementation 'com.google.protobuf:protobuf-java'
     implementation 'org.springframework.boot:spring-boot-starter'
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
     implementation 'org.apache.dubbo:dubbo-spring-boot-starter'
+    implementation 'org.apache.dubbo.extensions:dubbo-registry-consul'
+    implementation 'org.apache.dubbo.extensions:dubbo-configcenter-consul'
+    implementation 'org.apache.dubbo.extensions:dubbo-metadata-report-consul'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
     implementation 'io.netty:netty-all'
     implementation 'org.springframework.boot:spring-boot-starter-web'
@@ -15,7 +18,7 @@ dependencies {
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 
     // 测试依赖
-    testImplementation 'org.java-websocket:Java-WebSocket:1.5.6'
+    testImplementation "org.java-websocket:Java-WebSocket:${javaWebSocketVersion}"
     testImplementation 'org.springframework.kafka:spring-kafka'
     testImplementation project(':postman')
     testImplementation project(':postbox')

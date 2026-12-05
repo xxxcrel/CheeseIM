@@ -6,7 +6,7 @@ import org.apache.kafka.clients.producer.MockProducer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.kafka.listener.DefaultErrorHandler;
@@ -29,7 +29,7 @@ class KafkaQueueAdapterTest {
 
     @Test
     void shouldCommitSingleSendWithRealTransactionalTemplateOutsideAnyTransaction() {
-        MockProducer<String, byte[]> producer = new MockProducer<>(true,
+        MockProducer<String, byte[]> producer = new MockProducer<>(true, null,
                 new StringSerializer(), new ByteArraySerializer());
         producer.initTransactions();
         ProducerFactory<String, byte[]> factory = mock(ProducerFactory.class);

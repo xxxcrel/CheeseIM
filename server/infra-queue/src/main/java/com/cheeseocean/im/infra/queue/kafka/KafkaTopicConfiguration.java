@@ -10,13 +10,13 @@ import org.apache.kafka.common.config.TopicConfig;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration;
+import org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.kafka.core.KafkaAdmin;
-import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 
 import java.util.List;
 import java.util.Map;
@@ -52,7 +52,7 @@ public class KafkaTopicConfiguration {
 
     @Bean
     public Admin cheeseImKafkaAdminClient(KafkaProperties kafkaProperties) {
-        return Admin.create(kafkaProperties.buildAdminProperties(null));
+        return Admin.create(kafkaProperties.buildAdminProperties());
     }
 
     @Bean

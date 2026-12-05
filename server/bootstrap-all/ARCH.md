@@ -7,7 +7,7 @@
 
 - Spring Boot 应用，启动类在同包
 - 装配：当前 server 为 16 个子模块，bootstrap-all 通过构建依赖装配业务服务及基础设施；ops-cli 是独立运维入口
-- Dubbo：injvm 协议，`register:false` / `subscribe:false`，不连 Nacos
+- Dubbo：injvm 协议，`register:false` / `subscribe:false`，不连 Consul
 - 队列：`cheeseim.queue.type=chronicle`，本地 `data/queue`
 - 缓存：`cache.data-dir=data/cache`
 - 状态：`state.data-dir=data/state`

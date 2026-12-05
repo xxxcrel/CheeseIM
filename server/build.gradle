@@ -1,10 +1,9 @@
 plugins {
     id 'java'
     id 'maven-publish'
-    id 'org.graalvm.buildtools.native' version '0.10.1'
-    id 'org.springframework.boot' version '3.2.4' apply false
-    id 'io.spring.dependency-management' version '1.1.4' apply false
-    id 'com.google.protobuf' version '0.9.4' apply false
+    id 'org.springframework.boot' version '4.2.0' apply false
+    id 'io.spring.dependency-management' version '1.1.7' apply false
+    id 'com.google.protobuf' version '0.10.1' apply false
 }
 
 allprojects {
@@ -15,6 +14,8 @@ allprojects {
 ext {
     chronicleJvmArgs = [
             '-Dchronicle.analytics.disable=true',
+            '--enable-native-access=ALL-UNNAMED',
+            '--sun-misc-unsafe-memory-access=allow',
             '--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED',
             '--add-exports=java.base/sun.nio.ch=ALL-UNNAMED',
             '--add-exports=jdk.unsupported/sun.misc=ALL-UNNAMED',
@@ -222,14 +223,13 @@ tasks.named('check') {
 
 subprojects {
     apply plugin: 'java'
-    apply plugin: 'com.google.protobuf'
     apply plugin: 'maven-publish'
     apply plugin: 'org.springframework.boot'
     apply plugin: 'io.spring.dependency-management'
 
     java {
         toolchain {
-            languageVersion = JavaLanguageVersion.of(17)
+            languageVersion = JavaLanguageVersion.of(25)
         }
     }
 
@@ -246,37 +246,23 @@ subprojects {
             dependency "org.apache.dubbo:dubbo-rpc-dubbo:${dubboVersion}"
             dependency "org.apache.dubbo:dubbo-remoting-netty4:${dubboVersion}"
             dependency "org.apache.dubbo:dubbo-serialization-hessian2:${dubboVersion}"
-            dependency "org.apache.dubbo:dubbo-registry-nacos:${dubboVersion}"
-            dependency "org.apache.dubbo:dubbo-configcenter-nacos:${dubboVersion}"
-            dependency "org.apache.dubbo:dubbo-metadata-report-nacos:${dubboVersion}"
+            dependency "org.apache.dubbo.extensions:dubbo-registry-consul:${dubboConsulRegistryVersion}"
+            dependency "org.apache.dubbo.extensions:dubbo-configcenter-consul:${dubboConsulExtVersion}"
+            dependency "org.apache.dubbo.extensions:dubbo-metadata-report-consul:${dubboConsulExtVersion}"
 
             // 其他依赖版本管理
-            dependency "org.apache.kafka:kafka-clients:${kafkaVersion}"
             dependency "org.projectlombok:lombok:${lombokVersion}"
             dependency "io.netty:netty-all:${nettyVersion}"
-            dependency "com.fasterxml.jackson.core:jackson-annotations:${jacksonVersion}"
-            dependency "com.fasterxml.jackson.core:jackson-core:${jacksonVersion}"
-            dependency "com.fasterxml.jackson.core:jackson-databind:${jacksonVersion}"
-            dependency "com.fasterxml.jackson.dataformat:jackson-dataformat-yaml:${jacksonVersion}"
-            dependency "org.slf4j:slf4j-api:${slf4jVersion}"
-            dependency "ch.qos.logback:logback-classic:${logbackVersion}"
-            dependency 'com.google.protobuf:protobuf-java:3.25.3'
-            dependency 'com.google.protobuf:protobuf-java-util:3.25.3'
-            dependency "com.alibaba.nacos:nacos-client:${nacosVersion}"
+            dependency "com.google.protobuf:protobuf-java:${protobufVersion}"
+            dependency "com.google.protobuf:protobuf-java-util:${protobufVersion}"
         }
     }
 
     configurations.all {
         resolutionStrategy {
-            // protoc 与 runtime 必须全仓一致；覆盖 Firebase BOM 的 3.24.x 降级。
-            force 'com.google.protobuf:protobuf-java:3.25.3'
-            force 'com.google.protobuf:protobuf-java-util:3.25.3'
-            // 强制使用特定版本解决冲突
-            force "org.slf4j:slf4j-api:${slf4jVersion}"
-            force "ch.qos.logback:logback-classic:${logbackVersion}"
-            force "com.fasterxml.jackson.core:jackson-annotations:${jacksonVersion}"
-            force "com.fasterxml.jackson.core:jackson-core:${jacksonVersion}"
-            force "com.fasterxml.jackson.core:jackson-databind:${jacksonVersion}"
+            // protoc 与 runtime 必须全仓一致。
+            force "com.google.protobuf:protobuf-java:${protobufVersion}"
+            force "com.google.protobuf:protobuf-java-util:${protobufVersion}"
             force "io.netty:netty-all:${nettyVersion}"
             
             // 缓存动态版本
@@ -284,10 +270,9 @@ subprojects {
             cacheChangingModulesFor 4, 'hours'
         }
         
-        // 排除冲突依赖
+        // 排除冲突依赖（Spring Framework 7 已移除 spring-jcl，改用 commons-logging 1.3+ 桥接 SLF4J，不再排除 commons-logging）
         exclude group: 'org.apache.logging.log4j', module: 'log4j-core'
         exclude group: 'org.apache.logging.log4j', module: 'log4j-api'
-        exclude group: 'commons-logging', module: 'commons-logging'
         exclude group: 'log4j', module: 'log4j'
         exclude group: 'org.slf4j', module: 'slf4j-log4j12'
     }
@@ -295,11 +280,11 @@ subprojects {
     dependencies {
         constraints {
             implementation('com.google.protobuf:protobuf-java') {
-                version { strictly '3.25.3' }
-                because 'protoc 3.25.3 generated code requires the matching runtime across every module'
+                version { strictly "${protobufVersion}" }
+                because "protoc ${protobufVersion} generated code requires the matching runtime across every module"
             }
             implementation('com.google.protobuf:protobuf-java-util') {
-                version { strictly '3.25.3' }
+                version { strictly "${protobufVersion}" }
                 because 'Firebase must not downgrade the shared Protobuf runtime'
             }
         }
@@ -316,22 +301,8 @@ subprojects {
         annotationProcessor "org.projectlombok:lombok"
     }
 
-    protobuf {
-        protoc {
-            artifact = 'com.google.protobuf:protoc:3.25.3'
-        }
-    }
-
     tasks.named('processResources') {
         duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    }
-
-    sourceSets {
-        main {
-            proto {
-                srcDir 'src/main/proto'
-            }
-        }
     }
     
     test {
@@ -340,6 +311,9 @@ subprojects {
             events "passed", "skipped", "failed"
         }
         jvmArgs += [
+                '-XX:+EnableDynamicAgentLoading',
+                '--enable-native-access=ALL-UNNAMED',
+                '--sun-misc-unsafe-memory-access=allow',
                 '--add-opens=java.base/java.lang=ALL-UNNAMED',
                 '--add-opens=java.base/java.lang.reflect=ALL-UNNAMED',
                 '--add-opens=java.base/java.math=ALL-UNNAMED',

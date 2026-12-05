@@ -1,7 +1,7 @@
 # CheeseIM 灾备与恢复手册
 
 > 状态：**权威（仓库侧基线，待真实灾备演练验收）**。  
-> 本文定义 MongoDB、Redis、Kafka、Nacos 与附件对象存储的恢复边界、顺序、RPO/RTO 目标和验收证据。
+> 本文定义 MongoDB、Redis、Kafka、Consul 与附件对象存储的恢复边界、顺序、RPO/RTO 目标和验收证据。
 > 未在隔离环境完成恢复演练并保存证据前，不得宣称生产灾备已就绪。
 
 ## 1. 恢复原则
@@ -32,7 +32,7 @@
 | 登录会话/票据 | session、WS ticket、refresh family、assertion replay | Redis/RocksDB，用户封禁版本在 Mongo | Redis 灾难后现有会话失效，要求重新认证；禁止复活旧 ticket/lease |
 | 业务缓存 | user/friend/conversation cache、push quota/state、API rate limit | Mongo 或可重算状态 | 留空，按请求回源/自然重建 |
 | 事件日志 | 六个主 topic、六个 DLT、consumer offset | Kafka | 同步复制或恢复 broker volume；保留 partition、key、offset 和 timestamp |
-| 配置与发现 | Nacos namespace/config/service metadata | Git/部署配置/Secret 管理器 + Nacos | 导出 namespace/config；服务实例由 Pod 重新注册，Secret 不从普通配置备份恢复 |
+| 配置与发现 | Consul KV/config/service metadata | Git/部署配置/Secret 管理器 + Consul | 导出 Consul KV/配置；服务实例由 Pod 重新注册，Secret 不从普通配置备份恢复 |
 | 富媒体对象 | 图片、语音、视频、文件本体 | 外部对象存储 | 必须独立版本化/跨区域复制；`attachment_metadata` 不能代替对象本体 |
 
 当前仓库只有附件元数据，没有对象存储部署、复制和校验实现。生产上线前必须明确对象存储供应商、
@@ -106,11 +106,11 @@ Redis Sentinel/Cluster、AOF 和副本仍应启用，它们解决单节点高可
 
 1. 宣布事故，冻结发布，记录事故起点、最后健康时间、Kafka offset 与复制 lag。
 2. 关闭入口或把 api-server/postoffice 副本缩为 0；停止生产者后再停止消费者，保存 drain 结果。
-3. 准备隔离网络、DNS、Secret/Nacos namespace 和全新的 Redis namespace。
+3. 准备隔离网络、DNS、Secret/Consul group 和全新的 Redis namespace。
 4. 按选定 PITR 时间恢复 Mongo，并完成第 5.2 节校验。
 5. 恢复/切换 Kafka，执行 topic 契约检查，暂不启动消费者。
 6. 启动空 Redis HA 集群，确认不存在旧 route、lease、session、seq 与 node queue。
-7. 恢复 Nacos 配置；Secret 从专用 Secret 管理器注入，服务实例由进程重新注册。
+7. 恢复 Consul 配置；Secret 从专用 Secret 管理器注入，服务实例由进程重新注册。
 8. 按依赖顺序启动：
    `business/authcenter` → `postmaster/postbox/postman` → `api-server` → `postoffice`。
    每步先检查 readiness、错误率、Mongo/Redis 连接和 Kafka lag，再进入下一步。
