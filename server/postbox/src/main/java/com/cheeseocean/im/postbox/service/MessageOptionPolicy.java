@@ -34,9 +34,10 @@ public final class MessageOptionPolicy {
         return options;
     }
 
-    private static void applyDefault(java.util.function.Supplier<Boolean> getter,
-                                     java.util.function.Consumer<Boolean> setter,
-                                     boolean defaultValue) {
+    private static void applyDefault(
+            java.util.function.Supplier<Boolean> getter,
+            java.util.function.Consumer<Boolean> setter,
+            boolean defaultValue) {
         if (getter.get() == null) {
             setter.accept(defaultValue);
         }

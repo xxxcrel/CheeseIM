@@ -155,9 +155,10 @@ public class HistoryQueryService implements MessageHistoryQueryService {
         return messages;
     }
 
-    private HistoryMessage toHistoryMessage(MessageSlot slot,
-                                            String viewerUserId,
-                                            MessageMutation mutation) {
+    private HistoryMessage toHistoryMessage(
+            MessageSlot slot,
+            String viewerUserId,
+            MessageMutation mutation) {
         MessagePreviewResolver.Preview preview = messagePreviewResolver.resolve(slot, viewerUserId);
         HistoryMessage response = new HistoryMessage();
         response.setSequence(slot.getSeq());

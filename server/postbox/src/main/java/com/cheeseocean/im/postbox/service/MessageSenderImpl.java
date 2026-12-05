@@ -38,8 +38,9 @@ public class MessageSenderImpl implements MessageSender {
     @DubboReference(check = false, retries = 0)
     private GroupMessageSendPermissionService groupMessageSendPermissionService;
 
-    public MessageSenderImpl(IngressMessagePublisher ingressMessagePublisher,
-                             MessageSendInboxStore messageSendInboxStore) {
+    public MessageSenderImpl(
+            IngressMessagePublisher ingressMessagePublisher,
+            MessageSendInboxStore messageSendInboxStore) {
         this.ingressMessagePublisher = ingressMessagePublisher;
         this.messageSendInboxStore = messageSendInboxStore;
     }
@@ -47,10 +48,11 @@ public class MessageSenderImpl implements MessageSender {
     /**
      * 统一构造发送响应，避免 accepted/基础字段在不同分支重复拼装。
      */
-    private static SendMessageResp buildResp(Message msg,
-                                             boolean accepted,
-                                             long acceptedAt,
-                                             ErrorCode errorCode) {
+    private static SendMessageResp buildResp(
+            Message msg,
+            boolean accepted,
+            long acceptedAt,
+            ErrorCode errorCode) {
         SendMessageResp resp = new SendMessageResp();
         resp.setAccepted(accepted);
         ErrorCode stableError = accepted ? ErrorCode.SUCCESS : errorCode;
@@ -63,7 +65,6 @@ public class MessageSenderImpl implements MessageSender {
         resp.setServerMsgId(msg.getServerMsgId());
         return resp;
     }
-
 
     @Override
     public SendMessageResp sendMessage(SendMessageReq req) {
@@ -155,9 +156,10 @@ public class MessageSenderImpl implements MessageSender {
         return buildResp(msg, true, acceptedAt, ErrorCode.SUCCESS);
     }
 
-    private SendMessageResp checkMessagePermission(Message message,
-                                                   String conversationId,
-                                                   MessageOptions options) {
+    private SendMessageResp checkMessagePermission(
+            Message message,
+            String conversationId,
+            MessageOptions options) {
         if (message.getChatType() == ChatType.GROUP) {
             return checkGroupChatPermission(message);
         }
@@ -200,9 +202,10 @@ public class MessageSenderImpl implements MessageSender {
         };
     }
 
-    private void releaseAfterFailure(String inboxKey,
-                                     String ownerToken,
-                                     RuntimeException originalFailure) {
+    private void releaseAfterFailure(
+            String inboxKey,
+            String ownerToken,
+            RuntimeException originalFailure) {
         try {
             messageSendInboxStore.release(inboxKey, ownerToken);
         } catch (RuntimeException releaseFailure) {
@@ -239,9 +242,10 @@ public class MessageSenderImpl implements MessageSender {
      * 返回 null 表示消息可正常投递（options 可能已被修改）；
      * 返回非 null 表示消息需被丢弃。
      */
-    private SendMessageResp checkSingleChatPermission(Message req,
-                                                      String conversationId,
-                                                      MessageOptions options) {
+    private SendMessageResp checkSingleChatPermission(
+            Message req,
+            String conversationId,
+            MessageOptions options) {
         String senderId = req.getSenderId();
         String receiverId   = req.getReceiverId();
 
