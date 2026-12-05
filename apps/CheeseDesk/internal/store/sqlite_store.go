@@ -11,9 +11,12 @@ import (
 	"sync"
 
 	"github.com/cheeseim/cheeseim-go-sdk/engine"
+	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 	_ "modernc.org/sqlite"
 )
+
+const currentSQLiteSchemaVersion = 2
 
 const sqliteSchema = `
 PRAGMA journal_mode=WAL;
@@ -83,6 +86,17 @@ CREATE TABLE IF NOT EXISTS revoke_tombstones (
 	PRIMARY KEY (conversation_id, server_msg_id)
 );
 
+CREATE TABLE IF NOT EXISTS control_watermarks (
+	conversation_id    TEXT PRIMARY KEY,
+	peer_delivered_seq INTEGER NOT NULL DEFAULT 0,
+	peer_read_seq      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS conversation_coverage (
+	conversation_id TEXT PRIMARY KEY,
+	ranges_json     TEXT NOT NULL DEFAULT '[]'
+);
+
 CREATE TABLE IF NOT EXISTS sync_state (
 	id                  INTEGER PRIMARY KEY CHECK (id = 1),
 	conversation_cursor TEXT NOT NULL DEFAULT '{}',
@@ -90,6 +104,11 @@ CREATE TABLE IF NOT EXISTS sync_state (
 );
 INSERT OR IGNORE INTO sync_state(id, conversation_cursor, control_cursor) VALUES (1, '{}', 0);
 `
+
+var (
+	_ engine.Store         = (*SQLiteStore)(nil)
+	_ engine.CoverageStore = (*SQLiteStore)(nil)
+)
 
 // SearchHit 描述本地全文搜索命中结果。
 type SearchHit struct {
@@ -102,7 +121,7 @@ type SearchHit struct {
 	SendTime       int64  `json:"sendTime"`
 }
 
-// SQLiteStore 实现 engine.Store 契约，按 userID 隔离数据库文件，提供 WAL 原子事务与 FTS5 检索。
+// SQLiteStore 实现 engine.Store 与 engine.CoverageStore 契约，按 userID 隔离数据库文件，提供 WAL 原子事务与 FTS5 检索。
 type SQLiteStore struct {
 	mu   sync.Mutex
 	db   *sql.DB
@@ -122,7 +141,7 @@ func OpenForUser(baseDir, userID string) (*SQLiteStore, error) {
 	return Open(filepath.Join(dir, "im.db"))
 }
 
-// Open 打开指定路径的 SQLite 存储并初始化 schema。
+// Open 打开指定路径的 SQLite 存储并执行 schema 初始化与历史版本迁移。
 func Open(dbPath string) (*SQLiteStore, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
@@ -136,7 +155,78 @@ func Open(dbPath string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("init sqlite schema: %w", err)
 	}
+	if err := migrateSQLiteSchema(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate sqlite schema: %w", err)
+	}
 	return &SQLiteStore{db: db, path: dbPath}, nil
+}
+
+func migrateSQLiteSchema(db *sql.DB) error {
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version >= currentSQLiteSchemaVersion {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// 从旧版 conversations 表回填独立控制水位与连续同步覆盖区间。
+	if _, err := tx.Exec(`
+		INSERT INTO control_watermarks(conversation_id, peer_delivered_seq, peer_read_seq)
+		SELECT conversation_id, peer_delivered_seq, peer_read_seq
+		FROM conversations
+		WHERE peer_delivered_seq > 0 OR peer_read_seq > 0
+		ON CONFLICT(conversation_id) DO UPDATE SET
+			peer_delivered_seq = MAX(peer_delivered_seq, excluded.peer_delivered_seq),
+			peer_read_seq = MAX(peer_read_seq, excluded.peer_read_seq)
+	`); err != nil {
+		return err
+	}
+
+	rows, err := tx.Query(`SELECT conversation_id, synced_max_seq FROM conversations WHERE synced_max_seq > 0`)
+	if err != nil {
+		return err
+	}
+	type legacySync struct {
+		convID string
+		maxSeq int64
+	}
+	var legacy []legacySync
+	for rows.Next() {
+		var item legacySync
+		if err := rows.Scan(&item.convID, &item.maxSeq); err != nil {
+			rows.Close()
+			return err
+		}
+		legacy = append(legacy, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, item := range legacy {
+		encoded, err := json.Marshal([]imsync.SeqInterval{{Start: 1, End: item.maxSeq}})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO conversation_coverage(conversation_id, ranges_json) VALUES (?, ?)
+		`, item.convID, string(encoded)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, currentSQLiteSchemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) Close() error {
@@ -150,15 +240,45 @@ func (s *SQLiteStore) Close() error {
 	return err
 }
 
+func (s *SQLiteStore) GetCoveredRanges(conversationID string) ([]imsync.SeqInterval, error) {
+	if conversationID == "" {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.getCoveredRangesTx(s.db, conversationID)
+}
+
+func (s *SQLiteStore) SaveCoveredRanges(conversationID string, ranges []imsync.SeqInterval) error {
+	if conversationID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.saveCoveredRangesTx(tx, conversationID, ranges); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *SQLiteStore) ListConversations() ([]engine.ConversationRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.db.Query(`
-		SELECT conversation_id, title, subtitle, kind, last_msg_preview, last_msg_time,
-		       unread_count, synced_max_seq, server_max_seq, peer_delivered_seq, peer_read_seq,
-		       pinned, not_notify
-		FROM conversations
-		ORDER BY pinned DESC, last_msg_time DESC, conversation_id ASC
+		SELECT c.conversation_id, c.title, c.subtitle, c.kind, c.last_msg_preview, c.last_msg_time,
+		       c.unread_count, c.synced_max_seq, c.server_max_seq,
+		       MAX(c.peer_delivered_seq, COALESCE(w.peer_delivered_seq, 0)),
+		       MAX(c.peer_read_seq, COALESCE(w.peer_read_seq, 0)),
+		       c.pinned, c.not_notify, COALESCE(cov.ranges_json, '[]')
+		FROM conversations c
+		LEFT JOIN control_watermarks w ON w.conversation_id = c.conversation_id
+		LEFT JOIN conversation_coverage cov ON cov.conversation_id = c.conversation_id
+		ORDER BY c.pinned DESC, c.last_msg_time DESC, c.conversation_id ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -169,16 +289,18 @@ func (s *SQLiteStore) ListConversations() ([]engine.ConversationRecord, error) {
 	for rows.Next() {
 		var item engine.ConversationRecord
 		var pinned, notNotify int
+		var rangesJSON string
 		if err := rows.Scan(
 			&item.ConversationID, &item.Title, &item.Subtitle, &item.Kind,
 			&item.LastMessagePreview, &item.LastMessageTime, &item.UnreadCount,
 			&item.SyncedMaxSeq, &item.ServerMaxSeq, &item.PeerDeliveredSeq, &item.PeerReadSeq,
-			&pinned, &notNotify,
+			&pinned, &notNotify, &rangesJSON,
 		); err != nil {
 			return nil, err
 		}
 		item.Pinned = pinned != 0
 		item.NotNotify = notNotify != 0
+		item.CoveredRanges = decodeCoveredRanges(rangesJSON)
 		result = append(result, item)
 	}
 	return result, rows.Err()
@@ -226,6 +348,14 @@ func (s *SQLiteStore) UpsertConversations(items []engine.ConversationRecord) err
 				item.LastMessageTime = existing.LastMessageTime
 			}
 		}
+		if wmDelivered, wmRead, err := s.getControlWatermarkTx(tx, item.ConversationID); err == nil {
+			if wmDelivered > item.PeerDeliveredSeq {
+				item.PeerDeliveredSeq = wmDelivered
+			}
+			if wmRead > item.PeerReadSeq {
+				item.PeerReadSeq = wmRead
+			}
+		}
 		if _, err := tx.Exec(`
 			INSERT INTO conversations (
 				conversation_id, title, subtitle, kind, last_msg_preview, last_msg_time,
@@ -253,6 +383,11 @@ func (s *SQLiteStore) UpsertConversations(items []engine.ConversationRecord) err
 		); err != nil {
 			return err
 		}
+		if len(item.CoveredRanges) > 0 {
+			if err := s.saveCoveredRangesTx(tx, item.ConversationID, item.CoveredRanges); err != nil {
+				return err
+			}
+		}
 	}
 	return tx.Commit()
 }
@@ -275,9 +410,13 @@ func (s *SQLiteStore) DeleteConversation(conversationID string) error {
 	if _, err := tx.Exec(`DELETE FROM pending_delivery_acks WHERE conversation_id = ?`, conversationID); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM conversation_coverage WHERE conversation_id = ?`, conversationID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM conversations WHERE conversation_id = ?`, conversationID); err != nil {
 		return err
 	}
+	// control_watermarks 与 revoke_tombstones 独立保留，确保全量会话重建后控制态不丢失。
 	return tx.Commit()
 }
 
@@ -726,17 +865,22 @@ type queryRower interface {
 func (s *SQLiteStore) getConversationTx(q queryRower, conversationID string) (engine.ConversationRecord, bool, error) {
 	var item engine.ConversationRecord
 	var pinned, notNotify int
+	var rangesJSON string
 	err := q.QueryRow(`
-		SELECT conversation_id, title, subtitle, kind, last_msg_preview, last_msg_time,
-		       unread_count, synced_max_seq, server_max_seq, peer_delivered_seq, peer_read_seq,
-		       pinned, not_notify
-		FROM conversations
-		WHERE conversation_id = ?
+		SELECT c.conversation_id, c.title, c.subtitle, c.kind, c.last_msg_preview, c.last_msg_time,
+		       c.unread_count, c.synced_max_seq, c.server_max_seq,
+		       MAX(c.peer_delivered_seq, COALESCE(w.peer_delivered_seq, 0)),
+		       MAX(c.peer_read_seq, COALESCE(w.peer_read_seq, 0)),
+		       c.pinned, c.not_notify, COALESCE(cov.ranges_json, '[]')
+		FROM conversations c
+		LEFT JOIN control_watermarks w ON w.conversation_id = c.conversation_id
+		LEFT JOIN conversation_coverage cov ON cov.conversation_id = c.conversation_id
+		WHERE c.conversation_id = ?
 	`, conversationID).Scan(
 		&item.ConversationID, &item.Title, &item.Subtitle, &item.Kind,
 		&item.LastMessagePreview, &item.LastMessageTime, &item.UnreadCount,
 		&item.SyncedMaxSeq, &item.ServerMaxSeq, &item.PeerDeliveredSeq, &item.PeerReadSeq,
-		&pinned, &notNotify,
+		&pinned, &notNotify, &rangesJSON,
 	)
 	if err == sql.ErrNoRows {
 		return engine.ConversationRecord{}, false, nil
@@ -746,7 +890,57 @@ func (s *SQLiteStore) getConversationTx(q queryRower, conversationID string) (en
 	}
 	item.Pinned = pinned != 0
 	item.NotNotify = notNotify != 0
+	item.CoveredRanges = decodeCoveredRanges(rangesJSON)
 	return item, true, nil
+}
+
+func (s *SQLiteStore) getControlWatermarkTx(q queryRower, conversationID string) (int64, int64, error) {
+	var deliveredSeq, readSeq int64
+	err := q.QueryRow(`
+		SELECT peer_delivered_seq, peer_read_seq
+		FROM control_watermarks
+		WHERE conversation_id = ?
+	`, conversationID).Scan(&deliveredSeq, &readSeq)
+	if err == sql.ErrNoRows {
+		return 0, 0, nil
+	}
+	return deliveredSeq, readSeq, err
+}
+
+func (s *SQLiteStore) getCoveredRangesTx(q queryRower, conversationID string) ([]imsync.SeqInterval, error) {
+	var raw string
+	err := q.QueryRow(`SELECT ranges_json FROM conversation_coverage WHERE conversation_id = ?`, conversationID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeCoveredRanges(raw), nil
+}
+
+func (s *SQLiteStore) saveCoveredRangesTx(tx *sql.Tx, conversationID string, ranges []imsync.SeqInterval) error {
+	norm := imsync.NormalizeIntervals(ranges)
+	encoded, err := json.Marshal(norm)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`
+		INSERT INTO conversation_coverage(conversation_id, ranges_json) VALUES (?, ?)
+		ON CONFLICT(conversation_id) DO UPDATE SET ranges_json = excluded.ranges_json
+	`, conversationID, string(encoded))
+	return err
+}
+
+func decodeCoveredRanges(raw string) []imsync.SeqInterval {
+	if raw == "" || raw == "[]" || raw == "null" {
+		return nil
+	}
+	var parsed []imsync.SeqInterval
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return nil
+	}
+	return imsync.NormalizeIntervals(parsed)
 }
 
 func (s *SQLiteStore) upsertMessageTx(tx *sql.Tx, msg engine.MessageRecord) (engine.MessageRecord, error) {
@@ -880,10 +1074,22 @@ func (s *SQLiteStore) applyDecorationsTx(tx *sql.Tx, msg *engine.MessageRecord) 
 	if msg == nil {
 		return nil
 	}
-	if conv, ok, err := s.getConversationTx(tx, msg.ConversationID); err == nil && ok && msg.Self && msg.Sequence > 0 {
-		if conv.PeerReadSeq > 0 && msg.Sequence <= conv.PeerReadSeq {
+	if msg.Self && msg.Sequence > 0 {
+		peerDelivered, peerRead, err := s.getControlWatermarkTx(tx, msg.ConversationID)
+		if err != nil {
+			return err
+		}
+		if conv, ok, err := s.getConversationTx(tx, msg.ConversationID); err == nil && ok {
+			if conv.PeerDeliveredSeq > peerDelivered {
+				peerDelivered = conv.PeerDeliveredSeq
+			}
+			if conv.PeerReadSeq > peerRead {
+				peerRead = conv.PeerReadSeq
+			}
+		}
+		if peerRead > 0 && msg.Sequence <= peerRead {
 			msg.DeliveryState = string(sdktypes.MessageDeliveryRead)
-		} else if conv.PeerDeliveredSeq > 0 && msg.Sequence <= conv.PeerDeliveredSeq &&
+		} else if peerDelivered > 0 && msg.Sequence <= peerDelivered &&
 			msg.DeliveryState != string(sdktypes.MessageDeliveryRead) {
 			msg.DeliveryState = string(sdktypes.MessageDeliveryDelivered)
 		}
@@ -928,9 +1134,14 @@ func (s *SQLiteStore) updatePeerDeliveredTx(tx *sql.Tx, conversationID string, d
 		return nil
 	}
 	if _, err := tx.Exec(`
-		INSERT INTO conversations(conversation_id, title, peer_delivered_seq) VALUES (?, ?, ?)
+		INSERT INTO control_watermarks(conversation_id, peer_delivered_seq) VALUES (?, ?)
 		ON CONFLICT(conversation_id) DO UPDATE SET peer_delivered_seq = MAX(peer_delivered_seq, excluded.peer_delivered_seq)
-	`, conversationID, conversationID, deliveredSeq); err != nil {
+	`, conversationID, deliveredSeq); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		UPDATE conversations SET peer_delivered_seq = MAX(peer_delivered_seq, ?) WHERE conversation_id = ?
+	`, deliveredSeq, conversationID); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`
@@ -946,9 +1157,14 @@ func (s *SQLiteStore) updatePeerReadTx(tx *sql.Tx, conversationID string, readSe
 		return nil
 	}
 	if _, err := tx.Exec(`
-		INSERT INTO conversations(conversation_id, title, peer_read_seq) VALUES (?, ?, ?)
+		INSERT INTO control_watermarks(conversation_id, peer_read_seq) VALUES (?, ?)
 		ON CONFLICT(conversation_id) DO UPDATE SET peer_read_seq = MAX(peer_read_seq, excluded.peer_read_seq)
-	`, conversationID, conversationID, readSeq); err != nil {
+	`, conversationID, readSeq); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		UPDATE conversations SET peer_read_seq = MAX(peer_read_seq, ?) WHERE conversation_id = ?
+	`, readSeq, conversationID); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`
