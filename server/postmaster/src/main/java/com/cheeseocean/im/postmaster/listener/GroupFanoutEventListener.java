@@ -41,17 +41,18 @@ public class GroupFanoutEventListener {
     @DubboReference(check = false, retries = 0)
     private ConversationService conversationService;
 
-    public GroupFanoutEventListener(ObjectMapper objectMapper,
-                                    GroupMembershipFacade groupMembershipFacade,
-                                    GroupFanoutPlanner planner,
-                                    MessageProducer messageProducer,
-                                    ConversationStateStore conversationStateStore,
-                                    UserMaxSeqPersistenceWriter persistenceWriter,
-                                    GroupFanoutJobStore fanoutJobStore,
-                                    @Value("${cheeseim.delivery.group-fanout.member-page-size:200}")
-                                    int memberPageSize,
-                                    @Value("${cheeseim.delivery.group-fanout.job-lease-seconds:60}")
-                                    long jobLeaseSeconds) {
+    public GroupFanoutEventListener(
+            ObjectMapper objectMapper,
+            GroupMembershipFacade groupMembershipFacade,
+            GroupFanoutPlanner planner,
+            MessageProducer messageProducer,
+            ConversationStateStore conversationStateStore,
+            UserMaxSeqPersistenceWriter persistenceWriter,
+            GroupFanoutJobStore fanoutJobStore,
+            @Value("${cheeseim.delivery.group-fanout.member-page-size:200}")
+            int memberPageSize,
+            @Value("${cheeseim.delivery.group-fanout.job-lease-seconds:60}")
+            long jobLeaseSeconds) {
         this.objectMapper = objectMapper;
         this.groupMembershipFacade = groupMembershipFacade;
         this.planner = planner;
@@ -176,10 +177,11 @@ public class GroupFanoutEventListener {
         }
     }
 
-    private void processPage(GroupFanoutEvent event,
-                             List<Message> messages,
-                             long maxSeq,
-                             GroupMemberPage page) {
+    private void processPage(
+            GroupFanoutEvent event,
+            List<Message> messages,
+            long maxSeq,
+            GroupMemberPage page) {
         List<String> members = page == null ? List.of() : page.getUserIds();
         if (members.isEmpty()) {
             if (page != null && page.isHasMore()) {
@@ -196,9 +198,10 @@ public class GroupFanoutEventListener {
         }
     }
 
-    private GroupFanoutJobStore.Claim claimWithWait(String jobId,
-                                                    long membershipVersion,
-                                                    String ownerToken) {
+    private GroupFanoutJobStore.Claim claimWithWait(
+            String jobId,
+            long membershipVersion,
+            String ownerToken) {
         long waitDeadline = System.currentTimeMillis() + jobLeaseMillis;
         while (true) {
             long now = System.currentTimeMillis();
@@ -227,10 +230,11 @@ public class GroupFanoutEventListener {
         }
     }
 
-    private void fanoutBatch(GroupFanoutEvent event,
-                             List<Message> messages,
-                             long maxSeq,
-                             List<String> batch) {
+    private void fanoutBatch(
+            GroupFanoutEvent event,
+            List<Message> messages,
+            long maxSeq,
+            List<String> batch) {
         List<KeyedMessage<String>> targets = new ArrayList<>(batch.size());
         List<ConversationStateStore.UserMaxSeqAdvance> advances = new ArrayList<>(batch.size());
         for (String memberId : batch) {
@@ -249,12 +253,13 @@ public class GroupFanoutEventListener {
         }
     }
 
-    private boolean cursorAdvanced(long previousVersion,
-                                   String previousUserId,
-                                   String previousEpochId,
-                                   long nextVersion,
-                                   String nextUserId,
-                                   String nextEpochId) {
+    private boolean cursorAdvanced(
+            long previousVersion,
+            String previousUserId,
+            String previousEpochId,
+            long nextVersion,
+            String nextUserId,
+            String nextEpochId) {
         if (nextVersion != previousVersion) {
             return nextVersion > previousVersion;
         }

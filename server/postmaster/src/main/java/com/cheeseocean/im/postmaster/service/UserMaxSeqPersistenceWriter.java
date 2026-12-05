@@ -2,9 +2,11 @@ package com.cheeseocean.im.postmaster.service;
 
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.postmaster.config.UserMaxSeqPersistenceWriterProperties;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -14,7 +16,6 @@ import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import com.cheeseocean.im.common.core.metrics.ImMetrics;
 
 /**
  * user maxSeq 异步写入 MongoDB 的写后缓冲。
@@ -27,8 +28,8 @@ public class UserMaxSeqPersistenceWriter {
 
     private static final Logger log = CommonLoggers.POSTMASTER;
 
-    private static final int  DRAIN_BATCH_SIZE = 200;
-    private static final long POLL_TIMEOUT_MS  = 1000;
+    private static final int DRAIN_BATCH_SIZE = 200;
+    private static final long POLL_TIMEOUT_MS = 1000;
 
     private static final int MAX_RETRY_ATTEMPTS = 3;
     private static final long SHUTDOWN_JOIN_TIMEOUT_MS = 30_000L;
@@ -39,7 +40,8 @@ public class UserMaxSeqPersistenceWriter {
         }
     }
 
-    public record WriterStats(long accepted, long overflowFallbacks, long retryScheduled, long exhaustedFailures) {}
+    public record WriterStats(long accepted, long overflowFallbacks, long retryScheduled, long exhaustedFailures) {
+    }
 
     private final UserConversationSyncPointRepository syncPointRepository;
     private final List<LinkedBlockingQueue<UserMaxSeqEntry>> queues;
@@ -54,19 +56,21 @@ public class UserMaxSeqPersistenceWriter {
     private final AtomicLong nextBacklogObservationMillis = new AtomicLong();
     private volatile boolean running = true;
 
-    @org.springframework.beans.factory.annotation.Autowired
-    public UserMaxSeqPersistenceWriter(UserConversationSyncPointRepository syncPointRepository,
-                                       UserMaxSeqPersistenceWriterProperties properties) {
+    @Autowired
+    public UserMaxSeqPersistenceWriter(
+            UserConversationSyncPointRepository syncPointRepository,
+            UserMaxSeqPersistenceWriterProperties properties) {
         this(syncPointRepository,
                 properties.getWorkerCount(),
                 properties.getQueueCapacityPerWorker(),
                 true);
     }
 
-    UserMaxSeqPersistenceWriter(UserConversationSyncPointRepository syncPointRepository,
-                                int workerCount,
-                                int queueCapacityPerWorker,
-                                boolean startWorkers) {
+    UserMaxSeqPersistenceWriter(
+            UserConversationSyncPointRepository syncPointRepository,
+            int workerCount,
+            int queueCapacityPerWorker,
+            boolean startWorkers) {
         if (workerCount <= 0) {
             throw new IllegalArgumentException("workerCount must be positive");
         }
@@ -162,8 +166,9 @@ public class UserMaxSeqPersistenceWriter {
         }
     }
 
-    private void drainLoop(LinkedBlockingQueue<UserMaxSeqEntry> queue,
-                           LinkedBlockingQueue<UserMaxSeqEntry> fallbackQueue) {
+    private void drainLoop(
+            LinkedBlockingQueue<UserMaxSeqEntry> queue,
+            LinkedBlockingQueue<UserMaxSeqEntry> fallbackQueue) {
         while (running) {
             try {
                 UserMaxSeqEntry first = fallbackQueue.poll();
@@ -199,8 +204,9 @@ public class UserMaxSeqPersistenceWriter {
         return Math.floorMod(userId.hashCode(), queues.size());
     }
 
-    private void persist(List<UserMaxSeqEntry> entries,
-                         LinkedBlockingQueue<UserMaxSeqEntry> fallbackQueue) {
+    private void persist(
+            List<UserMaxSeqEntry> entries,
+            LinkedBlockingQueue<UserMaxSeqEntry> fallbackQueue) {
         Map<String, UserMaxSeqEntry> aggregated = new HashMap<>();
         for (UserMaxSeqEntry entry : entries) {
             String key = entry.userId() + ":" + entry.conversationId();
