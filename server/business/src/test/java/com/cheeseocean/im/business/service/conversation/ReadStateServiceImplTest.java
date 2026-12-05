@@ -1,25 +1,41 @@
 package com.cheeseocean.im.business.service.conversation;
 
+import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
+import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
+import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
+import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
+import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ReadStateServiceImplTest {
@@ -52,7 +68,8 @@ class ReadStateServiceImplTest {
         assertEquals(List.of("u1", "u2"), result.getNotifyUserIds());
         verify(stateStore).advanceReadState("u1", "s:u1:u2", 99L, 3L, 10L);
         verify(writer).enqueue("u1", "s:u1:u2", 10L);
-        verify(versionLogRepository).append("u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED);
+        verify(versionLogRepository).appendIdempotent(
+                "u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, "read:u1:s:u1:u2:10");
     }
 
     @Test
@@ -72,6 +89,8 @@ class ReadStateServiceImplTest {
         ConversationService conversationService = mock(ConversationService.class);
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
+        ConversationVersionLogRepository versionLogRepository = mock(ConversationVersionLogRepository.class);
+        ConversationControlEventRepository outbox = mock(ConversationControlEventRepository.class);
         UserConversation conversation = new UserConversation();
         conversation.setConversationId("g:crew");
         conversation.setChatType(ChatType.GROUP.getCode());
@@ -82,7 +101,7 @@ class ReadStateServiceImplTest {
                 .thenReturn(new ConversationStateStore.ReadState(7L, 3, false));
         ReadStateServiceImpl service = new ReadStateServiceImpl(conversationService,
                 mock(ConversationSequenceRepository.class), mock(UserConversationSyncPointRepository.class),
-                stateStore, writer, mock(ConversationVersionLogRepository.class));
+                stateStore, writer, versionLogRepository, outbox, new ObjectMapper(), null);
 
         ReadSeqUpdate result = service.acknowledge("u1", "g:crew", 6L);
 
@@ -92,6 +111,8 @@ class ReadStateServiceImplTest {
         verify(stateStore).advanceReadState("u1", "g:crew", 6L, 7L, 10L);
         verify(writer).enqueue("u1", "g:crew", 7L);
         verify(stateStore, never()).setUserReadSeq("u1", "g:crew", 6L);
+        verify(versionLogRepository, never()).appendIdempotent(any(), any(), any(), any());
+        verify(outbox, never()).appendPartitioned(any());
     }
 
     @Test
@@ -117,6 +138,256 @@ class ReadStateServiceImplTest {
         assertEquals(10L, result.getReadSeq());
         assertTrue(result.isChanged());
         verify(writer).enqueue("u1", "g:crew", 10L);
-        verify(versionLogRepository).append("u1", "g:crew", ConversationVersionOperation.READ_STATE_UPDATED);
+        verify(versionLogRepository).appendIdempotent(
+                "u1", "g:crew", ConversationVersionOperation.READ_STATE_UPDATED, "read:u1:g:crew:10");
+    }
+
+    @Test
+    void versionLogFailureAfterHotReadAdvanceShouldRepairOnSameAckRetryWithoutDuplicateVersion() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
+        InMemoryIdempotentVersionLogRepo versionLogRepo = new InMemoryIdempotentVersionLogRepo();
+        InMemoryControlEventOutbox outbox = new InMemoryControlEventOutbox();
+        ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
+        when(dispatcher.dispatch(any(ControlNotificationReq.class))).thenReturn(true);
+
+        UserConversation conversation = privateConversation("s:u1:u2", "u2");
+        when(conversationService.getConversation("u1", "s:u1:u2")).thenReturn(conversation);
+        when(stateStore.getUserMaxSeq("u1", "s:u1:u2")).thenReturn(10L);
+        // 第 1 次推进热水位成功（changed=true），第 2 次同水位重试水位不变（changed=false）。
+        when(stateStore.getUserReadSeq("u1", "s:u1:u2")).thenReturn(3L, 10L);
+        when(stateStore.advanceReadState("u1", "s:u1:u2", 10L, 3L, 10L))
+                .thenReturn(new ConversationStateStore.ReadState(10L, 0, true));
+        when(stateStore.advanceReadState("u1", "s:u1:u2", 10L, 10L, 10L))
+                .thenReturn(new ConversationStateStore.ReadState(10L, 0, false));
+
+        versionLogRepo.failNext.set(true);
+        ReadStateServiceImpl service = new ReadStateServiceImpl(
+                conversationService, mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class), stateStore, writer,
+                versionLogRepo, outbox, new ObjectMapper(), dispatcher);
+
+        assertThrows(IllegalStateException.class, () -> service.acknowledge("u1", "s:u1:u2", 10L));
+        assertEquals(0, versionLogRepo.byKey.size());
+        assertEquals(0, outbox.byId.size());
+
+        // 重试相同 ACK：尽管热水位未再变化，仍补齐 version-log、outbox 与在线通知。
+        ReadSeqUpdate repaired = service.acknowledge("u1", "s:u1:u2", 10L);
+        assertFalse(repaired.isChanged());
+        assertEquals(10L, repaired.getReadSeq());
+        assertEquals(1, versionLogRepo.byKey.size());
+        assertEquals(1L, versionLogRepo.versionSeq.get());
+        assertEquals(1, outbox.byId.size());
+        ConversationControlEvent stored = outbox.byId.get("read:u1:s:u1:u2:10");
+        assertEquals(ControlEventDeliveryStateEnum.DELIVERED, stored.getDeliveryState());
+        verify(dispatcher, times(2)).dispatch(any(ControlNotificationReq.class));
+    }
+
+    @Test
+    void outboxFailureAfterVersionLogSuccessShouldPropagateAndRepairOnRetryWithoutDuplicates() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
+        InMemoryIdempotentVersionLogRepo versionLogRepo = new InMemoryIdempotentVersionLogRepo();
+        InMemoryControlEventOutbox outbox = new InMemoryControlEventOutbox();
+        ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
+        when(dispatcher.dispatch(any(ControlNotificationReq.class))).thenReturn(true);
+
+        UserConversation conversation = privateConversation("s:u1:u2", "u2");
+        when(conversationService.getConversation("u1", "s:u1:u2")).thenReturn(conversation);
+        when(stateStore.getUserMaxSeq("u1", "s:u1:u2")).thenReturn(10L);
+        when(stateStore.getUserReadSeq("u1", "s:u1:u2")).thenReturn(3L, 10L, 10L);
+        when(stateStore.advanceReadState("u1", "s:u1:u2", 10L, 3L, 10L))
+                .thenReturn(new ConversationStateStore.ReadState(10L, 0, true));
+        when(stateStore.advanceReadState("u1", "s:u1:u2", 10L, 10L, 10L))
+                .thenReturn(new ConversationStateStore.ReadState(10L, 0, false));
+
+        outbox.failNext.set(true);
+        ReadStateServiceImpl service = new ReadStateServiceImpl(
+                conversationService, mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class), stateStore, writer,
+                versionLogRepo, outbox, new ObjectMapper(), dispatcher);
+
+        // 第 1 次：version-log 成功，但 outbox 写失败 -> 必须上抛异常，不能吞错返回假成功。
+        assertThrows(IllegalStateException.class, () -> service.acknowledge("u1", "s:u1:u2", 10L));
+        assertEquals(1, versionLogRepo.byKey.size());
+        assertEquals(1L, versionLogRepo.versionSeq.get());
+        assertEquals(0, outbox.byId.size());
+
+        // 第 2 次重试：复用已有 version-log（版本号不递增），补齐 outbox 并投递成功。
+        ReadSeqUpdate repaired = service.acknowledge("u1", "s:u1:u2", 10L);
+        assertEquals(10L, repaired.getReadSeq());
+        assertEquals(1L, versionLogRepo.versionSeq.get(), "重复补齐不得递增版本号");
+        assertEquals(1, outbox.byId.size());
+        assertEquals(ControlEventDeliveryStateEnum.DELIVERED, outbox.byId.get("read:u1:s:u1:u2:10").getDeliveryState());
+
+        // 第 3 次重复 ACK：outbox 已为 DELIVERED，不再重复在线推送也不新增记录。
+        service.acknowledge("u1", "s:u1:u2", 10L);
+        assertEquals(1L, versionLogRepo.versionSeq.get());
+        assertEquals(1, outbox.byId.size());
+        verify(dispatcher, times(2)).dispatch(any(ControlNotificationReq.class));
+    }
+
+    @Test
+    void onlineDispatchFailureShouldKeepOutboxPendingForSchedulerAndCursorRecovery() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
+        InMemoryIdempotentVersionLogRepo versionLogRepo = new InMemoryIdempotentVersionLogRepo();
+        InMemoryControlEventOutbox outbox = new InMemoryControlEventOutbox();
+        ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
+        AtomicInteger dispatchCalls = new AtomicInteger();
+        when(dispatcher.dispatch(any(ControlNotificationReq.class))).thenAnswer(inv -> {
+            // 首次在线通知失败（如网关短断或对端离线），后续恢复。
+            return dispatchCalls.incrementAndGet() > 2;
+        });
+
+        UserConversation conversation = privateConversation("s:u1:u2", "u2");
+        when(conversationService.getConversation("u1", "s:u1:u2")).thenReturn(conversation);
+        when(stateStore.getUserMaxSeq("u1", "s:u1:u2")).thenReturn(10L);
+        when(stateStore.getUserReadSeq("u1", "s:u1:u2")).thenReturn(3L, 10L);
+        when(stateStore.advanceReadState("u1", "s:u1:u2", 10L, 3L, 10L))
+                .thenReturn(new ConversationStateStore.ReadState(10L, 0, true));
+        when(stateStore.advanceReadState("u1", "s:u1:u2", 10L, 10L, 10L))
+                .thenReturn(new ConversationStateStore.ReadState(10L, 0, false));
+
+        ReadStateServiceImpl service = new ReadStateServiceImpl(
+                conversationService, mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class), stateStore, writer,
+                versionLogRepo, outbox, new ObjectMapper(), dispatcher);
+
+        // 在线通知失败时，outbox 已落盘，ACK 正常返回且事件保留 PENDING（可被调度器/游标拉取恢复）。
+        ReadSeqUpdate first = service.acknowledge("u1", "s:u1:u2", 10L);
+        assertTrue(first.isChanged());
+        ConversationControlEvent stored = outbox.byId.get("read:u1:s:u1:u2:10");
+        assertEquals(ControlEventDeliveryStateEnum.PENDING, stored.getDeliveryState());
+        assertEquals(1, outbox.findAfter("u2", 0L, 10).size());
+
+        // 相同 ACK 重试在通知恢复后可将其收敛为 DELIVERED，且保持稳定 eventId 与 cursor 不重复。
+        service.acknowledge("u1", "s:u1:u2", 10L);
+        assertEquals(ControlEventDeliveryStateEnum.DELIVERED, stored.getDeliveryState());
+        assertEquals(1, outbox.byId.size());
+    }
+
+    private static UserConversation privateConversation(String conversationId, String targetId) {
+        UserConversation conversation = new UserConversation();
+        conversation.setConversationId(conversationId);
+        conversation.setChatType(ChatType.PRIVATE.getCode());
+        conversation.setTargetId(targetId);
+        return conversation;
+    }
+
+    private static final class InMemoryIdempotentVersionLogRepo implements ConversationVersionLogRepository {
+        final AtomicBoolean failNext = new AtomicBoolean(false);
+        final AtomicLong versionSeq = new AtomicLong();
+        final Map<String, ConversationVersionLog> byKey = new LinkedHashMap<>();
+
+        @Override
+        public ConversationVersionLog append(String ownerUserId, String conversationId, ConversationVersionOperation operation) {
+            return appendIdempotent(ownerUserId, conversationId, operation, null);
+        }
+
+        @Override
+        public ConversationVersionLog appendIdempotent(
+                String ownerUserId, String conversationId,
+                ConversationVersionOperation operation, String idempotencyKey) {
+            if (failNext.getAndSet(false)) {
+                throw new IllegalStateException("simulated version-log failure");
+            }
+            if (idempotencyKey != null && byKey.containsKey(idempotencyKey)) {
+                return byKey.get(idempotencyKey);
+            }
+            ConversationVersionLog log = new ConversationVersionLog();
+            log.setOwnerUserId(ownerUserId);
+            log.setConversationId(conversationId);
+            log.setOperation(operation);
+            log.setVersionId("epoch-1");
+            log.setVersion(versionSeq.incrementAndGet());
+            if (idempotencyKey != null) {
+                byKey.put(idempotencyKey, log);
+            }
+            return log;
+        }
+
+        @Override
+        public java.util.Optional<ConversationVersionLog> findLatest(String ownerUserId) {
+            return java.util.Optional.empty();
+        }
+
+        @Override
+        public java.util.Optional<ConversationVersionLog> findEarliest(String ownerUserId, String versionId) {
+            return java.util.Optional.empty();
+        }
+
+        @Override
+        public List<ConversationVersionLog> findAfter(String ownerUserId, String versionId, long version, int limit) {
+            return List.of();
+        }
+    }
+
+    private static final class InMemoryControlEventOutbox implements ConversationControlEventRepository {
+        final AtomicBoolean failNext = new AtomicBoolean(false);
+        final AtomicLong cursorSeq = new AtomicLong();
+        final Map<String, ConversationControlEvent> byId = new LinkedHashMap<>();
+
+        @Override
+        public ConversationControlEvent append(ConversationControlEvent event) {
+            return appendPartitioned(event).get(0);
+        }
+
+        @Override
+        public List<ConversationControlEvent> appendPartitioned(ConversationControlEvent event) {
+            if (failNext.getAndSet(false)) {
+                throw new IllegalStateException("simulated outbox failure");
+            }
+            ConversationControlEvent existing = byId.get(event.getEventId());
+            if (existing != null) {
+                return List.of(existing);
+            }
+            ConversationControlEvent stored = new ConversationControlEvent();
+            stored.setEventId(event.getEventId());
+            stored.setCursor(cursorSeq.incrementAndGet());
+            stored.setConversationId(event.getConversationId());
+            stored.setType(event.getType());
+            stored.setTargetUserIds(List.copyOf(event.getTargetUserIds()));
+            stored.setPayload(event.getPayload());
+            stored.setDeliveryState(ControlEventDeliveryStateEnum.PENDING);
+            stored.setExpiresAt(event.getExpiresAt());
+            byId.put(stored.getEventId(), stored);
+            return List.of(stored);
+        }
+
+        @Override
+        public List<ConversationControlEvent> findAfter(String targetUserId, long cursor, int limit) {
+            return byId.values().stream()
+                    .filter(e -> e.getTargetUserIds().contains(targetUserId) && e.getCursor() > cursor)
+                    .toList();
+        }
+
+        @Override
+        public List<ConversationControlEvent> findClaimable(int limit) {
+            return List.of();
+        }
+
+        @Override
+        public java.util.Optional<ConversationControlEvent> claim(String eventId, long claimLeaseMillis) {
+            return java.util.Optional.empty();
+        }
+
+        @Override
+        public boolean markDelivered(String eventId, String claimToken) {
+            return false;
+        }
+
+        @Override
+        public boolean markDeliveredDirectly(String eventId) {
+            ConversationControlEvent event = byId.get(eventId);
+            if (event == null || event.getDeliveryState() != ControlEventDeliveryStateEnum.PENDING) {
+                return false;
+            }
+            event.setDeliveryState(ControlEventDeliveryStateEnum.DELIVERED);
+            return true;
+        }
     }
 }

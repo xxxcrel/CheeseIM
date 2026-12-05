@@ -40,8 +40,8 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
 
     private static final int DEFAULT_PULL_LIMIT = 100;
 
-    private final ConversationService                 conversationService;
-    private final ConversationSequenceRepository      conversationSequenceRepository;
+    private final ConversationService conversationService;
+    private final ConversationSequenceRepository conversationSequenceRepository;
     private final UserConversationSyncPointRepository syncPointRepository;
     private final ConversationStateStore conversationStateStore;
     private final ReadStateService readStateService;
@@ -51,12 +51,13 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     private MessageHistoryQueryService messageHistoryQueryService;
 
     @Autowired
-    public ConversationSyncServiceImpl(ConversationService conversationService,
-                                       ConversationSequenceRepository conversationSequenceRepository,
-                                       UserConversationSyncPointRepository syncPointRepository,
-                                       ConversationStateStore conversationStateStore,
-                                       ReadStateService readStateService,
-                                       GroupMemberRepository groupMemberRepository) {
+    public ConversationSyncServiceImpl(
+            ConversationService conversationService,
+            ConversationSequenceRepository conversationSequenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore conversationStateStore,
+            ReadStateService readStateService,
+            GroupMemberRepository groupMemberRepository) {
         this.conversationService = conversationService;
         this.conversationSequenceRepository = conversationSequenceRepository;
         this.syncPointRepository = syncPointRepository;
@@ -66,23 +67,23 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     }
 
     ConversationSyncServiceImpl(ConversationService conversationService,
-                                ConversationSequenceRepository conversationSequenceRepository,
-                                UserConversationSyncPointRepository syncPointRepository,
-                                ConversationStateStore conversationStateStore,
-                                MessageHistoryQueryService messageHistoryQueryService,
-                                ReadStateService readStateService) {
+            ConversationSequenceRepository conversationSequenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore conversationStateStore,
+            MessageHistoryQueryService messageHistoryQueryService,
+            ReadStateService readStateService) {
         this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
                 readStateService, null);
         this.messageHistoryQueryService = messageHistoryQueryService;
     }
 
     ConversationSyncServiceImpl(ConversationService conversationService,
-                                ConversationSequenceRepository conversationSequenceRepository,
-                                UserConversationSyncPointRepository syncPointRepository,
-                                ConversationStateStore conversationStateStore,
-                                MessageHistoryQueryService messageHistoryQueryService,
-                                ReadStateService readStateService,
-                                GroupMemberRepository groupMemberRepository) {
+            ConversationSequenceRepository conversationSequenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore conversationStateStore,
+            MessageHistoryQueryService messageHistoryQueryService,
+            ReadStateService readStateService,
+            GroupMemberRepository groupMemberRepository) {
         this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
                 readStateService, groupMemberRepository);
         this.messageHistoryQueryService = messageHistoryQueryService;
@@ -246,9 +247,10 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         }
     }
 
-    private boolean canAccessConversation(String userId,
-                                          UserConversation conversation,
-                                          java.util.Set<String> allowedGroupIds) {
+    private boolean canAccessConversation(
+            String userId,
+            UserConversation conversation,
+            java.util.Set<String> allowedGroupIds) {
         String conversationId = conversation.getConversationId();
         if (isBlank(conversationId)) {
             return false;

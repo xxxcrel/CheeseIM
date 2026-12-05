@@ -40,11 +40,12 @@ public class GroupMessageSendPermissionServiceImpl implements GroupMessageSendPe
     private final GroupPermissionMetadataCache metadataCache;
     private final CacheRegion<GroupSenderPermissionSnapshot> permissionCache;
 
-    public GroupMessageSendPermissionServiceImpl(GroupRepository groupRepository,
-                                                 GroupMemberRepository groupMemberRepository,
-                                                 GroupMembershipSnapshotInitializer snapshotInitializer,
-                                                 GroupPermissionMetadataCache metadataCache,
-                                                 CacheStore cacheStore) {
+    public GroupMessageSendPermissionServiceImpl(
+            GroupRepository groupRepository,
+            GroupMemberRepository groupMemberRepository,
+            GroupMembershipSnapshotInitializer snapshotInitializer,
+            GroupPermissionMetadataCache metadataCache,
+            CacheStore cacheStore) {
         this.groupRepository = groupRepository;
         this.groupMemberRepository = groupMemberRepository;
         this.snapshotInitializer = snapshotInitializer;
@@ -226,9 +227,10 @@ public class GroupMessageSendPermissionServiceImpl implements GroupMessageSendPe
         return snapshot;
     }
 
-    private static String permissionCacheKey(String groupId,
-                                             long membershipVersion,
-                                             String senderId) {
+    private static String permissionCacheKey(
+            String groupId,
+            long membershipVersion,
+            String senderId) {
         // 同群发送者使用共同 hash tag，使 batch MGET/pipeline 在 Redis Cluster 中保持同槽。
         return "{group-send:" + sha256(groupId) + "}:"
                 + membershipVersion + ":" + sha256(senderId);

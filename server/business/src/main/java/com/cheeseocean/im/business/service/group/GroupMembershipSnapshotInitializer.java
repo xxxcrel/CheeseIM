@@ -28,9 +28,10 @@ public class GroupMembershipSnapshotInitializer {
     private final GroupMemberRepository groupMemberRepository;
     private final GroupMemberEpochRepository groupMemberEpochRepository;
 
-    public GroupMembershipSnapshotInitializer(GroupRepository groupRepository,
-                                              GroupMemberRepository groupMemberRepository,
-                                              GroupMemberEpochRepository groupMemberEpochRepository) {
+    public GroupMembershipSnapshotInitializer(
+            GroupRepository groupRepository,
+            GroupMemberRepository groupMemberRepository,
+            GroupMemberEpochRepository groupMemberEpochRepository) {
         this.groupRepository = groupRepository;
         this.groupMemberRepository = groupMemberRepository;
         this.groupMemberEpochRepository = groupMemberEpochRepository;

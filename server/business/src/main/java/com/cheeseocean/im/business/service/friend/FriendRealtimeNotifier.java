@@ -1,10 +1,10 @@
 package com.cheeseocean.im.business.service.friend;
 
-import com.cheeseocean.im.common.api.event.FriendRelationEvent;
 import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.event.FriendRelationEvent;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.notification.NotificationSender;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
@@ -15,7 +15,7 @@ import java.util.Set;
 @Component
 public class FriendRealtimeNotifier {
 
-    private static final Logger log = LoggerFactory.getLogger(FriendRealtimeNotifier.class);
+    private static final Logger log = CommonLoggers.SOCIAL;
 
     private final NotificationSender notificationSender;
 
@@ -81,10 +81,11 @@ public class FriendRealtimeNotifier {
         }
     }
 
-    private FriendRelationEvent buildEvent(String recipientUserId,
-                                           String actorUserId,
-                                           String targetUserId,
-                                           long occurredAt) {
+    private FriendRelationEvent buildEvent(
+            String recipientUserId,
+            String actorUserId,
+            String targetUserId,
+            long occurredAt) {
         FriendRelationEvent event = new FriendRelationEvent();
         event.setRecipientUserId(recipientUserId);
         event.setActorUserId(actorUserId);

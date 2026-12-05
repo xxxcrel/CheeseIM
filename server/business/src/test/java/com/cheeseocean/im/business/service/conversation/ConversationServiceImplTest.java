@@ -82,8 +82,9 @@ class ConversationServiceImplTest {
         return request;
     }
 
-    private record Fixtures(ConversationServiceImpl service,
-                            UserConversationRepository stateRepository,
-                            GroupMemberRepository groupMemberRepository) {
+    private record Fixtures(
+            ConversationServiceImpl service,
+            UserConversationRepository stateRepository,
+            GroupMemberRepository groupMemberRepository) {
     }
 }

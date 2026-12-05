@@ -181,9 +181,10 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         return epoch;
     }
 
-    private GroupMembershipChangeResult result(String groupId,
-                                               long membershipVersion,
-                                               List<String> changedUserIds) {
+    private GroupMembershipChangeResult result(
+            String groupId,
+            long membershipVersion,
+            List<String> changedUserIds) {
         GroupMembershipChangeResult result = new GroupMembershipChangeResult();
         result.setGroupId(groupId);
         result.setMembershipVersion(membershipVersion);

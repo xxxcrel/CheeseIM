@@ -6,10 +6,12 @@ import com.cheeseocean.im.common.api.dto.user.UpdateUserInfoRequest;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
+import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.cheeseocean.im.common.core.business.repository.UserRepository;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -21,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -31,7 +34,7 @@ import static com.cheeseocean.im.common.core.constants.RedisKeys.USER_RECEIVE_OP
  * 用户基础信息服务实现。
  *
  * <p>服务层直接返回 {@link User} 领域对象，
- * 并通过类型化远端缓存维护用户资料和全局接收选项。
+ * 并通过类型化远端缓存维护用户资料和全局接收选项。</p>
  */
 @Service
 @DubboService
@@ -42,13 +45,23 @@ public class UserServiceImpl implements UserInfoService {
     private static final Duration USER_CACHE_TTL = Duration.ofMinutes(5);
 
     private final UserRepository userRepository;
+    private final PostCommitCacheInvalidator cacheInvalidator;
     private final CacheRegion<User> userInfoCache;
     private final CacheRegion<Integer> userReceiveOptCache;
 
-    public UserServiceImpl(UserRepository userRepository, CacheStore cacheStore) {
+    @Autowired
+    public UserServiceImpl(
+            UserRepository userRepository,
+            CacheStore cacheStore,
+            PostCommitCacheInvalidator cacheInvalidator) {
         this.userRepository = userRepository;
+        this.cacheInvalidator = Objects.requireNonNull(cacheInvalidator, "cacheInvalidator");
         this.userInfoCache = cacheStore.region(USER_INFO_PREFIX, User.class, USER_CACHE_TTL);
         this.userReceiveOptCache = cacheStore.region(USER_RECEIVE_OPTIONS_PREFIX, Integer.class, USER_CACHE_TTL);
+    }
+
+    public UserServiceImpl(UserRepository userRepository, CacheStore cacheStore) {
+        this(userRepository, cacheStore, PostCommitCacheInvalidator.manual());
     }
 
     @Override
@@ -252,17 +265,19 @@ public class UserServiceImpl implements UserInfoService {
         if (userIds == null || userIds.isEmpty()) {
             return;
         }
-        userInfoCache.evictAll(new LinkedHashSet<>(userIds));
+        cacheInvalidator.evictAll(userInfoCache, new LinkedHashSet<>(userIds));
     }
 
     /**
      * 失效单用户资料和接收选项缓存。
      */
     private void evictUserCaches(String userId, boolean receiveOptChanged) {
-        userInfoCache.evict(userId);
+        PostCommitCacheInvalidator.Batch batch = cacheInvalidator.batch()
+                .evict(userInfoCache, userId);
         if (receiveOptChanged) {
-            userReceiveOptCache.evict(userId);
+            batch.evict(userReceiveOptCache, userId);
         }
+        batch.execute();
     }
 
     /**

@@ -2,9 +2,12 @@ package com.cheeseocean.im.business.service.group;
 
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
+import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.Objects;
 import java.util.function.Supplier;
 
 /**
@@ -17,12 +20,19 @@ import java.util.function.Supplier;
 public class GroupPermissionMetadataCache {
 
     private final CacheRegion<GroupPermissionMetadataSnapshot> region;
+    private final PostCommitCacheInvalidator cacheInvalidator;
 
-    public GroupPermissionMetadataCache(CacheStore cacheStore) {
+    @Autowired
+    public GroupPermissionMetadataCache(CacheStore cacheStore, PostCommitCacheInvalidator cacheInvalidator) {
         this.region = cacheStore.region(
                 "group:send-metadata:v1:",
                 GroupPermissionMetadataSnapshot.class,
                 Duration.ofSeconds(2));
+        this.cacheInvalidator = Objects.requireNonNull(cacheInvalidator, "cacheInvalidator");
+    }
+
+    public GroupPermissionMetadataCache(CacheStore cacheStore) {
+        this(cacheStore, PostCommitCacheInvalidator.manual());
     }
 
     public GroupPermissionMetadataSnapshot getOrLoad(
@@ -32,6 +42,6 @@ public class GroupPermissionMetadataCache {
     }
 
     public void evict(String groupId) {
-        region.evict(groupId);
+        cacheInvalidator.evict(region, groupId);
     }
 }

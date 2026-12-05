@@ -6,11 +6,13 @@ import com.cheeseocean.im.common.api.enums.HandleResultEnum;
 import com.cheeseocean.im.common.api.friend.FriendRelationService;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
+import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.cheeseocean.im.common.core.business.repository.BlacklistRepository;
 import com.cheeseocean.im.common.core.business.repository.FriendRequestRepository;
 import com.cheeseocean.im.common.core.business.repository.FriendshipRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -30,7 +32,7 @@ import java.util.stream.Collectors;
  * <p>通过好友关系、好友申请、黑名单三个仓储完成好友域业务逻辑，
  * 并通过 {@link FriendRealtimeNotifier} 向对端推送实时通知。
  * 好友列表和好友申请列表采用类型化远端缓存做读穿透，
- * 写路径统一在仓储提交后失效关联缓存。
+ * 写路径统一在仓储提交后经 {@link PostCommitCacheInvalidator} 隔离失效关联缓存。</p>
  */
 @Service
 @DubboService
@@ -38,31 +40,47 @@ public class FriendRelationServiceImpl implements FriendRelationService {
 
     private static final Duration FRIEND_CACHE_TTL = Duration.ofMinutes(10);
 
-    private final FriendshipRepository               friendshipRepository;
-    private final FriendRequestRepository            friendRequestRepository;
-    private final BlacklistRepository                blacklistRepository;
-    private final FriendRealtimeNotifier             friendRealtimeNotifier;
-    private final PersistenceTransactionExecutor     persistenceTransactionExecutor;
+    private final FriendshipRepository friendshipRepository;
+    private final FriendRequestRepository friendRequestRepository;
+    private final BlacklistRepository blacklistRepository;
+    private final FriendRealtimeNotifier friendRealtimeNotifier;
+    private final PersistenceTransactionExecutor persistenceTransactionExecutor;
+    private final PostCommitCacheInvalidator cacheInvalidator;
     private final CacheRegion<Friendship> friendshipCache;
     private final CacheRegion<List<Friendship>> friendListCache;
     private final CacheRegion<List<FriendRequest>> incomingRequestCache;
     private final CacheRegion<List<FriendRequest>> outgoingRequestCache;
 
-    public FriendRelationServiceImpl(FriendshipRepository friendshipRepository,
-                                     FriendRequestRepository friendRequestRepository,
-                                     BlacklistRepository blacklistRepository,
-                                     FriendRealtimeNotifier friendRealtimeNotifier,
-                                     PersistenceTransactionExecutor persistenceTransactionExecutor,
-                                     CacheStore cacheStore) {
+    @Autowired
+    public FriendRelationServiceImpl(
+            FriendshipRepository friendshipRepository,
+            FriendRequestRepository friendRequestRepository,
+            BlacklistRepository blacklistRepository,
+            FriendRealtimeNotifier friendRealtimeNotifier,
+            PersistenceTransactionExecutor persistenceTransactionExecutor,
+            CacheStore cacheStore,
+            PostCommitCacheInvalidator cacheInvalidator) {
         this.friendshipRepository = friendshipRepository;
         this.friendRequestRepository = friendRequestRepository;
         this.blacklistRepository = blacklistRepository;
         this.friendRealtimeNotifier = friendRealtimeNotifier;
         this.persistenceTransactionExecutor = persistenceTransactionExecutor;
+        this.cacheInvalidator = Objects.requireNonNull(cacheInvalidator, "cacheInvalidator");
         this.friendshipCache = cacheStore.region("business:friend:detail:", Friendship.class, FRIEND_CACHE_TTL);
         this.friendListCache = cacheStore.listRegion("business:friend:list:", Friendship.class, FRIEND_CACHE_TTL);
         this.incomingRequestCache = cacheStore.listRegion("business:friend:incoming:", FriendRequest.class, FRIEND_CACHE_TTL);
         this.outgoingRequestCache = cacheStore.listRegion("business:friend:outgoing:", FriendRequest.class, FRIEND_CACHE_TTL);
+    }
+
+    public FriendRelationServiceImpl(
+            FriendshipRepository friendshipRepository,
+            FriendRequestRepository friendRequestRepository,
+            BlacklistRepository blacklistRepository,
+            FriendRealtimeNotifier friendRealtimeNotifier,
+            PersistenceTransactionExecutor persistenceTransactionExecutor,
+            CacheStore cacheStore) {
+        this(friendshipRepository, friendRequestRepository, blacklistRepository, friendRealtimeNotifier,
+                persistenceTransactionExecutor, cacheStore, PostCommitCacheInvalidator.manual());
     }
 
     private static String friendshipKey(String userId, String friendUserId) {
@@ -271,27 +289,29 @@ public class FriendRelationServiceImpl implements FriendRelationService {
     }
 
     /**
-     * 好友关系发生变化后，失效双方相关缓存。
+     * 好友关系发生变化后，按区域隔离失效双方相关缓存。
      */
     private void evictFriendshipCaches(Set<String> userIds, List<Friendship> friendships) {
-        friendListCache.evictAll(userIds);
         Set<String> detailKeys = friendships.stream()
                 .filter(Objects::nonNull)
                 .map(friendship -> friendshipKey(friendship.getUserId(), friendship.getFriendId()))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
-        if (!detailKeys.isEmpty()) {
-            friendshipCache.evictAll(detailKeys);
-        }
+        cacheInvalidator.batch()
+                .evictAll(friendListCache, userIds)
+                .evictAll(friendshipCache, detailKeys)
+                .execute();
     }
 
     /**
-     * 好友申请变化后，失效双方的来向/去向申请列表缓存。
+     * 好友申请变化后，按区域隔离失效双方的来向/去向申请列表缓存。
      */
     private void evictRequestCaches(String userId, String friendUserId) {
-        incomingRequestCache.evict(userId);
-        outgoingRequestCache.evict(userId);
-        incomingRequestCache.evict(friendUserId);
-        outgoingRequestCache.evict(friendUserId);
+        cacheInvalidator.batch()
+                .evict(incomingRequestCache, userId)
+                .evict(outgoingRequestCache, userId)
+                .evict(incomingRequestCache, friendUserId)
+                .evict(outgoingRequestCache, friendUserId)
+                .execute();
     }
 
     private List<Friendship> copyFriendships(List<Friendship> friendships) {

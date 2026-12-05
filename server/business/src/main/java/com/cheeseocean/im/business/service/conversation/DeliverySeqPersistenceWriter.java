@@ -35,8 +35,9 @@ public class DeliverySeqPersistenceWriter {
     private static final int MAX_RETRY_ATTEMPTS = 3;
     private static final long SHUTDOWN_JOIN_TIMEOUT_MS = 30_000L;
 
-    record Entry(String userId, String deviceId, String conversationId, long seq, int attempts,
-                 long queuedAtMillis) {
+    record Entry(
+            String userId, String deviceId, String conversationId, long seq, int attempts,
+            long queuedAtMillis) {
         Entry(String userId, String deviceId, String conversationId, long seq, int attempts) {
             this(userId, deviceId, conversationId, seq, attempts, System.currentTimeMillis());
         }
@@ -72,9 +73,9 @@ public class DeliverySeqPersistenceWriter {
     }
 
     DeliverySeqPersistenceWriter(DeviceConversationDeliveryRepository repository,
-                                 int workerCount,
-                                 int queueCapacityPerWorker,
-                                 boolean startWorkers) {
+            int workerCount,
+            int queueCapacityPerWorker,
+            boolean startWorkers) {
         if (workerCount <= 0) {
             throw new IllegalArgumentException("workerCount must be positive");
         }

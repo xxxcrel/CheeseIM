@@ -9,6 +9,7 @@ import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
@@ -31,8 +32,10 @@ import java.util.Map;
 /**
  * 已读状态统一实现。
  *
- * <p>Redis 热状态提供即时可见性，写后缓冲负责将单调 readSeq 落入 Mongo；版本日志仅写入
- * 阅读者自己的流，以便其其他设备通过增量同步收敛。实时通知由返回结果交给入口层投递。
+ * <p>Redis 热状态提供单调水位，写后缓冲负责落 Mongo；版本日志与控制事件 outbox 使用按
+ * {@code (reader, conversationId, readSeq)} 固定的幂等键，使首次推进后部分失败的相同 ACK 重试
+ * 在水位不变时仍可安全补齐缺失事件而不产生重复版本或重复 outbox。在线投递失败保留
+ * {@code PENDING}，由控制事件补偿调度器与客户端游标拉取恢复。</p>
  */
 @Service
 @DubboService
@@ -51,14 +54,28 @@ public class ReadStateServiceImpl implements ReadStateService {
     private ControlNotificationDispatcher controlNotificationDispatcher;
 
     @Autowired
-    public ReadStateServiceImpl(ConversationService conversationService,
-                                ConversationSequenceRepository conversationSequenceRepository,
-                                UserConversationSyncPointRepository syncPointRepository,
-                                ConversationStateStore conversationStateStore,
-                                ReadSeqPersistenceWriter readSeqPersistenceWriter,
-                                ConversationVersionLogRepository versionLogRepository,
-                                ConversationControlEventRepository controlEventRepository,
-                                ObjectMapper objectMapper) {
+    public ReadStateServiceImpl(
+            ConversationService conversationService,
+            ConversationSequenceRepository conversationSequenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore conversationStateStore,
+            ReadSeqPersistenceWriter readSeqPersistenceWriter,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ObjectMapper objectMapper) {
+        this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
+                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, objectMapper, null);
+    }
+
+    ReadStateServiceImpl(ConversationService conversationService,
+            ConversationSequenceRepository conversationSequenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore conversationStateStore,
+            ReadSeqPersistenceWriter readSeqPersistenceWriter,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ObjectMapper objectMapper,
+            ControlNotificationDispatcher controlNotificationDispatcher) {
         this.conversationService = conversationService;
         this.conversationSequenceRepository = conversationSequenceRepository;
         this.syncPointRepository = syncPointRepository;
@@ -67,16 +84,17 @@ public class ReadStateServiceImpl implements ReadStateService {
         this.versionLogRepository = versionLogRepository;
         this.controlEventRepository = controlEventRepository;
         this.objectMapper = objectMapper;
+        this.controlNotificationDispatcher = controlNotificationDispatcher;
     }
 
     ReadStateServiceImpl(ConversationService conversationService,
-                         ConversationSequenceRepository conversationSequenceRepository,
-                         UserConversationSyncPointRepository syncPointRepository,
-                         ConversationStateStore conversationStateStore,
-                         ReadSeqPersistenceWriter readSeqPersistenceWriter,
-                         ConversationVersionLogRepository versionLogRepository) {
+            ConversationSequenceRepository conversationSequenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore conversationStateStore,
+            ReadSeqPersistenceWriter readSeqPersistenceWriter,
+            ConversationVersionLogRepository versionLogRepository) {
         this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readSeqPersistenceWriter, versionLogRepository, null, null);
+                readSeqPersistenceWriter, versionLogRepository, null, null, null);
     }
 
     @Override
@@ -99,16 +117,28 @@ public class ReadStateServiceImpl implements ReadStateService {
         if (state.readSeq() > 0) {
             readSeqPersistenceWriter.enqueue(userId, conversationId, state.readSeq());
         }
-        if (!state.changed()) {
+
+        // 热状态已推进但上次 version-log / outbox 失败时，相同水位重试（requestedReadSeq >= readSeq）
+        // 仍须按确定性幂等键补齐缺失事件；更旧的乱序 ACK 不补发老水位事件。
+        boolean shouldCompleteEvents = state.changed()
+                || (state.readSeq() > 0 && requestedReadSeq >= state.readSeq());
+        if (!shouldCompleteEvents) {
             ImMetrics.readAdvance("unchanged");
             return result(userId, conversationId, state.readSeq(), false, List.of());
         }
 
-        versionLogRepository.append(userId, conversationId, ConversationVersionOperation.READ_STATE_UPDATED);
-        ReadSeqUpdate update = result(userId, conversationId, state.readSeq(), true, notificationTargets(conversation, userId));
-        dispatchReadNotification(update);
+        String readEventId = buildReadEventId(userId, conversationId, state.readSeq());
+        versionLogRepository.appendIdempotent(
+                userId, conversationId, ConversationVersionOperation.READ_STATE_UPDATED, readEventId);
+        List<String> targets = notificationTargets(conversation, userId);
+        dispatchReadNotification(userId, conversationId, state.readSeq(), readEventId, targets);
+
+        if (!state.changed()) {
+            ImMetrics.readAdvance("unchanged");
+            return result(userId, conversationId, state.readSeq(), false, List.of());
+        }
         ImMetrics.readAdvance("advanced");
-        return update;
+        return result(userId, conversationId, state.readSeq(), true, targets);
     }
 
     private long resolveMaxSeq(String userId, String conversationId) {
@@ -145,8 +175,9 @@ public class ReadStateServiceImpl implements ReadStateService {
         return targets;
     }
 
-    private ReadSeqUpdate result(String userId, String conversationId, long readSeq, boolean changed,
-                                 List<String> notificationTargets) {
+    private ReadSeqUpdate result(
+            String userId, String conversationId, long readSeq, boolean changed,
+            List<String> notificationTargets) {
         ReadSeqUpdate result = new ReadSeqUpdate();
         result.setConversationId(conversationId);
         result.setReaderUserId(userId);
@@ -156,25 +187,30 @@ public class ReadStateServiceImpl implements ReadStateService {
         return result;
     }
 
-    private void dispatchReadNotification(ReadSeqUpdate update) {
-        if (!update.isChanged()) {
-            return;
-        }
+    private void dispatchReadNotification(
+            String readerUserId,
+            String conversationId,
+            long readSeq,
+            String readEventId,
+            List<String> targetUserIds) {
         Map<String, Object> body = Map.of(
-                "conversationId", update.getConversationId(),
-                "readerId", update.getReaderUserId(),
-                "readSeq", update.getReadSeq(),
+                "conversationId", conversationId,
+                "readerId", readerUserId,
+                "readSeq", readSeq,
                 "updatedAt", System.currentTimeMillis());
-        List<ConversationControlEvent> events = appendControlEvents(update, body);
+        List<ConversationControlEvent> events = appendControlEvents(conversationId, readEventId, targetUserIds, body);
         if (controlNotificationDispatcher == null) {
             return;
         }
         if (events.isEmpty()) {
-            dispatchReadPartition(update.getNotifyUserIds(),
-                    "read:" + update.getReaderUserId() + ":" + update.getConversationId() + ":" + update.getReadSeq(), body);
+            // 未装配 outbox 仓储的测试路径直接走在线快路径。
+            dispatchReadPartition(targetUserIds, readEventId, body);
             return;
         }
         for (ConversationControlEvent event : events) {
+            if (event.getDeliveryState() == ControlEventDeliveryStateEnum.DELIVERED) {
+                continue;
+            }
             boolean allAccepted = dispatchReadPartition(event.getTargetUserIds(), event.getEventId(), body);
             if (allAccepted && controlEventRepository != null) {
                 try {
@@ -207,24 +243,34 @@ public class ReadStateServiceImpl implements ReadStateService {
         return hasTarget && allAccepted;
     }
 
-    private List<ConversationControlEvent> appendControlEvents(ReadSeqUpdate update, Map<String, Object> body) {
+    private List<ConversationControlEvent> appendControlEvents(
+            String conversationId,
+            String readEventId,
+            List<String> targetUserIds,
+            Map<String, Object> body) {
         if (controlEventRepository == null || objectMapper == null) {
             return List.of();
         }
+        String serializedBody;
         try {
-            ConversationControlEvent event = new ConversationControlEvent();
-            event.setEventId("read:" + update.getReaderUserId() + ":" + update.getConversationId()
-                    + ":" + update.getReadSeq());
-            event.setConversationId(update.getConversationId());
-            event.setType(ControlEventTypeEnum.READ_ADVANCED);
-            event.setTargetUserIds(update.getNotifyUserIds());
-            event.setPayload(objectMapper.writeValueAsString(body));
-            event.setExpiresAt(System.currentTimeMillis() + 180L * 24 * 60 * 60 * 1000);
-            List<ConversationControlEvent> events = controlEventRepository.appendPartitioned(event);
-            return events == null ? List.of() : events;
-        } catch (Exception ignored) {
-            return List.of();
+            serializedBody = objectMapper.writeValueAsString(body);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Failed to serialize read control event payload", ex);
         }
+        ConversationControlEvent event = new ConversationControlEvent();
+        event.setEventId(readEventId);
+        event.setConversationId(conversationId);
+        event.setType(ControlEventTypeEnum.READ_ADVANCED);
+        event.setTargetUserIds(targetUserIds);
+        event.setPayload(serializedBody);
+        event.setExpiresAt(System.currentTimeMillis() + 180L * 24 * 60 * 60 * 1000);
+        // outbox 持久化失败必须上抛，禁止吞错返回假成功，由客户端重试按同一 readEventId 补齐。
+        List<ConversationControlEvent> events = controlEventRepository.appendPartitioned(event);
+        return events == null ? List.of() : events;
+    }
+
+    static String buildReadEventId(String readerUserId, String conversationId, long readSeq) {
+        return "read:" + readerUserId + ":" + conversationId + ":" + readSeq;
     }
 
     private boolean isBlank(String value) {

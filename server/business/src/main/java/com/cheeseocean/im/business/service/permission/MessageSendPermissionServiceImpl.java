@@ -25,9 +25,10 @@ public class MessageSendPermissionServiceImpl implements MessageSendPermissionSe
     private final UserInfoService userInfoService;
     private final ConversationService conversationService;
 
-    public MessageSendPermissionServiceImpl(FriendRelationService friendRelationService,
-                                            UserInfoService userInfoService,
-                                            ConversationService conversationService) {
+    public MessageSendPermissionServiceImpl(
+            FriendRelationService friendRelationService,
+            UserInfoService userInfoService,
+            ConversationService conversationService) {
         this.friendRelationService = friendRelationService;
         this.userInfoService = userInfoService;
         this.conversationService = conversationService;
