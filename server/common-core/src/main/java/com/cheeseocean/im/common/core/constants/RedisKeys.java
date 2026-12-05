@@ -32,6 +32,20 @@ public final class RedisKeys {
         return AUTH_PREFIX + ":device_session:" + userId + ":" + deviceId;
     }
 
+    /**
+     * 同设备单调撤销代际 key；与 {@link #deviceSessions(String, String)} 共享 hash tag 保证 Redis Cluster 单槽原子。
+     */
+    public static String deviceRevokeGeneration(String userId, String deviceId) {
+        return AUTH_PREFIX + ":device:{" + hashTag("device-session", userId, deviceId) + "}:gen";
+    }
+
+    /**
+     * 同设备活跃会话集合 key；与 {@link #deviceRevokeGeneration(String, String)} 共享 hash tag。
+     */
+    public static String deviceSessions(String userId, String deviceId) {
+        return AUTH_PREFIX + ":device:{" + hashTag("device-session", userId, deviceId) + "}:sessions";
+    }
+
     public static String userSecurity(String userId) {
         return AUTH_PREFIX + ":user_security:" + userId;
     }
