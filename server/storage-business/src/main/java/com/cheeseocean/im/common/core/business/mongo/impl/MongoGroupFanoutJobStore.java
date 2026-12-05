@@ -31,11 +31,12 @@ public class MongoGroupFanoutJobStore implements GroupFanoutJobStore {
     }
 
     @Override
-    public Claim claim(String jobId,
-                       long membershipVersion,
-                       String ownerToken,
-                       long nowMillis,
-                       long leaseMillis) {
+    public Claim claim(
+            String jobId,
+            long membershipVersion,
+            String ownerToken,
+            long nowMillis,
+            long leaseMillis) {
         Criteria available = new Criteria().orOperator(
                 Criteria.where("ownerToken").is(ownerToken),
                 Criteria.where("leaseUntil").lte(nowMillis),
@@ -77,13 +78,14 @@ public class MongoGroupFanoutJobStore implements GroupFanoutJobStore {
     }
 
     @Override
-    public boolean checkpoint(String jobId,
-                              String ownerToken,
-                              long generation,
-                              long joinedVersion,
-                              String userId,
-                              String epochId,
-                              long leaseUntil) {
+    public boolean checkpoint(
+            String jobId,
+            String ownerToken,
+            long generation,
+            long joinedVersion,
+            String userId,
+            String epochId,
+            long leaseUntil) {
         Query query = ownedProcessing(jobId, ownerToken, generation);
         Update update = new Update()
                 .set("joinedVersion", joinedVersion)
@@ -95,10 +97,11 @@ public class MongoGroupFanoutJobStore implements GroupFanoutJobStore {
     }
 
     @Override
-    public boolean complete(String jobId,
-                            String ownerToken,
-                            long generation,
-                            long completedAt) {
+    public boolean complete(
+            String jobId,
+            String ownerToken,
+            long generation,
+            long completedAt) {
         Update update = new Update()
                 .set("status", GroupFanoutJobStatus.COMPLETED.getCode())
                 .set("ownerToken", "")

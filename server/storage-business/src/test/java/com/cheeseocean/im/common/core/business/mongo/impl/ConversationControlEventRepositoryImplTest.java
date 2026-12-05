@@ -1,6 +1,7 @@
 package com.cheeseocean.im.common.core.business.mongo.impl;
 
 import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
+import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.core.business.mongo.document.conversation.ConversationControlEventCursorDoc;
 import com.cheeseocean.im.common.core.business.mongo.document.conversation.ConversationControlEventDoc;
@@ -155,6 +156,47 @@ class ConversationControlEventRepositoryImplTest {
                 definition.startsWith("{'cursorShard':1,'deliveryStateCode':1,'cursor':1")));
         assertTrue(definitions.stream().anyMatch(definition ->
                 definition.startsWith("{'cursorShard':1,'deliveryStateCode':1,'claimExpiresAt':1")));
+    }
+
+    @Test
+    void appendShouldRecoverWinnerOnConcurrentDuplicateKeyException() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        ConversationControlEventCursorDoc cursorDoc = new ConversationControlEventCursorDoc();
+        cursorDoc.setCursor(42L);
+        when(mongo.findById(anyString(), eq(ConversationControlEventCursorDoc.class))).thenReturn(cursorDoc);
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(),
+                eq(ConversationControlEventCursorDoc.class))).thenReturn(cursorDoc);
+
+        ConversationControlEventDoc winner = new ConversationControlEventDoc();
+        winner.setId("read:u1:s:u1:u2:10");
+        winner.setCursor(41L);
+        winner.setCursorShard(ConversationControlEventRepositoryImpl.cursorShard("u1"));
+        winner.setConversationId("s:u1:u2");
+        winner.setTypeCode(ControlEventTypeEnum.READ_ADVANCED.getCode());
+        winner.setTargetUserIds(List.of("u1"));
+        winner.setPayload("{\"readSeq\":10}");
+        winner.setDeliveryStateCode(ControlEventDeliveryStateEnum.PENDING.getCode());
+        winner.setCreatedAt(java.time.Instant.now());
+        winner.setExpiresAt(java.time.Instant.now().plusSeconds(60));
+
+        when(mongo.findById("read:u1:s:u1:u2:10", ConversationControlEventDoc.class))
+                .thenReturn(null)
+                .thenReturn(winner);
+        when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventDoc.class)))
+                .thenThrow(new org.springframework.dao.DuplicateKeyException("concurrent eventId insert"));
+
+        ConversationControlEventRepositoryImpl repository = new ConversationControlEventRepositoryImpl(mongo);
+        ConversationControlEvent req = new ConversationControlEvent();
+        req.setEventId("read:u1:s:u1:u2:10");
+        req.setConversationId("s:u1:u2");
+        req.setType(ControlEventTypeEnum.READ_ADVANCED);
+        req.setTargetUserIds(List.of("u1"));
+        req.setPayload("{\"readSeq\":10}");
+        req.setExpiresAt(System.currentTimeMillis() + 60_000L);
+
+        ConversationControlEvent saved = repository.append(req);
+        assertEquals("read:u1:s:u1:u2:10", saved.getEventId());
+        assertEquals(41L, saved.getCursor());
     }
 
     @SuppressWarnings("unchecked")

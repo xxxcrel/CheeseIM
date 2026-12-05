@@ -52,8 +52,9 @@ public class DeviceConversationDeliveryRepositoryImpl implements DeviceConversat
         }
     }
 
-    private static Update buildMaxUpdate(String id, String userId, String deviceId,
-                                         String conversationId, long deliveredSeq) {
+    private static Update buildMaxUpdate(
+            String id, String userId, String deviceId,
+            String conversationId, long deliveredSeq) {
         return new Update()
                 .setOnInsert("_id", id)
                 .setOnInsert("userId", userId)

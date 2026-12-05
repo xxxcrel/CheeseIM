@@ -25,9 +25,10 @@ public class ConversationDeliveryPreferenceRepositoryImpl
     }
 
     @Override
-    public void setReceiveOptions(List<String> ownerUserIds,
-                                  String conversationId,
-                                  int receiveOption) {
+    public void setReceiveOptions(
+            List<String> ownerUserIds,
+            String conversationId,
+            int receiveOption) {
         ReceiveOption option = ReceiveOption.fromCode(receiveOption);
         List<String> normalized = ownerUserIds == null ? List.of() : ownerUserIds.stream()
                 .filter(ownerUserId -> ownerUserId != null && !ownerUserId.isBlank())

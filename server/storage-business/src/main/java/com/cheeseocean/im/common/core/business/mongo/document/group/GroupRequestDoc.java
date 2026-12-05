@@ -31,7 +31,7 @@ public class GroupRequestDoc {
     private String groupId;
 
     /** 处理结果编码。 */
-    private int    handleResult;
+    private int handleResult;
     /** 申请附言。 */
     private String reqMsg;
     /** 处理说明。 */
@@ -39,14 +39,14 @@ public class GroupRequestDoc {
     /** 实际处理人用户 ID。 */
     private String handleUserId;
     /** 处理时间。 */
-    private long   handledTime;
+    private long handledTime;
     /** 入群来源编码。 */
-    private int    joinSource;
+    private int joinSource;
     /** 邀请人用户 ID。 */
     private String inviterUserId;
     /** 扩展信息 JSON。 */
     private String ex;
     /** 申请时间。 */
-    private long   reqTime;
+    private long reqTime;
 
 }

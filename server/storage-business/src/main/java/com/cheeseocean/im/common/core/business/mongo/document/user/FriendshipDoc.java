@@ -28,19 +28,19 @@ public class FriendshipDoc {
      * 好友用户 ID。
      */
     @Indexed
-    private String  friendId;
+    private String friendId;
     /**
      * 好友备注。
      */
-    private String  remark;
+    private String remark;
     /**
      * 加好友来源编码。
      */
-    private int     addSource;
+    private int addSource;
     /**
      * 操作者用户 ID。
      */
-    private String  operatorId;
+    private String operatorId;
     /**
      * 是否置顶该好友关系。
      */
@@ -48,10 +48,10 @@ public class FriendshipDoc {
     /**
      * 扩展信息 JSON。
      */
-    private String  ex;
+    private String ex;
     /**
      * 创建时间。
      */
-    private Long    createdAt;
+    private Long createdAt;
 
 }

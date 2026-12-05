@@ -29,24 +29,24 @@ public class UserConversationDoc {
     /**
      * 会话所属用户 ID。
      */
-    private String  ownerUserId;
+    private String ownerUserId;
     /**
      * 会话唯一标识。
      */
-    private String  conversationId;
+    private String conversationId;
     /**
      * 会话类型编码，区分单聊、群聊、通知等。
      */
     @Field("conversationType")
-    private int     chatType;
+    private int chatType;
     /**
      * 单聊对端用户 ID 或群聊目标 ID。
      */
-    private String  targetId;
+    private String targetId;
     /**
      * 消息接收选项编码。
      */
-    private int     receiveOpt;
+    private int receiveOpt;
     /**
      * 是否置顶该会话。
      */
@@ -54,11 +54,11 @@ public class UserConversationDoc {
     /**
      * 附件信息
      */
-    private String  attachedInfo;
+    private String attachedInfo;
     /**
      * 群聊 @ 状态编码。
      */
-    private int     groupAtType;
+    private int groupAtType;
     /**
      * 是否开启消息自动销毁。
      */
@@ -66,11 +66,11 @@ public class UserConversationDoc {
     /**
      * 消息自动销毁时长，单位秒。
      */
-    private long    autoCleanupCycle;
+    private long autoCleanupCycle;
     /**
      * 最近一次消息自动销毁处理时间戳。
      */
-    private long    latestCleanupTime;
+    private long latestCleanupTime;
     /**
      * 会话创建时间。
      */

@@ -77,7 +77,11 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
                 .setOnInsert("deliveryAttempt", 0)
                 .setOnInsert("createdAt", now)
                 .setOnInsert("expiresAt", Instant.ofEpochMilli(event.getExpiresAt()));
-        mongoTemplate.upsert(query, insert, ConversationControlEventDoc.class);
+        try {
+            mongoTemplate.upsert(query, insert, ConversationControlEventDoc.class);
+        } catch (org.springframework.dao.DuplicateKeyException ignored) {
+            // 并发重试同一确定性 eventId 时回查胜出记录。
+        }
         ConversationControlEventDoc stored = mongoTemplate.findById(eventId, ConversationControlEventDoc.class);
         if (stored == null) {
             throw new IllegalStateException("Control event upsert completed but document is missing: " + eventId);
@@ -144,8 +148,9 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
                 .collect(Collectors.toCollection(ArrayList::new));
     }
 
-    private void findClaimableInShard(int shard, ControlEventDeliveryStateEnum state, Instant now, int limit,
-                                      List<ConversationControlEventDoc> destination) {
+    private void findClaimableInShard(
+            int shard, ControlEventDeliveryStateEnum state, Instant now, int limit,
+            List<ConversationControlEventDoc> destination) {
         Criteria criteria = new Criteria().andOperator(
                 Criteria.where("cursorShard").is(shard),
                 Criteria.where("deliveryStateCode").is(state.getCode()),

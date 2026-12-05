@@ -10,13 +10,36 @@ import com.cheeseocean.im.common.core.business.mongo.impl.GroupRepositoryImpl;
 import com.cheeseocean.im.common.core.business.mongo.impl.UserConversationRepositoryImpl;
 import com.cheeseocean.im.common.core.business.mongo.impl.UserRepositoryImpl;
 import com.cheeseocean.im.common.core.business.mongo.impl.UserSecurityStateRepositoryImpl;
+import com.cheeseocean.im.common.core.business.transaction.MongoPersistenceTransactionExecutor;
+import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
+import org.springframework.data.mongodb.MongoDatabaseFactory;
+import org.springframework.data.mongodb.MongoTransactionManager;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 class CommonMongoPersistenceConfigurationTest {
 
@@ -26,6 +49,81 @@ class CommonMongoPersistenceConfigurationTest {
 
         assertNotNull(componentScan);
         assertArrayEquals(new String[]{"com.cheeseocean.im.common.core.business.mongo.impl"}, componentScan.basePackages());
+    }
+
+    @Test
+    void configurationShouldNotExposeUnconditionalMongoTransactionManagerBean() {
+        boolean exposesMongoTransactionManager = Arrays.stream(CommonMongoPersistenceConfiguration.class.getDeclaredMethods())
+                .filter(method -> method.isAnnotationPresent(Bean.class))
+                .anyMatch(method -> MongoTransactionManager.class.isAssignableFrom(method.getReturnType()));
+
+        assertFalse(exposesMongoTransactionManager,
+                "不得无条件向容器暴露 MongoTransactionManager，防止 @Transactional 旁路绕过统一开关");
+    }
+
+    @Test
+    void standaloneAndAllInOneShouldDisableTransactionsWithoutTouchingMongoSession() {
+        CommonMongoPersistenceConfiguration config = new CommonMongoPersistenceConfiguration();
+        MongoDatabaseFactory factory = mock(MongoDatabaseFactory.class);
+
+        MockEnvironment standaloneEnv = new MockEnvironment().withProperty("cheeseim.runtime.mode", "standalone");
+        PersistenceTransactionExecutor standalone = config.persistenceTransactionExecutor(factory, standaloneEnv);
+        assertFalse(standalone.isTransactionsEnabled());
+
+        MockEnvironment allInOneEnv = new MockEnvironment().withProperty("cheeseim.runtime.mode", "all-in-one");
+        PersistenceTransactionExecutor allInOne = config.persistenceTransactionExecutor(factory, allInOneEnv);
+        assertFalse(allInOne.isTransactionsEnabled());
+
+        AtomicInteger executed = new AtomicInteger();
+        standalone.execute(executed::incrementAndGet);
+        allInOne.execute(executed::incrementAndGet);
+        assertEquals(2, executed.get());
+        verifyNoInteractions(factory);
+    }
+
+    @Test
+    void clusterModeAndExplicitPropertyShouldControlTransactionSwitch() {
+        CommonMongoPersistenceConfiguration config = new CommonMongoPersistenceConfiguration();
+        MongoDatabaseFactory factory = mock(MongoDatabaseFactory.class);
+
+        MockEnvironment clusterEnv = new MockEnvironment().withProperty("cheeseim.runtime.mode", "cluster");
+        assertTrue(config.persistenceTransactionExecutor(factory, clusterEnv).isTransactionsEnabled());
+
+        MockEnvironment clusterDisabled = new MockEnvironment()
+                .withProperty("cheeseim.runtime.mode", "cluster")
+                .withProperty("cheeseim.mongo.transactions-enabled", "false");
+        assertFalse(config.persistenceTransactionExecutor(factory, clusterDisabled).isTransactionsEnabled());
+
+        MockEnvironment standaloneEnabled = new MockEnvironment()
+                .withProperty("cheeseim.runtime.mode", "standalone")
+                .withProperty("cheeseim.mongo.transactions-enabled", "true");
+        assertTrue(config.persistenceTransactionExecutor(factory, standaloneEnabled).isTransactionsEnabled());
+    }
+
+    @Test
+    void enabledExecutorShouldDelegateToTransactionTemplateAndPropagateRollbackFailure() {
+        TransactionTemplate template = mock(TransactionTemplate.class);
+        AtomicBoolean rollbackTriggered = new AtomicBoolean(false);
+        doAnswer(invocation -> {
+            @SuppressWarnings("unchecked")
+            java.util.function.Consumer<TransactionStatus> callback = invocation.getArgument(0);
+            try {
+                callback.accept(mock(TransactionStatus.class));
+            } catch (RuntimeException ex) {
+                rollbackTriggered.set(true);
+                throw ex;
+            }
+            return null;
+        }).when(template).executeWithoutResult(any());
+
+        MongoPersistenceTransactionExecutor executor = new MongoPersistenceTransactionExecutor(template, true);
+        assertTrue(executor.isTransactionsEnabled());
+        assertThrows(IllegalStateException.class, () -> executor.execute(() -> {
+            throw new IllegalStateException("second collection write failed");
+        }));
+
+        assertTrue(rollbackTriggered.get());
+        verify(template).executeWithoutResult(any());
     }
 
     @Test

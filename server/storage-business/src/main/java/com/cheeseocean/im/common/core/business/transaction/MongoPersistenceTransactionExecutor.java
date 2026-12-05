@@ -13,11 +13,14 @@ import java.util.Objects;
 public class MongoPersistenceTransactionExecutor implements PersistenceTransactionExecutor {
 
     private final TransactionTemplate transactionTemplate;
-    private final boolean             transactionsEnabled;
+    private final boolean transactionsEnabled;
 
-    public MongoPersistenceTransactionExecutor(TransactionTemplate transactionTemplate,
-                                               boolean transactionsEnabled) {
-        this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
+    public MongoPersistenceTransactionExecutor(
+            TransactionTemplate transactionTemplate,
+            boolean transactionsEnabled) {
+        this.transactionTemplate = transactionsEnabled
+                ? Objects.requireNonNull(transactionTemplate, "transactionTemplate")
+                : transactionTemplate;
         this.transactionsEnabled = transactionsEnabled;
     }
 
@@ -29,5 +32,10 @@ public class MongoPersistenceTransactionExecutor implements PersistenceTransacti
             return;
         }
         transactionTemplate.executeWithoutResult(status -> action.run());
+    }
+
+    @Override
+    public boolean isTransactionsEnabled() {
+        return transactionsEnabled;
     }
 }

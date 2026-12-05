@@ -23,11 +23,12 @@ public class MongoDltRedriveAuditStore implements DltRedriveAuditStore {
     }
 
     @Override
-    public Claim claim(DltRedriveCommand command,
-                       String checksum,
-                       String ownerToken,
-                       long nowMillis,
-                       long leaseMillis) {
+    public Claim claim(
+            DltRedriveCommand command,
+            String checksum,
+            String ownerToken,
+            long nowMillis,
+            long leaseMillis) {
         validateExistingIdentity(command, checksum);
         Criteria available = new Criteria().orOperator(
                 Criteria.where("leaseUntil").lte(nowMillis),
@@ -81,10 +82,11 @@ public class MongoDltRedriveAuditStore implements DltRedriveAuditStore {
     }
 
     @Override
-    public boolean complete(String operationId,
-                            String ownerToken,
-                            long generation,
-                            long completedAt) {
+    public boolean complete(
+            String operationId,
+            String ownerToken,
+            long generation,
+            long completedAt) {
         return mongoTemplate.updateFirst(
                 owned(operationId, ownerToken, generation),
                 new Update()
@@ -96,11 +98,12 @@ public class MongoDltRedriveAuditStore implements DltRedriveAuditStore {
     }
 
     @Override
-    public void fail(String operationId,
-                     String ownerToken,
-                     long generation,
-                     long failedAt,
-                     String error) {
+    public void fail(
+            String operationId,
+            String ownerToken,
+            long generation,
+            long failedAt,
+            String error) {
         mongoTemplate.updateFirst(
                 owned(operationId, ownerToken, generation),
                 new Update()
