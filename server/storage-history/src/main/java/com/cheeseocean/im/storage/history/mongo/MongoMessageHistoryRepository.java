@@ -1,6 +1,7 @@
 package com.cheeseocean.im.storage.history.mongo;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
@@ -14,26 +15,36 @@ import com.cheeseocean.im.storage.history.mongo.document.MessageBlockDoc;
 import com.cheeseocean.im.storage.history.mongo.document.MessageIdMappingDoc;
 import com.cheeseocean.im.storage.history.mongo.document.MessageMutationDoc;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mongodb.bulk.BulkWriteError;
 import org.bson.types.Binary;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.BulkOperationException;
 import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
-import org.springframework.dao.DuplicateKeyException;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 /** Mongo 历史存储 adapter，集中维护 collection、索引、批量写和模型转换语义。 */
 public class MongoMessageHistoryRepository implements MessageHistoryRepository {
+
+    private static final int DUPLICATE_KEY_ERROR_CODE = 11000;
+    private static final int UNREAD_SCAN_PAGE_BLOCKS = 64;
+
     private final MongoTemplate mongoTemplate;
     private final ObjectMapper objectMapper;
 
@@ -46,26 +57,49 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
     public void persist(HistoryEvent event) {
         List<Message> messages = event.getMessages();
         if (messages == null || messages.isEmpty()) return;
-        BulkOperations mappings = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED,
-                MessageIdMappingDoc.class);
+        String conversationId = event.getConversationId();
+        if (conversationId == null || conversationId.isBlank()) {
+            throw new IllegalArgumentException("HistoryEvent requires conversationId");
+        }
         BulkOperations blocks = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED,
                 MessageBlockDoc.class);
+        BulkOperations mappings = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED,
+                MessageIdMappingDoc.class);
         BulkOperations attachments = null;
+        Instant now = Instant.now();
+
+        Map<Long, List<Message>> byBlock = messages.stream()
+                .collect(Collectors.groupingBy(message -> BlockIndexUtil.blockNo(message.getSeq())));
+        for (Map.Entry<Long, List<Message>> entry : byBlock.entrySet()) {
+            long blockNo = entry.getKey();
+            long start = blockNo * BlockIndexUtil.BLOCK_SIZE + 1L;
+            Update update = new Update()
+                    .setOnInsert("_id", conversationId + ":" + blockNo)
+                    .setOnInsert("conversationId", conversationId)
+                    .setOnInsert("blockNo", blockNo)
+                    .setOnInsert("createdAt", now)
+                    .setOnInsert("startSeq", start)
+                    .setOnInsert("endSeq", start + BlockIndexUtil.BLOCK_SIZE - 1)
+                    .set("updatedAt", now);
+            entry.getValue().forEach(message -> update.set(
+                    "messages." + BlockIndexUtil.index(message.getSeq()), slot(message)));
+            blocks.upsert(Query.query(Criteria.where("_id")
+                    .is(conversationId + ":" + blockNo)
+                    .and("conversationId").is(conversationId)), update);
+        }
         for (Message message : messages) {
-            Instant now = Instant.now();
             // clientMsgId 只在发送者范围内稳定，映射身份必须与发送 inbox 保持同一作用域。
-            String mappingId = event.getConversationId() + ":" + message.getSenderId()
-                    + ":" + message.getClientMsgId();
+            String mappingId = mappingId(conversationId, message.getSenderId(), message.getClientMsgId());
             mappings.upsert(Query.query(Criteria.where("_id").is(mappingId)
                             .and("serverMsgId").is(message.getServerMsgId())),
                     new Update()
                             .setOnInsert("createdAt", now)
-                            .set("conversationId", event.getConversationId())
-                            .set("clientMsgId", message.getClientMsgId())
-                            .set("serverMsgId", message.getServerMsgId())
-                            .set("seq", message.getSeq())
-                            .set("senderId", message.getSenderId())
-                            .set("sendTime", message.getSendTime()));
+                            .setOnInsert("conversationId", conversationId)
+                            .setOnInsert("clientMsgId", message.getClientMsgId())
+                            .setOnInsert("serverMsgId", message.getServerMsgId())
+                            .setOnInsert("seq", message.getSeq())
+                            .setOnInsert("senderId", message.getSenderId())
+                            .setOnInsert("sendTime", message.getSendTime()));
             if (message.getContentType() != null && message.getContentType().hasAttachment()) {
                 String attachmentId = attachmentId(message.getContent());
                 if (attachmentId != null) {
@@ -76,39 +110,79 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                     attachments.upsert(Query.query(Criteria.where("_id").is(attachmentId)),
                             new Update()
                                     .setOnInsert("createdAt", now)
-                                    .set("conversationId", event.getConversationId())
-                                    .set("serverMsgId", message.getServerMsgId())
-                                    .set("clientMsgId", message.getClientMsgId())
-                                    .set("seq", message.getSeq())
-                                    .set("senderId", message.getSenderId())
-                                    .set("contentType", message.getContentType().getCode())
-                                    .set("sendTime", message.getSendTime()));
+                                    .setOnInsert("conversationId", conversationId)
+                                    .setOnInsert("serverMsgId", message.getServerMsgId())
+                                    .setOnInsert("clientMsgId", message.getClientMsgId())
+                                    .setOnInsert("seq", message.getSeq())
+                                    .setOnInsert("senderId", message.getSenderId())
+                                    .setOnInsert("contentType", message.getContentType().getCode())
+                                    .setOnInsert("sendTime", message.getSendTime()));
                 }
             }
         }
-        mappings.execute();
-        if (attachments != null) attachments.execute();
-
-        Map<Long, List<Message>> byBlock = messages.stream()
-                .collect(Collectors.groupingBy(message -> BlockIndexUtil.blockNo(message.getSeq())));
-        for (Map.Entry<Long, List<Message>> entry : byBlock.entrySet()) {
-            long blockNo = entry.getKey();
-            long start = blockNo * BlockIndexUtil.BLOCK_SIZE + 1L;
-            Update update = new Update()
-                    .setOnInsert("_id", event.getConversationId() + ":" + blockNo)
-                    .setOnInsert("conversationId", event.getConversationId())
-                    .setOnInsert("blockNo", blockNo)
-                    .setOnInsert("createdAt", Instant.now())
-                    .setOnInsert("startSeq", start)
-                    .setOnInsert("endSeq", start + BlockIndexUtil.BLOCK_SIZE - 1)
-                    .set("updatedAt", Instant.now());
-            entry.getValue().forEach(message -> update.set(
-                    "messages." + BlockIndexUtil.index(message.getSeq()), slot(message)));
-            blocks.upsert(Query.query(Criteria.where("_id")
-                    .is(event.getConversationId() + ":" + blockNo)
-                    .and("conversationId").is(event.getConversationId())), update);
-        }
+        // 先写 message_block 与附件元数据，再写 mapping：
+        // 避免 block 失败留下幽灵 mapping，也避免单条 mapping 冲突阻断同批健康消息落块。
         blocks.execute();
+        if (attachments != null) attachments.execute();
+        executeMappingsIdempotently(conversationId, messages, mappings);
+    }
+
+    static String mappingId(String conversationId, String senderId, String clientMsgId) {
+        if (conversationId == null || conversationId.isBlank()
+                || senderId == null || senderId.isBlank()
+                || clientMsgId == null || clientMsgId.isBlank()) {
+            throw new IllegalArgumentException(
+                    "MessageIdMapping requires non-blank conversationId, senderId, and clientMsgId");
+        }
+        if (senderId.indexOf(':') < 0 && clientMsgId.indexOf(':') < 0) {
+            return conversationId + ":" + senderId + ":" + clientMsgId;
+        }
+        return "v2:" + conversationId.length() + ":" + conversationId
+                + ":" + senderId.length() + ":" + senderId
+                + ":" + clientMsgId.length() + ":" + clientMsgId;
+    }
+
+    private void executeMappingsIdempotently(
+            String conversationId,
+            List<Message> messages,
+            BulkOperations mappings) {
+        try {
+            mappings.execute();
+        } catch (BulkOperationException ex) {
+            if (!isDuplicateKeyOnly(ex) || !allMappingsMatchStoredIdentity(conversationId, messages)) {
+                throw ex;
+            }
+        } catch (DuplicateKeyException ex) {
+            if (!allMappingsMatchStoredIdentity(conversationId, messages)) {
+                throw ex;
+            }
+        }
+    }
+
+    private boolean isDuplicateKeyOnly(BulkOperationException ex) {
+        List<BulkWriteError> errors = ex.getErrors();
+        if (errors == null || errors.isEmpty()) {
+            return false;
+        }
+        for (BulkWriteError error : errors) {
+            if (error == null || error.getCode() != DUPLICATE_KEY_ERROR_CODE) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean allMappingsMatchStoredIdentity(String conversationId, List<Message> messages) {
+        for (Message message : messages) {
+            MessageIdMapping existing = findMappingByClientMessageId(
+                    conversationId, message.getSenderId(), message.getClientMsgId());
+            if (existing == null
+                    || !Objects.equals(existing.getServerMsgId(), message.getServerMsgId())
+                    || !Objects.equals(existing.getSeq(), message.getSeq())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
@@ -121,14 +195,17 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         long cursor = latest.getBlockNo();
         int windows = 0;
         int size = Math.max(1, (int) Math.ceil((double) limit / BlockIndexUtil.BLOCK_SIZE));
-        while (cursor >= 0
-                && result.stream().mapToInt(block -> block.getMessages().size()).sum() < limit
-                && windows++ < maxWindows) {
+        int collectedMessages = 0;
+        while (cursor >= 0 && collectedMessages < limit && windows++ < maxWindows) {
             long begin = Math.max(0, cursor - size + 1);
-            result.addAll(mongoTemplate.find(Query.query(Criteria.where("conversationId")
+            List<MessageBlock> page = mongoTemplate.find(Query.query(Criteria.where("conversationId")
                                     .is(conversationId).and("blockNo").gte(begin).lte(cursor))
                             .with(Sort.by(Sort.Direction.DESC, "blockNo")), MessageBlockDoc.class)
-                    .stream().map(this::toModel).toList());
+                    .stream().map(this::toModel).toList();
+            for (MessageBlock block : page) {
+                result.add(block);
+                collectedMessages += countNonNullSlots(block);
+            }
             cursor = begin - 1;
         }
         return result;
@@ -141,6 +218,32 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                 .with(Sort.by(Sort.Direction.ASC, "blockNo"))
                 .limit(Math.max(1, maxBlocks)), MessageBlockDoc.class)
                 .stream().map(this::toModel).toList();
+    }
+
+    @Override
+    public BlockRangeSlice findBlocksSliceBySeqRange(
+            String conversationId,
+            long beginSeq,
+            long endSeq,
+            int maxBlocks) {
+        if (conversationId == null || conversationId.isBlank() || beginSeq <= 0L || endSeq < beginSeq) {
+            return new BlockRangeSlice(List.of(), false);
+        }
+        int effectiveMaxBlocks = Math.max(1, maxBlocks);
+        int probeLimit = effectiveMaxBlocks == Integer.MAX_VALUE ? Integer.MAX_VALUE : effectiveMaxBlocks + 1;
+        List<MessageBlock> fetched = mongoTemplate.find(
+                        Query.query(Criteria.where("conversationId").is(conversationId)
+                                        .and("blockNo").gte(BlockIndexUtil.blockNo(beginSeq))
+                                        .lte(BlockIndexUtil.blockNo(endSeq)))
+                                .with(Sort.by(Sort.Direction.ASC, "blockNo"))
+                                .limit(probeLimit),
+                        MessageBlockDoc.class)
+                .stream()
+                .map(this::toModel)
+                .toList();
+        boolean hasMore = fetched.size() > effectiveMaxBlocks;
+        List<MessageBlock> page = hasMore ? fetched.subList(0, effectiveMaxBlocks) : fetched;
+        return new BlockRangeSlice(page, hasMore);
     }
 
     @Override
@@ -174,8 +277,191 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
 
     @Override
     public MessageIdMapping findMappingByServerMessageId(String serverMsgId) {
+        if (serverMsgId == null || serverMsgId.isBlank()) {
+            return null;
+        }
         return toModel(mongoTemplate.findOne(Query.query(Criteria.where("serverMsgId").is(serverMsgId)),
                 MessageIdMappingDoc.class));
+    }
+
+    @Override
+    public MessageIdMapping findMappingByClientMessageId(
+            String conversationId,
+            String senderId,
+            String clientMsgId) {
+        if (conversationId == null || conversationId.isBlank()
+                || senderId == null || senderId.isBlank()
+                || clientMsgId == null || clientMsgId.isBlank()) {
+            return null;
+        }
+        MessageIdMappingDoc byId = mongoTemplate.findById(
+                mappingId(conversationId, senderId, clientMsgId), MessageIdMappingDoc.class);
+        if (byId != null) {
+            return toModel(byId);
+        }
+        // 兼容历史遗留无 senderId 后缀 _id 文档，按完整三元组过滤确保不会跨发送者命中。
+        MessageIdMappingDoc byTuple = mongoTemplate.findOne(
+                Query.query(Criteria.where("conversationId").is(conversationId)
+                        .and("senderId").is(senderId)
+                        .and("clientMsgId").is(clientMsgId)),
+                MessageIdMappingDoc.class);
+        return toModel(byTuple);
+    }
+
+    @Override
+    public Map<String, MessageIdMapping> findMappingsByServerMessageIds(Collection<String> serverMsgIds) {
+        if (serverMsgIds == null || serverMsgIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (String serverMsgId : serverMsgIds) {
+            if (serverMsgId != null && !serverMsgId.isBlank()) {
+                ids.add(serverMsgId);
+            }
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        List<MessageIdMappingDoc> docs = mongoTemplate.find(
+                Query.query(Criteria.where("serverMsgId").in(ids)),
+                MessageIdMappingDoc.class);
+        Map<String, MessageIdMapping> mappings = new LinkedHashMap<>();
+        for (MessageIdMappingDoc doc : docs) {
+            if (doc != null && doc.getServerMsgId() != null) {
+                mappings.putIfAbsent(doc.getServerMsgId(), toModel(doc));
+            }
+        }
+        return mappings;
+    }
+
+    @Override
+    public Set<Long> findExistingSeqs(String conversationId, Collection<Long> seqs) {
+        if (conversationId == null || conversationId.isBlank() || seqs == null || seqs.isEmpty()) {
+            return Set.of();
+        }
+        Set<Long> targetSeqs = new HashSet<>();
+        Set<String> blockIds = new LinkedHashSet<>();
+        for (Long seq : seqs) {
+            if (seq != null && seq > 0L) {
+                targetSeqs.add(seq);
+                blockIds.add(BlockIndexUtil.docId(conversationId, seq));
+            }
+        }
+        if (targetSeqs.isEmpty()) {
+            return Set.of();
+        }
+        List<MessageBlockDoc> blocks = mongoTemplate.find(
+                Query.query(Criteria.where("_id").in(blockIds).and("conversationId").is(conversationId)),
+                MessageBlockDoc.class);
+        Set<Long> present = new HashSet<>();
+        for (MessageBlockDoc block : blocks) {
+            if (block == null || block.getMessages() == null) {
+                continue;
+            }
+            for (MessageSlot slot : block.getMessages()) {
+                if (slot != null && slot.getSeq() != null && targetSeqs.contains(slot.getSeq())) {
+                    present.add(slot.getSeq());
+                }
+            }
+        }
+        return present;
+    }
+
+    @Override
+    public long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
+        if (conversationId == null || conversationId.isBlank()
+                || readerUserId == null || readerUserId.isBlank()
+                || upToSeq <= afterSeq) {
+            return 0L;
+        }
+        long beginSeq = Math.max(1L, afterSeq + 1L);
+        long endBlockNo = BlockIndexUtil.blockNo(upToSeq);
+        long cursorBlockNo = BlockIndexUtil.blockNo(beginSeq);
+        long unreadCount = 0L;
+        while (cursorBlockNo <= endBlockNo) {
+            List<MessageBlockDoc> docs = mongoTemplate.find(
+                    Query.query(Criteria.where("conversationId").is(conversationId)
+                                    .and("blockNo").gte(cursorBlockNo).lte(endBlockNo))
+                            .with(Sort.by(Sort.Direction.ASC, "blockNo"))
+                            .limit(UNREAD_SCAN_PAGE_BLOCKS),
+                    MessageBlockDoc.class);
+            if (docs == null || docs.isEmpty()) {
+                break;
+            }
+            List<String> candidateServerMsgIds = new ArrayList<>();
+            long pageCandidates = 0L;
+            long lastBlockNo = cursorBlockNo;
+            for (MessageBlockDoc doc : docs) {
+                if (doc == null) {
+                    continue;
+                }
+                if (doc.getBlockNo() != null && doc.getBlockNo() > lastBlockNo) {
+                    lastBlockNo = doc.getBlockNo();
+                }
+                for (MessageSlot slot : doc.getMessages()) {
+                    if (slot == null || slot.getSeq() == null) {
+                        continue;
+                    }
+                    long seq = slot.getSeq();
+                    if (seq <= afterSeq || seq > upToSeq) {
+                        continue;
+                    }
+                    if (!countsTowardUnread(slot, readerUserId)) {
+                        continue;
+                    }
+                    pageCandidates++;
+                    if (slot.getServerMsgId() != null && !slot.getServerMsgId().isBlank()) {
+                        candidateServerMsgIds.add(slot.getServerMsgId());
+                    }
+                }
+            }
+            long revokedCount = 0L;
+            if (!candidateServerMsgIds.isEmpty()) {
+                List<MessageMutation> revoked = findRevokedMutations(candidateServerMsgIds);
+                if (revoked != null && !revoked.isEmpty()) {
+                    Set<String> revokedIds = new HashSet<>();
+                    for (MessageMutation mutation : revoked) {
+                        if (mutation != null && mutation.getServerMsgId() != null) {
+                            revokedIds.add(mutation.getServerMsgId());
+                        }
+                    }
+                    for (String serverMsgId : candidateServerMsgIds) {
+                        if (revokedIds.contains(serverMsgId)) {
+                            revokedCount++;
+                        }
+                    }
+                }
+            }
+            unreadCount += Math.max(0L, pageCandidates - revokedCount);
+            if (docs.size() < UNREAD_SCAN_PAGE_BLOCKS || lastBlockNo >= endBlockNo) {
+                break;
+            }
+            cursorBlockNo = lastBlockNo + 1L;
+        }
+        return unreadCount;
+    }
+
+    private boolean countsTowardUnread(MessageSlot slot, String readerUserId) {
+        if (readerUserId.equals(slot.getSenderId())) {
+            return false;
+        }
+        if (slot.getStatus() != null && slot.getStatus() == MessageStatus.REVOKED.getCode()) {
+            return false;
+        }
+        return slot.getOptions() == null || !Boolean.FALSE.equals(slot.getOptions().getNeedUnreadCount());
+    }
+
+    private int countNonNullSlots(MessageBlock block) {
+        if (block == null || block.getMessages() == null) {
+            return 0;
+        }
+        int count = 0;
+        for (MessageSlot slot : block.getMessages()) {
+            if (slot != null) {
+                count++;
+            }
+        }
+        return count;
     }
 
     @Override

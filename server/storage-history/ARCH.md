@@ -40,12 +40,13 @@ postbox/postmaster
 ## 4. 数据不变量
 
 - `message_block` 以 conversationId 为 shard key，upsert/点查必须显式携带 conversationId；
-- `message_id_mapping` 以 serverMsgId 为 shard key，upsert 查询必须携带 serverMsgId；
-- mapping `_id` 使用 `{conversationId}:{senderId}:{clientMsgId}`，与发送 inbox 的幂等身份作用域一致；
-- 历史写使用 unordered bulk，不能恢复循环逐条 save；
+- `message_id_mapping` 以 serverMsgId 为 shard key，upsert 查询必须携带 serverMsgId；复合索引 `idx_message_mapping_conv_sender_client` 覆盖 `(conversationId, senderId, clientMsgId)`；
+- mapping `_id` 默认 `{conversationId}:{senderId}:{clientMsgId}`（当 `senderId`/`clientMsgId` 含 `:` 时使用长度前缀 `v2:`），全部不可变字段仅通过 `$setOnInsert` 写入；查询先按 `_id` 点查，缺失时按发送者作用域回查复合索引兼容存量文档；
+- 历史写遵循 `message_block` → `attachment_metadata` → `message_id_mapping` 顺序的 unordered bulk upsert；mapping 并发 `E11000` 仅在存储的 `(serverMsgId, seq)` 与当前批次完全一致时幂等收敛；
+- `findBlocksSliceBySeqRange` 多探测 1 个块判定 `hasMoreBlocks`；`findRecentBlocks` 统计非空槽位数；`countUnreadMessages` 按块分页统计排除自身发送、`needUnreadCount=false` 与 `REVOKED` overlay 后的精确未读收件数；
 - mutation 以确定性 `{serverMsgId}:REVOKED` ID 和 `$setOnInsert` 幂等写入；
 - BSON Binary 必须在 adapter 边界转为 `byte[]`，不得泄漏到 postbox；
-- collection/index 改动同步 `distro/mongo/enable-im-sharding.js` 与灾备检查。
+- collection/index 改动同步 `distro/mongo/ensure-im-indexes.js`、`distro/mongo/enable-im-sharding.js` 与灾备检查。
 
 ## 5. 验证
 
