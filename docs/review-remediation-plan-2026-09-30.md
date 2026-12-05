@@ -40,10 +40,10 @@
 | --- | --- | --- | --- |
 | R05 Kafka事务与可见性 | P0 / 代码验收通过（首批） | 无调用方事务的单条发送成功提交；ACK前不返回；commit失败不返回成功；批次任一失败中止。业务与DLT consumer强制read_committed | 真实broker检查abort不可见、提交故障与DLT；保留既有topic/key |
 | R06 canonical批次分组 | P1 / 代码验收通过 | PRIVATE A→B + NOTIFICATION A→B、NOTIFICATION A→B + B→A、GROUP + 群通知混批 → 各条seq/历史/投递归属正确；调换首条顺序结果不变；重放复用seq；部分失败释放未完成组的租约 | 待验收：Kafka/Chronicle实际批次；保留queue key，旧错误归属数据另行审计 |
-| R07 mapping身份一致 | P1 / 待处理 | 同会话不同sender同clientMsgId→两条历史及mapping都可查询；同sender重放不重复；partial bulk failure重试后block/mapping收敛 | Mongo副本/分片检验唯一性；存量ID迁移、冲突检测与回滚 |
-| R08 未读语义 | P1 / 待处理 | seq空洞、双向混批、群多sender、重复消费、乱序read ACK→只按真实未读收件消息计数、不计自身消息、不重复、不负数；read水位仍单调 | 明确精确计数及Redis/Mongo恢复方案，不用seq差近似冒充精确值 |
-| R11 持久化/重放门槛 | P1 / 待处理 | history持续失败、mapping成功block失败、HISTORY成功DELIVERY失败、inbox过期后旧ingress重放→身份和seq稳定，故障可恢复，最终历史可查询；明确broker受理与可见持久化语义 | Kafka+Redis+Mongo故障窗口和DLT redrive；保留期与最长重放窗口兼容 |
-| R12 有界gap repair查询 | P1/P2 / 待处理 | 极大seq区间、小limit、稀疏空洞、空页→Mongo读量受界限控制；continuation/Completed真实反映已覆盖区间，分页不漏消息 | explain/读取量验证；查询port与SDK continuation兼容 |
+| R07 mapping身份一致 | P1 / 代码验收通过 | 同会话不同sender同clientMsgId→两条历史及mapping都可查询；同sender重放不重复且不覆盖不可变seq/sendTime；块先于mapping写入，partial bulk failure重试后block/mapping收敛 | Mongo副本/分片检验唯一性；存量无senderId文档按 `(conversationId, senderId, clientMsgId)` 复合索引兼容回查，含 `:` 的 senderId/clientMsgId 使用长度前缀 `v2:` 隔离 |
+| R08 未读语义 | P1 / 代码验收通过 | seq空洞、双向混批、群多sender、重复/部分批重放、乱序read ACK、撤回与冷恢复→只按真实未读收件消息计数、不计自身/不计未读/已撤回消息、不重复、不负数；read水位单调且不用 `maxSeq - readSeq` 冒充精确值 | 待验收：真实 Redis/Mongo 故障与长压下冷恢复吞吐；`ConversationStateStore` 保留无 `exactUnread` 重载兼容，缺失未读键由 `countUnreadMessages` 精确回算并 CAS 回填 |
+| R11 持久化/重放门槛 | P1 / 代码验收通过 | history发布先于用户状态与投递暴露；`HistoryEventListener` 区分解析失败与持久化失败；send-inbox过期后从Mongo恢复稳定 `serverMsgId` 并检测载荷冲突；ingress-inbox过期后从Mongo恢复稳定 `seq` 不重复分配 | 待验收：Kafka+Redis+Mongo故障窗口和DLT redrive；broker受理与历史最终落盘仍为异步边界，最长重放窗口与保留期需匹配 |
+| R12 有界gap repair查询 | P1/P2 / 代码验收通过 | 极大seq区间、小limit、稀疏空洞、空页→`limit` 上限 200、单次最多扫描 16 块并多探测 1 块；`SeqRangePage` 返回真实 `coveredEndSeq`/`nextBeginSeq`/`completed`/`scannedBlocks`，空页仍单调推进且不提前置 `completed=true` | 待验收：真实Mongo `explain` 与读取量验证；HTTP/DTO 保持兼容，旧 `pullMessagesBySeqRange` 仍委托分页实现 |
 
 ### C. 推送、状态、事务和缓存
 
@@ -105,6 +105,10 @@
 | R03 | `ApiServerConsumerContextTest` | 生产Application、真实Spring/Dubbo MVC consumer-only context，13个唯一代理，8个含写契约retries=0，5个查询继承retries=2/timeout5000 |
 | R04/R19 | `CommandSessionValidationTest`（17项）、`ConnectionBindServiceTest`（11项） | 真实guard/manager，确定性单飞及AUTH/断线交错；远端route/lease为mock |
 | R06 | `IngressCanonicalBatchTest`（20项） | 真实Protobuf/JSON及内存inbox状态机；三类混批、语义交错、绑定/发布/完成失败与重放 |
+| R07 | `MongoMessageHistoryRepositoryTest`（5项） | 同会话不同sender与含 `:` ID隔离、block先于mapping写入与block失败不落幽灵mapping、`$setOnInsert` 不可变语义、E11000并发收敛与冲突抛错、旧无senderId文档按发送者作用域回查 |
+| R08 | `RocksDbConversationStateStoreTest`（5项）、`RedisConversationStateStoreTest`（7项）、`MongoMessageHistoryRepositoryTest`、`IngressDurabilityAndUnreadTest`、`ReadStateServiceImplTest`（9项）、`ReadSeqPersistenceWriterTest`（5项）、`ConversationSyncServiceImplTest`（9项） | seq感知去重与部分批重放、冷缓存不伪造与CAS回填、并发部分已读失效与精确历史重算、排除自身/不计未读/撤回与seq空洞、撤回失效接收方热未读缓存、部分已读不清零Mongo未读快照 |
+| R11 | `MessageSenderImplTest`（4项）、`IngressDurabilityAndUnreadTest`（6项） | send-inbox过期后从Mongo恢复稳定 `serverMsgId` 及检测载荷冲突；HISTORY发布先于用户状态与投递；ingress-inbox过期后按 `serverMsgId` 恢复持久化 `seq` 不二次分配；`HistoryEventListener` 区分解析错误与持久化失败 |
+| R12 | `HistoryQueryGapRepairTest`（3项）、`MongoMessageHistoryRepositoryTest`（2项）、`ConversationSyncServiceImplTest` | 极大seq区间稀疏空块按16块预算多页收敛且不漏消息、`limit` 上限200截断、多探测1块判断 `hasMoreBlocks`、`findRecentBlocks` 统计非空槽位、空页保持 `completed=false` 与真实 `coveredEndSeq` |
 | R13 | `UserSecurityRepositoryMonotonicTest`（4项）、`RocksDbUserSecurityStateStoreTest`、`RedisUserSecurityStateStoreTest` | 真实 RocksDB 单调 Store + Redis 单 key Lua；慢回源阻塞、写者逆序、写失败兜底删缓存并抛错、读故障回源 Mongo 与双重故障 fail-closed |
 | R14 | `DeviceSessionRevocationConcurrencyTest`（4项）、`RocksDbSessionStateStoreTest`、`LocalAccessTokenVerifierTest`、`AuthRedisKeysTest` | 真实 RocksDB 会话/refresh family + JWT 链路；同设备双登录全凭证撤销、他设备隔离、并发 login/revoke 代际边界、存量无代际会话兼容、api-server 本地代际拦截与同槽 hash tag |
 | R09 | `OfflinePushRecoveryTest`（9项）、`RedisPushStateStoreTest`（4项） | 真实 listener/编排/executor + 确定性时钟与租约状态机 + Redis 单 key Lua；厂商 retryable 失败重试、executor 拒绝/排队超时中止与恢复、厂商调用中超时模糊结果保留去重与晚成功收敛、claim 后崩溃租约恢复与 ownerToken 围栏、重试耗尽/永久拒绝进终态与 DLT、用户重上线与 ONLINE_CONFIRMED 抑制 |
@@ -120,7 +124,7 @@
 ./gradlew check --no-daemon
 ```
 
-四项架构边界门禁与全量 16 模块测试均已执行通过；无新增真实中间件依赖。
+四项架构边界门禁、代码规范门禁与全量 16 模块测试均已执行通过；无新增真实中间件依赖。
 
 ## 5. 本批兼容与发布边界
 
@@ -131,6 +135,10 @@
 - R03的Primary consumer在all-in-one中选择统一引用；真实injvm调用仍须联调，不以consumer-only context替代。
 - R04保留默认60秒租约和主动kickoff；R19本地fencing不能回滚已经完成的全局lease替换决策。
 - R06保留topic/key/wire及唯一seq allocator。新消息/同版本重放已验收；升级前已错误归属的history、fanout job及旧assignedSeq须另行审计，不可盲目改会话后复用旧seq。这类数据修复/迁移属于R07/R11环境验收。
+- R07/R08/R11/R12 兼容边界：
+  - `message_id_mapping` 新增非唯一复合索引 `idx_message_mapping_conv_sender_client`（`{conversationId:1, senderId:1, clientMsgId:1}`），同步登记在 `MessageIdMappingDoc`、`distro/mongo/ensure-im-indexes.js` 与 `enable-im-sharding.js`；常规 ID 保持 `{conv}:{sender}:{client}`，仅 `senderId`/`clientMsgId` 含 `:` 时切至长度前缀 `v2:`，查询先按 `_id` 点查再回查复合索引兼容存量文档。
+  - `ConversationStateStore` 与 `MessageHistoryQueryService` 新增方法全部提供 `default` 兼容实现；Redis 维持既有 `userMaxSeq`/`userReadSeq`/`userUnread` key 命名与 TTL 语义；冷缓存或并发部分已读失效时由 Mongo `countUnreadMessages` 精确回算并 CAS 回填，不再以 `maxSeq - readSeq` 估算。
+  - `SeqRangePage` 为 `common-api` 新增内部查询分页模型，HTTP `PullMessagesResponse` 字段（`messages`/`endSeq`/`completed`）与 Go SDK wire 保持完全兼容；单次 `limitPerConversation` 上限 200、区间数上限 100、单次 Mongo 块扫描上限 16。
 - R09/R10 不修改 `message_protocol.proto` 与既有 Redis key 前缀（`cheese_im:push_state:{serverMsgId}`）；`RedisPushStateStore` v2 字段格式兼容旧 `createdAt|0`/`createdAt|1` 记录；5 家厂商 payload 同时保留旧键名（`conversationID`/`messageID`/`senderID`）与新规范键名（`conversationId`/`seq`/`groupId`/`messageId`/`senderId`/`conversationType`）。
 - R15–R18 兼容边界：
   - `ConversationVersionCursorDoc.updatedAt` 为可选字段，存量无该字段文档读取时兼容回退；`ConversationVersionLogDoc` 新写入使用确定性 `_id = {owner}:{versionId}:{version}` 与唯一索引 `(ownerUserId, versionId, version)`，并新增可选 `idempotencyKey` 部分唯一索引 `(ownerUserId, idempotencyKey)`（仅在 `idempotencyKey` 存在时生效，不影响存量日志）。
@@ -160,16 +168,19 @@
 - `server/common-core/src/main/java/com/cheeseocean/im/common/core/cache/PostCommitCacheInvalidator.java`
 - `server/common-core/src/test/java/com/cheeseocean/im/common/core/cache/PostCommitCacheInvalidatorTest.java`
 - `server/business/src/test/java/com/cheeseocean/im/business/service/conversation/ConversationSyncAndTransactionTest.java`
+- `server/common-api/src/main/java/com/cheeseocean/im/common/api/dto/message/SeqRangePage.java`
+- `server/postbox/src/test/java/com/cheeseocean/im/postbox/service/HistoryQueryGapRepairTest.java`
+- `server/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressDurabilityAndUnreadTest.java`
 
 ## 7. 提交前远端整合记录
 
 push前发现远端新增 `78555eb`、`644549b`，保留并合并，未覆盖远端提交。
-R07/R08/R12/R14/R15/R25已有部分实现合入；表中的待处理代表尚需按完整标准复核/迁移，而非没有实现。
+R07/R08/R11/R12/R14/R15 已按完整标准完成代码验收；表中仍标记待处理的任务按原验收条件继续推进。
 
 - 保留sender维度mapping ID、真实收件数unreadDelta、原子版本cursor/保留窗口检查、同设备全部session扫描、Mongo block窗口下推、有界连接清理池与出站writable守卫。
 - 配置写的两份授权逻辑合并为统一领域规则及写前全量预检，保留仅更新已有视图与稳定403/1201；保留sync独立读前校验，并对齐规范s:与g:/ng:。
-- R06回归适配int unreadDelta；双消息部分发布/重放仍传接收者2、发送者0。新增sync的g:/ng:当前成员与退出成员回归。
+- R06回归适配seq感知 `advanceUserMaxSeq`；双消息部分发布/重放按实际收件seq列表传入。新增sync的g:/ng:当前成员与退出成员回归。
 - KafkaTemplate保留非事务兼容开关；QueueAdapter仍显式事务并强制read_committed。
-- 未读read ACK/冷恢复仍以seq差重算；mapping存量迁移、稀疏分页continuation、版本晚提交、设备并发撤销及清理池过载仍按原任务标准继续验收。
+- R25清理池过载与R20–R23客户端恢复按原任务标准继续验收。
 
-整合后已通过Java全模块编译与以下模块测试：business、postbox、api-server、postoffice、postmaster、authcenter、infra-queue、infra-state、storage-business、storage-history。新增sync兼容回归另跑business测试。
+整合后已通过Java全模块编译与全量16模块测试（`./gradlew check --no-daemon`）。
