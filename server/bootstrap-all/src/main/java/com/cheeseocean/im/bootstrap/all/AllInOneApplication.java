@@ -55,7 +55,7 @@ import java.util.Map;
 @EnableScheduling
 public class AllInOneApplication {
 
-    public static void main(String[] args) {
+    static void main(String[] args) {
         SpringApplication application = new SpringApplication(AllInOneApplication.class);
         application.setDefaultProperties(Map.of(
                 "spring.config.name", "application-all",
