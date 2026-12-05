@@ -1,6 +1,6 @@
 # CheeseIM 服务端架构评估与演进路线
 
-> 评估对象：`server/` 全模块（Java 17 + Spring Boot 3 + Dubbo 3 + Gradle + MongoDB + Redis + Kafka）
+> 评估对象：`server/` 全模块（Java 25 + Spring Boot 4.2 + Dubbo 3 + Gradle 9 + MongoDB + Redis + Kafka + Consul）
 > 事实基准：2026-12 源码全量审查与清理后的当前实现；**不含真实百万连接集群压测证据**。
 > 维护原则：与代码冲突时以代码为准；各模块具体契约以对应 `server/*/ARCH.md` 为准，缺陷修复追踪以 `docs/review-remediation-plan-2026-09-30.md` 为准，百万级重设计方案与验收标准见 [MILLION_SCALE_REDESIGN.md](MILLION_SCALE_REDESIGN.md)。
 
@@ -15,7 +15,7 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 **剩余真实分布式环境实测项**：
 
 1. **多机集群压测与故障注入**：真实 3 主 3 从 Redis Cluster、MongoDB 分片集（执行 `enable-im-sharding.js`）、10 节点 Linux Epoll 网关 1M 连接长压与 Chaos 演练。
-2. **既有语义债务收敛**：`docs/review-remediation-plan-2026-09-30.md` 中剩余 R07–R18/R20–R25 一致性与客户端富媒体能力。
+2. **既有语义债务收敛**：`docs/review-remediation-plan-2026-09-30.md` 中剩余 R07–R12 / R15–R18 / R20–R25 一致性与客户端富媒体能力。
 
 ---
 
@@ -29,13 +29,13 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 | 块状消息历史 | 100 条/块 `message_block` + `message_id_mapping` 双 unordered bulk upsert | `storage-history/.../MongoMessageHistoryRepository` |
 | 群扩散分层 | `NORMAL_GROUP` 经 `GROUP_FANOUT` 按 `group_member_epoch` keyset 分页写扩散；`SUPER_GROUP` 读扩散 | `postmaster/.../IngressEventListener`、`GroupFanoutEventListener` |
 | 统一二进制协议 | TCP/WS 共享 `message_protocol.proto` typed envelope；网关覆盖权威字段并校验内容长度 | `postoffice/.../ChatMessageHandler`、`TcpEnvelopeCodecSupport` |
-| 鉴权与会话安全 | 可信 assertion + jti 一次性消费、refresh family 轮换复用检测、WS ticket Lua 原子消费、`tokenVersion`/ban 落 Mongo | `authcenter`、`infra-state` |
+| 鉴权与会话安全 | 可信 assertion + jti 一次性消费、refresh family 轮换复用检测、WS ticket Lua 原子消费、`UserSecurityStateStore` 单调安全缓存、同设备代际撤销边界、`tokenVersion`/ban 落 Mongo | `authcenter`、`infra-state` |
 | 出站背压与边界门禁 | `OutboundBackpressureHandler` + watermark；Gradle 4 项架构边界门禁隔离 storage/queue/state adapter | `postoffice`、`server/build.gradle` |
-| 离线推送与运维基线 | 5 厂商真实 SDK 集成（默认关闭）、`ops-cli` DLT 受控单条 redrive、OCI/Helm/k6/chaos 基线 | `postman`、`ops-cli`、`distro/`、`server/perf/` |
+| 离线推送与运维基线 | 5 厂商真实 SDK 集成（默认关闭）、单 key Redis Lua 租约重试/模糊结果去重/DLT 闭环、全链路规范 `s:/g:/n:/ng:` 身份与 `seq` 透传、`ops-cli` DLT 受控单条 redrive、OCI/Helm/k6/chaos 基线 | `postman`、`ops-cli`、`distro/`、`server/perf/` |
 
 ### 未完成功能与正确性缺口（详见 `docs/review-remediation-plan-2026-09-30.md`）
 
-- **正确性（R07–R18 / R20–R25）**：精确未读计数与冷恢复、历史 mapping 存量迁移、稀疏区间 gap repair continuation、安全状态缓存单调版本、同设备全凭证撤销、同步版本日志晚提交可见性、统一 Mongo 事务开关、afterCommit 缓存失效补偿、已读 outbox 重试补齐、离线推送 vendor attempt 租约重试与 canonical payload、SDK 事件溢出/连接代际/同步覆盖区间/控制快照恢复。
+- **正确性（R07–R08 / R11–R12 / R15–R18 / R20–R23 / R25）**：精确未读计数与冷恢复、历史 mapping 存量迁移、稀疏区间 gap repair continuation、同步版本日志晚提交可见性、统一 Mongo 事务开关、afterCommit 缓存失效补偿、已读 outbox 重试补齐、SDK 事件溢出/连接代际/同步覆盖区间/控制快照恢复。
 - **产品能力二期边界**：群管理员撤回（不限 2 分钟窗口）、已读隐私开关、群消息 read count、消息编辑、富媒体上传凭证与 `UserFacade.updateUserSettings` 真实写入。
 - **真实环境验收**：真实 Kafka/Redis Cluster/Mongo sharded cluster 故障演练、多节点 k6 长压与灾备恢复演练（当前均停留在单元测试与本地 E2E）。
 
