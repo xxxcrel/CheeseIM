@@ -1,6 +1,6 @@
 # TCP / WebSocket Protocol
 
-CheeseIM 的 TCP 与 WebSocket 长连接协议统一使用 Protobuf envelope。协议事实以 `server/common-api/src/main/proto/message_protocol.proto` 为准；本文只描述当前实现的交互约束。
+CheeseIM 的 TCP 与 WebSocket 长连接协议统一使用 Protobuf envelope。协议事实以 `server/common/common-api/src/main/proto/message_protocol.proto` 为准；本文只描述当前实现的交互约束。
 
 ## 连接入口
 

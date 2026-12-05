@@ -13,23 +13,29 @@
 
 ```
 server/
-├── api-server        HTTP 出入口（REST + Facade 编排）
-├── authcenter        鉴权：JWT/refresh/ticket/session/踢下线
-├── business          用户/好友/黑名单/群/会话/**同步点业务域（CacheStore）
-├── common-api        跨模块契约：领域模型 + Protobuf + 事件 + 枚举
-├── common-core        共享 port/model + CacheStore + 序列状态机 + 推送发送（不依赖 Mongo/Kafka/Redis adapter）
-├── infra-queue        队列运行时：Kafka/Chronicle adapter + listener 装配 + DLT 实现
-├── infra-state        状态运行时：Redis/RocksDB adapter + Cache/State/seq 装配
-├── storage-history    消息历史 Mongo adapter：Document + bulk/query + port 转换
-├── storage-business   用户/群/会话等业务 Mongo adapter + Document + transaction
-├── config            application-*.yml 配置集合
-├── bootstrap-all      all-in-one 单 JVM 联调入口（推荐）
-├── ops-cli            DLT 等独立运维命令，不开放业务端口
-├── postoffice        TCP/WS 网关 + 在线路由 + 心跳 + 踢下线
-├── postbox           MessageSender 入口 + ingress event 发布 + 历史查询
-├── postmaster        编排核心：seq 分配 + 历史块持久化 + delivery event 发出
-└── postman           投递执行 + 离线推送（APNs/FCM/Huawei/Xiaomi/JPush）
+├── common/
+│   ├── common-api        跨模块契约：领域模型 + Protobuf + 事件 + 枚举
+│   └── common-core       共享 port/model + CacheStore + 序列状态机 + 推送发送（不依赖 Mongo/Kafka/Redis adapter）
+├── infra/
+│   ├── infra-queue       队列运行时：Kafka/Chronicle adapter + listener 装配 + DLT 实现
+│   ├── infra-state       状态运行时：Redis/RocksDB adapter + Cache/State/seq 装配
+│   ├── storage-history   消息历史 Mongo adapter：Document + bulk/query + port 转换
+│   ├── storage-business  用户/群/会话等业务 Mongo adapter + Document + transaction
+│   └── config            application-*.yml 配置集合
+├── services/
+│   ├── api-server        HTTP 出入口（REST + Facade 编排）
+│   ├── authcenter        鉴权：JWT/refresh/ticket/session/踢下线
+│   ├── business          用户/好友/黑名单/群/会话/**同步点业务域（CacheStore）
+│   ├── postoffice        TCP/WS 网关 + 在线路由 + 心跳 + 踢下线
+│   ├── postbox           MessageSender 入口 + ingress event 发布 + 历史查询
+│   ├── postmaster        编排核心：seq 分配 + 历史块持久化 + delivery event 发出
+│   └── postman           投递执行 + 离线推送（APNs/FCM/Huawei/Xiaomi/JPush）
+└── runtime/
+    ├── bootstrap-all     all-in-one 单 JVM 联调入口（推荐）
+    └── ops-cli           DLT 等独立运维命令，不开放业务端口
 ```
+
+Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`），在 `server/settings.gradle` 中通过 `projectDir` 映射到上述 4 层目录。
 
 ### 1.1 模块职责事实（与早期 rules 偏差点已修正）
 
@@ -130,7 +136,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 - `<dubbo:reference>` 必须显式 `@DubboReference(check=false)`；timeout 默认 5000ms 由全局 consumer 配置统一提供。幂等查询可沿用全局 `retries=2`，写调用必须显式 `retries=0` 或提供幂等 key。Dubbo 3.2 的引用代理是框架注入例外，统一使用 private `@DubboReference` 字段；不要伪装成不生效的构造器参数。
 - **幂等接口可重试，写接口必须 `retries=0`** 或显式幂等 key。
 - common-api 是 Dubbo 契约唯一锚点；新增 Dubbo 接口需先评估对调用方的兼容影响。
-- all-in-one 走 injvm，不开放固定 Dubbo 端口；分模块部署端口见 `server/config/application-*.yml`。
+- all-in-one 走 injvm，不开放固定 Dubbo 端口；分模块部署端口见 `server/infra/config/src/main/resources/application-*.yml`。
 
 ## 6. MongoDB 持久层规范
 
@@ -213,7 +219,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 
 ## 10. Protobuf 协议
 
-- 协议源在 `server/common-api/src/main/proto/message_protocol.proto`。
+- 协议源在 `server/common/common-api/src/main/proto/message_protocol.proto`。
 - 改完必须 `./gradlew :common-api:generateProto` 重生成；不要手改 `protocol/` 目录下生成代码。
 - 新字段用类型化 nested message，不要用 `int32` 套复杂结构。
 - `CHAT_READ/CHAT_REVOKE/FORCE_LOGOUT` 均已有 typed payload；`CHAT_READ` 与 `CHAT_REVOKE` 均已收敛到核心服务，撤回历史必须 merge mutation overlay，禁止物理删除原消息块。已读/撤回通知已接通 control-event outbox、postman 补偿与客户端游标补齐；强制下线使用定向节点命令，不能混同为同一 outbox 链路。
@@ -234,7 +240,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 - 可变数据载体（`*Doc`、`common-api` DTO/Event/Auth/Group、`api-server` Request/Response、`*Properties` 及内部可变 POJO）统一使用 Lombok `@Data`（保留定制构造器、校验/归一化 setter 与脱敏 `toString`）；纯内部不可变值对象统一使用 `record`，多行组件列表按 `base + 8` 续行，空体使用换行 `{\n}`。
 - `Optional<T>` 不作字段、不作入参，只作返回值。
 - 公共方法参数校验优先 `jakarta.validation`，业务层补防御式。
-- 业务与服务模块日志统一使用 `CommonLoggers.<MODULE>`（由 `config/src/main/resources/logback-spring.xml` 按模块文件分流），禁止在 `src/main/java` 使用 `@Slf4j`；参数化日志，禁字符串拼接，不打印 token/password/手机号等敏感信息。
+- 业务与服务模块日志统一使用 `CommonLoggers.<MODULE>`（由 `infra/config/src/main/resources/logback-spring.xml` 按模块文件分流），禁止在 `src/main/java` 使用 `@Slf4j`；参数化日志，禁字符串拼接，不打印 token/password/手机号等敏感信息。
 - `server/build.gradle` 的 `verifyCodeConventions` 在 `compileJava` 与 `check` 阶段自动校验上述硬约束。
 
 ## 13. 验证命令速查

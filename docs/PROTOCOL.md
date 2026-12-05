@@ -1,6 +1,6 @@
 # CheeseIM 协议总览
 
-> 状态：权威。协议字段的唯一事实源是 `server/common-api/src/main/proto/message_protocol.proto`。
+> 状态：权威。协议字段的唯一事实源是 `server/common/common-api/src/main/proto/message_protocol.proto`。
 
 ## 传输边界
 

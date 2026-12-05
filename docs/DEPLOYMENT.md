@@ -1,6 +1,6 @@
 # CheeseIM 部署运行模式
 
-> 状态：**权威**。本文件定义服务端的启动模式、配置叠加方式和外部依赖；与代码冲突时以 `server/config/src/main/resources` 为准。
+> 状态：**权威**。本文件定义服务端的启动模式、配置叠加方式和外部依赖；与代码冲突时以 `server/infra/config/src/main/resources` 为准。
 
 ## 1. 运行模式
 

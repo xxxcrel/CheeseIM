@@ -10,7 +10,7 @@ Java 25 分布式消息服务端 · Go Client SDK · CheeseBox TUI
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
 [![Dubbo](https://img.shields.io/badge/Apache%20Dubbo-3.3.7-1890FF?style=flat-square)](server/build.gradle)
 [![Go SDK](https://img.shields.io/badge/Go%20SDK-1.24-00ADD8?style=flat-square)](sdks/go/go.mod)
-[![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common-api/src/main/proto/message_protocol.proto)
+[![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
 [English](README.en.md) · [架构与不变量](#架构与不变量) · [高并发设计](#高并发热路径设计) · [快速开始](#快速开始) · [核心能力](#核心能力) · [模块与仓库](#模块与仓库) · [文档地图](#开发与文档)
@@ -37,11 +37,11 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
 
 | 维度 | 设计约束 | 实现位置 |
 | --- | --- | --- |
-| **唯一协议源** | TCP 与 WebSocket 共用 `message_protocol.proto` 二进制帧，无 JSON 命令体分支；网关强制覆写 `sender/source/platform` 并校验内容字节上限。 | [`message_protocol.proto`](server/common-api/src/main/proto/message_protocol.proto) · [`ChatMessageHandler`](server/postoffice/src/main/java/com/cheeseocean/im/postoffice/handler/ChatMessageHandler.java) |
-| **单调序号与幂等** | 会话 `seq` 唯一走分段号段分配器（Redis Lua + Mongo `$inc`）；`readSeq` / `deliveredSeq` 仅按 `_id` + Mongo `$max` 无序 `BulkOperations` 推进，消除乱序回退与 E11000。 | [`ConversationSeqAllocator`](server/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) · [`UserConversationSyncPointRepositoryImpl`](server/storage-business/src/main/java/com/cheeseocean/im/common/core/business/mongo/impl/UserConversationSyncPointRepositoryImpl.java) |
-| **热路径并发隔离** | Linux 自动启用 Netty Epoll + `SO_REUSEPORT`（macOS KQueue / 其余 NIO）并共享 EventLoop；租约有效内心跳直返 EventLoop；断连远端 Redis 清理移出分片锁；`KICKOFF` 走控制优先队列避免队头阻塞。 | [`NettyTransportSupport`](server/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/NettyTransportSupport.java) · [`NodeDeliveryPoller`](server/postoffice/src/main/java/com/cheeseocean/im/postoffice/delivery/NodeDeliveryPoller.java) |
-| **Redis Cluster 与有界内存** | 跨 slot 批操作统一经 Lettuce 异步批执行 + `EVALSHA`（`NOSCRIPT` 分片回退）；`delivery:pending` 终态立即 `HDEL event` 并缩至 10min TTL；`uc:*` 热状态默认 7 天 TTL、冷读回源 Mongo。 | [`RedisClusterSafeBatchExecutor`](server/infra-state/src/main/java/com/cheeseocean/im/infra/state/redis/RedisClusterSafeBatchExecutor.java) · [`RedisNodeDeliveryPendingStore`](server/postman/src/main/java/com/cheeseocean/im/postman/state/RedisNodeDeliveryPendingStore.java) |
-| **零正授权缓存** | 会话访问权限按规范 ID（`s:/n:`）与实时群成员事实（多群单次 `findInGroups` 批查）判定，仓储异常严格 fail-closed，退出群立即生效。 | [`ConversationPermissionServiceImpl`](server/business/src/main/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImpl.java) |
+| **唯一协议源** | TCP 与 WebSocket 共用 `message_protocol.proto` 二进制帧，无 JSON 命令体分支；网关强制覆写 `sender/source/platform` 并校验内容字节上限。 | [`message_protocol.proto`](server/common/common-api/src/main/proto/message_protocol.proto) · [`ChatMessageHandler`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/handler/ChatMessageHandler.java) |
+| **单调序号与幂等** | 会话 `seq` 唯一走分段号段分配器（Redis Lua + Mongo `$inc`）；`readSeq` / `deliveredSeq` 仅按 `_id` + Mongo `$max` 无序 `BulkOperations` 推进，消除乱序回退与 E11000。 | [`ConversationSeqAllocator`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) · [`UserConversationSyncPointRepositoryImpl`](server/infra/storage-business/src/main/java/com/cheeseocean/im/common/core/business/mongo/impl/UserConversationSyncPointRepositoryImpl.java) |
+| **热路径并发隔离** | Linux 自动启用 Netty Epoll + `SO_REUSEPORT`（macOS KQueue / 其余 NIO）并共享 EventLoop；租约有效内心跳直返 EventLoop；断连远端 Redis 清理移出分片锁；`KICKOFF` 走控制优先队列避免队头阻塞。 | [`NettyTransportSupport`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/NettyTransportSupport.java) · [`NodeDeliveryPoller`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/delivery/NodeDeliveryPoller.java) |
+| **Redis Cluster 与有界内存** | 跨 slot 批操作统一经 Lettuce 异步批执行 + `EVALSHA`（`NOSCRIPT` 分片回退）；`delivery:pending` 终态立即 `HDEL event` 并缩至 10min TTL；`uc:*` 热状态默认 7 天 TTL、冷读回源 Mongo。 | [`RedisClusterSafeBatchExecutor`](server/infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/redis/RedisClusterSafeBatchExecutor.java) · [`RedisNodeDeliveryPendingStore`](server/services/postman/src/main/java/com/cheeseocean/im/postman/state/RedisNodeDeliveryPendingStore.java) |
+| **零正授权缓存** | 会话访问权限按规范 ID（`s:/n:`）与实时群成员事实（多群单次 `findInGroups` 批查）判定，仓储异常严格 fail-closed，退出群立即生效。 | [`ConversationPermissionServiceImpl`](server/services/business/src/main/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImpl.java) |
 | **构建期边界门禁** | `./gradlew check` 强制执行 4 项架构边界校验（History / Queue / BusinessStorage / State）与代码规范校验，禁止业务模块越过 port 直连驱动。 | [`server/build.gradle`](server/build.gradle) |
 
 ### 服务总览
@@ -101,7 +101,7 @@ sequenceDiagram
     end
 ```
 
-`HISTORY` 消费归属 `postmaster`，发送 ACK、历史落块与在线投递三条路径异步解耦。Kafka 与 Chronicle 队列语义见 [infra-queue/ARCH.md](server/infra-queue/ARCH.md)。
+`HISTORY` 消费归属 `postmaster`，发送 ACK、历史落块与在线投递三条路径异步解耦。Kafka 与 Chronicle 队列语义见 [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md)。
 
 </details>
 
@@ -208,7 +208,11 @@ curl -sS -X POST http://127.0.0.1:18079/api/im/ws-ticket \
 
 ```text
 CheeseIM/
-├── server/          Java 25 · Spring Boot 4 · Dubbo 3 · Gradle（16 个子模块）
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3 · Gradle（16 个子模块，按 4 层归类）
+│   ├── common/      common-api · common-core
+│   ├── infra/       infra-queue · infra-state · storage-history · storage-business · config
+│   ├── services/    api-server · authcenter · business · postoffice · postbox · postmaster · postman
+│   └── runtime/     bootstrap-all · ops-cli
 ├── sdks/go/         通用 Go Client SDK（独立构建，零 Java 依赖）
 ├── apps/CheeseBox/  基于 Go SDK 的终端聊天客户端与本地 assertion 工具
 ├── distro/          Docker Compose · Helm Chart · Mongo 迁移 · E2E 脚本
@@ -219,28 +223,28 @@ CheeseIM/
 
 | 服务 | 职责 | 架构快照 |
 | --- | --- | --- |
-| `api-server` | HTTP Controller / Facade / 鉴权 Principal 与边缘限流幂等 | [`ARCH.md`](server/api-server/ARCH.md) |
-| `authcenter` | assertion 登录、JWT / refresh family、session 状态与 WS ticket | [`ARCH.md`](server/authcenter/ARCH.md) |
-| `business` | 用户、好友、黑名单、群、会话、实时访问权限、同步点与控制事件 outbox | [`ARCH.md`](server/business/ARCH.md) |
-| `postoffice` | Netty TCP/WS 网关、连接生命周期、在线路由、登录租约与本节点投递 | [`ARCH.md`](server/postoffice/ARCH.md) |
-| `postbox` | 消息发送接入、发送 inbox 幂等、`INGRESS` 发布与历史查询 | [`ARCH.md`](server/postbox/ARCH.md) |
-| `postmaster` | `INGRESS` 整批编排、唯一 seq 分配、`HISTORY` 落块与普通群 fanout | [`ARCH.md`](server/postmaster/ARCH.md) |
-| `postman` | 直读 Redis 路由分发、投递终态聚合、控制事件补偿与五厂商离线推送 | [`ARCH.md`](server/postman/ARCH.md) |
+| `api-server` | HTTP Controller / Facade / 鉴权 Principal 与边缘限流幂等 | [`ARCH.md`](server/services/api-server/ARCH.md) |
+| `authcenter` | assertion 登录、JWT / refresh family、session 状态与 WS ticket | [`ARCH.md`](server/services/authcenter/ARCH.md) |
+| `business` | 用户、好友、黑名单、群、会话、实时访问权限、同步点与控制事件 outbox | [`ARCH.md`](server/services/business/ARCH.md) |
+| `postoffice` | Netty TCP/WS 网关、连接生命周期、在线路由、登录租约与本节点投递 | [`ARCH.md`](server/services/postoffice/ARCH.md) |
+| `postbox` | 消息发送接入、发送 inbox 幂等、`INGRESS` 发布与历史查询 | [`ARCH.md`](server/services/postbox/ARCH.md) |
+| `postmaster` | `INGRESS` 整批编排、唯一 seq 分配、`HISTORY` 落块与普通群 fanout | [`ARCH.md`](server/services/postmaster/ARCH.md) |
+| `postman` | 直读 Redis 路由分发、投递终态聚合、控制事件补偿与五厂商离线推送 | [`ARCH.md`](server/services/postman/ARCH.md) |
 
 <details>
 <summary><strong>展开：其余 9 个共享库、基础设施 adapter 与运行入口</strong></summary>
 
 | 模块 | 角色 |
 | --- | --- |
-| `common-api` | 跨进程 RPC / 领域模型 / 事件 / 枚举与唯一 Protobuf 契约源 |
-| `common-core` | Repository / Queue / Cache / State port、通用状态机与 `ConversationSeqAllocator` |
-| `infra-queue` | Kafka / Chronicle Queue 运行时 adapter、分区契约校验与 DLT 处理 |
-| `infra-state` | Redis / RocksDB 状态 adapter、`RedisClusterSafeBatchExecutor` 与节点队列 Lua |
-| `storage-history` | 消息历史块（`message_block`）与 ID 映射（`message_id_mapping`）Mongo 实现 |
-| `storage-business` | 用户、好友、群、会话、同步位点与控制事件 Mongo 实现 |
-| `config` | 各模块与 profile（`all-in-one` / `cluster` / `redis-cluster`）YAML 配置 |
-| `bootstrap-all` | 单 JVM 本地开发入口（Chronicle + Dubbo injvm；仍需 Mongo / Redis） |
-| `ops-cli` | 独立 DLT 查询与受控单条 redrive 运维命令行工具 |
+| `common/common-api` | 跨进程 RPC / 领域模型 / 事件 / 枚举与唯一 Protobuf 契约源 |
+| `common/common-core` | Repository / Queue / Cache / State port、通用状态机与 `ConversationSeqAllocator` |
+| `infra/infra-queue` | Kafka / Chronicle Queue 运行时 adapter、分区契约校验与 DLT 处理 |
+| `infra/infra-state` | Redis / RocksDB 状态 adapter、`RedisClusterSafeBatchExecutor` 与节点队列 Lua |
+| `infra/storage-history` | 消息历史块（`message_block`）与 ID 映射（`message_id_mapping`）Mongo 实现 |
+| `infra/storage-business` | 用户、好友、群、会话、同步位点与控制事件 Mongo 实现 |
+| `infra/config` | 各模块与 profile（`all-in-one` / `cluster` / `redis-cluster`）YAML 配置 |
+| `runtime/bootstrap-all` | 单 JVM 本地开发入口（Chronicle + Dubbo injvm；仍需 Mongo / Redis） |
+| `runtime/ops-cli` | 独立 DLT 查询与受控单条 redrive 运维命令行工具 |
 
 </details>
 
@@ -276,7 +280,7 @@ cd apps/CheeseBox && go test ./... && go build ./...
 | 全仓文档总索引与状态 | [docs/INDEX.md](docs/INDEX.md) |
 | 架构评估与百万级重设计方案 | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) |
 | 缺陷审查与修复验收账本 | [review-remediation-plan-2026-09-30.md](docs/review-remediation-plan-2026-09-30.md) |
-| 协议与 TCP/WS 帧规范 | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/postoffice/docs/TCP_PROTOCOL.md) |
+| 协议与 TCP/WS 帧规范 | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
 | 客户端联调与 E2E 手册 | [docs/client-runbook.md](docs/client-runbook.md) |
 | 部署、运行模式与 Helm Chart | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) · [Helm README](distro/helm/cheeseim/README.md) |
 | 可观测性、DLT、灾备与压测 | [observability.md](docs/observability.md) · [dlt-runbook.md](docs/dlt-runbook.md) · [disaster-recovery.md](docs/disaster-recovery.md) · [perf README](server/perf/README.md) |

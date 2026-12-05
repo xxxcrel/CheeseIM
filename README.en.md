@@ -10,7 +10,7 @@ Java 25 Distributed Messaging Server · Go Client SDK · CheeseBox TUI
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
 [![Dubbo](https://img.shields.io/badge/Apache%20Dubbo-3.3.7-1890FF?style=flat-square)](server/build.gradle)
 [![Go SDK](https://img.shields.io/badge/Go%20SDK-1.24-00ADD8?style=flat-square)](sdks/go/go.mod)
-[![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common-api/src/main/proto/message_protocol.proto)
+[![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
 [简体中文](README.md) · [Architecture & Invariants](#architecture--invariants) · [High-Concurrency Design](#high-concurrency-hot-path-design) · [Quick Start](#quick-start) · [Capabilities](#capabilities) · [Modules](#modules--repository-layout) · [Docs](#development--documentation)
@@ -37,11 +37,11 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
 
 | Area | Design Constraint | Implementation |
 | --- | --- | --- |
-| **Single Wire Contract** | TCP and WebSocket share typed `message_protocol.proto` binary frames with zero JSON command fallbacks; the gateway overwrites authoritative `sender/source/platform` fields and enforces payload byte limits. | [`message_protocol.proto`](server/common-api/src/main/proto/message_protocol.proto) · [`ChatMessageHandler`](server/postoffice/src/main/java/com/cheeseocean/im/postoffice/handler/ChatMessageHandler.java) |
-| **Monotonic Ordering & Idempotency** | Conversation `seq` is allocated exclusively through range-buffered `ConversationSeqAllocator` (Redis Lua + Mongo `$inc`); `readSeq` and `deliveredSeq` advance via `_id`-only unordered Mongo `$max` bulk writes, preventing regressions and E11000 retry loops. | [`ConversationSeqAllocator`](server/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) · [`UserConversationSyncPointRepositoryImpl`](server/storage-business/src/main/java/com/cheeseocean/im/common/core/business/mongo/impl/UserConversationSyncPointRepositoryImpl.java) |
-| **Hot-Path Isolation** | Native Netty Epoll + `SO_REUSEPORT` on Linux (KQueue on macOS, NIO fallback) with shared EventLoops; in-lease heartbeats reply directly on the EventLoop; disconnect remote Redis cleanup runs outside shard locks; `KICKOFF` uses a dedicated control priority queue. | [`NettyTransportSupport`](server/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/NettyTransportSupport.java) · [`NodeDeliveryPoller`](server/postoffice/src/main/java/com/cheeseocean/im/postoffice/delivery/NodeDeliveryPoller.java) |
-| **Redis Cluster Safety & Bounded Memory** | Cross-slot batches execute via Lettuce async fanout + `EVALSHA` (per-shard `NOSCRIPT` fallback); terminal `delivery:pending` entries immediately `HDEL event` with a 10-minute TTL; `uc:*` hot cursors carry a configurable 7-day TTL backed by MongoDB. | [`RedisClusterSafeBatchExecutor`](server/infra-state/src/main/java/com/cheeseocean/im/infra/state/redis/RedisClusterSafeBatchExecutor.java) · [`RedisNodeDeliveryPendingStore`](server/postman/src/main/java/com/cheeseocean/im/postman/state/RedisNodeDeliveryPendingStore.java) |
-| **Fail-Closed Authorization** | Conversation access is validated from canonical IDs (`s:/n:`) and real-time group membership (`findInGroups` batch query for multi-group lists) with zero positive authorization caching. | [`ConversationPermissionServiceImpl`](server/business/src/main/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImpl.java) |
+| **Single Wire Contract** | TCP and WebSocket share typed `message_protocol.proto` binary frames with zero JSON command fallbacks; the gateway overwrites authoritative `sender/source/platform` fields and enforces payload byte limits. | [`message_protocol.proto`](server/common/common-api/src/main/proto/message_protocol.proto) · [`ChatMessageHandler`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/handler/ChatMessageHandler.java) |
+| **Monotonic Ordering & Idempotency** | Conversation `seq` is allocated exclusively through range-buffered `ConversationSeqAllocator` (Redis Lua + Mongo `$inc`); `readSeq` and `deliveredSeq` advance via `_id`-only unordered Mongo `$max` bulk writes, preventing regressions and E11000 retry loops. | [`ConversationSeqAllocator`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) · [`UserConversationSyncPointRepositoryImpl`](server/infra/storage-business/src/main/java/com/cheeseocean/im/common/core/business/mongo/impl/UserConversationSyncPointRepositoryImpl.java) |
+| **Hot-Path Isolation** | Native Netty Epoll + `SO_REUSEPORT` on Linux (KQueue on macOS, NIO fallback) with shared EventLoops; in-lease heartbeats reply directly on the EventLoop; disconnect remote Redis cleanup runs outside shard locks; `KICKOFF` uses a dedicated control priority queue. | [`NettyTransportSupport`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/NettyTransportSupport.java) · [`NodeDeliveryPoller`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/delivery/NodeDeliveryPoller.java) |
+| **Redis Cluster Safety & Bounded Memory** | Cross-slot batches execute via Lettuce async fanout + `EVALSHA` (per-shard `NOSCRIPT` fallback); terminal `delivery:pending` entries immediately `HDEL event` with a 10-minute TTL; `uc:*` hot cursors carry a configurable 7-day TTL backed by MongoDB. | [`RedisClusterSafeBatchExecutor`](server/infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/redis/RedisClusterSafeBatchExecutor.java) · [`RedisNodeDeliveryPendingStore`](server/services/postman/src/main/java/com/cheeseocean/im/postman/state/RedisNodeDeliveryPendingStore.java) |
+| **Fail-Closed Authorization** | Conversation access is validated from canonical IDs (`s:/n:`) and real-time group membership (`findInGroups` batch query for multi-group lists) with zero positive authorization caching. | [`ConversationPermissionServiceImpl`](server/services/business/src/main/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImpl.java) |
 | **Build-Time Boundary Gates** | `./gradlew check` enforces 4 architecture boundary gates (History / Queue / BusinessStorage / State) plus code convention checks, blocking direct storage/driver imports from feature modules. | [`server/build.gradle`](server/build.gradle) |
 
 ### Service Overview
@@ -101,7 +101,7 @@ sequenceDiagram
     end
 ```
 
-The `HISTORY` consumer resides in `postmaster`; broker ACK, block persistence, and online delivery execute asynchronously. Queue semantics are documented in [infra-queue/ARCH.md](server/infra-queue/ARCH.md).
+The `HISTORY` consumer resides in `postmaster`; broker ACK, block persistence, and online delivery execute asynchronously. Queue semantics are documented in [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md).
 
 </details>
 
@@ -208,7 +208,11 @@ See [docs/client-runbook.md](docs/client-runbook.md) for replica-set setup and t
 
 ```text
 CheeseIM/
-├── server/          Java 25 · Spring Boot 4 · Dubbo 3 · Gradle (16 submodules)
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3 · Gradle (16 submodules in 4 layers)
+│   ├── common/      common-api · common-core
+│   ├── infra/       infra-queue · infra-state · storage-history · storage-business · config
+│   ├── services/    api-server · authcenter · business · postoffice · postbox · postmaster · postman
+│   └── runtime/     bootstrap-all · ops-cli
 ├── sdks/go/         General-purpose Go Client SDK (zero Java dependencies)
 ├── apps/CheeseBox/  Terminal IM client built on the Go SDK + local assertion tool
 ├── distro/          Docker Compose · Helm Chart · Mongo migrations · E2E scripts
@@ -219,28 +223,28 @@ CheeseIM/
 
 | Service | Responsibility | Architecture Snapshot |
 | --- | --- | --- |
-| `api-server` | HTTP controllers, facades, auth principal resolution, rate limiting & idempotency | [`ARCH.md`](server/api-server/ARCH.md) |
-| `authcenter` | Assertion login, JWT / refresh token families, session state, and WS tickets | [`ARCH.md`](server/authcenter/ARCH.md) |
-| `business` | Users, friends, blacklists, groups, conversations, real-time permissions, sync cursors, control outbox | [`ARCH.md`](server/business/ARCH.md) |
-| `postoffice` | Netty TCP/WS gateway, connection lifecycle, online routes, login leases, node delivery consumer | [`ARCH.md`](server/postoffice/ARCH.md) |
-| `postbox` | Message send ingress, send inbox idempotency, `INGRESS` publishing, history queries | [`ARCH.md`](server/postbox/ARCH.md) |
-| `postmaster` | Full-batch `INGRESS` orchestration, monotonic `seq`, `HISTORY` block writer, normal-group fanout | [`ARCH.md`](server/postmaster/ARCH.md) |
-| `postman` | Direct Redis route lookup, delivery outcome aggregation, control compensation, 5-vendor offline push | [`ARCH.md`](server/postman/ARCH.md) |
+| `api-server` | HTTP controllers, facades, auth principal resolution, rate limiting & idempotency | [`ARCH.md`](server/services/api-server/ARCH.md) |
+| `authcenter` | Assertion login, JWT / refresh token families, session state, and WS tickets | [`ARCH.md`](server/services/authcenter/ARCH.md) |
+| `business` | Users, friends, blacklists, groups, conversations, real-time permissions, sync cursors, control outbox | [`ARCH.md`](server/services/business/ARCH.md) |
+| `postoffice` | Netty TCP/WS gateway, connection lifecycle, online routes, login leases, node delivery consumer | [`ARCH.md`](server/services/postoffice/ARCH.md) |
+| `postbox` | Message send ingress, send inbox idempotency, `INGRESS` publishing, history queries | [`ARCH.md`](server/services/postbox/ARCH.md) |
+| `postmaster` | Full-batch `INGRESS` orchestration, monotonic `seq`, `HISTORY` block writer, normal-group fanout | [`ARCH.md`](server/services/postmaster/ARCH.md) |
+| `postman` | Direct Redis route lookup, delivery outcome aggregation, control compensation, 5-vendor offline push | [`ARCH.md`](server/services/postman/ARCH.md) |
 
 <details>
 <summary><strong>Expand: 9 Shared Libraries, Infrastructure Adapters & Entrypoints</strong></summary>
 
 | Module | Role |
 | --- | --- |
-| `common-api` | Shared RPC / domain / event / enum contracts and the single Protobuf source |
-| `common-core` | Repository / Queue / Cache / State ports, models, and `ConversationSeqAllocator` |
-| `infra-queue` | Kafka / Chronicle Queue runtime adapters, partition contract validation, DLT handling |
-| `infra-state` | Redis / RocksDB adapters, `RedisClusterSafeBatchExecutor`, and node-queue Lua scripts |
-| `storage-history` | MongoDB block history (`message_block`) and ID mapping (`message_id_mapping`) persistence |
-| `storage-business` | MongoDB persistence for users, friends, groups, conversations, sync points, control events |
-| `config` | Module and profile (`all-in-one` / `cluster` / `redis-cluster`) YAML configuration |
-| `bootstrap-all` | Single-JVM local development runner (Chronicle + Dubbo injvm; requires Mongo & Redis) |
-| `ops-cli` | Standalone CLI for inspecting and selectively redriving DLT records |
+| `common/common-api` | Shared RPC / domain / event / enum contracts and the single Protobuf source |
+| `common/common-core` | Repository / Queue / Cache / State ports, models, and `ConversationSeqAllocator` |
+| `infra/infra-queue` | Kafka / Chronicle Queue runtime adapters, partition contract validation, DLT handling |
+| `infra/infra-state` | Redis / RocksDB adapters, `RedisClusterSafeBatchExecutor`, and node-queue Lua scripts |
+| `infra/storage-history` | MongoDB block history (`message_block`) and ID mapping (`message_id_mapping`) persistence |
+| `infra/storage-business` | MongoDB persistence for users, friends, groups, conversations, sync points, control events |
+| `infra/config` | Module and profile (`all-in-one` / `cluster` / `redis-cluster`) YAML configuration |
+| `runtime/bootstrap-all` | Single-JVM local development runner (Chronicle + Dubbo injvm; requires Mongo & Redis) |
+| `runtime/ops-cli` | Standalone CLI for inspecting and selectively redriving DLT records |
 
 </details>
 
@@ -276,7 +280,7 @@ cd apps/CheeseBox && go test ./... && go build ./...
 | Full documentation map & status | [docs/INDEX.md](docs/INDEX.md) |
 | Architecture assessment & million-scale redesign | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) |
 | Review & remediation ledger | [review-remediation-plan-2026-09-30.md](docs/review-remediation-plan-2026-09-30.md) |
-| Wire protocol & TCP/WS framing | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/postoffice/docs/TCP_PROTOCOL.md) |
+| Wire protocol & TCP/WS framing | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
 | Client debugging & E2E runbook | [docs/client-runbook.md](docs/client-runbook.md) |
 | Deployment modes & Helm chart | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) · [Helm README](distro/helm/cheeseim/README.md) |
 | Observability, DLT, DR & performance | [observability.md](docs/observability.md) · [dlt-runbook.md](docs/dlt-runbook.md) · [disaster-recovery.md](docs/disaster-recovery.md) · [perf README](server/perf/README.md) |

@@ -13,7 +13,7 @@ RUN case "${MODULE}" in \
     esac \
     && chmod +x gradlew \
     && ./gradlew ":${MODULE}:bootJar" --no-daemon \
-    && find "${MODULE}/build/libs" -maxdepth 1 -type f \
+    && find "services/${MODULE}/build/libs" -maxdepth 1 -type f \
         -name '*.jar' ! -name '*-plain.jar' \
         -exec cp '{}' /workspace/app.jar ';' \
     && test -s /workspace/app.jar \
