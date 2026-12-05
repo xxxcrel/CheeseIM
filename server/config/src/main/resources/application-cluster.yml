@@ -1,6 +1,8 @@
 cheeseim:
   runtime:
     mode: cluster
+  mongo:
+    transactions-enabled: ${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:true}
   queue:
     type: ${CHEESEIM_QUEUE_TYPE:kafka}
     kafka:

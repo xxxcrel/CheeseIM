@@ -1,6 +1,8 @@
 cheeseim:
   runtime:
     mode: standalone
+  mongo:
+    transactions-enabled: ${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:false}
   queue:
     consumer:
       # max-attempts 包含首次调用；Kafka 与 Chronicle 使用相同的总次数语义。
