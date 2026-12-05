@@ -98,6 +98,14 @@ public class LocalAccessTokenVerifier {
                     && !tokenVersion.equals(session.getTokenVersion())) {
                 return Outcome.rejected("session invalid");
             }
+            if (session.getDeviceId() != null && !session.getDeviceId().isBlank()) {
+                String deviceGenRaw = redisTemplate.opsForValue()
+                        .get(RedisKeys.deviceRevokeGeneration(userId, session.getDeviceId()));
+                Long currentDeviceGen = extractLong(deviceGenRaw);
+                if (currentDeviceGen != null && session.effectiveDeviceGeneration() < currentDeviceGen) {
+                    return Outcome.rejected("device session revoked");
+                }
+            }
             return Outcome.verified(session);
         } catch (Exception exception) {
             return Outcome.fallback();
