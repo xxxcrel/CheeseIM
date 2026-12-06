@@ -8,6 +8,9 @@ import com.cheeseocean.im.authcenter.identity.VerifiedLoginIdentity;
 import com.cheeseocean.im.authcenter.repository.RefreshTokenRepository;
 import com.cheeseocean.im.authcenter.repository.SessionRepository;
 import com.cheeseocean.im.authcenter.repository.UserSecurityRepository;
+import com.cheeseocean.im.authcenter.support.InMemoryAuthStateStores.InMemoryRefreshTokenStateStore;
+import com.cheeseocean.im.authcenter.support.InMemoryAuthStateStores.InMemorySessionStateStore;
+import com.cheeseocean.im.authcenter.support.InMemoryAuthStateStores.InMemoryUserSecurityStateStore;
 import com.cheeseocean.im.common.api.auth.AuthenticationCommand;
 import com.cheeseocean.im.common.api.auth.AuthenticationResult;
 import com.cheeseocean.im.common.api.connection.KickoffCommandService;
@@ -19,17 +22,10 @@ import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.session.UserSecurityState;
 import com.cheeseocean.im.common.core.business.repository.UserSecurityStateRepository;
-import com.cheeseocean.im.common.core.store.rocksdb.RocksDbSupport;
 import com.cheeseocean.im.common.core.store.session.SessionStateStore;
-import com.cheeseocean.im.common.core.store.session.refresh.rocksdb.RocksDbRefreshTokenStateStore;
-import com.cheeseocean.im.common.core.store.session.rocksdb.RocksDbSessionStateStore;
-import com.cheeseocean.im.common.core.store.session.rocksdb.RocksDbUserSecurityStateStore;
-import com.cheeseocean.im.common.core.util.ObjectMapperFactory;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -210,21 +206,17 @@ class DeviceSessionRevocationConcurrencyTest {
         return command;
     }
 
-    private Fixture createFixture(StoreWrapper wrapper) throws Exception {
-        Path tempDir = Files.createTempDirectory("cheeseim-r14-test");
-        var mapper = ObjectMapperFactory.createDefaultMapper();
-        RocksDbSupport support = new RocksDbSupport(tempDir, mapper);
-
+    private Fixture createFixture(StoreWrapper wrapper) {
         AuthCenterConfig config = new AuthCenterConfig();
         config.getSecurity().setJwtSecret("0123456789abcdef0123456789abcdef");
         config.getSecurity().setTokenExpiration(3_600_000L);
         config.getRefreshToken().setTtlMs(86_400_000L);
 
-        RocksDbSessionStateStore baseSessionStore = new RocksDbSessionStateStore(support);
+        InMemorySessionStateStore baseSessionStore = new InMemorySessionStateStore();
         SessionStateStore sessionStore = wrapper == null ? baseSessionStore : wrapper.wrap(baseSessionStore);
         SessionRepository sessionRepository = new SessionRepository(sessionStore);
         RefreshTokenRepository refreshTokenRepository = new RefreshTokenRepository(
-                new RocksDbRefreshTokenStateStore(tempDir.resolve("refresh"), mapper));
+                new InMemoryRefreshTokenStateStore());
 
         UserSecurityStateRepository mongoSecurity = mock(UserSecurityStateRepository.class);
         UserSecurityState defaultState = new UserSecurityState();
@@ -234,7 +226,7 @@ class DeviceSessionRevocationConcurrencyTest {
         when(mongoSecurity.findByUserId(anyString())).thenReturn(Optional.of(defaultState));
 
         UserSecurityRepository userSecurityRepository = new UserSecurityRepository(
-                new RocksDbUserSecurityStateStore(support), mongoSecurity, config);
+                new InMemoryUserSecurityStateStore(), mongoSecurity, config);
 
         JwtTokenIssuer jwtTokenIssuer = new JwtTokenIssuer(config);
         AccessTokenService accessTokenService = new AccessTokenService(config);

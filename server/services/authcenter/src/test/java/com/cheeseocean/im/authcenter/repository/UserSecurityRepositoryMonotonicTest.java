@@ -1,15 +1,12 @@
 package com.cheeseocean.im.authcenter.repository;
 
 import com.cheeseocean.im.authcenter.config.AuthCenterConfig;
+import com.cheeseocean.im.authcenter.support.InMemoryAuthStateStores.InMemoryUserSecurityStateStore;
 import com.cheeseocean.im.common.api.session.UserSecurityState;
 import com.cheeseocean.im.common.core.business.repository.UserSecurityStateRepository;
-import com.cheeseocean.im.common.core.store.rocksdb.RocksDbSupport;
 import com.cheeseocean.im.common.core.store.session.UserSecurityStateStore;
-import com.cheeseocean.im.common.core.store.session.rocksdb.RocksDbUserSecurityStateStore;
-import com.cheeseocean.im.common.core.util.ObjectMapperFactory;
 import org.junit.jupiter.api.Test;
 
-import java.nio.file.Files;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -30,9 +27,7 @@ class UserSecurityRepositoryMonotonicTest {
 
     @Test
     void staleLoaderMustNotOverwriteConcurrentBanWrite() throws Exception {
-        RocksDbUserSecurityStateStore store = new RocksDbUserSecurityStateStore(
-                new RocksDbSupport(Files.createTempDirectory("cheeseim-r13-stale-loader"),
-                        ObjectMapperFactory.createDefaultMapper()));
+        InMemoryUserSecurityStateStore store = new InMemoryUserSecurityStateStore();
 
         CountDownLatch readerEnteredMongo = new CountDownLatch(1);
         CountDownLatch allowReaderToFinish = new CountDownLatch(1);
@@ -67,9 +62,7 @@ class UserSecurityRepositoryMonotonicTest {
 
     @Test
     void outOfOrderWritersMustNotOverwriteNewerSecurityVersion() throws Exception {
-        RocksDbUserSecurityStateStore delegate = new RocksDbUserSecurityStateStore(
-                new RocksDbSupport(Files.createTempDirectory("cheeseim-r13-out-of-order"),
-                        ObjectMapperFactory.createDefaultMapper()));
+        InMemoryUserSecurityStateStore delegate = new InMemoryUserSecurityStateStore();
 
         CountDownLatch v2EnteredPut = new CountDownLatch(1);
         CountDownLatch allowV2Put = new CountDownLatch(1);
@@ -127,9 +120,7 @@ class UserSecurityRepositoryMonotonicTest {
 
     @Test
     void storeWriteFailureOnBanMustEvictStaleAuthorizationAndPropagate() throws Exception {
-        RocksDbUserSecurityStateStore delegate = new RocksDbUserSecurityStateStore(
-                new RocksDbSupport(Files.createTempDirectory("cheeseim-r13-write-fail"),
-                        ObjectMapperFactory.createDefaultMapper()));
+        InMemoryUserSecurityStateStore delegate = new InMemoryUserSecurityStateStore();
         delegate.putIfNewer(state("u1", 1L, false, 100L), 60_000L);
 
         AtomicBoolean failNextPut = new AtomicBoolean(true);

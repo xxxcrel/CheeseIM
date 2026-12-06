@@ -3,7 +3,6 @@ dependencies {
     implementation project(':common-core')
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
-    implementation "org.rocksdb:rocksdbjni:${rocksdbVersion}"
 }
 
 bootJar {

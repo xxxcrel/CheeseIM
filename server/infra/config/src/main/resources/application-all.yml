@@ -2,6 +2,7 @@ spring:
   config:
     import:
       - classpath:common.yml
+      - classpath:module-api-server.yml
       - classpath:module-authcenter.yml
       - classpath:module-business.yml
       - classpath:module-postoffice.yml
@@ -17,8 +18,6 @@ cheeseim:
   queue:
     type: chronicle
     data-dir: data/queue
-  state:
-    data-dir: data/state
   runtime:
     mode: all-in-one
   mongo:

@@ -8,9 +8,6 @@ import org.springframework.util.StringUtils;
 
 /**
  * Redis 运行条件。
- *
- * <p>Spring Boot 3 的 Redis 配置主路径是 {@code spring.data.redis.*}，
- * 老代码只看 {@code spring.redis.host} 会在 sentinel/cluster profile 下误选本地 RocksDB。
  */
 public final class RedisConfigurationConditions {
 
@@ -31,13 +28,6 @@ public final class RedisConfigurationConditions {
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
             return isRedisConfigured(context.getEnvironment());
-        }
-    }
-
-    public static final class RedisNotConfigured implements Condition {
-        @Override
-        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
-            return !isRedisConfigured(context.getEnvironment());
         }
     }
 
