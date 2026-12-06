@@ -44,9 +44,8 @@ type RealtimeRecordResult struct {
 	GapEnd         int64
 }
 
-type Puller interface {
-	PullMessages(ctx context.Context, ranges []sdktypes.SeqRange, limitPerConversation int64) ([]sdktypes.PulledConversationMessages, error)
-}
+// Puller 复用 SDK 分页补洞拉取接口。
+type Puller = imsync.RangePuller
 
 // NewSyncer 创建同步器
 func NewSyncer(store MessageStore, puller Puller, getMaxSeq func(conversationID string) int64, updateMaxSeq func(conversationID string, seq int64)) *Syncer {

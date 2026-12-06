@@ -10,7 +10,6 @@ import (
 	"github.com/cheeseim/cheesedesk/internal/store"
 	sdkclient "github.com/cheeseim/cheeseim-go-sdk/client"
 	"github.com/cheeseim/cheeseim-go-sdk/engine"
-	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -361,6 +360,12 @@ func (r *DeskRuntime) forwardEngineEvents(stop <-chan struct{}, eng *engine.Engi
 					}
 				}
 				app.Event.Emit(EventForceLogout, payload)
+			case engine.EventResyncRequired:
+				flush()
+				if convs, err := eng.Conversations(); err == nil && len(convs) > 0 {
+					app.Event.Emit(EventChatBatch, ChatBatchEvent{Conversations: convs})
+				}
+				app.Event.Emit(EventRosterUpdated, eng.Roster())
 			case engine.EventError:
 				if ev.Err != nil {
 					app.Event.Emit(EventAppError, AppErrorEvent{
@@ -382,5 +387,3 @@ func upsertConversationSlice(items []engine.ConversationRecord, next engine.Conv
 	}
 	return append(items, next)
 }
-
-var _ sdktypes.Event
