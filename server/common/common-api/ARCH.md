@@ -13,7 +13,7 @@
 | `dto/message/` | `Message` + `MessageOptions` + `OfflinePushInfo`（1:1 映射 `ProtoMessage`）；`SendMessageResp` 含稳定错误码 | 与 proto 同步 |
 | `permission/` | 单聊与群发送权限聚合契约；群权限支持同群多 sender 批查 | 稳定 |
 | `dto/dispatch/` | `DispatchPayload`（聊天消息或 typed `ServerEnvelope` 控制通知，含统一 deliveryId） | 稳定 |
-| `event/` | 活跃事件含 `OfflinePushEvent` / `HistoryEvent` / `GroupFanoutEvent` / `NodeDeliveryOutcome` / `FriendRelationEvent`；`DeliveryEvent` / `ConversationSettingsEvent` / `UserSettingsEvent` 为无仓库内生产引用的兼容保留模型 | 删除公共模型前评估外部消费者 |
+| `event/` | 活跃事件含 `OfflinePushEvent` / `HistoryEvent` / `GroupFanoutEvent` / `FriendRelationEvent`；`DeliveryEvent` / `ConversationSettingsEvent` / `UserSettingsEvent` 为无仓库内生产引用的兼容保留模型 | 删除公共模型前评估外部消费者 |
 | `enums/` | `CommandType` `ChatType` `ContentType` `MessageStatus` `MessageSource` `PlatformType` `ConversationKind` `ConversationAction` `ConversationVersionOperation` `ReceiveOption` `DeliveryState` `SessionStatus` `ConnectionState` `DispatchResultCode` 等 | 稳定但会扩 |
 | `protocol/proto/` | `protoc` 生成的 Java 代码，**不要手改** | 不可手改 |
 | `proto/` | `message_protocol.proto` 源文件 | 改需评估 + 重生成 |
@@ -61,9 +61,7 @@
 - `HistoryEvent.lastMaxSeq` 用于 sync 增量；`beginSeq`/`endSeq` 标识块范围。
 - `ReadStateService` 是所有已读入口的唯一共享契约；`ConversationSyncService.ackReadSeq` 暂保留兼容，新增入口禁止绕过前者复制推进逻辑。
 - `DeliveryStateService` 是设备送达 ACK 唯一共享契约；Redis Lua 单调推进热水位，Mongo write-behind 只保存聚合后的设备会话高水位。
-- `DispatchResultCode` 是 postoffice 与节点投递消费者共享的稳定分类；`SOCKET_WRITTEN` 只表示 ChannelFuture 成功，不能替代客户端 `CHAT_DELIVERY` ACK。
-- `NodeDeliveryOutcomeCode` / `NodeDeliveryOutcome` 是 postoffice 到 postman 的节点终态契约；
-  `RouteSnapshot.deliveryOutcomeVersion` 用于滚动升级能力协商，旧路由缺失时按不支持处理。
+- `DispatchResultCode` 是 postoffice 与直连投递调用方共享的稳定分类；`SOCKET_WRITTEN` 只表示 ChannelFuture 成功，不能替代客户端 `CHAT_DELIVERY` ACK。
 - `GroupFanoutEvent` 是 postmaster ingress 到独立群扩散 worker 的内部队列契约，不属于客户端协议。
 - `GroupMembershipCommandService` 是成员关系唯一写契约；批变更返回单调 `membershipVersion`。
 - `GroupMemberPage` 的游标固定为 `(joinedVersion,userId,epochId)`；禁止回退 offset 或 joinTime 快照。

@@ -37,9 +37,9 @@
    - 非群聊（单聊/通知）聚合为 `MessageProducer.publishBatch`，同 key 顺序不变
 10. 每个执行段的 HISTORY/DELIVERY/GROUP_FANOUT 全部取得发布 ACK 后完成该段 inbox；瞬时/关闭投递的段按其实际副作用完成，遗留 READ_RECEIPT 在 claim 前过滤。后续段失败只释放尚未完成的全部 claimed inbox（包括尚未执行的段），已绑定 seq 保留；同段部分发布失败释放整段，允许下游幂等重放。claim 过程中冲突、部分返回或异常也按当前 owner 释放，不能泄漏已取得的兄弟消息租约；清理异常以 suppressed 保留，原发布失败继续上抛。
 
-Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批量网络往返；RocksDB 实现保持相同接口。进程在副作用完成后、inbox 完成前崩溃时仍可能重复发布相同 `serverMsgId + seq`，但不会再分配第二个 seq；history Mongo upsert 和 postoffice delivery dedup 负责承受下游重放。
+Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批量网络往返。进程在副作用完成后、inbox 完成前崩溃时仍可能重复发布相同 `serverMsgId + seq`，但不会再分配第二个 seq；history Mongo upsert 和 postoffice delivery dedup 负责承受下游重放。
 
-用户热状态推进采用 seq 感知原子更新（传入 `minBatchSeq` 与排除自身和 `needUnreadCount=false` 后的收件 `unreadSeqs`）：Redis Lua / RocksDB 仅统计 `seq > currentMaxSeq` 的新收件消息以抵御整批或部分批重放；冷缓存下仅在 `minBatchSeq == 1` 时初始化未读键，否则保持未读键缺失交由历史精确回算。撤回成功后主动失效非发送方目标的热未读缓存。`UserMaxSeqPersistenceWriter` 的 drain batch 会先按用户-会话取最大值，再通过
+用户热状态推进采用 seq 感知原子更新（传入 `minBatchSeq` 与排除自身和 `needUnreadCount=false` 后的收件 `unreadSeqs`）：Redis Lua 仅统计 `seq > currentMaxSeq` 的新收件消息以抵御整批或部分批重放；冷缓存下仅在 `minBatchSeq == 1` 时初始化未读键，否则保持未读键缺失交由历史精确回算。撤回成功后主动失效非发送方目标的热未读缓存。`UserMaxSeqPersistenceWriter` 基于 `ShardedAsyncBatchWriter` 按用户分片聚合最大水位，再通过
 `UserConversationSyncPointRepository.updateMaxSeqBatch` 执行一次 Mongo unordered bulk upsert；
 Mongo 使用 `$max`，多副本与 fallback 乱序不会回退水位。writer 上报 queued/inflight depth 与
 动态 oldest age；停机先等待当前批次最多 30 秒，再 drain 剩余队列，超时/最终失败进入固定结果指标。

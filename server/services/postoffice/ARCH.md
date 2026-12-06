@@ -27,13 +27,14 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
 | `NettyTransportSupport` | `server/NettyTransportSupport.java` | 原生 Epoll（含 `SO_REUSEPORT`）/ KQueue / NIO 自动探测、TCP/WS/直连推流共享 EventLoopGroup，并绑定 `PooledByteBufAllocator` 堆外/堆内内存与 EventLoop 任务数指标 |
-| `GatewayPushServer` | `push/GatewayPushServer.java` | 内部直连推流 Netty TCP 服务端（默认端口 `5149`，`cheeseim.postoffice.direct-push.enabled` 控制），按 `requestId` 多路复用在线投递与踢线命令并向 Redis 注册 `gateway:push:node:{nodeId}` 心跳地址 |
+| `GatewayPushServer` | `push/GatewayPushServer.java` | 内部直连推流 Netty TCP 服务端（默认端口 `5149`，默认启用），按 `requestId` 多路复用在线投递与跨节点踢线命令，并向 Redis 注册 `gateway:push:node:{nodeId}` 心跳地址 |
+| `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压与按连接分片分发基类；`TcpServerHandler`/`WsServerHandler` 仅保留协议帧编解码差异 |
 | `ConnectionManager` | `connection/ConnectionManager.java` | 本地 `ConcurrentHashMap` 持连接态；分片锁仅保护内存状态，远端 Redis 路由注销与租约释放移出锁外执行 |
-| `RedisOnlineRouteService` | `service/RedisOnlineRouteService.java` | 在线路由注册/刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
-| `NodeDeliveryPoller` | `delivery/NodeDeliveryPoller.java` | `CLAIM_BATCH` 控制优先队列批量领取 + 自适应退避（1–20ms）+ 独立控制线程与按 userId 分片多 worker 并发投递 |
-| `OnlineDispatcherImpl` | `api/OnlineDispatcherImpl.java:67` | Dubbo 投递入口，仅本地 dispatch |
+| `RedisOnlineRouteService` | `service/RedisOnlineRouteService.java` | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
+| `OnlineDispatcherImpl` | `api/OnlineDispatcherImpl.java:67` | Dubbo/本地投递入口，仅执行本节点本地 dispatch |
 | `DeliveryWriteFinalizer` | `delivery/DeliveryWriteFinalizer.java` | 超出同步期限的 ChannelFuture 在有界业务线程池完成 dedup commit/abort |
-| `KickoffCommandServiceImpl` | `kickoff/KickoffCommandServiceImpl.java` | Dubbo 踢下线接口，按 `gatewayNode` 定向本地执行或节点队列转发 |
+| `LocalKickoffExecutor` | `kickoff/LocalKickoffExecutor.java` | 本节点踢线唯一执行器（精确 connectionId + generation 围栏、device/session/user 范围匹配与强制下线通知） |
+| `KickoffCommandServiceImpl` | `kickoff/KickoffCommandServiceImpl.java` | Dubbo 踢下线接口，本节点走 `LocalKickoffExecutor`，跨节点经 `NodeCommandPublisher` 通过 `GatewayPushTransport.pushKickoff` 直推目标网关 |
 | `HeartbeatMessageHandler` | `handler/HeartbeatMessageHandler.java:42` | 心跳处理 |
 | `ChatReadMessageHandler` | `handler/ChatReadMessageHandler.java` | 唯一已读命令入口：认证、payload 校验、调用共享 readSeq 状态服务并返回 typed ACK |
 | `ChatDeliveryMessageHandler` | `handler/ChatDeliveryMessageHandler.java` | 设备送达高水位入口：校验当前 device、调用 `DeliveryStateService`，不接受网关 write 结果冒充 ACK |
@@ -45,25 +46,22 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 
 ## 3. 路由表契约
 
-- 存储：Redis HASH key `online:user:{userId}`（参见 `RedisKeys.onlineUser`），30min TTL
+- 存储：Redis HASH key `online:user:v2:{userId}`（参见 `RedisKeys.onlineUser`），30min TTL
   - Field `route:{deviceId}` = `RouteSnapshot` 的 JSON（注册/重连时整体覆盖）
   - Field `heartbeat:{deviceId}` = 最近持久化心跳
   - Field `connection:{deviceId}` = 当前连接身份，保护批刷、注销和 stale cleanup 不覆盖新连接
-- 原子性：`register` / `refresh` / `unregister` 均走单 key Lua；refresh/unregister 在 Redis 内比较
+- 原子性：`register` / `refreshBatch` / `unregister` 均走单 key Lua；refresh/unregister 在 Redis 内比较
   connectionId；会话反向索引 `online:session:{sessionId}` 的写入/注销同样走单 key Lua 仅当当前值匹配
   `connectionId` 时删除，防止旧连接延迟清理误删同 session/device 新连接的反向索引。心跳先在
-  `RouteHeartbeatBuffer` 按 connection 合并，默认 60 秒持久化一次，再用两阶段 pipeline 先刷用户主路由、
+  `RouteHeartbeatBuffer` 按 connection 合并，默认 60 秒持久化一次，再用两阶段批刷先刷用户主路由、
   后刷成功项的 session 反向索引
 - 路由是跨节点共享真相，读写都直连 Redis；不得接入业务 CacheStore 或本地 L1
 - `findByUser` 走 `HGETALL`，Java 侧合并 `route:` / `heartbeat:` 双字段，按 `deviceId` 排序
-- `gatewayNode` 经 `NodeIdentityProvider` 写入真实节点 ID；all-in-one 可使用进程内默认值，cluster 必须显式配置稳定 node-id（ASSESSMENT P0-1）
-- 节点队列分两条同槽 LIST：`delivery:node:{tag}:control`（`KICKOFF` 优先控制队列）与 `delivery:node:{tag}`（普通聊天投递队列）；消费者用 `CLAIM_BATCH` 优先排空控制队列再批量领取普通队列（默认 64 条/批），在独立 `controlWorker` 与按 `userId` 分片的多 worker 中并发执行，成功 ACK，失败原子重入原队列，同 node-id 实例每 5 秒回收过期 claim，超过 5 次进入 dead
+- `gatewayNode` 经 `NodeIdentityProvider` 写入真实节点 ID；all-in-one 可使用进程内默认值，cluster 必须显式配置稳定 node-id
+- 跨节点在线投递与踢线均通过 `GatewayPushServer`（默认端口 `5149`）直连推流执行：节点启动后注册 `gateway:push:node:{nodeId}` 地址心跳，服务端按 `requestId` 接收 `DELIVER` / `KICKOFF` 帧并在业务线程异步执行本地投递或 `LocalKickoffExecutor`，即时回写结果帧
 - 网关传输默认参数：`SO_RCVBUF`/`SO_SNDBUF=0`（交由 OS 动态调优）、`SO_BACKLOG=16384`、WS 默认关闭 zlib 压缩且不含 `ChunkedWriteHandler`、`TcpEnvelopeEncoder`/`OutboundBackpressureHandler` `@Sharable` 单例复用、建连/握手后未认证 15s 自动断连、`write-timeout-ms=100`
 - 已认证且本地租约有效的心跳经 `HeartbeatMessageHandler.tryHandleFastPath` 在 Netty EventLoop 内直返 `pong`（零线程池切换与 RPC）；`LoginLeaseHeartbeatBuffer` 使用 Murmur3 哈希抖动将全量续租分散至半周期窗口
-- ready 最大 100,000 条、processing 最大 10,000 条、dead 最大 10,000 条，三者空闲 TTL 均为 24 小时。
-  ready 满时生产者明确失败；重试/恢复遇 ready 满时保留 processing claim 并续租，不丢消息；dead 满时淘汰最老死信。
-  因此永久下线节点的在途 key 最迟 24 小时释放，恢复同 node-id 后可继续处理
-- `OnlineDispatcherImpl.java:67` 仍只做本地连接查找；跨节点命中由 postman 的 `gatewayNode` 分组 + `NodeDeliveryPoller` 节点队列保证
+- `OnlineDispatcherImpl.java:67` 只做本地连接查找；跨节点命中由 postman 按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直连目标 `GatewayPushServer` 保证
 
 ## 4. 多端登录策略
 
@@ -137,18 +135,15 @@ fencing/TTL。租约内仍存在最长一个复核间隔的撤销窗口，主动
 - `ConnectionManager.writeMessageToConnection` 返回真实 `ChannelFuture`；只有 future 成功后才能 commit，失败必须 abort
 - 单次 dispatch 的全部连接共用一个总等待期限（默认 1 秒），不会按设备数线性放大 RPC 超时
 - 超时返回 `WRITE_PENDING`，由 `DeliveryWriteFinalizer` 在 Netty EventLoop 之外异步提交/释放；线程数和队列均有界，过载时依赖 claim TTL 恢复
-- 节点队列只有在每个连接均成功或连接已消失时 ACK；部分成功会在重试时由 per-connection dedup 跳过已完成设备，不再“任一成功即 ACK 全部”
-- 聊天投递在 ACK 节点 processing claim 前发布 `DELIVERY_OUTCOME`；发布失败保留 claim 等待租约恢复，
-  重试耗尽进入 dead 前发布 `FAILED_FINAL`。新路由通过 `deliveryOutcomeVersion=1` 声明该能力
 - 测试环境不注入 `DeliveryDedupStore` 时走 NO-OP 放行，由测试用例自行断言期望的推送次数
 - **禁止**把旧的本地 `ConcurrentHashMap.newKeySet()` 重新引入或换另一份本地 Set（根 AGENTS §8、ASSESSMENT P0-5）
 
 ## 7. 修复优先级（按 ASSESSMENT）
 
 1. ~~P0-3 路由注册改 Lua 原子~~（已修复 2026-07-06）
-2. ~~P0-1 真实 gatewayNode + Redis LIST 按节点投递~~（已修复 2026-07-07）
+2. ~~P0-1 真实 gatewayNode + 跨节点投递~~（已演进为 `GatewayPushServer` 直连推流）
 3. ~~P1 ConnectionManager 分片去 global lock~~（已修复 2026-07-07）
-4. ~~P1 踢下线跨节点~~（已修复 2026-07-07，复用 `delivery:node:{nodeId}` 节点队列）
+4. ~~P1 踢下线跨节点~~（经 `GatewayPushTransport.pushKickoff` 直推目标网关）
 5. ~~P2-16 Netty 业务线程隔离 + bounded queue 背压~~（已修复 2026-07-13）
 
 ## 8. 改动评估 checklist

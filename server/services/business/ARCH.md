@@ -45,13 +45,10 @@
 要点：
 
 - **会话元数据同步**：服务端维护 `ownerUserId` 维度的 `ConversationVersionCursor` 锚点与 `ConversationVersionLog`，客户端按 `(versionId, version, idHash)` 增量同步；单次增量超过 200 条、日志窗口截断或客户端版本超前/不合法时回退全量；未提交尾洞在宽限期（5s）内截断安全水位避免漏读，超宽限期回退全量。
-- **消息同步**：会话维度 seq/range/maxSeq，客户端按会话拉缺口消息；`pullMessagesBySeqRanges` 消费 postbox `SeqRangePage`（`limitPerConversation` 上限 200），透传真实 `coveredEndSeq` 与 `completed` 标志避免稀疏空洞提前终止。
-- sync/pull 在用户会话视图之外再次校验 conversationId 归属；群会话实时校验当前成员身份，历史脏视图不能获得消息权限。
+- **消息同步**：会话维度 seq/range/maxSeq，客户端按会话拉缺口消息；`pullMessagesBySeqRanges` 消费 postbox `SeqRangePage`（`limitPerConversation` 上限 200），透传真实 `coveredEndSeq` 与 `completed` 标志避免稀疏空洞提前终止。`ConversationSeqResolver` 统一提供 4 层 `maxSeq`/`readSeq` 回退解析（Redis → syncPoint → 全局水位/历史）。
+- sync/pull 复用 `ConversationServiceImpl` 的实时归属与当前群成员过滤结果，避免重复查群成员表，历史脏视图不能获得消息权限。
 - **精确未读与已读（R08）**：`getConversationReadSnapshots` 优先读取热未读（含精确值 `0`）；热未读缺失且 `maxSeq > readSeq` 时调用 `MessageHistoryQueryService.countUnreadMessages` 按历史精确回算，并经 CAS `warmUnreadState` 回填（并发水位前进时放弃回填），不再使用 `maxSeq - readSeq` 近似。`ReadStateServiceImpl.acknowledge` 在部分已读时按历史计算剩余精确未读写入热状态，历史查询短时不可用或并发 `maxSeq` 推进时主动失效热未读键而不阻塞 `readSeq` 单调推进；`ReadSeqPersistenceWriter` 仅在追平时清零 `UserConversation.unreadCount`。
-- **readSeq / deliveredSeq**：Redis 即写 + Mongo write-behind。writer 使用有界主/回退队列，
-  上报 queued/inflight depth 与动态 oldest age；停机先等待当前批次最多 30 秒，再 drain 剩余队列。
-  `ReadSeqPersistenceWriter` 按 userId 分桶并聚合最大 readSeq，`DeliverySeqPersistenceWriter`
-  按用户/设备/会话聚合最大 deliveredSeq。Mongo 是恢复水位，Redis 是即时热状态。
+- **readSeq / deliveredSeq**：Redis 即写 + Mongo write-behind。`ReadSeqPersistenceWriter` 与 `DeliverySeqPersistenceWriter` 统一基于 `ShardedAsyncBatchWriter`（按 userId 分桶聚合最大水位、有界主/回退队列、指数退避重试、停机先等待当前批次最多 30 秒再 drain 剩余队列，并上报 queued/inflight depth 与动态 oldest age）。Mongo 是恢复水位，Redis 是即时热状态。
   已读 ACK 在热水位推进或同水位重试（`requestedReadSeq >= readSeq`）时，以稳定幂等键 `read:{user}:{conv}:{seq}` 补齐 `ConversationVersionLog` 与控制事件 outbox；outbox 已 `DELIVERED` 时跳过在线通知，在线投递失败保持 `PENDING` 由补偿调度器与 `/control-events` 游标恢复。
 - **发送权限聚合**：`MessageSendPermissionServiceImpl` 聚合 `FriendRelationService` / `UserInfoService` / `ConversationService` 本地调用，让 postbox 发送热路径从三次 Dubbo 收敛为一次；黑名单先短路，避免无谓的接收选项查询。
 - **群发送权限聚合**：`GroupMessageSendPermissionServiceImpl` 一次群点查 + 一次 sender 批量成员查询，返回群状态、成员/禁言结论与 groupType；postbox 单 sender、postmaster 同群批 sender 共用该契约。

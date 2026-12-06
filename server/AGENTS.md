@@ -18,7 +18,7 @@ server/
 │   └── common-core       共享 port/model + CacheStore + 序列状态机 + 推送发送（不依赖 Mongo/Kafka/Redis adapter）
 ├── infra/
 │   ├── infra-queue       队列运行时：Kafka/Chronicle adapter + listener 装配 + DLT 实现
-│   ├── infra-state       状态运行时：Redis/RocksDB adapter + Cache/State/seq 装配
+│   ├── infra-state       状态运行时：Redis adapter + Cache/State/seq 装配
 │   ├── storage-history   消息历史 Mongo adapter：Document + bulk/query + port 转换
 │   ├── storage-business  用户/群/会话等业务 Mongo adapter + Document + transaction
 │   └── config            application-*.yml 配置集合
@@ -49,9 +49,9 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 | `postmaster` | seq 分配（`ConversationSeqService`）+ history block 持久化 + delivery event 发布 + 策略引擎 | 不接客户端、不做最终在线投递 |
 | `postman` | 在线投递执行 + 离线推送 + 厂商适配 | 不分配 seq、不写历史 |
 | `common-api` | 领域模型（`domain/`）+ Protobuf（`proto/` + 生成 `protocol/`）+ 事件（`event/`）+ 枚举 + DTO | **不写业务逻辑**、**不依赖 Spring Data** |
-| `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 序列/会话状态机 + 推送发送 | 不依赖 Mongo/Kafka/Chronicle adapter 实现 |
+| `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 序列/会话状态机 + 直连投递客户端 + 推送发送 | 不依赖 Mongo/Kafka/Chronicle adapter 实现 |
 | `infra-queue` | Kafka/Chronicle adapter、listener runtime、topic 校验与 Kafka DLT 实现 | 不放业务 listener；不被 feature 源码直接 import |
-| `infra-state` | Redis/RocksDB 状态、typed cache、幂等 inbox、seq cache 与自动装配 | 不放业务编排；cluster 不得回退本地状态 |
+| `infra-state` | Redis 状态、typed cache、幂等 inbox、seq cache 与自动装配 | 不放业务编排；不引入本地嵌入式状态回退 |
 | `storage-history` | `MessageHistoryRepository` 的 Mongo 实现、历史 Document 与转换 | 不放历史业务规则；不向 feature 暴露 Document/BSON |
 | `storage-business` | 业务 Repository/store 的 Mongo 实现、Document 与事务装配 | 不放领域服务；不向 feature 暴露 Document/MongoTemplate |
 | `config` | `application-*.yml` + `module-*.yml` + `common.yml` | 不写 Java 代码 |
@@ -119,7 +119,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
                                                                    │
                                                                    ├──> storage-business 业务 Repository Impl（Mongo）
                                                                    ├──> storage-history 历史 Repository Impl（Mongo）
-                                                                   ├──> infra-state Redis/RocksDB adapter
+                                                                   ├──> infra-state Redis adapter
                                                                    └──> common-core Cache / Queue / StateStore port
 ```
 
@@ -166,7 +166,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 - 后端切换：`cheeseim.queue.type=chronicle`（默认，单机文件）→ `=kafka`（集群）。
 - **Chronicle 仅 dev/单机**，禁止生产使用。
 - Kafka 路径 P0-6 已修复；集群部署用 `application-cluster.yml` 通过环境变量启用 `cheeseim.queue.type=kafka` 与 `spring.kafka.bootstrap-servers`，默认 all-in-one 仍保持 Chronicle。
-- Kafka 主 topic（ingress/history/delivery/delivery-outcome/group-fanout/offlinepush）及各自 `.DLT`
+- Kafka 主 topic（`ingress` / `history` / `delivery` / `group-fanout` / `offlinepush`）及各自 `.DLT`（共 10 个 topic）
   由统一 topic 契约声明；cluster 强制校验，生产默认不授予应用 DDL 权限，由 migration 预创建。
   默认 12 分区、3 副本、minISR 2、retention 7 天，可通过 `KAFKA_TOPIC_*` 覆盖。
 - Kafka 批量发送使用事务；`transaction-id-prefix` 必须包含节点唯一部分，多副本不得共用固定 prefix。
@@ -184,10 +184,10 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 
 | 模块 | profile | 配置文件 | 暴露端口 | Dubbo 端口 |
 | --- | --- | --- | --- | --- |
-| all-in-one | `application-all.yml` | + `module-*` | HTTP 18079 / WS 5147 / TCP 5148 | injvm |
+| all-in-one | `application-all.yml` | + `module-*` | HTTP 18079 / WS 5147 / TCP 5148 / DirectPush 5149 | injvm |
 | authcenter | `application-authcenter.yml` | `module-authcenter.yml` | management 19084 | 20884 |
 | business | `application-business.yml` | `module-business.yml` | HTTP 18085 / management 19085 | 20885 |
-| postoffice | `application-postoffice.yml` | `module-postoffice.yml` | WS 5147 / TCP 5148 / management 19080 | 20880 |
+| postoffice | `application-postoffice.yml` | `module-postoffice.yml` | WS 5147 / TCP 5148 / DirectPush 5149 / management 19080 | 20880 |
 | postbox | `application-postbox.yml` | `module-postbox.yml` | management 19082 | 20882 |
 | postmaster | `application-postmaster.yml` | `module-postmaster.yml` | management 19081 | 20881 |
 | postman | `application-postman.yml` | `module-postman.yml` | management 19083 | 20883 |
@@ -196,7 +196,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 | cluster overlay | `application-cluster.yml` | 与分模块 profile 叠加 | 沿用模块端口 | 沿用模块端口 |
 
 中间件事实：
-- `all-in-one`：Chronicle + injvm Dubbo；Redis 在 P0-1（节点投递队列）/P0-3（路由表）/P0-5（投递去重）之后已是**在线投递链路的硬依赖**——详见 `postoffice/ARCH.md` §3、§6，部署时必须启动。Mongo 仍可选（无消息历史时长会话 × 首次会话查询会失败）。
+- `all-in-one`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖，启动前必须就绪。Mongo 支撑历史与业务持久化。
 - 分模块 standalone：Consul 注册 + 配置中心 + Dubbo 远程；保留既有 `localhost:8500` 便捷默认，仅用于本地单机拆模块联调。
 - authcenter 单独启动需要 Mongo 支撑 `user_security_state`；standalone 保留本地 `mongodb://localhost:27017/cheese_im` 便捷默认，cluster 必须由 `AUTHCENTER_MONGODB_URI` 或 `MONGODB_URI` 覆盖。
 - JWT 签名密钥只由 authcenter 的 `CHEESEIM_AUTH_JWT_SECRET` 注入，且必须至少 32 个字符；任何其它模块不得配置或复制 JWT 密钥。all-in-one 与 authcenter standalone 启动前均必须提供该环境变量。

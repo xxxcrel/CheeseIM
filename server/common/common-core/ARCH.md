@@ -18,12 +18,14 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 | `queue/` | `QueueAdapter` port、消息/订阅模型、handler 与监听注解；运行时实现在 infra-queue | `QueueAdapter`、`QueueListener` |
 | `queue/dlt/` | DLT 查询/redrive port 与审计存储契约；Kafka 实现在 infra-queue | `DltOperations`、`DltRedriveAuditStore` |
 | `store/sequence/conversation/` | **会话 seq allocator/状态 model/port**；cache adapter 在 infra-state | `ConversationSeqAllocator` |
-| `store/session/` | SessionStateStore port；Redis/RocksDB 实现在 infra-state | `SessionStateStore` |
+| `store/session/` | SessionStateStore port；Redis 实现在 infra-state | `SessionStateStore` |
 | `store/session/refresh/` | Refresh token family port/result；codec 与实现位于 infra-state | `RefreshTokenStateStore` |
 | `store/conversation/` | ConversationStateStore（每用户 maxSeq/readSeq/minSeq hot state） | |
-| `store/idempotency/message/` | postbox 发送 inbox（稳定消息身份、短租约、首次 ACK） | Redis Lua / RocksDB 两实现 |
-| `store/idempotency/ingress/` | postmaster ingress inbox（处理租约、稳定 seq、完成状态） | Redis pipeline + 单 key Lua / RocksDB |
+| `store/idempotency/message/` | postbox 发送 inbox（稳定消息身份、短租约、首次 ACK） | Redis Lua 实现 |
+| `store/idempotency/ingress/` | postmaster ingress inbox（处理租约、稳定 seq、完成状态） | Redis pipeline + 单 key Lua 实现 |
 | `store/fanout/` | 大群 fanout job lease、generation fencing 与页游标 | `MongoGroupFanoutJobStore` |
+| `concurrent/` | 通用分片异步批量落库执行器（主/回退有界队列 + 退避补偿 + 优雅停机） | `ShardedAsyncBatchWriter` |
+| `gateway/` | 网关直连 Netty 多路复用客户端（在线投递 / 跨节点踢线） | `NettyGatewayPushTransport`、`GatewayPushClientProperties` |
 | `notification/` | `NotificationSender` 基于 MessageSender 发系统通知，规则在 `NotificationRules` | `NotificationSender.java:36` |
 
 ## 2. Mongo 持久层不变量
@@ -33,8 +35,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - 写热点（`conversation_sequence`）用 `findAndModify $inc`，禁止 read-modify-write。
 - 用户 maxSeq 单条与批量更新统一使用 `$max`；writer drain 通过 unordered bulk upsert 落库，
   禁止恢复逐条 `$set` 导致跨副本水位回退。
-- write-behind 统一经 `ImMetrics.writerBacklog` 上报 queued/inflight depth 和基于最老入队时间戳
-  动态计算的 age；标签仅使用固定 writer/state，不引入用户或会话高基数。
+- write-behind 统一经 `ShardedAsyncBatchWriter` 实现分片聚合、定时/定量 drain、指数退避重试，并经 `ImMetrics.writerBacklog` 上报 queued/inflight depth 和基于最老入队时间戳动态计算的 age；标签仅使用固定 writer/state，不引入用户或会话高基数。
 - 历史块 `message_block._id = {conversationId}:{blockNo}`，块内消息存稀疏 `messages.{seq-offset}`。
 - `MessageHistoryRepository` 只返回 `history.model` 纯模型；`*Doc`、Mongo/BSON 类型不得穿过 port。
   `storage-history` 在 adapter 边界转换 Document，并把 BSON Binary 规范为 `byte[]`。
@@ -58,7 +59,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 ## 4. 队列与缓存
 
 - `QueueAdapter` 后端实现在 `infra-queue`：Chronicle（默认，单机文件）/ Kafka（集群，两种后端 payload 语义一致）
-- Cache/State/seq cache 的 Redis/RocksDB 实现在 `infra-state`；common-core 禁止重新依赖对应驱动
+- Cache/State/seq cache 的 Redis 实现在 `infra-state`；common-core 禁止重新依赖对应驱动
 - common-core 禁止 import Spring Kafka、Kafka client、Chronicle 或 `infra.queue`；根构建门禁执行该边界
 - 发送：`MessageProducer` 发 Protobuf bytes，key = `ConversationIdUtil.buildQueueKey`，保证同会话同 Kafka 分区
 - 消费身份：`@QueueListener.group` 是稳定数据契约；禁止用环境变量改变 group
@@ -76,12 +77,12 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - `MessageSendInboxStore` 是专用状态机，不下沉到通用 `IdempotencyStore`：它需要固定 `serverMsgId/createTime`、载荷冲突检测、执行租约和首次 ACK，不能用简单 `SET NX` 表达
 - `IngressMessageInboxStore` 同样是专用状态机：消费前 `SET NX` 会在崩溃时丢消息，因此必须使用 claim/seq binding/complete/release；Redis 批量实现不得退化为逐消息网络往返
 - `RefreshTokenStateStore` 按 family 聚合 current/used/status/session；Redis key 使用 family hash tag，rotate/reuse detection 必须保持单 key 原子，且只存 token hash、绝不存原 token
-- Redis 多 key 不变量：节点 ready/processing/lease/dead 共享 node tag；同一 `(userId, conversationId)` 的 read/max/unread 共享 `uc` tag；tag 对长度分隔身份做 URL-safe Base64，禁止直接拼接不可信 `{}` 字符
+- Redis 多 key 不变量：同一 `(userId, conversationId)` 的 read/max/unread 共享 `uc` tag；tag 对长度分隔身份做 URL-safe Base64，禁止直接拼接不可信 `{}` 字符
 - 跨任意 slot 的批量缓存读取/删除禁止使用 MGET/多 key DEL，统一使用按 key pipeline；pipeline 只降低 RTT，不提供跨 key 原子性
 
 ## 5. 伸缩性约束（目前）
 
-- ~~`ReadSeqPersistenceWriter` / `UserMaxSeqPersistenceWriter` 单线程 drain + 有界队列~~：**已修复 2026-07-09**，两个 writer 均按 userId hash 分桶多线程 drain；UserMaxSeq writer 于 2026-07-19 进一步接入 Mongo unordered bulk `$max`
+- `ReadSeqPersistenceWriter` / `DeliverySeqPersistenceWriter` / `UserMaxSeqPersistenceWriter` 统一基于 `ShardedAsyncBatchWriter` 分桶多线程 drain + Mongo unordered bulk `$max` 落库，退避补偿与优雅停机行为一致。
 - `ConversationVersionLogDoc.createdAt` 有 180 天 TTL 索引，版本日志只保留增量同步窗口；长期历史仍以会话与消息主表为准。
 - 用 Mongo 时不要假设单节点；新代码按可分片原则写
 

@@ -7,38 +7,29 @@
 
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
-| `DeliveryEventListener` | `listener/DeliveryEventListener.java` | 消费 `TopicNames.DELIVERY`，优先通过 `DirectRedisOnlineRouteReader` 直读 Redis 路由（无 Redis 回退 Dubbo），开启直连推流时优先经 `NettyGatewayPushTransport` 直推目标网关，不可达/非确定失败回退节点队列与强结果补偿 |
-| `NettyGatewayPushTransport` | `push/NettyGatewayPushTransport.java` | 按 `gatewayNode` 维护持久多路复用 Netty TCP 连接、端点 TTL 缓存与节点断路器；读取 `gateway:push:node:{nodeId}` |
+| `DeliveryEventListener` | `listener/DeliveryEventListener.java` | 消费 `TopicNames.DELIVERY`，优先通过 `DirectRedisOnlineRouteReader` 直读 Redis 路由（无 Redis 回退 Dubbo），按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直推目标网关，按即时返回结果收敛在线/离线分支 |
+| `NettyGatewayPushTransport` | **在 common-core**（`gateway/NettyGatewayPushTransport.java`） | 按 `gatewayNode` 维护持久多路复用 Netty TCP 连接、端点 TTL 缓存与节点断路器；读取 `gateway:push:node:{nodeId}` |
 | `DirectRedisOnlineRouteReader` | `route/DirectRedisOnlineRouteReader.java` | 只读 `online:user:v2:{userId}` Redis HASH，消除 `postman → postoffice` 查路由 Dubbo 跳数 |
-| `NodeDeliveryOutcomeListener` | `listener/NodeDeliveryOutcomeListener.java` | 幂等聚合各 postoffice 节点真实投递终态 |
-| `RedisNodeDeliveryPendingStore` | `state/RedisNodeDeliveryPendingStore.java` | 保存用户级 attempt、冻结节点和超时索引；转 `DELIVERED`/`PUBLISHED` 终态时立即 `HDEL event` 并缩短为默认 600s 短 TTL |
-| `NodeDeliveryTimeoutScheduler` | `task/NodeDeliveryTimeoutScheduler.java` | 超时 attempt 的离线补偿与发布租约恢复 |
 | `OfflinePushEventListener` | `listener/OfflinePushEventListener.java:24` | 消费 `TopicNames.OFFLINE_PUSH`，调用厂商推送 |
-| `OnlineDispatcherImpl` | **在 postoffice**（`postoffice/api/OnlineDispatcherImpl.java:67`） | Dubbo 投递执行 |
+| `OnlineDispatcherImpl` | **在 postoffice**（`postoffice/api/OnlineDispatcherImpl.java:67`） | 本地/单机降级 Dubbo 投递执行 |
 | `OfflinePushServiceImpl` | `service/impl/OfflinePushServiceImpl.java:58` | 多厂商推送 fan-out 编排 |
 | `MessagePushServiceImpl` | `service/impl/MessagePushServiceImpl.java:31` | 推送尝试记录 + 投递状态记录 |
 | `PushDecisionService` | `service/PushDecisionService.java:13` | 推送决策（依赖 `DeliveryState` 与 attempt 记录） |
-| `ControlEventDeliveryScheduler` | `task/ControlEventDeliveryScheduler.java` | claim `conversation_control_event` 后补偿在线控制通知；不触发离线推送 |
+| `ControlNotificationDispatcherImpl` | `delivery/ControlNotificationDispatcherImpl.java` | 按 `gatewayNode` 通过 `NettyGatewayPushTransport` 跨节点直推已读/撤回/输入中控制通知 |
+| `ControlEventDeliveryScheduler` | `task/ControlEventDeliveryScheduler.java` | 构造器直注本地 `ControlNotificationDispatcher`，claim `conversation_control_event` 后补偿在线控制通知；不触发离线推送 |
 | `provider/*` | `provider/` | 5 个厂商真实实现 |
 
-## 2. 在线投递链路（**P0-1 已修复 2026-07-07**）
+## 2. 在线投递链路
 
 `DeliveryEventListener.deliverToUser`：
 1. 优先通过 `DirectRedisOnlineRouteReader.findByUser(userId)` 直读 Redis 在线路由（含真实 `gatewayNode`），无 Redis 时回退 `onlineRouteQueryService.findByUser(userId)`
 2. 按 `gatewayNode` 分组路由
 3. 对每个节点：
-   - 如果 `NodeDeliveryService` 可用且 gatewayNode 非空 → 原子写入 `NodeQueueMessage(DELIVERY)` envelope 到
-     `delivery:node:{gatewayNode}` ready LIST；队列有 100,000 条上限与 24 小时空闲 TTL
-   - 否则降级为直接 Dubbo 调用（all-in-one / gatewayNode 为空的历史数据）
-4. 目标 postoffice 节点的 `NodeDeliveryPoller` 通过 `CLAIM_BATCH`（控制优先队列优先）批量搬到 processing 后按用户分片多 worker 并发投递；成功 ACK，
-   失败原子重入原队列，重启恢复 processing，超过 5 次进入 dead-letter LIST
-5. v1 路由由 postoffice 发布 `DELIVERY_OUTCOME`；postman 按用户 attempt 聚合，任一节点成功即 `HDEL event` 缩短为 600s 终态占位并结束，
-   全部失败或默认 90 秒超时才发布离线事件
-
-滚动升级期间只有 `RouteSnapshot.deliveryOutcomeVersion >= 1` 的节点进入强结果聚合；旧路由保留入队成功语义。
-attempt 与 64 分片 deadline ZSET 同槽，离线事件通过 30 秒发布租约实现 broker ACK 后完成，崩溃可恢复。
-
-✅ 跨节点在线投递已修复：postman 按路由表中的真实节点 ID 精准投递，不再依赖 Dubbo 随机 LB。
+   - 当 `GatewayPushTransport` 可用且 `gatewayNode` 非空时，通过 `NettyGatewayPushTransport.pushMessage` 经持久多路复用 Netty TCP 连接直推目标 `GatewayPushServer`（默认端口 `5149`）并即时取得结果（`DELIVERED` / `NO_CONN` / `UNWRITABLE` / `UNREACHABLE` / `CIRCUIT_OPEN` 等）
+   - 否则在单机无直连客户端或 `gatewayNode` 为空时降级为本地/Dubbo `OnlineDispatcher.dispatchMessage`
+4. 结果收敛：
+   - 任一目标节点返回 `DELIVERED` 即确认在线送达；
+   - 全部节点均不可达或无可用连接时，按 `needOfflinePush` 策略即时经 `OfflinePushEventProducer` 发布 `TopicNames.OFFLINE_PUSH`（不再经过 Redis 节点队列或 Kafka `delivery-outcome` 二次回路）
 
 ## 3. 群投递（**已闭环 2026-07-06**，P0-2 修复项）
 
@@ -102,13 +93,11 @@ postoffice 的 `OnlineDispatcherImpl` 经 `DeliveryDedupStore` 执行 claim/comm
 - 5 厂商开关全部 `enabled:false`
 - `max-retry=3`、`max-daily-push-count=100`
 - 定时任务清理 `scheduled-tasks interval=6h`
-- 稳定 consumer group：`push-delivery`、`push-offline`、`postman-delivery-outcome`；
+- 稳定 consumer group：`push-delivery`、`push-offline`；
   并发分别由 `cheeseim.queue.listeners.<group>.concurrency` 配置
 - 所有厂商配置统一在 `cheeseim.push.*`，由 `CHEESEIM_PUSH_*` 环境变量注入
 - actuator + Prometheus
 - 控制事件补偿：`cheeseim.control-event.delivery`，默认每秒扫描、每次 100 条、30 秒 claim lease、最多 3 次在线投递；连续空扫描按 `1→2→4→7` 周期指数退避跳过（最高 8× 间隔），发现事件立即恢复；repository 按 64 个 cursor shard 轮转扫描 PENDING / 租约过期 CLAIMED，使用与查询顺序对齐的复合索引，避免 DELIVERED backlog 参与全局排序；scheduler 对候选 eventId 再去重。超出次数的离线补齐交由客户端 control-events cursor 拉取。
-- 节点结果补偿：`cheeseim.delivery.outcome.deadline-ms` 默认 90000（下限 75000）；
-  `timeout-scan-interval-ms` 默认 1000，`timeout-scan-batch` 默认每 shard 100。
 
 ## 9. 改动评估 checklist
 

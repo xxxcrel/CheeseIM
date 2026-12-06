@@ -20,18 +20,16 @@
 ## 2. token 模型
 
 - **access token** = JWT（HS256，stateless，跨节点共享验证）；签名密钥只由 `CHEESEIM_AUTH_JWT_SECRET` 注入 authcenter，启动时必填且至少 32 个字符，其他模块不复制密钥
-- **refresh token** = `rt.<familyId>.<secret>` 不透明凭证；Redis/RocksDB 只保存 SHA-256，不保存原 token
-- 每个登录 session 只绑定一个 token family；refresh 通过单 key 原子 rotate 一次性消费当前 token，旧 token 再次出现会将整族标记为 compromised 并撤销 session
+- **refresh token** = `rt.<familyId>.<secret>` 不透明凭证；Redis 只保存 SHA-256，不保存原 token
+- 每个登录 session 只绑定一个 token family；refresh 通过单 key 原子 rotate 一次性消费当前 token，旧 token 再次出现会将整族标记为 compromised 并撤销 session；`SessionStateValidator` 统一承担活跃状态、封禁、`tokenVersion` 与设备撤销代际校验
 - refresh 采用 14d 绝对过期时间，轮换不会把有效期继续向后滑动；session 与 family 使用相同绝对期限
 - TTL 默认：access 24h，refresh 14d，WS ticket 60s（见 `AuthCenterConfig`）
 - **login assertion** = 可信账户域签发的短期 HS256 JWT；必须含 sub/iss/aud/iat/exp/jti，
   默认最大 60 秒且 jti 只可消费一次。密钥独立于 access token，功能默认关闭即拒绝登录
 
-## 3. 多存储后端
+## 3. 状态存储
 
-`StateStoreAutoConfigurer`：
-- 有 `spring.redis.host` 或 `spring.data.redis.*` → Redis 实现（多节点共享；cluster sentinel/cluster profile 也会命中）
-- 无 Redis → RocksDB（**仅单机 dev**）
+`StateStoreAutoConfigurer` 统一装配 Redis 实现（多节点共享；cluster sentinel/cluster profile 同样命中）：
 
 | 状态 | Redis Key |
 | --- | --- |
@@ -45,7 +43,7 @@
 
 | 缺陷 | 位置 | 影响 |
 | --- | --- | --- |
-| ~~WS ticket consume 非原子（read-then-write）~~ | ~~`SessionIssueServiceImpl.java:40-51`~~ | **已修复 2026-07-08**：consume 委托 `SessionStateStore.consumeWsTicket`，Redis Lua / RocksDB 同步删除保证一次性 |
+| ~~WS ticket consume 非原子（read-then-write）~~ | ~~`SessionIssueServiceImpl.java:40-51`~~ | **已修复 2026-07-08**：consume 委托 `SessionStateStore.consumeWsTicket`，Redis Lua 原子删除保证一次性 |
 | ~~`tokenVersion` 硬编码 `1L`~~ | ~~`SessionTicketService.java:21`~~ | **已修复 2026-07-08**：登录、JWT、WS ticket、session 校验统一使用用户级 `tokenVersion` |
 | ~~ban flag 仅存缓存，`loader=null`~~ | ~~`UserSecurityRepository.java:16`~~ | **已修复 2026-07-08**：封禁状态落 Mongo `user_security_state`，缓存 flush 后可回源 |
 | ~~session + refresh 写无事务~~ | ~~`SessionLifecycleService`~~ | **已修复 2026-07-19**：先创建 family，再保存 session；后续失败显式 revoke family，session 与 family 共享绝对期限 |
