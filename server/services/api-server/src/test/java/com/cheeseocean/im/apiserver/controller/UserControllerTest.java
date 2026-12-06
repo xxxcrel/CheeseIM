@@ -2,18 +2,27 @@ package com.cheeseocean.im.apiserver.controller;
 
 import com.cheeseocean.im.apiserver.auth.AccessTokenSessionResolver;
 import com.cheeseocean.im.apiserver.auth.CurrentPrincipalArgumentResolver;
+import com.cheeseocean.im.apiserver.exception.ApiExceptionHandler;
 import com.cheeseocean.im.apiserver.facade.UserFacade;
 import com.cheeseocean.im.apiserver.model.response.UserSettingsResponse;
+import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.enums.SessionStatus;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import com.cheeseocean.im.common.api.user.UserInfoService;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -36,6 +45,62 @@ class UserControllerTest {
         mockMvc.perform(get("/api/im/user/settings").header("Authorization", "Bearer token"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.receiveOpt").value(2));
+    }
+
+    @Test
+    void putShouldPersistValidReceiveOptionAndReturnNoContent() throws Exception {
+        UserInfoService userInfoService = mock(UserInfoService.class);
+        when(userInfoService.getReceiveOptions("u100")).thenReturn(ReceiveOption.DO_NOT_DISTURB.getCode());
+        UserFacade userFacade = new UserFacade(userInfoService);
+
+        AccessTokenSessionResolver resolver = mock(AccessTokenSessionResolver.class);
+        when(resolver.resolve("Bearer token")).thenReturn(session("u100"));
+
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new UserController(userFacade))
+                .setControllerAdvice(new ApiExceptionHandler())
+                .setCustomArgumentResolvers(new CurrentPrincipalArgumentResolver(resolver))
+                .build();
+
+        mockMvc.perform(put("/api/im/user/settings")
+                        .header("Authorization", "Bearer token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"receiveOpt\":2}"))
+                .andExpect(status().isNoContent());
+
+        verify(userInfoService).updateReceiveOptions("u100", ReceiveOption.DO_NOT_DISTURB.getCode());
+
+        mockMvc.perform(get("/api/im/user/settings").header("Authorization", "Bearer token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.receiveOpt").value(2));
+    }
+
+    @Test
+    void putShouldRejectInvalidOrMissingReceiveOptionWithBadRequest() throws Exception {
+        UserInfoService userInfoService = mock(UserInfoService.class);
+        UserFacade userFacade = new UserFacade(userInfoService);
+
+        AccessTokenSessionResolver resolver = mock(AccessTokenSessionResolver.class);
+        when(resolver.resolve("Bearer token")).thenReturn(session("u100"));
+
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new UserController(userFacade))
+                .setControllerAdvice(new ApiExceptionHandler())
+                .setCustomArgumentResolvers(new CurrentPrincipalArgumentResolver(resolver))
+                .build();
+
+        mockMvc.perform(put("/api/im/user/settings")
+                        .header("Authorization", "Bearer token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"receiveOpt\":99}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        mockMvc.perform(put("/api/im/user/settings")
+                        .header("Authorization", "Bearer token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
+
+        verify(userInfoService, never()).updateReceiveOptions(anyString(), anyInt());
     }
 
     private static SessionPrincipal session(String userId) {

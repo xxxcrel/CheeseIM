@@ -2,6 +2,7 @@ package com.cheeseocean.im.apiserver.facade;
 
 import com.cheeseocean.im.apiserver.model.request.UpdateUserSettingsRequest;
 import com.cheeseocean.im.apiserver.model.response.UserSettingsResponse;
+import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import org.springframework.stereotype.Service;
@@ -22,9 +23,13 @@ public class UserFacade {
     }
 
     public void updateUserSettings(SessionPrincipal session, UpdateUserSettingsRequest request) {
-        // 当前底层 UserInfoService 还未提供全局接收选项写接口，这里先保留 facade 边界。
-        if (session == null) {
+        if (session == null || session.getUserId() == null || session.getUserId().isBlank()) {
             throw new IllegalStateException("session invalid");
         }
+        if (request == null || request.getReceiveOpt() == null) {
+            throw new IllegalArgumentException("receiveOpt required");
+        }
+        ReceiveOption option = ReceiveOption.fromCode(request.getReceiveOpt());
+        userInfoService.updateReceiveOptions(session.getUserId(), option.getCode());
     }
 }
