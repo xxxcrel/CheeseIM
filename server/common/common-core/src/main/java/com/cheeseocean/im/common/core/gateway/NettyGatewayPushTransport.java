@@ -15,14 +15,15 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.epoll.Epoll;
-import io.netty.channel.epoll.EpollEventLoopGroup;
+import io.netty.channel.epoll.EpollIoHandler;
 import io.netty.channel.epoll.EpollSocketChannel;
 import io.netty.channel.kqueue.KQueue;
-import io.netty.channel.kqueue.KQueueEventLoopGroup;
+import io.netty.channel.kqueue.KQueueIoHandler;
 import io.netty.channel.kqueue.KQueueSocketChannel;
-import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
@@ -69,13 +70,13 @@ public class NettyGatewayPushTransport implements GatewayPushTransport {
         this.endpointResolver = Objects.requireNonNull(endpointResolver, "endpointResolver");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         if (Epoll.isAvailable()) {
-            this.eventLoopGroup = new EpollEventLoopGroup(properties.getIoThreads());
+            this.eventLoopGroup = new MultiThreadIoEventLoopGroup(properties.getIoThreads(), EpollIoHandler.newFactory());
             this.channelClass = EpollSocketChannel.class;
         } else if (KQueue.isAvailable()) {
-            this.eventLoopGroup = new KQueueEventLoopGroup(properties.getIoThreads());
+            this.eventLoopGroup = new MultiThreadIoEventLoopGroup(properties.getIoThreads(), KQueueIoHandler.newFactory());
             this.channelClass = KQueueSocketChannel.class;
         } else {
-            this.eventLoopGroup = new NioEventLoopGroup(properties.getIoThreads());
+            this.eventLoopGroup = new MultiThreadIoEventLoopGroup(properties.getIoThreads(), NioIoHandler.newFactory());
             this.channelClass = NioSocketChannel.class;
         }
     }

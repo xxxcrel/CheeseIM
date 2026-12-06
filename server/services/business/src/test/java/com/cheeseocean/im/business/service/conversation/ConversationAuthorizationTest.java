@@ -47,15 +47,16 @@ class ConversationAuthorizationTest {
     private final ConversationVersionLogRepository logs = mock(ConversationVersionLogRepository.class);
     private final ConversationDeliveryPreferenceRepository preferences = mock(ConversationDeliveryPreferenceRepository.class);
     private final GroupMemberRepository members = mock(GroupMemberRepository.class);
-    private final CacheRegion<UserConversation> detail = mock(CacheRegion.class);
-    private final CacheRegion<List<String>> ids = mock(CacheRegion.class);
+    private final CacheRegion<UserConversation> detail = mock();
+    private final CacheRegion<List<String>> ids = mock();
     private ConversationServiceImpl conversations;
 
     @BeforeEach
     void setUp() {
         CacheStore cache = mock(CacheStore.class);
         when(cache.region(anyString(), eq(UserConversation.class), any())).thenReturn(detail);
-        when(cache.region(anyString(), eq(Long.class), any())).thenReturn(mock(CacheRegion.class));
+        CacheRegion<Long> longRegion = mock();
+        when(cache.region(anyString(), eq(Long.class), any())).thenReturn(longRegion);
         when(cache.listRegion(anyString(), eq(String.class), any())).thenReturn(ids);
         when(detail.getAll(any())).thenReturn(Map.of());
         when(detail.getOrLoad(anyString(), any())).thenAnswer(invocation -> {

@@ -5,7 +5,6 @@ import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueProducer;
-import lombok.Data;
 import org.springframework.stereotype.Component;
 
 /**

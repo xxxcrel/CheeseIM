@@ -23,8 +23,8 @@ import java.util.Objects;
  */
 public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
 
-    private static final DefaultRedisScript<List> CLAIM_SCRIPT =
-            new DefaultRedisScript<>(claimLua(), List.class);
+    private static final DefaultRedisScript<List<?>> CLAIM_SCRIPT =
+            RedisClusterSafeBatchExecutor.listScript(claimLua());
     private static final DefaultRedisScript<Long> BIND_SEQ_SCRIPT =
             new DefaultRedisScript<>(bindSeqLua(), Long.class);
     private static final DefaultRedisScript<Long> COMPLETE_SCRIPT =

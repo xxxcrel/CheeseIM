@@ -20,8 +20,10 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.SimpleChannelInboundHandler;
-import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
@@ -46,7 +48,7 @@ class GatewayPushServerTest {
 
     private GatewayPushServer server;
     private NettyTransportSupport transportSupport;
-    private NioEventLoopGroup clientGroup;
+    private EventLoopGroup clientGroup;
 
     @AfterEach
     void tearDown() {
@@ -103,7 +105,7 @@ class GatewayPushServerTest {
         server.start();
 
         BlockingQueue<GatewayPushFrame> responses = new LinkedBlockingQueue<>();
-        clientGroup = new NioEventLoopGroup(1);
+        clientGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         Channel channel = new Bootstrap()
                 .group(clientGroup)
                 .channel(NioSocketChannel.class)

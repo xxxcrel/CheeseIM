@@ -43,8 +43,8 @@ public class RedisPushStateStore implements PushStateStore {
     private final int maxAttempts;
     private final Clock clock;
     private final Supplier<String> ownerTokenGenerator;
-    private final DefaultRedisScript<List> claimPushScript;
-    private final DefaultRedisScript<List> completeAttemptScript;
+    private final DefaultRedisScript<List<?>> claimPushScript;
+    private final DefaultRedisScript<List<?>> completeAttemptScript;
     private final DefaultRedisScript<Long> cancelAttemptScript;
     private final DefaultRedisScript<Long> recordStateScript;
     private final DefaultRedisScript<Long> claimDailyQuotaScript;
@@ -73,12 +73,17 @@ public class RedisPushStateStore implements PushStateStore {
         this.clock = clock == null ? Clock.systemUTC() : clock;
         this.ownerTokenGenerator = ownerTokenGenerator == null
                 ? () -> UUID.randomUUID().toString() : ownerTokenGenerator;
-        this.claimPushScript = new DefaultRedisScript<>(claimPushLua(), List.class);
-        this.completeAttemptScript = new DefaultRedisScript<>(completeAttemptLua(), List.class);
+        this.claimPushScript = listScript(claimPushLua());
+        this.completeAttemptScript = listScript(completeAttemptLua());
         this.cancelAttemptScript = new DefaultRedisScript<>(cancelAttemptLua(), Long.class);
         this.recordStateScript = new DefaultRedisScript<>(recordStateLua(), Long.class);
         this.claimDailyQuotaScript = new DefaultRedisScript<>(claimDailyQuotaLua(), Long.class);
         this.releaseDailyQuotaScript = new DefaultRedisScript<>(releaseDailyQuotaLua(), Long.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static DefaultRedisScript<List<?>> listScript(String lua) {
+        return new DefaultRedisScript<>(lua, (Class<List<?>>) (Class<?>) List.class);
     }
 
     @Override

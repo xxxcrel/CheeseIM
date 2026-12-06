@@ -35,10 +35,4 @@ public class TcpEnvelopeEncoder extends MessageToByteEncoder<ServerEnvelope> {
             throw e;
         }
     }
-
-    @Override
-    public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
-        logger.error("Exception in TcpMessageEncoder to {}", ctx.channel().remoteAddress(), cause);
-        ctx.close();
-    }
 }

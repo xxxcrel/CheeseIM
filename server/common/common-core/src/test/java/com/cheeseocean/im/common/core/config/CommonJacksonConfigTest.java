@@ -16,14 +16,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CommonJacksonConfigTest {
 
     @Test
-    void commonJacksonConfigShouldProvideSharedObjectMapper() {
+    void commonJacksonConfigShouldProvideSharedObjectMapper() throws Exception {
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(CommonJacksonConfig.class)) {
             ObjectMapper objectMapper = context.getBean(ObjectMapper.class);
 
             assertNotNull(objectMapper);
             assertFalse(objectMapper.getDeserializationConfig().isEnabled(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES));
             assertFalse(objectMapper.getSerializationConfig().isEnabled(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS));
-            assertTrue(objectMapper.canSerialize(LocalDateTime.class));
+            assertNotNull(objectMapper.writeValueAsString(LocalDateTime.of(2026, 3, 22, 12, 34, 56)));
         }
     }
 

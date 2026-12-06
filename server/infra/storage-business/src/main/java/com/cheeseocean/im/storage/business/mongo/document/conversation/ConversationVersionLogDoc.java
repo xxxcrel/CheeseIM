@@ -25,6 +25,7 @@ public class ConversationVersionLogDoc {
 
     /** 版本日志只服务增量同步窗口，长期历史由会话与消息主表承载。 */
     public static final int VERSION_LOG_TTL_SECONDS = 180 * 24 * 60 * 60;
+    public static final String VERSION_LOG_TTL_EXPRESSION = "180d";
 
     @Id
     private String id;
@@ -38,6 +39,6 @@ public class ConversationVersionLogDoc {
     private String idempotencyKey;
 
     @Indexed(name = "idx_conversation_version_log_created_at_ttl",
-            expireAfterSeconds = VERSION_LOG_TTL_SECONDS)
+            expireAfter = VERSION_LOG_TTL_EXPRESSION)
     private Instant createdAt;
 }

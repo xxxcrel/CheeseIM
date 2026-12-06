@@ -3,17 +3,16 @@ package com.cheeseocean.im.postman.provider;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postman.entity.PushMessage;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -46,15 +45,17 @@ public class HuaweiPushProvider implements PushProvider {
     @Value("${cheeseim.push.huawei.push-url:https://push-api.cloud.huawei.com/v1}")
     private String pushUrl;
 
-    private final RestTemplate restTemplate;
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+
+    private final RestClient restClient;
 
     private final ObjectMapper objectMapper;
 
     private String accessToken;
     private long tokenExpireTime;
 
-    public HuaweiPushProvider(RestTemplate restTemplate, ObjectMapper objectMapper) {
-        this.restTemplate = restTemplate;
+    public HuaweiPushProvider(RestClient restClient, ObjectMapper objectMapper) {
+        this.restClient = restClient;
         this.objectMapper = objectMapper;
     }
 
@@ -110,7 +111,7 @@ public class HuaweiPushProvider implements PushProvider {
             long responseTime = System.currentTimeMillis() - startTime;
 
             // 解析响应
-            Map<String, Object> responseMap = objectMapper.readValue(response, Map.class);
+            Map<String, Object> responseMap = objectMapper.readValue(response, MAP_TYPE);
             String code = responseMap.get("code").toString();
 
             if ("80000000".equals(code)) {
@@ -222,17 +223,17 @@ public class HuaweiPushProvider implements PushProvider {
     private String sendPushRequest(Map<String, Object> message) throws Exception {
         String url = pushUrl + "/" + appId + "/messages:send";
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(accessToken);
-
         Map<String, Object> requestBody = new HashMap<>();
         requestBody.put("validate_only", false);
         requestBody.put("message", message);
 
-        HttpEntity<Map<String, Object>> request = new HttpEntity<>(requestBody, headers);
-
-        ResponseEntity<String> response = restTemplate.postForEntity(url, request, String.class);
+        ResponseEntity<String> response = restClient.post()
+                .uri(url)
+                .contentType(MediaType.APPLICATION_JSON)
+                .headers(headers -> headers.setBearerAuth(accessToken))
+                .body(requestBody)
+                .retrieve()
+                .toEntity(String.class);
 
         if (response.getStatusCode() == HttpStatus.OK) {
             return response.getBody();
@@ -245,19 +246,19 @@ public class HuaweiPushProvider implements PushProvider {
      * 刷新访问令牌
      */
     private void refreshAccessToken() throws Exception {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-
         String body = "grant_type=client_credentials" +
                 "&client_id=" + appId +
                 "&client_secret=" + appSecret;
 
-        HttpEntity<String> request = new HttpEntity<>(body, headers);
-
-        ResponseEntity<String> response = restTemplate.postForEntity(authUrl, request, String.class);
+        ResponseEntity<String> response = restClient.post()
+                .uri(authUrl)
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(body)
+                .retrieve()
+                .toEntity(String.class);
 
         if (response.getStatusCode() == HttpStatus.OK) {
-            Map<String, Object> responseMap = objectMapper.readValue(response.getBody(), Map.class);
+            Map<String, Object> responseMap = objectMapper.readValue(response.getBody(), MAP_TYPE);
 
             this.accessToken = responseMap.get("access_token").toString();
             Integer expiresIn = Integer.parseInt(responseMap.get("expires_in").toString());

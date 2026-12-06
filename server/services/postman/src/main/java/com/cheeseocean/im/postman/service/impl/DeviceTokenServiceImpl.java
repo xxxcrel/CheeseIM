@@ -8,9 +8,9 @@ import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Redis 设备推送 Token 存储与过期清理服务。
@@ -57,13 +57,14 @@ public class DeviceTokenServiceImpl {
             tokenInfo.put("createTime", String.valueOf(currentTime));
             tokenInfo.put("lastActiveTime", String.valueOf(currentTime));
 
+            Duration expireDuration = Duration.ofDays(cacheExpireDays);
             redisTemplate.opsForHash().putAll(tokenKey, tokenInfo);
-            redisTemplate.expire(tokenKey, cacheExpireDays, TimeUnit.DAYS);
+            redisTemplate.expire(tokenKey, expireDuration);
 
             redisTemplate.opsForHash().put(userTokenKey, platformID.toString(), deviceToken);
-            redisTemplate.expire(userTokenKey, cacheExpireDays, TimeUnit.DAYS);
+            redisTemplate.expire(userTokenKey, expireDuration);
 
-            redisTemplate.opsForValue().set(activeTimeKey, String.valueOf(currentTime), cacheExpireDays, TimeUnit.DAYS);
+            redisTemplate.opsForValue().set(activeTimeKey, String.valueOf(currentTime), expireDuration);
 
             logger.debug("设备Token已保存: userID={}, platformID={}, deviceToken={}",
                     userID, platformID, maskToken(deviceToken));
@@ -205,8 +206,7 @@ public class DeviceTokenServiceImpl {
         redisTemplate.opsForValue().set(
                 TOKEN_ACTIVE_TIME_KEY_PREFIX + deviceToken,
                 String.valueOf(currentTime),
-                cacheExpireDays,
-                TimeUnit.DAYS
+                Duration.ofDays(cacheExpireDays)
         );
     }
 

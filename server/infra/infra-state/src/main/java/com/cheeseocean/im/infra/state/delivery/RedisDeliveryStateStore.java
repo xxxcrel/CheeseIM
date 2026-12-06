@@ -2,6 +2,7 @@ package com.cheeseocean.im.infra.state.delivery;
 
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
@@ -10,13 +11,13 @@ import java.util.Objects;
 
 /** Redis Lua 原子推进设备送达高水位。 */
 public class RedisDeliveryStateStore implements DeliveryStateStore {
-    private static final DefaultRedisScript<List> SCRIPT = new DefaultRedisScript<>("""
+    private static final DefaultRedisScript<List<?>> SCRIPT = RedisClusterSafeBatchExecutor.listScript("""
             local current = tonumber(redis.call('GET', KEYS[1])) or 0
             local requested = tonumber(ARGV[1]) or 0
             if requested <= current then return {current, 0} end
             redis.call('SET', KEYS[1], requested, 'EX', tonumber(ARGV[2]))
             return {requested, 1}
-            """, List.class);
+            """);
 
     private final StringRedisTemplate redisTemplate;
     private final long ttlSeconds;

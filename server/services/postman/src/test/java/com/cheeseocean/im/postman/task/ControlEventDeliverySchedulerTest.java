@@ -63,7 +63,11 @@ class ControlEventDeliverySchedulerTest {
         ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
         ConversationControlEvent event = event();
         when(repository.findClaimable(100))
-                .thenReturn(List.of(), List.of(), List.of(), List.of(event), List.of(event));
+                .thenReturn(List.of())
+                .thenReturn(List.of())
+                .thenReturn(List.of())
+                .thenReturn(List.of(event))
+                .thenReturn(List.of(event));
         when(repository.claim("event-shard-7", 30_000L)).thenReturn(Optional.of(event));
         when(dispatcher.dispatch(any())).thenReturn(true);
         when(repository.markDelivered("event-shard-7", "claim-1")).thenReturn(true);

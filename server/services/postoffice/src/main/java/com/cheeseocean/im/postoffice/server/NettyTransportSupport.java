@@ -6,15 +6,16 @@ import com.cheeseocean.im.postoffice.config.ServerProperties;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.ServerChannel;
 import io.netty.channel.epoll.Epoll;
 import io.netty.channel.epoll.EpollChannelOption;
-import io.netty.channel.epoll.EpollEventLoopGroup;
+import io.netty.channel.epoll.EpollIoHandler;
 import io.netty.channel.epoll.EpollServerSocketChannel;
 import io.netty.channel.kqueue.KQueue;
-import io.netty.channel.kqueue.KQueueEventLoopGroup;
+import io.netty.channel.kqueue.KQueueIoHandler;
 import io.netty.channel.kqueue.KQueueServerSocketChannel;
-import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.util.concurrent.DefaultThreadFactory;
 import io.netty.util.concurrent.EventExecutor;
@@ -130,9 +131,9 @@ public class NettyTransportSupport {
     private EventLoopGroup createEventLoopGroup(int threads, String poolName) {
         DefaultThreadFactory threadFactory = new DefaultThreadFactory(poolName, true);
         return switch (mode) {
-            case EPOLL -> new EpollEventLoopGroup(threads, threadFactory);
-            case KQUEUE -> new KQueueEventLoopGroup(threads, threadFactory);
-            case NIO -> new NioEventLoopGroup(threads, threadFactory);
+            case EPOLL -> new MultiThreadIoEventLoopGroup(threads, threadFactory, EpollIoHandler.newFactory());
+            case KQUEUE -> new MultiThreadIoEventLoopGroup(threads, threadFactory, KQueueIoHandler.newFactory());
+            case NIO -> new MultiThreadIoEventLoopGroup(threads, threadFactory, NioIoHandler.newFactory());
         };
     }
 

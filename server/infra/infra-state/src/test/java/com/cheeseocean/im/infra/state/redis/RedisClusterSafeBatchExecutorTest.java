@@ -4,6 +4,7 @@ import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor.LuaInv
 import io.lettuce.core.RedisFuture;
 import io.lettuce.core.RedisNoScriptException;
 import io.lettuce.core.ScriptOutputType;
+import io.lettuce.core.SetArgs;
 import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.RedisClusterConnection;
@@ -96,7 +97,7 @@ class RedisClusterSafeBatchExecutorTest {
         RedisFuture<Long> okDel = completedFuture(1L);
 
         when(async.get(any(byte[].class))).thenReturn(f1, f2, f3);
-        when(async.psetex(any(byte[].class), anyLong(), any(byte[].class))).thenReturn(okSet);
+        when(async.set(any(byte[].class), any(byte[].class), any(SetArgs.class))).thenReturn(okSet);
         when(async.del(any(byte[][].class))).thenReturn(okDel);
 
         List<String> gets = RedisClusterSafeBatchExecutor.executeGets(template, List.of("k1", "k2", "k3"));
@@ -112,7 +113,7 @@ class RedisClusterSafeBatchExecutorTest {
         RedisClusterSafeBatchExecutor.executeDeletes(template, List.of("k1", "k2"));
 
         verify(clusterConn, never()).openPipeline();
-        verify(async, times(2)).psetex(any(byte[].class), eq(30_000L), any(byte[].class));
+        verify(async, times(2)).set(any(byte[].class), any(byte[].class), any(SetArgs.class));
         verify(async, times(2)).del(any(byte[][].class));
     }
 

@@ -3,6 +3,7 @@ package com.cheeseocean.im.infra.state.sequence;
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqCacheResult;
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqCacheStore;
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqRangeState;
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
@@ -30,14 +31,14 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
     private final StringRedisTemplate redisTemplate;
     private final long lockTtlSeconds;
     private final long dataTtlSeconds;
-    private final DefaultRedisScript<List> allocateScript;
+    private final DefaultRedisScript<List<?>> allocateScript;
     private final DefaultRedisScript<Long> installScript;
 
     public RedisConversationSeqCacheStore(StringRedisTemplate redisTemplate, long lockTtlSeconds, long dataTtlSeconds) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
         this.lockTtlSeconds = lockTtlSeconds;
         this.dataTtlSeconds = dataTtlSeconds;
-        this.allocateScript = new DefaultRedisScript<>(allocateLua(), List.class);
+        this.allocateScript = RedisClusterSafeBatchExecutor.listScript(allocateLua());
         this.installScript = new DefaultRedisScript<>(installLua(), Long.class);
     }
 

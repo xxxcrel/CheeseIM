@@ -1,8 +1,5 @@
 package com.cheeseocean.im.infra.queue.kafka;
 
-import com.cheeseocean.im.common.api.dto.message.Message;
-import com.cheeseocean.im.common.api.protocol.ProtoEnvelopeMapper;
-import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueMessageHandler;
@@ -14,6 +11,7 @@ import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
+import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
@@ -216,7 +214,7 @@ public class KafkaQueueAdapter implements QueueAdapter {
     }
 
     private ConsumerFactory<String, byte[]> consumerFactory(String group, Integer maxPollRecords) {
-        Map<String, Object> config = new HashMap<>(kafkaProperties.buildConsumerProperties());
+        Map<String, Object> config = new HashMap<>(KafkaConfigBuilder.of(kafkaProperties).consumer().build());
         config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
         config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
         // producer 的 ACK 先于 commit；禁止读取未提交或已 abort 的事件以维持事务批次可见性。

@@ -3,6 +3,7 @@ package com.cheeseocean.im.infra.state.redis;
 import io.lettuce.core.RedisFuture;
 import io.lettuce.core.RedisNoScriptException;
 import io.lettuce.core.ScriptOutputType;
+import io.lettuce.core.SetArgs;
 import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.springframework.data.redis.connection.RedisClusterConnection;
 import org.springframework.data.redis.connection.RedisConnection;
@@ -39,6 +40,14 @@ public final class RedisClusterSafeBatchExecutor {
     private static final Duration DEFAULT_BATCH_TIMEOUT = Duration.ofSeconds(10);
 
     private RedisClusterSafeBatchExecutor() {
+    }
+
+    /**
+     * 构造返回 {@code List<?>} 的 Lua 脚本定义，集中封装 Java 泛型类字面量转换。
+     */
+    @SuppressWarnings("unchecked")
+    public static DefaultRedisScript<List<?>> listScript(String lua) {
+        return new DefaultRedisScript<>(lua, (Class<List<?>>) (Class<?>) List.class);
     }
 
     /**
@@ -189,7 +198,7 @@ public final class RedisClusterSafeBatchExecutor {
                 byte[] keyBytes = utf8(entry.getKey());
                 byte[] valueBytes = utf8(entry.getValue());
                 if (ttlMillis > 0L) {
-                    futures.add(async.psetex(keyBytes, ttlMillis, valueBytes));
+                    futures.add(async.set(keyBytes, valueBytes, SetArgs.Builder.px(ttlMillis)));
                 } else {
                     futures.add(async.set(keyBytes, valueBytes));
                 }

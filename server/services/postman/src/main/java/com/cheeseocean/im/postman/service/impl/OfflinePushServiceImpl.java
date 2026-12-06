@@ -22,6 +22,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -338,7 +339,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             return;
         }
         try {
-            CompletableFuture.allOf(futures.keySet().toArray(new CompletableFuture[0]))
+            CompletableFuture.allOf(futures.keySet().toArray(new CompletableFuture<?>[0]))
                     .get(submissionBatchTimeoutMillis, TimeUnit.MILLISECONDS);
         } catch (TimeoutException exception) {
             long unfinished = futures.keySet().stream().filter(future -> !future.isDone()).count();
@@ -440,7 +441,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
 
             Map<String, String> configData = offlinePushConfigToMap(config);
             redisTemplate.opsForHash().putAll(configKey, configData);
-            redisTemplate.expire(configKey, CACHE_EXPIRE_HOURS, TimeUnit.HOURS);
+            redisTemplate.expire(configKey, Duration.ofHours(CACHE_EXPIRE_HOURS));
 
             return config;
 

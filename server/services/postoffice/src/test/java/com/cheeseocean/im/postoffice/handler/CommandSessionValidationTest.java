@@ -206,7 +206,7 @@ class CommandSessionValidationTest {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         var threads = ManagementFactory.getThreadMXBean();
         while (System.nanoTime() < deadline) {
-            var info = threads.getThreadInfo(waiter.getId());
+            var info = threads.getThreadInfo(waiter.threadId());
             if (info != null && info.getThreadState() == Thread.State.BLOCKED && info.getLockInfo() != null
                     && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(connection)) {
                 return;

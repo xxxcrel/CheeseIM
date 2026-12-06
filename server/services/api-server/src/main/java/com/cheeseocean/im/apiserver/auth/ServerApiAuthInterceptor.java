@@ -4,6 +4,7 @@ import com.cheeseocean.im.apiserver.exception.ApiAuthenticationException;
 import com.cheeseocean.im.apiserver.exception.ApiAuthorizationException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -27,7 +28,10 @@ public class ServerApiAuthInterceptor implements HandlerInterceptor {
     }
 
     @Override
-    public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+    public boolean preHandle(
+            @NonNull HttpServletRequest request,
+            @NonNull HttpServletResponse response,
+            @NonNull Object handler) {
         String configuredSecret = properties == null ? null : properties.getSecret();
         if (!StringUtils.hasText(configuredSecret)) {
             throw new ApiAuthorizationException("server api disabled: secret not configured");

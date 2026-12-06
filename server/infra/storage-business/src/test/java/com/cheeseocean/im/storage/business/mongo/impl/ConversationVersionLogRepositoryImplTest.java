@@ -63,7 +63,7 @@ class ConversationVersionLogRepositoryImplTest {
 
         assertNotNull(indexed);
         assertEquals("idx_conversation_version_log_created_at_ttl", indexed.name());
-        assertEquals(ConversationVersionLogDoc.VERSION_LOG_TTL_SECONDS, indexed.expireAfterSeconds());
+        assertEquals(ConversationVersionLogDoc.VERSION_LOG_TTL_EXPRESSION, indexed.expireAfter());
 
         CompoundIndexes compoundIndexes = ConversationVersionLogDoc.class.getAnnotation(CompoundIndexes.class);
         assertNotNull(compoundIndexes);

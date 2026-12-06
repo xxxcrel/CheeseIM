@@ -3,17 +3,16 @@ package com.cheeseocean.im.postman.provider;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postman.entity.PushMessage;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -41,12 +40,14 @@ public class XiaomiPushProvider implements PushProvider {
     @Value("${cheeseim.push.xiaomi.push-url:https://api.xmpush.xiaomi.com/v3/message/regid}")
     private String pushUrl;
 
-    private final RestTemplate restTemplate;
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+
+    private final RestClient restClient;
 
     private final ObjectMapper objectMapper;
 
-    public XiaomiPushProvider(RestTemplate restTemplate, ObjectMapper objectMapper) {
-        this.restTemplate = restTemplate;
+    public XiaomiPushProvider(RestClient restClient, ObjectMapper objectMapper) {
+        this.restClient = restClient;
         this.objectMapper = objectMapper;
     }
 
@@ -94,7 +95,7 @@ public class XiaomiPushProvider implements PushProvider {
             long responseTime = System.currentTimeMillis() - startTime;
 
             // 解析响应
-            Map<String, Object> responseMap = objectMapper.readValue(response, Map.class);
+            Map<String, Object> responseMap = objectMapper.readValue(response, MAP_TYPE);
             String result = responseMap.get("result").toString();
 
             if ("ok".equals(result)) {
@@ -205,10 +206,6 @@ public class XiaomiPushProvider implements PushProvider {
      * 发送推送请求
      */
     private String sendPushRequest(Map<String, Object> message) throws Exception {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        headers.set("Authorization", "key=" + appSecret);
-
         // 构建表单数据
         StringBuilder formData = new StringBuilder();
         for (Map.Entry<String, Object> entry : message.entrySet()) {
@@ -218,9 +215,13 @@ public class XiaomiPushProvider implements PushProvider {
             formData.append(entry.getKey()).append("=").append(entry.getValue());
         }
 
-        HttpEntity<String> request = new HttpEntity<>(formData.toString(), headers);
-
-        ResponseEntity<String> response = restTemplate.postForEntity(pushUrl, request, String.class);
+        ResponseEntity<String> response = restClient.post()
+                .uri(pushUrl)
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .header("Authorization", "key=" + appSecret)
+                .body(formData.toString())
+                .retrieve()
+                .toEntity(String.class);
 
         if (response.getStatusCode() == HttpStatus.OK) {
             return response.getBody();

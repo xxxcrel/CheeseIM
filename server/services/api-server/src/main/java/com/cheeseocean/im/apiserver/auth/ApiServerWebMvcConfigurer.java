@@ -2,6 +2,7 @@ package com.cheeseocean.im.apiserver.auth;
 
 import com.cheeseocean.im.apiserver.interceptor.ApiIdempotencyInterceptor;
 import com.cheeseocean.im.apiserver.interceptor.ApiUserRateLimitInterceptor;
+import org.jspecify.annotations.NonNull;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
@@ -49,12 +50,12 @@ public class ApiServerWebMvcConfigurer implements WebMvcConfigurer {
     }
 
     @Override
-    public void addArgumentResolvers(List<HandlerMethodArgumentResolver> resolvers) {
+    public void addArgumentResolvers(@NonNull List<HandlerMethodArgumentResolver> resolvers) {
         resolvers.add(currentPrincipalArgumentResolver);
     }
 
     @Override
-    public void addInterceptors(InterceptorRegistry registry) {
+    public void addInterceptors(@NonNull InterceptorRegistry registry) {
         if (serverApiAuthInterceptor != null) {
             registry.addInterceptor(serverApiAuthInterceptor)
                     .addPathPatterns("/api/server/**")

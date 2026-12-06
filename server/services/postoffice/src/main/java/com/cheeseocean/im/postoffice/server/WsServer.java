@@ -171,7 +171,8 @@ public class WsServer implements CommandLineRunner, Server {
                     logger.info("SSL enabled with custom certificate: cert={}, key={}",
                             sslConfig.getCertPath(), sslConfig.getKeyPath());
                 } else {
-                    // 使用自签名证书（仅用于开发环境）
+                    // 使用自签名证书（仅用于开发环境；生产须配置 certPath/keyPath）
+                    @SuppressWarnings("deprecation")
                     SelfSignedCertificate ssc = new SelfSignedCertificate();
                     sslContext = SslContextBuilder.forServer(ssc.certificate(), ssc.privateKey()).build();
                     logger.warn("SSL enabled with self-signed certificate (development only)");
@@ -197,7 +198,8 @@ public class WsServer implements CommandLineRunner, Server {
 
             // 仅在显式开启时启用 permessage-deflate，避免默认每连接分配 64-256KB zlib 压缩窗口。
             if (websocketConfig.isCompressionEnabled()) {
-                pipeline.addLast("websocket-compression", new WebSocketServerCompressionHandler());
+                pipeline.addLast("websocket-compression",
+                        new WebSocketServerCompressionHandler(websocketConfig.getMaxFrameLength()));
             }
 
             // WebSocket协议处理器

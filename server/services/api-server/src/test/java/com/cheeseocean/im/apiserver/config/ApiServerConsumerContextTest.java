@@ -86,18 +86,24 @@ class ApiServerConsumerContextTest {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBeansOfType(ServiceBean.class)).isEmpty();
 
-                    Map<String, ReferenceBean> references = context.getBeansOfType(ReferenceBean.class);
+                    @SuppressWarnings("rawtypes")
+                    Map<String, ReferenceBean> rawReferences = context.getBeansOfType(ReferenceBean.class);
+                    List<ReferenceBean<?>> references = rawReferences.values().stream()
+                            .<ReferenceBean<?>>map(ref -> ref)
+                            .toList();
                     assertThat(references).hasSize(WRITE_CONTRACTS.size() + READ_CONTRACTS.size());
-                    assertThat(references.values()).extracting(ReferenceBean::getInterfaceClass)
+                    assertThat(references).extracting(ReferenceBean::getInterfaceClass)
                             .containsExactlyInAnyOrderElementsOf(allContracts());
-                    for (ReferenceBean<?> reference : references.values()) {
+                    for (ReferenceBean<?> reference : references) {
                         Class<?> contract = reference.getInterfaceClass();
                         assertThat(context.getBeanNamesForType(contract)).hasSize(1);
                         assertThat(context.getBean(contract)).isSameAs(reference.getObject());
                         ReferenceConfig<?> config = reference.getReferenceConfig();
                         assertThat(config).isNotNull();
                         assertThat(config.isCheck()).isFalse();
-                        assertThat(config.getConsumer().isInjvm()).isFalse();
+                        @SuppressWarnings("deprecation")
+                        Boolean injvm = config.getConsumer().isInjvm();
+                        assertThat(injvm).isFalse();
                         assertThat(config.getConsumer().getRetries()).isEqualTo(2);
                         assertThat(config.getConsumer().getTimeout()).isEqualTo(5000);
                         if (WRITE_CONTRACTS.contains(contract)) {

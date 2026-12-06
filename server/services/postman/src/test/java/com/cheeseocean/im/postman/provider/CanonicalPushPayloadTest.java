@@ -22,7 +22,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -165,7 +165,7 @@ class CanonicalPushPayloadTest {
                 expectedGroupId, expectedSeq, expectedConversationType);
 
         // 3. Huawei push message
-        HuaweiPushProvider huawei = new HuaweiPushProvider(mock(RestTemplate.class), OBJECT_MAPPER);
+        HuaweiPushProvider huawei = new HuaweiPushProvider(mock(RestClient.class), OBJECT_MAPPER);
         Map<String, Object> huaweiMsg = huawei.buildPushMessage(captured);
         String huaweiDataJson = (String) huaweiMsg.get("data");
         assertNotNull(huaweiDataJson);
@@ -175,7 +175,7 @@ class CanonicalPushPayloadTest {
                 expectedGroupId, expectedSeq, expectedConversationType);
 
         // 4. Xiaomi push message
-        XiaomiPushProvider xiaomi = new XiaomiPushProvider(mock(RestTemplate.class), OBJECT_MAPPER);
+        XiaomiPushProvider xiaomi = new XiaomiPushProvider(mock(RestClient.class), OBJECT_MAPPER);
         Map<String, Object> xiaomiMsg = xiaomi.buildPushMessage(captured);
         Map<String, String> xiaomiExtra = (Map<String, String>) xiaomiMsg.get("extra");
         assertNotNull(xiaomiExtra);

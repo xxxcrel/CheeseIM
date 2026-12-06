@@ -26,10 +26,11 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.local.LocalAddress;
 import io.netty.channel.local.LocalChannel;
-import io.netty.channel.local.LocalEventLoopGroup;
+import io.netty.channel.local.LocalIoHandler;
 import io.netty.channel.local.LocalServerChannel;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import org.junit.jupiter.api.Test;
@@ -113,7 +114,7 @@ class GatewayLifecycleAndBackpressureTest {
         });
         TcpServerHandler tcpHandler = new TcpServerHandler(manager, factory, businessExecutor, props);
 
-        EventLoopGroup sharedGroup = new LocalEventLoopGroup(1);
+        EventLoopGroup sharedGroup = new MultiThreadIoEventLoopGroup(1, LocalIoHandler.newFactory());
         LocalAddress address = new LocalAddress("r25-eventloop-" + UUID.randomUUID());
         CountDownLatch clientBReceived = new CountDownLatch(1);
         AtomicReference<ServerEnvelope> clientBResponse = new AtomicReference<>();

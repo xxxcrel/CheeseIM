@@ -24,8 +24,8 @@ public class RedisConversationStateStore implements ConversationStateStore {
     /** 默认会话热状态保留 7 天，冷数据读缺失时由业务层从 Mongo 回源。 */
     public static final long DEFAULT_TTL_SECONDS = 604_800L;
 
-    private static final DefaultRedisScript<List> ADVANCE_READ_STATE_SCRIPT =
-            new DefaultRedisScript<>(advanceReadStateLua(), List.class);
+    private static final DefaultRedisScript<List<?>> ADVANCE_READ_STATE_SCRIPT =
+            RedisClusterSafeBatchExecutor.listScript(advanceReadStateLua());
     private static final DefaultRedisScript<Long> ADVANCE_USER_MAX_SCRIPT = new DefaultRedisScript<>("""
             local current = tonumber(redis.call('GET', KEYS[1])) or 0
             local requested = tonumber(ARGV[1]) or 0

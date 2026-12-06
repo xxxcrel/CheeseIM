@@ -38,6 +38,6 @@ public class ConversationControlEventDoc {
     private Instant createdAt;
 
     /** 到期后由 Mongo TTL 索引自动删除，确保瞬时状态不会长期堆积。 */
-    @Indexed(name = "idx_conversation_control_event_expires_at_ttl", expireAfterSeconds = 0)
+    @Indexed(name = "idx_conversation_control_event_expires_at_ttl", expireAfter = "0s")
     private Instant expiresAt;
 }

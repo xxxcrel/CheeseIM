@@ -188,9 +188,9 @@ public class APNsPushProvider implements PushProvider {
             payloadBuilder.setBadgeNumber(pushMessage.getBadge());
         }
         if (pushMessage.getSound() != null && !pushMessage.getSound().trim().isEmpty()) {
-            payloadBuilder.setSoundFileName(pushMessage.getSound());
+            payloadBuilder.setSound(pushMessage.getSound());
         } else {
-            payloadBuilder.setSoundFileName("default");
+            payloadBuilder.setSound("default");
         }
         if (pushMessage.getCategory() != null && !pushMessage.getCategory().trim().isEmpty()) {
             payloadBuilder.setCategoryName(pushMessage.getCategory());

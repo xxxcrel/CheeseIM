@@ -57,7 +57,7 @@ class RedisPushStateStoreTest {
         assertEquals(expectedLeaseUntil, claim.claimedAttempt().getLeaseUntilMillis());
         assertEquals(PushAttemptState.CLAIMED, claim.claimedAttempt().getState());
 
-        ArgumentCaptor<RedisScript<List>> scriptCaptor = ArgumentCaptor.forClass(RedisScript.class);
+        ArgumentCaptor<RedisScript<List<?>>> scriptCaptor = ArgumentCaptor.captor();
         verify(redisTemplate).execute(scriptCaptor.capture(), eq(List.of("cheese_im:push_state:msg-1")),
                 eq("attempt:user-1"), eq("state:user-1"),
                 eq(Long.toString(FIXED_TIME.toEpochMilli())), eq("86400"),
@@ -90,7 +90,7 @@ class RedisPushStateStoreTest {
         assertEquals(PushAttemptState.TERMINAL_FAILED,
                 store.completeRetryableFailure("msg-1", "user-1", "owner-1", "503"));
 
-        ArgumentCaptor<RedisScript<List>> scriptCaptor = ArgumentCaptor.forClass(RedisScript.class);
+        ArgumentCaptor<RedisScript<List<?>>> scriptCaptor = ArgumentCaptor.captor();
         verify(redisTemplate).execute(scriptCaptor.capture(), eq(List.of("cheese_im:push_state:msg-1")),
                 eq("attempt:user-1"), eq("state:user-1"), eq("owner-1"),
                 eq("AMBIGUOUS"), eq("FAILED_RECOVERABLE"), eq("timeout_raw"),

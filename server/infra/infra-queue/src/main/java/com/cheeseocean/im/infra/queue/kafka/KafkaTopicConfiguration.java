@@ -16,6 +16,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.kafka.core.KafkaAdmin;
+import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 
 import java.util.List;
@@ -52,7 +53,7 @@ public class KafkaTopicConfiguration {
 
     @Bean
     public Admin cheeseImKafkaAdminClient(KafkaProperties kafkaProperties) {
-        return Admin.create(kafkaProperties.buildAdminProperties());
+        return Admin.create(KafkaConfigBuilder.of(kafkaProperties).admin().build());
     }
 
     @Bean

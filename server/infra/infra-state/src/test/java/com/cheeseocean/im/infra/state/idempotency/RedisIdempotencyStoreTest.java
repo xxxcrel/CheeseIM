@@ -18,7 +18,7 @@ class RedisIdempotencyStoreTest {
     @Test
     void shouldDelegatePutIfAbsentWithTtlToRedis() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
+        ValueOperations<String, String> valueOperations = mock();
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.setIfAbsent("dup:1", "1", Duration.ofMinutes(1))).thenReturn(true);
         when(valueOperations.setIfAbsent("dup:2", "1", Duration.ofMinutes(1))).thenReturn(false);

@@ -163,8 +163,9 @@ public class TcpServer implements CommandLineRunner, Server {
 
             try {
                 if (sslConfig.getCertPath().isEmpty() || sslConfig.getKeyPath().isEmpty()) {
-                    // 使用自签名证书（仅用于测试）
+                    // 使用自签名证书（仅用于测试；生产须配置 certPath/keyPath）
                     logger.warn("Using self-signed certificate for TCP SSL (NOT for production!)");
+                    @SuppressWarnings("deprecation")
                     SelfSignedCertificate ssc = new SelfSignedCertificate();
                     sslContext = SslContextBuilder.forServer(ssc.certificate(), ssc.privateKey()).build();
                 } else {

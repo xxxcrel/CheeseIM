@@ -10,6 +10,8 @@ import com.cheeseocean.im.common.api.session.UserSecurityState;
 import com.cheeseocean.im.common.api.user.UserSecurityService;
 import com.cheeseocean.im.common.core.store.auth.TokenRevocationStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
@@ -120,16 +122,16 @@ class AuthControllerTest {
         }
 
         @Override
-        public boolean supportsParameter(MethodParameter parameter) {
+        public boolean supportsParameter(@NonNull MethodParameter parameter) {
             return SessionPrincipal.class.isAssignableFrom(parameter.getParameterType());
         }
 
         @Override
-        public Object resolveArgument(
-                MethodParameter parameter,
-                ModelAndViewContainer mavContainer,
-                NativeWebRequest webRequest,
-                WebDataBinderFactory binderFactory) {
+        public @Nullable Object resolveArgument(
+                @NonNull MethodParameter parameter,
+                @Nullable ModelAndViewContainer mavContainer,
+                @NonNull NativeWebRequest webRequest,
+                @Nullable WebDataBinderFactory binderFactory) {
             return principal;
         }
     }

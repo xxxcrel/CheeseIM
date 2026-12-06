@@ -1,6 +1,7 @@
 package com.cheeseocean.im.infra.state.idempotency.message;
 
 import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
@@ -13,10 +14,10 @@ import java.util.Objects;
  */
 public class RedisMessageSendInboxStore implements MessageSendInboxStore {
 
-    private static final DefaultRedisScript<List> CLAIM_SCRIPT =
-            new DefaultRedisScript<>(claimLua(), List.class);
-    private static final DefaultRedisScript<List> ACCEPT_SCRIPT =
-            new DefaultRedisScript<>(acceptLua(), List.class);
+    private static final DefaultRedisScript<List<?>> CLAIM_SCRIPT =
+            RedisClusterSafeBatchExecutor.listScript(claimLua());
+    private static final DefaultRedisScript<List<?>> ACCEPT_SCRIPT =
+            RedisClusterSafeBatchExecutor.listScript(acceptLua());
     private static final DefaultRedisScript<Long> BIND_OFFLINE_PUSH_SCRIPT =
             new DefaultRedisScript<>(bindOfflinePushLua(), Long.class);
     private static final DefaultRedisScript<Long> RELEASE_SCRIPT =

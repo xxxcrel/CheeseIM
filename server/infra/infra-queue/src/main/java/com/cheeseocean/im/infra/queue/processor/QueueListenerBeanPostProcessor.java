@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.core.queue.QueueMessageHandler;
 import com.cheeseocean.im.common.core.queue.Subscription;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.infra.queue.config.QueueProperties;
+import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -35,12 +36,12 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
     private boolean destroyed;
 
     @Override
-    public void setApplicationContext(ApplicationContext applicationContext) {
+    public void setApplicationContext(@NonNull ApplicationContext applicationContext) {
         this.applicationContext = applicationContext;
     }
 
     @Override
-    public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
+    public Object postProcessAfterInitialization(@NonNull Object bean, @NonNull String beanName) throws BeansException {
         Map<Method, QueueListener> listenerMethods = MethodIntrospector.selectMethods(
                 bean.getClass(),
                 (MethodIntrospector.MetadataLookup<QueueListener>) method ->
@@ -84,7 +85,7 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
         }
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    @SuppressWarnings({})
     private void registerBatchListener(
             Object bean,
             Method method,
@@ -158,7 +159,6 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
         }
     }
 
-    @SuppressWarnings("unchecked")
     private <T> QueueMessageHandler<T> createHandler(Object bean, Method method) {
         return message -> ReflectionUtils.invokeMethod(method, bean, message);
     }

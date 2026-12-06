@@ -74,7 +74,7 @@ class RedisOnlineRouteServiceTest {
 
         // 验证写路径必走 Lua，ARGV 同时保存 connectionId，供迟到心跳/注销做原子身份校验。
         verify(redisTemplate).execute(
-                any(RedisScript.class),
+                anyLongScript(),
                 eq(List.of(RedisKeys.onlineUser("u1"))),
                 eq("ios-1"),
                 any(String.class),
@@ -94,7 +94,7 @@ class RedisOnlineRouteServiceTest {
         service.register(snapshot);
 
         verify(redisTemplate).execute(
-                any(RedisScript.class),
+                anyLongScript(),
                 anyList(),
                 eq("ios-1"),
                 any(String.class),
@@ -113,7 +113,7 @@ class RedisOnlineRouteServiceTest {
 
         // 校验既没有调用 Lua 脚本，也没有访问 Redis HASH（提前 return 应跳过所有 IO）
         verify(redisTemplate, org.mockito.Mockito.never())
-                .execute(any(RedisScript.class), anyList(), any(), any(), any(), any(), any());
+                .execute(anyLongScript(), anyList(), any(), any(), any(), any(), any());
         org.mockito.Mockito.verifyNoInteractions(hashOps);
     }
 
@@ -127,7 +127,7 @@ class RedisOnlineRouteServiceTest {
         when(hashOps.get(RedisKeys.onlineUser("u1"), "route:ios-1"))
                 .thenReturn(new ObjectMapper().writeValueAsString(stored));
         when(redisTemplate.execute(
-                any(RedisScript.class),
+                anyLongScript(),
                 eq(List.of(RedisKeys.onlineUser("u1"))),
                 eq("ios-1"),
                 eq(String.valueOf(TTL.toSeconds())),
@@ -136,13 +136,13 @@ class RedisOnlineRouteServiceTest {
         service.unregister("u1", "ios-1", "conn-1");
 
         verify(redisTemplate).execute(
-                any(RedisScript.class),
+                anyLongScript(),
                 eq(List.of(RedisKeys.onlineUser("u1"))),
                 eq("ios-1"),
                 eq(String.valueOf(TTL.toSeconds())),
                 eq("conn-1"));
         verify(redisTemplate).execute(
-                any(RedisScript.class),
+                anyLongScript(),
                 eq(List.of(RedisKeys.onlineSession("sess-1"))),
                 eq("u1:ios-1"),
                 eq("conn-1"));
@@ -161,13 +161,13 @@ class RedisOnlineRouteServiceTest {
         service.unregister("u1", "ios-1", "conn-old");
 
         verify(redisTemplate, never()).execute(
-                any(RedisScript.class),
+                anyLongScript(),
                 eq(List.of(RedisKeys.onlineUser("u1"))),
                 any(),
                 any(),
                 any());
         verify(redisTemplate, never()).execute(
-                any(RedisScript.class),
+                anyLongScript(),
                 eq(List.of(RedisKeys.onlineSession("sess-1"))),
                 any(),
                 any());
@@ -187,7 +187,7 @@ class RedisOnlineRouteServiceTest {
         service.register(snapshot);
 
         verify(redisTemplate).execute(
-                any(RedisScript.class),
+                anyLongScript(),
                 eq(List.of(RedisKeys.onlineSession("sess-1"))),
                 eq("u1:ios-1"),
                 any(String.class),
@@ -314,7 +314,7 @@ class RedisOnlineRouteServiceTest {
         when(hashOps.get(RedisKeys.onlineUser("u1"), "route:old-device"))
                 .thenReturn(mapper.writeValueAsString(stale));
         when(redisTemplate.execute(
-                any(RedisScript.class),
+                anyLongScript(),
                 eq(List.of(RedisKeys.onlineUser("u1"))),
                 eq("old-device"),
                 eq(String.valueOf(TTL.toSeconds())),
@@ -324,13 +324,13 @@ class RedisOnlineRouteServiceTest {
 
         assertEquals(List.of("active-device"), result.stream().map(RouteSnapshot::getDeviceId).toList());
         verify(redisTemplate).execute(
-                any(RedisScript.class),
+                anyLongScript(),
                 eq(List.of(RedisKeys.onlineUser("u1"))),
                 eq("old-device"),
                 eq(String.valueOf(TTL.toSeconds())),
                 eq(""));
         verify(redisTemplate).execute(
-                any(RedisScript.class),
+                anyLongScript(),
                 eq(List.of(RedisKeys.onlineSession("session-old"))),
                 eq("u1:old-device"),
                 eq(""));
@@ -361,6 +361,10 @@ class RedisOnlineRouteServiceTest {
 
         verify(clusterConn, never()).openPipeline();
         verify(async, times(3)).evalsha(any(String.class), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class));
+    }
+
+    private static RedisScript<Long> anyLongScript() {
+        return any();
     }
 
     private static RouteSnapshot route(String userId, String deviceId, long heartbeatAt) {
