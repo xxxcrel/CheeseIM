@@ -3,3 +3,5 @@
 bin
 frontend/dist
 frontend/node_modules
+macos/.build
+macos/.swiftpm

@@ -154,8 +154,8 @@ func (r *DeskRuntime) SetDockBadge(unreadCount int) {
 func (r *DeskRuntime) SendIncomingMessageNotification(conversationID, convTitle, senderLabel, body string) {
 	r.mu.RLock()
 	notifySvc := r.notifySvc
-	prefs := r.preferences
 	r.mu.RUnlock()
+	prefs := r.core.Preferences()
 	if notifySvc == nil || !prefs.DesktopNotifications {
 		return
 	}

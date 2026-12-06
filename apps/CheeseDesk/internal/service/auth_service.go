@@ -1,11 +1,7 @@
 package service
 
 import (
-	"context"
-	"fmt"
-	"strings"
-	"time"
-
+	"github.com/cheeseim/cheesedesk/internal/core"
 	"github.com/cheeseim/cheeseim-go-sdk/engine"
 )
 
@@ -32,7 +28,7 @@ type TokenLoginRequest struct {
 	TCPAddr    string `json:"tcpAddr,omitempty"`
 }
 
-// AuthService 暴露认证与连接生命周期控制能力给前端。
+// AuthService 暴露认证与连接生命周期控制能力给 Wails 前端。
 type AuthService struct {
 	rt *DeskRuntime
 }
@@ -43,67 +39,41 @@ func NewAuthService(rt *DeskRuntime) *AuthService {
 }
 
 func (s *AuthService) GetDefaults() AuthDefaults {
-	cfg := s.rt.Config()
+	d := s.rt.Core().GetAuthDefaults()
 	return AuthDefaults{
-		APIBaseURL: cfg.APIBaseURL,
-		TCPAddr:    cfg.TCPAddr,
-		DeviceID:   cfg.DeviceID,
-		Platform:   cfg.Platform,
+		APIBaseURL: d.APIBaseURL,
+		TCPAddr:    d.TCPAddr,
+		DeviceID:   d.DeviceID,
+		Platform:   d.Platform,
 	}
 }
 
 func (s *AuthService) GetSession() engine.SessionSnapshot {
-	return s.rt.Engine().Session()
+	return s.rt.Core().GetSession()
 }
 
-// LoginWithPhone 通过进程内模拟业务后端校验手机号与后 6 位默认密码，同步用户资料并向 CheeseIM 申请 IM Token 后建连。
 func (s *AuthService) LoginWithPhone(req PhoneLoginRequest) (engine.SessionSnapshot, error) {
-	phone := strings.TrimSpace(req.Phone)
-	password := strings.TrimSpace(req.Password)
-	if phone == "" || password == "" {
-		return engine.SessionSnapshot{}, fmt.Errorf("手机号和密码不能为空")
-	}
-
-	s.rt.ReconfigureEndpoints(strings.TrimSpace(req.APIBaseURL), strings.TrimSpace(req.TCPAddr))
-	cfg := s.rt.Config()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	res, err := s.rt.MockBackend().LoginWithPhone(ctx, cfg.APIBaseURL, cfg.ServerAPISecret, phone, password, cfg.DeviceID, cfg.Platform)
-	if err != nil {
-		return engine.SessionSnapshot{}, err
-	}
-
-	s.rt.SetAuthSession(res.UserID, res.IMToken)
-	return s.rt.Engine().LoginWithToken(ctx, res.IMToken)
+	return s.rt.Core().LoginWithPhone(core.PhoneLoginRequest{
+		Phone:      req.Phone,
+		Password:   req.Password,
+		APIBaseURL: req.APIBaseURL,
+		TCPAddr:    req.TCPAddr,
+	})
 }
 
-// LoginWithToken 使用已有 IM Token 直接建连 CheeseIM。
 func (s *AuthService) LoginWithToken(req TokenLoginRequest) (engine.SessionSnapshot, error) {
-	token := strings.TrimSpace(req.IMToken)
-	if token == "" {
-		return engine.SessionSnapshot{}, fmt.Errorf("IM Token 不能为空")
-	}
-	s.rt.SetAuthSession("", token)
-	s.rt.ReconfigureEndpoints(strings.TrimSpace(req.APIBaseURL), strings.TrimSpace(req.TCPAddr))
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	return s.rt.Engine().LoginWithToken(ctx, token)
+	return s.rt.Core().LoginWithToken(core.TokenLoginRequest{
+		IMToken:    req.IMToken,
+		APIBaseURL: req.APIBaseURL,
+		TCPAddr:    req.TCPAddr,
+	})
 }
 
 func (s *AuthService) Reconnect() (engine.SessionSnapshot, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	return s.rt.Engine().Reconnect(ctx)
+	return s.rt.Core().Reconnect()
 }
 
 func (s *AuthService) Logout() error {
-	s.rt.ClearAuthSession()
 	s.rt.SetDockBadge(0)
-	s.rt.mu.Lock()
-	s.rt.sqliteStore = nil
-	s.rt.mu.Unlock()
-	return s.rt.Engine().Logout()
+	return s.rt.Core().Logout()
 }

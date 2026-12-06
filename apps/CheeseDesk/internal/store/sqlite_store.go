@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -467,10 +468,20 @@ func (s *SQLiteStore) ListMessages(conversationID string, beforeSeq int64, limit
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// 反转为按时间/seq 升序返回给上层渲染。
+	// 反转为按 seq / sendTime 升序返回给上层渲染；瞬时未分配 seq 的自发消息按 sendTime 保持时间序不跳到底部。
 	for i, j := 0, len(desc)-1; i < j; i, j = i+1, j-1 {
 		desc[i], desc[j] = desc[j], desc[i]
 	}
+	sort.SliceStable(desc, func(i, j int) bool {
+		a, b := desc[i], desc[j]
+		if a.Sequence > 0 && b.Sequence > 0 && a.Sequence != b.Sequence {
+			return a.Sequence < b.Sequence
+		}
+		if a.SendTime != b.SendTime {
+			return a.SendTime < b.SendTime
+		}
+		return a.ID < b.ID
+	})
 	return desc, nil
 }
 
