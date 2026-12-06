@@ -635,14 +635,7 @@ public class ConnectionManager {
     }
 
     /**
-     * 仅踢指定 connectionId；迟到命令找不到旧连接时保持 NOOP，绝不降级到 device/user 范围。
-     */
-    public void kickConnectionById(String connectionId, String reason) {
-        kickConnectionById(connectionId, null, reason);
-    }
-
-    /**
-     * generation 存在时执行 fencing 校验，迟到的旧命令不能关闭复用同一目标的新 lease。
+     * 仅踢指定 connectionId；generation 存在时执行 fencing 校验，迟到命令找不到旧连接时保持 NOOP，绝不关闭复用同一目标的新 lease。
      */
     public void kickConnectionById(String connectionId, Long generation, String reason) {
         UserConnection connection = getConnection(connectionId);
@@ -829,10 +822,6 @@ public class ConnectionManager {
 
     public long getTotalConnectionCount() {
         return totalConnectionCount.get();
-    }
-
-    public MultiLoginStrategy getMultiLoginStrategy() {
-        return multiLoginStrategy;
     }
 
     /**
