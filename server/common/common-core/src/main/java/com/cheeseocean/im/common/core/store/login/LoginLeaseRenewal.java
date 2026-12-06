@@ -1,7 +1,7 @@
-package com.cheeseocean.im.postoffice.login;
+package com.cheeseocean.im.common.core.store.login;
 
 /**
- * 待批量续租的本地连接身份。
+ * 待批量续租或释放的本地连接租约身份。
  */
 public record LoginLeaseRenewal(
         String tenantId,

@@ -6,7 +6,7 @@ import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
-import com.cheeseocean.im.postoffice.service.OnlineRouteService;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;

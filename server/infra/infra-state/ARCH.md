@@ -6,14 +6,14 @@
 
 - `common-core` 只保留 Store/Cache port、状态机结果、seq allocator 和稳定业务模型；
 - 本模块拥有 Redis Lua/pipeline、状态配置与自动装配；
-- feature 默认只依赖 `common-core` port，不得直接 import Redis adapter；
-- 例外只有 `api-server` composition root：显式构造最小 `RedisIdempotencyStore`，并关闭完整状态自动配置。
+- feature 仅编译期依赖 `common-core` port，所有 `:infra-*` / `:storage-*` adapter 统一经 `runtimeOnly` 自动装配，不再保留任何白名单例外；
+- 在线路由（`RedisOnlineRouteService`）与全局登录 lease（`RedisLoginLeaseStore`）已收归本模块实现，端口位于 `common-core`。
 
 ## 2. 自动装配
 
-- `StateStoreAutoConfigurer`、`CacheAutoConfigurer`、`ConversationSeqAllocatorConfigurer` 通过
+- `StateStoreAutoConfigurer`、`IdempotencyStoreAutoConfiguration`、`CacheAutoConfigurer`、`ConversationSeqAllocatorConfigurer` 通过
   `AutoConfiguration.imports` 注册；
-- 默认 `cheeseim.state.auto-config-enabled=true`；`api-server` 固定为 false，仅保留显式幂等 adapter；
+- 默认 `cheeseim.state.auto-config-enabled=true`；`api-server` 固定为 false，仅经独立的 `IdempotencyStoreAutoConfiguration` 按 `IdempotencyStore` port 装配最小 Redis 幂等适配器；
 - 运行时全部状态存储均基于 Redis；缺失 `StringRedisTemplate` 或未启用 Redis 时不做本地嵌入式存储回退；
 - 每个 port 都允许业务装配层提供自定义 Bean 覆盖默认实现。
 
@@ -34,8 +34,7 @@ feature ──compile──> common-core state/cache port
                                   └── Redis
 ```
 
-根构建 `verifyStateArchitectureBoundary` 阻止 `common-core` 重新依赖 Redis、feature 越过 port，
-以及 `infra-state` 反向依赖 feature。
+根构建 `verifyStateArchitectureBoundary` 与 `verifyModuleDependencyGraphBoundary` 从源码 import 与 Gradle 依赖图双层阻止 `common-core` 依赖 Redis、feature 编译期依赖 adapter 或越过 port，以及 `infra-state` 反向依赖 feature。
 
 ## 5. 当前迁移债务
 

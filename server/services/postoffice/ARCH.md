@@ -30,7 +30,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 | `GatewayPushServer` | `push/GatewayPushServer.java` | 内部直连推流 Netty TCP 服务端（默认端口 `5149`，默认启用），按 `requestId` 多路复用在线投递与跨节点踢线命令，并向 Redis 注册 `gateway:push:node:{nodeId}` 心跳地址 |
 | `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压与按连接分片分发基类；`TcpServerHandler`/`WsServerHandler` 仅保留协议帧编解码差异 |
 | `ConnectionManager` | `connection/ConnectionManager.java` | 本地 `ConcurrentHashMap` 持连接态；分片锁仅保护内存状态，远端 Redis 路由注销与租约释放移出锁外执行 |
-| `RedisOnlineRouteService` | `service/RedisOnlineRouteService.java` | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
+| `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
 | `OnlineDispatcherImpl` | `api/OnlineDispatcherImpl.java:67` | Dubbo/本地投递入口，仅执行本节点本地 dispatch |
 | `DeliveryWriteFinalizer` | `delivery/DeliveryWriteFinalizer.java` | 超出同步期限的 ChannelFuture 在有界业务线程池完成 dedup commit/abort |
 | `LocalKickoffExecutor` | `kickoff/LocalKickoffExecutor.java` | 本节点踢线唯一执行器（精确 connectionId + generation 围栏、device/session/user 范围匹配与强制下线通知） |

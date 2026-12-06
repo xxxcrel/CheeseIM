@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.service;
+package com.cheeseocean.im.common.core.store.route;
 
 import java.util.List;
 

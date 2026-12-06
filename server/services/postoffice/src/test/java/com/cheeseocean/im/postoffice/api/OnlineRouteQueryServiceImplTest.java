@@ -1,6 +1,6 @@
 package com.cheeseocean.im.postoffice.api;
 
-import com.cheeseocean.im.postoffice.service.OnlineRouteService;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;

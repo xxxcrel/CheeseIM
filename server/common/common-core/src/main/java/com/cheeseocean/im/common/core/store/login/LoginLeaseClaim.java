@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.login;
+package com.cheeseocean.im.common.core.store.login;
 
 import java.util.List;
 

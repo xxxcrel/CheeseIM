@@ -2,7 +2,7 @@ package com.cheeseocean.im.postoffice.api;
 
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
-import com.cheeseocean.im.postoffice.service.OnlineRouteService;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import org.apache.dubbo.config.annotation.DubboService;
 
 import java.util.ArrayList;

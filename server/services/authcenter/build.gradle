@@ -1,7 +1,7 @@
 dependencies {
     implementation project(':common-core')
-    implementation project(':infra-state')
-    implementation project(':storage-business')
+    runtimeOnly project(':infra-state')
+    runtimeOnly project(':storage-business')
     implementation project(':common-api')
     implementation project(':config')
     implementation 'org.springframework.boot:spring-boot-starter'

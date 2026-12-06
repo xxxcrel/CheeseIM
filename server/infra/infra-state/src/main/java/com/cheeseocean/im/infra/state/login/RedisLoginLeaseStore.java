@@ -1,18 +1,18 @@
-package com.cheeseocean.im.postoffice.login;
+package com.cheeseocean.im.infra.state.login;
 
 import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.common.core.store.login.LoginLease;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseClaim;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
 import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor.LuaInvocation;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.MultiLoginStrategy;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.data.redis.connection.ReturnType;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
-import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -20,13 +20,11 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Redis Cluster 单槽全局登录 lease 实现。
+ * Redis Cluster 单槽全局登录 lease 适配器。
  *
- * <p>每个用户使用 active ZSET + metadata HASH；claim 在一段 Lua 内完成过期清理、冲突选择、
- * 全局限额、generation 分配和状态替换。</p>
+ * <p>每个用户使用 active ZSET + metadata HASH；claim 在单次 Lua 内完成过期清理、冲突选择、
+ * 全局限额、generation 分配与状态替换。</p>
  */
-@Component
-@ConditionalOnBean(StringRedisTemplate.class)
 public class RedisLoginLeaseStore implements LoginLeaseStore {
 
     private static final DefaultRedisScript<String> CLAIM =
@@ -44,17 +42,18 @@ public class RedisLoginLeaseStore implements LoginLeaseStore {
     public RedisLoginLeaseStore(
             StringRedisTemplate redisTemplate,
             ObjectMapper objectMapper,
-            ServerProperties properties) {
+            long ttlMs,
+            long keyGraceMs) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
-        this.leaseTtlMs = Math.max(30_000L, properties.getLoginLease().getTtlMs());
-        this.keyTtlMs = leaseTtlMs + Math.max(10_000L, properties.getLoginLease().getKeyGraceMs());
+        this.leaseTtlMs = Math.max(30_000L, ttlMs);
+        this.keyTtlMs = leaseTtlMs + Math.max(10_000L, keyGraceMs);
     }
 
     @Override
     public LoginLeaseClaim claim(
             LoginLease requested,
-            MultiLoginStrategy strategy,
+            String strategyName,
             int maxConnections) {
         long now = System.currentTimeMillis();
         LoginLease candidate = new LoginLease(
@@ -76,7 +75,7 @@ public class RedisLoginLeaseStore implements LoginLeaseStore {
                     Long.toString(candidate.expireAt()),
                     Long.toString(keyTtlMs),
                     Integer.toString(Math.max(1, maxConnections)),
-                    strategy.name(),
+                    strategyName == null ? "" : strategyName,
                     objectMapper.writeValueAsString(candidate));
             return parseClaim(result);
         } catch (JsonProcessingException exception) {

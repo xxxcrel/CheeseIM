@@ -3,7 +3,7 @@ package com.cheeseocean.im.postoffice.connection;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.service.OnlineRouteService;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import io.netty.channel.Channel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;

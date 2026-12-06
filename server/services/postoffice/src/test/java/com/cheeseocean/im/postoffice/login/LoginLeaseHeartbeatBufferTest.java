@@ -1,5 +1,7 @@
 package com.cheeseocean.im.postoffice.login;
 
+import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
+
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;

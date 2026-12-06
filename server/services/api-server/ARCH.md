@@ -3,8 +3,7 @@
 > Controller + Facade + Auth Principal，不下沉 Response 模型。
 
 生产入口为 `ApiServerApplication`，加载 `application-api-server.yml`，HTTP 18079、management 19079。
-它只扫描 `com.cheeseocean.im.apiserver`，通过 non-transitive common-core/infra-state 依赖分别复用幂等 port
-和最小 Redis adapter，并设置 `cheeseim.state.auto-config-enabled=false`；禁止改回扫描
+它只扫描 `com.cheeseocean.im.apiserver`，编译期仅通过 non-transitive `common-core` 依赖幂等 port，`infra-state` 作为 `runtimeOnly` 经 `IdempotencyStoreAutoConfiguration` 自动装配最小 Redis 幂等 adapter，并设置 `cheeseim.state.auto-config-enabled=false`；禁止改回扫描
 `com.cheeseocean.im.common` 或启用完整 state runtime，否则会把 session/conversation/seq 装入无状态 API。
 
 `ApiServerConsumerConfiguration` 集中提供 12 种 common-api 契约的唯一 `ReferenceBean`，

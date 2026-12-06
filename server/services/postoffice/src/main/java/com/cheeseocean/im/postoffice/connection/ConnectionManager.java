@@ -10,11 +10,11 @@ import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.dedup.DeliveryDedupStore;
 import com.cheeseocean.im.postoffice.kickoff.NodeCommandPublisher;
-import com.cheeseocean.im.postoffice.login.LoginLease;
-import com.cheeseocean.im.postoffice.login.LoginLeaseClaim;
-import com.cheeseocean.im.postoffice.login.LoginLeaseRenewal;
-import com.cheeseocean.im.postoffice.login.LoginLeaseStore;
-import com.cheeseocean.im.postoffice.service.OnlineRouteService;
+import com.cheeseocean.im.common.core.store.login.LoginLease;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseClaim;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
@@ -297,7 +297,7 @@ public class ConnectionManager {
             if (loginLeaseEnforced) {
                 LoginLeaseClaim claim = loginLeaseStore.claim(
                         toLoginLease(connection),
-                        multiLoginStrategy,
+                        multiLoginStrategy.name(),
                         maxConnectionsPerUser);
                 if (!claim.accepted()) {
                     rejectedConnectionCount.incrementAndGet();

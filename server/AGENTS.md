@@ -60,18 +60,19 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 
 ### 1.2 依赖矩阵
 
-以下为生产 Gradle 模块依赖（省略各服务的 config 配置依赖和测试依赖），不表示 RPC 调用关系。
+以下为生产 Gradle 模块依赖（省略各服务的 config 配置依赖和测试依赖），不表示 RPC 调用关系；
+全部 7 个服务模块与 `ops-cli` 对 `:infra-*` / `:storage-*` 均为 `runtimeOnly` 装配，编译期仅依赖 `common-api` / `common-core` port（由 `verifyModuleDependencyGraphBoundary` 硬校验）。
 
 ```
-bootstrap-all → common-api, common-core, api-server, authcenter, business, postoffice, postbox, postmaster, postman（基础设施经传递依赖装配）
-ops-cli       → common-api, common-core, infra-queue, storage-business, config
-api-server    → common-api, common-core, infra-state（仅显式 Redis 幂等 adapter）
-postoffice    → common-api, common-core, infra-queue, infra-state
-postbox       → common-api, common-core, infra-queue, infra-state, storage-history
-postmaster    → common-api, common-core, infra-queue, infra-state, storage-history, storage-business
-postman       → common-api, common-core, infra-queue, infra-state, storage-business
-authcenter    → common-api, common-core, infra-state, storage-business
-business      → common-api, common-core, infra-queue, infra-state, storage-business
+bootstrap-all → common-api, common-core, api-server, authcenter, business, postoffice, postbox, postmaster, postman（基础设施经传递 runtimeOnly 装配）
+ops-cli       → compile: common-api, common-core | runtimeOnly: infra-queue, storage-business
+api-server    → compile: common-api, common-core | runtimeOnly: infra-state（仅自动装配 IdempotencyStore）
+postoffice    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state
+postbox       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-history
+postmaster    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-history, storage-business
+postman       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business
+authcenter    → compile: common-api, common-core | runtimeOnly: infra-state, storage-business
+business      → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business
 infra-queue   → common-api, common-core
 infra-state   → common-api, common-core
 common-core   → common-api

@@ -1,4 +1,6 @@
-package com.cheeseocean.im.postoffice.service;
+package com.cheeseocean.im.infra.state.route;
+
+import com.cheeseocean.im.common.core.store.route.RouteHeartbeat;
 
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.core.constants.RedisKeys;

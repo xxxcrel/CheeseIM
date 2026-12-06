@@ -208,10 +208,8 @@ tasks.register('verifyStateArchitectureBoundary') {
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
                     || path.contains('/postoffice/src/main/java/')
-            def importsStateAdapter = text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.common\.core\.store\..*\.redis\./
-            def allowedApiComposition = path.endsWith('/api-server/src/main/java/com/cheeseocean/im/apiserver/config/ApiServerInfrastructureConfiguration.java')
-                    && text.contains('RedisIdempotencyStore')
-            if (featureSource && importsStateAdapter && !allowedApiComposition) {
+            def importsStateAdapter = text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.common\.core\.store\..*\.redis|com\.cheeseocean\.im\.infra\.state)\./
+            if (featureSource && importsStateAdapter) {
                 violations << "feature imports state adapter: ${source}"
             }
             if (path.contains('/infra-state/src/main/java/')
@@ -275,8 +273,66 @@ tasks.register('verifyCodeConventions') {
     }
 }
 
+def moduleDependencyGraphViolations = []
+gradle.projectsEvaluated {
+    def adapterProjects = ['infra-queue', 'infra-state', 'storage-history', 'storage-business'] as Set
+    def serviceProjects = ['api-server', 'authcenter', 'business', 'postoffice', 'postbox', 'postmaster', 'postman'] as Set
+    def runtimeProjects = ['bootstrap-all', 'ops-cli'] as Set
+
+    def collectProjectDeps = { Project p, String configName ->
+        def cfg = p.configurations.findByName(configName)
+        if (cfg == null) {
+            return [] as Set
+        }
+        cfg.dependencies.withType(org.gradle.api.artifacts.ProjectDependency).collect { it.name } as Set
+    }
+
+    rootProject.subprojects.each { Project sub ->
+        def name = sub.name
+        def compileDeps = (collectProjectDeps(sub, 'api') + collectProjectDeps(sub, 'implementation')) as Set
+        def allDeps = (compileDeps + collectProjectDeps(sub, 'runtimeOnly')) as Set
+
+        if (name == 'common-api' && !allDeps.isEmpty()) {
+            moduleDependencyGraphViolations << "common-api must not depend on other subprojects: ${allDeps}"
+        }
+        if (name == 'common-core') {
+            def forbidden = allDeps.findAll { it != 'common-api' }
+            if (!forbidden.isEmpty()) {
+                moduleDependencyGraphViolations << "common-core must only depend on common-api: ${forbidden}"
+            }
+        }
+        if (adapterProjects.contains(name)) {
+            def forbidden = allDeps.findAll { serviceProjects.contains(it) || runtimeProjects.contains(it) }
+            if (!forbidden.isEmpty()) {
+                moduleDependencyGraphViolations << "adapter ${name} must not depend on service/runtime modules: ${forbidden}"
+            }
+        }
+        if (serviceProjects.contains(name)) {
+            def forbiddenCompile = compileDeps.findAll { adapterProjects.contains(it) || runtimeProjects.contains(it) }
+            if (!forbiddenCompile.isEmpty()) {
+                moduleDependencyGraphViolations << "service ${name} compile classpath must not depend on adapters/runtime (use runtimeOnly for adapters): ${forbiddenCompile}"
+            }
+            def forbiddenCrossService = allDeps.findAll { serviceProjects.contains(it) && it != name }
+            if (!forbiddenCrossService.isEmpty()) {
+                moduleDependencyGraphViolations << "service ${name} must not depend directly on other service modules: ${forbiddenCrossService}"
+            }
+        }
+    }
+}
+
+tasks.register('verifyModuleDependencyGraphBoundary') {
+    group = 'verification'
+    description = '从 Gradle 依赖图校验分层边界：feature 编译期不得直接依赖 infra/storage adapter，common/infra 不得反向依赖。'
+    doLast {
+        if (!moduleDependencyGraphViolations.isEmpty()) {
+            throw new GradleException(moduleDependencyGraphViolations.join(System.lineSeparator()))
+        }
+    }
+}
+
 tasks.named('check') {
     dependsOn tasks.named('verifyStateArchitectureBoundary')
+    dependsOn tasks.named('verifyModuleDependencyGraphBoundary')
     dependsOn tasks.named('verifyCodeConventions')
 }
 

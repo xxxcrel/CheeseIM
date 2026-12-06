@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.service;
+package com.cheeseocean.im.common.core.store.route;
 
 /**
  * 待持久化的连接路由心跳。

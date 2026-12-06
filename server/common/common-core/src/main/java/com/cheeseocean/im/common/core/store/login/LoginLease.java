@@ -1,7 +1,7 @@
-package com.cheeseocean.im.postoffice.login;
+package com.cheeseocean.im.common.core.store.login;
 
 /**
- * Redis 中单条全局登录 lease 的类型化视图。
+ * 全局登录 lease 的类型化视图。
  */
 public record LoginLease(
         String tenantId,
