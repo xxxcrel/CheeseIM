@@ -86,10 +86,8 @@ postmaster 的历史持久化与 mutation 服务只依赖 `MessageHistoryReposit
 
 ## 7. 边界
 
-- `MessageRouteDecision` 只表达 ingress 实际消费的三个决策位。`needOfflinePush` 由 postman
-  直接读取消息选项；`needConversation/needUnreadCount/senderSync/needLastMessage` 仅保留 wire
-  兼容，尚不能独立控制相应行为。保留原默认值与序列化，避免改变发送 inbox 指纹。
-- senderSync 尚未提供发送者其他设备实时投递；会话、未读和最后消息更新不能以保留字段作为能力保证。
+- `MessageRouteDecision` 表达 ingress 消费的路由位（`needHistory`/`needOnlinePush`/`notification`）；`needUnreadCount` 由 `postmaster` 热未读与 `storage-history` 冷重算执行；`needOfflinePush` 由 `postbox` 与 `postman` 读取；仅 `needConversation`/`senderSync`/`needLastMessage` 保留 wire 兼容，不提供独立控制语义。保留原默认值与序列化，避免改变发送 inbox 指纹。
+- 客户端 `CHAT_SEND` 传入的 `options` 在网关置空；`senderSync` 不提供发送者其他设备实时投递，会话与最新消息更新不受保留字段控制。
 
 - postmaster 不接客户端，不直接做在线投递（在线投递在 postman + postoffice）
 - postmaster 通过 Dubbo 调用 `business` 的 `ConversationService`（创建会话、查询）

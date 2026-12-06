@@ -53,8 +53,7 @@ CheeseIM 的 TCP 与 WebSocket 长连接协议统一使用 Protobuf envelope。�
 
 ## Message
 
-消息 options 的支持范围见 `docs/PROTOCOL.md`：senderSync、needConversation、needUnreadCount、
-needLastMessage 仅为兼容保留，不能作为已执行策略的保证；本次未改动 proto 字段或编号。
+消息 `options` 的逐字段支持矩阵见 `docs/PROTOCOL.md`：网关接收客户端 `CHAT_SEND` 时会清除客户端传入的 `options`；服务端侧仅 `needHistory`、`needUnreadCount`、`needOnlinePush`、`needOfflinePush`、`notification` 生效，`needConversation`、`senderSync`、`needLastMessage` 仅为 wire 兼容保留，不提供独立策略保证。
 
 `ProtoMessage` 是长连接与历史同步共享的消息结构，核心字段包括：
 

@@ -24,10 +24,18 @@
 
 ## 控制面模型
 
-`ProtoMessageOptions` 保留全部八个字段以兼容已有载荷。当前 `needHistory`、`needOnlinePush`、
-`notification` 在 ingress 执行，`needOfflinePush` 在 postman 执行；`needConversation`、
-`needUnreadCount`、`senderSync`、`needLastMessage` 尚无独立执行语义。尤其 senderSync=true
-不保证发送者其他设备实时收到消息。字段默认值与编码保留，不应将保留字段作为已支持能力。
+`ProtoMessageOptions` 保留全部 8 个字段以维持 wire 与 inbox 哈希兼容。客户端经 TCP/WS `CHAT_SEND` 提交的 `options` 会被网关置空，仅服务端策略与内部 `NotificationSender` 生效：
+
+| 字段 | 状态 | 执行方与语义 |
+| --- | --- | --- |
+| `needHistory` | 已执行 | `postmaster` 控制是否写入历史消息块 |
+| `needUnreadCount` | 已执行 | `postmaster` 热未读累加与 `storage-history` 冷重算均按该位计入未读 |
+| `needOnlinePush` | 已执行 | `postmaster` 控制是否发布在线投递事件 |
+| `needOfflinePush` | 已执行 | `postbox` 免打扰策略覆盖与 `postman` 离线推送门控读取该位 |
+| `notification` | 已执行 | `postbox` / `postmaster` / `common-core` / `postman` 用于区分通知流（含 `n:`/`ng:` 路由与免打扰判断） |
+| `needConversation` | 保留兼容 | 无独立执行语义，不控制会话创建/更新 |
+| `senderSync` | 保留兼容 | 无独立执行语义，不保证发送方其他设备实时同步 |
+| `needLastMessage` | 保留兼容 | 无独立执行语义，不控制会话最新消息更新 |
 
 - 好友：`ProtoFriend`、`ProtoFriendRequest`、`ProtoSendFriendRequestCommand`、`ProtoHandleFriendRequestCommand`
 - 群摘要：`ProtoGroupSummary`

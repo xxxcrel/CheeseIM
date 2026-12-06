@@ -74,11 +74,11 @@
 | 任务 | 状态 | 验收条件 |
 | --- | --- | --- |
 | V01 群列表明确失败 | 代码验收通过（首批） | 首步失败及已累计一项后失败均非2xx；正常/真实空列表仍200，成功response shape不变 |
-| V02 用户设置PUT | 待处理 | 有效选项写领域/DB后GET可读，多副本缓存一致，非法选项拒绝；实现前明确未支持，不再返回204假成功 |
-| V03 在线通知空钩子 | 待处理 | 真发送并有接收方，或删空钩子/准确日志；不能仅凭日志宣称通知已发 |
-| V04 推送统计双轨 | 待处理 | 真实发送成功/失败落既有Micrometer；断开的累计“实时”统计和定时读取退役；标签低基数 |
-| V05 options支持矩阵 | 待处理 | 逐字段列实际执行方/语义/兼容；客户端不可误认为保留字段生效；公共字段不无评估删除 |
-| V06 无引用清理 | 部分验收 | ChannelPolicy和私有转换已清理；其余FriendRealtimeNotifier/ConnectionManager/Puller/EventKind候选逐一证实调用边界再处理，公共API保留兼容或给迁移 |
+| V02 用户设置PUT | 代码验收通过 | 有效选项写领域/DB后GET可读，多副本缓存一致，非法选项拒绝；实现前明确未支持，不再返回204假成功 |
+| V03 在线通知空钩子 | 代码验收通过 | 真发送并有接收方，或删空钩子/准确日志；不能仅凭日志宣称通知已发 |
+| V04 推送统计双轨 | 代码验收通过 | 真实发送成功/失败落既有Micrometer；断开的累计“实时”统计和定时读取退役；标签低基数 |
+| V05 options支持矩阵 | 代码验收通过 | 逐字段列实际执行方/语义/兼容；客户端不可误认为保留字段生效；公共字段不无评估删除 |
+| V06 无引用清理 | 代码验收通过 | ChannelPolicy和私有转换已清理；其余FriendRealtimeNotifier/ConnectionManager/Puller/EventKind候选逐一证实调用边界再处理，公共API保留兼容或给迁移 |
 | M01 业务内部职责收敛 | 待处理 | conversation settings/access/sync/control明确所有权，不新增跨服务调用；service不暴露持久化模型 |
 | M02 adapter与图级门禁 | 待处理 | feature通过port访问驱动；迁移例外逐项归属；Gradle依赖图/源码门禁捕获反向依赖，all-in-one/standalone均可装配 |
 | M03 包名机械迁移 | 待处理 | package所有权与模块一致；集合/ID/key/协议/事务不变，独立机械diff和全编译 |
@@ -122,6 +122,11 @@
 | R22 | `sdks/go/sync/coverage_test.go`、`sdks/go/engine/remediation_test.go`、`apps/CheeseBox/internal/sync/syncer_test.go`、`apps/CheeseBox/internal/ui/root_model_test.go` | 覆盖区间算法与 `imsync.CatchUpRange` 下沉 SDK：空库 + bootstrap `maxSeq=100` + live `101` 打开会话补齐 `1..100`，多页/合法 seq 空洞/部分失败不提前推进覆盖区间；CheeseBox `Update()` 零同步 HTTP，缺口补拉异步走 `tea.Cmd` |
 | R23 | `sdks/go/engine/remediation_test.go`、`apps/CheeseDesk/internal/store/sqlite_store_test.go`、`apps/CheeseBox/internal/store/persisted_store_test.go`、`apps/CheeseBox/internal/ui/root_model_test.go` | 控制快照（delivery/read/revoke）与 `controlCursor` 原子提交、跨重启与删除会话后对晚到消息生效；写入/触发器失败不推进游标不污染内存；启动真实导入本地历史与覆盖区间；SQLite v0→v2 与 JSON v0/v1→v2 迁移及损坏文件显式报错 |
 | R25 | `GatewayLifecycleAndBackpressureTest`（4项）、`RedisOnlineRouteServiceTest`、`TcpServerHandlerTest`、`WsServerHandlerTest`、`HeartbeatFastPathTest` | Redis 阻塞下 `channelInactive` 在 EventLoop 仅执行无阻塞本地摘除且清理池满载仍释放连接槽；旧连接延迟清理经 `connectionId` + `session` 反向索引 Lua 围栏不误删新路由；TCP/WS 命令响应与在线投递统一采用 `OutboundBackpressureHandler` + 不可写关闭/失败策略 |
+| V02 | `UserServiceImplTest`（3项）、`UserControllerTest`（2项新增） | `PUT /api/users/me/settings` 校验 `ReceiveOption` 枚举并经 `UserInfoService.updateReceiveOptions` 持久化至 `UserRepository.updateFields`，同步失效 `userInfo` 与 `userReceiveOpt` 缓存，非法值/缺参返回 400 |
+| V03 | `NotificationSenderTest`、`FriendRealtimeNotifierTest` | 认证空在线钩子已移除；修复 `NotificationSender.buildMessage` 透传 `attributes` 及 `FriendRealtimeNotifier` 写入 `attributes["notificationType"]`，对齐网关 TCP 通知路由与 Go SDK `EventRoster` |
+| V04 | `ImMetricsTest`、`OfflinePushServiceImplTest`（含 `SimpleMeterRegistry` 验证） | 断开的内存推送统计与定时统计已退役，清理测试配置残留 `statistics:` 块；厂商发送（`success`/`retryable`/`terminal`/`ambiguous`/`error`）与前哨路径（`suppressed`/`no_provider`/`rejected`/`timeout`）统一写入低基数 Micrometer 指标 |
+| V05 | `MessageOptions` Javadoc、`docs/PROTOCOL.md`、`TCP_PROTOCOL.md`、`postmaster/ARCH.md` | 对齐 8 字段支持矩阵：5 项已执行（`needHistory`/`needUnreadCount`/`needOnlinePush`/`needOfflinePush`/`notification`）、3 项保留兼容（`needConversation`/`senderSync`/`needLastMessage`），明确网关剥离客户端 `CHAT_SEND` `options`；不改 proto 字段与 wire 编码 |
+| V06 | 全量 Java 16 模块 + Go SDK / CheeseBox / CheeseDesk 构建与 `-race` 测试 | 清理零引用内部方法与冗余声明（`ConnectionManager` 2参 `kickConnectionById`/`getMultiLoginStrategy`、`MessagePushServiceImpl` 死重载、`FriendRelationEvent` 冗余导入），CheeseBox `Puller` 统一别名为 `imsync.RangePuller`，CheeseDesk `runtime.go` 接入 `engine.EventResyncRequired` 刷新会话与花名册快照；保留全部公开 SDK/API 类型兼容 |
 
 统一验证已通过：
 
@@ -163,6 +168,10 @@ cd apps/CheeseDesk && go test -race -count=1 ./internal/... && go build ./intern
   - CheeseDesk SQLite 通过 `PRAGMA user_version` 从 `0` 自动迁移至 `2`：新增独立 `control_watermarks` 与 `conversation_coverage` 表，从存量 `conversations`/`messages` 回填水位与覆盖区间；`DeleteConversation` 仅删除会话与消息记录，保留 `control_watermarks` 供已推进游标对晚到消息生效。
   - CheeseBox JSON 存储引入 `schema_version = 2`（新增 `delivered_seq_by_conv`/`read_seq_by_conv`/`revokes_by_server_id`/`covered_ranges_by_conv`），以临时文件 + `fsync` + `rename` 原子落盘；加载旧版 v0/v1 文件时自动推导 `[seq, seq]` 覆盖区间与撤回快照，损坏文件显式返回错误而非静默清空。
   - postoffice 不修改 `online:user:{userId}` / `online:session:{sessionId}` key 命名；会话反向索引删除切换为单 key Lua 比对 `connectionId`，旧连接延迟注销不覆盖新连接索引。
+- V02–V06 兼容边界：
+  - `UserInfoService` 新增 `updateReceiveOptions(String userId, int receiveOpt)` 写契约，api-server 侧 `UserInfoService` Dubbo 消费者已配置 `retries = 0`，避免写重试放大；HTTP `PUT /api/users/me/settings` 保持 204 成功响应与 400 参数校验响应。
+  - `NotificationSender` 透传 `attributes` 与 `FriendRealtimeNotifier` 补充 `attributes["notificationType"]` 不改动 `message_protocol.proto` 字段与 wire 编码；`ProtoMessageOptions` 保留全部 8 字段及默认值。
+  - `ImMetrics.offlinePushOutcome` 仅使用固定低基数标签值（`provider` / `result`）；CheeseBox `Puller = imsync.RangePuller` 保持既有调用签名兼容，公共 SDK/API 类型全部保留。
 
 ## 6. 新增文件登记
 
@@ -175,6 +184,7 @@ cd apps/CheeseDesk && go test -race -count=1 ./internal/... && go build ./intern
 - `server/business/src/main/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImpl.java`（替换并移除postbox默认放行provider）
 - `server/business/src/test/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImplTest.java`
 - `server/business/src/test/java/com/cheeseocean/im/business/service/conversation/ConversationAuthorizationTest.java`
+- `server/services/business/src/test/java/com/cheeseocean/im/business/service/user/UserServiceImplTest.java`
 - `server/postbox/src/test/java/com/cheeseocean/im/postbox/service/HistoryQueryAuthorizationTest.java`
 - `server/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressCanonicalBatchTest.java`
 - `server/common-api/src/main/java/com/cheeseocean/im/common/api/enums/PushOutcomeType.java`
@@ -198,12 +208,13 @@ cd apps/CheeseDesk && go test -race -count=1 ./internal/... && go build ./intern
 ## 7. 提交前远端整合记录
 
 push前发现远端新增 `78555eb`、`644549b`，保留并合并，未覆盖远端提交。
-R01–R25 全部 25 项审查修复均已完成代码验收；V/M 项与真实环境验收按表中条件继续推进。
+R01–R25 全部 25 项审查修复与 V01–V06 全部 6 项虚实现/清理均已完成代码验收；M01–M05 与真实环境验收按表中条件继续推进。
 
 - 保留sender维度mapping ID、真实收件数unreadDelta、原子版本cursor/保留窗口检查、同设备全部session扫描、Mongo block窗口下推、有界连接清理池与出站writable守卫。
 - 配置写的两份授权逻辑合并为统一领域规则及写前全量预检，保留仅更新已有视图与稳定403/1201；保留sync独立读前校验，并对齐规范s:与g:/ng:。
 - R06回归适配seq感知 `advanceUserMaxSeq`；双消息部分发布/重放按实际收件seq列表传入。新增sync的g:/ng:当前成员与退出成员回归。
 - KafkaTemplate保留非事务兼容开关；QueueAdapter仍显式事务并强制read_committed。
 - R25（无阻塞 EventLoop 摘除、清理池过载槽位释放、session 反向索引 Lua 围栏、TCP/WS/投递统一背压）与 R20–R23（连接代际隔离、有界可靠事件与尾部收敛、覆盖区间补洞、原子控制快照与旧格式迁移）已完成跨语言代码验收。
+- V02–V06（用户设置持久化与双缓存失效、好友实时通知 `attributes`/`notificationType` 透传、离线推送低基数 Micrometer 指标闭环、`MessageOptions` 8 字段支持矩阵对齐、零引用死代码清理与 CheeseDesk `EventResyncRequired` 接线）已完成代码验收。
 
 整合后已通过 Java 全量 16 模块检查（`./gradlew check --no-daemon`）及 Go SDK / CheeseBox / CheeseDesk `-race` 测试与构建。

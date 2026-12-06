@@ -15,7 +15,7 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 **剩余真实分布式环境实测项**：
 
 1. **多机集群压测与故障注入**：真实 3 主 3 从 Redis Cluster、MongoDB 分片集（执行 `enable-im-sharding.js`）、10 节点 Linux Epoll 网关 1M 连接长压与 Chaos 演练。
-2. **既有语义债务收敛**：`docs/review-remediation-plan-2026-09-30.md` 中剩余 R20–R23 / R25 客户端 SDK、网关连接边界与富媒体能力。
+2. **模块与产品演进项**：`docs/review-remediation-plan-2026-09-30.md` 中的 M01–M05 模块治理/压测及二期产品能力。
 
 ---
 
@@ -28,17 +28,17 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 | 分段会话 seq 分配 | Redis Lua 状态机 + Mongo `findAndModify $inc` 段预分配 + cluster Redis 守卫 | `common-core/.../ConversationSeqAllocator`、`infra-state` |
 | 块状消息历史与持久化重放 | 100 条/块 `message_block` + sender 作用域 `message_id_mapping`（先块后 mapping、`$setOnInsert` 不可变、E11000 幂等收敛/冲突拒绝、`idx_message_mapping_conv_sender_client`）；`HISTORY` 先行发布，inbox 过期从持久 mapping 恢复 `serverMsgId`/`seq`；有界 gap repair（单次 ≤ 16 块 / 200 条 / 100 区间 + `SeqRangePage` 真实游标） | `storage-history/.../MongoMessageHistoryRepository`、`postbox`、`postmaster` |
 | 群扩散分层 | `NORMAL_GROUP` 经 `GROUP_FANOUT` 按 `group_member_epoch` keyset 分页写扩散；`SUPER_GROUP` 读扩散 | `postmaster/.../IngressEventListener`、`GroupFanoutEventListener` |
-| 统一二进制协议 | TCP/WS 共享 `message_protocol.proto` typed envelope；网关覆盖权威字段并校验内容长度 | `postoffice/.../ChatMessageHandler`、`TcpEnvelopeCodecSupport` |
+| 统一二进制协议 | TCP/WS 共享 `message_protocol.proto` typed envelope；网关覆盖权威字段、剥离客户端 `options` 并校验内容长度 | `postoffice/.../ChatMessageHandler`、`TcpEnvelopeCodecSupport` |
 | 鉴权与会话安全 | 可信 assertion + jti 一次性消费、refresh family 轮换复用检测、WS ticket Lua 原子消费、`UserSecurityStateStore` 单调安全缓存、同设备代际撤销边界、`tokenVersion`/ban 落 Mongo | `authcenter`、`infra-state` |
 | 会话同步、精确未读与事务补偿 | 独立 `ConversationVersionCursor` 锚点 + 连续前缀/晚提交宽限/idHash 校验；seq 感知未读更新（杜绝重放重复累加与 `maxSeq - readSeq` 伪差值）、冷缓存 Mongo 精确重算 + CAS 回填、部分已读保留准确未读、撤回失效热态未读；统一 `PersistenceTransactionExecutor`（单机关事务/cluster 原子事务，源码门禁禁止 `@Transactional`）、`PostCommitCacheInvalidator` 区域隔离与有界指数退避补偿、已读 ACK 幂等补齐 version-log 与 outbox | `business`、`common-core`、`infra-state`、`storage-business` |
-| 出站背压与边界门禁 | `OutboundBackpressureHandler` + watermark；Gradle 4 项架构边界门禁隔离 storage/queue/state adapter 及业务 `@Transactional` 旁路 | `postoffice`、`server/build.gradle` |
-| 离线推送与运维基线 | 5 厂商真实 SDK 集成（默认关闭）、单 key Redis Lua 租约重试/模糊结果去重/DLT 闭环、全链路规范 `s:/g:/n:/ng:` 身份与 `seq` 透传、`ops-cli` DLT 受控单条 redrive、OCI/Helm/k6/chaos 基线 | `postman`、`ops-cli`、`distro/`、`server/perf/` |
+| 出站背压与边界门禁 | `OutboundBackpressureHandler` + watermark、EventLoop 无阻塞断连摘除与 `connectionId` 围栏注销；Gradle 4 项架构边界门禁隔离 storage/queue/state adapter 及业务 `@Transactional` 旁路 | `postoffice`、`server/build.gradle` |
+| 离线推送与运维基线 | 5 厂商真实 SDK 集成（默认关闭）、单 key Redis Lua 租约重试/模糊结果去重/DLT 闭环、全链路规范 `s:/g:/n:/ng:` 身份与 `seq` 透传、Micrometer 低基数指标（含厂商与前哨结果）、`ops-cli` DLT 受控单条 redrive、OCI/Helm/k6/chaos 基线 | `postman`、`ops-cli`、`distro/`、`server/perf/` |
 
-### 未完成功能与正确性缺口（详见 `docs/review-remediation-plan-2026-09-30.md`）
+### 未完成功能与遗留边界（详见 `docs/review-remediation-plan-2026-09-30.md`）
 
-- **正确性（R20–R23 / R25）**：SDK 事件溢出/连接代际/同步覆盖区间/控制快照恢复、网关断连清理与响应背压边界。
-- **产品能力二期边界**：群管理员撤回（不限 2 分钟窗口）、已读隐私开关、群消息 read count、消息编辑、富媒体上传凭证与 `UserFacade.updateUserSettings` 真实写入。
-- **真实环境验收**：真实 Kafka/Redis Cluster/Mongo sharded cluster 故障演练、多节点 k6 长压与灾备恢复演练（当前均停留在单元测试与本地 E2E）。
+- **模块治理（M01–M04）**：`business` 内部职责收敛、feature → port adapter 图级门禁与遗留例外清零、包名与模块所有权对齐、客户端应用层与 SDK 状态源进一步收敛。
+- **产品能力二期边界**：群管理员撤回（不限 2 分钟窗口）、已读隐私开关、群消息 read count、消息编辑、富媒体上传凭证。
+- **真实环境验收（M05）**：真实 Kafka/Redis Cluster/Mongo sharded cluster 故障演练、多节点 k6 长压与灾备恢复演练（当前均停留在单元测试与本地 E2E）。
 
 ---
 
