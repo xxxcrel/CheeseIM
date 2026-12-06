@@ -1,6 +1,6 @@
 import ws from 'k6/ws';
 import exec from 'k6/execution';
-import { check } from 'k6';
+import { check, sleep } from 'k6';
 import { Counter, Rate, Trend } from 'k6/metrics';
 
 const VUS = Number(__ENV.CONNECTIONS || 20);
@@ -9,8 +9,25 @@ const HOLD = __ENV.HOLD || '30s';
 const RAMP_DOWN = __ENV.RAMP_DOWN || '10s';
 const MESSAGE_RATE = Number(__ENV.MESSAGE_RATE || 10);
 const HEARTBEAT_MS = Number(__ENV.HEARTBEAT_MS || 15000);
+const DRAIN_MS = Number(__ENV.DRAIN_MS || 3000);
 const TICKETS_FILE = __ENV.TICKETS_FILE || './tickets.json';
 const tickets = JSON.parse(open(TICKETS_FILE));
+
+function parseDurationMs(text) {
+  const match = String(text || '').trim().match(/^(\d+)(ms|s|m|h)?$/);
+  if (!match) return 0;
+  const value = Number(match[1]);
+  const unit = match[2] || 's';
+  if (unit === 'ms') return value;
+  if (unit === 's') return value * 1000;
+  if (unit === 'm') return value * 60 * 1000;
+  if (unit === 'h') return value * 3600 * 1000;
+  return value * 1000;
+}
+
+const RAMP_MS = parseDurationMs(RAMP);
+const HOLD_MS = parseDurationMs(HOLD);
+const RAMP_DOWN_MS = parseDurationMs(RAMP_DOWN);
 
 const authOk = new Counter('im_auth_ok');
 const chatSent = new Counter('im_chat_sent');
@@ -44,6 +61,10 @@ export const options = {
 };
 
 export default function () {
+  if (exec.vu.iterationInInstance > 0) {
+    sleep(1);
+    return;
+  }
   const identity = tickets[exec.vu.idInTest - 1];
   if (!identity) {
     connectionFailures.add(true);
@@ -53,17 +74,21 @@ export default function () {
   const received = new Set();
   let authenticated = false;
   let sequence = 0;
-  const url = __ENV.WS_URL || 'ws://127.0.0.1:5147/ws';
+  const url = identity.wsUrl || __ENV.WS_URL || 'ws://127.0.0.1:5147/ws';
+  const scenarioStart = exec.scenario.startTime;
+  const sendStartAt = scenarioStart + RAMP_MS + 1000;
+  const sendStopAt = scenarioStart + RAMP_MS + HOLD_MS;
+  const closeAt = Math.min(sendStopAt + DRAIN_MS, scenarioStart + RAMP_MS + HOLD_MS + Math.max(1000, RAMP_DOWN_MS - 1000));
 
   const response = ws.connect(url, {}, (socket) => {
     socket.on('open', () => socket.sendBinary(clientEnvelope(10, requestId('auth'), 10,
       stringField(1, identity.ticket))));
 
-    socket.on('message', (data) => {
-      if (typeof data === 'string') {
-        protocolErrors.add(1);
-        return;
-      }
+    socket.on('message', () => {
+      protocolErrors.add(1);
+    });
+
+    socket.on('binaryMessage', (data) => {
       const envelope = parseMessage(new Uint8Array(data));
       const command = numberValue(envelope.get(1));
       const request = stringValue(envelope.get(2));
@@ -99,13 +124,17 @@ export default function () {
       ? 2147483647
       : Math.max(1, Math.round(1000 * VUS / MESSAGE_RATE));
     socket.setInterval(() => {
-      if (!authenticated) return;
+      const now = Date.now();
+      if (!authenticated || now < sendStartAt || now >= sendStopAt) return;
       sequence += 1;
       const req = requestId(`send-${sequence}`);
-      pending.set(req, Date.now());
+      pending.set(req, now);
       socket.sendBinary(clientEnvelope(30, req, 11, chatMessage(identity, req)));
       chatSent.add(1);
     }, perVuIntervalMs);
+
+    const remainingMs = Math.max(500, closeAt - Date.now());
+    socket.setTimeout(() => socket.close(), remainingMs);
   });
 
   connectionFailures.add(response && response.status === 101 ? false : true);
@@ -214,7 +243,11 @@ function numberValue(value) { return typeof value === 'bigint' ? Number(value) :
 function stringValue(value) { return value ? utf8Decode(value) : ''; }
 function utf8Encode(value) {
   const encoded = unescape(encodeURIComponent(value));
-  return Uint8Array.from(encoded, (character) => character.charCodeAt(0));
+  const out = new Uint8Array(encoded.length);
+  for (let i = 0; i < encoded.length; i += 1) {
+    out[i] = encoded.charCodeAt(i);
+  }
+  return out;
 }
 function utf8Decode(value) {
   let encoded = '';

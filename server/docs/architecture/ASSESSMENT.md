@@ -14,8 +14,8 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 
 **剩余真实分布式环境实测项**：
 
-1. **多机集群压测与故障注入**：真实 3 主 3 从 Redis Cluster、MongoDB 分片集（执行 `enable-im-sharding.js`）、10 节点 Linux Epoll 网关 1M 连接长压与 Chaos 演练。
-2. **压测与产品演进项**：`docs/review-remediation-plan-2026-09-30.md` 中的 M05 真实集群长压/Chaos 验收及二期产品能力（M01–M04 服务端与客户端模块治理均已完成代码验收）。
+1. **多机 1M 容量压测**：M05 已在单机（macOS ARM64 8 核 16 GiB）完成 8 服务 + 3 主 3 从 Redis 7.4.12 Cluster + MongoDB 8.0.20 分片集（含 `enable-im-sharding.js` 与 `explain` 验证）+ Kafka 4.2.0 + Consul 2.1.1 的跨节点直连投递/互踢、k6 压测与全部 4 项 Chaos 演练（详见 `server/perf/M05_CLUSTER_VERIFICATION_REPORT.md`）；独立多机 10 节点 Linux Epoll 1M 连接容量压测待生产级硬件执行。
+2. **二期产品能力与已知热点优化**：二期产品能力待排期；M05 实测已量化两项高吞吐调优边界——单 Broker 下 `KAFKA_TRANSACTIONAL_SEND=true` 为主要延迟瓶颈，且 `postoffice` 将 `CHAT_SEND`/`CHAT_DELIVERY`/`CHAT_READ` 共置于同一 16 分片单线程执行器在热分片下会产生同步 RPC 队头阻塞。
 
 ---
 
@@ -38,7 +38,7 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 
 - **模块治理（M01–M04 均已完成代码验收）**：M01 业务职责拆分、M02 adapter `runtimeOnly` 图级门禁与零白名单例外、M03 全模块包名所有权对齐、M04 客户端与 SDK 唯一状态源收敛（CheeseBox 与 CheeseDesk 统一经 `sdks/go/engine` 驱动，应用层仅保留各自存储适配器与纯 UI 投影）。
 - **产品能力二期边界**：群管理员撤回（不限 2 分钟窗口）、已读隐私开关、群消息 read count、消息编辑、富媒体上传凭证。
-- **真实环境验收（M05）**：真实 Kafka/Redis Cluster/Mongo sharded cluster 故障演练、多节点 k6 长压与灾备恢复演练（当前均停留在单元测试与本地 E2E）。
+- **真实环境验收（M05）**：已完成单机全栈分布式集群验证与 4 项 Chaos 演练（`server/perf/M05_CLUSTER_VERIFICATION_REPORT.md`），并同步修复 8 项集群配置/自动装配/Consul 应用级发现/Hessian2 序列化/Mongo 分片 upsert 缺陷；独立多机 Linux Epoll 1M 连接容量与跨机房灾备演练待生产硬件环境补充。
 
 ---
 
@@ -64,6 +64,6 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 
 ### 第三阶段：存储分片、边缘安全与实测验收
 
-8. **Mongo 分片与索引补齐（脚本与索引已落地，待真实 mongos 压测）**：补齐 `friendships`/`group_member`/`message_id_mapping` 复合索引，提供 `ensure-im-indexes.js` 与覆盖 `conversation_sequence`/`user_conversation_sync_point`/`device_conversation_delivery` 的 `enable-im-sharding.js`。
+8. **Mongo 分片与索引补齐（已完成单机分片集实测）**：补齐 `friendships`/`group_member`/`message_id_mapping` 复合索引，完成 `ensure-im-indexes.js` 与 `enable-im-sharding.js` 在真实 MongoDB 8.0.20 `mongos` + 双分片集群上的幂等落地与 5 张核心集合 `explain` 单分片索引验收，并修复 `user_conversation_sync_point` / `device_conversation_delivery` upsert 缺失分片键缺陷。
 9. **边缘鉴权与限流（已完成）**：`api-server` 支持 `LocalAccessTokenVerifier` 本地 HS256 验签 + Redis 单 key 安全/会话直查（冷缓存/故障 fail-closed 回退 Dubbo）；IP 与用户两级限流共享 `RedisFixedWindowRateLimiter`；`ApiIdempotencyInterceptor` 在下游异常或 5xx 时释放占位 key。
-10. **可观测性与 1M 长压/Chaos 验收（指标已补齐，待真实多机压测）**：已补齐连接数、业务队列深度/最大分片水位/拒绝率、Netty 堆外直接内存、EventLoop 待执行任务数、直连推流与 API 鉴权指标；真实多机 1M 长压与 Chaos 演练待在分布式环境执行。
+10. **可观测性与长压/Chaos 验收（单机全栈集群与 4 项 Chaos 已通过，多机 1M 容量待测）**：已通过 `postoffice-restart`、`redis-short-outage`、`kafka-broker-unavailable`、`mongo-primary-stepdown` 四项 Chaos 演练与 20/60/100 VU k6 压测并采集全套 `cheeseim_*` 指标；多机 1M 长压待独立 Linux Epoll 集群执行。

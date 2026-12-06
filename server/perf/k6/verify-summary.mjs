@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 
 const summary = JSON.parse(readFileSync(process.argv[2] || 'summary.json', 'utf8'));
-const count = (name) => summary.metrics?.[name]?.values?.count || 0;
+const count = (name) => summary.metrics?.[name]?.values?.count ?? summary.metrics?.[name]?.count ?? 0;
 const sent = count('im_chat_sent');
 const accepted = count('im_broker_accepted');
 const received = count('im_received_unique');
