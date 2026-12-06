@@ -8,10 +8,18 @@ spring:
       - classpath:module-postman.yml
       - classpath:module-postbox.yml
       - classpath:module-postmaster.yml
+---
+# 第二文档位于 spring.config.import 之后，确保 all-in-one 覆盖各 module-*.yml 的端口、应用名与本地默认密钥。
+spring:
   application:
     name: cheese-im-all-in-one
+
 server:
   port: 18079
+
+management:
+  server:
+    port: 19079
 
 cheeseim:
   auth:

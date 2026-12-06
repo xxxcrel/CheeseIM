@@ -6,6 +6,7 @@ import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.index.CompoundIndexes;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
+import org.springframework.data.mongodb.core.mapping.Field;
 
 /**
  * 好友关系 MongoDB 持久化文档。集合：{@code friendships}。
@@ -22,12 +23,14 @@ public class FriendshipDoc {
     private String id;
 
     @Indexed
+    @Field("ownerUserId")
     private String userId;
 
     /**
      * 好友用户 ID。
      */
     @Indexed
+    @Field("friendUserId")
     private String friendId;
     /**
      * 好友备注。
@@ -40,6 +43,7 @@ public class FriendshipDoc {
     /**
      * 操作者用户 ID。
      */
+    @Field("operatorUserId")
     private String operatorId;
     /**
      * 是否置顶该好友关系。
