@@ -6,30 +6,4 @@
 // @ts-ignore: Unused imports
 import { Create as $Create } from "@wailsio/runtime";
 
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore: Unused imports
-import * as service$0 from "../../../../cheeseim/cheesedesk/internal/service/models.js";
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore: Unused imports
-import * as engine$0 from "../../../../cheeseim/cheeseim-go-sdk/engine/models.js";
-
-function configure() {
-    Object.freeze(Object.assign($Create.Events, {
-        "app:error": $$createType0,
-        "chat:batch_update": $$createType1,
-        "chat:typing": $$createType2,
-        "roster:updated": $$createType3,
-        "session:force_logout": $$createType4,
-        "session:state": $$createType5,
-    }));
-}
-
-// Private type creation functions
-const $$createType0 = service$0.AppErrorEvent.createFrom;
-const $$createType1 = service$0.ChatBatchEvent.createFrom;
-const $$createType2 = service$0.TypingEvent.createFrom;
-const $$createType3 = engine$0.RosterSnapshot.createFrom;
-const $$createType4 = service$0.ForceLogoutEvent.createFrom;
-const $$createType5 = service$0.SessionStateEvent.createFrom;
-
-configure();
+Object.freeze($Create.Events);

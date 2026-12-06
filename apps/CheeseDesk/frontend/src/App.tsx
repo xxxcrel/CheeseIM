@@ -39,7 +39,7 @@ export const App: React.FC = () => {
   const connectionState = useDeskStore((s) => s.connectionState);
   const userId = useDeskStore((s) => s.userId);
   const navTab = useDeskStore((s) => s.navTab);
-  const incomingCount = useDeskStore((s) => s.roster.incomingRequests.length);
+  const incomingCount = useDeskStore((s) => (s.roster.incomingRequests ?? []).length);
   const releaseWebViewOnClose = useDeskStore((s) => s.releaseWebViewOnClose);
   const toast = useDeskStore((s) => s.toast);
 

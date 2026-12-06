@@ -1,18 +1,16 @@
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronUp, KeyRound, Loader2, Server, ShieldCheck } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronUp, KeyRound, Loader2, Lock, Server, Smartphone } from "lucide-react";
 import { AuthService } from "../../bindings/github.com/cheeseim/cheesedesk/internal/service";
 import { useDeskStore } from "../stores/deskStore";
 
 export const LoginView: React.FC = () => {
-  const [mode, setMode] = useState<"assertion" | "token">("assertion");
-  const [userId, setUserId] = useState("user-1");
-  const [identityAssertion, setIdentityAssertion] = useState("");
-  const [devSecret, setDevSecret] = useState("");
-  const [accessToken, setAccessToken] = useState("");
+  const [mode, setMode] = useState<"phone" | "token">("phone");
+  const [phone, setPhone] = useState("13800138001");
+  const [password, setPassword] = useState("138001");
+  const [imToken, setImToken] = useState("");
   const [apiBaseUrl, setApiBaseUrl] = useState("http://127.0.0.1:18079");
   const [tcpAddr, setTcpAddr] = useState("127.0.0.1:5148");
   const [deviceInfo, setDeviceInfo] = useState("");
-  const [hasEnvDevSecret, setHasEnvDevSecret] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -27,10 +25,18 @@ export const LoginView: React.FC = () => {
         setApiBaseUrl(defaults.apiBaseUrl);
         setTcpAddr(defaults.tcpAddr);
         setDeviceInfo(`${defaults.platform} · ${defaults.deviceId}`);
-        setHasEnvDevSecret(defaults.hasDevSecret);
       })
       .catch(() => {});
   }, []);
+
+  const handlePhoneChange = (nextPhone: string) => {
+    const cleaned = nextPhone.trim();
+    const prevAutoPassword = phone.length >= 6 ? phone.slice(-6) : "";
+    setPhone(nextPhone);
+    if (!password || password === prevAutoPassword) {
+      setPassword(cleaned.length >= 6 ? cleaned.slice(-6) : "");
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,17 +44,16 @@ export const LoginView: React.FC = () => {
     clearForceLogoutNotice();
     setSubmitting(true);
     try {
-      if (mode === "assertion") {
-        await AuthService.Login({
-          userId,
-          identityAssertion,
-          devSecret,
+      if (mode === "phone") {
+        await AuthService.LoginWithPhone({
+          phone,
+          password,
           apiBaseUrl,
           tcpAddr,
         });
       } else {
         await AuthService.LoginWithToken({
-          accessToken,
+          imToken,
           apiBaseUrl,
           tcpAddr,
         });
@@ -75,7 +80,7 @@ export const LoginView: React.FC = () => {
             </div>
             <div>
               <h1 className="text-lg font-semibold tracking-tight">登录 CheeseDesk</h1>
-              <p className="text-xs text-slate-400">Wails v3 原生壳 · Go SDK TCP Binary Protobuf</p>
+              <p className="text-xs text-slate-400">模拟业务登录 → S2S 签发 IM Token → TCP 直连</p>
             </div>
           </div>
 
@@ -95,14 +100,14 @@ export const LoginView: React.FC = () => {
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950/70 border border-white/5">
             <button
               type="button"
-              onClick={() => setMode("assertion")}
+              onClick={() => setMode("phone")}
               className={`py-1.5 text-xs font-medium rounded-lg transition ${
-                mode === "assertion"
+                mode === "phone"
                   ? "bg-amber-400/15 text-amber-300 border border-amber-400/30"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              身份断言登录
+              手机号登录
             </button>
             <button
               type="button"
@@ -113,66 +118,57 @@ export const LoginView: React.FC = () => {
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              Access Token 登录
+              IM Token 直连
             </button>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-3.5">
-            {mode === "assertion" ? (
+            {mode === "phone" ? (
               <>
                 <label className="block space-y-1">
-                  <span className="text-xs text-slate-300">User ID</span>
+                  <span className="text-xs text-slate-300 flex items-center gap-1.5">
+                    <Smartphone className="h-3.5 w-3.5 text-amber-400" />
+                    手机号
+                  </span>
                   <input
-                    value={userId}
-                    onChange={(e) => setUserId(e.target.value)}
-                    placeholder="例如 user-1"
-                    className="w-full rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2 text-sm outline-none focus:border-amber-400/60"
+                    value={phone}
+                    onChange={(e) => handlePhoneChange(e.target.value)}
+                    placeholder="例如 13800138001"
+                    className="w-full rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2 text-sm font-mono outline-none focus:border-amber-400/60"
                     required
                   />
                 </label>
 
                 <label className="block space-y-1">
                   <span className="text-xs text-slate-300 flex items-center gap-1.5">
-                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                    Identity Assertion (JWT)
+                    <Lock className="h-3.5 w-3.5 text-emerald-400" />
+                    密码
                   </span>
-                  <textarea
-                    rows={2}
-                    value={identityAssertion}
-                    onChange={(e) => setIdentityAssertion(e.target.value)}
-                    placeholder={
-                      hasEnvDevSecret
-                        ? "留空将使用环境变量 CHEESEDESK_DEV_ASSERTION_SECRET 本地签发联调断言"
-                        : "粘贴外部账户域签发的断言，或在下方填入本地联调密钥"
-                    }
-                    className="w-full rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2 text-xs font-mono outline-none focus:border-amber-400/60 resize-none"
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="默认密码为手机号后 6 位"
+                    className="w-full rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2 text-sm font-mono outline-none focus:border-amber-400/60"
+                    required
                   />
                 </label>
 
-                {!identityAssertion.trim() && (
-                  <label className="block space-y-1">
-                    <span className="text-xs text-slate-400 flex items-center gap-1.5">
-                      <KeyRound className="h-3.5 w-3.5 text-amber-400" />
-                      本地联调密钥（可选，≥32 字节，仅开发联调）
-                    </span>
-                    <input
-                      type="password"
-                      value={devSecret}
-                      onChange={(e) => setDevSecret(e.target.value)}
-                      placeholder={hasEnvDevSecret ? "已从环境变量读取" : "留空表示直接提交上方断言"}
-                      className="w-full rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2 text-xs font-mono outline-none focus:border-amber-400/60"
-                    />
-                  </label>
-                )}
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Demo 规则：任意 6~20 位手机号均可登录，默认密码为手机号后 6 位；登录时自动同步 IM 用户资料并向 CheeseIM 申请 IM Token。
+                </p>
               </>
             ) : (
               <label className="block space-y-1">
-                <span className="text-xs text-slate-300">Access Token</span>
+                <span className="text-xs text-slate-300 flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+                  IM Token (JWT)
+                </span>
                 <textarea
                   rows={3}
-                  value={accessToken}
-                  onChange={(e) => setAccessToken(e.target.value)}
-                  placeholder="Bearer Token（无需加 Bearer 前缀）"
+                  value={imToken}
+                  onChange={(e) => setImToken(e.target.value)}
+                  placeholder="粘贴业务后端签发的 IM Token（无需 Bearer 前缀）"
                   className="w-full rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2 text-xs font-mono outline-none focus:border-amber-400/60 resize-none"
                   required
                 />
@@ -193,7 +189,7 @@ export const LoginView: React.FC = () => {
               {showAdvanced && (
                 <div className="mt-2.5 space-y-2.5 rounded-xl bg-slate-950/60 border border-white/5 p-3">
                   <label className="block space-y-1">
-                    <span className="text-[11px] text-slate-400">HTTP API Base URL</span>
+                    <span className="text-[11px] text-slate-400">CheeseIM HTTP API Base URL</span>
                     <input
                       value={apiBaseUrl}
                       onChange={(e) => setApiBaseUrl(e.target.value)}
@@ -201,7 +197,7 @@ export const LoginView: React.FC = () => {
                     />
                   </label>
                   <label className="block space-y-1">
-                    <span className="text-[11px] text-slate-400">TCP Gateway Addr</span>
+                    <span className="text-[11px] text-slate-400">CheeseIM TCP Gateway Addr</span>
                     <input
                       value={tcpAddr}
                       onChange={(e) => setTcpAddr(e.target.value)}
@@ -219,7 +215,7 @@ export const LoginView: React.FC = () => {
               className="w-full rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-semibold text-sm py-2.5 transition flex items-center justify-center gap-2 shadow-lg shadow-amber-500/15"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              {submitting ? "建连并同步中..." : "连接 CheeseIM"}
+              {submitting ? "登录并建连中..." : "登录 CheeseDesk"}
             </button>
           </form>
         </div>

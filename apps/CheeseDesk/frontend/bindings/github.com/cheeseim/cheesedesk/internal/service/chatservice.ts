@@ -8,7 +8,7 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Create } from "@wailsio/runtime";
+import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -18,26 +18,20 @@ export function DeleteConversation(conversationID: string): $CancellablePromise<
     return $Call.ByID(1233846033, conversationID);
 }
 
-export function ListConversations(): $CancellablePromise<engine$0.ConversationRecord[]> {
-    return $Call.ByID(2710168707).then(($result: any) => {
-        return $$createType1($result);
-    });
+export function ListConversations(): $CancellablePromise<engine$0.ConversationRecord[] | null> {
+    return $Call.ByID(2710168707);
 }
 
-export function LoadOlderMessages(conversationID: string, beforeSeq: number, limit: number): $CancellablePromise<engine$0.MessageRecord[]> {
-    return $Call.ByID(1234144405, conversationID, beforeSeq, limit).then(($result: any) => {
-        return $$createType3($result);
-    });
+export function LoadOlderMessages(conversationID: string, beforeSeq: number, limit: number): $CancellablePromise<engine$0.MessageRecord[] | null> {
+    return $Call.ByID(1234144405, conversationID, beforeSeq, limit);
 }
 
 export function MarkRead(conversationID: string, readSeq: number): $CancellablePromise<void> {
     return $Call.ByID(3112621148, conversationID, readSeq);
 }
 
-export function OpenConversation(conversationID: string, limit: number): $CancellablePromise<engine$0.MessageRecord[]> {
-    return $Call.ByID(3609270394, conversationID, limit).then(($result: any) => {
-        return $$createType3($result);
-    });
+export function OpenConversation(conversationID: string, limit: number): $CancellablePromise<engine$0.MessageRecord[] | null> {
+    return $Call.ByID(3609270394, conversationID, limit);
 }
 
 export function RevokeMessage(conversationID: string, serverMsgID: string, reason: string): $CancellablePromise<void> {
@@ -45,9 +39,7 @@ export function RevokeMessage(conversationID: string, serverMsgID: string, reaso
 }
 
 export function SendText(conversationID: string, text: string): $CancellablePromise<engine$0.MessageRecord> {
-    return $Call.ByID(1030503168, conversationID, text).then(($result: any) => {
-        return $$createType2($result);
-    });
+    return $Call.ByID(1030503168, conversationID, text);
 }
 
 export function SendTyping(conversationID: string, starting: boolean): $CancellablePromise<void> {
@@ -57,9 +49,3 @@ export function SendTyping(conversationID: string, starting: boolean): $Cancella
 export function SetActiveConversation(conversationID: string): $CancellablePromise<void> {
     return $Call.ByID(2627897558, conversationID);
 }
-
-// Private type creation functions
-const $$createType0 = engine$0.ConversationRecord.createFrom;
-const $$createType1 = $Create.Array($$createType0);
-const $$createType2 = engine$0.MessageRecord.createFrom;
-const $$createType3 = $Create.Array($$createType2);

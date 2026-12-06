@@ -3,8 +3,7 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import { Create as $Create } from "@wailsio/runtime";
-
+import * as imsync$0 from "../sync/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as types$0 from "../types/models.js";
@@ -28,7 +27,7 @@ export enum ConnectionState {
 /**
  * ConversationRecord 是客户端本地持久化的会话摘要与高水位快照。
  */
-export class ConversationRecord {
+export interface ConversationRecord {
     "conversationId": string;
     "title": string;
     "subtitle"?: string;
@@ -38,66 +37,17 @@ export class ConversationRecord {
     "unreadCount": number;
     "syncedMaxSeq": number;
     "serverMaxSeq": number;
+    "coveredRanges"?: imsync$0.SeqInterval[] | null;
     "peerDeliveredSeq": number;
     "peerReadSeq": number;
     "pinned": boolean;
     "notNotify": boolean;
-
-    /** Creates a new ConversationRecord instance. */
-    constructor($$source: Partial<ConversationRecord> = {}) {
-        if (!("conversationId" in $$source)) {
-            this["conversationId"] = "";
-        }
-        if (!("title" in $$source)) {
-            this["title"] = "";
-        }
-        if (!("kind" in $$source)) {
-            this["kind"] = 0;
-        }
-        if (!("lastMessagePreview" in $$source)) {
-            this["lastMessagePreview"] = "";
-        }
-        if (!("lastMessageTime" in $$source)) {
-            this["lastMessageTime"] = 0;
-        }
-        if (!("unreadCount" in $$source)) {
-            this["unreadCount"] = 0;
-        }
-        if (!("syncedMaxSeq" in $$source)) {
-            this["syncedMaxSeq"] = 0;
-        }
-        if (!("serverMaxSeq" in $$source)) {
-            this["serverMaxSeq"] = 0;
-        }
-        if (!("peerDeliveredSeq" in $$source)) {
-            this["peerDeliveredSeq"] = 0;
-        }
-        if (!("peerReadSeq" in $$source)) {
-            this["peerReadSeq"] = 0;
-        }
-        if (!("pinned" in $$source)) {
-            this["pinned"] = false;
-        }
-        if (!("notNotify" in $$source)) {
-            this["notNotify"] = false;
-        }
-
-        Object.assign(this, $$source);
-    }
-
-    /**
-     * Creates a new ConversationRecord instance from a string or object.
-     */
-    static createFrom($$source: any = {}): ConversationRecord {
-        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
-        return new ConversationRecord($$parsedSource as Partial<ConversationRecord>);
-    }
 }
 
 /**
  * MessageRecord 是客户端本地持久化的标准消息模型。
  */
-export class MessageRecord {
+export interface MessageRecord {
     "id": string;
     "conversationId": string;
     "seq": number;
@@ -115,142 +65,22 @@ export class MessageRecord {
     "revokedBy"?: string;
     "revokedAt"?: number;
     "mutationVersion"?: number;
-
-    /** Creates a new MessageRecord instance. */
-    constructor($$source: Partial<MessageRecord> = {}) {
-        if (!("id" in $$source)) {
-            this["id"] = "";
-        }
-        if (!("conversationId" in $$source)) {
-            this["conversationId"] = "";
-        }
-        if (!("seq" in $$source)) {
-            this["seq"] = 0;
-        }
-        if (!("clientMsgId" in $$source)) {
-            this["clientMsgId"] = "";
-        }
-        if (!("serverMsgId" in $$source)) {
-            this["serverMsgId"] = "";
-        }
-        if (!("senderId" in $$source)) {
-            this["senderId"] = "";
-        }
-        if (!("senderLabel" in $$source)) {
-            this["senderLabel"] = "";
-        }
-        if (!("contentType" in $$source)) {
-            this["contentType"] = 0;
-        }
-        if (!("content" in $$source)) {
-            this["content"] = "";
-        }
-        if (!("self" in $$source)) {
-            this["self"] = false;
-        }
-        if (!("sendTime" in $$source)) {
-            this["sendTime"] = 0;
-        }
-        if (!("createTime" in $$source)) {
-            this["createTime"] = 0;
-        }
-
-        Object.assign(this, $$source);
-    }
-
-    /**
-     * Creates a new MessageRecord instance from a string or object.
-     */
-    static createFrom($$source: any = {}): MessageRecord {
-        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
-        return new MessageRecord($$parsedSource as Partial<MessageRecord>);
-    }
 }
 
 /**
  * RosterSnapshot 汇总当前账号的好友、好友申请与群列表。
  */
-export class RosterSnapshot {
-    "friends": types$0.Friend[];
-    "incomingRequests": types$0.FriendRequest[];
-    "outgoingRequests": types$0.FriendRequest[];
-    "groups": types$0.Group[];
-
-    /** Creates a new RosterSnapshot instance. */
-    constructor($$source: Partial<RosterSnapshot> = {}) {
-        if (!("friends" in $$source)) {
-            this["friends"] = [];
-        }
-        if (!("incomingRequests" in $$source)) {
-            this["incomingRequests"] = [];
-        }
-        if (!("outgoingRequests" in $$source)) {
-            this["outgoingRequests"] = [];
-        }
-        if (!("groups" in $$source)) {
-            this["groups"] = [];
-        }
-
-        Object.assign(this, $$source);
-    }
-
-    /**
-     * Creates a new RosterSnapshot instance from a string or object.
-     */
-    static createFrom($$source: any = {}): RosterSnapshot {
-        const $$createField0_0 = $$createType1;
-        const $$createField1_0 = $$createType3;
-        const $$createField2_0 = $$createType3;
-        const $$createField3_0 = $$createType5;
-        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
-        if ("friends" in $$parsedSource) {
-            $$parsedSource["friends"] = $$createField0_0($$parsedSource["friends"]);
-        }
-        if ("incomingRequests" in $$parsedSource) {
-            $$parsedSource["incomingRequests"] = $$createField1_0($$parsedSource["incomingRequests"]);
-        }
-        if ("outgoingRequests" in $$parsedSource) {
-            $$parsedSource["outgoingRequests"] = $$createField2_0($$parsedSource["outgoingRequests"]);
-        }
-        if ("groups" in $$parsedSource) {
-            $$parsedSource["groups"] = $$createField3_0($$parsedSource["groups"]);
-        }
-        return new RosterSnapshot($$parsedSource as Partial<RosterSnapshot>);
-    }
+export interface RosterSnapshot {
+    "friends": types$0.Friend[] | null;
+    "incomingRequests": types$0.FriendRequest[] | null;
+    "outgoingRequests": types$0.FriendRequest[] | null;
+    "groups": types$0.Group[] | null;
 }
 
 /**
  * SessionSnapshot 描述当前引擎会话状态。
  */
-export class SessionSnapshot {
+export interface SessionSnapshot {
     "state": ConnectionState;
     "userId": string;
-
-    /** Creates a new SessionSnapshot instance. */
-    constructor($$source: Partial<SessionSnapshot> = {}) {
-        if (!("state" in $$source)) {
-            this["state"] = ConnectionState.$zero;
-        }
-        if (!("userId" in $$source)) {
-            this["userId"] = "";
-        }
-
-        Object.assign(this, $$source);
-    }
-
-    /**
-     * Creates a new SessionSnapshot instance from a string or object.
-     */
-    static createFrom($$source: any = {}): SessionSnapshot {
-        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
-        return new SessionSnapshot($$parsedSource as Partial<SessionSnapshot>);
-    }
 }
-
-// Private type creation functions
-const $$createType0 = types$0.Friend.createFrom;
-const $$createType1 = $Create.Array($$createType0);
-const $$createType2 = types$0.FriendRequest.createFrom;
-const $$createType3 = $Create.Array($$createType2);
-const $$createType4 = types$0.Group.createFrom;
-const $$createType5 = $Create.Array($$createType4);

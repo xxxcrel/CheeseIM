@@ -87,11 +87,11 @@ export const SocialPane: React.FC<{ mode: "contacts" | "groups" }> = ({ mode }) 
             </button>
           </form>
 
-          {roster.incomingRequests.length > 0 && (
+          {(roster.incomingRequests ?? []).length > 0 && (
             <section className="space-y-2">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">收到的申请</h3>
               <div className="space-y-2">
-                {roster.incomingRequests.map((req) => (
+                {(roster.incomingRequests ?? []).map((req) => (
                   <div
                     key={`${req.FromUserID}-${req.CreateTime}`}
                     className="rounded-xl border border-white/10 bg-slate-900/70 px-4 py-3 flex items-center justify-between gap-3"
@@ -122,11 +122,11 @@ export const SocialPane: React.FC<{ mode: "contacts" | "groups" }> = ({ mode }) 
             </section>
           )}
 
-          {roster.outgoingRequests.length > 0 && (
+          {(roster.outgoingRequests ?? []).length > 0 && (
             <section className="space-y-2">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">发出的申请</h3>
               <div className="space-y-2">
-                {roster.outgoingRequests.map((req) => (
+                {(roster.outgoingRequests ?? []).map((req) => (
                   <div
                     key={`${req.ToUserID}-${req.CreateTime}`}
                     className="rounded-xl border border-white/10 bg-slate-900/50 px-4 py-2.5 flex items-center justify-between gap-3"
@@ -150,13 +150,13 @@ export const SocialPane: React.FC<{ mode: "contacts" | "groups" }> = ({ mode }) 
 
           <section className="space-y-2">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              好友列表 ({roster.friends.length})
+              好友列表 ({(roster.friends ?? []).length})
             </h3>
-            {roster.friends.length === 0 ? (
+            {(roster.friends ?? []).length === 0 ? (
               <div className="text-xs text-slate-500 py-6">暂无好友</div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {roster.friends.map((friend) => (
+                {(roster.friends ?? []).map((friend) => (
                   <div
                     key={friend.UserID}
                     className="rounded-xl border border-white/10 bg-slate-900/70 px-3.5 py-2.5 flex items-center justify-between gap-3"
@@ -182,10 +182,10 @@ export const SocialPane: React.FC<{ mode: "contacts" | "groups" }> = ({ mode }) 
         </>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-          {roster.groups.length === 0 ? (
+          {(roster.groups ?? []).length === 0 ? (
             <div className="text-xs text-slate-500 py-6">暂无加入的群组</div>
           ) : (
-            roster.groups.map((group) => (
+            (roster.groups ?? []).map((group) => (
               <div
                 key={group.GroupID}
                 className="rounded-xl border border-white/10 bg-slate-900/70 px-4 py-3 flex items-center justify-between gap-3"

@@ -1,11 +1,14 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/cheeseim/cheesedesk/internal/bizauth"
 	"github.com/cheeseim/cheesedesk/internal/config"
 	"github.com/cheeseim/cheesedesk/internal/store"
 	sdkclient "github.com/cheeseim/cheeseim-go-sdk/client"
@@ -26,6 +29,9 @@ type DeskRuntime struct {
 	releaseWebViewOnClose bool
 	quitting              bool
 	forwardStop           chan struct{}
+	mockBackend           *bizauth.MockBackend
+	bizUserID             string
+	lastIMToken           string
 }
 
 // NewDeskRuntime 创建桌面端共享运行时。
@@ -33,9 +39,55 @@ func NewDeskRuntime(cfg config.Config) *DeskRuntime {
 	rt := &DeskRuntime{
 		cfg:                   cfg,
 		releaseWebViewOnClose: true,
+		mockBackend:           bizauth.NewMockBackend(nil),
 	}
 	rt.rebuildEngineLocked(cfg.APIBaseURL, cfg.TCPAddr)
 	return rt
+}
+
+// MockBackend 返回进程内模拟业务后端实例。
+func (r *DeskRuntime) MockBackend() *bizauth.MockBackend {
+	return r.mockBackend
+}
+
+// SetAuthSession 记录当前已登录业务用户与最近 IM Token，供断线重连时自动续期。
+func (r *DeskRuntime) SetAuthSession(bizUserID, imToken string) {
+	r.mu.Lock()
+	r.bizUserID = strings.TrimSpace(bizUserID)
+	r.lastIMToken = strings.TrimSpace(imToken)
+	r.mu.Unlock()
+}
+
+// ClearAuthSession 清空登录态缓存。
+func (r *DeskRuntime) ClearAuthSession() {
+	r.mu.Lock()
+	r.bizUserID = ""
+	r.lastIMToken = ""
+	r.mu.Unlock()
+}
+
+// fetchIMTokenForReconnect 在断线重连时通过模拟业务后端重新向 CheeseIM 申请 IM Token；直连 Token 模式复用原 Token。
+func (r *DeskRuntime) fetchIMTokenForReconnect(ctx context.Context) (string, error) {
+	r.mu.RLock()
+	userID := r.bizUserID
+	fallback := r.lastIMToken
+	apiBase := r.cfg.APIBaseURL
+	secret := r.cfg.ServerAPISecret
+	deviceID := r.cfg.DeviceID
+	platform := r.cfg.Platform
+	r.mu.RUnlock()
+
+	if userID == "" {
+		return fallback, nil
+	}
+	token, _, err := r.mockBackend.IssueIMToken(ctx, apiBase, secret, userID, deviceID, bizauth.PlatformCode(platform))
+	if err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	r.lastIMToken = token
+	r.mu.Unlock()
+	return token, nil
 }
 
 // AttachApp 绑定 Wails 应用实例并启动引擎事件合批转发循环。
@@ -211,11 +263,12 @@ func (r *DeskRuntime) OpenPopoutConversation(conversationID, title string) {
 
 func (r *DeskRuntime) rebuildEngineLocked(apiBaseURL, tcpAddr string) {
 	sdk := sdkclient.New(sdkclient.Config{
-		APIBaseURL: apiBaseURL,
-		TCPAddr:    tcpAddr,
-		DeviceID:   r.cfg.DeviceID,
-		Platform:   r.cfg.Platform,
-		Timeout:    r.cfg.Timeout,
+		APIBaseURL:    apiBaseURL,
+		TCPAddr:       tcpAddr,
+		DeviceID:      r.cfg.DeviceID,
+		Platform:      r.cfg.Platform,
+		Timeout:       r.cfg.Timeout,
+		TokenProvider: r.fetchIMTokenForReconnect,
 	})
 	eng := engine.New(sdk, engine.Config{
 		DeviceID: r.cfg.DeviceID,

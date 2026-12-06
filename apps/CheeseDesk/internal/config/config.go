@@ -11,25 +11,24 @@ import (
 )
 
 const (
-	DefaultAPIBaseURL = "http://127.0.0.1:18079"
-	DefaultTCPAddr    = "127.0.0.1:5148"
-	DefaultTimeout    = 15 * time.Second
+	DefaultAPIBaseURL      = "http://127.0.0.1:18079"
+	DefaultTCPAddr         = "127.0.0.1:5148"
+	DefaultServerAPISecret = "cheeseim-dev-server-secret-change-in-production-32bytes"
+	DefaultTimeout         = 15 * time.Second
 )
 
 // Config 描述 CheeseDesk 桌面端运行时连接与本地目录配置。
 type Config struct {
-	APIBaseURL         string
-	TCPAddr            string
-	DeviceID           string
-	Platform           string
-	DataDir            string
-	Timeout            time.Duration
-	DevAssertionSecret string
-	DevAssertionIssuer string
-	DevAssertionAud    string
+	APIBaseURL      string
+	TCPAddr         string
+	DeviceID        string
+	Platform        string
+	DataDir         string
+	Timeout         time.Duration
+	ServerAPISecret string
 }
 
-// Load 从环境变量加载配置，未配置时使用 all-in-one 默认联调地址。
+// Load 从环境变量加载配置，未配置时使用 all-in-one 本地默认参数。
 func Load() Config {
 	dataDir := strings.TrimSpace(os.Getenv("CHEESEDESK_DATA_DIR"))
 	if dataDir == "" {
@@ -47,23 +46,14 @@ func Load() Config {
 	if platform == "" {
 		platform = detectPlatform()
 	}
-	devSecret := strings.TrimSpace(os.Getenv("CHEESEDESK_DEV_TOKEN_SECRET"))
-	if devSecret == "" {
-		devSecret = strings.TrimSpace(os.Getenv("CHEESEIM_TOKEN_SECRET"))
-	}
-	if devSecret == "" {
-		devSecret = strings.TrimSpace(os.Getenv("CHEESEDESK_DEV_ASSERTION_SECRET"))
-	}
 	return Config{
-		APIBaseURL:         envOrDefault("CHEESEDESK_API_BASE_URL", DefaultAPIBaseURL),
-		TCPAddr:            envOrDefault("CHEESEDESK_TCP_ADDR", DefaultTCPAddr),
-		DeviceID:           deviceID,
-		Platform:           platform,
-		DataDir:            dataDir,
-		Timeout:            DefaultTimeout,
-		DevAssertionSecret: devSecret,
-		DevAssertionIssuer: envOrDefault("CHEESEDESK_DEV_ASSERTION_ISSUER", "cheeseim"),
-		DevAssertionAud:    envOrDefault("CHEESEDESK_DEV_ASSERTION_AUDIENCE", "cheeseim-im"),
+		APIBaseURL:      envOrDefault("CHEESEDESK_API_BASE_URL", DefaultAPIBaseURL),
+		TCPAddr:         envOrDefault("CHEESEDESK_TCP_ADDR", DefaultTCPAddr),
+		DeviceID:        deviceID,
+		Platform:        platform,
+		DataDir:         dataDir,
+		Timeout:         DefaultTimeout,
+		ServerAPISecret: envOrDefault("CHEESEIM_SERVER_API_SECRET", DefaultServerAPISecret),
 	}
 }
 

@@ -6,33 +6,30 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cheeseim/cheesedesk/internal/devauth"
 	"github.com/cheeseim/cheeseim-go-sdk/engine"
 )
 
 // AuthDefaults 提供登录页默认展示的连接参数。
 type AuthDefaults struct {
-	APIBaseURL   string `json:"apiBaseUrl"`
-	TCPAddr      string `json:"tcpAddr"`
-	DeviceID     string `json:"deviceId"`
-	Platform     string `json:"platform"`
-	HasDevSecret bool   `json:"hasDevSecret"`
+	APIBaseURL string `json:"apiBaseUrl"`
+	TCPAddr    string `json:"tcpAddr"`
+	DeviceID   string `json:"deviceId"`
+	Platform   string `json:"platform"`
 }
 
-// LoginRequest 表示账号与身份断言登录入参。
-type LoginRequest struct {
-	UserID            string `json:"userId"`
-	IdentityAssertion string `json:"identityAssertion"`
-	DevSecret         string `json:"devSecret,omitempty"`
-	APIBaseURL        string `json:"apiBaseUrl,omitempty"`
-	TCPAddr           string `json:"tcpAddr,omitempty"`
+// PhoneLoginRequest 表示常规 App 手机号 + 密码登录入参。
+type PhoneLoginRequest struct {
+	Phone      string `json:"phone"`
+	Password   string `json:"password"`
+	APIBaseURL string `json:"apiBaseUrl,omitempty"`
+	TCPAddr    string `json:"tcpAddr,omitempty"`
 }
 
-// TokenLoginRequest 表示使用已有 accessToken 登录入参。
+// TokenLoginRequest 表示使用业务后端已签发 IM Token 直连的调试入参。
 type TokenLoginRequest struct {
-	AccessToken string `json:"accessToken"`
-	APIBaseURL  string `json:"apiBaseUrl,omitempty"`
-	TCPAddr     string `json:"tcpAddr,omitempty"`
+	IMToken    string `json:"imToken"`
+	APIBaseURL string `json:"apiBaseUrl,omitempty"`
+	TCPAddr    string `json:"tcpAddr,omitempty"`
 }
 
 // AuthService 暴露认证与连接生命周期控制能力给前端。
@@ -48,11 +45,10 @@ func NewAuthService(rt *DeskRuntime) *AuthService {
 func (s *AuthService) GetDefaults() AuthDefaults {
 	cfg := s.rt.Config()
 	return AuthDefaults{
-		APIBaseURL:   cfg.APIBaseURL,
-		TCPAddr:      cfg.TCPAddr,
-		DeviceID:     cfg.DeviceID,
-		Platform:     cfg.Platform,
-		HasDevSecret: cfg.DevAssertionSecret != "",
+		APIBaseURL: cfg.APIBaseURL,
+		TCPAddr:    cfg.TCPAddr,
+		DeviceID:   cfg.DeviceID,
+		Platform:   cfg.Platform,
 	}
 }
 
@@ -60,64 +56,36 @@ func (s *AuthService) GetSession() engine.SessionSnapshot {
 	return s.rt.Engine().Session()
 }
 
-func (s *AuthService) Login(req LoginRequest) (engine.SessionSnapshot, error) {
-	userID := strings.TrimSpace(req.UserID)
-	if userID == "" {
-		return engine.SessionSnapshot{}, fmt.Errorf("userId 不能为空")
+// LoginWithPhone 通过进程内模拟业务后端校验手机号与后 6 位默认密码，同步用户资料并向 CheeseIM 申请 IM Token 后建连。
+func (s *AuthService) LoginWithPhone(req PhoneLoginRequest) (engine.SessionSnapshot, error) {
+	phone := strings.TrimSpace(req.Phone)
+	password := strings.TrimSpace(req.Password)
+	if phone == "" || password == "" {
+		return engine.SessionSnapshot{}, fmt.Errorf("手机号和密码不能为空")
 	}
-	s.rt.ReconfigureEndpoints(strings.TrimSpace(req.APIBaseURL), strings.TrimSpace(req.TCPAddr))
 
-	token := strings.TrimSpace(req.IdentityAssertion)
-	if token == "" {
-		cfg := s.rt.Config()
-		secret := strings.TrimSpace(req.DevSecret)
-		if secret == "" {
-			secret = cfg.DevAssertionSecret
-		}
-		if secret == "" {
-			return engine.SessionSnapshot{}, fmt.Errorf("请提供 IM Token，或在本地联调环境配置 CHEESEDESK_DEV_TOKEN_SECRET")
-		}
-		var err error
-		jti := fmt.Sprintf("desk-%d", time.Now().UnixNano())
-		token, err = devauth.GenerateIMToken(userID, cfg.DeviceID, platformCode(cfg.Platform), secret, jti, time.Now(), 24*time.Hour)
-		if err != nil {
-			return engine.SessionSnapshot{}, err
-		}
-	}
+	s.rt.ReconfigureEndpoints(strings.TrimSpace(req.APIBaseURL), strings.TrimSpace(req.TCPAddr))
+	cfg := s.rt.Config()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return s.rt.Engine().LoginWithToken(ctx, token)
-}
 
-func platformCode(platform string) int {
-	switch strings.ToLower(strings.TrimSpace(platform)) {
-	case "ios":
-		return 1
-	case "android":
-		return 2
-	case "windows":
-		return 3
-	case "osx", "mac", "macos":
-		return 4
-	case "web":
-		return 5
-	case "miniweb", "mini_web":
-		return 6
-	case "linux":
-		return 7
-	case "cli":
-		return 8
-	default:
-		return 4
+	res, err := s.rt.MockBackend().LoginWithPhone(ctx, cfg.APIBaseURL, cfg.ServerAPISecret, phone, password, cfg.DeviceID, cfg.Platform)
+	if err != nil {
+		return engine.SessionSnapshot{}, err
 	}
+
+	s.rt.SetAuthSession(res.UserID, res.IMToken)
+	return s.rt.Engine().LoginWithToken(ctx, res.IMToken)
 }
 
+// LoginWithToken 使用已有 IM Token 直接建连 CheeseIM。
 func (s *AuthService) LoginWithToken(req TokenLoginRequest) (engine.SessionSnapshot, error) {
-	token := strings.TrimSpace(req.AccessToken)
+	token := strings.TrimSpace(req.IMToken)
 	if token == "" {
-		return engine.SessionSnapshot{}, fmt.Errorf("accessToken 不能为空")
+		return engine.SessionSnapshot{}, fmt.Errorf("IM Token 不能为空")
 	}
+	s.rt.SetAuthSession("", token)
 	s.rt.ReconfigureEndpoints(strings.TrimSpace(req.APIBaseURL), strings.TrimSpace(req.TCPAddr))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -132,6 +100,7 @@ func (s *AuthService) Reconnect() (engine.SessionSnapshot, error) {
 }
 
 func (s *AuthService) Logout() error {
+	s.rt.ClearAuthSession()
 	s.rt.mu.Lock()
 	s.rt.sqliteStore = nil
 	s.rt.mu.Unlock()

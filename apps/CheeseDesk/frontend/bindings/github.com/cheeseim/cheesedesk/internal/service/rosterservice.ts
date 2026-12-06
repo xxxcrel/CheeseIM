@@ -8,7 +8,7 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Create } from "@wailsio/runtime";
+import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -27,20 +27,13 @@ export function CancelFriendRequest(friendUserID: string): $CancellablePromise<v
 }
 
 export function GetRoster(): $CancellablePromise<engine$0.RosterSnapshot> {
-    return $Call.ByID(873721787).then(($result: any) => {
-        return $$createType0($result);
-    });
+    return $Call.ByID(873721787);
 }
 
 export function RefreshRoster(): $CancellablePromise<engine$0.RosterSnapshot> {
-    return $Call.ByID(4001241196).then(($result: any) => {
-        return $$createType0($result);
-    });
+    return $Call.ByID(4001241196);
 }
 
 export function RejectFriendRequest(friendUserID: string): $CancellablePromise<void> {
     return $Call.ByID(69491044, friendUserID);
 }
-
-// Private type creation functions
-const $$createType0 = engine$0.RosterSnapshot.createFrom;

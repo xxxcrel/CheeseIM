@@ -14,12 +14,12 @@ export {
     WindowService
 };
 
-export {
+export type {
     AppErrorEvent,
     AuthDefaults,
     ChatBatchEvent,
     ForceLogoutEvent,
-    LoginRequest,
+    PhoneLoginRequest,
     SessionStateEvent,
     TokenLoginRequest,
     TypingEvent
