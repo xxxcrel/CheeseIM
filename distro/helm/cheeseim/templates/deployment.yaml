@@ -95,8 +95,14 @@ spec:
             - name: KAFKA_TRANSACTION_ID_PREFIX
               value: {{ printf "cheeseim-%s-$(POD_NAME)-" $serviceName | quote }}
             {{- if eq $serviceName "postoffice" }}
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
             - name: CHEESEIM_POSTOFFICE_NODE_ID
               value: "$(POD_NAME)"
+            - name: CHEESEIM_POSTOFFICE_DIRECT_PUSH_ADVERTISE_HOST
+              value: "$(POD_IP)"
             {{- end }}
           ports:
             {{- range $portName, $port := $service.ports }}

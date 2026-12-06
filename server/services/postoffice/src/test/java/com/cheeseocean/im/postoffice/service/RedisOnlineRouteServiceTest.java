@@ -116,18 +116,6 @@ class RedisOnlineRouteServiceTest {
     }
 
     @Test
-    void refreshShouldExecuteLuaScriptWithDeviceAndHeartbeat() {
-        service.refresh("u1", "ios-1", 99L);
-
-        verify(redisTemplate).execute(
-                any(RedisScript.class),
-                eq(List.of(RedisKeys.onlineUser("u1"))),
-                eq("ios-1"),
-                eq("99"),
-                eq(String.valueOf(TTL.toSeconds())));
-    }
-
-    @Test
     void unregisterShouldExecuteLuaScriptToDeleteRouteAndHeartbeat() throws Exception {
         RouteSnapshot stored = new RouteSnapshot();
         stored.setUserId("u1");

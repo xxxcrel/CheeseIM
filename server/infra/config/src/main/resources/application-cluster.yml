@@ -34,15 +34,15 @@ cheeseim:
     ttl-seconds: ${CHEESEIM_INGRESS_INBOX_TTL_SECONDS:900}
   postoffice:
     direct-push:
-      enabled: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ENABLED:false}
+      enabled: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ENABLED:true}
       port: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_PORT:5149}
       advertise-host: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ADVERTISE_HOST:}
       auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
-  postman:
-    direct-push:
-      enabled: ${CHEESEIM_POSTMAN_DIRECT_PUSH_ENABLED:false}
+  direct-push:
+    client:
+      enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}
       auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
-      request-timeout-ms: ${CHEESEIM_POSTMAN_DIRECT_PUSH_TIMEOUT_MS:150}
+      request-timeout-ms: ${CHEESEIM_DIRECT_PUSH_TIMEOUT_MS:150}
   api-server:
     local-auth:
       enabled: ${CHEESEIM_API_LOCAL_AUTH_ENABLED:false}

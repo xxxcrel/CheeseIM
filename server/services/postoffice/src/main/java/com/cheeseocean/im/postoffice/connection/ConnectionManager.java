@@ -800,7 +800,6 @@ public class ConnectionManager {
             snapshot.setLoginLeaseGeneration(connection.getLoginLeaseGeneration());
         }
         snapshot.setGatewayNode(nodeIdentityProvider.getNodeId());
-        snapshot.setDeliveryOutcomeVersion(RouteSnapshot.DELIVERY_OUTCOME_VERSION_1);
         snapshot.setConnectedAt(connection.getConnectTime());
         snapshot.setHeartbeatAt(connection.getLastActiveTime());
         onlineRouteService.register(snapshot);

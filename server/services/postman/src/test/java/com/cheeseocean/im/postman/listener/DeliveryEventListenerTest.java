@@ -6,14 +6,16 @@ import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
-import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
-import com.cheeseocean.im.common.api.rpc.NodeDeliveryService;
+import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
+import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.postman.delivery.OfflinePushEventFactory;
 import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
@@ -39,20 +41,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/**
- * P0-6 修复后：{@link DeliveryEventListener} 通过 {@link OfflinePushEventProducer} → {@link QueueAdapter}
- * 投递 OFFLINE_PUSH，而不再直连 {@code KafkaTemplate}。本测试随之改为 mock {@link QueueAdapter}，
- * 验证 (a) 离线分支调用 {@code queueAdapter.send(OFFLINE_PUSH, userId, bytes)}；
- * (b) 在线投递成功时不进入离线分支； (c) notification 元数据透传到 {@link OfflinePushEvent}。
- */
 class DeliveryEventListenerTest {
-
-    @SuppressWarnings("unchecked")
-    private static ObjectProvider<NodeDeliveryService> provider(NodeDeliveryService nodeDeliveryService) {
-        ObjectProvider<NodeDeliveryService> provider = mock(ObjectProvider.class);
-        when(provider.getIfAvailable()).thenReturn(nodeDeliveryService);
-        return provider;
-    }
 
     @Test
     void deliveryListenerShouldPropagateRetryableRouteFailure() {
@@ -62,7 +51,7 @@ class DeliveryEventListenerTest {
         when(routeQueryRpc.findByUser("userB")).thenThrow(new IllegalStateException("route unavailable"));
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter), provider(null));
+                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
 
         assertThrows(IllegalStateException.class, () -> listener.onMessage(message(true)));
         verify(queueAdapter, never()).send(any(), any(), any(byte[].class));
@@ -80,7 +69,7 @@ class DeliveryEventListenerTest {
         when(onlineDispatcher.dispatchMessage(any())).thenReturn(dispatchResp);
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter), provider(null));
+                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
         listener.handle(message(true));
 
         verify(onlineDispatcher).dispatchMessage(any(DispatchMessageReq.class));
@@ -96,7 +85,7 @@ class DeliveryEventListenerTest {
         when(routeQueryRpc.findByUser("userB")).thenReturn(List.of());
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter), provider(null));
+                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
         listener.handle(message(true));
 
         verify(onlineDispatcher, never()).dispatchMessage(any());
@@ -112,7 +101,7 @@ class DeliveryEventListenerTest {
         when(routeQueryRpc.findByUser("userB")).thenReturn(List.of());
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter), provider(null));
+                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
         listener.handle(message(false));
 
         verify(onlineDispatcher, never()).dispatchMessage(any());
@@ -128,7 +117,7 @@ class DeliveryEventListenerTest {
         when(routeQueryRpc.findByUser("userB")).thenReturn(List.of());
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter), provider(null));
+                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
         Message m = message(true);
         m.getOptions().setNotification(true);
         m.setChatType(ChatType.NOTIFICATION);
@@ -150,7 +139,7 @@ class DeliveryEventListenerTest {
     void deliveryListenerShouldPreferDirectRedisRouteReaderOverDubboRpc() throws Exception {
         OnlineRouteQueryService routeQueryRpc = mock(OnlineRouteQueryService.class);
         OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
-        NodeDeliveryService nodeDeliveryService = mock(NodeDeliveryService.class);
+        GatewayPushTransport directPush = mock(GatewayPushTransport.class);
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
@@ -164,29 +153,28 @@ class DeliveryEventListenerTest {
         Map<Object, Object> entries = new LinkedHashMap<>();
         entries.put("route:ios-1", mapper.writeValueAsString(active));
         entries.put("heartbeat:ios-1", Long.toString(System.currentTimeMillis()));
-        when(hashOps.entries(com.cheeseocean.im.common.core.constants.RedisKeys.onlineUser("userB")))
-                .thenReturn(entries);
-        when(nodeDeliveryService.deliver(eq("node-a"), any(DispatchMessageReq.class))).thenReturn(true);
+        when(hashOps.entries(RedisKeys.onlineUser("userB"))).thenReturn(entries);
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.pushDelivery(eq("node-a"), any(DispatchMessageReq.class)))
+                .thenReturn(GatewayPushResult.delivered());
 
         DirectRedisOnlineRouteReader directReader = new DirectRedisOnlineRouteReader(redisTemplate, mapper, 1800L);
         ObjectProvider<DirectRedisOnlineRouteReader> readerProvider = mock(ObjectProvider.class);
         when(readerProvider.getIfAvailable()).thenReturn(directReader);
-        ObjectProvider<com.cheeseocean.im.postman.delivery.OfflinePushCompensationService> compProvider =
-                mock(ObjectProvider.class);
+        ObjectProvider<GatewayPushTransport> pushProvider = mock(ObjectProvider.class);
+        when(pushProvider.getIfAvailable()).thenReturn(directPush);
 
         DeliveryEventListener listener = new DeliveryEventListener(
                 routeQueryRpc,
                 readerProvider,
                 onlineDispatcher,
                 new OfflinePushEventProducer(queueAdapter),
-                provider(nodeDeliveryService),
-                compProvider,
-                new OfflinePushEventFactory(),
-                90_000L);
+                pushProvider,
+                new OfflinePushEventFactory());
 
         listener.handle(message(true));
 
-        verify(nodeDeliveryService).deliver(eq("node-a"), any(DispatchMessageReq.class));
+        verify(directPush).pushDelivery(eq("node-a"), any(DispatchMessageReq.class));
         verify(routeQueryRpc, never()).findByUser(any());
     }
 

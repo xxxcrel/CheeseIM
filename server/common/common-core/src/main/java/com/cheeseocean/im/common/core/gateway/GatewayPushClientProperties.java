@@ -1,18 +1,16 @@
-package com.cheeseocean.im.postman.push;
+package com.cheeseocean.im.common.core.gateway;
 
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.stereotype.Component;
 
 /**
- * postman 直连推流客户端配置。
+ * 网关直连推流客户端配置，供 postman 在线投递与 postoffice 跨节点踢线共用。
  */
 @Data
-@Component
-@ConfigurationProperties(prefix = "cheeseim.postman.direct-push")
+@ConfigurationProperties(prefix = "cheeseim.direct-push.client")
 public class GatewayPushClientProperties {
 
-    private boolean enabled = false;
+    private boolean enabled = true;
     private String authToken = "";
     private int ioThreads = Math.max(2, Runtime.getRuntime().availableProcessors());
     private long requestTimeoutMs = 150L;

@@ -34,7 +34,7 @@ public class KafkaTopicConfiguration {
 
     private static final List<String> TOPICS = List.of(
             TopicNames.INGRESS, TopicNames.HISTORY, TopicNames.DELIVERY,
-            TopicNames.DELIVERY_OUTCOME, TopicNames.GROUP_FANOUT, TopicNames.OFFLINE_PUSH);
+            TopicNames.GROUP_FANOUT, TopicNames.OFFLINE_PUSH);
 
     @Bean
     @ConditionalOnProperty(prefix = "cheeseim.queue.kafka.topics", name = "auto-create-enabled", havingValue = "true")

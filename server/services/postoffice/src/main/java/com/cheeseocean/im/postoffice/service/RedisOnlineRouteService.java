@@ -68,7 +68,6 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
 
     private final DefaultRedisScript<Long> registerScript;
     private final DefaultRedisScript<Long> registerSessionScript;
-    private final DefaultRedisScript<Long> refreshScript;
     private final DefaultRedisScript<Long> refreshGuardedScript;
     private final DefaultRedisScript<Long> refreshSessionGuardedScript;
     private final DefaultRedisScript<Long> unregisterScript;
@@ -103,7 +102,6 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
         this.currentTimeMillis = Objects.requireNonNull(currentTimeMillis, "currentTimeMillis");
         this.registerScript = new DefaultRedisScript<>(registerLua(), Long.class);
         this.registerSessionScript = new DefaultRedisScript<>(registerSessionLua(), Long.class);
-        this.refreshScript = new DefaultRedisScript<>(refreshLua(), Long.class);
         this.refreshGuardedScript = new DefaultRedisScript<>(refreshGuardedLua(), Long.class);
         this.refreshSessionGuardedScript = new DefaultRedisScript<>(refreshSessionGuardedLua(), Long.class);
         this.unregisterScript = new DefaultRedisScript<>(unregisterLua(), Long.class);
@@ -140,25 +138,6 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
                 Objects.toString(snapshot.getConnectionId(), "")
         );
         registerSessionIndex(snapshot, routeJson);
-    }
-
-    @Override
-    public void refresh(String userId, String deviceId, long heartbeatAt) {
-        // 心跳为热路径，入参缺失直接静默返回，避免 NOOP 时打日志放大噪音；
-        // register 是建立路由的关键事件，null 入参以 warn 提示，便于排查上游。
-        if (userId == null || deviceId == null) {
-            return;
-        }
-        // 脚本返回 1 表示命中已有 route 字段并刷新 heartbeat；返回 0 表示该设备未注册或路由已过期。
-        // 当前未消费返回值（心跳丢失由后续 register/重连自愈），如需告警可在此检查返回值。
-        redisTemplate.execute(
-                refreshScript,
-                Collections.singletonList(RedisKeys.onlineUser(userId)),
-                deviceId,
-                String.valueOf(heartbeatAt),
-                String.valueOf(routeTtl.toSeconds())
-        );
-        refreshSessionIndex(userId, deviceId, heartbeatAt);
     }
 
     /**
@@ -338,25 +317,6 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
                 """;
     }
 
-    /**
-     * 心跳刷新：仅更新 heartbeat:{deviceId} 字段并续期 key TTL。
-     * 如果 route:{deviceId} 字段不存在（设备未注册或已过期），返回 0，调用方可视为无效心跳，避免凭空创建孤儿心跳字段。
-     */
-    private String refreshLua() {
-        return """
-                local key = KEYS[1]
-                local deviceId = ARGV[1]
-                local heartbeatAt = ARGV[2]
-                local ttlSeconds = tonumber(ARGV[3])
-                if redis.call('HEXISTS', key, 'route:' .. deviceId) == 0 then
-                    return 0
-                end
-                redis.call('HSET', key, 'heartbeat:' .. deviceId, heartbeatAt)
-                redis.call('EXPIRE', key, ttlSeconds)
-                return 1
-                """;
-    }
-
     private String refreshGuardedLua() {
         return """
                 local key = KEYS[1]
@@ -438,19 +398,6 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
                 Objects.toString(snapshot.getConnectionId(), ""),
                 String.valueOf(routeTtl.toSeconds())
         );
-    }
-
-    private void refreshSessionIndex(String userId, String deviceId, long heartbeatAt) {
-        RouteSnapshot snapshot = findRouteByDevice(userId, deviceId);
-        if (snapshot == null || snapshot.getSessionId() == null || snapshot.getSessionId().isBlank()) {
-            return;
-        }
-        snapshot.setHeartbeatAt(heartbeatAt);
-        try {
-            registerSessionIndex(snapshot, objectMapper.writeValueAsString(snapshot));
-        } catch (JsonProcessingException e) {
-            logger.warn("Failed to refresh session route index: userId={}, deviceId={}", userId, deviceId, e);
-        }
     }
 
     private String unregisterSessionLua() {

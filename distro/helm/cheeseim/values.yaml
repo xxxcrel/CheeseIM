@@ -72,6 +72,7 @@ services:
     ports:
       websocket: 5147
       tcp: 5148
+      directpush: 5149
       dubbo: 20880
       management: 19080
     resources:

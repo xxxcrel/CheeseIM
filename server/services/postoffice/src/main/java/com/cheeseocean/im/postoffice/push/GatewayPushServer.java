@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 并在 Redis 注册 {@code gateway:push:node:{nodeId} -> host:port} 带 TTL 心跳续期。</p>
  */
 @Component
-@ConditionalOnProperty(prefix = "cheeseim.postoffice.direct-push", name = "enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "cheeseim.postoffice.direct-push", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class GatewayPushServer {
 
     private static final Logger log = CommonLoggers.POSTOFFICE;

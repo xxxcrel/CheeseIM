@@ -11,6 +11,7 @@ import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
+import com.cheeseocean.im.postoffice.kickoff.LocalKickoffExecutor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -30,7 +31,7 @@ import java.util.concurrent.RejectedExecutionException;
  *
  * <p>心跳帧在 EventLoop 直接回写，投递与踢线命令派发到独立工作池，不阻塞网关 I/O 线程。
  * 仅当本地分发返回确定性结果时才返回 {@code DELIVERED / NO_CONN / UNWRITABLE}；
- * {@code WRITE_PENDING / DELIVERY_IN_PROGRESS} 返回 {@code FAILED}，促使调用方回退节点队列强聚合。</p>
+ * {@code WRITE_PENDING / DELIVERY_IN_PROGRESS} 返回 {@code FAILED}，交由调用方触发重试。</p>
  */
 @ChannelHandler.Sharable
 public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBuf> {
@@ -131,26 +132,11 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             return;
         }
         try {
-            executeKickoff(command);
+            LocalKickoffExecutor.execute(connectionManager, command);
             writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.DELIVERED, "OK"));
         } catch (Exception exception) {
             log.warn("直连推流踢线执行异常，userId={}", command.getUserId(), exception);
             writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.FAILED, exception.getMessage()));
-        }
-    }
-
-    private void executeKickoff(KickoffCommand command) {
-        if (hasText(command.getConnectionId())) {
-            connectionManager.kickConnectionById(
-                    command.getConnectionId(),
-                    command.getLoginLeaseGeneration(),
-                    command.getReason());
-        } else if (hasText(command.getDeviceId()) && hasText(command.getUserId())) {
-            connectionManager.kickDeviceConnections(command.getUserId(), command.getDeviceId(), command.getReason());
-        } else if (hasText(command.getSessionId())) {
-            connectionManager.kickSessionConnections(command.getSessionId(), command.getReason());
-        } else if (hasText(command.getUserId())) {
-            connectionManager.kickUserConnections(command.getUserId(), command.getReason());
         }
     }
 
@@ -179,7 +165,7 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             if (DispatchResultCode.SEND_FAILED.getCode().equals(code)) {
                 anySendFailed = true;
             } else {
-                // WRITE_PENDING / DELIVERY_IN_PROGRESS / DEDUP_UNAVAILABLE / DEDUP_COMMIT_FAILED 均回退队列
+                // WRITE_PENDING / DELIVERY_IN_PROGRESS / DEDUP_UNAVAILABLE / DEDUP_COMMIT_FAILED 均视为瞬态失败
                 anyNonTerminal = true;
             }
         }
@@ -226,9 +212,5 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
         log.warn("直连推流连接异常，remote={}", ctx.channel().remoteAddress(), cause);
         ctx.close();
-    }
-
-    private boolean hasText(String value) {
-        return value != null && !value.isBlank();
     }
 }

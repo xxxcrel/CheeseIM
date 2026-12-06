@@ -156,14 +156,6 @@ public final class ImMetrics {
     }
 
     /**
-     * 节点投递 poller 单次批量拉取统计。
-     */
-    public static void nodeDeliveryBatch(int size) {
-        count("cheeseim.node.delivery.batch", "bucket", size <= 1 ? "single" : "multi");
-        count("cheeseim.node.delivery.messages", Math.max(0, size));
-    }
-
-    /**
      * 网关直连推流结果与耗时。result 仅允许 delivered/no_conn/unwritable/fallback/rejected/failed。
      */
     public static void directPush(String result, long startedAtNanos) {

@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "cheeseim.postoffice.direct-push")
 public class GatewayPushServerProperties {
 
-    private boolean enabled = false;
+    private boolean enabled = true;
     private String host = "0.0.0.0";
     private String advertiseHost = "";
     private int port = 5149;

@@ -45,4 +45,7 @@ spec:
     - name: dubbo
       port: {{ .Values.services.postoffice.ports.dubbo }}
       targetPort: dubbo
+    - name: directpush
+      port: {{ .Values.services.postoffice.ports.directpush }}
+      targetPort: directpush
 {{- end }}

@@ -71,10 +71,6 @@ class GatewayLifecycleAndBackpressureTest {
             }
 
             @Override
-            public void refresh(String userId, String deviceId, long heartbeatAt) {
-            }
-
-            @Override
             public void unregister(String userId, String deviceId, String connectionId) {
                 if ("conn-a".equals(connectionId)) {
                     unregisterEntered.countDown();
@@ -235,10 +231,6 @@ class GatewayLifecycleAndBackpressureTest {
             }
 
             @Override
-            public void refresh(String userId, String deviceId, long heartbeatAt) {
-            }
-
-            @Override
             public void unregister(String userId, String deviceId, String connectionId) {
                 workerBlocked.countDown();
                 try {
@@ -316,10 +308,6 @@ class GatewayLifecycleAndBackpressureTest {
             @Override
             public void register(RouteSnapshot snapshot) {
                 userRoutes.put(snapshot.getUserId() + ":" + snapshot.getDeviceId(), snapshot);
-            }
-
-            @Override
-            public void refresh(String userId, String deviceId, long heartbeatAt) {
             }
 
             @Override

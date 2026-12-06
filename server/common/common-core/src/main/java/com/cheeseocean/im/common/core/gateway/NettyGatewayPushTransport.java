@@ -1,14 +1,10 @@
-package com.cheeseocean.im.postman.push;
+package com.cheeseocean.im.common.core.gateway;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.GatewayPushFrame;
 import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.api.enums.GatewayPushFrameType;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
-import com.cheeseocean.im.common.core.constants.RedisKeys;
-import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
-import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
-import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
@@ -33,13 +29,10 @@ import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.stereotype.Component;
+import org.slf4j.LoggerFactory;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -51,14 +44,12 @@ import java.util.function.Function;
 /**
  * 基于 Netty 持久多路复用 TCP 连接的网关直连推流客户端。
  *
- * <p>按 {@code gatewayNode} 维护长连接与单节点断路器；任一传输故障、超时、熔断或背压满载均返回
- * {@code transportReachable=false}，由调用方无缝回退至 Redis 节点队列。</p>
+ * <p>按 {@code gatewayNode} 维护长连接、节点地址本地缓存与单节点断路器，供 postman 在线投递
+ * 与 postoffice 跨节点踢线共用。</p>
  */
-@Component
-@ConditionalOnProperty(prefix = "cheeseim.postman.direct-push", name = "enabled", havingValue = "true")
 public class NettyGatewayPushTransport implements GatewayPushTransport {
 
-    private static final Logger log = CommonLoggers.POSTMAN;
+    private static final Logger log = LoggerFactory.getLogger(NettyGatewayPushTransport.class);
 
     private final GatewayPushClientProperties properties;
     private final Function<String, String> endpointResolver;
@@ -70,21 +61,13 @@ public class NettyGatewayPushTransport implements GatewayPushTransport {
     private final ConcurrentHashMap<String, NodeSession> nodeSessions = new ConcurrentHashMap<>();
     private volatile boolean closed;
 
-    @Autowired
-    public NettyGatewayPushTransport(
-            GatewayPushClientProperties properties,
-            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
-            ObjectMapper objectMapper) {
-        this(properties, buildRedisEndpointResolver(redisTemplateProvider.getIfAvailable()), objectMapper);
-    }
-
     public NettyGatewayPushTransport(
             GatewayPushClientProperties properties,
             Function<String, String> endpointResolver,
             ObjectMapper objectMapper) {
-        this.properties = properties;
-        this.endpointResolver = endpointResolver;
-        this.objectMapper = objectMapper;
+        this.properties = Objects.requireNonNull(properties, "properties");
+        this.endpointResolver = Objects.requireNonNull(endpointResolver, "endpointResolver");
+        this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         if (Epoll.isAvailable()) {
             this.eventLoopGroup = new EpollEventLoopGroup(properties.getIoThreads());
             this.channelClass = EpollSocketChannel.class;
@@ -129,7 +112,7 @@ public class NettyGatewayPushTransport implements GatewayPushTransport {
 
         String endpoint = resolveEndpoint(gatewayNode, now);
         if (endpoint == null) {
-            return GatewayPushResult.fallback("endpoint_missing");
+            return GatewayPushResult.fallback(GatewayPushResult.DETAIL_ENDPOINT_MISSING);
         }
 
         if (session.inFlight.size() >= properties.getMaxInFlightPerNode()) {
@@ -166,7 +149,7 @@ public class NettyGatewayPushTransport implements GatewayPushTransport {
             session.inFlight.remove(request.getRequestId());
             session.recordFailure(properties);
             endpointCache.remove(gatewayNode);
-            log.debug("直连推流失败，回退节点队列，gatewayNode={}", gatewayNode, exception);
+            log.debug("直连推流失败，gatewayNode={}", gatewayNode, exception);
             return GatewayPushResult.fallback(exception.getClass().getSimpleName());
         }
     }
@@ -267,13 +250,6 @@ public class NettyGatewayPushTransport implements GatewayPushTransport {
         nodeSessions.clear();
         endpointCache.clear();
         eventLoopGroup.shutdownGracefully(0, 2, TimeUnit.SECONDS).syncUninterruptibly();
-    }
-
-    private static Function<String, String> buildRedisEndpointResolver(StringRedisTemplate redisTemplate) {
-        if (redisTemplate == null) {
-            return ignored -> null;
-        }
-        return nodeId -> redisTemplate.opsForValue().get(RedisKeys.gatewayPushEndpoint(nodeId));
     }
 
     private final class ClientResponseHandler extends SimpleChannelInboundHandler<ByteBuf> {

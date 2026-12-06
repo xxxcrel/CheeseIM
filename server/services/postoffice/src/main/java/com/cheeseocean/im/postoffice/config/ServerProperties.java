@@ -48,24 +48,12 @@ public class ServerProperties {
         }
     }
 
-    /** 在线投递等待 ChannelFuture、延迟终态收口与节点批量消费的有界资源配置。 */
+    /** 在线投递等待 ChannelFuture 与延迟终态收口的有界资源配置。 */
     @Data
     public static class DeliveryConfig {
         private long writeTimeoutMs = 100L;
         private int completionThreads = 2;
         private int completionQueueCapacity = 10_000;
-        /** 节点投递 poller 并行 worker 分片数；<=0 时按 CPU 核数（至少 4）自动取值。 */
-        private int pollerWorkers = 0;
-        /** 单次 CLAIM_BATCH 最多拉取的节点投递消息数。 */
-        private int pollerBatchSize = 64;
-        /** 节点投递在途消息数上限，防止慢客户端耗尽堆内存。 */
-        private int pollerMaxInFlight = 2_048;
-
-        public int getActualPollerWorkers() {
-            return pollerWorkers <= 0
-                    ? Math.max(4, Runtime.getRuntime().availableProcessors())
-                    : pollerWorkers;
-        }
     }
 
     /**

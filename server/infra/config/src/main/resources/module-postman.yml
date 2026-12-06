@@ -18,21 +18,19 @@ management:
           include: readinessState,mongo,redis
 
 cheeseim:
-  postman:
-    direct-push:
-      enabled: ${CHEESEIM_POSTMAN_DIRECT_PUSH_ENABLED:false}
+  direct-push:
+    client:
+      enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}
       auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
-      request-timeout-ms: ${CHEESEIM_POSTMAN_DIRECT_PUSH_TIMEOUT_MS:150}
-      connect-timeout-ms: ${CHEESEIM_POSTMAN_DIRECT_PUSH_CONNECT_TIMEOUT_MS:500}
-      endpoint-cache-ttl-ms: ${CHEESEIM_POSTMAN_DIRECT_PUSH_ENDPOINT_CACHE_TTL_MS:10000}
+      request-timeout-ms: ${CHEESEIM_DIRECT_PUSH_TIMEOUT_MS:150}
+      connect-timeout-ms: ${CHEESEIM_DIRECT_PUSH_CONNECT_TIMEOUT_MS:500}
+      endpoint-cache-ttl-ms: ${CHEESEIM_DIRECT_PUSH_ENDPOINT_CACHE_TTL_MS:10000}
   queue:
     listeners:
       push-delivery:
         concurrency: ${CHEESEIM_QUEUE_PUSH_DELIVERY_CONCURRENCY:3}
       push-offline:
         concurrency: ${CHEESEIM_QUEUE_PUSH_OFFLINE_CONCURRENCY:3}
-      postman-delivery-outcome:
-        concurrency: ${CHEESEIM_QUEUE_DELIVERY_OUTCOME_CONCURRENCY:3}
   push:
     executor:
       core-pool-size: ${CHEESEIM_PUSH_EXECUTOR_CORE_POOL_SIZE:8}

@@ -1,15 +1,21 @@
 package com.cheeseocean.im.postman.listener;
 
 import com.cheeseocean.im.common.api.dto.push.PushResult;
+import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.enums.OfflinePushTriggerReason;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
+import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
 import com.cheeseocean.im.postman.service.impl.MessagePushServiceImpl;
 import org.apache.dubbo.config.annotation.DubboReference;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+
+import java.util.List;
 
 /**
  * {@code OFFLINE_PUSH} 队列消费者。
@@ -19,12 +25,24 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class OfflinePushEventListener {
+
     private final MessagePushServiceImpl messagePushService;
+    private final DirectRedisOnlineRouteReader directRedisOnlineRouteReader;
+
     @DubboReference(check = false)
     private OnlineRouteQueryService onlineRouteQueryService;
 
+    @Autowired
+    public OfflinePushEventListener(
+            MessagePushServiceImpl messagePushService,
+            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider) {
+        this.messagePushService = messagePushService;
+        this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
+    }
+
     public OfflinePushEventListener(MessagePushServiceImpl messagePushService) {
         this.messagePushService = messagePushService;
+        this.directRedisOnlineRouteReader = null;
     }
 
     @QueueListener(topic = TopicNames.OFFLINE_PUSH, group = "push-offline")
@@ -38,11 +56,8 @@ public class OfflinePushEventListener {
     }
 
     void handle(OfflinePushEvent event) {
-        OfflinePushTriggerReason reason = event.getTriggerReason();
-        boolean nodeFailureCompensation = reason == OfflinePushTriggerReason.NODE_DELIVERY_FAILED
-                || reason == OfflinePushTriggerReason.NODE_DELIVERY_TIMEOUT;
-        if (!nodeFailureCompensation
-                && !onlineRouteQueryService.findByUser(event.getUserId()).isEmpty()) {
+        boolean nodeFailureCompensation = event.getTriggerReason() == OfflinePushTriggerReason.NODE_DELIVERY_FAILED;
+        if (!nodeFailureCompensation && !findUserRoutes(event.getUserId()).isEmpty()) {
             return;
         }
         // 触发原因只服务于内部消费决策，不下发给厂商或客户端。
@@ -57,5 +72,12 @@ public class OfflinePushEventListener {
                         + ", userId=" + event.getUserId()
                         + ", serverMsgId=" + event.getServerMsgId()
                         + ", reason=" + result.getTraceId());
+    }
+
+    private List<RouteSnapshot> findUserRoutes(String userId) {
+        if (directRedisOnlineRouteReader != null) {
+            return directRedisOnlineRouteReader.findByUser(userId);
+        }
+        return onlineRouteQueryService.findByUser(userId);
     }
 }

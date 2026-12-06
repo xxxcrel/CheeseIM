@@ -189,7 +189,7 @@ def stateBoundarySources = files(
 
 tasks.register('verifyStateArchitectureBoundary') {
     group = 'verification'
-    description = '拒绝 common-core 依赖 Redis/RocksDB 实现，或 feature 越过 state port 使用 adapter。'
+    description = '拒绝 common-core 依赖 Redis 实现，或 feature 越过 state port 使用 adapter。'
     inputs.files(stateBoundarySources)
     doLast { task ->
         def violations = []
@@ -197,8 +197,8 @@ tasks.register('verifyStateArchitectureBoundary') {
             def path = source.path.replace('\\', '/')
             def text = source.text
             if (path.contains('/common-core/src/')
-                    && (text =~ /(?m)^\s*import\s+(org\.springframework\.data\.redis|org\.rocksdb|com\.cheeseocean\.im\.infra\.state)\./
-                    || text =~ /(?m)^\s*import\s+.*\.(RedisCacheStore|NodeQueueRedisScripts)\s*;/)) {
+                    && (text =~ /(?m)^\s*import\s+(org\.springframework\.data\.redis|com\.cheeseocean\.im\.infra\.state)\./
+                    || text =~ /(?m)^\s*import\s+.*\.RedisCacheStore\s*;/)) {
                 violations << "common-core depends on state implementation: ${source}"
             }
             def featureSource = path.contains('/api-server/src/main/java/')
@@ -208,7 +208,7 @@ tasks.register('verifyStateArchitectureBoundary') {
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
                     || path.contains('/postoffice/src/main/java/')
-            def importsStateAdapter = text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.common\.core\.store\..*\.(redis|rocksdb)\./
+            def importsStateAdapter = text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.common\.core\.store\..*\.redis\./
             def allowedApiComposition = path.endsWith('/api-server/src/main/java/com/cheeseocean/im/apiserver/config/ApiServerInfrastructureConfiguration.java')
                     && text.contains('RedisIdempotencyStore')
             if (featureSource && importsStateAdapter && !allowedApiComposition) {

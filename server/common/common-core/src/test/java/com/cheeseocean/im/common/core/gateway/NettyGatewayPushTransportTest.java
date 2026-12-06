@@ -1,9 +1,9 @@
-package com.cheeseocean.im.postman.push;
+package com.cheeseocean.im.common.core.gateway;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.GatewayPushFrame;
+import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
-import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
@@ -52,7 +52,7 @@ class NettyGatewayPushTransportTest {
     }
 
     @Test
-    void pushDeliveryMultiplexesResponsesAndRespectsTerminalStatuses() throws Exception {
+    void pushDeliveryAndKickoffMultiplexResponsesAndRespectTerminalStatuses() throws Exception {
         ObjectMapper objectMapper = new ObjectMapper();
         AtomicReference<GatewayPushStatus> nextStatus = new AtomicReference<>(GatewayPushStatus.DELIVERED);
         int port = startMockServer(objectMapper, nextStatus);
@@ -68,6 +68,11 @@ class NettyGatewayPushTransportTest {
         GatewayPushResult delivered = transport.pushDelivery("node-1", req);
         assertTrue(delivered.isDelivered());
 
+        KickoffCommand kickoff = new KickoffCommand();
+        kickoff.setUserId("u1");
+        kickoff.setConnectionId("conn-1");
+        assertTrue(transport.pushKickoff("node-1", kickoff).isDelivered());
+
         nextStatus.set(GatewayPushStatus.NO_CONN);
         GatewayPushResult noConn = transport.pushDelivery("node-1", req);
         assertTrue(noConn.isTerminalMiss());
@@ -80,7 +85,7 @@ class NettyGatewayPushTransportTest {
     }
 
     @Test
-    void missingEndpointAndCircuitBreakerReturnFallback() {
+    void missingEndpointReturnsEndpointMissingNonRetryable() {
         GatewayPushClientProperties properties = new GatewayPushClientProperties();
         properties.setEnabled(true);
         properties.setConnectTimeoutMs(100);
@@ -93,8 +98,9 @@ class NettyGatewayPushTransportTest {
 
         GatewayPushResult result = transport.pushDelivery("node-missing", req);
         assertFalse(result.transportReachable());
-        assertTrue(result.shouldFallbackToQueue());
-        assertEquals("endpoint_missing", result.detail());
+        assertTrue(result.isEndpointMissing());
+        assertFalse(result.isRetryableFailure());
+        assertEquals(GatewayPushResult.DETAIL_ENDPOINT_MISSING, result.detail());
     }
 
     private int startMockServer(ObjectMapper objectMapper, AtomicReference<GatewayPushStatus> nextStatus) throws Exception {

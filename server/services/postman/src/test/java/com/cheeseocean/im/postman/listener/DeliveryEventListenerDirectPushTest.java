@@ -5,25 +5,19 @@ import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
-import com.cheeseocean.im.common.api.enums.OfflinePushTriggerReason;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
-import com.cheeseocean.im.common.api.rpc.NodeDeliveryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
-import com.cheeseocean.im.postman.delivery.OfflinePushCompensationService;
 import com.cheeseocean.im.postman.delivery.OfflinePushEventFactory;
-import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
-import com.cheeseocean.im.postman.state.NodeDeliveryPendingStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -33,11 +27,9 @@ import static org.mockito.Mockito.when;
 class DeliveryEventListenerDirectPushTest {
 
     @Test
-    void directDeliveredSkipsNodeQueueAndCompensation() {
+    void directDeliveredSkipsOfflinePush() {
         OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
-        NodeDeliveryService nodeDelivery = mock(NodeDeliveryService.class);
         GatewayPushTransport directPush = mock(GatewayPushTransport.class);
-        OfflinePushCompensationService compensation = mock(OfflinePushCompensationService.class);
         OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
 
         when(routeQuery.findByUser("u2")).thenReturn(List.of(route("u2", "c1", "gw-1")));
@@ -49,26 +41,19 @@ class DeliveryEventListenerDirectPushTest {
                 provider(null),
                 mock(OnlineDispatcher.class),
                 offlineProducer,
-                provider(nodeDelivery),
                 provider(directPush),
-                provider(compensation),
-                new OfflinePushEventFactory(),
-                90_000L);
+                new OfflinePushEventFactory());
 
         listener.handle(message("m1", "u2"));
 
         verify(directPush).pushDelivery(eq("gw-1"), any());
-        verify(nodeDelivery, never()).deliver(any(), any());
-        verify(compensation, never()).register(any(), any(), anyList(), any(), anyLong());
         verify(offlineProducer, never()).publish(any(), any());
     }
 
     @Test
-    void allNodesTerminalMissTriggersImmediateOfflinePushWithoutPendingWait() {
+    void allNodesTerminalMissTriggersImmediateOfflinePush() {
         OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
-        NodeDeliveryService nodeDelivery = mock(NodeDeliveryService.class);
         GatewayPushTransport directPush = mock(GatewayPushTransport.class);
-        OfflinePushCompensationService compensation = mock(OfflinePushCompensationService.class);
         OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
 
         when(routeQuery.findByUser("u2")).thenReturn(List.of(route("u2", "c1", "gw-1")));
@@ -80,49 +65,83 @@ class DeliveryEventListenerDirectPushTest {
                 provider(null),
                 mock(OnlineDispatcher.class),
                 offlineProducer,
-                provider(nodeDelivery),
                 provider(directPush),
-                provider(compensation),
-                new OfflinePushEventFactory(),
-                90_000L);
+                new OfflinePushEventFactory());
 
         listener.handle(message("m2", "u2"));
 
-        verify(nodeDelivery, never()).deliver(any(), any());
-        verify(compensation, never()).register(any(), any(), anyList(), any(), anyLong());
         verify(offlineProducer).publish(eq("u2"), any());
     }
 
     @Test
-    void transportFallbackSeamlesslyEnqueuesToNodeQueueAndRegistersCompensation() {
+    void endpointMissingTriggersImmediateOfflinePushWithoutRetry() {
         OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
-        NodeDeliveryService nodeDelivery = mock(NodeDeliveryService.class);
         GatewayPushTransport directPush = mock(GatewayPushTransport.class);
-        OfflinePushCompensationService compensation = mock(OfflinePushCompensationService.class);
         OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
 
-        when(routeQuery.findByUser("u2")).thenReturn(List.of(route("u2", "c1", "gw-1")));
+        when(routeQuery.findByUser("u2")).thenReturn(List.of(route("u2", "c1", "gw-dead")));
         when(directPush.isAvailable()).thenReturn(true);
-        when(directPush.pushDelivery(eq("gw-1"), any())).thenReturn(GatewayPushResult.fallback("timeout"));
-        when(compensation.register(eq("m3"), eq("u2"), eq(List.of("gw-1")), any(), anyLong()))
-                .thenReturn(NodeDeliveryPendingStore.Registration.NEW);
-        when(nodeDelivery.deliver(eq("gw-1"), any())).thenReturn(true);
+        when(directPush.pushDelivery(eq("gw-dead"), any()))
+                .thenReturn(GatewayPushResult.fallback(GatewayPushResult.DETAIL_ENDPOINT_MISSING));
 
         DeliveryEventListener listener = new DeliveryEventListener(
                 routeQuery,
                 provider(null),
                 mock(OnlineDispatcher.class),
                 offlineProducer,
-                provider(nodeDelivery),
                 provider(directPush),
-                provider(compensation),
-                new OfflinePushEventFactory(),
-                90_000L);
+                new OfflinePushEventFactory());
 
         listener.handle(message("m3", "u2"));
 
-        verify(compensation).register(eq("m3"), eq("u2"), eq(List.of("gw-1")), any(), anyLong());
-        verify(nodeDelivery).deliver(eq("gw-1"), any());
+        verify(offlineProducer).publish(eq("u2"), any());
+    }
+
+    @Test
+    void transientTransportFailureThrowsForQueueRetry() {
+        OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
+        GatewayPushTransport directPush = mock(GatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+
+        when(routeQuery.findByUser("u2")).thenReturn(List.of(route("u2", "c1", "gw-1")));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.pushDelivery(eq("gw-1"), any())).thenReturn(GatewayPushResult.fallback("timeout"));
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQuery,
+                provider(null),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(directPush),
+                new OfflinePushEventFactory());
+
+        assertThrows(IllegalStateException.class, () -> listener.handle(message("m4", "u2")));
+        verify(offlineProducer, never()).publish(any(), any());
+    }
+
+    @Test
+    void partialNodeSuccessDoesNotRetryOrTriggerOfflinePush() {
+        OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
+        GatewayPushTransport directPush = mock(GatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+
+        when(routeQuery.findByUser("u2")).thenReturn(List.of(
+                route("u2", "c1", "gw-1"),
+                route("u2", "c2", "gw-2")));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.pushDelivery(eq("gw-1"), any())).thenReturn(GatewayPushResult.fallback("timeout"));
+        when(directPush.pushDelivery(eq("gw-2"), any())).thenReturn(GatewayPushResult.delivered());
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQuery,
+                provider(null),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(directPush),
+                new OfflinePushEventFactory());
+
+        listener.handle(message("m5", "u2"));
+
         verify(offlineProducer, never()).publish(any(), any());
     }
 
@@ -131,7 +150,6 @@ class DeliveryEventListenerDirectPushTest {
         route.setUserId(userId);
         route.setConnectionId(connId);
         route.setGatewayNode(nodeId);
-        route.setDeliveryOutcomeVersion(RouteSnapshot.DELIVERY_OUTCOME_VERSION_1);
         return route;
     }
 

@@ -8,7 +8,6 @@ import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
-import com.cheeseocean.im.common.api.rpc.NodeDeliveryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
@@ -25,8 +24,7 @@ import java.util.stream.Collectors;
 /**
  * 控制通知跨节点投递实现。
  *
- * <p>复用普通在线投递的 gatewayNode 路由和节点队列，但不因为用户离线或投递失败而触发
- * 离线推送。这样已读、撤回等同步控制面只影响指定用户的当前在线端。
+ * <p>复用网关直连推流通道，仅影响指定用户的当前在线端，不触发离线推送。</p>
  */
 @DubboService(retries = 0)
 public class ControlNotificationDispatcherImpl implements ControlNotificationDispatcher {
@@ -37,31 +35,20 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
     @DubboReference(check = false, retries = 0)
     private OnlineDispatcher onlineDispatcher;
 
-    private final NodeDeliveryService nodeDeliveryService;
     private final DirectRedisOnlineRouteReader directRedisOnlineRouteReader;
     private final GatewayPushTransport gatewayPushTransport;
 
     @Autowired
     public ControlNotificationDispatcherImpl(
-            ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
             ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
             ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider) {
-        this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
         this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
         this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
     }
 
-    ControlNotificationDispatcherImpl(ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider,
-            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider) {
-        this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
-        this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
-        this.gatewayPushTransport = null;
-    }
-
-    ControlNotificationDispatcherImpl(ObjectProvider<NodeDeliveryService> nodeDeliveryServiceProvider) {
-        this.nodeDeliveryService = nodeDeliveryServiceProvider.getIfAvailable();
+    ControlNotificationDispatcherImpl(ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider) {
         this.directRedisOnlineRouteReader = null;
-        this.gatewayPushTransport = null;
+        this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
     }
 
     @Override
@@ -82,21 +69,12 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
         boolean accepted = false;
         for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
             DispatchMessageReq dispatchRequest = buildDispatchRequest(request, entry.getValue());
-            if (!entry.getKey().isEmpty()) {
-                if (gatewayPushTransport != null && gatewayPushTransport.isAvailable()) {
-                    GatewayPushResult pushResult = gatewayPushTransport.pushDelivery(entry.getKey(), dispatchRequest);
-                    if (pushResult != null && pushResult.isDelivered()) {
-                        accepted = true;
-                        continue;
-                    }
-                    if (pushResult != null && pushResult.isTerminalMiss()) {
-                        continue;
-                    }
+            if (!entry.getKey().isEmpty() && gatewayPushTransport != null && gatewayPushTransport.isAvailable()) {
+                GatewayPushResult pushResult = gatewayPushTransport.pushDelivery(entry.getKey(), dispatchRequest);
+                if (pushResult != null && pushResult.isDelivered()) {
+                    accepted = true;
                 }
-                if (nodeDeliveryService != null) {
-                    accepted |= nodeDeliveryService.deliver(entry.getKey(), dispatchRequest);
-                    continue;
-                }
+                continue;
             }
             accepted |= hasSuccessfulDispatch(onlineDispatcher.dispatchMessage(dispatchRequest));
         }

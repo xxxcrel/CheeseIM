@@ -7,7 +7,6 @@ import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.util.ObjectMapperFactory;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.Optional;
@@ -15,8 +14,8 @@ import java.util.Optional;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ControlEventDeliverySchedulerTest {
@@ -31,8 +30,7 @@ class ControlEventDeliverySchedulerTest {
         when(dispatcher.dispatch(any())).thenReturn(true);
         when(repository.markDelivered("event-shard-7", "claim-1")).thenReturn(true);
         ControlEventDeliveryScheduler scheduler = new ControlEventDeliveryScheduler(
-                repository, ObjectMapperFactory.createDefaultMapper(), 100, 30_000L, 3);
-        ReflectionTestUtils.setField(scheduler, "controlNotificationDispatcher", dispatcher);
+                repository, dispatcher, ObjectMapperFactory.createDefaultMapper(), 100, 30_000L, 3);
 
         scheduler.deliverClaimableEvents();
 
@@ -51,8 +49,7 @@ class ControlEventDeliverySchedulerTest {
         when(dispatcher.dispatch(any())).thenReturn(true);
         when(repository.markDelivered("event-shard-7", "claim-1")).thenReturn(true);
         ControlEventDeliveryScheduler scheduler = new ControlEventDeliveryScheduler(
-                repository, ObjectMapperFactory.createDefaultMapper(), 100, 30_000L, 3);
-        ReflectionTestUtils.setField(scheduler, "controlNotificationDispatcher", dispatcher);
+                repository, dispatcher, ObjectMapperFactory.createDefaultMapper(), 100, 30_000L, 3);
 
         scheduler.deliverClaimableEvents();
 
@@ -71,8 +68,7 @@ class ControlEventDeliverySchedulerTest {
         when(dispatcher.dispatch(any())).thenReturn(true);
         when(repository.markDelivered("event-shard-7", "claim-1")).thenReturn(true);
         ControlEventDeliveryScheduler scheduler = new ControlEventDeliveryScheduler(
-                repository, ObjectMapperFactory.createDefaultMapper(), 100, 30_000L, 3);
-        ReflectionTestUtils.setField(scheduler, "controlNotificationDispatcher", dispatcher);
+                repository, dispatcher, ObjectMapperFactory.createDefaultMapper(), 100, 30_000L, 3);
 
         // 连续空扫描应触发 1、2、4 周期跳过：10 次 tick 只触发 4 次 Mongo 查询
         // tick 1 -> poll#1 empty (skip=1)

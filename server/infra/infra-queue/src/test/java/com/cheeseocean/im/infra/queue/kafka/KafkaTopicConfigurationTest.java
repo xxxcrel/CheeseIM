@@ -25,7 +25,8 @@ class KafkaTopicConfigurationTest {
         KafkaTopicProperties properties = properties();
         NewTopic[] topics = new KafkaTopicConfiguration().topicDeclarations(properties).toArray(NewTopic[]::new);
 
-        assertEquals(12, topics.length);
+        assertEquals(10, topics.length);
+        assertTrue(Arrays.stream(topics).noneMatch(topic -> topic.name().startsWith("delivery-outcome")));
         assertTrue(Arrays.stream(topics).anyMatch(topic -> topic.name().equals("ingress.DLT")));
         assertTrue(Arrays.stream(topics).allMatch(topic -> topic.numPartitions() == 12));
         assertTrue(Arrays.stream(topics).allMatch(topic -> topic.replicationFactor() == 3));

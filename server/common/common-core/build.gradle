@@ -7,5 +7,6 @@ dependencies {
     implementation 'org.apache.dubbo:dubbo-spring-boot-starter'
     implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'
 
+    implementation 'io.netty:netty-all'
     implementation 'io.micrometer:micrometer-core'
 }

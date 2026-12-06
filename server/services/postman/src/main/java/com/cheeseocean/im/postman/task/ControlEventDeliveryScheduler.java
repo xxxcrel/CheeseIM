@@ -9,16 +9,15 @@ import com.cheeseocean.im.common.core.business.repository.ConversationControlEve
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.HashSet;
 import java.util.Set;
 
 /**
@@ -27,7 +26,7 @@ import java.util.Set;
  * <p>扫描仅用于发现候选；每个事件仍先原子 claim，再按已受上限保护的目标用户分片逐一交给跨节点控制通知投递器。
  * 分片事件拥有独立 eventId，失败重试和完成确认不会阻塞同一大群的其他分片。
  * 任何目标未能受理时会有限重试；达到上限后结束在线投递，离线客户端仍通过控制事件游标接口补齐，
- * 避免长期离线用户导致 outbox 热循环。该路径绝不触发离线推送。
+ * 避免长期离线用户导致 outbox 热循环。该路径绝不触发离线推送。</p>
  */
 @Component
 @EnableScheduling
@@ -38,6 +37,7 @@ public class ControlEventDeliveryScheduler {
     private static final int MAX_IDLE_SKIP_TICKS = 7;
 
     private final ConversationControlEventRepository controlEventRepository;
+    private final ControlNotificationDispatcher controlNotificationDispatcher;
     private final ObjectMapper objectMapper;
     private final int batchSize;
     private final long claimLeaseMillis;
@@ -45,16 +45,15 @@ public class ControlEventDeliveryScheduler {
     private int consecutiveEmptyPolls;
     private int idleSkipsRemaining;
 
-    @DubboReference(check = false, retries = 0)
-    private ControlNotificationDispatcher controlNotificationDispatcher;
-
     public ControlEventDeliveryScheduler(
             ConversationControlEventRepository controlEventRepository,
+            ControlNotificationDispatcher controlNotificationDispatcher,
             ObjectMapper objectMapper,
             @Value("${cheeseim.control-event.delivery.batch-size:100}") int batchSize,
             @Value("${cheeseim.control-event.delivery.claim-lease-ms:30000}") long claimLeaseMillis,
             @Value("${cheeseim.control-event.delivery.max-attempts:3}") int maxAttempts) {
         this.controlEventRepository = controlEventRepository;
+        this.controlNotificationDispatcher = controlNotificationDispatcher;
         this.objectMapper = objectMapper;
         this.batchSize = Math.max(1, batchSize);
         this.claimLeaseMillis = Math.max(1_000L, claimLeaseMillis);

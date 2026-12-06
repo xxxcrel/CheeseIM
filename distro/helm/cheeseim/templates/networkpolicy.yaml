@@ -16,11 +16,14 @@ spec:
       app.kubernetes.io/component: {{ $serviceName }}
   policyTypes: ["Ingress"]
   ingress:
-    {{- if or $service.ports.dubbo (eq $serviceName "business") }}
+    {{- if or $service.ports.dubbo $service.ports.directpush (eq $serviceName "business") }}
     - from:
         - podSelector: {}
       ports:
         {{- with $service.ports.dubbo }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+        {{- with $service.ports.directpush }}
         - {protocol: TCP, port: {{ . }}}
         {{- end }}
         {{- if and (eq $serviceName "business") $service.ports.http }}

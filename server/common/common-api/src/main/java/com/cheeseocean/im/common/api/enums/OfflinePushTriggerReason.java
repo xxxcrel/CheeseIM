@@ -8,8 +8,7 @@ package com.cheeseocean.im.common.api.enums;
 public enum OfflinePushTriggerReason {
 
     ROUTE_ABSENT("route_absent", "路由为空"),
-    NODE_DELIVERY_FAILED("node_delivery_failed", "所有目标节点投递失败"),
-    NODE_DELIVERY_TIMEOUT("node_delivery_timeout", "节点投递超过最终期限");
+    NODE_DELIVERY_FAILED("node_delivery_failed", "所有目标节点投递失败");
 
     private final String code;
     private final String desc;

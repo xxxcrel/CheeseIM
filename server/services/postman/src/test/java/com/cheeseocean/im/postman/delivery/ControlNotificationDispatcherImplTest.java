@@ -7,8 +7,9 @@ import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
-import com.cheeseocean.im.common.api.rpc.NodeDeliveryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
+import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -27,17 +28,19 @@ import static org.mockito.Mockito.when;
 class ControlNotificationDispatcherImplTest {
 
     @Test
-    void shouldQueueControlEnvelopeToRouteGatewayNode() {
+    void shouldPushControlEnvelopeDirectlyToRouteGatewayNode() {
         OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
         OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
-        NodeDeliveryService nodeDelivery = mock(NodeDeliveryService.class);
+        GatewayPushTransport directPush = mock(GatewayPushTransport.class);
         when(routeQuery.findByUser("user-1")).thenReturn(List.of(route("node-a", "conn-a")));
-        when(nodeDelivery.deliver(eq("node-a"), any(DispatchMessageReq.class))).thenReturn(true);
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.pushDelivery(eq("node-a"), any(DispatchMessageReq.class)))
+                .thenReturn(GatewayPushResult.delivered());
 
-        boolean accepted = dispatcher(routeQuery, onlineDispatcher, nodeDelivery).dispatch(request());
+        boolean accepted = dispatcher(routeQuery, onlineDispatcher, directPush).dispatch(request());
 
         assertTrue(accepted);
-        verify(nodeDelivery).deliver(eq("node-a"), any(DispatchMessageReq.class));
+        verify(directPush).pushDelivery(eq("node-a"), any(DispatchMessageReq.class));
         verify(onlineDispatcher, never()).dispatchMessage(any());
     }
 
@@ -70,10 +73,10 @@ class ControlNotificationDispatcherImplTest {
     private static ControlNotificationDispatcherImpl dispatcher(
             OnlineRouteQueryService routeQuery,
             OnlineDispatcher onlineDispatcher,
-            NodeDeliveryService nodeDelivery) {
+            GatewayPushTransport directPush) {
         @SuppressWarnings("unchecked")
-        ObjectProvider<NodeDeliveryService> provider = mock(ObjectProvider.class);
-        when(provider.getIfAvailable()).thenReturn(nodeDelivery);
+        ObjectProvider<GatewayPushTransport> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(directPush);
         ControlNotificationDispatcherImpl dispatcher = new ControlNotificationDispatcherImpl(provider);
         ReflectionTestUtils.setField(dispatcher, "onlineRouteQueryService", routeQuery);
         ReflectionTestUtils.setField(dispatcher, "onlineDispatcher", onlineDispatcher);

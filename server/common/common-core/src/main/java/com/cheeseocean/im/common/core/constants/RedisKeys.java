@@ -173,50 +173,6 @@ public final class RedisKeys {
     }
 
     /**
-     * 按节点投递/踢线队列 key（Redis LIST）。
-     */
-    public static String deliveryNodeQueue(String nodeId) {
-        return "delivery:node:{" + hashTag("node", nodeId) + "}";
-    }
-
-    /**
-     * 节点控制命令优先队列（如 KICKOFF），与主投递队列共享 hash tag 同槽，
-     * 防止海量聊天投递积压阻塞踢线与安全会话撤销。
-     */
-    public static String deliveryNodeControlQueue(String nodeId) {
-        return deliveryNodeQueue(nodeId) + ":control";
-    }
-
-    /** 节点队列处理中列表，供 ACK、失败重试和进程重启恢复。 */
-    public static String deliveryNodeProcessingQueue(String nodeId) {
-        return deliveryNodeQueue(nodeId) + ":processing";
-    }
-
-    /** 节点队列死信列表，保存超过重试上限或无法解析的消息。 */
-    public static String deliveryNodeDeadLetterQueue(String nodeId) {
-        return deliveryNodeQueue(nodeId) + ":dead";
-    }
-
-    /**
-     * 用户级节点投递 attempt 状态。
-     */
-    public static String nodeDeliveryPending(int shard, String attemptId) {
-        return "delivery:pending:{" + nodeDeliveryPendingTag(shard) + "}:" + attemptId;
-    }
-
-    /** 用户级节点投递 attempt 的分片超时索引。 */
-    public static String nodeDeliveryPendingDeadlines(int shard) {
-        return "delivery:pending:{" + nodeDeliveryPendingTag(shard) + "}:deadlines";
-    }
-
-    private static String nodeDeliveryPendingTag(int shard) {
-        if (shard < 0 || shard >= 64) {
-            throw new IllegalArgumentException("node delivery pending shard must be in [0, 63]");
-        }
-        return "delivery-pending-" + shard;
-    }
-
-    /**
      * 生成不会受未转义花括号影响的 Redis hash tag。
      */
     private static String hashTag(String namespace, String... components) {

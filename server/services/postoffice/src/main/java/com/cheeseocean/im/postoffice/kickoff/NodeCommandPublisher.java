@@ -1,58 +1,49 @@
 package com.cheeseocean.im.postoffice.kickoff;
 
-import com.cheeseocean.im.common.api.dto.route.NodeQueueMessage;
 import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
-import com.cheeseocean.im.common.api.enums.NodeQueueMessageType;
-import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
+import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
-import com.cheeseocean.im.common.core.queue.NodeQueueRedisScripts;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
-import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
-
 /**
- * 节点控制命令发布器。
+ * 跨节点踢线命令发布器。
  *
- * <p>复用 postoffice 已有的 per-node Redis LIST，让踢下线这类控制命令可以命中持有连接的网关节点。
+ * <p>通过网关直连推流通道（{@link GatewayPushTransport#pushKickoff}）将踢线命令同步发送至持有目标连接的 postoffice 节点。</p>
  */
 @Component
-@ConditionalOnBean(StringRedisTemplate.class)
 public class NodeCommandPublisher {
 
     private static final Logger log = CommonLoggers.POSTOFFICE;
 
-    private final StringRedisTemplate redisTemplate;
-    private final ObjectMapper objectMapper;
+    private final GatewayPushTransport gatewayPushTransport;
 
-    public NodeCommandPublisher(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
-        this.redisTemplate = redisTemplate;
-        this.objectMapper = objectMapper;
+    public NodeCommandPublisher(ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider) {
+        this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
     }
 
     public boolean publishKickoff(String gatewayNode, KickoffCommand command) {
         if (gatewayNode == null || gatewayNode.isBlank() || command == null) {
             return false;
         }
+        if (gatewayPushTransport == null || !gatewayPushTransport.isAvailable()) {
+            log.warn("GatewayPushTransport unavailable, cannot route kickoff to nodeId={}, userId={}, sessionId={}",
+                    gatewayNode, command.getUserId(), command.getSessionId());
+            return false;
+        }
         try {
-            String payload = objectMapper.writeValueAsString(command);
-            String json = objectMapper.writeValueAsString(NodeQueueMessage.of(NodeQueueMessageType.KICKOFF, payload));
-            // 踢线命令进入节点控制优先队列，避免在海量聊天投递积压时产生队头阻塞。
-            String queueKey = RedisKeys.deliveryNodeControlQueue(gatewayNode);
-            Long accepted = redisTemplate.execute(NodeQueueRedisScripts.ENQUEUE, List.of(queueKey),
-                    json, Long.toString(NodeQueueRedisScripts.MAX_QUEUE_SIZE),
-                    Long.toString(NodeQueueRedisScripts.QUEUE_TTL_SECONDS));
-            return Long.valueOf(1L).equals(accepted);
-        } catch (JsonProcessingException e) {
-            log.error("Failed to serialize kickoff command for nodeId={}, userId={}, sessionId={}",
-                    gatewayNode, command.getUserId(), command.getSessionId(), e);
+            GatewayPushResult result = gatewayPushTransport.pushKickoff(gatewayNode, command);
+            if (result != null && result.isDelivered()) {
+                return true;
+            }
+            log.warn("Direct kickoff failed for nodeId={}, userId={}, sessionId={}, detail={}",
+                    gatewayNode, command.getUserId(), command.getSessionId(),
+                    result == null ? "null" : result.detail());
             return false;
         } catch (Exception e) {
-            log.error("Failed to enqueue kickoff command to nodeId={}, userId={}, sessionId={}",
+            log.error("Failed to push kickoff command to nodeId={}, userId={}, sessionId={}",
                     gatewayNode, command.getUserId(), command.getSessionId(), e);
             return false;
         }
