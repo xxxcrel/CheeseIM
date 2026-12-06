@@ -447,6 +447,18 @@ func TestEngineTypingThrottleAndMemoryOnly(t *testing.T) {
 	if len(sdk.typingCalls) != 3 {
 		t.Fatalf("typingCalls = %v, want [START START STOP]", sdk.typingCalls)
 	}
+	// 本账号自己的输入中回执不得触发本地输入中状态
+	eng.userID = "u1"
+	eng.handleTypingUpdate(sdktypes.TypingUpdate{
+		ConversationID: "s:u1:u2",
+		SenderID:       "u1",
+		Action:         sdktypes.TypingActionStart,
+		ExpiresAt:      now.Add(4 * time.Second).UnixMilli(),
+	})
+	if _, ok := eng.ActiveTyping("s:u1:u2"); ok {
+		t.Fatal("expected self typing update to be ignored")
+	}
+
 	eng.handleTypingUpdate(sdktypes.TypingUpdate{
 		ConversationID: "s:u1:u2",
 		SenderID:       "u2",

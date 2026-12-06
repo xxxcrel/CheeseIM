@@ -341,6 +341,18 @@ func (e *Engine) OpenConversation(ctx context.Context, conversationID string, li
 	if err != nil {
 		return nil, err
 	}
+	// 若本地仍存在已受理但尚未回填正式 seq 的自发消息（历史写入晚于早先覆盖游标推进），直接按窗口补拉一次以修复。
+	if serverMax > 0 && hasUnsequencedAcceptedSelf(msgs) {
+		beginSeq := serverMax - int64(limit) + 1
+		if beginSeq < 1 {
+			beginSeq = 1
+		}
+		if _, healed := e.pullAndMergeWithoutHolePoison(ctx, st, conversationID, beginSeq, serverMax, int64(limit)); healed {
+			if refreshed, lerr := st.ListMessages(conversationID, 0, limit); lerr == nil {
+				msgs = refreshed
+			}
+		}
+	}
 	if covered, supported, err := getCoveredRanges(st, conversationID); err == nil && supported {
 		if contiguous := imsync.ContiguousEndFrom(covered, 1); contiguous > 0 {
 			e.sdk.UpdateSyncedMaxSeq(conversationID, contiguous)
@@ -1156,6 +1168,60 @@ func (e *Engine) handleSendAck(ack sdktypes.SendAck) {
 		return
 	}
 	e.emit(Event{Kind: EventMessagesUpserted, ConversationID: updated.ConversationID, Messages: []MessageRecord{updated}})
+	if updated.Self && updated.Sequence == 0 && updated.ServerMsgID != "" {
+		e.scheduleSelfSeqReconcile(st, updated.ConversationID)
+	}
+}
+
+// scheduleSelfSeqReconcile 在 SEND_ACK 受理后短延迟补拉一次尾部窗口，为尚未收到正式 seq 的自发消息回填 seq（覆盖群聊与对端离线场景）。
+func (e *Engine) scheduleSelfSeqReconcile(st Store, conversationID string) {
+	if st == nil || conversationID == "" {
+		return
+	}
+	e.mu.RLock()
+	stop := e.loopStop
+	e.mu.RUnlock()
+	if stop == nil {
+		return
+	}
+	go func() {
+		for _, delay := range []time.Duration{250 * time.Millisecond, 800 * time.Millisecond} {
+			select {
+			case <-stop:
+				return
+			case <-time.After(delay):
+			}
+			if e.Store() != st {
+				return
+			}
+			recent, _ := st.ListMessages(conversationID, 0, 50)
+			if !hasUnsequencedAcceptedSelf(recent) {
+				return
+			}
+			localMax, _ := st.GetMaxMessageSeq(conversationID)
+			beginSeq := localMax - 15
+			if beginSeq < 1 {
+				beginSeq = 1
+			}
+			endSeq := localMax + 25
+			ctx, cancel := ctxWithStop(stop, 6*time.Second)
+			upserted, _ := e.pullAndMergeWithoutHolePoison(ctx, st, conversationID, beginSeq, endSeq, 40)
+			cancel()
+			if len(upserted) > 0 {
+				if latest, lerr := st.GetMaxMessageSeq(conversationID); lerr == nil && latest > 0 {
+					e.sdk.UpdateSyncedMaxSeq(conversationID, latest)
+				}
+				if conv, ok, cerr := st.GetConversation(conversationID); cerr == nil && ok {
+					e.emit(Event{Kind: EventConversationUpdated, ConversationID: conversationID, Conversation: &conv})
+				}
+				e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conversationID, Messages: upserted})
+			}
+			after, _ := st.ListMessages(conversationID, 0, 50)
+			if !hasUnsequencedAcceptedSelf(after) {
+				return
+			}
+		}
+	}()
 }
 
 func (e *Engine) handleDeliveryUpdate(requestID string, update sdktypes.DeliveryUpdate) {
@@ -1181,6 +1247,7 @@ func (e *Engine) handleDeliveryUpdate(requestID string, update sdktypes.Delivery
 		e.emit(Event{Kind: EventError, ConversationID: update.ConversationID, Err: err})
 		return
 	}
+	e.reconcileWatermarkSeq(st, update.ConversationID, update.DeliveredSeq)
 	e.emit(Event{Kind: EventDeliveryUpdated, ConversationID: update.ConversationID, Delivery: &update})
 }
 
@@ -1194,8 +1261,157 @@ func (e *Engine) handleReadUpdate(update sdktypes.ReadUpdate) {
 			e.emit(Event{Kind: EventError, ConversationID: update.ConversationID, Err: err})
 			return
 		}
+		e.reconcileWatermarkSeq(st, update.ConversationID, update.ReadSeq)
 	}
 	e.emit(Event{Kind: EventReadUpdated, ConversationID: update.ConversationID, Read: &update})
+}
+
+// reconcileWatermarkSeq 当对端送达/已读水位高于本地已知最大 seq 或本地仍有未回填 seq 的自发消息时，
+// 直接拉取对应窗口回填正式 seq 并应用送达/已读态；绝不因 HISTORY 异步落盘延迟而把空结果写入覆盖区间造成永久空洞。
+func (e *Engine) reconcileWatermarkSeq(st Store, conversationID string, watermarkSeq int64) {
+	if st == nil || conversationID == "" || watermarkSeq <= 0 {
+		return
+	}
+	localMax, err := st.GetMaxMessageSeq(conversationID)
+	if err != nil {
+		return
+	}
+	recent, _ := st.ListMessages(conversationID, 0, 50)
+	hasPendingSelf := hasUnsequencedAcceptedSelf(recent)
+	if watermarkSeq <= localMax && !hasPendingSelf {
+		return
+	}
+
+	targetEnd := watermarkSeq
+	if localMax > targetEnd {
+		targetEnd = localMax
+	}
+	beginSeq := localMax + 1
+	if hasPendingSelf {
+		// 存在更早未回填 seq 的自发消息时，向前多覆盖最近 30 条窗口以一并修复。
+		windowStart := targetEnd - 30
+		if windowStart < 1 {
+			windowStart = 1
+		}
+		if windowStart < beginSeq {
+			beginSeq = windowStart
+		}
+	}
+	if beginSeq < 1 {
+		beginSeq = 1
+	}
+
+	e.mu.RLock()
+	stop := e.loopStop
+	e.mu.RUnlock()
+
+	runOnce := func() bool {
+		var ctx context.Context
+		var cancel context.CancelFunc
+		if stop != nil {
+			ctx, cancel = ctxWithStop(stop, 8*time.Second)
+		} else {
+			ctx, cancel = context.WithTimeout(context.Background(), 8*time.Second)
+		}
+		defer cancel()
+
+		upserted, _ := e.pullAndMergeWithoutHolePoison(ctx, st, conversationID, beginSeq, targetEnd, imsync.DefaultCatchUpPageLimit)
+		if len(upserted) > 0 {
+			if latest, lerr := st.GetMaxMessageSeq(conversationID); lerr == nil && latest > 0 {
+				e.sdk.UpdateSyncedMaxSeq(conversationID, latest)
+			}
+			if conv, ok, cerr := st.GetConversation(conversationID); cerr == nil && ok {
+				if targetEnd > conv.ServerMaxSeq {
+					conv.ServerMaxSeq = targetEnd
+					_ = st.UpsertConversations([]ConversationRecord{conv})
+				}
+				e.emit(Event{Kind: EventConversationUpdated, ConversationID: conversationID, Conversation: &conv})
+			}
+			e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conversationID, Messages: upserted})
+		}
+
+		// 检查目标水位与本地待回填自发消息是否均已收敛
+		latestAfter, _ := st.GetMaxMessageSeq(conversationID)
+		recentAfter, _ := st.ListMessages(conversationID, 0, 50)
+		return latestAfter >= watermarkSeq && !hasUnsequencedAcceptedSelf(recentAfter)
+	}
+
+	if runOnce() {
+		return
+	}
+	// postmaster HISTORY 异步落盘可能晚于 DELIVERY/READ 回执几十毫秒；后台短退避重试而不阻塞读循环。
+	go func() {
+		for _, delay := range []time.Duration{150 * time.Millisecond, 450 * time.Millisecond, 1200 * time.Millisecond} {
+			if stop != nil {
+				select {
+				case <-stop:
+					return
+				case <-time.After(delay):
+				}
+			} else {
+				time.Sleep(delay)
+			}
+			if e.Store() != st {
+				return
+			}
+			if runOnce() {
+				return
+			}
+		}
+	}()
+}
+
+func hasUnsequencedAcceptedSelf(msgs []MessageRecord) bool {
+	for _, m := range msgs {
+		if m.Self && m.Sequence == 0 && m.ServerMsgID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// pullAndMergeWithoutHolePoison 直接向服务端拉取指定 seq 窗口并合并已返回的消息，
+// 只把实际拉到的消息 seq 合并入覆盖区间，绝不对未返回消息的区间做永久空洞标记。
+func (e *Engine) pullAndMergeWithoutHolePoison(
+	ctx context.Context,
+	st Store,
+	conversationID string,
+	beginSeq, endSeq, limit int64,
+) ([]MessageRecord, bool) {
+	if st == nil || beginSeq > endSeq || endSeq <= 0 {
+		return nil, false
+	}
+	pulledList, err := e.sdk.PullMessages(ctx, []sdktypes.SeqRange{{
+		ConversationID: conversationID,
+		BeginSeq:       beginSeq,
+		EndSeq:         endSeq,
+	}}, limit)
+	if err != nil {
+		return nil, false
+	}
+	userID := e.Session().UserID
+	var records []MessageRecord
+	for _, item := range pulledList {
+		if item.ConversationID != conversationID {
+			continue
+		}
+		for _, m := range item.Messages {
+			records = append(records, e.toMessageRecord(conversationID, m, userID))
+		}
+	}
+	if len(records) == 0 {
+		return nil, false
+	}
+	saved, err := st.UpsertMessages(conversationID, records)
+	if err != nil {
+		return nil, false
+	}
+	for _, rec := range saved {
+		if rec.Sequence > 0 {
+			_, _ = recordCoveredSeq(st, conversationID, rec.Sequence)
+		}
+	}
+	return saved, len(saved) > 0
 }
 
 func (e *Engine) handleRevokeUpdate(update sdktypes.RevokeUpdate) {
@@ -1223,6 +1439,13 @@ func (e *Engine) handleRevokeUpdate(update sdktypes.RevokeUpdate) {
 
 func (e *Engine) handleTypingUpdate(update sdktypes.TypingUpdate) {
 	if update.ConversationID == "" || update.SenderID == "" {
+		return
+	}
+	// 忽略本账号发出的 CHAT_TYPING 回执，避免自己打字时在本地展示「正在输入」
+	e.mu.RLock()
+	selfID := e.userID
+	e.mu.RUnlock()
+	if selfID != "" && update.SenderID == selfID {
 		return
 	}
 	nowMs := e.now().UnixMilli()
@@ -1413,6 +1636,11 @@ func (e *Engine) toMessageRecord(conversationID string, msg sdktypes.Message, cu
 	if id == "" && msg.Sequence > 0 {
 		id = fmt.Sprintf("%s:%d", conversationID, msg.Sequence)
 	}
+	self := currentUserID != "" && msg.SenderID == currentUserID
+	deliveryState := ""
+	if self && msg.Sequence > 0 {
+		deliveryState = string(sdktypes.MessageDeliveryBrokerAccepted)
+	}
 	return MessageRecord{
 		ID:             id,
 		ConversationID: conversationID,
@@ -1423,9 +1651,10 @@ func (e *Engine) toMessageRecord(conversationID string, msg sdktypes.Message, cu
 		SenderLabel:    e.resolveSenderLabel(msg.SenderID, msg.SenderName),
 		ContentType:    msg.ContentType,
 		Content:        string(msg.Content),
-		Self:           currentUserID != "" && msg.SenderID == currentUserID,
+		Self:           self,
 		SendTime:       msg.SendTime,
 		CreateTime:     msg.CreateTime,
+		DeliveryState:  deliveryState,
 	}
 }
 

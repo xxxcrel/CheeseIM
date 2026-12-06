@@ -341,3 +341,133 @@ func TestEngineRestartMultiPageAndRealtimeGapInterleaving(t *testing.T) {
 		t.Fatalf("covered ranges = %+v, want [{1 14}]", covered)
 	}
 }
+
+func TestEnginePeerReadReconcilesPendingSentMessageSeq(t *testing.T) {
+	const convID = "s:u1:u2"
+	sdk := newFakeSDK("u1")
+	sdk.bootstrap = sdktypes.BootstrapData{
+		Conversations: []sdktypes.Conversation{{ConversationID: convID, Title: "u2"}},
+		MaxSeqs:       map[string]int64{convID: 1},
+	}
+	sdk.serverMaxSeq[convID] = 1
+	sdk.pulledByRange[convID] = []sdktypes.Message{
+		{Sequence: 1, ServerMsgID: "srv-1", SenderID: "u2", ReceiverID: "u1", ChatType: 1, Content: []byte("hi"), SendTime: 1000},
+	}
+
+	memStore := NewMemoryStore()
+	eng := New(sdk, Config{StoreFactory: func(string) (Store, error) { return memStore, nil }})
+	defer eng.Logout()
+
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
+		t.Fatalf("Login() error = %v", err)
+	}
+	if _, err := eng.OpenConversation(context.Background(), convID, 20); err != nil {
+		t.Fatalf("OpenConversation() error = %v", err)
+	}
+
+	sent, err := eng.SendText(convID, "hello-peer")
+	if err != nil {
+		t.Fatalf("SendText() error = %v", err)
+	}
+	eng.handleSendAck(sdktypes.SendAck{ClientMsgID: sent.ClientMsgID, ServerMsgID: "srv-2"})
+
+	// 模拟服务端已为该发送消息分配 seq=2，但发件端尚未收到新消息；此时对端点击聊天上报 readSeq=2。
+	sdk.pulledByRange[convID] = append(sdk.pulledByRange[convID], sdktypes.Message{
+		Sequence:    2,
+		ClientMsgID: sent.ClientMsgID,
+		ServerMsgID: "srv-2",
+		SenderID:    "u1",
+		ReceiverID:  "u2",
+		ChatType:    1,
+		Content:     []byte("hello-peer"),
+		SendTime:    2000,
+	})
+
+	eng.handleReadUpdate(sdktypes.ReadUpdate{
+		ConversationID: convID,
+		ReaderID:       "u2",
+		ReadSeq:        2,
+		UpdatedAt:      2500,
+	})
+
+	msgs, err := eng.Messages(convID, 0, 20)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("len(msgs) = %d, want 2: %+v", len(msgs), msgs)
+	}
+	if msgs[1].Sequence != 2 || msgs[1].DeliveryState != string(sdktypes.MessageDeliveryRead) {
+		t.Fatalf("sent msg after peer read = (seq=%d, state=%q), want (seq=2, state=read)", msgs[1].Sequence, msgs[1].DeliveryState)
+	}
+}
+
+func TestEnginePeerReadRetriesWhenHistoryLagsWithoutPoisoningCoverage(t *testing.T) {
+	const convID = "s:u1:u2"
+	sdk := newFakeSDK("u1")
+	sdk.bootstrap = sdktypes.BootstrapData{
+		Conversations: []sdktypes.Conversation{{ConversationID: convID, Title: "u2"}},
+		MaxSeqs:       map[string]int64{convID: 1},
+	}
+	sdk.serverMaxSeq[convID] = 1
+	sdk.pulledByRange[convID] = []sdktypes.Message{
+		{Sequence: 1, ServerMsgID: "srv-1", SenderID: "u2", ReceiverID: "u1", ChatType: 1, Content: []byte("hi"), SendTime: 1000},
+	}
+
+	memStore := NewMemoryStore()
+	eng := New(sdk, Config{StoreFactory: func(string) (Store, error) { return memStore, nil }})
+	defer eng.Logout()
+
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
+		t.Fatalf("Login() error = %v", err)
+	}
+	if _, err := eng.OpenConversation(context.Background(), convID, 20); err != nil {
+		t.Fatalf("OpenConversation() error = %v", err)
+	}
+
+	sent, err := eng.SendText(convID, "async-history-msg")
+	if err != nil {
+		t.Fatalf("SendText() error = %v", err)
+	}
+	eng.handleSendAck(sdktypes.SendAck{ClientMsgID: sent.ClientMsgID, ServerMsgID: "srv-2"})
+
+	// 第一次对端已读到达时，Mongo 历史尚未落盘（pulledByRange 仍只有 seq=1）。
+	eng.handleReadUpdate(sdktypes.ReadUpdate{
+		ConversationID: convID,
+		ReaderID:       "u2",
+		ReadSeq:        2,
+		UpdatedAt:      2500,
+	})
+
+	// 覆盖区间不得被空结果污染为 [1..2]
+	covered, _ := memStore.GetCoveredRanges(convID)
+	if len(covered) != 1 || covered[0] != (imsync.SeqInterval{Start: 1, End: 1}) {
+		t.Fatalf("covered ranges after lagging pull = %+v, want [{1 1}]", covered)
+	}
+
+	// 模拟 40ms 后 HistoryEventListener 完成落盘，后台短退避重试必须自动回填 seq=2 并标记 read。
+	time.Sleep(40 * time.Millisecond)
+	sdk.mu.Lock()
+	sdk.pulledByRange[convID] = append(sdk.pulledByRange[convID], sdktypes.Message{
+		Sequence:    2,
+		ClientMsgID: sent.ClientMsgID,
+		ServerMsgID: "srv-2",
+		SenderID:    "u1",
+		ReceiverID:  "u2",
+		ChatType:    1,
+		Content:     []byte("async-history-msg"),
+		SendTime:    2000,
+	})
+	sdk.mu.Unlock()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, _ := eng.Messages(convID, 0, 20)
+		if len(msgs) == 2 && msgs[1].Sequence == 2 && msgs[1].DeliveryState == string(sdktypes.MessageDeliveryRead) {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	msgs, _ := eng.Messages(convID, 0, 20)
+	t.Fatalf("expected async history retry to reconcile seq=2 read, got %+v", msgs)
+}
