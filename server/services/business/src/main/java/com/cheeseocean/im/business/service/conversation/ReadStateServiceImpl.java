@@ -192,26 +192,13 @@ public class ReadStateServiceImpl implements ReadStateService {
     }
 
     private long resolveMaxSeq(String userId, String conversationId) {
-        Long hotUserMaxSeq = conversationStateStore.getUserMaxSeq(userId, conversationId);
-        if (hotUserMaxSeq != null && hotUserMaxSeq > 0) {
-            return hotUserMaxSeq;
-        }
-        long persistedUserMaxSeq = syncPointRepository.getMaxSeq(userId, conversationId);
-        if (persistedUserMaxSeq > 0) {
-            return persistedUserMaxSeq;
-        }
-        Long hotConversationMaxSeq = conversationStateStore.getConversationMaxSeq(conversationId);
-        if (hotConversationMaxSeq != null && hotConversationMaxSeq > 0) {
-            return hotConversationMaxSeq;
-        }
-        return Math.max(0L, conversationSequenceRepository.getMaxSeq(conversationId));
+        return ConversationSeqResolver.resolveUserMaxSeq(
+                conversationStateStore, syncPointRepository, conversationSequenceRepository, userId, conversationId);
     }
 
     private long resolveReadSeq(String userId, String conversationId) {
-        Long hotReadSeq = conversationStateStore.getUserReadSeq(userId, conversationId);
-        return hotReadSeq != null && hotReadSeq > 0
-                ? hotReadSeq
-                : syncPointRepository.getReadSeq(userId, conversationId);
+        return ConversationSeqResolver.resolveReadSeq(
+                conversationStateStore, syncPointRepository, userId, conversationId);
     }
 
     private List<String> notificationTargets(UserConversation conversation, String readerUserId) {

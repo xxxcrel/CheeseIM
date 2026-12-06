@@ -38,20 +38,20 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationResult;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationSyncResult;
 import com.cheeseocean.im.common.api.enums.ConversationKind;
-import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
-import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
-import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
-import com.cheeseocean.im.common.api.message.MessageMutationService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
+import com.cheeseocean.im.common.api.message.MessageMutationService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import org.springframework.stereotype.Service;
 
-import java.util.Comparator;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * 会话 HTTP facade，负责处理登录态解析和 HTTP 查询编排。
@@ -62,7 +62,6 @@ public class ConversationFacade {
     private final ConversationService conversationService;
     private final ConversationSyncService conversationSyncService;
     private final ReadStateService readStateService;
-    private final ConversationPermissionService permissionService;
     private final ConversationControlEventQueryService controlEventQueryService;
     private final MessageHistoryQueryService messageHistoryQueryService;
     private final UserInfoService userInfoService;
@@ -73,7 +72,6 @@ public class ConversationFacade {
             ConversationService conversationService,
             ConversationSyncService conversationSyncService,
             ReadStateService readStateService,
-            ConversationPermissionService permissionService,
             MessageHistoryQueryService messageHistoryQueryService,
             ConversationControlEventQueryService controlEventQueryService,
             UserInfoService userInfoService,
@@ -81,7 +79,6 @@ public class ConversationFacade {
         this.conversationService = conversationService;
         this.conversationSyncService = conversationSyncService;
         this.readStateService = readStateService;
-        this.permissionService = permissionService;
         this.messageHistoryQueryService = messageHistoryQueryService;
         this.controlEventQueryService = controlEventQueryService;
         this.userInfoService = userInfoService;
@@ -90,30 +87,30 @@ public class ConversationFacade {
 
     public List<ConversationResponse> listConversations(SessionPrincipal session, ListConversationsRequest request) {
         int effectiveLimit = Math.max(1, request.getLimit());
-        return safeConversations(conversationService.getAllConversations(session.getUserId())).stream()
+        List<UserConversation> selected = safeConversations(conversationService.getAllConversations(session.getUserId())).stream()
                 .filter(conversation -> conversation != null && conversation.getConversationId() != null)
-                .filter(conversation -> allow(session, conversation.getConversationId()))
                 .sorted(Comparator.comparingLong(ConversationFacade::sortTime).reversed())
                 .limit(effectiveLimit)
-                .map(this::toConversationResponse)
-                .filter(Objects::nonNull)
                 .toList();
+        return toConversationResponses(selected);
     }
 
     public List<ConversationResponse> getAllConversations(SessionPrincipal session) {
-        return safeConversations(conversationService.getAllConversations(session.getUserId())).stream()
-                .map(this::toConversationResponse)
-                .toList();
+        return toConversationResponses(safeConversations(conversationService.getAllConversations(session.getUserId())));
     }
 
     public ConversationResponse getConversation(SessionPrincipal session, GetConversationRequest request) {
-        return toConversationResponse(conversationService.getConversation(session.getUserId(), request.getConversationId()));
+        UserConversation conversation = conversationService.getConversation(session.getUserId(), request.getConversationId());
+        if (conversation == null) {
+            return null;
+        }
+        Map<String, String> nicknames = resolveDirectNicknames(List.of(conversation));
+        return toConversationResponse(conversation, nicknames);
     }
 
     public List<ConversationResponse> getConversations(SessionPrincipal session, BatchGetConversationsRequest request) {
-        return conversationService.getConversations(session.getUserId(), request.getConversationIds()).stream()
-                .map(this::toConversationResponse)
-                .toList();
+        return toConversationResponses(
+                safeConversations(conversationService.getConversations(session.getUserId(), request.getConversationIds())));
     }
 
     public ConversationIdsResponse getConversationIds(SessionPrincipal session) {
@@ -139,13 +136,26 @@ public class ConversationFacade {
                 version == null ? 0L : version,
                 idHash == null ? 0L : idHash
         );
+        List<UserConversation> inserts = safeConversations(result.getInsert());
+        List<UserConversation> updates = safeConversations(result.getUpdate());
+        List<UserConversation> combined = new ArrayList<>(inserts.size() + updates.size());
+        combined.addAll(inserts);
+        combined.addAll(updates);
+        Map<String, String> nicknames = resolveDirectNicknames(combined);
+
         ConversationIncrementalSyncResponse response = new ConversationIncrementalSyncResponse();
         response.setVersionId(result.getVersionId());
         response.setVersion(result.getVersion());
         response.setIdHash(result.getIdHash());
         response.setFull(result.isFull());
-        response.setInsert(result.getInsert().stream().map(this::toConversationResponse).filter(Objects::nonNull).toList());
-        response.setUpdate(result.getUpdate().stream().map(this::toConversationResponse).filter(Objects::nonNull).toList());
+        response.setInsert(inserts.stream()
+                .map(c -> toConversationResponse(c, nicknames))
+                .filter(Objects::nonNull)
+                .toList());
+        response.setUpdate(updates.stream()
+                .map(c -> toConversationResponse(c, nicknames))
+                .filter(Objects::nonNull)
+                .toList());
         response.setDelete(result.getDelete());
         response.setReadStateChangedConversationIds(result.getReadStateChangedConversationIds());
         return response;
@@ -324,10 +334,24 @@ public class ConversationFacade {
         return response;
     }
 
-    private ConversationResponse toConversationResponse(UserConversation conversation) {
+    private List<ConversationResponse> toConversationResponses(List<UserConversation> conversations) {
+        if (conversations == null || conversations.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> nicknames = resolveDirectNicknames(conversations);
+        return conversations.stream()
+                .map(conversation -> toConversationResponse(conversation, nicknames))
+                .filter(Objects::nonNull)
+                .toList();
+    }
+
+    private ConversationResponse toConversationResponse(
+            UserConversation conversation,
+            Map<String, String> nicknamesByUserId) {
         if (conversation == null) {
             return null;
         }
+        ConversationKind kind = resolveKind(conversation);
         ConversationResponse response = new ConversationResponse();
         response.setOwnerUserId(conversation.getOwnerUserId());
         response.setConversationId(conversation.getConversationId());
@@ -343,10 +367,10 @@ public class ConversationFacade {
         response.setLatestCleanupTime(conversation.getLatestCleanupTime());
         response.setCreatedAt(conversation.getCreatedAt());
         response.setUpdatedAt(conversation.getUpdatedAt());
-        response.setKind(resolveKind(conversation));
-        response.setTitle(resolveTitle(conversation));
-        response.setSubtitle(resolveSubtitle(conversation));
-        response.setNotification(resolveKind(conversation) == ConversationKind.NOTIFICATION);
+        response.setKind(kind);
+        response.setTitle(resolveTitle(conversation, kind, nicknamesByUserId));
+        response.setSubtitle(resolveSubtitle(kind));
+        response.setNotification(kind == ConversationKind.NOTIFICATION);
         return response;
     }
 
@@ -362,17 +386,23 @@ public class ConversationFacade {
         };
     }
 
-    private String resolveTitle(UserConversation conversation) {
-        return switch (resolveKind(conversation)) {
-            case GROUP -> defaultValue(conversation.getTargetId(), conversation.getConversationId());
+    private String resolveTitle(
+            UserConversation conversation,
+            ConversationKind kind,
+            Map<String, String> nicknamesByUserId) {
+        return switch (kind) {
+            case GROUP, CHANNEL -> defaultValue(conversation.getTargetId(), conversation.getConversationId());
             case NOTIFICATION -> "System notifications";
-            case CHANNEL -> defaultValue(conversation.getTargetId(), conversation.getConversationId());
-            case DIRECT -> resolveDirectTitle(conversation.getTargetId(), conversation.getConversationId());
+            case DIRECT -> {
+                String userId = defaultValue(conversation.getTargetId(), conversation.getConversationId());
+                String nickname = nicknamesByUserId.get(userId);
+                yield (nickname != null && !nickname.isBlank()) ? nickname : userId;
+            }
         };
     }
 
-    private String resolveSubtitle(UserConversation conversation) {
-        return switch (resolveKind(conversation)) {
+    private String resolveSubtitle(ConversationKind kind) {
+        return switch (kind) {
             case GROUP -> "Group conversation";
             case NOTIFICATION -> "Notification conversation";
             case CHANNEL -> "Channel conversation";
@@ -380,20 +410,40 @@ public class ConversationFacade {
         };
     }
 
-    private String resolveDirectTitle(String targetId, String fallback) {
-        String userId = defaultValue(targetId, fallback);
-        if (userId == null || userId.isBlank() || userInfoService == null) {
-            return userId;
+    private Map<String, String> resolveDirectNicknames(List<UserConversation> conversations) {
+        if (userInfoService == null || conversations == null || conversations.isEmpty()) {
+            return Map.of();
+        }
+        Set<String> targetUserIds = new LinkedHashSet<>();
+        for (UserConversation conversation : conversations) {
+            if (conversation == null || resolveKind(conversation) != ConversationKind.DIRECT) {
+                continue;
+            }
+            String userId = defaultValue(conversation.getTargetId(), conversation.getConversationId());
+            if (!userId.isBlank()) {
+                targetUserIds.add(userId);
+            }
+        }
+        if (targetUserIds.isEmpty()) {
+            return Map.of();
         }
         try {
-            User user = userInfoService.getUserInfo(userId);
-            if (user != null && user.getNickname() != null && !user.getNickname().isBlank()) {
-                return user.getNickname();
+            List<User> users = userInfoService.getUsersInfo(new ArrayList<>(targetUserIds));
+            if (users == null || users.isEmpty()) {
+                return Map.of();
             }
+            Map<String, String> nicknames = new HashMap<>(users.size());
+            for (User user : users) {
+                if (user != null && user.getUserId() != null
+                        && user.getNickname() != null && !user.getNickname().isBlank()) {
+                    nicknames.put(user.getUserId(), user.getNickname());
+                }
+            }
+            return nicknames;
         } catch (Exception ignored) {
             // 用户资料服务异常时降级展示 targetId，避免会话列表整体失败。
+            return Map.of();
         }
-        return userId;
     }
 
     private SeqRangeRequest toSeqRangeRequest(SeqRangeItemRequest request) {
@@ -440,18 +490,6 @@ public class ConversationFacade {
             return preferred;
         }
         return fallback == null ? "" : fallback;
-    }
-
-    private boolean allow(SessionPrincipal session, String conversationId) {
-        if (permissionService == null) {
-            return true;
-        }
-        ConversationPermissionRequest request = new ConversationPermissionRequest();
-        request.setTenantId(session.getTenantId());
-        request.setUserId(session.getUserId());
-        request.setConversationId(conversationId);
-        PermissionCheckResult result = permissionService.check(request);
-        return result == null || result.isAllowed();
     }
 
     private static long sortTime(UserConversation conversation) {

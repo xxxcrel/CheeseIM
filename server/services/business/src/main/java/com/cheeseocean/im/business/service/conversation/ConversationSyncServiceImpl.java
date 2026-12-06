@@ -12,10 +12,8 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
-import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,7 +31,7 @@ import java.util.Set;
  * 会话消息同步服务实现。
  *
  * <p>负责组织 Redis 热状态、Mongo 同步位点和历史块查询，
- * 为客户端提供基于 seq 的增量同步与精确未读快照能力。
+ * 为客户端提供基于 seq 的增量同步与精确未读快照能力。</p>
  */
 @Service
 @DubboService
@@ -47,7 +45,6 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     private final UserConversationSyncPointRepository syncPointRepository;
     private final ConversationStateStore conversationStateStore;
     private final ReadStateService readStateService;
-    private final GroupMemberRepository groupMemberRepository;
 
     @DubboReference(check = false)
     private MessageHistoryQueryService messageHistoryQueryService;
@@ -58,36 +55,23 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             ConversationSequenceRepository conversationSequenceRepository,
             UserConversationSyncPointRepository syncPointRepository,
             ConversationStateStore conversationStateStore,
-            ReadStateService readStateService,
-            GroupMemberRepository groupMemberRepository) {
+            ReadStateService readStateService) {
         this.conversationService = conversationService;
         this.conversationSequenceRepository = conversationSequenceRepository;
         this.syncPointRepository = syncPointRepository;
         this.conversationStateStore = conversationStateStore;
         this.readStateService = readStateService;
-        this.groupMemberRepository = groupMemberRepository;
     }
 
-    ConversationSyncServiceImpl(ConversationService conversationService,
+    ConversationSyncServiceImpl(
+            ConversationService conversationService,
             ConversationSequenceRepository conversationSequenceRepository,
             UserConversationSyncPointRepository syncPointRepository,
             ConversationStateStore conversationStateStore,
             MessageHistoryQueryService messageHistoryQueryService,
             ReadStateService readStateService) {
-        this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readStateService, null);
-        this.messageHistoryQueryService = messageHistoryQueryService;
-    }
-
-    ConversationSyncServiceImpl(ConversationService conversationService,
-            ConversationSequenceRepository conversationSequenceRepository,
-            UserConversationSyncPointRepository syncPointRepository,
-            ConversationStateStore conversationStateStore,
-            MessageHistoryQueryService messageHistoryQueryService,
-            ReadStateService readStateService,
-            GroupMemberRepository groupMemberRepository) {
-        this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readStateService, groupMemberRepository);
+        this(conversationService, conversationSequenceRepository, syncPointRepository,
+                conversationStateStore, readStateService);
         this.messageHistoryQueryService = messageHistoryQueryService;
     }
 
@@ -228,111 +212,31 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         if (candidates == null || candidates.isEmpty()) {
             return new ArrayList<>();
         }
+        // ConversationService.getConversations 已按实时权限与群成员事实过滤可见集合，此处不再重复查询。
         List<UserConversation> conversations = conversationService.getConversations(userId, candidates);
         if (conversations == null || conversations.isEmpty()) {
             return new ArrayList<>();
         }
-        // 批量实时校验群成员事实，消除登录全量同步时的 N+1 群成员查询。
-        java.util.Set<String> allowedGroupIds = resolveAccessibleGroupIds(userId, conversations);
         List<String> visibleConversationIds = new ArrayList<>(conversations.size());
         for (UserConversation conversation : conversations) {
-            if (conversation != null && canAccessConversation(userId, conversation, allowedGroupIds)) {
+            if (conversation != null && !isBlank(conversation.getConversationId())) {
                 visibleConversationIds.add(conversation.getConversationId());
             }
         }
         return visibleConversationIds;
     }
 
-    private java.util.Set<String> resolveAccessibleGroupIds(String userId, List<UserConversation> conversations) {
-        if (groupMemberRepository == null) {
-            return java.util.Set.of();
-        }
-        java.util.LinkedHashSet<String> groupIds = new java.util.LinkedHashSet<>();
-        for (UserConversation conversation : conversations) {
-            if (conversation == null || isBlank(conversation.getConversationId())) {
-                continue;
-            }
-            String conversationId = conversation.getConversationId();
-            if (conversationId.startsWith("g:") || conversationId.startsWith("ng:")) {
-                String groupId = conversationId.substring(conversationId.startsWith("ng:") ? 3 : 2);
-                if (!groupId.isBlank()) {
-                    groupIds.add(groupId);
-                }
-            }
-        }
-        if (groupIds.isEmpty()) {
-            return java.util.Set.of();
-        }
-        try {
-            if (groupIds.size() == 1) {
-                String onlyGroupId = groupIds.iterator().next();
-                return groupMemberRepository.existsByGroupAndUser(onlyGroupId, userId)
-                        ? java.util.Set.of(onlyGroupId) : java.util.Set.of();
-            }
-            java.util.Set<String> allowed = new java.util.LinkedHashSet<>();
-            List<com.cheeseocean.im.common.api.business.domain.GroupMember> memberships =
-                    groupMemberRepository.findInGroups(userId, new ArrayList<>(groupIds));
-            if (memberships != null) {
-                for (com.cheeseocean.im.common.api.business.domain.GroupMember member : memberships) {
-                    if (member != null && !isBlank(member.getGroupId())) {
-                        allowed.add(member.getGroupId());
-                    }
-                }
-            }
-            return allowed;
-        } catch (RuntimeException exception) {
-            return java.util.Set.of();
-        }
-    }
-
-    private boolean canAccessConversation(
-            String userId,
-            UserConversation conversation,
-            java.util.Set<String> allowedGroupIds) {
-        String conversationId = conversation.getConversationId();
-        if (isBlank(conversationId)) {
-            return false;
-        }
-        if (conversationId.startsWith("s:")) {
-            String peer = ConversationIdUtil.peerUser(conversationId, userId);
-            return !isBlank(peer) && ConversationIdUtil.single(userId, peer).equals(conversationId);
-        }
-        if (conversationId.startsWith("n:")) {
-            return ConversationIdUtil.notification(userId).equals(conversationId);
-        }
-        if (conversationId.startsWith("g:") || conversationId.startsWith("ng:")) {
-            String groupId = conversationId.substring(conversationId.startsWith("ng:") ? 3 : 2);
-            return !groupId.isBlank() && allowedGroupIds.contains(groupId);
-        }
-        return false;
-    }
-
     private long resolveUserMaxSeq(String userId, String conversationId) {
-        Long hotUserMaxSeq = conversationStateStore.getUserMaxSeq(userId, conversationId);
-        if (hotUserMaxSeq != null && hotUserMaxSeq > 0) {
-            return hotUserMaxSeq;
-        }
-        long persistedUserMaxSeq = syncPointRepository.getMaxSeq(userId, conversationId);
-        if (persistedUserMaxSeq > 0) {
-            return persistedUserMaxSeq;
-        }
-        Long hotConversationMaxSeq = conversationStateStore.getConversationMaxSeq(conversationId);
-        if (hotConversationMaxSeq != null && hotConversationMaxSeq > 0) {
-            return hotConversationMaxSeq;
-        }
-        return conversationSequenceRepository.getMaxSeq(conversationId);
+        return ConversationSeqResolver.resolveUserMaxSeq(
+                conversationStateStore, syncPointRepository, conversationSequenceRepository, userId, conversationId);
     }
 
     private long resolveReadSeq(String userId, String conversationId) {
-        Long hotReadSeq = conversationStateStore.getUserReadSeq(userId, conversationId);
-        if (hotReadSeq != null && hotReadSeq > 0) {
-            return hotReadSeq;
-        }
-        return syncPointRepository.getReadSeq(userId, conversationId);
+        return ConversationSeqResolver.resolveReadSeq(
+                conversationStateStore, syncPointRepository, userId, conversationId);
     }
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();
     }
-
 }

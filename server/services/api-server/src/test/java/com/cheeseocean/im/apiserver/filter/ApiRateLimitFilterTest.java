@@ -1,0 +1,65 @@
+package com.cheeseocean.im.apiserver.filter;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.mock.web.MockFilterChain;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class ApiRateLimitFilterTest {
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void appliesHigherLimitForBearerRequestsAndRejectsWith429() throws Exception {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        Clock clock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
+        ApiRateLimitFilter filter = new ApiRateLimitFilter(redisTemplate, clock, true, 1L, 3L, 60L, 0, 1_000L);
+
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any())).thenReturn(2L, 2L);
+
+        MockHttpServletRequest bearerReq = new MockHttpServletRequest("GET", "/api/conversations");
+        bearerReq.addHeader("Authorization", "Bearer tok");
+        MockHttpServletResponse bearerResp = new MockHttpServletResponse();
+        filter.doFilter(bearerReq, bearerResp, new MockFilterChain());
+        assertEquals(200, bearerResp.getStatus());
+
+        MockHttpServletRequest anonReq = new MockHttpServletRequest("POST", "/api/auth/login");
+        MockHttpServletResponse anonResp = new MockHttpServletResponse();
+        filter.doFilter(anonReq, anonResp, new MockFilterChain());
+        assertEquals(429, anonResp.getStatus());
+        assertEquals("60", anonResp.getHeader("Retry-After"));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void failsOpenAndShortCircuitsDuringRedisOutage() throws Exception {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        Clock clock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
+        ApiRateLimitFilter filter = new ApiRateLimitFilter(redisTemplate, clock, true, 1L, 60L, 0, 1_000L);
+
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any()))
+                .thenThrow(new IllegalStateException("redis down"));
+
+        for (int i = 0; i < 3; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/conversations");
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            filter.doFilter(req, resp, new MockFilterChain());
+            assertEquals(200, resp.getStatus());
+        }
+
+        verify(redisTemplate, times(1)).execute(any(RedisScript.class), anyList(), any());
+    }
+}

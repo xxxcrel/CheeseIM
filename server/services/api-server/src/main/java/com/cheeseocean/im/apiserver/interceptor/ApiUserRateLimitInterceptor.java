@@ -1,26 +1,20 @@
 package com.cheeseocean.im.apiserver.interceptor;
 
 import com.cheeseocean.im.apiserver.auth.AccessTokenSessionResolver;
+import com.cheeseocean.im.apiserver.filter.RedisFixedWindowRateLimiter;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
-import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.DefaultRedisScript;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.util.Collections;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 已认证 HTTP 请求按 userId 维度固定窗口限流。
@@ -31,23 +25,9 @@ import java.util.concurrent.atomic.AtomicLong;
 @Component
 public class ApiUserRateLimitInterceptor implements HandlerInterceptor {
 
-    private static final DefaultRedisScript<Long> INCREMENT_SCRIPT =
-            new DefaultRedisScript<>("""
-                    local current = redis.call('INCR', KEYS[1])
-                    if current == 1 then
-                        redis.call('PEXPIRE', KEYS[1], ARGV[1])
-                    end
-                    return current
-                    """, Long.class);
-
-    private final StringRedisTemplate redisTemplate;
-    private final Clock clock;
+    private final RedisFixedWindowRateLimiter rateLimiter;
     private final boolean enabled;
     private final long userRequestsPerWindow;
-    private final long windowMillis;
-    private final long failOpenRetryMillis;
-    private final AtomicLong redisUnavailableUntil = new AtomicLong();
-    private final AtomicBoolean recoveryProbeInProgress = new AtomicBoolean();
 
     @Autowired
     public ApiUserRateLimitInterceptor(
@@ -71,17 +51,15 @@ public class ApiUserRateLimitInterceptor implements HandlerInterceptor {
             long userRequestsPerWindow,
             long windowSeconds,
             long failOpenRetryMillis) {
-        this.redisTemplate = redisTemplate;
-        this.clock = clock;
+        this.rateLimiter = new RedisFixedWindowRateLimiter(
+                redisTemplate, clock, windowSeconds, failOpenRetryMillis, "user_");
         this.enabled = enabled;
         this.userRequestsPerWindow = Math.min(1_000_000_000L, Math.max(1L, userRequestsPerWindow));
-        this.windowMillis = Math.min(86_400L, Math.max(1L, windowSeconds)) * 1_000L;
-        this.failOpenRetryMillis = Math.min(60_000L, Math.max(100L, failOpenRetryMillis));
     }
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws IOException {
-        if (!enabled || redisTemplate == null) {
+        if (!enabled) {
             return true;
         }
         Object attr = request.getAttribute(AccessTokenSessionResolver.REQUEST_PRINCIPAL_ATTRIBUTE);
@@ -91,60 +69,12 @@ public class ApiUserRateLimitInterceptor implements HandlerInterceptor {
             return true;
         }
 
-        long now = clock.millis();
-        long unavailableUntil = redisUnavailableUntil.get();
-        if (now < unavailableUntil) {
-            ImMetrics.apiRateLimit("user_unavailable");
+        long now = rateLimiter.nowMillis();
+        String key = RedisKeys.apiUserRateLimit(principal.getUserId(), rateLimiter.windowBucket(now));
+        if (rateLimiter.allow(key, userRequestsPerWindow, now)) {
             return true;
         }
-        boolean recoveryProbe = unavailableUntil > 0L;
-        if (recoveryProbe && !recoveryProbeInProgress.compareAndSet(false, true)) {
-            ImMetrics.apiRateLimit("user_unavailable");
-            return true;
-        }
-
-        String key = RedisKeys.apiUserRateLimit(principal.getUserId(), now / windowMillis);
-        Long current;
-        try {
-            current = redisTemplate.execute(
-                    INCREMENT_SCRIPT,
-                    Collections.singletonList(key),
-                    Long.toString(windowMillis + 1_000L));
-        } catch (RuntimeException exception) {
-            markUnavailable(now);
-            return true;
-        } finally {
-            if (recoveryProbe) {
-                recoveryProbeInProgress.set(false);
-            }
-        }
-
-        if (current == null) {
-            markUnavailable(now);
-            return true;
-        }
-        redisUnavailableUntil.set(0L);
-        if (current <= userRequestsPerWindow) {
-            ImMetrics.apiRateLimit("user_allowed");
-            return true;
-        }
-        ImMetrics.apiRateLimit("user_rejected");
-        writeTooManyRequests(response, now);
+        rateLimiter.writeTooManyRequests(response, now);
         return false;
-    }
-
-    private void markUnavailable(long now) {
-        redisUnavailableUntil.accumulateAndGet(now + failOpenRetryMillis, Math::max);
-        ImMetrics.apiRateLimit("user_unavailable");
-    }
-
-    private void writeTooManyRequests(HttpServletResponse response, long now) throws IOException {
-        long remainingMillis = windowMillis - Math.floorMod(now, windowMillis);
-        long retryAfterSeconds = Math.max(1L, (remainingMillis + 999L) / 1_000L);
-        response.setStatus(429);
-        response.setHeader("Retry-After", Long.toString(retryAfterSeconds));
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.getWriter().write("{\"code\":42900,\"message\":\"请求过于频繁\"}");
     }
 }

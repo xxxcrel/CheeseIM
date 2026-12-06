@@ -103,13 +103,8 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
     }
 
     private long resolveVisibleMaxSeq(String userId, String conversationId) {
-        Long hot = conversationStateStore.getUserMaxSeq(userId, conversationId);
-        if (hot != null && hot > 0) return hot;
-        long persisted = syncPointRepository.getMaxSeq(userId, conversationId);
-        if (persisted > 0) return persisted;
-        Long conversationHot = conversationStateStore.getConversationMaxSeq(conversationId);
-        if (conversationHot != null && conversationHot > 0) return conversationHot;
-        return Math.max(0L, sequenceRepository.getMaxSeq(conversationId));
+        return ConversationSeqResolver.resolveUserMaxSeq(
+                conversationStateStore, syncPointRepository, sequenceRepository, userId, conversationId);
     }
 
     private void notifyPrivateSender(UserConversation conversation, DeliverySeqUpdate update, String opId) {

@@ -20,11 +20,11 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
-import java.util.Optional;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -50,12 +50,11 @@ class GroupControllerTest {
     }
 
     @Test
-    void listShouldReturnCurrentUsersGroups() throws Exception {
+    void listShouldReturnCurrentUsersGroupsInSingleBatchRpc() throws Exception {
         when(conversationService.getAllConversations("userB"))
                 .thenReturn(List.of(groupConversation("crew"), groupConversation("design")));
-        when(groupMembershipQueryService.isGroupMember("crew", "userB")).thenReturn(true);
-        when(groupMembershipQueryService.isGroupMember("design", "userB")).thenReturn(false);
-        when(groupMembershipQueryService.queryGroup("crew")).thenReturn(Optional.of(group("crew", "Crew")));
+        when(groupMembershipQueryService.queryMemberGroups("userB", List.of("crew", "design")))
+                .thenReturn(List.of(group("crew", "Crew")));
 
         mockMvc.perform(get("/api/im/groups")
                 .header("Authorization", "Bearer token"))
@@ -64,8 +63,8 @@ class GroupControllerTest {
                 .andExpect(jsonPath("$[0].groupName").value("Crew"));
 
         verify(conversationService).getAllConversations("userB");
-        verify(groupMembershipQueryService).isGroupMember("crew", "userB");
-        verify(groupMembershipQueryService).isGroupMember("design", "userB");
+        verify(groupMembershipQueryService).queryMemberGroups("userB", List.of("crew", "design"));
+        verifyNoMoreInteractions(groupMembershipQueryService);
     }
 
     @Test
@@ -86,13 +85,10 @@ class GroupControllerTest {
     }
 
     @Test
-    void listShouldReturnErrorWhenLaterGroupQueryFails() throws Exception {
+    void listShouldReturnErrorWhenBatchGroupQueryFails() throws Exception {
         when(conversationService.getAllConversations("userB"))
                 .thenReturn(List.of(groupConversation("crew"), groupConversation("design")));
-        when(groupMembershipQueryService.isGroupMember("crew", "userB")).thenReturn(true);
-        when(groupMembershipQueryService.queryGroup("crew")).thenReturn(Optional.of(group("crew", "Crew")));
-        when(groupMembershipQueryService.isGroupMember("design", "userB")).thenReturn(true);
-        when(groupMembershipQueryService.queryGroup("design"))
+        when(groupMembershipQueryService.queryMemberGroups("userB", List.of("crew", "design")))
                 .thenThrow(new RpcException("group query unavailable"));
 
         mockMvc.perform(get("/api/im/groups")
@@ -103,8 +99,7 @@ class GroupControllerTest {
                 .andExpect(jsonPath("$.errorCode").value("RUNTIME_ERROR"))
                 .andExpect(jsonPath("$.path").value("/api/im/groups"));
 
-        verify(groupMembershipQueryService).queryGroup("crew");
-        verify(groupMembershipQueryService).queryGroup("design");
+        verify(groupMembershipQueryService).queryMemberGroups("userB", List.of("crew", "design"));
     }
 
     private static SessionPrincipal session(String userId) {

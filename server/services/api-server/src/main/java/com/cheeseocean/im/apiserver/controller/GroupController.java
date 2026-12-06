@@ -12,8 +12,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Optional;
+import java.util.Set;
 
 @RestController
 @RequestMapping("/api/im/groups")
@@ -32,20 +33,34 @@ public class GroupController {
 
     @GetMapping
     public List<GroupSummaryResponse> list(SessionPrincipal session) {
-        List<GroupSummaryResponse> responses = new ArrayList<>();
-        for (UserConversation conversation : conversationService.getAllConversations(session.getUserId())) {
+        List<UserConversation> conversations = conversationService.getAllConversations(session.getUserId());
+        if (conversations == null || conversations.isEmpty()) {
+            return List.of();
+        }
+        Set<String> groupIds = new LinkedHashSet<>();
+        for (UserConversation conversation : conversations) {
             String groupId = resolveGroupId(conversation);
-            if (groupId == null || !groupMembershipQueryService.isGroupMember(groupId, session.getUserId())) {
-                continue;
+            if (groupId != null && !groupId.isBlank()) {
+                groupIds.add(groupId);
             }
-            Optional<Group> group = groupMembershipQueryService.queryGroup(groupId);
-            if (group.isEmpty()) {
+        }
+        if (groupIds.isEmpty()) {
+            return List.of();
+        }
+        List<Group> groups = groupMembershipQueryService.queryMemberGroups(
+                session.getUserId(), new ArrayList<>(groupIds));
+        if (groups == null || groups.isEmpty()) {
+            return List.of();
+        }
+        List<GroupSummaryResponse> responses = new ArrayList<>(groups.size());
+        for (Group group : groups) {
+            if (group == null) {
                 continue;
             }
             GroupSummaryResponse response = new GroupSummaryResponse();
-            response.setGroupId(groupId);
-            response.setGroupName(group.get().getGroupName());
-            response.setAvatarUrl(group.get().getAvatarUrl());
+            response.setGroupId(group.getGroupId());
+            response.setGroupName(group.getGroupName());
+            response.setAvatarUrl(group.getAvatarUrl());
             responses.add(response);
         }
         return responses;

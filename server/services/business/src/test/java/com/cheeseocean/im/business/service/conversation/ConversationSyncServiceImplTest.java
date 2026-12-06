@@ -11,7 +11,6 @@ import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
-import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import org.junit.jupiter.api.Test;
@@ -153,23 +152,18 @@ class ConversationSyncServiceImplTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"g:group-a", "ng:group-a"})
-    void pullMessagesShouldRejectLegacyGroupViewAfterMembershipRemoval(String conversationId) {
+    void pullMessagesShouldRejectGroupViewFilteredOutByConversationService(String conversationId) {
         ConversationService conversationService = mock(ConversationService.class);
-        GroupMemberRepository groupMemberRepository = mock(GroupMemberRepository.class);
         MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
-        UserConversation conversation = new UserConversation();
-        conversation.setConversationId(conversationId);
         when(conversationService.getConversations("u100", List.of(conversationId)))
-                .thenReturn(List.of(conversation));
-        when(groupMemberRepository.existsByGroupAndUser("group-a", "u100")).thenReturn(false);
+                .thenReturn(List.of());
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
                 conversationService,
                 mock(ConversationSequenceRepository.class),
                 mock(UserConversationSyncPointRepository.class),
                 mock(ConversationStateStore.class),
                 historyQueryService,
-                mock(ReadStateService.class),
-                groupMemberRepository);
+                mock(ReadStateService.class));
         SeqRangeRequest range = new SeqRangeRequest();
         range.setConversationId(conversationId);
         range.setBeginSeq(1L);
@@ -185,18 +179,16 @@ class ConversationSyncServiceImplTest {
     @ValueSource(strings = {"g:group-a", "ng:group-a"})
     void pullMessagesShouldKeepGroupAndGroupNotificationReadableForCurrentMember(String conversationId) {
         ConversationService conversations = mock(ConversationService.class);
-        GroupMemberRepository members = mock(GroupMemberRepository.class);
         ConversationStateStore hot = mock(ConversationStateStore.class);
         MessageHistoryQueryService history = mock(MessageHistoryQueryService.class);
         UserConversation view = new UserConversation();
         view.setConversationId(conversationId);
         when(conversations.getConversations("u100", List.of(conversationId))).thenReturn(List.of(view));
-        when(members.existsByGroupAndUser("group-a", "u100")).thenReturn(true);
         when(hot.getUserMaxSeq("u100", conversationId)).thenReturn(10L);
         when(history.pullMessagesBySeqRange(conversationId, 1L, 10L, 10)).thenReturn(List.of());
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(conversations,
                 mock(ConversationSequenceRepository.class), mock(UserConversationSyncPointRepository.class), hot,
-                history, mock(ReadStateService.class), members);
+                history, mock(ReadStateService.class));
         SeqRangeRequest range = new SeqRangeRequest();
         range.setConversationId(conversationId);
         range.setBeginSeq(1L);

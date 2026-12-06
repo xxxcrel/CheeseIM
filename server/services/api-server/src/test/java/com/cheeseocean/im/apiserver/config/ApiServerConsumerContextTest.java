@@ -23,7 +23,6 @@ import com.cheeseocean.im.common.api.friend.FriendRelationService;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
-import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.session.SessionIssueService;
 import com.cheeseocean.im.common.api.session.SessionQueryService;
 import com.cheeseocean.im.common.api.user.UserInfoService;
@@ -57,7 +56,7 @@ class ApiServerConsumerContextTest {
             ReadStateService.class, MessageMutationService.class);
 
     private static final Set<Class<?>> READ_CONTRACTS = Set.of(
-            SessionQueryService.class, ConversationPermissionService.class,
+            SessionQueryService.class,
             ConversationControlEventQueryService.class, MessageHistoryQueryService.class,
             GroupMembershipQueryService.class);
 

@@ -51,6 +51,11 @@ public interface GroupMembershipQueryService {
     Optional<Group> queryGroup(String groupId);
 
     /**
+     * 批量校验成员资格并返回用户仍在群内的群资料列表，结果保持入参顺序。
+     */
+    List<Group> queryMemberGroups(String userId, List<String> groupIds);
+
+    /**
      * 查询群类型（{@link GroupTypeEnum#NORMAL_GROUP} 写扩散 / {@link GroupTypeEnum#SUPER_GROUP} 读扩散）。
      *
      * <p>用于 postmaster 在 ingress 热路径决定群消息扩散模式：

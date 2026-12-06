@@ -19,4 +19,12 @@ public class RedisIdempotencyStore implements IdempotencyStore {
         Boolean inserted = redisTemplate.opsForValue().setIfAbsent(key, "1", ttl);
         return Boolean.TRUE.equals(inserted);
     }
+
+    @Override
+    public void release(String key) {
+        if (key == null || key.isBlank()) {
+            return;
+        }
+        redisTemplate.delete(key);
+    }
 }

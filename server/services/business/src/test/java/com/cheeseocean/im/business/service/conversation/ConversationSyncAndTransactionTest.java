@@ -268,10 +268,9 @@ class ConversationSyncAndTransactionTest {
         req.setPinned(true);
         req.setRecvMsgOpt(1);
 
-        // DB 已提交，首个缓存区域失败不能向外抛错（避免假装回滚），其余 5 个区域必须继续失效。
+        // DB 已提交，首个缓存区域失败不能向外抛错（避免假装回滚），其余 4 个区域必须继续失效。
         assertDoesNotThrow(() -> f.service.setConversations(List.of("A"), req));
         verify(f.idsCache).evict("A");
-        verify(f.idsHashCache).evict("A");
         verify(f.pinnedCache).evict("A");
         verify(f.notNotifyCache).evict("A");
         verify(f.notReceiveCache).evict("s:A:B");
@@ -406,7 +405,6 @@ class ConversationSyncAndTransactionTest {
         final GroupMemberRepository                    groupMembers = mock(GroupMemberRepository.class);
         final CacheRegion<UserConversation>            detailCache;
         final CacheRegion<List<String>>                idsCache;
-        final CacheRegion<Long>                        idsHashCache;
         final CacheRegion<List<String>>                pinnedCache;
         final CacheRegion<List<String>>                notNotifyCache;
         final CacheRegion<List<String>>                notReceiveCache;
@@ -422,7 +420,6 @@ class ConversationSyncAndTransactionTest {
             CacheStore cacheStore = mock(CacheStore.class);
             this.detailCache = (CacheRegion<UserConversation>) (CacheRegion<?>) namedRegion("im:conv:detail:");
             this.idsCache = (CacheRegion<List<String>>) (CacheRegion<?>) namedRegion("im:conv:ids:");
-            this.idsHashCache = (CacheRegion<Long>) (CacheRegion<?>) namedRegion("im:conv:ids_hash:");
             this.pinnedCache = (CacheRegion<List<String>>) (CacheRegion<?>) namedRegion("im:conv:pinned:");
             this.notNotifyCache = (CacheRegion<List<String>>) (CacheRegion<?>) namedRegion("im:conv:not_notify:");
             this.notReceiveCache = (CacheRegion<List<String>>) (CacheRegion<?>) namedRegion("im:conv:not_receive:v2:");
@@ -430,8 +427,6 @@ class ConversationSyncAndTransactionTest {
                     .thenReturn(detailCache);
             when(cacheStore.listRegion(eq("im:conv:ids:"), eq(String.class), any(Duration.class)))
                     .thenReturn(idsCache);
-            when(cacheStore.region(eq("im:conv:ids_hash:"), eq(Long.class), any(Duration.class)))
-                    .thenReturn(idsHashCache);
             when(cacheStore.listRegion(eq("im:conv:pinned:"), eq(String.class), any(Duration.class)))
                     .thenReturn(pinnedCache);
             when(cacheStore.listRegion(eq("im:conv:not_notify:"), eq(String.class), any(Duration.class)))

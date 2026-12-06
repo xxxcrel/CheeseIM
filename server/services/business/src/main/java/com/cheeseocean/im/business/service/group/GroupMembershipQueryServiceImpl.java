@@ -1,9 +1,11 @@
 package com.cheeseocean.im.business.service.group;
 
-import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
-import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
-import com.cheeseocean.im.common.api.group.GroupMemberPage;
+import com.cheeseocean.im.common.api.business.domain.Group;
+import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
+import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
+import com.cheeseocean.im.common.api.group.GroupMemberPage;
+import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
@@ -11,8 +13,12 @@ import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @Service
 @DubboService
@@ -97,7 +103,7 @@ public class GroupMembershipQueryServiceImpl implements GroupMembershipQueryServ
     }
 
     @Override
-    public Optional<com.cheeseocean.im.common.api.business.domain.Group> queryGroup(String groupId) {
+    public Optional<Group> queryGroup(String groupId) {
         if (groupId == null || groupId.isBlank()) {
             return Optional.empty();
         }
@@ -105,12 +111,56 @@ public class GroupMembershipQueryServiceImpl implements GroupMembershipQueryServ
     }
 
     @Override
+    public List<Group> queryMemberGroups(String userId, List<String> groupIds) {
+        if (userId == null || userId.isBlank() || groupIds == null || groupIds.isEmpty()) {
+            return List.of();
+        }
+        List<String> deduped = new ArrayList<>(new LinkedHashSet<>(groupIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .toList()));
+        if (deduped.isEmpty()) {
+            return List.of();
+        }
+        List<GroupMember> memberships = groupMemberRepository.findInGroups(userId, deduped);
+        if (memberships == null || memberships.isEmpty()) {
+            return List.of();
+        }
+        Set<String> memberGroupIds = new LinkedHashSet<>();
+        for (GroupMember member : memberships) {
+            if (member != null && member.getGroupId() != null && !member.getGroupId().isBlank()) {
+                memberGroupIds.add(member.getGroupId());
+            }
+        }
+        if (memberGroupIds.isEmpty()) {
+            return List.of();
+        }
+        List<Group> loaded = groupRepository.findByIds(new ArrayList<>(memberGroupIds));
+        if (loaded == null || loaded.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Group> byId = new HashMap<>(loaded.size());
+        for (Group group : loaded) {
+            if (group != null && group.getGroupId() != null) {
+                byId.put(group.getGroupId(), group);
+            }
+        }
+        List<Group> ordered = new ArrayList<>(byId.size());
+        for (String groupId : deduped) {
+            Group group = byId.get(groupId);
+            if (group != null) {
+                ordered.add(group);
+            }
+        }
+        return ordered;
+    }
+
+    @Override
     public GroupTypeEnum queryGroupType(String groupId) {
         if (groupId == null || groupId.isBlank()) {
             return null;
         }
-        Optional<com.cheeseocean.im.common.api.business.domain.Group> group = queryGroup(groupId);
-        return group.map(com.cheeseocean.im.common.api.business.domain.Group::getGroupType).orElse(null);
+        Optional<Group> group = queryGroup(groupId);
+        return group.map(Group::getGroupType).orElse(null);
     }
 
     /**

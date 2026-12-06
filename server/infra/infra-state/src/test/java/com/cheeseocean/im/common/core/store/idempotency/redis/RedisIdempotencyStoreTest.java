@@ -9,6 +9,8 @@ import java.time.Duration;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RedisIdempotencyStoreTest {
@@ -25,5 +27,17 @@ class RedisIdempotencyStoreTest {
 
         assertTrue(store.putIfAbsent("dup:1", Duration.ofMinutes(1)));
         assertFalse(store.putIfAbsent("dup:2", Duration.ofMinutes(1)));
+    }
+
+    @Test
+    void shouldDelegateReleaseToRedisDelete() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        RedisIdempotencyStore store = new RedisIdempotencyStore(redisTemplate);
+
+        store.release("dup:1");
+        store.release(" ");
+
+        verify(redisTemplate).delete("dup:1");
+        verify(redisTemplate, never()).delete(" ");
     }
 }

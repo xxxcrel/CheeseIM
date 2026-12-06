@@ -9,7 +9,6 @@ import com.cheeseocean.im.common.api.friend.FriendRelationService;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
-import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.session.SessionIssueService;
 import com.cheeseocean.im.common.api.session.SessionQueryService;
 import com.cheeseocean.im.common.api.user.UserInfoService;
@@ -91,14 +90,6 @@ public class ApiServerConsumerConfiguration {
     @Primary
     @DubboReference(check = false, retries = 0)
     public ReferenceBean<ReadStateService> readStateService() {
-        return new ReferenceBean<>();
-    }
-
-    /** 会话可见性查询沿用全局查询策略。 */
-    @Bean
-    @Primary
-    @DubboReference(check = false)
-    public ReferenceBean<ConversationPermissionService> conversationPermissionService() {
         return new ReferenceBean<>();
     }
 

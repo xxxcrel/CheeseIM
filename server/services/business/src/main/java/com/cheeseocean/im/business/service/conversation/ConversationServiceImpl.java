@@ -73,11 +73,6 @@ public class ConversationServiceImpl implements ConversationService {
     private final CacheRegion<List<String>> conversationIdsCache;
 
     /**
-     * 用户会话 ID 列表 hash 缓存。
-     */
-    private final CacheRegion<Long> conversationIdsHashCache;
-
-    /**
      * 用户置顶会话 ID 列表缓存。
      */
     private final CacheRegion<List<String>> pinnedConversationIdsCache;
@@ -136,7 +131,6 @@ public class ConversationServiceImpl implements ConversationService {
         this.lateCommitGraceMillis = Math.max(0L, lateCommitGraceMillis);
         this.conversationDetailCache = cacheStore.region("im:conv:detail:", UserConversation.class, CACHE_TTL);
         this.conversationIdsCache = cacheStore.listRegion("im:conv:ids:", String.class, CACHE_TTL);
-        this.conversationIdsHashCache = cacheStore.region("im:conv:ids_hash:", Long.class, CACHE_TTL);
         this.pinnedConversationIdsCache = cacheStore.listRegion("im:conv:pinned:", String.class, CACHE_TTL);
         this.notNotifyConversationIdsCache = cacheStore.listRegion("im:conv:not_notify:", String.class, CACHE_TTL);
         this.conversationNotReceiveUserIdsCache = cacheStore.listRegion(
@@ -264,9 +258,7 @@ public class ConversationServiceImpl implements ConversationService {
         // 成员退出不会必然更新视图缓存；hash 必须按本次授权后的列表计算，不能复用旧正授权快照。
         List<String> ids = new ArrayList<>(getConversationIds(ownerUserId));
         ids.sort(String::compareTo);
-        long hash = (long) ids.hashCode() & 0xFFFFFFFFL;
-        conversationIdsHashCache.put(ownerUserId, hash);
-        return hash;
+        return (long) ids.hashCode() & 0xFFFFFFFFL;
     }
 
     @Override
@@ -616,7 +608,6 @@ public class ConversationServiceImpl implements ConversationService {
                 );
                 plan.addDetail(userId, request.getConversationId());
                 plan.addConversationIdsUser(userId);
-                plan.addConversationIdsHashUser(userId);
                 if (request.getPinned() != null) {
                     plan.addPinnedUser(userId);
                 }
@@ -641,7 +632,6 @@ public class ConversationServiceImpl implements ConversationService {
             versionLogRepository.append(ownerUserId, conversationId, ConversationVersionOperation.DELETE);
             plan.addDetail(ownerUserId, conversationId);
             plan.addConversationIdsUser(ownerUserId);
-            plan.addConversationIdsHashUser(ownerUserId);
             plan.addPinnedUser(ownerUserId);
             plan.addNotNotifyUser(ownerUserId);
             plan.addNotReceiveConversation(conversationId);
@@ -666,7 +656,6 @@ public class ConversationServiceImpl implements ConversationService {
         );
         plan.addDetail(conversation.getOwnerUserId(), conversation.getConversationId());
         plan.addConversationIdsUser(conversation.getOwnerUserId());
-        plan.addConversationIdsHashUser(conversation.getOwnerUserId());
         plan.addNotReceiveConversation(conversation.getConversationId());
     }
 
@@ -814,7 +803,6 @@ public class ConversationServiceImpl implements ConversationService {
         cacheInvalidator.batch()
                 .evictAll(conversationDetailCache, plan.detailKeys)
                 .evictAll(conversationIdsCache, plan.conversationIdsUsers)
-                .evictAll(conversationIdsHashCache, plan.conversationIdsHashUsers)
                 .evictAll(pinnedConversationIdsCache, plan.pinnedUsers)
                 .evictAll(notNotifyConversationIdsCache, plan.notNotifyUsers)
                 .evictAll(conversationNotReceiveUserIdsCache, plan.notReceiveConversationIds)
@@ -878,7 +866,6 @@ public class ConversationServiceImpl implements ConversationService {
     private static final class ConversationCacheEvictPlan {
         private final Set<String> detailKeys = new LinkedHashSet<>();
         private final Set<String> conversationIdsUsers = new LinkedHashSet<>();
-        private final Set<String> conversationIdsHashUsers = new LinkedHashSet<>();
         private final Set<String> pinnedUsers = new LinkedHashSet<>();
         private final Set<String> notNotifyUsers = new LinkedHashSet<>();
         private final Set<String> notReceiveConversationIds = new LinkedHashSet<>();
@@ -891,11 +878,6 @@ public class ConversationServiceImpl implements ConversationService {
         /** 记录需要失效会话 ID 列表缓存的用户。 */
         void addConversationIdsUser(String userId) {
             conversationIdsUsers.add(userId);
-        }
-
-        /** 记录需要失效会话 ID hash 缓存的用户。 */
-        void addConversationIdsHashUser(String userId) {
-            conversationIdsHashUsers.add(userId);
         }
 
         /** 记录需要失效置顶列表缓存的用户。 */
@@ -917,7 +899,6 @@ public class ConversationServiceImpl implements ConversationService {
         boolean isEmpty() {
             return detailKeys.isEmpty()
                     && conversationIdsUsers.isEmpty()
-                    && conversationIdsHashUsers.isEmpty()
                     && pinnedUsers.isEmpty()
                     && notNotifyUsers.isEmpty()
                     && notReceiveConversationIds.isEmpty();
