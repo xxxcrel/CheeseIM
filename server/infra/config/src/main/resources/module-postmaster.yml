@@ -1,9 +1,9 @@
 spring:
   application:
     name: cheese-im-postmaster
+  mongodb:
+    uri: ${POSTMASTER_MONGODB_URI:${MONGODB_URI:mongodb://localhost:27017/cheese_im}}
   data:
-    mongodb:
-      uri: ${POSTMASTER_MONGODB_URI:${MONGODB_URI:mongodb://localhost:27017/cheese_im}}
     redis:
       database: 0
 

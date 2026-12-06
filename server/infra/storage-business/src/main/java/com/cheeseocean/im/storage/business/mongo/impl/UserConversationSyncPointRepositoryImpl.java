@@ -48,7 +48,9 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
                 continue;
             }
             String id = docId(update.userId(), update.conversationId());
-            Query query = Query.query(Criteria.where("_id").is(id));
+            Query query = Query.query(Criteria.where("_id").is(id)
+                    .and("userId").is(update.userId())
+                    .and("conversationId").is(update.conversationId()));
             Update mongoUpdate = new Update()
                     .setOnInsert("_id", id)
                     .setOnInsert("userId", update.userId())
@@ -89,7 +91,9 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
                 continue;
             }
             String id = docId(update.userId(), update.conversationId());
-            Query query = Query.query(Criteria.where("_id").is(id));
+            Query query = Query.query(Criteria.where("_id").is(id)
+                    .and("userId").is(update.userId())
+                    .and("conversationId").is(update.conversationId()));
             Update mongoUpdate = new Update()
                     .setOnInsert("_id", id)
                     .setOnInsert("userId", update.userId())
@@ -199,7 +203,9 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
             long companionValueB) {
         String id = docId(userId, conversationId);
         // 任何单一水位写入都顺手补齐其余默认字段，保证文档结构稳定。
-        Query query = Query.query(Criteria.where("_id").is(id));
+        Query query = Query.query(Criteria.where("_id").is(id)
+                .and("userId").is(userId)
+                .and("conversationId").is(conversationId));
         Update update = new Update()
                 .setOnInsert("_id", id)
                 .setOnInsert("userId", userId)

@@ -15,7 +15,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  * <p>独立于完整 {@code StateStoreAutoConfigurer}，使仅需 Redis 幂等能力的入口（如 {@code api-server}）
  * 可在关闭其余状态存储装配的前提下通过 port 透明获取 {@link IdempotencyStore}。</p>
  */
-@AutoConfiguration
+@AutoConfiguration(afterName = "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration")
 @ConditionalOnProperty(prefix = "cheeseim.idempotency", name = "auto-config-enabled",
         havingValue = "true", matchIfMissing = true)
 public class IdempotencyStoreAutoConfiguration {

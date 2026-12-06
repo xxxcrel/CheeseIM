@@ -465,6 +465,9 @@ subprojects {
         testCompileOnly "org.projectlombok:lombok"
         testAnnotationProcessor "org.projectlombok:lombok"
 
+        // 确保独立服务 bootJar 始终包含 Logback SLF4J provider，配合 config/logback-spring.xml 输出完整运维与启动日志
+        runtimeOnly 'ch.qos.logback:logback-classic'
+
         // Lombok - 版本由dependencyManagement管理
         compileOnly "org.projectlombok:lombok"
         annotationProcessor "org.projectlombok:lombok"

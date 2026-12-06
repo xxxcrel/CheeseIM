@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSe
 
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -18,7 +19,10 @@ import org.springframework.lang.Nullable;
  *
  * <p>会话 seq 缓存段统一由 Redis 承载，缺省未配置 Redis 时快速失败。
  */
-@AutoConfiguration
+@AutoConfiguration(afterName = {
+        "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration",
+        "com.cheeseocean.im.storage.business.mongo.config.CommonMongoPersistenceConfiguration"
+})
 @ConditionalOnProperty(prefix = "cheeseim.state", name = "auto-config-enabled",
         havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties(ConversationSeqAllocatorProperties.class)
@@ -40,6 +44,7 @@ public class ConversationSeqAllocatorConfigurer {
     }
 
     @Bean
+    @ConditionalOnBean(ConversationSequenceRepository.class)
     @ConditionalOnMissingBean
     public ConversationSeqAllocator conversationSeqAllocator(
             ConversationSeqCacheStore cacheStore,

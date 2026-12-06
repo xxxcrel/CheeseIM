@@ -2,6 +2,9 @@ package com.cheeseocean.im.common.api.business.domain;
 
 import lombok.Data;
 
+import java.io.Serial;
+import java.io.Serializable;
+
 /**
  * 黑名单领域对象。
  *
@@ -9,7 +12,10 @@ import lombok.Data;
  * @author xxxcrel
  */
 @Data
-public class Blacklist {
+public class Blacklist implements Serializable {
+
+    @Serial
+    private static final long serialVersionUID = 1L;
 
     /**
      * 文档唯一标识（"{ownerUserId}:{blockUserId}"）

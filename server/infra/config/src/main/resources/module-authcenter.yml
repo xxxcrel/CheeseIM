@@ -1,9 +1,8 @@
 spring:
   application:
     name: cheese-im-authcenter
-  data:
-    mongodb:
-      uri: ${AUTHCENTER_MONGODB_URI:${MONGODB_URI:mongodb://localhost:27017/cheese_im}}
+  mongodb:
+    uri: ${AUTHCENTER_MONGODB_URI:${MONGODB_URI:mongodb://localhost:27017/cheese_im}}
 
 server:
   port: -1

@@ -2,9 +2,15 @@ package com.cheeseocean.im.common.api.auth;
 
 import lombok.Data;
 
+import java.io.Serial;
+import java.io.Serializable;
+
 /** 认证领域命令。 */
 @Data
-public class AuthenticationCommand {
+public class AuthenticationCommand implements Serializable {
+
+    @Serial
+    private static final long serialVersionUID = 1L;
 
     private String userId;
     private String identityAssertion;

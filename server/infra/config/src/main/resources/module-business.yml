@@ -1,11 +1,9 @@
 spring:
   application:
     name: cheese-im-business
+  mongodb:
+    uri: ${BUSINESS_MONGODB_URI:${MONGODB_URI:mongodb://localhost:27017/cheese_im}}
   data:
-    mongodb:
-      host: ${mongodb.host:localhost}
-      port: ${mongodb.port:27017}
-      database: ${mongodb.database:cheese_im}
     redis:
       database: 0
 

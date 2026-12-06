@@ -56,9 +56,9 @@ spring:
   config:
     activate:
       on-profile: cluster
+  mongodb:
+    uri: ${MONGODB_URI}
   data:
-    mongodb:
-      uri: ${MONGODB_URI}
     redis:
       database: 0
       password: ${REDIS_PASSWORD:}
@@ -92,7 +92,8 @@ dubbo:
     address: consul://${CONSUL_SERVER_ADDR}
     group: ${CONSUL_GROUP:cheeseim}
   metadata-report:
-    address: consul://${CONSUL_SERVER_ADDR}
+    # 复用 Consul KV CAS 补齐 Dubbo 3 应用级服务发现的 interface->application 映射。
+    address: consul-mapping://${CONSUL_SERVER_ADDR}
     parameters:
       group: ${CONSUL_GROUP:cheeseim}
   protocol:

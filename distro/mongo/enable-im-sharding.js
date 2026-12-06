@@ -50,9 +50,17 @@
         }
     }
 
+    function assertCommandWorked(result, context) {
+        if (!result || result.ok !== 1) {
+            throw new Error(
+                "B05_COMMAND_FAILED: " + context + " result=" + EJSON.stringify(result)
+            );
+        }
+    }
+
     function ensureCollection(collectionName) {
         if (!appDb.getCollectionNames().includes(collectionName)) {
-            assert.commandWorked(appDb.createCollection(collectionName));
+            assertCommandWorked(appDb.createCollection(collectionName), "createCollection:" + collectionName);
         }
     }
 
@@ -66,7 +74,10 @@
             print("B05_ALREADY_SHARDED " + namespace(collectionName));
             return;
         }
-        assert.commandWorked(sh.shardCollection(namespace(collectionName), shardKey));
+        assertCommandWorked(
+            sh.shardCollection(namespace(collectionName), shardKey),
+            "shardCollection:" + namespace(collectionName)
+        );
         print("B05_SHARDED " + namespace(collectionName) + " " + EJSON.stringify(shardKey));
     }
 
@@ -100,7 +111,7 @@
         );
     }
 
-    assert.commandWorked(admin.runCommand({enableSharding: databaseName}));
+    assertCommandWorked(admin.runCommand({enableSharding: databaseName}), "enableSharding:" + databaseName);
 
     ensureIndex(
         "message_block",
@@ -168,7 +179,7 @@
     ensureIndex(
         "group_fanout_job",
         {expireAt: 1},
-        {name: "expireAt", expireAfterSeconds: 0}
+        {name: "ttl_fanout_job_expire_at", expireAfterSeconds: 0}
     );
 
     ensureIndex(

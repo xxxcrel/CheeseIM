@@ -2,6 +2,9 @@ package com.cheeseocean.im.common.api.dto.conversation;
 
 import lombok.Data;
 
+import java.io.Serial;
+import java.io.Serializable;
+
 /**
  * 会话配置更新请求。
  * 用于 {@link com.cheeseocean.im.common.api.conversation.ConversationService#setConversations}。
@@ -10,7 +13,10 @@ import lombok.Data;
  * conversationType（非零）/targetId（非空）仅作身份一致性校验，可选配置为 null 表示不修改。
  */
 @Data
-public class SetConversationRequest {
+public class SetConversationRequest implements Serializable {
+
+    @Serial
+    private static final long serialVersionUID = 1L;
 
     /**
      * 会话 ID，必填

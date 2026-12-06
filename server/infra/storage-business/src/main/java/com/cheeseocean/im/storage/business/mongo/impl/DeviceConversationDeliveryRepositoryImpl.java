@@ -22,7 +22,10 @@ public class DeviceConversationDeliveryRepositoryImpl implements DeviceConversat
     public void updateDeliveredSeq(String userId, String deviceId, String conversationId, long deliveredSeq) {
         String id = docId(userId, deviceId, conversationId);
         mongoTemplate.upsert(
-                Query.query(Criteria.where("_id").is(id)),
+                Query.query(Criteria.where("_id").is(id)
+                        .and("userId").is(userId)
+                        .and("deviceId").is(deviceId)
+                        .and("conversationId").is(conversationId)),
                 buildMaxUpdate(id, userId, deviceId, conversationId, deliveredSeq),
                 DeviceConversationDeliveryDoc.class);
     }
@@ -42,7 +45,10 @@ public class DeviceConversationDeliveryRepositoryImpl implements DeviceConversat
             }
             String id = docId(update.userId(), update.deviceId(), update.conversationId());
             bulk.upsert(
-                    Query.query(Criteria.where("_id").is(id)),
+                    Query.query(Criteria.where("_id").is(id)
+                            .and("userId").is(update.userId())
+                            .and("deviceId").is(update.deviceId())
+                            .and("conversationId").is(update.conversationId())),
                     buildMaxUpdate(id, update.userId(), update.deviceId(),
                             update.conversationId(), update.deliveredSeq()));
             accepted++;

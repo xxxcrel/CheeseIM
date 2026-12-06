@@ -2,12 +2,18 @@ package com.cheeseocean.im.common.api.dto.user;
 
 import lombok.Data;
 
+import java.io.Serial;
+import java.io.Serializable;
+
 /**
  * 用户注册请求。
  * 由管理员接口或服务内部批量调用。
  */
 @Data
-public class RegisterUserRequest {
+public class RegisterUserRequest implements Serializable {
+
+    @Serial
+    private static final long serialVersionUID = 1L;
 
     /** 用户 ID，不能为空且不能包含冒号 */
     private String userId;

@@ -44,7 +44,6 @@ dubbo:
     register-mode: instance
   protocol:
     name: dubbo
-    port: -1
   consumer:
     check: false
     timeout: 5000
