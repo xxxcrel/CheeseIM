@@ -7,7 +7,7 @@
 | 包 | 职责 |
 | --- | --- |
 | `service/friend/` | 好友关系 + 申请 + 实时通知 |
-| `service/conversation/` | 会话 CRUD + 增量同步（version-log）+ sync point |
+| `service/conversation/` | 会话门面（`ConversationServiceImpl`）+ 内部职责协作者（`ConversationViewCache` 视图查询与失效、`ConversationVersionSyncCoordinator` 版本同步、`ConversationSettingsMutationService` 创建与配置写路径、`ConversationControlEventPublisher` 已读/送达控制事件派发）+ `ConversationSyncServiceImpl`/`ReadStateServiceImpl`/`DeliveryStateServiceImpl` |
 | `service/group/` | 群成员查询 + 群发送权限聚合（群状态/成员/禁言/扩散类型） |
 | `service/user/` | 用户信息 + 全局 receiveOpt |
 | `service/permission/` | 发送权限聚合；会话访问权限唯一provider，按canonical归属和当前群成员事实判定 |

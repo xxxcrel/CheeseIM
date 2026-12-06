@@ -215,10 +215,12 @@ class ConversationSyncAndTransactionTest {
 
     @Test
     void conversationWritesShouldHaveNoTransactionalAnnotationAndSkipCacheEvictionOnTxAbort() {
-        for (Method method : ConversationServiceImpl.class.getDeclaredMethods()) {
-            for (Annotation annotation : method.getAnnotations()) {
-                assertFalse(annotation.annotationType().getName().endsWith(".Transactional"),
-                        "ConversationServiceImpl 不得使用 @Transactional 旁路统一事务开关: " + method.getName());
+        for (Class<?> type : List.of(ConversationServiceImpl.class, ConversationSettingsMutationService.class)) {
+            for (Method method : type.getDeclaredMethods()) {
+                for (Annotation annotation : method.getAnnotations()) {
+                    assertFalse(annotation.annotationType().getName().endsWith(".Transactional"),
+                            type.getSimpleName() + " 不得使用 @Transactional 旁路统一事务开关: " + method.getName());
+                }
             }
         }
 

@@ -4,26 +4,23 @@ import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.DeliveryStateService;
 import com.cheeseocean.im.common.api.dto.conversation.DeliverySeqUpdate;
-import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.CommandType;
-import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
+import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
+import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
+import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
+import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
-import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
-import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.util.List;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
 import java.util.Map;
 
 /** 设备送达高水位统一实现；只接受客户端显式 ACK，不接入 channel write 结果。 */
@@ -109,46 +106,32 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
 
     private void notifyPrivateSender(UserConversation conversation, DeliverySeqUpdate update, String opId) {
         if (conversation.getChatType() != ChatType.PRIVATE.getCode()
-                || blank(conversation.getTargetId()) || conversation.getTargetId().equals(update.getRecipientUserId())) return;
+                || blank(conversation.getTargetId())
+                || conversation.getTargetId().equals(update.getRecipientUserId())) {
+            return;
+        }
         long now = System.currentTimeMillis();
         Map<String, Object> body = Map.of(
-                "conversationId", update.getConversationId(), "recipientId", update.getRecipientUserId(),
-                "deviceId", update.getDeviceId(), "deliveredSeq", update.getDeliveredSeq(), "updatedAt", now);
+                "conversationId", update.getConversationId(),
+                "recipientId", update.getRecipientUserId(),
+                "deviceId", update.getDeviceId(),
+                "deliveredSeq", update.getDeliveredSeq(),
+                "updatedAt", now);
         // 使用稳定幂等 eventId：同一 (recipient, device, conv, deliveredSeq) 的重复/修复 ACK 命中既有文档不产生重复写入。
         String stableEventId = "delivery:" + update.getRecipientUserId() + ":" + update.getDeviceId()
                 + ":" + update.getConversationId() + ":" + update.getDeliveredSeq();
-        String deliveryId = stableEventId;
-        String persistedEventId = null;
-        if (controlEventRepository != null && objectMapper != null) {
-            try {
-                ConversationControlEvent event = new ConversationControlEvent();
-                event.setEventId(stableEventId);
-                event.setConversationId(update.getConversationId());
-                event.setType(ControlEventTypeEnum.DELIVERY_ADVANCED);
-                event.setTargetUserIds(List.of(conversation.getTargetId()));
-                event.setPayload(objectMapper.writeValueAsString(body));
-                event.setExpiresAt(now + controlEventTtlMillis);
-                List<ConversationControlEvent> saved = controlEventRepository.appendPartitioned(event);
-                if (saved != null && !saved.isEmpty()) {
-                    persistedEventId = saved.get(0).getEventId();
-                    deliveryId = persistedEventId;
-                }
-            } catch (Exception ignored) {
-                // 实时路径仍尝试，客户端重复 ACK 会再次补写 outbox。
-            }
-        }
-        if (notificationDispatcher != null) {
-            ControlNotificationReq request = new ControlNotificationReq();
-            request.setUserId(conversation.getTargetId());
-            request.setDeliveryId(deliveryId);
-            request.setEnvelope(ServerEnvelope.of(CommandType.CHAT_DELIVERY, deliveryId, body));
-            try {
-                boolean accepted = notificationDispatcher.dispatch(request);
-                if (accepted && persistedEventId != null && controlEventRepository != null) {
-                    controlEventRepository.markDeliveredDirectly(persistedEventId);
-                }
-            } catch (RuntimeException ignored) { }
-        }
+        ConversationControlEventPublisher.publish(
+                controlEventRepository,
+                objectMapper,
+                notificationDispatcher,
+                update.getConversationId(),
+                stableEventId,
+                ControlEventTypeEnum.DELIVERY_ADVANCED,
+                CommandType.CHAT_DELIVERY,
+                List.of(conversation.getTargetId()),
+                body,
+                now + controlEventTtlMillis,
+                false);
     }
 
     private DeliverySeqUpdate result(

@@ -1,30 +1,26 @@
 package com.cheeseocean.im.business.service.conversation;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
-import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
-import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.enums.ChatType;
-import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.api.enums.CommandType;
-import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
+import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
-import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
+import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
-import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
-import org.apache.dubbo.config.annotation.DubboService;
-import org.apache.dubbo.config.annotation.DubboReference;
-import org.springframework.stereotype.Service;
-import org.springframework.beans.factory.annotation.Autowired;
+import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.dubbo.config.annotation.DubboReference;
+import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -230,80 +226,24 @@ public class ReadStateServiceImpl implements ReadStateService {
             long readSeq,
             String readEventId,
             List<String> targetUserIds) {
+        long now = System.currentTimeMillis();
         Map<String, Object> body = Map.of(
                 "conversationId", conversationId,
                 "readerId", readerUserId,
                 "readSeq", readSeq,
-                "updatedAt", System.currentTimeMillis());
-        List<ConversationControlEvent> events = appendControlEvents(conversationId, readEventId, targetUserIds, body);
-        if (controlNotificationDispatcher == null) {
-            return;
-        }
-        if (events.isEmpty()) {
-            // 未装配 outbox 仓储的测试路径直接走在线快路径。
-            dispatchReadPartition(targetUserIds, readEventId, body);
-            return;
-        }
-        for (ConversationControlEvent event : events) {
-            if (event.getDeliveryState() == ControlEventDeliveryStateEnum.DELIVERED) {
-                continue;
-            }
-            boolean allAccepted = dispatchReadPartition(event.getTargetUserIds(), event.getEventId(), body);
-            if (allAccepted && controlEventRepository != null) {
-                try {
-                    controlEventRepository.markDeliveredDirectly(event.getEventId());
-                } catch (RuntimeException ignored) {
-                    // 标记失败保留 PENDING，由补偿调度器去重收口。
-                }
-            }
-        }
-    }
-
-    private boolean dispatchReadPartition(List<String> targetUserIds, String deliveryId, Map<String, Object> body) {
-        ServerEnvelope envelope = ServerEnvelope.of(CommandType.CHAT_READ, deliveryId, body);
-        boolean allAccepted = true;
-        boolean hasTarget = false;
-        for (String userId : targetUserIds) {
-            if (!isBlank(userId)) {
-                hasTarget = true;
-                ControlNotificationReq request = new ControlNotificationReq();
-                request.setUserId(userId);
-                request.setEnvelope(envelope);
-                request.setDeliveryId(deliveryId);
-                try {
-                    allAccepted &= controlNotificationDispatcher.dispatch(request);
-                } catch (RuntimeException ignored) {
-                    allAccepted = false;
-                }
-            }
-        }
-        return hasTarget && allAccepted;
-    }
-
-    private List<ConversationControlEvent> appendControlEvents(
-            String conversationId,
-            String readEventId,
-            List<String> targetUserIds,
-            Map<String, Object> body) {
-        if (controlEventRepository == null || objectMapper == null) {
-            return List.of();
-        }
-        String serializedBody;
-        try {
-            serializedBody = objectMapper.writeValueAsString(body);
-        } catch (Exception ex) {
-            throw new IllegalStateException("Failed to serialize read control event payload", ex);
-        }
-        ConversationControlEvent event = new ConversationControlEvent();
-        event.setEventId(readEventId);
-        event.setConversationId(conversationId);
-        event.setType(ControlEventTypeEnum.READ_ADVANCED);
-        event.setTargetUserIds(targetUserIds);
-        event.setPayload(serializedBody);
-        event.setExpiresAt(System.currentTimeMillis() + 180L * 24 * 60 * 60 * 1000);
-        // outbox 持久化失败必须上抛，禁止吞错返回假成功，由客户端重试按同一 readEventId 补齐。
-        List<ConversationControlEvent> events = controlEventRepository.appendPartitioned(event);
-        return events == null ? List.of() : events;
+                "updatedAt", now);
+        ConversationControlEventPublisher.publish(
+                controlEventRepository,
+                objectMapper,
+                controlNotificationDispatcher,
+                conversationId,
+                readEventId,
+                ControlEventTypeEnum.READ_ADVANCED,
+                CommandType.CHAT_READ,
+                targetUserIds,
+                body,
+                now + 180L * 24 * 60 * 60 * 1000,
+                true);
     }
 
     static String buildReadEventId(String readerUserId, String conversationId, long readSeq) {

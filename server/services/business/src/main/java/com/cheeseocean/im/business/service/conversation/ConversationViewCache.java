@@ -1,0 +1,341 @@
+package com.cheeseocean.im.business.service.conversation;
+
+import com.cheeseocean.im.business.service.permission.ConversationPermissionServiceImpl;
+import com.cheeseocean.im.common.api.business.domain.UserConversation;
+import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.ReceiveOption;
+import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
+import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
+import com.cheeseocean.im.common.core.cache.CacheRegion;
+import com.cheeseocean.im.common.core.cache.CacheStore;
+import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
+import com.cheeseocean.im.common.core.util.ConversationIdUtil;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 会话视图读取、实时权限过滤与缓存失效协作者。
+ *
+ * <p>集中管理 5 个会话相关 {@link CacheRegion}，保证所有视图读取都经过当前归属与群成员事实过滤，
+ * 并按 canonical ID 还原防御性副本；写后通过 {@link PostCommitCacheInvalidator} 隔离失效。</p>
+ */
+final class ConversationViewCache {
+
+    private static final Duration CACHE_TTL = Duration.ofHours(12);
+    private static final Duration NOT_RECEIVE_TTL = Duration.ofSeconds(30);
+
+    private final UserConversationRepository stateRepository;
+    private final ConversationDeliveryPreferenceRepository deliveryPreferenceRepository;
+    private final ConversationPermissionServiceImpl accessPermissionService;
+    private final PostCommitCacheInvalidator cacheInvalidator;
+
+    private final CacheRegion<UserConversation> conversationDetailCache;
+    private final CacheRegion<List<String>> conversationIdsCache;
+    private final CacheRegion<List<String>> pinnedConversationIdsCache;
+    private final CacheRegion<List<String>> notNotifyConversationIdsCache;
+    private final CacheRegion<List<String>> conversationNotReceiveUserIdsCache;
+
+    ConversationViewCache(
+            UserConversationRepository stateRepository,
+            ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
+            CacheStore cacheStore,
+            ConversationPermissionServiceImpl accessPermissionService,
+            PostCommitCacheInvalidator cacheInvalidator) {
+        this.stateRepository = stateRepository;
+        this.deliveryPreferenceRepository = deliveryPreferenceRepository;
+        this.accessPermissionService = accessPermissionService;
+        this.cacheInvalidator = Objects.requireNonNull(cacheInvalidator, "cacheInvalidator");
+        this.conversationDetailCache = cacheStore.region("im:conv:detail:", UserConversation.class, CACHE_TTL);
+        this.conversationIdsCache = cacheStore.listRegion("im:conv:ids:", String.class, CACHE_TTL);
+        this.pinnedConversationIdsCache = cacheStore.listRegion("im:conv:pinned:", String.class, CACHE_TTL);
+        this.notNotifyConversationIdsCache = cacheStore.listRegion("im:conv:not_notify:", String.class, CACHE_TTL);
+        this.conversationNotReceiveUserIdsCache = cacheStore.listRegion(
+                "im:conv:not_receive:v2:",
+                String.class,
+                NOT_RECEIVE_TTL);
+    }
+
+    UserConversation getConversation(String ownerUserId, String conversationId) {
+        if (!accessPermissionService.canAccess(ownerUserId, conversationId)) {
+            return null;
+        }
+        return authorizedCopy(ownerUserId, conversationId, conversationDetailCache.getOrLoad(
+                detailKey(ownerUserId, conversationId),
+                () -> stateRepository.findOne(ownerUserId, conversationId)));
+    }
+
+    List<UserConversation> getConversations(String ownerUserId, List<String> conversationIds) {
+        if (isBlank(ownerUserId) || conversationIds == null || conversationIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<String> dedupedConversationIds = visibleIds(ownerUserId, dedupeConversationIds(conversationIds));
+        return loadAuthorizedConversations(ownerUserId, dedupedConversationIds);
+    }
+
+    List<UserConversation> getAllConversations(String ownerUserId) {
+        if (isBlank(ownerUserId)) {
+            return new ArrayList<>();
+        }
+        List<String> conversationIds = getConversationIds(ownerUserId);
+        if (conversationIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<UserConversation> conversations = loadAuthorizedConversations(ownerUserId, conversationIds);
+        if (conversations.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return conversations.stream()
+                .sorted(Comparator.comparingLong(UserConversation::getUpdatedAt).reversed())
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    List<String> getConversationIds(String ownerUserId) {
+        if (isBlank(ownerUserId)) {
+            return new ArrayList<>();
+        }
+        List<String> cached = conversationIdsCache.get(ownerUserId);
+        if (cached != null) {
+            return visibleIds(ownerUserId, cached);
+        }
+        List<String> loaded = stateRepository.findConversationIds(ownerUserId);
+        if (loaded == null) {
+            loaded = new ArrayList<>();
+        }
+        conversationIdsCache.put(ownerUserId, loaded);
+        return visibleIds(ownerUserId, loaded);
+    }
+
+    long getConversationIdsHash(String ownerUserId) {
+        if (isBlank(ownerUserId)) {
+            return 0L;
+        }
+        List<String> ids = new ArrayList<>(getConversationIds(ownerUserId));
+        ids.sort(String::compareTo);
+        return (long) ids.hashCode() & 0xFFFFFFFFL;
+    }
+
+    List<String> getNotNotifyConversationIds(String ownerUserId) {
+        if (isBlank(ownerUserId)) {
+            return new ArrayList<>();
+        }
+        List<String> cached = notNotifyConversationIdsCache.get(ownerUserId);
+        if (cached != null) {
+            return visibleIds(ownerUserId, cached);
+        }
+        List<String> loaded = stateRepository.findNotNotifyConversationIds(ownerUserId);
+        if (loaded == null) {
+            loaded = new ArrayList<>();
+        }
+        notNotifyConversationIdsCache.put(ownerUserId, loaded);
+        return visibleIds(ownerUserId, loaded);
+    }
+
+    List<String> getPinnedConversationIds(String ownerUserId) {
+        if (isBlank(ownerUserId)) {
+            return new ArrayList<>();
+        }
+        List<String> cached = pinnedConversationIdsCache.get(ownerUserId);
+        if (cached != null) {
+            return visibleIds(ownerUserId, cached);
+        }
+        List<String> loaded = stateRepository.findPinnedConversationIds(ownerUserId);
+        if (loaded == null) {
+            loaded = new ArrayList<>();
+        }
+        pinnedConversationIdsCache.put(ownerUserId, loaded);
+        return visibleIds(ownerUserId, loaded);
+    }
+
+    int getReceiveOption(String ownerUserId, String conversationId) {
+        UserConversation conversation = getConversation(ownerUserId, conversationId);
+        return conversation == null ? ReceiveOption.RECEIVE.getCode() : conversation.getReceiveOpt();
+    }
+
+    List<String> getOfflinePushUserIds(String conversationId, List<String> candidateUserIds) {
+        if (isBlank(conversationId) || candidateUserIds == null || candidateUserIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<String> notReceiveUserIds = conversationNotReceiveUserIdsCache.getOrLoad(
+                conversationId,
+                () -> deliveryPreferenceRepository.findBlockedOwnerUserIds(conversationId));
+        if (notReceiveUserIds == null) {
+            notReceiveUserIds = new ArrayList<>();
+        } else {
+            notReceiveUserIds = new ArrayList<>(notReceiveUserIds);
+        }
+        Set<String> notReceiveSet = new HashSet<>(notReceiveUserIds);
+        return candidateUserIds.stream()
+                .filter(userId -> !notReceiveSet.contains(userId))
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    /** 每次读取都按当前成员事实批量过滤，兼容库中和缓存中残留的旧伪视图同时避免 N+1 查询。 */
+    List<String> visibleIds(String ownerUserId, List<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Set<String> allowed = accessPermissionService.filterAccessible(ownerUserId, conversationIds);
+        return conversationIds.stream()
+                .filter(allowed::contains)
+                .distinct()
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    /** 读取按已授权的 canonical ID 还原防御副本，避免旧视图矛盾 type/target 导致回执误发第三方。 */
+    UserConversation authorizedCopy(String ownerUserId, String conversationId, UserConversation source) {
+        UserConversation result = copy(source);
+        if (result == null) {
+            return null;
+        }
+        result.setOwnerUserId(ownerUserId);
+        result.setConversationId(conversationId);
+        if (conversationId.startsWith("s:")) {
+            result.setChatType(ChatType.PRIVATE.getCode());
+            result.setTargetId(ConversationIdUtil.peerUser(conversationId, ownerUserId));
+        } else if (conversationId.startsWith("n:")) {
+            result.setChatType(ChatType.NOTIFICATION.getCode());
+        } else {
+            result.setChatType(ChatType.GROUP.getCode());
+            result.setTargetId(conversationId.substring(conversationId.startsWith("ng:") ? 3 : 2));
+        }
+        return result;
+    }
+
+    void evictAfterCommit(EvictPlan plan) {
+        if (plan == null || plan.isEmpty()) {
+            return;
+        }
+        cacheInvalidator.batch()
+                .evictAll(conversationDetailCache, plan.detailKeys)
+                .evictAll(conversationIdsCache, plan.conversationIdsUsers)
+                .evictAll(pinnedConversationIdsCache, plan.pinnedUsers)
+                .evictAll(notNotifyConversationIdsCache, plan.notNotifyUsers)
+                .evictAll(conversationNotReceiveUserIdsCache, plan.notReceiveConversationIds)
+                .execute();
+    }
+
+    private List<UserConversation> loadAuthorizedConversations(String ownerUserId, List<String> authorizedIds) {
+        if (authorizedIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Map<String, String> keyToConversationId = new LinkedHashMap<>();
+        for (String conversationId : authorizedIds) {
+            keyToConversationId.put(detailKey(ownerUserId, conversationId), conversationId);
+        }
+        Map<String, UserConversation> cached = conversationDetailCache.getAll(keyToConversationId.keySet());
+        Map<String, UserConversation> resolved = new HashMap<>();
+        if (cached != null) {
+            resolved.putAll(cached);
+        }
+
+        List<String> misses = keyToConversationId.keySet().stream()
+                .filter(key -> !resolved.containsKey(key))
+                .map(keyToConversationId::get)
+                .collect(Collectors.toCollection(ArrayList::new));
+        if (!misses.isEmpty()) {
+            List<UserConversation> loaded = stateRepository.findByIds(ownerUserId, misses);
+            Map<String, UserConversation> loadedMap = loaded.stream()
+                    .collect(Collectors.toMap(
+                            conversation -> detailKey(ownerUserId, conversation.getConversationId()),
+                            conversation -> conversation,
+                            (left, right) -> left,
+                            LinkedHashMap::new));
+            if (!loadedMap.isEmpty()) {
+                conversationDetailCache.putAll(loadedMap);
+                resolved.putAll(loadedMap);
+            }
+        }
+
+        return authorizedIds.stream()
+                .map(conversationId -> resolved.get(detailKey(ownerUserId, conversationId)))
+                .filter(Objects::nonNull)
+                .map(conversation -> authorizedCopy(ownerUserId, conversation.getConversationId(), conversation))
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    private String detailKey(String ownerUserId, String conversationId) {
+        return ownerUserId + ":" + conversationId;
+    }
+
+    private List<String> dedupeConversationIds(List<String> conversationIds) {
+        return conversationIds.stream()
+                .filter(conversationId -> conversationId != null && !conversationId.isBlank())
+                .collect(Collectors.collectingAndThen(
+                        Collectors.toCollection(LinkedHashSet::new),
+                        ArrayList::new));
+    }
+
+    private boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private UserConversation copy(UserConversation state) {
+        if (state == null) {
+            return null;
+        }
+        UserConversation copy = new UserConversation();
+        copy.setOwnerUserId(state.getOwnerUserId());
+        copy.setConversationId(state.getConversationId());
+        copy.setChatType(state.getChatType());
+        copy.setTargetId(state.getTargetId());
+        copy.setReceiveOpt(state.getReceiveOpt());
+        copy.setUnreadCount(state.getUnreadCount());
+        copy.setPinned(state.isPinned());
+        copy.setAttachedInfo(state.getAttachedInfo());
+        copy.setGroupAtType(state.getGroupAtType());
+        copy.setAutoCleanup(state.isAutoCleanup());
+        copy.setCleanupCycle(state.getCleanupCycle());
+        copy.setLatestCleanupTime(state.getLatestCleanupTime());
+        copy.setCreatedAt(state.getCreatedAt());
+        copy.setUpdatedAt(state.getUpdatedAt());
+        return copy;
+    }
+
+    /** 一次写操作涉及的缓存失效集合。 */
+    static final class EvictPlan {
+        private final Set<String> detailKeys = new LinkedHashSet<>();
+        private final Set<String> conversationIdsUsers = new LinkedHashSet<>();
+        private final Set<String> pinnedUsers = new LinkedHashSet<>();
+        private final Set<String> notNotifyUsers = new LinkedHashSet<>();
+        private final Set<String> notReceiveConversationIds = new LinkedHashSet<>();
+
+        void addDetail(String ownerUserId, String conversationId) {
+            detailKeys.add(ownerUserId + ":" + conversationId);
+        }
+
+        void addConversationIdsUser(String userId) {
+            conversationIdsUsers.add(userId);
+        }
+
+        void addPinnedUser(String userId) {
+            pinnedUsers.add(userId);
+        }
+
+        void addNotNotifyUser(String userId) {
+            notNotifyUsers.add(userId);
+        }
+
+        void addNotReceiveConversation(String conversationId) {
+            notReceiveConversationIds.add(conversationId);
+        }
+
+        boolean isEmpty() {
+            return detailKeys.isEmpty()
+                    && conversationIdsUsers.isEmpty()
+                    && pinnedUsers.isEmpty()
+                    && notNotifyUsers.isEmpty()
+                    && notReceiveConversationIds.isEmpty();
+        }
+    }
+}
