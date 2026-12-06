@@ -20,6 +20,7 @@ public class SessionPrincipal implements Serializable {
     private Long passwordVersion;
     private SessionStatus status;
     private Long loginAt;
+    private Long expiresAt;
     private Long lastActiveAt;
     /** 当前会话绑定的 refresh token family，用于整族轮换与撤销。 */
     private String refreshTokenFamilyId;

@@ -1,12 +1,12 @@
 # CheeseIM Helm 基线
 
-该 Chart 部署七个独立服务，不部署 Mongo、Redis、Kafka、Consul，也不创建 Secret。
+该 Chart 部署六个独立服务，不部署 Mongo、Redis、Kafka、Consul，也不创建 Secret。
 中间件必须由生产级托管服务或独立集群提供。
 
 ## 发布前
 
 1. 为每个服务创建独立 Secret，名称与 `values.yaml` 的 `secretName` 一致；
-2. Secret 只放该服务所需凭据，禁止把 authcenter JWT/identity assertion secret 注入其它 Pod；
+2. Secret 只放该服务所需凭据，`CHEESEIM_TOKEN_SECRET` 仅注入 `api-server` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `api-server`；
 3. 覆盖 Consul、Kafka、Redis 拓扑；
 4. 使用不可变 image digest；`dev` tag 只用于渲染示例；
 5. 按压测结果调整 replicas/resources，默认值不是百万 DAU 容量证明。
@@ -17,10 +17,9 @@
 
 | 服务 | 必需/按功能启用的键 |
 | --- | --- |
-| api-server | `REDIS_PASSWORD` |
-| authcenter | `MONGODB_URI`、`REDIS_PASSWORD`、`CHEESEIM_AUTH_JWT_SECRET`、登录 assertion secret |
+| api-server | `REDIS_PASSWORD`、`CHEESEIM_TOKEN_SECRET`、`CHEESEIM_SERVER_API_SECRET`（轮换期可选 `*_PREVIOUS_SECRET`） |
 | business | `MONGODB_URI`、`REDIS_PASSWORD` |
-| postoffice | `REDIS_PASSWORD` |
+| postoffice | `REDIS_PASSWORD`、`CHEESEIM_TOKEN_SECRET`（轮换期可选 `CHEESEIM_TOKEN_PREVIOUS_SECRET`） |
 | postbox | `MONGODB_URI`、`REDIS_PASSWORD` |
 | postmaster | `MONGODB_URI`、`REDIS_PASSWORD` |
 | postman | `MONGODB_URI`、`REDIS_PASSWORD`、启用厂商所需 push secret |
@@ -67,7 +66,7 @@ monitoring:
 ```
 
 默认关闭，避免未安装 `ServiceMonitor/PrometheusRule` CRD 的集群安装失败。ServiceMonitor 只选择带
-`cheeseim.io/metrics=true` 的七个普通 Service，不会误抓 postoffice headless Service；
+`cheeseim.io/metrics=true` 的六个普通 Service，不会误抓 postoffice headless Service；
 规则按 release namespace 限定查询，并校验 critical 必须大于 warning。Prometheus 所在 namespace
 还必须匹配 `networkPolicy.monitoringNamespaceSelector`。
 

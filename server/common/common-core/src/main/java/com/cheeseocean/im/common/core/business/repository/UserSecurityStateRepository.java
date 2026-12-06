@@ -14,4 +14,6 @@ public interface UserSecurityStateRepository {
     UserSecurityState bumpTokenVersion(String userId);
 
     UserSecurityState setBanned(String userId, boolean banned);
+
+    UserSecurityState advanceRevokedBefore(String userId, long revokedBeforeMs);
 }

@@ -126,7 +126,6 @@ tasks.named('check') {
 def businessStorageBoundarySources = files(
         fileTree('common/common-core/src') { include '**/*.java' },
         fileTree('infra/storage-business/src/main/java') { include '**/*.java' },
-        fileTree('services/authcenter/src/main/java') { include '**/*.java' },
         fileTree('services/business/src/main/java') { include '**/*.java' },
         fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postman/src/main/java') { include '**/*.java' }
@@ -145,15 +144,13 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
                     && text =~ /(?m)^\s*import\s+org\.springframework\.data\.mongodb\./) {
                 violations << "common-core depends on Mongo implementation: ${source}"
             }
-            if ((path.contains('/authcenter/src/main/java/')
-                    || path.contains('/business/src/main/java/')
+            if ((path.contains('/business/src/main/java/')
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/'))
                     && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.storage\.business|com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl))\./) {
                 violations << "feature imports business persistence type: ${source}"
             }
-            if ((path.contains('/authcenter/src/main/java/')
-                    || path.contains('/business/src/main/java/')
+            if ((path.contains('/business/src/main/java/')
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/'))
                     && (text =~ /(?m)^\s*import\s+org\.springframework\.transaction\./
@@ -161,7 +158,7 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
                 violations << "feature bypasses PersistenceTransactionExecutor with Spring transaction API: ${source}"
             }
             if (path.contains('/storage-business/src/main/java/')
-                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(authcenter|business\.service|postmaster|postman)\./) {
+                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(business\.service|postmaster|postman)\./) {
                 violations << "storage-business depends back on feature: ${source}"
             }
         }
@@ -179,7 +176,6 @@ def stateBoundarySources = files(
         fileTree('common/common-core/src') { include '**/*.java' },
         fileTree('infra/infra-state/src/main/java') { include '**/*.java' },
         fileTree('services/api-server/src/main/java') { include '**/*.java' },
-        fileTree('services/authcenter/src/main/java') { include '**/*.java' },
         fileTree('services/business/src/main/java') { include '**/*.java' },
         fileTree('services/postbox/src/main/java') { include '**/*.java' },
         fileTree('services/postmaster/src/main/java') { include '**/*.java' },
@@ -202,7 +198,6 @@ tasks.register('verifyStateArchitectureBoundary') {
                 violations << "common-core depends on state implementation: ${source}"
             }
             def featureSource = path.contains('/api-server/src/main/java/')
-                    || path.contains('/authcenter/src/main/java/')
                     || path.contains('/business/src/main/java/')
                     || path.contains('/postbox/src/main/java/')
                     || path.contains('/postmaster/src/main/java/')
@@ -213,7 +208,7 @@ tasks.register('verifyStateArchitectureBoundary') {
                 violations << "feature imports state adapter: ${source}"
             }
             if (path.contains('/infra-state/src/main/java/')
-                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(apiserver|authcenter|business\.service|postbox|postmaster|postman|postoffice)\./) {
+                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(apiserver|business\.service|postbox|postmaster|postman|postoffice)\./) {
                 violations << "infra-state depends back on feature: ${source}"
             }
         }
@@ -276,7 +271,7 @@ tasks.register('verifyCodeConventions') {
 def moduleDependencyGraphViolations = []
 gradle.projectsEvaluated {
     def adapterProjects = ['infra-queue', 'infra-state', 'storage-history', 'storage-business'] as Set
-    def serviceProjects = ['api-server', 'authcenter', 'business', 'postoffice', 'postbox', 'postmaster', 'postman'] as Set
+    def serviceProjects = ['api-server', 'business', 'postoffice', 'postbox', 'postmaster', 'postman'] as Set
     def runtimeProjects = ['bootstrap-all', 'ops-cli'] as Set
 
     def collectProjectDeps = { Project p, String configName ->
@@ -352,7 +347,6 @@ tasks.register('verifyPackageOwnershipBoundary') {
                 'runtime/bootstrap-all' : 'com.cheeseocean.im.bootstrap.all',
                 'runtime/ops-cli'       : 'com.cheeseocean.im.ops',
                 'services/api-server'   : 'com.cheeseocean.im.apiserver',
-                'services/authcenter'   : 'com.cheeseocean.im.authcenter',
                 'services/business'     : 'com.cheeseocean.im.business',
                 'services/postbox'      : 'com.cheeseocean.im.postbox',
                 'services/postman'      : 'com.cheeseocean.im.postman',

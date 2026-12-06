@@ -1,0 +1,117 @@
+package com.cheeseocean.im.apiserver.auth;
+
+import com.cheeseocean.im.apiserver.exception.ApiAuthenticationException;
+import com.cheeseocean.im.apiserver.exception.ApiAuthorizationException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import org.springframework.web.servlet.HandlerInterceptor;
+
+import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+
+/**
+ * {@code /api/server/**} 业务后端 S2S 鉴权拦截器。
+ */
+@Component
+public class ServerApiAuthInterceptor implements HandlerInterceptor {
+
+    public static final String HEADER_SERVER_SECRET = "X-IM-Server-Secret";
+
+    private final ServerApiProperties properties;
+
+    public ServerApiAuthInterceptor(ServerApiProperties properties) {
+        this.properties = properties;
+    }
+
+    @Override
+    public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        String configuredSecret = properties == null ? null : properties.getSecret();
+        if (!StringUtils.hasText(configuredSecret)) {
+            throw new ApiAuthorizationException("server api disabled: secret not configured");
+        }
+        String allowedIps = properties.getAllowedIps();
+        if (StringUtils.hasText(allowedIps) && !isIpAllowed(request.getRemoteAddr(), allowedIps)) {
+            throw new ApiAuthorizationException("client ip not allowed for server api");
+        }
+        String provided = request.getHeader(HEADER_SERVER_SECRET);
+        if (!StringUtils.hasText(provided)) {
+            throw new ApiAuthenticationException("server secret missing");
+        }
+        if (!matchesAnySecret(provided.trim(), configuredSecret.trim(), properties.getPreviousSecret())) {
+            throw new ApiAuthenticationException("server secret invalid");
+        }
+        return true;
+    }
+
+    private static boolean matchesAnySecret(String provided, String primary, String previous) {
+        if (constantTimeEquals(provided, primary)) {
+            return true;
+        }
+        return StringUtils.hasText(previous) && constantTimeEquals(provided, previous.trim());
+    }
+
+    private static boolean constantTimeEquals(String left, String right) {
+        return MessageDigest.isEqual(
+                left.getBytes(StandardCharsets.UTF_8),
+                right.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static boolean isIpAllowed(String remoteAddr, String allowedCsv) {
+        if (!StringUtils.hasText(remoteAddr)) {
+            return false;
+        }
+        InetAddress client;
+        try {
+            client = InetAddress.getByName(remoteAddr.trim());
+        } catch (Exception ignored) {
+            return false;
+        }
+        for (String entry : allowedCsv.split(",")) {
+            String trimmed = entry.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (matchesIpOrCidr(client, trimmed)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesIpOrCidr(InetAddress client, String pattern) {
+        try {
+            int slash = pattern.indexOf('/');
+            if (slash < 0) {
+                return client.equals(InetAddress.getByName(pattern));
+            }
+            InetAddress network = InetAddress.getByName(pattern.substring(0, slash).trim());
+            int prefixBits = Integer.parseInt(pattern.substring(slash + 1).trim());
+            byte[] clientBytes = client.getAddress();
+            byte[] networkBytes = network.getAddress();
+            if (clientBytes.length != networkBytes.length) {
+                return false;
+            }
+            int maxBits = clientBytes.length * 8;
+            if (prefixBits < 0 || prefixBits > maxBits) {
+                return false;
+            }
+            int fullBytes = prefixBits / 8;
+            int remBits = prefixBits % 8;
+            for (int i = 0; i < fullBytes; i++) {
+                if (clientBytes[i] != networkBytes[i]) {
+                    return false;
+                }
+            }
+            if (remBits > 0) {
+                int mask = (0xFF << (8 - remBits)) & 0xFF;
+                return (clientBytes[fullBytes] & mask) == (networkBytes[fullBytes] & mask);
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+}

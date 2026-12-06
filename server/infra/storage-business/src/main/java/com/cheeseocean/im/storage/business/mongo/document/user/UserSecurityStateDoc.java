@@ -19,5 +19,6 @@ public class UserSecurityStateDoc {
     private long tokenVersion;
     @Indexed
     private boolean banned;
+    private long revokedBeforeMs;
     private long updatedAt;
 }

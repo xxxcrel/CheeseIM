@@ -10,8 +10,8 @@ const RAMP_DOWN = __ENV.RAMP_DOWN || '10s';
 const MESSAGE_RATE = Number(__ENV.MESSAGE_RATE || 10);
 const HEARTBEAT_MS = Number(__ENV.HEARTBEAT_MS || 15000);
 const DRAIN_MS = Number(__ENV.DRAIN_MS || 3000);
-const TICKETS_FILE = __ENV.TICKETS_FILE || './tickets.json';
-const tickets = JSON.parse(open(TICKETS_FILE));
+const TOKENS_FILE = __ENV.TOKENS_FILE || __ENV.TICKETS_FILE || './tickets.json';
+const tokens = JSON.parse(open(TOKENS_FILE));
 
 function parseDurationMs(text) {
   const match = String(text || '').trim().match(/^(\d+)(ms|s|m|h)?$/);
@@ -65,11 +65,12 @@ export default function () {
     sleep(1);
     return;
   }
-  const identity = tickets[exec.vu.idInTest - 1];
+  const identity = tokens[exec.vu.idInTest - 1];
   if (!identity) {
     connectionFailures.add(true);
-    throw new Error(`tickets.json 缺少 VU ${exec.vu.idInTest} 的一次性 ticket`);
+    throw new Error(`tokens/tickets 文件缺少 VU ${exec.vu.idInTest} 的身份配置`);
   }
+  const authToken = identity.token || identity.ticket;
   const pending = new Map();
   const received = new Set();
   let authenticated = false;
@@ -82,7 +83,7 @@ export default function () {
 
   const response = ws.connect(url, {}, (socket) => {
     socket.on('open', () => socket.sendBinary(clientEnvelope(10, requestId('auth'), 10,
-      stringField(1, identity.ticket))));
+      stringField(1, authToken))));
 
     socket.on('message', () => {
       protocolErrors.add(1);

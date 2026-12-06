@@ -16,5 +16,7 @@ public class UserSecurityState implements Serializable {
     private String userId;
     private long tokenVersion = 1L;
     private boolean banned;
+    /** 早于该毫秒时间戳签发的 IM Token 一律视为已撤销。 */
+    private long revokedBeforeMs;
     private long updatedAt;
 }

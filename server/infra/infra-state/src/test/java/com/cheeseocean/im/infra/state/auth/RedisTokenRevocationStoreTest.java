@@ -1,0 +1,72 @@
+package com.cheeseocean.im.infra.state.auth;
+
+import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.common.core.store.auth.TokenRevocationStore;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.HashOperations;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 验证 Redis 单槽 IM Token 撤销状态读取与 Lua 原子更新契约。
+ */
+class RedisTokenRevocationStoreTest {
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void checkShouldParseBannedWatermarksAndActiveJtiFromSingleHash() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+        when(redisTemplate.opsForHash()).thenReturn(hashOps);
+
+        String key = RedisKeys.tokenRevocation("u100");
+        long futureExpire = System.currentTimeMillis() + 60_000L;
+        when(hashOps.entries(key)).thenReturn(Map.of(
+                "banned", "1",
+                "all_before", "1700000000000",
+                "dev:ios-1", "1700000005000",
+                "jti:jti-active", String.valueOf(futureExpire),
+                "jti:jti-expired", "1000"
+        ));
+
+        RedisTokenRevocationStore store = new RedisTokenRevocationStore(redisTemplate, 86_400L);
+        TokenRevocationStore.RevocationStatus active = store.check("u100", "ios-1", "jti-active");
+        assertTrue(active.banned());
+        assertEquals(1700000000000L, active.revokedBeforeMs());
+        assertEquals(1700000005000L, active.deviceRevokedBeforeMs());
+        assertTrue(active.jtiRevoked());
+
+        TokenRevocationStore.RevocationStatus expired = store.check("u100", "android-2", "jti-expired");
+        assertEquals(0L, expired.deviceRevokedBeforeMs());
+        assertFalse(expired.jtiRevoked());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void mutationsShouldExecuteSingleKeyLuaScripts() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        RedisTokenRevocationStore store = new RedisTokenRevocationStore(redisTemplate, 86_400L);
+        String key = RedisKeys.tokenRevocation("u100");
+
+        store.setBanned("u100", true, 12345L);
+        verify(redisTemplate).execute(any(RedisScript.class), eq(List.of(key)), eq("1"), eq("12345"), eq("86400"));
+
+        store.revokeAllBefore("u100", 23456L);
+        verify(redisTemplate).execute(any(RedisScript.class), eq(List.of(key)), eq("all_before"), eq("23456"), eq("86400"));
+
+        store.revokeDeviceBefore("u100", "dev-1", 34567L);
+        verify(redisTemplate).execute(any(RedisScript.class), eq(List.of(key)), eq("dev:dev-1"), eq("34567"), eq("86400"));
+    }
+}

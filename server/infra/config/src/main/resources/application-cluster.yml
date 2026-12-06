@@ -57,10 +57,16 @@ cheeseim:
       enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}
       auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
       request-timeout-ms: ${CHEESEIM_DIRECT_PUSH_TIMEOUT_MS:150}
-  api-server:
-    local-auth:
-      enabled: ${CHEESEIM_API_LOCAL_AUTH_ENABLED:false}
-      jwt-secret: ${CHEESEIM_AUTH_JWT_SECRET:}
+  auth:
+    token:
+      secret: ${CHEESEIM_TOKEN_SECRET:}
+      previous-secret: ${CHEESEIM_TOKEN_PREVIOUS_SECRET:}
+      issuer: ${CHEESEIM_TOKEN_ISSUER:cheeseim}
+      ttl-seconds: ${CHEESEIM_TOKEN_TTL_SECONDS:604800}
+  server-api:
+    secret: ${CHEESEIM_SERVER_API_SECRET:}
+    previous-secret: ${CHEESEIM_SERVER_API_PREVIOUS_SECRET:}
+    allowed-ips: ${CHEESEIM_SERVER_API_ALLOWED_IPS:}
   api:
     rate-limit:
       authenticated-ip-requests-per-window: ${CHEESEIM_API_RATE_LIMIT_AUTH_IP_REQUESTS_PER_WINDOW:1200}

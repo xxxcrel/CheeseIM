@@ -28,6 +28,8 @@ public enum ErrorCode implements IEnum {
     MESSAGE_IN_PROGRESS(1008, "消息正在处理"),
     /** 登录身份凭据缺失、无效或已被重放。 */
     AUTHENTICATION_FAILED(1009, "身份认证失败"),
+    /** 用户已被封禁。 */
+    USER_BANNED(1010, "用户已被封禁"),
     /** 群不存在。 */
     GROUP_NOT_FOUND(1101, "群不存在"),
     /** 群已解散或封禁。 */

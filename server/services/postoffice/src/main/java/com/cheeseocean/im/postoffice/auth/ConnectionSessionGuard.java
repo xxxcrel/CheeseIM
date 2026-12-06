@@ -1,28 +1,48 @@
 package com.cheeseocean.im.postoffice.auth;
 
-import com.cheeseocean.im.common.api.session.SessionQueryService;
+import com.cheeseocean.im.common.api.enums.PlatformType;
+import com.cheeseocean.im.common.api.exception.BusinessException;
+import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
+import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
+import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
-import org.apache.dubbo.config.annotation.DubboReference;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+/**
+ * 网关连接认证与周期性撤销态守卫。
+ *
+ * <p>基于本地租约间隔（默认 60s）周期性复核连接绑定 IM Token 的过期时间与 Redis 撤销态；
+ * 实时踢线由 {@code KickoffCommandService} 经节点命令总线推送，此守卫作为最终一致兜底。</p>
+ */
 @Component
 public class ConnectionSessionGuard {
 
-    @DubboReference(check = false, retries = 0)
-    private SessionQueryService sessionQueryDubboService;
-
+    private final ImTokenAuthenticator imTokenAuthenticator;
     private final long validationIntervalMillis;
 
+    @Autowired
+    public ConnectionSessionGuard(
+            ServerProperties serverProperties,
+            ObjectProvider<ImTokenAuthenticator> imTokenAuthenticatorProvider) {
+        this(serverProperties, imTokenAuthenticatorProvider.getIfAvailable());
+    }
+
     public ConnectionSessionGuard(ServerProperties serverProperties) {
+        this(serverProperties, (ImTokenAuthenticator) null);
+    }
+
+    public ConnectionSessionGuard(
+            ServerProperties serverProperties,
+            ImTokenAuthenticator imTokenAuthenticator) {
+        this.imTokenAuthenticator = imTokenAuthenticator;
         this.validationIntervalMillis = Math.max(
                 5_000L, serverProperties.getSessionValidation().getIntervalMs());
     }
 
-    /**
-     * 仅校验连接本地状态是否已完成认证且上下文完整。
-     */
+    /** 仅校验连接本地状态是否已完成认证且上下文完整。 */
     public void ensureAuthenticated(UserConnection connection) {
         if (connection == null || !connection.isAuthenticated()) {
             throw new IllegalStateException("connection unauthenticated");
@@ -38,9 +58,9 @@ public class ConnectionSessionGuard {
     }
 
     /**
-     * 非阻塞检查连接是否已认证且本地 session 租约仍在有效期内。
+     * 非阻塞检查连接是否已认证、Token 未过期且本地撤销复核租约仍在有效期内。
      *
-     * <p>供 Netty EventLoop 心跳快速路径调用，命中时无需切换业务线程池也不触发任何锁或 RPC。</p>
+     * <p>供 Netty EventLoop 心跳快速路径调用，命中时无需切换业务线程池也不触发锁或外部 IO。</p>
      */
     public boolean isLeaseValid(UserConnection connection) {
         if (connection == null || !connection.isAuthenticated()) {
@@ -51,30 +71,56 @@ public class ConnectionSessionGuard {
                 || context.getSessionId() == null || context.getSessionId().isBlank()) {
             return false;
         }
+        long now = System.currentTimeMillis();
+        long expiresAt = context.getTokenExpiresAtMs();
+        if (expiresAt > 0L && now >= expiresAt) {
+            return false;
+        }
         long validatedAt = context.getSessionValidatedAt();
-        return validatedAt > 0L && (System.currentTimeMillis() - validatedAt) < validationIntervalMillis;
+        return validatedAt > 0L && (now - validatedAt) < validationIntervalMillis;
     }
 
-    /**
-     * 校验连接绑定的 session 在服务端是否仍然有效。
-     */
+    /** 校验连接绑定的 IM Token 未过期且未被撤销/封禁。 */
     public void ensureSessionActive(UserConnection connection) {
         ensureAuthenticated(connection);
         ConnectionContext context = connection.getContext();
         long now = System.currentTimeMillis();
+        long expiresAt = context.getTokenExpiresAtMs();
+        if (expiresAt > 0L && now >= expiresAt) {
+            throw new IllegalStateException("token expired");
+        }
         if (now - context.getSessionValidatedAt() < validationIntervalMillis) {
             return;
         }
 
-        // 同一连接的业务任务可能并发到达，只允许一个线程在租约到期时回源 authcenter。
         synchronized (connection) {
             now = System.currentTimeMillis();
+            expiresAt = context.getTokenExpiresAtMs();
+            if (expiresAt > 0L && now >= expiresAt) {
+                throw new IllegalStateException("token expired");
+            }
             if (now - context.getSessionValidatedAt() < validationIntervalMillis) {
                 return;
             }
-            // isSessionValid 已同时校验 active、ban 与当前 tokenVersion，无需再调用 matchesTokenVersion。
-            if (!sessionQueryDubboService.isSessionValid(context.getSessionId())) {
-                throw new IllegalStateException("session invalid");
+            if (imTokenAuthenticator != null) {
+                PlatformType platform = context.getPlatformCode() != null
+                        ? context.getPlatformCode()
+                        : PlatformType.UNKNOWN;
+                long effectiveExpiresAt = expiresAt > 0L ? expiresAt : Long.MAX_VALUE;
+                ImTokenPrincipal principal = new ImTokenPrincipal(
+                        context.getUserId(),
+                        context.getDeviceId(),
+                        platform.getCode(),
+                        platform.getWireName(),
+                        context.getSessionId(),
+                        context.getTokenIssuedAtMs(),
+                        effectiveExpiresAt);
+                try {
+                    imTokenAuthenticator.verifyNotRevoked(principal);
+                } catch (BusinessException e) {
+                    String reason = e.getErrorCode() != null ? e.getErrorCode().getDesc() : "session invalid";
+                    throw new IllegalStateException(reason, e);
+                }
             }
             context.setSessionValidatedAt(now);
         }

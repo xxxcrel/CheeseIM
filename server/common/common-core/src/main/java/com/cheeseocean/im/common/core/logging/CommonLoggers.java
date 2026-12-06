@@ -12,7 +12,6 @@ import org.slf4j.LoggerFactory;
  *   <li>{@link #POSTOFFICE}  → postoffice.log（WebSocket/TCP 长连接网关）</li>
  *   <li>{@link #POSTMAN}     → postman.log（在线推送 & 离线推送）</li>
  *   <li>{@link #POSTBOX}     → postbox.log（消息查询、会话 REST API）</li>
- *   <li>{@link #AUTHCENTER}  → authcenter.log（认证中心，JWT / WsTicket 签发）</li>
  *   <li>{@link #SOCIAL}      → social.log（社交关系，好友申请 / 关系维护）</li>
  * </ul>
  *
@@ -39,9 +38,6 @@ public final class CommonLoggers {
 
     /** 邮箱模块：消息历史查询、会话列表 REST API、附件鉴权 */
     public static final Logger POSTBOX = LoggerFactory.getLogger("cheese-im-postbox");
-
-    /** 认证中心：JWT 签发、WsTicket 颁发、Session 管理 */
-    public static final Logger AUTHCENTER = LoggerFactory.getLogger("cheese-im-authcenter");
 
     /** 社交关系模块：好友申请、好友关系维护、实时通知 */
     public static final Logger SOCIAL = LoggerFactory.getLogger("cheese-im-social");

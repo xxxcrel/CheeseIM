@@ -13,12 +13,6 @@ import com.cheeseocean.im.infra.state.idempotency.message.RedisMessageSendInboxS
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteHeartbeatWriter;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
-import com.cheeseocean.im.common.core.store.session.SessionStateStore;
-import com.cheeseocean.im.common.core.store.session.UserSecurityStateStore;
-import com.cheeseocean.im.infra.state.session.RedisSessionStateStore;
-import com.cheeseocean.im.infra.state.session.RedisUserSecurityStateStore;
-import com.cheeseocean.im.common.core.store.session.refresh.RefreshTokenStateStore;
-import com.cheeseocean.im.infra.state.session.refresh.RedisRefreshTokenStateStore;
 import com.cheeseocean.im.common.core.store.typing.TypingStateStore;
 import com.cheeseocean.im.infra.state.typing.RedisTypingStateStore;
 import com.cheeseocean.im.infra.state.login.RedisLoginLeaseStore;
@@ -46,27 +40,6 @@ import org.springframework.data.redis.core.StringRedisTemplate;
         IngressMessageInboxProperties.class
 })
 public class StateStoreAutoConfigurer {
-
-    @Bean
-    @ConditionalOnMissingBean
-    @Conditional(RedisConfigurationConditions.RedisConfigured.class)
-    public SessionStateStore redisSessionStateStore(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
-        return new RedisSessionStateStore(redisTemplate, objectMapper);
-    }
-
-    @Bean
-    @ConditionalOnMissingBean
-    @Conditional(RedisConfigurationConditions.RedisConfigured.class)
-    public UserSecurityStateStore redisUserSecurityStateStore(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
-        return new RedisUserSecurityStateStore(redisTemplate, objectMapper);
-    }
-
-    @Bean
-    @ConditionalOnMissingBean
-    @Conditional(RedisConfigurationConditions.RedisConfigured.class)
-    public RefreshTokenStateStore redisRefreshTokenStateStore(StringRedisTemplate redisTemplate) {
-        return new RedisRefreshTokenStateStore(redisTemplate);
-    }
 
     @Bean
     @ConditionalOnBean(StringRedisTemplate.class)

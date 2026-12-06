@@ -9,9 +9,9 @@ import java.util.function.LongSupplier;
 /**
  * 网关单节点 AUTH 准入令牌桶限流器。
  *
- * <p>用于在断网重连风暴场景下平滑削峰，保护下游 {@code authcenter} 与 Redis 会话存储不被瞬时打垮；
- * 触发限流时在调用 {@code ConnectionAuthService.authenticateWsTicket} 之前快速拒绝，不消费客户端
- * 一次性 {@code ws-ticket}，便于客户端按退避策略重试。</p>
+ * <p>用于在断网重连风暴场景下平滑削峰，保护 Redis 撤销检查与路由注册不被瞬时打垮；
+ * 触发限流时在调用 {@code ImTokenAuthenticator.authenticate} 之前快速返回 429，
+ * 便于客户端按退避策略携带原 IM Token 重试。</p>
  */
 @Component
 public class AuthAdmissionLimiter {

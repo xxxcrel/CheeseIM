@@ -101,21 +101,6 @@
         </encoder>
     </appender>
 
-    <appender name="AUTHCENTER_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
-        <file>${LOG_HOME}/authcenter.log</file>
-        <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
-            <fileNamePattern>${LOG_HOME}/archive/authcenter.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
-            <timeBasedFileNamingAndTriggeringPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedFNATP">
-                <maxFileSize>${MAX_SIZE}</maxFileSize>
-            </timeBasedFileNamingAndTriggeringPolicy>
-            <maxHistory>${MAX_HISTORY}</maxHistory>
-        </rollingPolicy>
-        <encoder>
-            <pattern>${LOG_PATTERN}</pattern>
-            <charset>UTF-8</charset>
-        </encoder>
-    </appender>
-
     <appender name="SOCIAL_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
         <file>${LOG_HOME}/social.log</file>
         <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
@@ -164,10 +149,6 @@
 
     <logger name="cheese-im-postbox" level="INFO" additivity="true">
         <appender-ref ref="POSTBOX_FILE"/>
-    </logger>
-
-    <logger name="cheese-im-authcenter" level="INFO" additivity="true">
-        <appender-ref ref="AUTHCENTER_FILE"/>
     </logger>
 
     <logger name="cheese-im-social" level="INFO" additivity="true">

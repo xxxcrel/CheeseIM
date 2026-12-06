@@ -24,13 +24,4 @@ class AuthModelsTest {
         assertTrue(PermissionCheckResult.allow().isAllowed());
         assertFalse(PermissionCheckResult.deny("DENIED", "blocked").isAllowed());
     }
-
-    @Test
-    void wsTicketPrincipalShouldExpireAtBoundary() {
-        com.cheeseocean.im.common.api.dto.user.WsTicketPrincipal principal = new com.cheeseocean.im.common.api.dto.user.WsTicketPrincipal();
-        principal.setExpireAt(100L);
-
-        assertFalse(principal.isExpired(99L));
-        assertTrue(principal.isExpired(100L));
-    }
 }

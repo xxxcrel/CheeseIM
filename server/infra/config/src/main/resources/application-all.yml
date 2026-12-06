@@ -3,7 +3,6 @@ spring:
     import:
       - classpath:common.yml
       - classpath:module-api-server.yml
-      - classpath:module-authcenter.yml
       - classpath:module-business.yml
       - classpath:module-postoffice.yml
       - classpath:module-postman.yml
@@ -15,6 +14,16 @@ server:
   port: 18079
 
 cheeseim:
+  auth:
+    token:
+      secret: ${CHEESEIM_TOKEN_SECRET:cheeseim-dev-token-secret-change-in-production-32bytes}
+      previous-secret: ${CHEESEIM_TOKEN_PREVIOUS_SECRET:}
+      issuer: ${CHEESEIM_TOKEN_ISSUER:cheeseim}
+      ttl-seconds: ${CHEESEIM_TOKEN_TTL_SECONDS:604800}
+  server-api:
+    secret: ${CHEESEIM_SERVER_API_SECRET:cheeseim-dev-server-secret-change-in-production-32bytes}
+    previous-secret: ${CHEESEIM_SERVER_API_PREVIOUS_SECRET:}
+    allowed-ips: ${CHEESEIM_SERVER_API_ALLOWED_IPS:}
   queue:
     type: chronicle
     data-dir: data/queue

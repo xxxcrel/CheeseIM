@@ -3,24 +3,28 @@ package com.cheeseocean.im.apiserver.controller;
 import com.cheeseocean.im.apiserver.exception.ApiExceptionHandler;
 import com.cheeseocean.im.apiserver.model.request.KickoffDeviceRequest;
 import com.cheeseocean.im.apiserver.model.request.LogoutRequest;
-import com.cheeseocean.im.common.api.auth.AuthenticationCommand;
-import com.cheeseocean.im.common.api.auth.AuthenticationResult;
-import com.cheeseocean.im.common.api.auth.AuthenticationService;
+import com.cheeseocean.im.common.api.connection.KickoffCommandService;
+import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import com.cheeseocean.im.common.api.session.UserSecurityState;
+import com.cheeseocean.im.common.api.user.UserSecurityService;
+import com.cheeseocean.im.common.core.store.auth.TokenRevocationStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.MethodParameter;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import org.springframework.core.MethodParameter;
 import org.springframework.web.bind.support.WebDataBinderFactory;
 import org.springframework.web.context.request.NativeWebRequest;
 import org.springframework.web.method.support.HandlerMethodArgumentResolver;
 import org.springframework.web.method.support.ModelAndViewContainer;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doThrow;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -31,17 +35,25 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AuthControllerTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private AuthenticationService sessionLifecycleService;
+    private TokenRevocationStore revocationStore;
+    private UserSecurityService userSecurityService;
+    private KickoffCommandService kickoffCommandService;
     private MockMvc mockMvc;
     private SessionPrincipal principal;
 
     @BeforeEach
+    @SuppressWarnings("unchecked")
     void setUp() {
-        sessionLifecycleService = mock(AuthenticationService.class);
+        revocationStore = mock(TokenRevocationStore.class);
+        userSecurityService = mock(UserSecurityService.class);
+        kickoffCommandService = mock(KickoffCommandService.class);
+        ObjectProvider<TokenRevocationStore> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(revocationStore);
+
         principal = new SessionPrincipal();
         principal.setUserId("u100");
-        principal.setSessionId("sid-1");
-        AuthController controller = new AuthController(sessionLifecycleService);
+        principal.setSessionId("jti-1");
+        AuthController controller = new AuthController(provider, userSecurityService, kickoffCommandService);
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new ApiExceptionHandler())
                 .setCustomArgumentResolvers(new FixedPrincipalArgumentResolver(principal))
@@ -49,47 +61,9 @@ class AuthControllerTest {
     }
 
     @Test
-    void loginShouldReturnAuthResponse() throws Exception {
-        AuthenticationResult response = new AuthenticationResult();
-        response.setAccessToken("access");
-        response.setRefreshToken("refresh");
-        response.setSessionId("sid");
-        response.setUserId("u100");
-        when(sessionLifecycleService.login(any(AuthenticationCommand.class))).thenReturn(response);
-
-        mockMvc.perform(post("/api/auth/login")
-                .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"userId":"u100","platformId":1,"deviceId":"dev-1","clientVersion":"1.0.0"}
-                                """))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.accessToken").value("access"))
-                .andExpect(jsonPath("$.refreshToken").value("refresh"))
-                .andExpect(jsonPath("$.userId").value("u100"));
-    }
-
-    @Test
-    void refreshShouldReturnAuthResponse() throws Exception {
-        AuthenticationResult response = new AuthenticationResult();
-        response.setAccessToken("access-2");
-        response.setRefreshToken("refresh-2");
-        response.setSessionId("sid");
-        response.setUserId("u100");
-        when(sessionLifecycleService.refresh(any(String.class))).thenReturn(response);
-
-        mockMvc.perform(post("/api/auth/refresh")
-                .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"refreshToken":"refresh"}
-                                """))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.accessToken").value("access-2"));
-    }
-
-    @Test
-    void logoutShouldReturnSuccess() throws Exception {
+    void logoutShouldRevokeJtiAndKickSession() throws Exception {
         LogoutRequest request = new LogoutRequest();
-        request.setSessionId("sid-1");
+        request.setSessionId("jti-1");
 
         mockMvc.perform(post("/api/auth/logout")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -97,11 +71,12 @@ class AuthControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
-        verify(sessionLifecycleService).logout("sid-1");
+        verify(revocationStore).revokeJti(eq("u100"), eq("jti-1"), anyLong());
+        verify(kickoffCommandService).kickoffBySession(any(KickoffCommand.class));
     }
 
     @Test
-    void kickoffDeviceShouldReturnSuccess() throws Exception {
+    void kickoffDeviceShouldRevokeDeviceWatermarkAndKickDevice() throws Exception {
         KickoffDeviceRequest request = new KickoffDeviceRequest();
         request.setUserId("u100");
 
@@ -111,31 +86,30 @@ class AuthControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
-        verify(sessionLifecycleService).kickoffDevice("u100", "dev-1");
+        verify(revocationStore).revokeDeviceBefore(eq("u100"), eq("dev-1"), anyLong());
+        verify(kickoffCommandService).kickoffByDevice(any(KickoffCommand.class));
     }
 
     @Test
-    void kickoffAllShouldReturnSuccess() throws Exception {
+    void kickoffAllShouldAdvanceUserWatermarkAndKickAllDevices() throws Exception {
+        UserSecurityState state = new UserSecurityState();
+        state.setUserId("u100");
+        state.setRevokedBeforeMs(1700000000000L);
+        when(userSecurityService.revokeAllBefore(eq("u100"), anyLong())).thenReturn(state);
+
         mockMvc.perform(post("/api/auth/kickoff-all/u100"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
-        verify(sessionLifecycleService).kickoffAll("u100");
+        verify(userSecurityService).revokeAllBefore(eq("u100"), anyLong());
+        verify(revocationStore).revokeAllBefore("u100", 1700000000000L);
+        verify(kickoffCommandService).kickoffByUser(any(KickoffCommand.class));
     }
 
     @Test
-    void illegalStateShouldMapToBadRequest() throws Exception {
-        doThrow(new IllegalStateException("bad request"))
-                .when(sessionLifecycleService).login(any(AuthenticationCommand.class));
-
-        mockMvc.perform(post("/api/auth/login")
-                .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"userId":"u100","platformId":1,"deviceId":"dev-1"}
-                                """))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(40001))
-                .andExpect(jsonPath("$.message").value("bad request"));
+    void kickoffAllForAnotherUserShouldReturnForbidden() throws Exception {
+        mockMvc.perform(post("/api/auth/kickoff-all/u200"))
+                .andExpect(status().isForbidden());
     }
 
     private static final class FixedPrincipalArgumentResolver implements HandlerMethodArgumentResolver {

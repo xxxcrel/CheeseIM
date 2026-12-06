@@ -185,9 +185,11 @@ public class ApiExceptionHandler {
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<Map<String, Object>> handleBusinessException(BusinessException exception) {
         ErrorCode errorCode = exception.getErrorCode();
-        HttpStatus status = errorCode == ErrorCode.AUTHENTICATION_FAILED
-                ? HttpStatus.UNAUTHORIZED
-                : errorCode == ErrorCode.CONVERSATION_ACCESS_DENIED ? HttpStatus.FORBIDDEN : HttpStatus.BAD_REQUEST;
+        HttpStatus status = switch (errorCode) {
+            case AUTHENTICATION_FAILED, TOKEN_INVALID -> HttpStatus.UNAUTHORIZED;
+            case CONVERSATION_ACCESS_DENIED, USER_BANNED -> HttpStatus.FORBIDDEN;
+            default -> HttpStatus.BAD_REQUEST;
+        };
         return ResponseEntity.status(status)
                 .body(Map.of("code", errorCode.getCode(), "message", errorCode.getDesc()));
     }

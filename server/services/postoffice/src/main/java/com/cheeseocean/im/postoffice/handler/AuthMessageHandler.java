@@ -1,77 +1,81 @@
 package com.cheeseocean.im.postoffice.handler;
 
+import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoEnvelopeMapper;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
-import com.cheeseocean.im.common.api.session.ConnectionAuthService;
-import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
+import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.postoffice.auth.AuthAdmissionLimiter;
 import com.cheeseocean.im.postoffice.connection.ConnectionBindService;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
-import com.cheeseocean.im.common.core.logging.CommonLoggers;
-import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
 
 /**
- * 认证消息处理器
- * 处理用户认证相关的WebSocket消息
+ * 网关首帧认证与在线续期处理器。
  *
- * @author xxxcrel
+ * <p>本地执行 IM Token HS256 验签与 Redis 撤销态检查，不依赖任何远程认证 RPC；
+ * 同一 {@code (userId, deviceId, platform)} 在已认证连接上重发 {@code AUTH} 帧可在线刷新 Token 过期时间与 {@code jti}。</p>
  */
 @Component
 public class AuthMessageHandler implements MessageHandler {
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
-    @DubboReference(check = false, retries = 0)
-    private ConnectionAuthService connectionAuthService;
-
     private final ConnectionBindService connectionBindService;
+    private final ImTokenAuthenticator imTokenAuthenticator;
     private final AuthAdmissionLimiter authAdmissionLimiter;
-
-    public AuthMessageHandler(ConnectionBindService connectionBindService) {
-        this(connectionBindService, null);
-    }
 
     @Autowired
     public AuthMessageHandler(
             ConnectionBindService connectionBindService,
+            ObjectProvider<ImTokenAuthenticator> imTokenAuthenticatorProvider,
+            ObjectProvider<AuthAdmissionLimiter> authAdmissionLimiterProvider) {
+        this(
+                connectionBindService,
+                imTokenAuthenticatorProvider.getIfAvailable(),
+                authAdmissionLimiterProvider.getIfAvailable());
+    }
+
+    public AuthMessageHandler(
+            ConnectionBindService connectionBindService,
+            ImTokenAuthenticator imTokenAuthenticator,
             AuthAdmissionLimiter authAdmissionLimiter) {
         this.connectionBindService = connectionBindService;
+        this.imTokenAuthenticator = imTokenAuthenticator;
         this.authAdmissionLimiter = authAdmissionLimiter;
     }
 
     @Override
     public HandleResult handle(UserConnection connection, ClientEnvelope envelope) {
+        String operationID = envelope.getRequestId();
         try {
-            String operationID = envelope.getRequestId();
-
-            // 检查消息数据
             if (envelope.getBody() == null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "认证数据不能为空");
                 return HandleResult.failure("认证数据不能为空", errorResp);
             }
 
-            // 解析认证数据
-            String ticket = parseTicket(envelope.getBody());
-            if (ticket == null) {
+            String token = parseToken(envelope.getBody());
+            if (token == null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "认证数据格式错误");
                 return HandleResult.failure("认证数据格式错误", errorResp);
             }
-
-            // 参数验证
-            if (ticket.trim().isEmpty()) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "ticket不能为空");
-                return HandleResult.failure("ticket不能为空", errorResp);
+            if (token.trim().isEmpty()) {
+                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "token不能为空");
+                return HandleResult.failure("token不能为空", errorResp);
             }
 
-            // 重连风暴保护：触发单节点 AUTH 令牌桶限流时快速返回 429 并关闭连接，不消费一次性 ticket。
+            // 重连风暴保护：触发单节点 AUTH 令牌桶限流时先于验签与 Redis 查询返回 429 并关闭连接。
             if (authAdmissionLimiter != null && !authAdmissionLimiter.tryAcquire()) {
                 ImMetrics.gatewayEvent("auth_rate_limited");
                 logger.warn("Auth admission rate limited: connectionID={}", connection.getConnectionID());
@@ -79,35 +83,44 @@ public class AuthMessageHandler implements MessageHandler {
                 return HandleResult.failureAndClose("认证请求过于频繁，请稍后重试", errorResp);
             }
 
-            SessionPrincipal session = connectionAuthService.authenticateWsTicket(ticket);
+            if (imTokenAuthenticator == null) {
+                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "IM Token 验签未配置");
+                return HandleResult.failureAndClose("IM Token 验签未配置", errorResp);
+            }
 
-            boolean added = connectionBindService.bindAuthenticated(connection, session);
-            if (!added) {
+            ImTokenPrincipal principal = imTokenAuthenticator.authenticate(token.trim());
+            SessionPrincipal session = principal.toSessionPrincipal();
+
+            boolean bound = connectionBindService.bindAuthenticated(connection, session);
+            if (!bound) {
                 logger.warn("Failed to bind connection to manager: userID={}, connectionID={}",
                         session.getUserId(), connection.getConnectionID());
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "连接添加失败");
-                return HandleResult.failureAndClose("连接添加失败", errorResp);
+                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "连接绑定失败");
+                return HandleResult.failureAndClose("连接绑定失败", errorResp);
             }
 
             logger.info("Authentication success: userID={}, sessionID={}, deviceID={}, connectionID={}",
                     session.getUserId(), session.getSessionId(), session.getDeviceId(), connection.getConnectionID());
 
-            // 发送认证成功响应
             ServerEnvelope successResp = ServerEnvelope.auth(operationID,
                     Map.of("userID", session.getUserId(), "message", "认证成功"));
-
             return HandleResult.success(successResp);
-
+        } catch (BusinessException e) {
+            int code = e.getErrorCode() == ErrorCode.USER_BANNED ? 403 : 401;
+            String message = e.getErrorCode() != null ? e.getErrorCode().getDesc() : "认证失败";
+            logger.warn("Authentication rejected: connectionID={}, code={}, reason={}",
+                    connection.getConnectionID(), code, message);
+            ServerEnvelope errorResp = ServerEnvelope.error(operationID, code, message);
+            return HandleResult.failureAndClose("认证失败: " + message, errorResp);
         } catch (IllegalStateException e) {
             logger.warn("Authentication failed: connectionID={}, reason={}",
                     connection.getConnectionID(), e.getMessage());
-            ServerEnvelope errorResp = ServerEnvelope.error(envelope.getRequestId(), 401, e.getMessage());
+            ServerEnvelope errorResp = ServerEnvelope.error(operationID, 401, e.getMessage());
             return HandleResult.failureAndClose("认证失败: " + e.getMessage(), errorResp);
         } catch (Exception e) {
             logger.error("Failed to handle auth message: connectionID={}",
-                        connection.getConnectionID(), e);
-
-            ServerEnvelope errorResp = ServerEnvelope.error(envelope.getRequestId(), 500, "服务器内部错误");
+                    connection.getConnectionID(), e);
+            ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "服务器内部错误");
             return HandleResult.failureAndClose("处理认证消息失败", errorResp);
         }
     }
@@ -117,14 +130,11 @@ public class AuthMessageHandler implements MessageHandler {
         return CommandType.AUTH;
     }
 
-    /**
-     * 解析认证数据
-     */
-    private String parseTicket(byte[] data) {
+    private String parseToken(byte[] data) {
         try {
-            return ProtoEnvelopeMapper.parseAuthRequest(data).getTicket();
+            return ProtoEnvelopeMapper.parseAuthRequest(data).getToken();
         } catch (Exception e) {
-            logger.error("Failed to parse auth data: {}", data, e);
+            logger.error("Failed to parse auth data: length={}", data == null ? 0 : data.length, e);
             return null;
         }
     }

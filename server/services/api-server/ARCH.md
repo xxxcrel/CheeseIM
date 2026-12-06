@@ -3,10 +3,10 @@
 > Controller + Facade + Auth Principal，不下沉 Response 模型。
 
 生产入口为 `ApiServerApplication`，加载 `application-api-server.yml`，HTTP 18079、management 19079。
-它只扫描 `com.cheeseocean.im.apiserver`，编译期仅通过 non-transitive `common-core` 依赖幂等 port，`infra-state` 作为 `runtimeOnly` 经 `IdempotencyStoreAutoConfiguration` 自动装配最小 Redis 幂等 adapter，并设置 `cheeseim.state.auto-config-enabled=false`；禁止改回扫描
-`com.cheeseocean.im.common` 或启用完整 state runtime，否则会把 session/conversation/seq 装入无状态 API。
+它只扫描 `com.cheeseocean.im.apiserver`，编译期仅通过 non-transitive `common-core` 依赖认证与幂等 port，`infra-state` 作为 `runtimeOnly` 经 `IdempotencyStoreAutoConfiguration` 与 `ImTokenAuthAutoConfiguration` 自动装配最小 Redis 幂等与撤销态 adapter，并设置 `cheeseim.state.auto-config-enabled=false`；禁止改回扫描
+`com.cheeseocean.im.common` 或启用完整 state runtime，否则会把 conversation/seq 等完整状态运行时装入无状态 API。
 
-`ApiServerConsumerConfiguration` 集中提供 12 种 common-api 契约的唯一 `ReferenceBean`，
+`ApiServerConsumerConfiguration` 集中提供 common-api 契约的唯一 `ReferenceBean`（含 `UserSecurityService`、`GroupMembershipCommandService`、`MessageSender`、`KickoffCommandService` 等），
 Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `check=false`，
 含写操作的契约整体设置 `retries=0`，纯查询沿用全局 consumer timeout/retries。
 引用标记 Primary，使 all-in-one 中 HTTP 入口也消费同一配置代理；injvm/远程选择由部署配置决定。
@@ -17,8 +17,8 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 
 | Controller | 基路径 | 端点 |
 | --- | --- | --- |
-| `AuthController` | `/api/auth` | login / refresh / logout / kickoff device / kickoff-all |
-| `WsTicketController` | `/api/im/ws-ticket` | 申请长连接 ticket |
+| `AuthController` | `/api/auth` | 用户自助 logout / kickoff device / kickoff-all |
+| `ServerAdminController` | `/api/server` | S2S 代签 Token、同步用户、封禁/解封/踢线、建群/成员变更/解散群、服务端代发消息 |
 | `UserController` | `/api/im/user` | settings GET/PUT |
 | `FriendController` | `/api/im/friends` | list / requests(in/out) / send / accept / reject / cancel |
 | `BlacklistController` | `/api/im/blacklist` | list / POST / DELETE |
@@ -35,8 +35,9 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 
 ## 3. 鉴权与 Principal
 
-- `AccessTokenSessionResolver`（`auth/AccessTokenSessionResolver.java`）：解析 `Authorization: Bearer <token>`；启用 `cheeseim.api-server.local-auth.enabled=true` 时经 `LocalAccessTokenVerifier` 本地校验 HS256 签名并分单 key 直查 Redis `user_security`、`user_session` 与同设备撤销代际 `device_gen`（封禁/版本不一致/设备代际过期/会话注销直接拒绝，安全缓存冷缺失或 Redis 异常回退 Dubbo `sessionQueryService.getByAccessToken`）；未启用时走 Dubbo 校验
-- `ApiAuthenticationInterceptor`（order `-100`）：覆盖 `/api/**`，除显式 `@PublicApi` 外要求有效 session，并把 principal 缓存在 request attribute
+- `AccessTokenSessionResolver`（`auth/AccessTokenSessionResolver.java`）：解析 `Authorization: Bearer <token>`，经 `ImTokenAuthenticator` 本地执行 HS256 验签（支持 `secret` / `previousSecret` 双密钥平滑轮换）并单次查询 Redis `TokenRevocationStore`（`cheese_im:auth:rev:{<userId>}`）检查封禁、全端/设备水位与单 `jti` 吊销，零认证 RPC
+- `ServerApiAuthInterceptor`（`auth/ServerApiAuthInterceptor.java`）：覆盖 `/api/server/**`，基于 `X-IM-Server-Secret`（支持双密钥轮换、常量时间比对、未配置密钥默认 fail-closed）与可选 `CHEESEIM_SERVER_API_ALLOWED_IPS` IP/CIDR 白名单隔离业务后端 S2S 管理面；与 C 端鉴权和 C 端限流链完全分离
+- `ApiAuthenticationInterceptor`（order `-100`）：覆盖 `/api/**`（排除 `/api/server/**`），除显式 `@PublicApi` 外要求有效 IM Token，并把 principal 缓存在 request attribute
 - `RedisFixedWindowRateLimiter`：共享固定窗口 Lua 计数、独立 fail-open 熔断器、429 响应输出与 `sha256Hex` 工具；由 `ApiRateLimitFilter`（IP 维度）与 `ApiUserRateLimitInterceptor`（用户维度）各自持独立实例复用
 - `ApiUserRateLimitInterceptor`（order `-90`）：位于鉴权之后，复用 `SessionPrincipal` 按 `rate:api:user:{userId}:{bucket}` 执行固定窗口限流（默认 120 请求/60 秒）
 - `CurrentPrincipalArgumentResolver`：解析 `SessionPrincipal` 参数
@@ -45,7 +46,7 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 - 限流来源默认只取 socket peer；只有受控代理会覆盖转发头时才设置
   `CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS`。
 - `ApiIdempotencyInterceptor`：携带 `Idempotency-Key` 的、声明 `SessionPrincipal` 的 POST/PUT/DELETE 以 `userId + method + path + key 指纹` 做跨副本 SETNX 占位，重复请求返回 409；若下游抛出未捕获异常或响应状态 `>= 500`，在 `afterCompletion` 主动释放占位 key 以允许客户端立即重试；默认 TTL 300 秒，可通过 `CHEESEIM_API_IDEMPOTENCY_ENABLED`、`CHEESEIM_API_IDEMPOTENCY_TTL_SECONDS` 覆盖。当前不缓存首次响应。
-- 当前只有 `/api/auth/login`、`/api/auth/refresh` 标记为 `@PublicApi`；新增公开端点必须显式标注并单独安全评审
+- `/api/server/**` 仅由 `ServerApiAuthInterceptor` 保护；C 端端点无公开登录入口，IM Token 由业务后端本地直签或调用 `/api/server/tokens` 代签
 - logout、kickoff device、kickoff-all 的目标 user/session 从当前 principal 推导；兼容请求中的 ID 只用于所有权比对，不能作为授权主体
 
 ## 4. 不变量
@@ -61,11 +62,10 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 | 缺陷 | 位置 | 说明 |
 | --- | --- | --- |
 | 幂等不缓存首次响应 | 全模块 | 当前重复 `Idempotency-Key` 返回 409；如客户端需要断线重试时重放原响应，需扩展为状态/响应缓存协议 |
-| 账户签发端待接入 | `AuthController.login` | 服务端已强制可信 identity assertion；生产账户域仍需实现签发/交换流程 |
 
 ## 6. 改动评估 checklist
 
 - [ ] 加新端点：Controller 不下沉 Response，Facade 不下沉 Document
-- [ ] 改鉴权逻辑需同步 postoffice WS/TCP ticket 校验
+- [ ] 改 IM Token claims 或撤销语义需同步 `common-core` `ImTokenService` / `ImTokenAuthenticator` 与 `postoffice`
 - [ ] 新业务接口应声明 `SessionPrincipal` 以直接使用当前主体；即使遗漏参数，统一拦截器也必须默认鉴权
-- [ ] 新增 `@PublicApi` 必须确认该端点确实不依赖 access token，禁止为绕过接入问题临时标注
+- [ ] 新增 `/api/server/**` 管理接口必须保持 fail-closed 鉴权与幂等语义

@@ -73,14 +73,12 @@ project(':config').projectDir = file('infra/config')
 
 // 独立可部署业务服务
 include 'api-server'
-include 'authcenter'
 include 'business'
 include 'postoffice'
 include 'postbox'
 include 'postmaster'
 include 'postman'
 project(':api-server').projectDir = file('services/api-server')
-project(':authcenter').projectDir = file('services/authcenter')
 project(':business').projectDir = file('services/business')
 project(':postoffice').projectDir = file('services/postoffice')
 project(':postbox').projectDir = file('services/postbox')

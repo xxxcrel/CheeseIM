@@ -23,10 +23,9 @@ server/
 │   ├── storage-business  用户/群/会话等业务 Mongo adapter + Document + transaction
 │   └── config            application-*.yml 配置集合
 ├── services/
-│   ├── api-server        HTTP 出入口（REST + Facade 编排）
-│   ├── authcenter        鉴权：JWT/refresh/ticket/session/踢下线
-│   ├── business          用户/好友/黑名单/群/会话/**同步点业务域（CacheStore）
-│   ├── postoffice        TCP/WS 网关 + 在线路由 + 心跳 + 踢下线
+│   ├── api-server        HTTP 出入口（C 端 REST + `/api/server/**` S2S 管理面 + Facade 编排）
+│   ├── business          用户/安全状态/好友/黑名单/群/会话/同步点业务域（CacheStore）
+│   ├── postoffice        TCP/WS 网关 + 本地 IM Token 验签 + 在线路由 + 心跳 + 踢下线
 │   ├── postbox           MessageSender 入口 + ingress event 发布 + 历史查询
 │   ├── postmaster        编排核心：seq 分配 + 历史块持久化 + delivery event 发出
 │   └── postman           投递执行 + 离线推送（APNs/FCM/Huawei/Xiaomi/JPush）
@@ -41,9 +40,8 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 
 | 模块 | 职责 | 不要做的事 |
 | --- | --- | --- |
-| `api-server` | 独立 HTTP 入口 + Controller + Facade + Auth Principal | Controller 不调 Mongo Repository；Response 模型不下沉；不扫描 common-core 全量实现 |
-| `authcenter` | **完整**鉴权链：登录/刷新/登出/ticket/踢下线/session 状态 | 不只是"轻量 demo 入口"——先看代码再下判断 |
-| `business` | 业务域 + 同步点；历史在 postmaster，连接在 postoffice | 不持有消息历史、不操作连接 |
+| `api-server` | 独立 HTTP 入口（C 端 `/api/im/**` + S2S `/api/server/**`）+ Controller + Facade + 本地 IM Token 认证 | Controller 不调 Mongo Repository；Response 模型不下沉；不扫描 common-core 全量实现 |
+| `business` | 业务域（用户/安全状态/好友/黑名单/群/会话/同步点）；历史在 postmaster，连接在 postoffice | 不持有消息历史、不操作连接 |
 | `postoffice` | 网关接入 + 在线路由 + 连接管理 + 踢下线 | 不做消息存储、不做 seq 分配 |
 | `postbox` | 消息发送 RPC（`MessageSender`）+ ingress event 发布 + 历史查询 RPC | 消息真相在 postmaster 落 Mongo，postbox 只发不存 |
 | `postmaster` | seq 分配（`ConversationSeqService`）+ history block 持久化 + delivery event 发布 + 策略引擎 | 不接客户端、不做最终在线投递 |
@@ -61,17 +59,16 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 ### 1.2 依赖矩阵
 
 以下为生产 Gradle 模块依赖（省略各服务的 config 配置依赖和测试依赖），不表示 RPC 调用关系；
-全部 7 个服务模块与 `ops-cli` 对 `:infra-*` / `:storage-*` 均为 `runtimeOnly` 装配，编译期仅依赖 `common-api` / `common-core` port（由 `verifyModuleDependencyGraphBoundary` 硬校验）。
+全部 6 个服务模块与 `ops-cli` 对 `:infra-*` / `:storage-*` 均为 `runtimeOnly` 装配，编译期仅依赖 `common-api` / `common-core` port（由 `verifyModuleDependencyGraphBoundary` 硬校验）。
 
 ```
-bootstrap-all → common-api, common-core, api-server, authcenter, business, postoffice, postbox, postmaster, postman（基础设施经传递 runtimeOnly 装配）
+bootstrap-all → common-api, common-core, api-server, business, postoffice, postbox, postmaster, postman（基础设施经传递 runtimeOnly 装配）
 ops-cli       → compile: common-api, common-core | runtimeOnly: infra-queue, storage-business
-api-server    → compile: common-api, common-core | runtimeOnly: infra-state（仅自动装配 IdempotencyStore）
+api-server    → compile: common-api, common-core | runtimeOnly: infra-state（IdempotencyStore + ImTokenAuthAutoConfiguration）
 postoffice    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state
 postbox       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-history
 postmaster    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-history, storage-business
 postman       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business
-authcenter    → compile: common-api, common-core | runtimeOnly: infra-state, storage-business
 business      → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business
 infra-queue   → common-api, common-core
 infra-state   → common-api, common-core
@@ -81,8 +78,8 @@ storage-business → common-api, common-core
 common-api    → 无其它 Java 业务模块
 ```
 
-RPC 调用与上述依赖分开：api-server 经 common-api 契约调用 authcenter/business/postbox 等服务；
-postmaster 经契约调用 business，postoffice 经契约调用鉴权、消息和控制服务。
+RPC 调用与上述依赖分开：api-server 经 common-api 契约调用 business/postbox/postoffice 等服务；
+postmaster 经契约调用 business，postoffice 本地完成 IM Token 验签并经契约调用消息与控制服务。
 all-in-one 将 provider 装配在同一 JVM，不能据此推导独立服务依赖了 provider 实现模块。
 
 禁止反向依赖（业务模块 → common-api 之外的契约循环）。Gradle 实现层校验见根 `build.gradle`。
@@ -114,7 +111,7 @@ all-in-one 将 provider 装配在同一 JVM，不能据此推导独立服务依�
 ## 4. 分层与依赖方向
 
 ```
-api-server Controller  ──HTTP──> Facade ──Dubbo──> business / postbox / authcenter Service
+api-server Controller  ──HTTP──> Facade ──Dubbo──> business / postbox / postoffice Service
                                                           │
                                                           └──> common-core Repository 接口
                                                                    │

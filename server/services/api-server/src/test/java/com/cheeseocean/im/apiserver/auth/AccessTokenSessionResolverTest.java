@@ -1,9 +1,11 @@
 package com.cheeseocean.im.apiserver.auth;
 
 import com.cheeseocean.im.apiserver.exception.ApiAuthenticationException;
-import com.cheeseocean.im.common.api.enums.SessionStatus;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
-import com.cheeseocean.im.common.api.session.SessionQueryService;
+import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
+import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -15,26 +17,27 @@ import static org.mockito.Mockito.when;
 
 class AccessTokenSessionResolverTest {
 
-    private SessionQueryService sessionQueryService;
+    private ImTokenAuthenticator authenticator;
     private AccessTokenSessionResolver resolver;
 
     @BeforeEach
     void setUp() {
-        sessionQueryService = mock(SessionQueryService.class);
-        resolver = new AccessTokenSessionResolver(sessionQueryService);
+        authenticator = mock(ImTokenAuthenticator.class);
+        resolver = new AccessTokenSessionResolver(authenticator);
     }
 
     @Test
     void resolveShouldReturnActiveSession() {
-        SessionPrincipal principal = new SessionPrincipal();
-        principal.setUserId("u100");
-        principal.setStatus(SessionStatus.ACTIVE);
-        when(sessionQueryService.getByAccessToken("token-1")).thenReturn(principal);
+        long now = System.currentTimeMillis();
+        when(authenticator.authenticate("token-1")).thenReturn(
+                new ImTokenPrincipal("u100", "dev-1", 1, "ios", "jti-1", now, now + 3600_000L));
 
         SessionPrincipal actual = resolver.resolve("Bearer token-1");
 
         assertEquals("u100", actual.getUserId());
-        verify(sessionQueryService).getByAccessToken("token-1");
+        assertEquals("jti-1", actual.getSessionId());
+        assertEquals("dev-1", actual.getDeviceId());
+        verify(authenticator).authenticate("token-1");
     }
 
     @Test
@@ -46,15 +49,12 @@ class AccessTokenSessionResolverTest {
     }
 
     @Test
-    void resolveShouldRejectInactiveSession() {
-        SessionPrincipal principal = new SessionPrincipal();
-        principal.setUserId("u100");
-        principal.setStatus(SessionStatus.LOGOUT);
-        when(sessionQueryService.getByAccessToken("token-1")).thenReturn(principal);
+    void resolveShouldPropagateBannedAndWrapInvalidToken() {
+        when(authenticator.authenticate("revoked")).thenThrow(new BusinessException(ErrorCode.AUTHENTICATION_FAILED));
+        assertThrows(ApiAuthenticationException.class, () -> resolver.resolve("Bearer revoked"));
 
-        ApiAuthenticationException ex = assertThrows(ApiAuthenticationException.class,
-                () -> resolver.resolve("Bearer token-1"));
-
-        assertEquals("session invalid", ex.getMessage());
+        when(authenticator.authenticate("banned")).thenThrow(new BusinessException(ErrorCode.USER_BANNED));
+        BusinessException banEx = assertThrows(BusinessException.class, () -> resolver.resolve("Bearer banned"));
+        assertEquals(ErrorCode.USER_BANNED, banEx.getErrorCode());
     }
 }

@@ -22,15 +22,17 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoChatDeliveryAckCommand;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatReadCommand;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatRevokeCommand;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatTypingCommand;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.rpc.MessageSender;
-import com.cheeseocean.im.common.api.session.SessionQueryService;
+import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
+import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.login.LoginLeaseHeartbeatBuffer;
 import com.cheeseocean.im.postoffice.service.RouteHeartbeatBuffer;
-import org.apache.dubbo.rpc.RpcException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -51,6 +53,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.times;
@@ -61,8 +65,8 @@ import static org.mockito.Mockito.when;
 /** 使用真实租约守卫验证命令入口，业务 RPC 和基础设施均为 mock。 */
 class CommandSessionValidationTest {
     private static final String CONVERSATION = "s:user-1:user-2";
-    private final SessionQueryService sessions = mock(SessionQueryService.class);
-    private final ConnectionSessionGuard guard = new ConnectionSessionGuard(new ServerProperties());
+    private final ImTokenAuthenticator authenticator = mock(ImTokenAuthenticator.class);
+    private final ConnectionSessionGuard guard = new ConnectionSessionGuard(new ServerProperties(), authenticator);
     private final MessageSender sender = mock(MessageSender.class);
     private final ReadStateService reads = mock(ReadStateService.class);
     private final MessageMutationService mutations = mock(MessageMutationService.class);
@@ -71,8 +75,6 @@ class CommandSessionValidationTest {
     private final UserConnection connection = connection();
 
     CommandSessionValidationTest() {
-        ReflectionTestUtils.setField(guard, "sessionQueryDubboService", sessions);
-        when(sessions.isSessionValid("session-1")).thenReturn(true);
         SendMessageResp sent = new SendMessageResp();
         sent.setAccepted(true);
         sent.setServerMsgId("server-1");
@@ -107,16 +109,16 @@ class CommandSessionValidationTest {
     @EnumSource(value = CommandType.class, names = {"CHAT_SEND", "CHAT_READ", "CHAT_REVOKE", "CHAT_TYPING", "CHAT_DELIVERY"})
     void commandWithoutHeartbeatMustRevalidateExpiredLeaseAndReuseIt(CommandType command) {
         MessageHandler handler = handler(command);
-        // 默认仍为 60 秒，55 秒内的连续业务流量不新增认证 RPC。
+        // 默认仍为 60 秒，55 秒内的连续业务流量不新增撤销复核。
         connection.getContext().setSessionValidatedAt(System.currentTimeMillis() - 55_000);
         assertTrue(handler.handle(connection, envelope(command)).isSuccess());
-        verifyNoInteractions(sessions);
+        verifyNoInteractions(authenticator);
         connection.getContext().setSessionValidatedAt(System.currentTimeMillis() - 61_000);
         assertTrue(handler.handle(connection, envelope(command)).isSuccess());
         long renewedAt = connection.getContext().getSessionValidatedAt();
         assertTrue(handler.handle(connection, envelope(command)).isSuccess());
         assertEquals(renewedAt, connection.getContext().getSessionValidatedAt());
-        verify(sessions, times(1)).isSessionValid("session-1");
+        verify(authenticator, times(1)).verifyNotRevoked(any(ImTokenPrincipal.class));
         assertEquals(0, connection.getHeartbeatCount().get());
         assertEquals(3, mockingDetails(businessService(command)).getInvocations().size());
     }
@@ -124,27 +126,40 @@ class CommandSessionValidationTest {
     @ParameterizedTest
     @EnumSource(value = CommandType.class, names = {"CHAT_SEND", "CHAT_READ", "CHAT_REVOKE", "CHAT_TYPING", "CHAT_DELIVERY"})
     void revokedSessionWithoutHeartbeatMustStopBeforeBusinessRpc(CommandType command) {
-        when(sessions.isSessionValid("session-1")).thenReturn(false);
+        doThrow(new BusinessException(ErrorCode.USER_BANNED))
+                .when(authenticator).verifyNotRevoked(any(ImTokenPrincipal.class));
         connection.getContext().setSessionValidatedAt(0);
         MessageHandler.HandleResult result = handler(command).handle(connection, envelope(command));
         assertFalse(result.isSuccess());
         assertEquals(CommandType.ERROR, result.getResponseEnvelope().getCommand());
         assertEquals(0, connection.getContext().getSessionValidatedAt());
-        verify(sessions).isSessionValid("session-1");
+        verify(authenticator).verifyNotRevoked(any(ImTokenPrincipal.class));
         verifyNoInteractions(sender, reads, mutations, typing, deliveries);
     }
 
     @ParameterizedTest
     @EnumSource(value = CommandType.class, names = {"CHAT_SEND", "CHAT_READ", "CHAT_REVOKE", "CHAT_TYPING", "CHAT_DELIVERY"})
-    void validationRpcFailureMustNotRenewLeaseOrContinueBusiness(CommandType command) {
-        when(sessions.isSessionValid("session-1")).thenThrow(new RpcException("authcenter unavailable"));
+    void validationFailureMustNotRenewLeaseOrContinueBusiness(CommandType command) {
+        doThrow(new IllegalStateException("redis unavailable"))
+                .when(authenticator).verifyNotRevoked(any(ImTokenPrincipal.class));
         connection.getContext().setSessionValidatedAt(0);
         MessageHandler handler = handler(command);
         assertFalse(handler.handle(connection, envelope(command)).isSuccess());
         assertFalse(handler.handle(connection, envelope(command)).isSuccess());
         assertEquals(0, connection.getContext().getSessionValidatedAt());
-        verify(sessions, times(2)).isSessionValid("session-1");
+        verify(authenticator, times(2)).verifyNotRevoked(any(ImTokenPrincipal.class));
         verifyNoInteractions(sender, reads, mutations, typing, deliveries);
+    }
+
+    @Test
+    void expiredTokenMustFailEvenWithinValidationLease() {
+        connection.getContext().setSessionValidatedAt(System.currentTimeMillis());
+        connection.getContext().setTokenExpiresAtMs(System.currentTimeMillis() - 1_000L);
+        assertFalse(guard.isLeaseValid(connection));
+        MessageHandler.HandleResult result = handler(CommandType.CHAT_READ)
+                .handle(connection, envelope(CommandType.CHAT_READ));
+        assertFalse(result.isSuccess());
+        verifyNoInteractions(authenticator, reads);
     }
 
     @Test
@@ -153,11 +168,11 @@ class CommandSessionValidationTest {
         CountDownLatch finishRpc = new CountDownLatch(1);
         CountDownLatch secondStarted = new CountDownLatch(1);
         AtomicReference<Thread> waiter = new AtomicReference<>();
-        when(sessions.isSessionValid("session-1")).thenAnswer(invocation -> {
+        doAnswer(invocation -> {
             rpcEntered.countDown();
             assertTrue(finishRpc.await(5, TimeUnit.SECONDS));
-            return true;
-        });
+            return null;
+        }).when(authenticator).verifyNotRevoked(any(ImTokenPrincipal.class));
         connection.getContext().setSessionValidatedAt(0);
         MessageHandler read = handler(CommandType.CHAT_READ);
         MessageHandler type = handler(CommandType.CHAT_TYPING);
@@ -178,7 +193,7 @@ class CommandSessionValidationTest {
             finishRpc.countDown();
             assertTrue(first.get(5, TimeUnit.SECONDS).isSuccess());
             assertTrue(second.get(5, TimeUnit.SECONDS).isSuccess());
-            verify(sessions, times(1)).isSessionValid("session-1");
+            verify(authenticator, times(1)).verifyNotRevoked(any(ImTokenPrincipal.class));
             verify(reads).acknowledge("user-1", CONVERSATION, 8L);
             verify(typing).publish("user-1", CONVERSATION, TypingActionEnum.START, 3);
         } finally {
@@ -214,7 +229,7 @@ class CommandSessionValidationTest {
         assertEquals(1, connection.getHeartbeatCount().get());
         verify(routes).record(connection);
         verify(leases).record(connection);
-        verify(sessions, times(1)).isSessionValid("session-1");
+        verify(authenticator, times(1)).verifyNotRevoked(any(ImTokenPrincipal.class));
     }
 
     private MessageHandler handler(CommandType command) {
@@ -277,10 +292,14 @@ class CommandSessionValidationTest {
         connection.setUserID("user-1");
         connection.setDeviceId("ios-1");
         ConnectionContext context = new ConnectionContext();
+        context.setUserId("user-1");
+        context.setDeviceId("ios-1");
         context.setSessionId("session-1");
         context.setPlatformCode(PlatformType.IOS);
+        context.setTokenIssuedAtMs(System.currentTimeMillis() - 60_000L);
+        context.setTokenExpiresAtMs(System.currentTimeMillis() + 3_600_000L);
         connection.setContext(context);
-        connection.setAuthenticated("ticket");
+        connection.setAuthenticated("im-token");
         assertEquals(ConnectionState.AUTHENTICATED, context.getState());
         return connection;
     }

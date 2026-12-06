@@ -3,6 +3,11 @@ package com.cheeseocean.im.business.service.group;
 import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
+import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
+import com.cheeseocean.im.common.api.enums.NeedVerificationEnum;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.group.GroupMembershipChangeResult;
 import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
@@ -50,6 +55,58 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         this.snapshotInitializer = snapshotInitializer;
         this.transactionExecutor = transactionExecutor;
         this.permissionMetadataCache = permissionMetadataCache;
+    }
+
+    @Override
+    public Group createGroup(Group group, List<GroupMember> initialMembers) {
+        if (group == null || group.getGroupName() == null || group.getGroupName().isBlank()) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
+        String groupId = (group.getGroupId() == null || group.getGroupId().isBlank())
+                ? "g_" + UUID.randomUUID().toString().replace("-", "")
+                : group.getGroupId().trim();
+        if (groupRepository.exists(groupId)) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
+        long now = System.currentTimeMillis();
+        group.setGroupId(groupId);
+        if (group.getStatus() == null) {
+            group.setStatus(GroupStatusEnum.NORMAL);
+        }
+        if (group.getGroupType() == null) {
+            group.setGroupType(GroupTypeEnum.NORMAL_GROUP);
+        }
+        if (group.getNeedVerification() == null) {
+            group.setNeedVerification(NeedVerificationEnum.NONE);
+        }
+        if (group.getCreateTime() <= 0L) {
+            group.setCreateTime(now);
+        }
+        group.setMembershipVersion(1L);
+        Map<String, GroupMember> normalizedMembers = normalizeMembers(groupId, initialMembers);
+        List<GroupMember> memberList = normalizedMembers.values().stream().toList();
+        transactionExecutor.execute(() -> {
+            groupRepository.saveAll(List.of(group));
+            if (!memberList.isEmpty()) {
+                List<GroupMemberEpoch> epochs = memberList.stream()
+                        .map(member -> openEpoch(member, 1L))
+                        .toList();
+                groupMemberEpochRepository.openAll(epochs);
+                groupMemberRepository.saveAll(memberList);
+            }
+        });
+        permissionMetadataCache.evict(groupId);
+        return group;
+    }
+
+    @Override
+    public void dismissGroup(String groupId) {
+        requireGroupId(groupId);
+        if (!groupRepository.exists(groupId)) {
+            throw new BusinessException(ErrorCode.GROUP_NOT_FOUND);
+        }
+        groupRepository.updateStatus(groupId, GroupStatusEnum.DISBANDED.getCode());
+        permissionMetadataCache.evict(groupId);
     }
 
     @Override

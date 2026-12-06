@@ -18,6 +18,12 @@ management:
           include: readinessState,redis
 
 cheeseim:
+  auth:
+    token:
+      secret: ${CHEESEIM_TOKEN_SECRET:}
+      previous-secret: ${CHEESEIM_TOKEN_PREVIOUS_SECRET:}
+      issuer: ${CHEESEIM_TOKEN_ISSUER:cheeseim}
+      ttl-seconds: ${CHEESEIM_TOKEN_TTL_SECONDS:604800}
   direct-push:
     client:
       enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}

@@ -275,14 +275,41 @@ public class ConnectionManager {
             }
             ConnectionContext context = connection.getContext();
             if (connection.isAuthenticated()) {
-                // 同一身份重复 AUTH 保持成功，禁止重复 claim/register 或将自己加入踢下线列表。
-                return context != null && context.isAuthenticated()
+                // 同一 (userId, deviceId, platform) 重发 AUTH 视为在线续期或幂等重放，禁止跨用户/跨设备复用连接。
+                boolean sameIdentity = context != null && context.isAuthenticated()
                         && Objects.equals(connection.getUserID(), session.getUserId())
-                        && Objects.equals(connection.getSessionId(), session.getSessionId())
                         && Objects.equals(connection.getDeviceId(), session.getDeviceId())
-                        && Objects.equals(connection.getTenantId(), session.getTenantId())
-                        && Objects.equals(connection.getTokenVersion(), session.getTokenVersion())
                         && Objects.equals(connection.getPlatform(), session.getPlatform());
+                if (!sameIdentity) {
+                    return false;
+                }
+                String oldSessionId = connection.getSessionId();
+                String newSessionId = session.getSessionId();
+                if (!Objects.equals(oldSessionId, newSessionId)) {
+                    if (oldSessionId != null && !oldSessionId.isBlank()) {
+                        Set<String> oldIds = sessionConnectionMap.get(oldSessionId);
+                        if (oldIds != null) {
+                            oldIds.remove(connectionID);
+                            if (oldIds.isEmpty()) {
+                                sessionConnectionMap.remove(oldSessionId);
+                            }
+                        }
+                    }
+                    sessionConnectionMap.computeIfAbsent(newSessionId, k -> ConcurrentHashMap.newKeySet())
+                            .add(connectionID);
+                    connection.setSessionId(newSessionId);
+                    context.setSessionId(newSessionId);
+                    registerOnlineRoute(connection);
+                }
+                if (session.getLoginAt() != null) {
+                    context.setTokenIssuedAtMs(session.getLoginAt());
+                }
+                if (session.getExpiresAt() != null) {
+                    context.setTokenExpiresAtMs(session.getExpiresAt());
+                }
+                context.setSessionValidatedAt(System.currentTimeMillis());
+                connection.updateLastActiveTime();
+                return true;
             }
             if ((connection.getStatus() != UserConnection.STATUS_CONNECTING
                     && connection.getStatus() != UserConnection.STATUS_CONNECTED)
@@ -349,7 +376,7 @@ public class ConnectionManager {
             }
 
             registerOnlineRoute(connection);
-            connection.setAuthenticated("ws-ticket");
+            connection.setAuthenticated("im-token");
 
             logger.debug("Connection added: userID={}, connectionID={}, platform={}, total={}",
                     userID, connectionID, connection.getPlatformName(), totalConnectionCount.get());
@@ -877,7 +904,9 @@ public class ConnectionManager {
         context.setTokenVersion(session.getTokenVersion());
         context.setConnectedAt(connection.getConnectTime());
         context.setLastHeartbeatAt(connection.getLastActiveTime());
-        // ticket 刚在 authcenter 消费成功，首条命令复用默认 60 秒本地租约。
+        context.setTokenIssuedAtMs(session.getLoginAt() == null ? 0L : session.getLoginAt());
+        context.setTokenExpiresAtMs(session.getExpiresAt() == null ? 0L : session.getExpiresAt());
+        // IM Token 刚完成本地验签与撤销检查，首条命令复用默认 60 秒本地租约。
         context.setSessionValidatedAt(System.currentTimeMillis());
         connection.setUserID(session.getUserId());
         connection.setTokenVersion(session.getTokenVersion());

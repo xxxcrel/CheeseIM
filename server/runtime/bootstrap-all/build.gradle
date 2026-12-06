@@ -6,7 +6,6 @@ dependencies {
     implementation project(':common-api')
     implementation project(':config')
     implementation project(':api-server')
-    implementation project(':authcenter')
     implementation project(':business')
     implementation project(':postoffice')
     implementation project(':postman')

@@ -54,6 +54,22 @@ public class UserSecurityStateRepositoryImpl implements UserSecurityStateReposit
                 .set("banned", banned)
                 .inc("tokenVersion", 1L)
                 .set("updatedAt", now);
+        if (banned) {
+            update.max("revokedBeforeMs", now);
+        }
+        return toDomain(mongoTemplate.findAndModify(query, update, options(), UserSecurityStateDoc.class));
+    }
+
+    @Override
+    public UserSecurityState advanceRevokedBefore(String userId, long revokedBeforeMs) {
+        ensureExists(userId);
+        long now = System.currentTimeMillis();
+        long effective = revokedBeforeMs > 0L ? revokedBeforeMs : now;
+        Query query = Query.query(Criteria.where("_id").is(userId));
+        Update update = new Update()
+                .max("revokedBeforeMs", effective)
+                .inc("tokenVersion", 1L)
+                .set("updatedAt", now);
         return toDomain(mongoTemplate.findAndModify(query, update, options(), UserSecurityStateDoc.class));
     }
 
@@ -87,6 +103,7 @@ public class UserSecurityStateRepositoryImpl implements UserSecurityStateReposit
         state.setUserId(doc.getUserId());
         state.setTokenVersion(doc.getTokenVersion() <= 0 ? INITIAL_TOKEN_VERSION : doc.getTokenVersion());
         state.setBanned(doc.isBanned());
+        state.setRevokedBeforeMs(doc.getRevokedBeforeMs());
         state.setUpdatedAt(doc.getUpdatedAt());
         return state;
     }

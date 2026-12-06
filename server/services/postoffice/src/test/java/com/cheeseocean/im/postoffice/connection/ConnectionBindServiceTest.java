@@ -1,11 +1,14 @@
 package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.api.enums.ConnectionState;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.PlatformType;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoAuthRequest;
-import com.cheeseocean.im.common.api.session.ConnectionAuthService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
+import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.handler.AuthMessageHandler;
@@ -67,16 +70,15 @@ class ConnectionBindServiceTest {
         UserConnection valid = pending("valid");
         assertTrue(binder.bindAuthenticated(valid, session("valid-session")));
         UserConnection stale = pending("stale");
-        ConnectionAuthService auth = mock(ConnectionAuthService.class);
+        ImTokenAuthenticator auth = mock(ImTokenAuthenticator.class);
         CountDownLatch rpcEntered = new CountDownLatch(1);
         CountDownLatch returnRpc = new CountDownLatch(1);
-        when(auth.authenticateWsTicket("ticket")).thenAnswer(invocation -> {
+        when(auth.authenticate("token")).thenAnswer(invocation -> {
             rpcEntered.countDown();
             assertTrue(returnRpc.await(5, TimeUnit.SECONDS));
-            return session("stale-session");
+            return principal("userA", "stale-session", "android-2");
         });
-        AuthMessageHandler handler = new AuthMessageHandler(binder);
-        ReflectionTestUtils.setField(handler, "connectionAuthService", auth);
+        AuthMessageHandler handler = new AuthMessageHandler(binder, auth, null);
         clearInvocations(routes, leases, publisher, valid.getChannel());
         var result = executor.submit(() -> handler.handle(stale, authEnvelope()));
         try {
@@ -200,29 +202,53 @@ class ConnectionBindServiceTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void duplicateAuthForSameIdentityMustSucceedWithoutReclaimOrSelfKick(boolean enforceLease) {
+    void duplicateAuthAndOnlineTokenRefreshMustSucceedWhileCrossIdentityMustFail(boolean enforceLease) {
         setup(enforceLease);
         UserConnection connection = pending("conn-1");
-        ConnectionAuthService auth = mock(ConnectionAuthService.class);
-        when(auth.authenticateWsTicket("ticket")).thenAnswer(invocation -> session("session-1"));
-        AuthMessageHandler handler = new AuthMessageHandler(binder);
-        ReflectionTestUtils.setField(handler, "connectionAuthService", auth);
+        ImTokenAuthenticator auth = mock(ImTokenAuthenticator.class);
+        when(auth.authenticate("token")).thenAnswer(invocation -> principal("userA", "session-1", "android-2"));
+        AuthMessageHandler handler = new AuthMessageHandler(binder, auth, null);
         assertTrue(handler.handle(connection, authEnvelope()).isSuccess());
         assertEquals(PlatformType.ANDROID, connection.getPlatformType());
         assertEquals(PlatformType.ANDROID, connection.getContext().getPlatformCode());
         assertTrue(connection.getContext().getSessionValidatedAt() > 0);
         clearInvocations(routes, leases, publisher, connection.getChannel());
+
+        // 同 jti 幂等重放不触发路由/租约重写或自踢
         assertTrue(handler.handle(connection, authEnvelope()).isSuccess());
         assertEquals(1, manager.getTotalConnectionCount());
         assertEquals(1, manager.getOnlineUserCount());
         verifyNoInteractions(routes, leases, publisher);
         verify(connection.getChannel(), never()).close();
         verify(connection.getChannel(), never()).writeAndFlush(any());
-        // 连接身份不能被另一个 session 原地覆盖，否则旧 session/device 索引无法安全清理。
-        assertFalse(binder.bindAuthenticated(connection, session("other-session")));
-        assertEquals("session-1", connection.getSessionId());
-        assertEquals(List.of(connection), manager.getSessionConnections("session-1"));
-        assertTrue(manager.getSessionConnections("other-session").isEmpty());
+
+        // 同 (userId, deviceId, platform) 携带新 jti 在线续期，平滑迁移 session 索引
+        assertTrue(binder.bindAuthenticated(connection, session("session-2")));
+        assertEquals("session-2", connection.getSessionId());
+        assertTrue(manager.getSessionConnections("session-1").isEmpty());
+        assertEquals(List.of(connection), manager.getSessionConnections("session-2"));
+        verify(routes, times(1)).register(any());
+
+        // 跨用户或跨设备篡改必须拒绝
+        SessionPrincipal otherUser = session("session-3");
+        otherUser.setUserId("userB");
+        assertFalse(binder.bindAuthenticated(connection, otherUser));
+        assertEquals("userA", connection.getUserID());
+        assertEquals("session-2", connection.getSessionId());
+    }
+
+    @Test
+    void bannedTokenMustReturn403AndCloseConnection() {
+        setup(false);
+        UserConnection connection = pending("conn-ban");
+        ImTokenAuthenticator auth = mock(ImTokenAuthenticator.class);
+        when(auth.authenticate("token")).thenThrow(new BusinessException(ErrorCode.USER_BANNED));
+        AuthMessageHandler handler = new AuthMessageHandler(binder, auth, null);
+
+        var result = handler.handle(connection, authEnvelope());
+        assertFalse(result.isSuccess());
+        assertTrue(result.isShouldClose());
+        assertEquals(403, ((java.util.Map<?, ?>) result.getResponseEnvelope().getBody()).get("code"));
     }
 
     @Test
@@ -269,13 +295,20 @@ class ConnectionBindServiceTest {
         session.setDeviceId("android-2");
         session.setPlatform("android");
         session.setTokenVersion(1L);
+        session.setLoginAt(System.currentTimeMillis());
+        session.setExpiresAt(System.currentTimeMillis() + 3_600_000L);
         return session;
+    }
+
+    private static ImTokenPrincipal principal(String userId, String jti, String deviceId) {
+        long now = System.currentTimeMillis();
+        return new ImTokenPrincipal(userId, deviceId, PlatformType.ANDROID.getCode(), "android", jti, now, now + 3_600_000L);
     }
 
     private static ClientEnvelope authEnvelope() {
         ClientEnvelope envelope = new ClientEnvelope();
         envelope.setRequestId("auth-1");
-        envelope.setBody(ProtoAuthRequest.newBuilder().setTicket("ticket").build().toByteArray());
+        envelope.setBody(ProtoAuthRequest.newBuilder().setToken("token").build().toByteArray());
         return envelope;
     }
 

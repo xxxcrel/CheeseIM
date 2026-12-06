@@ -8,7 +8,7 @@
 
 | 模式 | 启动入口 | 队列与 Dubbo | 必需中间件 | 适用场景 |
 | --- | --- | --- | --- | --- |
-| `all-in-one` | `./gradlew :bootstrap-all:bootRun` | Chronicle + injvm | Redis；Mongo 用于消息历史与 authcenter | 本地联调 |
+| `all-in-one` | `./gradlew :bootstrap-all:bootRun` | Chronicle + injvm | Redis、MongoDB | 本地联调 |
 | `standalone` | 各模块的 `main` 方法 | 本地默认值 + Consul/Dubbo 远程 | Mongo、Redis、Consul；Kafka 按队列配置 | 拆分模块本地联调 |
 | `cluster` | 独立模块加 `cluster` profile | Kafka + Dubbo 远程 | Mongo 副本集、Redis Sentinel/Cluster、Kafka、Consul | 集群部署 |
 
@@ -16,10 +16,11 @@
 
 ## 2. 本地 all-in-one
 
-先提供 JWT 签名密钥（至少 32 个字符），再启动：
+`application-all.yml` 已内置仅限本地联调的默认密钥，也可按需通过环境变量覆盖后启动：
 
 ```bash
-export CHEESEIM_AUTH_JWT_SECRET='replace-with-a-secret-of-at-least-32-characters'
+export CHEESEIM_TOKEN_SECRET='replace-with-a-secret-of-at-least-32-characters'
+export CHEESEIM_SERVER_API_SECRET='replace-with-a-s2s-secret-of-at-least-32-characters'
 cd server
 ./gradlew :bootstrap-all:bootRun
 ```
@@ -46,7 +47,8 @@ cluster profile 不提供任何中间件的 `localhost` 默认值，部署时必
 | `CONSUL_SERVER_ADDR`（可选 `CONSUL_GROUP`） | 服务注册、配置与元数据中心 |
 | `REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` | Redis 高可用拓扑 |
 | `REDIS_PASSWORD` | Redis 认证（如启用） |
-| `CHEESEIM_AUTH_JWT_SECRET` | authcenter JWT 签名密钥 |
+| `CHEESEIM_TOKEN_SECRET` | IM Token HS256 主签名密钥（≥32 字节），仅注入 `api-server` 与 `postoffice`；轮换期配合 `CHEESEIM_TOKEN_PREVIOUS_SECRET` |
+| `CHEESEIM_SERVER_API_SECRET` | `/api/server/**` S2S 管理面共享密钥（≥32 字节），仅注入 `api-server`；未配置默认 fail-closed；可选 `CHEESEIM_SERVER_API_PREVIOUS_SECRET` 与 `CHEESEIM_SERVER_API_ALLOWED_IPS` |
 | `CHEESEIM_POSTOFFICE_NODE_ID` | postoffice 稳定节点 ID；cluster 下必填，重启不得变化 |
 
 集群默认 `CHEESEIM_QUEUE_TYPE=kafka`，并把会话 seq 切到 cluster 部署模式。仅可选择一个 Redis profile：`redis-sentinel` 或 `redis-cluster`。
@@ -78,8 +80,8 @@ replica reassignment 或 `kafka-configs` migration，不能由业务 Pod 自动�
 
 ## 5. 服务镜像
 
-`server/Dockerfile` 是七个生产服务的统一镜像入口，只允许
-`api-server/authcenter/business/postoffice/postbox/postmaster/postman`，明确拒绝把 all-in-one 或 ops-cli
+`server/Dockerfile` 是六个生产服务的统一镜像入口，只允许
+`api-server/business/postoffice/postbox/postmaster/postman`，明确拒绝把 all-in-one 或 ops-cli
 误发布为常驻业务服务。
 
 以仓库 `server/` 为 build context：
@@ -108,7 +110,6 @@ Spring Boot fat jar 在构建阶段拆成 dependency/loader/application 层，�
 | --- | --- | --- |
 | all-in-one | HTTP 18079 / WS 5147 / TCP 5148 | injvm |
 | api-server | HTTP 18079 / management 19079 | consumer only |
-| authcenter | management 19084 | 20884 |
 | business | HTTP 18085 / management 19085 | 20885 |
 | postoffice | WS 5147 / TCP 5148 / management 19080 | 20880 |
 | postbox | management 19082 | 20882 |
@@ -128,17 +129,17 @@ api-server 默认按 socket peer 做 120 请求/60 秒的应用层限流。只�
 
 ## 7. Kubernetes / Helm
 
-[`distro/helm/cheeseim`](../distro/helm/cheeseim/README.md) 提供七服务 Chart。它只部署应用，
+[`distro/helm/cheeseim`](../distro/helm/cheeseim/README.md) 提供六服务 Chart。它只部署应用，
 不在同一 Chart 搭建 Mongo、Redis、Kafka 或 Consul，也不创建任何 Secret。
 
 关键约束：
 
-- api-server/authcenter/business/postbox/postmaster/postman 使用 Deployment；
+- api-server/business/postbox/postmaster/postman 使用 Deployment；
 - postoffice 使用 StatefulSet，以稳定 ordinal Pod 名作为 gateway nodeId，避免替换后遗留无人消费的旧 node queue；
 - 默认 3 副本、PDB `minAvailable=2`、双 topology spread；这只是 HA 基线，不是百万 DAU 容量证明；
 - root filesystem 只读、UID 10001、禁提权、drop all capabilities、不挂载 ServiceAccount token；
 - image 必须在生产 values 中改为不可变 digest；
-- 每个服务引用独立 Secret，authcenter JWT/assertion secret 禁止进入其它 Pod；
+- 每个服务引用独立 Secret，`CHEESEIM_TOKEN_SECRET` 仅注入 `api-server` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `api-server`；
 - NetworkPolicy 默认只允许同 namespace Dubbo、ingress namespace 的外部入口和 monitoring namespace 的管理端口；
 - egress 暂不限制，待列全 DNS/Consul/Kafka/Mongo/Redis/厂商推送地址后再收紧。
 

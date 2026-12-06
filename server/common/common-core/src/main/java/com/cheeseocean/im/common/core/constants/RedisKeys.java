@@ -51,6 +51,16 @@ public final class RedisKeys {
     }
 
     /**
+     * 单用户无状态 IM Token 撤销状态 HASH key（按 userId hash tag 保证 Redis Cluster 单槽原子）。
+     *
+     * <p>字段约定：{@code banned}、{@code all_before}、{@code dev:<deviceId>}、{@code jti:<jti>}；
+     * 正常未封禁且未撤销用户不占 Redis 内存。</p>
+     */
+    public static String tokenRevocation(String userId) {
+        return AUTH_PREFIX + ":auth:rev:{" + hashTag("token-rev", userId) + "}";
+    }
+
+    /**
      * 已消费的上游登录断言 jti 摘要。
      *
      * <p>调用方必须传入固定长度摘要，避免外部 jti 直接改变 Redis key 结构。</p>

@@ -17,10 +17,9 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 
 `CHAT_SEND` 只允许 TEXT/IMAGE/VOICE/VIDEO/FILE/LOCATION/CUSTOM。网关覆盖 sender/source/platform，并清除 options/serverMsgId/time/status/seq 等服务端字段；客户端不能伪装 SYSTEM/ADMIN、系统通知或改变历史/投递策略。postbox 的结构化发送错误码由网关原样写入错误 envelope。
 
-网关不持有 JWT 签名密钥，也不本地解析 access token；认证和 session 有效性统一委托 authcenter 的 ticket / `SessionQueryService` 契约。
+网关通过 `ImTokenAuthenticator` 本地执行 IM Token HS256 验签（支持 `secret` / `previousSecret` 双密钥平滑轮换）并单次查询 Redis `TokenRevocationStore`，零跨进程认证 RPC。`ProtoAuthRequest` 字段 1 承载 IM Token；同一 `(userId, deviceId, platform)` 在已认证连接上重发 `AUTH` 帧可原地刷新 `jti` 与过期时间。
 
-`CHAT_SEND` 与一次性 ticket 鉴权都是有副作用调用，Dubbo consumer 显式 `retries=0`：
-消息重试必须由后续 clientMsgId inbox 提供业务幂等，一次性 ticket 失败则由客户端重新签票，禁止依赖框架透明重试。
+`CHAT_SEND` 是有副作用调用，Dubbo consumer 显式 `retries=0`：消息重试由后续 clientMsgId inbox 提供业务幂等，禁止依赖框架透明重试。
 
 ## 2. 核心组件
 
@@ -40,7 +39,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 | `ChatDeliveryMessageHandler` | `handler/ChatDeliveryMessageHandler.java` | 设备送达高水位入口：校验当前 device、调用 `DeliveryStateService`，不接受网关 write 结果冒充 ACK |
 | `ChatTypingMessageHandler` | `handler/ChatTypingMessageHandler.java` | 输入中命令入口：认证、payload 校验、调用短 TTL `TypingStateService`；不进入普通消息链路 |
 | `BusinessMessageExecutor` | `server/BusinessMessageExecutor.java` | 强序命令（AUTH/CHAT_SEND/CHAT_REVOKE）走 connection hash 单线程分片队列保序；送达/已读/输入态走独立 `statusExecutor` 并发池隔离同步状态 RPC，满载均返回 503 |
-| `AuthAdmissionLimiter` | `auth/AuthAdmissionLimiter.java` | 单节点 AUTH 令牌桶准入限流器（cluster 默认 5000/s），重连风暴下先于 `authenticateWsTicket` 返回 429 并保留一次性 ticket 不被消费 |
+| `AuthAdmissionLimiter` | `auth/AuthAdmissionLimiter.java` | 单节点 AUTH 令牌桶准入限流器（cluster 默认 5000/s），重连风暴下先于 `ImTokenAuthenticator.authenticate` 返回 429 并关闭连接 |
 | `ChatRevokeMessageHandler` | `handler/ChatRevokeMessageHandler.java` | typed 撤回入口：认证、调用 `MessageMutationService`、返回 ACK 并触发在线通知 |
 | `ControlNotificationDispatcher` | **在 postman** | 已读、撤回与输入中均经共享控制通知契约按 `gatewayNode` 跨节点投递；可靠补偿由 postman outbox scheduler 执行 |
 | `TcpEnvelopeEncoder` / `Decoder` | `codec/` | Protobuf wire 编解码 |
@@ -97,9 +96,7 @@ RENEW/RELEASE 必须携带 connectionId + generation。节点每 60 秒主动批
 
 `ConnectionState`：`PENDING → AUTHENTICATED → CLOSING → CLOSED`，本地内存维护，无持久化。
 
-已认证连接在 WS ticket 成功消费时建立本地 session 复核租约，默认 60 秒。租约内聊天、回执、控制命令和
-心跳只校验本地上下文；到期后同一连接单飞调用一次 authcenter `isSessionValid`。主动撤销仍以跨节点
-kickoff 为主，周期复核只兜底丢通知，配置为 `cheeseim.postoffice.session-validation.interval-ms`。
+已认证连接在 IM Token 验签通过时建立本地撤销复核租约（默认 60 秒，cluster 默认 300 秒）。租约内聊天、回执、控制命令和心跳仅校验本地上下文与 Token 过期时间；到期后同一连接单飞调用一次本地 `ImTokenAuthenticator.verifyNotRevoked` 查 Redis 撤销态。主动撤销仍以跨节点 kickoff 为主，周期复核只兜底丢通知，配置为 `cheeseim.postoffice.session-validation.interval-ms`。
 
 2026-09-30 review R04：`CHAT_SEND/CHAT_READ/CHAT_REVOKE/CHAT_TYPING/CHAT_DELIVERY` 与心跳统一调用
 `ConnectionSessionGuard.ensureSessionActive`。不发心跳但持续业务流量也会触发到期复核；invalid 或 RPC 异常
@@ -111,9 +108,7 @@ kickoff 为主，周期复核只兜底丢通知，配置为 `cheeseim.postoffice
 踢下线决策之前返回。移除在同一生命周期锁内标记 CLOSED 并只释放一次连接槽；移除先完成时，认证晚返回
 不能复活对象或索引。提升先获得锁时，随后移除清理 route、lease 和全部索引。
 
-重复 AUTH 仍消费 ticket；已认证且 user/session/device/tenant/tokenVersion/platform 相同的 principal 返回
-成功但不重复注册、claim、计数或自踢。跨身份/session 的原地重绑拒绝（AUTH handler 沿用失败关闭连接），
-客户端应建立新连接，避免旧 session/device 索引残留。
+重复 AUTH 或在线续期：已认证连接携带同一 `(userId, deviceId, platform)` 的新 IM Token 时，在分片锁内平滑迁移 `sessionConnectionMap`（移除旧 `jti`、写入新 `jti`）、更新过期时间并刷新路由，不自踢、不重占 lease；跨用户或跨设备的原地重绑直接拒绝并关闭连接。
 
 本模块确定性验证：`ConnectionBindServiceTest` 使用真实管理器锁与 mock route/lease，覆盖 RPC 晚返回、
 同 ID 替换实例、非活跃状态、提升先于移除及重复 AUTH；`CommandSessionValidationTest` 使用真实守卫覆盖

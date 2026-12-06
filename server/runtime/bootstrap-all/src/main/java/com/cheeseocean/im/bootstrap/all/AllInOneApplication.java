@@ -1,6 +1,5 @@
 package com.cheeseocean.im.bootstrap.all;
 
-import com.cheeseocean.im.authcenter.AuthCenter;
 import com.cheeseocean.im.apiserver.ApiServerApplication;
 import com.cheeseocean.im.postbox.Postbox;
 import com.cheeseocean.im.postman.Postman;
@@ -22,7 +21,6 @@ import java.util.Map;
         basePackages = {
                 "com.cheeseocean.im.common",
                 "com.cheeseocean.im.apiserver",
-                "com.cheeseocean.im.authcenter",
                 "com.cheeseocean.im.business",
                 "com.cheeseocean.im.postoffice",
                 "com.cheeseocean.im.postmaster",
@@ -34,7 +32,6 @@ import java.util.Map;
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = PostMaster.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = Postbox.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = Postman.class),
-                @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = AuthCenter.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = Business.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = ApiServerApplication.class),
                 // 物理拆分后 adapter 的 AutoConfiguration 与 port 共用 common 包前缀。
@@ -45,7 +42,6 @@ import java.util.Map;
 @EnableDubbo(scanBasePackages = {
         "com.cheeseocean.im.common",
         "com.cheeseocean.im.apiserver",
-        "com.cheeseocean.im.authcenter",
         "com.cheeseocean.im.business",
         "com.cheeseocean.im.postoffice",
         "com.cheeseocean.im.postmaster",

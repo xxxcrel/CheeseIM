@@ -4,28 +4,30 @@ import com.cheeseocean.im.apiserver.ApiServerApplication;
 import com.cheeseocean.im.apiserver.auth.AccessTokenSessionResolver;
 import com.cheeseocean.im.apiserver.auth.ApiAuthenticationInterceptor;
 import com.cheeseocean.im.apiserver.auth.CurrentPrincipalArgumentResolver;
+import com.cheeseocean.im.apiserver.auth.ServerApiAuthInterceptor;
 import com.cheeseocean.im.apiserver.controller.AuthController;
 import com.cheeseocean.im.apiserver.controller.BlacklistController;
 import com.cheeseocean.im.apiserver.controller.ConversationController;
 import com.cheeseocean.im.apiserver.controller.FriendController;
 import com.cheeseocean.im.apiserver.controller.GroupController;
+import com.cheeseocean.im.apiserver.controller.ServerAdminController;
 import com.cheeseocean.im.apiserver.controller.UserController;
-import com.cheeseocean.im.apiserver.controller.WsTicketController;
 import com.cheeseocean.im.apiserver.facade.ConversationFacade;
 import com.cheeseocean.im.apiserver.facade.FriendFacade;
 import com.cheeseocean.im.apiserver.facade.UserFacade;
-import com.cheeseocean.im.common.api.auth.AuthenticationService;
+import com.cheeseocean.im.common.api.connection.KickoffCommandService;
 import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.friend.FriendRelationService;
+import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
-import com.cheeseocean.im.common.api.session.SessionIssueService;
-import com.cheeseocean.im.common.api.session.SessionQueryService;
+import com.cheeseocean.im.common.api.rpc.MessageSender;
 import com.cheeseocean.im.common.api.user.UserInfoService;
+import com.cheeseocean.im.common.api.user.UserSecurityService;
 import org.apache.dubbo.config.ReferenceConfig;
 import org.apache.dubbo.config.spring.ReferenceBean;
 import org.apache.dubbo.config.spring.ServiceBean;
@@ -44,19 +46,18 @@ import static org.mockito.Mockito.mock;
 
 /**
  * 独立 API 的真实 Spring/Dubbo consumer 装配验收。
- *
- * <p>只替换 Redis adapter 的 IO 入口；远程契约全部由生产 ReferenceBean 创建。
- * 禁用注册中心和引用预连接，保留 Dubbo 启动及引用配置解析，不需要外部中间件。</p>
  */
 class ApiServerConsumerContextTest {
 
     private static final Set<Class<?>> WRITE_CONTRACTS = Set.of(
-            AuthenticationService.class, SessionIssueService.class, FriendRelationService.class,
-            UserInfoService.class, ConversationService.class, ConversationSyncService.class,
-            ReadStateService.class, MessageMutationService.class);
+            FriendRelationService.class,
+            UserInfoService.class, UserSecurityService.class,
+            ConversationService.class, ConversationSyncService.class,
+            ReadStateService.class, MessageMutationService.class,
+            GroupMembershipCommandService.class, MessageSender.class,
+            KickoffCommandService.class);
 
     private static final Set<Class<?>> READ_CONTRACTS = Set.of(
-            SessionQueryService.class,
             ConversationControlEventQueryService.class, MessageHistoryQueryService.class,
             GroupMembershipQueryService.class);
 
@@ -68,6 +69,8 @@ class ApiServerConsumerContextTest {
                 .withBean(StringRedisTemplate.class, () -> redisTemplate)
                 .withPropertyValues(
                         "cheeseim.state.auto-config-enabled=false",
+                        "cheeseim.auth.token.secret=test-im-token-secret-at-least-32-chars-001!",
+                        "cheeseim.server-api.secret=test-server-api-secret-at-least-16!",
                         "dubbo.application.name=api-consumer-context-test",
                         "dubbo.application.qos-enable=false",
                         "dubbo.application.register-consumer=false",
@@ -109,12 +112,12 @@ class ApiServerConsumerContextTest {
                         }
                     }
 
-                    // 验证真实 MVC 入口、编排及鉴权链均已创建，且共享同一个构造器代理。
-                    for (Class<?> adapter : List.of(AuthController.class, WsTicketController.class,
+                    for (Class<?> adapter : List.of(AuthController.class, ServerAdminController.class,
                             UserController.class, FriendController.class, BlacklistController.class,
                             ConversationController.class, GroupController.class, UserFacade.class,
                             FriendFacade.class, ConversationFacade.class, AccessTokenSessionResolver.class,
-                            ApiAuthenticationInterceptor.class, CurrentPrincipalArgumentResolver.class)) {
+                            ApiAuthenticationInterceptor.class, ServerApiAuthInterceptor.class,
+                            CurrentPrincipalArgumentResolver.class)) {
                         Object bean = context.getBean(adapter);
                         assertThat(bean).isNotNull();
                         for (var field : adapter.getDeclaredFields()) {

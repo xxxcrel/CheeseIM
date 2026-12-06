@@ -20,7 +20,11 @@ public class ConnectionContext implements Serializable {
     private ConnectionState state = ConnectionState.PENDING;
     private Long connectedAt;
     private Long lastHeartbeatAt;
-    /** 最近一次服务端 session 有效性校验成功时间；volatile 保障 EventLoop 心跳快速路径跨线程可见。 */
+    /** 当前连接绑定 IM Token 的签发时间（毫秒）。 */
+    private volatile long tokenIssuedAtMs;
+    /** 当前连接绑定 IM Token 的过期时间（毫秒）；0 表示未指定。 */
+    private volatile long tokenExpiresAtMs;
+    /** 最近一次服务端撤销态检查成功时间；volatile 保障 EventLoop 心跳快速路径跨线程可见。 */
     private volatile long sessionValidatedAt;
     private String remoteIp;
 

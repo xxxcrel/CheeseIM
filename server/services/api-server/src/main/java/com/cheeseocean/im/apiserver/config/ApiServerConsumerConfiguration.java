@@ -1,17 +1,18 @@
 package com.cheeseocean.im.apiserver.config;
 
-import com.cheeseocean.im.common.api.auth.AuthenticationService;
+import com.cheeseocean.im.common.api.connection.KickoffCommandService;
 import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.friend.FriendRelationService;
+import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
-import com.cheeseocean.im.common.api.session.SessionIssueService;
-import com.cheeseocean.im.common.api.session.SessionQueryService;
+import com.cheeseocean.im.common.api.rpc.MessageSender;
 import com.cheeseocean.im.common.api.user.UserInfoService;
+import com.cheeseocean.im.common.api.user.UserSecurityService;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.spring.ReferenceBean;
 import org.springframework.context.annotation.Bean;
@@ -29,30 +30,6 @@ import org.springframework.context.annotation.Primary;
 @Configuration(proxyBeanMethods = false)
 public class ApiServerConsumerConfiguration {
 
-    /** 登录、刷新和撤销会改变认证状态，不自动重试。 */
-    @Bean
-    @Primary
-    @DubboReference(check = false, retries = 0)
-    public ReferenceBean<AuthenticationService> authenticationService() {
-        return new ReferenceBean<>();
-    }
-
-    /** 签发/消费一次性票据，不自动重试。 */
-    @Bean
-    @Primary
-    @DubboReference(check = false, retries = 0)
-    public ReferenceBean<SessionIssueService> sessionIssueService() {
-        return new ReferenceBean<>();
-    }
-
-    /** HTTP 鉴权共享会话查询引用。 */
-    @Bean
-    @Primary
-    @DubboReference(check = false)
-    public ReferenceBean<SessionQueryService> sessionQueryService() {
-        return new ReferenceBean<>();
-    }
-
     /** 好友与黑名单入口共享含写操作的契约。 */
     @Bean
     @Primary
@@ -61,11 +38,19 @@ public class ApiServerConsumerConfiguration {
         return new ReferenceBean<>();
     }
 
-    /** 用户设置与会话展示共享用户契约，契约包含资料写操作。 */
+    /** 用户设置、资料同步与会话展示共享用户契约，契约包含资料写操作。 */
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0)
     public ReferenceBean<UserInfoService> userInfoService() {
+        return new ReferenceBean<>();
+    }
+
+    /** 用户安全状态（封禁与全端撤销水位）写操作禁重试。 */
+    @Bean
+    @Primary
+    @DubboReference(check = false, retries = 0)
+    public ReferenceBean<UserSecurityService> userSecurityService() {
         return new ReferenceBean<>();
     }
 
@@ -122,6 +107,30 @@ public class ApiServerConsumerConfiguration {
     @Primary
     @DubboReference(check = false)
     public ReferenceBean<GroupMembershipQueryService> groupMembershipQueryService() {
+        return new ReferenceBean<>();
+    }
+
+    /** 业务后端建群、加减成员与解散群写操作禁重试。 */
+    @Bean
+    @Primary
+    @DubboReference(check = false, retries = 0)
+    public ReferenceBean<GroupMembershipCommandService> groupMembershipCommandService() {
+        return new ReferenceBean<>();
+    }
+
+    /** 业务后端代发系统通知/机器人消息写操作禁重试。 */
+    @Bean
+    @Primary
+    @DubboReference(check = false, retries = 0)
+    public ReferenceBean<MessageSender> messageSender() {
+        return new ReferenceBean<>();
+    }
+
+    /** 登出、设备踢线与封禁强踢禁重试。 */
+    @Bean
+    @Primary
+    @DubboReference(check = false, retries = 0)
+    public ReferenceBean<KickoffCommandService> kickoffCommandService() {
         return new ReferenceBean<>();
     }
 }
