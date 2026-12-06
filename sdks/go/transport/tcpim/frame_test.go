@@ -15,7 +15,7 @@ import (
 )
 
 func TestEncodeFrame_AuthRequestMatchesHeaderLayout(t *testing.T) {
-	auth := &pb.ProtoAuthRequest{Ticket: "ticket-1"}
+	auth := &pb.ProtoAuthRequest{Token: "token-1"}
 	payload, err := gproto.Marshal(auth)
 	if err != nil {
 		t.Fatalf("Marshal() error = %v", err)

@@ -32,42 +32,9 @@ func New(baseURL string, timeout time.Duration) *Client {
 	}
 }
 
-func (c *Client) IssueWsTicket(ctx context.Context, accessToken, deviceID, platform string) (types.WsTicket, error) {
-	body := map[string]string{
-		"device_id":      deviceID,
-		"platform":       platform,
-		"client_version": "CheeseBox/dev",
-	}
-	var response struct {
-		Ticket   string `json:"ticket"`
-		ExpireAt int64  `json:"expire_at"`
-		WSURL    string `json:"ws_url"`
-	}
-	if err := c.doJSON(ctx, http.MethodPost, "/api/im/ws-ticket", accessToken, body, &response); err != nil {
-		return types.WsTicket{}, err
-	}
-	return types.WsTicket{
-		Ticket:   response.Ticket,
-		ExpireAt: response.ExpireAt,
-		WSURL:    response.WSURL,
-	}, nil
-}
-
-func (c *Client) Login(ctx context.Context, userID, identityAssertion string, platformID int, deviceID, clientVersion string) (string, error) {
-	body := map[string]any{
-		"userId":            userID,
-		"identityAssertion": identityAssertion,
-		"platformId":        platformID,
-		"deviceId":          deviceID,
-		"clientVersion":     clientVersion,
-	}
-	var response struct {
-		AccessToken string `json:"accessToken"`
-	}
-	if err := c.doJSON(ctx, http.MethodPost, "/api/auth/login", "", body, &response); err != nil {
-		return "", err
-	}
-	return response.AccessToken, nil
+// Logout 主动吊销当前 IM Token 并踢下线。
+func (c *Client) Logout(ctx context.Context, imToken string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/auth/logout", imToken, map[string]any{}, nil)
 }
 
 func (c *Client) ListFriends(ctx context.Context, accessToken string) ([]types.Friend, error) {

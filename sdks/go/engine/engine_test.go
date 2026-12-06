@@ -56,13 +56,6 @@ func (f *fakeSDK) CurrentUserID() string {
 	defer f.mu.Unlock()
 	return f.userID
 }
-func (f *fakeSDK) Login(_ context.Context, userID, _ string) (sdktypes.BootstrapData, error) {
-	f.mu.Lock()
-	f.userID = userID
-	data := f.bootstrap
-	f.mu.Unlock()
-	return data, nil
-}
 func (f *fakeSDK) LoginWithToken(_ context.Context, _ string) (sdktypes.BootstrapData, error) {
 	f.mu.Lock()
 	data := f.bootstrap
@@ -206,7 +199,7 @@ func TestEnginePersistBeforeDeliveryAckAndReconnectReplay(t *testing.T) {
 	})
 	defer eng.Logout()
 
-	if _, err := eng.Login(context.Background(), "u1", "assertion"); err != nil {
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
 		t.Fatalf("Login() error = %v", err)
 	}
 
@@ -294,7 +287,7 @@ func TestEngineRevokeTombstoneAppliedWhenMessageArrivesLater(t *testing.T) {
 	})
 	defer eng.Logout()
 
-	if _, err := eng.Login(context.Background(), "u1", "assertion"); err != nil {
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
 		t.Fatalf("Login() error = %v", err)
 	}
 
@@ -366,7 +359,7 @@ func TestEngineOfflineControlEventsStopPaginationOnStoreFailure(t *testing.T) {
 		StoreFactory: func(string) (Store, error) { return st, nil },
 	})
 
-	if _, err := eng.Login(context.Background(), "u1", "assertion"); err == nil {
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err == nil {
 		t.Fatal("Login() error = nil, want control event store error")
 	}
 	cursor, _ := st.GetControlEventCursor()
@@ -389,7 +382,7 @@ func TestEngineDeleteConversationRequiresServerSuccess(t *testing.T) {
 	})
 	defer eng.Logout()
 
-	if _, err := eng.Login(context.Background(), "u1", "assertion"); err != nil {
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
 		t.Fatalf("Login() error = %v", err)
 	}
 
@@ -417,7 +410,7 @@ func TestEngineForcedLogoutClearsMemoryAndPreservesStore(t *testing.T) {
 		StoreFactory: func(string) (Store, error) { return memStore, nil },
 	})
 
-	if _, err := eng.Login(context.Background(), "u1", "assertion"); err != nil {
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
 		t.Fatalf("Login() error = %v", err)
 	}
 	_, _ = memStore.UpsertMessages("s:u1:u2", []MessageRecord{{ConversationID: "s:u1:u2", Sequence: 1, ServerMsgID: "m1", Content: "keep"}})

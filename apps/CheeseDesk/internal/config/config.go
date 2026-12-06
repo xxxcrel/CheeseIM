@@ -47,6 +47,13 @@ func Load() Config {
 	if platform == "" {
 		platform = detectPlatform()
 	}
+	devSecret := strings.TrimSpace(os.Getenv("CHEESEDESK_DEV_TOKEN_SECRET"))
+	if devSecret == "" {
+		devSecret = strings.TrimSpace(os.Getenv("CHEESEIM_TOKEN_SECRET"))
+	}
+	if devSecret == "" {
+		devSecret = strings.TrimSpace(os.Getenv("CHEESEDESK_DEV_ASSERTION_SECRET"))
+	}
 	return Config{
 		APIBaseURL:         envOrDefault("CHEESEDESK_API_BASE_URL", DefaultAPIBaseURL),
 		TCPAddr:            envOrDefault("CHEESEDESK_TCP_ADDR", DefaultTCPAddr),
@@ -54,8 +61,8 @@ func Load() Config {
 		Platform:           platform,
 		DataDir:            dataDir,
 		Timeout:            DefaultTimeout,
-		DevAssertionSecret: strings.TrimSpace(os.Getenv("CHEESEDESK_DEV_ASSERTION_SECRET")),
-		DevAssertionIssuer: envOrDefault("CHEESEDESK_DEV_ASSERTION_ISSUER", "cheeseim-account"),
+		DevAssertionSecret: devSecret,
+		DevAssertionIssuer: envOrDefault("CHEESEDESK_DEV_ASSERTION_ISSUER", "cheeseim"),
 		DevAssertionAud:    envOrDefault("CHEESEDESK_DEV_ASSERTION_AUDIENCE", "cheeseim-im"),
 	}
 }

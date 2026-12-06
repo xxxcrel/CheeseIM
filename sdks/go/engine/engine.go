@@ -24,8 +24,7 @@ const (
 type SDKClient interface {
 	Events() <-chan sdktypes.Event
 	CurrentUserID() string
-	Login(ctx context.Context, userID, identityAssertion string) (sdktypes.BootstrapData, error)
-	LoginWithToken(ctx context.Context, accessToken string) (sdktypes.BootstrapData, error)
+	LoginWithToken(ctx context.Context, imToken string) (sdktypes.BootstrapData, error)
 	Reconnect(ctx context.Context) (sdktypes.BootstrapData, error)
 	Close() error
 
@@ -178,27 +177,13 @@ func (e *Engine) SetActiveConversation(conversationID string) {
 	e.mu.Unlock()
 }
 
-// Login 使用用户 ID 与身份断言登录，依次完成建连、用户隔离存储打开、会话与控制事件同步以及待确认送达重放。
-func (e *Engine) Login(ctx context.Context, userID, identityAssertion string) (SessionSnapshot, error) {
-	if userID == "" || identityAssertion == "" {
-		return SessionSnapshot{}, fmt.Errorf("%w: userID and identityAssertion required", ErrInvalidArgument)
+// LoginWithToken 使用业务后端签发的 IM Token 建立长连接，并完成用户隔离存储打开、会话与控制事件同步以及待确认送达重放。
+func (e *Engine) LoginWithToken(ctx context.Context, imToken string) (SessionSnapshot, error) {
+	if imToken == "" {
+		return SessionSnapshot{}, fmt.Errorf("%w: imToken required", ErrInvalidArgument)
 	}
 	e.setState(ConnectionConnecting)
-	data, err := e.sdk.Login(ctx, userID, identityAssertion)
-	if err != nil {
-		e.setState(ConnectionLoggedOut)
-		return e.Session(), err
-	}
-	return e.finishSessionSetup(ctx, data)
-}
-
-// LoginWithToken 使用已有 access token 建立长连接并同步。
-func (e *Engine) LoginWithToken(ctx context.Context, accessToken string) (SessionSnapshot, error) {
-	if accessToken == "" {
-		return SessionSnapshot{}, fmt.Errorf("%w: accessToken required", ErrInvalidArgument)
-	}
-	e.setState(ConnectionConnecting)
-	data, err := e.sdk.LoginWithToken(ctx, accessToken)
+	data, err := e.sdk.LoginWithToken(ctx, imToken)
 	if err != nil {
 		e.setState(ConnectionLoggedOut)
 		return e.Session(), err

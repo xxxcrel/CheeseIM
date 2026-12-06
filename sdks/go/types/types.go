@@ -9,12 +9,6 @@ const (
 	ConversationKindGroup
 )
 
-type WsTicket struct {
-	Ticket   string
-	ExpireAt int64
-	WSURL    string
-}
-
 type Friend struct {
 	UserID      string
 	DisplayName string

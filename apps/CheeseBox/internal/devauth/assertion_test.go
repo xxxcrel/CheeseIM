@@ -4,16 +4,17 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestGenerateAssertion(t *testing.T) {
+func TestGenerateIMToken(t *testing.T) {
 	secret := "local-integration-secret-at-least-32-bytes"
-	token, err := GenerateAssertion("user-1", "cheeseim-account", "cheeseim-im", secret, "jti-1", time.Unix(100, 0), time.Minute)
+	token, err := GenerateIMToken("user-1", "dev-1", 8, secret, "jti-1", time.Unix(100, 0), time.Hour)
 	if err != nil {
-		t.Fatalf("GenerateAssertion() error = %v", err)
+		t.Fatalf("GenerateIMToken() error = %v", err)
 	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -25,10 +26,21 @@ func TestGenerateAssertion(t *testing.T) {
 	if !hmac.Equal([]byte(parts[2]), []byte(want)) {
 		t.Fatal("signature mismatch")
 	}
+	rawClaims, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode claims: %v", err)
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(rawClaims, &claims); err != nil {
+		t.Fatalf("unmarshal claims: %v", err)
+	}
+	if claims["sub"] != "user-1" || claims["did"] != "dev-1" || claims["iss"] != "cheeseim" || int(claims["pid"].(float64)) != 8 {
+		t.Fatalf("unexpected claims = %#v", claims)
+	}
 }
 
-func TestGenerateAssertionRejectsWeakSecret(t *testing.T) {
-	if _, err := GenerateAssertion("user-1", "issuer", "audience", "weak", "jti", time.Now(), time.Minute); err == nil {
-		t.Fatal("GenerateAssertion() error = nil")
+func TestGenerateIMTokenRejectsWeakSecret(t *testing.T) {
+	if _, err := GenerateIMToken("user-1", "dev-1", 8, "weak", "jti", time.Now(), time.Hour); err == nil {
+		t.Fatal("GenerateIMToken() error = nil")
 	}
 }

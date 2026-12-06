@@ -23,17 +23,16 @@ import (
 const (
 	defaultAPIBaseURL = "http://127.0.0.1:18079"
 	defaultTCPAddr    = "127.0.0.1:5148"
-	assertionIssuer   = "cheeseim-account"
-	assertionAudience = "cheeseim-im"
+	imTokenIssuer     = "cheeseim"
 )
 
 func TestDirectMessageLifecycle(t *testing.T) {
 	if os.Getenv("CHEESEIM_E2E") != "1" {
 		t.Skip("set CHEESEIM_E2E=1 to run against a real CheeseIM server")
 	}
-	secret := os.Getenv("CHEESEIM_LOGIN_ASSERTION_SECRET")
+	secret := os.Getenv("CHEESEIM_TOKEN_SECRET")
 	if len([]byte(secret)) < 32 {
-		t.Fatal("CHEESEIM_LOGIN_ASSERTION_SECRET must contain at least 32 bytes")
+		t.Fatal("CHEESEIM_TOKEN_SECRET must contain at least 32 bytes")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -152,27 +151,19 @@ type connectedClient struct {
 	tcp         *tcpim.Client
 }
 
-func loginClient(t *testing.T, ctx context.Context, api *httpapi.Client, tcpAddress, secret, userID string) connectedClient {
+func loginClient(t *testing.T, ctx context.Context, _ *httpapi.Client, tcpAddress, secret, userID string) connectedClient {
 	t.Helper()
 	deviceID := "device-" + userID
-	assertion := signAssertion(t, userID, secret)
-	accessToken, err := api.Login(ctx, userID, assertion, 2, deviceID, "cheeseim-e2e")
-	if err != nil {
-		t.Fatalf("login %s: %v", userID, err)
-	}
-	ticket, err := api.IssueWsTicket(ctx, accessToken, deviceID, "cli")
-	if err != nil {
-		t.Fatalf("issue ticket %s: %v", userID, err)
-	}
+	imToken := signImToken(t, userID, deviceID, 8, secret)
 	tcpClient := tcpim.NewClient(nil, 5*time.Second)
-	authenticatedUserID, err := tcpClient.Connect(ctx, tcpAddress, ticket.Ticket)
+	authenticatedUserID, err := tcpClient.Connect(ctx, tcpAddress, imToken)
 	if err != nil {
 		t.Fatalf("tcp auth %s: %v", userID, err)
 	}
 	if authenticatedUserID != userID {
 		t.Fatalf("authenticated user = %q, want %q", authenticatedUserID, userID)
 	}
-	return connectedClient{userID: userID, accessToken: accessToken, deviceID: deviceID, tcp: tcpClient}
+	return connectedClient{userID: userID, accessToken: imToken, deviceID: deviceID, tcp: tcpClient}
 }
 
 func awaitDelivery(t *testing.T, ctx context.Context, events <-chan tcpim.Event, conversationID string, seq int64) *pb.ProtoChatDeliveryNotify {
@@ -377,17 +368,18 @@ func directConversationID(left, right string) string {
 	return "s:" + users[0] + ":" + users[1]
 }
 
-func signAssertion(t *testing.T, userID, secret string) string {
+func signImToken(t *testing.T, userID, deviceID string, platformID int, secret string) string {
 	t.Helper()
 	now := time.Now()
 	header := mustJSON(t, map[string]string{"alg": "HS256", "typ": "JWT"})
 	claims := mustJSON(t, map[string]any{
 		"sub": userID,
-		"iss": assertionIssuer,
-		"aud": assertionAudience,
+		"did": deviceID,
+		"pid": platformID,
+		"iss": imTokenIssuer,
 		"jti": uniqueID(t),
 		"iat": now.Unix(),
-		"exp": now.Add(time.Minute).Unix(),
+		"exp": now.Add(time.Hour).Unix(),
 	})
 	unsigned := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims)
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -421,6 +413,6 @@ func envOrDefault(key, fallback string) string {
 }
 
 func Example_e2eEnvironment() {
-	fmt.Println("CHEESEIM_E2E=1 CHEESEIM_LOGIN_ASSERTION_SECRET=<32+ bytes> go test ./integration -v")
-	// Output: CHEESEIM_E2E=1 CHEESEIM_LOGIN_ASSERTION_SECRET=<32+ bytes> go test ./integration -v
+	fmt.Println("CHEESEIM_E2E=1 CHEESEIM_TOKEN_SECRET=<32+ bytes> go test ./integration -v")
+	// Output: CHEESEIM_E2E=1 CHEESEIM_TOKEN_SECRET=<32+ bytes> go test ./integration -v
 }

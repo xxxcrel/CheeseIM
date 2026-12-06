@@ -17,7 +17,7 @@ type LoginModel struct {
 func NewLoginModel() LoginModel {
 	placeholders := []string{
 		"User ID",
-		"Short-lived identity assertion",
+		"IM Token",
 	}
 	inputs := make([]textinput.Model, len(placeholders))
 	for i, placeholder := range placeholders {

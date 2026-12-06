@@ -59,7 +59,7 @@ func TestEngineOverflowRecoversTailMessageWithNoSubsequentSeq(t *testing.T) {
 	})
 	defer eng.Logout()
 
-	if _, err := eng.Login(context.Background(), "u1", "assertion"); err != nil {
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
 		t.Fatalf("Login() error = %v", err)
 	}
 	// 先落盘 seq=5，此后 seq=6 在队列溢出时丢失且没有 seq=7 到达。
@@ -110,7 +110,7 @@ func TestEngineEmptyStoreLiveSeq101ThenOpenConversationCatchesUp1To100(t *testin
 	})
 	defer eng.Logout()
 
-	if _, err := eng.Login(context.Background(), "u1", "assertion"); err != nil {
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
 		t.Fatalf("Login() error = %v", err)
 	}
 
@@ -169,7 +169,7 @@ func TestEngineOfflineControlFiltersSelfEventsAndPreservesPeerWatermarksAcrossFu
 	})
 	defer eng.Logout()
 
-	if _, err := eng.Login(context.Background(), "u1", "assertion"); err != nil {
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
 		t.Fatalf("Login() error = %v", err)
 	}
 
@@ -197,7 +197,7 @@ func TestEngineOfflineControlFiltersSelfEventsAndPreservesPeerWatermarksAcrossFu
 func TestEngineLogoutNeverDeadlocksWhenEventsFull(t *testing.T) {
 	sdk := newFakeSDK("u1")
 	eng := New(sdk, Config{EventBufferSize: 2})
-	if _, err := eng.Login(context.Background(), "u1", "assertion"); err != nil {
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
 		t.Fatalf("Login() error = %v", err)
 	}
 	for i := 0; i < 100; i++ {
@@ -249,7 +249,7 @@ func TestEngineRestartMultiPageAndRealtimeGapInterleaving(t *testing.T) {
 	eng1 := New(sdk1, Config{
 		StoreFactory: func(string) (Store, error) { return sharedStore, nil },
 	})
-	if _, err := eng1.Login(context.Background(), "u1", "assertion"); err != nil {
+	if _, err := eng1.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
 		t.Fatalf("first Login() error = %v", err)
 	}
 	latest, err := eng1.OpenConversation(context.Background(), convID, 5)
@@ -284,7 +284,7 @@ func TestEngineRestartMultiPageAndRealtimeGapInterleaving(t *testing.T) {
 	})
 	defer eng2.Logout()
 
-	if _, err := eng2.Login(context.Background(), "u1", "assertion"); err != nil {
+	if _, err := eng2.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
 		t.Fatalf("second Login() error = %v", err)
 	}
 	// 清空登录阶段事件。

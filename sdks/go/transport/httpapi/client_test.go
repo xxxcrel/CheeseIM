@@ -13,60 +13,19 @@ import (
 	"github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
-func TestClientIssueWsTicket(t *testing.T) {
+func TestClientLogout(t *testing.T) {
 	client := New("https://example.invalid", time.Second)
 	client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if got := r.Header.Get("Authorization"); got != "Bearer token-1" {
-			t.Fatalf("Authorization = %q, want Bearer token-1", got)
-		}
-		var body map[string]string
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatalf("Decode() error = %v", err)
-		}
-		if body["device_id"] != "device-1" || body["platform"] != "desktop" {
-			t.Fatalf("unexpected body = %#v", body)
-		}
-		return jsonResponse(map[string]any{
-			"ticket":    "ticket-1",
-			"expire_at": int64(123),
-			"ws_url":    "/ws",
-		}), nil
-	})
-	ticket, err := client.IssueWsTicket(context.Background(), "token-1", "device-1", "desktop")
-	if err != nil {
-		t.Fatalf("IssueWsTicket() error = %v", err)
-	}
-	if ticket.Ticket != "ticket-1" || ticket.WSURL != "/ws" {
-		t.Fatalf("unexpected ticket = %#v", ticket)
-	}
-}
-
-func TestClientLogin(t *testing.T) {
-	client := New("https://example.invalid", time.Second)
-	client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path != "/api/auth/login" {
+		if r.URL.Path != "/api/auth/logout" {
 			t.Fatalf("path = %q", r.URL.Path)
 		}
-		if got := r.Header.Get("Authorization"); got != "" {
-			t.Fatalf("Authorization = %q, want empty", got)
+		if got := r.Header.Get("Authorization"); got != "Bearer im-token-1" {
+			t.Fatalf("Authorization = %q, want Bearer im-token-1", got)
 		}
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatalf("Decode() error = %v", err)
-		}
-		if body["userId"] != "user-1" || body["identityAssertion"] != "assertion-1" || int(body["platformId"].(float64)) != 1 || body["deviceId"] != "device-1" {
-			t.Fatalf("unexpected body = %#v", body)
-		}
-		return jsonResponse(map[string]any{
-			"accessToken": "token-1",
-		}), nil
+		return jsonResponse(map[string]any{"success": true}), nil
 	})
-	token, err := client.Login(context.Background(), "user-1", "assertion-1", 1, "device-1", "CheeseBox/dev")
-	if err != nil {
-		t.Fatalf("Login() error = %v", err)
-	}
-	if token != "token-1" {
-		t.Fatalf("token = %q, want token-1", token)
+	if err := client.Logout(context.Background(), "im-token-1"); err != nil {
+		t.Fatalf("Logout() error = %v", err)
 	}
 }
 

@@ -67,19 +67,19 @@ func (s *AuthService) Login(req LoginRequest) (engine.SessionSnapshot, error) {
 	}
 	s.rt.ReconfigureEndpoints(strings.TrimSpace(req.APIBaseURL), strings.TrimSpace(req.TCPAddr))
 
-	assertion := strings.TrimSpace(req.IdentityAssertion)
-	if assertion == "" {
+	token := strings.TrimSpace(req.IdentityAssertion)
+	if token == "" {
 		cfg := s.rt.Config()
 		secret := strings.TrimSpace(req.DevSecret)
 		if secret == "" {
 			secret = cfg.DevAssertionSecret
 		}
 		if secret == "" {
-			return engine.SessionSnapshot{}, fmt.Errorf("请提供 identityAssertion，或在本地联调环境配置 devSecret")
+			return engine.SessionSnapshot{}, fmt.Errorf("请提供 IM Token，或在本地联调环境配置 CHEESEDESK_DEV_TOKEN_SECRET")
 		}
 		var err error
 		jti := fmt.Sprintf("desk-%d", time.Now().UnixNano())
-		assertion, err = devauth.GenerateAssertion(userID, cfg.DevAssertionIssuer, cfg.DevAssertionAud, secret, jti, time.Now(), 45*time.Second)
+		token, err = devauth.GenerateIMToken(userID, cfg.DeviceID, platformCode(cfg.Platform), secret, jti, time.Now(), 24*time.Hour)
 		if err != nil {
 			return engine.SessionSnapshot{}, err
 		}
@@ -87,7 +87,30 @@ func (s *AuthService) Login(req LoginRequest) (engine.SessionSnapshot, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return s.rt.Engine().Login(ctx, userID, assertion)
+	return s.rt.Engine().LoginWithToken(ctx, token)
+}
+
+func platformCode(platform string) int {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "ios":
+		return 1
+	case "android":
+		return 2
+	case "windows":
+		return 3
+	case "osx", "mac", "macos":
+		return 4
+	case "web":
+		return 5
+	case "miniweb", "mini_web":
+		return 6
+	case "linux":
+		return 7
+	case "cli":
+		return 8
+	default:
+		return 4
+	}
 }
 
 func (s *AuthService) LoginWithToken(req TokenLoginRequest) (engine.SessionSnapshot, error) {

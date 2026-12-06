@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 
 	"github.com/cheeseim/cheesebox/internal/config"
+	"github.com/cheeseim/cheesebox/internal/devauth"
 	"github.com/cheeseim/cheesebox/internal/domain"
 	"github.com/cheeseim/cheesebox/internal/store"
 )
@@ -264,7 +266,30 @@ func (m RootModel) loginCmd(values []string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		session, err := m.engine.Login(ctx, values[0], values[1])
+		userID := ""
+		token := ""
+		if len(values) > 0 {
+			userID = strings.TrimSpace(values[0])
+		}
+		if len(values) > 1 {
+			token = strings.TrimSpace(values[1])
+		}
+		if token == "" && userID != "" {
+			secret := strings.TrimSpace(os.Getenv("CHEESEIM_TOKEN_SECRET"))
+			if secret != "" {
+				deviceID := m.cfg.DeviceID
+				if deviceID == "" {
+					deviceID = "cheesebox-dev"
+				}
+				jti := fmt.Sprintf("box-%d", time.Now().UnixNano())
+				generated, err := devauth.GenerateIMToken(userID, deviceID, 8, secret, jti, time.Now(), 24*time.Hour)
+				if err != nil {
+					return loginErrorMsg{err: err}
+				}
+				token = generated
+			}
+		}
+		session, err := m.engine.LoginWithToken(ctx, token)
 		if err != nil {
 			return loginErrorMsg{err: err}
 		}

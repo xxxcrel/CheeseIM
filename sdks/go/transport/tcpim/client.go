@@ -123,7 +123,7 @@ func (c *Client) Events() <-chan Event {
 	return c.events
 }
 
-func (c *Client) Connect(ctx context.Context, address, ticket string) (string, error) {
+func (c *Client) Connect(ctx context.Context, address, token string) (string, error) {
 	c.mu.Lock()
 	c.gen++
 	attemptGen := c.gen
@@ -134,7 +134,7 @@ func (c *Client) Connect(ctx context.Context, address, ticket string) (string, e
 		return "", err
 	}
 
-	authPayload, err := gproto.Marshal(&pb.ProtoAuthRequest{Ticket: ticket})
+	authPayload, err := gproto.Marshal(&pb.ProtoAuthRequest{Token: token})
 	if err != nil {
 		_ = conn.Close()
 		return "", fmt.Errorf("marshal auth request: %w", err)
@@ -179,6 +179,14 @@ func (c *Client) Connect(ctx context.Context, address, ticket string) (string, e
 	go c.heartbeatLoopSession(sess)
 	c.emitForSession(sess, Event{Kind: EventAuthSuccess, RequestID: "auth", UserID: authMessage.GetUserId()})
 	return authMessage.GetUserId(), nil
+}
+
+// RefreshToken 在已建立的长连接上发送新 IM Token 的 AUTH 帧，实现不断线在线续期。
+func (c *Client) RefreshToken(requestID, token string) error {
+	if token == "" {
+		return errors.New("tcpim: token is empty")
+	}
+	return c.sendProto(TCPAuthReq, requestID, &pb.ProtoAuthRequest{Token: token})
 }
 
 func (c *Client) SendChatMessage(requestID string, message *pb.ProtoMessage) error {

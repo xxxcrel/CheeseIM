@@ -17,11 +17,13 @@ import (
 )
 
 type Config struct {
-	APIBaseURL string
-	TCPAddr    string
-	DeviceID   string
-	Platform   string
-	Timeout    time.Duration
+	APIBaseURL    string
+	TCPAddr       string
+	DeviceID      string
+	Platform      string
+	Timeout       time.Duration
+	// TokenProvider 可选；配置后 LoginWithProvider 与 Reconnect 自动回调业务后端获取最新 IM Token。
+	TokenProvider func(ctx context.Context) (string, error)
 }
 
 const (
@@ -61,7 +63,7 @@ type Client struct {
 func New(cfg Config) *Client {
 	httpClient := httpapi.New(cfg.APIBaseURL, cfg.Timeout)
 	tcpClient := tcpim.NewClient(nil, 30*time.Second)
-	authService := auth.NewAuthService(httpClient, httpClient, tcpClient)
+	authService := auth.NewAuthService(tcpClient)
 	return &Client{
 		cfg:                cfg,
 		httpClient:         httpClient,
@@ -85,24 +87,65 @@ func (c *Client) CurrentUserID() string {
 	return c.currentUser
 }
 
-func (c *Client) Login(ctx context.Context, userID, identityAssertion string) (types.BootstrapData, error) {
-	session, err := c.authService.Login(ctx, userID, identityAssertion, c.cfg.DeviceID, c.cfg.Platform, c.cfg.TCPAddr)
+// LoginWithToken 使用业务后端签发的 IM Token 直连网关并拉取初始会话与社交数据。
+func (c *Client) LoginWithToken(ctx context.Context, imToken string) (types.BootstrapData, error) {
+	session, err := c.authService.LoginWithToken(ctx, imToken, c.cfg.TCPAddr)
 	if err != nil {
 		return types.BootstrapData{}, err
 	}
 	return c.bootstrap(ctx, session)
 }
 
-func (c *Client) LoginWithToken(ctx context.Context, accessToken string) (types.BootstrapData, error) {
-	session, err := c.authService.LoginWithToken(ctx, accessToken, c.cfg.DeviceID, c.cfg.Platform, c.cfg.TCPAddr)
+// LoginWithProvider 通过配置的 TokenProvider 获取 IM Token 后登录。
+func (c *Client) LoginWithProvider(ctx context.Context) (types.BootstrapData, error) {
+	if c.cfg.TokenProvider == nil {
+		return types.BootstrapData{}, fmt.Errorf("sdk: TokenProvider is not configured")
+	}
+	token, err := c.cfg.TokenProvider(ctx)
 	if err != nil {
 		return types.BootstrapData{}, err
 	}
-	return c.bootstrap(ctx, session)
+	return c.LoginWithToken(ctx, token)
+}
+
+// RefreshToken 在已建立的长连接上使用新 IM Token 原地续期，无需断线重连。
+func (c *Client) RefreshToken(newToken string) error {
+	token := strings.TrimSpace(newToken)
+	if token == "" {
+		return fmt.Errorf("sdk: newToken required")
+	}
+	opID := fmt.Sprintf("a%015x", time.Now().UnixNano()&0x0fffffffffffffff)
+	if err := c.tcpClient.RefreshToken(opID, token); err != nil {
+		return err
+	}
+	c.sessionMu.Lock()
+	c.accessToken = token
+	c.sessionMu.Unlock()
+	if c.sync != nil {
+		c.sync.SetAccessToken(token)
+	}
+	return nil
+}
+
+// Logout 尽力通知服务端吊销当前 IM Token 并关闭本地长连接。
+func (c *Client) Logout(ctx context.Context) error {
+	token := c.accessTokenSnapshot()
+	if token != "" && c.httpClient != nil {
+		_ = c.httpClient.Logout(ctx, token)
+	}
+	return c.Close()
 }
 
 func (c *Client) Reconnect(ctx context.Context) (types.BootstrapData, error) {
-	session, err := c.authService.Reconnect(ctx, c.accessTokenSnapshot(), c.cfg.DeviceID, c.cfg.Platform, c.cfg.TCPAddr)
+	token := c.accessTokenSnapshot()
+	if c.cfg.TokenProvider != nil {
+		fresh, err := c.cfg.TokenProvider(ctx)
+		if err != nil {
+			return types.BootstrapData{}, err
+		}
+		token = fresh
+	}
+	session, err := c.authService.Reconnect(ctx, token, c.cfg.TCPAddr)
 	if err != nil {
 		return types.BootstrapData{}, err
 	}

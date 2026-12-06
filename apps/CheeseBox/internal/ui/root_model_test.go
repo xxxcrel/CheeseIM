@@ -404,15 +404,6 @@ func newFakeSDKClient(userID string) *fakeSDKClient {
 func (f *fakeSDKClient) Events() <-chan sdktypes.Event { return f.events }
 func (f *fakeSDKClient) CurrentUserID() string         { return f.userID }
 
-func (f *fakeSDKClient) Login(_ context.Context, userID, _ string) (sdktypes.BootstrapData, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if userID != "" {
-		f.userID = userID
-	}
-	return f.bootstrap, nil
-}
-
 func (f *fakeSDKClient) LoginWithToken(_ context.Context, _ string) (sdktypes.BootstrapData, error) {
 	return f.bootstrap, nil
 }

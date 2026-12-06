@@ -2,26 +2,20 @@ package auth
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/cheeseim/cheeseim-go-sdk/transport/tcpim"
-	"github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
-type TicketIssuer interface {
-	IssueWsTicket(ctx context.Context, accessToken, deviceID, platform string) (types.WsTicket, error)
-}
-
-type AccessTokenIssuer interface {
-	Login(ctx context.Context, userID, identityAssertion string, platformID int, deviceID, clientVersion string) (string, error)
-}
-
+// AuthConnector 定义直连网关执行首帧 IM Token 认证的传输抽象。
 type AuthConnector interface {
-	Connect(ctx context.Context, address, ticket string) (string, error)
+	Connect(ctx context.Context, address, token string) (string, error)
 }
 
+// AuthSession 保存单次成功认证后的 IM Token 与服务端确认的用户 ID。
 type AuthSession struct {
 	AccessToken string
-	Ticket      types.WsTicket
 	UserID      string
 }
 
@@ -29,41 +23,32 @@ type RealtimeEventSource interface {
 	Events() <-chan tcpim.Event
 }
 
+// AuthService 仅负责使用业务侧签发的 IM Token 直接完成网关首帧 AUTH，无登录/换票 RPC。
 type AuthService struct {
-	tokens  AccessTokenIssuer
-	tickets TicketIssuer
-	tcp     AuthConnector
+	tcp AuthConnector
 }
 
-func NewAuthService(tokens AccessTokenIssuer, tickets TicketIssuer, tcp AuthConnector) *AuthService {
-	return &AuthService{tokens: tokens, tickets: tickets, tcp: tcp}
+func NewAuthService(tcp AuthConnector) *AuthService {
+	return &AuthService{tcp: tcp}
 }
 
-func (s *AuthService) Login(ctx context.Context, userID, identityAssertion, deviceID, platform, tcpAddr string) (AuthSession, error) {
-	if s.tokens == nil {
-		return AuthSession{}, context.Canceled
+func (s *AuthService) LoginWithToken(ctx context.Context, imToken, tcpAddr string) (AuthSession, error) {
+	token := strings.TrimSpace(imToken)
+	if token == "" {
+		return AuthSession{}, errors.New("auth: im token is empty")
 	}
-	accessToken, err := s.tokens.Login(ctx, userID, identityAssertion, platformID(platform), deviceID, "CheeseBox/dev")
+	if s.tcp == nil {
+		return AuthSession{}, errors.New("auth: tcp connector is nil")
+	}
+	userID, err := s.tcp.Connect(ctx, tcpAddr, token)
 	if err != nil {
 		return AuthSession{}, err
 	}
-	return s.LoginWithToken(ctx, accessToken, deviceID, platform, tcpAddr)
+	return AuthSession{AccessToken: token, UserID: userID}, nil
 }
 
-func (s *AuthService) LoginWithToken(ctx context.Context, apiToken, deviceID, platform, tcpAddr string) (AuthSession, error) {
-	ticket, err := s.tickets.IssueWsTicket(ctx, apiToken, deviceID, platform)
-	if err != nil {
-		return AuthSession{}, err
-	}
-	userID, err := s.tcp.Connect(ctx, tcpAddr, ticket.Ticket)
-	if err != nil {
-		return AuthSession{}, err
-	}
-	return AuthSession{AccessToken: apiToken, Ticket: ticket, UserID: userID}, nil
-}
-
-func (s *AuthService) Reconnect(ctx context.Context, apiToken, deviceID, platform, tcpAddr string) (AuthSession, error) {
-	return s.LoginWithToken(ctx, apiToken, deviceID, platform, tcpAddr)
+func (s *AuthService) Reconnect(ctx context.Context, imToken, tcpAddr string) (AuthSession, error) {
+	return s.LoginWithToken(ctx, imToken, tcpAddr)
 }
 
 func (s *AuthService) Events() <-chan tcpim.Event {
@@ -72,27 +57,4 @@ func (s *AuthService) Events() <-chan tcpim.Event {
 		return nil
 	}
 	return source.Events()
-}
-
-func platformID(platform string) int {
-	switch platform {
-	case "ios":
-		return 1
-	case "android":
-		return 2
-	case "windows":
-		return 3
-	case "osx", "mac", "macos":
-		return 4
-	case "web":
-		return 5
-	case "miniweb", "mini_web":
-		return 6
-	case "linux":
-		return 7
-	case "cli":
-		return 8
-	default:
-		return 0
-	}
 }

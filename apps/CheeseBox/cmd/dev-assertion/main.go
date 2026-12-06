@@ -13,17 +13,20 @@ import (
 )
 
 func main() {
-	userID := flag.String("user", "", "assertion subject/user ID")
-	issuer := flag.String("issuer", "cheeseim-account", "trusted issuer")
-	audience := flag.String("audience", "cheeseim-im", "target audience")
-	lifetime := flag.Duration("lifetime", time.Minute, "token lifetime, at most 1m")
+	userID := flag.String("user", "", "IM user ID (sub)")
+	deviceID := flag.String("device", "cheesebox-dev", "device ID (did)")
+	platformID := flag.Int("platform", 8, "platform code (pid, 8=cli)")
+	lifetime := flag.Duration("lifetime", 24*time.Hour, "token lifetime")
 	flag.Parse()
-	secret := os.Getenv("CHEESEIM_LOGIN_ASSERTION_SECRET")
-	assertion, err := devauth.GenerateAssertion(*userID, *issuer, *audience, secret, randomID(), time.Now(), *lifetime)
+	secret := os.Getenv("CHEESEIM_TOKEN_SECRET")
+	if secret == "" {
+		secret = "cheeseim-dev-token-secret-change-in-production-32bytes"
+	}
+	token, err := devauth.GenerateIMToken(*userID, *deviceID, *platformID, secret, randomID(), time.Now(), *lifetime)
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println(assertion)
+	fmt.Println(token)
 }
 
 func randomID() string {
