@@ -23,6 +23,34 @@ public class SessionTicketService {
         this.userSecurityRepository = userSecurityRepository;
     }
 
+    /**
+     * 为登录流程直接构造全新会话主体，分配唯一 {@code sess:{uuid}} 与设备撤销代际。
+     */
+    public SessionPrincipal buildLoginSession(
+            String userId,
+            String deviceId,
+            String platform,
+            String clientVersion,
+            long tokenVersion,
+            long deviceGeneration) {
+        SessionPrincipal session = new SessionPrincipal();
+        session.setUserId(userId);
+        session.setTenantId("default");
+        session.setSessionId("sess:" + UUID.randomUUID());
+        session.setDeviceId(deviceId);
+        session.setPlatform(platform);
+        session.setClientVersion(clientVersion);
+        session.setTokenVersion(tokenVersion);
+        session.setPermissionVersion(1L);
+        session.setPasswordVersion(1L);
+        session.setStatus(SessionStatus.ACTIVE);
+        session.setDeviceGeneration(deviceGeneration);
+        long now = System.currentTimeMillis();
+        session.setLoginAt(now);
+        session.setLastActiveAt(now);
+        return session;
+    }
+
     public SessionPrincipal buildSession(AccessTokenPrincipal principal, String deviceId, String platform, String clientVersion) {
         SessionPrincipal session = new SessionPrincipal();
         session.setUserId(principal.getUserId());

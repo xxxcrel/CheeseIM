@@ -10,13 +10,14 @@ import lombok.Data;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 
 @Component
 public class JwtTokenIssuer {
 
     private final AuthCenterConfig authCenterConfig;
-    private SecretKey secretKey;
+    private volatile SecretKey secretKey;
 
     public JwtTokenIssuer(AuthCenterConfig authCenterConfig) {
         this.authCenterConfig = authCenterConfig;
@@ -46,10 +47,13 @@ public class JwtTokenIssuer {
     }
 
     private SecretKey getSecretKey() {
-        if (secretKey == null) {
-            secretKey = Keys.hmacShaKeyFor(authCenterConfig.getSecurity().getJwtSecret().getBytes());
+        SecretKey key = secretKey;
+        if (key == null) {
+            key = Keys.hmacShaKeyFor(
+                    authCenterConfig.getSecurity().getJwtSecret().getBytes(StandardCharsets.UTF_8));
+            secretKey = key;
         }
-        return secretKey;
+        return key;
     }
 
     private int platformId(String platform) {

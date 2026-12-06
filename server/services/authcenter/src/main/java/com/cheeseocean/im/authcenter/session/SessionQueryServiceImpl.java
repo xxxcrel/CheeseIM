@@ -4,9 +4,10 @@ import com.cheeseocean.im.authcenter.auth.AccessTokenPrincipal;
 import com.cheeseocean.im.authcenter.auth.AccessTokenService;
 import com.cheeseocean.im.authcenter.repository.SessionRepository;
 import com.cheeseocean.im.authcenter.repository.UserSecurityRepository;
-import com.cheeseocean.im.common.api.session.SessionQueryService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import com.cheeseocean.im.common.api.session.SessionQueryService;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -17,36 +18,41 @@ public class SessionQueryServiceImpl implements SessionQueryService {
     private final AccessTokenService accessTokenService;
     private final SessionTicketService sessionTicketService;
     private final UserSecurityRepository userSecurityRepository;
+    private final SessionStateValidator sessionStateValidator;
 
+    @Autowired
     public SessionQueryServiceImpl(
             SessionRepository sessionRepository,
             AccessTokenService accessTokenService,
             SessionTicketService sessionTicketService,
-            UserSecurityRepository userSecurityRepository) {
+            UserSecurityRepository userSecurityRepository,
+            SessionStateValidator sessionStateValidator) {
         this.sessionRepository = sessionRepository;
         this.accessTokenService = accessTokenService;
         this.sessionTicketService = sessionTicketService;
         this.userSecurityRepository = userSecurityRepository;
+        this.sessionStateValidator = sessionStateValidator;
+    }
+
+    SessionQueryServiceImpl(
+            SessionRepository sessionRepository,
+            AccessTokenService accessTokenService,
+            SessionTicketService sessionTicketService,
+            UserSecurityRepository userSecurityRepository) {
+        this(sessionRepository, accessTokenService, sessionTicketService, userSecurityRepository,
+                new SessionStateValidator(sessionRepository, userSecurityRepository));
     }
 
     @Override
     public SessionPrincipal getByAccessToken(String accessToken) {
         AccessTokenPrincipal principal = accessTokenService.validate(accessToken);
-        validatePrincipalSecurity(principal);
-        SessionPrincipal cached = principal.getSessionId() == null ? null : getBySessionId(principal.getSessionId());
-        if (cached != null) {
-            if (!cached.isActive() || isDeviceGenerationRevoked(cached)) {
-                throw new IllegalStateException("session invalid");
-            }
-            if (!userSecurityRepository.matchesTokenVersion(cached.getUserId(), principal.getTokenVersion())) {
-                throw new IllegalStateException("token version mismatch");
-            }
+        if (principal.getSessionId() != null && !principal.getSessionId().isBlank()) {
+            SessionPrincipal cached = getBySessionId(principal.getSessionId());
+            sessionStateValidator.validateSession(cached, principal.getTokenVersion());
             return cached;
         }
-        if (principal.getSessionId() != null && !principal.getSessionId().isBlank()) {
-            throw new IllegalStateException("session invalid");
-        }
         // 仅兼容尚未携带 sid 的历史 access token；新 token 的 session 状态必须以服务端存储为准。
+        sessionStateValidator.validateUserSecurity(principal.getUserId(), principal.getTokenVersion());
         return sessionTicketService.buildSession(principal, principal.getDeviceId(), principal.getPlatform(), null);
     }
 
@@ -57,20 +63,7 @@ public class SessionQueryServiceImpl implements SessionQueryService {
 
     @Override
     public boolean isSessionValid(String sessionId) {
-        SessionPrincipal session = getBySessionId(sessionId);
-        return session != null
-                && session.isActive()
-                && !isDeviceGenerationRevoked(session)
-                && !userSecurityRepository.isBanned(session.getUserId())
-                && userSecurityRepository.matchesTokenVersion(session.getUserId(), session.getTokenVersion());
-    }
-
-    private boolean isDeviceGenerationRevoked(SessionPrincipal session) {
-        if (session.getUserId() == null || session.getDeviceId() == null || session.getDeviceId().isBlank()) {
-            return false;
-        }
-        long currentGeneration = sessionRepository.getDeviceGeneration(session.getUserId(), session.getDeviceId());
-        return session.effectiveDeviceGeneration() < currentGeneration;
+        return sessionStateValidator.isSessionValid(getBySessionId(sessionId));
     }
 
     @Override
@@ -81,21 +74,9 @@ public class SessionQueryServiceImpl implements SessionQueryService {
     @Override
     public boolean matchesTokenVersion(String sessionId, Long tokenVersion) {
         SessionPrincipal session = getBySessionId(sessionId);
-        if (session == null) {
-            return false;
-        }
-        if (tokenVersion == null) {
+        if (session == null || tokenVersion == null) {
             return false;
         }
         return userSecurityRepository.matchesTokenVersion(session.getUserId(), tokenVersion);
-    }
-
-    private void validatePrincipalSecurity(AccessTokenPrincipal principal) {
-        if (userSecurityRepository.isBanned(principal.getUserId())) {
-            throw new IllegalStateException("user banned");
-        }
-        if (!userSecurityRepository.matchesTokenVersion(principal.getUserId(), principal.getTokenVersion())) {
-            throw new IllegalStateException("token version mismatch");
-        }
     }
 }

@@ -1,27 +1,25 @@
 package com.cheeseocean.im.authcenter.session;
 
-import com.cheeseocean.im.authcenter.auth.AccessTokenPrincipal;
 import com.cheeseocean.im.authcenter.auth.JwtTokenIssuer;
 import com.cheeseocean.im.authcenter.config.AuthCenterConfig;
 import com.cheeseocean.im.authcenter.identity.LoginIdentityVerifier;
 import com.cheeseocean.im.authcenter.identity.VerifiedLoginIdentity;
-import com.cheeseocean.im.common.api.auth.AuthenticationCommand;
-import com.cheeseocean.im.common.api.auth.AuthenticationResult;
-import com.cheeseocean.im.common.api.auth.AuthenticationService;
 import com.cheeseocean.im.authcenter.repository.RefreshTokenRepository;
 import com.cheeseocean.im.authcenter.repository.SessionRepository;
 import com.cheeseocean.im.authcenter.repository.UserSecurityRepository;
-import com.cheeseocean.im.common.api.session.SessionRevocationService;
-import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import com.cheeseocean.im.common.api.auth.AuthenticationCommand;
+import com.cheeseocean.im.common.api.auth.AuthenticationResult;
+import com.cheeseocean.im.common.api.auth.AuthenticationService;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.enums.SessionStatus;
-import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.exception.BusinessException;
+import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import com.cheeseocean.im.common.api.session.SessionRevocationService;
 import com.cheeseocean.im.common.core.store.session.refresh.RefreshTokenStateStore;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-
-import java.util.UUID;
 
 @Service
 @DubboService
@@ -35,7 +33,9 @@ public class SessionLifecycleService implements AuthenticationService {
     private final SessionRevocationService sessionRevocationService;
     private final AuthCenterConfig authCenterConfig;
     private final LoginIdentityVerifier loginIdentityVerifier;
+    private final SessionStateValidator sessionStateValidator;
 
+    @Autowired
     public SessionLifecycleService(
             SessionRepository sessionRepository,
             RefreshTokenRepository refreshTokenRepository,
@@ -44,7 +44,8 @@ public class SessionLifecycleService implements AuthenticationService {
             JwtTokenIssuer jwtTokenIssuer,
             SessionRevocationService sessionRevocationService,
             AuthCenterConfig authCenterConfig,
-            LoginIdentityVerifier loginIdentityVerifier) {
+            LoginIdentityVerifier loginIdentityVerifier,
+            SessionStateValidator sessionStateValidator) {
         this.sessionRepository = sessionRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.userSecurityRepository = userSecurityRepository;
@@ -53,6 +54,21 @@ public class SessionLifecycleService implements AuthenticationService {
         this.sessionRevocationService = sessionRevocationService;
         this.authCenterConfig = authCenterConfig;
         this.loginIdentityVerifier = loginIdentityVerifier;
+        this.sessionStateValidator = sessionStateValidator;
+    }
+
+    SessionLifecycleService(
+            SessionRepository sessionRepository,
+            RefreshTokenRepository refreshTokenRepository,
+            UserSecurityRepository userSecurityRepository,
+            SessionTicketService sessionTicketService,
+            JwtTokenIssuer jwtTokenIssuer,
+            SessionRevocationService sessionRevocationService,
+            AuthCenterConfig authCenterConfig,
+            LoginIdentityVerifier loginIdentityVerifier) {
+        this(sessionRepository, refreshTokenRepository, userSecurityRepository, sessionTicketService,
+                jwtTokenIssuer, sessionRevocationService, authCenterConfig, loginIdentityVerifier,
+                new SessionStateValidator(sessionRepository, userSecurityRepository));
     }
 
     public AuthenticationResult login(AuthenticationCommand request) {
@@ -63,21 +79,16 @@ public class SessionLifecycleService implements AuthenticationService {
             throw new BusinessException(ErrorCode.AUTHENTICATION_FAILED);
         }
 
-        AccessTokenPrincipal principal = new AccessTokenPrincipal();
-        principal.setUserId(userId);
-        principal.setPlatformId(request.getPlatformId());
-        principal.setDeviceId(request.getDeviceId());
-        principal.setPlatform(PlatformType.fromCode(request.getPlatformId()).getWireName());
-        principal.setAccessToken("login-bootstrap");
-        principal.setTokenVersion(userSecurityRepository.tokenVersion(userId));
-
+        long tokenVersion = userSecurityRepository.tokenVersion(userId);
         long deviceGeneration = sessionRepository.getDeviceGeneration(userId, request.getDeviceId());
-        SessionPrincipal session = sessionTicketService.buildSession(principal, request.getDeviceId(),
-                principal.getPlatform(), request.getClientVersion());
-        session.setSessionId("sess:" + UUID.randomUUID());
-        principal.setSessionId(session.getSessionId());
-        session.setStatus(SessionStatus.ACTIVE);
-        session.setDeviceGeneration(deviceGeneration);
+        String platform = PlatformType.fromCode(request.getPlatformId()).getWireName();
+        SessionPrincipal session = sessionTicketService.buildLoginSession(
+                userId,
+                request.getDeviceId(),
+                platform,
+                request.getClientVersion(),
+                tokenVersion,
+                deviceGeneration);
 
         long nowMillis = System.currentTimeMillis();
         RefreshTokenStateStore.IssuedToken issuedToken = refreshTokenRepository.createFamily(
@@ -122,17 +133,6 @@ public class SessionLifecycleService implements AuthenticationService {
         }
 
         long nowMillis = System.currentTimeMillis();
-        RefreshTokenStateStore.Inspection inspection = refreshTokenRepository.inspect(refreshToken, nowMillis);
-        if (inspection.status() == RefreshTokenStateStore.TokenStatus.REUSED) {
-            refreshTokenRepository.rotate(refreshToken, nowMillis);
-            compromiseSession(inspection.sessionId());
-            throw new IllegalStateException("refresh token reuse detected");
-        }
-        if (inspection.status() != RefreshTokenStateStore.TokenStatus.CURRENT) {
-            throw new IllegalStateException("refresh token invalid");
-        }
-
-        SessionPrincipal session = requireValidSession(inspection.sessionId(), inspection.familyId());
         RefreshTokenStateStore.Rotation rotation = refreshTokenRepository.rotate(refreshToken, nowMillis);
         if (rotation.status() == RefreshTokenStateStore.RotationStatus.REUSED) {
             compromiseSession(rotation.sessionId());
@@ -143,7 +143,7 @@ public class SessionLifecycleService implements AuthenticationService {
         }
 
         try {
-            session = requireValidSession(rotation.sessionId(), rotation.familyId());
+            SessionPrincipal session = requireValidSession(rotation.sessionId(), rotation.familyId());
             JwtTokenIssuer.TokenPair tokenPair = jwtTokenIssuer.issue(
                     session,
                     rotation.refreshToken(),
@@ -151,42 +151,20 @@ public class SessionLifecycleService implements AuthenticationService {
             return buildResult(session, tokenPair);
         } catch (RuntimeException exception) {
             refreshTokenRepository.revokeFamily(rotation.familyId());
-            compromiseSession(rotation.sessionId());
             throw exception;
         }
     }
 
     private SessionPrincipal requireValidSession(String sessionId, String familyId) {
         SessionPrincipal session = sessionRepository.findBySessionId(sessionId);
-        if (session == null || !session.isActive()) {
-            refreshTokenRepository.revokeFamily(familyId);
-            throw new IllegalStateException("session invalid");
-        }
-        if (isDeviceGenerationRevoked(session)) {
-            refreshTokenRepository.revokeFamily(familyId);
+        if (session == null) {
             throw new IllegalStateException("session invalid");
         }
         if (!familyId.equals(session.getRefreshTokenFamilyId())) {
-            refreshTokenRepository.revokeFamily(familyId);
             throw new IllegalStateException("refresh token family mismatch");
         }
-        if (userSecurityRepository.isBanned(session.getUserId())) {
-            refreshTokenRepository.revokeFamily(familyId);
-            throw new IllegalStateException("user banned");
-        }
-        if (!userSecurityRepository.matchesTokenVersion(session.getUserId(), session.getTokenVersion())) {
-            refreshTokenRepository.revokeFamily(familyId);
-            throw new IllegalStateException("token version mismatch");
-        }
+        sessionStateValidator.validateSession(session, session.getTokenVersion());
         return session;
-    }
-
-    private boolean isDeviceGenerationRevoked(SessionPrincipal session) {
-        if (session.getUserId() == null || session.getDeviceId() == null || session.getDeviceId().isBlank()) {
-            return false;
-        }
-        long currentGeneration = sessionRepository.getDeviceGeneration(session.getUserId(), session.getDeviceId());
-        return session.effectiveDeviceGeneration() < currentGeneration;
     }
 
     private void compromiseSession(String sessionId) {

@@ -11,13 +11,14 @@ import io.jsonwebtoken.security.Keys;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 
 @Service
 public class AccessTokenService {
 
     private final AuthCenterConfig authCenterConfig;
-    private SecretKey secretKey;
+    private volatile SecretKey secretKey;
 
     public AccessTokenService(AuthCenterConfig authCenterConfig) {
         this.authCenterConfig = authCenterConfig;
@@ -69,10 +70,13 @@ public class AccessTokenService {
     }
 
     private SecretKey getSecretKey() {
-        if (secretKey == null) {
-            secretKey = Keys.hmacShaKeyFor(authCenterConfig.getSecurity().getJwtSecret().getBytes());
+        SecretKey key = secretKey;
+        if (key == null) {
+            key = Keys.hmacShaKeyFor(
+                    authCenterConfig.getSecurity().getJwtSecret().getBytes(StandardCharsets.UTF_8));
+            secretKey = key;
         }
-        return secretKey;
+        return key;
     }
 
     private Long readLongClaim(Object value) {

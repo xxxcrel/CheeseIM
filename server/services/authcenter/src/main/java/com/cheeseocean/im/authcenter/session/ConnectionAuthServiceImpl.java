@@ -45,7 +45,7 @@ public class ConnectionAuthServiceImpl implements ConnectionAuthService {
         }
 
         SessionPrincipal session = sessionQueryService.getBySessionId(principal.getSessionId());
-        sessionStateValidator.validate(session, principal.getTokenVersion(), sessionQueryService);
+        sessionStateValidator.validateSession(session, principal.getTokenVersion());
         return session;
     }
 }
