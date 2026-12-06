@@ -2,6 +2,7 @@
 .idea/
 /.worktrees/
 /.gradle/
+.vscode
 /build/
 /data
 */*/data
