@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="cheeseAmber" x1="12%" y1="8%" x2="88%" y2="95%">
+      <stop offset="0%" stop-color="#FFE67A"/>
+      <stop offset="48%" stop-color="#F8B127"/>
+      <stop offset="100%" stop-color="#DE7506"/>
+    </linearGradient>
+  </defs>
+  <!-- 主奶酪液态玻璃对话气泡：简洁圆润气泡 + 居中三枚等高圆润消息点（兼顾奶酪圆孔意象与 IM 识别度） -->
+  <path fill="url(#cheeseAmber)" fill-rule="evenodd" d="
+    M 308 314
+    H 616
+    C 700 314 762 376 762 460
+    V 584
+    C 762 668 700 730 616 730
+    H 376
+    C 334 786 266 812 204 802
+    C 242 780 262 752 256 720
+    C 198 698 164 646 164 584
+    V 460
+    C 164 376 226 314 308 314
+    Z
+    M 332 522 m -44 0 a 44 44 0 1 0 88 0 a 44 44 0 1 0 -88 0
+    M 463 522 m -44 0 a 44 44 0 1 0 88 0 a 44 44 0 1 0 -88 0
+    M 594 522 m -44 0 a 44 44 0 1 0 88 0 a 44 44 0 1 0 -88 0
+  "/>
+</svg>

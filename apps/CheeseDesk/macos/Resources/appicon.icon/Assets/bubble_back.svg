@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="backGlass" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#FFE4A8" stop-opacity="0.58"/>
+    </linearGradient>
+  </defs>
+  <!-- 次级磨砂玻璃对话气泡（右上方，简洁圆角轮廓形成双气泡即时通讯纵深） -->
+  <rect x="378" y="188" width="468" height="364" rx="136" ry="136" fill="url(#backGlass)"/>
+</svg>

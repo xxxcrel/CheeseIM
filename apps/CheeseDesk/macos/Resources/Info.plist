@@ -10,6 +10,8 @@
     <string>CheeseDeskApp</string>
     <key>CFBundleIconFile</key>
     <string>icons.icns</string>
+    <key>CFBundleIconName</key>
+    <string>appicon</string>
     <key>CFBundleIdentifier</key>
     <string>com.cheeseim.cheesedesk.macos</string>
     <key>CFBundleInfoDictionaryVersion</key>

@@ -49,10 +49,14 @@ tasks:
         vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$APP/Contents/MacOS/CheeseDeskApp" "$APP/Contents/MacOS/CheeseDeskApp"
         cp "{{.BIN_DIR}}/cheesecore" "$APP/Contents/Helpers/cheesecore"
         cp macos/Resources/Info.plist "$APP/Contents/Info.plist"
-        if [ -f build/darwin/icons.icns ]; then
+        if [ -f macos/Resources/icons.icns ]; then
+          cp macos/Resources/icons.icns "$APP/Contents/Resources/icons.icns"
+        elif [ -f build/darwin/icons.icns ]; then
           cp build/darwin/icons.icns "$APP/Contents/Resources/icons.icns"
         fi
-        if [ -f build/darwin/Assets.car ]; then
+        if [ -f macos/Resources/Assets.car ]; then
+          cp macos/Resources/Assets.car "$APP/Contents/Resources/Assets.car"
+        elif [ -f build/darwin/Assets.car ]; then
           cp build/darwin/Assets.car "$APP/Contents/Resources/Assets.car"
         fi
         xattr -cr "$APP"
