@@ -9,7 +9,7 @@ Java 25 分布式消息服务端 · Go Client SDK · CheeseBox TUI
 [![Java](https://img.shields.io/badge/Java-25-orange?style=flat-square)](server/build.gradle)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
 [![Dubbo](https://img.shields.io/badge/Apache%20Dubbo-3.3.7-1890FF?style=flat-square)](server/build.gradle)
-[![Go SDK](https://img.shields.io/badge/Go%20SDK-1.24-00ADD8?style=flat-square)](sdks/go/go.mod)
+[![Go SDK](https://img.shields.io/badge/Go%20SDK-1.26-00ADD8?style=flat-square)](sdks/go/go.mod)
 [![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
@@ -126,7 +126,7 @@ sequenceDiagram
 
 ### 1. 一行脚本跑通真实双端 E2E
 
-前置依赖：**JDK 25 · Go 1.24.2 · Docker & Docker Compose**。在仓库根目录执行：
+前置依赖：**JDK 25 · Go 1.26.0 · Docker & Docker Compose**。在仓库根目录执行：
 
 ```bash
 ./distro/docker/run-cheesebox-e2e.sh

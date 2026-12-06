@@ -27,7 +27,7 @@ command -v docker >/dev/null || {
   exit 1
 }
 command -v go >/dev/null || {
-  echo "Go 1.24.2 or newer is required to run the CheeseBox E2E test" >&2
+  echo "Go 1.26.0 or newer is required to run the CheeseBox E2E test" >&2
   exit 1
 }
 

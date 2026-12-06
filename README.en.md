@@ -9,7 +9,7 @@ Java 25 Distributed Messaging Server · Go Client SDK · CheeseBox TUI
 [![Java](https://img.shields.io/badge/Java-25-orange?style=flat-square)](server/build.gradle)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
 [![Dubbo](https://img.shields.io/badge/Apache%20Dubbo-3.3.7-1890FF?style=flat-square)](server/build.gradle)
-[![Go SDK](https://img.shields.io/badge/Go%20SDK-1.24-00ADD8?style=flat-square)](sdks/go/go.mod)
+[![Go SDK](https://img.shields.io/badge/Go%20SDK-1.26-00ADD8?style=flat-square)](sdks/go/go.mod)
 [![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
@@ -126,7 +126,7 @@ Full architecture specification in [MILLION_SCALE_REDESIGN.md](server/docs/archi
 
 ### 1. Run the Full Two-User E2E Loop in One Command
 
-Prerequisites: **JDK 25 · Go 1.24.2 · Docker & Docker Compose**. From the repository root:
+Prerequisites: **JDK 25 · Go 1.26.0 · Docker & Docker Compose**. From the repository root:
 
 ```bash
 ./distro/docker/run-cheesebox-e2e.sh

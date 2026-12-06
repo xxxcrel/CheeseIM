@@ -46,7 +46,7 @@ go run ./cmd/cheesebox
 
 ### Automated dual-client E2E
 
-安装 Docker、Docker Compose 与 Go 1.24.2 后，可用一条命令启动 Mongo 单节点 replica set、Redis、all-in-one，并执行双用户真实链路测试：
+安装 Docker、Docker Compose 与 Go 1.26.0 后，可用一条命令启动 Mongo 单节点 replica set、Redis、all-in-one，并执行双用户真实链路测试：
 
 ```bash
 ./distro/docker/run-cheesebox-e2e.sh
