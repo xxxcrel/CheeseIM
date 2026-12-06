@@ -23,11 +23,15 @@ tasks:
     summary: Builds the application
     cmds:
       - task: "{{.GOOS}}:build"
+        vars:
+          EXTRA_TAGS: '{{if .EXTRA_TAGS}}{{.EXTRA_TAGS}}{{else if eq .GOOS "darwin"}}private_mac_apis{{end}}'
 
   package:
     summary: Packages a production build of the application
     cmds:
       - task: "{{.GOOS}}:package"
+        vars:
+          EXTRA_TAGS: '{{if .EXTRA_TAGS}}{{.EXTRA_TAGS}}{{else if eq .GOOS "darwin"}}private_mac_apis{{end}}'
 
   run:
     summary: Runs the application

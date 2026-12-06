@@ -11,6 +11,7 @@ export const SearchModal: React.FC = () => {
 
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [selectedIdx, setSelectedIdx] = useState(0);
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -20,14 +21,40 @@ export const SearchModal: React.FC = () => {
     } else {
       setQuery("");
       setHits([]);
+      setSelectedIdx(0);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+      } else if (e.key === "ArrowDown" && hits.length > 0) {
+        e.preventDefault();
+        setSelectedIdx((i) => (i + 1) % hits.length);
+      } else if (e.key === "ArrowUp" && hits.length > 0) {
+        e.preventDefault();
+        setSelectedIdx((i) => (i - 1 + hits.length) % hits.length);
+      } else if (e.key === "Enter" && hits.length > 0) {
+        e.preventDefault();
+        const hit = hits[selectedIdx] ?? hits[0];
+        if (hit) {
+          setOpen(false);
+          void selectConversation(hit.conversationId);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, hits, selectedIdx, selectConversation, setOpen]);
 
   useEffect(() => {
     if (!open) return;
     const trimmed = query.trim();
     if (!trimmed) {
       setHits([]);
+      setSelectedIdx(0);
       return;
     }
     const timer = window.setTimeout(async () => {
@@ -35,6 +62,7 @@ export const SearchModal: React.FC = () => {
       try {
         const res = await SearchService.SearchMessages(trimmed, "", 30);
         setHits(res ?? []);
+        setSelectedIdx(0);
       } catch {
         setHits([]);
       } finally {
@@ -48,62 +76,66 @@ export const SearchModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-start justify-center pt-20 px-4"
+      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-md flex items-start justify-center pt-20 px-4"
       onClick={() => setOpen(false)}
     >
       <div
-        className="w-full max-w-xl rounded-2xl border border-white/10 bg-slate-900 shadow-2xl overflow-hidden"
+        className="w-full max-w-xl rounded-[24px] lg-modal overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2.5 px-4 py-3 border-b border-white/10">
-          <Search className="h-4 w-4 text-amber-400 shrink-0" />
+        <div className="flex items-center gap-3 px-4 py-3 border-b lg-divider">
+          <Search className="h-4 w-4 text-amber-500 shrink-0" />
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索本地 SQLite FTS5 聊天记录..."
-            className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 outline-none"
+            placeholder="Spotlight 全局搜索本地 SQLite FTS5 聊天记录..."
+            className="flex-1 bg-transparent text-sm lg-text-1 placeholder:opacity-50 outline-none select-text"
           />
+          <kbd className="text-[10px] font-mono lg-text-3 px-1.5 py-0.5 rounded-md lg-pill">ESC</kbd>
           <button
             type="button"
             onClick={() => setOpen(false)}
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-white/5"
+            className="h-7 w-7 rounded-full lg-pill flex items-center justify-center"
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
         <div className="max-h-96 overflow-y-auto p-2 space-y-1">
-          {loading && <div className="px-3 py-6 text-center text-xs text-slate-400">检索中...</div>}
+          {loading && <div className="px-3 py-8 text-center text-xs lg-text-3">检索中...</div>}
           {!loading && query.trim() && hits.length === 0 && (
-            <div className="px-3 py-8 text-center text-xs text-slate-500">未找到匹配的本地历史消息</div>
+            <div className="px-3 py-10 text-center text-xs lg-text-3">未找到匹配的本地历史消息</div>
           )}
           {!loading && !query.trim() && (
-            <div className="px-3 py-8 text-center text-xs text-slate-500">
-              输入关键词检索当前账号的离线 SQLite 聊天记录（自动排除已撤回消息）
+            <div className="px-3 py-10 text-center text-xs lg-text-3">
+              输入关键词检索当前账号离线 SQLite 聊天记录（↑/↓ 选择，Enter 直达会话，Esc 关闭）
             </div>
           )}
           {hits.map((hit, idx) => (
             <button
               key={`${hit.conversationId}-${hit.seq}-${idx}`}
               type="button"
+              onMouseEnter={() => setSelectedIdx(idx)}
               onClick={() => {
                 setOpen(false);
                 void selectConversation(hit.conversationId);
               }}
-              className="w-full text-left rounded-xl px-3 py-2.5 hover:bg-white/5 transition flex items-start gap-3"
+              className={`w-full text-left rounded-2xl px-3.5 py-2.5 transition flex items-start gap-3 border ${
+                idx === selectedIdx ? "lg-pill-active" : "border-transparent lg-row-hover"
+              }`}
             >
-              <MessageSquareText className="h-4 w-4 text-slate-400 mt-0.5 shrink-0" />
+              <MessageSquareText className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-medium text-slate-200 truncate">
-                    {hit.senderLabel || hit.senderId} · <span className="text-slate-400 font-mono">{hit.conversationId}</span>
+                  <span className="font-medium lg-text-1 truncate">
+                    {hit.senderLabel || hit.senderId} · <span className="lg-text-3 font-mono">{hit.conversationId}</span>
                   </span>
-                  <span className="text-[11px] text-slate-500 shrink-0">
+                  <span className="text-[11px] lg-text-3 shrink-0 tabular-nums">
                     {hit.sendTime ? new Date(hit.sendTime).toLocaleString() : ""}
                   </span>
                 </div>
-                <p className="text-xs text-slate-300 mt-1 line-clamp-2 break-words">{hit.content}</p>
+                <p className="text-xs lg-text-2 mt-1 line-clamp-2 break-words">{hit.content}</p>
               </div>
             </button>
           ))}

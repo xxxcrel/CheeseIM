@@ -39,6 +39,21 @@ export interface ChatBatchEvent {
 }
 
 /**
+ * DiagnosticsInfo 汇总桌面客户端本地存储、连接与设备诊断信息。
+ */
+export interface DiagnosticsInfo {
+    "userId": string;
+    "deviceId": string;
+    "platform": string;
+    "connectionState": string;
+    "apiBaseUrl": string;
+    "tcpAddr": string;
+    "dataDir": string;
+    "sqliteSizeBytes": number;
+    "appVersion": string;
+}
+
+/**
  * ForceLogoutEvent 推送服务端强制下线通知。
  */
 export interface ForceLogoutEvent {
@@ -46,6 +61,15 @@ export interface ForceLogoutEvent {
     "sessionId": string;
     "deviceId": string;
     "occurredAt": number;
+}
+
+/**
+ * NativeActionEvent 将原生 macOS 菜单栏、右键菜单与系统通知点击动作路由回前端。
+ */
+export interface NativeActionEvent {
+    "action": string;
+    "payload"?: string;
+    "extra"?: string;
 }
 
 /**

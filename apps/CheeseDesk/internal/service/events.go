@@ -13,6 +13,7 @@ const (
 	EventRosterUpdated = "roster:updated"
 	EventForceLogout   = "session:force_logout"
 	EventAppError      = "app:error"
+	EventNativeAction  = "desk:native_action"
 )
 
 // SessionStateEvent 推送会话连接状态变更。
@@ -54,6 +55,13 @@ type AppErrorEvent struct {
 	Message        string `json:"message"`
 }
 
+// NativeActionEvent 将原生 macOS 菜单栏、右键菜单与系统通知点击动作路由回前端。
+type NativeActionEvent struct {
+	Action  string `json:"action"`
+	Payload string `json:"payload,omitempty"`
+	Extra   string `json:"extra,omitempty"`
+}
+
 // RegisterEvents 向 Wails v3 注册强类型自定义事件以生成前端绑定。
 func RegisterEvents() {
 	application.RegisterEvent[SessionStateEvent](EventSessionState)
@@ -62,4 +70,5 @@ func RegisterEvents() {
 	application.RegisterEvent[engine.RosterSnapshot](EventRosterUpdated)
 	application.RegisterEvent[ForceLogoutEvent](EventForceLogout)
 	application.RegisterEvent[AppErrorEvent](EventAppError)
+	application.RegisterEvent[NativeActionEvent](EventNativeAction)
 }

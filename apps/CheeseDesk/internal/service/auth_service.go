@@ -101,6 +101,7 @@ func (s *AuthService) Reconnect() (engine.SessionSnapshot, error) {
 
 func (s *AuthService) Logout() error {
 	s.rt.ClearAuthSession()
+	s.rt.SetDockBadge(0)
 	s.rt.mu.Lock()
 	s.rt.sqliteStore = nil
 	s.rt.mu.Unlock()

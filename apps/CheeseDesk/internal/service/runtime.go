@@ -15,6 +15,8 @@ import (
 	"github.com/cheeseim/cheeseim-go-sdk/engine"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/services/dock"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
 // DeskRuntime 持有桌面端唯一共享的 SDK/Engine 运行时、当前 SQLite 存储及 Wails 窗口状态。
@@ -26,23 +28,52 @@ type DeskRuntime struct {
 	eng                   *engine.Engine
 	sqliteStore           *store.SQLiteStore
 	mainWindow            *application.WebviewWindow
+	dockSvc               *dock.DockService
+	notifySvc             *notifications.NotificationService
+	ctxMenuMu             sync.Mutex
+	convCtxMenu           *application.ContextMenu
+	msgCtxMenu            *application.ContextMenu
+	preferences           config.Preferences
 	releaseWebViewOnClose bool
 	quitting              bool
 	forwardStop           chan struct{}
 	mockBackend           *bizauth.MockBackend
 	bizUserID             string
 	lastIMToken           string
+	activeConversationID  string
 }
 
 // NewDeskRuntime 创建桌面端共享运行时。
 func NewDeskRuntime(cfg config.Config) *DeskRuntime {
+	prefs := config.LoadPreferences(cfg.DataDir)
 	rt := &DeskRuntime{
 		cfg:                   cfg,
-		releaseWebViewOnClose: true,
+		preferences:           prefs,
+		releaseWebViewOnClose: prefs.ReleaseWebViewOnClose,
 		mockBackend:           bizauth.NewMockBackend(nil),
 	}
 	rt.rebuildEngineLocked(cfg.APIBaseURL, cfg.TCPAddr)
 	return rt
+}
+
+// Preferences 返回当前桌面偏好配置快照。
+func (r *DeskRuntime) Preferences() config.Preferences {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.preferences
+}
+
+// SavePreferences 持久化桌面偏好配置并同步托盘省内存策略。
+func (r *DeskRuntime) SavePreferences(prefs config.Preferences) (config.Preferences, error) {
+	saved, err := config.SavePreferences(r.cfg.DataDir, prefs)
+	if err != nil {
+		return saved, err
+	}
+	r.mu.Lock()
+	r.preferences = saved
+	r.releaseWebViewOnClose = saved.ReleaseWebViewOnClose
+	r.mu.Unlock()
+	return saved, nil
 }
 
 // MockBackend 返回进程内模拟业务后端实例。
@@ -58,11 +89,19 @@ func (r *DeskRuntime) SetAuthSession(bizUserID, imToken string) {
 	r.mu.Unlock()
 }
 
+// SetActiveConversationID 记录当前主窗口聚焦的会话 ID，供前台静默过滤系统通知使用。
+func (r *DeskRuntime) SetActiveConversationID(convID string) {
+	r.mu.Lock()
+	r.activeConversationID = strings.TrimSpace(convID)
+	r.mu.Unlock()
+}
+
 // ClearAuthSession 清空登录态缓存。
 func (r *DeskRuntime) ClearAuthSession() {
 	r.mu.Lock()
 	r.bizUserID = ""
 	r.lastIMToken = ""
+	r.activeConversationID = ""
 	r.mu.Unlock()
 }
 
@@ -165,7 +204,11 @@ func (r *DeskRuntime) MarkQuitting() {
 func (r *DeskRuntime) SetReleaseWebViewOnClose(enabled bool) {
 	r.mu.Lock()
 	r.releaseWebViewOnClose = enabled
+	r.preferences.ReleaseWebViewOnClose = enabled
+	prefs := r.preferences
+	dataDir := r.cfg.DataDir
 	r.mu.Unlock()
+	_, _ = config.SavePreferences(dataDir, prefs)
 }
 
 // ReleaseWebViewOnClose 返回当前关闭窗口释放 WebView 策略。
@@ -193,15 +236,20 @@ func (r *DeskRuntime) ShowOrCreateMainWindow() *application.WebviewWindow {
 	win = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "main",
 		Title:            "CheeseDesk",
-		Width:            1140,
-		Height:           740,
-		MinWidth:         840,
-		MinHeight:        560,
-		BackgroundColour: application.NewRGB(15, 23, 42),
+		Width:            1200,
+		Height:           760,
+		MinWidth:         920,
+		MinHeight:        600,
+		BackgroundType:   application.BackgroundTypeTranslucent,
+		BackgroundColour: application.NewRGBA(14, 18, 28, 0),
 		Mac: application.MacWindow{
-			InvisibleTitleBarHeight: 40,
-			Backdrop:                application.MacBackdropTranslucent,
+			InvisibleTitleBarHeight: 46,
+			Backdrop:                application.MacBackdropLiquidGlass,
 			TitleBar:                application.MacTitleBarHiddenInset,
+			LiquidGlass: application.MacLiquidGlass{
+				Style:    application.LiquidGlassStyleAutomatic,
+				Material: application.NSVisualEffectMaterialAuto,
+			},
 		},
 		URL: "/",
 	})
@@ -247,15 +295,20 @@ func (r *DeskRuntime) OpenPopoutConversation(conversationID, title string) {
 	windowURL := fmt.Sprintf("/#/popout/%s", url.PathEscape(conversationID))
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "CheeseDesk · " + title,
-		Width:            560,
-		Height:           680,
-		MinWidth:         420,
-		MinHeight:        480,
-		BackgroundColour: application.NewRGB(15, 23, 42),
+		Width:            580,
+		Height:           700,
+		MinWidth:         440,
+		MinHeight:        500,
+		BackgroundType:   application.BackgroundTypeTranslucent,
+		BackgroundColour: application.NewRGBA(14, 18, 28, 0),
 		Mac: application.MacWindow{
-			InvisibleTitleBarHeight: 38,
-			Backdrop:                application.MacBackdropTranslucent,
+			InvisibleTitleBarHeight: 40,
+			Backdrop:                application.MacBackdropLiquidGlass,
 			TitleBar:                application.MacTitleBarHiddenInset,
+			LiquidGlass: application.MacLiquidGlass{
+				Style:    application.LiquidGlassStyleAutomatic,
+				Material: application.NSVisualEffectMaterialAuto,
+			},
 		},
 		URL: windowURL,
 	})
@@ -356,6 +409,7 @@ func (r *DeskRuntime) forwardEngineEvents(stop <-chan struct{}, eng *engine.Engi
 				}
 				pending.MessagesByConv[ev.ConversationID] = append(pending.MessagesByConv[ev.ConversationID], ev.Messages...)
 				dirty = true
+				r.maybeNotifyIncoming(eng, ev.ConversationID, ev.Messages)
 			case engine.EventConversationUpdated:
 				if ev.Conversation != nil {
 					pending.Conversations = upsertConversationSlice(pending.Conversations, *ev.Conversation)
@@ -400,6 +454,7 @@ func (r *DeskRuntime) forwardEngineEvents(stop <-chan struct{}, eng *engine.Engi
 				}
 			case engine.EventForcedLogout:
 				flush()
+				r.SetDockBadge(0)
 				r.mu.Lock()
 				r.sqliteStore = nil
 				r.mu.Unlock()
@@ -429,6 +484,42 @@ func (r *DeskRuntime) forwardEngineEvents(stop <-chan struct{}, eng *engine.Engi
 			}
 		}
 	}
+}
+
+func (r *DeskRuntime) maybeNotifyIncoming(eng *engine.Engine, convID string, msgs []engine.MessageRecord) {
+	if len(msgs) == 0 {
+		return
+	}
+	r.mu.RLock()
+	win := r.mainWindow
+	activeConv := r.activeConversationID
+	r.mu.RUnlock()
+	if win != nil && win.IsFocused() && activeConv == convID {
+		return
+	}
+	var latest *engine.MessageRecord
+	for i := range msgs {
+		if !msgs[i].Self && !msgs[i].Revoked && strings.TrimSpace(msgs[i].Content) != "" {
+			latest = &msgs[i]
+		}
+	}
+	if latest == nil {
+		return
+	}
+	convTitle := convID
+	if conv, ok, err := eng.Conversation(convID); err == nil && ok {
+		if conv.NotNotify || conv.ReceiveOpt != 0 {
+			return
+		}
+		if conv.Title != "" {
+			convTitle = conv.Title
+		}
+	}
+	sender := latest.SenderLabel
+	if sender == "" {
+		sender = latest.SenderID
+	}
+	r.SendIncomingMessageNotification(convID, convTitle, sender, latest.Content)
 }
 
 func upsertConversationSlice(items []engine.ConversationRecord, next engine.ConversationRecord) []engine.ConversationRecord {

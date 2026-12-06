@@ -42,6 +42,7 @@ export interface ConversationRecord {
     "peerReadSeq": number;
     "pinned": boolean;
     "notNotify": boolean;
+    "receiveOpt": number;
 }
 
 /**

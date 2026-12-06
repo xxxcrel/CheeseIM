@@ -11,6 +11,8 @@ import (
 	"github.com/cheeseim/cheesedesk/internal/service"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/services/dock"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
 //go:embed all:frontend/dist
@@ -27,14 +29,20 @@ func main() {
 	mediaDir := filepath.Join(cfg.DataDir, "media-cache")
 	mediaServer := http.StripPrefix("/local-media/", http.FileServer(http.Dir(mediaDir)))
 
+	dockSvc := dock.New()
+	notifySvc := notifications.New()
+
 	app := application.New(application.Options{
 		Name:        "CheeseDesk",
 		Description: "CheeseIM Lightweight Desktop Client",
 		Services: []application.Service{
+			application.NewService(dockSvc),
+			application.NewService(notifySvc),
 			application.NewService(service.NewAuthService(rt)),
 			application.NewService(service.NewChatService(rt)),
 			application.NewService(service.NewRosterService(rt)),
 			application.NewService(service.NewSearchService(rt)),
+			application.NewService(service.NewSettingsService(rt)),
 			application.NewService(service.NewWindowService(rt)),
 		},
 		Assets: application.AssetOptions{
@@ -59,6 +67,8 @@ func main() {
 	})
 
 	rt.AttachApp(app)
+	rt.AttachNativeServices(dockSvc, notifySvc)
+	rt.SetupApplicationMenu()
 
 	tray := app.SystemTray.New()
 	tray.SetLabel("CheeseIM")

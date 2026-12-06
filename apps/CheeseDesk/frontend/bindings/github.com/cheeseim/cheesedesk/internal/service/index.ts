@@ -5,12 +5,14 @@ import * as AuthService from "./authservice.js";
 import * as ChatService from "./chatservice.js";
 import * as RosterService from "./rosterservice.js";
 import * as SearchService from "./searchservice.js";
+import * as SettingsService from "./settingsservice.js";
 import * as WindowService from "./windowservice.js";
 export {
     AuthService,
     ChatService,
     RosterService,
     SearchService,
+    SettingsService,
     WindowService
 };
 
@@ -18,7 +20,9 @@ export type {
     AppErrorEvent,
     AuthDefaults,
     ChatBatchEvent,
+    DiagnosticsInfo,
     ForceLogoutEvent,
+    NativeActionEvent,
     PhoneLoginRequest,
     SessionStateEvent,
     TokenLoginRequest,

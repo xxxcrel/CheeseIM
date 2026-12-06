@@ -18,6 +18,7 @@ declare module "@wailsio/runtime" {
             "app:error": service$0.AppErrorEvent;
             "chat:batch_update": service$0.ChatBatchEvent;
             "chat:typing": service$0.TypingEvent;
+            "desk:native_action": service$0.NativeActionEvent;
             "roster:updated": engine$0.RosterSnapshot;
             "session:force_logout": service$0.ForceLogoutEvent;
             "session:state": service$0.SessionStateEvent;

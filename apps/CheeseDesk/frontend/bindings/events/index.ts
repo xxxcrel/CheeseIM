@@ -24,6 +24,11 @@ export const ChatBatchUpdate = "chat:batch_update";
 export const ChatTyping = "chat:typing";
 
 /**
+ * Name of the custom event "desk:native_action".
+ */
+export const DeskNativeAction = "desk:native_action";
+
+/**
  * Name of the custom event "roster:updated".
  */
 export const RosterUpdated = "roster:updated";
