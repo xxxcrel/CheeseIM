@@ -15,7 +15,7 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 **剩余真实分布式环境实测项**：
 
 1. **多机集群压测与故障注入**：真实 3 主 3 从 Redis Cluster、MongoDB 分片集（执行 `enable-im-sharding.js`）、10 节点 Linux Epoll 网关 1M 连接长压与 Chaos 演练。
-2. **模块与产品演进项**：`docs/review-remediation-plan-2026-09-30.md` 中的 M04–M05 客户端收敛/压测及二期产品能力（M01–M03 服务端模块治理已完成代码验收）。
+2. **压测与产品演进项**：`docs/review-remediation-plan-2026-09-30.md` 中的 M05 真实集群长压/Chaos 验收及二期产品能力（M01–M04 服务端与客户端模块治理均已完成代码验收）。
 
 ---
 
@@ -36,7 +36,7 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 
 ### 未完成功能与遗留边界（详见 `docs/review-remediation-plan-2026-09-30.md`）
 
-- **模块治理（M04）**：客户端应用层与 SDK 状态源进一步收敛（M01 业务职责拆分、M02 adapter `runtimeOnly` 图级门禁与零白名单例外、M03 全模块包名所有权对齐已完成代码验收）。
+- **模块治理（M01–M04 均已完成代码验收）**：M01 业务职责拆分、M02 adapter `runtimeOnly` 图级门禁与零白名单例外、M03 全模块包名所有权对齐、M04 客户端与 SDK 唯一状态源收敛（CheeseBox 与 CheeseDesk 统一经 `sdks/go/engine` 驱动，应用层仅保留各自存储适配器与纯 UI 投影）。
 - **产品能力二期边界**：群管理员撤回（不限 2 分钟窗口）、已读隐私开关、群消息 read count、消息编辑、富媒体上传凭证。
 - **真实环境验收（M05）**：真实 Kafka/Redis Cluster/Mongo sharded cluster 故障演练、多节点 k6 长压与灾备恢复演练（当前均停留在单元测试与本地 E2E）。
 

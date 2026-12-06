@@ -216,3 +216,128 @@ func TestEngineLogoutNeverDeadlocksWhenEventsFull(t *testing.T) {
 		t.Fatal("Engine.Logout() deadlocked when Events() channel was full and unread")
 	}
 }
+
+func TestEngineRestartMultiPageAndRealtimeGapInterleaving(t *testing.T) {
+	const convID = "s:u1:u2"
+	sharedStore := NewMemoryStore()
+
+	buildHistory := func(maxSeq int64) []sdktypes.Message {
+		out := make([]sdktypes.Message, 0, maxSeq)
+		for seq := int64(1); seq <= maxSeq; seq++ {
+			out = append(out, sdktypes.Message{
+				Sequence:    seq,
+				ServerMsgID: fmt.Sprintf("srv-%d", seq),
+				SenderID:    "u2",
+				ReceiverID:  "u1",
+				ChatType:    1,
+				Content:     []byte(fmt.Sprintf("msg-%d", seq)),
+				SendTime:    seq * 100,
+			})
+		}
+		return out
+	}
+
+	// 第一次会话：打开最新 5 条 [6..10]，再向上翻页 [1..5]。
+	sdk1 := newFakeSDK("u1")
+	sdk1.bootstrap = sdktypes.BootstrapData{
+		Conversations: []sdktypes.Conversation{{ConversationID: convID, Title: "u2"}},
+		MaxSeqs:       map[string]int64{convID: 10},
+	}
+	sdk1.serverMaxSeq[convID] = 10
+	sdk1.pulledByRange[convID] = buildHistory(10)
+
+	eng1 := New(sdk1, Config{
+		StoreFactory: func(string) (Store, error) { return sharedStore, nil },
+	})
+	if _, err := eng1.Login(context.Background(), "u1", "assertion"); err != nil {
+		t.Fatalf("first Login() error = %v", err)
+	}
+	latest, err := eng1.OpenConversation(context.Background(), convID, 5)
+	if err != nil {
+		t.Fatalf("OpenConversation() error = %v", err)
+	}
+	if len(latest) != 5 || latest[0].Sequence != 6 || latest[4].Sequence != 10 {
+		t.Fatalf("initial window = %+v, want [6..10]", latest)
+	}
+	older, err := eng1.LoadOlderMessages(context.Background(), convID, 6, 5)
+	if err != nil {
+		t.Fatalf("LoadOlderMessages() error = %v", err)
+	}
+	if len(older) != 5 || older[0].Sequence != 1 || older[4].Sequence != 5 {
+		t.Fatalf("older page = %+v, want [1..5]", older)
+	}
+	if err := eng1.Logout(); err != nil {
+		t.Fatalf("Logout() error = %v", err)
+	}
+
+	// 模拟进程重启：复用同一 Store 重新登录，随后跳号实时到达 seq=14，要求补齐 11..13 并将 [11,12,13,14] 一并推送给 UI。
+	sdk2 := newFakeSDK("u1")
+	sdk2.bootstrap = sdktypes.BootstrapData{
+		Conversations: []sdktypes.Conversation{{ConversationID: convID, Title: "u2"}},
+		MaxSeqs:       map[string]int64{convID: 13},
+	}
+	sdk2.serverMaxSeq[convID] = 13
+	sdk2.pulledByRange[convID] = buildHistory(13)
+
+	eng2 := New(sdk2, Config{
+		StoreFactory: func(string) (Store, error) { return sharedStore, nil },
+	})
+	defer eng2.Logout()
+
+	if _, err := eng2.Login(context.Background(), "u1", "assertion"); err != nil {
+		t.Fatalf("second Login() error = %v", err)
+	}
+	// 清空登录阶段事件。
+	drain := true
+	for drain {
+		select {
+		case <-eng2.Events():
+		default:
+			drain = false
+		}
+	}
+
+	sdk2.events <- sdktypes.Event{
+		Kind:           sdktypes.EventKindRealtime,
+		ConversationID: convID,
+		Message: &sdktypes.Message{
+			Sequence:    14,
+			ServerMsgID: "srv-14",
+			SenderID:    "u2",
+			ReceiverID:  "u1",
+			ChatType:    1,
+			Content:     []byte("msg-14"),
+			SendTime:    1400,
+		},
+	}
+
+	var emittedSeqs []int64
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(emittedSeqs) == 0 {
+		select {
+		case ev := <-eng2.Events():
+			if ev.Kind == EventMessagesUpserted && ev.ConversationID == convID {
+				for _, m := range ev.Messages {
+					emittedSeqs = append(emittedSeqs, m.Sequence)
+				}
+			}
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if len(emittedSeqs) != 4 || emittedSeqs[0] != 11 || emittedSeqs[3] != 14 {
+		t.Fatalf("emitted seqs after realtime gap repair = %v, want [11 12 13 14]", emittedSeqs)
+	}
+
+	allMsgs, err := eng2.Messages(convID, 0, 20)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(allMsgs) != 14 || allMsgs[0].Sequence != 1 || allMsgs[13].Sequence != 14 {
+		t.Fatalf("persisted msgs after restart+multipage+realtime = %d [%d..%d], want 14 [1..14]",
+			len(allMsgs), allMsgs[0].Sequence, allMsgs[len(allMsgs)-1].Sequence)
+	}
+	covered, _ := sharedStore.GetCoveredRanges(convID)
+	if len(covered) != 1 || covered[0] != (imsync.SeqInterval{Start: 1, End: 14}) {
+		t.Fatalf("covered ranges = %+v, want [{1 14}]", covered)
+	}
+}

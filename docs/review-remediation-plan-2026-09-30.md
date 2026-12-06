@@ -82,7 +82,7 @@
 | M01 业务内部职责收敛 | 代码验收通过 | conversation settings/access/sync/control明确所有权，不新增跨服务调用；service不暴露持久化模型 |
 | M02 adapter与图级门禁 | 代码验收通过 | feature通过port访问驱动；迁移例外逐项归属；Gradle依赖图/源码门禁捕获反向依赖，all-in-one/standalone均可装配 |
 | M03 包名机械迁移 | 代码验收通过 | package所有权与模块一致；集合/ID/key/协议/事务不变，独立机械diff和全编译 |
-| M04 SDK与UI唯一状态源 | 待处理 | SDK拥有通用同步、应用拥有UI；消息只由明确存储入口写入和恢复，重启/多页/实时交错通过 |
+| M04 SDK与UI唯一状态源 | 代码验收通过 | SDK拥有通用同步、应用拥有UI；消息只由明确存储入口写入和恢复，重启/多页/实时交错通过 |
 | M05 长压/chaos | 待处理（环境） | 根据perf阈值提交原始配置、规模、时长、唯一接收/重复/ACK/lag/恢复数据；容量只按实测结论，不从脚本推导 |
 
 ## 3. 执行顺序与依赖
@@ -130,6 +130,7 @@
 | M01 | `ConversationServiceImplTest`、`ConversationAuthorizationTest`、`ConversationSyncAndTransactionTest`、`ConversationControlEventPublisherTest`、`ReadStateServiceImplTest`、`DeliveryStateServiceImplTest` | `ConversationServiceImpl` 拆分为 `ConversationViewCache`、`ConversationVersionSyncCoordinator`、`ConversationSettingsMutationService` 三个包级协作者并保持零 `@Transactional`；`ReadStateServiceImpl` 与 `DeliveryStateServiceImpl` 共用 `ConversationControlEventPublisher` |
 | M02 | `StateAutoConfigurationTest`、`ApiServerConsumerContextTest`、`RedisOnlineRouteServiceTest`、Gradle `verifyModuleDependencyGraphBoundary` / `verifyStateArchitectureBoundary` | 路由与登录 lease 端口迁入 `common-core`、Redis 实现收归 `infra-state`；新增 `IdempotencyStoreAutoConfiguration` 清零 `api-server` 白名单例外；7 个服务模块与 `ops-cli` 对 `:infra-*`/`:storage-*` 全量收敛为 `runtimeOnly` 并由 Gradle 依赖图门禁锁死 |
 | M03 | 全量 16 模块 `./gradlew check --no-daemon`、`CommonMongoPersistenceConfigurationTest`、Gradle `verifyPackageOwnershipBoundary` | `infra-state`（`com.cheeseocean.im.infra.state.*`）与 `storage-business`（`com.cheeseocean.im.storage.business.*`）76 个源文件机械归位，同步更新 `AutoConfiguration.imports` 与 `@ComponentScan`，新增全模块包名所有权门禁消除 split-package |
+| M04 | `sdks/go`（10 包 `-race`）、`apps/CheeseBox`（`-race`）、`apps/CheeseDesk`（`./internal/...` `-race`）；新增 `TestEngineRestartMultiPageAndRealtimeGapInterleaving`、`TestJSONEngineStore*`、`TestRootModelRestartMultiPageAndRealtimeGapRepairInterleaving` | `sdks/go/engine` 补齐只读查询与实时补洞消息发射及取消传播；CheeseBox 新增 `JSONEngineStore` 实现 `engine.Store`/`CoverageStore`、移除自建 `internal/sync` 并瘦身 `AppStore`/`RootModel` 至纯 UI 投影，与 CheeseDesk 共用唯一 SDK 状态源 |
 
 统一验证已通过：
 

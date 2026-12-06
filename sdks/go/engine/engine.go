@@ -238,6 +238,24 @@ func (e *Engine) Conversations() ([]ConversationRecord, error) {
 	return st.ListConversations()
 }
 
+// Conversation 返回单个会话的本地持久化快照。
+func (e *Engine) Conversation(conversationID string) (ConversationRecord, bool, error) {
+	st := e.Store()
+	if st == nil {
+		return ConversationRecord{}, false, ErrStoreUnavailable
+	}
+	return st.GetConversation(conversationID)
+}
+
+// Messages 直接从本地持久化存储读取指定会话的消息页，不触发网络拉取。
+func (e *Engine) Messages(conversationID string, beforeSeq int64, limit int) ([]MessageRecord, error) {
+	st := e.Store()
+	if st == nil {
+		return nil, ErrStoreUnavailable
+	}
+	return st.ListMessages(conversationID, beforeSeq, limit)
+}
+
 // Roster 返回当前内存中的好友、好友申请与群列表快照。
 func (e *Engine) Roster() RosterSnapshot {
 	e.mu.RLock()
@@ -308,7 +326,7 @@ func (e *Engine) OpenConversation(ctx context.Context, conversationID string, li
 		if beginSeq < 1 {
 			beginSeq = 1
 		}
-		if _, err := e.catchUpRange(ctx, st, conversationID, beginSeq, serverMax, int64(limit)); err != nil {
+		if _, _, err := e.catchUpRange(ctx, st, conversationID, beginSeq, serverMax, int64(limit)); err != nil {
 			return nil, err
 		}
 	}
@@ -344,7 +362,7 @@ func (e *Engine) LoadOlderMessages(ctx context.Context, conversationID string, b
 		if beginSeq < 1 {
 			beginSeq = 1
 		}
-		if _, err := e.catchUpRange(ctx, st, conversationID, beginSeq, endSeq, int64(limit)); err != nil {
+		if _, _, err := e.catchUpRange(ctx, st, conversationID, beginSeq, endSeq, int64(limit)); err != nil {
 			return nil, err
 		}
 	}
@@ -810,7 +828,7 @@ func (e *Engine) handleSDKEvent(ev sdktypes.Event, stop <-chan struct{}) {
 	switch ev.Kind {
 	case sdktypes.EventKindRealtime:
 		if ev.Message != nil {
-			e.handleRealtimeMessage(ev.ConversationID, *ev.Message)
+			e.handleRealtimeMessageWithStop(ev.ConversationID, *ev.Message, stop)
 		}
 	case sdktypes.EventKindAck:
 		if ev.SendAck != nil {
@@ -926,12 +944,17 @@ func (e *Engine) handleEventOverflow(stop <-chan struct{}) {
 			if beginSeq <= 0 || beginSeq > serverMax {
 				continue
 			}
-			res, err := e.catchUpRange(ctx, st, conv.ConversationID, beginSeq, serverMax, imsync.DefaultCatchUpPageLimit)
+			res, upserted, err := e.catchUpRange(ctx, st, conv.ConversationID, beginSeq, serverMax, imsync.DefaultCatchUpPageLimit)
 			if err != nil {
 				e.emit(Event{Kind: EventError, ConversationID: conv.ConversationID, Err: err})
 				continue
 			}
-			if len(res.Messages) > 0 {
+			if len(upserted) > 0 {
+				latest := upserted[len(upserted)-1]
+				updatedConv := e.touchConversationPreview(st, conv.ConversationID, latest, false)
+				e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conv.ConversationID, Messages: upserted})
+				e.emit(Event{Kind: EventConversationUpdated, ConversationID: conv.ConversationID, Conversation: &updatedConv})
+			} else if len(res.Messages) > 0 {
 				userID := e.Session().UserID
 				recs := make([]MessageRecord, 0, len(res.Messages))
 				for _, m := range res.Messages {
@@ -953,6 +976,10 @@ func (e *Engine) handleEventOverflow(stop <-chan struct{}) {
 }
 
 func (e *Engine) handleRealtimeMessage(conversationID string, msg sdktypes.Message) {
+	e.handleRealtimeMessageWithStop(conversationID, msg, nil)
+}
+
+func (e *Engine) handleRealtimeMessageWithStop(conversationID string, msg sdktypes.Message, stop <-chan struct{}) {
 	st := e.Store()
 	if st == nil || conversationID == "" {
 		return
@@ -965,10 +992,20 @@ func (e *Engine) handleRealtimeMessage(conversationID string, msg sdktypes.Messa
 	if !supported && highestCovered == 0 {
 		highestCovered, _ = st.GetMaxMessageSeq(conversationID)
 	}
+	var repaired []MessageRecord
 	if msg.Sequence > 0 && highestCovered > 0 && msg.Sequence > highestCovered+1 {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, _ = e.catchUpRange(ctx, st, conversationID, highestCovered+1, msg.Sequence-1, imsync.DefaultCatchUpPageLimit)
+		var (
+			ctx    context.Context
+			cancel context.CancelFunc
+		)
+		if stop != nil {
+			ctx, cancel = ctxWithStop(stop, 10*time.Second)
+		} else {
+			ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+		}
+		_, upserted, _ := e.catchUpRange(ctx, st, conversationID, highestCovered+1, msg.Sequence-1, imsync.DefaultCatchUpPageLimit)
 		cancel()
+		repaired = upserted
 	}
 
 	record := e.toMessageRecord(conversationID, msg, userID)
@@ -1004,7 +1041,10 @@ func (e *Engine) handleRealtimeMessage(conversationID string, msg sdktypes.Messa
 	incrementUnread := !saved.Self && e.activeConvID != conversationID
 	e.mu.RUnlock()
 	conv := e.touchConversationPreview(st, conversationID, saved, incrementUnread)
-	e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conversationID, Messages: []MessageRecord{saved}})
+	emitted := make([]MessageRecord, 0, len(repaired)+1)
+	emitted = append(emitted, repaired...)
+	emitted = append(emitted, saved)
+	e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conversationID, Messages: emitted})
 	e.emit(Event{Kind: EventConversationUpdated, ConversationID: conversationID, Conversation: &conv})
 }
 
@@ -1139,9 +1179,10 @@ func (e *Engine) resetMemorySession(nextState ConnectionState) error {
 }
 
 type engineCatchUpAdapter struct {
-	engine *Engine
-	store  Store
-	userID string
+	engine   *Engine
+	store    Store
+	userID   string
+	upserted []MessageRecord
 }
 
 func (a *engineCatchUpAdapter) GetCoveredRanges(conversationID string) ([]imsync.SeqInterval, error) {
@@ -1164,11 +1205,15 @@ func (a *engineCatchUpAdapter) UpsertPulledMessages(conversationID string, messa
 	for _, m := range messages {
 		records = append(records, a.engine.toMessageRecord(conversationID, m, a.userID))
 	}
-	_, err := a.store.UpsertMessages(conversationID, records)
-	return err
+	saved, err := a.store.UpsertMessages(conversationID, records)
+	if err != nil {
+		return err
+	}
+	a.upserted = append(a.upserted, saved...)
+	return nil
 }
 
-func (e *Engine) catchUpRange(ctx context.Context, st Store, conversationID string, beginSeq, endSeq, limit int64) (imsync.CatchUpResult, error) {
+func (e *Engine) catchUpRange(ctx context.Context, st Store, conversationID string, beginSeq, endSeq, limit int64) (imsync.CatchUpResult, []MessageRecord, error) {
 	adapter := &engineCatchUpAdapter{
 		engine: e,
 		store:  st,
@@ -1178,7 +1223,7 @@ func (e *Engine) catchUpRange(ctx context.Context, st Store, conversationID stri
 	if contiguous := imsync.ContiguousEndFrom(res.CoveredRanges, 1); contiguous > 0 {
 		e.sdk.UpdateSyncedMaxSeq(conversationID, contiguous)
 	}
-	return res, err
+	return res, adapter.upserted, err
 }
 
 func getCoveredRanges(st Store, conversationID string) ([]imsync.SeqInterval, bool, error) {

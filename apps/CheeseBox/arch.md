@@ -5,10 +5,10 @@
 ## 边界
 
 ```text
-CheeseBox TUI
-    -> sdks/go client
-        -> HTTP API：登录、ticket、会话与社交查询、历史同步
-        -> TCP：Binary Protobuf 实时消息与控制通知
+CheeseBox TUI (internal/ui + AppStore 纯展示投影)
+    -> sdks/go/engine (唯一状态机 / 覆盖区间补洞 / Delivery ACK / 控制事件分页 / Tombstone / 内存 Typing)
+        ├──> sdks/go/client (HTTP 控制面 18079 + TCP Binary Protobuf 5148)
+        └──> internal/store (JSONEngineStore：按 userId 隔离的原子 JSON v2 存储，满足 engine.Store & CoverageStore)
 ```
 
 - 服务端 `message_protocol.proto` 是 TCP/WS 的唯一协议源。CheeseBox 只能使用 `sdks/go/proto` 的生成类型，不能维护 JSON envelope、手写协议模型或第二份 Proto。
@@ -21,8 +21,9 @@ CheeseBox TUI
 | --- | --- |
 | `cmd/cheesebox` | 唯一应用入口，装配运行时配置和 TUI。 |
 | `internal/config` | 环境变量读取；默认 all-in-one API 为 `http://127.0.0.1:18079`，TCP 为 `127.0.0.1:5148`。 |
-| `internal/ui` | Bubble Tea Model、View 与用户交互状态。 |
-| `sdks/go` | 通用客户端能力的唯一提供方。 |
+| `internal/store` | `JSONEngineStore`（实现 `sdks/go/engine.Store` 与 `CoverageStore` 的用户隔离原子 JSON v2 持久化）与 `AppStore`（纯 UI 展示投影）。 |
+| `internal/ui` | Bubble Tea Model、View 与用户交互状态；仅委托 `sdks/go/engine` 并订阅其类型化事件。 |
+| `sdks/go` | 通用客户端协议、同步与状态机（`sdks/go/engine`）的唯一提供方。 |
 
 ## 生命周期
 

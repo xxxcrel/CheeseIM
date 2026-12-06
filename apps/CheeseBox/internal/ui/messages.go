@@ -1,6 +1,6 @@
 package ui
 
-import "github.com/cheeseim/cheeseim-go-sdk/types"
+import "github.com/cheeseim/cheeseim-go-sdk/engine"
 
 type LoginSubmittedMsg struct{}
 
@@ -18,12 +18,6 @@ type InputChangedMsg struct {
 	Text string
 }
 
-type typingExpiredMsg struct {
-	conversationID string
-	senderID       string
-	expiresAt      int64
-}
-
-type realtimeEventMsg struct {
-	event types.Event
+type engineEventMsg struct {
+	event engine.Event
 }

@@ -67,9 +67,15 @@ type MessageRecord struct {
 type ConversationRecord struct {
 	ConversationID     string `json:"conversation_id"`
 	Title              string `json:"title"`
+	Subtitle           string `json:"subtitle,omitempty"`
+	Kind               int    `json:"kind,omitempty"`
 	LastMessagePreview string `json:"last_message_preview"`
 	LastMessageTime    int64  `json:"last_message_time"`
 	UnreadCount        int    `json:"unread_count"`
+	SyncedMaxSeq       int64  `json:"synced_max_seq,omitempty"`
+	ServerMaxSeq       int64  `json:"server_max_seq,omitempty"`
+	Pinned             bool   `json:"pinned,omitempty"`
+	NotNotify          bool   `json:"not_notify,omitempty"`
 }
 
 // NewPersistedStore 创建持久化存储；仅文件不存在时初始化为空，损坏或读取失败显式返回错误。
