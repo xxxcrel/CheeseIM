@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
+import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.OfflinePushTriggerReason;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
@@ -93,6 +94,40 @@ public class DeliveryEventListener {
         for (String userId : resolveTargets(message)) {
             deliverToUser(userId, message);
         }
+        if (shouldSyncSenderOnline(message)) {
+            syncSenderOnline(message.getSenderId(), message);
+        }
+    }
+
+    private boolean shouldSyncSenderOnline(Message message) {
+        if (message.getChatType() != ChatType.PRIVATE) {
+            return false;
+        }
+        if (message.getOptions() != null && Boolean.TRUE.equals(message.getOptions().getNotification())) {
+            return false;
+        }
+        String senderId = message.getSenderId();
+        return senderId != null && !senderId.isBlank() && !senderId.equals(message.getReceiverId());
+    }
+
+    /**
+     * 单聊发件人在线同步：向发件人当前在线设备直推带正式 {@code seq} 的权威消息副本，
+     * 供发件端即时回填 {@code seq} 与多端同步；发件人离线不触发离线推送，瞬态失败不阻塞主投递。
+     */
+    private void syncSenderOnline(String senderId, Message message) {
+        try {
+            List<RouteSnapshot> routes = findUserRoutes(senderId);
+            if (routes == null || routes.isEmpty()) {
+                return;
+            }
+            Map<String, List<RouteSnapshot>> routesByNode = groupRoutesByNode(routes);
+            for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
+                dispatchToNode(entry.getKey(), buildDispatchReq(senderId, entry.getValue(), message));
+            }
+        } catch (RuntimeException exception) {
+            log.warn("单聊发件人在线同步失败，忽略以免影响主投递，serverMsgId={}, senderId={}",
+                    message.getServerMsgId(), senderId, exception);
+        }
     }
 
     private List<String> resolveTargets(Message message) {
@@ -118,10 +153,7 @@ public class DeliveryEventListener {
             return;
         }
 
-        Map<String, List<RouteSnapshot>> routesByNode = routes.stream()
-                .collect(Collectors.groupingBy(r ->
-                        r.getGatewayNode() != null && !r.getGatewayNode().isBlank()
-                                ? r.getGatewayNode() : ""));
+        Map<String, List<RouteSnapshot>> routesByNode = groupRoutesByNode(routes);
 
         boolean anyDelivered = false;
         boolean anyRetryableFailure = false;
@@ -130,24 +162,12 @@ public class DeliveryEventListener {
         for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
             String gatewayNode = entry.getKey();
             DispatchMessageReq req = buildDispatchReq(userId, entry.getValue(), message);
-
-            if (!gatewayNode.isEmpty() && gatewayPushTransport != null && gatewayPushTransport.isAvailable()) {
-                long startedAt = ImMetrics.startTimer();
-                GatewayPushResult pushResult = gatewayPushTransport.pushDelivery(gatewayNode, req);
-                if (pushResult == null) {
-                    pushResult = GatewayPushResult.fallback("null_result");
-                }
-                ImMetrics.directPush(metricLabel(pushResult), startedAt);
-                if (pushResult.isDelivered()) {
-                    anyDelivered = true;
-                } else if (pushResult.isRetryableFailure()) {
-                    anyRetryableFailure = true;
-                    retryFailureDetail = gatewayNode + ":" + pushResult.detail();
-                }
-            } else {
-                // 降级：gatewayNode 为空的历史数据或显式禁用直连推流时，直调 Dubbo OnlineDispatcher
-                DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
-                anyDelivered |= hasSuccessfulDispatch(resp);
+            NodeDispatchOutcome outcome = dispatchToNode(gatewayNode, req);
+            if (outcome.delivered()) {
+                anyDelivered = true;
+            } else if (outcome.retryableFailure()) {
+                anyRetryableFailure = true;
+                retryFailureDetail = outcome.detail();
             }
         }
 
@@ -158,6 +178,50 @@ public class DeliveryEventListener {
             throw new IllegalStateException("Direct gateway push retryable failure: " + retryFailureDetail);
         }
         emitOfflinePushIfNeeded(userId, message, OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
+    }
+
+    private Map<String, List<RouteSnapshot>> groupRoutesByNode(List<RouteSnapshot> routes) {
+        return routes.stream()
+                .collect(Collectors.groupingBy(r ->
+                        r.getGatewayNode() != null && !r.getGatewayNode().isBlank()
+                                ? r.getGatewayNode() : ""));
+    }
+
+    private NodeDispatchOutcome dispatchToNode(String gatewayNode, DispatchMessageReq req) {
+        if (!gatewayNode.isEmpty() && gatewayPushTransport != null && gatewayPushTransport.isAvailable()) {
+            long startedAt = ImMetrics.startTimer();
+            GatewayPushResult pushResult = gatewayPushTransport.pushDelivery(gatewayNode, req);
+            if (pushResult == null) {
+                pushResult = GatewayPushResult.fallback("null_result");
+            }
+            ImMetrics.directPush(metricLabel(pushResult), startedAt);
+            if (pushResult.isDelivered()) {
+                return NodeDispatchOutcome.deliveredOutcome();
+            }
+            if (pushResult.isRetryableFailure()) {
+                return NodeDispatchOutcome.retryable(gatewayNode + ":" + pushResult.detail());
+            }
+            return NodeDispatchOutcome.notDelivered();
+        }
+        // 降级：gatewayNode 为空的历史数据或显式禁用直连推流时，直调 Dubbo OnlineDispatcher
+        DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
+        return hasSuccessfulDispatch(resp)
+                ? NodeDispatchOutcome.deliveredOutcome()
+                : NodeDispatchOutcome.notDelivered();
+    }
+
+    private record NodeDispatchOutcome(boolean delivered, boolean retryableFailure, String detail) {
+        private static NodeDispatchOutcome deliveredOutcome() {
+            return new NodeDispatchOutcome(true, false, null);
+        }
+
+        private static NodeDispatchOutcome retryable(String detail) {
+            return new NodeDispatchOutcome(false, true, detail);
+        }
+
+        private static NodeDispatchOutcome notDelivered() {
+            return new NodeDispatchOutcome(false, false, null);
+        }
     }
 
     private String metricLabel(GatewayPushResult result) {

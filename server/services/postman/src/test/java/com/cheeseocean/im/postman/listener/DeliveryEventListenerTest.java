@@ -178,6 +178,74 @@ class DeliveryEventListenerTest {
         verify(routeQueryRpc, never()).findByUser(any());
     }
 
+    @Test
+    void deliveryListenerShouldSyncOnlineSenderForPrivateMessageWithoutOfflinePush() {
+        OnlineRouteQueryService routeQueryRpc = mock(OnlineRouteQueryService.class);
+        OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+
+        when(routeQueryRpc.findByUser("userB")).thenReturn(List.of(route("userB", "ios-b")));
+        when(routeQueryRpc.findByUser("userA")).thenReturn(List.of(route("userA", "desk-a")));
+        DispatchMessageResp dispatchResp = new DispatchMessageResp();
+        dispatchResp.setResults(List.of(new DispatchResult("conn-1", true, "OK", "delivered")));
+        when(onlineDispatcher.dispatchMessage(any())).thenReturn(dispatchResp);
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
+        listener.handle(message(true));
+
+        ArgumentCaptor<DispatchMessageReq> captor = ArgumentCaptor.forClass(DispatchMessageReq.class);
+        verify(onlineDispatcher, org.mockito.Mockito.times(2)).dispatchMessage(captor.capture());
+        List<String> targetUsers = captor.getAllValues().stream().map(DispatchMessageReq::getUserId).toList();
+        assertEquals(List.of("userB", "userA"), targetUsers);
+        assertEquals(12L, captor.getAllValues().get(1).getPayload().getMsg().getSeq());
+        verify(queueAdapter, never()).send(eq(TopicNames.OFFLINE_PUSH), any(), any(byte[].class));
+    }
+
+    @Test
+    void deliveryListenerShouldNotFailPrimaryDeliveryWhenSenderSyncRouteThrows() {
+        OnlineRouteQueryService routeQueryRpc = mock(OnlineRouteQueryService.class);
+        OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+
+        when(routeQueryRpc.findByUser("userB")).thenReturn(List.of(route("userB", "ios-b")));
+        when(routeQueryRpc.findByUser("userA")).thenThrow(new IllegalStateException("sender route timeout"));
+        DispatchMessageResp dispatchResp = new DispatchMessageResp();
+        dispatchResp.setResults(List.of(new DispatchResult("conn-1", true, "OK", "delivered")));
+        when(onlineDispatcher.dispatchMessage(any())).thenReturn(dispatchResp);
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
+        listener.handle(message(true));
+
+        verify(onlineDispatcher, org.mockito.Mockito.times(1)).dispatchMessage(any(DispatchMessageReq.class));
+        verify(queueAdapter, never()).send(eq(TopicNames.OFFLINE_PUSH), eq("userA"), any(byte[].class));
+    }
+
+    @Test
+    void deliveryListenerShouldNotDuplicateSenderSyncForGroupMessage() {
+        OnlineRouteQueryService routeQueryRpc = mock(OnlineRouteQueryService.class);
+        OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+
+        when(routeQueryRpc.findByUser("userB")).thenReturn(List.of(route("userB", "ios-b")));
+        when(routeQueryRpc.findByUser("userA")).thenReturn(List.of(route("userA", "desk-a")));
+        DispatchMessageResp dispatchResp = new DispatchMessageResp();
+        dispatchResp.setResults(List.of(new DispatchResult("conn-1", true, "OK", "delivered")));
+        when(onlineDispatcher.dispatchMessage(any())).thenReturn(dispatchResp);
+
+        Message groupMsg = message(true);
+        groupMsg.setChatType(ChatType.GROUP);
+        groupMsg.setGroupId("group-1");
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
+        listener.handle(groupMsg);
+
+        verify(onlineDispatcher, org.mockito.Mockito.times(1)).dispatchMessage(any(DispatchMessageReq.class));
+        verify(routeQueryRpc, never()).findByUser("userA");
+    }
+
     private static Message message(boolean needOfflinePush) {
         MessageOptions options = new MessageOptions();
         options.setNeedOfflinePush(needOfflinePush);
