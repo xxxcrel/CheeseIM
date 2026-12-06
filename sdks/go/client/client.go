@@ -247,6 +247,79 @@ func (c *Client) DeleteConversation(ctx context.Context, conversationID string) 
 	return c.social.DeleteConversation(ctx, token, conversationID)
 }
 
+// SetConversationSettings 更新指定会话的置顶、免打扰/屏蔽或草稿设置。
+func (c *Client) SetConversationSettings(ctx context.Context, req types.ConversationSettingsUpdate) error {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.SetConversationSettings(ctx, token, req)
+}
+
+// ListBlacklist 查询当前用户黑名单列表。
+func (c *Client) ListBlacklist(ctx context.Context) ([]string, error) {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return nil, fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.ListBlacklist(ctx, token)
+}
+
+// BlockUser 拉黑指定用户。
+func (c *Client) BlockUser(ctx context.Context, targetUserID string) error {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.BlockUser(ctx, token, targetUserID)
+}
+
+// UnblockUser 取消拉黑指定用户。
+func (c *Client) UnblockUser(ctx context.Context, targetUserID string) error {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.UnblockUser(ctx, token, targetUserID)
+}
+
+// GetUserSettings 获取当前用户全局消息接收选项。
+func (c *Client) GetUserSettings(ctx context.Context) (types.UserSettings, error) {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return types.UserSettings{}, fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.GetUserSettings(ctx, token)
+}
+
+// UpdateUserSettings 更新当前用户全局消息接收选项。
+func (c *Client) UpdateUserSettings(ctx context.Context, receiveOpt int) error {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.UpdateUserSettings(ctx, token, receiveOpt)
+}
+
+// KickoffDevice 踢下线当前用户的指定设备。
+func (c *Client) KickoffDevice(ctx context.Context, deviceID string) error {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.KickoffDevice(ctx, token, deviceID)
+}
+
+// KickoffAll 强制当前用户全端下线。
+func (c *Client) KickoffAll(ctx context.Context) error {
+	token := c.accessTokenSnapshot()
+	userID := c.CurrentUserID()
+	if token == "" || userID == "" {
+		return fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.KickoffAll(ctx, token, userID)
+}
+
 // OpenConversation 打开会话，拉取历史消息（降级实现，供参考）
 func (c *Client) OpenConversation(ctx context.Context, conversationID string, limit int) ([]types.Message, error) {
 	if c.sync == nil {

@@ -37,6 +37,78 @@ func (c *Client) Logout(ctx context.Context, imToken string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/auth/logout", imToken, map[string]any{}, nil)
 }
 
+// KickoffDevice 踢下线指定设备。
+func (c *Client) KickoffDevice(ctx context.Context, imToken, deviceID string) error {
+	path := "/api/auth/devices/" + url.PathEscape(strings.TrimSpace(deviceID)) + "/kickoff"
+	return c.doJSON(ctx, http.MethodPost, path, imToken, map[string]any{}, nil)
+}
+
+// KickoffAll 强制当前用户全端下线并推进撤销水位。
+func (c *Client) KickoffAll(ctx context.Context, imToken, userID string) error {
+	path := "/api/auth/kickoff-all/" + url.PathEscape(strings.TrimSpace(userID))
+	return c.doJSON(ctx, http.MethodPost, path, imToken, map[string]any{}, nil)
+}
+
+// SetConversationSettings 更新会话置顶、接收选项（0=正常/1=屏蔽/2=勿扰）或草稿。
+func (c *Client) SetConversationSettings(ctx context.Context, imToken string, req types.ConversationSettingsUpdate) error {
+	body := map[string]any{
+		"conversationId":   req.ConversationID,
+		"conversationType": req.ConversationType,
+		"targetId":         req.TargetID,
+	}
+	if req.ReceiveOpt != nil {
+		body["recvMsgOpt"] = *req.ReceiveOpt
+	}
+	if req.Pinned != nil {
+		body["pinned"] = *req.Pinned
+	}
+	if req.DraftText != nil {
+		body["draftText"] = *req.DraftText
+	}
+	return c.doJSON(ctx, http.MethodPut, "/api/im/conversations", imToken, body, nil)
+}
+
+// ListBlacklist 查询当前用户黑名单列表。
+func (c *Client) ListBlacklist(ctx context.Context, imToken string) ([]string, error) {
+	var response []string
+	if err := c.doJSON(ctx, http.MethodGet, "/api/im/blacklist", imToken, nil, &response); err != nil {
+		return nil, err
+	}
+	if response == nil {
+		return []string{}, nil
+	}
+	return response, nil
+}
+
+// BlockUser 将目标用户加入黑名单。
+func (c *Client) BlockUser(ctx context.Context, imToken, targetUserID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/im/blacklist", imToken, map[string]string{
+		"targetUserId": strings.TrimSpace(targetUserID),
+	}, nil)
+}
+
+// UnblockUser 将目标用户移出黑名单。
+func (c *Client) UnblockUser(ctx context.Context, imToken, targetUserID string) error {
+	path := "/api/im/blacklist/" + url.PathEscape(strings.TrimSpace(targetUserID))
+	return c.doJSON(ctx, http.MethodDelete, path, imToken, nil, nil)
+}
+
+// GetUserSettings 查询用户全局消息接收设置。
+func (c *Client) GetUserSettings(ctx context.Context, imToken string) (types.UserSettings, error) {
+	var response types.UserSettings
+	if err := c.doJSON(ctx, http.MethodGet, "/api/im/user/settings", imToken, nil, &response); err != nil {
+		return types.UserSettings{}, err
+	}
+	return response, nil
+}
+
+// UpdateUserSettings 更新用户全局消息接收设置。
+func (c *Client) UpdateUserSettings(ctx context.Context, imToken string, receiveOpt int) error {
+	return c.doJSON(ctx, http.MethodPut, "/api/im/user/settings", imToken, map[string]int{
+		"receiveOpt": receiveOpt,
+	}, nil)
+}
+
 func (c *Client) ListFriends(ctx context.Context, accessToken string) ([]types.Friend, error) {
 	var response []json.RawMessage
 	if err := c.doJSON(ctx, http.MethodGet, "/api/im/friends", accessToken, nil, &response); err != nil {

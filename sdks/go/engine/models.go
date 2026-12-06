@@ -67,6 +67,7 @@ type ConversationRecord struct {
 	PeerReadSeq        int64                `json:"peerReadSeq"`
 	Pinned             bool                 `json:"pinned"`
 	NotNotify          bool                 `json:"notNotify"`
+	ReceiveOpt         int                  `json:"receiveOpt"`
 }
 
 // PendingDeliveryAck 表示消息已落盘、待服务端确认的设备送达高水位。

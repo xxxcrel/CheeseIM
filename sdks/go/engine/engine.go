@@ -15,6 +15,21 @@ type maxSeqRefresher interface {
 	GetConversationMaxSeqs(ctx context.Context) ([]sdktypes.ReadSnapshot, error)
 }
 
+type extendedControlClient interface {
+	SetConversationSettings(ctx context.Context, req sdktypes.ConversationSettingsUpdate) error
+	ListBlacklist(ctx context.Context) ([]string, error)
+	BlockUser(ctx context.Context, targetUserID string) error
+	UnblockUser(ctx context.Context, targetUserID string) error
+	GetUserSettings(ctx context.Context) (sdktypes.UserSettings, error)
+	UpdateUserSettings(ctx context.Context, receiveOpt int) error
+	KickoffDevice(ctx context.Context, deviceID string) error
+	KickoffAll(ctx context.Context) error
+}
+
+type remoteLogoutClient interface {
+	Logout(ctx context.Context) error
+}
+
 const (
 	defaultEngineMaxReliablePending = 256
 	defaultEngineMaxTypingPending   = 64
@@ -202,10 +217,17 @@ func (e *Engine) Reconnect(ctx context.Context) (SessionSnapshot, error) {
 	return e.finishSessionSetup(ctx, data)
 }
 
-// Logout 主动退出当前账号，关闭连接与本地存储句柄，但保留磁盘历史供下次登录恢复。
+// Logout 主动退出当前账号，通知服务端吊销当前 Token，关闭连接与本地存储句柄，但保留磁盘历史供下次登录恢复。
 func (e *Engine) Logout() error {
 	e.stopLoops()
-	closeErr := e.sdk.Close()
+	var closeErr error
+	if remote, ok := e.sdk.(remoteLogoutClient); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		closeErr = remote.Logout(ctx)
+		cancel()
+	} else {
+		closeErr = e.sdk.Close()
+	}
 	storeErr := e.resetMemorySession(ConnectionLoggedOut)
 	e.stopEventPump()
 	if closeErr != nil {
@@ -507,6 +529,97 @@ func (e *Engine) CancelFriendRequest(ctx context.Context, friendUserID string) e
 	}
 	_, _ = e.RefreshRoster(ctx)
 	return nil
+}
+
+// UpdateConversationSettings 更新会话置顶或消息接收策略，并同步更新本地持久化快照。
+func (e *Engine) UpdateConversationSettings(ctx context.Context, req sdktypes.ConversationSettingsUpdate) error {
+	if req.ConversationID == "" {
+		return fmt.Errorf("%w: conversationID required", ErrInvalidArgument)
+	}
+	ext, ok := e.sdk.(extendedControlClient)
+	if !ok {
+		return fmt.Errorf("sdk client does not support conversation settings")
+	}
+	if err := ext.SetConversationSettings(ctx, req); err != nil {
+		return err
+	}
+	if st := e.Store(); st != nil {
+		if conv, found, err := st.GetConversation(req.ConversationID); err == nil && found {
+			if req.Pinned != nil {
+				conv.Pinned = *req.Pinned
+			}
+			if req.ReceiveOpt != nil {
+				conv.ReceiveOpt = *req.ReceiveOpt
+				conv.NotNotify = *req.ReceiveOpt != 0
+			}
+			_ = st.UpsertConversations([]ConversationRecord{conv})
+			e.emit(Event{Kind: EventConversationUpdated, ConversationID: req.ConversationID, Conversation: &conv})
+		}
+	}
+	return nil
+}
+
+// ListBlacklist 查询黑名单用户 ID 列表。
+func (e *Engine) ListBlacklist(ctx context.Context) ([]string, error) {
+	ext, ok := e.sdk.(extendedControlClient)
+	if !ok {
+		return nil, fmt.Errorf("sdk client does not support blacklist")
+	}
+	return ext.ListBlacklist(ctx)
+}
+
+// BlockUser 将目标用户加入黑名单。
+func (e *Engine) BlockUser(ctx context.Context, targetUserID string) error {
+	ext, ok := e.sdk.(extendedControlClient)
+	if !ok {
+		return fmt.Errorf("sdk client does not support blacklist")
+	}
+	return ext.BlockUser(ctx, targetUserID)
+}
+
+// UnblockUser 将目标用户移出黑名单。
+func (e *Engine) UnblockUser(ctx context.Context, targetUserID string) error {
+	ext, ok := e.sdk.(extendedControlClient)
+	if !ok {
+		return fmt.Errorf("sdk client does not support blacklist")
+	}
+	return ext.UnblockUser(ctx, targetUserID)
+}
+
+// GetUserSettings 获取当前用户全局消息接收选项。
+func (e *Engine) GetUserSettings(ctx context.Context) (sdktypes.UserSettings, error) {
+	ext, ok := e.sdk.(extendedControlClient)
+	if !ok {
+		return sdktypes.UserSettings{}, fmt.Errorf("sdk client does not support user settings")
+	}
+	return ext.GetUserSettings(ctx)
+}
+
+// UpdateUserSettings 更新当前用户全局消息接收选项。
+func (e *Engine) UpdateUserSettings(ctx context.Context, receiveOpt int) error {
+	ext, ok := e.sdk.(extendedControlClient)
+	if !ok {
+		return fmt.Errorf("sdk client does not support user settings")
+	}
+	return ext.UpdateUserSettings(ctx, receiveOpt)
+}
+
+// KickoffDevice 踢下线指定设备。
+func (e *Engine) KickoffDevice(ctx context.Context, deviceID string) error {
+	ext, ok := e.sdk.(extendedControlClient)
+	if !ok {
+		return fmt.Errorf("sdk client does not support device kickoff")
+	}
+	return ext.KickoffDevice(ctx, deviceID)
+}
+
+// KickoffAll 强制当前用户全端下线。
+func (e *Engine) KickoffAll(ctx context.Context) error {
+	ext, ok := e.sdk.(extendedControlClient)
+	if !ok {
+		return fmt.Errorf("sdk client does not support kickoff-all")
+	}
+	return ext.KickoffAll(ctx)
 }
 
 func (e *Engine) finishSessionSetup(ctx context.Context, data sdktypes.BootstrapData) (SessionSnapshot, error) {
@@ -1502,5 +1615,6 @@ func toConversationRecord(conv sdktypes.Conversation, serverMaxSeq int64, readSn
 		ServerMaxSeq:       maxSeq,
 		Pinned:             conv.Pinned,
 		NotNotify:          conv.ReceiveOpt != 0,
+		ReceiveOpt:         conv.ReceiveOpt,
 	}
 }

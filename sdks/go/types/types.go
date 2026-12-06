@@ -221,3 +221,18 @@ type BootstrapData struct {
 	ReadSnapshots      map[string]ReadSnapshot
 	ConversationCursor ConversationSyncCursor
 }
+
+// ConversationSettingsUpdate 表示会话级置顶、免打扰/屏蔽与草稿更新参数。
+type ConversationSettingsUpdate struct {
+	ConversationID   string
+	ConversationType int
+	TargetID         string
+	ReceiveOpt       *int
+	Pinned           *bool
+	DraftText        *string
+}
+
+// UserSettings 表示用户全局消息接收策略（0=正常接收，1=屏蔽，2=勿扰）。
+type UserSettings struct {
+	ReceiveOpt int `json:"receiveOpt"`
+}
