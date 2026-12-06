@@ -24,8 +24,6 @@
 - Document 不得返回到 feature，新增查询先扩 port/domain model；
 - cluster migration 与索引以 `distro/mongo` 为权威，注解只服务本地发现。
 
-## 当前迁移债务
+## 包名与所有权
 
-Java package 暂保留历史前缀 `com.cheeseocean.im.common.core.business.mongo`，避免本次物理迁移同时产生
-大规模无语义 import diff；源码所有权已经由 Gradle module 和构建门禁强制。后续 package 改名应作为纯机械任务，
-不得与集合或查询语义修改混在一次变更中。
+全部 Mongo Document、Repository 实现、事务执行器与自动装配已归位至 `com.cheeseocean.im.storage.business.*`（由根构建 `verifyPackageOwnershipBoundary` 强制校验，无 split-package；集合名、`_id`、索引与事务语义不变）。

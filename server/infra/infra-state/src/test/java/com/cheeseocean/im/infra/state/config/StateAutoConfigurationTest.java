@@ -1,6 +1,5 @@
 package com.cheeseocean.im.infra.state.config;
 
-import com.cheeseocean.im.common.core.store.config.StateStoreAutoConfigurer;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.IdempotencyStore;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;

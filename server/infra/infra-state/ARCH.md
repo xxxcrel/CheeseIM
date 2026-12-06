@@ -36,10 +36,9 @@ feature ──compile──> common-core state/cache port
 
 根构建 `verifyStateArchitectureBoundary` 与 `verifyModuleDependencyGraphBoundary` 从源码 import 与 Gradle 依赖图双层阻止 `common-core` 依赖 Redis、feature 编译期依赖 adapter 或越过 port，以及 `infra-state` 反向依赖 feature。
 
-## 5. 当前迁移债务
+## 5. 包名与所有权
 
-实现类暂保留历史 package `com.cheeseocean.im.common.core.*`，避免物理拆分同时制造大规模无语义改名。
-Gradle module、依赖和门禁已经强制源码所有权；后续 package 改名应作为独立机械任务。
+全部实现类与自动装配已归位至 `com.cheeseocean.im.infra.state.*`（由根构建 `verifyPackageOwnershipBoundary` 强制校验，无 split-package）。
 
 ## 6. 改动检查
 

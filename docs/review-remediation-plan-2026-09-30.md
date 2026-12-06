@@ -79,9 +79,9 @@
 | V04 推送统计双轨 | 代码验收通过 | 真实发送成功/失败落既有Micrometer；断开的累计“实时”统计和定时读取退役；标签低基数 |
 | V05 options支持矩阵 | 代码验收通过 | 逐字段列实际执行方/语义/兼容；客户端不可误认为保留字段生效；公共字段不无评估删除 |
 | V06 无引用清理 | 代码验收通过 | ChannelPolicy和私有转换已清理；其余FriendRealtimeNotifier/ConnectionManager/Puller/EventKind候选逐一证实调用边界再处理，公共API保留兼容或给迁移 |
-| M01 业务内部职责收敛 | 待处理 | conversation settings/access/sync/control明确所有权，不新增跨服务调用；service不暴露持久化模型 |
-| M02 adapter与图级门禁 | 待处理 | feature通过port访问驱动；迁移例外逐项归属；Gradle依赖图/源码门禁捕获反向依赖，all-in-one/standalone均可装配 |
-| M03 包名机械迁移 | 待处理 | package所有权与模块一致；集合/ID/key/协议/事务不变，独立机械diff和全编译 |
+| M01 业务内部职责收敛 | 代码验收通过 | conversation settings/access/sync/control明确所有权，不新增跨服务调用；service不暴露持久化模型 |
+| M02 adapter与图级门禁 | 代码验收通过 | feature通过port访问驱动；迁移例外逐项归属；Gradle依赖图/源码门禁捕获反向依赖，all-in-one/standalone均可装配 |
+| M03 包名机械迁移 | 代码验收通过 | package所有权与模块一致；集合/ID/key/协议/事务不变，独立机械diff和全编译 |
 | M04 SDK与UI唯一状态源 | 待处理 | SDK拥有通用同步、应用拥有UI；消息只由明确存储入口写入和恢复，重启/多页/实时交错通过 |
 | M05 长压/chaos | 待处理（环境） | 根据perf阈值提交原始配置、规模、时长、唯一接收/重复/ACK/lag/恢复数据；容量只按实测结论，不从脚本推导 |
 
@@ -127,6 +127,9 @@
 | V04 | `ImMetricsTest`、`OfflinePushServiceImplTest`（含 `SimpleMeterRegistry` 验证） | 断开的内存推送统计与定时统计已退役，清理测试配置残留 `statistics:` 块；厂商发送（`success`/`retryable`/`terminal`/`ambiguous`/`error`）与前哨路径（`suppressed`/`no_provider`/`rejected`/`timeout`）统一写入低基数 Micrometer 指标 |
 | V05 | `MessageOptions` Javadoc、`docs/PROTOCOL.md`、`TCP_PROTOCOL.md`、`postmaster/ARCH.md` | 对齐 8 字段支持矩阵：5 项已执行（`needHistory`/`needUnreadCount`/`needOnlinePush`/`needOfflinePush`/`notification`）、3 项保留兼容（`needConversation`/`senderSync`/`needLastMessage`），明确网关剥离客户端 `CHAT_SEND` `options`；不改 proto 字段与 wire 编码 |
 | V06 | 全量 Java 16 模块 + Go SDK / CheeseBox / CheeseDesk 构建与 `-race` 测试 | 清理零引用内部方法与冗余声明（`ConnectionManager` 2参 `kickConnectionById`/`getMultiLoginStrategy`、`MessagePushServiceImpl` 死重载、`FriendRelationEvent` 冗余导入），CheeseBox `Puller` 统一别名为 `imsync.RangePuller`，CheeseDesk `runtime.go` 接入 `engine.EventResyncRequired` 刷新会话与花名册快照；保留全部公开 SDK/API 类型兼容 |
+| M01 | `ConversationServiceImplTest`、`ConversationAuthorizationTest`、`ConversationSyncAndTransactionTest`、`ConversationControlEventPublisherTest`、`ReadStateServiceImplTest`、`DeliveryStateServiceImplTest` | `ConversationServiceImpl` 拆分为 `ConversationViewCache`、`ConversationVersionSyncCoordinator`、`ConversationSettingsMutationService` 三个包级协作者并保持零 `@Transactional`；`ReadStateServiceImpl` 与 `DeliveryStateServiceImpl` 共用 `ConversationControlEventPublisher` |
+| M02 | `StateAutoConfigurationTest`、`ApiServerConsumerContextTest`、`RedisOnlineRouteServiceTest`、Gradle `verifyModuleDependencyGraphBoundary` / `verifyStateArchitectureBoundary` | 路由与登录 lease 端口迁入 `common-core`、Redis 实现收归 `infra-state`；新增 `IdempotencyStoreAutoConfiguration` 清零 `api-server` 白名单例外；7 个服务模块与 `ops-cli` 对 `:infra-*`/`:storage-*` 全量收敛为 `runtimeOnly` 并由 Gradle 依赖图门禁锁死 |
+| M03 | 全量 16 模块 `./gradlew check --no-daemon`、`CommonMongoPersistenceConfigurationTest`、Gradle `verifyPackageOwnershipBoundary` | `infra-state`（`com.cheeseocean.im.infra.state.*`）与 `storage-business`（`com.cheeseocean.im.storage.business.*`）76 个源文件机械归位，同步更新 `AutoConfiguration.imports` 与 `@ComponentScan`，新增全模块包名所有权门禁消除 split-package |
 
 统一验证已通过：
 

@@ -1,7 +1,7 @@
 package com.cheeseocean.im.infra.state.config;
 
 import com.cheeseocean.im.common.core.store.idempotency.IdempotencyStore;
-import com.cheeseocean.im.common.core.store.idempotency.redis.RedisIdempotencyStore;
+import com.cheeseocean.im.infra.state.idempotency.RedisIdempotencyStore;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;

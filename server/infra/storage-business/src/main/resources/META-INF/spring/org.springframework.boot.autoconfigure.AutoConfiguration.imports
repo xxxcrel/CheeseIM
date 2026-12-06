@@ -1,1 +1,1 @@
-com.cheeseocean.im.common.core.business.mongo.config.CommonMongoPersistenceConfiguration
+com.cheeseocean.im.storage.business.mongo.config.CommonMongoPersistenceConfiguration

@@ -149,7 +149,7 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
                     || path.contains('/business/src/main/java/')
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/'))
-                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl)\./) {
+                    && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.storage\.business|com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl))\./) {
                 violations << "feature imports business persistence type: ${source}"
             }
             if ((path.contains('/authcenter/src/main/java/')
@@ -330,9 +330,63 @@ tasks.register('verifyModuleDependencyGraphBoundary') {
     }
 }
 
+def packageOwnershipSources = fileTree(projectDir) {
+    include '**/src/main/java/**/*.java'
+    include '**/src/test/java/**/*.java'
+    exclude '**/build/**'
+    exclude '**/protocol/proto/**'
+}
+
+tasks.register('verifyPackageOwnershipBoundary') {
+    group = 'verification'
+    description = '校验所有子模块源码 package 前缀与模块所有权一致，消除 split-package。'
+    inputs.files(packageOwnershipSources)
+    doLast { task ->
+        def moduleRootPackages = [
+                'common/common-api'     : 'com.cheeseocean.im.common.api',
+                'common/common-core'    : 'com.cheeseocean.im.common.core',
+                'infra/infra-queue'     : 'com.cheeseocean.im.infra.queue',
+                'infra/infra-state'     : 'com.cheeseocean.im.infra.state',
+                'infra/storage-history' : 'com.cheeseocean.im.storage.history',
+                'infra/storage-business': 'com.cheeseocean.im.storage.business',
+                'runtime/bootstrap-all' : 'com.cheeseocean.im.bootstrap.all',
+                'runtime/ops-cli'       : 'com.cheeseocean.im.ops',
+                'services/api-server'   : 'com.cheeseocean.im.apiserver',
+                'services/authcenter'   : 'com.cheeseocean.im.authcenter',
+                'services/business'     : 'com.cheeseocean.im.business',
+                'services/postbox'      : 'com.cheeseocean.im.postbox',
+                'services/postman'      : 'com.cheeseocean.im.postman',
+                'services/postmaster'   : 'com.cheeseocean.im.postmaster',
+                'services/postoffice'   : 'com.cheeseocean.im.postoffice'
+        ]
+        def violations = []
+        task.inputs.files.files.each { File source ->
+            def path = source.path.replace('\\', '/')
+            def matchedEntry = moduleRootPackages.find { entry -> path.contains("/${entry.key}/src/") }
+            if (matchedEntry == null) {
+                return
+            }
+            def expectedPrefix = matchedEntry.value
+            def matcher = (source.getText('UTF-8') =~ /(?m)^\s*package\s+([\w.]+)\s*;/)
+            if (!matcher.find()) {
+                violations << "missing package declaration: ${source}"
+                return
+            }
+            def actualPkg = matcher.group(1)
+            if (actualPkg != expectedPrefix && !actualPkg.startsWith(expectedPrefix + '.')) {
+                violations << "package ownership mismatch in ${matchedEntry.key}: expected ${expectedPrefix}.*, actual ${actualPkg} (${source})"
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException(violations.join(System.lineSeparator()))
+        }
+    }
+}
+
 tasks.named('check') {
     dependsOn tasks.named('verifyStateArchitectureBoundary')
     dependsOn tasks.named('verifyModuleDependencyGraphBoundary')
+    dependsOn tasks.named('verifyPackageOwnershipBoundary')
     dependsOn tasks.named('verifyCodeConventions')
 }
 
