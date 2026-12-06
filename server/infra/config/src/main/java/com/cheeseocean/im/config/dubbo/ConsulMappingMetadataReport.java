@@ -37,7 +37,7 @@ public class ConsulMappingMetadataReport extends ConsulMetadataReport {
     private static final Logger log = LoggerFactory.getLogger(ConsulMappingMetadataReport.class);
     private static final String DEFAULT_MAPPING_GROUP = ServiceNameMapping.DEFAULT_MAPPING_GROUP;
     private static final int DEFAULT_CONSUL_PORT = 8500;
-    private static final long POLL_INTERVAL_SECONDS = 3L;
+    private static final long DEFAULT_POLL_INTERVAL_SECONDS = 5L;
 
     private final ConsulClient mappingClient;
     private final String aclToken;
@@ -53,12 +53,13 @@ public class ConsulMappingMetadataReport extends ConsulMetadataReport {
         this.mappingClient = new ConsulClient(host, port);
         this.aclToken = url.getParameter("token");
         this.rootGroup = url.getParameter("group", "dubbo");
+        long pollIntervalSeconds = Math.max(1L, url.getParameter("mapping-poll-interval-seconds", DEFAULT_POLL_INTERVAL_SECONDS));
         this.poller = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "dubbo-consul-mapping-poller");
             thread.setDaemon(true);
             return thread;
         });
-        this.poller.scheduleWithFixedDelay(this::pollMappingsSafely, POLL_INTERVAL_SECONDS, POLL_INTERVAL_SECONDS, TimeUnit.SECONDS);
+        this.poller.scheduleWithFixedDelay(this::pollMappingsSafely, pollIntervalSeconds, pollIntervalSeconds, TimeUnit.SECONDS);
     }
 
     @Override

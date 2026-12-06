@@ -6,11 +6,14 @@ import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.session.ConnectionAuthService;
 import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.postoffice.auth.AuthAdmissionLimiter;
 import com.cheeseocean.im.postoffice.connection.ConnectionBindService;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -30,9 +33,18 @@ public class AuthMessageHandler implements MessageHandler {
     private ConnectionAuthService connectionAuthService;
 
     private final ConnectionBindService connectionBindService;
+    private final AuthAdmissionLimiter authAdmissionLimiter;
 
     public AuthMessageHandler(ConnectionBindService connectionBindService) {
+        this(connectionBindService, null);
+    }
+
+    @Autowired
+    public AuthMessageHandler(
+            ConnectionBindService connectionBindService,
+            AuthAdmissionLimiter authAdmissionLimiter) {
         this.connectionBindService = connectionBindService;
+        this.authAdmissionLimiter = authAdmissionLimiter;
     }
 
     @Override
@@ -57,6 +69,14 @@ public class AuthMessageHandler implements MessageHandler {
             if (ticket.trim().isEmpty()) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "ticket不能为空");
                 return HandleResult.failure("ticket不能为空", errorResp);
+            }
+
+            // 重连风暴保护：触发单节点 AUTH 令牌桶限流时快速返回 429 并关闭连接，不消费一次性 ticket。
+            if (authAdmissionLimiter != null && !authAdmissionLimiter.tryAcquire()) {
+                ImMetrics.gatewayEvent("auth_rate_limited");
+                logger.warn("Auth admission rate limited: connectionID={}", connection.getConnectionID());
+                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 429, "认证请求过于频繁，请稍后重试");
+                return HandleResult.failureAndClose("认证请求过于频繁，请稍后重试", errorResp);
             }
 
             SessionPrincipal session = connectionAuthService.authenticateWsTicket(ticket);

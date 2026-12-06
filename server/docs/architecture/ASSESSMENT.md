@@ -15,7 +15,7 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 **剩余真实分布式环境实测项**：
 
 1. **多机 1M 容量压测**：M05 已在单机（macOS ARM64 8 核 16 GiB）完成 8 服务 + 3 主 3 从 Redis 7.4.12 Cluster + MongoDB 8.0.20 分片集（含 `enable-im-sharding.js` 与 `explain` 验证）+ Kafka 4.2.0 + Consul 2.1.1 的跨节点直连投递/互踢、k6 压测与全部 4 项 Chaos 演练（详见 `server/perf/M05_CLUSTER_VERIFICATION_REPORT.md`）；独立多机 10 节点 Linux Epoll 1M 连接容量压测待生产级硬件执行。
-2. **二期产品能力与已知热点优化**：二期产品能力待排期；M05 实测已量化两项高吞吐调优边界——单 Broker 下 `KAFKA_TRANSACTIONAL_SEND=true` 为主要延迟瓶颈，且 `postoffice` 将 `CHAT_SEND`/`CHAT_DELIVERY`/`CHAT_READ` 共置于同一 16 分片单线程执行器在热分片下会产生同步 RPC 队头阻塞。
+2. **二期产品能力**：群管理员撤回、已读隐私开关、群消息 read count、消息编辑与富媒体上传凭证；M05 暴露的三项百万连接高并发缺口已落地代码优化：`postoffice` 送达/已读/输入态拆入独立 `statusExecutor` 并发池、网关 `AuthAdmissionLimiter` 令牌桶限流配合 Go SDK `ReconnectWithBackoff` Full Jitter 退避、`application-cluster.yml` 默认非事务幂等发送 + `BATCH` ACK + 5 消费组并发参数化。
 
 ---
 

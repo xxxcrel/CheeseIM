@@ -106,10 +106,14 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
                 }
             }
 
-            // Dubbo/Redis 等阻塞业务离开 Netty EventLoop；同连接按分片保持顺序。
+            // Dubbo/Redis 等阻塞业务离开 Netty EventLoop：
+            // 强序命令走同连接单线程分片；送达/已读/输入态等幂等单调状态命令走独立并发池，避免阻塞 CHAT_SEND。
             final MessageHandler resolvedHandler = preloadedHandler;
-            if (!businessMessageExecutor.submit(ctx.channel(),
-                    () -> handleMessage(ctx, connection, envelope, resolvedHandler))) {
+            Runnable task = () -> handleMessage(ctx, connection, envelope, resolvedHandler);
+            boolean accepted = isAuxiliaryStatusCommand(envelope.getCommand())
+                    ? businessMessageExecutor.submitAuxiliary(ctx.channel(), task)
+                    : businessMessageExecutor.submit(ctx.channel(), task);
+            if (!accepted) {
                 logger.warn("{} business queue is full: connectionID={}, command={}",
                         protocolName(), connection.getConnectionID(), envelope.getCommand());
                 sendErrorResponse(ctx, envelope.getRequestId(), 503, "服务繁忙，请稍后重试");
@@ -226,6 +230,12 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
                 ctx.close();
             }
         }, authTimeoutSeconds, TimeUnit.SECONDS);
+    }
+
+    private static boolean isAuxiliaryStatusCommand(CommandType commandType) {
+        return commandType == CommandType.CHAT_DELIVERY
+                || commandType == CommandType.CHAT_READ
+                || commandType == CommandType.CHAT_TYPING;
     }
 
     protected String getClientIP(ChannelHandlerContext ctx) {

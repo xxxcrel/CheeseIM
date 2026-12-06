@@ -16,15 +16,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * 网关业务命令执行器。
  *
- * <p>Netty EventLoop 只负责收发和编解码，可能阻塞的业务逻辑按连接哈希投递到固定分片。
- * 单分片只有一个工作线程，因此同一连接的命令保持 FIFO 顺序；队列满时拒绝新任务，由调用方
- * 立即回复 503，避免在内存中无界堆积。</p>
+ * <p>Netty EventLoop 只负责收发和编解码。需要保持单连接 FIFO 顺序的命令（AUTH / CHAT_SEND / CHAT_REVOKE 等）
+ * 按连接哈希投递到固定单线程分片；送达回执、已读回执与输入态等幂等/单调状态命令走独立并发池
+ * {@code statusExecutor}，避免同步状态 RPC 在热分片上造成 {@code CHAT_SEND} 队头阻塞。队列满时拒绝新任务，
+ * 由调用方立即回复 503，避免在内存中无界堆积。</p>
  */
 @Component
 public class BusinessMessageExecutor {
 
     private final ThreadPoolExecutor[] executors;
     private final int totalCapacity;
+    private final ThreadPoolExecutor statusExecutor;
+    private final int statusCapacity;
 
     public BusinessMessageExecutor(ServerProperties serverProperties) {
         ServerProperties.BusinessConfig businessConfig = serverProperties.getBusiness();
@@ -45,6 +48,18 @@ public class BusinessMessageExecutor {
                     new ThreadPoolExecutor.AbortPolicy()
             );
         }
+
+        int statusThreads = businessConfig.getActualStatusThreads();
+        this.statusCapacity = Math.max(1, businessConfig.getStatusQueueCapacity());
+        this.statusExecutor = new ThreadPoolExecutor(
+                statusThreads,
+                statusThreads,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(this.statusCapacity),
+                new StatusThreadFactory(),
+                new ThreadPoolExecutor.AbortPolicy()
+        );
         ImMetrics.registerBusinessExecutorGauges(this::totalQueued, this::maxShardQueued, () -> totalCapacity);
     }
 
@@ -68,8 +83,16 @@ public class BusinessMessageExecutor {
         return totalCapacity;
     }
 
+    public int statusQueued() {
+        return statusExecutor.getQueue().size();
+    }
+
+    public int statusCapacity() {
+        return statusCapacity;
+    }
+
     /**
-     * 提交连接上的业务命令。
+     * 提交连接上的有序业务命令。
      *
      * @return 分片队列仍有容量时返回 {@code true}；满载或已关闭时返回 {@code false}
      */
@@ -87,11 +110,31 @@ public class BusinessMessageExecutor {
         }
     }
 
+    /**
+     * 提交无需单连接串行保序的状态类命令（如 CHAT_DELIVERY / CHAT_READ / CHAT_TYPING）。
+     *
+     * @return 并发池队列仍有容量时返回 {@code true}；满载或已关闭时返回 {@code false}
+     */
+    public boolean submitAuxiliary(Channel channel, Runnable task) {
+        if (channel == null || task == null) {
+            return false;
+        }
+
+        try {
+            statusExecutor.execute(task);
+            return true;
+        } catch (RejectedExecutionException exception) {
+            ImMetrics.gatewayEvent("status_queue_full");
+            return false;
+        }
+    }
+
     @PreDestroy
     public void shutdown() {
         for (ThreadPoolExecutor executor : executors) {
             executor.shutdown();
         }
+        statusExecutor.shutdown();
     }
 
     private int shardIndex(Channel channel) {
@@ -114,6 +157,19 @@ public class BusinessMessageExecutor {
         public Thread newThread(Runnable runnable) {
             Thread thread = new Thread(runnable,
                     "postoffice-business-" + shard + "-" + sequence.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        }
+    }
+
+    private static final class StatusThreadFactory implements ThreadFactory {
+
+        private final AtomicInteger sequence = new AtomicInteger();
+
+        @Override
+        public Thread newThread(Runnable runnable) {
+            Thread thread = new Thread(runnable,
+                    "postoffice-status-" + sequence.incrementAndGet());
             thread.setDaemon(true);
             return thread;
         }

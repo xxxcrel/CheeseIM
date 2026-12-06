@@ -8,10 +8,10 @@ cheeseim:
     kafka:
       # 可显式设为包含 pod/节点唯一部分的前缀；留空时代码生成随机实例 ID，避免 producer fencing。
       transaction-id-prefix: ${KAFKA_TRANSACTION_ID_PREFIX:}
-      # 高吞吐集群在上下游幂等就绪后可置为 false 关闭 2PC 事务，仅保留幂等 producer + acks=all。
-      transactional-send: ${KAFKA_TRANSACTIONAL_SEND:true}
-      # 单条监听提交模式：RECORD（默认逐条提交）或 BATCH（按 poll 批提交）。
-      single-consumer-ack-mode: ${KAFKA_SINGLE_CONSUMER_ACK_MODE:RECORD}
+      # 集群默认关闭 2PC 事务，保留幂等 producer + acks=all，由 Redis inbox 与 Mongo 唯一索引兜底精确幂等；需要强事务时可显式置 true。
+      transactional-send: ${KAFKA_TRANSACTIONAL_SEND:false}
+      # 单条监听提交模式：BATCH（集群默认按 poll 批提交）或 RECORD（逐条同步提交）。
+      single-consumer-ack-mode: ${KAFKA_SINGLE_CONSUMER_ACK_MODE:BATCH}
       topics:
         # 生产默认由基础设施 migration 预创建；应用仍会在启动时强校验实际契约。
         # 可通过 cheeseim.queue.kafka.topics.topic-partitions.<topic>=<N> 按主题独立覆盖分区数（.DLT 自动继承）。
@@ -20,6 +20,17 @@ cheeseim:
         replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:3}
         retention-ms: ${KAFKA_TOPIC_RETENTION_MS:604800000}
         min-in-sync-replicas: ${KAFKA_TOPIC_MIN_ISR:2}
+    listeners:
+      postmaster-ingress:
+        concurrency: ${KAFKA_INGRESS_CONCURRENCY:4}
+      postmaster-history:
+        concurrency: ${KAFKA_HISTORY_CONCURRENCY:4}
+      postmaster-group-fanout:
+        concurrency: ${KAFKA_GROUP_FANOUT_CONCURRENCY:4}
+      push-delivery:
+        concurrency: ${KAFKA_DELIVERY_CONCURRENCY:4}
+      push-offline:
+        concurrency: ${KAFKA_OFFLINE_PUSH_CONCURRENCY:4}
     dlt:
       operations:
         max-query-records: ${CHEESEIM_DLT_MAX_QUERY_RECORDS:100}
@@ -33,6 +44,9 @@ cheeseim:
   ingress-inbox:
     ttl-seconds: ${CHEESEIM_INGRESS_INBOX_TTL_SECONDS:900}
   postoffice:
+    connection:
+      auth-rate-limit-per-second: ${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_PER_SECOND:5000}
+      auth-rate-limit-burst: ${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_BURST:5000}
     direct-push:
       enabled: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ENABLED:true}
       port: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_PORT:5149}

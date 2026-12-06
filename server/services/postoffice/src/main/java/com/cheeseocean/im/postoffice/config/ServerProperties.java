@@ -40,11 +40,21 @@ public class ServerProperties {
     public static class BusinessConfig {
         private int threads = 0;
         private int queueCapacity = 20000;
+        /** 送达/已读/输入态等非强序控制命令独立并发池线程数，避免阻塞同分片 CHAT_SEND。 */
+        private int statusThreads = 0;
+        /** 非强序控制命令独立并发池队列容量。 */
+        private int statusQueueCapacity = 20000;
 
         public int getActualThreads() {
             return threads <= 0
                     ? Math.max(2, Runtime.getRuntime().availableProcessors() * 2)
                     : threads;
+        }
+
+        public int getActualStatusThreads() {
+            return statusThreads <= 0
+                    ? Math.max(4, Runtime.getRuntime().availableProcessors() * 2)
+                    : statusThreads;
         }
     }
 
@@ -97,11 +107,24 @@ public class ServerProperties {
         private int cleanupThreads = 0;
         /** 断连清理队列容量，吸收弱网重连风暴。 */
         private int cleanupQueueCapacity = 50_000;
+        /** 单网关节点每秒允许进入远端 ticket 核销的 AUTH 令牌速率，<=0 表示不限流。 */
+        private int authRateLimitPerSecond = 0;
+        /** AUTH 限流令牌桶突发容量；<=0 时取 max(100, authRateLimitPerSecond)。 */
+        private int authRateLimitBurst = 0;
 
         public int getActualCleanupThreads() {
             return cleanupThreads <= 0
                     ? Math.max(4, Runtime.getRuntime().availableProcessors())
                     : cleanupThreads;
+        }
+
+        public int getActualAuthRateLimitBurst() {
+            if (authRateLimitPerSecond <= 0) {
+                return 0;
+            }
+            return authRateLimitBurst <= 0
+                    ? Math.max(100, authRateLimitPerSecond)
+                    : authRateLimitBurst;
         }
     }
 

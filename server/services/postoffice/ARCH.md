@@ -39,7 +39,8 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 | `ChatReadMessageHandler` | `handler/ChatReadMessageHandler.java` | 唯一已读命令入口：认证、payload 校验、调用共享 readSeq 状态服务并返回 typed ACK |
 | `ChatDeliveryMessageHandler` | `handler/ChatDeliveryMessageHandler.java` | 设备送达高水位入口：校验当前 device、调用 `DeliveryStateService`，不接受网关 write 结果冒充 ACK |
 | `ChatTypingMessageHandler` | `handler/ChatTypingMessageHandler.java` | 输入中命令入口：认证、payload 校验、调用短 TTL `TypingStateService`；不进入普通消息链路 |
-| `BusinessMessageExecutor` | `server/BusinessMessageExecutor.java` | connection hash 分片的有界单线程队列；业务命令离开 Netty EventLoop，同连接保序，满载返回 503 |
+| `BusinessMessageExecutor` | `server/BusinessMessageExecutor.java` | 强序命令（AUTH/CHAT_SEND/CHAT_REVOKE）走 connection hash 单线程分片队列保序；送达/已读/输入态走独立 `statusExecutor` 并发池隔离同步状态 RPC，满载均返回 503 |
+| `AuthAdmissionLimiter` | `auth/AuthAdmissionLimiter.java` | 单节点 AUTH 令牌桶准入限流器（cluster 默认 5000/s），重连风暴下先于 `authenticateWsTicket` 返回 429 并保留一次性 ticket 不被消费 |
 | `ChatRevokeMessageHandler` | `handler/ChatRevokeMessageHandler.java` | typed 撤回入口：认证、调用 `MessageMutationService`、返回 ACK 并触发在线通知 |
 | `ControlNotificationDispatcher` | **在 postman** | 已读、撤回与输入中均经共享控制通知契约按 `gatewayNode` 跨节点投递；可靠补偿由 postman outbox scheduler 执行 |
 | `TcpEnvelopeEncoder` / `Decoder` | `codec/` | Protobuf wire 编解码 |
