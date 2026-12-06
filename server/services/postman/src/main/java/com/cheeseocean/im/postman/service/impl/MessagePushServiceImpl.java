@@ -103,10 +103,6 @@ public class MessagePushServiceImpl implements OfflinePusher {
         pushStateStore.recordDeliveryState(serverMsgId, userId, DeliveryState.READ);
     }
 
-    public void recordDeliveryState(String serverMsgId, DeliveryState state) {
-        recordDeliveryState(serverMsgId, null, state);
-    }
-
     public void recordDeliveryState(String serverMsgId, String userId, DeliveryState state) {
         String resolvedUserId = userId;
         if (resolvedUserId == null) {

@@ -96,13 +96,7 @@ cheese:
         online-timeout: 1000
         batch-size: 10
         enable-fallback: true
-      
-      # 推送统计配置
-      statistics:
-        enabled: true
-        cache-expire-hours: 1
-        realtime-window-seconds: 10
-      
+
       # 设备Token配置
       device-token:
         cache-expire-days: 1

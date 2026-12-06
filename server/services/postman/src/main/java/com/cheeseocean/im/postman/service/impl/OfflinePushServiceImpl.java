@@ -117,6 +117,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                     return;
                                 }
                                 if (!isOfflinePushEnabled(userID)) {
+                                    ImMetrics.offlinePushOutcome("none", "suppressed");
                                     recordOutcome(outcomes, userID,
                                             UserPushOutcome.of(PushOutcomeType.SUPPRESSED, "用户已禁用离线推送", userProviderResults),
                                             lateSettlementCallback);
@@ -125,6 +126,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
 
                                 OfflinePushConfig config = getUserOfflinePushConfig(userID);
                                 if (config.isInQuietTime() && !config.isAllowDuringQuietTime()) {
+                                    ImMetrics.offlinePushOutcome("none", "suppressed");
                                     recordOutcome(outcomes, userID,
                                             UserPushOutcome.of(PushOutcomeType.SUPPRESSED, "当前在免打扰时间", userProviderResults),
                                             lateSettlementCallback);
@@ -137,6 +139,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                         userID, title, content, message);
 
                                 if (pushMessages.isEmpty()) {
+                                    ImMetrics.offlinePushOutcome("none", "suppressed");
                                     recordOutcome(outcomes, userID,
                                             UserPushOutcome.of(PushOutcomeType.SUPPRESSED, "无可用的推送消息", userProviderResults),
                                             lateSettlementCallback);
@@ -150,6 +153,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                 // 先原子预占配额，避免多个 postman 副本同时越过每日上限。
                                 int maxDailyCount = config.getMaxDailyCount() == null ? 0 : config.getMaxDailyCount();
                                 if (!pushStateStore.claimDailyQuota(userID, maxDailyCount)) {
+                                    ImMetrics.offlinePushOutcome("none", "suppressed");
                                     recordOutcome(outcomes, userID,
                                             UserPushOutcome.of(PushOutcomeType.SUPPRESSED, "已达到每日推送上限", userProviderResults),
                                             lateSettlementCallback);
@@ -165,6 +169,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                     for (PushMessage pushMessage : pushMessages) {
                                         PushProvider provider = selectPushProvider(pushMessage.getPlatformType());
                                         if (provider == null) {
+                                            ImMetrics.offlinePushOutcome("none", "no_provider");
                                             userErrorBuilder.append("平台")
                                                     .append(pushMessage.getPlatformType().getDisplayName())
                                                     .append("无可用推送提供商; ");
@@ -182,7 +187,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                         try {
                                             pushResult = provider.sendPush(pushMessage);
                                             ImMetrics.offlinePush(provider.getProviderName(),
-                                                    pushResult != null && pushResult.isSuccess() ? "success" : "failure",
+                                                    classifyVendorMetricResult(pushResult),
                                                     providerStarted);
                                         } catch (RuntimeException exception) {
                                             ImMetrics.offlinePush(provider.getProviderName(), "error", providerStarted);
@@ -245,6 +250,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                         }, offlinePushExecutor);
                         futures.put(future, new SubmittedTask(userID, taskPhase));
                     } catch (RejectedExecutionException exception) {
+                        ImMetrics.offlinePushOutcome("none", "rejected");
                         logger.warn("离线推送线程池过载，拒绝任务: userID={}", userID);
                         outcomes.putIfAbsent(userID,
                                 UserPushOutcome.of(PushOutcomeType.RETRYABLE_FAILED, "离线推送服务繁忙", Map.of()));
@@ -343,8 +349,10 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                     PushOutcomeType timeoutOutcome = abortedBeforeVendor
                             ? PushOutcomeType.RETRYABLE_FAILED
                             : PushOutcomeType.AMBIGUOUS;
-                    outcomes.putIfAbsent(task.userId(),
-                            UserPushOutcome.of(timeoutOutcome, "离线推送执行超时", Map.of()));
+                    if (outcomes.putIfAbsent(task.userId(),
+                            UserPushOutcome.of(timeoutOutcome, "离线推送执行超时", Map.of())) == null) {
+                        ImMetrics.offlinePushOutcome("none", "timeout");
+                    }
                 }
             });
             logger.error("离线推送批次执行超时: timeoutMs={}, unfinished={}",
@@ -355,6 +363,16 @@ public class OfflinePushServiceImpl implements OfflinePushService {
         } catch (java.util.concurrent.ExecutionException exception) {
             throw new IllegalStateException("离线推送批次执行失败", exception.getCause());
         }
+    }
+
+    private static String classifyVendorMetricResult(PushProvider.PushResult pushResult) {
+        if (pushResult == null || pushResult.isAmbiguous()) {
+            return "ambiguous";
+        }
+        if (pushResult.isSuccess()) {
+            return "success";
+        }
+        return pushResult.isRetryable() ? "retryable" : "terminal";
     }
 
     private record SubmittedTask(String userId, AtomicInteger taskPhase) {
