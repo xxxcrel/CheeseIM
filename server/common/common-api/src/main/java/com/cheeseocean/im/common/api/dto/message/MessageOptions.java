@@ -6,28 +6,31 @@ import java.io.Serializable;
 
 /**
  * 与 Protobuf 一一对应的消息选项，保留全部字段以兼容已有载荷和指纹。
- * 保留字段可序列化，但不表示服务端已实现对应策略。
+ *
+ * <p>客户端 TCP/WS 上行 {@code CHAT_SEND} 的 {@code options} 由网关统一清空，
+ * 仅由服务端默认策略（{@code MessageOptionPolicy}）与内部系统通知（{@code NotificationSender}）写入。
+ * 标注为“兼容保留”的字段参与序列化和去重指纹，但服务端不执行独立分支。
  */
 @Data
 public class MessageOptions implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    /** 控制 ingress 是否持久化并分配 seq。 */
+    /** 已执行：postmaster ingress 控制是否分配 seq、落历史与推进会话水位。 */
     private Boolean needHistory;
-    /** 兼容保留；当前不能独立控制会话更新。 */
+    /** 兼容保留：参与序列化与指纹，当前不能独立控制会话创建或更新。 */
     private Boolean needConversation;
-    /** 兼容保留；当前不能独立控制未读更新。 */
+    /** 已执行：postmaster 热态未读更新与 storage-history 精确未读重算均读取该位。 */
     private Boolean needUnreadCount;
-    /** 控制 ingress 是否发布投递事件。 */
+    /** 已执行：postmaster ingress 控制是否发布在线投递与普通群扩散事件。 */
     private Boolean needOnlinePush;
-    /** 由 postman 读取，控制离线推送资格。 */
+    /** 已执行：postbox 按全局/会话免打扰覆写并冻结，postman 控制离线推送资格。 */
     private Boolean needOfflinePush;
-    /** 兼容保留；发送者其他设备实时同步尚未实现。 */
+    /** 兼容保留：参与序列化与指纹，发送者其他设备实时同步尚未实现。 */
     private Boolean senderSync;
-    /** 控制 ingress 通知会话分流。 */
+    /** 已执行：postbox 跳过好友权限检查，postmaster 分流至 n:/ng:，postman 生成通知离线推送。 */
     private Boolean notification;
-    /** 兼容保留；当前不能独立控制最后消息更新。 */
+    /** 兼容保留：参与序列化与指纹，当前不能独立控制最后消息更新。 */
     private Boolean needLastMessage;
 
 }

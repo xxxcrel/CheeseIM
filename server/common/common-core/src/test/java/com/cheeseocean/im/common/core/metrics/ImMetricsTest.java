@@ -39,4 +39,21 @@ class ImMetricsTest {
                 .tags("node", "node-a", "state", "ready").gauge().value());
         assertEquals(1, registry.get("cheeseim.typing.signal").tag("result", "suppressed").counter().count());
     }
+
+    @Test
+    void shouldRecordOfflinePushVendorAndPreVendorOutcomesWithLowCardinalityTags() {
+        long started = ImMetrics.startTimer();
+        ImMetrics.offlinePush("FCM", "success", started);
+        ImMetrics.offlinePush("APNs", "retryable", started);
+        ImMetrics.offlinePushOutcome("none", "suppressed");
+
+        assertEquals(1, registry.get("cheeseim.offline.push")
+                .tags("provider", "FCM", "result", "success").counter().count());
+        assertNotNull(registry.get("cheeseim.offline.push.latency")
+                .tags("provider", "FCM", "result", "success").timer());
+        assertEquals(1, registry.get("cheeseim.offline.push")
+                .tags("provider", "APNs", "result", "retryable").counter().count());
+        assertEquals(1, registry.get("cheeseim.offline.push")
+                .tags("provider", "none", "result", "suppressed").counter().count());
+    }
 }

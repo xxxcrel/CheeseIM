@@ -99,10 +99,20 @@ public final class ImMetrics {
         count("cheeseim.typing.signal", "result", result);
     }
 
+    /**
+     * 记录厂商离线推送调用结果与延迟。provider/result 仅允许低基数枚举值。
+     */
     public static void offlinePush(String provider, String result, long startedAtNanos) {
         count("cheeseim.offline.push", "provider", provider, "result", result);
         time("cheeseim.offline.push.latency", System.nanoTime() - startedAtNanos,
                 "provider", provider, "result", result);
+    }
+
+    /**
+     * 记录进入厂商调用前的离线推送结果（suppressed/no_provider/rejected/timeout）。
+     */
+    public static void offlinePushOutcome(String provider, String result) {
+        count("cheeseim.offline.push", "provider", provider, "result", result);
     }
 
     /**

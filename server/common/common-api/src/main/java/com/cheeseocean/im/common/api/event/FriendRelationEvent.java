@@ -1,6 +1,5 @@
 package com.cheeseocean.im.common.api.event;
 
-import com.cheeseocean.im.common.api.enums.ContentType;
 import lombok.Data;
 
 import java.io.Serializable;

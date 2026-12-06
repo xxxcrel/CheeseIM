@@ -79,4 +79,29 @@ class NotificationSenderTest {
                 () -> sender.send("system", null, null, ContentType.SYSTEM_NOTIFY, ChatType.GROUP, Map.of())
         );
     }
+
+    @Test
+    void sendToUserShouldPropagateAttributesToBuiltMessage() {
+        MessageSender messageSender = mock(MessageSender.class);
+        when(messageSender.sendMessage(any())).thenReturn(new SendMessageResp());
+
+        NotificationSender sender = new NotificationSender(ObjectMapperFactory.createDefaultMapper());
+        ReflectionTestUtils.setField(sender, "messageSender", messageSender);
+
+        sender.sendToUser(
+                "userA",
+                "userB",
+                ContentType.FRIEND_REQUEST,
+                Map.of("peerUserId", "userA"),
+                Map.of("notificationType", "friend_request_created", "actorUserId", "userA")
+        );
+
+        var reqCaptor = forClass(SendMessageReq.class);
+        verify(messageSender).sendMessage(reqCaptor.capture());
+
+        Map<String, String> attrs = reqCaptor.getValue().getMsg().getAttributes();
+        assertNotNull(attrs);
+        assertEquals("friend_request_created", attrs.get("notificationType"));
+        assertEquals("userA", attrs.get("actorUserId"));
+    }
 }

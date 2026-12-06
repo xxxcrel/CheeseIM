@@ -110,4 +110,10 @@ public interface UserInfoService {
      */
     int getReceiveOptions(String userId);
 
+    /**
+     * 更新用户的全局消息接收选项，并失效用户资料与接收选项缓存。
+     * 仅接受 {@link com.cheeseocean.im.common.api.enums.ReceiveOption} 定义的合法 code；非法值或用户不存在抛出 {@link IllegalArgumentException}。
+     */
+    void updateReceiveOptions(String userId, int receiveOpt);
+
 }

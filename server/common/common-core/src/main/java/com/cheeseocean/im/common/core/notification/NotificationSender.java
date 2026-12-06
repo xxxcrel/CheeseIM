@@ -156,6 +156,9 @@ public class NotificationSender {
         message.setSource(MessageSource.SYSTEM);
         message.setOptions(buildOptions(rule, chatType));
         message.setOfflinePushInfo(copyOfflinePushInfo(rule.offlinePushInfoTemplate()));
+        if (attributes != null && !attributes.isEmpty()) {
+            message.setAttributes(new LinkedHashMap<>(attributes));
+        }
         return message;
     }
 
