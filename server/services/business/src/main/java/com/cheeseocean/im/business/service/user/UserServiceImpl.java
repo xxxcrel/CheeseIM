@@ -3,6 +3,7 @@ package com.cheeseocean.im.business.service.user;
 import com.cheeseocean.im.common.api.business.domain.User;
 import com.cheeseocean.im.common.api.dto.user.RegisterUserRequest;
 import com.cheeseocean.im.common.api.dto.user.UpdateUserInfoRequest;
+import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
@@ -256,6 +257,20 @@ public class UserServiceImpl implements UserInfoService {
         }
         Integer opt = userReceiveOptCache.getOrLoad(userId, () -> userRepository.getGlobalReceiveOption(userId));
         return opt == null ? 0 : opt;
+    }
+
+    @Override
+    public void updateReceiveOptions(String userId, int receiveOpt) {
+        if (!StringUtils.hasText(userId)) {
+            throw new IllegalArgumentException("userId must not be blank");
+        }
+        ReceiveOption validated = ReceiveOption.fromCode(receiveOpt);
+        if (!userRepository.exists(userId)) {
+            throw new IllegalArgumentException("user not found: " + userId);
+        }
+        userRepository.updateFields(userId, Map.of("receiveOpt", validated.getCode()));
+        evictUserCaches(userId, true);
+        log.info("更新用户全局接收选项成功，userId={}，receiveOpt={}", userId, validated.getCode());
     }
 
     /**

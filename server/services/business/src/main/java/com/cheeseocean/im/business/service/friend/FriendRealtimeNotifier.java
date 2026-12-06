@@ -60,6 +60,7 @@ public class FriendRealtimeNotifier {
             FriendRelationEvent event = buildEvent(recipientUserId, actorUserId, targetUserId, now);
             try {
                 Map<String, String> attributes = new LinkedHashMap<>();
+                attributes.put("notificationType", notificationTypeFor(contentType));
                 attributes.put("actorUserId", actorUserId);
                 attributes.put("peerUserId", event.getPeerUserId());
                 notificationSender.sendToUser(
@@ -79,6 +80,18 @@ public class FriendRealtimeNotifier {
                 );
             }
         }
+    }
+
+    private String notificationTypeFor(ContentType contentType) {
+        return switch (contentType) {
+            case FRIEND_REQUEST -> "friend_request_created";
+            case FRIEND_REQUEST_ACCEPTED -> "friend_request_accepted";
+            case FRIEND_REQUEST_REJECTED -> "friend_request_rejected";
+            case FRIEND_REQUEST_CANCELLED -> "friend_request_cancelled";
+            case ADDED_TO_BLACKLIST -> "black_added";
+            case REMOVED_FROM_BLACKLIST -> "black_deleted";
+            default -> contentType.name().toLowerCase();
+        };
     }
 
     private FriendRelationEvent buildEvent(
