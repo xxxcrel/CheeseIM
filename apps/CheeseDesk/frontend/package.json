@@ -13,17 +13,17 @@
     "@tanstack/react-virtual": "^3.14.32",
     "@wailsio/runtime": "3.1.0",
     "lucide-react": "^1.88.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
-    "@types/react": "^18.2.43",
-    "@types/react-dom": "^18.2.17",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^6.0.0",
     "tailwindcss": "^4.3.5",
-    "typescript": "^5.2.2",
+    "typescript": "^5.8.3",
     "vite": "^8.2.4"
   }
 }
