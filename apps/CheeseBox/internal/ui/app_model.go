@@ -17,44 +17,89 @@ import (
 type focusArea int
 
 const (
-	focusNav focusArea = iota
-	focusList
+	focusList focusArea = iota
 	focusInput
 )
 
 const (
-	// panelBodyHeight 面板内容区默认高度，也用作测试 fallback
-	panelBodyHeight   = 16
-	chatMessageGroups = 5
-	// debugPanelWidth 调试面板固定宽度
-	debugPanelWidth = 55
+	minBodyHeight   = 14
+	debugPanelWidth = 44
 )
 
+type slashCommandSpec struct {
+	name  string
+	usage string
+}
+
+var slashCommands = []slashCommandSpec{
+	{"/chat", "/chat <userId>"},
+	{"/pin", "/pin"},
+	{"/unpin", "/unpin"},
+	{"/mute", "/mute"},
+	{"/unmute", "/unmute"},
+	{"/delconv", "/delconv [confirm]"},
+	{"/revoke", "/revoke [serverMsgId|last] [reason]"},
+	{"/older", "/older"},
+	{"/find", "/find [keyword]"},
+	{"/addfriend", "/addfriend <userId> [message]"},
+	{"/requests", "/requests"},
+	{"/accept", "/accept <userId>"},
+	{"/reject", "/reject <userId>"},
+	{"/cancel", "/cancel <userId>"},
+	{"/block", "/block <userId>"},
+	{"/unblock", "/unblock <userId>"},
+	{"/blacklist", "/blacklist"},
+	{"/group", "/group create|add|remove|dismiss ..."},
+	{"/recvopt", "/recvopt <0|1|2>"},
+	{"/kick", "/kick <deviceId>"},
+	{"/kickall", "/kickall"},
+	{"/logout", "/logout"},
+}
+
+type contactRowKind int
+
+const (
+	contactRowSection contactRowKind = iota
+	contactRowFriend
+	contactRowIncomingReq
+	contactRowOutgoingReq
+	contactRowGroup
+	contactRowBlocked
+)
+
+type contactRow struct {
+	kind   contactRowKind
+	label  string
+	id     string
+	detail string
+}
+
 type AppModel struct {
-	store    *store.AppStore
-	cfg      config.RuntimeConfig
-	focus    focusArea
-	showHelp bool
-	selected int
-	input    textinput.Model
-	theme    ThemeName
-	locale   LocaleName
-	expanded bool
-	width    int
-	height   int
-	// 调试日志面板引用，由 RootModel 设置
-	debugLog *DebugLogModel
+	store        *store.AppStore
+	cfg          config.RuntimeConfig
+	focus        focusArea
+	showHelp     bool
+	selected     int
+	scrollOffset int
+	searchQuery  string
+	input        textinput.Model
+	theme        ThemeName
+	locale       LocaleName
+	expanded     bool
+	width        int
+	height       int
+	debugLog     *DebugLogModel
 }
 
 func NewAppModel(appStore *store.AppStore, cfg config.RuntimeConfig) AppModel {
 	input := textinput.New()
-	input.Prompt = "> "
+	input.Prompt = "› "
 	input.CharLimit = 1000
 	input.Width = 48
 	model := AppModel{
 		store:    appStore,
 		cfg:      cfg,
-		focus:    focusNav,
+		focus:    focusList,
 		input:    input,
 		theme:    defaultTheme().Name,
 		locale:   defaultLocale(),
@@ -75,13 +120,28 @@ func (m *AppModel) SetExpanded(expanded bool) {
 	m.updateInputWidth()
 }
 
-// updateInputWidth 根据当前布局更新输入框宽度，确保填满聊天面板
+func (m *AppModel) SetDebugLog(debugLog *DebugLogModel) {
+	m.debugLog = debugLog
+}
+
+func (m *AppModel) SetSearchQuery(query string) {
+	m.searchQuery = strings.TrimSpace(query)
+	m.scrollOffset = 0
+}
+
+func (m AppModel) SearchQuery() string {
+	return m.searchQuery
+}
+
+func (m *AppModel) ResetScroll() {
+	m.scrollOffset = 0
+}
+
 func (m *AppModel) updateInputWidth() {
-	_, chatW, _, _ := m.computeLayout()
-	promptLen := len(m.input.Prompt) // "> " = 2
-	w := chatW - promptLen
-	if w < 10 {
-		w = 10
+	_, rightW, _ := m.computeLayout()
+	w := rightW - 4
+	if w < 12 {
+		w = 12
 	}
 	m.input.Width = w
 }
@@ -93,8 +153,9 @@ func (m AppModel) Init() tea.Cmd {
 func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
-		// 全局快捷键：使用 ctrl 组合，不干扰文本输入
 		switch msg.Type {
+		case tea.KeyCtrlC:
+			return m, tea.Quit
 		case tea.KeyCtrlF:
 			m.expanded = !m.expanded
 			m.updateInputWidth()
@@ -105,6 +166,24 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyCtrlL:
 			m.locale = nextLocale(m.locale)
 			m.applyText()
+			return m, nil
+		case tea.KeyF1:
+			m.setActiveNav(domain.NavKeyChats)
+			return m, nil
+		case tea.KeyF2:
+			m.focus = focusList
+			m.input.Blur()
+			m.setActiveNav(domain.NavKeyContacts)
+			return m, nil
+		case tea.KeyF3:
+			m.focus = focusList
+			m.input.Blur()
+			m.setActiveNav(domain.NavKeySettings)
+			return m, nil
+		case tea.KeyF4:
+			m.focus = focusList
+			m.input.Blur()
+			m.setActiveNav(domain.NavKeyLogs)
 			return m, nil
 		}
 
@@ -117,11 +196,37 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.input.SetValue("")
 				return m, func() tea.Msg { return SubmitInputMsg{Text: text} }
+			case "up":
+				if m.input.Value() == "" && normalizeNav(m.store.ActiveNav) == domain.NavKeyChats {
+					if m.stepConversation(-1) {
+						if convID, ok := m.selectedConversationID(); ok {
+							m.scrollOffset = 0
+							return m, func() tea.Msg { return OpenConversationMsg{ConversationID: convID} }
+						}
+					}
+					return m, nil
+				}
+			case "down":
+				if m.input.Value() == "" && normalizeNav(m.store.ActiveNav) == domain.NavKeyChats {
+					if m.stepConversation(1) {
+						if convID, ok := m.selectedConversationID(); ok {
+							m.scrollOffset = 0
+							return m, func() tea.Msg { return OpenConversationMsg{ConversationID: convID} }
+						}
+					}
+					return m, nil
+				}
 			case "esc":
-				m.focus = focusNav
+				if m.input.Value() != "" {
+					m.input.SetValue("")
+					return m, func() tea.Msg { return InputChangedMsg{} }
+				}
+				m.focus = focusList
+				m.input.Blur()
 				return m, func() tea.Msg { return InputChangedMsg{} }
 			case "tab":
-				m.focus = focusNav
+				m.focus = focusList
+				m.input.Blur()
 				return m, func() tea.Msg { return InputChangedMsg{} }
 			}
 			before := m.input.Value()
@@ -135,52 +240,99 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		switch msg.String() {
-		case "c":
+		case "1":
 			m.setActiveNav(domain.NavKeyChats)
-		case "f":
-			m.setActiveNav(domain.NavKeyFriends)
-		case "g":
-			m.setActiveNav(domain.NavKeyGroups)
-		case "s":
+		case "2":
+			m.setActiveNav(domain.NavKeyContacts)
+		case "3":
 			m.setActiveNav(domain.NavKeySettings)
-		case "h", "left":
-			if m.focus == focusNav {
-				m.setActiveNav(nextNav(m.store.ActiveNav, -1))
-			}
-		case "l", "right":
-			if m.focus == focusNav {
-				m.setActiveNav(nextNav(m.store.ActiveNav, 1))
-			}
+		case "4":
+			m.setActiveNav(domain.NavKeyLogs)
 		case "tab":
-			m.focus = (m.focus + 1) % 3
-			if m.focus == focusInput {
+			if m.focus == focusList {
+				m.focus = focusInput
 				m.input.Focus()
 			} else {
+				m.focus = focusList
 				m.input.Blur()
 			}
 		case "j", "down":
 			m.moveDown()
 		case "k", "up":
 			m.moveUp()
+		case "pgup", "ctrl+u", "[":
+			if m.store.ActiveConversation != "" {
+				m.scrollOffset += 5
+				return m, func() tea.Msg { return LoadOlderMsg{} }
+			}
+		case "pgdown", "]":
+			if m.scrollOffset > 5 {
+				m.scrollOffset -= 5
+			} else {
+				m.scrollOffset = 0
+			}
 		case "enter":
-			if m.focus == focusNav {
-				m.focus = focusList
-				return m, nil
+			if reqUserID, ok := m.selectedIncomingRequestUserID(); ok {
+				return m, func() tea.Msg { return SubmitInputMsg{Text: "/accept " + reqUserID} }
 			}
 			if conversationID, ok := m.selectedConversationID(); ok {
+				m.scrollOffset = 0
+				m.searchQuery = ""
+				if normalizeNav(m.store.ActiveNav) == domain.NavKeyContacts {
+					m.setActiveNav(domain.NavKeyChats)
+				}
+				// 选中会话/好友后自动进入输入态，开箱即聊。
+				m.focus = focusInput
+				m.input.Focus()
 				return m, func() tea.Msg { return OpenConversationMsg{ConversationID: conversationID} }
 			}
+		case "p":
+			if convID := m.targetConversationID(); convID != "" {
+				return m, func() tea.Msg { return TogglePinMsg{ConversationID: convID} }
+			}
+		case "m":
+			if convID := m.targetConversationID(); convID != "" {
+				return m, func() tea.Msg { return ToggleMuteMsg{ConversationID: convID} }
+			}
+		case "r":
+			if m.store.ActiveConversation != "" && m.store.ConnectionStatus == domain.ConnectionStatusConnected {
+				return m, func() tea.Msg { return RevokeLastMsg{} }
+			}
+			return m, func() tea.Msg { return ReconnectMsg{} }
+		case "R":
+			return m, func() tea.Msg { return ReconnectMsg{} }
+		case "n":
+			if m.store.ActiveNav == domain.NavKeySettings {
+				return m, func() tea.Msg { return UpdateReceiveOptMsg{ReceiveOpt: 0} }
+			}
+		case "b":
+			if m.store.ActiveNav == domain.NavKeySettings {
+				return m, func() tea.Msg { return UpdateReceiveOptMsg{ReceiveOpt: 1} }
+			}
+		case "d":
+			if m.store.ActiveNav == domain.NavKeySettings {
+				return m, func() tea.Msg { return UpdateReceiveOptMsg{ReceiveOpt: 2} }
+			}
+		case "L":
+			if m.store.ActiveNav == domain.NavKeySettings {
+				return m, func() tea.Msg { return LogoutRequestedMsg{} }
+			}
 		case "esc":
-			m.focus = focusNav
-			m.input.Blur()
+			if m.showHelp {
+				m.showHelp = false
+			} else if m.searchQuery != "" {
+				m.searchQuery = ""
+			} else {
+				m.focus = focusList
+				m.input.Blur()
+			}
 		case "?":
 			m.showHelp = !m.showHelp
 		case "/":
 			m.focus = focusInput
 			m.input.Focus()
 			m.input.SetValue("/")
-		case "r":
-			return m, func() tea.Msg { return ReconnectMsg{} }
+			m.input.CursorEnd()
 		case "q":
 			return m, tea.Quit
 		}
@@ -188,183 +340,703 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// computeLayout 根据终端尺寸动态计算各面板宽高
-// 返回：列表内容宽、聊天内容宽、tab面板内容宽（正常模式）、面板内容高
-func (m AppModel) computeLayout() (listW, chatW, tabsW, bodyH int) {
+func (m AppModel) computeLayout() (leftW, rightW, bodyH int) {
 	w := m.width
 	if w <= 0 {
-		w = 100
+		w = 108
 	}
 	h := m.height
 	if h <= 0 {
 		h = 30
 	}
 
-	// 如果调试面板启用，预留其宽度（+2 是边框和间距）
 	debugOffset := 0
-	if m.debugLog != nil && m.debugLog.IsEnabled() {
-		debugOffset = debugPanelWidth + 2
+	if m.debugLog != nil && m.debugLog.IsEnabled() && m.store.ActiveNav != domain.NavKeyLogs {
+		debugOffset = debugPanelWidth + 1
 	}
 
+	// 顶栏 1 行 + 底栏 1 行 = 2 行，面板上下边框 2 行 → 内容区 h - 4
+	bodyH = h - 4
 	if m.expanded {
-		// 固定行：tab(1) + hr(1) + hr底部(1) + 状态行(1) = 4
-		bodyH = h - 4
-		if bodyH < panelBodyHeight {
-			bodyH = panelBodyHeight
-		}
-		// 扩展模式：无面板边框，直接使用内容宽度
-		// listW = w/4, chatW = 剩余 - divider(3)
-		listW = (w - debugOffset) / 4
-		chatW = w - debugOffset - listW - 3
-		tabsW = 0
-		return
+		bodyH = h - 2
+	}
+	if bodyH < minBodyHeight {
+		bodyH = minBodyHeight
 	}
 
-	// 正常模式固定行：tab面板(3) + 面板上下边框(2) + 底部状态行(1) = 6
-	bodyH = h - 6
-	if bodyH < panelBodyHeight {
-		bodyH = panelBodyHeight
+	avail := w - debugOffset
+	if !m.expanded {
+		avail -= 8 // 两个 pane 各自 border(2) + padding(2) = 4
+	} else {
+		avail -= 3 // 紧凑分隔符
 	}
-	// 两个面板各有 border(2)+padding(2)=4 字符开销
-	// panelStyle 使用 RoundedBorder + Padding(0,1) = 左边框(1) + 左padding(1) + 右padding(1) + 右边框(1) = 4
-	// 两个面板总共需要 8 字符边框开销，再加2列用于 lipgloss 内部对齐
-	available := w - 8 - debugOffset
-	if available < 30 {
-		available = 30
+	if avail < 40 {
+		avail = 40
 	}
-	listW = available / 4
-	chatW = available - listW
-	// tab 外宽 = list外宽 + chat外宽
-	// tabsW + 4 = (listW+4) + (chatW+4) → tabsW = listW + chatW + 4
-	tabsW = listW + chatW + 4
-	return
-}
-
-// SetDebugLog 设置调试日志面板引用
-func (m *AppModel) SetDebugLog(debugLog *DebugLogModel) {
-	m.debugLog = debugLog
+	leftW = avail * 30 / 100
+	if leftW < 24 {
+		leftW = 24
+	}
+	if leftW > 38 {
+		leftW = 38
+	}
+	rightW = avail - leftW
+	if rightW < 28 {
+		rightW = 28
+	}
+	return leftW, rightW, bodyH
 }
 
 func (m AppModel) View() string {
-	if m.expanded {
-		return m.expandedView()
-	}
-
 	theme := themeByName(m.theme)
-	listW, chatW, tabsW, bodyH := m.computeLayout()
-
-	tabs := theme.panelStyle().Width(tabsW).Render(m.tabView(theme))
-	list := theme.panelStyle().Width(listW).Height(bodyH).Render(m.listView(theme, bodyH))
-
-	var chatContent string
-	if m.showHelp {
-		chatContent = helpView(m.locale, theme)
-	} else {
-		chatContent = m.chatView(theme, chatW, bodyH)
+	w := m.width
+	if w <= 0 {
+		w = 108
 	}
-	// 与 list 保持一致的渲染方式
-	chat := theme.panelStyle().Width(chatW + 2).Height(bodyH).Render(chatContent)
+	leftW, rightW, bodyH := m.computeLayout()
 
-	// 主面板内容：tabs + list/chat
-	mainContent := strings.Join([]string{
-		tabs,
-		lipgloss.JoinHorizontal(lipgloss.Top, list, chat),
-	}, "\n")
+	topBar := m.renderTopBar(theme, w)
+	var body string
 
-	// 如果调试日志启用，添加到右侧
-	if m.debugLog != nil && m.debugLog.IsEnabled() {
-		debugView := m.debugLog.ViewWithHeight(theme, bodyH+3) // +3 for tabs line
-		if debugView != "" {
-			mainContent = lipgloss.JoinHorizontal(lipgloss.Top, mainContent, debugView)
+	switch {
+	case m.showHelp:
+		fullW := max(48, w-4)
+		body = theme.paneStyle(true).Width(fullW).Height(bodyH).Render(helpView(m.locale, theme, fullW))
+	case m.store.ActiveNav == domain.NavKeySettings:
+		fullW := max(48, w-4)
+		body = theme.paneStyle(m.focus == focusList).Width(fullW).Height(bodyH).Render(m.settingsView(theme, fullW-2, bodyH))
+	case m.store.ActiveNav == domain.NavKeyLogs:
+		fullW := max(48, w-4)
+		body = theme.paneStyle(true).Width(fullW).Height(bodyH).Render(m.logsFullView(theme, fullW-2, bodyH))
+	default:
+		if m.expanded {
+			divider := " " + theme.dividerStyle().Render("│") + " "
+			left := m.leftPaneContent(theme, leftW, bodyH)
+			right := m.chatView(theme, rightW, bodyH)
+			body = joinColumns(left, right, leftW, divider)
+		} else {
+			left := theme.paneStyle(m.focus == focusList).Width(leftW + 2).Height(bodyH).Render(m.leftPaneContent(theme, leftW, bodyH))
+			right := theme.paneStyle(m.focus == focusInput).Width(rightW + 2).Height(bodyH).Render(m.chatView(theme, rightW, bodyH))
+			body = lipgloss.JoinHorizontal(lipgloss.Top, left, right)
+		}
+		if m.debugLog != nil && m.debugLog.IsEnabled() {
+			drawer := m.debugLog.ViewWithHeight(theme, bodyH)
+			if drawer != "" {
+				body = lipgloss.JoinHorizontal(lipgloss.Top, body, drawer)
+			}
 		}
 	}
 
-	// 底部状态栏：提示文字居左，连接状态居右
-	statusText := theme.statusStyle().Render(T(m.locale, keyStatusLabel) + ": " + string(m.store.ConnectionStatus))
-	hintText := theme.hintStyle().Render(m.hintView())
-	totalW := (listW + 4) + (chatW + 4)
-	gap := totalW - lipgloss.Width(hintText) - lipgloss.Width(statusText)
+	bottomBar := m.renderBottomBar(theme, w)
+	return strings.Join([]string{topBar, body, bottomBar}, "\n")
+}
+
+func (m AppModel) renderTopBar(theme Theme, width int) string {
+	brand := theme.brandStyle().Render("CheeseBox")
+	statusLabel := m.statusLabel()
+	pill := theme.statusPillStyle(m.store.ConnectionStatus).Render(" " + statusLabel + " ")
+
+	identity := ""
+	if m.store.CurrentUserID != "" {
+		dev := m.cfg.DeviceID
+		if dev == "" {
+			dev = "cli"
+		}
+		identity = theme.barTextStyle().Render(" " + m.store.CurrentUserID + "@" + dev + " ")
+	}
+
+	unreadPart := ""
+	if total := m.store.TotalUnread(); total > 0 {
+		unreadPart = " " + theme.unreadBadgeStyle().Render(fmt.Sprintf("%d", total))
+	}
+
+	left := brand + pill + identity + unreadPart
+
+	tabs := []struct {
+		key   domain.NavKey
+		num   string
+		label localeKey
+	}{
+		{domain.NavKeyChats, "1", keyTabChats},
+		{domain.NavKeyContacts, "2", keyTabContacts},
+		{domain.NavKeySettings, "3", keyTabSettings},
+		{domain.NavKeyLogs, "4", keyTabLogs},
+	}
+	activeNav := normalizeNav(m.store.ActiveNav)
+	tabParts := make([]string, 0, len(tabs))
+	for _, t := range tabs {
+		text := fmt.Sprintf("[%s] %s", t.num, T(m.locale, t.label))
+		tabParts = append(tabParts, theme.tabStyle(activeNav == t.key).Render(text))
+	}
+	themeTag := theme.barTextStyle().Render(" [" + string(m.theme) + "] ")
+	right := strings.Join(tabParts, theme.barTextStyle().Render(" ")) + themeTag
+
+	gap := width - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 1 {
 		gap = 1
 	}
-	bottomBar := hintText + strings.Repeat(" ", gap) + statusText
-
-	return mainContent + "\n" + bottomBar
+	filler := theme.barTextStyle().Render(strings.Repeat(" ", gap))
+	return left + filler + right
 }
 
-// expandedView 全屏无框布局，opencode 风格
-func (m AppModel) expandedView() string {
-	theme := themeByName(m.theme)
-	listW, chatW, _, bodyH := m.computeLayout()
-
-	w := m.width
-	if w <= 0 {
-		w = 100
-	}
-
-	hr := lipgloss.NewStyle().Foreground(theme.panelColor).Render(strings.Repeat("─", w))
-	divider := " " + lipgloss.NewStyle().Foreground(theme.tabDivider).Render("│") + " "
-
-	list := m.listView(theme, bodyH)
-	chat := m.chatView(theme, chatW, bodyH)
-	if m.showHelp {
-		chat = helpView(m.locale, theme)
-	}
-	body := joinColumns(list, chat, listW, divider)
-
-	// 扩展模式底部只显示连接状态，不显示提示行（提示行含扩展模式快捷键会混淆）
-	statusText := theme.statusStyle().Render(T(m.locale, keyStatusLabel) + ": " + string(m.store.ConnectionStatus))
-	bottomBar := lipgloss.PlaceHorizontal(w, lipgloss.Right, statusText)
-
-	return strings.Join([]string{
-		m.expandedTabView(theme),
-		hr,
-		body,
-		hr,
-		bottomBar,
-	}, "\n")
-}
-
-// expandedTabView 扩展模式下无边框的 tab 栏
-func (m AppModel) expandedTabView(theme Theme) string {
-	items := []struct {
-		key   domain.NavKey
-		label localeKey
-	}{
-		{domain.NavKeyChats, keyTabChats},
-		{domain.NavKeyFriends, keyTabFriends},
-		{domain.NavKeyGroups, keyTabGroups},
-		{domain.NavKeySettings, keyTabSettings},
-	}
-	parts := make([]string, 0, len(items))
-	for _, item := range items {
-		label := T(m.locale, item.label)
-		if m.store.ActiveNav == item.key {
-			parts = append(parts, theme.tabActiveStyle(m.focus == focusNav).Render("["+label+"]"))
+func (m AppModel) renderBottomBar(theme Theme, width int) string {
+	var hints string
+	if m.focus == focusInput {
+		if m.locale == LocaleZhCN {
+			hints = "Enter 发送 · ↑↓ 切会话 · Esc 返回列表 · F1-F4 切页 · / 命令"
 		} else {
-			parts = append(parts, theme.tabInactiveStyle(m.focus == focusNav).Render(" "+label+" "))
+			hints = "Enter send · ↑↓ switch chat · Esc list · F1-F4 tabs · / cmd"
+		}
+	} else {
+		switch normalizeNav(m.store.ActiveNav) {
+		case domain.NavKeySettings:
+			if m.locale == LocaleZhCN {
+				hints = "n/b/d 接收策略 · L 退出登录 · 1-4 切页 · Ctrl+T 主题 · ? 帮助"
+			} else {
+				hints = "n/b/d recvopt · L logout · 1-4 tabs · Ctrl+T theme · ? help"
+			}
+		case domain.NavKeyLogs:
+			if m.locale == LocaleZhCN {
+				hints = "1-4 切页 · Ctrl+T 主题 · ? 帮助 · Ctrl+C 退出"
+			} else {
+				hints = "1-4 tabs · Ctrl+T theme · ? help · Ctrl+C quit"
+			}
+		default:
+			if m.locale == LocaleZhCN {
+				hints = "↑↓ 选择 · Enter 开聊 · 1-4 切页 · / 命令 · ? 帮助 · Ctrl+C 退出"
+			} else {
+				hints = "↑↓ select · Enter chat · 1-4 tabs · / cmd · ? help · Ctrl+C quit"
+			}
 		}
 	}
-	return strings.Join(parts, theme.tabDividerStyle().Render("│"))
+
+	left := theme.hintStyle().Render(hints)
+	right := ""
+	if m.store.Toast.Message != "" {
+		msg := truncateRunes(m.store.Toast.Message, max(20, width/2))
+		switch m.store.Toast.Kind {
+		case domain.ToastKindError:
+			right = theme.errorStyle().Render("× " + msg)
+		case domain.ToastKindSuccess:
+			right = theme.successStyle().Render("✓ " + msg)
+		case domain.ToastKindWarning:
+			right = theme.warningStyle().Render("! " + msg)
+		default:
+			right = theme.hintStyle().Render("· " + msg)
+		}
+	}
+	if right == "" {
+		return left
+	}
+	gap := width - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 2 {
+		return right
+	}
+	return left + strings.Repeat(" ", gap) + right
 }
 
-// joinColumns 将两列文本按固定左列宽逐行拼接，中间插入分隔符
-func joinColumns(left, right string, leftW int, divider string) string {
-	leftLines := strings.Split(left, "\n")
-	rightLines := strings.Split(right, "\n")
-	n := max(len(leftLines), len(rightLines))
-	rows := make([]string, n)
-	for i := range rows {
-		l, r := "", ""
-		if i < len(leftLines) {
-			l = leftLines[i]
-		}
-		if i < len(rightLines) {
-			r = rightLines[i]
-		}
-		rows[i] = lipgloss.PlaceHorizontal(leftW, lipgloss.Left, l) + divider + r
+func (m AppModel) statusLabel() string {
+	switch m.store.ConnectionStatus {
+	case domain.ConnectionStatusConnected:
+		return T(m.locale, keyStatusOnline)
+	case domain.ConnectionStatusSyncing:
+		return T(m.locale, keyStatusSyncing)
+	case domain.ConnectionStatusConnecting:
+		return T(m.locale, keyStatusConnecting)
+	default:
+		return T(m.locale, keyStatusOffline)
 	}
-	return strings.Join(rows, "\n")
+}
+
+func (m AppModel) leftPaneContent(theme Theme, innerW, height int) string {
+	if normalizeNav(m.store.ActiveNav) == domain.NavKeyContacts {
+		return m.contactsListView(theme, innerW, height)
+	}
+	return m.conversationsListView(theme, innerW, height)
+}
+
+func (m AppModel) conversationsListView(theme Theme, innerW, height int) string {
+	header := theme.sectionTitleStyle().Render(strings.ToUpper(T(m.locale, keyTabChats)))
+	if len(m.store.ConversationOrder) == 0 {
+		return padLines([]string{header, "", theme.chatEmptyStateStyle().Render(T(m.locale, keyListEmpty))}, height)
+	}
+
+	lines := []string{header}
+	availRows := max(1, height-1)
+	twoLine := availRows >= 6
+	rowsPerItem := 1
+	if twoLine {
+		rowsPerItem = 2
+	}
+	maxItems := max(1, availRows/rowsPerItem)
+	start := visibleOffset(m.selected, len(m.store.ConversationOrder), maxItems)
+	end := min(len(m.store.ConversationOrder), start+maxItems)
+
+	for idx := start; idx < end; idx++ {
+		convID := m.store.ConversationOrder[idx]
+		conv := m.store.Conversations[convID]
+		isSelected := idx == m.selected
+		isActive := convID == m.store.ActiveConversation
+
+		marker := "  "
+		if isSelected {
+			marker = "▎ "
+		} else if isActive {
+			marker = "· "
+		}
+
+		glyphs := ""
+		if conv.Pinned {
+			glyphs += "▪ "
+		}
+		if conv.NotNotify || conv.ReceiveOpt != 0 {
+			glyphs += "⊘ "
+		}
+
+		badge := ""
+		badgeW := 0
+		if conv.UnreadCount > 0 {
+			badge = theme.unreadBadgeStyle().Render(fmt.Sprintf("%d", conv.UnreadCount))
+			badgeW = lipgloss.Width(badge) + 1
+		}
+
+		titleBudget := max(8, innerW-lipgloss.Width(marker)-lipgloss.Width(glyphs)-badgeW)
+		title := truncateRunes(conv.Title, titleBudget)
+		rowText := marker + glyphs + title
+		styledRow := theme.listItemStyle(isSelected, m.focus == focusList).Render(rowText)
+		if badge != "" {
+			gap := max(1, innerW-lipgloss.Width(styledRow)-lipgloss.Width(badge))
+			styledRow = styledRow + strings.Repeat(" ", gap) + badge
+		}
+		lines = append(lines, styledRow)
+
+		if twoLine {
+			preview := strings.TrimSpace(conv.LastMessagePreview)
+			if preview == "" {
+				preview = conv.ConversationID
+			}
+			preview = truncateRunes(preview, max(8, innerW-2))
+			lines = append(lines, theme.subtleStyle().Render("  "+preview))
+		}
+	}
+	return padLines(lines, height)
+}
+
+func (m AppModel) buildContactRows() []contactRow {
+	var rows []contactRow
+	rows = append(rows, contactRow{kind: contactRowSection, label: fmt.Sprintf("%s (%d)", strings.ToUpper(T(m.locale, keySectionFriends)), len(m.store.Friends))})
+	for _, f := range m.store.Friends {
+		rows = append(rows, contactRow{kind: contactRowFriend, label: f.DisplayName, id: f.UserID})
+	}
+	if len(m.store.IncomingFriendRequests) > 0 || len(m.store.OutgoingFriendRequests) > 0 {
+		rows = append(rows, contactRow{kind: contactRowSection, label: fmt.Sprintf("%s (%d/%d)", strings.ToUpper(T(m.locale, keySectionRequests)), len(m.store.IncomingFriendRequests), len(m.store.OutgoingFriendRequests))})
+		for _, req := range m.store.IncomingFriendRequests {
+			rows = append(rows, contactRow{kind: contactRowIncomingReq, label: "← " + req.UserID, id: req.UserID, detail: req.RequestMessage})
+		}
+		for _, req := range m.store.OutgoingFriendRequests {
+			rows = append(rows, contactRow{kind: contactRowOutgoingReq, label: "→ " + req.UserID, id: req.UserID, detail: req.RequestMessage})
+		}
+	}
+	rows = append(rows, contactRow{kind: contactRowSection, label: fmt.Sprintf("%s (%d)", strings.ToUpper(T(m.locale, keySectionGroups)), len(m.store.Groups))})
+	for _, g := range m.store.Groups {
+		rows = append(rows, contactRow{kind: contactRowGroup, label: g.GroupName, id: g.GroupID})
+	}
+	rows = append(rows, contactRow{kind: contactRowSection, label: fmt.Sprintf("%s (%d)", strings.ToUpper(T(m.locale, keySectionBlacklist)), len(m.store.Blacklist))})
+	for _, uid := range m.store.Blacklist {
+		rows = append(rows, contactRow{kind: contactRowBlocked, label: "⊘ " + uid, id: uid})
+	}
+	return rows
+}
+
+func (m AppModel) contactsListView(theme Theme, innerW, height int) string {
+	rows := m.buildContactRows()
+	if len(rows) == 0 {
+		return padLines([]string{theme.chatEmptyStateStyle().Render(T(m.locale, keyListEmpty))}, height)
+	}
+	start := visibleOffset(m.selected, len(rows), height)
+	end := min(len(rows), start+height)
+	lines := make([]string, 0, end-start)
+	for i := start; i < end; i++ {
+		r := rows[i]
+		isSelected := i == m.selected
+		switch r.kind {
+		case contactRowSection:
+			lines = append(lines, theme.sectionTitleStyle().Render(truncateRunes(r.label, innerW)))
+		case contactRowIncomingReq:
+			prefix := "  "
+			if isSelected {
+				prefix = "▎ "
+			}
+			text := fmt.Sprintf("%s%s  /accept %s", prefix, r.label, r.id)
+			lines = append(lines, theme.listItemStyle(isSelected, m.focus == focusList).Render(truncateRunes(text, innerW)))
+		case contactRowOutgoingReq:
+			prefix := "  "
+			if isSelected {
+				prefix = "▎ "
+			}
+			text := fmt.Sprintf("%s%s  /cancel %s", prefix, r.label, r.id)
+			lines = append(lines, theme.listItemStyle(isSelected, m.focus == focusList).Render(truncateRunes(text, innerW)))
+		case contactRowBlocked:
+			prefix := "  "
+			if isSelected {
+				prefix = "▎ "
+			}
+			text := fmt.Sprintf("%s%s", prefix, r.label)
+			lines = append(lines, theme.hintStyle().Render(truncateRunes(text, innerW)))
+		default:
+			prefix := "  "
+			if isSelected {
+				prefix = "▎ "
+			}
+			lines = append(lines, theme.listItemStyle(isSelected, m.focus == focusList).Render(truncateRunes(prefix+r.label, innerW)))
+		}
+	}
+	return padLines(lines, height)
+}
+
+func (m AppModel) chatView(theme Theme, innerW, height int) string {
+	if innerW <= 0 {
+		innerW = 60
+	}
+	header := m.renderChatHeader(theme, innerW)
+	sep := theme.dividerStyle().Render(strings.Repeat("─", innerW))
+
+	autocompleteLine := ""
+	if m.focus == focusInput {
+		autocompleteLine = m.slashAutocompleteHint(theme, innerW)
+	}
+
+	// layout: header(1) + sep(1) + msgSpace + sep(1) + [autocomplete(0|1)] + input(1)
+	overhead := 4
+	if autocompleteLine != "" {
+		overhead++
+	}
+	msgSpace := max(1, height-overhead)
+
+	var msgLines []string
+	if m.store.ActiveConversation == "" {
+		msgLines = []string{theme.chatEmptyStateStyle().Render(T(m.locale, keyChatSelectPrompt))}
+	} else {
+		items := m.store.MessagesByConv[m.store.ActiveConversation]
+		if m.searchQuery != "" {
+			items = m.store.SearchMessages(m.store.ActiveConversation, m.searchQuery)
+		}
+		if len(items) == 0 {
+			if m.searchQuery != "" {
+				msgLines = []string{theme.chatEmptyStateStyle().Render(fmt.Sprintf("No matches for %q", m.searchQuery))}
+			} else {
+				msgLines = []string{theme.chatEmptyStateStyle().Render(T(m.locale, keyListEmpty))}
+			}
+		} else {
+			rendered := m.renderMessageLines(items, theme, innerW)
+			total := len(rendered)
+			end := total - m.scrollOffset
+			if end < 0 {
+				end = 0
+			}
+			if end > total {
+				end = total
+			}
+			start := max(0, end-msgSpace)
+			if start > 0 {
+				hint := theme.subtleStyle().Render(fmt.Sprintf(T(m.locale, keyOlderHint), start))
+				if end-start >= msgSpace && msgSpace > 1 {
+					start++
+				}
+				msgLines = append(msgLines, hint)
+			}
+			msgLines = append(msgLines, rendered[start:end]...)
+		}
+	}
+
+	rows := make([]string, 0, height)
+	rows = append(rows, header)
+	rows = append(rows, sep)
+	for i := 0; i < msgSpace-len(msgLines); i++ {
+		rows = append(rows, "")
+	}
+	rows = append(rows, msgLines...)
+	rows = append(rows, sep)
+	if autocompleteLine != "" {
+		rows = append(rows, autocompleteLine)
+	}
+	rows = append(rows, m.input.View())
+	return padLines(rows, height)
+}
+
+func (m AppModel) renderChatHeader(theme Theme, innerW int) string {
+	convID := m.store.ActiveConversation
+	if convID == "" {
+		return theme.sectionTitleStyle().Render(strings.ToUpper(T(m.locale, keyChatTitle)))
+	}
+	conv, ok := m.store.Conversations[convID]
+	title := humanConversationTitle(convID, m.store.CurrentUserID)
+	kindBadge := "DM"
+	if strings.HasPrefix(convID, "g:") || (ok && conv.Kind == domain.ConversationKindGroup) {
+		kindBadge = "GROUP"
+	}
+	if ok && conv.Title != "" && conv.Title != convID {
+		title = conv.Title
+	}
+	parts := []string{
+		theme.titleStyle().Render(title),
+		theme.badgeStyle().Render(kindBadge),
+	}
+	if ok && conv.Pinned {
+		parts = append(parts, theme.hintStyle().Render("▪"))
+	}
+	if ok && (conv.NotNotify || conv.ReceiveOpt != 0) {
+		parts = append(parts, theme.hintStyle().Render("⊘"))
+	}
+	if m.searchQuery != "" {
+		parts = append(parts, theme.warningStyle().Render("find:"+m.searchQuery))
+	}
+	if indicator, active := m.store.ActiveTyping(convID, time.Now().UnixMilli()); active {
+		parts = append(parts, theme.hintStyle().Render(firstNonEmpty(indicator.SenderLabel, indicator.SenderID)+" is typing…"))
+	}
+	left := strings.Join(parts, " ")
+
+	right := ""
+	if ok && (conv.PeerReadSeq > 0 || conv.PeerDeliveredSeq > 0) {
+		right = theme.subtleStyle().Render(fmt.Sprintf("R:%d D:%d", conv.PeerReadSeq, conv.PeerDeliveredSeq))
+	}
+	if right == "" {
+		return truncateRunes(left, innerW)
+	}
+	gap := innerW - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 2 {
+		return left
+	}
+	return left + strings.Repeat(" ", gap) + right
+}
+
+// renderMessageLines 按经典 IM 左右两端对齐渲染消息：对方消息靠左，自己消息靠右。
+func (m AppModel) renderMessageLines(items []domain.MessageItem, theme Theme, innerW int) []string {
+	if innerW < 24 {
+		innerW = 24
+	}
+	maxBubbleW := max(18, innerW*66/100)
+	lines := make([]string, 0, len(items)*3)
+
+	for idx, item := range items {
+		if idx > 0 {
+			lines = append(lines, "")
+		}
+		ts := formatMessageTime(item.SendTime, item.CreateTime)
+
+		if item.Self {
+			selfLabel := "me"
+			if m.locale == LocaleZhCN {
+				selfLabel = "我"
+			}
+			statusMark := renderDeliveryCheckmark(item, theme)
+			metaParts := []string{theme.subtleStyle().Render(ts)}
+			if statusMark != "" {
+				metaParts = append(metaParts, statusMark)
+			}
+			metaParts = append(metaParts, theme.senderSelfStyle().Render(selfLabel))
+			metaLine := strings.Join(metaParts, " ")
+			lines = append(lines, alignRight(metaLine, innerW))
+
+			if item.Revoked {
+				label := "[revoked]"
+				if m.locale == LocaleZhCN {
+					label = "[已撤回]"
+				}
+				if item.RevokedBy != "" {
+					label = fmt.Sprintf("[revoked by %s]", item.RevokedBy)
+				}
+				revLine := theme.revokedStyle().Render(label) + " " + theme.senderSelfStyle().Render("│")
+				lines = append(lines, alignRight(revLine, innerW))
+				continue
+			}
+
+			wrapped := lipgloss.NewStyle().MaxWidth(maxBubbleW).Render(item.Content)
+			textLines := strings.Split(wrapped, "\n")
+			bar := theme.senderSelfStyle().Render("│")
+			for _, tl := range textLines {
+				row := theme.chatContentSelf().Render(tl) + " " + bar
+				lines = append(lines, alignRight(row, innerW))
+			}
+		} else {
+			sender := truncateRunes(firstNonEmpty(item.SenderLabel, item.SenderID), 20)
+			metaLine := theme.senderPeerStyle().Render(sender) + " " + theme.subtleStyle().Render(ts)
+			lines = append(lines, metaLine)
+
+			bar := theme.dividerStyle().Render("│")
+			if item.Revoked {
+				label := "[revoked]"
+				if m.locale == LocaleZhCN {
+					label = "[已撤回]"
+				}
+				if item.RevokedBy != "" {
+					label = fmt.Sprintf("[revoked by %s]", item.RevokedBy)
+				}
+				lines = append(lines, bar+" "+theme.revokedStyle().Render(label))
+				continue
+			}
+
+			wrapped := lipgloss.NewStyle().MaxWidth(maxBubbleW).Render(item.Content)
+			textLines := strings.Split(wrapped, "\n")
+			for _, tl := range textLines {
+				lines = append(lines, bar+" "+theme.chatContentOther().Render(tl))
+			}
+		}
+	}
+	return lines
+}
+
+func alignRight(styled string, width int) string {
+	w := lipgloss.Width(styled)
+	if w >= width {
+		return styled
+	}
+	return strings.Repeat(" ", width-w) + styled
+}
+
+func humanConversationTitle(convID, selfUserID string) string {
+	if strings.HasPrefix(convID, "s:") {
+		parts := strings.Split(strings.TrimPrefix(convID, "s:"), ":")
+		if len(parts) == 2 {
+			if selfUserID != "" {
+				if parts[0] == selfUserID {
+					return parts[1]
+				}
+				if parts[1] == selfUserID {
+					return parts[0]
+				}
+			}
+			return parts[1]
+		}
+	}
+	if strings.HasPrefix(convID, "g:") {
+		return strings.TrimPrefix(convID, "g:")
+	}
+	return convID
+}
+
+func renderDeliveryCheckmark(item domain.MessageItem, theme Theme) string {
+	if !item.Self || item.Revoked {
+		return ""
+	}
+	switch item.DeliveryState {
+	case "sending":
+		return theme.subtleStyle().Render("⋯")
+	case "broker_accepted":
+		return theme.hintStyle().Render("✓")
+	case "delivered":
+		return theme.hintStyle().Render("✓✓")
+	case "read":
+		return theme.readCheckStyle().Render("✓✓")
+	default:
+		return ""
+	}
+}
+
+func formatMessageTime(sendTime, createTime int64) string {
+	ms := sendTime
+	if ms <= 0 {
+		ms = createTime
+	}
+	if ms <= 0 {
+		return "--:--"
+	}
+	return time.UnixMilli(ms).Format("15:04")
+}
+
+func (m AppModel) slashAutocompleteHint(theme Theme, innerW int) string {
+	raw := strings.TrimSpace(m.input.Value())
+	if !strings.HasPrefix(raw, "/") {
+		return ""
+	}
+	token := strings.Fields(raw)[0]
+	var matches []string
+	for _, spec := range slashCommands {
+		if strings.HasPrefix(spec.name, token) {
+			matches = append(matches, spec.usage)
+			if len(matches) >= 4 {
+				break
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return ""
+	}
+	return theme.subtleStyle().Render(truncateRunes(strings.Join(matches, "  ·  "), innerW))
+}
+
+func (m AppModel) settingsView(theme Theme, innerW, height int) string {
+	s2sState := "not configured"
+	if strings.TrimSpace(m.cfg.ServerAPISecret) != "" {
+		s2sState = "configured"
+	}
+	optLabels := []struct {
+		opt  int
+		name string
+	}{
+		{0, "0  Normal (deliver & push)"},
+		{1, "1  Block (reject notifications)"},
+		{2, "2  Do Not Disturb (silent)"},
+	}
+	if m.locale == LocaleZhCN {
+		optLabels = []struct {
+			opt  int
+			name string
+		}{
+			{0, "0  正常接收与推送"},
+			{1, "1  屏蔽消息通知"},
+			{2, "2  全局免打扰"},
+		}
+	}
+
+	lines := []string{
+		theme.titleStyle().Render(T(m.locale, keySettingsTitle)),
+		theme.dividerStyle().Render(strings.Repeat("─", max(20, innerW))),
+		"",
+		theme.sectionTitleStyle().Render(T(m.locale, keySettingsEndpoints)),
+		fmt.Sprintf("  User      %s", firstNonEmpty(m.store.CurrentUserID, "-")),
+		fmt.Sprintf("  Device    %s (%s)", firstNonEmpty(m.cfg.DeviceID, "cheesebox-dev"), firstNonEmpty(m.cfg.Platform, "cli")),
+		fmt.Sprintf("  API       %s", firstNonEmpty(m.cfg.APIBaseURL, "http://127.0.0.1:18079")),
+		fmt.Sprintf("  TCP       %s", firstNonEmpty(m.cfg.TCPAddr, "127.0.0.1:5148")),
+		fmt.Sprintf("  S2S Dev   %s", s2sState),
+		"",
+		theme.sectionTitleStyle().Render(T(m.locale, keySettingsReceiveOpt)),
+	}
+	for _, item := range optLabels {
+		mark := "○"
+		style := theme.hintStyle()
+		if m.store.UserReceiveOpt == item.opt {
+			mark = "●"
+			style = theme.keyCapStyle()
+		}
+		lines = append(lines, "  "+style.Render(mark+" "+item.name))
+	}
+
+	lines = append(lines,
+		"",
+		theme.sectionTitleStyle().Render(T(m.locale, keySettingsSecurity)),
+		"  "+theme.keyCapStyle().Render("/kick <deviceId>")+"  "+theme.hintStyle().Render("Kick a specific device session"),
+		"  "+theme.keyCapStyle().Render("/kickall")+"          "+theme.hintStyle().Render("Force sign-out across all devices"),
+		"  "+theme.keyCapStyle().Render("/logout  (or L)")+"   "+theme.hintStyle().Render("Revoke current token and return to login"),
+		"",
+		theme.sectionTitleStyle().Render(T(m.locale, keySettingsAppearance)),
+		fmt.Sprintf("  Theme     %s  (Ctrl+T)", m.theme),
+		fmt.Sprintf("  Locale    %s  (Ctrl+L)", m.locale),
+		fmt.Sprintf("  Compact   %v  (Ctrl+F)", m.expanded),
+	)
+	return padLines(lines, height)
+}
+
+func (m AppModel) logsFullView(theme Theme, innerW, height int) string {
+	header := theme.titleStyle().Render(T(m.locale, keyLogsTitle))
+	rule := theme.dividerStyle().Render(strings.Repeat("─", max(20, innerW)))
+	lines := []string{header, rule}
+	if m.debugLog == nil {
+		lines = append(lines, theme.hintStyle().Render(T(m.locale, keyLogsEmpty)))
+	} else {
+		lines = append(lines, m.debugLog.RenderLines(theme, innerW, max(1, height-2), T(m.locale, keyLogsEmpty))...)
+	}
+	return padLines(lines, height)
 }
 
 func (m AppModel) ThemeName() ThemeName {
@@ -381,7 +1053,11 @@ func (m *AppModel) SetLocale(name LocaleName) {
 }
 
 func (m *AppModel) applyText() {
-	m.input.Placeholder = inputPlaceholderText(m.locale)
+	if m.locale == LocaleZhCN {
+		m.input.Placeholder = "输入消息或 / 命令（? 查看全部命令）"
+	} else {
+		m.input.Placeholder = "Message or /command (? for help)"
+	}
 }
 
 func (m AppModel) Focus() int {
@@ -392,35 +1068,53 @@ func (m AppModel) ShowHelp() bool {
 	return m.showHelp
 }
 
+func (m AppModel) targetConversationID() string {
+	if m.store.ActiveConversation != "" {
+		return m.store.ActiveConversation
+	}
+	if id, ok := m.selectedConversationID(); ok {
+		return id
+	}
+	return ""
+}
+
 func (m AppModel) selectedConversationID() (string, bool) {
-	switch m.store.ActiveNav {
-	case domain.NavKeyGroups:
-		if len(m.store.Groups) == 0 {
+	switch normalizeNav(m.store.ActiveNav) {
+	case domain.NavKeyContacts:
+		rows := m.buildContactRows()
+		if len(rows) == 0 {
 			return "", false
 		}
-		if m.selected >= len(m.store.Groups) {
-			m.selected = len(m.store.Groups) - 1
+		idx := m.selected
+		if idx < 0 {
+			idx = 0
 		}
-		return "g:" + m.store.Groups[m.selected].GroupID, true
-	case domain.NavKeyFriends:
-		if len(m.store.Friends) == 0 {
+		if idx >= len(rows) {
+			idx = len(rows) - 1
+		}
+		row := rows[idx]
+		switch row.kind {
+		case contactRowFriend:
+			if m.store.CurrentUserID == "" {
+				return "", false
+			}
+			return buildDirectConversationID(m.store.CurrentUserID, row.id), true
+		case contactRowGroup:
+			return "g:" + row.id, true
+		default:
 			return "", false
 		}
-		if m.selected >= len(m.store.Friends) {
-			m.selected = len(m.store.Friends) - 1
-		}
-		if m.store.CurrentUserID == "" {
-			return "", false
-		}
-		return buildDirectConversationID(m.store.CurrentUserID, m.store.Friends[m.selected].UserID), true
-	default:
+	case domain.NavKeyChats:
 		if len(m.store.ConversationOrder) == 0 {
 			return "", false
 		}
-		if m.selected >= len(m.store.ConversationOrder) {
-			m.selected = len(m.store.ConversationOrder) - 1
+		idx := m.selected
+		if idx >= len(m.store.ConversationOrder) {
+			idx = len(m.store.ConversationOrder) - 1
 		}
-		return m.store.ConversationOrder[m.selected], true
+		return m.store.ConversationOrder[idx], true
+	default:
+		return "", false
 	}
 }
 
@@ -431,339 +1125,120 @@ func buildDirectConversationID(currentUserID, friendUserID string) string {
 	return "s:" + friendUserID + ":" + currentUserID
 }
 
-func (m AppModel) tabView(theme Theme) string {
-	items := []struct {
-		key   domain.NavKey
-		label localeKey
-	}{
-		{key: domain.NavKeyChats, label: keyTabChats},
-		{key: domain.NavKeyFriends, label: keyTabFriends},
-		{key: domain.NavKeyGroups, label: keyTabGroups},
-		{key: domain.NavKeySettings, label: keyTabSettings},
-	}
-	rendered := make([]string, 0, len(items))
-	for _, item := range items {
-		style := theme.tabInactiveStyle(m.focus == focusNav)
-		if m.store.ActiveNav == item.key {
-			style = theme.tabActiveStyle(m.focus == focusNav)
-		}
-		label := T(m.locale, item.label)
-		if m.store.ActiveNav == item.key {
-			label = "[" + label + "]"
-		}
-		rendered = append(rendered, style.Render(label))
-	}
-	divider := theme.tabDividerStyle().Render(" │ ")
-	parts := make([]string, 0, len(rendered)*2)
-	for i, item := range rendered {
-		if i > 0 {
-			parts = append(parts, divider)
-		}
-		parts = append(parts, item)
-	}
-	return lipgloss.JoinHorizontal(lipgloss.Top, parts...)
-}
-
-func (m AppModel) listView(theme Theme, height int) string {
-	switch m.store.ActiveNav {
-	case domain.NavKeyFriends:
-		if len(m.store.Friends) == 0 && len(m.store.IncomingFriendRequests) == 0 && len(m.store.OutgoingFriendRequests) == 0 {
-			return padLines([]string{theme.sectionTitleStyle().Render(T(m.locale, keyTabFriends)), T(m.locale, keyListEmpty)}, height)
-		}
-		lines := []string{theme.sectionTitleStyle().Render(T(m.locale, keyTabFriends))}
-		for _, request := range m.store.IncomingFriendRequests {
-			lines = append(lines, fmt.Sprintf("← %s: %s  (/accept %s | /reject %s)", request.UserID, request.RequestMessage, request.UserID, request.UserID))
-		}
-		for _, request := range m.store.OutgoingFriendRequests {
-			lines = append(lines, fmt.Sprintf("→ %s: %s  (/cancel %s)", request.UserID, request.RequestMessage, request.UserID))
-		}
-		friendSpace := max(0, height-len(lines))
-		start := visibleOffset(m.selected, len(m.store.Friends), friendSpace)
-		end := min(len(m.store.Friends), start+friendSpace)
-		for actualIndex := start; actualIndex < end; actualIndex++ {
-			lines = append(lines, m.renderListItem(actualIndex, m.store.Friends[actualIndex].DisplayName, theme))
-		}
-		return padLines(lines, height)
-	case domain.NavKeyGroups:
-		if len(m.store.Groups) == 0 {
-			return padLines([]string{theme.sectionTitleStyle().Render(T(m.locale, keyTabGroups)), T(m.locale, keyListEmpty)}, height)
-		}
-		lines := []string{theme.sectionTitleStyle().Render(T(m.locale, keyTabGroups))}
-		start := visibleOffset(m.selected, len(m.store.Groups), height-1)
-		end := min(len(m.store.Groups), start+height-1)
-		for actualIndex := start; actualIndex < end; actualIndex++ {
-			lines = append(lines, m.renderListItem(actualIndex, m.store.Groups[actualIndex].GroupName, theme))
-		}
-		return padLines(lines, height)
-	case domain.NavKeySettings:
-		return padLines([]string{
-			theme.sectionTitleStyle().Render(T(m.locale, keySettingsTitle)),
-			fmt.Sprintf("%s: %s", T(m.locale, keySettingsAPI), m.cfg.APIBaseURL),
-			fmt.Sprintf("%s: %s", T(m.locale, keySettingsTCP), m.cfg.TCPAddr),
-			fmt.Sprintf("%s: %s", T(m.locale, keySettingsDevice), m.cfg.DeviceID),
-			fmt.Sprintf("%s: %s", T(m.locale, keySettingsPlatform), m.cfg.Platform),
-		}, height)
-	default:
-		if len(m.store.ConversationOrder) == 0 {
-			return padLines([]string{theme.sectionTitleStyle().Render(T(m.locale, keyTabChats)), T(m.locale, keyListEmpty)}, height)
-		}
-		lines := []string{theme.sectionTitleStyle().Render(T(m.locale, keyTabChats))}
-		start := visibleOffset(m.selected, len(m.store.ConversationOrder), height-1)
-		end := min(len(m.store.ConversationOrder), start+height-1)
-		for actualIndex := start; actualIndex < end; actualIndex++ {
-			conversationID := m.store.ConversationOrder[actualIndex]
-			lines = append(lines, m.renderConversationListItem(actualIndex, m.store.Conversations[conversationID], theme))
-		}
-		return padLines(lines, height)
-	}
-}
-
-// chatView 渲染聊天区，innerW 为面板内容宽度（不含边框/padding）
-func (m AppModel) chatView(theme Theme, innerW, height int) string {
-	if innerW <= 0 {
-		innerW = 56
-	}
-	contentW := innerW * 6 / 10
-	if contentW < 20 {
-		contentW = 20
-	}
-
-	sep := lipgloss.NewStyle().Foreground(theme.panelColor).Render(strings.Repeat("─", innerW))
-	// layout: header(1) + msgSpace + sep(1) + input(1) = height，输入框固定在底部
-	msgSpace := height - 3
-	if msgSpace < 0 {
-		msgSpace = 0
-	}
-	header := theme.sectionTitleStyle().Render(T(m.locale, keyChatTitle))
-	if indicator, ok := m.store.ActiveTyping(m.store.ActiveConversation, time.Now().UnixMilli()); ok {
-		header += "  " + theme.chatMetaStyle().Render(firstNonEmpty(indicator.SenderLabel, indicator.SenderID)+" is typing…")
-	}
-
-	if m.store.ActiveConversation == "" {
-		return m.renderChatArea(header,
-			[]string{theme.chatEmptyStateStyle().Render(T(m.locale, keyChatSelectPrompt))},
-			msgSpace, sep, m.input.View(), innerW, contentW)
-	}
-
-	messages := m.store.MessagesByConv[m.store.ActiveConversation]
-	groups := buildChatGroups(messages)
-	start := max(0, len(groups)-chatMessageGroups)
-
-	// 渲染消息组，考虑换行
-	var allMsgLines []string
-	if start > 0 {
-		allMsgLines = append(allMsgLines, fmt.Sprintf(T(m.locale, keyOlderGroups), start))
-	}
-	for i := start; i < len(groups); i++ {
-		if i > start {
-			// 组间添加空行
-			allMsgLines = append(allMsgLines, "")
-		}
-		groupLines := strings.Split(renderChatGroup(groups[i], theme, innerW, contentW), "\n")
-		allMsgLines = append(allMsgLines, groupLines...)
-	}
-
-	chatContent := m.renderChatArea(header, allMsgLines, msgSpace, sep, m.input.View(), innerW, contentW)
-
-	// 使用 padLines 确保返回的内容恰好是 height 行
-	return padLines(strings.Split(chatContent, "\n"), height)
-}
-
-// renderChatArea 将消息行填入固定高度区域，消息区顶部补空行，输入框始终在底部
-// 返回恰好 (1 + msgSpace + 2) 行
-func (m AppModel) renderChatArea(header string, msgLines []string, msgSpace int, sep, inputView string, innerW, contentW int) string {
-	// 严格约束消息行数
-	if len(msgLines) > msgSpace {
-		msgLines = msgLines[len(msgLines)-msgSpace:]
-	}
-
-	// 构建行列表：header + msgLines + sep + input
-	rows := make([]string, 0, 1+msgSpace+2)
-	rows = append(rows, header)
-
-	// 顶部补空行使消息靠底
-	for i := 0; i < msgSpace-len(msgLines); i++ {
-		rows = append(rows, "")
-	}
-
-	rows = append(rows, msgLines...)
-	// 分隔线横跨整个聊天区域，输入框使用 contentW 与消息气泡保持一致
-	rows = append(rows, sep)
-	rows = append(rows, lipgloss.PlaceHorizontal(innerW, lipgloss.Left,
-		lipgloss.NewStyle().Width(contentW).Render(inputView)))
-
-	return strings.Join(rows, "\n")
-}
-
-type chatMessageGroup struct {
-	label string
-	self  bool
-	items []string
-}
-
-func buildChatGroups(messages []domain.MessageItem) []chatMessageGroup {
-	if len(messages) == 0 {
-		return nil
-	}
-	groups := make([]chatMessageGroup, 0, len(messages))
-	for _, item := range messages {
-		content := item.Content
-		if item.Self && item.DeliveryState != "" {
-			content += "  [" + item.DeliveryState + "]"
-		}
-		label := firstNonEmpty(item.SenderLabel, item.SenderID)
-		if item.Self {
-			label = "me"
-		}
-		if len(groups) == 0 {
-			groups = append(groups, chatMessageGroup{
-				label: label,
-				self:  item.Self,
-				items: []string{content},
-			})
-			continue
-		}
-		last := &groups[len(groups)-1]
-		if last.self == item.Self && last.label == label {
-			last.items = append(last.items, content)
-			continue
-		}
-		groups = append(groups, chatMessageGroup{
-			label: label,
-			self:  item.Self,
-			items: []string{content},
-		})
-	}
-	return groups
-}
-
-// renderChatGroup 渲染一组连续消息，innerW 控制对齐宽度，contentW 控制气泡最大宽度
-func renderChatGroup(group chatMessageGroup, theme Theme, innerW, contentW int) string {
-	align := lipgloss.Left
-	contentStyle := theme.chatContentOther()
-	if group.self {
-		align = lipgloss.Right
-		contentStyle = theme.chatContentSelf()
-	}
-
-	lines := make([]string, 0, 1+len(group.items)*2)
-
-	// 渲染发送者标签
-	meta := theme.chatMetaStyle().Render(group.label)
-	lines = append(lines, lipgloss.PlaceHorizontal(innerW, align, meta))
-
-	// 渲染每条消息，应用颜色和对齐
-	for _, item := range group.items {
-		// 先应用颜色和宽度限制，再对齐
-		styled := contentStyle.MaxWidth(contentW).Render(item)
-		// 将着色后的消息按行分割并逐行对齐
-		for _, line := range strings.Split(styled, "\n") {
-			lines = append(lines, lipgloss.PlaceHorizontal(innerW, align, line))
-		}
-	}
-
-	return strings.Join(lines, "\n")
-}
-
-func (m AppModel) renderListItem(index int, label string, theme Theme) string {
-	prefix := "  "
-	if index == m.selected {
-		prefix = "> "
-	}
-	line := prefix + label
-	if m.focus == focusList && index == m.selected {
-		line = theme.focusStyle().Render(line)
-	}
-	return line
-}
-
-func (m AppModel) renderConversationListItem(index int, item domain.ConversationSummary, theme Theme) string {
-	line := m.renderListItem(index, item.Title, theme)
-	if item.UnreadCount <= 0 {
-		return line
-	}
-	badge := theme.unreadBadgeStyle().Render(fmt.Sprintf("%d", item.UnreadCount))
-	return lipgloss.JoinHorizontal(lipgloss.Top, line, " ", badge)
-}
-
-func (m AppModel) hintView() string {
-	switch m.focus {
-	case focusNav:
-		return T(m.locale, keyHintTabs)
-	case focusList:
-		return T(m.locale, keyHintList)
-	default:
-		return T(m.locale, keyHintInput)
-	}
-}
-
-func inputPlaceholderText(locale LocaleName) string {
-	if locale == LocaleZhCN {
-		return "输入消息或 /addfriend <userId> [message]"
-	}
-	return "Type a message or /addfriend <userId> [message]"
-}
-
 func (m *AppModel) setActiveNav(nav domain.NavKey) {
-	if m.store.ActiveNav == nav {
+	norm := normalizeNav(nav)
+	if normalizeNav(m.store.ActiveNav) == norm {
 		return
 	}
-	m.store.SetActiveNav(nav)
+	m.store.SetActiveNav(norm)
 	m.selected = 0
+	if norm == domain.NavKeyContacts {
+		// 跳过第一个纯标题行，直接选中首个可操作项（若有）。
+		rows := m.buildContactRows()
+		for i, r := range rows {
+			if r.kind != contactRowSection {
+				m.selected = i
+				break
+			}
+		}
+	}
+}
+
+func (m AppModel) selectedIncomingRequestUserID() (string, bool) {
+	if normalizeNav(m.store.ActiveNav) != domain.NavKeyContacts {
+		return "", false
+	}
+	rows := m.buildContactRows()
+	if len(rows) == 0 || m.selected < 0 || m.selected >= len(rows) {
+		return "", false
+	}
+	if rows[m.selected].kind == contactRowIncomingReq && rows[m.selected].id != "" {
+		return rows[m.selected].id, true
+	}
+	return "", false
+}
+
+func (m *AppModel) stepConversation(delta int) bool {
+	total := len(m.store.ConversationOrder)
+	if total <= 1 {
+		return false
+	}
+	next := m.selected + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= total {
+		next = total - 1
+	}
+	if next == m.selected {
+		return false
+	}
+	m.selected = next
+	return true
 }
 
 func (m *AppModel) moveDown() {
-	switch m.focus {
-	case focusNav:
-		m.setActiveNav(nextNav(m.store.ActiveNav, 1))
-	case focusList:
-		last := m.listLength() - 1
-		if last >= 0 && m.selected < last {
-			m.selected++
-		}
+	if m.focus != focusList {
+		return
+	}
+	total := m.listLength()
+	if total <= 0 {
+		return
+	}
+	if m.selected < total-1 {
+		m.selected++
 	}
 }
 
 func (m *AppModel) moveUp() {
-	switch m.focus {
-	case focusNav:
-		m.setActiveNav(nextNav(m.store.ActiveNav, -1))
-	case focusList:
-		if m.selected > 0 {
-			m.selected--
-		}
+	if m.focus != focusList {
+		return
+	}
+	if m.selected > 0 {
+		m.selected--
 	}
 }
 
 func (m AppModel) listLength() int {
-	switch m.store.ActiveNav {
-	case domain.NavKeyFriends:
-		return len(m.store.Friends)
-	case domain.NavKeyGroups:
-		return len(m.store.Groups)
-	case domain.NavKeySettings:
-		return 0
-	default:
+	switch normalizeNav(m.store.ActiveNav) {
+	case domain.NavKeyContacts:
+		return len(m.buildContactRows())
+	case domain.NavKeyChats:
 		return len(m.store.ConversationOrder)
+	default:
+		return 0
 	}
 }
 
-func nextNav(current domain.NavKey, delta int) domain.NavKey {
-	navs := []domain.NavKey{
-		domain.NavKeyChats,
-		domain.NavKeyFriends,
-		domain.NavKeyGroups,
-		domain.NavKeySettings,
+func normalizeNav(nav domain.NavKey) domain.NavKey {
+	switch nav {
+	case domain.NavKeyFriends, domain.NavKeyGroups, domain.NavKeyContacts:
+		return domain.NavKeyContacts
+	case domain.NavKeySettings:
+		return domain.NavKeySettings
+	case domain.NavKeyLogs:
+		return domain.NavKeyLogs
+	default:
+		return domain.NavKeyChats
 	}
-	index := 0
-	for i, nav := range navs {
-		if nav == current {
-			index = i
-			break
+}
+
+func joinColumns(left, right string, leftW int, divider string) string {
+	leftLines := strings.Split(left, "\n")
+	rightLines := strings.Split(right, "\n")
+	n := max(len(leftLines), len(rightLines))
+	rows := make([]string, n)
+	for i := range rows {
+		l, r := "", ""
+		if i < len(leftLines) {
+			l = leftLines[i]
 		}
+		if i < len(rightLines) {
+			r = rightLines[i]
+		}
+		rows[i] = lipgloss.PlaceHorizontal(leftW, lipgloss.Left, l) + divider + r
 	}
-	index = (index + delta + len(navs)) % len(navs)
-	return navs[index]
+	return strings.Join(rows, "\n")
 }
 
 func padLines(lines []string, height int) string {

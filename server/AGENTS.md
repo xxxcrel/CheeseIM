@@ -183,7 +183,6 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 | 模块 | profile | 配置文件 | 暴露端口 | Dubbo 端口 |
 | --- | --- | --- | --- | --- |
 | all-in-one | `application-all.yml` | + `module-*` | HTTP 18079 / WS 5147 / TCP 5148 / DirectPush 5149 | injvm |
-| authcenter | `application-authcenter.yml` | `module-authcenter.yml` | management 19084 | 20884 |
 | business | `application-business.yml` | `module-business.yml` | HTTP 18085 / management 19085 | 20885 |
 | postoffice | `application-postoffice.yml` | `module-postoffice.yml` | WS 5147 / TCP 5148 / DirectPush 5149 / management 19080 | 20880 |
 | postbox | `application-postbox.yml` | `module-postbox.yml` | management 19082 | 20882 |
@@ -196,8 +195,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 中间件事实：
 - `all-in-one`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖，启动前必须就绪。Mongo 支撑历史与业务持久化。
 - 分模块 standalone：Consul 注册 + 配置中心 + Dubbo 远程；保留既有 `localhost:8500` 便捷默认，仅用于本地单机拆模块联调。
-- authcenter 单独启动需要 Mongo 支撑 `user_security_state`；standalone 保留本地 `mongodb://localhost:27017/cheese_im` 便捷默认，cluster 必须由 `AUTHCENTER_MONGODB_URI` 或 `MONGODB_URI` 覆盖。
-- JWT 签名密钥只由 authcenter 的 `CHEESEIM_AUTH_JWT_SECRET` 注入，且必须至少 32 个字符；任何其它模块不得配置或复制 JWT 密钥。all-in-one 与 authcenter standalone 启动前均必须提供该环境变量。
+- 无状态 HS256 IM Token 密钥由 `CHEESEIM_TOKEN_SECRET`（至少 32 字节，支持 `CHEESEIM_TOKEN_PREVIOUS_SECRET` 平滑轮换）注入 `api-server` 与 `postoffice`；S2S 管理面密钥 `CHEESEIM_SERVER_API_SECRET` 仅注入 `api-server`。撤销态统一经 Redis `TokenRevocationStore`（`cheese_im:auth:rev:{<userId>}`）单次校验。
 - 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`application-cluster.yml` 不提供 `localhost` 默认值，必须通过 `MONGODB_URI`、`KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`、`cheeseim.conversation-seq.deployment-mode=cluster`。
 - Redis Cluster profile 强制使用 database 0；Cluster 不支持 SELECT，命名空间隔离必须依赖 key 前缀/ACL。
 - 全局多端策略通过 `CHEESEIM_POSTOFFICE_LOGIN_LEASE_ENFORCE` 启用。发布时必须先升级所有 postoffice
@@ -207,7 +205,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
   Kafka 模式启动守卫会拒绝不满足该关系的配置。
 - DLT 查询/redrive 只允许通过 `ops-cli`；查询不提交 offset，redrive 必须提供 operationId、checksum、
   operatorId 和 reason，并长期写入 `dlt_redrive_audit`。详见 `docs/dlt-runbook.md`。
-- 七个独立生产进程显式拥有 Actuator/Prometheus，管理端口固定为 19079–19085，可由
+- 六个独立生产进程显式拥有 Actuator/Prometheus，管理端口固定为 19079–19083 与 19085，可由
   `CHEESEIM_*_MANAGEMENT_PORT` 覆盖。只暴露 health/info/prometheus；liveness 不包含中间件，
   readiness 包含该模块的 Mongo/Redis。管理端口必须只对 kubelet/Prometheus/运维网开放。
 - 所有 `application-{module}.yml` 必须显式 import 带 `on-profile: cluster` 的

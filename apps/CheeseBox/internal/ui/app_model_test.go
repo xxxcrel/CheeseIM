@@ -15,73 +15,118 @@ func TestAppModelNavigationSwitching(t *testing.T) {
 	appStore := store.New()
 	model := NewAppModel(appStore, config.RuntimeConfig{})
 
-	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("f")})
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
 	model = updated.(AppModel)
-	if appStore.ActiveNav != domain.NavKeyFriends {
-		t.Fatalf("nav = %q, want friends", appStore.ActiveNav)
+	if appStore.ActiveNav != domain.NavKeyContacts {
+		t.Fatalf("nav = %q, want contacts", appStore.ActiveNav)
 	}
 
-	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("g")})
-	model = updated.(AppModel)
-	if appStore.ActiveNav != domain.NavKeyGroups {
-		t.Fatalf("nav = %q, want groups", appStore.ActiveNav)
-	}
-
-	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
 	model = updated.(AppModel)
 	if appStore.ActiveNav != domain.NavKeySettings {
 		t.Fatalf("nav = %q, want settings", appStore.ActiveNav)
+	}
+
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	model = updated.(AppModel)
+	if appStore.ActiveNav != domain.NavKeyLogs {
+		t.Fatalf("nav = %q, want logs", appStore.ActiveNav)
+	}
+
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	model = updated.(AppModel)
+	if appStore.ActiveNav != domain.NavKeyChats {
+		t.Fatalf("nav = %q, want chats", appStore.ActiveNav)
 	}
 }
 
 func TestAppModelTabAndEscFocus(t *testing.T) {
 	model := NewAppModel(store.New(), config.RuntimeConfig{})
+	if model.Focus() != int(focusList) {
+		t.Fatalf("initial focus = %d, want focusList", model.Focus())
+	}
 	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyTab})
 	model = updated.(AppModel)
-	if model.Focus() != 1 {
-		t.Fatalf("focus = %d, want 1", model.Focus())
+	if model.Focus() != int(focusInput) {
+		t.Fatalf("focus = %d, want focusInput", model.Focus())
 	}
 	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	model = updated.(AppModel)
-	if model.Focus() != 0 {
-		t.Fatalf("focus = %d, want 0", model.Focus())
+	if model.Focus() != int(focusList) {
+		t.Fatalf("focus = %d, want focusList", model.Focus())
 	}
 }
 
-func TestAppModelHelpAndReconnect(t *testing.T) {
-	model := NewAppModel(store.New(), config.RuntimeConfig{})
+func TestAppModelHelpReconnectAndRevokeHotkeys(t *testing.T) {
+	appStore := store.New()
+	model := NewAppModel(appStore, config.RuntimeConfig{})
 	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
 	model = updated.(AppModel)
 	if !model.ShowHelp() {
 		t.Fatal("ShowHelp = false, want true")
 	}
 
+	// 未选中会话时 r 触发 ReconnectMsg。
 	_, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
 	msg := cmd()
 	if _, ok := msg.(ReconnectMsg); !ok {
 		t.Fatalf("msg = %#v, want ReconnectMsg", msg)
 	}
-}
 
-func TestAppModelViewShowsStatus(t *testing.T) {
-	appStore := store.New()
+	// 已连接且处于激活会话时 r 触发快捷撤回，R 始终触发重连。
 	appStore.SetConnectionStatus(domain.ConnectionStatusConnected)
-	model := NewAppModel(appStore, config.RuntimeConfig{})
-	if !strings.Contains(model.View(), "状态: connected") {
-		t.Fatalf("view = %q", model.View())
+	appStore.SetActiveConversation("s:u1:u2")
+	_, cmd = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	if _, ok := cmd().(RevokeLastMsg); !ok {
+		t.Fatal("expected RevokeLastMsg when active & connected")
 	}
-	if !strings.Contains(model.View(), "h/l 或左右切换标签") || !strings.Contains(model.View(), "ctrl+t 主题") {
-		t.Fatalf("view = %q", model.View())
+	_, cmd = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+	if _, ok := cmd().(ReconnectMsg); !ok {
+		t.Fatal("expected ReconnectMsg on Shift+R")
 	}
 }
 
-func TestAppModelThemeToggleChangesThemeName(t *testing.T) {
-	model := NewAppModel(store.New(), config.RuntimeConfig{})
-	initial := model.ThemeName()
+func TestAppModelTopBarAndThemes(t *testing.T) {
+	appStore := store.New()
+	appStore.SetCurrentUserID("alice")
+	appStore.SetConnectionStatus(domain.ConnectionStatusConnected)
+	appStore.UpsertConversation(domain.ConversationSummary{
+		ConversationID:  "s:alice:bob",
+		Title:           "Bob",
+		UnreadCount:     4,
+		Pinned:          true,
+		NotNotify:       true,
+		LastMessageTime: 10,
+	})
+	model := NewAppModel(appStore, config.RuntimeConfig{DeviceID: "box-1"})
+	model.SetSize(120, 32)
+	view := model.View()
+
+	if !strings.Contains(view, "CheeseBox") || !strings.Contains(view, "● ONLINE") || !strings.Contains(view, "alice@box-1") {
+		t.Fatalf("top bar missing expected fields: %q", view)
+	}
+	if !strings.Contains(view, "[slate]") {
+		t.Fatalf("expected default slate theme tag, got %q", view)
+	}
+	if !strings.Contains(view, "▪") || !strings.Contains(view, "⊘") || !strings.Contains(view, "4") {
+		t.Fatalf("expected pin/mute glyphs and unread badge in view: %q", view)
+	}
+
+	// 轮换主题：slate -> paper -> mono -> slate
 	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
 	model = updated.(AppModel)
-	if model.ThemeName() == initial {
-		t.Fatalf("theme did not change")
+	if model.ThemeName() != ThemePaper {
+		t.Fatalf("theme = %q, want paper", model.ThemeName())
+	}
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	model = updated.(AppModel)
+	if model.ThemeName() != ThemeMono {
+		t.Fatalf("theme = %q, want mono", model.ThemeName())
+	}
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	model = updated.(AppModel)
+	if model.ThemeName() != ThemeSlate {
+		t.Fatalf("theme = %q, want slate", model.ThemeName())
 	}
 }
 
@@ -89,221 +134,154 @@ func TestAppModelLocaleToggleChangesLabels(t *testing.T) {
 	model := NewAppModel(store.New(), config.RuntimeConfig{})
 	model.SetLocale(LocaleEnUS)
 	view := model.View()
-	if !strings.Contains(view, "Status: disconnected") {
+	if !strings.Contains(view, "[1] Chats") || !strings.Contains(view, "[2] Contacts") || !strings.Contains(view, "[3] Settings") || !strings.Contains(view, "[4] Logs") {
 		t.Fatalf("view = %q", view)
 	}
 }
 
-func TestAppModelExpandedModeChangesLayout(t *testing.T) {
-	model := NewAppModel(store.New(), config.RuntimeConfig{})
-	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyCtrlF})
-	model = updated.(AppModel)
-	view := model.View()
-	// 扩展模式不显示提示行（其中含 ctrl+t/ctrl+l/ctrl+f 等快捷键说明）
-	if strings.Contains(view, "ctrl+t 主题") {
-		t.Fatalf("expanded view should hide hint line, got %q", view)
-	}
-}
-
-func TestAppModelFriendsViewShowsPendingRequests(t *testing.T) {
+func TestAppModelContactsShowsRequestsGroupsAndBlacklist(t *testing.T) {
 	appStore := store.New()
-	appStore.SetActiveNav(domain.NavKeyFriends)
+	appStore.SetActiveNav(domain.NavKeyContacts)
+	appStore.SetCurrentUserID("u100")
+	appStore.SetFriends([]domain.FriendSummary{{UserID: "u200", DisplayName: "Bob"}})
 	appStore.SetFriendRequests(
 		[]domain.FriendRequestSummary{{UserID: "user-2", RequestMessage: "hello"}},
 		[]domain.FriendRequestSummary{{UserID: "user-3", RequestMessage: "hi"}},
 	)
+	appStore.SetGroups([]domain.GroupSummary{{GroupID: "g1", GroupName: "Core"}})
+	appStore.SetBlacklist([]string{"spam-9"})
+
 	model := NewAppModel(appStore, config.RuntimeConfig{})
+	model.SetSize(120, 32)
 	view := model.View()
-	if !strings.Contains(view, "/accept user-2") || !strings.Contains(view, "/cancel user-3") {
-		t.Fatalf("view = %q, want incoming and outgoing friend requests", view)
+	for _, want := range []string{"Bob", "/accept user-2", "/cancel user-3", "Core", "⊘ spam-9"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("contacts view missing %q:\n%s", want, view)
+		}
 	}
 }
 
-func TestAppModelInputSubmit(t *testing.T) {
+func TestAppModelInputSubmitAndSlashAutocomplete(t *testing.T) {
 	model := NewAppModel(store.New(), config.RuntimeConfig{})
+	model.SetSize(120, 32)
 
 	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	model = updated.(AppModel)
-	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("h")})
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
 	model = updated.(AppModel)
+	view := model.View()
+	if !strings.Contains(view, "/pin") {
+		t.Fatalf("expected slash autocomplete hint for /pin, got %q", view)
+	}
+
 	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")})
+	model = updated.(AppModel)
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
 	model = updated.(AppModel)
 	_, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	msg := cmd()
 
 	submit, ok := msg.(SubmitInputMsg)
-	if !ok {
-		t.Fatalf("msg = %#v, want SubmitInputMsg", msg)
-	}
-	if submit.Text != "/hi" {
-		t.Fatalf("text = %q, want /hi", submit.Text)
+	if !ok || submit.Text != "/pin" {
+		t.Fatalf("msg = %#v, want SubmitInputMsg(/pin)", msg)
 	}
 }
 
-func TestAppModelEnterMovesFromNavToList(t *testing.T) {
-	model := NewAppModel(store.New(), config.RuntimeConfig{})
-
-	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	model = updated.(AppModel)
-	if model.Focus() != 1 {
-		t.Fatalf("focus = %d, want 1", model.Focus())
-	}
-}
-
-func TestAppModelFriendsViewShowsSelection(t *testing.T) {
+func TestAppModelChatViewShowsDeliveryCheckmarksAndRevoked(t *testing.T) {
 	appStore := store.New()
-	appStore.SetActiveNav(domain.NavKeyFriends)
-	appStore.SetCurrentUserID("u100")
-	appStore.SetFriends([]domain.FriendSummary{
-		{UserID: "u100", DisplayName: "Alice"},
-		{UserID: "u200", DisplayName: "Bob"},
+	appStore.SetActiveConversation("s:u100:u200")
+	appStore.UpsertConversation(domain.ConversationSummary{
+		ConversationID:   "s:u100:u200",
+		Title:            "Bob",
+		PeerDeliveredSeq: 2,
+		PeerReadSeq:      1,
+	})
+	appStore.SetMessages("s:u100:u200", []domain.MessageItem{
+		{ID: "m1", SenderID: "u100", SenderLabel: "me", Content: "sent", Self: true, DeliveryState: "broker_accepted", SendTime: 1700000000000},
+		{ID: "m2", SenderID: "u100", SenderLabel: "me", Content: "read-msg", Self: true, DeliveryState: "read", SendTime: 1700000060000},
+		{ID: "m3", SenderID: "u200", SenderLabel: "Bob", Content: "[message revoked]", Revoked: true, RevokedBy: "Bob", SendTime: 1700000120000},
 	})
 	model := NewAppModel(appStore, config.RuntimeConfig{})
+	view := model.chatView(defaultTheme(), 70, 20)
 
-	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyTab})
-	model = updated.(AppModel)
-	view := model.View()
-
-	if !strings.Contains(view, "> Alice") {
-		t.Fatalf("view = %q", view)
-	}
-	if !strings.Contains(view, "enter 打开会话") {
-		t.Fatalf("view = %q", view)
+	for _, want := range []string{"Bob", "DM", "R:1 D:2", "✓", "✓✓", "[revoked by Bob]"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("chat view missing %q:\n%s", want, view)
+		}
 	}
 }
 
-func TestAppModelConversationListShowsUnreadBadge(t *testing.T) {
+func TestAppModelPinAndMuteHotkeys(t *testing.T) {
 	appStore := store.New()
+	appStore.SetActiveConversation("s:u1:u2")
+	model := NewAppModel(appStore, config.RuntimeConfig{})
+
+	_, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	if pin, ok := cmd().(TogglePinMsg); !ok || pin.ConversationID != "s:u1:u2" {
+		t.Fatalf("expected TogglePinMsg, got %#v", cmd())
+	}
+
+	_, cmd = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	if mute, ok := cmd().(ToggleMuteMsg); !ok || mute.ConversationID != "s:u1:u2" {
+		t.Fatalf("expected ToggleMuteMsg, got %#v", cmd())
+	}
+}
+
+func TestAppModelLeftRightAlignmentAndSimplifiedEnterFlow(t *testing.T) {
+	appStore := store.New()
+	appStore.SetCurrentUserID("u100")
 	appStore.UpsertConversation(domain.ConversationSummary{
 		ConversationID:  "s:u100:u200",
-		Title:           "Alice",
-		UnreadCount:     3,
-		LastMessageTime: 1,
+		LastMessageTime: 20,
+	})
+	appStore.UpsertConversation(domain.ConversationSummary{
+		ConversationID:  "s:u100:u300",
+		LastMessageTime: 10,
 	})
 	model := NewAppModel(appStore, config.RuntimeConfig{})
-	view := model.View()
-	if !strings.Contains(view, "Alice") || !strings.Contains(view, "3") {
-		t.Fatalf("view = %q", view)
-	}
-}
 
-func TestAppModelSelectedFriendConversationIDUsesCurrentUser(t *testing.T) {
-	appStore := store.New()
-	appStore.SetActiveNav(domain.NavKeyFriends)
-	appStore.SetCurrentUserID("u200")
-	appStore.SetFriends([]domain.FriendSummary{{UserID: "u100", DisplayName: "Alice"}})
-	model := NewAppModel(appStore, config.RuntimeConfig{})
-	model.focus = focusList
-
-	conversationID, ok := model.selectedConversationID()
-	if !ok {
-		t.Fatal("selectedConversationID() = false, want true")
+	// 列表按 Enter 直接打开会话并自动聚焦输入框
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(AppModel)
+	if model.Focus() != int(focusInput) {
+		t.Fatalf("expected focusInput after Enter on conversation, got %d", model.Focus())
 	}
-	if conversationID != "s:u100:u200" {
-		t.Fatalf("conversationID = %q, want s:u100:u200", conversationID)
+	if open, ok := cmd().(OpenConversationMsg); !ok || open.ConversationID != "s:u100:u200" {
+		t.Fatalf("expected OpenConversationMsg(s:u100:u200), got %#v", cmd())
 	}
-}
 
-func TestAppModelChatViewOnlyShowsRecentMessages(t *testing.T) {
-	appStore := store.New()
-	appStore.SetActiveConversation("s:u100:u200")
-	items := make([]domain.MessageItem, 0, 12)
-	for i := 0; i < 12; i++ {
-		senderID := "u100"
-		self := false
-		if i%2 == 1 {
-			senderID = "u200"
-			self = true
+	// 输入框为空时按 Down 可直接切换到下一个会话
+	updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	model = updated.(AppModel)
+	if open, ok := cmd().(OpenConversationMsg); !ok || open.ConversationID != "s:u100:u300" {
+		t.Fatalf("expected OpenConversationMsg(s:u100:u300) on Down, got %#v", cmd())
+	}
+
+	// 验证左右两端渲染：自己消息有明显左缩进（靠右），对方消息靠左起头
+	lines := model.renderMessageLines([]domain.MessageItem{
+		{ID: "m1", SenderID: "u200", SenderLabel: "u200", Content: "from-peer", Self: false, SendTime: 1700000000000},
+		{ID: "m2", SenderID: "u100", SenderLabel: "me", Content: "from-self", Self: true, DeliveryState: "read", SendTime: 1700000060000},
+	}, defaultTheme(), 60)
+
+	var peerLine, selfLine string
+	for _, l := range lines {
+		if strings.Contains(l, "from-peer") {
+			peerLine = l
 		}
-		items = append(items, domain.MessageItem{
-			ID:          "m",
-			SenderID:    senderID,
-			SenderLabel: senderID,
-			Content:     "msg" + string(rune('A'+i)),
-			Self:        self,
-		})
+		if strings.Contains(l, "from-self") {
+			selfLine = l
+		}
 	}
-	appStore.SetMessages("s:u100:u200", items)
-	model := NewAppModel(appStore, config.RuntimeConfig{})
-
-	// innerW=56 复现旧布局，高度需容纳 5 组(14行)+标题(2行)+输入区(2行)=18 行
-	view := model.chatView(defaultTheme(), 56, 20)
-	if strings.Contains(view, "msgA") || strings.Contains(view, "msgB") {
-		t.Fatalf("view = %q", view)
+	if peerLine == "" || selfLine == "" {
+		t.Fatalf("missing rendered lines: %#v", lines)
 	}
-	if !strings.Contains(view, "... 7 个更早的消息组") || !strings.Contains(view, "msgL") {
-		t.Fatalf("view = %q", view)
+	if strings.HasPrefix(peerLine, "     ") {
+		t.Fatalf("peer message should be left-aligned, got %q", peerLine)
 	}
-	if !strings.Contains(view, "> ") {
-		t.Fatalf("view = %q", view)
+	if !strings.HasPrefix(selfLine, "          ") {
+		t.Fatalf("self message should be right-aligned with leading spaces, got %q", selfLine)
 	}
-}
-
-func TestBuildChatGroupsMergesContinuousMessages(t *testing.T) {
-	groups := buildChatGroups([]domain.MessageItem{
-		{SenderID: "u200", SenderLabel: "alice", Content: "one"},
-		{SenderID: "u200", SenderLabel: "alice", Content: "two"},
-		{SenderID: "u100", SenderLabel: "me", Content: "three", Self: true},
-	})
-	if len(groups) != 2 {
-		t.Fatalf("len(groups) = %d, want 2", len(groups))
-	}
-	if groups[0].label != "alice" || len(groups[0].items) != 2 {
-		t.Fatalf("group[0] = %#v", groups[0])
-	}
-	if groups[1].label != "me" || !groups[1].self || len(groups[1].items) != 1 {
-		t.Fatalf("group[1] = %#v", groups[1])
-	}
-}
-
-func TestRenderChatGroupUsesLeftRightDialogueLayout(t *testing.T) {
-	other := renderChatGroup(chatMessageGroup{
-		label: "alice",
-		self:  false,
-		items: []string{"hello", "again"},
-	}, defaultTheme(), 56, 34)
-	self := renderChatGroup(chatMessageGroup{
-		label: "me",
-		self:  true,
-		items: []string{"hi"},
-	}, defaultTheme(), 56, 34)
-
-	otherLines := strings.Split(other, "\n")
-	selfLines := strings.Split(self, "\n")
-	if len(otherLines) < 3 || len(selfLines) < 2 {
-		t.Fatalf("rendered blocks too short: other=%q self=%q", other, self)
-	}
-	if !strings.HasPrefix(strings.TrimSpace(otherLines[0]), "alice") {
-		t.Fatalf("other meta = %q", otherLines[0])
-	}
-	if !strings.HasPrefix(strings.TrimSpace(selfLines[0]), "me") {
-		t.Fatalf("self meta = %q", selfLines[0])
-	}
-	if !strings.HasPrefix(strings.TrimSpace(otherLines[1]), "hello") {
-		t.Fatalf("other bubble should be left aligned, got %q", otherLines[1])
-	}
-	if !strings.HasPrefix(strings.TrimSpace(otherLines[2]), "again") {
-		t.Fatalf("group continuation should not repeat header, got %q", otherLines[2])
-	}
-	if !strings.HasPrefix(selfLines[1], " ") {
-		t.Fatalf("self bubble should be right aligned, got %q", selfLines[1])
-	}
-	if !strings.HasSuffix(strings.TrimSpace(selfLines[1]), "hi") {
-		t.Fatalf("self bubble should be right aligned, got %q", selfLines[1])
-	}
-}
-
-func TestChatViewAddsSpacingBetweenMessageGroups(t *testing.T) {
-	appStore := store.New()
-	appStore.SetActiveConversation("s:u100:u200")
-	appStore.SetMessages("s:u100:u200", []domain.MessageItem{
-		{SenderID: "u200", SenderLabel: "alice", Content: "one"},
-		{SenderID: "u100", SenderLabel: "me", Content: "two", Self: true},
-	})
-	model := NewAppModel(appStore, config.RuntimeConfig{})
-	// innerW=56 保持对齐宽度不变，分隔线取代空行+label，测试组间距依旧成立
-	view := model.chatView(defaultTheme(), 56, panelBodyHeight)
-	if !strings.Contains(view, "\n\n                                                      me") {
-		t.Fatalf("view = %q", view)
+	if got := humanConversationTitle("s:u100:u200", "u100"); got != "u200" {
+		t.Fatalf("humanConversationTitle = %q, want u200", got)
 	}
 }

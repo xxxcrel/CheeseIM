@@ -6,15 +6,15 @@ import (
 	"time"
 )
 
-const debugLogMaxLines = 50
+const debugLogMaxLines = 200
 
+// DebugLogModel 维护有界环形事件日志缓冲区，同时支撑 [4] Logs 全屏视图与 Ctrl+D 侧边抽屉。
 type DebugLogModel struct {
-	// 环形缓冲区实现滑动窗口
 	buf      []debugLogEntry
 	capacity int
-	size     int // 当前实际日志数量
-	readIdx  int // 最旧日志索引
-	writeIdx int // 下一条写入位置
+	size     int
+	readIdx  int
+	writeIdx int
 	enabled  bool
 	width    int
 	height   int
@@ -39,29 +39,20 @@ func NewDebugLogModel() *DebugLogModel {
 	return &DebugLogModel{
 		buf:      make([]debugLogEntry, debugLogMaxLines),
 		capacity: debugLogMaxLines,
-		size:     0,
-		readIdx:  0,
-		writeIdx: 0,
-		enabled:  true,
+		enabled:  false,
 	}
 }
 
-// appendLog 添加日志到环形缓冲区
 func (m *DebugLogModel) appendLog(entry debugLogEntry) {
-	if !m.enabled {
-		return
-	}
 	m.buf[m.writeIdx] = entry
 	m.writeIdx = (m.writeIdx + 1) % m.capacity
 	if m.size < m.capacity {
 		m.size++
 	} else {
-		// 缓冲区满了，最旧索引前移
 		m.readIdx = (m.readIdx + 1) % m.capacity
 	}
 }
 
-// getLogs 按顺序返回所有日志（最旧到最新）
 func (m DebugLogModel) getLogs() []debugLogEntry {
 	if m.size == 0 {
 		return nil
@@ -93,7 +84,7 @@ func (m *DebugLogModel) SetEnabled(enabled bool) {
 func (m *DebugLogModel) AppendSend(conversationID, userID, requestID, content string) {
 	m.appendLog(debugLogEntry{
 		time:    time.Now().Format("15:04:05.000"),
-		message: formatSendLog(content),
+		message: formatSendLog(conversationID, content),
 		kind:    debugLogKindSend,
 	})
 }
@@ -130,57 +121,25 @@ func (m *DebugLogModel) AppendHistory(conversationID string, messageCount int, l
 	})
 }
 
-func (m *DebugLogModel) AppendSelfCheck(senderID, currentUserID string, self bool) {
-	m.appendLog(debugLogEntry{
-		time:    time.Now().Format("15:04:05.000"),
-		message: formatSelfCheckLog(self),
-		kind:    debugLogKindInfo,
-	})
-}
-
-func (m *DebugLogModel) AppendConvTouch(conversationID, preview string) {
-	m.appendLog(debugLogEntry{
-		time:    time.Now().Format("15:04:05.000"),
-		message: formatConvTouchLog(preview),
-		kind:    debugLogKindInfo,
-	})
-}
-
-// ViewWithHeight 渲染调试面板，指定目标高度
-func (m DebugLogModel) ViewWithHeight(theme Theme, targetHeight int) string {
-	if !m.enabled {
-		return ""
-	}
-
-	width := m.width
-	height := m.height
-	if width <= 0 {
-		width = 55
-	}
-	if height <= 0 {
-		height = 20
-	}
-	// 如果有目标高度，使用目标高度
-	if targetHeight > 0 {
-		height = targetHeight
-	}
-
+// RenderLines 将最近可见日志渲染为行切片，供 [4] Logs 与侧边抽屉复用。
+func (m DebugLogModel) RenderLines(theme Theme, width, height int, emptyText string) []string {
 	logs := m.getLogs()
-	header := theme.debugHeaderStyle().Render(" DEBUG ")
-	lines := []string{header}
-
-	// 计算可见行数
-	visibleLines := height - 2 // 减去 header 和底部填充
-	if visibleLines <= 0 {
-		visibleLines = 10
+	if len(logs) == 0 {
+		return []string{theme.hintStyle().Render(emptyText)}
 	}
-
-	// 从最新的日志开始显示
+	visible := height
+	if visible <= 0 {
+		visible = 10
+	}
 	start := 0
-	if len(logs) > visibleLines {
-		start = len(logs) - visibleLines
+	if len(logs) > visible {
+		start = len(logs) - visible
 	}
-
+	maxMsgLen := width - 14
+	if maxMsgLen < 12 {
+		maxMsgLen = 12
+	}
+	lines := make([]string, 0, len(logs)-start)
 	for i := start; i < len(logs); i++ {
 		entry := logs[i]
 		style := theme.debugInfoStyle()
@@ -192,52 +151,55 @@ func (m DebugLogModel) ViewWithHeight(theme Theme, targetHeight int) string {
 		case debugLogKindError:
 			style = theme.debugErrorStyle()
 		}
-		// 截断过长的消息
-		msg := entry.message
-		maxLen := width - 2 // 减去时间戳和前缀的宽度
-		if maxLen < 10 {
-			maxLen = 10
-		}
-		if len(msg) > maxLen {
-			msg = msg[:maxLen-3] + "..."
-		}
-		lines = append(lines, style.Render(entry.time+" "+msg))
+		ts := theme.subtleStyle().Render(entry.time)
+		lines = append(lines, ts+" "+style.Render(truncateRunes(entry.message, maxMsgLen)))
 	}
-
-	// 填充到底部
-	for len(lines) < height {
-		lines = append(lines, theme.debugInfoStyle().Render(""))
-	}
-
-	return theme.panelStyle().Width(width).Height(height).Render(strings.Join(lines, "\n"))
+	return lines
 }
 
-func formatSendLog(content string) string {
-	return "[SEND] " + truncate(content, 30)
+// ViewWithHeight 渲染右侧紧凑日志抽屉（Ctrl+D 开关）。
+func (m DebugLogModel) ViewWithHeight(theme Theme, targetHeight int) string {
+	if !m.enabled {
+		return ""
+	}
+	width := m.width
+	if width <= 0 {
+		width = 44
+	}
+	height := targetHeight
+	if height <= 0 {
+		height = m.height
+	}
+	if height <= 0 {
+		height = 20
+	}
+	innerW := max(20, width-4)
+	header := theme.debugHeaderStyle().Render("EVENT LOG")
+	rule := theme.dividerStyle().Render(strings.Repeat("─", innerW))
+	bodyLines := m.RenderLines(theme, innerW, max(1, height-4), "no events")
+	lines := append([]string{header, rule}, bodyLines...)
+	return theme.paneStyle(false).Width(width).Height(height).Render(padLines(lines, max(1, height-2)))
+}
+
+func formatSendLog(conversationID, content string) string {
+	return "SEND " + conversationID + " " + truncateRunes(content, 40)
 }
 
 func formatRecvLog(senderID, content string, seq int64) string {
-	return "[RECV] " + senderID + ": " + truncate(content, 25) + "; seq: " + strconv.FormatInt(seq, 10)
+	return "RECV " + senderID + " #" + strconv.FormatInt(seq, 10) + " " + truncateRunes(content, 36)
 }
 
 func formatHistoryLog(conversationID string, messageCount int, lastSeq int64) string {
-	return "[HIST] " + conversationID + " (" + strconv.Itoa(messageCount) + " msgs) lastSeq: " + strconv.FormatInt(lastSeq, 10)
+	return "HIST " + conversationID + " (" + strconv.Itoa(messageCount) + " msgs, seq=" + strconv.FormatInt(lastSeq, 10) + ")"
 }
 
-func formatSelfCheckLog(self bool) string {
-	if self {
-		return "[SELF] self=true (sent by me)"
-	}
-	return "[SELF] self=false"
-}
-
-func formatConvTouchLog(preview string) string {
-	return "[CONV] " + truncate(preview, 25)
-}
-
-func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen {
+func truncateRunes(s string, maxLen int) string {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	if maxLen <= 1 {
+		return "…"
+	}
+	return string(runes[:maxLen-1]) + "…"
 }

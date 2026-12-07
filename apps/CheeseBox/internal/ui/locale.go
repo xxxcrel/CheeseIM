@@ -10,93 +10,120 @@ const (
 type localeKey string
 
 const (
-	keyStatusLabel         localeKey = "status.label"
+	keyStatusOnline        localeKey = "status.online"
+	keyStatusSyncing       localeKey = "status.syncing"
+	keyStatusConnecting    localeKey = "status.connecting"
+	keyStatusOffline       localeKey = "status.offline"
 	keyTabChats            localeKey = "tab.chats"
-	keyTabFriends          localeKey = "tab.friends"
-	keyTabGroups           localeKey = "tab.groups"
+	keyTabContacts         localeKey = "tab.contacts"
 	keyTabSettings         localeKey = "tab.settings"
+	keyTabLogs             localeKey = "tab.logs"
 	keyLoginTitle          localeKey = "login.title"
+	keyLoginSubtitle       localeKey = "login.subtitle"
+	keyLoginModeToken      localeKey = "login.mode.token"
+	keyLoginModeQuickDev   localeKey = "login.mode.quick_dev"
 	keyLoginUserID         localeKey = "login.user_id"
-	keyLoginAssertion      localeKey = "login.identity_assertion"
+	keyLoginToken          localeKey = "login.im_token"
+	keyLoginDevUser        localeKey = "login.dev_user"
+	keyLoginDevNick        localeKey = "login.dev_nick"
 	keyLoginHint           localeKey = "login.hint"
 	keyChatTitle           localeKey = "chat.title"
 	keyChatSelectPrompt    localeKey = "chat.select"
 	keyListEmpty           localeKey = "list.empty"
+	keySectionPinned       localeKey = "section.pinned"
+	keySectionRecent       localeKey = "section.recent"
+	keySectionFriends      localeKey = "section.friends"
+	keySectionRequests     localeKey = "section.requests"
+	keySectionGroups       localeKey = "section.groups"
+	keySectionBlacklist    localeKey = "section.blacklist"
 	keySettingsTitle       localeKey = "settings.title"
-	keySettingsAPI         localeKey = "settings.api"
-	keySettingsTCP         localeKey = "settings.tcp"
-	keySettingsDevice      localeKey = "settings.device"
-	keySettingsPlatform    localeKey = "settings.platform"
-	keyHintTabs            localeKey = "hint.tabs"
-	keyHintList            localeKey = "hint.list"
-	keyHintInput           localeKey = "hint.input"
+	keySettingsEndpoints   localeKey = "settings.endpoints"
+	keySettingsReceiveOpt  localeKey = "settings.receive_opt"
+	keySettingsSecurity    localeKey = "settings.security"
+	keySettingsAppearance  localeKey = "settings.appearance"
+	keyLogsTitle           localeKey = "logs.title"
+	keyLogsEmpty           localeKey = "logs.empty"
 	keyHelpTitle           localeKey = "help.title"
-	keyHelpBody            localeKey = "help.body"
-	keyToastDisconnected   localeKey = "toast.disconnected"
-	keyToastForcedLogout   localeKey = "toast.forced_logout"
-	keyToastGapRepaired    localeKey = "toast.gap_repaired"
 	keyToastNoConversation localeKey = "toast.no_conversation"
-	keyOlderGroups         localeKey = "chat.older_groups"
+	keyOlderHint           localeKey = "chat.older_hint"
 )
 
 var localeTable = map[LocaleName]map[localeKey]string{
 	LocaleZhCN: {
-		keyStatusLabel:         "状态",
+		keyStatusOnline:        "● ONLINE",
+		keyStatusSyncing:       "◌ SYNCING",
+		keyStatusConnecting:    "◌ CONNECTING",
+		keyStatusOffline:       "○ OFFLINE",
 		keyTabChats:            "会话",
-		keyTabFriends:          "好友",
-		keyTabGroups:           "群组",
+		keyTabContacts:         "联系人",
 		keyTabSettings:         "设置",
-		keyLoginTitle:          "登录",
-		keyLoginUserID:         "用户 ID（仅本地直签时填写）",
-		keyLoginAssertion:      "IM Token（留空则用 CHEESEIM_TOKEN_SECRET 签发）",
-		keyLoginHint:           "Enter 提交，Tab 切换输入框",
-		keyChatTitle:           "聊天",
-		keyChatSelectPrompt:    "选择一个会话开始聊天",
-		keyListEmpty:           "（空）",
-		keySettingsTitle:       "设置",
-		keySettingsAPI:         "API",
-		keySettingsTCP:         "TCP",
-		keySettingsDevice:      "设备",
-		keySettingsPlatform:    "平台",
-		keyHintTabs:            "h/l 或左右切换标签  tab 下一区域  c/f/g/s 快速切换  ctrl+t 主题  ctrl+l 语言  ctrl+f 扩展  ? 帮助  q 退出",
-		keyHintList:            "j/k 选择项目  enter 打开会话  tab 输入框  esc 标签  / 命令  ? 帮助",
-		keyHintInput:           "输入消息后回车发送  /requests  /accept|reject|cancel <userId>  /chat <userId>  /delete  /revoke <serverMsgId|last> [reason]  esc 标签",
-		keyHelpTitle:           "帮助",
-		keyHelpBody:            "j/k 或上下移动\nenter 打开\nTab 切换焦点\nh/l 或左右切换标签\nc/f/g/s 快速切换\n/ 命令输入\nctrl+t 切换主题\nctrl+l 切换语言\nctrl+f 扩展模式\nr 重连\nq 退出",
-		keyToastDisconnected:   "TCP 连接已断开",
-		keyToastForcedLogout:   "当前会话已被服务端终止",
-		keyToastGapRepaired:    "消息缺口已修复",
-		keyToastNoConversation: "当前没有激活会话",
-		keyOlderGroups:         "... %d 个更早的消息组",
+		keyTabLogs:             "日志",
+		keyLoginTitle:          "CheeseBox",
+		keyLoginSubtitle:       "CheeseIM 终端客户端",
+		keyLoginModeToken:      "IM Token",
+		keyLoginModeQuickDev:   "Quick Dev (S2S)",
+		keyLoginUserID:         "用户 ID（本地直签时必填，粘贴 Token 可留空）",
+		keyLoginToken:          "IM Token（留空则用 CHEESEIM_TOKEN_SECRET 签发）",
+		keyLoginDevUser:        "用户 ID / 手机号（如 13800138001 或 alice）",
+		keyLoginDevNick:        "昵称（可选，默认同用户 ID）",
+		keyLoginHint:           "Enter 登录 · Tab 切字段 · F2/Ctrl+E 切登录模式 · Ctrl+T 主题",
+		keyChatTitle:           "会话",
+		keyChatSelectPrompt:    "选择左侧会话，或使用 /chat <userId> 发起私聊",
+		keyListEmpty:           "暂无数据",
+		keySectionPinned:       "置顶",
+		keySectionRecent:       "最近会话",
+		keySectionFriends:      "好友",
+		keySectionRequests:     "好友申请",
+		keySectionGroups:       "群组",
+		keySectionBlacklist:    "黑名单",
+		keySettingsTitle:       "设置与安全",
+		keySettingsEndpoints:   "连接与运行时",
+		keySettingsReceiveOpt:  "全局接收策略（按 n=正常 / b=屏蔽 / d=勿扰 或 /recvopt <0|1|2>）",
+		keySettingsSecurity:    "设备与会话安全",
+		keySettingsAppearance:  "外观与语言",
+		keyLogsTitle:           "事件日志",
+		keyLogsEmpty:           "暂无事件记录",
+		keyHelpTitle:           "快捷键与命令速查",
+		keyToastNoConversation: "当前未选中会话",
+		keyOlderHint:           "还有 %d 条更早消息（/older 加载更多）",
 	},
 	LocaleEnUS: {
-		keyStatusLabel:         "Status",
+		keyStatusOnline:        "● ONLINE",
+		keyStatusSyncing:       "◌ SYNCING",
+		keyStatusConnecting:    "◌ CONNECTING",
+		keyStatusOffline:       "○ OFFLINE",
 		keyTabChats:            "Chats",
-		keyTabFriends:          "Friends",
-		keyTabGroups:           "Groups",
+		keyTabContacts:         "Contacts",
 		keyTabSettings:         "Settings",
-		keyLoginTitle:          "Login",
-		keyLoginUserID:         "User ID (for local dev signing)",
-		keyLoginAssertion:      "IM Token (or blank with CHEESEIM_TOKEN_SECRET)",
-		keyLoginHint:           "Enter submit, Tab switch field",
+		keyTabLogs:             "Logs",
+		keyLoginTitle:          "CheeseBox",
+		keyLoginSubtitle:       "CheeseIM Terminal Client",
+		keyLoginModeToken:      "IM Token",
+		keyLoginModeQuickDev:   "Quick Dev (S2S)",
+		keyLoginUserID:         "User ID (required for local signing, optional with token)",
+		keyLoginToken:          "IM Token (or blank to mint with CHEESEIM_TOKEN_SECRET)",
+		keyLoginDevUser:        "User ID / Phone (e.g. 13800138001 or alice)",
+		keyLoginDevNick:        "Nickname (optional, defaults to User ID)",
+		keyLoginHint:           "Enter sign in · Tab next field · F2/Ctrl+E switch mode · Ctrl+T theme",
 		keyChatTitle:           "Chat",
-		keyChatSelectPrompt:    "Select a conversation",
-		keyListEmpty:           "(empty)",
-		keySettingsTitle:       "Settings",
-		keySettingsAPI:         "API",
-		keySettingsTCP:         "TCP",
-		keySettingsDevice:      "Device",
-		keySettingsPlatform:    "Platform",
-		keyHintTabs:            "h/l or left/right switch tabs  tab next area  c/f/g/s quick switch  ctrl+t theme  ctrl+l locale  ctrl+f expand  ? help  q quit",
-		keyHintList:            "j/k select item  enter open conversation  tab input  esc tabs  / command  ? help",
-		keyHintInput:           "type message then enter  /requests  /accept|reject|cancel <userId>  /chat <userId>  /delete  /revoke <serverMsgId|last> [reason]  esc tabs",
-		keyHelpTitle:           "Help",
-		keyHelpBody:            "j/k or up/down move\nenter open\nTab switch focus\nh/l or left/right switch tabs\nc/f/g/s quick switch\n/ command input\nctrl+t toggle theme\nctrl+l toggle locale\nctrl+f expanded mode\nr reconnect\nq quit",
-		keyToastDisconnected:   "tcp connection disconnected",
-		keyToastForcedLogout:   "the server terminated this session",
-		keyToastGapRepaired:    "message gap repaired",
+		keyChatSelectPrompt:    "Select a conversation or run /chat <userId>",
+		keyListEmpty:           "Empty",
+		keySectionPinned:       "Pinned",
+		keySectionRecent:       "Recent",
+		keySectionFriends:      "Friends",
+		keySectionRequests:     "Requests",
+		keySectionGroups:       "Groups",
+		keySectionBlacklist:    "Blacklist",
+		keySettingsTitle:       "Settings & Security",
+		keySettingsEndpoints:   "Connection & Runtime",
+		keySettingsReceiveOpt:  "Global Receive Option (press n=normal / b=block / d=dnd or /recvopt <0|1|2>)",
+		keySettingsSecurity:    "Device & Session Security",
+		keySettingsAppearance:  "Appearance & Locale",
+		keyLogsTitle:           "Event Logs",
+		keyLogsEmpty:           "No events recorded yet",
+		keyHelpTitle:           "Keybindings & Commands",
 		keyToastNoConversation: "no active conversation",
-		keyOlderGroups:         "... %d older groups",
+		keyOlderHint:           "%d earlier messages hidden (/older to load more)",
 	},
 }
 

@@ -2,8 +2,11 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -345,6 +348,183 @@ func TestRootModelFriendAndRevokeCommands(t *testing.T) {
 	}
 }
 
+func TestRootModelExtendedConversationBlacklistSettingsAndLogoutCommands(t *testing.T) {
+	dir := t.TempDir()
+	withUserStoreFactory(t, func(userID string) (engine.Store, error) {
+		return store.NewJSONEngineStoreForUser(dir, userID)
+	})
+
+	const convID = "s:user-1:user-2"
+	client := newFakeSDKClient("user-1")
+	client.bootstrap = sdktypes.BootstrapData{
+		Conversations: []sdktypes.Conversation{{ConversationID: convID, Title: "Bob"}},
+	}
+
+	model := NewRootModel(config.RuntimeConfig{DeviceID: "dev-1"}, client)
+	defer model.engine.Logout()
+	model.login.inputs[0].SetValue("user-1")
+	model.login.inputs[1].SetValue("im-token")
+	u, cmd := model.Update(LoginSubmittedMsg{})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+
+	model.appStore.SetActiveConversation(convID)
+	model.appStore.SetMessages(convID, []domain.MessageItem{
+		{ID: "m1", Sequence: 10, Content: "alpha hello", SenderID: "user-2", SenderLabel: "Bob"},
+		{ID: "m2", Sequence: 11, Content: "beta world", SenderID: "user-1", SenderLabel: "me", Self: true},
+	})
+
+	// /pin & /mute
+	u, cmd = model.Update(SubmitInputMsg{Text: "/pin"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if !model.appStore.Conversations[convID].Pinned {
+		t.Fatal("expected conversation to be pinned after /pin")
+	}
+
+	u, cmd = model.Update(SubmitInputMsg{Text: "/mute"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if !model.appStore.Conversations[convID].NotNotify {
+		t.Fatal("expected conversation to be muted after /mute")
+	}
+
+	// /find
+	u, cmd = model.Update(SubmitInputMsg{Text: "/find alpha"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if model.app.SearchQuery() != "alpha" {
+		t.Fatalf("searchQuery = %q, want alpha", model.app.SearchQuery())
+	}
+
+	// /block & /unblock
+	u, cmd = model.Update(SubmitInputMsg{Text: "/block spam-1"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if len(model.appStore.Blacklist) != 1 || model.appStore.Blacklist[0] != "spam-1" {
+		t.Fatalf("blacklist = %v, want [spam-1]", model.appStore.Blacklist)
+	}
+
+	u, cmd = model.Update(SubmitInputMsg{Text: "/unblock spam-1"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if len(model.appStore.Blacklist) != 0 {
+		t.Fatalf("blacklist = %v, want empty", model.appStore.Blacklist)
+	}
+
+	// /recvopt, /kick, /kickall
+	u, cmd = model.Update(SubmitInputMsg{Text: "/recvopt 2"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if model.appStore.UserReceiveOpt != 2 {
+		t.Fatalf("UserReceiveOpt = %d, want 2", model.appStore.UserReceiveOpt)
+	}
+
+	u, cmd = model.Update(SubmitInputMsg{Text: "/kick other-dev"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if client.kickedDevice != "other-dev" {
+		t.Fatalf("kickedDevice = %q, want other-dev", client.kickedDevice)
+	}
+
+	u, cmd = model.Update(SubmitInputMsg{Text: "/kickall"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if !client.kickedAll {
+		t.Fatal("expected KickoffAll to be called")
+	}
+
+	// /delconv confirmation flow
+	u, cmd = model.Update(SubmitInputMsg{Text: "/delconv"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if _, exists := model.appStore.Conversations[convID]; !exists {
+		t.Fatal("conversation should not be deleted before confirmation")
+	}
+	u, cmd = model.Update(SubmitInputMsg{Text: "/delconv confirm"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if _, exists := model.appStore.Conversations[convID]; exists {
+		t.Fatal("conversation should be deleted after /delconv confirm")
+	}
+
+	// /logout
+	u, cmd = model.Update(SubmitInputMsg{Text: "/logout"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if model.isAuthenticated() {
+		t.Fatal("expected /logout to return to unauthenticated state")
+	}
+}
+
+func TestRootModelQuickDevLoginAndGroupCreateViaS2S(t *testing.T) {
+	dir := t.TempDir()
+	withUserStoreFactory(t, func(userID string) (engine.Store, error) {
+		return store.NewJSONEngineStoreForUser(dir, userID)
+	})
+
+	var groupCreated bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-IM-Server-Secret") != "test-s2s-secret" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/server/users/sync":
+			w.WriteHeader(http.StatusOK)
+		case "/api/server/tokens":
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "s2s-im-token", "expireAt": 999999})
+		case "/api/server/groups":
+			groupCreated = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"groupId": "g-42", "groupName": "Eng", "memberCount": 2})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := newFakeSDKClient("alice")
+	cfg := config.RuntimeConfig{
+		APIBaseURL:      server.URL,
+		DeviceID:        "box-dev",
+		Platform:        "cli",
+		ServerAPISecret: "test-s2s-secret",
+	}
+	model := NewRootModel(cfg, client)
+	defer model.engine.Logout()
+	model.login.SetMode(LoginModeQuickDev)
+	model.login.inputs[0].SetValue("alice")
+	model.login.inputs[1].SetValue("Alice")
+
+	u, cmd := model.Update(LoginSubmittedMsg{})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if !model.isAuthenticated() || model.appStore.CurrentUserID != "alice" {
+		t.Fatalf("expected quick dev login to authenticate as alice, got status=%s user=%s", model.appStore.ConnectionStatus, model.appStore.CurrentUserID)
+	}
+
+	u, cmd = model.Update(SubmitInputMsg{Text: "/group create Eng bob,carol"})
+	model = u.(RootModel)
+	u, _ = model.Update(cmd())
+	model = u.(RootModel)
+	if !groupCreated {
+		t.Fatal("expected S2S /api/server/groups to be invoked")
+	}
+}
+
 func runCmdMessages(cmd tea.Cmd) []tea.Msg {
 	if cmd == nil {
 		return nil
@@ -388,6 +568,10 @@ type fakeSDKClient struct {
 	typingSent      []sdktypes.TypingAction
 	revokedServerID string
 	acceptedFriend  string
+	blacklist       map[string]bool
+	receiveOpt      int
+	kickedDevice    string
+	kickedAll       bool
 }
 
 func newFakeSDKClient(userID string) *fakeSDKClient {
@@ -398,6 +582,7 @@ func newFakeSDKClient(userID string) *fakeSDKClient {
 		serverMaxSeq:  make(map[string]int64),
 		syncedMaxSeq:  make(map[string]int64),
 		historyByConv: make(map[string][]sdktypes.Message),
+		blacklist:     make(map[string]bool),
 	}
 }
 
@@ -547,6 +732,63 @@ func (f *fakeSDKClient) AcceptFriendRequest(_ context.Context, friendUserID stri
 }
 func (f *fakeSDKClient) RejectFriendRequest(_ context.Context, _ string) error { return nil }
 func (f *fakeSDKClient) CancelFriendRequest(_ context.Context, _ string) error { return nil }
+
+func (f *fakeSDKClient) SetConversationSettings(_ context.Context, _ sdktypes.ConversationSettingsUpdate) error {
+	return nil
+}
+
+func (f *fakeSDKClient) ListBlacklist(_ context.Context) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(f.blacklist))
+	for uid := range f.blacklist {
+		out = append(out, uid)
+	}
+	return out, nil
+}
+
+func (f *fakeSDKClient) BlockUser(_ context.Context, targetUserID string) error {
+	f.mu.Lock()
+	f.blacklist[targetUserID] = true
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeSDKClient) UnblockUser(_ context.Context, targetUserID string) error {
+	f.mu.Lock()
+	delete(f.blacklist, targetUserID)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeSDKClient) GetUserSettings(_ context.Context) (sdktypes.UserSettings, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return sdktypes.UserSettings{ReceiveOpt: f.receiveOpt}, nil
+}
+
+func (f *fakeSDKClient) UpdateUserSettings(_ context.Context, receiveOpt int) error {
+	f.mu.Lock()
+	f.receiveOpt = receiveOpt
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeSDKClient) KickoffDevice(_ context.Context, deviceID string) error {
+	f.mu.Lock()
+	f.kickedDevice = deviceID
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeSDKClient) KickoffAll(_ context.Context) error {
+	f.mu.Lock()
+	f.kickedAll = true
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeSDKClient) Logout(_ context.Context) error { return nil }
 
 func (f *fakeSDKClient) deliveredAcks() []string {
 	f.mu.Lock()

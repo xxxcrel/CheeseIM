@@ -38,9 +38,9 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
 | 维度 | 设计约束 | 实现位置 |
 | --- | --- | --- |
 | **唯一协议源** | TCP 与 WebSocket 共用 `message_protocol.proto` 二进制帧，无 JSON 命令体分支；网关强制覆写 `sender/source/platform` 并校验内容字节上限。 | [`message_protocol.proto`](server/common/common-api/src/main/proto/message_protocol.proto) · [`ChatMessageHandler`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/handler/ChatMessageHandler.java) |
-| **单调序号与幂等** | 会话 `seq` 唯一走分段号段分配器（Redis Lua + Mongo `$inc`）；`readSeq` / `deliveredSeq` 仅按 `_id` + Mongo `$max` 无序 `BulkOperations` 推进，消除乱序回退与 E11000。 | [`ConversationSeqAllocator`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) · [`UserConversationSyncPointRepositoryImpl`](server/infra/storage-business/src/main/java/com/cheeseocean/im/common/core/business/mongo/impl/UserConversationSyncPointRepositoryImpl.java) |
-| **热路径并发隔离** | Linux 自动启用 Netty Epoll + `SO_REUSEPORT`（macOS KQueue / 其余 NIO）并共享 EventLoop；租约有效内心跳直返 EventLoop；断连远端 Redis 清理移出分片锁；`KICKOFF` 走控制优先队列避免队头阻塞。 | [`NettyTransportSupport`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/NettyTransportSupport.java) · [`NodeDeliveryPoller`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/delivery/NodeDeliveryPoller.java) |
-| **Redis Cluster 与有界内存** | 跨 slot 批操作统一经 Lettuce 异步批执行 + `EVALSHA`（`NOSCRIPT` 分片回退）；`delivery:pending` 终态立即 `HDEL event` 并缩至 10min TTL；`uc:*` 热状态默认 7 天 TTL、冷读回源 Mongo。 | [`RedisClusterSafeBatchExecutor`](server/infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/redis/RedisClusterSafeBatchExecutor.java) · [`RedisNodeDeliveryPendingStore`](server/services/postman/src/main/java/com/cheeseocean/im/postman/state/RedisNodeDeliveryPendingStore.java) |
+| **单调序号与幂等** | 会话 `seq` 唯一走分段号段分配器（Redis Lua + Mongo `$inc`）；`readSeq` / `deliveredSeq` 仅按 `_id` + Mongo `$max` 无序 `BulkOperations` 推进，消除乱序回退与 E11000。 | [`ConversationSeqAllocator`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) · [`UserConversationSyncPointRepositoryImpl`](server/infra/storage-business/src/main/java/com/cheeseocean/im/storage/business/mongo/impl/UserConversationSyncPointRepositoryImpl.java) |
+| **热路径并发隔离** | Linux 自动启用 Netty Epoll + `SO_REUSEPORT`（macOS KQueue / 其余 NIO）并共享 EventLoop；租约有效内心跳直返 EventLoop；断连远端 Redis 清理移出分片锁；在线投递与跨节点 `KICKOFF` 统一走 Netty 多路复用直连推流通道。 | [`NettyTransportSupport`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/NettyTransportSupport.java) · [`GatewayPushServer`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/push/GatewayPushServer.java) |
+| **Redis Cluster 与有界内存** | 跨 slot 批操作统一经 Lettuce 异步批执行 + `EVALSHA`（`NOSCRIPT` 分片回退）；`uc:*` / `conv:maxSeq:*` 热状态默认 7 天 TTL、冷读回源 Mongo；`idem:*` 集群默认 15 分钟短 TTL。 | [`RedisClusterSafeBatchExecutor`](server/infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/redis/RedisClusterSafeBatchExecutor.java) · [`NettyGatewayPushTransport`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/NettyGatewayPushTransport.java) |
 | **零正授权缓存** | 会话访问权限按规范 ID（`s:/n:`）与实时群成员事实（多群单次 `findInGroups` 批查）判定，仓储异常严格 fail-closed，退出群立即生效。 | [`ConversationPermissionServiceImpl`](server/services/business/src/main/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImpl.java) |
 | **构建期边界门禁** | `./gradlew check` 强制执行 4 项架构边界校验（History / Queue / BusinessStorage / State）与代码规范校验，禁止业务模块越过 port 直连驱动。 | [`server/build.gradle`](server/build.gradle) |
 
@@ -48,9 +48,9 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
 
 ![CheeseIM 服务总览](docs/assets/cheeseim-architecture.svg)
 
-- **控制面**：`api-server` 承接 HTTP 入口，委托 `authcenter`（鉴权 / WS ticket）与 `business`（社交 / 权限 / 同步），历史与撤回分别路由至 `postbox` / `postmaster`。
+- **控制面**：`api-server` 承接 HTTP 入口，基于无状态 HS256 IM Token（`ImTokenAuthenticator` + Redis `TokenRevocationStore`）本地鉴权，并提供 `/api/server/**` S2S 管理面，委托 `business`（社交 / 权限 / 同步）；历史与撤回分别路由至 `postbox` / `postmaster`。
 - **消息主干**：`postoffice → postbox → INGRESS → postmaster → DELIVERY → postman`，`postmaster` 负责整批 inbox 幂等、唯一 `seq` 分配、历史落块与普通群扩散。
-- **投递与兜底**：`postman` 直读 Redis 在线路由写入目标 `gatewayNode` 队列，`postoffice` 分片消费下发；离线或失败时触发五厂商推送。
+- **投递与兜底**：`postman` 直读 Redis 在线路由，经 `NettyGatewayPushTransport` 直连目标 `postoffice` 节点（`GatewayPushServer:5149`）推送；全部目标节点不可达或离线时即时触发五厂商推送。
 
 ### 回执与送达语义
 
@@ -75,7 +75,7 @@ sequenceDiagram
     participant DB as MongoDB
     participant Recv as Recipient
 
-    Note over S,G: One-time WS ticket authentication completed
+    Note over S,G: Stateless HS256 IM Token authentication completed
     S->>G: CHAT_SEND (Protobuf)
     G->>B: MessageSender.sendMessage
     B->>Q: Publish INGRESS
@@ -91,8 +91,7 @@ sequenceDiagram
         par Targeted online delivery
             Q-->>P: Consume DELIVERY
             P->>R: Direct read online:user:v2:{uid}
-            P->>R: Enqueue delivery:node:{gatewayNode}
-            G->>R: CLAIM_BATCH (control priority -> ready)
+            P->>G: Netty direct push (GatewayPushServer :5149)
             G-->>Recv: CHAT_RECV (Protobuf)
         and Block history persistence
             Q-->>M: Consume HISTORY
@@ -117,7 +116,7 @@ sequenceDiagram
 | **持久层与登录路径** | `updateReadSeq` 按 `_id` + `$max` 无序 BulkWrite；`ReadSeq` / `DeliverySeq` 分片多 worker 批量落盘；送达控制事件采用确定性 `eventId` + 7 天 TTL；群扇出批量推进水位；登录多群单次 `findInGroups` 批查 |
 | **网关传输层** | 原生 Epoll/KQueue + 共享 EventLoop；OS 动态 socket 缓冲、`backlog=16384`、WS 默认关闭 zlib 压缩、15s 认证前超时、`@Sharable` 单例复用；断连远端清理移出分片锁；心跳 EventLoop 快路径；Murmur3 抖动续租 |
 | **Kafka 吞吐模型** | 按 topic 独立配置分区（`.DLT` 自动继承）；支持非 2PC 幂等直发与 `AckMode.BATCH`；`IngressEventListener` 启用 `groupByKey=false` 整批消费 |
-| **并发在线投递面** | `KICKOFF` 独立控制优先队列、`CLAIM_BATCH`（64 条/批）+ 自适应退避（1–20ms）+ 独立控制线程与按 `userId` 分片多 worker；`postman` 直读 Redis 路由；`delivery:pending` 终态剔除 `event` 并缩至 10min TTL |
+| **并发在线投递面** | `GatewayPushServer`（`:5149`）+ `NettyGatewayPushTransport` 持久多路复用直连推流，统一承载在线消息、控制通知与跨节点 `KICKOFF`；`postman` 直读 Redis 路由，全部节点不可达时即时回退离线推送 |
 | **热状态治理与指标** | `uc:*` / `conv:maxSeq:*` 配置 7 天 TTL；控制事件空扫指数退避；seq 分配抖动指数退避；低基数 Micrometer 网关与投递指标 |
 
 ---
@@ -144,24 +143,23 @@ sequenceDiagram
 **终端 1：启动 all-in-one 服务端**
 
 ```bash
-export CHEESEIM_AUTH_JWT_SECRET='local-jwt-secret-at-least-32-bytes'
-export CHEESEIM_LOGIN_ASSERTION_ENABLED=true
-export CHEESEIM_LOGIN_ASSERTION_SECRET='local-integration-secret-at-least-32-bytes'
+export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
+export CHEESEIM_SERVER_API_SECRET='cheeseim-dev-server-secret-change-in-production-32bytes'
 export MONGODB_URI='mongodb://127.0.0.1:27017/cheese_im?replicaSet=rs0'
 
 cd server && ./gradlew :bootstrap-all:bootRun
 ```
 
-**终端 2：签发一次性 assertion 并启动 CheeseBox**
+**终端 2：签发 IM Token 并启动 CheeseBox**
 
 ```bash
-export CHEESEIM_LOGIN_ASSERTION_SECRET='local-integration-secret-at-least-32-bytes'
+export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
 cd apps/CheeseBox
 go run ./cmd/dev-assertion -user user-1
 go run ./cmd/cheesebox
 ```
 
-在登录界面填入 `user-1` 与刚生成的 assertion（一次性使用、60 秒有效）；另开终端以 `user-2` 登录并输入 `/chat user-1` 即可实时收发消息。
+在登录界面填入生成的 HS256 IM Token；另开终端以 `user-2` 登录并输入 `/chat user-1` 即可实时收发消息。
 
 | 本地服务入口 | 默认地址 | 协议 |
 | --- | --- | --- |
@@ -170,18 +168,15 @@ go run ./cmd/cheesebox
 | WebSocket 通道 | `ws://127.0.0.1:5147/ws` | Binary WebSocket Protobuf Frame |
 
 <details>
-<summary><strong>展开：HTTP 登录与签发 WS ticket 示例（curl）</strong></summary>
+<summary><strong>展开：S2S 代签 IM Token 示例（curl）</strong></summary>
 
-服务端登录强制校验 `identityAssertion`，仅传 `userId` 会被拒绝：
+业务后端可通过 `/api/server/tokens`（携带 `X-IM-Server-Secret`）代签无状态 HS256 IM Token，客户端持同一 Token 直接访问 HTTP 控制面与 TCP/WS 网关：
 
 ```bash
-curl -sS -X POST http://127.0.0.1:18079/api/auth/login \
+curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
   -H 'Content-Type: application/json' \
-  -d "{\"userId\":\"user-1\",\"identityAssertion\":\"${IDENTITY_ASSERTION}\",\"platformId\":1,\"deviceId\":\"dev-user-1\",\"clientVersion\":\"dev\"}"
-
-# 使用返回中的 accessToken 换取一次性长连接 ticket
-curl -sS -X POST http://127.0.0.1:18079/api/im/ws-ticket \
-  -H "Authorization: Bearer ${ACCESS_TOKEN}"
+  -H "X-IM-Server-Secret: ${CHEESEIM_SERVER_API_SECRET}" \
+  -d '{"userId":"user-1","deviceId":"dev-user-1","platformId":1}'
 ```
 
 更多环境排查与副本集初始化步骤见 [客户端联调手册](docs/client-runbook.md)。
@@ -194,12 +189,12 @@ curl -sS -X POST http://127.0.0.1:18079/api/im/ws-ticket \
 
 | 领域 | 架构与能力 |
 | --- | --- |
-| **鉴权与连接** | 可信 assertion + jti 防重放、refresh family 轮换与复用检测、一次性 WS ticket、TCP/WS 统一 Protobuf、EventLoop 心跳快路径、优先队列定向踢线 |
-| **消息与群聊** | 单聊、普通群异步 keyset 写扩散、超级群读扩散、稳定 `serverMsgId`、分段 `seq`、100 条/块历史存储、按 `gatewayNode` 定向投递 |
+| **鉴权与连接** | 无状态 HS256 IM Token（双密钥轮换）+ Redis 单 key 撤销态、S2S 管理面 `/api/server/**`、TCP/WS 统一 Protobuf、EventLoop 心跳快路径、Netty 直连定向踢线 |
+| **消息与群聊** | 单聊、普通群异步 keyset 写扩散、超级群读扩散、稳定 `serverMsgId`、分段 `seq`、100 条/块历史存储、按 `gatewayNode` 直连投递 |
 | **同步与控制流** | 会话列表/设置、seq 区间补拉、read snapshot、设备送达/已读/撤回/输入中通知、控制事件 cursor 增量同步 |
 | **社交关系** | 好友申请与审批、好友列表、黑名单校验、群成员管理与实时权限聚合查询 |
 | **离线推送** | APNs / FCM / Huawei / Xiaomi / JPush 五厂商适配（默认关闭）、日配额 Lua 原子预占 |
-| **客户端** | Go Client SDK、CheeseBox TUI 文本聊天、双端自动化 E2E |
+| **客户端** | Go Client SDK（含 `engine` 状态机）、CheeseBox TUI、CheeseDesk 桌面端（`cheesecore` UDS IPC + 原生 macOS SwiftUI / Wails）、双端自动化 E2E |
 | **云原生与运维** | Docker Compose / Helm Chart、Micrometer + Prometheus 指标、`ops-cli` DLT 受控 redrive、k6 / Chaos 压测与演练脚本 |
 
 ---
@@ -208,28 +203,28 @@ curl -sS -X POST http://127.0.0.1:18079/api/im/ws-ticket \
 
 ```text
 CheeseIM/
-├── server/          Java 25 · Spring Boot 4 · Dubbo 3 · Gradle（16 个子模块，按 4 层归类）
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3 · Gradle（15 个子模块，按 4 层归类）
 │   ├── common/      common-api · common-core
 │   ├── infra/       infra-queue · infra-state · storage-history · storage-business · config
-│   ├── services/    api-server · authcenter · business · postoffice · postbox · postmaster · postman
+│   ├── services/    api-server · business · postoffice · postbox · postmaster · postman
 │   └── runtime/     bootstrap-all · ops-cli
 ├── sdks/go/         通用 Go Client SDK（独立构建，零 Java 依赖）
-├── apps/CheeseBox/  基于 Go SDK 的终端聊天客户端与本地 assertion 工具
+├── apps/CheeseBox/  基于 Go SDK 的终端聊天客户端与本地 IM Token 签发工具
+├── apps/CheeseDesk/ 轻内存桌面端（Go Core + UDS IPC + 原生 macOS SwiftUI / Wails WebView）
 ├── distro/          Docker Compose · Helm Chart · Mongo 迁移 · E2E 脚本
 └── docs/            协议契约 · 部署运行 · 联调手册 · 架构评估与验收账本
 ```
 
-### 7 个可独立部署的业务服务
+### 6 个可独立部署的业务服务
 
 | 服务 | 职责 | 架构快照 |
 | --- | --- | --- |
-| `api-server` | HTTP Controller / Facade / 鉴权 Principal 与边缘限流幂等 | [`ARCH.md`](server/services/api-server/ARCH.md) |
-| `authcenter` | assertion 登录、JWT / refresh family、session 状态与 WS ticket | [`ARCH.md`](server/services/authcenter/ARCH.md) |
+| `api-server` | HTTP Controller / Facade、无状态 IM Token 鉴权、S2S 管理面、边缘限流与幂等 | [`ARCH.md`](server/services/api-server/ARCH.md) |
 | `business` | 用户、好友、黑名单、群、会话、实时访问权限、同步点与控制事件 outbox | [`ARCH.md`](server/services/business/ARCH.md) |
-| `postoffice` | Netty TCP/WS 网关、连接生命周期、在线路由、登录租约与本节点投递 | [`ARCH.md`](server/services/postoffice/ARCH.md) |
+| `postoffice` | Netty TCP/WS 网关、连接生命周期、在线路由、登录租约与直连推流接收端 | [`ARCH.md`](server/services/postoffice/ARCH.md) |
 | `postbox` | 消息发送接入、发送 inbox 幂等、`INGRESS` 发布与历史查询 | [`ARCH.md`](server/services/postbox/ARCH.md) |
 | `postmaster` | `INGRESS` 整批编排、唯一 seq 分配、`HISTORY` 落块与普通群 fanout | [`ARCH.md`](server/services/postmaster/ARCH.md) |
-| `postman` | 直读 Redis 路由分发、投递终态聚合、控制事件补偿与五厂商离线推送 | [`ARCH.md`](server/services/postman/ARCH.md) |
+| `postman` | 直读 Redis 路由分发、Netty 直连推流、控制事件补偿与五厂商离线推送 | [`ARCH.md`](server/services/postman/ARCH.md) |
 
 <details>
 <summary><strong>展开：其余 9 个共享库、基础设施 adapter 与运行入口</strong></summary>
@@ -237,9 +232,9 @@ CheeseIM/
 | 模块 | 角色 |
 | --- | --- |
 | `common/common-api` | 跨进程 RPC / 领域模型 / 事件 / 枚举与唯一 Protobuf 契约源 |
-| `common/common-core` | Repository / Queue / Cache / State port、通用状态机与 `ConversationSeqAllocator` |
+| `common/common-core` | Repository / Queue / Cache / State port、无状态 IM Token 编解码与 `ConversationSeqAllocator` |
 | `infra/infra-queue` | Kafka / Chronicle Queue 运行时 adapter、分区契约校验与 DLT 处理 |
-| `infra/infra-state` | Redis / RocksDB 状态 adapter、`RedisClusterSafeBatchExecutor` 与节点队列 Lua |
+| `infra/infra-state` | Redis 状态 adapter、`RedisClusterSafeBatchExecutor` 与撤销态/seq Lua |
 | `infra/storage-history` | 消息历史块（`message_block`）与 ID 映射（`message_id_mapping`）Mongo 实现 |
 | `infra/storage-business` | 用户、好友、群、会话、同步位点与控制事件 Mongo 实现 |
 | `infra/config` | 各模块与 profile（`all-in-one` / `cluster` / `redis-cluster`）YAML 配置 |

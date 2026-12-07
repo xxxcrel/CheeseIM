@@ -8,9 +8,9 @@
 
 ## 一、综合判定
 
-CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `postmaster` / `postman` / `authcenter` / `business` / `api-server` + `infra-*` / `storage-*`），核心功能闭环已跑通（assertion 登录、refresh family、一次性 ticket、TCP/WS 统一 Protobuf、分段会话 seq 分配、块状历史存储、普通群异步写扩散 / 超级群读扩散、多端登录 lease、已读/撤回/送达控制流、五厂商推送适配与 OCI/Helm 基线）。
+CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `postmaster` / `postman` / `business` / `api-server` + `infra-*` / `storage-*`），核心功能闭环已跑通（无状态 HS256 IM Token + S2S 管理面、TCP/WS 统一 Protobuf、分段会话 seq 分配、块状历史存储、普通群异步写扩散 / 超级群读扩散、多端登录 lease、已读/撤回/送达控制流、五厂商推送适配与 OCI/Helm 基线）。
 
-**综合现状（架构简化与热路径收敛后）**：在线投递与跨节点踢线已收敛为单一 Netty 多路复用直连推流通道（`GatewayPushServer:5149` + `NettyGatewayPushTransport`，移除冗余 Redis 节点队列与 Kafka `delivery-outcome` 回路，主 topic 收敛为 5 个）、状态存储收敛为纯 Redis 运行时（移除 RocksDB 双实现）、write-behind 统一为 `ShardedAsyncBatchWriter`、网关 TCP/WS 处理器与 API 限流/幂等和鉴权校验均已完成去重与 N+1 消除，同时保留 `idem:*` 集群 15 分钟短 TTL、在线控制事件快路径 CAS 去重、`api-server` 本地 HS256 JWT 验签 + Redis 单 key 安全直查 + 按 `userId` 两级限流、Mongo 热点排序复合索引/分片脚本及 Netty/执行器指标（详情见 [MILLION_SCALE_REDESIGN.md](MILLION_SCALE_REDESIGN.md)）。
+**综合现状（架构简化与热路径收敛后）**：在线投递与跨节点踢线已收敛为单一 Netty 多路复用直连推流通道（`GatewayPushServer:5149` + `NettyGatewayPushTransport`，移除冗余 Redis 节点队列与 Kafka `delivery-outcome` 回路，主 topic 收敛为 5 个）、状态存储收敛为纯 Redis 运行时（移除 RocksDB 双实现）、鉴权收敛为无状态 HS256 IM Token（`ImTokenAuthenticator` + Redis `TokenRevocationStore`）并移除独立 `authcenter` 进程、write-behind 统一为 `ShardedAsyncBatchWriter`、网关 TCP/WS 处理器与 API 限流/幂等和鉴权校验均已完成去重与 N+1 消除，同时保留 `idem:*` 集群 15 分钟短 TTL、在线控制事件快路径 CAS 去重、`api-server` 与 `postoffice` 本地 HS256 验签 + Redis 单 key 撤销态直查 + 按 `userId` 两级限流、Mongo 热点排序复合索引/分片脚本及 Netty/执行器指标（详情见 [MILLION_SCALE_REDESIGN.md](MILLION_SCALE_REDESIGN.md)）。
 
 **剩余真实分布式环境实测项**：
 
@@ -29,7 +29,7 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 | 块状消息历史与持久化重放 | 100 条/块 `message_block` + sender 作用域 `message_id_mapping`（先块后 mapping、`$setOnInsert` 不可变、E11000 幂等收敛/冲突拒绝、`idx_message_mapping_conv_sender_client`）；`HISTORY` 先行发布，inbox 过期从持久 mapping 恢复 `serverMsgId`/`seq`；有界 gap repair（单次 ≤ 16 块 / 200 条 / 100 区间 + `SeqRangePage` 真实游标） | `storage-history/.../MongoMessageHistoryRepository`、`postbox`、`postmaster` |
 | 群扩散分层 | `NORMAL_GROUP` 经 `GROUP_FANOUT` 按 `group_member_epoch` keyset 分页写扩散；`SUPER_GROUP` 读扩散 | `postmaster/.../IngressEventListener`、`GroupFanoutEventListener` |
 | 统一二进制协议 | TCP/WS 共享 `message_protocol.proto` typed envelope 与 `AbstractGatewayChannelHandler`；网关覆盖权威字段、剥离客户端 `options` 并校验内容长度 | `postoffice/.../ChatMessageHandler`、`AbstractGatewayChannelHandler`、`TcpEnvelopeCodecSupport` |
-| 鉴权与会话安全 | 可信 assertion + jti 一次性消费、refresh family 轮换复用检测、WS ticket Lua 原子消费、`SessionStateValidator` 统一安全校验、`UserSecurityStateStore` 单调安全缓存、同设备代际撤销边界、`tokenVersion`/ban 落 Mongo | `authcenter`、`infra-state` |
+| 鉴权与会话安全 | 无状态 HS256 IM Token（`ImTokenService` / `ImTokenAuthenticator`，支持双密钥平滑轮换）+ Redis 单 key 撤销态 `TokenRevocationStore`（封禁、全端/设备水位与单 `jti` 吊销，零认证 RPC）；S2S 管理面 `/api/server/**` 由 `ServerApiAuthInterceptor` 独立隔离（双密钥 + 可选 IP/CIDR 白名单，默认 fail-closed）；`user_security_state` 落 Mongo | `common-core`、`api-server`、`postoffice`、`infra-state` |
 | 会话同步、精确未读与事务补偿 | 独立 `ConversationVersionCursor` 锚点 + 连续前缀/晚提交宽限/idHash 校验；`ConversationSeqResolver` 统一 4 层水位回退；seq 感知未读更新（杜绝重放重复累加与 `maxSeq - readSeq` 伪差值）、冷缓存 Mongo 精确重算 + CAS 回填、部分已读保留准确未读、撤回失效热态未读；统一 `PersistenceTransactionExecutor`（单机关事务/cluster 原子事务，源码门禁禁止 `@Transactional`）、`PostCommitCacheInvalidator` 区域隔离与有界指数退避补偿、已读 ACK 幂等补齐 version-log 与 outbox | `business`、`common-core`、`infra-state`、`storage-business` |
 | 出站背压与边界门禁 | `OutboundBackpressureHandler` + watermark、EventLoop 无阻塞断连摘除与 `connectionId` 围栏注销；Gradle 6 项架构边界与代码门禁（历史/队列/业务存储/状态 import 隔离、依赖图 `runtimeOnly` adapter 强制、全模块包名所有权与代码规范校验） | `postoffice`、`server/build.gradle` |
 | 离线推送与运维基线 | 5 厂商真实 SDK 集成（默认关闭）、单 key Redis Lua 租约重试/模糊结果去重/DLT 闭环、全链路规范 `s:/g:/n:/ng:` 身份与 `seq` 透传、Micrometer 低基数指标（含厂商与前哨结果）、`ops-cli` DLT 受控单条 redrive、OCI/Helm/k6/chaos 基线 | `postman`、`ops-cli`、`distro/`、`server/perf/` |
@@ -65,5 +65,5 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 ### 第三阶段：存储分片、边缘安全与实测验收
 
 8. **Mongo 分片与索引补齐（已完成单机分片集实测）**：补齐 `friendships`/`group_member`/`message_id_mapping` 复合索引，完成 `ensure-im-indexes.js` 与 `enable-im-sharding.js` 在真实 MongoDB 8.0.20 `mongos` + 双分片集群上的幂等落地与 5 张核心集合 `explain` 单分片索引验收，并修复 `user_conversation_sync_point` / `device_conversation_delivery` upsert 缺失分片键缺陷。
-9. **边缘鉴权与限流（已完成）**：`api-server` 支持 `LocalAccessTokenVerifier` 本地 HS256 验签 + Redis 单 key 安全/会话直查（冷缓存/故障 fail-closed 回退 Dubbo）；IP 与用户两级限流共享 `RedisFixedWindowRateLimiter`；`ApiIdempotencyInterceptor` 在下游异常或 5xx 时释放占位 key。
+9. **边缘鉴权与限流（已完成）**：`api-server` 与 `postoffice` 统一经 `ImTokenAuthenticator` 本地 HS256 验签 + Redis 单 key `TokenRevocationStore` 撤销态直查（零认证 RPC）；IP 与用户两级限流共享 `RedisFixedWindowRateLimiter`；`ApiIdempotencyInterceptor` 在下游异常或 5xx 时释放占位 key。
 10. **可观测性与长压/Chaos 验收（单机全栈集群与 4 项 Chaos 已通过，多机 1M 容量待测）**：已通过 `postoffice-restart`、`redis-short-outage`、`kafka-broker-unavailable`、`mongo-primary-stepdown` 四项 Chaos 演练与 20/60/100 VU k6 压测并采集全套 `cheeseim_*` 指标；多机 1M 长压待独立 Linux Epoll 集群执行。

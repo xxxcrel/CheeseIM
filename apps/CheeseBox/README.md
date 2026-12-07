@@ -1,30 +1,45 @@
 # CheeseBox
 
-CheeseBox is the Bubble Tea TUI integration client for CheeseIM.
+CheeseBox is the Bubble Tea terminal client for CheeseIM, built on top of `sdks/go` and `sdks/go/engine`.
 
-It now consumes the reusable Go IM SDK in `sdks/go` for:
-- login and ws-ticket auth
-- TCP realtime messaging over the server-owned Protobuf protocol
-- broker acceptance, device delivery, and peer read high-watermark status
-- seq-based history sync
-- reconnect sync and gap repair
-- cursor-based offline read, delivery, and revoke control-event recovery
-- server-initiated force logout with in-memory session cleanup
-- friend/group/conversation queries
+## Capabilities
 
-CheeseBox itself only keeps app-specific state and UI rendering. Its default all-in-one endpoint is `http://127.0.0.1:18079` with TCP at `127.0.0.1:5148`; each can be overridden through `CHEESEBOX_API_BASE_URL` and `CHEESEBOX_TCP_ADDR`.
+- **Authentication**:
+  - **IM Token mode**: paste a stateless HS256 IM Token issued by your business backend, or enter a `userId` with `CHEESEIM_TOKEN_SECRET` set to mint a local dev token.
+  - **Quick Dev (S2S) mode** (`F2` / `Ctrl+E` on login): sync a dev user and request an IM Token via `POST /api/server/tokens` when `CHEESEIM_SERVER_API_SECRET` is configured.
+- **Realtime Messaging & Sync** (via `sdks/go/engine`):
+  - TCP Binary Protobuf messaging with `sending (⋯) → broker_accepted (✓) → delivered (✓✓) → read (✓✓ colored)` high-watermark status.
+  - Coverage-tracked seq history sync, reconnect gap repair, and cursor-based offline read/delivery/revoke control-event recovery.
+  - Server-initiated force logout with in-memory session cleanup while preserving user-scoped local history.
+- **Conversations & Messages**:
+  - Pin/unpin (`/pin`, `/unpin`, `p`), mute/unmute (`/mute`, `/unmute`, `m`), delete with confirmation (`/delconv` → `/delconv confirm`), revoke (`/revoke [serverMsgId|last] [reason]`, `r`), load older history (`/older`, `[`), and local message search (`/find <keyword>`).
+- **Social, Blacklist & Groups**:
+  - Friends list, incoming/outgoing friend requests (`/addfriend`, `/requests`, `/accept`, `/reject`, `/cancel`), blacklist (`/block`, `/unblock`, `/blacklist`), and S2S group management (`/group create|add|remove|dismiss`).
+- **User Settings & Device Security**:
+  - Global receive option (`/recvopt <0|1|2>` or `n`/`b`/`d` in Settings), device kickoff (`/kick <deviceId>`, `/kickall`), and token-revoking sign-out (`/logout` or `L` in Settings).
 
-The second login field is a short-lived, one-time identity assertion issued by the trusted account domain; it is not a password. The SDK forwards it as `identityAssertion` to `/api/auth/login`. For local integration, use the development issuer documented in `docs/client-runbook.md`.
+## Layout & Themes
 
-Outgoing direct-chat text messages expose `sending → broker_accepted → delivered → read` from server-confirmed high-watermark events.
-Use `/revoke last [reason]` for the latest outgoing message, or `/revoke <serverMsgId> [reason]` for an explicit target. Revoke notifications replace matching content with a tombstone even when the notification arrives before the message.
+- **Top bar**: `CheeseBox` wordmark, live connection pill (`● ONLINE` / `◌ SYNCING` / `○ OFFLINE`), `userId@deviceId`, total unread count, tab strip (`[1] Chats`, `[2] Contacts`, `[3] Settings`, `[4] Logs`), and active theme tag.
+- **Themes** (`Ctrl+T`): `slate` (default dark), `paper` (light), `mono` (high-contrast monochrome for SSH/low-color terminals).
+- **Locale** (`Ctrl+L`): `zh-CN` / `en-US`.
+- **Help** (`?`): two-column keybinding and slash-command cheatsheet.
 
-Typing is emitted automatically while editing a normal message. START is client-throttled and server-clamped to a short TTL; submit, clear, or leaving the input sends best-effort STOP. Remote indicators always self-expire from the server timestamp.
+## Configuration
 
-Friend requests refresh on login and realtime roster notifications. Use `/requests`, `/accept <userId>`, `/reject <userId>`, and `/cancel <userId>`; the Friends tab shows pending incoming and outgoing requests.
+| Environment Variable | Default | Purpose |
+| --- | --- | --- |
+| `CHEESEBOX_API_BASE_URL` | `http://127.0.0.1:18079` | CheeseIM HTTP API endpoint |
+| `CHEESEBOX_TCP_ADDR` | `127.0.0.1:5148` | CheeseIM TCP gateway address |
+| `CHEESEBOX_DEVICE_ID` | `cheesebox-dev` | Device identifier (`did`) |
+| `CHEESEBOX_PLATFORM` | `cli` | Platform identifier (`pid=8`) |
+| `CHEESEIM_TOKEN_SECRET` | _(unset)_ | Optional local HS256 dev token signing secret (>=32 bytes) |
+| `CHEESEIM_SERVER_API_SECRET` | _(unset)_ | Optional S2S secret for Quick Dev login and `/group` commands |
 
-Use `/delete` in the active chat to remove that conversation from the current user's server-side conversation list. CheeseBox only clears its local summary and cached messages after the server confirms success.
+## Run & Test
 
-When the server revokes the active session, the SDK clears its token and sync state before emitting a typed force-logout event. CheeseBox then removes the account data held in memory and returns to login; user-scoped history on disk remains available for a later valid login.
-
-Login and reconnect remain in `syncing` until both conversation metadata and reliable control events have caught up. CheeseBox persists the user-scoped control-event cursor only after applying each page, so a crash can cause safe replay but cannot silently skip offline read, delivery, or revoke updates.
+```bash
+cd apps/CheeseBox
+go test -race ./...
+go run ./cmd/cheesebox
+```

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 776" role="img" aria-labelledby="architecture-title architecture-desc">
   <title id="architecture-title">CheeseIM Architecture</title>
-  <desc id="architecture-desc">Logical architecture of CheeseIM's seven core services and shared infrastructure: HTTP control plane (api-server, authcenter, business), realtime pipeline (postoffice, postbox, postmaster, postman), async queues, Redis node-targeted delivery, MongoDB history blocks, and offline push providers.</desc>
+  <desc id="architecture-desc">Logical architecture of CheeseIM's six core services and shared infrastructure: HTTP control plane (api-server, business), realtime pipeline (postoffice, postbox, postmaster, postman), multiplexed Netty direct push, async queues, Redis state and revocation, MongoDB history blocks, and offline push providers.</desc>
   <defs>
     <marker id="rpc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10Z" fill="#1e3a5f"/>
@@ -103,7 +103,7 @@
   <line x1="854" y1="40" x2="882" y2="40" stroke="#4f46e5" stroke-width="2" stroke-dasharray="6 4"/>
   <text class="detail" x="890" y="44">Async Queue</text>
   <line x1="978" y1="40" x2="1006" y2="40" stroke="#0f766e" stroke-width="2" stroke-dasharray="6 4"/>
-  <text class="detail" x="1014" y="44">Node Delivery</text>
+  <text class="detail" x="1014" y="44">Direct Push</text>
   <rect x="1108" y="32" width="14" height="14" rx="3" fill="#f3efe6" stroke="#d6cfc2" stroke-width="1.2"/>
   <text class="detail" x="1128" y="44">Storage / Ext</text>
   <line x1="28" y1="74" x2="1212" y2="74" stroke="#e7e2d8" stroke-width="1"/>
@@ -123,10 +123,11 @@
   <text class="section" x="286" y="622" fill="#44403c">SHARED INFRASTRUCTURE</text>
 
   <!-- Left Column: Clients -->
-  <rect class="client-sub" x="40" y="126" width="180" height="84" rx="10"/>
-  <text class="name" x="52" y="150">CheeseBox</text>
-  <text class="role" x="52" y="171">Go SDK · HTTP Control</text>
-  <text class="small" x="52" y="192">Auth · tickets · sync</text>
+  <rect class="client-sub" x="40" y="132" width="180" height="96" rx="10"/>
+  <text class="name" x="52" y="158">CheeseDesk / Box</text>
+  <text class="role" x="52" y="180">Go SDK · engine core</text>
+  <text class="small" x="52" y="201">IM Token · social · sync</text>
+  <text class="small" x="52" y="218">SwiftUI · Wails · TUI</text>
 
   <rect class="client-sub" x="40" y="318" width="180" height="104" rx="10"/>
   <text class="role" x="52" y="344">Persistent Channel</text>
@@ -146,35 +147,29 @@
 
   <rect class="client-sub" x="40" y="688" width="180" height="46" rx="8"/>
   <text class="mode-tag mono" x="52" y="707">cluster</text>
-  <text class="small" x="52" y="724">7 roles · Kafka · Redis</text>
+  <text class="small" x="52" y="724">6 roles · Kafka · Redis</text>
 
   <!-- Control Plane Arrows -->
-  <path class="rpc" d="M232 168H284"/>
-  <text class="edge-label" x="258" y="159">HTTP</text>
-  <path class="rpc" d="M566 168H598"/>
-  <text class="edge-label" x="582" y="159">RPC</text>
-  <path class="rpc" d="M426 210V232H1054V212"/>
-  <rect x="650" y="222" width="180" height="20" rx="6" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
-  <text class="edge-label" x="740" y="236">Dubbo RPC · social / sync</text>
+  <path class="rpc" d="M232 180H284"/>
+  <text class="edge-label" x="258" y="171">HTTP</text>
+  <path class="rpc" d="M686 180H792"/>
+  <text class="edge-label" x="739" y="170">Dubbo RPC</text>
+  <text class="small" x="739" y="197" text-anchor="middle">social / sync / ACL</text>
 
   <!-- Control Plane Services -->
   <g>
-    <rect class="control-service" x="286" y="126" width="280" height="84" rx="10"/>
-    <text class="name" x="302" y="152">api-server</text>
-    <text class="role" x="302" y="174">HTTP Entry · Controller / Facade</text>
-    <text class="small" x="302" y="195">Auth · rate limit · Dubbo consumer</text>
+    <rect class="control-service" x="286" y="132" width="400" height="96" rx="10"/>
+    <text class="name" x="304" y="157">api-server</text>
+    <text class="role" x="304" y="179">HTTP Entry · Stateless IM Token Auth</text>
+    <text class="small" x="304" y="199">Local HS256 · Redis revocation · rate limit</text>
+    <text class="small" x="304" y="216">S2S /api/server/** · Dubbo consumer</text>
   </g>
   <g>
-    <rect class="control-service" x="600" y="126" width="280" height="84" rx="10"/>
-    <text class="name" x="616" y="152">authcenter</text>
-    <text class="role" x="616" y="174">Identity &amp; Session Security</text>
-    <text class="small" x="616" y="195">Assertion · JWT · Refresh · WS Ticket</text>
-  </g>
-  <g>
-    <rect class="control-service" x="914" y="126" width="280" height="84" rx="10"/>
-    <text class="name" x="930" y="152">business</text>
-    <text class="role" x="930" y="174">Domain &amp; Live ACL</text>
-    <text class="small" x="930" y="195">Users · friends · groups · outbox</text>
+    <rect class="control-service" x="794" y="132" width="400" height="96" rx="10"/>
+    <text class="name" x="812" y="157">business</text>
+    <text class="role" x="812" y="179">Domain &amp; Live ACL</text>
+    <text class="small" x="812" y="199">Users · friends · blacklist · groups</text>
+    <text class="small" x="812" y="216">Sync cursors · read watermarks · outbox</text>
   </g>
 
   <!-- Pipeline Arrows -->
@@ -197,8 +192,8 @@
 
   <!-- Targeted Online Delivery Return Loop -->
   <path class="online" d="M1036 422V456H389V424"/>
-  <rect class="online-bg" x="424" y="444" width="372" height="23" rx="7"/>
-  <text class="online-pill-text" x="610" y="459">ONLINE · Redis node queue (CLAIM_BATCH) → gatewayNode</text>
+  <rect class="online-bg" x="414" y="444" width="392" height="23" rx="7"/>
+  <text class="online-pill-text" x="610" y="459">ONLINE · Netty multiplexed direct push (:5149) · incl. KICKOFF</text>
 
   <!-- HISTORY Async Branch -->
   <path d="M857 446V466" stroke="#f7f4ee" stroke-width="10"/>
@@ -219,7 +214,7 @@
     <text class="name" x="321" y="345">postoffice</text>
     <text class="role" x="300" y="370">TCP / WS Gateway</text>
     <text class="small" x="300" y="390">Epoll/KQueue · fast heartbeat</text>
-    <text class="small" x="300" y="407">KICKOFF priority · sharded push</text>
+    <text class="small" x="300" y="407">Direct push :5149 · receipt pool</text>
   </g>
   <g>
     <rect class="service" x="520" y="318" width="206" height="104" rx="10"/>
@@ -245,7 +240,7 @@
     <text class="step-num" x="1006" y="344">4</text>
     <text class="name" x="1023" y="345">postman</text>
     <text class="role" x="1002" y="370">Routing &amp; Offline Push</text>
-    <text class="small" x="1002" y="390">Direct Redis routes · aggregation</text>
+    <text class="small" x="1002" y="390">Direct Redis routes · Netty push</text>
     <text class="small" x="1002" y="407">Outbox retry · vendor push</text>
   </g>
 
@@ -278,8 +273,8 @@
     <rect class="resource" x="286" y="632" width="290" height="76" rx="10"/>
     <rect class="logo-tile" x="298" y="650" width="40" height="40" rx="9"/>
     <use href="#logo-redis" x="305" y="657" width="26" height="26"/>
-    <text class="name" x="348" y="656">Redis / RocksDB</text>
-    <text class="detail" x="348" y="676">infra-state · routes · leases · queues</text>
+    <text class="name" x="348" y="656">Redis</text>
+    <text class="detail" x="348" y="676">infra-state · routes · leases · rev</text>
     <text class="small" x="348" y="694">EVALSHA batch · 7d hot-state TTL</text>
   </g>
   <g>
@@ -288,7 +283,7 @@
     <use href="#logo-kafka" x="614" y="657" width="26" height="26"/>
     <text class="name" x="657" y="656">Kafka / Chronicle</text>
     <text class="detail" x="657" y="676">infra-queue · QueueAdapter</text>
-    <text class="small" x="657" y="694">Topic partitions · batch ACK · DLT</text>
+    <text class="small" x="657" y="694">5 main topics · batch ACK · DLT</text>
   </g>
   <g>
     <rect class="resource" x="904" y="632" width="290" height="76" rx="10"/>
@@ -301,5 +296,5 @@
 
   <!-- Boundary Gate Strip -->
   <rect x="286" y="718" width="908" height="22" rx="6" fill="#ebe5d9"/>
-  <text class="gate-text" x="740" y="733" text-anchor="middle">Port / Adapter Isolation · ./gradlew check: History / Queue / BusinessStorage / State / CodeConventions</text>
+  <text class="gate-text" x="740" y="733" text-anchor="middle">Port / Adapter Isolation · ./gradlew check 6 gates: History / Queue / BusinessStorage / State / DepGraph / Ownership</text>
 </svg>

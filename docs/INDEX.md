@@ -32,8 +32,7 @@
 
 | 模块 | 文档 | 职责 |
 | --- | --- | --- |
-| `api-server` | `server/services/api-server/ARCH.md` | 独立 HTTP 入口、Controller/Facade、显式 Dubbo consumer |
-| `authcenter` | `server/services/authcenter/ARCH.md` | assertion 登录、JWT/refresh family、session、ticket |
+| `api-server` | `server/services/api-server/ARCH.md` | 独立 HTTP 入口、Controller/Facade、无状态 IM Token 鉴权、S2S 管理面与显式 Dubbo consumer |
 | `business` | `server/services/business/ARCH.md` | 用户、好友、黑名单、群、会话、访问权限与同步模型 |
 | `postoffice` | `server/services/postoffice/ARCH.md` | TCP/WS 网关、连接生命周期、在线路由与本地投递 |
 | `postbox` | `server/services/postbox/ARCH.md` | 消息发送接入、发送 inbox、INGRESS 发布与历史查询 |
@@ -42,7 +41,7 @@
 | `common-api` | `server/common/common-api/ARCH.md` | 跨模块领域模型、RPC 契约、事件、枚举与 Protobuf 源 |
 | `common-core` | `server/common/common-core/ARCH.md` | 共享 port/model、序列状态机与核心不变量 |
 | `infra-queue` | `server/infra/infra-queue/ARCH.md` | Kafka / Chronicle 队列运行时与 DLT 实现 |
-| `infra-state` | `server/infra/infra-state/ARCH.md` | Redis / RocksDB 状态、缓存、seq 与节点队列运行时 |
+| `infra-state` | `server/infra/infra-state/ARCH.md` | Redis 状态、缓存、seq 与撤销态运行时 |
 | `storage-history` | `server/infra/storage-history/ARCH.md` | 消息历史、映射、附件与撤回 Mongo adapter |
 | `storage-business` | `server/infra/storage-business/ARCH.md` | 用户、群、会话与同步点业务 Mongo adapter |
 | `bootstrap-all` | `server/runtime/bootstrap-all/ARCH.md` | 单 JVM 开发联调装配（Chronicle + injvm） |
@@ -57,7 +56,8 @@
 | `apps/CheeseBox/arch.md` | CheeseBox TUI 架构与本地状态边界 |
 | `apps/CheeseDesk/README.md` | CheeseDesk 桌面端运行、环境变量与构建说明 |
 | `apps/CheeseDesk/AGENTS.md` | CheeseDesk 桌面端开发约束与验证命令 |
-| `apps/CheeseDesk/arch.md` | CheeseDesk（Wails v3 + React/TS）轻内存桌面端架构与存储边界 |
+| `apps/CheeseDesk/arch.md` | CheeseDesk（`cheesecore` UDS IPC + 原生 macOS SwiftUI / Wails WebView）轻内存桌面端架构与存储边界 |
+| `apps/CheeseDesk/protocol/ipc_v1.md` | CheeseDesk 本地 Unix Domain Socket NDJSON IPC v1 协议契约 |
 
 ## 五、部署、观测、运维与压测
 
@@ -67,7 +67,7 @@
 | `docs/observability.md` | Micrometer `cheeseim_*` 指标目录与 Grafana 面板说明 |
 | `docs/dlt-runbook.md` | Kafka DLT 摘要查询、受控 redrive 与审计处置手册 |
 | `docs/disaster-recovery.md` | Mongo / Redis / Kafka / Consul 分级灾备与恢复边界 |
-| `distro/helm/cheeseim/README.md` | 七服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
+| `distro/helm/cheeseim/README.md` | 六服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
 | `distro/mongo/README.md` | Mongo 分片 migration（`enable-im-sharding.js`）执行与回滚约束 |
 | `server/perf/README.md` | k6 长连接容量压测与多节点 chaos 验证手册 |
 | `server/perf/M05_CLUSTER_VERIFICATION_REPORT.md` | M05 单机全栈分布式集群压测、分片验证与 4 项 Chaos 实测报告 |

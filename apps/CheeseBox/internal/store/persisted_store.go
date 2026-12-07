@@ -76,6 +76,7 @@ type ConversationRecord struct {
 	ServerMaxSeq       int64  `json:"server_max_seq,omitempty"`
 	Pinned             bool   `json:"pinned,omitempty"`
 	NotNotify          bool   `json:"not_notify,omitempty"`
+	ReceiveOpt         int    `json:"receive_opt,omitempty"`
 }
 
 // NewPersistedStore 创建持久化存储；仅文件不存在时初始化为空，损坏或读取失败显式返回错误。

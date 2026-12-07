@@ -18,6 +18,24 @@ type InputChangedMsg struct {
 	Text string
 }
 
+type TogglePinMsg struct {
+	ConversationID string
+}
+
+type ToggleMuteMsg struct {
+	ConversationID string
+}
+
+type RevokeLastMsg struct{}
+
+type LoadOlderMsg struct{}
+
+type UpdateReceiveOptMsg struct {
+	ReceiveOpt int
+}
+
+type LogoutRequestedMsg struct{}
+
 type engineEventMsg struct {
 	event engine.Event
 }

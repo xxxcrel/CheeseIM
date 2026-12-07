@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 776" role="img" aria-labelledby="architecture-title architecture-desc">
   <title id="architecture-title">CheeseIM 系统架构</title>
-  <desc id="architecture-desc">CheeseIM 7 个核心服务与共享基础设施架构图：HTTP 控制面（api-server、authcenter、business）、实时消息主干（postoffice、postbox、postmaster、postman）、异步队列与 Redis 节点定向投递、MongoDB 历史块与离线厂商推送。</desc>
+  <desc id="architecture-desc">CheeseIM 6 个核心服务与共享基础设施架构图：HTTP 控制面（api-server、business）、实时消息主干（postoffice、postbox、postmaster、postman）、Netty 多路复用直连推流、异步队列、Redis 状态与撤销态、MongoDB 历史块与离线厂商推送。</desc>
   <defs>
     <marker id="rpc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10Z" fill="#1e3a5f"/>
@@ -103,7 +103,7 @@
   <line x1="900" y1="40" x2="930" y2="40" stroke="#4f46e5" stroke-width="2" stroke-dasharray="6 4"/>
   <text class="detail" x="938" y="44">异步队列</text>
   <line x1="1006" y1="40" x2="1036" y2="40" stroke="#0f766e" stroke-width="2" stroke-dasharray="6 4"/>
-  <text class="detail" x="1044" y="44">节点投递</text>
+  <text class="detail" x="1044" y="44">直连推流</text>
   <rect x="1114" y="32" width="14" height="14" rx="3" fill="#f3efe6" stroke="#d6cfc2" stroke-width="1.2"/>
   <text class="detail" x="1134" y="44">存储 / 外部</text>
   <line x1="28" y1="74" x2="1212" y2="74" stroke="#e7e2d8" stroke-width="1"/>
@@ -123,10 +123,11 @@
   <text class="section" x="286" y="622" fill="#44403c">共享基础设施 · SHARED INFRASTRUCTURE</text>
 
   <!-- 左侧：客户端 -->
-  <rect class="client-sub" x="40" y="126" width="180" height="84" rx="10"/>
-  <text class="name" x="52" y="150">CheeseBox</text>
-  <text class="role" x="52" y="171">Go SDK · HTTP 控制</text>
-  <text class="small" x="52" y="192">登录 · 票据 · 社交 · 同步</text>
+  <rect class="client-sub" x="40" y="132" width="180" height="96" rx="10"/>
+  <text class="name" x="52" y="158">CheeseDesk / Box</text>
+  <text class="role" x="52" y="180">Go SDK · engine 核心</text>
+  <text class="small" x="52" y="201">IM Token · 社交 · 同步</text>
+  <text class="small" x="52" y="218">SwiftUI · Wails · TUI</text>
 
   <rect class="client-sub" x="40" y="318" width="180" height="104" rx="10"/>
   <text class="role" x="52" y="344">双向长连接</text>
@@ -146,35 +147,29 @@
 
   <rect class="client-sub" x="40" y="688" width="180" height="46" rx="8"/>
   <text class="mode-tag mono" x="52" y="707">cluster</text>
-  <text class="small" x="52" y="724">7 服务 · Kafka · Redis</text>
+  <text class="small" x="52" y="724">6 服务 · Kafka · Redis</text>
 
   <!-- 控制面连线 -->
-  <path class="rpc" d="M232 168H284"/>
-  <text class="edge-label" x="258" y="159">HTTP</text>
-  <path class="rpc" d="M566 168H598"/>
-  <text class="edge-label" x="582" y="159">RPC</text>
-  <path class="rpc" d="M426 210V232H1054V212"/>
-  <rect x="656" y="222" width="168" height="20" rx="6" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
-  <text class="edge-label" x="740" y="236">Dubbo RPC · 社交 / 同步</text>
+  <path class="rpc" d="M232 180H284"/>
+  <text class="edge-label" x="258" y="171">HTTP</text>
+  <path class="rpc" d="M686 180H792"/>
+  <text class="edge-label" x="739" y="170">Dubbo RPC</text>
+  <text class="small" x="739" y="197" text-anchor="middle">社交 / 同步 / 权限</text>
 
   <!-- 控制面服务卡片 -->
   <g>
-    <rect class="control-service" x="286" y="126" width="280" height="84" rx="10"/>
-    <text class="name" x="302" y="152">api-server</text>
-    <text class="role" x="302" y="174">HTTP 入口 · Controller / Facade</text>
-    <text class="small" x="302" y="195">鉴权 · 限流幂等 · Dubbo 消费方</text>
+    <rect class="control-service" x="286" y="132" width="400" height="96" rx="10"/>
+    <text class="name" x="304" y="157">api-server</text>
+    <text class="role" x="304" y="179">HTTP 入口 · 无状态 IM Token 鉴权</text>
+    <text class="small" x="304" y="199">HS256 本地验签 · Redis 撤销态 · 限流幂等</text>
+    <text class="small" x="304" y="216">S2S 管理面 /api/server/** · Dubbo 消费方</text>
   </g>
   <g>
-    <rect class="control-service" x="600" y="126" width="280" height="84" rx="10"/>
-    <text class="name" x="616" y="152">authcenter</text>
-    <text class="role" x="616" y="174">身份认证与会话安全</text>
-    <text class="small" x="616" y="195">Assertion · JWT · Refresh · WS Ticket</text>
-  </g>
-  <g>
-    <rect class="control-service" x="914" y="126" width="280" height="84" rx="10"/>
-    <text class="name" x="930" y="152">business</text>
-    <text class="role" x="930" y="174">领域模型与实时权限</text>
-    <text class="small" x="930" y="195">用户 · 好友 · 群 · 会话 · Outbox</text>
+    <rect class="control-service" x="794" y="132" width="400" height="96" rx="10"/>
+    <text class="name" x="812" y="157">business</text>
+    <text class="role" x="812" y="179">领域模型与实时权限</text>
+    <text class="small" x="812" y="199">用户 · 好友 · 黑名单 · 群 · 会话设置</text>
+    <text class="small" x="812" y="216">同步游标 · 已读水位 · 控制事件 Outbox</text>
   </g>
 
   <!-- 消息主干连线 -->
@@ -197,8 +192,8 @@
 
   <!-- 定向在线投递回环 -->
   <path class="online" d="M1036 422V456H389V424"/>
-  <rect class="online-bg" x="424" y="444" width="372" height="23" rx="7"/>
-  <text class="online-pill-text" x="610" y="459">ONLINE · Redis 节点队列 (CLAIM_BATCH) → gatewayNode</text>
+  <rect class="online-bg" x="414" y="444" width="392" height="23" rx="7"/>
+  <text class="online-pill-text" x="610" y="459">ONLINE · Netty 多路复用直连推流 (:5149) · 含 KICKOFF</text>
 
   <!-- HISTORY 异步历史落块（衬线避让交叉） -->
   <path d="M857 446V466" stroke="#f7f4ee" stroke-width="10"/>
@@ -219,7 +214,7 @@
     <text class="name" x="321" y="345">postoffice</text>
     <text class="role" x="300" y="370">长连接网关</text>
     <text class="small" x="300" y="390">Epoll/KQueue · 心跳快路径</text>
-    <text class="small" x="300" y="407">KICKOFF 优先 · 分片投递</text>
+    <text class="small" x="300" y="407">直连推流 :5149 · 隔离回执池</text>
   </g>
   <g>
     <rect class="service" x="520" y="318" width="206" height="104" rx="10"/>
@@ -245,7 +240,7 @@
     <text class="step-num" x="1006" y="344">4</text>
     <text class="name" x="1023" y="345">postman</text>
     <text class="role" x="1002" y="370">投递路由与离线推送</text>
-    <text class="small" x="1002" y="390">直读 Redis 路由 · 终态聚合</text>
+    <text class="small" x="1002" y="390">直读 Redis 路由 · Netty 推流</text>
     <text class="small" x="1002" y="407">Outbox 补偿 · 离线兜底</text>
   </g>
 
@@ -278,8 +273,8 @@
     <rect class="resource" x="286" y="632" width="290" height="76" rx="10"/>
     <rect class="logo-tile" x="298" y="650" width="40" height="40" rx="9"/>
     <use href="#logo-redis" x="305" y="657" width="26" height="26"/>
-    <text class="name" x="348" y="656">Redis / RocksDB</text>
-    <text class="detail" x="348" y="676">infra-state · 路由 · 租约 · 节点队列</text>
+    <text class="name" x="348" y="656">Redis</text>
+    <text class="detail" x="348" y="676">infra-state · 路由 · 租约 · 撤销态</text>
     <text class="small" x="348" y="694">EVALSHA 批处理 · 7d 热态 TTL</text>
   </g>
   <g>
@@ -288,7 +283,7 @@
     <use href="#logo-kafka" x="614" y="657" width="26" height="26"/>
     <text class="name" x="657" y="656">Kafka / Chronicle</text>
     <text class="detail" x="657" y="676">infra-queue · QueueAdapter</text>
-    <text class="small" x="657" y="694">独立 Topic 分区 · 批量 ACK · DLT</text>
+    <text class="small" x="657" y="694">5 主 Topic · 批量 ACK · DLT</text>
   </g>
   <g>
     <rect class="resource" x="904" y="632" width="290" height="76" rx="10"/>
@@ -301,5 +296,5 @@
 
   <!-- 架构门禁条 -->
   <rect x="286" y="718" width="908" height="22" rx="6" fill="#ebe5d9"/>
-  <text class="gate-text" x="740" y="733" text-anchor="middle">Port / Adapter 隔离 · ./gradlew check 门禁：History / Queue / BusinessStorage / State / CodeConventions</text>
+  <text class="gate-text" x="740" y="733" text-anchor="middle">Port / Adapter 隔离 · ./gradlew check 6 项门禁：History / Queue / BusinessStorage / State / DepGraph / Ownership</text>
 </svg>

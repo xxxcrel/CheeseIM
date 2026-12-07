@@ -28,8 +28,8 @@
 | 群扩散任务 | `group_fanout_job`、成员 epoch | MongoDB + Kafka | Mongo 任务状态和 Kafka offset 必须联合审计；稳定 job/message ID 允许幂等续跑 |
 | DLT 运维审计 | `dlt_redrive_audit` | MongoDB | 必须恢复；DLT record 本体仍在 Kafka，不以审计集合代替 |
 | 在线连接事实 | route、session 反向索引、login lease、node queue/deadline | Redis + 进程连接 | **全部丢弃重建**；客户端重连，禁止复活旧 route/lease/queue |
-| 短期幂等 | ingress/message/delivery/API/consumer inbox | Redis/RocksDB | 默认不回灌旧快照；恢复前评估 Kafka 回放窗口和重复副作用 |
-| 登录会话/票据 | session、WS ticket、refresh family、assertion replay | Redis/RocksDB，用户封禁版本在 Mongo | Redis 灾难后现有会话失效，要求重新认证；禁止复活旧 ticket/lease |
+| 短期幂等 | ingress/message/delivery/API/consumer inbox | Redis | 默认不回灌旧快照；恢复前评估 Kafka 回放窗口和重复副作用 |
+| Token 撤销态与登录租约 | `auth:rev:{userId}` 撤销态、多端登录 lease、在线路由 | Redis（用户封禁/安全版本权威在 Mongo） | Redis 灾难后需按 Mongo 重建封禁/撤销态并要求客户端重连；禁止复活旧 lease |
 | 业务缓存 | user/friend/conversation cache、push quota/state、API rate limit | Mongo 或可重算状态 | 留空，按请求回源/自然重建 |
 | 事件日志 | 六个主 topic、六个 DLT、consumer offset | Kafka | 同步复制或恢复 broker volume；保留 partition、key、offset 和 timestamp |
 | 配置与发现 | Consul KV/config/service metadata | Git/部署配置/Secret 管理器 + Consul | 导出 Consul KV/配置；服务实例由 Pod 重新注册，Secret 不从普通配置备份恢复 |
@@ -112,13 +112,13 @@ Redis Sentinel/Cluster、AOF 和副本仍应启用，它们解决单节点高可
 6. 启动空 Redis HA 集群，确认不存在旧 route、lease、session、seq 与 node queue。
 7. 恢复 Consul 配置；Secret 从专用 Secret 管理器注入，服务实例由进程重新注册。
 8. 按依赖顺序启动：
-   `business/authcenter` → `postmaster/postbox/postman` → `api-server` → `postoffice`。
+   `business` → `postmaster/postbox/postman` → `api-server` → `postoffice`。
    每步先检查 readiness、错误率、Mongo/Redis 连接和 Kafka lag，再进入下一步。
 9. 先放开内部消费者并限速消化 backlog，再灰度 api-server，最后灰度 postoffice 和客户端重连。
 10. 验证 seq 单调、历史/gap repair、登录失效、群扩散、已读/送达、控制事件和 DLT；逐步恢复流量。
 11. 记录实际 RPO/RTO、丢失/重复范围、人工操作与最终证据，事故后更新本手册。
 
-不要并行无序启动七个模块。恢复早期的空 Redis 会放大 Mongo 回源和登录洪峰，应在边缘限流、
+不要并行无序启动六个模块。恢复早期的空 Redis 会放大 Mongo 回源和登录洪峰，应在边缘限流、
 连接准入和消费者并发受控的前提下逐步扩容。
 
 ## 7. RPO/RTO 目标

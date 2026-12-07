@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/cheeseim/cheesebox/internal/domain"
 	"github.com/cheeseim/cheeseim-go-sdk/engine"
@@ -20,6 +21,8 @@ type AppStore struct {
 	IncomingFriendRequests []domain.FriendRequestSummary
 	OutgoingFriendRequests []domain.FriendRequestSummary
 	Groups                 []domain.GroupSummary
+	Blacklist              []string
+	UserReceiveOpt         int
 	Conversations          map[string]domain.ConversationSummary
 	ConversationOrder      []string
 	MessagesByConv         map[string][]domain.MessageItem
@@ -48,6 +51,8 @@ func (s *AppStore) ResetSession() {
 	s.IncomingFriendRequests = nil
 	s.OutgoingFriendRequests = nil
 	s.Groups = nil
+	s.Blacklist = nil
+	s.UserReceiveOpt = 0
 	s.Conversations = make(map[string]domain.ConversationSummary)
 	s.ConversationOrder = nil
 	s.MessagesByConv = make(map[string][]domain.MessageItem)
@@ -86,6 +91,44 @@ func (s *AppStore) SetFriendRequests(incoming, outgoing []domain.FriendRequestSu
 
 func (s *AppStore) SetGroups(groups []domain.GroupSummary) {
 	s.Groups = append([]domain.GroupSummary(nil), groups...)
+}
+
+func (s *AppStore) SetBlacklist(userIDs []string) {
+	s.Blacklist = append([]string(nil), userIDs...)
+	sort.Strings(s.Blacklist)
+}
+
+func (s *AppStore) SetUserReceiveOpt(opt int) {
+	s.UserReceiveOpt = opt
+}
+
+// TotalUnread 汇总当前所有会话的未读消息总数。
+func (s *AppStore) TotalUnread() int {
+	total := 0
+	for _, conv := range s.Conversations {
+		if conv.UnreadCount > 0 {
+			total += conv.UnreadCount
+		}
+	}
+	return total
+}
+
+// SearchMessages 在指定会话的本地缓存消息中按关键字大小写不敏感匹配。
+func (s *AppStore) SearchMessages(conversationID, keyword string) []domain.MessageItem {
+	q := strings.ToLower(strings.TrimSpace(keyword))
+	if q == "" {
+		return s.MessagesByConv[conversationID]
+	}
+	items := s.MessagesByConv[conversationID]
+	var matched []domain.MessageItem
+	for _, item := range items {
+		if strings.Contains(strings.ToLower(item.Content), q) ||
+			strings.Contains(strings.ToLower(item.SenderLabel), q) ||
+			strings.Contains(strings.ToLower(item.SenderID), q) {
+			matched = append(matched, item)
+		}
+	}
+	return matched
 }
 
 // ApplyRoster 将 engine.RosterSnapshot 投影到 TUI 视图状态。
@@ -238,6 +281,9 @@ func (s *AppStore) sortConversationOrder() {
 	sort.Slice(order, func(i, j int) bool {
 		left := s.Conversations[order[i]]
 		right := s.Conversations[order[j]]
+		if left.Pinned != right.Pinned {
+			return left.Pinned
+		}
 		if left.LastMessageTime == right.LastMessageTime {
 			return left.ConversationID < right.ConversationID
 		}
@@ -259,6 +305,13 @@ func toDomainConversationSummary(rec engine.ConversationRecord) domain.Conversat
 		LastMessagePreview: rec.LastMessagePreview,
 		LastMessageTime:    rec.LastMessageTime,
 		UnreadCount:        rec.UnreadCount,
+		Pinned:             rec.Pinned,
+		NotNotify:          rec.NotNotify,
+		ReceiveOpt:         rec.ReceiveOpt,
+		PeerDeliveredSeq:   rec.PeerDeliveredSeq,
+		PeerReadSeq:        rec.PeerReadSeq,
+		SyncedMaxSeq:       rec.SyncedMaxSeq,
+		ServerMaxSeq:       rec.ServerMaxSeq,
 	}
 }
 

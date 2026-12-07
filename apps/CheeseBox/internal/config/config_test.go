@@ -29,6 +29,8 @@ func TestLoadRuntimeConfig_UsesEnvOverrides(t *testing.T) {
 	t.Setenv("CHEESEBOX_TCP_ADDR", "127.0.0.1:19191")
 	t.Setenv("CHEESEBOX_DEVICE_ID", "device-override")
 	t.Setenv("CHEESEBOX_PLATFORM", "web")
+	t.Setenv("CHEESEIM_TOKEN_SECRET", "token-secret-override-32-bytes-minimum")
+	t.Setenv("CHEESEIM_SERVER_API_SECRET", "s2s-secret-override")
 
 	cfg := LoadRuntimeConfig()
 
@@ -43,5 +45,11 @@ func TestLoadRuntimeConfig_UsesEnvOverrides(t *testing.T) {
 	}
 	if got, want := cfg.Platform, "web"; got != want {
 		t.Fatalf("Platform = %q, want %q", got, want)
+	}
+	if got, want := cfg.TokenSecret, "token-secret-override-32-bytes-minimum"; got != want {
+		t.Fatalf("TokenSecret = %q, want %q", got, want)
+	}
+	if got, want := cfg.ServerAPISecret, "s2s-secret-override"; got != want {
+		t.Fatalf("ServerAPISecret = %q, want %q", got, want)
 	}
 }

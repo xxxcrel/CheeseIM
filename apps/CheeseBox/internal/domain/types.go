@@ -77,9 +77,11 @@ type NavKey string
 
 const (
 	NavKeyChats    NavKey = "chats"
+	NavKeyContacts NavKey = "contacts"
 	NavKeyFriends  NavKey = "friends"
 	NavKeyGroups   NavKey = "groups"
 	NavKeySettings NavKey = "settings"
+	NavKeyLogs     NavKey = "logs"
 )
 
 type ConnectionStatus string
@@ -134,4 +136,11 @@ type ConversationSummary struct {
 	LastMessagePreview string
 	LastMessageTime    int64
 	UnreadCount        int
+	Pinned             bool
+	NotNotify          bool
+	ReceiveOpt         int
+	PeerDeliveredSeq   int64
+	PeerReadSeq        int64
+	SyncedMaxSeq       int64
+	ServerMaxSeq       int64
 }

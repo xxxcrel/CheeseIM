@@ -132,6 +132,7 @@ func (s *JSONEngineStore) UpsertConversations(items []engine.ConversationRecord)
 			ServerMaxSeq:       item.ServerMaxSeq,
 			Pinned:             item.Pinned,
 			NotNotify:          item.NotNotify,
+			ReceiveOpt:         item.ReceiveOpt,
 		}
 		if item.PeerDeliveredSeq > s.ps.deliveredSeqByConv[item.ConversationID] {
 			s.ps.deliveredSeqByConv[item.ConversationID] = item.PeerDeliveredSeq
@@ -674,6 +675,7 @@ func (s *JSONEngineStore) toEngineConversationLocked(conv ConversationRecord) en
 		PeerReadSeq:        s.ps.readSeqByConv[conv.ConversationID],
 		Pinned:             conv.Pinned,
 		NotNotify:          conv.NotNotify,
+		ReceiveOpt:         conv.ReceiveOpt,
 	}
 }
 
