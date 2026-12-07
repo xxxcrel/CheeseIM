@@ -1,0 +1,288 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="light"] {
+  --bg-rail: #f2f2ee;
+  --bg-sidebar: #f7f7f5;
+  --bg-canvas: #ffffff;
+  --bg-surface: #f0f0ec;
+  --bg-surface-hover: #e8e8e2;
+  --bg-elevated: #ffffff;
+  --bg-bubble-in: #f2f2ee;
+  --bg-bubble-out: #2563eb;
+
+  --ink-primary: #141413;
+  --ink-secondary: #6b6b66;
+  --ink-tertiary: #8f8f89;
+  --ink-on-accent: #ffffff;
+
+  --border-hairline: #e5e5e0;
+  --border-strong: #d4d4cc;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eff4ff;
+
+  --status-ok: #15803d;
+  --status-ok-bg: #ecfdf3;
+  --status-warn: #b45309;
+  --status-warn-bg: #fffbeb;
+  --status-danger: #b91c1c;
+  --status-danger-bg: #fef2f2;
+
+  --shadow-modal: 0 12px 32px rgba(20, 20, 19, 0.12), 0 1px 2px rgba(20, 20, 19, 0.06);
+  --shadow-shell: 0 28px 70px -16px rgba(15, 23, 42, 0.24), 0 8px 24px -8px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(255, 255, 255, 0.45);
+  --stage-scrim: rgba(244, 245, 247, 0.22);
+  --stage-solid-bg: #ebecea;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg-rail: #111214;
+  --bg-sidebar: #16181b;
+  --bg-canvas: #1b1d21;
+  --bg-surface: #22252b;
+  --bg-surface-hover: #2a2e36;
+  --bg-elevated: #1f2228;
+  --bg-bubble-in: #24272e;
+  --bg-bubble-out: #3b74e8;
+
+  --ink-primary: #ecece8;
+  --ink-secondary: #8e9099;
+  --ink-tertiary: #656871;
+  --ink-on-accent: #ffffff;
+
+  --border-hairline: #282b31;
+  --border-strong: #373b44;
+
+  --accent: #4f8bff;
+  --accent-hover: #679bff;
+  --accent-soft: rgba(79, 139, 255, 0.14);
+
+  --status-ok: #34d399;
+  --status-ok-bg: rgba(52, 211, 153, 0.12);
+  --status-warn: #fbbf24;
+  --status-warn-bg: rgba(251, 191, 36, 0.12);
+  --status-danger: #f87171;
+  --status-danger-bg: rgba(248, 113, 113, 0.12);
+
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-shell: 0 32px 80px -16px rgba(0, 0, 0, 0.68), 0 12px 28px -8px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --stage-scrim: rgba(11, 13, 18, 0.62);
+  --stage-solid-bg: #0b0c0e;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB",
+    "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-mono-tabular {
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 居中悬浮窗舞台与自然晨雾壁纸 */
+.web-stage {
+  position: relative;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background-color: var(--stage-solid-bg);
+}
+
+.web-stage--mist {
+  background-image:
+    linear-gradient(var(--stage-scrim), var(--stage-scrim)),
+    url("/wallpaper-mist.jpg");
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.web-shell {
+  width: min(94vw, 1240px);
+  height: min(90vh, 840px);
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-shell);
+}
+
+@media (max-width: 960px) {
+  .web-stage {
+    padding: 0;
+  }
+  .web-shell {
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+  }
+}
+
+/* 细微滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-tertiary);
+}
+
+/* 聚焦环统一使用克制的钴蓝 */
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.editorial-input {
+  width: 100%;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+  transition: border-color 120ms ease;
+}
+
+.editorial-input:hover {
+  border-color: var(--border-strong);
+}
+
+.editorial-input:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.editorial-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--accent);
+  color: var(--ink-on-accent);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.editorial-btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.editorial-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.editorial-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.editorial-btn-secondary:hover:not(:disabled) {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+.editorial-btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.editorial-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--status-danger-bg);
+  color: var(--status-danger);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+.editorial-btn-danger:hover:not(:disabled) {
+  opacity: 0.86;
+}
+
+.editorial-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.editorial-icon-btn:hover {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+}

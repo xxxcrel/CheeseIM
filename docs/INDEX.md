@@ -58,6 +58,9 @@
 | `apps/CheeseDesk/AGENTS.md` | CheeseDesk 桌面端开发约束与验证命令 |
 | `apps/CheeseDesk/arch.md` | CheeseDesk（`cheesecore` UDS IPC + 原生 macOS SwiftUI / Wails WebView）轻内存桌面端架构与存储边界 |
 | `apps/CheeseDesk/protocol/ipc_v1.md` | CheeseDesk 本地 Unix Domain Socket NDJSON IPC v1 协议契约 |
+| `apps/CheeseWeb/README.md` | CheeseWeb 浏览器端运行、Vite 代理、环境变量与构建说明 |
+| `apps/CheeseWeb/AGENTS.md` | CheeseWeb Web 客户端开发约束与验证命令 |
+| `apps/CheeseWeb/arch.md` | CheeseWeb（React 19 + TS + WebSocket Binary Protobuf）架构与设计边界 |
 
 ## 五、部署、观测、运维与压测
 

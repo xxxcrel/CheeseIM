@@ -1,0 +1,697 @@
+import { create } from "zustand";
+import { CheeseSyncEngine } from "../engine/syncEngine";
+import {
+  getOrCreateWebDeviceId,
+  loadEndpoints,
+  loadPreferences,
+  loadSession,
+  saveEndpoints,
+  savePreferences,
+  saveSession,
+} from "../engine/storage";
+import { decodeImTokenClaims } from "../protocol/jwt";
+import {
+  type ConnectionStatus,
+  type ConversationRecord,
+  type DiagnosticsSnapshot,
+  type EndpointConfig,
+  type MessageRecord,
+  type NavTab,
+  PlatformType,
+  type Preferences,
+  type RosterSnapshot,
+  type SessionState,
+  type ToastNotice,
+  type TypingState,
+} from "../types/im";
+import { buildDirectConversationId, buildGroupConversationId } from "../utils/format";
+
+const emptyRoster: RosterSnapshot = {
+  friends: [],
+  incomingRequests: [],
+  outgoingRequests: [],
+  groups: [],
+};
+
+let toastSeq = 1;
+const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export function resolveEffectiveTheme(theme: Preferences["theme"]): "light" | "dark" {
+  if (theme === "dark") return "dark";
+  if (theme === "light") return "light";
+  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
+    return "dark";
+  }
+  return "light";
+}
+
+export function applyVisualPreferences(prefs: Preferences): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.setAttribute("data-theme", resolveEffectiveTheme(prefs.theme));
+  root.setAttribute("data-density", prefs.density);
+}
+
+function playSubtleChime(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(740, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(987.77, ctx.currentTime + 0.07);
+    gain.gain.setValueAtTime(0.035, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.16);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.17);
+    window.setTimeout(() => void ctx.close().catch(() => {}), 260);
+  } catch {
+    // 忽略浏览器自动播放策略限制
+  }
+}
+
+interface WebStoreState {
+  session: SessionState | null;
+  endpoints: EndpointConfig;
+  preferences: Preferences;
+  connectionState: ConnectionStatus;
+  reconnectAttempts: number;
+  latencyMs: number | null;
+  navTab: NavTab;
+
+  conversations: ConversationRecord[];
+  activeConversationId: string;
+  activeMessages: MessageRecord[];
+  loadingMessages: boolean;
+  loadingOlder: boolean;
+  hasMoreOlder: boolean;
+  typingByConv: Record<string, TypingState>;
+  draftsByConv: Record<string, string>;
+  replyTarget: { serverMsgId: string; senderName: string; preview: string } | null;
+
+  roster: RosterSnapshot;
+  blacklist: string[];
+  userReceiveOpt: number;
+
+  searchOpen: boolean;
+  inspectorOpen: boolean;
+  createGroupOpen: boolean;
+  toast: ToastNotice | null;
+  forceLogoutNotice: string | null;
+  authBusy: boolean;
+
+  init: () => Promise<void>;
+  updateEndpoints: (patch: Partial<EndpointConfig>) => void;
+  updatePreferences: (patch: Partial<Preferences>) => void;
+
+  loginWithPhone: (phone: string, password: string) => Promise<void>;
+  loginWithToken: (rawToken: string) => Promise<void>;
+  logout: (clearRemote?: boolean) => Promise<void>;
+  reconnect: () => void;
+
+  setNavTab: (tab: NavTab) => void;
+  setSearchOpen: (open: boolean) => void;
+  setInspectorOpen: (open: boolean) => void;
+  setCreateGroupOpen: (open: boolean) => void;
+  setDraft: (conversationId: string, text: string) => void;
+  setReplyTarget: (target: WebStoreState["replyTarget"]) => void;
+  showToast: (kind: ToastNotice["kind"], text: string) => void;
+  clearToast: () => void;
+  clearForceLogoutNotice: () => void;
+
+  selectConversation: (conversationId: string) => Promise<void>;
+  openDirectChat: (targetUserId: string, title?: string) => Promise<void>;
+  openGroupChat: (groupId: string, groupName?: string) => Promise<void>;
+  loadOlderMessages: () => Promise<void>;
+  sendText: (conversationId: string, text: string) => Promise<void>;
+  revokeMessage: (conversationId: string, serverMsgId: string) => Promise<void>;
+  sendTyping: (conversationId: string, starting: boolean) => void;
+  setConversationPinned: (conversationId: string, pinned: boolean) => Promise<void>;
+  setConversationReceiveOpt: (conversationId: string, recvMsgOpt: number) => Promise<void>;
+  deleteConversation: (conversationId: string) => Promise<void>;
+
+  refreshRoster: () => Promise<void>;
+  sendFriendRequest: (friendUserId: string, message: string) => Promise<void>;
+  acceptFriendRequest: (friendUserId: string) => Promise<void>;
+  rejectFriendRequest: (friendUserId: string) => Promise<void>;
+  cancelFriendRequest: (friendUserId: string) => Promise<void>;
+  blockUser: (targetUserId: string) => Promise<void>;
+  unblockUser: (targetUserId: string) => Promise<void>;
+
+  createGroup: (groupName: string, memberUserIds: string[]) => Promise<void>;
+  addGroupMembers: (groupId: string, userIds: string[]) => Promise<void>;
+  removeGroupMembers: (groupId: string, userIds: string[]) => Promise<void>;
+  dismissGroup: (groupId: string) => Promise<void>;
+
+  updateUserReceiveOpt: (receiveOpt: number) => Promise<void>;
+  updateNickname: (nickname: string) => Promise<void>;
+  kickoffDevice: (deviceId: string) => Promise<void>;
+  kickoffAllDevices: () => Promise<void>;
+
+  getDiagnostics: () => DiagnosticsSnapshot;
+  getAllCachedMessages: () => Record<string, MessageRecord[]>;
+}
+
+let engineInstance: CheeseSyncEngine | null = null;
+
+function ensureEngine(get: () => WebStoreState, set: (partial: Partial<WebStoreState>) => void): CheeseSyncEngine {
+  if (engineInstance) return engineInstance;
+  engineInstance = new CheeseSyncEngine(get().endpoints, {
+    onConversationsChanged: (conversations) => {
+      set({ conversations });
+    },
+    onMessagesChanged: (conversationId, messages) => {
+      if (get().activeConversationId === conversationId) {
+        const minSeq = messages.reduce(
+          (min, m) => (m.seq > 0 ? Math.min(min, m.seq) : min),
+          Number.MAX_SAFE_INTEGER,
+        );
+        set({
+          activeMessages: messages,
+          hasMoreOlder: minSeq !== Number.MAX_SAFE_INTEGER && minSeq > 1,
+        });
+      }
+    },
+    onRosterChanged: (roster) => set({ roster }),
+    onBlacklistChanged: (blacklist) => set({ blacklist }),
+    onUserReceiveOptChanged: (userReceiveOpt) => set({ userReceiveOpt }),
+    onConnectionChanged: (connectionState, reconnectAttempts) => {
+      set({ connectionState, reconnectAttempts });
+    },
+    onLatencyChanged: (latencyMs) => set({ latencyMs }),
+    onTypingChanged: (conversationId, typing) => {
+      const prevTimer = typingTimers.get(conversationId);
+      if (prevTimer) {
+        clearTimeout(prevTimer);
+        typingTimers.delete(conversationId);
+      }
+      const nextMap = { ...get().typingByConv };
+      if (!typing) {
+        delete nextMap[conversationId];
+      } else {
+        nextMap[conversationId] = typing;
+        const ttl = Math.max(1000, typing.expiresAt - Date.now());
+        const timer = setTimeout(() => {
+          typingTimers.delete(conversationId);
+          const current = { ...get().typingByConv };
+          delete current[conversationId];
+          set({ typingByConv: current });
+        }, ttl);
+        typingTimers.set(conversationId, timer);
+      }
+      set({ typingByConv: nextMap });
+    },
+    onIncomingMessage: (conversationId, message) => {
+      const st = get();
+      if (
+        st.preferences.soundEnabled &&
+        st.session &&
+        message.senderId !== st.session.userId &&
+        st.activeConversationId !== conversationId
+      ) {
+        playSubtleChime();
+      }
+    },
+    onForceLogout: (reason) => {
+      saveSession(null);
+      set({
+        session: null,
+        connectionState: "disconnected",
+        activeConversationId: "",
+        activeMessages: [],
+        conversations: [],
+        forceLogoutNotice: reason,
+      });
+    },
+    onError: (msg) => {
+      get().showToast("error", msg);
+    },
+  });
+  return engineInstance;
+}
+
+export const useWebStore = create<WebStoreState>((set, get) => ({
+  session: loadSession(),
+  endpoints: loadEndpoints(),
+  preferences: loadPreferences(),
+  connectionState: "disconnected",
+  reconnectAttempts: 0,
+  latencyMs: null,
+  navTab: "chats",
+
+  conversations: [],
+  activeConversationId: "",
+  activeMessages: [],
+  loadingMessages: false,
+  loadingOlder: false,
+  hasMoreOlder: false,
+  typingByConv: {},
+  draftsByConv: {},
+  replyTarget: null,
+
+  roster: emptyRoster,
+  blacklist: [],
+  userReceiveOpt: 0,
+
+  searchOpen: false,
+  inspectorOpen: false,
+  createGroupOpen: false,
+  toast: null,
+  forceLogoutNotice: null,
+  authBusy: false,
+
+  init: async () => {
+    applyVisualPreferences(get().preferences);
+    const existingSession = get().session;
+    if (existingSession) {
+      const engine = ensureEngine(get, set);
+      await engine.start(existingSession);
+    }
+  },
+
+  updateEndpoints: (patch) => {
+    const next = { ...get().endpoints, ...patch };
+    saveEndpoints(next);
+    set({ endpoints: next });
+    if (engineInstance) {
+      engineInstance.updateEndpoints(next);
+    }
+  },
+
+  updatePreferences: (patch) => {
+    const next = { ...get().preferences, ...patch };
+    savePreferences(next);
+    applyVisualPreferences(next);
+    set({ preferences: next });
+  },
+
+  loginWithPhone: async (phone, password) => {
+    set({ authBusy: true, forceLogoutNotice: null });
+    try {
+      const engine = ensureEngine(get, set);
+      engine.updateEndpoints(get().endpoints);
+      const deviceId = getOrCreateWebDeviceId();
+      const result = await engine.http.loginWithPhone(
+        get().endpoints.serverApiSecret,
+        phone,
+        password,
+        deviceId,
+        PlatformType.WEB,
+      );
+      let sessionId: string | undefined;
+      try {
+        sessionId = decodeImTokenClaims(result.token).jti;
+      } catch {
+        // 忽略可选 jti
+      }
+      const session: SessionState = {
+        token: result.token,
+        userId: result.userId,
+        deviceId,
+        platformId: PlatformType.WEB,
+        nickname: result.nickname,
+        sessionId,
+        expireAt: result.expireAt,
+        loginMode: "phone",
+      };
+      saveSession(session);
+      set({ session, navTab: "chats" });
+      await engine.start(session);
+    } finally {
+      set({ authBusy: false });
+    }
+  },
+
+  loginWithToken: async (rawToken) => {
+    set({ authBusy: true, forceLogoutNotice: null });
+    try {
+      const token = rawToken.trim().replace(/^Bearer\s+/i, "");
+      const claims = decodeImTokenClaims(token);
+      const session: SessionState = {
+        token,
+        userId: claims.sub,
+        deviceId: claims.did,
+        platformId: claims.pid,
+        nickname: claims.sub,
+        sessionId: claims.jti,
+        expireAt: claims.exp ? claims.exp * 1000 : undefined,
+        loginMode: "token",
+      };
+      const engine = ensureEngine(get, set);
+      engine.updateEndpoints(get().endpoints);
+      saveSession(session);
+      set({ session, navTab: "chats" });
+      await engine.start(session);
+    } finally {
+      set({ authBusy: false });
+    }
+  },
+
+  logout: async (clearRemote = true) => {
+    const session = get().session;
+    const engine = ensureEngine(get, set);
+    if (clearRemote && session) {
+      await engine.http.logout(session.token).catch(() => {});
+    }
+    await engine.stop(true);
+    saveSession(null);
+    set({
+      session: null,
+      connectionState: "disconnected",
+      reconnectAttempts: 0,
+      latencyMs: null,
+      conversations: [],
+      activeConversationId: "",
+      activeMessages: [],
+      roster: emptyRoster,
+      blacklist: [],
+      typingByConv: {},
+      draftsByConv: {},
+      replyTarget: null,
+      inspectorOpen: false,
+      searchOpen: false,
+    });
+  },
+
+  reconnect: () => {
+    const engine = ensureEngine(get, set);
+    engine.reconnect();
+  },
+
+  setNavTab: (navTab) => set({ navTab }),
+  setSearchOpen: (searchOpen) => set({ searchOpen }),
+  setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
+  setCreateGroupOpen: (createGroupOpen) => set({ createGroupOpen }),
+  setReplyTarget: (replyTarget) => set({ replyTarget }),
+  clearForceLogoutNotice: () => set({ forceLogoutNotice: null }),
+
+  setDraft: (conversationId, text) => {
+    const draftsByConv = { ...get().draftsByConv };
+    if (text) draftsByConv[conversationId] = text;
+    else delete draftsByConv[conversationId];
+    set({ draftsByConv });
+  },
+
+  showToast: (kind, text) => {
+    const id = toastSeq++;
+    set({ toast: { id, kind, text } });
+    setTimeout(() => {
+      if (get().toast?.id === id) {
+        set({ toast: null });
+      }
+    }, 3600);
+  },
+
+  clearToast: () => set({ toast: null }),
+
+  selectConversation: async (conversationId) => {
+    const engine = ensureEngine(get, set);
+    engine.setActiveConversation(conversationId);
+    const cached = engine.getMessages(conversationId);
+    const minSeq = cached.reduce(
+      (min, m) => (m.seq > 0 ? Math.min(min, m.seq) : min),
+      Number.MAX_SAFE_INTEGER,
+    );
+    set({
+      navTab: "chats",
+      activeConversationId: conversationId,
+      activeMessages: cached,
+      loadingMessages: cached.length === 0,
+      hasMoreOlder: minSeq !== Number.MAX_SAFE_INTEGER && minSeq > 1,
+      replyTarget: null,
+    });
+
+    try {
+      const latest = await engine.pullLatestMessages(conversationId);
+      if (get().activeConversationId === conversationId) {
+        const nextMinSeq = latest.reduce(
+          (min, m) => (m.seq > 0 ? Math.min(min, m.seq) : min),
+          Number.MAX_SAFE_INTEGER,
+        );
+        set({
+          activeMessages: latest,
+          hasMoreOlder: nextMinSeq !== Number.MAX_SAFE_INTEGER && nextMinSeq > 1,
+        });
+      }
+      await engine.markConversationRead(conversationId);
+    } catch (err) {
+      get().showToast("error", err instanceof Error ? err.message : "拉取消息失败");
+    } finally {
+      if (get().activeConversationId === conversationId) {
+        set({ loadingMessages: false });
+      }
+    }
+  },
+
+  openDirectChat: async (targetUserId, title) => {
+    const selfId = get().session?.userId;
+    if (!selfId || !targetUserId.trim()) return;
+    const convId = buildDirectConversationId(selfId, targetUserId.trim());
+    const engine = ensureEngine(get, set);
+    engine.ensureConversationRecord(convId, title || targetUserId.trim());
+    await get().selectConversation(convId);
+  },
+
+  openGroupChat: async (groupId, groupName) => {
+    if (!groupId.trim()) return;
+    const convId = buildGroupConversationId(groupId.trim());
+    const engine = ensureEngine(get, set);
+    engine.ensureConversationRecord(convId, groupName || groupId.trim());
+    await get().selectConversation(convId);
+  },
+
+  loadOlderMessages: async () => {
+    const convId = get().activeConversationId;
+    if (!convId || get().loadingOlder) return;
+    set({ loadingOlder: true });
+    try {
+      const engine = ensureEngine(get, set);
+      const res = await engine.loadOlderMessages(convId);
+      if (get().activeConversationId === convId) {
+        set({ hasMoreOlder: res.hasMore });
+      }
+    } catch (err) {
+      get().showToast("error", err instanceof Error ? err.message : "加载历史消息失败");
+    } finally {
+      set({ loadingOlder: false });
+    }
+  },
+
+  sendText: async (conversationId, text) => {
+    const engine = ensureEngine(get, set);
+    const reply = get().replyTarget;
+    set({ replyTarget: null });
+    get().setDraft(conversationId, "");
+    try {
+      await engine.sendTextMessage(
+        conversationId,
+        text,
+        reply ? { serverMsgId: reply.serverMsgId, preview: reply.preview } : undefined,
+      );
+    } catch (err) {
+      get().showToast("error", err instanceof Error ? err.message : "发送失败");
+    }
+  },
+
+  revokeMessage: async (conversationId, serverMsgId) => {
+    const engine = ensureEngine(get, set);
+    try {
+      await engine.revokeMessage(conversationId, serverMsgId);
+      get().showToast("info", "已撤回消息");
+    } catch (err) {
+      get().showToast("error", err instanceof Error ? err.message : "撤回失败");
+    }
+  },
+
+  sendTyping: (conversationId, starting) => {
+    const engine = ensureEngine(get, set);
+    engine.sendTyping(conversationId, starting);
+  },
+
+  setConversationPinned: async (conversationId, pinned) => {
+    const engine = ensureEngine(get, set);
+    try {
+      await engine.setConversationPinned(conversationId, pinned);
+      get().showToast("info", pinned ? "已置顶会话" : "已取消置顶");
+    } catch (err) {
+      get().showToast("error", err instanceof Error ? err.message : "更新置顶失败");
+    }
+  },
+
+  setConversationReceiveOpt: async (conversationId, recvMsgOpt) => {
+    const engine = ensureEngine(get, set);
+    try {
+      await engine.setConversationReceiveOpt(conversationId, recvMsgOpt);
+      get().showToast("info", "已更新会话接收设置");
+    } catch (err) {
+      get().showToast("error", err instanceof Error ? err.message : "更新接收设置失败");
+    }
+  },
+
+  deleteConversation: async (conversationId) => {
+    const engine = ensureEngine(get, set);
+    try {
+      await engine.deleteConversation(conversationId);
+      if (get().activeConversationId === conversationId) {
+        engine.setActiveConversation("");
+        set({ activeConversationId: "", activeMessages: [], inspectorOpen: false });
+      }
+      get().showToast("info", "已删除会话");
+    } catch (err) {
+      get().showToast("error", err instanceof Error ? err.message : "删除会话失败");
+    }
+  },
+
+  refreshRoster: async () => {
+    const engine = ensureEngine(get, set);
+    await Promise.allSettled([engine.refreshRoster(), engine.refreshBlacklist()]);
+  },
+
+  sendFriendRequest: async (friendUserId, message) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.sendFriendRequest(session.token, friendUserId, message);
+    await engine.refreshRoster();
+    get().showToast("info", "好友申请已发送");
+  },
+
+  acceptFriendRequest: async (friendUserId) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.acceptFriendRequest(session.token, friendUserId);
+    await engine.refreshRoster();
+    get().showToast("info", `已接受 ${friendUserId} 的好友申请`);
+  },
+
+  rejectFriendRequest: async (friendUserId) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.rejectFriendRequest(session.token, friendUserId);
+    await engine.refreshRoster();
+    get().showToast("info", "已拒绝好友申请");
+  },
+
+  cancelFriendRequest: async (friendUserId) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.cancelFriendRequest(session.token, friendUserId);
+    await engine.refreshRoster();
+    get().showToast("info", "已撤回好友申请");
+  },
+
+  blockUser: async (targetUserId) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.blockUser(session.token, targetUserId);
+    await engine.refreshBlacklist();
+    get().showToast("info", `已拉黑 ${targetUserId}`);
+  },
+
+  unblockUser: async (targetUserId) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.unblockUser(session.token, targetUserId);
+    await engine.refreshBlacklist();
+    get().showToast("info", `已移出黑名单：${targetUserId}`);
+  },
+
+  createGroup: async (groupName, memberUserIds) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    const created = await engine.http.createGroupS2S(
+      get().endpoints.serverApiSecret,
+      session.userId,
+      groupName,
+      memberUserIds,
+    );
+    await engine.bootstrapHttp();
+    set({ createGroupOpen: false });
+    await get().openGroupChat(created.groupId, created.groupName);
+    get().showToast("info", `已创建群聊「${created.groupName}」`);
+  },
+
+  addGroupMembers: async (groupId, userIds) => {
+    const engine = ensureEngine(get, set);
+    await engine.http.addGroupMembersS2S(get().endpoints.serverApiSecret, groupId, userIds);
+    await engine.refreshRoster();
+    get().showToast("info", `已邀请 ${userIds.length} 位成员`);
+  },
+
+  removeGroupMembers: async (groupId, userIds) => {
+    const engine = ensureEngine(get, set);
+    await engine.http.removeGroupMembersS2S(get().endpoints.serverApiSecret, groupId, userIds);
+    await engine.refreshRoster();
+    get().showToast("info", `已移除 ${userIds.length} 位成员`);
+  },
+
+  dismissGroup: async (groupId) => {
+    const engine = ensureEngine(get, set);
+    await engine.http.dismissGroupS2S(get().endpoints.serverApiSecret, groupId);
+    await engine.bootstrapHttp();
+    const convId = buildGroupConversationId(groupId);
+    if (get().activeConversationId === convId) {
+      set({ activeConversationId: "", activeMessages: [], inspectorOpen: false });
+    }
+    get().showToast("info", "群聊已解散");
+  },
+
+  updateUserReceiveOpt: async (receiveOpt) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.updateUserSettings(session.token, receiveOpt);
+    set({ userReceiveOpt: receiveOpt });
+    get().showToast("info", "已更新全局消息接收设置");
+  },
+
+  updateNickname: async (nickname) => {
+    const session = get().session;
+    if (!session || !nickname.trim()) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.syncServerUser(get().endpoints.serverApiSecret, session.userId, nickname.trim());
+    const nextSession = { ...session, nickname: nickname.trim() };
+    saveSession(nextSession);
+    set({ session: nextSession });
+    get().showToast("info", "昵称已更新");
+  },
+
+  kickoffDevice: async (deviceId) => {
+    const session = get().session;
+    if (!session || !deviceId.trim()) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.kickoffDevice(session.token, deviceId.trim());
+    get().showToast("info", `已踢下线设备 ${deviceId.trim()}`);
+  },
+
+  kickoffAllDevices: async () => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.kickoffAll(session.token, session.userId);
+    await get().logout(false);
+    set({ forceLogoutNotice: "已触发全端下线，请重新登录" });
+  },
+
+  getDiagnostics: () => {
+    const engine = ensureEngine(get, set);
+    return engine.getDiagnostics();
+  },
+
+  getAllCachedMessages: () => {
+    const engine = ensureEngine(get, set);
+    return engine.getAllCachedMessages();
+  },
+}));
