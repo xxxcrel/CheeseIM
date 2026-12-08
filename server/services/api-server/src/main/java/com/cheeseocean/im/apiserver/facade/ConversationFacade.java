@@ -356,7 +356,9 @@ public class ConversationFacade {
         response.setOwnerUserId(conversation.getOwnerUserId());
         response.setConversationId(conversation.getConversationId());
         response.setConversationType(conversation.getChatType());
-        response.setTargetId(conversation.getTargetId());
+        response.setTargetId(kind == ConversationKind.DIRECT
+                ? resolveDirectTargetUserId(conversation)
+                : conversation.getTargetId());
         response.setReceiveOpt(conversation.getReceiveOpt());
         response.setUnreadCount(conversation.getUnreadCount());
         response.setPinned(conversation.isPinned());
@@ -394,11 +396,36 @@ public class ConversationFacade {
             case GROUP, CHANNEL -> defaultValue(conversation.getTargetId(), conversation.getConversationId());
             case NOTIFICATION -> "System notifications";
             case DIRECT -> {
-                String userId = defaultValue(conversation.getTargetId(), conversation.getConversationId());
+                String userId = resolveDirectTargetUserId(conversation);
                 String nickname = nicknamesByUserId.get(userId);
                 yield (nickname != null && !nickname.isBlank()) ? nickname : userId;
             }
         };
+    }
+
+    private String resolveDirectTargetUserId(UserConversation conversation) {
+        if (conversation == null) {
+            return "";
+        }
+        String targetId = conversation.getTargetId();
+        if (targetId != null && !targetId.isBlank() && !targetId.startsWith("s:")) {
+            return targetId;
+        }
+        String convId = conversation.getConversationId();
+        if (convId != null && convId.startsWith("s:")) {
+            String[] parts = convId.split(":");
+            if (parts.length == 3) {
+                String owner = conversation.getOwnerUserId();
+                if (owner != null && owner.equals(parts[1])) {
+                    return parts[2];
+                }
+                if (owner != null && owner.equals(parts[2])) {
+                    return parts[1];
+                }
+                return parts[2];
+            }
+        }
+        return defaultValue(targetId, convId);
     }
 
     private String resolveSubtitle(ConversationKind kind) {
@@ -419,7 +446,7 @@ public class ConversationFacade {
             if (conversation == null || resolveKind(conversation) != ConversationKind.DIRECT) {
                 continue;
             }
-            String userId = defaultValue(conversation.getTargetId(), conversation.getConversationId());
+            String userId = resolveDirectTargetUserId(conversation);
             if (!userId.isBlank()) {
                 targetUserIds.add(userId);
             }
