@@ -1,8 +1,16 @@
 package ui
 
-import "github.com/cheeseim/cheeseim-go-sdk/engine"
+import (
+	"github.com/cheeseim/cheeseim-go-sdk/engine"
+
+	"github.com/cheeseim/cheesebox/internal/config"
+)
 
 type LoginSubmittedMsg struct{}
+
+type LoginConfigUpdatedMsg struct {
+	Config config.RuntimeConfig
+}
 
 type ReconnectMsg struct{}
 

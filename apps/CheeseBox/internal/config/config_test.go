@@ -7,20 +7,24 @@ func TestLoadRuntimeConfig_UsesDefaultValuesWhenEnvUnset(t *testing.T) {
 	t.Setenv("CHEESEBOX_TCP_ADDR", "")
 	t.Setenv("CHEESEBOX_DEVICE_ID", "")
 	t.Setenv("CHEESEBOX_PLATFORM", "")
+	t.Setenv("CHEESEIM_SERVER_API_SECRET", "")
 
 	cfg := LoadRuntimeConfig()
 
-	if got, want := cfg.APIBaseURL, "http://127.0.0.1:18079"; got != want {
+	if got, want := cfg.APIBaseURL, DefaultAPIBaseURL; got != want {
 		t.Fatalf("APIBaseURL = %q, want %q", got, want)
 	}
-	if got, want := cfg.TCPAddr, "127.0.0.1:5148"; got != want {
+	if got, want := cfg.TCPAddr, DefaultTCPAddr; got != want {
 		t.Fatalf("TCPAddr = %q, want %q", got, want)
 	}
-	if got, want := cfg.DeviceID, "cheesebox-dev"; got != want {
+	if got, want := cfg.DeviceID, DefaultDeviceID; got != want {
 		t.Fatalf("DeviceID = %q, want %q", got, want)
 	}
-	if got, want := cfg.Platform, "cli"; got != want {
+	if got, want := cfg.Platform, DefaultPlatform; got != want {
 		t.Fatalf("Platform = %q, want %q", got, want)
+	}
+	if got, want := cfg.ServerAPISecret, DefaultServerAPISecret; got != want {
+		t.Fatalf("ServerAPISecret = %q, want %q", got, want)
 	}
 }
 

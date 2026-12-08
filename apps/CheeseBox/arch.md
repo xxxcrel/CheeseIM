@@ -26,18 +26,20 @@ CheeseBox TUI (internal/ui + AppStore 纯展示投影)
 | `internal/devauth` | 本地 HS256 IM Token 生成与 S2S 联调客户端（Quick Dev 登录与群组管理）。 |
 | `internal/domain` | TUI 展示层领域值对象（会话摘要、消息项、好友/群/请求摘要、连接状态、导航键）。 |
 | `internal/store` | `JSONEngineStore`（实现 `engine.Store` & `CoverageStore` 的用户隔离原子 JSON v2 存储）与 `AppStore`（纯 UI 投影）。 |
-| `internal/ui` | Bubble Tea 视图与控制器：`RootModel`、`LoginModel`、`AppModel`、`Theme`（`slate`/`paper`/`mono`）、`helpView`、`DebugLogModel`。 |
+| `internal/ui` | Bubble Tea 视图与控制器：`RootModel`、`LoginModel`、`AppModel`、`Theme`（True-Color `slate`/`paper`/`mono`）、`palette`（`Ctrl+K`）、`slash_menu`、右侧 `inspector` 与联系人详情、`helpView`、`DebugLogModel`。 |
 
 ## 视图与交互结构
 
-- **登录页（`LoginModel`）**：居中卡片，支持 `IM Token` 直连与 `Quick Dev (S2S)` 两种模式切换（`F2` / `Ctrl+E`），内联展示服务端点与错误提示。
+- **视觉体系**：采用 True-Color 语义配色（`slate` 对齐 `@cheeseim/ui` Obsidian Optics、`paper` 对齐 Warm Alabaster、`mono` 高对比单色）；主工作区使用无重框细线分栏（`─`/`│`）配合底部圆角悬浮 Composer 输入框。
+- **登录页（`LoginModel`）**：居中卡片，默认 `Quick Dev` 模式，支持 `Quick Dev` / `IM Token` 切换（`F2` / `Ctrl+E`）与内嵌「连接设置」面板（`F3` / `Ctrl+O` 编辑 API、TCP、Device ID 与 S2S Secret）。
+- **全局命令面板（`Ctrl+K`）**：居中模态浮层，实时模糊检索会话、好友、群组、本地消息与快捷工作区操作，支持 `↑↓` 与 `Enter` 一键跳转/执行。
 - **主工作区（`AppModel`）**：
-  - 顶部单行状态栏：品牌名、连接态胶囊、当前 `userId@deviceId`、未读总数、四个顶层标签（`[1] Chats`、`[2] Contacts`、`[3] Settings`、`[4] Logs`）与当前主题标记。
-  - `[1] Chats`：左右双栏分屏；左侧按置顶优先展示会话列表（`▪` 置顶、`⊘` 免打扰、右对齐未读数、预览），右侧展示会话头（类型徽标 `DM`/`GROUP`、高水位 `R/D`、输入中提示、搜索过滤）、可滚动消息视口（时间/发送者对齐、送达/已读勾号 `⋯`/`✓`/`✓✓`、撤回斜体占位）与带斜杠命令补全提示的输入框。
-  - `[2] Contacts`：聚合好友、待处理入站/出站好友申请、群组与黑名单。
-  - `[3] Settings`：展示连接与运行时信息、全局接收策略（`0/1/2`）、设备踢线与退出登录入口、主题/语言设置。
-  - `[4] Logs`：全屏事件日志视口（环形缓冲区持续记录发送、接收、历史拉取、连接态与错误，同时支持 `Ctrl+D` 侧边抽屉）。
-  - 底部单行快捷键提示栏，右侧内联呈现操作反馈 Toast。
+  - 顶部单行状态栏：品牌名、连接态胶囊、当前 `userId@deviceId`、未读总数、四个顶层标签（`[1] 会话`、`[2] 联系人`、`[3] 设置`、`[4] 日志`）、`Ctrl+K` 提示与当前主题标记。
+  - `[1] 会话`：细线分栏；左侧带 `全部 / 未读 / 群聊` 筛选条（`f` 轮换）与置顶优先列表（`▪` 置顶、`⊘` 免打扰、时间/未读角标、预览）；右侧为消息时间轴（日期分割线、3 分钟同发送者合并、送达/已读勾号 `⋯`/`✓`/`✓✓`、撤回斜体占位）、输入中提示条、交互式 `/` 斜杠命令补全浮层（`↑↓` 选择、`Tab` 补全）与圆角 Composer 输入框；支持 `Ctrl+O` / `i` 开关右侧会话详情抽屉。
+  - `[2] 联系人`：左侧聚合好友、入站/出站好友申请、群组与黑名单，右侧呈现选中条目名片与快捷操作（`Enter` 开聊/同意、`x` 拒绝/撤回/解封、`b` 拉黑）。
+  - `[3] 设置`：支持 `↑↓` + `Enter` 交互式配置全局接收策略（`0/1/2`）、主题、语言、紧凑密度、重连与退出登录（同时兼容 `n/b/d/L` 快捷键）。
+  - `[4] 日志`：全屏事件日志视口（环形缓冲区持续记录发送、接收、历史拉取、连接态与错误，同时支持 `Ctrl+D` 右侧抽屉）。
+  - 底部单行上下文快捷键提示栏，右侧内联呈现操作反馈 Toast。
 
 ## 生命周期
 

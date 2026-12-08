@@ -12,13 +12,15 @@ import (
 
 func main() {
 	cfg := config.LoadRuntimeConfig()
-	imClient := sdkclient.New(sdkclient.Config{
-		APIBaseURL: cfg.APIBaseURL,
-		TCPAddr:    cfg.TCPAddr,
-		DeviceID:   cfg.DeviceID,
-		Platform:   cfg.Platform,
-	})
-	program := tea.NewProgram(ui.NewRootModel(cfg, imClient), tea.WithAltScreen())
+	factory := func(c config.RuntimeConfig) ui.IMClient {
+		return sdkclient.New(sdkclient.Config{
+			APIBaseURL: c.APIBaseURL,
+			TCPAddr:    c.TCPAddr,
+			DeviceID:   c.DeviceID,
+			Platform:   c.Platform,
+		})
+	}
+	program := tea.NewProgram(ui.NewRootModelWithClientFactory(cfg, factory), tea.WithAltScreen())
 	if _, err := program.Run(); err != nil {
 		log.Fatal(err)
 	}

@@ -5,8 +5,8 @@ CheeseBox is the Bubble Tea terminal client for CheeseIM, built on top of `sdks/
 ## Capabilities
 
 - **Authentication**:
-  - **IM Token mode**: paste a stateless HS256 IM Token issued by your business backend, or enter a `userId` with `CHEESEIM_TOKEN_SECRET` set to mint a local dev token.
-  - **Quick Dev (S2S) mode** (`F2` / `Ctrl+E` on login): sync a dev user and request an IM Token via `POST /api/server/tokens` when `CHEESEIM_SERVER_API_SECRET` is configured.
+  - **Quick Dev mode** (default): sync a dev user and request an IM Token via `POST /api/server/tokens` (defaults to the `all-in-one` dev secret; overridable via `CHEESEIM_SERVER_API_SECRET` or `F3` / `Ctrl+O` Connection Settings).
+  - **IM Token mode** (`F2` / `Ctrl+E` on login): paste a stateless HS256 IM Token issued by your business backend, or enter a `userId` with `CHEESEIM_TOKEN_SECRET` set to mint a local dev token.
 - **Realtime Messaging & Sync** (via `sdks/go/engine`):
   - TCP Binary Protobuf messaging with `sending (⋯) → broker_accepted (✓) → delivered (✓✓) → read (✓✓ colored)` high-watermark status.
   - Coverage-tracked seq history sync, reconnect gap repair, and cursor-based offline read/delivery/revoke control-event recovery.
@@ -20,10 +20,14 @@ CheeseBox is the Bubble Tea terminal client for CheeseIM, built on top of `sdks/
 
 ## Layout & Themes
 
-- **Top bar**: `CheeseBox` wordmark, live connection pill (`● ONLINE` / `◌ SYNCING` / `○ OFFLINE`), `userId@deviceId`, total unread count, tab strip (`[1] Chats`, `[2] Contacts`, `[3] Settings`, `[4] Logs`), and active theme tag.
-- **Themes** (`Ctrl+T`): `slate` (default dark), `paper` (light), `mono` (high-contrast monochrome for SSH/low-color terminals).
+- **Minimalist Hairline Workspace**: borderless hairline split (`─` / `│`) with a bottom rounded Composer Box (`❯`), live `MSG`/`CMD` mode badge, and floating typing indicator.
+- **Command Palette (`Ctrl+K`)**: instant search & jump across conversations, friends, groups, cached messages, and workspace actions.
+- **Interactive Slash Menu (`/`)**: floating command completion popup directly above the composer (`↑`/`↓` select, `Tab` complete, `Enter` run).
+- **Conversation Filters & Inspector**: inline `All / Unread / Groups` filter (`f`), collapsible right conversation inspector (`Ctrl+O` / `i`), calendar date dividers, and 3-minute same-sender message grouping.
+- **Contacts & Settings**: two-column Contacts detail panel (`Enter` chat/accept, `x` reject/cancel/unblock, `b` block) and cursor-navigable Settings (`↑`/`↓` + `Enter`).
+- **Themes** (`Ctrl+T`): `slate` (Obsidian Optics dark, True-Color), `paper` (Warm Alabaster light), `mono` (high-contrast monochrome for SSH/low-color terminals).
 - **Locale** (`Ctrl+L`): `zh-CN` / `en-US`.
-- **Help** (`?`): two-column keybinding and slash-command cheatsheet.
+- **Help** (`?`): centered two-column keybinding and slash-command cheatsheet.
 
 ## Configuration
 
@@ -34,7 +38,7 @@ CheeseBox is the Bubble Tea terminal client for CheeseIM, built on top of `sdks/
 | `CHEESEBOX_DEVICE_ID` | `cheesebox-dev` | Device identifier (`did`) |
 | `CHEESEBOX_PLATFORM` | `cli` | Platform identifier (`pid=8`) |
 | `CHEESEIM_TOKEN_SECRET` | _(unset)_ | Optional local HS256 dev token signing secret (>=32 bytes) |
-| `CHEESEIM_SERVER_API_SECRET` | _(unset)_ | Optional S2S secret for Quick Dev login and `/group` commands |
+| `CHEESEIM_SERVER_API_SECRET` | `cheeseim-dev-server-secret-change-in-production-32bytes` | S2S secret for Quick Dev login and `/group` commands (editable in `F3` / `Ctrl+O` Connection Settings) |
 
 ## Run & Test
 

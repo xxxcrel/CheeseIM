@@ -106,6 +106,7 @@ type IMClient = engine.SDKClient
 // 本控制器仅负责将 Bubble Tea 交互委托给 Engine，并将 Engine 事件单向投影到 AppStore。
 type RootModel struct {
 	cfg                config.RuntimeConfig
+	clientFactory      func(config.RuntimeConfig) IMClient
 	login              LoginModel
 	app                AppModel
 	engine             *engine.Engine
@@ -130,6 +131,13 @@ func NewRootModel(cfg config.RuntimeConfig, client IMClient) RootModel {
 		},
 	})
 	return NewRootModelWithEngine(cfg, eng)
+}
+
+// NewRootModelWithClientFactory 支持在登录页修改连接地址后按最新配置重建 SDK 客户端与 Engine。
+func NewRootModelWithClientFactory(cfg config.RuntimeConfig, factory func(config.RuntimeConfig) IMClient) RootModel {
+	root := NewRootModel(cfg, factory(cfg))
+	root.clientFactory = factory
+	return root
 }
 
 func NewRootModelWithEngine(cfg config.RuntimeConfig, eng *engine.Engine) RootModel {
@@ -186,11 +194,27 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case tea.KeyCtrlD:
 			m.debugLog.Toggle()
+			if m.width > 0 && m.height > 0 {
+				m.app.SetSize(m.width, m.height)
+			}
 			return m, nil
 		}
 	}
 
 	switch msg := msg.(type) {
+	case LoginConfigUpdatedMsg:
+		m.cfg = msg.Config
+		m.login.SetConfig(m.cfg)
+		m.app.SetConfig(m.cfg)
+		if m.clientFactory != nil && !m.isAuthenticated() {
+			m.engine = engine.New(m.clientFactory(m.cfg), engine.Config{
+				DeviceID: m.cfg.DeviceID,
+				StoreFactory: func(userID string) (engine.Store, error) {
+					return newUserStore(userID)
+				},
+			})
+		}
+		return m, nil
 	case LoginSubmittedMsg:
 		m.appStore.SetConnectionStatus(domain.ConnectionStatusConnecting)
 		m.login.SetError("")

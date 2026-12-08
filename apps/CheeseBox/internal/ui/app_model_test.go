@@ -285,3 +285,164 @@ func TestAppModelLeftRightAlignmentAndSimplifiedEnterFlow(t *testing.T) {
 		t.Fatalf("humanConversationTitle = %q, want u200", got)
 	}
 }
+
+func TestAppModelCommandPaletteSearchAndJump(t *testing.T) {
+	appStore := store.New()
+	appStore.SetCurrentUserID("u100")
+	appStore.UpsertConversation(domain.ConversationSummary{
+		ConversationID:     "s:u100:u200",
+		Title:              "Alice",
+		LastMessagePreview: "deploy tonight",
+		LastMessageTime:    100,
+	})
+	appStore.UpsertConversation(domain.ConversationSummary{
+		ConversationID:     "g:team-core",
+		Title:              "Core Team",
+		Kind:               domain.ConversationKindGroup,
+		LastMessagePreview: "standup",
+		LastMessageTime:    90,
+	})
+	model := NewAppModel(appStore, config.RuntimeConfig{})
+	model.SetSize(120, 32)
+
+	// Ctrl+K 打开命令面板
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	model = updated.(AppModel)
+	if !model.PaletteOpen() {
+		t.Fatal("expected paletteOpen = true after Ctrl+K")
+	}
+
+	// 输入关键词过滤群聊
+	for _, r := range "Core" {
+		updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		model = updated.(AppModel)
+	}
+	view := model.View()
+	if !strings.Contains(view, "Core Team") {
+		t.Fatalf("expected palette view to include Core Team, got:\n%s", view)
+	}
+
+	// Enter 跳转并自动聚焦输入框
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(AppModel)
+	if model.PaletteOpen() {
+		t.Fatal("expected palette closed after Enter")
+	}
+	if model.Focus() != int(focusInput) {
+		t.Fatalf("expected focusInput after palette jump, got %d", model.Focus())
+	}
+	if open, ok := cmd().(OpenConversationMsg); !ok || open.ConversationID != "g:team-core" {
+		t.Fatalf("expected OpenConversationMsg(g:team-core), got %#v", cmd())
+	}
+}
+
+func TestAppModelInteractiveSlashMenuNavigationAndTabComplete(t *testing.T) {
+	model := NewAppModel(store.New(), config.RuntimeConfig{})
+	model.SetSize(120, 32)
+
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	model = updated.(AppModel)
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	model = updated.(AppModel)
+
+	// /a 匹配 /addfriend 和 /accept，按 Down 切到 /accept，再按 Tab 补全 "/accept "
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	model = updated.(AppModel)
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyTab})
+	model = updated.(AppModel)
+	if got := model.input.Value(); got != "/accept " {
+		t.Fatalf("input after Tab completion = %q, want %q", got, "/accept ")
+	}
+}
+
+func TestAppModelChatFilterAndInspectorDrawer(t *testing.T) {
+	appStore := store.New()
+	appStore.SetCurrentUserID("u100")
+	appStore.SetActiveConversation("g:team-core")
+	appStore.UpsertConversation(domain.ConversationSummary{
+		ConversationID:  "s:u100:u200",
+		Title:           "Alice",
+		UnreadCount:     0,
+		LastMessageTime: 200,
+	})
+	appStore.UpsertConversation(domain.ConversationSummary{
+		ConversationID:  "g:team-core",
+		Title:           "Core Team",
+		Kind:            domain.ConversationKindGroup,
+		UnreadCount:     3,
+		Pinned:          true,
+		LastMessageTime: 100,
+	})
+	model := NewAppModel(appStore, config.RuntimeConfig{})
+	model.SetSize(130, 32)
+
+	// 按 f 切到未读筛选，只剩 Core Team
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("f")})
+	model = updated.(AppModel)
+	if ids := model.filteredConversationIDs(); len(ids) != 1 || ids[0] != "g:team-core" {
+		t.Fatalf("unread filter ids = %#v, want [g:team-core]", ids)
+	}
+
+	// Ctrl+O 打开右侧会话详情抽屉
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	model = updated.(AppModel)
+	if !model.InspectorOpen() {
+		t.Fatal("expected InspectorOpen = true after Ctrl+O")
+	}
+	view := model.View()
+	if !strings.Contains(view, "会话详情") || !strings.Contains(view, "g:team-core") {
+		t.Fatalf("expected inspector drawer content, got:\n%s", view)
+	}
+}
+
+func TestAppModelContactsDetailAndSecondaryActions(t *testing.T) {
+	appStore := store.New()
+	appStore.SetCurrentUserID("u100")
+	appStore.SetActiveNav(domain.NavKeyContacts)
+	appStore.SetFriendRequests(
+		[]domain.FriendRequestSummary{{UserID: "u999", RequestMessage: "hi there"}},
+		nil,
+	)
+	model := NewAppModel(appStore, config.RuntimeConfig{})
+	model.SetSize(120, 32)
+
+	// 定位到入站申请行
+	rows := model.buildContactRows()
+	for i, r := range rows {
+		if r.kind == contactRowIncomingReq {
+			model.selected = i
+			break
+		}
+	}
+	view := model.View()
+	if !strings.Contains(view, "hi there") {
+		t.Fatalf("expected contacts detail pane to show request message, got:\n%s", view)
+	}
+	_, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	if submit, ok := cmd().(SubmitInputMsg); !ok || submit.Text != "/reject u999" {
+		t.Fatalf("expected SubmitInputMsg(/reject u999), got %#v", cmd())
+	}
+}
+
+func TestAppModelDateDividerAndThreeMinuteGrouping(t *testing.T) {
+	model := NewAppModel(store.New(), config.RuntimeConfig{})
+	model.SetLocale(LocaleEnUS)
+
+	day1 := int64(1700000000000)
+	day1Plus60s := day1 + 60*1000
+	day2 := day1 + 25*3600*1000
+	lines := model.renderMessageLines([]domain.MessageItem{
+		{ID: "m1", SenderID: "u200", SenderLabel: "Bob", Content: "first", Self: false, SendTime: day1},
+		{ID: "m2", SenderID: "u200", SenderLabel: "Bob", Content: "second", Self: false, SendTime: day1Plus60s},
+		{ID: "m3", SenderID: "u200", SenderLabel: "Bob", Content: "next day", Self: false, SendTime: day2},
+	}, defaultTheme(), 60)
+
+	joined := strings.Join(lines, "\n")
+	// 同一天 3 分钟内合并，Bob 发送者头应出现 2 次（day1 一次 + day2 一次），而非 3 次
+	if count := strings.Count(joined, "Bob"); count != 2 {
+		t.Fatalf("expected grouped sender header count=2, got %d:\n%s", count, joined)
+	}
+	if !strings.Contains(joined, "────") {
+		t.Fatalf("expected date divider rule in timeline:\n%s", joined)
+	}
+}

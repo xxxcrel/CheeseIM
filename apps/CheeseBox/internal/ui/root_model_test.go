@@ -56,6 +56,7 @@ func TestRootModelLoginCompletesEngineSyncAndProjectsSnapshot(t *testing.T) {
 
 	model := NewRootModel(config.RuntimeConfig{DeviceID: "dev-1"}, client)
 	defer model.engine.Logout()
+	model.login.SetMode(LoginModeToken)
 	model.login.inputs[0].SetValue("user-1")
 	model.login.inputs[1].SetValue("assertion")
 
@@ -89,6 +90,7 @@ func TestRootModelLoginStaysDisconnectedWhenControlSyncFails(t *testing.T) {
 
 	model := NewRootModel(config.RuntimeConfig{DeviceID: "dev-1"}, client)
 	defer model.engine.Logout()
+	model.login.SetMode(LoginModeToken)
 	model.login.inputs[0].SetValue("user-1")
 	model.login.inputs[1].SetValue("assertion")
 
@@ -138,6 +140,7 @@ func TestRootModelRestartMultiPageAndRealtimeGapRepairInterleaving(t *testing.T)
 	client1.historyByConv[convID] = makeHistory(5)
 
 	m1 := NewRootModel(config.RuntimeConfig{DeviceID: "dev-1"}, client1)
+	m1.login.SetMode(LoginModeToken)
 	m1.login.inputs[0].SetValue("user-1")
 	m1.login.inputs[1].SetValue("assertion")
 	u1, cmd := m1.Update(LoginSubmittedMsg{})
@@ -167,6 +170,7 @@ func TestRootModelRestartMultiPageAndRealtimeGapRepairInterleaving(t *testing.T)
 
 	m2 := NewRootModel(config.RuntimeConfig{DeviceID: "dev-1"}, client2)
 	defer m2.engine.Logout()
+	m2.login.SetMode(LoginModeToken)
 	m2.login.inputs[0].SetValue("user-1")
 	m2.login.inputs[1].SetValue("assertion")
 	u2, cmd2 := m2.Update(LoginSubmittedMsg{})
@@ -235,6 +239,7 @@ func TestRootModelForcedLogoutResetsViewAndPreservesDiskStore(t *testing.T) {
 
 	model := NewRootModel(config.RuntimeConfig{DeviceID: "dev-1"}, client)
 	defer model.engine.Logout()
+	model.login.SetMode(LoginModeToken)
 	model.login.inputs[0].SetValue("user-1")
 	model.login.inputs[1].SetValue("assertion")
 	u, cmd := model.Update(LoginSubmittedMsg{})
@@ -271,6 +276,7 @@ func TestRootModelDeleteConversationAndTypingCommands(t *testing.T) {
 
 	model := NewRootModel(config.RuntimeConfig{DeviceID: "dev-1"}, client)
 	defer model.engine.Logout()
+	model.login.SetMode(LoginModeToken)
 	model.login.inputs[0].SetValue("user-1")
 	model.login.inputs[1].SetValue("assertion")
 	u, cmd := model.Update(LoginSubmittedMsg{})
@@ -316,6 +322,7 @@ func TestRootModelFriendAndRevokeCommands(t *testing.T) {
 
 	model := NewRootModel(config.RuntimeConfig{DeviceID: "dev-1"}, client)
 	defer model.engine.Logout()
+	model.login.SetMode(LoginModeToken)
 	model.login.inputs[0].SetValue("user-1")
 	model.login.inputs[1].SetValue("assertion")
 	u, cmd := model.Update(LoginSubmittedMsg{})
@@ -362,6 +369,7 @@ func TestRootModelExtendedConversationBlacklistSettingsAndLogoutCommands(t *test
 
 	model := NewRootModel(config.RuntimeConfig{DeviceID: "dev-1"}, client)
 	defer model.engine.Logout()
+	model.login.SetMode(LoginModeToken)
 	model.login.inputs[0].SetValue("user-1")
 	model.login.inputs[1].SetValue("im-token")
 	u, cmd := model.Update(LoginSubmittedMsg{})

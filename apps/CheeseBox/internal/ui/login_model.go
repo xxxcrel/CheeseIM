@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -19,34 +18,53 @@ const (
 	LoginModeQuickDev
 )
 
+// LoginModel 管理 CheeseBox 登录卡片与内置连接配置面板。
 type LoginModel struct {
-	inputs []textinput.Model
-	focus  int
-	mode   LoginMode
-	cfg    config.RuntimeConfig
-	errMsg string
-	theme  ThemeName
-	locale LocaleName
+	inputs        []textinput.Model
+	focus         int
+	mode          LoginMode
+	settingsOpen  bool
+	settingInputs []textinput.Model
+	settingFocus  int
+	cfg           config.RuntimeConfig
+	errMsg        string
+	theme         ThemeName
+	locale        LocaleName
 }
 
 func NewLoginModel() LoginModel {
 	inputs := make([]textinput.Model, 2)
 	for i := range inputs {
 		input := textinput.New()
-		input.Prompt = "› "
-		input.Width = 46
+		input.Prompt = "❯ "
+		input.Width = 48
 		if i == 0 {
 			input.Focus()
 		}
 		inputs[i] = input
 	}
+
+	settingInputs := make([]textinput.Model, 4)
+	for i := range settingInputs {
+		input := textinput.New()
+		input.Prompt = "❯ "
+		input.Width = 48
+		if i == 3 {
+			input.EchoMode = textinput.EchoPassword
+			input.EchoCharacter = '•'
+		}
+		settingInputs[i] = input
+	}
+
 	model := LoginModel{
-		inputs: inputs,
-		mode:   LoginModeToken,
-		theme:  defaultTheme().Name,
-		locale: defaultLocale(),
+		inputs:        inputs,
+		mode:          LoginModeQuickDev,
+		settingInputs: settingInputs,
+		theme:         defaultTheme().Name,
+		locale:        defaultLocale(),
 	}
 	model.applyText()
+	model.syncSettingInputs()
 	return model
 }
 
@@ -58,9 +76,8 @@ func (m LoginModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		switch msg.Type {
-		case tea.KeyF2, tea.KeyCtrlE:
-			m.ToggleMode()
-			return m, nil
+		case tea.KeyCtrlC:
+			return m, tea.Quit
 		case tea.KeyCtrlT:
 			m.theme = nextTheme(m.theme)
 			return m, nil
@@ -68,9 +85,21 @@ func (m LoginModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.locale = nextLocale(m.locale)
 			m.applyText()
 			return m, nil
-		case tea.KeyCtrlC:
-			return m, tea.Quit
+		case tea.KeyF3, tea.KeyCtrlO:
+			m.ToggleSettings()
+			return m, nil
 		}
+
+		if m.settingsOpen {
+			return m.updateSettings(msg)
+		}
+
+		switch msg.Type {
+		case tea.KeyF2, tea.KeyCtrlE:
+			m.ToggleMode()
+			return m, nil
+		}
+
 		switch msg.String() {
 		case "tab", "shift+tab":
 			delta := 1
@@ -86,6 +115,15 @@ func (m LoginModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, func() tea.Msg { return LoginSubmittedMsg{} }
 		}
 	}
+
+	if m.settingsOpen {
+		cmds := make([]tea.Cmd, len(m.settingInputs))
+		for i := range m.settingInputs {
+			m.settingInputs[i], cmds[i] = m.settingInputs[i].Update(msg)
+		}
+		return m, tea.Batch(cmds...)
+	}
+
 	cmds := make([]tea.Cmd, len(m.inputs))
 	for i := range m.inputs {
 		m.inputs[i], cmds[i] = m.inputs[i].Update(msg)
@@ -93,33 +131,89 @@ func (m LoginModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
+func (m LoginModel) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.closeSettings(false)
+		return m, nil
+	case "tab", "down":
+		m.settingInputs[m.settingFocus].Blur()
+		m.settingFocus = (m.settingFocus + 1) % len(m.settingInputs)
+		m.settingInputs[m.settingFocus].Focus()
+		return m, nil
+	case "shift+tab", "up":
+		m.settingInputs[m.settingFocus].Blur()
+		m.settingFocus = (m.settingFocus - 1 + len(m.settingInputs)) % len(m.settingInputs)
+		m.settingInputs[m.settingFocus].Focus()
+		return m, nil
+	case "enter":
+		updated := m.applySettingInputs()
+		m.closeSettings(true)
+		return m, func() tea.Msg { return LoginConfigUpdatedMsg{Config: updated} }
+	}
+	cmds := make([]tea.Cmd, len(m.settingInputs))
+	for i := range m.settingInputs {
+		m.settingInputs[i], cmds[i] = m.settingInputs[i].Update(msg)
+	}
+	return m, tea.Batch(cmds...)
+}
+
 func (m LoginModel) View() string {
 	theme := themeByName(m.theme)
-	cardW := 58
+	cardW := 64
+	innerW := cardW - 6
 
-	header := lipgloss.JoinHorizontal(
+	brandLeft := lipgloss.JoinHorizontal(
 		lipgloss.Center,
+		theme.accentTextStyle().Render("◆ "),
 		theme.titleStyle().Render(T(m.locale, keyLoginTitle)),
-		"  ",
-		theme.hintStyle().Render(T(m.locale, keyLoginSubtitle)),
 	)
+	metaRight := theme.badgeStyle().Render(string(m.theme)) + " " + theme.badgeStyle().Render(string(m.locale))
+	gap := max(1, innerW-lipgloss.Width(brandLeft)-lipgloss.Width(metaRight))
+	header := brandLeft + strings.Repeat(" ", gap) + metaRight
 
-	tokenPill := theme.modePillStyle(m.mode == LoginModeToken).Render(T(m.locale, keyLoginModeToken))
-	devPill := theme.modePillStyle(m.mode == LoginModeQuickDev).Render(T(m.locale, keyLoginModeQuickDev))
-	modeRow := lipgloss.JoinHorizontal(lipgloss.Top, tokenPill, " ", devPill)
+	devPill := theme.modePillStyle(!m.settingsOpen && m.mode == LoginModeQuickDev).Render(T(m.locale, keyLoginModeQuickDev))
+	tokenPill := theme.modePillStyle(!m.settingsOpen && m.mode == LoginModeToken).Render(T(m.locale, keyLoginModeToken))
+	settingsPill := theme.modePillStyle(m.settingsOpen).Render("⚙ " + T(m.locale, keyLoginSettings))
+	leftModes := lipgloss.JoinHorizontal(lipgloss.Top, devPill, " ", tokenPill)
+	modeGap := max(1, innerW-lipgloss.Width(leftModes)-lipgloss.Width(settingsPill))
+	modeRow := leftModes + strings.Repeat(" ", modeGap) + settingsPill
 
-	label0, label1 := m.fieldLabels()
 	lines := []string{
 		header,
-		theme.dividerStyle().Render(strings.Repeat("─", cardW-6)),
+		theme.dividerStyle().Render(strings.Repeat("─", innerW)),
 		modeRow,
 		"",
+	}
+
+	if m.settingsOpen {
+		labels := m.settingLabels()
+		lines = append(lines, theme.sectionTitleStyle().Render(T(m.locale, keyLoginSettingsTitle)), "")
+		for i := range m.settingInputs {
+			lines = append(lines,
+				theme.hintStyle().Render(labels[i]),
+				theme.inputBoxStyle(m.settingFocus == i).Width(innerW).Render(m.settingInputs[i].View()),
+			)
+		}
+		lines = append(lines,
+			"",
+			theme.dividerStyle().Render(strings.Repeat("─", innerW)),
+			theme.subtleStyle().Render(truncateRunes(T(m.locale, keyLoginSettingsHint), innerW)),
+		)
+		return theme.cardStyle().Width(cardW).Render(strings.Join(lines, "\n"))
+	}
+
+	label0, label1 := m.fieldLabels()
+	field0 := theme.inputBoxStyle(m.focus == 0).Width(innerW).Render(m.inputs[0].View())
+	field1 := theme.inputBoxStyle(m.focus == 1).Width(innerW).Render(m.inputs[1].View())
+
+	lines = append(lines,
 		theme.sectionTitleStyle().Render(label0),
-		m.inputs[0].View(),
+		field0,
 		"",
 		theme.sectionTitleStyle().Render(label1),
-		m.inputs[1].View(),
-	}
+		field1,
+	)
 
 	if m.errMsg != "" {
 		lines = append(lines, "", theme.errorStyle().Render("× "+m.errMsg))
@@ -127,9 +221,8 @@ func (m LoginModel) View() string {
 
 	lines = append(lines,
 		"",
-		theme.dividerStyle().Render(strings.Repeat("─", cardW-6)),
-		theme.hintStyle().Render(m.endpointSummary()),
-		theme.subtleStyle().Render(T(m.locale, keyLoginHint)),
+		theme.dividerStyle().Render(strings.Repeat("─", innerW)),
+		theme.subtleStyle().Render(truncateRunes(T(m.locale, keyLoginHint), innerW)),
 	)
 
 	return theme.cardStyle().Width(cardW).Render(strings.Join(lines, "\n"))
@@ -147,6 +240,14 @@ func (m LoginModel) Mode() LoginMode {
 	return m.mode
 }
 
+func (m LoginModel) SettingsOpen() bool {
+	return m.settingsOpen
+}
+
+func (m LoginModel) Config() config.RuntimeConfig {
+	return m.cfg
+}
+
 func (m *LoginModel) ToggleMode() {
 	if m.mode == LoginModeToken {
 		m.mode = LoginModeQuickDev
@@ -157,6 +258,40 @@ func (m *LoginModel) ToggleMode() {
 	m.applyText()
 }
 
+func (m *LoginModel) ToggleSettings() {
+	if m.settingsOpen {
+		m.closeSettings(false)
+		return
+	}
+	m.openSettings()
+}
+
+func (m *LoginModel) openSettings() {
+	m.settingsOpen = true
+	m.errMsg = ""
+	m.inputs[m.focus].Blur()
+	m.syncSettingInputs()
+	m.settingFocus = 0
+	for i := range m.settingInputs {
+		if i == 0 {
+			m.settingInputs[i].Focus()
+		} else {
+			m.settingInputs[i].Blur()
+		}
+	}
+}
+
+func (m *LoginModel) closeSettings(keepSaved bool) {
+	m.settingsOpen = false
+	for i := range m.settingInputs {
+		m.settingInputs[i].Blur()
+	}
+	if !keepSaved {
+		m.syncSettingInputs()
+	}
+	m.inputs[m.focus].Focus()
+}
+
 func (m *LoginModel) SetMode(mode LoginMode) {
 	m.mode = mode
 	m.applyText()
@@ -164,6 +299,7 @@ func (m *LoginModel) SetMode(mode LoginMode) {
 
 func (m *LoginModel) SetConfig(cfg config.RuntimeConfig) {
 	m.cfg = cfg
+	m.syncSettingInputs()
 }
 
 func (m *LoginModel) SetError(msg string) {
@@ -196,31 +332,44 @@ func (m LoginModel) fieldLabels() (string, string) {
 	return "USER ID (LOCAL DEV SIGNING)", "IM TOKEN"
 }
 
-func (m LoginModel) endpointSummary() string {
-	api := m.cfg.APIBaseURL
-	if api == "" {
-		api = "http://127.0.0.1:18079"
+func (m LoginModel) settingLabels() []string {
+	if m.locale == LocaleZhCN {
+		return []string{
+			"HTTP API 地址",
+			"TCP 网关地址",
+			"设备 ID",
+			"S2S Secret（Quick Dev / 群管理）",
+		}
 	}
-	tcp := m.cfg.TCPAddr
-	if tcp == "" {
-		tcp = "127.0.0.1:5148"
+	return []string{
+		"HTTP API BASE URL",
+		"TCP GATEWAY ADDR",
+		"DEVICE ID",
+		"S2S SECRET (QUICK DEV / GROUPS)",
 	}
-	dev := m.cfg.DeviceID
-	if dev == "" {
-		dev = "cheesebox-dev"
+}
+
+func (m *LoginModel) syncSettingInputs() {
+	if len(m.settingInputs) < 4 {
+		return
 	}
-	var flags []string
-	if strings.TrimSpace(m.cfg.TokenSecret) != "" {
-		flags = append(flags, "local-sign")
+	m.settingInputs[0].SetValue(firstNonEmpty(strings.TrimSpace(m.cfg.APIBaseURL), config.DefaultAPIBaseURL))
+	m.settingInputs[1].SetValue(firstNonEmpty(strings.TrimSpace(m.cfg.TCPAddr), config.DefaultTCPAddr))
+	m.settingInputs[2].SetValue(firstNonEmpty(strings.TrimSpace(m.cfg.DeviceID), config.DefaultDeviceID))
+	m.settingInputs[3].SetValue(strings.TrimSpace(m.cfg.ServerAPISecret))
+}
+
+func (m *LoginModel) applySettingInputs() config.RuntimeConfig {
+	updated := m.cfg
+	updated.APIBaseURL = firstNonEmpty(strings.TrimSpace(m.settingInputs[0].Value()), config.DefaultAPIBaseURL)
+	updated.TCPAddr = firstNonEmpty(strings.TrimSpace(m.settingInputs[1].Value()), config.DefaultTCPAddr)
+	updated.DeviceID = firstNonEmpty(strings.TrimSpace(m.settingInputs[2].Value()), config.DefaultDeviceID)
+	updated.ServerAPISecret = strings.TrimSpace(m.settingInputs[3].Value())
+	if updated.Platform == "" {
+		updated.Platform = config.DefaultPlatform
 	}
-	if strings.TrimSpace(m.cfg.ServerAPISecret) != "" {
-		flags = append(flags, "s2s")
-	}
-	summary := fmt.Sprintf("API %s · TCP %s · %s", api, tcp, dev)
-	if len(flags) > 0 {
-		summary += " · [" + strings.Join(flags, ",") + "]"
-	}
-	return summary
+	m.cfg = updated
+	return updated
 }
 
 func (m *LoginModel) applyText() {
@@ -231,10 +380,16 @@ func (m *LoginModel) applyText() {
 		m.inputs[0].Placeholder = T(m.locale, keyLoginDevUser)
 		m.inputs[1].Placeholder = T(m.locale, keyLoginDevNick)
 		m.inputs[1].EchoMode = textinput.EchoNormal
-		return
+	} else {
+		m.inputs[0].Placeholder = T(m.locale, keyLoginUserID)
+		m.inputs[1].Placeholder = T(m.locale, keyLoginToken)
+		m.inputs[1].EchoMode = textinput.EchoPassword
+		m.inputs[1].EchoCharacter = '•'
 	}
-	m.inputs[0].Placeholder = T(m.locale, keyLoginUserID)
-	m.inputs[1].Placeholder = T(m.locale, keyLoginToken)
-	m.inputs[1].EchoMode = textinput.EchoPassword
-	m.inputs[1].EchoCharacter = '•'
+	if len(m.settingInputs) >= 4 {
+		m.settingInputs[0].Placeholder = config.DefaultAPIBaseURL
+		m.settingInputs[1].Placeholder = config.DefaultTCPAddr
+		m.settingInputs[2].Placeholder = config.DefaultDeviceID
+		m.settingInputs[3].Placeholder = "CHEESEIM_SERVER_API_SECRET"
+	}
 }

@@ -16,18 +16,20 @@ func helpView(locale LocaleName, theme Theme, width int) string {
 	leftTitle := "NAVIGATION & HOTKEYS"
 	rightTitle := "SLASH COMMANDS"
 	leftRows := []helpRow{
+		{"Ctrl+K", "Open command & quick-switch palette"},
 		{"1 / 2 / 3 / 4", "Switch Chats / Contacts / Settings / Logs"},
-		{"Tab", "Cycle focus (List / Composer)"},
-		{"j / k  ↑ / ↓", "Move selection"},
-		{"Enter", "Open conversation / Send message"},
-		{"Esc", "Return to list / Close help / Clear find"},
-		{"/", "Focus composer with slash prefix"},
-		{"p / m", "Toggle pin / mute on active chat"},
-		{"r", "Quick-revoke last own message"},
-		{"R", "Reconnect to gateway"},
+		{"Tab / Esc", "Cycle focus (List / Composer) / Dismiss"},
+		{"j / k  ↑ / ↓", "Move selection (or pick / command)"},
+		{"Enter", "Open chat / Send / Apply selected item"},
+		{"f", "Cycle chat filter (All / Unread / Groups)"},
+		{"Ctrl+O  (or i)", "Toggle right conversation inspector"},
+		{"/", "Open interactive slash command menu"},
+		{"p / m / r", "Pin / Mute / Revoke last own message"},
+		{"x / b", "Contacts: Reject·Cancel·Unblock / Block"},
 		{"[ / ]", "Load older history / Scroll to bottom"},
+		{"R", "Reconnect to gateway"},
 		{"Ctrl+T / Ctrl+L", "Cycle theme (slate/paper/mono) / Locale"},
-		{"Ctrl+D / Ctrl+F", "Toggle log drawer / Compact layout"},
+		{"Ctrl+D / Ctrl+F", "Toggle log drawer / Compact density"},
 		{"? / q", "Toggle help / Quit"},
 	}
 	rightRows := []helpRow{
@@ -51,18 +53,20 @@ func helpView(locale LocaleName, theme Theme, width int) string {
 		leftTitle = "导航与快捷键"
 		rightTitle = "斜杠命令"
 		leftRows = []helpRow{
+			{"Ctrl+K", "打开全局命令与会话快速检索面板"},
 			{"1 / 2 / 3 / 4", "切换 会话 / 联系人 / 设置 / 日志"},
-			{"Tab", "切换焦点（列表 / 输入框）"},
-			{"j / k  ↑ / ↓", "上下移动选中项"},
-			{"Enter", "打开会话 / 发送消息"},
-			{"Esc", "返回列表 / 关闭帮助 / 清除搜索"},
-			{"/", "聚焦输入框并输入斜杠命令"},
-			{"p / m", "置顶 / 免打扰当前会话"},
-			{"r", "快捷撤回上一条自发消息"},
-			{"R", "手动重连网关"},
+			{"Tab / Esc", "切换焦点（列表 / 输入框）/ 关闭浮层"},
+			{"j / k  ↑ / ↓", "移动选中项（输入 / 时选择命令）"},
+			{"Enter", "打开会话 / 发送消息 / 执行选中项"},
+			{"f", "切换会话筛选（全部 / 未读 / 群聊）"},
+			{"Ctrl+O（或 i）", "开关右侧会话详情抽屉"},
+			{"/", "唤起交互式斜杠命令补全菜单"},
+			{"p / m / r", "置顶 / 免打扰 / 撤回上一条自发消息"},
+			{"x / b", "联系人：拒绝·撤回·解封 / 拉黑"},
 			{"[ / ]", "拉取更早历史 / 回到最新消息"},
+			{"R", "手动重连网关"},
 			{"Ctrl+T / Ctrl+L", "切换主题（slate/paper/mono）/ 语言"},
-			{"Ctrl+D / Ctrl+F", "开关右侧日志抽屉 / 紧凑模式"},
+			{"Ctrl+D / Ctrl+F", "开关右侧日志抽屉 / 紧凑密度"},
 			{"? / q", "开关帮助 / 退出"},
 		}
 		rightRows = []helpRow{
@@ -96,7 +100,6 @@ func helpView(locale LocaleName, theme Theme, width int) string {
 
 	title := theme.titleStyle().Render(T(locale, keyHelpTitle))
 	if width > 0 && width < 92 {
-		// 窄屏回退为单列排布，避免截断。
 		body := renderCol(leftTitle, leftRows, max(40, width-4)) + "\n\n" + renderCol(rightTitle, rightRows, max(40, width-4))
 		return title + "\n" + theme.dividerStyle().Render(strings.Repeat("─", max(24, width-4))) + "\n" + body
 	}

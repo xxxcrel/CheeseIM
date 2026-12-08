@@ -157,14 +157,14 @@ func (m DebugLogModel) RenderLines(theme Theme, width, height int, emptyText str
 	return lines
 }
 
-// ViewWithHeight 渲染右侧紧凑日志抽屉（Ctrl+D 开关）。
+// ViewWithHeight 渲染右侧紧凑日志抽屉（Ctrl+D 开关），与主工作区细线布局对齐。
 func (m DebugLogModel) ViewWithHeight(theme Theme, targetHeight int) string {
 	if !m.enabled {
 		return ""
 	}
 	width := m.width
 	if width <= 0 {
-		width = 44
+		width = debugPanelWidth
 	}
 	height := targetHeight
 	if height <= 0 {
@@ -173,12 +173,12 @@ func (m DebugLogModel) ViewWithHeight(theme Theme, targetHeight int) string {
 	if height <= 0 {
 		height = 20
 	}
-	innerW := max(20, width-4)
+	innerW := max(20, width)
 	header := theme.debugHeaderStyle().Render("EVENT LOG")
 	rule := theme.dividerStyle().Render(strings.Repeat("─", innerW))
-	bodyLines := m.RenderLines(theme, innerW, max(1, height-4), "no events")
+	bodyLines := m.RenderLines(theme, innerW, max(1, height-2), "no events")
 	lines := append([]string{header, rule}, bodyLines...)
-	return theme.paneStyle(false).Width(width).Height(height).Render(padLines(lines, max(1, height-2)))
+	return padLines(lines, height)
 }
 
 func formatSendLog(conversationID, content string) string {

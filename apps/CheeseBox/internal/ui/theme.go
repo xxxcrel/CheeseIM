@@ -18,7 +18,8 @@ const (
 	ThemeClassic ThemeName = ThemeSlate
 )
 
-// Theme 封装克制、高对比度的终端配色与组件样式。
+// Theme 封装与 CheeseWeb / CheeseDesk 同源的语义配色（Obsidian Optics / Warm Alabaster / Mono）
+// 与 Claude/Codex 风格的细线排版原语。
 type Theme struct {
 	Name          ThemeName
 	ink           lipgloss.Color
@@ -27,7 +28,9 @@ type Theme struct {
 	border        lipgloss.Color
 	borderFocus   lipgloss.Color
 	barBg         lipgloss.Color
+	surfaceBg     lipgloss.Color
 	accent        lipgloss.Color
+	accentSoftBg  lipgloss.Color
 	accentFg      lipgloss.Color
 	selectBg      lipgloss.Color
 	selectFg      lipgloss.Color
@@ -52,40 +55,45 @@ func defaultTheme() Theme {
 func themeByName(name ThemeName) Theme {
 	switch name {
 	case ThemePaper:
+		// Warm Alabaster（对齐 @cheeseim/ui Light）
 		return Theme{
 			Name:         ThemePaper,
-			ink:          lipgloss.Color("235"),
-			muted:        lipgloss.Color("244"),
-			subtle:       lipgloss.Color("248"),
-			border:       lipgloss.Color("250"),
-			borderFocus:  lipgloss.Color("25"),
-			barBg:        lipgloss.Color("254"),
-			accent:       lipgloss.Color("25"),
-			accentFg:     lipgloss.Color("255"),
-			selectBg:     lipgloss.Color("153"),
-			selectFg:     lipgloss.Color("233"),
-			selfInk:      lipgloss.Color("24"),
-			peerInk:      lipgloss.Color("235"),
-			onlineColor:  lipgloss.Color("28"),
-			syncColor:    lipgloss.Color("130"),
-			offlineColor: lipgloss.Color("160"),
-			readColor:    lipgloss.Color("25"),
-			badgeBg:      lipgloss.Color("252"),
-			badgeFg:      lipgloss.Color("238"),
-			debugSendFg:  lipgloss.Color("28"),
-			debugRecvFg:  lipgloss.Color("25"),
-			debugErrFg:   lipgloss.Color("160"),
+			ink:          lipgloss.Color("#111827"),
+			muted:        lipgloss.Color("#4b5563"),
+			subtle:       lipgloss.Color("#64748b"),
+			border:       lipgloss.Color("#d1d5db"),
+			borderFocus:  lipgloss.Color("#1d4ed8"),
+			barBg:        lipgloss.Color("#eceff3"),
+			surfaceBg:    lipgloss.Color("#f5f6f8"),
+			accent:       lipgloss.Color("#1d4ed8"),
+			accentSoftBg: lipgloss.Color("#dbeafe"),
+			accentFg:     lipgloss.Color("#ffffff"),
+			selectBg:     lipgloss.Color("#e5edff"),
+			selectFg:     lipgloss.Color("#111827"),
+			selfInk:      lipgloss.Color("#1d4ed8"),
+			peerInk:      lipgloss.Color("#111827"),
+			onlineColor:  lipgloss.Color("#15803d"),
+			syncColor:    lipgloss.Color("#b45309"),
+			offlineColor: lipgloss.Color("#b91c1c"),
+			readColor:    lipgloss.Color("#15803d"),
+			badgeBg:      lipgloss.Color("#e5e7eb"),
+			badgeFg:      lipgloss.Color("#374151"),
+			debugSendFg:  lipgloss.Color("#15803d"),
+			debugRecvFg:  lipgloss.Color("#1d4ed8"),
+			debugErrFg:   lipgloss.Color("#b91c1c"),
 		}
 	case ThemeMono:
 		return Theme{
 			Name:          ThemeMono,
 			ink:           lipgloss.Color("255"),
-			muted:         lipgloss.Color("245"),
+			muted:         lipgloss.Color("246"),
 			subtle:        lipgloss.Color("240"),
-			border:        lipgloss.Color("240"),
+			border:        lipgloss.Color("239"),
 			borderFocus:   lipgloss.Color("255"),
 			barBg:         lipgloss.Color("235"),
+			surfaceBg:     lipgloss.Color("236"),
 			accent:        lipgloss.Color("255"),
+			accentSoftBg:  lipgloss.Color("238"),
 			accentFg:      lipgloss.Color("16"),
 			selectBg:      lipgloss.Color("255"),
 			selectFg:      lipgloss.Color("16"),
@@ -103,29 +111,32 @@ func themeByName(name ThemeName) Theme {
 			reverseSelect: true,
 		}
 	default:
+		// Obsidian Optics（对齐 @cheeseim/ui Dark）
 		return Theme{
 			Name:         ThemeSlate,
-			ink:          lipgloss.Color("252"),
-			muted:        lipgloss.Color("243"),
-			subtle:       lipgloss.Color("239"),
-			border:       lipgloss.Color("238"),
-			borderFocus:  lipgloss.Color("68"),
-			barBg:        lipgloss.Color("235"),
-			accent:       lipgloss.Color("68"),
-			accentFg:     lipgloss.Color("15"),
-			selectBg:     lipgloss.Color("237"),
-			selectFg:     lipgloss.Color("255"),
-			selfInk:      lipgloss.Color("153"),
-			peerInk:      lipgloss.Color("252"),
-			onlineColor:  lipgloss.Color("108"),
-			syncColor:    lipgloss.Color("179"),
-			offlineColor: lipgloss.Color("174"),
-			readColor:    lipgloss.Color("75"),
-			badgeBg:      lipgloss.Color("237"),
-			badgeFg:      lipgloss.Color("249"),
-			debugSendFg:  lipgloss.Color("108"),
-			debugRecvFg:  lipgloss.Color("110"),
-			debugErrFg:   lipgloss.Color("174"),
+			ink:          lipgloss.Color("#f7f8f8"),
+			muted:        lipgloss.Color("#9aa3b2"),
+			subtle:       lipgloss.Color("#647084"),
+			border:       lipgloss.Color("#262b38"),
+			borderFocus:  lipgloss.Color("#5b93ff"),
+			barBg:        lipgloss.Color("#0d0f16"),
+			surfaceBg:    lipgloss.Color("#161a24"),
+			accent:       lipgloss.Color("#5b93ff"),
+			accentSoftBg: lipgloss.Color("#18243d"),
+			accentFg:     lipgloss.Color("#ffffff"),
+			selectBg:     lipgloss.Color("#1c2233"),
+			selectFg:     lipgloss.Color("#f7f8f8"),
+			selfInk:      lipgloss.Color("#7aa8ff"),
+			peerInk:      lipgloss.Color("#e2e8f0"),
+			onlineColor:  lipgloss.Color("#34d399"),
+			syncColor:    lipgloss.Color("#fbbf24"),
+			offlineColor: lipgloss.Color("#f87171"),
+			readColor:    lipgloss.Color("#34d399"),
+			badgeBg:      lipgloss.Color("#1d2332"),
+			badgeFg:      lipgloss.Color("#b8c1d1"),
+			debugSendFg:  lipgloss.Color("#34d399"),
+			debugRecvFg:  lipgloss.Color("#5b93ff"),
+			debugErrFg:   lipgloss.Color("#f87171"),
 		}
 	}
 }
@@ -143,6 +154,10 @@ func nextTheme(name ThemeName) ThemeName {
 
 func (t Theme) titleStyle() lipgloss.Style {
 	return lipgloss.NewStyle().Bold(true).Foreground(t.ink)
+}
+
+func (t Theme) accentTextStyle() lipgloss.Style {
+	return lipgloss.NewStyle().Bold(true).Foreground(t.accent)
 }
 
 func (t Theme) brandStyle() lipgloss.Style {
@@ -169,6 +184,45 @@ func (t Theme) paneStyle(focused bool) lipgloss.Style {
 }
 
 func (t Theme) cardStyle() lipgloss.Style {
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(t.borderFocus).
+		Padding(1, 2)
+}
+
+func (t Theme) inputBoxStyle(focused bool) lipgloss.Style {
+	borderColor := t.border
+	if focused {
+		borderColor = t.borderFocus
+	}
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(borderColor).
+		Padding(0, 1)
+}
+
+// composerBoxStyle 渲染 Claude/Codex 风格的底部圆角输入框容器。
+func (t Theme) composerBoxStyle(focused bool) lipgloss.Style {
+	borderColor := t.border
+	if focused {
+		borderColor = t.borderFocus
+	}
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(borderColor).
+		Padding(0, 1)
+}
+
+// popupBoxStyle 渲染悬浮在输入框上方的 `/` 斜杠命令补全浮层。
+func (t Theme) popupBoxStyle() lipgloss.Style {
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(t.border).
+		Padding(0, 1)
+}
+
+// modalBoxStyle 渲染居中命令面板（Ctrl+K）与帮助卡片。
+func (t Theme) modalBoxStyle() lipgloss.Style {
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(t.borderFocus).
@@ -213,6 +267,19 @@ func (t Theme) modePillStyle(active bool) lipgloss.Style {
 		Padding(0, 1)
 }
 
+func (t Theme) filterPillStyle(active bool) lipgloss.Style {
+	if active {
+		return lipgloss.NewStyle().
+			Foreground(t.accentFg).
+			Background(t.accent).
+			Bold(true).
+			Padding(0, 1)
+	}
+	return lipgloss.NewStyle().
+		Foreground(t.muted).
+		Padding(0, 1)
+}
+
 func (t Theme) listItemStyle(selected, focused bool) lipgloss.Style {
 	if !selected {
 		return lipgloss.NewStyle().Foreground(t.ink)
@@ -225,6 +292,13 @@ func (t Theme) listItemStyle(selected, focused bool) lipgloss.Style {
 		return style
 	}
 	return lipgloss.NewStyle().Foreground(t.ink).Bold(true)
+}
+
+func (t Theme) popupRowStyle(selected bool) lipgloss.Style {
+	if selected {
+		return lipgloss.NewStyle().Foreground(t.selectFg).Background(t.selectBg).Bold(true)
+	}
+	return lipgloss.NewStyle().Foreground(t.ink)
 }
 
 func (t Theme) unreadBadgeStyle() lipgloss.Style {
@@ -242,6 +316,14 @@ func (t Theme) badgeStyle() lipgloss.Style {
 		Padding(0, 1)
 }
 
+func (t Theme) softTagStyle() lipgloss.Style {
+	return lipgloss.NewStyle().
+		Foreground(t.accent).
+		Background(t.accentSoftBg).
+		Bold(true).
+		Padding(0, 1)
+}
+
 func (t Theme) sectionTitleStyle() lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(t.muted).Bold(true)
 }
@@ -256,6 +338,10 @@ func (t Theme) subtleStyle() lipgloss.Style {
 
 func (t Theme) dividerStyle() lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(t.border)
+}
+
+func (t Theme) focusDividerStyle() lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(t.borderFocus)
 }
 
 func (t Theme) chatMetaStyle() lipgloss.Style {
