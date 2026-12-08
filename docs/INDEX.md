@@ -16,6 +16,7 @@
 | `docs/INDEX.md` | 本文件，全仓文档地图 |
 | `docs/assets/cheeseim-architecture.svg` | README 服务总览中文自包含矢量图源（`cheeseim-architecture.html` 为双语离线预览页） |
 | `docs/assets/cheeseim-architecture.en.svg` | README 服务总览英文自包含矢量图源，与中文版同步维护 |
+| `docs/assets/demo/` | README 多端客户端演示截图（CheeseDesk / CheeseWeb / CheeseBox） |
 
 ## 二、架构评估、协议与修复账本
 

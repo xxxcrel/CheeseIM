@@ -4,7 +4,7 @@
 
 **A Modular, Self-Hostable Instant Messaging System Built for High-Concurrency Evolution**
 
-Java 25 Distributed Messaging Server · Go Client SDK · CheeseBox TUI
+Distributed Messaging Server · Go Client SDK · CheeseWeb / CheeseDesk / CheeseBox Clients
 
 [![Java](https://img.shields.io/badge/Java-25-orange?style=flat-square)](server/build.gradle)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
@@ -13,7 +13,7 @@ Java 25 Distributed Messaging Server · Go Client SDK · CheeseBox TUI
 [![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
-[简体中文](README.md) · [Architecture & Invariants](#architecture--invariants) · [High-Concurrency Design](#high-concurrency-hot-path-design) · [Quick Start](#quick-start) · [Capabilities](#capabilities) · [Modules](#modules--repository-layout) · [Docs](#development--documentation)
+[简体中文](README.md) · [Client Showcase](#client-showcase) · [Architecture & Invariants](#architecture--invariants) · [High-Concurrency Design](#high-concurrency-hot-path-design) · [Quick Start](#quick-start) · [Capabilities](#capabilities) · [Modules](#modules--repository-layout) · [Docs](#development--documentation)
 
 </div>
 
@@ -28,6 +28,51 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
                                                                        ├─ HISTORY ──> Mongo 100-msg block storage
                                                                        └─ GROUP_FANOUT ──> keyset paginated fanout
 ```
+
+---
+
+## Client Showcase
+
+CheeseWeb (React 19), CheeseDesk (Go Core + Wails v3 sharing the `@cheeseim/ui` design system and curated serene wallpapers), and CheeseBox (Bubble Tea TUI) interoperate in real time over the same Protobuf wire protocol.
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesedesk-chat.jpg" alt="CheeseDesk Chat View" />
+      <br />
+      <sub><strong>CheeseDesk</strong> · Immersive chat, read receipts & message revoke</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesedesk-contacts.png" alt="CheeseDesk Contacts" />
+      <br />
+      <sub><strong>CheeseDesk</strong> · Friends, groups & blacklist directory</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseweb-chat.jpg" alt="CheeseWeb Live Chat" />
+      <br />
+      <sub><strong>CheeseWeb</strong> · Aurora stage backdrop & live messaging</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseweb-settings.jpg" alt="Unified Appearance & Wallpaper Settings" />
+      <br />
+      <sub><strong>Unified Settings (<code>@cheeseim/ui</code>)</strong> · Themes & curated serene wallpapers</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesebox-chat.jpg" alt="CheeseBox TUI Chat" />
+      <br />
+      <sub><strong>CheeseBox TUI</strong> · Hairline split workspace, delivery/read watermarks & floating composer</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesebox-palette.jpg" alt="CheeseBox TUI Command Palette" />
+      <br />
+      <sub><strong>CheeseBox TUI</strong> · <code>Ctrl+K</code> command palette & quick switcher</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -136,7 +181,7 @@ This script starts a single-node MongoDB replica set and Redis, configures local
 
 > Services stop automatically on exit. Set `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` to keep MongoDB and Redis running for interactive debugging.
 
-### 2. Interactive Chat with CheeseBox TUI
+### 2. Run the Server and Multi-Platform Clients (CheeseBox / CheeseWeb / CheeseDesk)
 
 Start an initialized MongoDB **replica set** and Redis (conversation creation uses MongoDB transactions, so a non-replica-set standalone MongoDB is insufficient):
 
@@ -150,16 +195,24 @@ export MONGODB_URI='mongodb://127.0.0.1:27017/cheese_im?replicaSet=rs0'
 cd server && ./gradlew :bootstrap-all:bootRun
 ```
 
-**Terminal 2 — Mint a dev IM Token and launch CheeseBox:**
+**Terminal 2 — Launch CheeseBox TUI:**
 
 ```bash
-export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
 cd apps/CheeseBox
-go run ./cmd/dev-assertion -user user-1
 go run ./cmd/cheesebox
 ```
 
-Sign in with the generated HS256 IM Token. Open a second terminal as `user-2` and run `/chat user-1` to exchange live messages.
+CheeseBox defaults to **Quick Dev** sign-in (enter a user ID / phone and optional nickname); press `F2` / `Ctrl+E` to switch to `IM Token` mode, or `F3` / `Ctrl+O` to edit API / TCP endpoints and S2S secret. Inside the workspace, use `Ctrl+K` for the command palette, `/` for interactive slash command completion, `f` to filter conversations, and `Ctrl+O` to toggle the conversation inspector.
+
+**Optional — Launch CheeseWeb and CheeseDesk for three-client testing:**
+
+```bash
+# CheeseWeb (default http://127.0.0.1:5173/)
+cd apps/CheeseWeb && npm run dev
+
+# CheeseDesk desktop client (Go Core + Wails v3)
+cd apps/CheeseDesk && wails3 dev -config ./build/config.yml -port 9245
+```
 
 | Local Endpoint | Default Address | Wire Protocol |
 | --- | --- | --- |
@@ -194,7 +247,7 @@ See [docs/client-runbook.md](docs/client-runbook.md) for replica-set setup and t
 | **Sync & Control Events** | Conversation list/settings, seq-range pull, read snapshots, delivery/read/revoke/typing notifications, control-event cursor catch-up |
 | **Social** | Friend requests/approvals, friend lists, blacklist enforcement, group membership & real-time permission queries |
 | **Offline Push** | Adapters for APNs, FCM, Huawei, Xiaomi, JPush (disabled by default), Lua daily quota reservation |
-| **Clients** | Go Client SDK (with `engine` sync state machine), CheeseBox TUI, CheeseWeb, CheeseDesk cross-platform desktop (Go Core + Wails v3 sharing `@cheeseim/ui`), automated two-user E2E |
+| **Clients** | Go Client SDK (`engine` sync state machine & local title/nickname reconciliation), CheeseBox TUI (True-Color hairline workspace, `Ctrl+K` command palette, `/` slash menu), CheeseWeb & CheeseDesk cross-platform desktop (Go Core + Wails v3 sharing `@cheeseim/ui` and serene wallpapers), automated two-user E2E |
 | **Cloud-Native & Ops** | Docker Compose / Helm Chart, Micrometer + Prometheus metrics, `ops-cli` DLT redrive, k6 & chaos scripts |
 
 ---
@@ -267,7 +320,13 @@ cd server && ./gradlew check
 cd sdks/go && go test ./... && go build ./...
 
 # CheeseBox TUI tests & build
-cd apps/CheeseBox && go test ./... && go build ./...
+cd apps/CheeseBox && go test -race ./... && go build ./...
+
+# CheeseDesk Go Core tests
+cd apps/CheeseDesk && go test -race ./internal/... ./cmd/...
+
+# CheeseWeb tests & build
+cd apps/CheeseWeb && npm test && npm run build
 ```
 
 ### Documentation Map

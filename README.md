@@ -4,7 +4,7 @@
 
 **面向自托管与高并发演进的模块化即时通信系统**
 
-Java 25 分布式消息服务端 · Go Client SDK · CheeseBox TUI
+分布式消息服务端 · Go Client SDK · 网页 / 桌面 / 终端 全端客户端
 
 [![Java](https://img.shields.io/badge/Java-25-orange?style=flat-square)](server/build.gradle)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
@@ -13,7 +13,7 @@ Java 25 分布式消息服务端 · Go Client SDK · CheeseBox TUI
 [![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
-[English](README.en.md) · [架构与不变量](#架构与不变量) · [高并发设计](#高并发热路径设计) · [快速开始](#快速开始) · [核心能力](#核心能力) · [模块与仓库](#模块与仓库) · [文档地图](#开发与文档)
+[English](README.en.md) · [客户端演示](#客户端演示) · [架构与不变量](#架构与不变量) · [高并发设计](#高并发热路径设计) · [快速开始](#快速开始) · [核心能力](#核心能力) · [模块与仓库](#模块与仓库) · [文档地图](#开发与文档)
 
 </div>
 
@@ -28,6 +28,51 @@ Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS�
                                                                        ├─ HISTORY ──> Mongo 100-msg block storage
                                                                        └─ GROUP_FANOUT ──> keyset paginated fanout
 ```
+
+---
+
+## 客户端演示
+
+CheeseWeb、CheeseDesk与 CheeseBox（Bubble Tea 终端客户端）基于同一套 Protobuf 协议与服务端能力实现三端实时互通。
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesedesk-chat.jpg" alt="CheeseDesk 桌面端聊天视图" />
+      <br />
+      <sub><strong>CheeseDesk 桌面端</strong> · 沉浸式聊天、已读回执与撤回</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesedesk-contacts.png" alt="CheeseDesk 桌面端通讯录" />
+      <br />
+      <sub><strong>CheeseDesk 桌面端</strong> · 好友、群聊与黑名单通讯录</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseweb-chat.jpg" alt="CheeseWeb 网页端实时会话" />
+      <br />
+      <sub><strong>CheeseWeb 网页端</strong> · 静谧极光舞台与实时会话</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseweb-settings.jpg" alt="CheeseWeb 与 CheeseDesk 统一外观设置" />
+      <br />
+      <sub><strong>多端统一设置（<code>@cheeseim/ui</code>）</strong> · 主题配色与静谧壁纸</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesebox-chat.jpg" alt="CheeseBox TUI 终端会话" />
+      <br />
+      <sub><strong>CheeseBox TUI</strong> · 极简细线分栏、送达/已读回执与浮动输入</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesebox-palette.jpg" alt="CheeseBox TUI 全局命令面板" />
+      <br />
+      <sub><strong>CheeseBox TUI</strong> · <code>Ctrl+K</code> 全局命令面板与快速跳转</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -136,7 +181,7 @@ sequenceDiagram
 
 > 退出时默认停止中间件与服务端；设置 `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` 可保留中间件以便继续手工调试。
 
-### 2. 使用 CheeseBox TUI 手工双端聊天
+### 2. 启动服务端与多端客户端（CheeseBox / CheeseWeb / CheeseDesk）
 
 准备已初始化的 MongoDB **副本集**与 Redis（会话创建依赖 Mongo 事务，单机非副本集不可替代）：
 
@@ -150,16 +195,24 @@ export MONGODB_URI='mongodb://127.0.0.1:27017/cheese_im?replicaSet=rs0'
 cd server && ./gradlew :bootstrap-all:bootRun
 ```
 
-**终端 2：签发 IM Token 并启动 CheeseBox**
+**终端 2：启动 CheeseBox TUI**
 
 ```bash
-export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
 cd apps/CheeseBox
-go run ./cmd/dev-assertion -user user-1
 go run ./cmd/cheesebox
 ```
 
-在登录界面填入生成的 HS256 IM Token；另开终端以 `user-2` 登录并输入 `/chat user-1` 即可实时收发消息。
+默认以 **Quick Dev** 模式登录（输入用户 ID / 手机号与可选昵称即可直连）；按 `F2` / `Ctrl+E` 可切换 `IM Token` 模式，按 `F3` / `Ctrl+O` 可在登录页编辑 API / TCP 端点与 S2S Secret。登录后支持 `Ctrl+K` 全局命令面板、`/` 交互式命令补全、`f` 会话筛选与 `Ctrl+O` 会话详情栏。
+
+**可选：同时启动 CheeseWeb 与 CheeseDesk 三端联调**
+
+```bash
+# CheeseWeb 浏览器端（默认 http://127.0.0.1:5173/）
+cd apps/CheeseWeb && npm run dev
+
+# CheeseDesk 桌面端（Go Core + Wails v3）
+cd apps/CheeseDesk && wails3 dev -config ./build/config.yml -port 9245
+```
 
 | 本地服务入口 | 默认地址 | 协议 |
 | --- | --- | --- |
@@ -194,7 +247,7 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 | **同步与控制流** | 会话列表/设置、seq 区间补拉、read snapshot、设备送达/已读/撤回/输入中通知、控制事件 cursor 增量同步 |
 | **社交关系** | 好友申请与审批、好友列表、黑名单校验、群成员管理与实时权限聚合查询 |
 | **离线推送** | APNs / FCM / Huawei / Xiaomi / JPush 五厂商适配（默认关闭）、日配额 Lua 原子预占 |
-| **客户端** | Go Client SDK（含 `engine` 状态机）、CheeseBox TUI、CheeseWeb 浏览器端、CheeseDesk 跨平台桌面端（Go Core + Wails v3，复用 `@cheeseim/ui`）、双端自动化 E2E |
+| **客户端** | Go Client SDK（含 `engine` 状态机与本地会话/昵称收敛）、CheeseBox TUI（True-Color 极简细线布局、`Ctrl+K` 命令面板、`/` 补全弹窗）、CheeseWeb 浏览器端与 CheeseDesk 跨平台桌面端（Go Core + Wails v3，共享 `@cheeseim/ui` 设计系统与静谧壁纸）、双端自动化 E2E |
 | **云原生与运维** | Docker Compose / Helm Chart、Micrometer + Prometheus 指标、`ops-cli` DLT 受控 redrive、k6 / Chaos 压测与演练脚本 |
 
 ---
@@ -267,7 +320,13 @@ cd server && ./gradlew check
 cd sdks/go && go test ./... && go build ./...
 
 # CheeseBox TUI 测试与构建
-cd apps/CheeseBox && go test ./... && go build ./...
+cd apps/CheeseBox && go test -race ./... && go build ./...
+
+# CheeseDesk Go Core 测试
+cd apps/CheeseDesk && go test -race ./internal/... ./cmd/...
+
+# CheeseWeb 构建与测试
+cd apps/CheeseWeb && npm test && npm run build
 ```
 
 ### 文档地图

@@ -116,28 +116,27 @@
   <rect class="panel" x="268" y="600" width="944" height="148" rx="14"/>
 
   <!-- 分区标题 -->
-  <text class="section" x="42" y="116" fill="#b45309">客户端 · CLIENTS</text>
-  <text class="section" x="286" y="116" fill="#1e3a5f">HTTP 控制面 · CONTROL PLANE</text>
-  <text class="section" x="286" y="290" fill="#92400e">实时消息主干 · REALTIME PIPELINE</text>
-  <text class="section" x="42" y="622" fill="#44403c">部署形态 · MODES</text>
-  <text class="section" x="286" y="622" fill="#44403c">共享基础设施 · SHARED INFRASTRUCTURE</text>
+  <text class="section" x="42" y="116" fill="#b45309">客户端</text>
+  <text class="section" x="286" y="116" fill="#1e3a5f">HTTP 控制面</text>
+  <text class="section" x="286" y="290" fill="#92400e">实时消息主干</text>
+  <text class="section" x="42" y="622" fill="#44403c">部署形态</text>
+  <text class="section" x="286" y="622" fill="#44403c">共享基础设施</text>
 
   <!-- 左侧：客户端 -->
   <rect class="client-sub" x="40" y="132" width="180" height="96" rx="10"/>
   <text class="name" x="52" y="158">CheeseDesk / Box</text>
   <text class="role" x="52" y="180">Go SDK · engine 核心</text>
   <text class="small" x="52" y="201">IM Token · 社交 · 同步</text>
-  <text class="small" x="52" y="218">SwiftUI · Wails · TUI</text>
+  <text class="small" x="52" y="218">Wails · TUI</text>
 
   <rect class="client-sub" x="40" y="318" width="180" height="104" rx="10"/>
-  <text class="role" x="52" y="344">双向长连接</text>
-  <text class="detail" x="52" y="366">TCP / WS Binary</text>
-  <text class="small mono" x="52" y="386">message_protocol.proto</text>
-  <text class="small" x="52" y="405">心跳保活 · 自动重连</text>
+  <text class="role" x="52" y="348">双向长连接</text>
+  <text class="detail" x="52" y="374">TCP / WS Binary</text>
+  <text class="small" x="52" y="398">心跳保活 · 自动重连</text>
 
   <rect class="client-sub" x="40" y="496" width="180" height="70" rx="10"/>
   <text class="role" x="52" y="520">本地状态与游标</text>
-  <text class="small" x="52" y="539">落盘回执 CHAT_DELIVERY</text>
+  <text class="small" x="52" y="539">落盘回执</text>
   <text class="small" x="52" y="555">按 seq / 控制游标追平</text>
 
   <!-- 左侧底部：部署形态 -->
@@ -147,7 +146,7 @@
 
   <rect class="client-sub" x="40" y="688" width="180" height="46" rx="8"/>
   <text class="mode-tag mono" x="52" y="707">cluster</text>
-  <text class="small" x="52" y="724">6 服务 · Kafka · Redis</text>
+  <text class="small" x="52" y="724">Kafka · Redis</text>
 
   <!-- 控制面连线 -->
   <path class="rpc" d="M232 180H284"/>
@@ -159,10 +158,8 @@
   <!-- 控制面服务卡片 -->
   <g>
     <rect class="control-service" x="286" y="132" width="400" height="96" rx="10"/>
-    <text class="name" x="304" y="157">api-server</text>
-    <text class="role" x="304" y="179">HTTP 入口 · 无状态 IM Token 鉴权</text>
-    <text class="small" x="304" y="199">HS256 本地验签 · Redis 撤销态 · 限流幂等</text>
-    <text class="small" x="304" y="216">S2S 管理面 /api/server/** · Dubbo 消费方</text>
+    <text class="name" x="304" y="170">api-server</text>
+    <text class="role" x="304" y="196">HTTP 入口 · 无状态 IM Token 鉴权</text>
   </g>
   <g>
     <rect class="control-service" x="794" y="132" width="400" height="96" rx="10"/>
@@ -214,16 +211,15 @@
     <text class="name" x="321" y="345">postoffice</text>
     <text class="role" x="300" y="370">长连接网关</text>
     <text class="small" x="300" y="390">Epoll/KQueue · 心跳快路径</text>
-    <text class="small" x="300" y="407">直连推流 :5149 · 隔离回执池</text>
+    <text class="small" x="300" y="407">直连推流 · 隔离回执池</text>
   </g>
   <g>
     <rect class="service" x="520" y="318" width="206" height="104" rx="10"/>
     <circle cx="538" cy="340" r="10" fill="#d97706"/>
     <text class="step-num" x="538" y="344">2</text>
     <text class="name" x="555" y="345">postbox</text>
-    <text class="role" x="534" y="370">消息接入与查询</text>
-    <text class="small" x="534" y="390">权限聚合 · 发送幂等 Inbox</text>
-    <text class="small" x="534" y="407">返回 BROKER_ACCEPTED</text>
+    <text class="role" x="534" y="374">消息接入与查询</text>
+    <text class="small" x="534" y="398">权限聚合 · 发送幂等 Inbox</text>
   </g>
   <g>
     <rect class="core-service" x="754" y="318" width="206" height="104" rx="10"/>
@@ -231,7 +227,7 @@
     <text class="step-num" x="772" y="344">3</text>
     <text class="name" x="789" y="345">postmaster</text>
     <text class="role" x="768" y="370">定序与核心编排</text>
-    <text class="small" x="768" y="390">整批 INGRESS · 唯一 Seq</text>
+    <text class="small" x="768" y="390">唯一 Seq</text>
     <text class="small" x="768" y="407">历史落块 · 群扩散 · 撤回</text>
   </g>
   <g>
@@ -255,9 +251,8 @@
     <rect class="resource" x="754" y="496" width="206" height="70" rx="10"/>
     <rect class="logo-tile" x="766" y="513" width="36" height="36" rx="8"/>
     <use href="#logo-mongo" x="772" y="519" width="24" height="24"/>
-    <text class="name" x="812" y="520">历史消息块</text>
-    <text class="detail" x="812" y="539">MongoDB · 100 条/块</text>
-    <text class="small" x="812" y="555">BulkWrite · ID 映射</text>
+    <text class="name" x="812" y="526">历史消息块</text>
+    <text class="detail" x="812" y="547">MongoDB</text>
   </g>
   <g>
     <rect class="resource" x="988" y="496" width="206" height="70" rx="10"/>
@@ -274,27 +269,25 @@
     <rect class="logo-tile" x="298" y="650" width="40" height="40" rx="9"/>
     <use href="#logo-redis" x="305" y="657" width="26" height="26"/>
     <text class="name" x="348" y="656">Redis</text>
-    <text class="detail" x="348" y="676">infra-state · 路由 · 租约 · 撤销态</text>
+    <text class="detail" x="348" y="676">路由 · 租约 · 撤销态</text>
     <text class="small" x="348" y="694">EVALSHA 批处理 · 7d 热态 TTL</text>
   </g>
   <g>
     <rect class="resource" x="595" y="632" width="290" height="76" rx="10"/>
     <rect class="logo-tile" x="607" y="650" width="40" height="40" rx="9"/>
     <use href="#logo-kafka" x="614" y="657" width="26" height="26"/>
-    <text class="name" x="657" y="656">Kafka / Chronicle</text>
-    <text class="detail" x="657" y="676">infra-queue · QueueAdapter</text>
-    <text class="small" x="657" y="694">5 主 Topic · 批量 ACK · DLT</text>
+    <text class="name" x="657" y="662">Kafka / Chronicle</text>
+    <text class="small" x="657" y="684">5 主 Topic · 批量 ACK · DLT</text>
   </g>
   <g>
     <rect class="resource" x="904" y="632" width="290" height="76" rx="10"/>
     <rect class="logo-tile" x="916" y="650" width="40" height="40" rx="9"/>
     <use href="#logo-mongo" x="923" y="657" width="26" height="26"/>
-    <text class="name" x="966" y="656">MongoDB</text>
-    <text class="detail" x="966" y="676">storage-business / storage-history</text>
-    <text class="small" x="966" y="694">领域数据 · 历史块 · Seq 号段</text>
+    <text class="name" x="966" y="662">MongoDB</text>
+    <text class="small" x="966" y="684">领域数据 · 历史块 · Seq 号段</text>
   </g>
 
   <!-- 架构门禁条 -->
   <rect x="286" y="718" width="908" height="22" rx="6" fill="#ebe5d9"/>
-  <text class="gate-text" x="740" y="733" text-anchor="middle">Port / Adapter 隔离 · ./gradlew check 6 项门禁：History / Queue / BusinessStorage / State / DepGraph / Ownership</text>
+  <text class="gate-text" x="740" y="733" text-anchor="middle">Port / Adapter 隔离 · History / Queue / BusinessStorage / State / DepGraph / Ownership</text>
 </svg>
