@@ -2,12 +2,14 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
+	"github.com/cheeseim/cheeseim-go-sdk/transport/tcpim"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
@@ -200,7 +202,9 @@ func (e *Engine) LoginWithToken(ctx context.Context, imToken string) (SessionSna
 	e.setState(ConnectionConnecting)
 	data, err := e.sdk.LoginWithToken(ctx, imToken)
 	if err != nil {
-		e.setState(ConnectionLoggedOut)
+		if !errors.Is(err, tcpim.ErrConnectSuperseded) {
+			e.setState(ConnectionLoggedOut)
+		}
 		return e.Session(), err
 	}
 	return e.finishSessionSetup(ctx, data)
@@ -211,7 +215,9 @@ func (e *Engine) Reconnect(ctx context.Context) (SessionSnapshot, error) {
 	e.setState(ConnectionConnecting)
 	data, err := e.sdk.Reconnect(ctx)
 	if err != nil {
-		e.setState(ConnectionDisconnected)
+		if !errors.Is(err, tcpim.ErrConnectSuperseded) {
+			e.setState(ConnectionDisconnected)
+		}
 		return e.Session(), err
 	}
 	return e.finishSessionSetup(ctx, data)
