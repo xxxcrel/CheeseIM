@@ -85,13 +85,10 @@ func (r *DeskRuntime) SetupApplicationMenu() {
 	chatSub.Add("消息会话").SetAccelerator("CmdOrCtrl+1").OnClick(func(_ *application.Context) {
 		r.emitNativeAction("switch_tab", "chats", "")
 	})
-	chatSub.Add("联系人与黑名单").SetAccelerator("CmdOrCtrl+2").OnClick(func(_ *application.Context) {
+	chatSub.Add("通讯录").SetAccelerator("CmdOrCtrl+2").OnClick(func(_ *application.Context) {
 		r.emitNativeAction("switch_tab", "contacts", "")
 	})
-	chatSub.Add("我的群组").SetAccelerator("CmdOrCtrl+3").OnClick(func(_ *application.Context) {
-		r.emitNativeAction("switch_tab", "groups", "")
-	})
-	chatSub.Add("桌面设置").SetAccelerator("CmdOrCtrl+4").OnClick(func(_ *application.Context) {
+	chatSub.Add("桌面设置").SetAccelerator("CmdOrCtrl+3").OnClick(func(_ *application.Context) {
 		r.emitNativeAction("switch_tab", "settings", "")
 	})
 	chatSub.AddSeparator()
@@ -105,7 +102,7 @@ func (r *DeskRuntime) SetupApplicationMenu() {
 		r.ShowOrCreateMainWindow()
 		r.emitNativeAction("toggle_inspector", "", "")
 	})
-	viewSub.Add("切换深色 / 浅色玻璃").SetAccelerator("CmdOrCtrl+Shift+T").OnClick(func(_ *application.Context) {
+	viewSub.Add("切换浅色 / 深色主题").SetAccelerator("CmdOrCtrl+Shift+T").OnClick(func(_ *application.Context) {
 		r.emitNativeAction("toggle_theme", "", "")
 	})
 	viewSub.AddSeparator()

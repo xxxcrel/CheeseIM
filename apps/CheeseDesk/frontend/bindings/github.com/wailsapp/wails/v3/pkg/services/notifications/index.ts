@@ -6,7 +6,7 @@ export {
     NotificationService
 };
 
-export type {
+export {
     NotificationAction,
     NotificationAttachment,
     NotificationCategory,

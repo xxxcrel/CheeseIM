@@ -1,19 +1,21 @@
 import React, { useEffect, useMemo } from "react";
 import { Events } from "@wailsio/runtime";
+import { AlertCircle, CheckCircle2, Info, RefreshCw, WifiOff } from "lucide-react";
 import {
-  LogOut,
-  MessageSquare,
-  Moon,
-  Plus,
-  RefreshCw,
-  Search,
-  Settings,
-  Sun,
-  UserCheck,
-  Users,
-  Wifi,
-  WifiOff,
-} from "lucide-react";
+  AddFriendModal,
+  ChatPane,
+  ContactsPane,
+  ConversationInspector,
+  ConversationList,
+  CreateGroupModal,
+  IMStoreProvider,
+  LoginView,
+  NavRail,
+  ReceiveOption,
+  SearchModal,
+  SettingsPane,
+  type IMPlatformConfig,
+} from "@cheeseim/ui";
 import * as DeskEvents from "../bindings/events";
 import {
   WindowService,
@@ -25,16 +27,8 @@ import {
   type TypingEvent,
 } from "../bindings/github.com/cheeseim/cheesedesk/internal/service";
 import type { RosterSnapshot } from "../bindings/github.com/cheeseim/cheeseim-go-sdk/engine";
-import { ChatPane } from "./components/ChatPane";
-import { ConversationList } from "./components/ConversationList";
-import { CreateGroupModal } from "./components/CreateGroupModal";
-import { LoginView } from "./components/LoginView";
-import { SearchModal } from "./components/SearchModal";
-import { SettingsPane } from "./components/SettingsPane";
-import { SocialPane } from "./components/SocialPane";
 import {
   applyVisualPreferences,
-  avatarGradient,
   resolveEffectiveTheme,
   useDeskStore,
 } from "./stores/deskStore";
@@ -45,32 +39,37 @@ function parsePopoutConversationId(): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+/**
+ * CheeseDesk 跨平台桌面端（macOS / Windows / Linux Wails v3）主应用壳层：
+ * 复用 @cheeseim/ui 全部视觉令牌与业务视图，保留满屏原生窗口、独立会话小窗与 Wails 系统事件绑定。
+ */
 export const App: React.FC = () => {
   const popoutConvId = useMemo(() => parsePopoutConversationId(), []);
 
+  const session = useDeskStore((s) => s.session);
   const connectionState = useDeskStore((s) => s.connectionState);
-  const userId = useDeskStore((s) => s.userId);
   const navTab = useDeskStore((s) => s.navTab);
   const conversations = useDeskStore((s) => s.conversations);
-  const incomingCount = useDeskStore((s) => (s.roster.incomingRequests ?? []).length);
   const preferences = useDeskStore((s) => s.preferences);
   const toast = useDeskStore((s) => s.toast);
 
   const hydrateFromBackend = useDeskStore((s) => s.hydrateFromBackend);
   const selectConversation = useDeskStore((s) => s.selectConversation);
+  const syncActiveConversationRead = useDeskStore((s) => s.syncActiveConversationRead);
   const setNavTab = useDeskStore((s) => s.setNavTab);
   const setSearchOpen = useDeskStore((s) => s.setSearchOpen);
   const setInspectorOpen = useDeskStore((s) => s.setInspectorOpen);
   const setCreateGroupOpen = useDeskStore((s) => s.setCreateGroupOpen);
-  const setToast = useDeskStore((s) => s.setToast);
-  const savePreferences = useDeskStore((s) => s.savePreferences);
+  const setAddFriendOpen = useDeskStore((s) => s.setAddFriendOpen);
+  const showToast = useDeskStore((s) => s.showToast);
+  const clearToast = useDeskStore((s) => s.clearToast);
+  const updatePreferences = useDeskStore((s) => s.updatePreferences);
   const setConversationPinned = useDeskStore((s) => s.setConversationPinned);
   const setConversationReceiveOpt = useDeskStore((s) => s.setConversationReceiveOpt);
   const markConversationRead = useDeskStore((s) => s.markConversationRead);
   const deleteConversation = useDeskStore((s) => s.deleteConversation);
   const revokeMessage = useDeskStore((s) => s.revokeMessage);
   const reconnect = useDeskStore((s) => s.reconnect);
-  const logout = useDeskStore((s) => s.logout);
 
   const applySessionState = useDeskStore((s) => s.applySessionState);
   const applyChatBatch = useDeskStore((s) => s.applyChatBatch);
@@ -81,7 +80,8 @@ export const App: React.FC = () => {
   const totalUnread = useMemo(
     () =>
       conversations.reduce(
-        (sum, c) => sum + (c.notNotify || c.receiveOpt === 2 ? 0 : Math.max(0, c.unreadCount)),
+        (sum, c) =>
+          sum + (c.receiveOpt !== ReceiveOption.RECEIVE ? 0 : Math.max(0, c.unreadCount)),
         0,
       ),
     [conversations],
@@ -95,23 +95,39 @@ export const App: React.FC = () => {
     });
   }, [hydrateFromBackend, popoutConvId, selectConversation]);
 
+  // 窗口回到前台或聚焦时补发当前会话已读水位
+  useEffect(() => {
+    const triggerReadSync = () => {
+      if (document.visibilityState === "visible") {
+        void syncActiveConversationRead();
+      }
+    };
+    window.addEventListener("focus", triggerReadSync);
+    document.addEventListener("visibilitychange", triggerReadSync);
+    return () => {
+      window.removeEventListener("focus", triggerReadSync);
+      document.removeEventListener("visibilitychange", triggerReadSync);
+    };
+  }, [syncActiveConversationRead]);
+
   // 跟随系统明暗变化
   useEffect(() => {
     applyVisualPreferences(preferences);
     if (preferences.theme !== "system") return;
-    const mql = window.matchMedia?.("(prefers-color-scheme: light)");
+    const mql = window.matchMedia?.("(prefers-color-scheme: dark)");
     if (!mql) return;
     const onChange = () => applyVisualPreferences(preferences);
     mql.addEventListener?.("change", onChange);
     return () => mql.removeEventListener?.("change", onChange);
   }, [preferences]);
 
-  // 实时同步未读数到原生 macOS Dock 图标角标
+  // 实时同步未读数到系统任务栏/托盘角标
   useEffect(() => {
-    const badge = connectionState === "logged_out" || !userId ? 0 : totalUnread;
+    const badge = !session ? 0 : totalUnread;
     void WindowService.SetDockBadge(badge).catch(() => {});
-  }, [connectionState, totalUnread, userId]);
+  }, [session, totalUnread]);
 
+  // 订阅 Go Core Wails 事件与原生菜单/右键动作
   useEffect(() => {
     const offs = [
       Events.On(DeskEvents.SessionState, (ev: { data: SessionStateEvent }) => {
@@ -131,7 +147,7 @@ export const App: React.FC = () => {
       }),
       Events.On(DeskEvents.AppError, (ev: { data: AppErrorEvent }) => {
         if (ev?.data?.message) {
-          setToast({ kind: "error", text: ev.data.message });
+          showToast("error", ev.data.message);
         }
       }),
       Events.On(DeskEvents.DeskNativeAction, (ev: { data: NativeActionEvent }) => {
@@ -152,12 +168,14 @@ export const App: React.FC = () => {
             break;
           case "toggle_theme": {
             const eff = resolveEffectiveTheme(useDeskStore.getState().preferences.theme);
-            void savePreferences({ theme: eff === "light" ? "dark" : "light" });
+            void updatePreferences({ theme: eff === "light" ? "dark" : "light" });
             break;
           }
           case "switch_tab":
-            if (act.payload === "chats" || act.payload === "contacts" || act.payload === "groups" || act.payload === "settings") {
+            if (act.payload === "chats" || act.payload === "contacts" || act.payload === "settings") {
               setNavTab(act.payload);
+            } else if (act.payload === "groups") {
+              setNavTab("contacts");
             }
             break;
           case "reconnect":
@@ -193,7 +211,7 @@ export const App: React.FC = () => {
             if (act.payload && act.extra) void revokeMessage(act.payload, act.extra);
             break;
           case "toast_info":
-            if (act.payload) setToast({ kind: "info", text: act.payload });
+            if (act.payload) showToast("info", act.payload);
             break;
         }
       }),
@@ -211,7 +229,6 @@ export const App: React.FC = () => {
     markConversationRead,
     reconnect,
     revokeMessage,
-    savePreferences,
     selectConversation,
     setConversationPinned,
     setConversationReceiveOpt,
@@ -219,257 +236,176 @@ export const App: React.FC = () => {
     setInspectorOpen,
     setNavTab,
     setSearchOpen,
-    setToast,
+    showToast,
+    updatePreferences,
   ]);
 
+  // 桌面快捷键：Cmd/Ctrl+K 搜索，Cmd/Ctrl+, 设置，Cmd/Ctrl+I 详情抽屉，Esc 关闭弹窗
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setSearchOpen(true);
+        if (useDeskStore.getState().session) {
+          setSearchOpen(!useDeskStore.getState().searchOpen);
+        }
       } else if ((e.metaKey || e.ctrlKey) && e.key === ",") {
         e.preventDefault();
-        setNavTab("settings");
+        if (useDeskStore.getState().session) {
+          setNavTab("settings");
+        }
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "i") {
         e.preventDefault();
-        setInspectorOpen(!useDeskStore.getState().inspectorOpen);
+        if (useDeskStore.getState().session) {
+          setInspectorOpen(!useDeskStore.getState().inspectorOpen);
+        }
+      } else if (e.key === "Escape") {
+        if (useDeskStore.getState().searchOpen) setSearchOpen(false);
+        if (useDeskStore.getState().createGroupOpen) setCreateGroupOpen(false);
+        if (useDeskStore.getState().addFriendOpen) setAddFriendOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setInspectorOpen, setNavTab, setSearchOpen]);
+  }, [setAddFriendOpen, setCreateGroupOpen, setInspectorOpen, setNavTab, setSearchOpen]);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3200);
-    return () => window.clearTimeout(timer);
-  }, [toast, setToast]);
+  const isMacDesktop = useMemo(
+    () =>
+      typeof navigator !== "undefined" &&
+      /mac/i.test(navigator.platform || navigator.userAgent),
+    [],
+  );
 
-  if (connectionState === "logged_out" || !userId) {
-    return <LoginView />;
-  }
+  const deskPlatform = useMemo<IMPlatformConfig>(
+    () => ({
+      brandName: "CheeseDesk",
+      variant: "desktop",
+      endpointMode: "desktop",
+      allowTokenLogin: true,
+      showDesktopNotificationsToggle: true,
+      showReleaseWebViewToggle: true,
+      allowPopoutWindow: !popoutConvId,
+      immersiveMacTitlebar: isMacDesktop,
+      onOpenPopout: (conversationId, title) => {
+        void WindowService.OpenPopoutConversation(conversationId, title).catch((err) => {
+          showToast("error", `打开独立窗口失败: ${String(err)}`);
+        });
+      },
+      rememberPhoneStorageKey: "cheesedesk.last_phone.v1",
+    }),
+    [isMacDesktop, popoutConvId, showToast],
+  );
 
-  if (popoutConvId) {
-    return (
-      <div className="h-full w-full flex flex-col lg-canvas p-2.5 pt-0 gap-2 select-none">
-        <div className="h-[42px] pl-[78px] pr-3 wails-drag shrink-0 flex items-center justify-between">
-          <span className="text-[11px] font-medium lg-text-2 truncate">独立会话 · {popoutConvId}</span>
-        </div>
-        <div className="flex-1 min-h-0 flex">
-          <ChatPane popoutMode />
-        </div>
-      </div>
-    );
-  }
-
-  const effectiveTheme = resolveEffectiveTheme(preferences.theme);
-  const isLight = effectiveTheme === "light";
-
-  const handleConfirmLogout = () => {
-    void WindowService.ConfirmAction(
-      "退出当前账号",
-      `确定退出账号 ${userId} 并吊销当前设备 IM Token 吗？`,
-      "退出登录",
-      "取消",
-      false,
-    ).then((ok) => {
-      if (ok) void logout();
-    });
-  };
+  const showOfflineBanner =
+    connectionState === "disconnected" || connectionState === "reconnecting";
 
   return (
-    <div className="h-full w-full flex flex-col lg-canvas select-none">
-      {/* 顶部隐形拖拽标题栏（精准对齐 macOS 红绿灯垂直中线） */}
-      <header className="h-[46px] pl-[84px] pr-3 shrink-0 flex items-center justify-between wails-drag">
-        <div className="flex items-center gap-2.5 text-xs min-w-0">
-          <span className="font-semibold tracking-tight lg-text-1">CheeseDesk</span>
-          <span className="lg-text-3 opacity-60">/</span>
-          <span className="font-mono text-[11px] lg-text-2 truncate">{userId}</span>
-          <ConnectionBadge state={connectionState} onReconnect={() => void reconnect()} />
+    <IMStoreProvider store={useDeskStore} platform={deskPlatform}>
+      {!session ? (
+        <LoginView />
+      ) : popoutConvId ? (
+        <div className="desk-shell">
+          <div className="desk-shell-body">
+            <ChatPane popoutMode />
+          </div>
         </div>
+      ) : (
+        <div className="desk-shell">
+          <div className="desk-shell-body">
+            <NavRail />
 
-        <div className="flex items-center gap-1.5 wails-nodrag">
-          <button
-            type="button"
-            onClick={() => setSearchOpen(true)}
-            className="h-7 px-2.5 rounded-full lg-pill text-[11px] flex items-center gap-1.5"
-            title="Spotlight 全局历史搜索 (⌘K)"
-          >
-            <Search className="h-3 w-3" />
-            <span className="hidden sm:inline">搜索</span>
-            <kbd className="font-mono text-[10px] opacity-65">⌘K</kbd>
-          </button>
+            <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+              {showOfflineBanner && (
+                <div
+                  role="status"
+                  className="h-9 px-4 shrink-0 flex items-center justify-between gap-3 text-xs font-medium wails-drag"
+                  style={{
+                    background:
+                      connectionState === "reconnecting"
+                        ? "var(--status-warn-bg)"
+                        : "var(--status-danger-bg)",
+                    color:
+                      connectionState === "reconnecting"
+                        ? "var(--status-warn)"
+                        : "var(--status-danger)",
+                    borderBottom: "1px solid var(--border-hairline)",
+                  }}
+                >
+                  <span className="flex items-center gap-2">
+                    <WifiOff size={14} />
+                    {connectionState === "reconnecting"
+                      ? "实时 TCP 网关正在重连..."
+                      : "实时 TCP 网关已断开，消息发送与即时送达暂不可用"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void reconnect()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-xs font-medium cursor-pointer border-0"
+                    style={{
+                      background: "var(--bg-canvas)",
+                      color: "var(--ink-primary)",
+                      boxShadow: "var(--shadow-subtle)",
+                    }}
+                  >
+                    <RefreshCw size={12} />
+                    立即重连
+                  </button>
+                </div>
+              )}
 
-          <button
-            type="button"
-            onClick={() => setCreateGroupOpen(true)}
-            className="h-7 px-2.5 rounded-full lg-pill text-[11px] flex items-center gap-1"
-            title="发起群聊 (⌘N)"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">新建群聊</span>
-          </button>
+              <div className="flex-1 min-h-0 flex overflow-hidden">
+                {navTab === "chats" && (
+                  <>
+                    <ConversationList />
+                    <ChatPane />
+                    <ConversationInspector />
+                  </>
+                )}
 
-          <button
-            type="button"
-            onClick={() => void savePreferences({ theme: isLight ? "dark" : "light" })}
-            className="h-7 w-7 rounded-full lg-pill flex items-center justify-center"
-            title={isLight ? "切换深色玻璃 (⇧⌘T)" : "切换浅色玻璃 (⇧⌘T)"}
-          >
-            {isLight ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-          </button>
-        </div>
-      </header>
-
-      {/* 悬浮 Liquid Glass 主工作区 */}
-      <div className="flex-1 min-h-0 flex gap-2.5 px-2.5 pb-2.5 overflow-hidden">
-        {/* 左侧悬浮液态玻璃导航栏 */}
-        <nav className="w-[62px] shrink-0 rounded-[22px] lg-panel py-3 flex flex-col items-center justify-between">
-          <div className="flex flex-col items-center gap-2">
-            {/* 用户头像 */}
-            <button
-              type="button"
-              onClick={() => setNavTab("settings")}
-              title={`当前账号: ${userId}`}
-              className="relative mb-1.5 group"
-            >
-              <div
-                className={`h-10 w-10 rounded-[14px] bg-gradient-to-br ${avatarGradient(userId)} text-white text-xs font-bold flex items-center justify-center shadow-md transition group-hover:scale-[1.04]`}
-              >
-                {userId.slice(-2)}
+                {navTab === "contacts" && <ContactsPane />}
+                {navTab === "settings" && <SettingsPane />}
               </div>
-              <span
-                style={{ borderColor: "var(--lg-dot-ring)" }}
-                className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 ${
-                  connectionState === "connected"
-                    ? "bg-emerald-400"
-                    : connectionState === "connecting" || connectionState === "syncing"
-                      ? "bg-amber-400"
-                      : "bg-rose-400"
-                }`}
-              />
-            </button>
-
-            <NavButton
-              active={navTab === "chats"}
-              onClick={() => setNavTab("chats")}
-              title="消息会话 (⌘1)"
-              badge={totalUnread}
-              icon={<MessageSquare className="h-[19px] w-[19px]" />}
-            />
-            <NavButton
-              active={navTab === "contacts"}
-              onClick={() => setNavTab("contacts")}
-              title="联系人与黑名单 (⌘2)"
-              badge={incomingCount}
-              icon={<UserCheck className="h-[19px] w-[19px]" />}
-            />
-            <NavButton
-              active={navTab === "groups"}
-              onClick={() => setNavTab("groups")}
-              title="我的群组 (⌘3)"
-              icon={<Users className="h-[19px] w-[19px]" />}
-            />
+            </div>
           </div>
 
-          <div className="flex flex-col items-center gap-1.5">
-            <NavButton
-              active={navTab === "settings"}
-              onClick={() => setNavTab("settings")}
-              title="桌面设置 (⌘,)"
-              icon={<Settings className="h-[19px] w-[19px]" />}
-            />
-            <button
-              type="button"
-              onClick={handleConfirmLogout}
-              title="退出登录"
-              className="h-10 w-10 rounded-2xl flex items-center justify-center lg-text-3 hover:bg-rose-500/15 hover:text-rose-500 transition"
+          <SearchModal />
+          <CreateGroupModal />
+          <AddFriendModal />
+
+          {toast && (
+            <div
+              role="alert"
+              onClick={clearToast}
+              className="animate-toast-in fixed bottom-5 right-5 z-50 px-3.5 py-2.5 rounded-[10px] text-[13px] font-medium cursor-pointer flex items-center gap-2"
+              style={{
+                background:
+                  toast.kind === "error"
+                    ? "var(--status-danger-bg)"
+                    : toast.kind === "warn"
+                      ? "var(--status-warn-bg)"
+                      : "var(--bg-elevated)",
+                color:
+                  toast.kind === "error"
+                    ? "var(--status-danger)"
+                    : toast.kind === "warn"
+                      ? "var(--status-warn)"
+                      : "var(--ink-primary)",
+                border: "1px solid var(--border-hairline)",
+                boxShadow: "var(--shadow-modal)",
+              }}
             >
-              <LogOut className="h-4 w-4" />
-            </button>
-          </div>
-        </nav>
-
-        {/* 主内容区域 */}
-        {navTab === "chats" ? (
-          <div className="flex-1 min-w-0 flex gap-2.5 overflow-hidden">
-            <ConversationList />
-            <ChatPane />
-          </div>
-        ) : navTab === "settings" ? (
-          <SettingsPane />
-        ) : (
-          <SocialPane mode={navTab} />
-        )}
-      </div>
-
-      <SearchModal />
-      <CreateGroupModal />
-
-      {toast && (
-        <div
-          className={`fixed bottom-5 right-5 z-50 max-w-sm rounded-2xl px-4 py-2.5 text-xs font-medium lg-modal flex items-center gap-2 ${
-            toast.kind === "error"
-              ? "lg-badge-danger"
-              : toast.kind === "warn"
-                ? "lg-badge-warn"
-                : "lg-text-1"
-          }`}
-        >
-          {toast.text}
+              {toast.kind === "error" ? (
+                <AlertCircle size={15} />
+              ) : toast.kind === "warn" ? (
+                <Info size={15} />
+              ) : (
+                <CheckCircle2 size={15} style={{ color: "var(--status-ok)" }} />
+              )}
+              <span>{toast.text}</span>
+            </div>
+          )}
         </div>
       )}
-    </div>
-  );
-};
-
-const NavButton: React.FC<{
-  active: boolean;
-  onClick: () => void;
-  title: string;
-  badge?: number;
-  icon: React.ReactNode;
-}> = ({ active, onClick, title, badge, icon }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    title={title}
-    className={`relative h-10 w-10 rounded-[14px] flex items-center justify-center transition ${
-      active ? "lg-pill-active" : "lg-text-3 lg-row-hover hover:opacity-100"
-    }`}
-  >
-    {icon}
-    {badge && badge > 0 ? (
-      <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center shadow-sm">
-        {badge > 99 ? "99+" : badge}
-      </span>
-    ) : null}
-  </button>
-);
-
-const ConnectionBadge: React.FC<{ state: string; onReconnect: () => void }> = ({ state, onReconnect }) => {
-  if (state === "connected") {
-    return (
-      <span className="px-2 py-0.5 rounded-full lg-badge-success text-[11px] font-medium flex items-center gap-1 shrink-0">
-        <Wifi className="h-3 w-3" /> 已连接
-      </span>
-    );
-  }
-  if (state === "connecting" || state === "syncing") {
-    return (
-      <span className="px-2 py-0.5 rounded-full lg-badge-warn text-[11px] font-medium flex items-center gap-1 shrink-0">
-        <RefreshCw className="h-3 w-3 animate-spin" /> {state === "syncing" ? "同步中" : "连接中"}
-      </span>
-    );
-  }
-  return (
-    <button
-      type="button"
-      onClick={onReconnect}
-      className="wails-nodrag px-2 py-0.5 rounded-full lg-btn-danger text-[11px] font-medium flex items-center gap-1 shrink-0"
-    >
-      <WifiOff className="h-3 w-3" /> 已断开 · 点击重连
-    </button>
+    </IMStoreProvider>
   );
 };
 

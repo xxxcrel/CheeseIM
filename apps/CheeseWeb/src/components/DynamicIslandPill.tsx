@@ -4,7 +4,7 @@ import { FriendRequestStatus } from "../types/im";
 import { getWallpaperPreset, nextWallpaperMode } from "../utils/wallpapers";
 
 /**
- * QuotaView 灵感桌面顶部灵动状态胶囊：
+ * 桌面顶部灵动状态胶囊：
  * 悬浮在主工作台上方，实时展示网关连接状态、RTT 延迟、待处理好友申请与背景快捷轮换。
  */
 export function DynamicIslandPill() {

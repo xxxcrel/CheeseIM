@@ -3,6 +3,10 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import { Create as $Create } from "@wailsio/runtime";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as engine$0 from "../../../cheeseim-go-sdk/engine/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -11,37 +15,118 @@ import * as types$0 from "../../../cheeseim-go-sdk/types/models.js";
 /**
  * AppErrorEvent 推送后台同步或实时通道错误提示。
  */
-export interface AppErrorEvent {
+export class AppErrorEvent {
     "conversationId"?: string;
     "message": string;
+
+    /** Creates a new AppErrorEvent instance. */
+    constructor($$source: Partial<AppErrorEvent> = {}) {
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AppErrorEvent instance from a string or object.
+     */
+    static createFrom($$source: any = {}): AppErrorEvent {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new AppErrorEvent($$parsedSource as Partial<AppErrorEvent>);
+    }
 }
 
 /**
  * AuthDefaults 提供登录页默认展示的连接参数。
  */
-export interface AuthDefaults {
+export class AuthDefaults {
     "apiBaseUrl": string;
     "tcpAddr": string;
     "deviceId": string;
     "platform": string;
+
+    /** Creates a new AuthDefaults instance. */
+    constructor($$source: Partial<AuthDefaults> = {}) {
+        if (!("apiBaseUrl" in $$source)) {
+            this["apiBaseUrl"] = "";
+        }
+        if (!("tcpAddr" in $$source)) {
+            this["tcpAddr"] = "";
+        }
+        if (!("deviceId" in $$source)) {
+            this["deviceId"] = "";
+        }
+        if (!("platform" in $$source)) {
+            this["platform"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AuthDefaults instance from a string or object.
+     */
+    static createFrom($$source: any = {}): AuthDefaults {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new AuthDefaults($$parsedSource as Partial<AuthDefaults>);
+    }
 }
 
 /**
  * ChatBatchEvent 在 24ms 窗口内合并高频聊天变更，减少跨 WebView IPC 次数。
  */
-export interface ChatBatchEvent {
-    "conversations"?: engine$0.ConversationRecord[] | null;
-    "removedConversations"?: string[] | null;
-    "messagesByConv"?: { [_ in string]?: engine$0.MessageRecord[] | null } | null;
-    "deliveryUpdates"?: types$0.DeliveryUpdate[] | null;
-    "readUpdates"?: types$0.ReadUpdate[] | null;
-    "revokeUpdates"?: types$0.RevokeUpdate[] | null;
+export class ChatBatchEvent {
+    "conversations"?: engine$0.ConversationRecord[];
+    "removedConversations"?: string[];
+    "messagesByConv"?: { [_ in string]?: engine$0.MessageRecord[] };
+    "deliveryUpdates"?: types$0.DeliveryUpdate[];
+    "readUpdates"?: types$0.ReadUpdate[];
+    "revokeUpdates"?: types$0.RevokeUpdate[];
+
+    /** Creates a new ChatBatchEvent instance. */
+    constructor($$source: Partial<ChatBatchEvent> = {}) {
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ChatBatchEvent instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ChatBatchEvent {
+        const $$createField0_0 = $$createType1;
+        const $$createField1_0 = $$createType2;
+        const $$createField2_0 = $$createType5;
+        const $$createField3_0 = $$createType7;
+        const $$createField4_0 = $$createType9;
+        const $$createField5_0 = $$createType11;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("conversations" in $$parsedSource) {
+            $$parsedSource["conversations"] = $$createField0_0($$parsedSource["conversations"]);
+        }
+        if ("removedConversations" in $$parsedSource) {
+            $$parsedSource["removedConversations"] = $$createField1_0($$parsedSource["removedConversations"]);
+        }
+        if ("messagesByConv" in $$parsedSource) {
+            $$parsedSource["messagesByConv"] = $$createField2_0($$parsedSource["messagesByConv"]);
+        }
+        if ("deliveryUpdates" in $$parsedSource) {
+            $$parsedSource["deliveryUpdates"] = $$createField3_0($$parsedSource["deliveryUpdates"]);
+        }
+        if ("readUpdates" in $$parsedSource) {
+            $$parsedSource["readUpdates"] = $$createField4_0($$parsedSource["readUpdates"]);
+        }
+        if ("revokeUpdates" in $$parsedSource) {
+            $$parsedSource["revokeUpdates"] = $$createField5_0($$parsedSource["revokeUpdates"]);
+        }
+        return new ChatBatchEvent($$parsedSource as Partial<ChatBatchEvent>);
+    }
 }
 
 /**
  * DiagnosticsInfo 汇总桌面客户端本地存储、连接与设备诊断信息。
  */
-export interface DiagnosticsInfo {
+export class DiagnosticsInfo {
     "userId": string;
     "deviceId": string;
     "platform": string;
@@ -51,61 +136,236 @@ export interface DiagnosticsInfo {
     "dataDir": string;
     "sqliteSizeBytes": number;
     "appVersion": string;
+
+    /** Creates a new DiagnosticsInfo instance. */
+    constructor($$source: Partial<DiagnosticsInfo> = {}) {
+        if (!("userId" in $$source)) {
+            this["userId"] = "";
+        }
+        if (!("deviceId" in $$source)) {
+            this["deviceId"] = "";
+        }
+        if (!("platform" in $$source)) {
+            this["platform"] = "";
+        }
+        if (!("connectionState" in $$source)) {
+            this["connectionState"] = "";
+        }
+        if (!("apiBaseUrl" in $$source)) {
+            this["apiBaseUrl"] = "";
+        }
+        if (!("tcpAddr" in $$source)) {
+            this["tcpAddr"] = "";
+        }
+        if (!("dataDir" in $$source)) {
+            this["dataDir"] = "";
+        }
+        if (!("sqliteSizeBytes" in $$source)) {
+            this["sqliteSizeBytes"] = 0;
+        }
+        if (!("appVersion" in $$source)) {
+            this["appVersion"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new DiagnosticsInfo instance from a string or object.
+     */
+    static createFrom($$source: any = {}): DiagnosticsInfo {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new DiagnosticsInfo($$parsedSource as Partial<DiagnosticsInfo>);
+    }
 }
 
 /**
  * ForceLogoutEvent 推送服务端强制下线通知。
  */
-export interface ForceLogoutEvent {
+export class ForceLogoutEvent {
     "reason": string;
     "sessionId": string;
     "deviceId": string;
     "occurredAt": number;
+
+    /** Creates a new ForceLogoutEvent instance. */
+    constructor($$source: Partial<ForceLogoutEvent> = {}) {
+        if (!("reason" in $$source)) {
+            this["reason"] = "";
+        }
+        if (!("sessionId" in $$source)) {
+            this["sessionId"] = "";
+        }
+        if (!("deviceId" in $$source)) {
+            this["deviceId"] = "";
+        }
+        if (!("occurredAt" in $$source)) {
+            this["occurredAt"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ForceLogoutEvent instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ForceLogoutEvent {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ForceLogoutEvent($$parsedSource as Partial<ForceLogoutEvent>);
+    }
 }
 
 /**
  * NativeActionEvent 将原生 macOS 菜单栏、右键菜单与系统通知点击动作路由回前端。
  */
-export interface NativeActionEvent {
+export class NativeActionEvent {
     "action": string;
     "payload"?: string;
     "extra"?: string;
+
+    /** Creates a new NativeActionEvent instance. */
+    constructor($$source: Partial<NativeActionEvent> = {}) {
+        if (!("action" in $$source)) {
+            this["action"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new NativeActionEvent instance from a string or object.
+     */
+    static createFrom($$source: any = {}): NativeActionEvent {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new NativeActionEvent($$parsedSource as Partial<NativeActionEvent>);
+    }
 }
 
 /**
  * PhoneLoginRequest 表示常规 App 手机号 + 密码登录入参。
  */
-export interface PhoneLoginRequest {
+export class PhoneLoginRequest {
     "phone": string;
     "password": string;
     "apiBaseUrl"?: string;
     "tcpAddr"?: string;
+
+    /** Creates a new PhoneLoginRequest instance. */
+    constructor($$source: Partial<PhoneLoginRequest> = {}) {
+        if (!("phone" in $$source)) {
+            this["phone"] = "";
+        }
+        if (!("password" in $$source)) {
+            this["password"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PhoneLoginRequest instance from a string or object.
+     */
+    static createFrom($$source: any = {}): PhoneLoginRequest {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new PhoneLoginRequest($$parsedSource as Partial<PhoneLoginRequest>);
+    }
 }
 
 /**
  * SessionStateEvent 推送会话连接状态变更。
  */
-export interface SessionStateEvent {
+export class SessionStateEvent {
     "state": string;
     "userId": string;
+
+    /** Creates a new SessionStateEvent instance. */
+    constructor($$source: Partial<SessionStateEvent> = {}) {
+        if (!("state" in $$source)) {
+            this["state"] = "";
+        }
+        if (!("userId" in $$source)) {
+            this["userId"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SessionStateEvent instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SessionStateEvent {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SessionStateEvent($$parsedSource as Partial<SessionStateEvent>);
+    }
 }
 
 /**
  * TokenLoginRequest 表示使用业务后端已签发 IM Token 直连的调试入参。
  */
-export interface TokenLoginRequest {
+export class TokenLoginRequest {
     "imToken": string;
     "apiBaseUrl"?: string;
     "tcpAddr"?: string;
+
+    /** Creates a new TokenLoginRequest instance. */
+    constructor($$source: Partial<TokenLoginRequest> = {}) {
+        if (!("imToken" in $$source)) {
+            this["imToken"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TokenLoginRequest instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TokenLoginRequest {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TokenLoginRequest($$parsedSource as Partial<TokenLoginRequest>);
+    }
 }
 
 /**
  * TypingEvent 推送瞬时输入中状态或过期清理信号。
  */
-export interface TypingEvent {
+export class TypingEvent {
     "conversationId": string;
     "senderId"?: string;
     "senderLabel"?: string;
     "expiresAt"?: number;
     "cleared": boolean;
+
+    /** Creates a new TypingEvent instance. */
+    constructor($$source: Partial<TypingEvent> = {}) {
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("cleared" in $$source)) {
+            this["cleared"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TypingEvent instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TypingEvent {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TypingEvent($$parsedSource as Partial<TypingEvent>);
+    }
 }
+
+// Private type creation functions
+const $$createType0 = engine$0.ConversationRecord.createFrom;
+const $$createType1 = $Create.Array($$createType0);
+const $$createType2 = $Create.Array($Create.Any);
+const $$createType3 = engine$0.MessageRecord.createFrom;
+const $$createType4 = $Create.Array($$createType3);
+const $$createType5 = $Create.Map($Create.Any, $$createType4);
+const $$createType6 = types$0.DeliveryUpdate.createFrom;
+const $$createType7 = $Create.Array($$createType6);
+const $$createType8 = types$0.ReadUpdate.createFrom;
+const $$createType9 = $Create.Array($$createType8);
+const $$createType10 = types$0.RevokeUpdate.createFrom;
+const $$createType11 = $Create.Array($$createType10);

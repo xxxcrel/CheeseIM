@@ -1,19 +1,16 @@
 # CheeseDesk 架构
 
-> **状态：权威。** CheeseDesk 是 CheeseIM 的轻内存桌面端客户端，核心采用无 UI 依赖的 Go 引擎（`cheesecore`），通过两套原生外壳呈现：macOS 原生 SwiftUI（Liquid Glass）与跨平台 Wails v3 + React/TypeScript。
+> **状态：权威。** CheeseDesk 是 CheeseIM 的跨平台轻内存桌面端客户端（macOS / Windows / Linux），由无 UI 依赖的 Go 核心引擎与基于 `@cheeseim/ui` 的 Wails v3 统一桌面壳层构成。
 
 ## 分层架构
 
 ```text
-Shell A（macOS 原生）: SwiftUI + CheeseCoreClient (macos/)
-    -> Unix Domain Socket NDJSON IPC v1 (protocol/ipc_v1.md)
-    -> cmd/cheesecore + internal/ipc (子进程 Helpers/cheesecore)
-
-Shell B（跨平台 WebView）: React + TypeScript (OS Native WebView: WKWebView / WebView2 / WebKitGTK)
+跨平台桌面壳层（macOS / Windows / Linux）:
+    React + TypeScript + @cheeseim/ui (OS Native WebView: WKWebView / WebView2 / WebKitGTK)
     -> Wails v3 Auto-Generated Service Bindings & 24ms Batched Events
     -> internal/service (Auth / Chat / Roster / Search / Settings / Window)
 
-共享无头核心（Go）:
+共享无头核心（Go，亦可经 cmd/cheesecore + internal/ipc 作为独立 UDS IPC 进程运行）:
     -> internal/core (Runtime / Auth / Chat / Roster / Search / Settings / Events)
     -> sdks/go/engine (状态机 / 缺口修复 / Delivery ACK / 控制事件分页 / Tombstone / 内存 Typing)
         ├──> sdks/go/client (HTTP 控制面 18079 + TCP Binary Protobuf 5148，无状态 HS256 IM Token 鉴权)
@@ -22,11 +19,11 @@ Shell B（跨平台 WebView）: React + TypeScript (OS Native WebView: WKWebView
 
 ## 内存控制边界
 
-- **无内置 Chromium**：macOS 原生外壳纯 SwiftUI 零 WebView；跨平台外壳直接复用系统原生 WebView。
+- **无内置 Chromium**：直接复用各操作系统原生 WebView（macOS WKWebView / Windows WebView2 / Linux WebKitGTK）。
 - **Go 持有重负载**：长连接、Protobuf 编解码、SQLite 历史库、FTS5 全文检索、合批事件推送均在 `internal/core`（Go）侧完成。
-- **前端窗口化渲染**：原生 SwiftUI 与 React 前端均按需窗口化渲染（WebView 侧使用 `@tanstack/react-virtual` 与上限 200 条的激活会话滑动窗口），切换会话即时释放旧消息数组。
-- **托盘常驻模式**：Wails 模式下默认关闭主窗销毁 WebView 进程，仅保留 Go 引擎维持 TCP 长连接、落盘新消息并发送设备送达 ACK；点击托盘重建主窗并从 SQLite 恢复界面。
-- **独立副窗与本地媒体流**：Wails 外壳支持 `WindowService.OpenPopoutConversation` 独立副窗及 `/local-media/*` 磁盘流式中间件，不向 JS 堆注入 Base64 媒体数据。
+- **前端窗口化渲染**：复用 `@cheeseim/ui` 与 `@tanstack/react-virtual`，Zustand 仅维护上限 200 条的激活会话滑动窗口，切换会话即时释放旧消息数组。
+- **托盘常驻模式**：默认关闭主窗销毁 WebView 进程，仅保留 Go 引擎维持 TCP 长连接、落盘新消息并发送设备送达 ACK；点击托盘重建主窗并从 SQLite 恢复界面。
+- **独立副窗与本地媒体流**：支持 `WindowService.OpenPopoutConversation` 独立副窗及 `/local-media/*` 磁盘流式中间件，不向 JS 堆注入 Base64 媒体数据。
 
 ## 协议不变量
 

@@ -1,8 +1,36 @@
 import { create } from "zustand";
 import {
+  applyVisualPreferences,
+  buildDirectConversationId,
+  buildGroupConversationId,
+  ChatType,
+  deriveTargetFromConversationId,
+  formatBytes,
+  isNotificationConversation,
+  MessageStatus,
+  normalizeWallpaperMode,
+  PlatformType,
+  ReceiveOption,
+  resolveEffectiveTheme,
+  type ConnectionStatus,
+  type ConversationRecord,
+  type EndpointConfig,
+  type IMUIStore,
+  type MessageDeliveryState,
+  type MessageRecord,
+  type NavTab,
+  type RosterSnapshot,
+  type SearchMessageHit,
+  type SessionState,
+  type ToastNotice,
+  type UIDiagnostics,
+  type UIPreferences,
+} from "@cheeseim/ui";
+import {
   AuthService,
   ChatService,
   RosterService,
+  SearchService,
   SettingsService,
   WindowService,
   type ChatBatchEvent,
@@ -10,109 +38,16 @@ import {
   type ForceLogoutEvent,
   type TypingEvent,
 } from "../../bindings/github.com/cheeseim/cheesedesk/internal/service";
-import type { Preferences } from "../../bindings/github.com/cheeseim/cheesedesk/internal/config";
+import type { Preferences as GoPreferences } from "../../bindings/github.com/cheeseim/cheesedesk/internal/config";
 import type {
-  ConversationRecord,
-  MessageRecord,
-  RosterSnapshot,
+  ConversationRecord as GoConversationRecord,
+  MessageRecord as GoMessageRecord,
+  RosterSnapshot as GoRosterSnapshot,
 } from "../../bindings/github.com/cheeseim/cheeseim-go-sdk/engine";
 
+export { applyVisualPreferences, resolveEffectiveTheme };
+
 const MAX_ACTIVE_WINDOW_MESSAGES = 200;
-
-export type NavTab = "chats" | "contacts" | "groups" | "settings";
-
-export interface ToastNotice {
-  kind: "info" | "warn" | "error";
-  text: string;
-}
-
-export interface TypingState {
-  senderId: string;
-  senderLabel: string;
-  expiresAt: number;
-}
-
-export const defaultPreferences: Preferences = {
-  theme: "dark",
-  glassIntensity: "standard",
-  density: "comfortable",
-  fontSize: "md",
-  sendKey: "enter",
-  soundEnabled: true,
-  desktopNotifications: true,
-  releaseWebViewOnClose: true,
-};
-
-interface DeskState {
-  connectionState: string;
-  userId: string;
-  navTab: NavTab;
-  conversations: ConversationRecord[];
-  activeConversationId: string;
-  activeMessages: MessageRecord[];
-  loadingMessages: boolean;
-  loadingOlder: boolean;
-  hasMoreOlder: boolean;
-  typingByConv: Record<string, TypingState>;
-  draftsByConv: Record<string, string>;
-  roster: RosterSnapshot;
-  blacklist: string[];
-  userReceiveOpt: number;
-  preferences: Preferences;
-  diagnostics: DiagnosticsInfo | null;
-  searchOpen: boolean;
-  inspectorOpen: boolean;
-  createGroupOpen: boolean;
-  releaseWebViewOnClose: boolean;
-  toast: ToastNotice | null;
-  forceLogoutNotice: string | null;
-
-  hydrateFromBackend: () => Promise<void>;
-  setNavTab: (tab: NavTab) => void;
-  setSearchOpen: (open: boolean) => void;
-  setInspectorOpen: (open: boolean) => void;
-  setCreateGroupOpen: (open: boolean) => void;
-  setDraft: (conversationId: string, text: string) => void;
-  setToast: (toast: ToastNotice | null) => void;
-  clearForceLogoutNotice: () => void;
-
-  selectConversation: (conversationId: string) => Promise<void>;
-  loadOlderMessages: () => Promise<void>;
-  sendText: (conversationId: string, text: string) => Promise<void>;
-  revokeMessage: (conversationId: string, serverMsgId: string) => Promise<void>;
-  deleteConversation: (conversationId: string) => Promise<void>;
-  setConversationPinned: (conversationId: string, pinned: boolean) => Promise<void>;
-  setConversationReceiveOpt: (conversationId: string, receiveOpt: number) => Promise<void>;
-  markConversationRead: (conversationId: string) => Promise<void>;
-  sendTyping: (conversationId: string, starting: boolean) => Promise<void>;
-
-  reconnect: () => Promise<void>;
-  logout: () => Promise<void>;
-  refreshRoster: () => Promise<void>;
-  refreshBlacklist: () => Promise<void>;
-  blockUser: (targetUserId: string) => Promise<void>;
-  unblockUser: (targetUserId: string) => Promise<void>;
-
-  createGroup: (groupName: string, memberUserIds: string[]) => Promise<string | null>;
-  addGroupMembers: (groupId: string, userIds: string[]) => Promise<void>;
-  removeGroupMembers: (groupId: string, userIds: string[]) => Promise<void>;
-  dismissGroup: (groupId: string) => Promise<void>;
-
-  savePreferences: (patch: Partial<Preferences>) => Promise<void>;
-  refreshUserReceiveOption: () => Promise<void>;
-  updateUserReceiveOption: (receiveOpt: number) => Promise<void>;
-  updateNickname: (nickname: string) => Promise<void>;
-  kickoffAllDevices: () => Promise<void>;
-  kickoffDevice: (deviceId: string) => Promise<void>;
-  refreshDiagnostics: () => Promise<void>;
-  toggleReleaseWebViewOnClose: () => Promise<void>;
-
-  applySessionState: (state: string, userId: string) => void;
-  applyChatBatch: (batch: ChatBatchEvent) => void;
-  applyTyping: (ev: TypingEvent) => void;
-  applyRoster: (roster: RosterSnapshot) => void;
-  applyForceLogout: (ev: ForceLogoutEvent) => void;
-}
 
 const emptyRoster: RosterSnapshot = {
   friends: [],
@@ -121,49 +56,320 @@ const emptyRoster: RosterSnapshot = {
   groups: [],
 };
 
-export function resolveEffectiveTheme(theme?: string): "dark" | "light" {
-  if (theme === "light") {
-    return "light";
-  }
-  if (theme === "system") {
-    return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
-  }
-  return "dark";
+const defaultEndpoints: EndpointConfig = {
+  apiBaseUrl: "http://127.0.0.1:18079",
+  tcpAddr: "127.0.0.1:5148",
+};
+
+const defaultPreferences: UIPreferences = {
+  theme: "light",
+  wallpaper: "mist",
+  density: "comfortable",
+  sendKey: "enter",
+  soundEnabled: true,
+  desktopNotifications: true,
+  releaseWebViewOnClose: true,
+};
+
+let toastSeq = 1;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let lastGoPreferences: GoPreferences | null = null;
+let cachedPlatformName = "desktop";
+let cachedDeviceId = "";
+let reconnectInFlight: Promise<void> | null = null;
+
+export interface DeskStoreState extends IMUIStore {
+  diagnostics: DiagnosticsInfo | null;
+  hydrateFromBackend: () => Promise<void>;
+  markConversationRead: (conversationId: string) => Promise<void>;
+  applySessionState: (state: string, userId: string) => void;
+  applyChatBatch: (batch: ChatBatchEvent) => void;
+  applyTyping: (ev: TypingEvent) => void;
+  applyRoster: (roster: GoRosterSnapshot) => void;
+  applyForceLogout: (ev: ForceLogoutEvent) => void;
 }
 
-export function applyVisualPreferences(prefs: Preferences): void {
-  const root = document.documentElement;
-  root.setAttribute("data-theme", resolveEffectiveTheme(prefs.theme));
-  root.setAttribute("data-glass", prefs.glassIntensity || "standard");
-  root.setAttribute("data-font", prefs.fontSize || "md");
+function mapConnectionState(raw?: string): ConnectionStatus {
+  switch (raw) {
+    case "connected":
+      return "connected";
+    case "connecting":
+      return "connecting";
+    case "syncing":
+      return "authenticating";
+    case "reconnecting":
+      return "reconnecting";
+    default:
+      return "disconnected";
+  }
 }
 
-function playNotificationChime(): void {
+function mapPlatformId(platformName?: string): number {
+  const p = (platformName || "").toLowerCase();
+  if (p.includes("win")) return PlatformType.WINDOWS;
+  if (p.includes("linux")) return PlatformType.LINUX;
+  if (p.includes("mac") || p.includes("darwin")) return PlatformType.MACOS;
+  return PlatformType.WINDOWS;
+}
+
+function normalizeDeliveryState(raw?: string, seq?: number): MessageDeliveryState {
+  switch (raw) {
+    case "sending":
+    case "broker_accepted":
+    case "delivered":
+    case "read":
+    case "failed":
+      return raw;
+    default:
+      return (seq ?? 0) > 0 ? "broker_accepted" : "sending";
+  }
+}
+
+function mapConversation(raw: GoConversationRecord, selfUserId: string): ConversationRecord {
+  const derived = deriveTargetFromConversationId(raw.conversationId, selfUserId);
+  const kind = raw.kind === 1 ? "group" : derived.kind;
+  const conversationType =
+    kind === "group"
+      ? ChatType.GROUP
+      : kind === "notification"
+        ? ChatType.NOTIFICATION
+        : ChatType.PRIVATE;
+  const maxSeq = Math.max(raw.serverMaxSeq || 0, raw.syncedMaxSeq || 0);
+  const unreadCount = Math.max(0, raw.unreadCount || 0);
+  const readSeq = Math.max(0, maxSeq - unreadCount);
+  const receiveOpt =
+    typeof raw.receiveOpt === "number"
+      ? raw.receiveOpt
+      : raw.notNotify
+        ? ReceiveOption.DO_NOT_DISTURB
+        : ReceiveOption.RECEIVE;
+
+  return {
+    conversationId: raw.conversationId,
+    conversationType,
+    targetId: derived.targetId,
+    kind,
+    title: raw.title || derived.targetId,
+    subtitle: raw.subtitle || "",
+    lastMessagePreview: raw.lastMessagePreview || "",
+    lastMessageTime: raw.lastMessageTime || 0,
+    unreadCount,
+    pinned: Boolean(raw.pinned),
+    receiveOpt,
+    notification: kind === "notification",
+    readSeq,
+    maxSeq,
+    peerReadSeq: raw.peerReadSeq || 0,
+    peerDeliveredSeq: raw.peerDeliveredSeq || 0,
+    updatedAt: raw.lastMessageTime || 0,
+  };
+}
+
+function mapMessage(raw: GoMessageRecord, selfUserId: string): MessageRecord {
+  const derived = deriveTargetFromConversationId(raw.conversationId, selfUserId);
+  const senderId = raw.senderId || (raw.self ? selfUserId : "");
+  const isGroup = derived.kind === "group";
+  const localId =
+    raw.serverMsgId || raw.clientMsgId || raw.id || `seq-${raw.seq}-${raw.sendTime || 0}`;
+
+  return {
+    localId,
+    conversationId: raw.conversationId,
+    seq: raw.seq || 0,
+    clientMsgId: raw.clientMsgId || "",
+    serverMsgId: raw.serverMsgId || "",
+    senderId,
+    senderName: raw.senderLabel || senderId,
+    receiverId: isGroup ? "" : raw.self ? derived.targetId : selfUserId,
+    groupId: isGroup ? derived.targetId : "",
+    contentType: raw.contentType || 101,
+    chatType: isGroup ? ChatType.GROUP : ChatType.PRIVATE,
+    text: raw.content || "",
+    sendTime: raw.sendTime || raw.createTime || Date.now(),
+    createTime: raw.createTime || raw.sendTime || Date.now(),
+    status: raw.revoked ? MessageStatus.REVOKED : MessageStatus.DELIVERED,
+    deliveryState: normalizeDeliveryState(raw.deliveryState, raw.seq),
+    revoked: Boolean(raw.revoked),
+    revokeOperatorUserId: raw.revokedBy || undefined,
+    revokeOperatorName: raw.revokedBy || undefined,
+    revokedAt: raw.revokedAt || undefined,
+  };
+}
+
+function mapRoster(raw?: GoRosterSnapshot | null): RosterSnapshot {
+  return {
+    friends: (raw?.friends ?? []).map((f) => ({
+      userId: f.UserID,
+      displayName: f.DisplayName || f.UserID,
+      avatarUrl: f.AvatarURL || undefined,
+    })),
+    incomingRequests: (raw?.incomingRequests ?? []).map((r) => ({
+      fromUserId: r.FromUserID,
+      toUserId: r.ToUserID,
+      requestMessage: r.RequestMessage || "",
+      status: Number(r.Status ?? 0),
+      handleMessage: r.HandleMessage || "",
+      handlerUserId: r.HandlerUserID || "",
+      handleTime: r.HandleTime || 0,
+      createTime: r.CreateTime || 0,
+      updatedAt: r.UpdatedAt || 0,
+    })),
+    outgoingRequests: (raw?.outgoingRequests ?? []).map((r) => ({
+      fromUserId: r.FromUserID,
+      toUserId: r.ToUserID,
+      requestMessage: r.RequestMessage || "",
+      status: Number(r.Status ?? 0),
+      handleMessage: r.HandleMessage || "",
+      handlerUserId: r.HandlerUserID || "",
+      handleTime: r.HandleTime || 0,
+      createTime: r.CreateTime || 0,
+      updatedAt: r.UpdatedAt || 0,
+    })),
+    groups: (raw?.groups ?? []).map((g) => ({
+      groupId: g.GroupID,
+      groupName: g.GroupName || g.GroupID,
+      avatarUrl: g.AvatarURL || undefined,
+    })),
+  };
+}
+
+function mapGoPreferences(raw?: GoPreferences | null, releaseOverride?: boolean): UIPreferences {
+  const theme =
+    raw?.theme === "dark" || raw?.theme === "light" || raw?.theme === "system"
+      ? raw.theme
+      : defaultPreferences.theme;
+  const density =
+    raw?.density === "compact" || raw?.density === "comfortable"
+      ? raw.density
+      : defaultPreferences.density;
+  const sendKey =
+    raw?.sendKey === "mod_enter" || raw?.sendKey === "mod+enter" ? "mod+enter" : "enter";
+
+  return {
+    theme,
+    wallpaper: normalizeWallpaperMode(raw?.wallpaper, "mist"),
+    density,
+    sendKey,
+    soundEnabled: raw?.soundEnabled ?? defaultPreferences.soundEnabled,
+    desktopNotifications: raw?.desktopNotifications ?? defaultPreferences.desktopNotifications,
+    releaseWebViewOnClose:
+      releaseOverride ?? raw?.releaseWebViewOnClose ?? defaultPreferences.releaseWebViewOnClose,
+  };
+}
+
+function toGoPreferences(prefs: UIPreferences): GoPreferences {
+  return {
+    theme: prefs.theme,
+    wallpaper: prefs.wallpaper || "mist",
+    density: prefs.density,
+    fontSize: lastGoPreferences?.fontSize || "md",
+    sendKey: prefs.sendKey === "mod+enter" ? "mod_enter" : "enter",
+    soundEnabled: prefs.soundEnabled,
+    desktopNotifications: prefs.desktopNotifications ?? true,
+    releaseWebViewOnClose: prefs.releaseWebViewOnClose ?? true,
+  };
+}
+
+function buildSessionState(
+  userId: string,
+  prev: SessionState | null,
+  diag?: DiagnosticsInfo | null,
+): SessionState {
+  const deviceId = diag?.deviceId || cachedDeviceId || prev?.deviceId || "desk-local";
+  const platformId = mapPlatformId(diag?.platform || cachedPlatformName);
+  return {
+    token: prev?.token || "",
+    userId,
+    deviceId,
+    platformId,
+    nickname: prev && prev.userId === userId ? prev.nickname : userId,
+    loginMode: prev?.loginMode || "phone",
+  };
+}
+
+function playSubtleChime(): void {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(1174.66, ctx.currentTime + 0.08);
-    gain.gain.setValueAtTime(0.05, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
+    osc.frequency.setValueAtTime(740, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(987.77, ctx.currentTime + 0.07);
+    gain.gain.setValueAtTime(0.035, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.16);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start();
-    osc.stop(ctx.currentTime + 0.19);
-    window.setTimeout(() => void ctx.close().catch(() => {}), 300);
+    osc.stop(ctx.currentTime + 0.17);
+    window.setTimeout(() => void ctx.close().catch(() => {}), 260);
   } catch {
-    // 忽略浏览器静音策略拦截
+    // 忽略静音或自动播放策略限制
   }
 }
 
-export const useDeskStore = create<DeskState>((set, get) => ({
-  connectionState: "logged_out",
-  userId: "",
+function sortConversations(items: ConversationRecord[]): ConversationRecord[] {
+  return [...items]
+    .filter((c) => !isNotificationConversation(c))
+    .sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (a.lastMessageTime !== b.lastMessageTime) return b.lastMessageTime - a.lastMessageTime;
+      return a.conversationId.localeCompare(b.conversationId);
+    });
+}
+
+function messageKey(m: MessageRecord): string {
+  if (m.serverMsgId) return `s:${m.serverMsgId}`;
+  if (m.clientMsgId) return `c:${m.clientMsgId}`;
+  if (m.seq > 0) return `q:${m.seq}`;
+  return `l:${m.localId}:${m.sendTime}`;
+}
+
+function mergeMessages(existing: MessageRecord[], incoming: MessageRecord[]): MessageRecord[] {
+  const result = [...existing];
+  for (const msg of incoming) {
+    const idx = result.findIndex(
+      (item) =>
+        (msg.serverMsgId && item.serverMsgId === msg.serverMsgId) ||
+        (msg.clientMsgId && item.clientMsgId === msg.clientMsgId) ||
+        (msg.seq > 0 && item.seq === msg.seq) ||
+        messageKey(item) === messageKey(msg),
+    );
+    if (idx >= 0) {
+      result[idx] = { ...result[idx], ...msg };
+    } else {
+      result.push(msg);
+    }
+  }
+  result.sort((a, b) => {
+    if (a.seq > 0 && b.seq > 0 && a.seq !== b.seq) return a.seq - b.seq;
+    if (a.sendTime !== b.sendTime) return a.sendTime - b.sendTime;
+    return a.localId.localeCompare(b.localId);
+  });
+  return result;
+}
+
+function trimMessageWindow(items: MessageRecord[]): MessageRecord[] {
+  if (items.length <= MAX_ACTIVE_WINDOW_MESSAGES) return items;
+  return items.slice(items.length - MAX_ACTIVE_WINDOW_MESSAGES);
+}
+
+/**
+ * CheeseDesk 跨平台桌面端（Wails v3）统一前端 Store：
+ * 实现共享 IMUIStore 契约，将 Go Core 服务与 Wails 事件桥接至 @cheeseim/ui 视图树。
+ */
+export const useDeskStore = create<DeskStoreState>((set, get) => ({
+  session: null,
+  endpoints: defaultEndpoints,
+  preferences: defaultPreferences,
+  connectionState: "disconnected",
+  reconnectAttempts: 0,
+  latencyMs: null,
   navTab: "chats",
+
   conversations: [],
   activeConversationId: "",
   activeMessages: [],
@@ -172,63 +378,204 @@ export const useDeskStore = create<DeskState>((set, get) => ({
   hasMoreOlder: true,
   typingByConv: {},
   draftsByConv: {},
+  replyTarget: null,
+
   roster: emptyRoster,
   blacklist: [],
-  userReceiveOpt: 0,
-  preferences: defaultPreferences,
-  diagnostics: null,
+  userReceiveOpt: ReceiveOption.RECEIVE,
+
   searchOpen: false,
   inspectorOpen: false,
   createGroupOpen: false,
-  releaseWebViewOnClose: true,
+  addFriendOpen: false,
   toast: null,
   forceLogoutNotice: null,
+  authBusy: false,
+  diagnostics: null,
 
   hydrateFromBackend: async () => {
     try {
-      const [session, releaseMode, prefs] = await Promise.all([
+      const [defaults, goSession, releaseMode, rawPrefs] = await Promise.all([
+        AuthService.GetDefaults().catch(() => null),
         AuthService.GetSession(),
-        WindowService.GetReleaseWebViewOnClose(),
-        SettingsService.GetPreferences().catch(() => defaultPreferences),
+        WindowService.GetReleaseWebViewOnClose().catch(() => true),
+        SettingsService.GetPreferences().catch(() => null),
       ]);
-      const mergedPrefs: Preferences = { ...defaultPreferences, ...prefs, releaseWebViewOnClose: releaseMode };
+
+      if (defaults) {
+        cachedPlatformName = defaults.platform || cachedPlatformName;
+        cachedDeviceId = defaults.deviceId || cachedDeviceId;
+      }
+      if (rawPrefs) {
+        lastGoPreferences = rawPrefs;
+      }
+
+      const mergedPrefs = mapGoPreferences(rawPrefs, releaseMode);
       applyVisualPreferences(mergedPrefs);
+
+      const endpoints: EndpointConfig = {
+        apiBaseUrl: defaults?.apiBaseUrl || get().endpoints.apiBaseUrl,
+        tcpAddr: defaults?.tcpAddr || get().endpoints.tcpAddr,
+      };
+
+      const isLoggedIn = Boolean(goSession.userId && goSession.state !== "logged_out");
+      const nextSession = isLoggedIn
+        ? buildSessionState(goSession.userId, get().session, get().diagnostics)
+        : null;
+
       set({
-        connectionState: session.state || "logged_out",
-        userId: session.userId || "",
-        releaseWebViewOnClose: releaseMode,
+        endpoints,
         preferences: mergedPrefs,
+        connectionState: mapConnectionState(goSession.state),
+        session: nextSession,
       });
-      if (session.userId && session.state !== "logged_out") {
-        const [conversations, roster, blacklist, receiveOpt, diagnostics] = await Promise.all([
+
+      if (isLoggedIn) {
+        const [rawConvs, rawRoster, blacklist, receiveOpt, diagnostics] = await Promise.all([
           ChatService.ListConversations().catch(() => []),
-          RosterService.GetRoster().catch(() => emptyRoster),
+          RosterService.GetRoster().catch(() => null),
           RosterService.ListBlacklist().catch(() => []),
-          SettingsService.GetUserReceiveOption().catch(() => 0),
+          SettingsService.GetUserReceiveOption().catch(() => ReceiveOption.RECEIVE),
           SettingsService.GetDiagnostics().catch(() => null),
         ]);
-        set({
-          conversations: sortConversations(conversations ?? []),
-          roster: normalizeRoster(roster),
+        const selfId = goSession.userId;
+        set((prev) => ({
+          session: buildSessionState(selfId, prev.session, diagnostics),
+          conversations: sortConversations(
+            (rawConvs ?? []).map((c) => mapConversation(c, selfId)),
+          ),
+          roster: mapRoster(rawRoster),
           blacklist: blacklist ?? [],
-          userReceiveOpt: receiveOpt ?? 0,
+          userReceiveOpt: receiveOpt ?? ReceiveOption.RECEIVE,
           diagnostics,
-        });
+        }));
       }
     } catch (err) {
-      set({ toast: { kind: "error", text: String(err) } });
+      get().showToast("error", String(err));
     }
   },
 
-  setNavTab: (tab) => set({ navTab: tab }),
+  updateEndpoints: (patch) => {
+    set((prev) => ({
+      endpoints: { ...prev.endpoints, ...patch },
+    }));
+  },
+
+  updatePreferences: async (patch) => {
+    const next: UIPreferences = { ...get().preferences, ...patch };
+    applyVisualPreferences(next);
+    set({ preferences: next });
+    try {
+      const saved = await SettingsService.SavePreferences(toGoPreferences(next));
+      lastGoPreferences = saved;
+      set({ preferences: mapGoPreferences(saved) });
+    } catch (err) {
+      get().showToast("error", `保存偏好失败: ${String(err)}`);
+    }
+  },
+
+  loginWithPhone: async (phone, password) => {
+    const { endpoints } = get();
+    set({ authBusy: true });
+    try {
+      await AuthService.LoginWithPhone({
+        phone: phone.trim(),
+        password,
+        apiBaseUrl: endpoints.apiBaseUrl,
+        tcpAddr: endpoints.tcpAddr || defaultEndpoints.tcpAddr!,
+      });
+      await get().hydrateFromBackend();
+    } finally {
+      set({ authBusy: false });
+    }
+  },
+
+  loginWithToken: async (rawToken) => {
+    const { endpoints } = get();
+    const clean = rawToken.trim().replace(/^Bearer\s+/i, "");
+    set({ authBusy: true });
+    try {
+      await AuthService.LoginWithToken({
+        imToken: clean,
+        apiBaseUrl: endpoints.apiBaseUrl,
+        tcpAddr: endpoints.tcpAddr || defaultEndpoints.tcpAddr!,
+      });
+      await get().hydrateFromBackend();
+    } finally {
+      set({ authBusy: false });
+    }
+  },
+
+  logout: async () => {
+    try {
+      await AuthService.Logout();
+    } finally {
+      set({
+        session: null,
+        connectionState: "disconnected",
+        conversations: [],
+        activeConversationId: "",
+        activeMessages: [],
+        typingByConv: {},
+        draftsByConv: {},
+        replyTarget: null,
+        roster: emptyRoster,
+        blacklist: [],
+        searchOpen: false,
+        inspectorOpen: false,
+        createGroupOpen: false,
+        addFriendOpen: false,
+      });
+    }
+  },
+
+  reconnect: async () => {
+    if (reconnectInFlight) {
+      return reconnectInFlight;
+    }
+    reconnectInFlight = (async () => {
+      try {
+        set({ connectionState: "reconnecting" });
+        await AuthService.Reconnect();
+        await get().hydrateFromBackend();
+        get().showToast("info", "已重新连接并完成增量同步");
+      } catch (err) {
+        set({ connectionState: "disconnected" });
+        get().showToast("error", `重连失败: ${String(err)}`);
+      } finally {
+        reconnectInFlight = null;
+      }
+    })();
+    return reconnectInFlight;
+  },
+
+  setNavTab: (tab: NavTab) => set({ navTab: tab }),
   setSearchOpen: (open) => set({ searchOpen: open }),
   setInspectorOpen: (open) => set({ inspectorOpen: open }),
   setCreateGroupOpen: (open) => set({ createGroupOpen: open }),
+  setAddFriendOpen: (open) => set({ addFriendOpen: open }),
   setDraft: (conversationId, text) =>
     set((prev) => ({
       draftsByConv: { ...prev.draftsByConv, [conversationId]: text },
     })),
-  setToast: (toast) => set({ toast }),
+  setReplyTarget: (target) => set({ replyTarget: target }),
+
+  showToast: (kind: ToastNotice["kind"], text: string) => {
+    if (toastTimer) clearTimeout(toastTimer);
+    const id = ++toastSeq;
+    set({ toast: { id, kind, text } });
+    toastTimer = setTimeout(() => {
+      if (get().toast?.id === id) {
+        set({ toast: null });
+      }
+    }, 3200);
+  },
+
+  clearToast: () => {
+    if (toastTimer) clearTimeout(toastTimer);
+    set({ toast: null });
+  },
+
   clearForceLogoutNotice: () => set({ forceLogoutNotice: null }),
 
   selectConversation: async (conversationId) => {
@@ -239,6 +586,7 @@ export const useDeskStore = create<DeskState>((set, get) => ({
     set({
       activeConversationId: conversationId,
       activeMessages: [],
+      replyTarget: null,
       loadingMessages: true,
       hasMoreOlder: true,
       navTab: "chats",
@@ -248,33 +596,106 @@ export const useDeskStore = create<DeskState>((set, get) => ({
       return;
     }
     try {
-      const msgs = (await ChatService.OpenConversation(conversationId, 60)) ?? [];
-      const trimmed = trimMessageWindow(msgs);
+      const selfId = get().session?.userId || "";
+      const rawMsgs = (await ChatService.OpenConversation(conversationId, 60)) ?? [];
+      const mapped = trimMessageWindow(rawMsgs.map((m) => mapMessage(m, selfId)));
       if (get().activeConversationId !== conversationId) {
         return;
       }
       set({
-        activeMessages: trimmed,
+        activeMessages: mapped,
         loadingMessages: false,
-        hasMoreOlder: trimmed.length >= 40 || (trimmed[0]?.seq ?? 0) > 1,
+        hasMoreOlder: mapped.length >= 40 || (mapped[0]?.seq ?? 0) > 1,
       });
-      const lastSeq = trimmed.reduce((max, item) => (item.seq > max ? item.seq : max), 0);
+      const lastSeq = mapped.reduce((max, item) => (item.seq > max ? item.seq : max), 0);
       if (lastSeq > 0) {
         void ChatService.MarkRead(conversationId, lastSeq).catch(() => {});
       }
     } catch (err) {
-      set({
-        loadingMessages: false,
-        toast: { kind: "error", text: `加载会话失败: ${String(err)}` },
-      });
+      set({ loadingMessages: false });
+      get().showToast("error", `加载会话失败: ${String(err)}`);
     }
+  },
+
+  syncActiveConversationRead: async () => {
+    const { activeConversationId, activeMessages, conversations } = get();
+    if (!activeConversationId) return;
+    const conv = conversations.find((c) => c.conversationId === activeConversationId);
+    const msgMax = activeMessages.reduce((max, m) => (m.seq > max ? m.seq : max), 0);
+    const maxSeq = Math.max(msgMax, conv?.maxSeq || 0);
+    if (maxSeq > 0) {
+      await ChatService.MarkRead(activeConversationId, maxSeq).catch(() => {});
+    }
+  },
+
+  openDirectChat: async (targetUserId, title) => {
+    const selfId = get().session?.userId;
+    if (!selfId || !targetUserId.trim()) return;
+    const cleanTarget = targetUserId.trim();
+    const convId = buildDirectConversationId(selfId, cleanTarget);
+    const existing = get().conversations.find((c) => c.conversationId === convId);
+    if (!existing) {
+      const stub: ConversationRecord = {
+        conversationId: convId,
+        conversationType: ChatType.PRIVATE,
+        targetId: cleanTarget,
+        kind: "direct",
+        title: title || cleanTarget,
+        subtitle: "",
+        lastMessagePreview: "",
+        lastMessageTime: Date.now(),
+        unreadCount: 0,
+        pinned: false,
+        receiveOpt: ReceiveOption.RECEIVE,
+        notification: false,
+        readSeq: 0,
+        maxSeq: 0,
+        peerReadSeq: 0,
+        peerDeliveredSeq: 0,
+        updatedAt: Date.now(),
+      };
+      set((prev) => ({
+        conversations: sortConversations([stub, ...prev.conversations]),
+      }));
+    }
+    await get().selectConversation(convId);
+  },
+
+  openGroupChat: async (groupId, groupName) => {
+    if (!groupId.trim()) return;
+    const cleanGroupId = groupId.trim();
+    const convId = buildGroupConversationId(cleanGroupId);
+    const existing = get().conversations.find((c) => c.conversationId === convId);
+    if (!existing) {
+      const stub: ConversationRecord = {
+        conversationId: convId,
+        conversationType: ChatType.GROUP,
+        targetId: cleanGroupId,
+        kind: "group",
+        title: groupName || cleanGroupId,
+        subtitle: "",
+        lastMessagePreview: "",
+        lastMessageTime: Date.now(),
+        unreadCount: 0,
+        pinned: false,
+        receiveOpt: ReceiveOption.RECEIVE,
+        notification: false,
+        readSeq: 0,
+        maxSeq: 0,
+        peerReadSeq: 0,
+        peerDeliveredSeq: 0,
+        updatedAt: Date.now(),
+      };
+      set((prev) => ({
+        conversations: sortConversations([stub, ...prev.conversations]),
+      }));
+    }
+    await get().selectConversation(convId);
   },
 
   loadOlderMessages: async () => {
     const { activeConversationId, activeMessages, loadingOlder, hasMoreOlder } = get();
-    if (!activeConversationId || loadingOlder || !hasMoreOlder) {
-      return;
-    }
+    if (!activeConversationId || loadingOlder || !hasMoreOlder) return;
     const oldestSeq = activeMessages.find((m) => m.seq > 0)?.seq ?? 0;
     if (oldestSeq <= 1) {
       set({ hasMoreOlder: false });
@@ -282,14 +703,14 @@ export const useDeskStore = create<DeskState>((set, get) => ({
     }
     set({ loadingOlder: true });
     try {
-      const older = (await ChatService.LoadOlderMessages(activeConversationId, oldestSeq, 50)) ?? [];
-      if (get().activeConversationId !== activeConversationId) {
-        return;
-      }
-      if (older.length === 0) {
+      const selfId = get().session?.userId || "";
+      const olderRaw = (await ChatService.LoadOlderMessages(activeConversationId, oldestSeq, 50)) ?? [];
+      if (get().activeConversationId !== activeConversationId) return;
+      if (olderRaw.length === 0) {
         set({ loadingOlder: false, hasMoreOlder: false });
         return;
       }
+      const older = olderRaw.map((m) => mapMessage(m, selfId));
       const merged = mergeMessages(older, get().activeMessages);
       set({
         activeMessages: merged.slice(0, MAX_ACTIVE_WINDOW_MESSAGES),
@@ -297,46 +718,39 @@ export const useDeskStore = create<DeskState>((set, get) => ({
         hasMoreOlder: older.length >= 50 && (older[0]?.seq ?? 0) > 1,
       });
     } catch (err) {
-      set({
-        loadingOlder: false,
-        toast: { kind: "error", text: `拉取历史消息失败: ${String(err)}` },
-      });
+      set({ loadingOlder: false });
+      get().showToast("error", `拉取历史消息失败: ${String(err)}`);
     }
   },
 
   sendText: async (conversationId, text) => {
     const clean = text.trim();
-    if (!conversationId || !clean) {
-      return;
-    }
+    if (!conversationId || !clean) return;
+    const reply = get().replyTarget;
+    const payload = reply ? `> ${reply.senderName}: ${reply.preview}\n${clean}` : clean;
     try {
-      await ChatService.SendText(conversationId, clean);
+      await ChatService.SendText(conversationId, payload);
       set((prev) => ({
         draftsByConv: { ...prev.draftsByConv, [conversationId]: "" },
+        replyTarget: null,
       }));
     } catch (err) {
-      set({ toast: { kind: "error", text: `发送失败: ${String(err)}` } });
+      get().showToast("error", `发送失败: ${String(err)}`);
     }
   },
 
   revokeMessage: async (conversationId, serverMsgId) => {
-    if (!conversationId || !serverMsgId) {
-      return;
-    }
+    if (!conversationId || !serverMsgId) return;
     try {
       await ChatService.RevokeMessage(conversationId, serverMsgId, "user_revoke");
     } catch (err) {
-      set({ toast: { kind: "error", text: `撤回失败: ${String(err)}` } });
+      get().showToast("error", `撤回失败: ${String(err)}`);
     }
   },
 
-  deleteConversation: async (conversationId) => {
-    try {
-      await ChatService.DeleteConversation(conversationId);
-      set({ toast: { kind: "info", text: "已移除该会话" } });
-    } catch (err) {
-      set({ toast: { kind: "error", text: `删除会话失败: ${String(err)}` } });
-    }
+  sendTyping: async (conversationId, starting) => {
+    if (!conversationId) return;
+    await ChatService.SendTyping(conversationId, starting).catch(() => {});
   },
 
   setConversationPinned: async (conversationId, pinned) => {
@@ -346,10 +760,10 @@ export const useDeskStore = create<DeskState>((set, get) => ({
         conversations: sortConversations(
           prev.conversations.map((c) => (c.conversationId === conversationId ? { ...c, pinned } : c)),
         ),
-        toast: { kind: "info", text: pinned ? "会话已置顶" : "已取消置顶" },
       }));
+      get().showToast("info", pinned ? "会话已置顶" : "已取消置顶");
     } catch (err) {
-      set({ toast: { kind: "error", text: `置顶操作失败: ${String(err)}` } });
+      get().showToast("error", `置顶操作失败: ${String(err)}`);
     }
   },
 
@@ -358,71 +772,55 @@ export const useDeskStore = create<DeskState>((set, get) => ({
       await ChatService.SetConversationReceiveOpt(conversationId, receiveOpt);
       set((prev) => ({
         conversations: prev.conversations.map((c) =>
-          c.conversationId === conversationId ? { ...c, receiveOpt, notNotify: receiveOpt !== 0 } : c,
+          c.conversationId === conversationId ? { ...c, receiveOpt } : c,
         ),
-        toast: {
-          kind: "info",
-          text: receiveOpt === 0 ? "已恢复正常提醒" : receiveOpt === 2 ? "已开启会话免打扰" : "已屏蔽该会话消息",
-        },
       }));
+      get().showToast(
+        "info",
+        receiveOpt === ReceiveOption.RECEIVE
+          ? "已恢复正常提醒"
+          : receiveOpt === ReceiveOption.DO_NOT_DISTURB
+            ? "已开启会话免打扰"
+            : "已屏蔽该会话消息",
+      );
     } catch (err) {
-      set({ toast: { kind: "error", text: `更新提醒设置失败: ${String(err)}` } });
+      get().showToast("error", `更新提醒设置失败: ${String(err)}`);
+    }
+  },
+
+  deleteConversation: async (conversationId) => {
+    try {
+      await ChatService.DeleteConversation(conversationId);
+      set((prev) => ({
+        conversations: prev.conversations.filter((c) => c.conversationId !== conversationId),
+        activeConversationId:
+          prev.activeConversationId === conversationId ? "" : prev.activeConversationId,
+        activeMessages:
+          prev.activeConversationId === conversationId ? [] : prev.activeMessages,
+        inspectorOpen: prev.activeConversationId === conversationId ? false : prev.inspectorOpen,
+      }));
+      get().showToast("info", "已移除该会话");
+    } catch (err) {
+      get().showToast("error", `删除会话失败: ${String(err)}`);
     }
   },
 
   markConversationRead: async (conversationId) => {
     const conv = get().conversations.find((c) => c.conversationId === conversationId);
     if (!conv) return;
-    const seq = Math.max(conv.serverMaxSeq || 0, conv.syncedMaxSeq || 0);
     try {
-      if (seq > 0) {
-        await ChatService.MarkRead(conversationId, seq);
+      if (conv.maxSeq > 0) {
+        await ChatService.MarkRead(conversationId, conv.maxSeq);
       }
       set((state) => ({
         conversations: state.conversations.map((c) =>
-          c.conversationId === conversationId ? { ...c, unreadCount: 0 } : c,
+          c.conversationId === conversationId
+            ? { ...c, unreadCount: 0, readSeq: Math.max(c.readSeq, c.maxSeq) }
+            : c,
         ),
       }));
     } catch (err) {
-      set({ toast: { kind: "error", text: `标记已读失败: ${String(err)}` } });
-    }
-  },
-
-  sendTyping: async (conversationId, starting) => {
-    if (!conversationId) {
-      return;
-    }
-    await ChatService.SendTyping(conversationId, starting).catch(() => {});
-  },
-
-  reconnect: async () => {
-    try {
-      await AuthService.Reconnect();
-      await get().hydrateFromBackend();
-      set({ toast: { kind: "info", text: "已重新连接并完成增量同步" } });
-    } catch (err) {
-      set({ toast: { kind: "error", text: `重连失败: ${String(err)}` } });
-    }
-  },
-
-  logout: async () => {
-    try {
-      await AuthService.Logout();
-    } finally {
-      set({
-        connectionState: "logged_out",
-        userId: "",
-        conversations: [],
-        activeConversationId: "",
-        activeMessages: [],
-        typingByConv: {},
-        draftsByConv: {},
-        roster: emptyRoster,
-        blacklist: [],
-        searchOpen: false,
-        inspectorOpen: false,
-        createGroupOpen: false,
-      });
+      get().showToast("error", `标记已读失败: ${String(err)}`);
     }
   },
 
@@ -432,28 +830,47 @@ export const useDeskStore = create<DeskState>((set, get) => ({
         RosterService.RefreshRoster(),
         RosterService.ListBlacklist().catch(() => get().blacklist),
       ]);
-      set({ roster: normalizeRoster(roster), blacklist: blacklist ?? [] });
+      set({ roster: mapRoster(roster), blacklist: blacklist ?? [] });
     } catch (err) {
-      set({ toast: { kind: "error", text: `刷新联系人失败: ${String(err)}` } });
+      get().showToast("error", `刷新联系人失败: ${String(err)}`);
     }
   },
 
-  refreshBlacklist: async () => {
-    try {
-      const list = await RosterService.ListBlacklist();
-      set({ blacklist: list ?? [] });
-    } catch (err) {
-      set({ toast: { kind: "error", text: `加载黑名单失败: ${String(err)}` } });
-    }
+  sendFriendRequest: async (friendUserId, message) => {
+    await RosterService.AddFriend(friendUserId.trim(), message.trim());
+    await get().refreshRoster();
+    get().showToast("info", `已向 ${friendUserId.trim()} 发送好友申请`);
+  },
+
+  acceptFriendRequest: async (friendUserId) => {
+    await RosterService.AcceptFriendRequest(friendUserId);
+    await get().refreshRoster();
+    get().showToast("info", `已同意 ${friendUserId} 的好友申请`);
+  },
+
+  rejectFriendRequest: async (friendUserId) => {
+    await RosterService.RejectFriendRequest(friendUserId);
+    await get().refreshRoster();
+    get().showToast("info", `已拒绝 ${friendUserId} 的好友申请`);
+  },
+
+  cancelFriendRequest: async (friendUserId) => {
+    await RosterService.CancelFriendRequest(friendUserId);
+    await get().refreshRoster();
+    get().showToast("info", `已撤回发往 ${friendUserId} 的好友申请`);
   },
 
   blockUser: async (targetUserId) => {
     try {
       await RosterService.BlockUser(targetUserId);
-      const list = await RosterService.ListBlacklist().catch(() => [...get().blacklist, targetUserId]);
-      set({ blacklist: list ?? [], toast: { kind: "info", text: `已将 ${targetUserId} 加入黑名单` } });
+      const list = await RosterService.ListBlacklist().catch(() => [
+        ...get().blacklist,
+        targetUserId,
+      ]);
+      set({ blacklist: list ?? [] });
+      get().showToast("info", `已将 ${targetUserId} 加入黑名单`);
     } catch (err) {
-      set({ toast: { kind: "error", text: `拉黑失败: ${String(err)}` } });
+      get().showToast("error", `拉黑失败: ${String(err)}`);
     }
   },
 
@@ -463,145 +880,147 @@ export const useDeskStore = create<DeskState>((set, get) => ({
       const list = await RosterService.ListBlacklist().catch(() =>
         get().blacklist.filter((id) => id !== targetUserId),
       );
-      set({ blacklist: list ?? [], toast: { kind: "info", text: `已将 ${targetUserId} 移出黑名单` } });
+      set({ blacklist: list ?? [] });
+      get().showToast("info", `已将 ${targetUserId} 移出黑名单`);
     } catch (err) {
-      set({ toast: { kind: "error", text: `取消拉黑失败: ${String(err)}` } });
+      get().showToast("error", `取消拉黑失败: ${String(err)}`);
     }
   },
 
   createGroup: async (groupName, memberUserIds) => {
-    try {
-      const created = await RosterService.CreateGroup(groupName, memberUserIds);
-      const [convs, roster] = await Promise.all([
-        ChatService.ListConversations().catch(() => get().conversations),
-        RosterService.RefreshRoster().catch(() => get().roster),
-      ]);
-      const convId = `g:${created.groupId}`;
-      const existingMap = new Map((convs ?? []).map((c) => [c.conversationId, c]));
-      if (!existingMap.has(convId)) {
-        existingMap.set(convId, {
-          conversationId: convId,
-          title: created.groupName,
-          kind: 1,
-          lastMessagePreview: "群聊已创建",
-          lastMessageTime: Date.now(),
-          unreadCount: 0,
-          syncedMaxSeq: 0,
-          serverMaxSeq: 0,
-          peerDeliveredSeq: 0,
-          peerReadSeq: 0,
-          pinned: false,
-          notNotify: false,
-          receiveOpt: 0,
-        });
-      }
-      set({
-        conversations: sortConversations(Array.from(existingMap.values())),
-        roster: normalizeRoster(roster),
-        createGroupOpen: false,
-        toast: { kind: "info", text: `群聊「${created.groupName}」创建成功` },
+    const created = await RosterService.CreateGroup(groupName.trim(), memberUserIds);
+    const selfId = get().session?.userId || "";
+    const [rawConvs, rawRoster] = await Promise.all([
+      ChatService.ListConversations().catch(() => null),
+      RosterService.RefreshRoster().catch(() => null),
+    ]);
+    const convId = buildGroupConversationId(created.groupId);
+    const mappedConvs = rawConvs
+      ? rawConvs.map((c) => mapConversation(c, selfId))
+      : get().conversations;
+    const convMap = new Map(mappedConvs.map((c) => [c.conversationId, c]));
+    if (!convMap.has(convId)) {
+      convMap.set(convId, {
+        conversationId: convId,
+        conversationType: ChatType.GROUP,
+        targetId: created.groupId,
+        kind: "group",
+        title: created.groupName,
+        subtitle: "",
+        lastMessagePreview: "群聊已创建",
+        lastMessageTime: Date.now(),
+        unreadCount: 0,
+        pinned: false,
+        receiveOpt: ReceiveOption.RECEIVE,
+        notification: false,
+        readSeq: 0,
+        maxSeq: 0,
+        peerReadSeq: 0,
+        peerDeliveredSeq: 0,
+        updatedAt: Date.now(),
       });
-      await get().selectConversation(convId);
-      return created.groupId;
-    } catch (err) {
-      set({ toast: { kind: "error", text: `创建群聊失败: ${String(err)}` } });
-      return null;
     }
+    set((prev) => ({
+      conversations: sortConversations(Array.from(convMap.values())),
+      roster: rawRoster ? mapRoster(rawRoster) : prev.roster,
+      createGroupOpen: false,
+    }));
+    get().showToast("info", `群聊「${created.groupName}」创建成功`);
+    await get().selectConversation(convId);
   },
 
   addGroupMembers: async (groupId, userIds) => {
-    try {
-      await RosterService.AddGroupMembers(groupId, userIds);
-      set({ toast: { kind: "info", text: `已邀请 ${userIds.length} 位成员入群` } });
-    } catch (err) {
-      set({ toast: { kind: "error", text: `邀请成员失败: ${String(err)}` } });
-    }
+    await RosterService.AddGroupMembers(groupId, userIds);
+    get().showToast("info", `已邀请 ${userIds.length} 位成员入群`);
   },
 
   removeGroupMembers: async (groupId, userIds) => {
-    try {
-      await RosterService.RemoveGroupMembers(groupId, userIds);
-      set({ toast: { kind: "info", text: `已移除指定成员` } });
-    } catch (err) {
-      set({ toast: { kind: "error", text: `移除成员失败: ${String(err)}` } });
-    }
+    await RosterService.RemoveGroupMembers(groupId, userIds);
+    get().showToast("info", `已移除 ${userIds.length} 位成员`);
   },
 
   dismissGroup: async (groupId) => {
-    try {
-      await RosterService.DismissGroup(groupId);
-      const convId = `g:${groupId}`;
-      set((prev) => ({
-        conversations: prev.conversations.filter((c) => c.conversationId !== convId),
-        activeConversationId: prev.activeConversationId === convId ? "" : prev.activeConversationId,
-        activeMessages: prev.activeConversationId === convId ? [] : prev.activeMessages,
-        inspectorOpen: false,
-        toast: { kind: "info", text: "群聊已解散" },
-      }));
-      await get().refreshRoster();
-    } catch (err) {
-      set({ toast: { kind: "error", text: `解散群聊失败: ${String(err)}` } });
-    }
+    await RosterService.DismissGroup(groupId);
+    const convId = buildGroupConversationId(groupId);
+    set((prev) => ({
+      conversations: prev.conversations.filter((c) => c.conversationId !== convId),
+      activeConversationId: prev.activeConversationId === convId ? "" : prev.activeConversationId,
+      activeMessages: prev.activeConversationId === convId ? [] : prev.activeMessages,
+      inspectorOpen: false,
+    }));
+    get().showToast("info", "群聊已解散");
+    await get().refreshRoster();
   },
 
-  savePreferences: async (patch) => {
-    const next: Preferences = { ...get().preferences, ...patch };
-    applyVisualPreferences(next);
-    set({ preferences: next, releaseWebViewOnClose: next.releaseWebViewOnClose });
-    try {
-      const saved = await SettingsService.SavePreferences(next);
-      set({ preferences: saved, releaseWebViewOnClose: saved.releaseWebViewOnClose });
-    } catch (err) {
-      set({ toast: { kind: "error", text: `保存偏好失败: ${String(err)}` } });
-    }
-  },
-
-  refreshUserReceiveOption: async () => {
-    try {
-      const opt = await SettingsService.GetUserReceiveOption();
-      set({ userReceiveOpt: opt });
-    } catch {
-      // 静默忽略
-    }
-  },
-
-  updateUserReceiveOption: async (receiveOpt) => {
+  updateUserReceiveOpt: async (receiveOpt) => {
     try {
       await SettingsService.UpdateUserReceiveOption(receiveOpt);
-      set({
-        userReceiveOpt: receiveOpt,
-        toast: { kind: "info", text: "全局消息接收策略已同步到服务端" },
-      });
+      set({ userReceiveOpt: receiveOpt });
+      get().showToast("info", "全局消息接收策略已同步到服务端");
     } catch (err) {
-      set({ toast: { kind: "error", text: `更新全局设置失败: ${String(err)}` } });
+      get().showToast("error", `更新全局设置失败: ${String(err)}`);
     }
   },
 
   updateNickname: async (nickname) => {
-    try {
-      await SettingsService.UpdateNickname(nickname);
-      set({ toast: { kind: "info", text: `昵称已更新为「${nickname}」` } });
-    } catch (err) {
-      set({ toast: { kind: "error", text: `修改昵称失败: ${String(err)}` } });
-    }
-  },
-
-  kickoffAllDevices: async () => {
-    try {
-      await SettingsService.KickoffAllDevices();
-      set({ toast: { kind: "warn", text: "已下发全端强制下线指令" } });
-    } catch (err) {
-      set({ toast: { kind: "error", text: `全端下线失败: ${String(err)}` } });
-    }
+    const clean = nickname.trim();
+    if (!clean) return;
+    await SettingsService.UpdateNickname(clean);
+    set((prev) => ({
+      session: prev.session ? { ...prev.session, nickname: clean } : null,
+    }));
+    get().showToast("info", `昵称已更新为「${clean}」`);
   },
 
   kickoffDevice: async (deviceId) => {
-    try {
-      await SettingsService.KickoffDevice(deviceId);
-      set({ toast: { kind: "info", text: `已踢下线设备 ${deviceId}` } });
-    } catch (err) {
-      set({ toast: { kind: "error", text: `踢出设备失败: ${String(err)}` } });
-    }
+    const clean = deviceId.trim();
+    if (!clean) return;
+    await SettingsService.KickoffDevice(clean);
+    get().showToast("info", `已踢下线设备 ${clean}`);
+  },
+
+  kickoffAllDevices: async () => {
+    await SettingsService.KickoffAllDevices();
+    get().showToast("warn", "已下发全端强制下线指令");
+  },
+
+  searchMessages: async (query: string): Promise<SearchMessageHit[]> => {
+    const clean = query.trim();
+    if (!clean) return [];
+    const hits = (await SearchService.SearchMessages(clean, "", 30)) ?? [];
+    const convMap = new Map(get().conversations.map((c) => [c.conversationId, c]));
+    return hits.map((h, idx) => {
+      const conv = convMap.get(h.conversationId);
+      return {
+        key: `fts-${h.conversationId}-${h.seq}-${h.serverMsgId || idx}`,
+        conversationId: h.conversationId,
+        title: conv?.title || h.conversationId,
+        snippet: `${h.senderLabel || h.senderId}: ${h.content}`,
+        timestamp: h.sendTime || 0,
+        isGroup: conv?.kind === "group" || h.conversationId.startsWith("g:"),
+      };
+    });
+  },
+
+  getUIDiagnostics: (): UIDiagnostics => {
+    const { diagnostics, connectionState, endpoints, session, conversations } = get();
+    const deviceId = diagnostics?.deviceId || session?.deviceId || cachedDeviceId || "-";
+    return {
+      deviceId,
+      rows: [
+        { label: "TCP State", value: connectionState },
+        { label: "Platform", value: diagnostics?.platform || cachedPlatformName },
+        { label: "TCP Gateway", value: diagnostics?.tcpAddr || endpoints.tcpAddr || "-", fullWidth: true },
+        { label: "HTTP API", value: diagnostics?.apiBaseUrl || endpoints.apiBaseUrl || "-", fullWidth: true },
+        { label: "User ID", value: session?.userId || "-" },
+        { label: "Device ID", value: deviceId },
+        { label: "Conversations", value: String(conversations.length) },
+        { label: "SQLite Size", value: formatBytes(diagnostics?.sqliteSizeBytes ?? 0) },
+        { label: "Data Dir", value: diagnostics?.dataDir || "-", fullWidth: true },
+        { label: "Version", value: diagnostics?.appVersion || "1.0.0" },
+        { label: "Transport", value: "TCP Protobuf + SQLite FTS5" },
+      ],
+    };
   },
 
   refreshDiagnostics: async () => {
@@ -609,41 +1028,46 @@ export const useDeskStore = create<DeskState>((set, get) => ({
       const info = await SettingsService.GetDiagnostics();
       set({ diagnostics: info });
     } catch {
-      // 忽略
+      // 忽略诊断拉取失败
     }
   },
 
-  toggleReleaseWebViewOnClose: async () => {
-    const next = !get().releaseWebViewOnClose;
-    await get().savePreferences({ releaseWebViewOnClose: next });
-    set({
-      toast: {
-        kind: "info",
-        text: next ? "关闭主窗将释放界面内存并驻留托盘" : "关闭主窗将仅隐藏窗口",
-      },
-    });
-  },
-
   applySessionState: (state, userId) => {
+    if (state === "logged_out") {
+      set({
+        session: null,
+        connectionState: "disconnected",
+      });
+      return;
+    }
     set((prev) => ({
-      connectionState: state || prev.connectionState,
-      userId: userId || (state === "logged_out" ? "" : prev.userId),
+      connectionState: mapConnectionState(state),
+      session: userId
+        ? buildSessionState(userId, prev.session, prev.diagnostics)
+        : prev.session,
     }));
     if (state === "connected") {
+      const selfId = userId || get().session?.userId || "";
       void ChatService.ListConversations()
-        .then((convs) => set({ conversations: sortConversations(convs ?? []) }))
+        .then((raw) =>
+          set({
+            conversations: sortConversations((raw ?? []).map((c) => mapConversation(c, selfId))),
+          }),
+        )
         .catch(() => {});
     }
   },
 
   applyChatBatch: (batch) => {
-    const { preferences, userReceiveOpt, conversations: prevConvs } = get();
+    const { preferences, userReceiveOpt, conversations: prevConvs, session } = get();
+    const selfId = session?.userId || "";
+
     let shouldChime = false;
-    if (batch.messagesByConv && preferences.soundEnabled && userReceiveOpt === 0) {
+    if (batch.messagesByConv && preferences.soundEnabled && userReceiveOpt === ReceiveOption.RECEIVE) {
       const convMap = new Map(prevConvs.map((c) => [c.conversationId, c]));
       for (const [cid, list] of Object.entries(batch.messagesByConv)) {
         const conv = convMap.get(cid);
-        if (conv?.notNotify) continue;
+        if (conv && conv.receiveOpt !== ReceiveOption.RECEIVE) continue;
         if ((list ?? []).some((m) => !m.self && !m.revoked)) {
           shouldChime = true;
           break;
@@ -656,10 +1080,14 @@ export const useDeskStore = create<DeskState>((set, get) => ({
       if (batch.conversations && batch.conversations.length > 0) {
         const map = new Map(conversations.map((c) => [c.conversationId, c]));
         for (const item of batch.conversations) {
-          map.set(item.conversationId, item);
+          const mapped = mapConversation(item, selfId);
+          if (!isNotificationConversation(mapped)) {
+            map.set(mapped.conversationId, mapped);
+          }
         }
         conversations = sortConversations(Array.from(map.values()));
       }
+
       let activeConversationId = prev.activeConversationId;
       let activeMessages = prev.activeMessages;
 
@@ -673,7 +1101,9 @@ export const useDeskStore = create<DeskState>((set, get) => ({
       }
 
       if (activeConversationId && batch.messagesByConv?.[activeConversationId]) {
-        const incoming = batch.messagesByConv[activeConversationId] ?? [];
+        const incoming = (batch.messagesByConv[activeConversationId] ?? []).map((m) =>
+          mapMessage(m, selfId),
+        );
         activeMessages = trimMessageWindow(mergeMessages(activeMessages, incoming));
       }
 
@@ -681,7 +1111,10 @@ export const useDeskStore = create<DeskState>((set, get) => ({
         for (const d of batch.deliveryUpdates) {
           if (d.ConversationID !== activeConversationId) continue;
           activeMessages = activeMessages.map((m) =>
-            m.self && m.seq > 0 && m.seq <= d.DeliveredSeq && m.deliveryState !== "read"
+            m.senderId === selfId &&
+            m.seq > 0 &&
+            m.seq <= d.DeliveredSeq &&
+            m.deliveryState !== "read"
               ? { ...m, deliveryState: "delivered" }
               : m,
           );
@@ -690,9 +1123,11 @@ export const useDeskStore = create<DeskState>((set, get) => ({
 
       if (activeConversationId && batch.readUpdates?.length) {
         for (const r of batch.readUpdates) {
-          if (r.ConversationID !== activeConversationId || r.ReaderID === prev.userId) continue;
+          if (r.ConversationID !== activeConversationId || r.ReaderID === selfId) continue;
           activeMessages = activeMessages.map((m) =>
-            m.self && m.seq > 0 && m.seq <= r.ReadSeq ? { ...m, deliveryState: "read" } : m,
+            m.senderId === selfId && m.seq > 0 && m.seq <= r.ReadSeq
+              ? { ...m, deliveryState: "read" }
+              : m,
           );
         }
       }
@@ -705,12 +1140,17 @@ export const useDeskStore = create<DeskState>((set, get) => ({
     });
 
     if (shouldChime) {
-      playNotificationChime();
+      playSubtleChime();
     }
 
     const activeId = get().activeConversationId;
     const incomingForActive = activeId ? batch.messagesByConv?.[activeId] : undefined;
-    if (activeId && incomingForActive && incomingForActive.length > 0) {
+    if (
+      activeId &&
+      incomingForActive &&
+      incomingForActive.length > 0 &&
+      document.visibilityState === "visible"
+    ) {
       const maxSeq = incomingForActive.reduce((max, m) => (m.seq > max ? m.seq : max), 0);
       if (maxSeq > 0) {
         void ChatService.MarkRead(activeId, maxSeq).catch(() => {});
@@ -734,98 +1174,25 @@ export const useDeskStore = create<DeskState>((set, get) => ({
     });
   },
 
-  applyRoster: (roster) => set({ roster: normalizeRoster(roster) }),
+  applyRoster: (roster) => set({ roster: mapRoster(roster) }),
 
   applyForceLogout: (ev) => {
     set({
-      connectionState: "logged_out",
-      userId: "",
+      session: null,
+      connectionState: "disconnected",
       conversations: [],
       activeConversationId: "",
       activeMessages: [],
       typingByConv: {},
       draftsByConv: {},
+      replyTarget: null,
       roster: emptyRoster,
       blacklist: [],
       searchOpen: false,
       inspectorOpen: false,
       createGroupOpen: false,
+      addFriendOpen: false,
       forceLogoutNotice: `账号已在其他设备下线（原因: ${ev.reason || "forced_logout"}），本地历史库已安全保留。`,
     });
   },
 }));
-
-function normalizeRoster(roster?: RosterSnapshot | null): RosterSnapshot {
-  return {
-    friends: roster?.friends ?? [],
-    incomingRequests: roster?.incomingRequests ?? [],
-    outgoingRequests: roster?.outgoingRequests ?? [],
-    groups: roster?.groups ?? [],
-  };
-}
-
-function sortConversations(items: ConversationRecord[]): ConversationRecord[] {
-  return [...items].sort((a, b) => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-    if (a.lastMessageTime !== b.lastMessageTime) return b.lastMessageTime - a.lastMessageTime;
-    return a.conversationId.localeCompare(b.conversationId);
-  });
-}
-
-function messageKey(m: MessageRecord): string {
-  if (m.serverMsgId) return `s:${m.serverMsgId}`;
-  if (m.clientMsgId) return `c:${m.clientMsgId}`;
-  if (m.seq > 0) return `q:${m.seq}`;
-  return `i:${m.id}:${m.sendTime}`;
-}
-
-function mergeMessages(existing: MessageRecord[], incoming: MessageRecord[]): MessageRecord[] {
-  const result = [...existing];
-  for (const msg of incoming) {
-    const idx = result.findIndex(
-      (item) =>
-        (msg.serverMsgId && item.serverMsgId === msg.serverMsgId) ||
-        (msg.clientMsgId && item.clientMsgId === msg.clientMsgId) ||
-        (msg.seq > 0 && item.seq === msg.seq) ||
-        messageKey(item) === messageKey(msg),
-    );
-    if (idx >= 0) {
-      result[idx] = { ...result[idx], ...msg };
-    } else {
-      result.push(msg);
-    }
-  }
-  result.sort((a, b) => {
-    if (a.seq > 0 && b.seq > 0 && a.seq !== b.seq) return a.seq - b.seq;
-    if (a.sendTime !== b.sendTime) return a.sendTime - b.sendTime;
-    return a.id.localeCompare(b.id);
-  });
-  return result;
-}
-
-function trimMessageWindow(messages: MessageRecord[]): MessageRecord[] {
-  if (messages.length <= MAX_ACTIVE_WINDOW_MESSAGES) {
-    return messages;
-  }
-  return messages.slice(messages.length - MAX_ACTIVE_WINDOW_MESSAGES);
-}
-
-export function directConversationId(userA: string, userB: string): string {
-  return userA <= userB ? `s:${userA}:${userB}` : `s:${userB}:${userA}`;
-}
-
-export function avatarGradient(seed: string): string {
-  const palettes = [
-    "from-amber-400 to-orange-500",
-    "from-sky-400 to-indigo-500",
-    "from-emerald-400 to-teal-500",
-    "from-rose-400 to-pink-500",
-    "from-violet-400 to-purple-500",
-    "from-cyan-400 to-blue-500",
-  ];
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  }
-  return palettes[hash % palettes.length];
-}

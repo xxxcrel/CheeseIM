@@ -8,10 +8,10 @@ import (
 
 // Preferences 描述 CheeseDesk 桌面端持久化的外观、交互、通知与内存偏好设置。
 type Preferences struct {
-	// Theme 支持 dark / light / system。
+	// Theme 支持 light / dark / system。
 	Theme string `json:"theme"`
-	// GlassIntensity 支持 subtle / standard / vivid，控制 Liquid Glass 玻璃通透度与高光强度。
-	GlassIntensity string `json:"glassIntensity"`
+	// Wallpaper 控制登录页与聊天画布背景（none / mist / dune / forest / stone / fjord / arch / alpine / ocean / dyn-* / solid-*）。
+	Wallpaper string `json:"wallpaper"`
 	// Density 支持 comfortable / compact。
 	Density string `json:"density"`
 	// FontSize 支持 sm / md / lg。
@@ -26,11 +26,11 @@ type Preferences struct {
 	ReleaseWebViewOnClose bool `json:"releaseWebViewOnClose"`
 }
 
-// DefaultPreferences 返回默认 Liquid Glass 桌面偏好设置。
+// DefaultPreferences 返回默认桌面偏好设置。
 func DefaultPreferences() Preferences {
 	return Preferences{
-		Theme:                 "dark",
-		GlassIntensity:        "standard",
+		Theme:                 "light",
+		Wallpaper:             "mist",
 		Density:               "comfortable",
 		FontSize:              "md",
 		SendKey:               "enter",
@@ -48,10 +48,8 @@ func (p Preferences) Normalize() Preferences {
 	default:
 		p.Theme = d.Theme
 	}
-	switch p.GlassIntensity {
-	case "subtle", "standard", "vivid":
-	default:
-		p.GlassIntensity = d.GlassIntensity
+	if p.Wallpaper == "" {
+		p.Wallpaper = d.Wallpaper
 	}
 	switch p.Density {
 	case "comfortable", "compact":

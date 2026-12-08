@@ -11,20 +11,25 @@ import {
 } from "../engine/storage";
 import { decodeImTokenClaims } from "../protocol/jwt";
 import {
-  type ConnectionStatus,
-  type ConversationRecord,
   type DiagnosticsSnapshot,
   type EndpointConfig,
+  type IMUIStore,
   type MessageRecord,
-  type NavTab,
   PlatformType,
   type Preferences,
   type RosterSnapshot,
+  type SearchMessageHit,
   type SessionState,
-  type ToastNotice,
-  type TypingState,
+  type UIDiagnostics,
 } from "../types/im";
-import { buildDirectConversationId, buildGroupConversationId } from "../utils/format";
+import {
+  applyVisualPreferences,
+  buildDirectConversationId,
+  buildGroupConversationId,
+  resolveEffectiveTheme,
+} from "../utils/format";
+
+export { applyVisualPreferences, resolveEffectiveTheme };
 
 const emptyRoster: RosterSnapshot = {
   friends: [],
@@ -35,22 +40,6 @@ const emptyRoster: RosterSnapshot = {
 
 let toastSeq = 1;
 const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-export function resolveEffectiveTheme(theme: Preferences["theme"]): "light" | "dark" {
-  if (theme === "dark") return "dark";
-  if (theme === "light") return "light";
-  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
-    return "dark";
-  }
-  return "light";
-}
-
-export function applyVisualPreferences(prefs: Preferences): void {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  root.setAttribute("data-theme", resolveEffectiveTheme(prefs.theme));
-  root.setAttribute("data-density", prefs.density);
-}
 
 function playSubtleChime(): void {
   try {
@@ -76,86 +65,13 @@ function playSubtleChime(): void {
   }
 }
 
-interface WebStoreState {
-  session: SessionState | null;
+export interface WebStoreState extends IMUIStore {
   endpoints: EndpointConfig;
   preferences: Preferences;
-  connectionState: ConnectionStatus;
-  reconnectAttempts: number;
-  latencyMs: number | null;
-  navTab: NavTab;
-
-  conversations: ConversationRecord[];
-  activeConversationId: string;
-  activeMessages: MessageRecord[];
-  loadingMessages: boolean;
-  loadingOlder: boolean;
-  hasMoreOlder: boolean;
-  typingByConv: Record<string, TypingState>;
-  draftsByConv: Record<string, string>;
-  replyTarget: { serverMsgId: string; senderName: string; preview: string } | null;
-
-  roster: RosterSnapshot;
-  blacklist: string[];
-  userReceiveOpt: number;
-
-  searchOpen: boolean;
-  inspectorOpen: boolean;
-  createGroupOpen: boolean;
-  addFriendOpen: boolean;
-  toast: ToastNotice | null;
-  forceLogoutNotice: string | null;
-  authBusy: boolean;
 
   init: () => Promise<void>;
   updateEndpoints: (patch: Partial<EndpointConfig>) => void;
   updatePreferences: (patch: Partial<Preferences>) => void;
-
-  loginWithPhone: (phone: string, password: string) => Promise<void>;
-  loginWithToken: (rawToken: string) => Promise<void>;
-  logout: (clearRemote?: boolean) => Promise<void>;
-  reconnect: () => void;
-
-  setNavTab: (tab: NavTab) => void;
-  setSearchOpen: (open: boolean) => void;
-  setInspectorOpen: (open: boolean) => void;
-  setCreateGroupOpen: (open: boolean) => void;
-  setAddFriendOpen: (open: boolean) => void;
-  setDraft: (conversationId: string, text: string) => void;
-  setReplyTarget: (target: WebStoreState["replyTarget"]) => void;
-  showToast: (kind: ToastNotice["kind"], text: string) => void;
-  clearToast: () => void;
-  clearForceLogoutNotice: () => void;
-
-  selectConversation: (conversationId: string) => Promise<void>;
-  syncActiveConversationRead: () => Promise<void>;
-  openDirectChat: (targetUserId: string, title?: string) => Promise<void>;
-  openGroupChat: (groupId: string, groupName?: string) => Promise<void>;
-  loadOlderMessages: () => Promise<void>;
-  sendText: (conversationId: string, text: string) => Promise<void>;
-  revokeMessage: (conversationId: string, serverMsgId: string) => Promise<void>;
-  sendTyping: (conversationId: string, starting: boolean) => void;
-  setConversationPinned: (conversationId: string, pinned: boolean) => Promise<void>;
-  setConversationReceiveOpt: (conversationId: string, recvMsgOpt: number) => Promise<void>;
-  deleteConversation: (conversationId: string) => Promise<void>;
-
-  refreshRoster: () => Promise<void>;
-  sendFriendRequest: (friendUserId: string, message: string) => Promise<void>;
-  acceptFriendRequest: (friendUserId: string) => Promise<void>;
-  rejectFriendRequest: (friendUserId: string) => Promise<void>;
-  cancelFriendRequest: (friendUserId: string) => Promise<void>;
-  blockUser: (targetUserId: string) => Promise<void>;
-  unblockUser: (targetUserId: string) => Promise<void>;
-
-  createGroup: (groupName: string, memberUserIds: string[]) => Promise<void>;
-  addGroupMembers: (groupId: string, userIds: string[]) => Promise<void>;
-  removeGroupMembers: (groupId: string, userIds: string[]) => Promise<void>;
-  dismissGroup: (groupId: string) => Promise<void>;
-
-  updateUserReceiveOpt: (receiveOpt: number) => Promise<void>;
-  updateNickname: (nickname: string) => Promise<void>;
-  kickoffDevice: (deviceId: string) => Promise<void>;
-  kickoffAllDevices: () => Promise<void>;
 
   getDiagnostics: () => DiagnosticsSnapshot;
   getAllCachedMessages: () => Record<string, MessageRecord[]>;
@@ -734,6 +650,53 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
   getDiagnostics: () => {
     const engine = ensureEngine(get, set);
     return engine.getDiagnostics();
+  },
+
+  getUIDiagnostics: (): UIDiagnostics => {
+    const diag = get().getDiagnostics();
+    return {
+      deviceId: diag.deviceId,
+      rows: [
+        { label: "WS State", value: diag.connectionState },
+        { label: "Latency", value: diag.latencyMs !== null ? `${diag.latencyMs} ms` : "--" },
+        { label: "WS Endpoint", value: diag.wsUrl, fullWidth: true },
+        { label: "HTTP API", value: diag.apiBaseUrl, fullWidth: true },
+        { label: "User ID", value: diag.userId },
+        { label: "Device ID", value: diag.deviceId },
+        { label: "Conversations", value: String(diag.conversationCount) },
+        { label: "Cached Msgs", value: String(diag.cachedMessageCount) },
+        { label: "Ctrl Cursor", value: String(diag.controlEventCursor) },
+        { label: "Reconnects", value: String(diag.reconnectAttempts) },
+      ],
+    };
+  },
+
+  searchMessages: async (query: string): Promise<SearchMessageHit[]> => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const cached = get().getAllCachedMessages();
+    const convMap = new Map(get().conversations.map((c) => [c.conversationId, c]));
+    const out: SearchMessageHit[] = [];
+
+    for (const [convId, msgs] of Object.entries(cached)) {
+      const conv = convMap.get(convId);
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (m.revoked || !m.text) continue;
+        if (m.text.toLowerCase().includes(q)) {
+          out.push({
+            key: `msg-${m.localId}`,
+            conversationId: convId,
+            title: conv?.title || convId,
+            snippet: `${m.senderName || m.senderId}: ${m.text}`,
+            timestamp: m.sendTime,
+            isGroup: conv?.kind === "group",
+          });
+          if (out.length >= 30) return out;
+        }
+      }
+    }
+    return out;
   },
 
   getAllCachedMessages: () => {

@@ -8,7 +8,7 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
+import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Create } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -19,11 +19,15 @@ import * as config$0 from "../config/models.js";
 import * as $models from "./models.js";
 
 export function GetDiagnostics(): $CancellablePromise<$models.DiagnosticsInfo> {
-    return $Call.ByID(3577183806);
+    return $Call.ByID(3577183806).then(($result: any) => {
+        return $$createType0($result);
+    });
 }
 
 export function GetPreferences(): $CancellablePromise<config$0.Preferences> {
-    return $Call.ByID(1142242108);
+    return $Call.ByID(1142242108).then(($result: any) => {
+        return $$createType1($result);
+    });
 }
 
 export function GetUserReceiveOption(): $CancellablePromise<number> {
@@ -39,7 +43,9 @@ export function KickoffDevice(deviceID: string): $CancellablePromise<void> {
 }
 
 export function SavePreferences(prefs: config$0.Preferences): $CancellablePromise<config$0.Preferences> {
-    return $Call.ByID(3044816635, prefs);
+    return $Call.ByID(3044816635, prefs).then(($result: any) => {
+        return $$createType1($result);
+    });
 }
 
 export function UpdateNickname(nickname: string): $CancellablePromise<void> {
@@ -49,3 +55,7 @@ export function UpdateNickname(nickname: string): $CancellablePromise<void> {
 export function UpdateUserReceiveOption(receiveOpt: number): $CancellablePromise<void> {
     return $Call.ByID(677061436, receiveOpt);
 }
+
+// Private type creation functions
+const $$createType0 = $models.DiagnosticsInfo.createFrom;
+const $$createType1 = config$0.Preferences.createFrom;

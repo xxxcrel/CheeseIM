@@ -1,0 +1,9 @@
+{
+  "name": "cheeseim-apps",
+  "private": true,
+  "workspaces": [
+    "shared/cheese-ui",
+    "CheeseWeb",
+    "CheeseDesk/frontend"
+  ]
+}

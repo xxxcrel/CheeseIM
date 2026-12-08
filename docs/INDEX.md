@@ -56,12 +56,13 @@
 | `apps/CheeseBox/arch.md` | CheeseBox TUI 架构与本地状态边界 |
 | `apps/CheeseDesk/README.md` | CheeseDesk 桌面端运行、环境变量与构建说明 |
 | `apps/CheeseDesk/AGENTS.md` | CheeseDesk 桌面端开发约束与验证命令 |
-| `apps/CheeseDesk/arch.md` | CheeseDesk（`cheesecore` UDS IPC + 原生 macOS SwiftUI / Wails WebView）轻内存桌面端架构与存储边界 |
+| `apps/CheeseDesk/arch.md` | CheeseDesk（Go Core + Wails v3 + `@cheeseim/ui` 跨平台桌面端）轻内存架构与存储边界 |
 | `apps/CheeseDesk/protocol/ipc_v1.md` | CheeseDesk 本地 Unix Domain Socket NDJSON IPC v1 协议契约 |
 | `apps/CheeseWeb/README.md` | CheeseWeb 浏览器端运行、Vite 代理、环境变量与构建说明 |
 | `apps/CheeseWeb/AGENTS.md` | CheeseWeb Web 客户端开发约束与验证命令 |
 | `apps/CheeseWeb/arch.md` | CheeseWeb（React 19 + TS + WebSocket Binary Protobuf）架构与设计边界 |
-| `apps/CheeseWeb/DESIGN_SYSTEM.md` | CheeseWeb UI/UX Pro Max 设计系统规范、Token 对比度与预交付检查清单 |
+| `apps/CheeseWeb/DESIGN_SYSTEM.md` | CheeseWeb 舞台扩展与设计系统规范（核心令牌与共享组件归口至 `@cheeseim/ui`） |
+| `apps/shared/cheese-ui/DESIGN_SYSTEM.md` | `@cheeseim/ui` 跨端设计系统规范（Warm Alabaster / Obsidian Optics 令牌与 Web/全平台桌面端复用契约） |
 
 ## 五、部署、观测、运维与压测
 

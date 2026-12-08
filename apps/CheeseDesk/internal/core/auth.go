@@ -50,6 +50,9 @@ func (r *Runtime) GetSession() engine.SessionSnapshot {
 
 // LoginWithPhone 经进程内模拟业务后端校验手机号与密码，通过 S2S 同步用户并签发 IM Token 后建连。
 func (r *Runtime) LoginWithPhone(req PhoneLoginRequest) (engine.SessionSnapshot, error) {
+	r.authMu.Lock()
+	defer r.authMu.Unlock()
+
 	phone := strings.TrimSpace(req.Phone)
 	password := strings.TrimSpace(req.Password)
 	if phone == "" || password == "" {
@@ -73,6 +76,9 @@ func (r *Runtime) LoginWithPhone(req PhoneLoginRequest) (engine.SessionSnapshot,
 
 // LoginWithToken 使用已有 IM Token 直接建连 CheeseIM。
 func (r *Runtime) LoginWithToken(req TokenLoginRequest) (engine.SessionSnapshot, error) {
+	r.authMu.Lock()
+	defer r.authMu.Unlock()
+
 	token := strings.TrimSpace(req.IMToken)
 	if token == "" {
 		return engine.SessionSnapshot{}, fmt.Errorf("IM Token 不能为空")
@@ -87,6 +93,9 @@ func (r *Runtime) LoginWithToken(req TokenLoginRequest) (engine.SessionSnapshot,
 
 // Reconnect 主动触发断线重连与增量同步。
 func (r *Runtime) Reconnect() (engine.SessionSnapshot, error) {
+	r.authMu.Lock()
+	defer r.authMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return r.Engine().Reconnect(ctx)
@@ -94,6 +103,9 @@ func (r *Runtime) Reconnect() (engine.SessionSnapshot, error) {
 
 // Logout 清空本地会话状态并向服务端吊销当前设备连接。
 func (r *Runtime) Logout() error {
+	r.authMu.Lock()
+	defer r.authMu.Unlock()
+
 	r.ClearAuthSession()
 	r.clearSQLiteStore()
 	return r.Engine().Logout()

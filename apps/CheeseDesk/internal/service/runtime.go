@@ -170,16 +170,12 @@ func (r *DeskRuntime) ShowOrCreateMainWindow() *application.WebviewWindow {
 		Height:           760,
 		MinWidth:         920,
 		MinHeight:        600,
-		BackgroundType:   application.BackgroundTypeTranslucent,
-		BackgroundColour: application.NewRGBA(14, 18, 28, 0),
+		BackgroundType:   application.BackgroundTypeSolid,
+		BackgroundColour: application.NewRGB(255, 255, 255),
 		Mac: application.MacWindow{
-			InvisibleTitleBarHeight: 46,
-			Backdrop:                application.MacBackdropLiquidGlass,
+			InvisibleTitleBarHeight: 42,
+			Backdrop:                application.MacBackdropNormal,
 			TitleBar:                application.MacTitleBarHiddenInset,
-			LiquidGlass: application.MacLiquidGlass{
-				Style:    application.LiquidGlassStyleAutomatic,
-				Material: application.NSVisualEffectMaterialAuto,
-			},
 		},
 		URL: "/",
 	})
@@ -228,16 +224,12 @@ func (r *DeskRuntime) OpenPopoutConversation(conversationID, title string) {
 		Height:           700,
 		MinWidth:         440,
 		MinHeight:        500,
-		BackgroundType:   application.BackgroundTypeTranslucent,
-		BackgroundColour: application.NewRGBA(14, 18, 28, 0),
+		BackgroundType:   application.BackgroundTypeSolid,
+		BackgroundColour: application.NewRGB(255, 255, 255),
 		Mac: application.MacWindow{
-			InvisibleTitleBarHeight: 40,
-			Backdrop:                application.MacBackdropLiquidGlass,
+			InvisibleTitleBarHeight: 42,
+			Backdrop:                application.MacBackdropNormal,
 			TitleBar:                application.MacTitleBarHiddenInset,
-			LiquidGlass: application.MacLiquidGlass{
-				Style:    application.LiquidGlassStyleAutomatic,
-				Material: application.NSVisualEffectMaterialAuto,
-			},
 		},
 		URL: windowURL,
 	})

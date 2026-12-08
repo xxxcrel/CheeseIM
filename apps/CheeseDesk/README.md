@@ -1,6 +1,6 @@
 # CheeseDesk
 
-基于无头 Go 核心（`cheesecore` + `sdks/go/engine`）的 CheeseIM 轻内存桌面端客户端，提供 **macOS 原生 SwiftUI（Liquid Glass）** 与 **Wails v3 + React/TypeScript** 两套外壳。
+基于无头 Go 核心（`internal/core` + `sdks/go/engine`）与 Wails v3 + `@cheeseim/ui` 跨端统一界面的 CheeseIM 轻内存桌面客户端（覆盖 macOS / Windows / Linux）。
 
 ## 运行与开发
 
@@ -8,17 +8,14 @@
 # 1. 启动服务端 all-in-one（默认 HTTP 18079 / TCP 5148）
 cd server && ./gradlew :bootstrap-all:bootRun
 
-# 2A. 原生 macOS SwiftUI 应用（内嵌 cheesecore，经 UDS IPC 通信）
-cd apps/CheeseDesk
-task mac:run        # 构建 cheesecore + SwiftUI CheeseDesk.app 并启动
-
-# 2B. 跨平台 Wails v3 开发模式（热重载前端 + 原生 WebView）
+# 2. Wails v3 开发模式（热重载前端 + 原生系统 WebView）
 cd apps/CheeseDesk
 wails3 dev
 
-# 3. 核心测试与构建
+# 3. 生产构建与测试
 task core:test      # go test -race -count=1 ./internal/... ./cmd/...
-task core:build     # 仅构建无头 bin/cheesecore
+task build          # 构建当前平台桌面应用
+task core:build     # 仅构建无头 bin/cheesecore（本地 UDS IPC 进程）
 wails3 generate bindings -ts -d frontend/bindings
 cd frontend && npm run build
 ```

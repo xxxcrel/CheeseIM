@@ -23,6 +23,7 @@ type IncomingNotification struct {
 
 // Runtime 持有桌面端共享的纯 Go IM 运行时（SDK/Engine、SQLite FTS5、偏好配置与事件合批循环），不依赖任何 UI 框架。
 type Runtime struct {
+	authMu               sync.Mutex
 	mu                   sync.RWMutex
 	cfg                  config.Config
 	sdk                  *sdkclient.Client

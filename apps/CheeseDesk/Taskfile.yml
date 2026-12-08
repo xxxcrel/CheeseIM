@@ -30,46 +30,6 @@ tasks:
     cmds:
       - go test -race -count=1 ./internal/... ./cmd/...
 
-  mac:build:
-    summary: Builds native SwiftUI macOS Liquid Glass CheeseDesk.app with embedded cheesecore
-    deps:
-      - task: core:build
-    cmds:
-      - |
-        SDK_VER="$(xcrun --show-sdk-version)"
-        cd macos && swift build -c release -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$SDK_VER"
-      - |
-        SDK_VER="$(xcrun --show-sdk-version)"
-        BIN_PATH="$(cd macos && swift build -c release -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$SDK_VER" --show-bin-path)"
-        APP="{{.BIN_DIR}}/CheeseDesk.app"
-        rm -rf "$APP"
-        mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
-        cp "$BIN_PATH/CheeseDeskApp" "$APP/Contents/MacOS/CheeseDeskApp"
-        # 确保 Mach-O LC_BUILD_VERSION.sdk 为本机 macOS 26+ SDK，启用系统级 Liquid Glass 窗体与控件材质
-        vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$APP/Contents/MacOS/CheeseDeskApp" "$APP/Contents/MacOS/CheeseDeskApp"
-        cp "{{.BIN_DIR}}/cheesecore" "$APP/Contents/Helpers/cheesecore"
-        cp macos/Resources/Info.plist "$APP/Contents/Info.plist"
-        if [ -f macos/Resources/icons.icns ]; then
-          cp macos/Resources/icons.icns "$APP/Contents/Resources/icons.icns"
-        elif [ -f build/darwin/icons.icns ]; then
-          cp build/darwin/icons.icns "$APP/Contents/Resources/icons.icns"
-        fi
-        if [ -f macos/Resources/Assets.car ]; then
-          cp macos/Resources/Assets.car "$APP/Contents/Resources/Assets.car"
-        elif [ -f build/darwin/Assets.car ]; then
-          cp build/darwin/Assets.car "$APP/Contents/Resources/Assets.car"
-        fi
-        xattr -cr "$APP"
-        codesign --force --deep --sign - "$APP"
-        codesign --verify --deep --strict "$APP"
-
-  mac:run:
-    summary: Builds and launches native macOS Liquid Glass CheeseDesk.app
-    deps:
-      - task: mac:build
-    cmds:
-      - open -W "{{.BIN_DIR}}/CheeseDesk.app"
-
   build:
     summary: Builds the application
     cmds:

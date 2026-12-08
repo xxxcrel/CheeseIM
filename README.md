@@ -194,7 +194,7 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 | **同步与控制流** | 会话列表/设置、seq 区间补拉、read snapshot、设备送达/已读/撤回/输入中通知、控制事件 cursor 增量同步 |
 | **社交关系** | 好友申请与审批、好友列表、黑名单校验、群成员管理与实时权限聚合查询 |
 | **离线推送** | APNs / FCM / Huawei / Xiaomi / JPush 五厂商适配（默认关闭）、日配额 Lua 原子预占 |
-| **客户端** | Go Client SDK（含 `engine` 状态机）、CheeseBox TUI、CheeseDesk 桌面端（`cheesecore` UDS IPC + 原生 macOS SwiftUI / Wails）、双端自动化 E2E |
+| **客户端** | Go Client SDK（含 `engine` 状态机）、CheeseBox TUI、CheeseWeb 浏览器端、CheeseDesk 跨平台桌面端（Go Core + Wails v3，复用 `@cheeseim/ui`）、双端自动化 E2E |
 | **云原生与运维** | Docker Compose / Helm Chart、Micrometer + Prometheus 指标、`ops-cli` DLT 受控 redrive、k6 / Chaos 压测与演练脚本 |
 
 ---
@@ -210,7 +210,9 @@ CheeseIM/
 │   └── runtime/     bootstrap-all · ops-cli
 ├── sdks/go/         通用 Go Client SDK（独立构建，零 Java 依赖）
 ├── apps/CheeseBox/  基于 Go SDK 的终端聊天客户端与本地 IM Token 签发工具
-├── apps/CheeseDesk/ 轻内存桌面端（Go Core + UDS IPC + 原生 macOS SwiftUI / Wails WebView）
+├── apps/CheeseDesk/ 跨平台轻内存桌面端（Go Core + Wails v3 + `@cheeseim/ui`）
+├── apps/CheeseWeb/  浏览器客户端（React 19 + WebSocket Binary Protobuf + `@cheeseim/ui`）
+├── apps/shared/     跨端共享 UI 设计系统与组件包（`@cheeseim/ui`）
 ├── distro/          Docker Compose · Helm Chart · Mongo 迁移 · E2E 脚本
 └── docs/            协议契约 · 部署运行 · 联调手册 · 架构评估与验收账本
 ```

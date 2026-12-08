@@ -194,7 +194,7 @@ See [docs/client-runbook.md](docs/client-runbook.md) for replica-set setup and t
 | **Sync & Control Events** | Conversation list/settings, seq-range pull, read snapshots, delivery/read/revoke/typing notifications, control-event cursor catch-up |
 | **Social** | Friend requests/approvals, friend lists, blacklist enforcement, group membership & real-time permission queries |
 | **Offline Push** | Adapters for APNs, FCM, Huawei, Xiaomi, JPush (disabled by default), Lua daily quota reservation |
-| **Clients** | Go Client SDK (with `engine` sync state machine), CheeseBox TUI, CheeseDesk desktop (`cheesecore` UDS IPC + native macOS SwiftUI / Wails), automated two-user E2E |
+| **Clients** | Go Client SDK (with `engine` sync state machine), CheeseBox TUI, CheeseWeb, CheeseDesk cross-platform desktop (Go Core + Wails v3 sharing `@cheeseim/ui`), automated two-user E2E |
 | **Cloud-Native & Ops** | Docker Compose / Helm Chart, Micrometer + Prometheus metrics, `ops-cli` DLT redrive, k6 & chaos scripts |
 
 ---
@@ -210,7 +210,9 @@ CheeseIM/
 │   └── runtime/     bootstrap-all · ops-cli
 ├── sdks/go/         General-purpose Go Client SDK (zero Java dependencies)
 ├── apps/CheeseBox/  Terminal IM client built on the Go SDK + local IM Token generator
-├── apps/CheeseDesk/ Lightweight desktop client (Go Core + UDS IPC + native macOS SwiftUI / Wails)
+├── apps/CheeseDesk/ Cross-platform lightweight desktop client (Go Core + Wails v3 + `@cheeseim/ui`)
+├── apps/CheeseWeb/  Web client (React 19 + WebSocket Binary Protobuf + `@cheeseim/ui`)
+├── apps/shared/     Shared cross-platform UI design system and components (`@cheeseim/ui`)
 ├── distro/          Docker Compose · Helm Chart · Mongo migrations · E2E scripts
 └── docs/            Protocol specs · deployment · runbooks · architecture & audits
 ```

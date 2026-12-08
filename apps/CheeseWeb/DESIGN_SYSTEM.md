@@ -1,6 +1,6 @@
 # CheeseWeb Design System
 
-CheeseWeb 的前端视觉系统、布局骨架、交互规范与模块边界契约。实现真相源位于 `apps/CheeseWeb/src/index.css` 与 `apps/CheeseWeb/src/components/ui/`。
+CheeseWeb 的前端视觉系统、布局骨架、交互规范与模块边界契约。跨端共享设计令牌、交互原语与业务视图已抽离至 `@cheeseim/ui`（见 `apps/shared/cheese-ui/DESIGN_SYSTEM.md`、`apps/shared/cheese-ui/src/styles/theme.css`），本工程仅维护 Web 舞台、壁纸引擎与顶栏灵动状态胶囊扩展。
 
 ---
 
@@ -8,7 +8,7 @@ CheeseWeb 的前端视觉系统、布局骨架、交互规范与模块边界契�
 
 - **双态美学体系**：
   - **Light（Warm Alabaster）**：暖白工作画布（`#ffffff` / `#f5f6f8`）配深炭黑左导航轨（`#161920`），无白色外描边，仅靠多层物理阴影承载悬浮层次。
-  - **Dark（Obsidian Optics）**：参照 QuotaView 曜石光学暗色层级（`#050608` 舞台 → `#080a0f` 导航轨 → `#0d0f16` 侧栏 → `#11141d` 画布），外框采用 `1px rgba(255, 255, 255, 0.1)` 冷白微描边。
+  - **Dark（Obsidian Optics）**：曜石光学暗色层级（`#050608` 舞台 → `#080a0f` 导航轨 → `#0d0f16` 侧栏 → `#11141d` 画布），外框采用 `1px rgba(255, 255, 255, 0.1)` 冷白微描边。
 - **硬约束**：
   - 禁止蓝紫霓虹渐变、无意义玻璃拟态堆叠、以及在业务组件中散落裸 hex 颜色（统一走 CSS 语义 Token）。
   - 禁止使用原始 Emoji 充当结构性 UI 图标（统一使用 `lucide-react` 矢量图标；Emoji 仅限聊天消息内容与表情选择器）。

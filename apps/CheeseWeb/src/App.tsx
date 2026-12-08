@@ -1,17 +1,22 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { AlertCircle, CheckCircle2, Info, RefreshCw, WifiOff } from "lucide-react";
-import { AddFriendModal } from "./components/AddFriendModal";
-import { ChatPane } from "./components/ChatPane";
-import { ContactsPane } from "./components/ContactsPane";
-import { ConversationInspector } from "./components/ConversationInspector";
-import { ConversationList } from "./components/ConversationList";
-import { CreateGroupModal } from "./components/CreateGroupModal";
+import {
+  AddFriendModal,
+  ChatPane,
+  ContactsPane,
+  ConversationInspector,
+  ConversationList,
+  CreateGroupModal,
+  IMStoreProvider,
+  LoginView,
+  NavRail,
+  SearchModal,
+  SettingsPane,
+  StageBackdrop,
+  type IMPlatformConfig,
+} from "@cheeseim/ui";
 import { DynamicIslandPill } from "./components/DynamicIslandPill";
-import { LoginView } from "./components/LoginView";
-import { NavRail } from "./components/NavRail";
-import { SearchModal } from "./components/SearchModal";
-import { SettingsPane } from "./components/SettingsPane";
-import { StageBackdrop } from "./components/StageBackdrop";
+import { decodeImTokenClaims } from "./protocol/jwt";
 import { resolveEffectiveTheme, useWebStore } from "./store/webStore";
 
 export function App() {
@@ -68,108 +73,135 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [setSearchOpen, setCreateGroupOpen, setAddFriendOpen]);
 
-  if (!session) {
-    return <LoginView />;
-  }
+  const webPlatform = useMemo<IMPlatformConfig>(
+    () => ({
+      brandName: "CheeseWeb",
+      variant: "web",
+      endpointMode: "web",
+      allowTokenLogin: true,
+      rememberPhoneStorageKey: "cheeseweb.last_phone.v1",
+      decodeTokenPreview: (cleanToken) => {
+        try {
+          const claims = decodeImTokenClaims(cleanToken);
+          return {
+            ok: true,
+            summary: `sub=${claims.sub} · did=${claims.did || "-"}`,
+          };
+        } catch (e) {
+          return {
+            ok: false,
+            message: e instanceof Error ? e.message : "Token 格式无效",
+          };
+        }
+      },
+    }),
+    [],
+  );
 
   const showOfflineBanner =
     connectionState === "disconnected" || connectionState === "reconnecting";
 
   return (
-    <div className="web-stage">
-      <StageBackdrop wallpaper={wallpaper} effectiveTheme={effectiveTheme} />
-      <DynamicIslandPill />
-      <div className="web-shell">
-        {showOfflineBanner && (
-          <div
-            role="status"
-            className="h-9 px-4 shrink-0 flex items-center justify-between gap-3 text-xs font-medium"
-            style={{
-              background:
-                connectionState === "reconnecting"
-                  ? "var(--status-warn-bg)"
-                  : "var(--status-danger-bg)",
-              color:
-                connectionState === "reconnecting"
-                  ? "var(--status-warn)"
-                  : "var(--status-danger)",
-              borderBottom: "1px solid var(--border-hairline)",
-            }}
-          >
-            <span className="flex items-center gap-2">
-              <WifiOff size={14} />
-              {connectionState === "reconnecting"
-                ? `实时网关连接中断，正在第 ${Math.max(1, reconnectAttempts)} 次自动重连...`
-                : "实时网关已断开，消息发送与即时送达暂不可用"}
-            </span>
-            <button
-              type="button"
-              onClick={reconnect}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-xs font-medium cursor-pointer border-0"
+    <IMStoreProvider store={useWebStore} platform={webPlatform}>
+      {!session ? (
+        <LoginView />
+      ) : (
+        <div className="web-stage">
+          <StageBackdrop wallpaper={wallpaper} effectiveTheme={effectiveTheme} />
+          <DynamicIslandPill />
+          <div className="web-shell">
+            {showOfflineBanner && (
+              <div
+                role="status"
+                className="h-9 px-4 shrink-0 flex items-center justify-between gap-3 text-xs font-medium"
+                style={{
+                  background:
+                    connectionState === "reconnecting"
+                      ? "var(--status-warn-bg)"
+                      : "var(--status-danger-bg)",
+                  color:
+                    connectionState === "reconnecting"
+                      ? "var(--status-warn)"
+                      : "var(--status-danger)",
+                  borderBottom: "1px solid var(--border-hairline)",
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  <WifiOff size={14} />
+                  {connectionState === "reconnecting"
+                    ? `实时网关连接中断，正在第 ${Math.max(1, reconnectAttempts)} 次自动重连...`
+                    : "实时网关已断开，消息发送与即时送达暂不可用"}
+                </span>
+                <button
+                  type="button"
+                  onClick={reconnect}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-xs font-medium cursor-pointer border-0"
+                  style={{
+                    background: "var(--bg-canvas)",
+                    color: "var(--ink-primary)",
+                    boxShadow: "var(--shadow-subtle)",
+                  }}
+                >
+                  <RefreshCw size={12} />
+                  立即重连
+                </button>
+              </div>
+            )}
+
+            <div className="web-shell-body">
+              <NavRail />
+
+              {navTab === "chats" && (
+                <>
+                  <ConversationList />
+                  <ChatPane />
+                  <ConversationInspector />
+                </>
+              )}
+
+              {navTab === "contacts" && <ContactsPane />}
+              {navTab === "settings" && <SettingsPane />}
+            </div>
+          </div>
+
+          <SearchModal />
+          <CreateGroupModal />
+          <AddFriendModal />
+
+          {toast && (
+            <div
+              role="alert"
+              onClick={clearToast}
+              className="animate-toast-in fixed bottom-5 right-5 z-50 px-3.5 py-2.5 rounded-[10px] text-[13px] font-medium cursor-pointer flex items-center gap-2"
               style={{
-                background: "var(--bg-canvas)",
-                color: "var(--ink-primary)",
-                boxShadow: "var(--shadow-subtle)",
+                background:
+                  toast.kind === "error"
+                    ? "var(--status-danger-bg)"
+                    : toast.kind === "warn"
+                      ? "var(--status-warn-bg)"
+                      : "var(--bg-elevated)",
+                color:
+                  toast.kind === "error"
+                    ? "var(--status-danger)"
+                    : toast.kind === "warn"
+                      ? "var(--status-warn)"
+                      : "var(--ink-primary)",
+                border: "1px solid var(--border-hairline)",
+                boxShadow: "var(--shadow-modal)",
               }}
             >
-              <RefreshCw size={12} />
-              立即重连
-            </button>
-          </div>
-        )}
-
-        <div className="web-shell-body">
-          <NavRail />
-
-          {navTab === "chats" && (
-            <>
-              <ConversationList />
-              <ChatPane />
-              <ConversationInspector />
-            </>
+              {toast.kind === "error" ? (
+                <AlertCircle size={15} />
+              ) : toast.kind === "warn" ? (
+                <Info size={15} />
+              ) : (
+                <CheckCircle2 size={15} style={{ color: "var(--status-ok)" }} />
+              )}
+              <span>{toast.text}</span>
+            </div>
           )}
-
-          {navTab === "contacts" && <ContactsPane />}
-          {navTab === "settings" && <SettingsPane />}
-        </div>
-      </div>
-
-      <SearchModal />
-      <CreateGroupModal />
-      <AddFriendModal />
-
-      {toast && (
-        <div
-          role="alert"
-          onClick={clearToast}
-          className="animate-toast-in fixed bottom-5 right-5 z-50 px-3.5 py-2.5 rounded-[10px] text-[13px] font-medium cursor-pointer flex items-center gap-2"
-          style={{
-            background:
-              toast.kind === "error"
-                ? "var(--status-danger-bg)"
-                : toast.kind === "warn"
-                  ? "var(--status-warn-bg)"
-                  : "var(--bg-elevated)",
-            color:
-              toast.kind === "error"
-                ? "var(--status-danger)"
-                : toast.kind === "warn"
-                  ? "var(--status-warn)"
-                  : "var(--ink-primary)",
-            border: "1px solid var(--border-hairline)",
-            boxShadow: "var(--shadow-modal)",
-          }}
-        >
-          {toast.kind === "error" ? (
-            <AlertCircle size={15} />
-          ) : toast.kind === "warn" ? (
-            <Info size={15} />
-          ) : (
-            <CheckCircle2 size={15} style={{ color: "var(--status-ok)" }} />
-          )}
-          <span>{toast.text}</span>
         </div>
       )}
-    </div>
+    </IMStoreProvider>
   );
 }

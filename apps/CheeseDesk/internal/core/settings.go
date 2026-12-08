@@ -98,6 +98,6 @@ func (r *Runtime) GetDiagnostics() DiagnosticsInfo {
 		TCPAddr:         cfg.TCPAddr,
 		DataDir:         cfg.DataDir,
 		SQLiteSizeBytes: sqliteSize,
-		AppVersion:      "1.0.0-liquid-glass",
+		AppVersion:      "1.0.0",
 	}
 }

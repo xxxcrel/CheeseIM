@@ -6,6 +6,6 @@ export {
     DockService
 };
 
-export type {
+export {
     BadgeOptions
 } from "./models.js";
