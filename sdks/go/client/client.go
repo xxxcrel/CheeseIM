@@ -89,6 +89,9 @@ func (c *Client) CurrentUserID() string {
 
 // LoginWithToken 使用业务后端签发的 IM Token 直连网关并拉取初始会话与社交数据。
 func (c *Client) LoginWithToken(ctx context.Context, imToken string) (types.BootstrapData, error) {
+	c.stopRealtimeLoop()
+	c.stopEventPump()
+	c.drainEvents()
 	session, err := c.authService.LoginWithToken(ctx, imToken, c.cfg.TCPAddr)
 	if err != nil {
 		return types.BootstrapData{}, err
@@ -127,13 +130,15 @@ func (c *Client) RefreshToken(newToken string) error {
 	return nil
 }
 
-// Logout 尽力通知服务端吊销当前 IM Token 并关闭本地长连接。
+// Logout 主动退出当前会话：先停止本地实时监听并关闭长连接、清空残留事件，再通知服务端吊销当前 IM Token，
+// 避免服务端踢出旧连接时下发的 FORCE_LOGOUT 残留在事件通道中污染下次登录。
 func (c *Client) Logout(ctx context.Context) error {
 	token := c.accessTokenSnapshot()
+	closeErr := c.Close()
 	if token != "" && c.httpClient != nil {
 		_ = c.httpClient.Logout(ctx, token)
 	}
-	return c.Close()
+	return closeErr
 }
 
 func (c *Client) Reconnect(ctx context.Context) (types.BootstrapData, error) {
@@ -392,8 +397,20 @@ func (c *Client) ListGroups(ctx context.Context) ([]types.Group, error) {
 	return c.httpClient.ListGroups(ctx, c.accessTokenSnapshot())
 }
 
-// Close 关闭长连接、停止实时事件循环并清空当前会话内存态。
+// Close 关闭长连接、停止实时事件循环并清空当前会话内存态与残留缓冲事件。
 func (c *Client) Close() error {
+	c.stopRealtimeLoop()
+	var tcpErr error
+	if c.tcpClient != nil {
+		tcpErr = c.tcpClient.Close()
+	}
+	c.clearSession()
+	c.stopEventPump()
+	c.drainEvents()
+	return tcpErr
+}
+
+func (c *Client) stopRealtimeLoop() {
 	c.sessionMu.Lock()
 	stop := c.stopChan
 	c.stopChan = nil
@@ -401,12 +418,16 @@ func (c *Client) Close() error {
 	if stop != nil {
 		close(stop)
 	}
-	c.clearSession()
-	c.stopEventPump()
-	if c.tcpClient != nil {
-		return c.tcpClient.Close()
+}
+
+func (c *Client) drainEvents() {
+	for {
+		select {
+		case <-c.events:
+		default:
+			return
+		}
 	}
-	return nil
 }
 
 func (c *Client) ListOutgoingFriendRequests(ctx context.Context) ([]types.FriendRequest, error) {

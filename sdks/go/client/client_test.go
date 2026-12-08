@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -220,4 +222,47 @@ func TestClientCloseNeverDeadlocksWhenEventsFull(t *testing.T) {
 		t.Fatal("client.Close() deadlocked while Events() channel was full and unread")
 	}
 }
+
+func TestClientLogoutDrainsBufferedForceLogoutAndClosesBeforeRemoteRevoke(t *testing.T) {
+	var sawLogoutHTTP bool
+	var sessionClearedBeforeHTTP bool
+	var c *Client
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/auth/logout" {
+			sawLogoutHTTP = true
+			sessionClearedBeforeHTTP = c.accessTokenSnapshot() == ""
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	c = New(Config{APIBaseURL: srv.URL, Timeout: time.Second})
+	c.accessToken = "tok-1"
+	c.currentUser = "user-1"
+	// 模拟退出前已有未消费的 FORCE_LOGOUT 残留在缓冲通道中
+	c.emit(types.Event{
+		Kind: types.EventKindForcedLogout,
+		ForceLogout: &types.ForceLogout{
+			Reason: "LOGOUT",
+		},
+	})
+
+	if err := c.Logout(context.Background()); err != nil {
+		t.Fatalf("Logout() error = %v", err)
+	}
+	if !sawLogoutHTTP {
+		t.Fatal("expected HTTP /api/im/auth/logout to be called")
+	}
+	if !sessionClearedBeforeHTTP {
+		t.Fatal("expected local session and transport to close before remote logout HTTP call")
+	}
+	select {
+	case ev := <-c.Events():
+		t.Fatalf("expected residual events to be drained after Logout, got %#v", ev)
+	default:
+	}
+}
+
 

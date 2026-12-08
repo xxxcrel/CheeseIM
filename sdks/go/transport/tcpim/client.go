@@ -174,6 +174,8 @@ func (c *Client) Connect(ctx context.Context, address, token string) (string, er
 	if prev != nil {
 		prev.close()
 	}
+	c.stopEventPump()
+	c.drainEvents()
 
 	go c.readLoopSession(sess)
 	go c.heartbeatLoopSession(sess)
@@ -253,7 +255,18 @@ func (c *Client) Close() error {
 		sess.close()
 	}
 	c.stopEventPump()
+	c.drainEvents()
 	return nil
+}
+
+func (c *Client) drainEvents() {
+	for {
+		select {
+		case <-c.events:
+		default:
+			return
+		}
+	}
 }
 
 func (c *Client) isCurrent(sess *connSession) bool {

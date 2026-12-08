@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -234,8 +235,9 @@ func (e *Engine) Logout() error {
 	} else {
 		closeErr = e.sdk.Close()
 	}
-	storeErr := e.resetMemorySession(ConnectionLoggedOut)
 	e.stopEventPump()
+	e.drainEvents()
+	storeErr := e.resetMemorySession(ConnectionLoggedOut)
 	if closeErr != nil {
 		return closeErr
 	}
@@ -266,7 +268,11 @@ func (e *Engine) Messages(conversationID string, beforeSeq int64, limit int) ([]
 	if st == nil {
 		return nil, ErrStoreUnavailable
 	}
-	return st.ListMessages(conversationID, beforeSeq, limit)
+	msgs, err := st.ListMessages(conversationID, beforeSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	return e.enrichMessageSenderLabels(msgs), nil
 }
 
 // Roster 返回当前内存中的好友、好友申请与群列表快照。
@@ -311,6 +317,9 @@ func (e *Engine) RefreshRoster(ctx context.Context) (RosterSnapshot, error) {
 	e.mu.Lock()
 	e.roster = snapshot
 	e.mu.Unlock()
+	if st := e.Store(); st != nil {
+		e.reconcileConversationTitles(st, true)
+	}
 	e.emit(Event{Kind: EventRosterUpdated, Roster: &snapshot})
 	return snapshot, nil
 }
@@ -366,7 +375,7 @@ func (e *Engine) OpenConversation(ctx context.Context, conversationID string, li
 	} else if localMax, err := st.GetMaxMessageSeq(conversationID); err == nil && localMax > 0 {
 		e.sdk.UpdateSyncedMaxSeq(conversationID, localMax)
 	}
-	return msgs, nil
+	return e.enrichMessageSenderLabels(msgs), nil
 }
 
 // LoadOlderMessages 向上翻页加载 beforeSeq 之前的历史消息；按覆盖区间多页补拉缺口并识别合法空洞。
@@ -391,7 +400,11 @@ func (e *Engine) LoadOlderMessages(ctx context.Context, conversationID string, b
 			return nil, err
 		}
 	}
-	return st.ListMessages(conversationID, beforeSeq, limit)
+	msgs, err := st.ListMessages(conversationID, beforeSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	return e.enrichMessageSenderLabels(msgs), nil
 }
 
 // SendText 发送文本消息，先以 sending 状态落盘并回推前端，等待服务端 BROKER_ACCEPTED 回执。
@@ -743,7 +756,7 @@ func (e *Engine) applyBootstrapData(ctx context.Context, st Store, data sdktypes
 
 	convs := make([]ConversationRecord, 0, len(data.Conversations))
 	for _, conv := range data.Conversations {
-		record := toConversationRecord(conv, data.MaxSeqs[conv.ConversationID], data.ReadSnapshots[conv.ConversationID])
+		record := e.toConversationRecord(conv, data.MaxSeqs[conv.ConversationID], data.ReadSnapshots[conv.ConversationID])
 		convs = append(convs, record)
 	}
 	if len(convs) > 0 {
@@ -751,6 +764,7 @@ func (e *Engine) applyBootstrapData(ctx context.Context, st Store, data sdktypes
 			return err
 		}
 	}
+	e.reconcileConversationTitles(st, false)
 	if data.ConversationCursor.VersionID != "" || data.ConversationCursor.Version > 0 {
 		if err := st.SetConversationCursor(data.ConversationCursor); err != nil {
 			return err
@@ -781,10 +795,10 @@ func (e *Engine) syncIncrementalConversations(ctx context.Context, st Store) err
 	}
 	upserts := make([]ConversationRecord, 0, len(result.Insert)+len(result.Update))
 	for _, conv := range result.Insert {
-		upserts = append(upserts, toConversationRecord(conv, e.sdk.GetServerMaxSeq(conv.ConversationID), sdktypes.ReadSnapshot{}))
+		upserts = append(upserts, e.toConversationRecord(conv, e.sdk.GetServerMaxSeq(conv.ConversationID), sdktypes.ReadSnapshot{}))
 	}
 	for _, conv := range result.Update {
-		upserts = append(upserts, toConversationRecord(conv, e.sdk.GetServerMaxSeq(conv.ConversationID), sdktypes.ReadSnapshot{}))
+		upserts = append(upserts, e.toConversationRecord(conv, e.sdk.GetServerMaxSeq(conv.ConversationID), sdktypes.ReadSnapshot{}))
 	}
 	if len(upserts) > 0 {
 		if err := st.UpsertConversations(upserts); err != nil {
@@ -1008,9 +1022,11 @@ func (e *Engine) handleEventOverflow(stop <-chan struct{}) {
 				}
 				conv, exists, _ := st.GetConversation(snap.ConversationID)
 				if !exists {
+					kind := inferConversationKind(snap.ConversationID)
 					conv = ConversationRecord{
 						ConversationID: snap.ConversationID,
-						Title:          snap.ConversationID,
+						Kind:           kind,
+						Title:          e.resolveConversationTitle(snap.ConversationID, "", "", kind),
 					}
 				}
 				if snap.MaxSeq > conv.ServerMaxSeq {
@@ -1478,8 +1494,21 @@ func (e *Engine) handleTypingUpdate(update sdktypes.TypingUpdate) {
 
 func (e *Engine) handleForcedLogout(fl *sdktypes.ForceLogout) {
 	e.stopLoops()
+	if e.sdk != nil {
+		_ = e.sdk.Close()
+	}
 	_ = e.resetMemorySession(ConnectionLoggedOut)
 	e.emit(Event{Kind: EventForcedLogout, State: ConnectionLoggedOut, ForceLogout: fl})
+}
+
+func (e *Engine) drainEvents() {
+	for {
+		select {
+		case <-e.events:
+		default:
+			return
+		}
+	}
 }
 
 func (e *Engine) resetMemorySession(nextState ConnectionState) error {
@@ -1602,9 +1631,18 @@ func ctxWithStop(stop <-chan struct{}, timeout time.Duration) (context.Context, 
 func (e *Engine) touchConversationPreview(st Store, conversationID string, msg MessageRecord, incrementUnread bool) ConversationRecord {
 	conv, ok, _ := st.GetConversation(conversationID)
 	if !ok {
+		kind := inferConversationKind(conversationID)
 		conv = ConversationRecord{
 			ConversationID: conversationID,
-			Title:          conversationID,
+			Kind:           kind,
+			Title:          e.resolveConversationTitle(conversationID, "", "", kind),
+		}
+	} else {
+		if conv.Kind == 0 && strings.HasPrefix(conversationID, "g:") {
+			conv.Kind = int(sdktypes.ConversationKindGroup)
+		}
+		if resolved := e.resolveConversationTitle(conversationID, conv.Title, "", conv.Kind); resolved != "" {
+			conv.Title = resolved
 		}
 	}
 	preview := msg.Content
@@ -1830,7 +1868,7 @@ func (e *Engine) nextOpID(prefix string) string {
 	return fmt.Sprintf("%s%012x%03x", prefix, e.now().UnixNano()&0xffffffffffff, seq&0xfff)
 }
 
-func toConversationRecord(conv sdktypes.Conversation, serverMaxSeq int64, readSnapshot sdktypes.ReadSnapshot) ConversationRecord {
+func (e *Engine) toConversationRecord(conv sdktypes.Conversation, serverMaxSeq int64, readSnapshot sdktypes.ReadSnapshot) ConversationRecord {
 	unread := conv.UnreadCount
 	if readSnapshot.UnreadCount > 0 {
 		unread = int(readSnapshot.UnreadCount)
@@ -1839,11 +1877,15 @@ func toConversationRecord(conv sdktypes.Conversation, serverMaxSeq int64, readSn
 	if readSnapshot.MaxSeq > maxSeq {
 		maxSeq = readSnapshot.MaxSeq
 	}
+	kind := int(conv.Kind)
+	if kind == 0 && strings.HasPrefix(conv.ConversationID, "g:") {
+		kind = int(sdktypes.ConversationKindGroup)
+	}
 	return ConversationRecord{
 		ConversationID:     conv.ConversationID,
-		Title:              firstNonEmpty(conv.Title, conv.TargetID, conv.ConversationID),
+		Title:              e.resolveConversationTitle(conv.ConversationID, conv.Title, conv.TargetID, kind),
 		Subtitle:           conv.Subtitle,
-		Kind:               int(conv.Kind),
+		Kind:               kind,
 		LastMessagePreview: conv.LastMessagePreview,
 		LastMessageTime:    conv.LastMessageTime,
 		UnreadCount:        unread,
@@ -1852,4 +1894,133 @@ func toConversationRecord(conv sdktypes.Conversation, serverMaxSeq int64, readSn
 		NotNotify:          conv.ReceiveOpt != 0,
 		ReceiveOpt:         conv.ReceiveOpt,
 	}
+}
+
+func isRawConversationID(value string) bool {
+	v := strings.TrimSpace(value)
+	return v == "" || strings.HasPrefix(v, "s:") || strings.HasPrefix(v, "g:") ||
+		strings.HasPrefix(v, "n:") || strings.HasPrefix(v, "ng:")
+}
+
+func inferConversationKind(conversationID string) int {
+	if strings.HasPrefix(conversationID, "g:") {
+		return int(sdktypes.ConversationKindGroup)
+	}
+	return int(sdktypes.ConversationKindDirect)
+}
+
+func deriveDirectPeerID(conversationID, selfUserID string) string {
+	if !strings.HasPrefix(conversationID, "s:") {
+		return ""
+	}
+	parts := strings.Split(conversationID, ":")
+	if len(parts) != 3 {
+		return ""
+	}
+	if selfUserID != "" {
+		if parts[1] == selfUserID {
+			return parts[2]
+		}
+		if parts[2] == selfUserID {
+			return parts[1]
+		}
+	}
+	return parts[2]
+}
+
+// resolveConversationTitle 将会话标题收敛为可读名称（群名 / 好友备注或昵称 / 对端 userId），避免落盘原始 s:/g: 会话 ID。
+func (e *Engine) resolveConversationTitle(conversationID, rawTitle, targetID string, kind int) string {
+	raw := strings.TrimSpace(rawTitle)
+	if isRawConversationID(raw) || raw == conversationID {
+		raw = ""
+	}
+
+	e.mu.RLock()
+	selfID := e.userID
+	friends := e.roster.Friends
+	groups := e.roster.Groups
+	e.mu.RUnlock()
+
+	if kind == int(sdktypes.ConversationKindGroup) || strings.HasPrefix(conversationID, "g:") {
+		groupID := strings.TrimSpace(targetID)
+		if isRawConversationID(groupID) {
+			groupID = strings.TrimPrefix(conversationID, "g:")
+		}
+		for _, g := range groups {
+			if g.GroupID == groupID && strings.TrimSpace(g.GroupName) != "" {
+				return strings.TrimSpace(g.GroupName)
+			}
+		}
+		if raw != "" {
+			return raw
+		}
+		return firstNonEmpty(groupID, conversationID)
+	}
+
+	peerID := strings.TrimSpace(targetID)
+	if isRawConversationID(peerID) {
+		peerID = deriveDirectPeerID(conversationID, selfID)
+	}
+	if peerID != "" {
+		for _, f := range friends {
+			name := strings.TrimSpace(f.DisplayName)
+			if f.UserID == peerID && name != "" && !isRawConversationID(name) {
+				if name != peerID || raw == "" || raw == peerID {
+					return name
+				}
+			}
+		}
+	}
+	if raw != "" {
+		return raw
+	}
+	return firstNonEmpty(peerID, conversationID)
+}
+
+// reconcileConversationTitles 在好友/群列表刷新后回填本地已缓存会话的展示名称，修复历史落盘的原始会话 ID 或裸账号。
+func (e *Engine) reconcileConversationTitles(st Store, emitUpdates bool) {
+	convs, err := st.ListConversations()
+	if err != nil || len(convs) == 0 {
+		return
+	}
+	var changed []ConversationRecord
+	for _, conv := range convs {
+		kind := conv.Kind
+		if kind == 0 && strings.HasPrefix(conv.ConversationID, "g:") {
+			kind = int(sdktypes.ConversationKindGroup)
+		}
+		resolved := e.resolveConversationTitle(conv.ConversationID, conv.Title, "", kind)
+		if resolved != "" && (resolved != conv.Title || kind != conv.Kind) {
+			conv.Kind = kind
+			conv.Title = resolved
+			changed = append(changed, conv)
+		}
+	}
+	if len(changed) == 0 {
+		return
+	}
+	_ = st.UpsertConversations(changed)
+	if emitUpdates {
+		for i := range changed {
+			c := changed[i]
+			e.emit(Event{Kind: EventConversationUpdated, ConversationID: c.ConversationID, Conversation: &c})
+		}
+	}
+}
+
+func (e *Engine) enrichMessageSenderLabels(msgs []MessageRecord) []MessageRecord {
+	if len(msgs) == 0 {
+		return msgs
+	}
+	for i := range msgs {
+		if msgs[i].SenderID == "" {
+			continue
+		}
+		if msgs[i].SenderLabel == "" || msgs[i].SenderLabel == msgs[i].SenderID {
+			if resolved := e.resolveSenderLabel(msgs[i].SenderID, ""); resolved != "" {
+				msgs[i].SenderLabel = resolved
+			}
+		}
+	}
+	return msgs
 }
