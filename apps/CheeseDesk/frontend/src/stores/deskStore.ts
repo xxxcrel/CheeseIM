@@ -125,7 +125,51 @@ function normalizeDeliveryState(raw?: string, seq?: number): MessageDeliveryStat
   }
 }
 
-function mapConversation(raw: GoConversationRecord, selfUserId: string): ConversationRecord {
+function isRawConversationId(value?: string | null): boolean {
+  const v = (value || "").trim();
+  return (
+    !v ||
+    v.startsWith("s:") ||
+    v.startsWith("g:") ||
+    v.startsWith("n:") ||
+    v.startsWith("ng:")
+  );
+}
+
+function resolveConversationDisplayTitle(
+  rawTitle: string | undefined,
+  conversationId: string,
+  targetId: string,
+  kind: "direct" | "group" | "notification",
+  roster?: RosterSnapshot | null,
+): string {
+  const cleanRaw =
+    rawTitle && rawTitle.trim() !== conversationId && !isRawConversationId(rawTitle)
+      ? rawTitle.trim()
+      : "";
+  if (kind === "group") {
+    const group = roster?.groups.find((g) => g.groupId === targetId);
+    if (group?.groupName && group.groupName.trim()) {
+      return group.groupName.trim();
+    }
+    return cleanRaw || targetId || conversationId;
+  }
+  if (kind === "direct") {
+    const friend = roster?.friends.find((f) => f.userId === targetId);
+    const friendName = friend?.displayName?.trim() || "";
+    if (friendName && !isRawConversationId(friendName) && (friendName !== targetId || !cleanRaw)) {
+      return friendName;
+    }
+    return cleanRaw || targetId || conversationId;
+  }
+  return cleanRaw || targetId || conversationId;
+}
+
+function mapConversation(
+  raw: GoConversationRecord,
+  selfUserId: string,
+  roster?: RosterSnapshot | null,
+): ConversationRecord {
   const derived = deriveTargetFromConversationId(raw.conversationId, selfUserId);
   const kind = raw.kind === 1 ? "group" : derived.kind;
   const conversationType =
@@ -149,7 +193,7 @@ function mapConversation(raw: GoConversationRecord, selfUserId: string): Convers
     conversationType,
     targetId: derived.targetId,
     kind,
-    title: raw.title || derived.targetId,
+    title: resolveConversationDisplayTitle(raw.title, raw.conversationId, derived.targetId, kind, roster),
     subtitle: raw.subtitle || "",
     lastMessagePreview: raw.lastMessagePreview || "",
     lastMessageTime: raw.lastMessageTime || 0,
@@ -439,12 +483,13 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
           SettingsService.GetDiagnostics().catch(() => null),
         ]);
         const selfId = goSession.userId;
+        const mappedRoster = mapRoster(rawRoster);
         set((prev) => ({
           session: buildSessionState(selfId, prev.session, diagnostics),
           conversations: sortConversations(
-            (rawConvs ?? []).map((c) => mapConversation(c, selfId)),
+            (rawConvs ?? []).map((c) => mapConversation(c, selfId, mappedRoster)),
           ),
-          roster: mapRoster(rawRoster),
+          roster: mappedRoster,
           blacklist: blacklist ?? [],
           userReceiveOpt: receiveOpt ?? ReceiveOption.RECEIVE,
           diagnostics,
@@ -476,7 +521,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
 
   loginWithPhone: async (phone, password) => {
     const { endpoints } = get();
-    set({ authBusy: true });
+    set({ authBusy: true, forceLogoutNotice: null });
     try {
       await AuthService.LoginWithPhone({
         phone: phone.trim(),
@@ -493,7 +538,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
   loginWithToken: async (rawToken) => {
     const { endpoints } = get();
     const clean = rawToken.trim().replace(/^Bearer\s+/i, "");
-    set({ authBusy: true });
+    set({ authBusy: true, forceLogoutNotice: null });
     try {
       await AuthService.LoginWithToken({
         imToken: clean,
@@ -525,6 +570,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
         inspectorOpen: false,
         createGroupOpen: false,
         addFriendOpen: false,
+        forceLogoutNotice: null,
       });
     }
   },
@@ -895,8 +941,9 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       RosterService.RefreshRoster().catch(() => null),
     ]);
     const convId = buildGroupConversationId(created.groupId);
+    const mappedRoster = rawRoster ? mapRoster(rawRoster) : get().roster;
     const mappedConvs = rawConvs
-      ? rawConvs.map((c) => mapConversation(c, selfId))
+      ? rawConvs.map((c) => mapConversation(c, selfId, mappedRoster))
       : get().conversations;
     const convMap = new Map(mappedConvs.map((c) => [c.conversationId, c]));
     if (!convMap.has(convId)) {
@@ -1050,9 +1097,11 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       const selfId = userId || get().session?.userId || "";
       void ChatService.ListConversations()
         .then((raw) =>
-          set({
-            conversations: sortConversations((raw ?? []).map((c) => mapConversation(c, selfId))),
-          }),
+          set((prev) => ({
+            conversations: sortConversations(
+              (raw ?? []).map((c) => mapConversation(c, selfId, prev.roster)),
+            ),
+          })),
         )
         .catch(() => {});
     }
@@ -1080,7 +1129,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       if (batch.conversations && batch.conversations.length > 0) {
         const map = new Map(conversations.map((c) => [c.conversationId, c]));
         for (const item of batch.conversations) {
-          const mapped = mapConversation(item, selfId);
+          const mapped = mapConversation(item, selfId, prev.roster);
           if (!isNotificationConversation(mapped)) {
             map.set(mapped.conversationId, mapped);
           }
@@ -1174,7 +1223,33 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
     });
   },
 
-  applyRoster: (roster) => set({ roster: mapRoster(roster) }),
+  applyRoster: (roster) =>
+    set((prev) => {
+      const mappedRoster = mapRoster(roster);
+      const friendNameMap = new Map(
+        mappedRoster.friends
+          .filter((f) => f.displayName && f.displayName !== f.userId)
+          .map((f) => [f.userId, f.displayName]),
+      );
+      const conversations = prev.conversations.map((c) => ({
+        ...c,
+        title: resolveConversationDisplayTitle(
+          c.title,
+          c.conversationId,
+          c.targetId,
+          c.kind,
+          mappedRoster,
+        ),
+      }));
+      const activeMessages = prev.activeMessages.map((m) => {
+        const better = friendNameMap.get(m.senderId);
+        if (better && (!m.senderName || m.senderName === m.senderId)) {
+          return { ...m, senderName: better };
+        }
+        return m;
+      });
+      return { roster: mappedRoster, conversations, activeMessages };
+    }),
 
   applyForceLogout: (ev) => {
     set({
