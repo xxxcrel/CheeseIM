@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#eceae4"/>
+      <stop offset="52%" stop-color="#e3e0d8"/>
+      <stop offset="100%" stop-color="#d5d2ca"/>
+    </linearGradient>
+    <linearGradient id="wallLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f5f3ee"/>
+      <stop offset="100%" stop-color="#dfdcd4"/>
+    </linearGradient>
+    <linearGradient id="sunBeam" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#fffdf8" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#f7f2e8" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#e6e1d7" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="shadowSlash" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8c8982" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6e6b64" stop-opacity="0.06"/>
+    </linearGradient>
+    <filter id="softBlur" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="24"/>
+    </filter>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <!-- 安藤忠雄式清水混凝土立面与柔和几何光影 -->
+  <polygon points="0,0 760,0 540,1080 0,1080" fill="url(#wallLeft)"/>
+  <polygon points="760,0 1320,0 980,1080 540,1080" fill="url(#sunBeam)" filter="url(#softBlur)"/>
+  <polygon points="1220,0 1920,0 1920,1080 940,1080" fill="url(#shadowSlash)"/>
+  <line x1="760" y1="0" x2="540" y2="1080" stroke="#ffffff" stroke-opacity="0.55" stroke-width="2"/>
+  <line x1="0" y1="740" x2="1920" y2="740" stroke="#a8a49c" stroke-opacity="0.18" stroke-width="1.5"/>
+  <polygon points="1380,0 1920,0 1920,620 1180,620" fill="#ffffff" fill-opacity="0.16" filter="url(#softBlur)"/>
+</svg>

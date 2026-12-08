@@ -1,9 +1,36 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, KeyRound, Moon, Phone, Server, Sun } from "lucide-react";
+import {
+  ArrowLeft,
+  Eye,
+  EyeOff,
+  Image,
+  KeyRound,
+  Lock,
+  Moon,
+  Phone,
+  SlidersHorizontal,
+  Sun,
+  UserRound,
+} from "lucide-react";
 import { decodeImTokenClaims } from "../protocol/jwt";
 import { resolveEffectiveTheme, useWebStore } from "../store/webStore";
+import { getWallpaperPreset, nextWallpaperMode } from "../utils/wallpapers";
+import { StageBackdrop } from "./StageBackdrop";
+import { Avatar } from "./ui/Avatar";
 
-type LoginTab = "phone" | "token";
+type CardView = "login" | "config" | "token";
+
+const LAST_PHONE_KEY = "cheeseweb.last_phone.v1";
+
+function loadRememberedPhone(): { phone: string; remember: boolean } {
+  try {
+    const saved = localStorage.getItem(LAST_PHONE_KEY);
+    if (saved) return { phone: saved, remember: true };
+  } catch {
+    // ignore storage errors
+  }
+  return { phone: "13800138001", remember: true };
+}
 
 export function LoginView() {
   const endpoints = useWebStore((s) => s.endpoints);
@@ -16,14 +43,21 @@ export function LoginView() {
   const forceLogoutNotice = useWebStore((s) => s.forceLogoutNotice);
   const clearForceLogoutNotice = useWebStore((s) => s.clearForceLogoutNotice);
 
-  const [tab, setTab] = useState<LoginTab>("phone");
-  const [phone, setPhone] = useState("13800138001");
-  const [password, setPassword] = useState("138001");
+  const initialAccount = useMemo(() => loadRememberedPhone(), []);
+  const [view, setView] = useState<CardView>("login");
+  const [phone, setPhone] = useState(initialAccount.phone);
+  const [password, setPassword] = useState(() => {
+    const digits = initialAccount.phone.replace(/\D/g, "");
+    return digits.length >= 6 ? digits.slice(-6) : "";
+  });
+  const [rememberAccount, setRememberAccount] = useState(initialAccount.remember);
+  const [showPassword, setShowPassword] = useState(false);
   const [rawToken, setRawToken] = useState("");
-  const [endpointOpen, setEndpointOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const effectiveTheme = resolveEffectiveTheme(preferences.theme);
+  const wallpaperPreset = getWallpaperPreset(preferences.wallpaper);
+  const trimmedPhone = phone.trim();
 
   const tokenPreview = useMemo(() => {
     const clean = rawToken.trim().replace(/^Bearer\s+/i, "");
@@ -43,206 +77,374 @@ export function LoginView() {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handlePhoneSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     clearForceLogoutNotice();
     try {
-      if (tab === "phone") {
-        await loginWithPhone(phone, password);
-      } else {
-        await loginWithToken(rawToken);
+      try {
+        if (rememberAccount && phone.trim()) {
+          localStorage.setItem(LAST_PHONE_KEY, phone.trim());
+        } else {
+          localStorage.removeItem(LAST_PHONE_KEY);
+        }
+      } catch {
+        // ignore storage errors
       }
+      await loginWithPhone(phone, password);
     } catch (err) {
       setError(err instanceof Error ? err.message : "登录失败");
     }
   };
 
+  const handleTokenSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    clearForceLogoutNotice();
+    try {
+      await loginWithToken(rawToken);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Token 登录失败");
+    }
+  };
+
+  const isDarkStage = effectiveTheme === "dark" || Boolean(wallpaperPreset.isDarkSurface);
+
   return (
-    <div
-      className={`web-stage ${preferences.wallpaper === "mist" ? "web-stage--mist" : ""}`}
-      style={{ color: "var(--ink-primary)" }}
-    >
-      <div className="w-full max-w-[440px] flex flex-col gap-3">
-        <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-2.5">
-            <div
-              className="w-7 h-7 rounded-[7px] flex items-center justify-center text-xs font-semibold"
-              style={{
-                background: "var(--ink-primary)",
-                color: "var(--bg-canvas)",
-                boxShadow: "var(--shadow-modal)",
-              }}
-            >
-              C
-            </div>
-            <span className="text-sm font-semibold tracking-tight">CheeseWeb</span>
-            <span
-              className="text-[11px] px-1.5 py-0.5 rounded-[4px] font-mono-tabular"
-              style={{
-                background: "var(--bg-elevated)",
-                color: "var(--ink-secondary)",
-                border: "1px solid var(--border-hairline)",
-              }}
-            >
-              Protobuf WS
-            </span>
-          </div>
-          <button
-            type="button"
-            className="editorial-icon-btn"
-            title="切换主题"
-            style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-hairline)" }}
-            onClick={() => updatePreferences({ theme: effectiveTheme === "dark" ? "light" : "dark" })}
-          >
-            {effectiveTheme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-          </button>
-        </div>
+    <div className="web-stage web-stage--login" style={{ color: "var(--ink-primary)" }}>
+      <StageBackdrop wallpaper={preferences.wallpaper} effectiveTheme={effectiveTheme} />
+
+      <div className="relative z-10 w-full max-w-[400px] flex flex-col items-center animate-modal-in">
+        {/* 框上方居中美术字体标题 */}
+        <h1
+          className="brand-wordmark m-0 mb-6 text-center"
+          style={{
+            color: isDarkStage ? "#f8fafc" : "#111827",
+            textShadow: isDarkStage
+              ? "0 4px 24px rgba(0, 0, 0, 0.45)"
+              : "0 2px 16px rgba(255, 255, 255, 0.72)",
+          }}
+        >
+          CheeseWeb
+        </h1>
 
         <div
-          className="w-full rounded-[12px] p-6"
+          className="w-full min-h-[388px] rounded-[20px] px-7 pt-5 pb-6 flex flex-col"
           style={{
             background: "var(--bg-canvas)",
-            border: "1px solid var(--border-hairline)",
             boxShadow: "var(--shadow-shell)",
           }}
         >
-          <div className="mb-5">
-            <h1 className="text-base font-semibold tracking-tight m-0">连接到 CheeseIM 工作台</h1>
-            <p className="text-xs mt-1 m-0" style={{ color: "var(--ink-secondary)" }}>
-              使用无状态 HS256 IM Token 或本地开发快捷账号接入实时网关。
-            </p>
-          </div>
-
-          {forceLogoutNotice && (
-            <div
-              className="mb-4 px-3 py-2 rounded-[6px] text-xs"
-              style={{
-                background: "var(--status-warn-bg)",
-                color: "var(--status-warn)",
-                border: "1px solid var(--border-hairline)",
+          {/* 卡片顶部角标栏：左上角配置按钮，右上角轻量外观切换 */}
+          <div className="flex items-center justify-between mb-2 shrink-0">
+          {view === "login" ? (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setView("config");
               }}
+              aria-label="服务端点与高级配置"
+              title="连接配置"
+              className="editorial-icon-btn w-8 h-8"
             >
-              {forceLogoutNotice}
-            </div>
+              <SlidersHorizontal size={15} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setView("login");
+              }}
+              aria-label="返回登录"
+              className="inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-[7px] border-0 bg-transparent cursor-pointer transition-colors"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              <ArrowLeft size={14} />
+              返回
+            </button>
           )}
 
-          {/* 登录方式切换 */}
-          <div
-            className="grid grid-cols-2 p-0.5 rounded-[6px] mb-5"
-            style={{ background: "var(--bg-surface)" }}
-          >
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => {
-                setTab("phone");
-                setError(null);
-              }}
-              className="flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-[5px] cursor-pointer transition-colors"
-              style={{
-                background: tab === "phone" ? "var(--bg-canvas)" : "transparent",
-                color: tab === "phone" ? "var(--ink-primary)" : "var(--ink-secondary)",
-                border: tab === "phone" ? "1px solid var(--border-hairline)" : "1px solid transparent",
-              }}
+              className="editorial-icon-btn w-8 h-8"
+              title={`切换背景（${wallpaperPreset.label}）`}
+              aria-label="切换舞台背景"
+              onClick={() =>
+                updatePreferences({ wallpaper: nextWallpaperMode(preferences.wallpaper) })
+              }
             >
-              <Phone size={13} />
-              开发快捷登录
+              <Image size={14} />
             </button>
             <button
               type="button"
-              onClick={() => {
-                setTab("token");
-                setError(null);
-              }}
-              className="flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-[5px] cursor-pointer transition-colors"
-              style={{
-                background: tab === "token" ? "var(--bg-canvas)" : "transparent",
-                color: tab === "token" ? "var(--ink-primary)" : "var(--ink-secondary)",
-                border: tab === "token" ? "1px solid var(--border-hairline)" : "1px solid transparent",
-              }}
+              className="editorial-icon-btn w-8 h-8"
+              title={effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+              aria-label="切换主题"
+              onClick={() =>
+                updatePreferences({ theme: effectiveTheme === "dark" ? "light" : "dark" })
+              }
             >
-              <KeyRound size={13} />
-              IM Token 直连
+              {effectiveTheme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
             </button>
           </div>
+        </div>
 
-          <form onSubmit={handleSubmit} className="space-y-3.5">
-            {tab === "phone" ? (
-              <>
-                <div>
-                  <label
-                    className="block text-xs font-medium mb-1"
-                    style={{ color: "var(--ink-secondary)" }}
-                  >
-                    手机号（User ID）
-                  </label>
-                  <input
-                    className="editorial-input font-mono-tabular"
-                    value={phone}
-                    onChange={(e) => handlePhoneChange(e.target.value)}
-                    placeholder="例如 13800138001"
-                    autoFocus
-                  />
-                </div>
-                <div>
-                  <label
-                    className="block text-xs font-medium mb-1"
-                    style={{ color: "var(--ink-secondary)" }}
-                  >
-                    密码（默认手机号后 6 位）
-                  </label>
-                  <input
-                    type="password"
-                    className="editorial-input font-mono-tabular"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="后 6 位数字"
-                  />
-                </div>
-              </>
-            ) : (
-              <div>
-                <label
-                  className="block text-xs font-medium mb-1"
+        {/* 1. 极简主登录视图 */}
+        {view === "login" && (
+          <div className="flex-1 flex flex-col justify-between px-0.5">
+            {/* 顶部动态账号头像预览 */}
+            <div className="flex flex-col items-center pt-1 pb-5">
+              <Avatar
+                seed={trimmedPhone}
+                label={trimmedPhone}
+                size="xl"
+                ring
+                emptyIcon={<UserRound size={24} />}
+              />
+            </div>
+
+            {forceLogoutNotice && (
+              <div
+                className="mb-4 px-3 py-2 rounded-[9px] text-xs text-center"
+                style={{
+                  background: "var(--status-warn-bg)",
+                  color: "var(--status-warn)",
+                }}
+              >
+                {forceLogoutNotice}
+              </div>
+            )}
+
+            <form onSubmit={handlePhoneSubmit} className="flex flex-col gap-3.5">
+              <label className="input-shell rounded-[11px] h-12 px-3.5 flex items-center gap-2.5 cursor-text">
+                <span
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium shrink-0 select-none"
                   style={{ color: "var(--ink-secondary)" }}
                 >
-                  HS256 IM Token
-                </label>
-                <textarea
-                  rows={4}
-                  className="editorial-input font-mono-tabular resize-none"
-                  value={rawToken}
-                  onChange={(e) => setRawToken(e.target.value)}
-                  placeholder="粘贴业务后端签发的 eyJhbGciOiJIUzI1NiJ9..."
+                  <Phone size={14} style={{ color: "var(--ink-tertiary)" }} />
+                  账号
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="w-px h-4 shrink-0"
+                  style={{ background: "var(--border-hairline)" }}
+                />
+                <input
+                  aria-label="手机号"
+                  className="plain-input flex-1 min-w-0 font-mono-tabular text-[14px]"
+                  value={phone}
+                  onChange={(e) => handlePhoneChange(e.target.value)}
+                  placeholder="请输入手机号"
                   autoFocus
                 />
-                {tokenPreview && (
-                  <div
-                    className="mt-2 px-2.5 py-2 rounded-[6px] text-xs font-mono-tabular"
-                    style={{
-                      background: tokenPreview.ok ? "var(--bg-surface)" : "var(--status-danger-bg)",
-                      color: tokenPreview.ok ? "var(--ink-secondary)" : "var(--status-danger)",
-                    }}
-                  >
-                    {tokenPreview.ok ? (
-                      <div className="space-y-0.5">
-                        <div>sub: {tokenPreview.claims.sub}</div>
-                        <div>
-                          did: {tokenPreview.claims.did} · pid: {tokenPreview.claims.pid}
-                        </div>
-                      </div>
-                    ) : (
-                      tokenPreview.message
-                    )}
-                  </div>
-                )}
+              </label>
+
+              <label className="input-shell rounded-[11px] h-12 pl-3.5 pr-1.5 flex items-center gap-2.5 cursor-text">
+                <span
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium shrink-0 select-none"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  <Lock size={14} style={{ color: "var(--ink-tertiary)" }} />
+                  密码
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="w-px h-4 shrink-0"
+                  style={{ background: "var(--border-hairline)" }}
+                />
+                <input
+                  aria-label="密码"
+                  type={showPassword ? "text" : "password"}
+                  className="plain-input flex-1 min-w-0 font-mono-tabular text-[14px]"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="请输入密码"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                  title={showPassword ? "隐藏密码" : "显示密码"}
+                  className="editorial-icon-btn w-8 h-8 shrink-0"
+                >
+                  {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </label>
+
+              {error && (
+                <div
+                  className="px-3 py-2 rounded-[9px] text-xs"
+                  style={{
+                    background: "var(--status-danger-bg)",
+                    color: "var(--status-danger)",
+                  }}
+                >
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="editorial-btn-primary w-full h-12 mt-2 text-[14px]"
+              >
+                {authBusy ? "登录中..." : "登录"}
+              </button>
+            </form>
+
+            {/* 底部轻量操作行 */}
+            <div
+              className="mt-4 pt-1 flex items-center justify-between text-xs"
+              style={{ color: "var(--ink-tertiary)" }}
+            >
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberAccount}
+                  onChange={(e) => setRememberAccount(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-[var(--accent)] cursor-pointer"
+                />
+                <span>记住账号</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setView("token");
+                }}
+                className="border-0 bg-transparent p-0 text-xs cursor-pointer transition-colors hover:underline"
+                style={{ color: "var(--ink-secondary)" }}
+              >
+                IM Token 登录
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 2. 左上角进入的连接配置面板 */}
+        {view === "config" && (
+          <div className="px-1 pb-1 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[14px] font-semibold m-0">连接配置</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setView("token");
+                }}
+                className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-[7px] border-0 cursor-pointer transition-colors"
+                style={{
+                  background: "var(--accent-soft)",
+                  color: "var(--accent)",
+                }}
+              >
+                <KeyRound size={12} />
+                IM Token 直连
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="cfg-api"
+                  className="block text-xs mb-1"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  HTTP API 地址
+                </label>
+                <input
+                  id="cfg-api"
+                  className="editorial-input font-mono-tabular text-xs"
+                  value={endpoints.apiBaseUrl}
+                  onChange={(e) => updateEndpoints({ apiBaseUrl: e.target.value })}
+                  placeholder="留空走同源代理 /api"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cfg-ws"
+                  className="block text-xs mb-1"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  WebSocket 地址
+                </label>
+                <input
+                  id="cfg-ws"
+                  className="editorial-input font-mono-tabular text-xs"
+                  value={endpoints.wsUrl}
+                  onChange={(e) => updateEndpoints({ wsUrl: e.target.value })}
+                  placeholder="留空走同源代理 /ws"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cfg-secret"
+                  className="block text-xs mb-1"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  S2S Secret
+                </label>
+                <input
+                  id="cfg-secret"
+                  type="password"
+                  className="editorial-input font-mono-tabular text-xs"
+                  value={endpoints.serverApiSecret}
+                  onChange={(e) => updateEndpoints({ serverApiSecret: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setView("login")}
+              className="editorial-btn-primary w-full h-9 text-xs"
+            >
+              完成
+            </button>
+          </div>
+        )}
+
+        {/* 3. 高级：IM Token 直连 */}
+        {view === "token" && (
+          <form onSubmit={handleTokenSubmit} className="px-1 pb-1 space-y-3.5">
+            <h2 className="text-[14px] font-semibold m-0">IM Token 直连</h2>
+
+            <textarea
+              aria-label="HS256 IM Token"
+              rows={4}
+              className="editorial-input font-mono-tabular text-xs resize-none"
+              value={rawToken}
+              onChange={(e) => setRawToken(e.target.value)}
+              placeholder="粘贴 HS256 IM Token..."
+              autoFocus
+            />
+
+            {tokenPreview && (
+              <div
+                className="px-3 py-2 rounded-[8px] text-xs font-mono-tabular"
+                style={{
+                  background: tokenPreview.ok ? "var(--status-ok-bg)" : "var(--status-danger-bg)",
+                  color: tokenPreview.ok ? "var(--status-ok)" : "var(--status-danger)",
+                }}
+              >
+                {tokenPreview.ok
+                  ? `sub=${tokenPreview.claims.sub} · did=${tokenPreview.claims.did || "-"}`
+                  : tokenPreview.message}
               </div>
             )}
 
             {error && (
               <div
-                className="px-3 py-2 rounded-[6px] text-xs"
-                style={{ background: "var(--status-danger-bg)", color: "var(--status-danger)" }}
+                className="px-3 py-2 rounded-[8px] text-xs"
+                style={{
+                  background: "var(--status-danger-bg)",
+                  color: "var(--status-danger)",
+                }}
               >
                 {error}
               </div>
@@ -250,78 +452,13 @@ export function LoginView() {
 
             <button
               type="submit"
-              disabled={authBusy || (tab === "token" && (!tokenPreview || !tokenPreview.ok))}
-              className="editorial-btn-primary w-full py-2"
+              disabled={authBusy || !rawToken.trim()}
+              className="editorial-btn-primary w-full h-10 text-[13.5px]"
             >
-              {authBusy ? "正在连接..." : "登录并建立连接"}
+              {authBusy ? "连接中..." : "使用 Token 登录"}
             </button>
           </form>
-
-          {/* 折叠式服务端点配置 */}
-          <div
-            className="mt-5 pt-4"
-            style={{ borderTop: "1px solid var(--border-hairline)" }}
-          >
-            <button
-              type="button"
-              onClick={() => setEndpointOpen((v) => !v)}
-              className="w-full flex items-center justify-between text-xs font-medium cursor-pointer bg-transparent border-0 p-0"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              <span className="flex items-center gap-1.5">
-                <Server size={13} />
-                服务端点配置
-              </span>
-              {endpointOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-
-            {endpointOpen && (
-              <div className="mt-3 space-y-2.5">
-                <div>
-                  <label
-                    className="block text-[11px] mb-1"
-                    style={{ color: "var(--ink-tertiary)" }}
-                  >
-                    HTTP API Base URL（留空走 Vite 代理 /api → 127.0.0.1:18079）
-                  </label>
-                  <input
-                    className="editorial-input font-mono-tabular text-xs"
-                    value={endpoints.apiBaseUrl}
-                    onChange={(e) => updateEndpoints({ apiBaseUrl: e.target.value })}
-                    placeholder="留空默认同源代理，或填 http://127.0.0.1:18079"
-                  />
-                </div>
-                <div>
-                  <label
-                    className="block text-[11px] mb-1"
-                    style={{ color: "var(--ink-tertiary)" }}
-                  >
-                    WebSocket URL（留空走 Vite 代理 /ws → 127.0.0.1:5147/ws）
-                  </label>
-                  <input
-                    className="editorial-input font-mono-tabular text-xs"
-                    value={endpoints.wsUrl}
-                    onChange={(e) => updateEndpoints({ wsUrl: e.target.value })}
-                    placeholder="留空默认 /ws，或填 ws://127.0.0.1:5147/ws"
-                  />
-                </div>
-                <div>
-                  <label
-                    className="block text-[11px] mb-1"
-                    style={{ color: "var(--ink-tertiary)" }}
-                  >
-                    X-IM-Server-Secret（仅本地快捷登录与建群使用）
-                  </label>
-                  <input
-                    type="password"
-                    className="editorial-input font-mono-tabular text-xs"
-                    value={endpoints.serverApiSecret}
-                    onChange={(e) => updateEndpoints({ serverApiSecret: e.target.value })}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
+        )}
         </div>
       </div>
     </div>

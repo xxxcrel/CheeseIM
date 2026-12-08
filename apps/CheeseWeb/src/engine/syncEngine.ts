@@ -54,6 +54,8 @@ export interface SyncEngineListener {
   onForceLogout?: (reason: string) => void;
   onError?: (message: string) => void;
   onLatencyChanged?: (latencyMs: number) => void;
+  /** 判断目标会话当前是否正处于用户可见且聚焦的聊天界面中，用于决定是否自动发送已读回执 */
+  isConversationActivelyViewed?: (conversationId: string) => boolean;
 }
 
 /**
@@ -786,7 +788,12 @@ export class CheeseSyncEngine {
       if (record.seq > 0) {
         this.ws.sendDeliveryAck(convId, record.seq);
       }
-      if (this.activeConversationId === convId) {
+      const isActivelyViewed =
+        this.activeConversationId === convId &&
+        (this.listener.isConversationActivelyViewed
+          ? this.listener.isConversationActivelyViewed(convId)
+          : true);
+      if (isActivelyViewed) {
         void this.markConversationRead(convId);
       } else {
         conv.unreadCount += 1;

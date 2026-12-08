@@ -6,6 +6,7 @@ import type {
   Preferences,
   SessionState,
 } from "../types/im";
+import { normalizeWallpaperMode } from "../utils/wallpapers";
 
 const KEY_SESSION = "cheeseweb:session:v1";
 const KEY_PREFS = "cheeseweb:prefs:v1";
@@ -91,7 +92,7 @@ export function loadPreferences(): Preferences {
       density: parsed.density ?? defaultPreferences.density,
       sendKey: parsed.sendKey ?? defaultPreferences.sendKey,
       soundEnabled: parsed.soundEnabled ?? defaultPreferences.soundEnabled,
-      wallpaper: parsed.wallpaper ?? defaultPreferences.wallpaper,
+      wallpaper: normalizeWallpaperMode(parsed.wallpaper ?? defaultPreferences.wallpaper),
     };
   } catch {
     return { ...defaultPreferences };

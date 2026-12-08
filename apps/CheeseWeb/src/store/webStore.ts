@@ -102,6 +102,7 @@ interface WebStoreState {
   searchOpen: boolean;
   inspectorOpen: boolean;
   createGroupOpen: boolean;
+  addFriendOpen: boolean;
   toast: ToastNotice | null;
   forceLogoutNotice: string | null;
   authBusy: boolean;
@@ -119,6 +120,7 @@ interface WebStoreState {
   setSearchOpen: (open: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
   setCreateGroupOpen: (open: boolean) => void;
+  setAddFriendOpen: (open: boolean) => void;
   setDraft: (conversationId: string, text: string) => void;
   setReplyTarget: (target: WebStoreState["replyTarget"]) => void;
   showToast: (kind: ToastNotice["kind"], text: string) => void;
@@ -126,6 +128,7 @@ interface WebStoreState {
   clearForceLogoutNotice: () => void;
 
   selectConversation: (conversationId: string) => Promise<void>;
+  syncActiveConversationRead: () => Promise<void>;
   openDirectChat: (targetUserId: string, title?: string) => Promise<void>;
   openGroupChat: (groupId: string, groupName?: string) => Promise<void>;
   loadOlderMessages: () => Promise<void>;
@@ -156,6 +159,23 @@ interface WebStoreState {
 
   getDiagnostics: () => DiagnosticsSnapshot;
   getAllCachedMessages: () => Record<string, MessageRecord[]>;
+}
+
+function isChatViewportFocused(): boolean {
+  if (typeof document === "undefined") return true;
+  if (document.visibilityState !== "visible") return false;
+  return typeof document.hasFocus === "function" ? document.hasFocus() : true;
+}
+
+function isActivelyViewingConversation(
+  state: Pick<WebStoreState, "navTab" | "activeConversationId">,
+  conversationId: string,
+): boolean {
+  return (
+    state.navTab === "chats" &&
+    state.activeConversationId === conversationId &&
+    isChatViewportFocused()
+  );
 }
 
 let engineInstance: CheeseSyncEngine | null = null;
@@ -213,12 +233,18 @@ function ensureEngine(get: () => WebStoreState, set: (partial: Partial<WebStoreS
         st.preferences.soundEnabled &&
         st.session &&
         message.senderId !== st.session.userId &&
-        st.activeConversationId !== conversationId
+        !isActivelyViewingConversation(st, conversationId)
       ) {
         playSubtleChime();
       }
     },
+    isConversationActivelyViewed: (conversationId) =>
+      isActivelyViewingConversation(get(), conversationId),
     onForceLogout: (reason) => {
+      const normalizedReason =
+        !reason || reason.trim().toUpperCase() === "LOGOUT"
+          ? "当前会话已下线，请重新登录"
+          : reason;
       saveSession(null);
       set({
         session: null,
@@ -226,7 +252,7 @@ function ensureEngine(get: () => WebStoreState, set: (partial: Partial<WebStoreS
         activeConversationId: "",
         activeMessages: [],
         conversations: [],
-        forceLogoutNotice: reason,
+        forceLogoutNotice: normalizedReason,
       });
     },
     onError: (msg) => {
@@ -262,6 +288,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
   searchOpen: false,
   inspectorOpen: false,
   createGroupOpen: false,
+  addFriendOpen: false,
   toast: null,
   forceLogoutNotice: null,
   authBusy: false,
@@ -356,16 +383,18 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
   logout: async (clearRemote = true) => {
     const session = get().session;
     const engine = ensureEngine(get, set);
+    // 先断开当前长连接，避免远程注销回推的 FORCE_LOGOUT(LOGOUT) 被误判为异常踢出
+    await engine.stop(true);
     if (clearRemote && session) {
       await engine.http.logout(session.token).catch(() => {});
     }
-    await engine.stop(true);
     saveSession(null);
     set({
       session: null,
       connectionState: "disconnected",
       reconnectAttempts: 0,
       latencyMs: null,
+      forceLogoutNotice: null,
       conversations: [],
       activeConversationId: "",
       activeMessages: [],
@@ -384,10 +413,16 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
     engine.reconnect();
   },
 
-  setNavTab: (navTab) => set({ navTab }),
+  setNavTab: (navTab) => {
+    set({ navTab });
+    if (navTab === "chats") {
+      void get().syncActiveConversationRead();
+    }
+  },
   setSearchOpen: (searchOpen) => set({ searchOpen }),
   setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
   setCreateGroupOpen: (createGroupOpen) => set({ createGroupOpen }),
+  setAddFriendOpen: (addFriendOpen) => set({ addFriendOpen }),
   setReplyTarget: (replyTarget) => set({ replyTarget }),
   clearForceLogoutNotice: () => set({ forceLogoutNotice: null }),
 
@@ -439,7 +474,9 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
           hasMoreOlder: nextMinSeq !== Number.MAX_SAFE_INTEGER && nextMinSeq > 1,
         });
       }
-      await engine.markConversationRead(conversationId);
+      if (isActivelyViewingConversation(get(), conversationId)) {
+        await engine.markConversationRead(conversationId);
+      }
     } catch (err) {
       get().showToast("error", err instanceof Error ? err.message : "拉取消息失败");
     } finally {
@@ -447,6 +484,15 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
         set({ loadingMessages: false });
       }
     }
+  },
+
+  syncActiveConversationRead: async () => {
+    const st = get();
+    const convId = st.activeConversationId;
+    if (!convId || !st.session) return;
+    if (!isActivelyViewingConversation(st, convId)) return;
+    const engine = ensureEngine(get, set);
+    await engine.markConversationRead(convId);
   },
 
   openDirectChat: async (targetUserId, title) => {

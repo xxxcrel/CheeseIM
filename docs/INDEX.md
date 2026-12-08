@@ -61,6 +61,7 @@
 | `apps/CheeseWeb/README.md` | CheeseWeb 浏览器端运行、Vite 代理、环境变量与构建说明 |
 | `apps/CheeseWeb/AGENTS.md` | CheeseWeb Web 客户端开发约束与验证命令 |
 | `apps/CheeseWeb/arch.md` | CheeseWeb（React 19 + TS + WebSocket Binary Protobuf）架构与设计边界 |
+| `apps/CheeseWeb/DESIGN_SYSTEM.md` | CheeseWeb UI/UX Pro Max 设计系统规范、Token 对比度与预交付检查清单 |
 
 ## 五、部署、观测、运维与压测
 

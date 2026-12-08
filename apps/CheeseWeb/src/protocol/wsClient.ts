@@ -326,7 +326,24 @@ export class CheeseWsClient {
 
       case CommandType.ERROR:
         if (envelope.error) {
-          this.callbacks.onError?.(envelope.error);
+          const isAuthFailure =
+            this.state === "authenticating" &&
+            (envelope.error.code === 401 || /token|认证失败|鉴权/i.test(envelope.error.message || ""));
+          if (isAuthFailure) {
+            this.manualClose = true;
+            this.clearReconnectTimer();
+            this.stopHeartbeat();
+            this.closeSocketInternal();
+            this.setState("disconnected");
+            this.callbacks.onForceLogout?.({
+              reason: envelope.error.message || "登录凭证已失效，请重新登录",
+              sessionId: "",
+              deviceId: this.deviceId,
+              occurredAt: Date.now(),
+            });
+          } else {
+            this.callbacks.onError?.(envelope.error);
+          }
         }
         break;
 

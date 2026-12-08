@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="nightSky" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="56%" stop-color="#101a2e"/>
+      <stop offset="100%" stop-color="#182740"/>
+    </linearGradient>
+    <radialGradient id="horizonGlow" cx="50%" cy="56%" r="52%">
+      <stop offset="0%" stop-color="#93b8e8" stop-opacity="0.28"/>
+      <stop offset="48%" stop-color="#3c5c88" stop-opacity="0.1"/>
+      <stop offset="100%" stop-color="#070b14" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sea" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#142238"/>
+      <stop offset="40%" stop-color="#0d1626"/>
+      <stop offset="100%" stop-color="#060a12"/>
+    </linearGradient>
+    <radialGradient id="waterSheen" cx="50%" cy="62%" r="44%">
+      <stop offset="0%" stop-color="#a5c4eb" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0d1626" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="600" fill="url(#nightSky)"/>
+  <rect width="1920" height="1080" fill="url(#horizonGlow)"/>
+  <rect y="596" width="1920" height="484" fill="url(#sea)"/>
+  <rect y="596" width="1920" height="484" fill="url(#waterSheen)"/>
+  <line x1="0" y1="598" x2="1920" y2="598" stroke="#c8dcf5" stroke-opacity="0.18" stroke-width="1.5"/>
+</svg>

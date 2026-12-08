@@ -1,8 +1,18 @@
 import { useMemo, useState } from "react";
-import { Bell, BellOff, Pin, ShieldBan, Trash2, UserMinus, UserPlus, X } from "lucide-react";
+import {
+  Bell,
+  BellOff,
+  Pin,
+  ShieldBan,
+  Trash2,
+  UserMinus,
+  UserPlus,
+  X,
+} from "lucide-react";
 import { useWebStore } from "../store/webStore";
 import { ReceiveOption } from "../types/im";
 import { receiveOptionLabel } from "../utils/format";
+import { Avatar } from "./ui/Avatar";
 
 export function ConversationInspector() {
   const inspectorOpen = useWebStore((s) => s.inspectorOpen);
@@ -19,6 +29,7 @@ export function ConversationInspector() {
 
   const [memberInput, setMemberInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<null | "delete" | "dismiss">(null);
 
   const conv = useMemo(
     () => conversations.find((c) => c.conversationId === activeConversationId) ?? null,
@@ -51,80 +62,91 @@ export function ConversationInspector() {
 
   return (
     <aside
-      className="w-[280px] shrink-0 h-full flex flex-col"
+      aria-label="会话详情"
+      className="w-[288px] shrink-0 h-full flex flex-col"
       style={{
         background: "var(--bg-sidebar)",
         borderLeft: "1px solid var(--border-hairline)",
       }}
     >
       <div
-        className="h-12 px-4 shrink-0 flex items-center justify-between"
+        className="h-14 px-4 shrink-0 flex items-center justify-between"
         style={{ borderBottom: "1px solid var(--border-hairline)" }}
       >
-        <span className="text-xs font-semibold">会话详情</span>
+        <span className="text-[13.5px] font-semibold">会话详情</span>
         <button
           type="button"
           className="editorial-icon-btn"
+          aria-label="关闭会话详情"
           onClick={() => setInspectorOpen(false)}
           title="关闭"
         >
-          <X size={15} />
+          <X size={16} />
         </button>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
-        {/* 基本信息 */}
-        <div className="space-y-1.5">
-          <div className="text-sm font-semibold">{conv.title || conv.targetId}</div>
-          <div className="text-xs font-mono-tabular break-all" style={{ color: "var(--ink-secondary)" }}>
-            {conv.conversationId}
+        {/* 对象头部卡片 */}
+        <div
+          className="rounded-[12px] p-4 flex flex-col items-center text-center"
+          style={{
+            background: "var(--bg-canvas)",
+            border: "1px solid var(--border-hairline)",
+          }}
+        >
+          <Avatar
+            seed={conv.targetId || conv.conversationId}
+            label={conv.title || conv.targetId}
+            kind={conv.kind === "group" ? "group" : "user"}
+            size="xl"
+            className="w-12 h-12 rounded-[12px] text-sm mb-2.5"
+          />
+          <div className="text-[14px] font-semibold break-all">
+            {conv.title || conv.targetId}
           </div>
-          <div className="grid grid-cols-3 gap-1.5 pt-2">
-            <div
-              className="px-2 py-1.5 rounded-[6px]"
-              style={{ background: "var(--bg-canvas)", border: "1px solid var(--border-hairline)" }}
-            >
-              <div className="text-[10px]" style={{ color: "var(--ink-tertiary)" }}>Max Seq</div>
-              <div className="text-xs font-mono-tabular font-medium">{conv.maxSeq}</div>
-            </div>
-            <div
-              className="px-2 py-1.5 rounded-[6px]"
-              style={{ background: "var(--bg-canvas)", border: "1px solid var(--border-hairline)" }}
-            >
-              <div className="text-[10px]" style={{ color: "var(--ink-tertiary)" }}>已读水位</div>
-              <div className="text-xs font-mono-tabular font-medium">{conv.readSeq}</div>
-            </div>
-            <div
-              className="px-2 py-1.5 rounded-[6px]"
-              style={{ background: "var(--bg-canvas)", border: "1px solid var(--border-hairline)" }}
-            >
-              <div className="text-[10px]" style={{ color: "var(--ink-tertiary)" }}>对端已读</div>
-              <div className="text-xs font-mono-tabular font-medium">{conv.peerReadSeq}</div>
-            </div>
+          <div
+            className="text-[11.5px] font-mono-tabular break-all mt-1"
+            style={{ color: "var(--ink-tertiary)" }}
+          >
+            {conv.conversationId}
           </div>
         </div>
 
-        {/* 置顶与接收选项 */}
-        <div className="space-y-3 pt-3" style={{ borderTop: "1px solid var(--border-hairline)" }}>
-          <div className="flex items-center justify-between">
-            <span className="text-xs flex items-center gap-1.5">
-              <Pin size={13} style={{ color: "var(--ink-secondary)" }} />
-              置顶会话
+        {/* 置顶与接收策略 */}
+        <div className="space-y-3.5">
+          <div
+            className="rounded-[10px] px-3.5 py-3 flex items-center justify-between"
+            style={{
+              background: "var(--bg-canvas)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
+            <span className="text-[13px] font-medium flex items-center gap-2">
+              <Pin size={14} style={{ color: "var(--ink-secondary)" }} />
+              置顶此会话
             </span>
             <button
               type="button"
+              role="switch"
+              aria-checked={conv.pinned}
+              aria-label="置顶此会话"
               onClick={() => void setConversationPinned(conv.conversationId, !conv.pinned)}
-              className="editorial-btn-secondary py-1 px-2.5 text-xs"
+              className={`toggle-switch ${conv.pinned ? "toggle-switch--on" : ""}`}
             >
-              {conv.pinned ? "取消置顶" : "置顶"}
+              <span className="toggle-switch__thumb" />
             </button>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="text-xs" style={{ color: "var(--ink-secondary)" }}>
-              消息接收策略（当前：{receiveOptionLabel(conv.receiveOpt)}）
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs px-0.5">
+              <span className="font-medium" style={{ color: "var(--ink-secondary)" }}>
+                消息通知策略
+              </span>
+              <span style={{ color: "var(--ink-tertiary)" }}>
+                {receiveOptionLabel(conv.receiveOpt)}
+              </span>
             </div>
-            <div className="grid grid-cols-3 gap-1">
+            <div className="grid grid-cols-3 gap-1.5">
               {[
                 { opt: ReceiveOption.RECEIVE, label: "正常", icon: Bell },
                 { opt: ReceiveOption.DO_NOT_DISTURB, label: "勿扰", icon: BellOff },
@@ -136,15 +158,16 @@ export function ConversationInspector() {
                   <button
                     key={item.opt}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => void setConversationReceiveOpt(conv.conversationId, item.opt)}
-                    className="flex flex-col items-center justify-center gap-1 py-2 rounded-[6px] text-[11px] cursor-pointer transition-colors"
+                    className="flex flex-col items-center justify-center gap-1 py-2.5 rounded-[9px] text-xs font-medium cursor-pointer transition-colors"
                     style={{
                       background: active ? "var(--accent-soft)" : "var(--bg-canvas)",
                       color: active ? "var(--accent)" : "var(--ink-secondary)",
                       border: `1px solid ${active ? "var(--accent)" : "var(--border-hairline)"}`,
                     }}
                   >
-                    <Icon size={13} />
+                    <Icon size={14} />
                     {item.label}
                   </button>
                 );
@@ -155,20 +178,23 @@ export function ConversationInspector() {
 
         {/* 群成员运维（仅群聊） */}
         {conv.kind === "group" && (
-          <div className="space-y-2.5 pt-3" style={{ borderTop: "1px solid var(--border-hairline)" }}>
-            <div className="text-xs font-medium">群成员操作</div>
+          <div className="space-y-2.5 pt-3.5" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+            <div className="text-xs font-semibold" style={{ color: "var(--ink-secondary)" }}>
+              群成员管理
+            </div>
             <input
+              aria-label="群成员 User ID"
               className="editorial-input font-mono-tabular text-xs"
               value={memberInput}
               onChange={(e) => setMemberInput(e.target.value)}
-              placeholder="输入用户 ID，逗号分隔"
+              placeholder="输入 User ID，逗号分隔"
             />
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 disabled={busy || !memberInput.trim()}
                 onClick={() => void handleGroupOp("add")}
-                className="editorial-btn-secondary text-xs py-1.5"
+                className="editorial-btn-secondary text-xs py-2"
               >
                 <UserPlus size={13} />
                 邀请成员
@@ -177,7 +203,7 @@ export function ConversationInspector() {
                 type="button"
                 disabled={busy || !memberInput.trim()}
                 onClick={() => void handleGroupOp("remove")}
-                className="editorial-btn-secondary text-xs py-1.5"
+                className="editorial-btn-secondary text-xs py-2"
               >
                 <UserMinus size={13} />
                 移除成员
@@ -186,8 +212,38 @@ export function ConversationInspector() {
           </div>
         )}
 
-        {/* 危险操作 */}
-        <div className="space-y-2 pt-3" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+        {/* 同步水位信息 */}
+        <div className="space-y-2 pt-3.5" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+          <div className="text-xs font-semibold" style={{ color: "var(--ink-secondary)" }}>
+            同步水位
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {[
+              { label: "Max Seq", value: conv.maxSeq },
+              { label: "已读水位", value: conv.readSeq },
+              { label: "对端已读", value: conv.peerReadSeq },
+            ].map((stat) => (
+              <div
+                key={stat.label}
+                className="px-2.5 py-2 rounded-[8px]"
+                style={{
+                  background: "var(--bg-canvas)",
+                  border: "1px solid var(--border-hairline)",
+                }}
+              >
+                <div className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
+                  {stat.label}
+                </div>
+                <div className="text-[13px] font-mono-tabular font-semibold mt-0.5">
+                  {stat.value}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 危险操作（带内联二次确认） */}
+        <div className="space-y-2 pt-3.5" style={{ borderTop: "1px solid var(--border-hairline)" }}>
           {conv.kind === "direct" && (
             <button
               type="button"
@@ -198,24 +254,91 @@ export function ConversationInspector() {
               拉黑对方 ({conv.targetId})
             </button>
           )}
-          {conv.kind === "group" && (
+
+          {conv.kind === "group" &&
+            (confirmAction === "dismiss" ? (
+              <div
+                className="rounded-[9px] p-2.5 space-y-2"
+                style={{
+                  background: "var(--status-danger-bg)",
+                  border: "1px solid var(--status-danger)",
+                }}
+              >
+                <p className="text-xs m-0 font-medium" style={{ color: "var(--status-danger)" }}>
+                  确认解散此群聊？此操作不可撤销。
+                </p>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    className="editorial-btn-secondary flex-1 text-xs py-1"
+                    onClick={() => setConfirmAction(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="editorial-btn-danger flex-1 text-xs py-1"
+                    onClick={() => {
+                      setConfirmAction(null);
+                      void dismissGroup(conv.targetId);
+                    }}
+                  >
+                    确认解散
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmAction("dismiss")}
+                className="editorial-btn-danger w-full text-xs"
+              >
+                <Trash2 size={13} />
+                解散群聊
+              </button>
+            ))}
+
+          {confirmAction === "delete" ? (
+            <div
+              className="rounded-[9px] p-2.5 space-y-2"
+              style={{
+                background: "var(--status-danger-bg)",
+                border: "1px solid var(--status-danger)",
+              }}
+            >
+              <p className="text-xs m-0 font-medium" style={{ color: "var(--status-danger)" }}>
+                确认移除会话及本地缓存？
+              </p>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  className="editorial-btn-secondary flex-1 text-xs py-1"
+                  onClick={() => setConfirmAction(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="editorial-btn-danger flex-1 text-xs py-1"
+                  onClick={() => {
+                    setConfirmAction(null);
+                    void deleteConversation(conv.conversationId);
+                  }}
+                >
+                  确认删除
+                </button>
+              </div>
+            </div>
+          ) : (
             <button
               type="button"
-              onClick={() => void dismissGroup(conv.targetId)}
+              onClick={() => setConfirmAction("delete")}
               className="editorial-btn-danger w-full text-xs"
             >
               <Trash2 size={13} />
-              解散群聊
+              删除会话
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => void deleteConversation(conv.conversationId)}
-            className="editorial-btn-danger w-full text-xs"
-          >
-            <Trash2 size={13} />
-            删除会话
-          </button>
         </div>
       </div>
     </aside>

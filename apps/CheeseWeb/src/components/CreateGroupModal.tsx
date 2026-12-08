@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { X } from "lucide-react";
 import { useWebStore } from "../store/webStore";
+import { ModalShell } from "./ui/ModalShell";
 
 export function CreateGroupModal() {
   const open = useWebStore((s) => s.createGroupOpen);
@@ -44,30 +44,13 @@ export function CreateGroupModal() {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: "rgba(0, 0, 0, 0.45)" }}
-      onClick={() => setOpen(false)}
+    <ModalShell
+      open={open}
+      onClose={() => setOpen(false)}
+      ariaLabel="创建群聊"
+      title="创建群聊"
+      maxWidthClass="max-w-[440px]"
     >
-      <div
-        className="w-full max-w-[440px] rounded-[8px] overflow-hidden"
-        style={{
-          background: "var(--bg-canvas)",
-          border: "1px solid var(--border-hairline)",
-          boxShadow: "var(--shadow-modal)",
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div
-          className="h-11 px-4 flex items-center justify-between"
-          style={{ borderBottom: "1px solid var(--border-hairline)" }}
-        >
-          <span className="text-sm font-semibold">创建群聊</span>
-          <button type="button" className="editorial-icon-btn" onClick={() => setOpen(false)}>
-            <X size={15} />
-          </button>
-        </div>
-
         <form onSubmit={handleSubmit} className="p-4 space-y-4">
           <div>
             <label className="block text-xs font-medium mb-1" style={{ color: "var(--ink-secondary)" }}>
@@ -146,7 +129,6 @@ export function CreateGroupModal() {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

@@ -109,11 +109,23 @@ export type MessageDeliveryState =
   | "read"
   | "failed";
 
-export type NavTab = "chats" | "contacts" | "groups" | "settings";
+export type NavTab = "chats" | "contacts" | "settings";
 export type ThemeMode = "light" | "dark" | "system";
 export type DensityMode = "comfortable" | "compact";
 export type SendKeyMode = "enter" | "mod+enter";
-export type WallpaperMode = "mist" | "solid";
+export type WallpaperMode =
+  | "mist"
+  | "arch"
+  | "alpine"
+  | "ocean"
+  | "solid-obsidian"
+  | "solid-slate"
+  | "solid-mist"
+  | "solid-paper"
+  | "solid-sage"
+  | "dyn-beam"
+  | "dyn-aurora"
+  | "dyn-grid";
 
 export interface EndpointConfig {
   /** HTTP API 根地址；留空表示走当前站点相对路径（本地开发由 Vite 代理至 127.0.0.1:18079）。 */

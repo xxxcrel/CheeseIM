@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { MessageSquare, Search, UsersRound, X } from "lucide-react";
 import { useWebStore } from "../store/webStore";
 import { formatListTimestamp } from "../utils/format";
+import { ModalShell } from "./ui/ModalShell";
 
 interface SearchHit {
   key: string;
@@ -103,28 +104,21 @@ export function SearchModal() {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] p-4"
-      style={{ background: "rgba(0, 0, 0, 0.45)" }}
-      onClick={() => setOpen(false)}
+    <ModalShell
+      open={open}
+      onClose={() => setOpen(false)}
+      ariaLabel="快速搜索会话与消息"
+      maxWidthClass="max-w-[540px]"
+      align="top"
     >
-      <div
-        className="w-full max-w-[540px] rounded-[8px] overflow-hidden"
-        style={{
-          background: "var(--bg-canvas)",
-          border: "1px solid var(--border-hairline)",
-          boxShadow: "var(--shadow-modal)",
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
         <div
-          className="h-11 px-3.5 flex items-center gap-2.5"
+          className="h-12 px-4 flex items-center gap-2.5"
           style={{ borderBottom: "1px solid var(--border-hairline)" }}
         >
-          <Search size={15} style={{ color: "var(--ink-tertiary)" }} />
+          <Search size={16} style={{ color: "var(--ink-tertiary)" }} />
           <input
-            className="flex-1 bg-transparent border-0 outline-none text-sm"
-            style={{ color: "var(--ink-primary)" }}
+            aria-label="搜索关键词"
+            className="plain-input flex-1 text-[14px]"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -134,8 +128,13 @@ export function SearchModal() {
             placeholder="搜索会话名称、User ID 或已缓存消息内容..."
             autoFocus
           />
-          <button type="button" className="editorial-icon-btn" onClick={() => setOpen(false)}>
-            <X size={14} />
+          <button
+            type="button"
+            aria-label="关闭搜索"
+            className="editorial-icon-btn"
+            onClick={() => setOpen(false)}
+          >
+            <X size={15} />
           </button>
         </div>
 
@@ -192,7 +191,6 @@ export function SearchModal() {
             })
           )}
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

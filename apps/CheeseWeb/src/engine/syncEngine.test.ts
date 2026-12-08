@@ -165,4 +165,52 @@ describe("syncEngine reconciliation", () => {
     expect(updates["s:13800138001:18770308466"]).toBeUndefined();
     expect(engine.getConversations()).toHaveLength(0);
   });
+
+  it("defers auto read receipts when conversation is not actively viewed", () => {
+    let activelyViewed = false;
+    const engine = new CheeseSyncEngine(defaultEndpoints, {
+      isConversationActivelyViewed: () => activelyViewed,
+    });
+    engine.ensureConversationRecord("s:u1:u2", "u2");
+    engine.setActiveConversation("s:u1:u2");
+    (engine as unknown as { session: { userId: string; token: string } }).session = {
+      userId: "u1",
+      token: "t",
+    };
+
+    // 页面未处于当前聊天窗口时，收到对方消息应计入未读而不自动发已读
+    engine.handleIncomingWsMessage({
+      clientMsgId: "c-hidden-1",
+      serverMsgId: "srv-hidden-1",
+      senderId: "u2",
+      receiverId: "u1",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: new TextEncoder().encode("后台消息"),
+      sendTime: 4000,
+      seq: 5,
+    });
+
+    let conv = engine.getConversations().find((c) => c.conversationId === "s:u1:u2");
+    expect(conv?.unreadCount).toBe(1);
+    expect(conv?.readSeq).toBe(0);
+
+    // 切回当前聊天界面并获得焦点后再收到新消息，则推进已读水位
+    activelyViewed = true;
+    engine.handleIncomingWsMessage({
+      clientMsgId: "c-visible-2",
+      serverMsgId: "srv-visible-2",
+      senderId: "u2",
+      receiverId: "u1",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: new TextEncoder().encode("前台消息"),
+      sendTime: 4100,
+      seq: 6,
+    });
+
+    conv = engine.getConversations().find((c) => c.conversationId === "s:u1:u2");
+    expect(conv?.readSeq).toBe(6);
+    expect(conv?.unreadCount).toBe(0);
+  });
 });

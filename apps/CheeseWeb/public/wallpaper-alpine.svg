@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#131c2e"/>
+      <stop offset="48%" stop-color="#1f2f49"/>
+      <stop offset="100%" stop-color="#354b68"/>
+    </linearGradient>
+    <radialGradient id="duskGlow" cx="62%" cy="32%" r="55%">
+      <stop offset="0%" stop-color="#9db8db" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#5e7ca6" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#131c2e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ridgeFar" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#486182" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#22324a" stop-opacity="0.9"/>
+    </linearGradient>
+    <linearGradient id="ridgeMid" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2a3d59" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#172336"/>
+    </linearGradient>
+    <linearGradient id="ridgeNear" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#182436"/>
+      <stop offset="100%" stop-color="#0d141f"/>
+    </linearGradient>
+    <linearGradient id="mistBand" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#bfd4ee" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#bfd4ee" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#bfd4ee" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)"/>
+  <rect width="1920" height="1080" fill="url(#duskGlow)"/>
+  <!-- 远山层叠 -->
+  <path d="M0,620 C260,540 480,500 760,575 C1060,650 1340,470 1620,520 C1760,545 1860,575 1920,590 L1920,1080 L0,1080 Z" fill="url(#ridgeFar)"/>
+  <rect y="560" width="1920" height="220" fill="url(#mistBand)"/>
+  <!-- 中景山脊 -->
+  <path d="M0,710 C310,635 580,690 900,635 C1210,582 1490,665 1920,615 L1920,1080 L0,1080 Z" fill="url(#ridgeMid)"/>
+  <!-- 近景沉静轮廓 -->
+  <path d="M0,840 C380,765 710,835 1120,780 C1450,735 1720,790 1920,760 L1920,1080 L0,1080 Z" fill="url(#ridgeNear)"/>
+</svg>
