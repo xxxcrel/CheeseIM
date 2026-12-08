@@ -188,8 +188,8 @@
 
   <!-- Targeted Online Delivery Return Loop -->
   <path class="online" d="M1036 422V456H389V424"/>
-  <rect class="online-bg" x="414" y="444" width="392" height="23" rx="7"/>
-  <text class="online-pill-text" x="610" y="459">ONLINE · Netty multiplexed direct push (:5149) · incl. KICKOFF</text>
+  <rect class="online-bg" x="456" y="444" width="308" height="23" rx="7"/>
+  <text class="online-pill-text" x="610" y="459">Netty multiplexed direct push · incl. KICKOFF</text>
 
   <!-- HISTORY Async Branch -->
   <path d="M857 446V466" stroke="#f7f4ee" stroke-width="10"/>
@@ -243,8 +243,8 @@
   <g>
     <rect class="callout" x="286" y="496" width="440" height="70" rx="10"/>
     <text class="role" x="302" y="519">Fanout &amp; Recovery</text>
-    <text class="detail" x="302" y="538">Normal group: async GROUP_FANOUT · Super group: pull by seq</text>
-    <text class="detail" x="302" y="555">Reconnect: HTTP idempotent catch-up via seq &amp; control cursors</text>
+    <text class="detail" x="302" y="538">Normal group: async fanout · Super group: pull by seq</text>
+    <text class="detail" x="302" y="555">Reconnect: idempotent catch-up via seq &amp; control cursors</text>
   </g>
   <g>
     <rect class="resource" x="754" y="496" width="206" height="70" rx="10"/>

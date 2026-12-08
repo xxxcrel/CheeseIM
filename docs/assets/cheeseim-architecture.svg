@@ -189,8 +189,8 @@
 
   <!-- 定向在线投递回环 -->
   <path class="online" d="M1036 422V456H389V424"/>
-  <rect class="online-bg" x="414" y="444" width="392" height="23" rx="7"/>
-  <text class="online-pill-text" x="610" y="459">ONLINE · Netty 多路复用直连推流 (:5149) · 含 KICKOFF</text>
+  <rect class="online-bg" x="470" y="444" width="280" height="23" rx="7"/>
+  <text class="online-pill-text" x="610" y="459">Netty 多路复用直连推流 · 含 KICKOFF</text>
 
   <!-- HISTORY 异步历史落块（衬线避让交叉） -->
   <path d="M857 446V466" stroke="#f7f4ee" stroke-width="10"/>
@@ -244,8 +244,8 @@
   <g>
     <rect class="callout" x="286" y="496" width="440" height="70" rx="10"/>
     <text class="role" x="302" y="519">群扩散与恢复</text>
-    <text class="detail" x="302" y="538">普通群：GROUP_FANOUT 分页扩散 · 超级群：落块按 seq 拉取</text>
-    <text class="detail" x="302" y="555">断线恢复：HTTP 按会话 seq 与控制事件游标幂等补拉</text>
+    <text class="detail" x="302" y="538">普通群：分页扩散 · 超级群：落块按 seq 拉取</text>
+    <text class="detail" x="302" y="555">断线恢复：按会话 seq 与控制事件游标幂等补拉</text>
   </g>
   <g>
     <rect class="resource" x="754" y="496" width="206" height="70" rx="10"/>
