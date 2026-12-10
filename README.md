@@ -19,7 +19,12 @@
 
 ---
 
-CheeseIM 以**邮局域模型**拆分实时通信链路：`postoffice` 负责长连接网关与定向投递，`postbox` 负责消息接入与历史查询，`postmaster` 负责会话排序、历史落块与群扩散，`postman` 负责在线结果聚合与离线厂商推送。同一套代码既支持 `bootstrap-all` 单 JVM 本地联调，也支持独立服务 + Kafka + Redis Cluster + MongoDB 的集群部署。
+### **邮局域模型**拆分实时通信链路：
+- `postoffice` 负责长连接网关与定向投递。
+- `postbox` 负责消息接入与历史查询。
+- `postmaster` 负责会话排序、历史落块与群扩散。
+- `postman` 负责在线结果聚合与离线厂商推送。 
+- `bootstrap-all` 单 JVM 本地联调，也支持独立服务 + Kafka + Redis Cluster + MongoDB 的集群部署。
 
 ```text
 Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS──> postmaster ──DELIVERY──> postman ──> postoffice ──> Client

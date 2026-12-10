@@ -19,7 +19,11 @@ Distributed Messaging Server · Go Client SDK · CheeseWeb / CheeseDesk / Cheese
 
 ---
 
-CheeseIM splits real-time messaging along a clear **post-office domain model**: `postoffice` handles persistent TCP/WS connections and node-local dispatch, `postbox` accepts messages and serves history queries, `postmaster` orchestrates ordering, block persistence, and group fanout, and `postman` handles targeted online routing and offline push compensation. The same codebase runs in a single JVM (`bootstrap-all`) for local development and as independent microservices over Kafka, Redis Cluster, and MongoDB in cluster mode.
+real-time messaging along a clear **post-office domain model**: 
+- `postoffice` handles persistent TCP/WS connections and node-local dispatch.
+- `postbox` accepts messages and serves history queries.
+- `postmaster` orchestrates ordering, block persistence, and group fanout, and `postman` handles targeted online routing and offline push compensation. 
+- `bootstrap-all` for local development and as independent microservices over Kafka, Redis Cluster, and MongoDB in cluster mode.
 
 ```text
 Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS──> postmaster ──DELIVERY──> postman ──> postoffice ──> Client
