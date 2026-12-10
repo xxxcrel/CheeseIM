@@ -32,6 +32,7 @@ export const defaultPreferences: Preferences = {
   sendKey: "enter",
   soundEnabled: true,
   wallpaper: "mist",
+  liquidGlass: false,
 };
 
 export interface UserCacheSnapshot {
@@ -93,6 +94,7 @@ export function loadPreferences(): Preferences {
       sendKey: parsed.sendKey ?? defaultPreferences.sendKey,
       soundEnabled: parsed.soundEnabled ?? defaultPreferences.soundEnabled,
       wallpaper: normalizeWallpaperMode(parsed.wallpaper ?? defaultPreferences.wallpaper),
+      liquidGlass: Boolean(parsed.liquidGlass ?? defaultPreferences.liquidGlass),
     };
   } catch {
     return { ...defaultPreferences };

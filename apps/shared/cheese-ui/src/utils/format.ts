@@ -9,11 +9,14 @@ export function resolveEffectiveTheme(theme: ThemeMode): "light" | "dark" {
   return "light";
 }
 
-export function applyVisualPreferences(prefs: Pick<UIPreferences, "theme" | "density">): void {
+export function applyVisualPreferences(
+  prefs: Pick<UIPreferences, "theme" | "density" | "liquidGlass">,
+): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   root.setAttribute("data-theme", resolveEffectiveTheme(prefs.theme));
   root.setAttribute("data-density", prefs.density);
+  root.setAttribute("data-liquid-glass", prefs.liquidGlass ? "on" : "off");
 }
 
 /**

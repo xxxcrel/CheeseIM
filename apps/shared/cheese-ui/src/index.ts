@@ -11,6 +11,10 @@ export {
 
 export { Avatar, type AvatarProps, type AvatarSize } from "./components/ui/Avatar";
 export { ModalShell, type ModalShellProps } from "./components/ui/ModalShell";
+export {
+  AdaptiveGlassLayer,
+  useLiquidGlassEnabled,
+} from "./components/ui/glass/AdaptiveControls";
 export { ToastBar } from "./components/ui/ToastBar";
 export { OfflineBanner } from "./components/ui/OfflineBanner";
 export { StageBackdrop, type StageBackdropProps } from "./components/StageBackdrop";

@@ -12,6 +12,8 @@ type Preferences struct {
 	Theme string `json:"theme"`
 	// Wallpaper 控制登录页与聊天画布背景（none / mist / dune / forest / stone / fjord / arch / alpine / ocean / dyn-* / solid-*）。
 	Wallpaper string `json:"wallpaper"`
+	// LiquidGlass 控制是否启用 WebGL2 液态玻璃交互控件（默认关闭）。
+	LiquidGlass bool `json:"liquidGlass"`
 	// Density 支持 comfortable / compact。
 	Density string `json:"density"`
 	// FontSize 支持 sm / md / lg。
@@ -31,6 +33,7 @@ func DefaultPreferences() Preferences {
 	return Preferences{
 		Theme:                 "light",
 		Wallpaper:             "mist",
+		LiquidGlass:           false,
 		Density:               "comfortable",
 		FontSize:              "md",
 		SendKey:               "enter",

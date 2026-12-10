@@ -4,6 +4,11 @@ import { useIMStore } from "../context/IMStoreContext";
 import { ReceiveOption, type ConversationRecord } from "../types/im";
 import { formatListTimestamp } from "../utils/format";
 import { Avatar } from "./ui/Avatar";
+import {
+  AdaptiveButton,
+  AdaptiveSegmentedControl,
+  useLiquidGlassEnabled,
+} from "./ui/glass/AdaptiveControls";
 
 type ConvFilter = "all" | "unread" | "groups";
 
@@ -17,6 +22,7 @@ export function ConversationList() {
   const setConversationPinned = useIMStore((s) => s.setConversationPinned);
   const setSearchOpen = useIMStore((s) => s.setSearchOpen);
   const setCreateGroupOpen = useIMStore((s) => s.setCreateGroupOpen);
+  const liquidGlass = useLiquidGlassEnabled();
 
   const [filter, setFilter] = useState<ConvFilter>("all");
 
@@ -152,82 +158,111 @@ export function ConversationList() {
     >
       {/* 顶部标题、搜索与新建群组 */}
       <div
-        className="px-3.5 pt-3.5 pb-2.5 shrink-0 space-y-2.5 wails-drag"
+        className={`px-3.5 shrink-0 wails-drag ${
+          liquidGlass ? "pt-2.5 pb-3 space-y-2.5" : "pt-3 pb-2.5 space-y-2.5"
+        }`}
         style={{ borderBottom: "1px solid var(--border-hairline)" }}
       >
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setSearchOpen(true)}
-            aria-label="搜索会话与消息"
-            className="flex-1 h-9 px-3 rounded-[9px] flex items-center justify-between text-[13px] cursor-pointer transition-colors"
-            style={{
-              background: "var(--bg-canvas)",
-              border: "1px solid var(--border-hairline)",
-              color: "var(--ink-secondary)",
-            }}
-          >
-            <span className="flex items-center gap-2 truncate">
-              <Search size={14} style={{ color: "var(--ink-tertiary)" }} />
-              <span>搜索会话与消息</span>
-            </span>
-            <kbd
-              className="text-[11px] px-1.5 py-0.5 rounded-[5px] font-mono-tabular"
-              style={{
-                background: "var(--bg-surface)",
-                color: "var(--ink-tertiary)",
-                border: "1px solid var(--border-hairline)",
-              }}
-            >
-              ⌘K
-            </kbd>
-          </button>
-          <button
-            type="button"
-            onClick={() => setCreateGroupOpen(true)}
-            aria-label="新建群聊"
-            title="新建群聊"
-            className="editorial-icon-btn h-9 w-9 shrink-0"
-            style={{
-              background: "var(--bg-canvas)",
-              border: "1px solid var(--border-hairline)",
-            }}
-          >
-            <Plus size={16} />
-          </button>
+          {liquidGlass ? (
+            <>
+              <AdaptiveButton
+                variant="secondary"
+                glassSize="md"
+                onClick={() => setSearchOpen(true)}
+                aria-label="搜索会话与消息"
+                className="flex-1 min-w-0 !justify-between !px-3.5 !font-normal text-[13px]"
+                glassClassName="!text-[var(--ink-secondary)]"
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Search size={14} style={{ color: "var(--ink-tertiary)" }} />
+                  <span>搜索会话与消息</span>
+                </span>
+                <kbd
+                  className="text-[11px] px-2 py-0.5 rounded-full font-mono-tabular"
+                  style={{
+                    background: "var(--bg-surface)",
+                    color: "var(--ink-tertiary)",
+                    border: "1px solid var(--border-hairline)",
+                  }}
+                >
+                  ⌘K
+                </kbd>
+              </AdaptiveButton>
+              <AdaptiveButton
+                variant="secondary"
+                glassSize="md"
+                glassIconOnly
+                onClick={() => setCreateGroupOpen(true)}
+                aria-label="新建群聊"
+                title="新建群聊"
+                glassClassName="!text-[var(--ink-secondary)]"
+              >
+                <Plus size={16} />
+              </AdaptiveButton>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                aria-label="搜索会话与消息"
+                className="flex-1 h-9 px-3 rounded-[9px] flex items-center justify-between text-[13px] cursor-pointer transition-colors"
+                style={{
+                  background: "var(--bg-canvas)",
+                  border: "1px solid var(--border-hairline)",
+                  color: "var(--ink-secondary)",
+                }}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Search size={14} style={{ color: "var(--ink-tertiary)" }} />
+                  <span>搜索会话与消息</span>
+                </span>
+                <kbd
+                  className="text-[11px] px-1.5 py-0.5 rounded-[5px] font-mono-tabular"
+                  style={{
+                    background: "var(--bg-surface)",
+                    color: "var(--ink-tertiary)",
+                    border: "1px solid var(--border-hairline)",
+                  }}
+                >
+                  ⌘K
+                </kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreateGroupOpen(true)}
+                aria-label="新建群聊"
+                title="新建群聊"
+                className="editorial-icon-btn h-9 w-9 shrink-0"
+                style={{
+                  background: "var(--bg-canvas)",
+                  border: "1px solid var(--border-hairline)",
+                }}
+              >
+                <Plus size={16} />
+              </button>
+            </>
+          )}
         </div>
 
         {/* 筛选分段条（等宽三等分） */}
-        <div
-          className="segmented-control segmented-control--full"
-          role="tablist"
-          aria-label="会话筛选"
-        >
-          {(
-            [
-              { id: "all", label: "全部" },
-              {
-                id: "unread",
-                label: unreadTotalCount > 0 ? `未读 (${unreadTotalCount})` : "未读",
-              },
-              { id: "groups", label: "群聊" },
-            ] as Array<{ id: ConvFilter; label: string }>
-          ).map((tab) => {
-            const active = filter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setFilter(tab.id)}
-                className={`segmented-item ${active ? "segmented-item--active" : ""}`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+        <AdaptiveSegmentedControl<ConvFilter>
+          ariaLabel="会话筛选"
+          roleMode="tablist"
+          fullWidth
+          size="sm"
+          value={filter}
+          onValueChange={setFilter}
+          options={[
+            { value: "all", label: "全部" },
+            {
+              value: "unread",
+              label: unreadTotalCount > 0 ? `未读 (${unreadTotalCount})` : "未读",
+            },
+            { value: "groups", label: "群聊" },
+          ]}
+        />
       </div>
 
       {/* 会话列表 */}

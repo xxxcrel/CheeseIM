@@ -10,6 +10,12 @@ import {
   X,
 } from "lucide-react";
 import type { SendKeyMode } from "../types/im";
+import {
+  AdaptiveButton,
+  AdaptiveButtonGroup,
+  AdaptiveCard,
+  useLiquidGlassEnabled,
+} from "./ui/glass/AdaptiveControls";
 
 type ComposerPopover = "none" | "emoji" | "attach";
 
@@ -91,6 +97,7 @@ export function ChatComposer({
 }: ChatComposerProps) {
   const [popover, setPopover] = useState<ComposerPopover>("none");
   const [emojiGroupId, setEmojiGroupId] = useState("common");
+  const liquidGlass = useLiquidGlassEnabled();
 
   const areaRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -214,11 +221,14 @@ export function ChatComposer({
     >
       {/* 表情包浮层 */}
       {popover === "emoji" && (
-        <div
+        <AdaptiveCard
           role="dialog"
           aria-label="选择表情"
+          glassTint={0.88}
+          glassBlur={12}
+          glassClassName="!rounded-[16px]"
           className="absolute bottom-[calc(100%-2px)] left-5 z-30 w-[332px] rounded-[14px] p-3 animate-modal-in"
-          style={{
+          plainStyle={{
             background: "var(--bg-elevated)",
             border: "1px solid var(--border-strong)",
             boxShadow: "var(--shadow-floating)",
@@ -256,16 +266,19 @@ export function ChatComposer({
               </button>
             ))}
           </div>
-        </div>
+        </AdaptiveCard>
       )}
 
       {/* 附件与高级输入菜单 */}
       {popover === "attach" && (
-        <div
+        <AdaptiveCard
           role="menu"
           aria-label="附件与更多功能"
+          glassTint={0.88}
+          glassBlur={12}
+          glassClassName="!rounded-[16px]"
           className="absolute bottom-[calc(100%-2px)] left-14 z-30 w-[236px] rounded-[14px] p-1.5 animate-modal-in"
-          style={{
+          plainStyle={{
             background: "var(--bg-elevated)",
             border: "1px solid var(--border-strong)",
             boxShadow: "var(--shadow-floating)",
@@ -353,7 +366,7 @@ export function ChatComposer({
               ```
             </span>
           </button>
-        </div>
+        </AdaptiveCard>
       )}
 
       {/* 引用回复预览条 */}
@@ -386,38 +399,65 @@ export function ChatComposer({
       )}
 
       {/* 悬浮输入胶囊 */}
-      <div className="composer-pill pl-2.5 pr-2.5 py-2 flex items-end gap-1.5">
-        <div className="flex items-center gap-0.5 shrink-0 pb-0.5">
-          <button
-            type="button"
-            aria-label="表情包"
-            aria-expanded={popover === "emoji"}
-            title="表情"
-            onClick={() => setPopover((prev) => (prev === "emoji" ? "none" : "emoji"))}
-            className="editorial-icon-btn w-8 h-8"
-            style={
-              popover === "emoji"
-                ? { background: "var(--accent-soft)", color: "var(--accent)" }
-                : undefined
-            }
-          >
-            <Smile size={18} />
-          </button>
-          <button
-            type="button"
-            aria-label="上传附件与更多功能"
-            aria-expanded={popover === "attach"}
-            title="附件与更多功能"
-            onClick={() => setPopover((prev) => (prev === "attach" ? "none" : "attach"))}
-            className="editorial-icon-btn w-8 h-8"
-            style={
-              popover === "attach"
-                ? { background: "var(--accent-soft)", color: "var(--accent)" }
-                : undefined
-            }
-          >
-            <Paperclip size={17} />
-          </button>
+      <div className={`composer-pill ${liquidGlass ? "p-1.5" : "pl-2.5 pr-2.5 py-2"} flex items-end gap-2.5`}>
+        <div className={`flex items-center gap-0.5 shrink-0 ${liquidGlass ? "" : "pb-0.5"}`}>
+          {liquidGlass ? (
+            <AdaptiveButtonGroup
+              ariaLabel="输入工具"
+              glassSize="md"
+              items={[
+                {
+                  key: "emoji",
+                  ariaLabel: "表情包",
+                  title: "表情",
+                  active: popover === "emoji",
+                  icon: <Smile size={18} />,
+                  onClick: () => setPopover((prev) => (prev === "emoji" ? "none" : "emoji")),
+                },
+                {
+                  key: "attach",
+                  ariaLabel: "上传附件与更多功能",
+                  title: "附件与更多功能",
+                  active: popover === "attach",
+                  icon: <Paperclip size={17} />,
+                  onClick: () => setPopover((prev) => (prev === "attach" ? "none" : "attach")),
+                },
+              ]}
+            />
+          ) : (
+            <>
+              <button
+                type="button"
+                aria-label="表情包"
+                aria-expanded={popover === "emoji"}
+                title="表情"
+                onClick={() => setPopover((prev) => (prev === "emoji" ? "none" : "emoji"))}
+                className="editorial-icon-btn w-8 h-8"
+                style={
+                  popover === "emoji"
+                    ? { background: "var(--accent-soft)", color: "var(--accent)" }
+                    : undefined
+                }
+              >
+                <Smile size={18} />
+              </button>
+              <button
+                type="button"
+                aria-label="上传附件与更多功能"
+                aria-expanded={popover === "attach"}
+                title="附件与更多功能"
+                onClick={() => setPopover((prev) => (prev === "attach" ? "none" : "attach"))}
+                className="editorial-icon-btn w-8 h-8"
+                style={
+                  popover === "attach"
+                    ? { background: "var(--accent-soft)", color: "var(--accent)" }
+                    : undefined
+                }
+              >
+                <Paperclip size={17} />
+              </button>
+            </>
+          )}
         </div>
 
         <textarea
@@ -432,23 +472,42 @@ export function ChatComposer({
               ? `给 ${conversationTitle} 发消息（Enter 发送）...`
               : `给 ${conversationTitle} 发消息（⌘/Ctrl+Enter 发送）...`
           }
-          className="composer-textarea py-1.5 px-1"
+          className={`composer-textarea ${liquidGlass ? "py-[9px] px-1" : "py-1.5 px-1"}`}
         />
 
-        <button
-          type="button"
-          disabled={!draft.trim()}
-          onClick={handleSend}
-          aria-label="发送消息"
-          title={
-            sendKey === "enter"
-              ? "发送（Enter 发送 · Shift+Enter 换行）"
-              : "发送（⌘/Ctrl+Enter）"
-          }
-          className="composer-send-btn"
-        >
-          <ArrowUp size={17} strokeWidth={2.3} />
-        </button>
+        {liquidGlass ? (
+          <AdaptiveButton
+            variant={draft.trim() ? "primary" : "subtle"}
+            glassSize="md"
+            glassIconOnly
+            disabled={!draft.trim()}
+            onClick={handleSend}
+            aria-label="发送消息"
+            title={
+              sendKey === "enter"
+                ? "发送（Enter 发送 · Shift+Enter 换行）"
+                : "发送（⌘/Ctrl+Enter）"
+            }
+            className="shrink-0"
+          >
+            <ArrowUp size={18} strokeWidth={2.3} />
+          </AdaptiveButton>
+        ) : (
+          <button
+            type="button"
+            disabled={!draft.trim()}
+            onClick={handleSend}
+            aria-label="发送消息"
+            title={
+              sendKey === "enter"
+                ? "发送（Enter 发送 · Shift+Enter 换行）"
+                : "发送（⌘/Ctrl+Enter）"
+            }
+            className="composer-send-btn"
+          >
+            <ArrowUp size={17} strokeWidth={2.3} />
+          </button>
+        )}
       </div>
     </div>
   );

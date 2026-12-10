@@ -26,6 +26,12 @@ import {
 import { ChatComposer } from "./ChatComposer";
 import { StageBackdrop } from "./StageBackdrop";
 import { Avatar } from "./ui/Avatar";
+import {
+  AdaptiveButton,
+  AdaptiveButtonGroup,
+  AdaptiveCard,
+  type AdaptiveActionItem,
+} from "./ui/glass/AdaptiveControls";
 
 type TimelineRow =
   | { type: "date"; key: string; label: string }
@@ -148,6 +154,7 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
   const showToast = useIMStore((s) => s.showToast);
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [hoveredMsgId, setHoveredMsgId] = useState<string | null>(null);
   const [composerFocusTick, setComposerFocusTick] = useState(0);
 
   const activeConv = useMemo(
@@ -241,9 +248,13 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
             surface="chat"
           />
         )}
-        <div
+        <AdaptiveCard
+          glassEnabled={Boolean(desktopWallpaper)}
+          glassTint={effectiveTheme === "dark" ? 0.56 : 0.76}
+          glassBlur={6}
+          glassLive={Boolean(desktopWallpaper && desktopWallpaper.startsWith("dyn-"))}
           className="relative z-10 max-w-sm text-center space-y-4 px-7 py-6 rounded-[16px]"
-          style={
+          plainStyle={
             desktopWallpaper
               ? {
                   background: "var(--bg-canvas)",
@@ -267,26 +278,30 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
             选择一个会话开始沟通
           </h2>
           {!popoutMode && (
-            <div className="flex items-center justify-center gap-2 pt-1">
-              <button
-                type="button"
-                className="editorial-btn-secondary text-xs"
+            <div className="flex items-center justify-center gap-3 pt-1">
+              <AdaptiveButton
+                variant="secondary"
+                glassMaterial={desktopWallpaper ? "clear" : "tinted"}
+                glassSize="md"
+                plainClassName="text-xs"
                 onClick={() => setSearchOpen(true)}
               >
-                <Search size={13} />
+                <Search size={14} />
                 快速检索 (⌘K)
-              </button>
-              <button
-                type="button"
-                className="editorial-btn-secondary text-xs"
+              </AdaptiveButton>
+              <AdaptiveButton
+                variant="secondary"
+                glassMaterial={desktopWallpaper ? "clear" : "tinted"}
+                glassSize="md"
+                plainClassName="text-xs"
                 onClick={() => setNavTab("contacts")}
               >
-                <Users size={13} />
+                <Users size={14} />
                 查看联系人
-              </button>
+              </AdaptiveButton>
             </div>
           )}
-        </div>
+        </AdaptiveCard>
       </main>
     );
   }
@@ -311,7 +326,7 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
       style={{ background: "var(--bg-canvas)" }}
     >
       <header
-        className={`h-14 ${
+        className={`h-[60px] ${
           popoutMode && platform.immersiveMacTitlebar ? "pl-[82px] pr-5" : "px-5"
         } shrink-0 flex items-center justify-between gap-3 wails-drag`}
         style={{
@@ -356,43 +371,38 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
         </div>
 
         {!popoutMode && (
-          <div className="flex items-center gap-1.5 shrink-0">
-            {platform.allowPopoutWindow && platform.onOpenPopout && (
-              <button
-                type="button"
-                className="editorial-icon-btn"
-                aria-label="在独立窗口打开"
-                title="在独立窗口打开"
-                onClick={() => platform.onOpenPopout?.(activeConv.conversationId, convTitle)}
-              >
-                <ExternalLink size={15} />
-              </button>
-            )}
-            <button
-              type="button"
-              className="editorial-icon-btn"
-              aria-label="搜索消息"
-              title="搜索消息 (⌘K)"
-              onClick={() => setSearchOpen(true)}
-            >
-              <Search size={16} />
-            </button>
-            <button
-              type="button"
-              className="editorial-icon-btn"
-              aria-label={inspectorOpen ? "收起会话详情" : "展开会话详情"}
-              aria-pressed={inspectorOpen}
-              title={inspectorOpen ? "收起会话详情" : "展开会话详情"}
-              onClick={() => setInspectorOpen(!inspectorOpen)}
-              style={
-                inspectorOpen
-                  ? { background: "var(--accent-soft)", color: "var(--accent)" }
-                  : undefined
-              }
-            >
-              <PanelRight size={17} />
-            </button>
-          </div>
+          <AdaptiveButtonGroup
+            ariaLabel="会话操作"
+            glassSize="md"
+            items={[
+              ...(platform.allowPopoutWindow && platform.onOpenPopout
+                ? [
+                    {
+                      key: "popout",
+                      ariaLabel: "在独立窗口打开",
+                      title: "在独立窗口打开",
+                      icon: <ExternalLink size={15} />,
+                      onClick: () => platform.onOpenPopout?.(activeConv.conversationId, convTitle),
+                    },
+                  ]
+                : []),
+              {
+                key: "search",
+                ariaLabel: "搜索消息",
+                title: "搜索消息 (⌘K)",
+                icon: <Search size={16} />,
+                onClick: () => setSearchOpen(true),
+              },
+              {
+                key: "inspector",
+                ariaLabel: inspectorOpen ? "收起会话详情" : "展开会话详情",
+                title: inspectorOpen ? "收起会话详情" : "展开会话详情",
+                active: inspectorOpen,
+                icon: <PanelRight size={17} />,
+                onClick: () => setInspectorOpen(!inspectorOpen),
+              },
+            ]}
+          />
         )}
       </header>
 
@@ -413,11 +423,13 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
         >
         {hasMoreOlder && (
           <div className="flex justify-center mb-4">
-            <button
-              type="button"
+            <AdaptiveButton
+              variant="secondary"
+              glassSize="sm"
+              glassMaterial={desktopWallpaper ? "clear" : "tinted"}
+              plainClassName="text-xs py-1.5 px-3.5"
               disabled={loadingOlder}
               onClick={() => void loadOlderMessages()}
-              className="editorial-btn-secondary text-xs py-1.5 px-3.5"
             >
               {loadingOlder ? (
                 <>
@@ -427,7 +439,7 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
               ) : (
                 "加载更早消息"
               )}
-            </button>
+            </AdaptiveButton>
           </div>
         )}
 
@@ -506,8 +518,76 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                       const showGroupSenderName =
                         activeConv.kind === "group" && !row.isSelf && !row.groupedWithPrev;
                       const showMetaRow = !row.groupedWithPrev;
+                      const msgActions: AdaptiveActionItem[] = [
+                        {
+                          key: "copy",
+                          ariaLabel: "复制消息",
+                          title: copiedId === row.msg.localId ? "已复制" : "复制",
+                          icon:
+                            copiedId === row.msg.localId ? (
+                              <Check size={13} style={{ color: "var(--status-ok)" }} />
+                            ) : (
+                              <Copy size={13} />
+                            ),
+                          onClick: () => void handleCopy(row.msg),
+                        },
+                        ...(row.msg.serverMsgId
+                          ? [
+                              {
+                                key: "reply",
+                                ariaLabel: "引用回复",
+                                title: "引用回复",
+                                icon: <CornerUpLeft size={13} />,
+                                onClick: () => {
+                                  setReplyTarget({
+                                    serverMsgId: row.msg.serverMsgId,
+                                    senderName: row.msg.senderName || row.msg.senderId,
+                                    preview: row.msg.text,
+                                  });
+                                  setComposerFocusTick((n) => n + 1);
+                                },
+                              },
+                            ]
+                          : []),
+                        ...(row.isSelf && row.msg.serverMsgId
+                          ? [
+                              {
+                                key: "revoke",
+                                ariaLabel: "撤回消息",
+                                title: "撤回消息",
+                                danger: true,
+                                icon: <Undo2 size={13} />,
+                                onClick: () =>
+                                  void revokeMessage(
+                                    activeConv.conversationId,
+                                    row.msg.serverMsgId,
+                                  ),
+                              },
+                            ]
+                          : []),
+                      ];
+                      const useGlassActions =
+                        Boolean(preferences.liquidGlass) && hoveredMsgId === row.msg.localId;
                       return (
                         <div
+                          onMouseEnter={
+                            preferences.liquidGlass
+                              ? () => setHoveredMsgId(row.msg.localId)
+                              : undefined
+                          }
+                          onMouseLeave={
+                            preferences.liquidGlass
+                              ? () =>
+                                  setHoveredMsgId((prev) =>
+                                    prev === row.msg.localId ? null : prev,
+                                  )
+                              : undefined
+                          }
+                          onFocus={
+                            preferences.liquidGlass
+                              ? () => setHoveredMsgId(row.msg.localId)
+                              : undefined
+                          }
                           className={`group flex items-start gap-2.5 ${row.isSelf ? "flex-row-reverse" : "flex-row"} ${
                             row.groupedWithPrev
                               ? preferences.density === "compact"
@@ -601,55 +681,30 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                 </div>
                               )}
 
-                              <div className="msg-actions-pill self-center opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                                <button
-                                  type="button"
-                                  aria-label="复制消息"
-                                  title={copiedId === row.msg.localId ? "已复制" : "复制"}
-                                  onClick={() => void handleCopy(row.msg)}
-                                  className="msg-action-btn"
-                                >
-                                  {copiedId === row.msg.localId ? (
-                                    <Check size={13} style={{ color: "var(--status-ok)" }} />
-                                  ) : (
-                                    <Copy size={13} />
-                                  )}
-                                </button>
-                                {row.msg.serverMsgId && (
-                                  <button
-                                    type="button"
-                                    aria-label="引用回复"
-                                    title="引用回复"
-                                    onClick={() => {
-                                      setReplyTarget({
-                                        serverMsgId: row.msg.serverMsgId,
-                                        senderName: row.msg.senderName || row.msg.senderId,
-                                        preview: row.msg.text,
-                                      });
-                                      setComposerFocusTick((n) => n + 1);
-                                    }}
-                                    className="msg-action-btn"
-                                  >
-                                    <CornerUpLeft size={13} />
-                                  </button>
-                                )}
-                                {row.isSelf && row.msg.serverMsgId && (
-                                  <button
-                                    type="button"
-                                    aria-label="撤回消息"
-                                    title="撤回消息"
-                                    onClick={() =>
-                                      void revokeMessage(
-                                        activeConv.conversationId,
-                                        row.msg.serverMsgId,
-                                      )
-                                    }
-                                    className="msg-action-btn msg-action-btn--danger"
-                                  >
-                                    <Undo2 size={13} />
-                                  </button>
-                                )}
-                              </div>
+                              {useGlassActions ? (
+                                <AdaptiveButtonGroup
+                                  ariaLabel="消息快捷操作"
+                                  glassMaterial={desktopWallpaper ? "clear" : "tinted"}
+                                  glassSize="sm"
+                                  items={msgActions}
+                                  className="self-center"
+                                />
+                              ) : (
+                                <div className="msg-actions-pill self-center opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                                  {msgActions.map((act) => (
+                                    <button
+                                      key={act.key}
+                                      type="button"
+                                      aria-label={act.ariaLabel}
+                                      title={act.title}
+                                      onClick={act.onClick}
+                                      className={`msg-action-btn ${act.danger ? "msg-action-btn--danger" : ""}`}
+                                    >
+                                      {act.icon}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </div>
                         </div>

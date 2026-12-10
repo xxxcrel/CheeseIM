@@ -4,6 +4,7 @@ import { useIMStore } from "../context/IMStoreContext";
 import type { SearchMessageHit } from "../types/im";
 import { formatListTimestamp } from "../utils/format";
 import { ModalShell } from "./ui/ModalShell";
+import { AdaptiveButton } from "./ui/glass/AdaptiveControls";
 
 interface SearchHit {
   key: string;
@@ -160,17 +161,19 @@ export function SearchModal() {
           placeholder="搜索会话名称、User ID 或历史消息内容..."
           autoFocus
         />
-        <button
-          type="button"
+        <AdaptiveButton
+          variant="subtle"
+          glassSize="sm"
+          glassIconOnly
           aria-label="关闭搜索"
-          className="editorial-icon-btn"
+          title="关闭"
           onClick={() => setOpen(false)}
         >
           <X size={15} />
-        </button>
+        </AdaptiveButton>
       </div>
 
-      <div className="max-h-[360px] overflow-y-auto p-1.5">
+      <div className="max-h-[360px] overflow-y-auto p-2 space-y-0.5">
         {hits.length === 0 ? (
           <div className="py-10 text-center text-xs" style={{ color: "var(--ink-tertiary)" }}>
             {searching ? "正在检索..." : "未找到匹配结果"}
@@ -184,7 +187,7 @@ export function SearchModal() {
                 type="button"
                 onClick={() => choose(hit)}
                 onMouseEnter={() => setSelectedIndex(idx)}
-                className="w-full text-left px-3 py-2 rounded-[6px] flex items-center justify-between gap-3 cursor-pointer border-0"
+                className="w-full text-left px-3 py-2 rounded-[8px] flex items-center justify-between gap-3 cursor-pointer border-0"
                 style={{
                   background: active ? "var(--accent-soft)" : "transparent",
                   color: "var(--ink-primary)",

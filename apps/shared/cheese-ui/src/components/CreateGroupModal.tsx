@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { useIMStore } from "../context/IMStoreContext";
 import { ModalShell } from "./ui/ModalShell";
+import {
+  AdaptiveButton,
+  AdaptiveCheckbox,
+  AdaptiveInput,
+} from "./ui/glass/AdaptiveControls";
 
 export function CreateGroupModal() {
   const open = useIMStore((s) => s.createGroupOpen);
@@ -51,16 +56,16 @@ export function CreateGroupModal() {
       title="创建群聊"
       maxWidthClass="max-w-[440px]"
     >
-        <form onSubmit={handleSubmit} className="p-4 space-y-4">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
           <div>
-            <label className="block text-xs font-medium mb-1" style={{ color: "var(--ink-secondary)" }}>
+            <label className="block text-xs font-medium mb-1.5" style={{ color: "var(--ink-secondary)" }}>
               群名称
             </label>
-            <input
-              className="editorial-input"
+            <AdaptiveInput
               value={groupName}
-              onChange={(e) => setGroupName(e.target.value)}
+              onValueChange={setGroupName}
               placeholder="例如：架构评审组"
+              ariaLabel="群名称"
               autoFocus
             />
           </div>
@@ -71,15 +76,16 @@ export function CreateGroupModal() {
                 从好友中选择成员（已选 {selectedIds.length} 人）
               </div>
               <div
-                className="max-h-36 overflow-y-auto rounded-[6px] divide-y"
+                className="max-h-36 overflow-y-auto rounded-[12px] divide-y"
                 style={{ border: "1px solid var(--border-hairline)" }}
               >
                 {friends.map((f) => {
                   const checked = selectedIds.includes(f.userId);
                   return (
-                    <label
+                    <div
                       key={f.userId}
-                      className="px-3 py-2 flex items-center justify-between text-xs cursor-pointer"
+                      onClick={() => toggleFriend(f.userId)}
+                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer"
                       style={{ borderColor: "var(--border-hairline)" }}
                     >
                       <span className="truncate">
@@ -88,12 +94,14 @@ export function CreateGroupModal() {
                           ({f.userId})
                         </span>
                       </span>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleFriend(f.userId)}
-                      />
-                    </label>
+                      <span onClick={(e) => e.stopPropagation()} className="shrink-0">
+                        <AdaptiveCheckbox
+                          checked={checked}
+                          onChange={() => toggleFriend(f.userId)}
+                          ariaLabel={`选择 ${f.displayName || f.userId}`}
+                        />
+                      </span>
+                    </div>
                   );
                 })}
               </div>
@@ -101,32 +109,36 @@ export function CreateGroupModal() {
           )}
 
           <div>
-            <label className="block text-xs font-medium mb-1" style={{ color: "var(--ink-secondary)" }}>
+            <label className="block text-xs font-medium mb-1.5" style={{ color: "var(--ink-secondary)" }}>
               额外成员 User ID（可选，逗号或空格分隔）
             </label>
-            <input
-              className="editorial-input font-mono-tabular"
+            <AdaptiveInput
               value={extraIds}
-              onChange={(e) => setExtraIds(e.target.value)}
+              onValueChange={setExtraIds}
               placeholder="13800138002, 13800138003"
+              ariaLabel="额外成员 User ID"
+              inputClassName="font-mono-tabular"
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <button
-              type="button"
-              className="editorial-btn-secondary text-xs"
+          <div className="flex items-center justify-end gap-3 pt-2">
+            <AdaptiveButton
+              variant="secondary"
+              glassSize="md"
+              plainClassName="text-xs"
               onClick={() => setOpen(false)}
             >
               取消
-            </button>
-            <button
+            </AdaptiveButton>
+            <AdaptiveButton
               type="submit"
+              variant="primary"
+              glassSize="md"
+              plainClassName="text-xs"
               disabled={busy || !groupName.trim()}
-              className="editorial-btn-primary text-xs"
             >
               {busy ? "创建中..." : "创建群聊"}
-            </button>
+            </AdaptiveButton>
           </div>
         </form>
     </ModalShell>

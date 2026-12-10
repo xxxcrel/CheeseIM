@@ -2,6 +2,11 @@ import { useEffect, useState } from "react";
 import { MessageSquare, UserPlus } from "lucide-react";
 import { useIMStore } from "../context/IMStoreContext";
 import { ModalShell } from "./ui/ModalShell";
+import {
+  AdaptiveButton,
+  AdaptiveInput,
+  AdaptiveSegmentedControl,
+} from "./ui/glass/AdaptiveControls";
 
 type ModalTab = "friend" | "direct";
 
@@ -63,38 +68,21 @@ export function AddFriendModal() {
       maxWidthClass="max-w-[420px]"
     >
         <div className="p-5 space-y-4">
-          <div className="segmented-control segmented-control--full" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "friend"}
-              onClick={() => {
-                setTab("friend");
-                setError(null);
-              }}
-              className={`segmented-item flex items-center justify-center gap-1.5 py-1.5 ${
-                tab === "friend" ? "segmented-item--active" : ""
-              }`}
-            >
-              <UserPlus size={13} />
-              加为好友
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "direct"}
-              onClick={() => {
-                setTab("direct");
-                setError(null);
-              }}
-              className={`segmented-item flex items-center justify-center gap-1.5 py-1.5 ${
-                tab === "direct" ? "segmented-item--active" : ""
-              }`}
-            >
-              <MessageSquare size={13} />
-              直接发起单聊
-            </button>
-          </div>
+          <AdaptiveSegmentedControl<ModalTab>
+            ariaLabel="添加方式"
+            roleMode="tablist"
+            fullWidth
+            size="md"
+            value={tab}
+            onValueChange={(next) => {
+              setTab(next);
+              setError(null);
+            }}
+            options={[
+              { value: "friend", label: "加为好友", icon: <UserPlus size={14} /> },
+              { value: "direct", label: "直接发起单聊", icon: <MessageSquare size={14} /> },
+            ]}
+          />
 
           <form onSubmit={handleSubmit} className="space-y-3.5">
             <div>
@@ -105,12 +93,13 @@ export function AddFriendModal() {
               >
                 对方 User ID / 手机号
               </label>
-              <input
+              <AdaptiveInput
                 id="add-friend-uid"
-                className="editorial-input font-mono-tabular"
                 value={targetUserId}
-                onChange={(e) => setTargetUserId(e.target.value)}
+                onValueChange={setTargetUserId}
                 placeholder="例如 13800138002"
+                ariaLabel="对方 User ID 或手机号"
+                inputClassName="font-mono-tabular"
                 autoFocus
               />
             </div>
@@ -147,25 +136,28 @@ export function AddFriendModal() {
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                className="editorial-btn-secondary text-xs"
+            <div className="flex items-center justify-end gap-3 pt-1">
+              <AdaptiveButton
+                variant="secondary"
+                glassSize="md"
+                plainClassName="text-xs"
                 onClick={() => setOpen(false)}
               >
                 取消
-              </button>
-              <button
+              </AdaptiveButton>
+              <AdaptiveButton
                 type="submit"
+                variant="primary"
+                glassSize="md"
+                plainClassName="text-xs"
                 disabled={busy || !targetUserId.trim()}
-                className="editorial-btn-primary text-xs"
               >
                 {tab === "friend"
                   ? busy
                     ? "发送中..."
                     : "发送好友申请"
                   : "进入单聊"}
-              </button>
+              </AdaptiveButton>
             </div>
           </form>
         </div>

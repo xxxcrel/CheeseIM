@@ -13,7 +13,7 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: 54px 24px 24px;
+    padding: 62px 24px 24px;
     background-color: var(--stage-solid-bg);
   }
 
@@ -30,12 +30,13 @@
   }
 
   .island-pill {
-    height: 32px;
-    padding: 0 6px 0 12px;
+    position: relative;
+    height: 38px;
+    padding: 0 8px 0 14px;
     border-radius: 999px;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     background: rgba(12, 14, 20, 0.88);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
@@ -43,21 +44,57 @@
     box-shadow: 0 10px 30px -6px rgba(0, 0, 0, 0.42);
   }
 
+  .island-pill--glass-dark {
+    background: rgba(12, 14, 20, 0.62);
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+
+  .island-pill--glass-light {
+    background: rgba(255, 255, 255, 0.72);
+    border-color: rgba(15, 23, 42, 0.12);
+    box-shadow: 0 10px 28px -8px rgba(15, 23, 42, 0.18);
+  }
+
+  .island-pill--glass > *:not(canvas) {
+    position: relative;
+    z-index: 1;
+  }
+
+  .island-brand {
+    color: rgba(255, 255, 255, 0.94);
+  }
+
+  .island-meta {
+    color: rgba(255, 255, 255, 0.62);
+  }
+
+  .island-pill--glass-light .island-brand {
+    color: #111827;
+  }
+
+  .island-pill--glass-light .island-meta {
+    color: #4b5563;
+  }
+
   .island-divider {
     width: 1px;
-    height: 14px;
+    height: 16px;
     background: rgba(255, 255, 255, 0.14);
   }
 
+  .island-pill--glass-light .island-divider {
+    background: rgba(15, 23, 42, 0.14);
+  }
+
   .island-chip {
-    height: 22px;
-    padding: 0 9px;
+    height: 26px;
+    padding: 0 10px;
     border-radius: 999px;
     border: 0;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
     background: rgba(59, 130, 246, 0.24);
     color: #dbeafe;
@@ -69,18 +106,27 @@
     background: rgba(59, 130, 246, 0.38);
   }
 
+  .island-pill--glass-light .island-chip {
+    background: rgba(29, 78, 216, 0.12);
+    color: #1d4ed8;
+  }
+
+  .island-pill--glass-light .island-chip:hover {
+    background: rgba(29, 78, 216, 0.2);
+  }
+
   .island-action-btn {
-    height: 22px;
-    padding: 0 8px;
+    height: 26px;
+    padding: 0 10px;
     border-radius: 999px;
     border: 0;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-size: 11px;
+    gap: 6px;
+    font-size: 12px;
     font-weight: 500;
     background: transparent;
-    color: rgba(255, 255, 255, 0.78);
+    color: rgba(255, 255, 255, 0.82);
     cursor: pointer;
     transition:
       background-color 150ms var(--ease-standard),
@@ -88,20 +134,29 @@
   }
 
   .island-action-btn:hover {
-    background: rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.12);
     color: #ffffff;
   }
 
+  .island-pill--glass-light .island-action-btn {
+    color: #374151;
+  }
+
+  .island-pill--glass-light .island-action-btn:hover {
+    background: rgba(15, 23, 42, 0.08);
+    color: #111827;
+  }
+
   .island-icon-btn {
-    width: 22px;
-    height: 22px;
+    width: 28px;
+    height: 28px;
     border-radius: 999px;
     border: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     background: transparent;
-    color: rgba(255, 255, 255, 0.78);
+    color: rgba(255, 255, 255, 0.82);
     cursor: pointer;
     transition:
       background-color 150ms var(--ease-standard),
@@ -111,6 +166,25 @@
   .island-icon-btn:hover {
     background: rgba(255, 255, 255, 0.12);
     color: #ffffff;
+  }
+
+  .island-icon-btn--active {
+    background: rgba(91, 147, 255, 0.28);
+    color: #dbeafe;
+  }
+
+  .island-pill--glass-light .island-icon-btn {
+    color: #374151;
+  }
+
+  .island-pill--glass-light .island-icon-btn:hover {
+    background: rgba(15, 23, 42, 0.08);
+    color: #111827;
+  }
+
+  .island-pill--glass-light .island-icon-btn--active {
+    background: rgba(29, 78, 216, 0.14);
+    color: #1d4ed8;
   }
 
   .web-shell {

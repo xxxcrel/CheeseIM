@@ -16,6 +16,12 @@ import {
   type ThemeMode,
 } from "../types/im";
 import { Avatar } from "./ui/Avatar";
+import {
+  AdaptiveButton,
+  AdaptiveInput,
+  AdaptiveSegmentedControl,
+  AdaptiveSwitch,
+} from "./ui/glass/AdaptiveControls";
 import { WallpaperSettingsSection } from "./WallpaperSettingsSection";
 
 type SettingsSection = "appearance" | "messaging" | "account" | "security" | "diagnostics";
@@ -123,7 +129,7 @@ export function SettingsPane() {
         }}
       >
         <div
-          className="h-14 px-4 shrink-0 flex items-center justify-between wails-drag"
+          className="h-[60px] px-4 shrink-0 flex items-center justify-between wails-drag"
           style={{ borderBottom: "1px solid var(--border-hairline)" }}
         >
           <h1 className="text-[15px] font-semibold tracking-tight m-0">设置</h1>
@@ -196,15 +202,17 @@ export function SettingsPane() {
               </div>
             </div>
           </div>
-          <button
-            type="button"
+          <AdaptiveButton
+            variant="subtle"
+            glassSize="sm"
+            glassIconOnly
             onClick={() => void logout(true)}
             aria-label="退出登录"
             title="退出登录"
-            className="editorial-icon-btn shrink-0"
+            className="shrink-0"
           >
             <LogOut size={15} />
-          </button>
+          </AdaptiveButton>
         </div>
       </aside>
 
@@ -230,55 +238,50 @@ export function SettingsPane() {
                   <span className="text-[13px] font-medium" style={{ color: "var(--ink-primary)" }}>
                     主题配色
                   </span>
-                  <div className="segmented-control" role="radiogroup" aria-label="主题配色">
-                    {(
-                      [
-                        { id: "light", label: "浅色" },
-                        { id: "dark", label: "深色" },
-                        { id: "system", label: "跟随系统" },
-                      ] as Array<{ id: ThemeMode; label: string }>
-                    ).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={preferences.theme === item.id}
-                        onClick={() => void updatePreferences({ theme: item.id })}
-                        className={`segmented-item ${
-                          preferences.theme === item.id ? "segmented-item--active" : ""
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
+                  <AdaptiveSegmentedControl<ThemeMode>
+                    ariaLabel="主题配色"
+                    value={preferences.theme}
+                    onValueChange={(theme) => void updatePreferences({ theme })}
+                    options={[
+                      { value: "light", label: "浅色" },
+                      { value: "dark", label: "深色" },
+                      { value: "system", label: "跟随系统" },
+                    ]}
+                  />
                 </div>
 
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-[13px] font-medium" style={{ color: "var(--ink-primary)" }}>
                     信息密度
                   </span>
-                  <div className="segmented-control" role="radiogroup" aria-label="信息密度">
-                    {(
-                      [
-                        { id: "comfortable", label: "舒适" },
-                        { id: "compact", label: "紧凑" },
-                      ] as Array<{ id: DensityMode; label: string }>
-                    ).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={preferences.density === item.id}
-                        onClick={() => void updatePreferences({ density: item.id })}
-                        className={`segmented-item ${
-                          preferences.density === item.id ? "segmented-item--active" : ""
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
+                  <AdaptiveSegmentedControl<DensityMode>
+                    ariaLabel="信息密度"
+                    value={preferences.density}
+                    onValueChange={(density) => void updatePreferences({ density })}
+                    options={[
+                      { value: "comfortable", label: "舒适" },
+                      { value: "compact", label: "紧凑" },
+                    ]}
+                  />
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-4 pt-4"
+                  style={{ borderTop: "1px solid var(--border-hairline)" }}
+                >
+                  <div>
+                    <div className="text-[13px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                      液态玻璃效果（Liquid Glass）
+                    </div>
+                    <div className="text-[11.5px] mt-0.5" style={{ color: "var(--ink-tertiary)" }}>
+                      为控件与浮层启用 WebGL2 实时折射材质，关闭时保持零图形开销
+                    </div>
                   </div>
+                  <AdaptiveSwitch
+                    checked={Boolean(preferences.liquidGlass)}
+                    ariaLabel="液态玻璃效果"
+                    onChange={(liquidGlass) => void updatePreferences({ liquidGlass })}
+                  />
                 </div>
               </section>
 
@@ -302,27 +305,15 @@ export function SettingsPane() {
               >
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-[13px] font-medium">发送快捷键</span>
-                  <div className="segmented-control" role="radiogroup" aria-label="发送快捷键">
-                    {(
-                      [
-                        { id: "enter", label: "Enter 发送" },
-                        { id: "mod+enter", label: "⌘/Ctrl+Enter" },
-                      ] as Array<{ id: SendKeyMode; label: string }>
-                    ).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={preferences.sendKey === item.id}
-                        onClick={() => void updatePreferences({ sendKey: item.id })}
-                        className={`segmented-item ${
-                          preferences.sendKey === item.id ? "segmented-item--active" : ""
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
+                  <AdaptiveSegmentedControl<SendKeyMode>
+                    ariaLabel="发送快捷键"
+                    value={preferences.sendKey}
+                    onValueChange={(sendKey) => void updatePreferences({ sendKey })}
+                    options={[
+                      { value: "enter", label: "Enter 发送" },
+                      { value: "mod+enter", label: "⌘/Ctrl+Enter" },
+                    ]}
+                  />
                 </div>
 
                 <div
@@ -330,18 +321,11 @@ export function SettingsPane() {
                   style={{ borderTop: "1px solid var(--border-hairline)" }}
                 >
                   <span className="text-[13px] font-medium">新消息提示音</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={preferences.soundEnabled}
-                    aria-label="新消息提示音"
-                    onClick={() =>
-                      void updatePreferences({ soundEnabled: !preferences.soundEnabled })
-                    }
-                    className={`toggle-switch ${preferences.soundEnabled ? "toggle-switch--on" : ""}`}
-                  >
-                    <span className="toggle-switch__thumb" />
-                  </button>
+                  <AdaptiveSwitch
+                    checked={preferences.soundEnabled}
+                    ariaLabel="新消息提示音"
+                    onChange={(soundEnabled) => void updatePreferences({ soundEnabled })}
+                  />
                 </div>
 
                 {platform.showDesktopNotificationsToggle && (
@@ -355,22 +339,13 @@ export function SettingsPane() {
                         后台或非当前聚焦会话收到新消息时推送桌面通知
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={Boolean(preferences.desktopNotifications)}
-                      aria-label="系统通知横幅"
-                      onClick={() =>
-                        void updatePreferences({
-                          desktopNotifications: !preferences.desktopNotifications,
-                        })
+                    <AdaptiveSwitch
+                      checked={Boolean(preferences.desktopNotifications)}
+                      ariaLabel="系统通知横幅"
+                      onChange={(desktopNotifications) =>
+                        void updatePreferences({ desktopNotifications })
                       }
-                      className={`toggle-switch ${
-                        preferences.desktopNotifications ? "toggle-switch--on" : ""
-                      }`}
-                    >
-                      <span className="toggle-switch__thumb" />
-                    </button>
+                    />
                   </div>
                 )}
 
@@ -385,22 +360,13 @@ export function SettingsPane() {
                         关闭主窗时保持后台 Go TCP 引擎托盘在线并回收 WebView 渲染内存
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={Boolean(preferences.releaseWebViewOnClose)}
-                      aria-label="关闭主窗释放界面内存"
-                      onClick={() =>
-                        void updatePreferences({
-                          releaseWebViewOnClose: !preferences.releaseWebViewOnClose,
-                        })
+                    <AdaptiveSwitch
+                      checked={Boolean(preferences.releaseWebViewOnClose)}
+                      ariaLabel="关闭主窗释放界面内存"
+                      onChange={(releaseWebViewOnClose) =>
+                        void updatePreferences({ releaseWebViewOnClose })
                       }
-                      className={`toggle-switch ${
-                        preferences.releaseWebViewOnClose ? "toggle-switch--on" : ""
-                      }`}
-                    >
-                      <span className="toggle-switch__thumb" />
-                    </button>
+                    />
                   </div>
                 )}
 
@@ -409,26 +375,16 @@ export function SettingsPane() {
                   style={{ borderTop: "1px solid var(--border-hairline)" }}
                 >
                   <span className="text-[13px] font-medium">全局消息接收</span>
-                  <div className="segmented-control" role="radiogroup" aria-label="全局接收选项">
-                    {[
-                      { opt: ReceiveOption.RECEIVE, label: "正常接收" },
-                      { opt: ReceiveOption.DO_NOT_DISTURB, label: "全局勿扰" },
-                      { opt: ReceiveOption.BLOCK, label: "全局屏蔽" },
-                    ].map((item) => (
-                      <button
-                        key={item.opt}
-                        type="button"
-                        role="radio"
-                        aria-checked={userReceiveOpt === item.opt}
-                        onClick={() => void updateUserReceiveOpt(item.opt)}
-                        className={`segmented-item ${
-                          userReceiveOpt === item.opt ? "segmented-item--active" : ""
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
+                  <AdaptiveSegmentedControl<string>
+                    ariaLabel="全局接收选项"
+                    value={String(userReceiveOpt)}
+                    onValueChange={(next) => void updateUserReceiveOpt(Number(next))}
+                    options={[
+                      { value: String(ReceiveOption.RECEIVE), label: "正常接收" },
+                      { value: String(ReceiveOption.DO_NOT_DISTURB), label: "全局勿扰" },
+                      { value: String(ReceiveOption.BLOCK), label: "全局屏蔽" },
+                    ]}
+                  />
                 </div>
               </section>
             </>
@@ -478,22 +434,24 @@ export function SettingsPane() {
                   >
                     用户昵称
                   </label>
-                  <div className="flex items-center gap-2">
-                    <input
+                  <div className="flex items-center gap-2.5">
+                    <AdaptiveInput
                       id="settings-nickname"
-                      className="editorial-input flex-1"
                       value={nicknameInput}
-                      onChange={(e) => setNicknameInput(e.target.value)}
+                      onValueChange={setNicknameInput}
                       placeholder="输入新的展示昵称"
+                      ariaLabel="用户昵称"
+                      className="flex-1 min-w-0"
                     />
-                    <button
-                      type="button"
+                    <AdaptiveButton
+                      variant="primary"
+                      glassSize="md"
                       disabled={busy || !nicknameInput.trim()}
                       onClick={() => void handleSaveNickname()}
-                      className="editorial-btn-primary shrink-0"
+                      className="shrink-0"
                     >
                       保存昵称
-                    </button>
+                    </AdaptiveButton>
                   </div>
                 </div>
               </section>
@@ -529,73 +487,80 @@ export function SettingsPane() {
                   >
                     踢出指定设备
                   </label>
-                  <div className="flex items-center gap-2">
-                    <input
+                  <div className="flex items-center gap-2.5">
+                    <AdaptiveInput
                       id="settings-kick-device"
-                      className="editorial-input font-mono-tabular flex-1"
                       value={kickDeviceId}
-                      onChange={(e) => setKickDeviceId(e.target.value)}
+                      onValueChange={setKickDeviceId}
                       placeholder="输入要踢下线的 Device ID"
+                      ariaLabel="踢出指定设备"
+                      className="flex-1 min-w-0"
+                      inputClassName="font-mono-tabular"
                     />
-                    <button
-                      type="button"
+                    <AdaptiveButton
+                      variant="secondary"
+                      glassSize="md"
                       disabled={busy || !kickDeviceId.trim()}
                       onClick={() => void handleKickDevice()}
-                      className="editorial-btn-secondary shrink-0"
+                      className="shrink-0"
                     >
                       踢出设备
-                    </button>
+                    </AdaptiveButton>
                   </div>
                 </div>
 
                 <div
-                  className="pt-4 flex flex-wrap items-center gap-2"
+                  className="pt-4 flex flex-wrap items-center gap-3"
                   style={{ borderTop: "1px solid var(--border-hairline)" }}
                 >
                   {confirmKickAll ? (
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2.5">
                       <span
                         className="text-xs font-medium"
                         style={{ color: "var(--status-danger)" }}
                       >
                         确认撤销所有终端凭证？
                       </span>
-                      <button
-                        type="button"
-                        className="editorial-btn-secondary text-xs py-1.5"
+                      <AdaptiveButton
+                        variant="secondary"
+                        glassSize="md"
+                        plainClassName="text-xs py-1.5"
                         onClick={() => setConfirmKickAll(false)}
                       >
                         取消
-                      </button>
-                      <button
-                        type="button"
-                        className="editorial-btn-danger text-xs py-1.5"
+                      </AdaptiveButton>
+                      <AdaptiveButton
+                        variant="danger"
+                        glassSize="md"
+                        plainClassName="text-xs py-1.5"
                         onClick={() => {
                           setConfirmKickAll(false);
                           void kickoffAllDevices();
                         }}
                       >
                         确认全端下线
-                      </button>
+                      </AdaptiveButton>
                     </div>
                   ) : (
-                    <button
-                      type="button"
+                    <AdaptiveButton
+                      variant="danger"
+                      glassSize="md"
+                      plainClassName="text-xs"
                       onClick={() => setConfirmKickAll(true)}
-                      className="editorial-btn-danger text-xs"
                     >
                       强制全端下线
-                    </button>
+                    </AdaptiveButton>
                   )}
 
-                  <button
-                    type="button"
+                  <AdaptiveButton
+                    variant="secondary"
+                    glassSize="md"
+                    plainClassName="text-xs"
                     onClick={() => void logout(true)}
-                    className="editorial-btn-secondary text-xs"
                   >
-                    <LogOut size={13} />
+                    <LogOut size={14} />
                     退出当前登录
-                  </button>
+                  </AdaptiveButton>
                 </div>
               </section>
             </>
@@ -606,14 +571,15 @@ export function SettingsPane() {
             <>
               <div className="flex items-center justify-between">
                 <h2 className="text-[16px] font-semibold m-0">连接与诊断</h2>
-                <button
-                  type="button"
+                <AdaptiveButton
+                  variant="secondary"
+                  glassSize="md"
+                  plainClassName="text-xs"
                   onClick={() => void reconnect()}
-                  className="editorial-btn-secondary text-xs"
                 >
-                  <RefreshCw size={13} />
+                  <RefreshCw size={14} />
                   重连网关
-                </button>
+                </AdaptiveButton>
               </div>
 
               <section

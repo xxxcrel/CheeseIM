@@ -64,6 +64,7 @@ const defaultEndpoints: EndpointConfig = {
 const defaultPreferences: UIPreferences = {
   theme: "light",
   wallpaper: "mist",
+  liquidGlass: false,
   density: "comfortable",
   sendKey: "enter",
   soundEnabled: true,
@@ -292,6 +293,7 @@ function mapGoPreferences(raw?: GoPreferences | null, releaseOverride?: boolean)
   return {
     theme,
     wallpaper: normalizeWallpaperMode(raw?.wallpaper, "mist"),
+    liquidGlass: Boolean(raw?.liquidGlass ?? defaultPreferences.liquidGlass),
     density,
     sendKey,
     soundEnabled: raw?.soundEnabled ?? defaultPreferences.soundEnabled,
@@ -305,6 +307,7 @@ function toGoPreferences(prefs: UIPreferences): GoPreferences {
   return {
     theme: prefs.theme,
     wallpaper: prefs.wallpaper || "mist",
+    liquidGlass: Boolean(prefs.liquidGlass),
     density: prefs.density,
     fontSize: lastGoPreferences?.fontSize || "md",
     sendKey: prefs.sendKey === "mod+enter" ? "mod_enter" : "enter",

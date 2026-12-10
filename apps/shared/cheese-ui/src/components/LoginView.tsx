@@ -9,6 +9,7 @@ import {
   Moon,
   Phone,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   UserRound,
 } from "lucide-react";
@@ -17,6 +18,13 @@ import { resolveEffectiveTheme } from "../utils/format";
 import { getWallpaperPreset, nextWallpaperMode } from "../utils/wallpapers";
 import { StageBackdrop } from "./StageBackdrop";
 import { Avatar } from "./ui/Avatar";
+import {
+  AdaptiveButton,
+  AdaptiveButtonGroup,
+  AdaptiveCard,
+  AdaptiveCheckbox,
+  AdaptiveInput,
+} from "./ui/glass/AdaptiveControls";
 
 type CardView = "login" | "config" | "token";
 
@@ -138,9 +146,13 @@ export function LoginView() {
           {platform.brandName}
         </h1>
 
-        <div
+        <AdaptiveCard
+          glassEnabled={wallpaper !== "none"}
+          glassTint={effectiveTheme === "dark" ? 0.58 : 0.76}
+          glassBlur={6}
+          glassLive={wallpaper.startsWith("dyn-")}
           className="w-full min-h-[388px] rounded-[20px] px-7 pt-5 pb-6 flex flex-col"
-          style={{
+          plainStyle={{
             background: "var(--bg-canvas)",
             border: platform.variant === "desktop" ? "1px solid var(--border-hairline)" : undefined,
             boxShadow: "var(--shadow-shell)",
@@ -149,61 +161,77 @@ export function LoginView() {
           {/* 卡片顶部角标栏 */}
           <div className="flex items-center justify-between mb-2 shrink-0">
             {view === "login" ? (
-              <button
-                type="button"
+              <AdaptiveButton
+                variant="subtle"
+                glassSize="md"
+                glassIconOnly
                 onClick={() => {
                   setError(null);
                   setView("config");
                 }}
                 aria-label="服务端点与高级配置"
                 title="连接配置"
-                className="editorial-icon-btn w-8 h-8"
+                plainClassName="w-8 h-8"
               >
-                <SlidersHorizontal size={15} />
-              </button>
+                <SlidersHorizontal size={16} />
+              </AdaptiveButton>
             ) : (
-              <button
-                type="button"
+              <AdaptiveButton
+                variant="subtle"
+                glassSize="md"
                 onClick={() => {
                   setError(null);
                   setView("login");
                 }}
                 aria-label="返回登录"
-                className="inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-[7px] border-0 bg-transparent cursor-pointer transition-colors"
-                style={{ color: "var(--ink-secondary)" }}
+                plainClassName="!w-auto !h-auto inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-[7px]"
               >
-                <ArrowLeft size={14} />
+                <ArrowLeft size={15} />
                 返回
-              </button>
+              </AdaptiveButton>
             )}
 
-            <div className="flex items-center gap-1">
-              {platform.renderLoginHeaderActions ? (
-                platform.renderLoginHeaderActions()
-              ) : (
-                <button
-                  type="button"
-                  className="editorial-icon-btn w-8 h-8"
-                  title={`切换背景（${wallpaperPreset ? wallpaperPreset.label : "无壁纸"}）`}
-                  aria-label="切换背景壁纸"
-                  onClick={() =>
-                    void updatePreferences({ wallpaper: nextWallpaperMode(wallpaper) })
-                  }
-                >
-                  <Image size={14} />
-                </button>
-              )}
-              <button
-                type="button"
-                className="editorial-icon-btn w-8 h-8"
-                title={effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-                aria-label="切换主题"
-                onClick={() =>
-                  void updatePreferences({ theme: effectiveTheme === "dark" ? "light" : "dark" })
-                }
-              >
-                {effectiveTheme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
-              </button>
+            <div className="flex items-center gap-2">
+              {platform.renderLoginHeaderActions?.()}
+              <AdaptiveButtonGroup
+                ariaLabel={platform.renderLoginHeaderActions ? "外观快捷切换" : "外观与背景快捷切换"}
+                glassSize="md"
+                items={[
+                  ...(!platform.renderLoginHeaderActions
+                    ? [
+                        {
+                          key: "wallpaper",
+                          ariaLabel: "切换背景壁纸",
+                          title: `切换背景（${wallpaperPreset ? wallpaperPreset.label : "无壁纸"}）`,
+                          icon: <Image size={16} />,
+                          onClick: () =>
+                            void updatePreferences({ wallpaper: nextWallpaperMode(wallpaper) }),
+                        },
+                      ]
+                    : []),
+                  {
+                    key: "liquid-glass",
+                    ariaLabel: "切换液态玻璃效果",
+                    title: preferences.liquidGlass
+                      ? "关闭液态玻璃（Liquid Glass）"
+                      : "开启液态玻璃（Liquid Glass）",
+                    active: Boolean(preferences.liquidGlass),
+                    icon: <Sparkles size={16} />,
+                    onClick: () =>
+                      void updatePreferences({ liquidGlass: !preferences.liquidGlass }),
+                  },
+                  {
+                    key: "theme",
+                    ariaLabel: "切换主题",
+                    title: effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式",
+                    icon: effectiveTheme === "dark" ? <Sun size={16} /> : <Moon size={16} />,
+                    onClick: () =>
+                      void updatePreferences({
+                        theme: effectiveTheme === "dark" ? "light" : "dark",
+                      }),
+                  },
+                ]}
+              />
             </div>
           </div>
 
@@ -300,28 +328,28 @@ export function LoginView() {
                   </div>
                 )}
 
-                <button
+                <AdaptiveButton
                   type="submit"
+                  variant="primary"
+                  glassSize="lg"
                   disabled={authBusy}
-                  className="editorial-btn-primary w-full h-12 mt-2 text-[14px]"
+                  className="w-full mt-2"
+                  plainClassName="h-12 text-[14px]"
+                  glassClassName="rounded-[14px]"
                 >
                   {authBusy ? "登录中..." : "登录"}
-                </button>
+                </AdaptiveButton>
               </form>
 
               <div
                 className="mt-4 pt-1 flex items-center justify-between text-xs"
                 style={{ color: "var(--ink-tertiary)" }}
               >
-                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={rememberAccount}
-                    onChange={(e) => setRememberAccount(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded accent-[var(--accent)] cursor-pointer"
-                  />
-                  <span>记住账号</span>
-                </label>
+                <AdaptiveCheckbox
+                  checked={rememberAccount}
+                  onChange={setRememberAccount}
+                  label="记住账号"
+                />
                 {platform.allowTokenLogin && (
                   <button
                     type="button"
@@ -372,16 +400,17 @@ export function LoginView() {
                   >
                     HTTP API 地址
                   </label>
-                  <input
+                  <AdaptiveInput
                     id="cfg-api"
-                    className="editorial-input font-mono-tabular text-xs"
                     value={endpoints.apiBaseUrl}
-                    onChange={(e) => updateEndpoints({ apiBaseUrl: e.target.value })}
+                    onValueChange={(apiBaseUrl) => updateEndpoints({ apiBaseUrl })}
                     placeholder={
                       platform.endpointMode === "web"
                         ? "留空走同源代理 /api"
                         : "例如 http://127.0.0.1:18079"
                     }
+                    ariaLabel="HTTP API 地址"
+                    inputClassName="font-mono-tabular text-xs"
                   />
                 </div>
 
@@ -395,12 +424,13 @@ export function LoginView() {
                       >
                         WebSocket 地址
                       </label>
-                      <input
+                      <AdaptiveInput
                         id="cfg-ws"
-                        className="editorial-input font-mono-tabular text-xs"
                         value={endpoints.wsUrl || ""}
-                        onChange={(e) => updateEndpoints({ wsUrl: e.target.value })}
+                        onValueChange={(wsUrl) => updateEndpoints({ wsUrl })}
                         placeholder="留空走同源代理 /ws"
+                        ariaLabel="WebSocket 地址"
+                        inputClassName="font-mono-tabular text-xs"
                       />
                     </div>
 
@@ -412,12 +442,15 @@ export function LoginView() {
                       >
                         S2S Secret
                       </label>
-                      <input
+                      <AdaptiveInput
                         id="cfg-secret"
                         type="password"
-                        className="editorial-input font-mono-tabular text-xs"
                         value={endpoints.serverApiSecret || ""}
-                        onChange={(e) => updateEndpoints({ serverApiSecret: e.target.value })}
+                        onValueChange={(serverApiSecret) =>
+                          updateEndpoints({ serverApiSecret })
+                        }
+                        ariaLabel="S2S Secret"
+                        inputClassName="font-mono-tabular text-xs"
                       />
                     </div>
                   </>
@@ -430,24 +463,27 @@ export function LoginView() {
                     >
                       TCP 网关地址
                     </label>
-                    <input
+                    <AdaptiveInput
                       id="cfg-tcp"
-                      className="editorial-input font-mono-tabular text-xs"
                       value={endpoints.tcpAddr || ""}
-                      onChange={(e) => updateEndpoints({ tcpAddr: e.target.value })}
+                      onValueChange={(tcpAddr) => updateEndpoints({ tcpAddr })}
                       placeholder="例如 127.0.0.1:5148"
+                      ariaLabel="TCP 网关地址"
+                      inputClassName="font-mono-tabular text-xs"
                     />
                   </div>
                 )}
               </div>
 
-              <button
-                type="button"
+              <AdaptiveButton
+                variant="primary"
+                glassSize="md"
                 onClick={() => setView("login")}
-                className="editorial-btn-primary w-full h-9 text-xs"
+                className="w-full"
+                plainClassName="h-9 text-xs"
               >
                 完成
-              </button>
+              </AdaptiveButton>
             </div>
           )}
 
@@ -492,16 +528,19 @@ export function LoginView() {
                 </div>
               )}
 
-              <button
+              <AdaptiveButton
                 type="submit"
+                variant="primary"
+                glassSize="md"
                 disabled={authBusy || !rawToken.trim()}
-                className="editorial-btn-primary w-full h-10 text-[13.5px]"
+                className="w-full"
+                plainClassName="h-10 text-[13.5px]"
               >
                 {authBusy ? "连接中..." : "使用 Token 登录"}
-              </button>
+              </AdaptiveButton>
             </form>
           )}
-        </div>
+        </AdaptiveCard>
       </div>
     </div>
   );

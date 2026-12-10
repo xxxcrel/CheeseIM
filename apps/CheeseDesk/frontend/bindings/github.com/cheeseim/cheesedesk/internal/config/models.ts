@@ -20,6 +20,11 @@ export class Preferences {
     "wallpaper": string;
 
     /**
+     * LiquidGlass 控制是否启用 WebGL2 液态玻璃交互控件（默认关闭）。
+     */
+    "liquidGlass": boolean;
+
+    /**
      * Density 支持 comfortable / compact。
      */
     "density": string;
@@ -56,6 +61,9 @@ export class Preferences {
         }
         if (!("wallpaper" in $$source)) {
             this["wallpaper"] = "";
+        }
+        if (!("liquidGlass" in $$source)) {
+            this["liquidGlass"] = false;
         }
         if (!("density" in $$source)) {
             this["density"] = "";

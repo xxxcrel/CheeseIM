@@ -13,6 +13,12 @@ import { useIMStore } from "../context/IMStoreContext";
 import { ReceiveOption } from "../types/im";
 import { receiveOptionLabel } from "../utils/format";
 import { Avatar } from "./ui/Avatar";
+import {
+  AdaptiveButton,
+  AdaptiveInput,
+  AdaptiveSegmentedControl,
+  AdaptiveSwitch,
+} from "./ui/glass/AdaptiveControls";
 
 export function ConversationInspector() {
   const inspectorOpen = useIMStore((s) => s.inspectorOpen);
@@ -70,19 +76,20 @@ export function ConversationInspector() {
       }}
     >
       <div
-        className="h-14 px-4 shrink-0 flex items-center justify-between"
+        className="h-[60px] px-4 shrink-0 flex items-center justify-between"
         style={{ borderBottom: "1px solid var(--border-hairline)" }}
       >
         <span className="text-[13.5px] font-semibold">会话详情</span>
-        <button
-          type="button"
-          className="editorial-icon-btn"
+        <AdaptiveButton
+          variant="subtle"
+          glassSize="sm"
+          glassIconOnly
           aria-label="关闭会话详情"
           onClick={() => setInspectorOpen(false)}
           title="关闭"
         >
           <X size={16} />
-        </button>
+        </AdaptiveButton>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
@@ -125,16 +132,11 @@ export function ConversationInspector() {
               <Pin size={14} style={{ color: "var(--ink-secondary)" }} />
               置顶此会话
             </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={conv.pinned}
-              aria-label="置顶此会话"
-              onClick={() => void setConversationPinned(conv.conversationId, !conv.pinned)}
-              className={`toggle-switch ${conv.pinned ? "toggle-switch--on" : ""}`}
-            >
-              <span className="toggle-switch__thumb" />
-            </button>
+            <AdaptiveSwitch
+              checked={conv.pinned}
+              ariaLabel="置顶此会话"
+              onChange={(next) => void setConversationPinned(conv.conversationId, next)}
+            />
           </div>
 
           <div className="space-y-2">
@@ -146,33 +148,24 @@ export function ConversationInspector() {
                 {receiveOptionLabel(conv.receiveOpt)}
               </span>
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {[
-                { opt: ReceiveOption.RECEIVE, label: "正常", icon: Bell },
-                { opt: ReceiveOption.DO_NOT_DISTURB, label: "勿扰", icon: BellOff },
-                { opt: ReceiveOption.BLOCK, label: "屏蔽", icon: ShieldBan },
-              ].map((item) => {
-                const Icon = item.icon;
-                const active = conv.receiveOpt === item.opt;
-                return (
-                  <button
-                    key={item.opt}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => void setConversationReceiveOpt(conv.conversationId, item.opt)}
-                    className="flex flex-col items-center justify-center gap-1 py-2.5 rounded-[9px] text-xs font-medium cursor-pointer transition-colors"
-                    style={{
-                      background: active ? "var(--accent-soft)" : "var(--bg-canvas)",
-                      color: active ? "var(--accent)" : "var(--ink-secondary)",
-                      border: `1px solid ${active ? "var(--accent)" : "var(--border-hairline)"}`,
-                    }}
-                  >
-                    <Icon size={14} />
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
+            <AdaptiveSegmentedControl<string>
+              ariaLabel="消息通知策略"
+              fullWidth
+              size="sm"
+              value={String(conv.receiveOpt)}
+              onValueChange={(next) =>
+                void setConversationReceiveOpt(conv.conversationId, Number(next))
+              }
+              options={[
+                { value: String(ReceiveOption.RECEIVE), label: "正常", icon: <Bell size={13} /> },
+                {
+                  value: String(ReceiveOption.DO_NOT_DISTURB),
+                  label: "勿扰",
+                  icon: <BellOff size={13} />,
+                },
+                { value: String(ReceiveOption.BLOCK), label: "屏蔽", icon: <ShieldBan size={13} /> },
+              ]}
+            />
           </div>
         </div>
 
@@ -182,32 +175,35 @@ export function ConversationInspector() {
             <div className="text-xs font-semibold" style={{ color: "var(--ink-secondary)" }}>
               群成员管理
             </div>
-            <input
-              aria-label="群成员 User ID"
-              className="editorial-input font-mono-tabular text-xs"
+            <AdaptiveInput
+              ariaLabel="群成员 User ID"
               value={memberInput}
-              onChange={(e) => setMemberInput(e.target.value)}
+              onValueChange={setMemberInput}
               placeholder="输入 User ID，逗号分隔"
+              inputClassName="font-mono-tabular text-xs"
+              glassClassName="!bg-white dark:!bg-[#1b2030]"
             />
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
+            <div className="grid grid-cols-2 gap-2.5">
+              <AdaptiveButton
+                variant="secondary"
+                glassSize="md"
+                plainClassName="text-xs py-2"
                 disabled={busy || !memberInput.trim()}
                 onClick={() => void handleGroupOp("add")}
-                className="editorial-btn-secondary text-xs py-2"
               >
-                <UserPlus size={13} />
+                <UserPlus size={14} />
                 邀请成员
-              </button>
-              <button
-                type="button"
+              </AdaptiveButton>
+              <AdaptiveButton
+                variant="secondary"
+                glassSize="md"
+                plainClassName="text-xs py-2"
                 disabled={busy || !memberInput.trim()}
                 onClick={() => void handleGroupOp("remove")}
-                className="editorial-btn-secondary text-xs py-2"
               >
-                <UserMinus size={13} />
+                <UserMinus size={14} />
                 移除成员
-              </button>
+              </AdaptiveButton>
             </div>
           </div>
         )}
@@ -243,22 +239,24 @@ export function ConversationInspector() {
         </div>
 
         {/* 危险操作（带内联二次确认） */}
-        <div className="space-y-2 pt-3.5" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+        <div className="space-y-2.5 pt-3.5" style={{ borderTop: "1px solid var(--border-hairline)" }}>
           {conv.kind === "direct" && (
-            <button
-              type="button"
+            <AdaptiveButton
+              variant="secondary"
+              glassSize="md"
+              className="w-full"
+              plainClassName="text-xs"
               onClick={() => void blockUser(conv.targetId)}
-              className="editorial-btn-secondary w-full text-xs"
             >
-              <ShieldBan size={13} />
+              <ShieldBan size={14} />
               拉黑对方 ({conv.targetId})
-            </button>
+            </AdaptiveButton>
           )}
 
           {conv.kind === "group" &&
             (confirmAction === "dismiss" ? (
               <div
-                className="rounded-[9px] p-2.5 space-y-2"
+                className="rounded-[14px] p-2.5 space-y-2"
                 style={{
                   background: "var(--status-danger-bg)",
                   border: "1px solid var(--status-danger)",
@@ -267,40 +265,46 @@ export function ConversationInspector() {
                 <p className="text-xs m-0 font-medium" style={{ color: "var(--status-danger)" }}>
                   确认解散此群聊？此操作不可撤销。
                 </p>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    className="editorial-btn-secondary flex-1 text-xs py-1"
+                <div className="flex gap-2">
+                  <AdaptiveButton
+                    variant="secondary"
+                    glassSize="sm"
+                    className="flex-1"
+                    plainClassName="text-xs py-1"
                     onClick={() => setConfirmAction(null)}
                   >
                     取消
-                  </button>
-                  <button
-                    type="button"
-                    className="editorial-btn-danger flex-1 text-xs py-1"
+                  </AdaptiveButton>
+                  <AdaptiveButton
+                    variant="danger"
+                    glassSize="sm"
+                    className="flex-1"
+                    plainClassName="text-xs py-1"
                     onClick={() => {
                       setConfirmAction(null);
                       void dismissGroup(conv.targetId);
                     }}
                   >
                     确认解散
-                  </button>
+                  </AdaptiveButton>
                 </div>
               </div>
             ) : (
-              <button
-                type="button"
+              <AdaptiveButton
+                variant="danger"
+                glassSize="md"
+                className="w-full"
+                plainClassName="text-xs"
                 onClick={() => setConfirmAction("dismiss")}
-                className="editorial-btn-danger w-full text-xs"
               >
-                <Trash2 size={13} />
+                <Trash2 size={14} />
                 解散群聊
-              </button>
+              </AdaptiveButton>
             ))}
 
           {confirmAction === "delete" ? (
             <div
-              className="rounded-[9px] p-2.5 space-y-2"
+              className="rounded-[14px] p-2.5 space-y-2"
               style={{
                 background: "var(--status-danger-bg)",
                 border: "1px solid var(--status-danger)",
@@ -309,35 +313,41 @@ export function ConversationInspector() {
               <p className="text-xs m-0 font-medium" style={{ color: "var(--status-danger)" }}>
                 确认移除会话及本地缓存？
               </p>
-              <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  className="editorial-btn-secondary flex-1 text-xs py-1"
+              <div className="flex gap-2">
+                <AdaptiveButton
+                  variant="secondary"
+                  glassSize="sm"
+                  className="flex-1"
+                  plainClassName="text-xs py-1"
                   onClick={() => setConfirmAction(null)}
                 >
                   取消
-                </button>
-                <button
-                  type="button"
-                  className="editorial-btn-danger flex-1 text-xs py-1"
+                </AdaptiveButton>
+                <AdaptiveButton
+                  variant="danger"
+                  glassSize="sm"
+                  className="flex-1"
+                  plainClassName="text-xs py-1"
                   onClick={() => {
                     setConfirmAction(null);
                     void deleteConversation(conv.conversationId);
                   }}
                 >
                   确认删除
-                </button>
+                </AdaptiveButton>
               </div>
             </div>
           ) : (
-            <button
-              type="button"
+            <AdaptiveButton
+              variant="danger"
+              glassSize="md"
+              className="w-full"
+              plainClassName="text-xs"
               onClick={() => setConfirmAction("delete")}
-              className="editorial-btn-danger w-full text-xs"
             >
-              <Trash2 size={13} />
+              <Trash2 size={14} />
               删除会话
-            </button>
+            </AdaptiveButton>
           )}
         </div>
       </div>

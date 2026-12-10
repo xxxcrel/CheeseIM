@@ -1,5 +1,10 @@
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { useLiquidGlassEnabled } from "./glass/AdaptiveControls";
+
+const LazyLiquidModalDialog = lazy(() =>
+  import("./glass/glassRuntime").then((m) => ({ default: m.LiquidModalDialog })),
+);
 
 export interface ModalShellProps {
   open: boolean;
@@ -13,7 +18,8 @@ export interface ModalShellProps {
 }
 
 /**
- * 统一悬浮模态框壳层：提供一致的遮罩、入场动效、点击外部关闭与标准标题栏。
+ * 统一悬浮模态框壳层：提供一致的遮罩、入场动效、点击外部关闭与标准标题栏；
+ * 开启 Liquid Glass 时自动切换为 WebGL2 折射弹窗 GlassDialog。
  */
 export function ModalShell({
   open,
@@ -24,9 +30,11 @@ export function ModalShell({
   align = "center",
   children,
 }: ModalShellProps) {
+  const liquidGlass = useLiquidGlassEnabled();
+
   if (!open) return null;
 
-  return (
+  const plain = (
     <div
       role="dialog"
       aria-modal="true"
@@ -65,5 +73,22 @@ export function ModalShell({
         {children}
       </div>
     </div>
+  );
+
+  if (!liquidGlass) return plain;
+
+  return (
+    <Suspense fallback={plain}>
+      <LazyLiquidModalDialog
+        open={open}
+        onClose={onClose}
+        ariaLabel={ariaLabel}
+        title={title}
+        maxWidthClass={maxWidthClass}
+        align={align}
+      >
+        {children}
+      </LazyLiquidModalDialog>
+    </Suspense>
   );
 }

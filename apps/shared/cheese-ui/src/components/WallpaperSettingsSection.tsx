@@ -1,6 +1,7 @@
 import { Ban, Check, Sparkles } from "lucide-react";
 import { useIMPlatform, useIMStore } from "../context/IMStoreContext";
 import { WALLPAPER_PRESETS, type WallpaperCategory } from "../utils/wallpapers";
+import { AdaptiveButton } from "./ui/glass/AdaptiveControls";
 
 /**
  * 共享背景壁纸选择器：Web 端控制舞台背景，桌面端控制登录页与聊天画布背景。
@@ -26,19 +27,15 @@ export function WallpaperSettingsSection() {
           {platform.variant === "desktop" ? "聊天与登录背景" : "舞台背景"}
         </span>
         {allowNone && (
-          <button
-            type="button"
+          <AdaptiveButton
+            variant={wallpaper === "none" ? "primary" : "secondary"}
+            glassSize="sm"
             onClick={() => void updatePreferences({ wallpaper: "none" })}
-            className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-[7px] cursor-pointer transition-colors"
-            style={{
-              background: wallpaper === "none" ? "var(--accent-soft)" : "var(--bg-surface)",
-              color: wallpaper === "none" ? "var(--accent)" : "var(--ink-secondary)",
-              border: `1px solid ${wallpaper === "none" ? "var(--accent)" : "var(--border-hairline)"}`,
-            }}
+            plainClassName="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-[7px]"
           >
             <Ban size={12} />
             纯净无壁纸
-          </button>
+          </AdaptiveButton>
         )}
       </div>
 
