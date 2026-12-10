@@ -59,15 +59,19 @@ func (m *MockBackend) LoginWithPhone(ctx context.Context, imAPIBaseURL, serverAP
 	}
 
 	userID := p
-	nickname := "用户" + p[len(p)-4:]
+	defaultNickname := "用户" + p[len(p)-4:]
 	pid := platformCode(platform)
 
-	if err := m.syncIMUser(ctx, imAPIBaseURL, serverAPISecret, userID, nickname); err != nil {
+	if err := m.syncIMUser(ctx, imAPIBaseURL, serverAPISecret, userID, defaultNickname, true); err != nil {
 		return LoginResult{}, fmt.Errorf("同步 IM 用户资料失败: %w", err)
 	}
-	token, expireAt, err := m.IssueIMToken(ctx, imAPIBaseURL, serverAPISecret, userID, deviceID, pid)
+	token, expireAt, resolvedNickname, err := m.issueIMTokenWithProfile(ctx, imAPIBaseURL, serverAPISecret, userID, deviceID, pid)
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("向 CheeseIM 申请 IM Token 失败: %w", err)
+	}
+	nickname := strings.TrimSpace(resolvedNickname)
+	if nickname == "" {
+		nickname = defaultNickname
 	}
 	return LoginResult{
 		UserID:   userID,
@@ -80,6 +84,11 @@ func (m *MockBackend) LoginWithPhone(ctx context.Context, imAPIBaseURL, serverAP
 
 // IssueIMToken 调用 CheeseIM S2S 接口 POST /api/server/tokens 签发新 IM Token，供首次登录与重连续期复用。
 func (m *MockBackend) IssueIMToken(ctx context.Context, imAPIBaseURL, serverAPISecret, userID, deviceID string, platformID int) (string, int64, error) {
+	token, expireAt, _, err := m.issueIMTokenWithProfile(ctx, imAPIBaseURL, serverAPISecret, userID, deviceID, platformID)
+	return token, expireAt, err
+}
+
+func (m *MockBackend) issueIMTokenWithProfile(ctx context.Context, imAPIBaseURL, serverAPISecret, userID, deviceID string, platformID int) (string, int64, string, error) {
 	payload := map[string]any{
 		"userId":     userID,
 		"deviceId":   deviceID,
@@ -88,14 +97,15 @@ func (m *MockBackend) IssueIMToken(ctx context.Context, imAPIBaseURL, serverAPIS
 	var resp struct {
 		Token    string `json:"token"`
 		ExpireAt int64  `json:"expireAt"`
+		Nickname string `json:"nickname"`
 	}
 	if err := m.callServerAPI(ctx, imAPIBaseURL, serverAPISecret, "/api/server/tokens", payload, &resp); err != nil {
-		return "", 0, err
+		return "", 0, "", err
 	}
 	if strings.TrimSpace(resp.Token) == "" {
-		return "", 0, errors.New("CheeseIM 返回空 token")
+		return "", 0, "", errors.New("CheeseIM 返回空 token")
 	}
-	return resp.Token, resp.ExpireAt, nil
+	return resp.Token, resp.ExpireAt, strings.TrimSpace(resp.Nickname), nil
 }
 
 // PlatformCode 将客户端平台名转换为 CheeseIM PlatformType 数值码。
@@ -108,7 +118,7 @@ func (m *MockBackend) UpdateUserNickname(ctx context.Context, imAPIBaseURL, serv
 	if strings.TrimSpace(userID) == "" || strings.TrimSpace(nickname) == "" {
 		return errors.New("用户 ID 与昵称不能为空")
 	}
-	return m.syncIMUser(ctx, imAPIBaseURL, serverAPISecret, strings.TrimSpace(userID), strings.TrimSpace(nickname))
+	return m.syncIMUser(ctx, imAPIBaseURL, serverAPISecret, strings.TrimSpace(userID), strings.TrimSpace(nickname), false)
 }
 
 // CreateGroup 模拟业务后端建群：调用 POST /api/server/groups 建群并自动写入初始成员与群会话。
@@ -177,13 +187,15 @@ func (m *MockBackend) DismissGroup(ctx context.Context, imAPIBaseURL, serverAPIS
 	return m.callServerAPI(ctx, imAPIBaseURL, serverAPISecret, "/api/server/groups/"+gid+"/dismiss", map[string]any{}, nil)
 }
 
-func (m *MockBackend) syncIMUser(ctx context.Context, imAPIBaseURL, serverAPISecret, userID, nickname string) error {
-	payload := []map[string]any{
-		{
-			"userId":   userID,
-			"nickname": nickname,
-		},
+func (m *MockBackend) syncIMUser(ctx context.Context, imAPIBaseURL, serverAPISecret, userID, nickname string, createOnly bool) error {
+	item := map[string]any{
+		"userId":   userID,
+		"nickname": nickname,
 	}
+	if createOnly {
+		item["createOnly"] = true
+	}
+	payload := []map[string]any{item}
 	return m.callServerAPI(ctx, imAPIBaseURL, serverAPISecret, "/api/server/users/sync", payload, nil)
 }
 

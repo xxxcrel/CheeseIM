@@ -110,22 +110,32 @@ export class CheeseHttpClient {
     }
 
     const userId = cleanPhone;
-    const nickname = `用户${cleanPhone.slice(-4)}`;
+    const defaultNickname = `用户${cleanPhone.slice(-4)}`;
 
-    await this.syncServerUser(serverApiSecret, userId, nickname);
+    await this.syncServerUser(serverApiSecret, userId, defaultNickname, true);
     const issued = await this.issueServerToken(serverApiSecret, userId, deviceId, platformId);
     return {
       userId,
-      nickname,
+      nickname: issued.nickname || defaultNickname,
       token: issued.token,
       expireAt: issued.expireAt,
     };
   }
 
-  async syncServerUser(serverApiSecret: string, userId: string, nickname: string): Promise<void> {
-    await this.requestServerApi(serverApiSecret, "/api/server/users/sync", [
-      { userId: userId.trim(), nickname: nickname.trim() },
-    ]);
+  async syncServerUser(
+    serverApiSecret: string,
+    userId: string,
+    nickname: string,
+    createOnly = false,
+  ): Promise<void> {
+    const payload: Record<string, unknown> = {
+      userId: userId.trim(),
+      nickname: nickname.trim(),
+    };
+    if (createOnly) {
+      payload.createOnly = true;
+    }
+    await this.requestServerApi(serverApiSecret, "/api/server/users/sync", [payload]);
   }
 
   async issueServerToken(
@@ -133,8 +143,12 @@ export class CheeseHttpClient {
     userId: string,
     deviceId: string,
     platformId: number = PlatformType.WEB,
-  ): Promise<{ token: string; expireAt: number }> {
-    const resp = await this.requestServerApi<{ token?: string; expireAt?: number }>(
+  ): Promise<{ token: string; expireAt: number; nickname?: string }> {
+    const resp = await this.requestServerApi<{
+      token?: string;
+      expireAt?: number;
+      nickname?: string;
+    }>(
       serverApiSecret,
       "/api/server/tokens",
       { userId, deviceId, platformId },
@@ -142,7 +156,11 @@ export class CheeseHttpClient {
     if (!resp?.token) {
       throw new Error("服务端返回空 IM Token");
     }
-    return { token: resp.token, expireAt: resp.expireAt ?? 0 };
+    return {
+      token: resp.token,
+      expireAt: resp.expireAt ?? 0,
+      nickname: resp.nickname?.trim() || undefined,
+    };
   }
 
   async createGroupS2S(
@@ -510,6 +528,37 @@ export class CheeseHttpClient {
       groupName: g.groupName || g.groupId || "",
       avatarUrl: g.avatarUrl ?? "",
     }));
+  }
+
+  async getMyProfile(token: string): Promise<{ userId: string; nickname: string; avatarUrl: string }> {
+    const raw = await this.requestJson<{ userId?: string; nickname?: string; avatarUrl?: string }>(
+      "GET",
+      "/api/im/user/profile",
+      token,
+    );
+    return {
+      userId: raw?.userId ?? "",
+      nickname: raw?.nickname ?? "",
+      avatarUrl: raw?.avatarUrl ?? "",
+    };
+  }
+
+  async getUserProfiles(
+    token: string,
+    userIds: string[],
+  ): Promise<Array<{ userId: string; nickname: string; avatarUrl: string }>> {
+    const cleaned = Array.from(new Set(userIds.map((id) => id.trim()).filter(Boolean)));
+    if (cleaned.length === 0) return [];
+    const raw = await this.requestJson<
+      Array<{ userId?: string; nickname?: string; avatarUrl?: string }>
+    >("POST", "/api/im/user/profiles", token, { userIds: cleaned });
+    return (raw ?? [])
+      .filter((item) => Boolean(item?.userId))
+      .map((item) => ({
+        userId: item.userId ?? "",
+        nickname: item.nickname ?? "",
+        avatarUrl: item.avatarUrl ?? "",
+      }));
   }
 
   async getUserSettings(token: string): Promise<{ receiveOpt: number }> {

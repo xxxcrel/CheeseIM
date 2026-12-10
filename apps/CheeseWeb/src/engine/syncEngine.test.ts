@@ -213,4 +213,53 @@ describe("syncEngine reconciliation", () => {
     expect(conv?.readSeq).toBe(6);
     expect(conv?.unreadCount).toBe(0);
   });
+
+  it("reconciles group titles, updated friend nicknames, and non-friend group sender nicknames", async () => {
+    const engine = new CheeseSyncEngine(defaultEndpoints);
+    (engine as unknown as { session: { userId: string; token: string; nickname: string } }).session = {
+      userId: "13800138001",
+      token: "t",
+      nickname: "一号",
+    };
+
+    // 预置旧缓存单聊（旧昵称 用户8002）与刚创建的裸 ID 群聊
+    engine.ensureConversationRecord("s:13800138001:13800138002", "用户8002");
+    engine.ensureConversationRecord("g:g_demo", "g_demo");
+
+    engine.http.listFriends = async () => [
+      { userId: "13800138002", displayName: "小李", pinned: false, createdAt: 1 },
+    ];
+    engine.http.listIncomingFriendRequests = async () => [];
+    engine.http.listOutgoingFriendRequests = async () => [];
+    engine.http.listGroups = async () => [
+      { groupId: "g_demo", groupName: "核心研发群", avatarUrl: "" },
+    ];
+    engine.http.getUserProfiles = async (_token, ids) =>
+      ids.map((id) => ({
+        userId: id,
+        nickname: id === "13800138003" ? "王五" : id === "13800138002" ? "小李" : id,
+        avatarUrl: "",
+      }));
+
+    // 收到非好友群成员的实时消息
+    engine.handleIncomingWsMessage({
+      clientMsgId: "g-msg-1",
+      serverMsgId: "srv-g-1",
+      senderId: "13800138003",
+      groupId: "g_demo",
+      chatType: ChatType.GROUP,
+      contentType: ContentType.TEXT,
+      content: new TextEncoder().encode("大家好"),
+      sendTime: 5000,
+      seq: 1,
+    });
+
+    await engine.refreshRoster();
+    await new Promise((r) => setTimeout(r, 10));
+
+    const convs = engine.getConversations();
+    expect(convs.find((c) => c.conversationId === "s:13800138001:13800138002")?.title).toBe("小李");
+    expect(convs.find((c) => c.conversationId === "g:g_demo")?.title).toBe("核心研发群");
+    expect(engine.getMessages("g:g_demo")[0]?.senderName).toBe("王五");
+  });
 });

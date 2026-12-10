@@ -97,9 +97,21 @@ public class ServerAdminController {
         }
 
         ImTokenService.IssuedToken issued = imTokenService.issue(userId, deviceId, platformId, ttlSeconds);
+        String resolvedNickname = nickname;
+        try {
+            var currentUser = userInfoService.getUserInfo(userId);
+            if (currentUser != null && StringUtils.hasText(currentUser.getNickname())) {
+                resolvedNickname = currentUser.getNickname();
+            }
+        } catch (Exception ignored) {
+            // 用户资料查询失败不影响 Token 签发主链路
+        }
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("token", issued.token());
         resp.put("userId", userId);
+        if (StringUtils.hasText(resolvedNickname)) {
+            resp.put("nickname", resolvedNickname);
+        }
         resp.put("deviceId", deviceId);
         resp.put("platformId", platformId);
         resp.put("jti", issued.jti());
@@ -129,7 +141,11 @@ public class ServerAdminController {
             String nickname = stringValue(item.get("nickname"));
             String faceUrl = stringValue(item.get("faceUrl"));
             String ex = stringValue(item.get("ex"));
+            boolean createOnly = Boolean.TRUE.equals(item.get("createOnly"));
             if (existingSet.contains(uid)) {
+                if (createOnly) {
+                    continue;
+                }
                 UpdateUserInfoRequest update = new UpdateUserInfoRequest();
                 update.setNickname(nickname);
                 update.setFaceUrl(faceUrl);

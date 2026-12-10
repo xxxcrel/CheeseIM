@@ -2,6 +2,7 @@ package com.cheeseocean.im.apiserver.controller;
 
 import com.cheeseocean.im.apiserver.exception.ApiExceptionHandler;
 import com.cheeseocean.im.common.api.business.domain.Group;
+import com.cheeseocean.im.common.api.business.domain.User;
 import com.cheeseocean.im.common.api.connection.KickoffCommandService;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
@@ -28,6 +29,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -72,6 +74,11 @@ class ServerAdminControllerTest {
 
     @Test
     void issueTokenShouldReturnVerifiableImToken() throws Exception {
+        User existing = new User();
+        existing.setUserId("u100");
+        existing.setNickname("自定义昵称");
+        when(userInfoService.getUserInfo("u100")).thenReturn(existing);
+
         mockMvc.perform(post("/api/server/tokens")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -80,7 +87,23 @@ class ServerAdminControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.token").isNotEmpty())
                 .andExpect(jsonPath("$.userId").value("u100"))
+                .andExpect(jsonPath("$.nickname").value("自定义昵称"))
                 .andExpect(jsonPath("$.deviceId").value("ios-1"));
+    }
+
+    @Test
+    void syncUsersWithCreateOnlyShouldNotOverwriteExistingNickname() throws Exception {
+        when(userInfoService.filterExistingUserIds(List.of("u100"))).thenReturn(List.of("u100"));
+
+        mockMvc.perform(post("/api/server/users/sync")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                [{"userId":"u100","nickname":"用户8001","createOnly":true}]
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updated").value(0));
+
+        verify(userInfoService, never()).updateUserInfo(eq("u100"), any());
     }
 
     @Test

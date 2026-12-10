@@ -1,8 +1,12 @@
 package com.cheeseocean.im.apiserver.facade;
 
 import com.cheeseocean.im.apiserver.model.request.ListConversationsRequest;
+import com.cheeseocean.im.apiserver.model.request.PullMessagesRequest;
+import com.cheeseocean.im.apiserver.model.request.SeqRangeItemRequest;
 import com.cheeseocean.im.apiserver.model.response.ConversationIncrementalSyncResponse;
 import com.cheeseocean.im.apiserver.model.response.ConversationResponse;
+import com.cheeseocean.im.apiserver.model.response.PullMessagesResponse;
+import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.User;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
@@ -10,7 +14,10 @@ import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationIncrementalSyncResult;
+import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
+import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.enums.SessionStatus;
+import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
@@ -18,6 +25,7 @@ import com.cheeseocean.im.common.api.user.UserInfoService;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -120,6 +128,87 @@ class ConversationFacadeTest {
         verify(conversationService).deleteConversation("u100", "s:u100:u200");
     }
 
+    @Test
+    void listConversationsShouldBatchFetchGroupNames() {
+        ConversationService conversationService = mock(ConversationService.class);
+        GroupMembershipQueryService groupQueryService = mock(GroupMembershipQueryService.class);
+        UserConversation groupConv = new UserConversation();
+        groupConv.setOwnerUserId("u100");
+        groupConv.setConversationId("g:g_arch");
+        groupConv.setChatType(2);
+        groupConv.setTargetId("g_arch");
+        when(conversationService.getAllConversations("u100")).thenReturn(List.of(groupConv));
+
+        Group group = new Group();
+        group.setGroupId("g_arch");
+        group.setGroupName("架构评审群");
+        when(groupQueryService.queryMemberGroups("u100", List.of("g_arch"))).thenReturn(List.of(group));
+
+        ConversationFacade facade = new ConversationFacade(
+                conversationService,
+                mock(ConversationSyncService.class),
+                mock(ReadStateService.class),
+                mock(MessageHistoryQueryService.class),
+                mock(ConversationControlEventQueryService.class),
+                mock(UserInfoService.class),
+                groupQueryService,
+                mock(MessageMutationService.class));
+
+        ListConversationsRequest request = new ListConversationsRequest();
+        request.setLimit(20);
+        List<ConversationResponse> responses = facade.listConversations(session("u100"), request);
+
+        assertEquals(1, responses.size());
+        assertEquals("架构评审群", responses.get(0).getTitle());
+        verify(groupQueryService).queryMemberGroups("u100", List.of("g_arch"));
+    }
+
+    @Test
+    void pullMessagesShouldBackfillSenderNicknamesFromUserInfoService() {
+        ConversationSyncService syncService = mock(ConversationSyncService.class);
+        UserInfoService userInfoService = mock(UserInfoService.class);
+
+        Message msg = new Message();
+        msg.setSeq(1L);
+        msg.setServerMsgId("sm-1");
+        msg.setSenderId("u300");
+        msg.setSenderNickName(null);
+
+        PullMessages pulled = new PullMessages();
+        pulled.setMessagesByConversation(Map.of("g:g_arch", List.of(msg)));
+        pulled.setEndSeqByConversation(Map.of("g:g_arch", 1L));
+        pulled.setCompletedByConversation(Map.of("g:g_arch", true));
+        when(syncService.pullMessagesBySeqRanges(org.mockito.ArgumentMatchers.eq("u100"), org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.eq(40)))
+                .thenReturn(pulled);
+
+        User u300 = new User();
+        u300.setUserId("u300");
+        u300.setNickname("小王");
+        when(userInfoService.getUsersInfo(List.of("u300"))).thenReturn(List.of(u300));
+
+        ConversationFacade facade = new ConversationFacade(
+                mock(ConversationService.class),
+                syncService,
+                mock(ReadStateService.class),
+                mock(MessageHistoryQueryService.class),
+                mock(ConversationControlEventQueryService.class),
+                userInfoService,
+                mock(GroupMembershipQueryService.class),
+                mock(MessageMutationService.class));
+
+        PullMessagesRequest req = new PullMessagesRequest();
+        req.setLimitPerConversation(40);
+        SeqRangeItemRequest range = new SeqRangeItemRequest();
+        range.setConversationId("g:g_arch");
+        range.setBeginSeq(1L);
+        range.setEndSeq(40L);
+        req.setRanges(List.of(range));
+
+        PullMessagesResponse response = facade.pullMessages(session("u100"), req);
+        assertEquals(1, response.getConversations().size());
+        assertEquals("小王", response.getConversations().get(0).getMessages().get(0).getSenderNickName());
+    }
+
     private static ConversationFacade createFacade(
             ConversationService conversationService,
             UserInfoService userInfoService) {
@@ -130,6 +219,7 @@ class ConversationFacadeTest {
                 mock(MessageHistoryQueryService.class),
                 mock(ConversationControlEventQueryService.class),
                 userInfoService,
+                mock(GroupMembershipQueryService.class),
                 mock(MessageMutationService.class));
     }
 

@@ -171,6 +171,13 @@ function ensureEngine(get: () => WebStoreState, set: (partial: Partial<WebStoreS
         forceLogoutNotice: normalizedReason,
       });
     },
+    onProfileUpdated: (nickname) => {
+      const cur = get().session;
+      if (!cur || cur.nickname === nickname) return;
+      const nextSession = { ...cur, nickname };
+      saveSession(nextSession);
+      set({ session: nextSession });
+    },
     onError: (msg) => {
       get().showToast("error", msg);
     },
@@ -622,9 +629,11 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
   updateNickname: async (nickname) => {
     const session = get().session;
     if (!session || !nickname.trim()) return;
+    const clean = nickname.trim();
     const engine = ensureEngine(get, set);
-    await engine.http.syncServerUser(get().endpoints.serverApiSecret, session.userId, nickname.trim());
-    const nextSession = { ...session, nickname: nickname.trim() };
+    await engine.http.syncServerUser(get().endpoints.serverApiSecret, session.userId, clean);
+    engine.updateSelfNickname(clean);
+    const nextSession = { ...session, nickname: clean };
     saveSession(nextSession);
     set({ session: nextSession });
     get().showToast("info", "昵称已更新");

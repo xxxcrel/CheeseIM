@@ -1,19 +1,72 @@
 package com.cheeseocean.im.apiserver.facade;
 
 import com.cheeseocean.im.apiserver.model.request.UpdateUserSettingsRequest;
+import com.cheeseocean.im.apiserver.model.response.UserProfileResponse;
 import com.cheeseocean.im.apiserver.model.response.UserSettingsResponse;
+import com.cheeseocean.im.common.api.business.domain.User;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 用户资料与全局设置 HTTP facade。
+ */
 @Service
 public class UserFacade {
+
+    private static final int MAX_BATCH_PROFILE_IDS = 100;
 
     private final UserInfoService userInfoService;
 
     public UserFacade(UserInfoService userInfoService) {
         this.userInfoService = userInfoService;
+    }
+
+    /** 查询当前登录用户的公开基础资料（未注册时降级返回 userId）。 */
+    public UserProfileResponse getCurrentUserProfile(SessionPrincipal session) {
+        String userId = session.getUserId();
+        User user = userInfoService.getUserInfo(userId);
+        if (user == null) {
+            UserProfileResponse fallback = new UserProfileResponse();
+            fallback.setUserId(userId);
+            fallback.setNickname(userId);
+            fallback.setAvatarUrl("");
+            return fallback;
+        }
+        return toProfileResponse(user);
+    }
+
+    /** 批量查询指定用户列表的公开基础资料，最多单次返回 100 条。 */
+    public List<UserProfileResponse> getUserProfiles(List<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return List.of();
+        }
+        Set<String> cleaned = new LinkedHashSet<>();
+        for (String raw : userIds) {
+            if (raw != null && !raw.isBlank()) {
+                cleaned.add(raw.trim());
+                if (cleaned.size() >= MAX_BATCH_PROFILE_IDS) {
+                    break;
+                }
+            }
+        }
+        if (cleaned.isEmpty()) {
+            return List.of();
+        }
+        List<User> users = userInfoService.getUsersInfo(new ArrayList<>(cleaned));
+        if (users == null || users.isEmpty()) {
+            return List.of();
+        }
+        return users.stream()
+                .filter(user -> user != null && user.getUserId() != null && !user.getUserId().isBlank())
+                .map(this::toProfileResponse)
+                .toList();
     }
 
     public UserSettingsResponse getUserSettings(SessionPrincipal session) {
@@ -31,5 +84,14 @@ public class UserFacade {
         }
         ReceiveOption option = ReceiveOption.fromCode(request.getReceiveOpt());
         userInfoService.updateReceiveOptions(session.getUserId(), option.getCode());
+    }
+
+    private UserProfileResponse toProfileResponse(User user) {
+        UserProfileResponse response = new UserProfileResponse();
+        response.setUserId(user.getUserId());
+        String nickname = user.getNickname();
+        response.setNickname(nickname != null && !nickname.isBlank() ? nickname : user.getUserId());
+        response.setAvatarUrl(user.getAvatarUrl() == null ? "" : user.getAvatarUrl());
+        return response;
     }
 }

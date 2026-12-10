@@ -1246,7 +1246,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       }));
       const activeMessages = prev.activeMessages.map((m) => {
         const better = friendNameMap.get(m.senderId);
-        if (better && (!m.senderName || m.senderName === m.senderId)) {
+        if (better && m.senderName !== better) {
           return { ...m, senderName: better };
         }
         return m;

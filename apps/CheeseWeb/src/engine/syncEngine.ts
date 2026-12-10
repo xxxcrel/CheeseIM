@@ -52,6 +52,7 @@ export interface SyncEngineListener {
   onTypingChanged?: (conversationId: string, typing: TypingState | null) => void;
   onIncomingMessage?: (conversationId: string, message: MessageRecord) => void;
   onForceLogout?: (reason: string) => void;
+  onProfileUpdated?: (nickname: string) => void;
   onError?: (message: string) => void;
   onLatencyChanged?: (latencyMs: number) => void;
   /** 判断目标会话当前是否正处于用户可见且聚焦的聊天界面中，用于决定是否自动发送已读回执 */
@@ -167,6 +168,8 @@ export class CheeseSyncEngine {
   };
   private blacklist: string[] = [];
   private userReceiveOpt = 0;
+  private userNicknames = new Map<string, string>();
+  private pendingProfileIds = new Set<string>();
   private latencyMs: number | null = null;
   private lastSyncAt: number | null = null;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -248,6 +251,11 @@ export class CheeseSyncEngine {
     this.session = session;
     this.conversations.clear();
     this.messagesByConv.clear();
+    this.userNicknames.clear();
+    this.pendingProfileIds.clear();
+    if (session.nickname && session.nickname.trim() && session.nickname.trim() !== session.userId) {
+      this.userNicknames.set(session.userId, session.nickname.trim());
+    }
     this.conversationCursor = { versionId: "", version: 0, idHash: 0 };
     this.controlEventCursor = 0;
 
@@ -295,6 +303,8 @@ export class CheeseSyncEngine {
     this.session = null;
     this.conversations.clear();
     this.messagesByConv.clear();
+    this.userNicknames.clear();
+    this.pendingProfileIds.clear();
     this.conversationCursor = { versionId: "", version: 0, idHash: 0 };
     this.controlEventCursor = 0;
     this.latencyMs = null;
@@ -328,17 +338,27 @@ export class CheeseSyncEngine {
       }
     }
 
-    // 读取已读快照与 maxSeq
+    // 读取已读快照、控制事件、好友/群列表与用户资料
     await Promise.allSettled([
       this.syncReadSnapshotsAndMaxSeqs(),
       this.catchUpControlEvents(),
       this.refreshRoster(),
       this.refreshBlacklist(),
       this.refreshUserSettings(),
+      this.refreshMyProfile(),
     ]);
+    await this.refreshKnownUserProfiles().catch(() => {});
 
     this.lastSyncAt = Date.now();
     this.schedulePersist();
+  }
+
+  updateSelfNickname(nickname: string): void {
+    const clean = nickname.trim();
+    if (!this.session || !clean) return;
+    this.session = { ...this.session, nickname: clean };
+    this.userNicknames.set(this.session.userId, clean);
+    this.reconcileDisplayNames(true);
   }
 
   private async syncAfterConnected(): Promise<void> {
@@ -485,10 +505,29 @@ export class CheeseSyncEngine {
     const chunk = pulled.find((c) => c.conversationId === conversationId);
     const incoming = (chunk?.messages ?? []).filter((m) => !isNotificationMessage(m));
     if (incoming.length > 0) {
-      this.appendMessages(conversationId, incoming);
-      const maxPulled = incoming.reduce((m, item) => Math.max(m, item.seq), 0);
+      const missingSenderIds: string[] = [];
+      const enriched = incoming.map((m) => {
+        const senderId = m.senderId;
+        if (m.senderName && m.senderName !== senderId) {
+          this.userNicknames.set(senderId, m.senderName);
+          return m;
+        }
+        const known = this.userNicknames.get(senderId);
+        if (known) {
+          return { ...m, senderName: known };
+        }
+        if (senderId) {
+          missingSenderIds.push(senderId);
+        }
+        return m;
+      });
+      this.appendMessages(conversationId, enriched);
+      const maxPulled = enriched.reduce((m, item) => Math.max(m, item.seq), 0);
       if (maxPulled > 0) {
         this.ws.sendDeliveryAck(conversationId, maxPulled);
+      }
+      if (missingSenderIds.length > 0) {
+        void this.fetchUserNicknames(missingSenderIds);
       }
     }
     return this.messagesByConv.get(conversationId) ?? [];
@@ -650,14 +689,26 @@ export class CheeseSyncEngine {
 
   ensureConversationRecord(conversationId: string, title?: string): ConversationRecord {
     const existing = this.conversations.get(conversationId);
-    if (existing) return existing;
+    if (existing) {
+      if (title && title.trim() && existing.title !== title.trim()) {
+        existing.title = title.trim();
+        this.emitConversations();
+      }
+      return existing;
+    }
     const derived = deriveTargetFromConversationId(conversationId, this.session?.userId ?? "");
+    const resolvedTitle = this.resolveConversationTitle(
+      conversationId,
+      title,
+      derived.targetId,
+      derived.kind,
+    );
     const created: ConversationRecord = {
       conversationId,
       conversationType: derived.chatType,
       targetId: derived.targetId,
       kind: derived.kind,
-      title: title || derived.targetId || conversationId,
+      title: resolvedTitle,
       subtitle: "",
       lastMessagePreview: "",
       lastMessageTime: Date.now(),
@@ -692,8 +743,91 @@ export class CheeseSyncEngine {
       outgoingRequests: outgoing,
       groups,
     };
+    for (const friend of friends) {
+      const display = friend.displayName?.trim();
+      if (friend.userId && display && display !== friend.userId && !isRawConversationId(display)) {
+        this.userNicknames.set(friend.userId, display);
+      }
+    }
     this.listener.onRosterChanged?.(this.roster);
+    this.reconcileDisplayNames(true);
     return this.roster;
+  }
+
+  async refreshMyProfile(): Promise<void> {
+    if (!this.session) return;
+    try {
+      const profile = await this.http.getMyProfile(this.session.token);
+      const clean = profile.nickname?.trim();
+      if (clean && clean !== this.session.nickname) {
+        this.session = { ...this.session, nickname: clean };
+        this.userNicknames.set(this.session.userId, clean);
+        this.listener.onProfileUpdated?.(clean);
+        this.reconcileDisplayNames(true);
+      }
+    } catch {
+      // 资料接口失败时沿用本地会话昵称
+    }
+  }
+
+  private async refreshKnownUserProfiles(): Promise<void> {
+    if (!this.session) return;
+    const ids = new Set<string>();
+    for (const conv of this.conversations.values()) {
+      if (conv.kind === "direct" && conv.targetId) {
+        ids.add(conv.targetId);
+      }
+    }
+    for (const list of this.messagesByConv.values()) {
+      for (const msg of list) {
+        if (msg.senderId) {
+          ids.add(msg.senderId);
+        }
+      }
+    }
+    if (ids.size > 0) {
+      await this.fetchUserNicknames(Array.from(ids), true);
+    }
+  }
+
+  private async fetchUserNicknames(userIds: string[], forceRefresh = false): Promise<void> {
+    if (!this.session) return;
+    const toFetch = Array.from(
+      new Set(
+        userIds
+          .map((id) => id.trim())
+          .filter(
+            (id) =>
+              Boolean(id) &&
+              !this.pendingProfileIds.has(id) &&
+              (forceRefresh || !this.userNicknames.has(id)),
+          ),
+      ),
+    );
+    if (toFetch.length === 0) return;
+    for (const id of toFetch) {
+      this.pendingProfileIds.add(id);
+    }
+    try {
+      const profiles = await this.http.getUserProfiles(this.session.token, toFetch);
+      let updated = false;
+      for (const p of profiles) {
+        const nick = p.nickname?.trim();
+        if (p.userId && nick && this.userNicknames.get(p.userId) !== nick) {
+          this.userNicknames.set(p.userId, nick);
+          updated = true;
+        }
+      }
+      if (updated) {
+        this.reconcileDisplayNames(true);
+      }
+    } catch {
+      // 忽略资料批量拉取异常，保留现有展示名
+    } finally {
+      for (const id of toFetch) {
+        this.pendingProfileIds.delete(id);
+      }
+    }
   }
 
   async refreshBlacklist(): Promise<string[]> {
@@ -751,14 +885,19 @@ export class CheeseSyncEngine {
     const revoked = raw.status === MessageStatus.REVOKED;
     const attrs = raw.attributes;
 
+    const senderId = raw.senderId ?? "";
+    const resolvedSenderName =
+      (senderId && this.userNicknames.get(senderId)) ||
+      (senderId === this.session.userId ? this.session.nickname || senderId : senderId);
+
     const record: MessageRecord = {
       localId: raw.serverMsgId || raw.clientMsgId || generateId("msg"),
       conversationId: convId,
       seq: raw.seq ?? 0,
       clientMsgId: raw.clientMsgId ?? "",
       serverMsgId: raw.serverMsgId ?? "",
-      senderId: raw.senderId ?? "",
-      senderName: raw.senderId ?? "",
+      senderId,
+      senderName: resolvedSenderName,
       receiverId: raw.receiverId ?? "",
       groupId: raw.groupId ?? "",
       contentType: raw.contentType ?? ContentType.TEXT,
@@ -773,6 +912,13 @@ export class CheeseSyncEngine {
       replyToPreview: attrs?.replyToPreview,
       attributes: attrs,
     };
+
+    if (conv.kind === "group" && (!conv.title || conv.title === conv.targetId || isRawConversationId(conv.title))) {
+      void this.refreshRoster();
+    }
+    if (senderId && !this.userNicknames.has(senderId)) {
+      void this.fetchUserNicknames([senderId]);
+    }
 
     this.appendMessages(convId, [record]);
 
@@ -941,13 +1087,97 @@ export class CheeseSyncEngine {
         this.mergeConversation(cleanItem);
       }
     }
+    this.reconcileDisplayNames(false);
     this.emitConversations();
   }
 
   private mergeConversation(incoming: ConversationRecord): void {
     if (isNotificationConversation(incoming)) return;
     const prev = this.conversations.get(incoming.conversationId);
-    this.conversations.set(incoming.conversationId, mergeConvFields(prev, incoming));
+    const merged = mergeConvFields(prev, incoming);
+    merged.title = this.resolveConversationTitle(
+      merged.conversationId,
+      merged.title,
+      merged.targetId,
+      merged.kind,
+    );
+    this.conversations.set(incoming.conversationId, merged);
+  }
+
+  private resolveConversationTitle(
+    conversationId: string,
+    rawTitle: string | undefined,
+    targetId: string,
+    kind: "direct" | "group" | "notification",
+  ): string {
+    const cleanRaw =
+      rawTitle && rawTitle.trim() !== conversationId && !isRawConversationId(rawTitle)
+        ? rawTitle.trim()
+        : "";
+    if (kind === "group") {
+      const group = this.roster.groups.find((g) => g.groupId === targetId);
+      const groupName = group?.groupName?.trim() || "";
+      if (groupName && groupName !== targetId && !isRawConversationId(groupName)) {
+        return groupName;
+      }
+      return cleanRaw || targetId || conversationId;
+    }
+    if (kind === "direct") {
+      const profileNick = targetId ? this.userNicknames.get(targetId)?.trim() || "" : "";
+      if (profileNick && !isRawConversationId(profileNick) && (profileNick !== targetId || !cleanRaw)) {
+        return profileNick;
+      }
+      const friend = this.roster.friends.find((f) => f.userId === targetId);
+      const friendName = friend?.displayName?.trim() || "";
+      if (friendName && !isRawConversationId(friendName) && (friendName !== targetId || !cleanRaw)) {
+        return friendName;
+      }
+      return cleanRaw || targetId || conversationId;
+    }
+    return cleanRaw || targetId || conversationId;
+  }
+
+  private reconcileDisplayNames(emitUpdates: boolean): void {
+    let convsChanged = false;
+    for (const [convId, conv] of this.conversations.entries()) {
+      const nextTitle = this.resolveConversationTitle(
+        conv.conversationId,
+        conv.title,
+        conv.targetId,
+        conv.kind,
+      );
+      if (nextTitle && nextTitle !== conv.title) {
+        this.conversations.set(convId, { ...conv, title: nextTitle });
+        convsChanged = true;
+      }
+    }
+
+    let msgsChanged = false;
+    for (const [convId, list] of this.messagesByConv.entries()) {
+      let listDirty = false;
+      const nextList = list.map((msg) => {
+        const better = msg.senderId ? this.userNicknames.get(msg.senderId) : undefined;
+        if (better && msg.senderName !== better) {
+          listDirty = true;
+          return { ...msg, senderName: better };
+        }
+        return msg;
+      });
+      if (listDirty) {
+        this.messagesByConv.set(convId, nextList);
+        msgsChanged = true;
+        if (emitUpdates) {
+          this.listener.onMessagesChanged?.(convId, nextList);
+        }
+      }
+    }
+
+    if (emitUpdates && convsChanged) {
+      this.emitConversations();
+    }
+    if (convsChanged || msgsChanged) {
+      this.schedulePersist();
+    }
   }
 
   private appendMessages(conversationId: string, incoming: MessageRecord[]): void {
@@ -1011,6 +1241,17 @@ export class CheeseSyncEngine {
       });
     }, 400);
   }
+}
+
+function isRawConversationId(value?: string | null): boolean {
+  const v = (value || "").trim();
+  return (
+    !v ||
+    v.startsWith("s:") ||
+    v.startsWith("g:") ||
+    v.startsWith("n:") ||
+    v.startsWith("ng:")
+  );
 }
 
 function mergeConvFields(
