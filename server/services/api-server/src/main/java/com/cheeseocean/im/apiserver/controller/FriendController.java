@@ -13,6 +13,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
+/**
+ * 好友关系与好友申请 HTTP 接口控制器。
+ *
+ * @author xxxcrel
+ */
 @RestController
 @RequestMapping("/api/im/friends")
 public class FriendController {

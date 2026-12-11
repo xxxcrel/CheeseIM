@@ -9,10 +9,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 离线推送结果类。
+ * 离线推送批次执行结果。
+ * 记录按用户维度的成功/失败列表、错误文案与细粒度 {@link PushOutcomeType}，供编排层决策租约收敛、重试或转入 DLT。
  *
- * <p>保留原有按用户成功/失败列表与错误文案，同时记录每个用户的细粒度 {@link PushOutcomeType}
- * 以便编排层决定租约收敛、重试或进入终态/DLT。</p>
+ * @author xxxcrel
  */
 @Data
 public class OfflinePushResult implements Serializable {
@@ -30,7 +30,7 @@ public class OfflinePushResult implements Serializable {
     private PushResultType resultType;
 
     /**
-     * 批次聚合结果类型（仅限 postman 本地结果汇总，不跨进程持久化）。
+     * 批次聚合结果类型（仅限 postbox 本地结果汇总，不跨进程持久化）。
      */
     public enum PushResultType {
         SUCCESS,

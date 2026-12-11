@@ -30,6 +30,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>生产 cluster profile 在一个 Mongo 事务内更新当前态、历史 epoch 和群版本。
  * all-in-one 为降低本地环境门槛仍可无事务运行，但不得作为生产部署方式。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 @DubboService

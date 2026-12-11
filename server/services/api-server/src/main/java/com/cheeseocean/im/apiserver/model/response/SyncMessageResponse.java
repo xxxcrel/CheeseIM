@@ -6,6 +6,8 @@ import java.util.Map;
 
 /**
  * 同步场景下的消息响应模型。
+ *
+ * @author xxxcrel
  */
 @Data
 public class SyncMessageResponse {

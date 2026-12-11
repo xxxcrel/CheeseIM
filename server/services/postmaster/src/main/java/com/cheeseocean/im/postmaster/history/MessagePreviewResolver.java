@@ -9,6 +9,8 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * 历史消息预览解析器。
+ *
+ * @author xxxcrel
  */
 @Component
 public class MessagePreviewResolver {

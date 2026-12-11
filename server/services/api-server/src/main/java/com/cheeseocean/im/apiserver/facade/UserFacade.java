@@ -16,6 +16,8 @@ import java.util.Set;
 
 /**
  * 用户资料与全局设置 HTTP facade。
+ *
+ * @author xxxcrel
  */
 @Service
 public class UserFacade {

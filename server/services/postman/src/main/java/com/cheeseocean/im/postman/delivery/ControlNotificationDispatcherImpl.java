@@ -25,6 +25,8 @@ import java.util.stream.Collectors;
  * 控制通知跨节点投递实现。
  *
  * <p>复用网关直连推流通道，仅影响指定用户的当前在线端，不触发离线推送。</p>
+ *
+ * @author xxxcrel
  */
 @DubboService(retries = 0)
 public class ControlNotificationDispatcherImpl implements ControlNotificationDispatcher {

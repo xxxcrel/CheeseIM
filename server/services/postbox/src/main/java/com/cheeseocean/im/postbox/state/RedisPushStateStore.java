@@ -25,7 +25,9 @@ import java.util.function.Supplier;
  *
  * <p>每个 {@code serverMsgId} 使用一个 HASH 维护 {@code state:{userId}} 与 {@code attempt:{userId}}，
  * 保证 claim、租约过期恢复、ownerToken 围栏提交、上限收敛与已确认/已读抑制均在同一 Redis key 内原子完成，
- * 并兼容升级前遗留的 {@code createdAt|0} / {@code createdAt|1} 字段格式。</p>
+ * 同时兼容 v1 格式（{@code createdAt|0} / {@code createdAt|1}）字段读取。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 public class RedisPushStateStore implements PushStateStore {

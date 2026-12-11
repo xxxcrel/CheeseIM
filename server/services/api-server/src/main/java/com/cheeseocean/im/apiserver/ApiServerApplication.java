@@ -11,6 +11,8 @@ import java.util.Map;
  *
  * <p>只扫描 HTTP adapter，自身不装配 Mongo、Kafka、Chronicle 或 RocksDB。
  * 领域操作均经 common-api Dubbo 契约调用对应服务。</p>
+ *
+ * @author xxxcrel
  */
 @SpringBootApplication(scanBasePackages = "com.cheeseocean.im.apiserver")
 @EnableDubbo

@@ -6,6 +6,11 @@ import lombok.Data;
 
 import java.io.Serializable;
 
+/**
+ * 网关长连接认证身份与租约运行态上下文。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class ConnectionContext implements Serializable {
 

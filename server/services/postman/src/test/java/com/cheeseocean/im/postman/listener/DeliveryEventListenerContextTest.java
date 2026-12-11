@@ -14,6 +14,9 @@ import org.springframework.context.annotation.Configuration;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.Mockito.mock;
 
+/**
+ * @author xxxcrel
+ */
 class DeliveryEventListenerContextTest {
 
     @Test

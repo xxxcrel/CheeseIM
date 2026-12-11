@@ -25,6 +25,8 @@ import static org.mockito.Mockito.when;
 /**
  * 验证 {@link ConnectionManager} 断连清理时远端 Redis 操作已移出分片锁，
  * 慢 Redis 不会阻塞同分片锁上其他连接的注册与注销。
+ *
+ * @author xxxcrel
  */
 class ConnectionManagerConcurrencyTest {
 

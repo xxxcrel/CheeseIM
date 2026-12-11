@@ -5,6 +5,8 @@ package com.cheeseocean.im.postoffice.dedup;
  *
  * <p>调用方必须先 claim，传输成功后 commit，失败时 abort。这样发送失败不会留下永久的
  * delivered 标记；同一时刻只有一个调用方能持有 claim。</p>
+ *
+ * @author xxxcrel
  */
 public interface DeliveryDedupStore {
 

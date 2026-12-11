@@ -49,6 +49,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+/**
+ * @author xxxcrel
+ */
 class ConnectionBindServiceTest {
     private final OnlineRouteService routes = mock(OnlineRouteService.class);
     private final LoginLeaseStore leases = mock(LoginLeaseStore.class);

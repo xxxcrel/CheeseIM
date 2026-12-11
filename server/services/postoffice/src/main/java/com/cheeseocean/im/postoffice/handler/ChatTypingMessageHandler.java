@@ -18,6 +18,8 @@ import java.util.Map;
  * 输入中长连接入口。
  *
  * <p>只解析 typed 控制命令并调用共享服务，绝不转换为普通 {@code ChatMessage}。
+ *
+ * @author xxxcrel
  */
 @Component
 public class ChatTypingMessageHandler implements MessageHandler {

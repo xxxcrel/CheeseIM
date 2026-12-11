@@ -8,6 +8,11 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * postoffice 启动摘要信息贡献者。
+ *
+ * @author xxxcrel
+ */
 @Component
 public class PostOfficeStartupSummaryContributor implements StartupSummaryContributor {
 

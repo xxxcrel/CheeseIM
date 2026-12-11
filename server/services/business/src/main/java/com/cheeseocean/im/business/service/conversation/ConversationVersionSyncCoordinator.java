@@ -24,6 +24,8 @@ import java.util.stream.Collectors;
  *
  * <p>基于独立 {@link ConversationVersionAnchor} 校验客户端版本窗口、连续前缀、
  * 晚提交宽限期与 {@code idHash}，不满足连续窗口时安全回退全量同步。</p>
+ *
+ * @author xxxcrel
  */
 final class ConversationVersionSyncCoordinator {
 

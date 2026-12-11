@@ -21,6 +21,8 @@ import java.util.List;
  *
  * <p>超级群（{@link com.cheeseocean.im.common.api.enums.GroupTypeEnum#SUPER_GROUP}）走读扩散，
  * 不调用本规划器，仅持久化后由客户端按 seq 拉取。
+ *
+ * @author xxxcrel
  */
 @Component
 public class GroupFanoutPlanner {

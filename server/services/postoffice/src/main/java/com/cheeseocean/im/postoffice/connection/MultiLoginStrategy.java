@@ -5,7 +5,9 @@ import com.cheeseocean.im.common.api.enums.PlatformType;
 import java.util.List;
 
 /**
- * Multi-device login strategy constants for the gateway.
+ * 网关多端登录冲突处理策略。
+ *
+ * @author xxxcrel
  */
 public enum MultiLoginStrategy {
 
@@ -52,7 +54,7 @@ public enum MultiLoginStrategy {
     }
 
     /**
-     * Resolves a strategy by numeric code.
+     * 按策略编码解析对应枚举值，未命中时回退 {@link #DEFAULT_NOT_KICK}。
      */
     public static MultiLoginStrategy fromCode(int code) {
         for (MultiLoginStrategy strategy : values()) {
@@ -64,7 +66,7 @@ public enum MultiLoginStrategy {
     }
 
     /**
-     * Returns the existing connections that should be disconnected.
+     * 计算新连接上线时需要踢下线的已有连接集合。
      */
     public List<UserConnection> getConnectionsToKick(UserConnection newConnection,
                                                     List<UserConnection> existingConnections) {

@@ -40,6 +40,8 @@ import java.util.stream.Collectors;
 /**
  * {@code DELIVERY} 队列消费者，按微批聚合路由查询并在多路复用直连通道上并发管道化投递至目标
  * {@code postoffice} 节点，离线时批量触发 {@code OFFLINE_PUSH} 交由 {@code postbox} 处理。
+ *
+ * @author xxxcrel
  */
 @Component
 public class DeliveryEventListener {
@@ -290,7 +292,7 @@ public class DeliveryEventListener {
                 return NodeDispatchOutcome.notDelivered();
             });
         }
-        // 降级：gatewayNode 为空的历史数据或显式禁用直连推流时，直调 Dubbo OnlineDispatcher
+        // 降级：缺少 gatewayNode 或未启用网关直推时，回退至 Dubbo OnlineDispatcher
         DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
         return CompletableFuture.completedFuture(hasSuccessfulDispatch(resp)
                 ? NodeDispatchOutcome.deliveredOutcome()

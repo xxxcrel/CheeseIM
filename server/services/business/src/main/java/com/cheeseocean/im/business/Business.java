@@ -6,6 +6,11 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 
 import java.util.Map;
 
+/**
+ * CheeseIM Business 业务领域服务启动类。
+ *
+ * @author xxxcrel
+ */
 @SpringBootApplication(scanBasePackages = {"com.cheeseocean.im.business", "com.cheeseocean.im.common"})
 @EnableDubbo
 public class Business {

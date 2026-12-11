@@ -4,6 +4,11 @@ import com.cheeseocean.im.common.api.enums.ConversationKind;
 import com.cheeseocean.im.common.api.enums.MessagePreviewType;
 import lombok.Data;
 
+/**
+ * 会话视图 HTTP 响应体。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class ConversationResponse {
     private String ownerUserId;

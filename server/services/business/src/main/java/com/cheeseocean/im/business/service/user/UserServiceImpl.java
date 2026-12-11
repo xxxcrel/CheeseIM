@@ -36,6 +36,8 @@ import static com.cheeseocean.im.common.core.constants.RedisKeys.USER_RECEIVE_OP
  *
  * <p>服务层直接返回 {@link User} 领域对象，
  * 并通过类型化远端缓存维护用户资料和全局接收选项。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 @DubboService
@@ -273,9 +275,6 @@ public class UserServiceImpl implements UserInfoService {
         log.info("更新用户全局接收选项成功，userId={}，receiveOpt={}", userId, validated.getCode());
     }
 
-    /**
-     * 批量失效用户资料缓存。
-     */
     private void evictUsersInfoCache(List<String> userIds) {
         if (userIds == null || userIds.isEmpty()) {
             return;
@@ -283,9 +282,6 @@ public class UserServiceImpl implements UserInfoService {
         cacheInvalidator.evictAll(userInfoCache, new LinkedHashSet<>(userIds));
     }
 
-    /**
-     * 失效单用户资料和接收选项缓存。
-     */
     private void evictUserCaches(String userId, boolean receiveOptChanged) {
         PostCommitCacheInvalidator.Batch batch = cacheInvalidator.batch()
                 .evict(userInfoCache, userId);

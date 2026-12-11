@@ -12,6 +12,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 单元测试覆盖 {@link NodeIdentityProvider} 的节点 ID 生成逻辑。
+ *
+ * @author xxxcrel
  */
 class NodeIdentityProviderTest {
 

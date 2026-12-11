@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <p>Netty listener 只投递一个轻量任务，Redis commit/abort 始终在专用有界线程池执行，
  * 禁止阻塞 EventLoop。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class DeliveryWriteFinalizer {

@@ -26,8 +26,8 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * 聊天消息处理器
- * 处理客户端发送的聊天消息，调用postbox服务进行消息处理
+ * 聊天消息处理器。
+ * 负责校验客户端上行聊天消息，经 {@link LocalMessageSendService} 异步入队 INGRESS（未装配时回退 {@link MessageSender} RPC）。
  *
  * @author xxxcrel
  */
@@ -74,7 +74,6 @@ public class ChatMessageHandler implements AsyncMessageHandler {
         String operationID = envelope.getRequestId();
         boolean acquiredInflight = false;
         try {
-            // 检查用户是否已认证
             if (!connection.isAuthenticated()) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 403, "用户未认证，无法发送消息");
                 return CompletableFuture.completedFuture(HandleResult.failure("用户未认证", errorResp));
@@ -88,7 +87,6 @@ public class ChatMessageHandler implements AsyncMessageHandler {
 
             connectionSessionGuard.ensureSessionActive(connection);
 
-            // 检查消息数据
             if (envelope.getBody() == null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "消息数据不能为空");
                 return CompletableFuture.completedFuture(HandleResult.failure("消息数据不能为空", errorResp));
@@ -98,14 +96,12 @@ public class ChatMessageHandler implements AsyncMessageHandler {
                 return CompletableFuture.completedFuture(HandleResult.failure("消息帧超过允许大小", errorResp));
             }
 
-            // 解析消息数据
             Message msgData = parseMessageFromBody(envelope.getBody(), connection);
             if (msgData == null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "消息数据格式错误");
                 return CompletableFuture.completedFuture(HandleResult.failure("消息数据格式错误", errorResp));
             }
 
-            // 验证消息参数
             String validationError = validateMessage(msgData, connection);
             if (validationError != null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, validationError);
@@ -168,10 +164,8 @@ public class ChatMessageHandler implements AsyncMessageHandler {
             Message msgData,
             String operationID,
             SendMessageResp deliveryResult) {
-        // 更新连接统计
         connection.incrementSendMsg();
 
-        // 检查发送结果
         if (deliveryResult == null || !deliveryResult.isAccepted()) {
             logger.warn("Message send failed: userID={}, clientMsgID={}",
                     connection.getUserID(), msgData.getClientMsgId());
@@ -187,7 +181,6 @@ public class ChatMessageHandler implements AsyncMessageHandler {
         logger.debug("Message accepted successfully: userID={}, clientMsgID={}, serverMsgID={}",
                 context.getUserId(), msgData.getClientMsgId(), deliveryResult.getServerMsgId());
 
-        // 创建发送消息响应
         ServerEnvelope sendMsgRespMsg = ServerEnvelope.chatSendAck(operationID, Map.of(
                 "serverMsgID", deliveryResult.getServerMsgId(),
                 "clientMsgID", msgData.getClientMsgId(),
@@ -203,9 +196,6 @@ public class ChatMessageHandler implements AsyncMessageHandler {
         return CommandType.CHAT_SEND;
     }
 
-    /**
-     * 解析聊天请求数据
-     */
     private Message parseMessageFromBody(byte[] data, UserConnection connection) {
         try {
             Message message = ProtoEnvelopeMapper.parseMessage(data);
@@ -238,21 +228,15 @@ public class ChatMessageHandler implements AsyncMessageHandler {
         message.setSeq(null);
     }
 
-    /**
-     * 验证消息参数
-     */
     private String validateMessage(Message message, UserConnection connection) {
-        // 检查客户端消息ID
         if (message.getClientMsgId() == null || message.getClientMsgId().trim().isEmpty()) {
             return "客户端消息ID不能为空";
         }
 
-        // 检查消息内容
         if (message.getContent() == null || message.getContent().length == 0) {
             return "消息内容不能为空";
         }
 
-        // 检查消息类型
         if (message.getContentType() == null) {
             return "消息类型无效";
         }
@@ -263,14 +247,12 @@ public class ChatMessageHandler implements AsyncMessageHandler {
             return "客户端不能发送该消息类型";
         }
 
-        // 检查会话类型
         if (message.getChatType() == null) {
             return "会话类型无效";
         }
 
-        // 根据会话类型验证接收者信息
         switch (message.getChatType()) {
-            case PRIVATE: // 单聊
+            case PRIVATE:
                 if (message.getReceiverId() == null || message.getReceiverId().trim().isEmpty()) {
                     return "单聊消息接收者ID不能为空";
                 }
@@ -279,7 +261,7 @@ public class ChatMessageHandler implements AsyncMessageHandler {
                 }
                 break;
 
-            case GROUP: // 群聊
+            case GROUP:
                 if (message.getGroupId() == null || message.getGroupId().trim().isEmpty()) {
                     return "群聊消息群组ID不能为空";
                 }
@@ -294,7 +276,7 @@ public class ChatMessageHandler implements AsyncMessageHandler {
             return "消息内容超过允许大小: " + maxContentBytes + " bytes";
         }
 
-        return null; // 验证通过
+        return null;
     }
 
     private boolean isClientSendableContent(ContentType contentType) {

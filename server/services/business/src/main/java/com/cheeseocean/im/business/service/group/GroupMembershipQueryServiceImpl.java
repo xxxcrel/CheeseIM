@@ -20,6 +20,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+/**
+ * 群成员列表与分页查询 RPC 服务实现。
+ *
+ * @author xxxcrel
+ */
 @Service
 @DubboService
 public class GroupMembershipQueryServiceImpl implements GroupMembershipQueryService {

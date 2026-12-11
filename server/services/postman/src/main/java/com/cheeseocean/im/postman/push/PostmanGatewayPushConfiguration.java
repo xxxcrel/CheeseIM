@@ -15,6 +15,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
  * postman 网关直连推流客户端装配。
+ *
+ * @author xxxcrel
  */
 @Configuration
 @EnableConfigurationProperties(GatewayPushClientProperties.class)

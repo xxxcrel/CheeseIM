@@ -21,6 +21,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>客户端心跳只覆盖同一 connection 的最新时间；到达持久化间隔后批量写 Redis。
  * 写失败保留待刷项，下次调度重试。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 @EnableScheduling

@@ -22,6 +22,8 @@ import java.time.Clock;
  *
  * <p>位于 {@code ApiAuthenticationInterceptor} 之后，直接复用请求上下文内已解析的 {@code SessionPrincipal}，
  * 避免 CGNAT 出口同 IP 下多用户互相触发边缘限流。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class ApiUserRateLimitInterceptor implements HandlerInterceptor {

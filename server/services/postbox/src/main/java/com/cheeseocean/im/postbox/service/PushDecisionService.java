@@ -10,6 +10,8 @@ import org.springframework.stereotype.Service;
  * 离线推送执行资格决策器。
  *
  * <p>将 {@link PushStateStore.PushClaim} 映射为是否执行厂商推送以及被拒时的结果分类（抑制 / 重试 / 模糊 / 终态）。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 public class PushDecisionService {

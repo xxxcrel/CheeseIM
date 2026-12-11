@@ -9,6 +9,8 @@ import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
  *
  * <p>按 Redis 用户热态 → Mongo 用户同步位点 → Redis 会话热态 → Mongo 会话序列表的顺序
  * 回退解析用户可见 maxSeq，统一同步、已读与送达三条链路的边界语义。</p>
+ *
+ * @author xxxcrel
  */
 final class ConversationSeqResolver {
 

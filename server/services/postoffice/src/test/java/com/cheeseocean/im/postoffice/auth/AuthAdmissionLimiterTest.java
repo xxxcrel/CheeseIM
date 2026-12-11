@@ -25,6 +25,8 @@ import static org.mockito.Mockito.verify;
 
 /**
  * 验证网关 AUTH 重连风暴令牌桶限流语义：超限返回 429 并关闭连接，且不触发本地验签与 Redis 撤销查询。
+ *
+ * @author xxxcrel
  */
 class AuthAdmissionLimiterTest {
 

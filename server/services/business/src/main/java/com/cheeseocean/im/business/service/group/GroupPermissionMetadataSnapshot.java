@@ -5,6 +5,8 @@ import lombok.Data;
 
 /**
  * 群发送权限所需的轻量元数据缓存。
+ *
+ * @author xxxcrel
  */
 @Data
 public class GroupPermissionMetadataSnapshot {

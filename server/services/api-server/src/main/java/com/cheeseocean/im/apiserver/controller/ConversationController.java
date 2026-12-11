@@ -37,6 +37,8 @@ import java.util.List;
 
 /**
  * 会话 HTTP 入口。
+ *
+ * @author xxxcrel
  */
 @RestController
 @RequestMapping("/api/im/conversations")

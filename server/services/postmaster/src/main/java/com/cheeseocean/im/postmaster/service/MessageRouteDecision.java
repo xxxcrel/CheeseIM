@@ -2,7 +2,9 @@ package com.cheeseocean.im.postmaster.service;
 
 /**
  * ingress 实际执行的路由决策；协议保留选项不在此声明为已实现能力。
- * 离线推送由 postman 直接读取消息选项，不复制到本地决策。
+ * 离线推送开关由 postman 在发送 {@code OFFLINE_PUSH} 时按消息选项判定，离线推送由 postbox 执行。
+ *
+ * @author xxxcrel
  */
 public record MessageRouteDecision(
         boolean persistHistory,

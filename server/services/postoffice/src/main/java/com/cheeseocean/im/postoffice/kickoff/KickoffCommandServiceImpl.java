@@ -15,6 +15,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
+/**
+ * 连接踢下线指令执行服务实现。
+ *
+ * @author xxxcrel
+ */
 @DubboService
 public class KickoffCommandServiceImpl implements KickoffCommandService {
 

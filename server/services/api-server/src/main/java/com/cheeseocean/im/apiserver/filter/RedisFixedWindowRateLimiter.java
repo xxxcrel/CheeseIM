@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>封装固定窗口 INCR+PEXPIRE、Redis 故障短熔断 fail-open 恢复探测、429 响应输出及
  * SHA-256 指纹计算，供 IP 边缘过滤器和用户维度拦截器共用。</p>
+ *
+ * @author xxxcrel
  */
 public class RedisFixedWindowRateLimiter {
 
@@ -42,13 +44,7 @@ public class RedisFixedWindowRateLimiter {
     private final AtomicBoolean recoveryProbeInProgress = new AtomicBoolean();
 
     /**
-     * 创建独立熔断状态的固定窗口限流器。
-     *
-     * @param redisTemplate       Redis 客户端；为 null 时不执行限流并直接放行
-     * @param clock               时钟源
-     * @param windowSeconds       窗口长度（秒），自动夹紧在 [1, 86400]
-     * @param failOpenRetryMillis Redis 故障熔断重试窗口（毫秒），自动夹紧在 [100, 60000]
-     * @param metricPrefix        指标前缀（如 "" 或 "user_"）
+     * 创建独立熔断状态的固定窗口限流器；{@code redisTemplate} 为空时直接放行，窗口与熔断参数自动夹紧。
      */
     public RedisFixedWindowRateLimiter(
             StringRedisTemplate redisTemplate,
@@ -63,16 +59,10 @@ public class RedisFixedWindowRateLimiter {
         this.metricPrefix = metricPrefix == null ? "" : metricPrefix;
     }
 
-    /**
-     * 返回当前时间戳（毫秒）。
-     */
     public long nowMillis() {
         return clock.millis();
     }
 
-    /**
-     * 计算给定时间对应的固定窗口桶号。
-     */
     public long windowBucket(long nowMillis) {
         return nowMillis / windowMillis;
     }

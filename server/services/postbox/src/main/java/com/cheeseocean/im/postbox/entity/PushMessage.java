@@ -7,7 +7,7 @@ import java.io.Serializable;
 import java.util.Map;
 
 /**
- * 推送消息类。
+ * 发往第三方推送通道的标准化离线推送载荷。
  *
  * @author xxxcrel
  */
@@ -16,67 +16,35 @@ public class PushMessage implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    /** 消息ID */
     private String messageID;
-
-    /** 用户ID */
     private String userID;
-
-    /** 设备Token */
     private String deviceToken;
-
-    /** 平台ID（1:iOS, 2:Android, 3:Web, 4:Windows, 5:Mac, 6:Linux） */
+    /** 终端平台编码，对应 {@link PlatformType}（1:iOS 2:Android 3:Windows 4:OSX 5:Web 6:MiniWeb 7:Linux 8:CLI）。 */
     private Integer platformID;
-
-    /** 推送标题 */
     private String title;
-
-    /** 推送内容 */
     private String content;
-
-    /** 发送者ID */
     private String senderID;
-
-    /** 发送者昵称 */
     private String senderNickname;
-
-    /** 规范会话 ID（s:/g:/n:/ng:） */
+    /** 规范会话 ID（s:/g:/n:/ng:）。 */
     private String conversationID;
-
-    /** 群组 ID，仅群聊（g:）与群通知（ng:）场景携带 */
+    /** 群组 ID，仅群聊（g:）与群通知（ng:）场景携带。 */
     private String groupID;
-
-    /** 会话内消息序列号，供客户端点击推送后按 seq 补拉 */
+    /** 会话内消息序列号，供客户端点击推送后按 seq 补拉。 */
     private Long seq;
-
-    /** 会话类型（1:单聊, 2:群聊, 3:通知） */
+    /** 会话类型编码，对应 {@code ChatType}（1:单聊, 2:群聊, 3:通知）。 */
     private Integer conversationType;
-
-    /** 消息类型（101:文本, 102:图片, 103:语音, 104:视频, 105:文件, 106:位置等） */
+    /** 消息内容类型编码，对应 {@code ContentType}。 */
     private Integer messageType;
-
-    /** 推送类型，历史代码里与 messageType 混用。 */
+    /** 推送类型编码；为空时默认回退 {@link #messageType}。 */
     private Integer pushType;
-
-    /** 推送优先级（1:低, 2:正常, 3:高） */
+    /** 推送优先级（1:低, 2:正常, 3:高）。 */
     private Integer priority;
-
-    /** 推送声音 */
     private String sound;
-
-    /** 角标数量 */
     private Integer badge;
-
-    /** 推送类别 */
     private String category;
-
-    /** 推送过期时间（毫秒时间戳） */
+    /** 推送过期时间（毫秒时间戳）。 */
     private Long expireTime;
-
-    /** 扩展数据 */
     private Map<String, Object> extras;
-
-    /** 创建时间 */
     private Long createTime;
 
     public PushMessage() {

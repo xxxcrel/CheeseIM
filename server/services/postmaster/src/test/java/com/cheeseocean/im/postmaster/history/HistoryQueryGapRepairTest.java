@@ -28,7 +28,11 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** 验证有界 gap repair 分页与精确未读计数委派语义。 */
+/**
+ * 验证有界 gap repair 分页与精确未读计数委派语义。
+ *
+ * @author xxxcrel
+ */
 class HistoryQueryGapRepairTest {
 
     @Test

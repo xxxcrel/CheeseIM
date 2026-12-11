@@ -3,7 +3,11 @@ package com.cheeseocean.im.postoffice.connection;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import org.springframework.stereotype.Service;
 
-/** 将认证结果交由连接管理器原子绑定，不在生命周期锁外修改连接身份。 */
+/**
+ * 将认证结果交由连接管理器原子绑定，不在生命周期锁外修改连接身份。
+ *
+ * @author xxxcrel
+ */
 @Service
 public class ConnectionBindService {
 

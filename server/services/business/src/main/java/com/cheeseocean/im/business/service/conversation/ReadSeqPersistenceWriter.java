@@ -20,6 +20,8 @@ import java.util.Map;
  *
  * <p>Redis 在热路径同步更新；MongoDB 经 {@link ShardedAsyncBatchWriter} 按 userId 分桶异步聚合批写
  * {@link UserConversationSyncPointRepository}，并在已追平时清零 {@link UserConversationRepository} 未读快照。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class ReadSeqPersistenceWriter {

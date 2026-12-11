@@ -12,6 +12,8 @@ import java.util.List;
 
 /**
  * 历史消息队列监听器，按微批聚合跨会话历史事件并合并单次 Mongo BulkOperations 落库。
+ *
+ * @author xxxcrel
  */
 @Component
 public class HistoryEventListener {

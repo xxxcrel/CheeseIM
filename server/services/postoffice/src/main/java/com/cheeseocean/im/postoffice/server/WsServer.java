@@ -29,8 +29,7 @@ import java.security.cert.CertificateException;
 import java.util.concurrent.TimeUnit;
 
 /**
- * WebSocket服务器
- * 基于Netty实现的高性能WebSocket服务器
+ * 基于 Netty 的 WebSocket 长连接服务端，承载二进制 Protobuf 帧。
  *
  * @author xxxcrel
  */
@@ -69,13 +68,9 @@ public class WsServer implements CommandLineRunner, Server {
         }
     }
 
-    /**
-     * 启动WebSocket服务器
-     */
     public void start() throws Exception {
         logger.info("Starting WebSocket Server with config: {}", websocketConfig);
 
-        // 初始化SSL上下文（如果启用SSL）
         WsChannelInitializer channelInitializer = new WsChannelInitializer();
         channelInitializer.initSslContext();
 
@@ -84,10 +79,8 @@ public class WsServer implements CommandLineRunner, Server {
             bootstrap.group(transportSupport.bossGroup(), transportSupport.workerGroup())
                     .channel(transportSupport.serverChannelClass())
                     .childHandler(channelInitializer)
-                    // 服务器选项
                     .option(ChannelOption.SO_BACKLOG, websocketConfig.getBacklog())
                     .option(ChannelOption.SO_REUSEADDR, true)
-                    // 子Channel选项
                     .childOption(ChannelOption.TCP_NODELAY, websocketConfig.isTcpNoDelay())
                     .childOption(ChannelOption.SO_KEEPALIVE, websocketConfig.isKeepAlive())
                     .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(
@@ -102,7 +95,6 @@ public class WsServer implements CommandLineRunner, Server {
             }
 
             startTime = System.currentTimeMillis();
-            // 绑定端口并启动服务器
             channelFuture = bootstrap.bind(websocketConfig.getPort()).sync();
 
             logger.info("WebSocket Server started successfully on port {} (transport={})",
@@ -124,15 +116,11 @@ public class WsServer implements CommandLineRunner, Server {
         }
     }
 
-    /**
-     * 停止WebSocket服务器
-     */
     @PreDestroy
     public void shutdown() {
         logger.info("Shutting down WebSocket Server...");
 
         try {
-            // 关闭服务器Channel
             if (channelFuture != null) {
                 channelFuture.channel().close().sync();
             }
@@ -144,9 +132,6 @@ public class WsServer implements CommandLineRunner, Server {
         logger.info("WebSocket Server shutdown completed");
     }
 
-    /**
-     * 检查服务器是否正在运行
-     */
     public boolean isRunning() {
         return channelFuture != null && channelFuture.channel().isActive();
     }
@@ -155,23 +140,19 @@ public class WsServer implements CommandLineRunner, Server {
 
         private SslContext sslContext;
 
-        /**
-         * 初始化SSL上下文
-         */
         public void initSslContext() throws CertificateException, SSLException {
             ServerProperties.WebSocketConfig websocketConfig = serverProperties.getWebsocket();
             ServerProperties.SslConfig       sslConfig       = websocketConfig.getSsl();
 
             if (sslConfig.isEnabled()) {
                 if (!sslConfig.getCertPath().isEmpty() && !sslConfig.getKeyPath().isEmpty()) {
-                    // 使用指定的证书和私钥
                     File certFile = new File(sslConfig.getCertPath());
                     File keyFile  = new File(sslConfig.getKeyPath());
                     sslContext = SslContextBuilder.forServer(certFile, keyFile).build();
                     logger.info("SSL enabled with custom certificate: cert={}, key={}",
                             sslConfig.getCertPath(), sslConfig.getKeyPath());
                 } else {
-                    // 使用自签名证书（仅用于开发环境；生产须配置 certPath/keyPath）
+                    // 未配置证书路径时生成自签名证书，仅限开发测试环境使用。
                     @SuppressWarnings("deprecation")
                     SelfSignedCertificate ssc = new SelfSignedCertificate();
                     sslContext = SslContextBuilder.forServer(ssc.certificate(), ssc.privateKey()).build();
@@ -185,15 +166,11 @@ public class WsServer implements CommandLineRunner, Server {
             ServerProperties.WebSocketConfig websocketConfig = serverProperties.getWebsocket();
             ChannelPipeline                  pipeline        = ch.pipeline();
 
-            // SSL处理器（如果启用SSL）
             if (sslContext != null) {
                 pipeline.addLast("ssl", sslContext.newHandler(ch.alloc()));
             }
 
-            // HTTP编解码器
             pipeline.addLast("http-codec", new HttpServerCodec());
-
-            // HTTP对象聚合器，将多个HTTP消息聚合成一个完整的HTTP消息
             pipeline.addLast("http-aggregator", new HttpObjectAggregator(websocketConfig.getMaxFrameLength()));
 
             // 仅在显式开启时启用 permessage-deflate，避免默认每连接分配 64-256KB zlib 压缩窗口。
@@ -202,21 +179,19 @@ public class WsServer implements CommandLineRunner, Server {
                         new WebSocketServerCompressionHandler(websocketConfig.getMaxFrameLength()));
             }
 
-            // WebSocket协议处理器
             pipeline.addLast("websocket-protocol",
                     new WebSocketServerProtocolHandler(websocketConfig.getPath(),
                             null,
                             true,
                             websocketConfig.getMaxFrameLength()));
 
-            // 空闲状态处理器，用于检测连接空闲状态
             pipeline.addLast("idle-state",
                     new IdleStateHandler(websocketConfig.getIdleTimeout(),
                             websocketConfig.getIdleTimeout(),
                             websocketConfig.getIdleTimeout(),
                             TimeUnit.SECONDS));
 
-            // 自定义WebSocket处理器（@Sharable 单例复用）
+            // 无状态 @Sharable 处理器在全连接间单例复用
             pipeline.addLast("outbound-backpressure", sharedBackpressureHandler);
             pipeline.addLast("websocket-handler", wsServerHandler);
 

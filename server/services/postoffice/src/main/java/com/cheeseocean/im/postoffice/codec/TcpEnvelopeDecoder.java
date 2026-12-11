@@ -10,10 +10,9 @@ import org.slf4j.Logger;
 import java.util.List;
 
 /**
- * TCP消息解码器
- * 负责将字节流解码为客户端统一消息包
- * <p>
- * 协议格式：
+ * TCP 二进制帧解码器，将字节流按固定 32 字节帧头 + 负载长度解码为 {@link ClientEnvelope}。
+ *
+ * <pre>
  * +--------+--------+--------+--------+--------+--------+--------+--------+
  * | Magic  | Version| CommandType| Length |  OperationID (16 bytes)       |
  * +--------+--------+--------+--------+--------+--------+--------+--------+
@@ -21,6 +20,7 @@ import java.util.List;
  * +--------+--------+--------+--------+--------+--------+--------+--------+
  * |                    Data (Length bytes)                               |
  * +--------+--------+--------+--------+--------+--------+--------+--------+
+ * </pre>
  *
  * @author xxxcrel
  */
@@ -36,28 +36,24 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
     @Override
     protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
         try {
-            // 检查是否有足够的字节读取头部
             if (in.readableBytes() < TcpEnvelopeCodecSupport.HEADER_LENGTH) {
-                return; // 等待更多数据
+                return;
             }
 
-            // 标记读取位置，以便在解析失败时回滚
             in.markReaderIndex();
 
-            // 读取Magic
             short magic = in.readShort();
             if (magic != TcpEnvelopeCodecSupport.MAGIC) {
                 logger.warn("Invalid magic number: 0x{}, expected: 0x{}",
                         Integer.toHexString(magic & 0xFFFF),
                         Integer.toHexString(TcpEnvelopeCodecSupport.MAGIC & 0xFFFF));
 
-                // 重置读取位置并跳过一个字节，继续寻找有效的Magic
+                // 回滚后前进 1 字节继续重同步帧头 Magic。
                 in.resetReaderIndex();
                 in.readByte();
                 return;
             }
 
-            // 读取Version
             byte version = in.readByte();
             if (version != TcpEnvelopeCodecSupport.VERSION) {
                 logger.warn("Unsupported protocol version: {}, expected: {}",
@@ -67,13 +63,9 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
                 return;
             }
 
-            // 读取消息类型
             byte msgType = in.readByte();
-
-            // 读取数据长度
             int dataLength = in.readInt();
 
-            // 验证数据长度
             if (dataLength < 0 || dataLength > maxDataLength) {
                 logger.warn("Invalid data length: {}, max allowed: {}",
                         dataLength, maxDataLength);
@@ -82,28 +74,24 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
                 return;
             }
 
-            // 检查是否有足够的字节读取完整消息
             int totalLength = TcpEnvelopeCodecSupport.HEADER_LENGTH + dataLength;
-            if (in.readableBytes() < totalLength - 8) { // 已经读取了8字节头部
+            // 已读取前 8 字节（Magic/Version/CommandType/Length），校验剩余帧头与负载是否完整到达。
+            if (in.readableBytes() < totalLength - 8) {
                 in.resetReaderIndex();
-                return; // 等待更多数据
+                return;
             }
 
-            // 读取OperationID (16 bytes)
             byte[] operationIDBytes = new byte[16];
             in.readBytes(operationIDBytes);
             String operationID = new String(operationIDBytes, "UTF-8").trim();
 
-            // 读取时间戳
             long timestamp = in.readLong();
 
-            // 读取数据
             byte[] dataBytes = new byte[dataLength];
             if (dataLength > 0) {
                 in.readBytes(dataBytes);
             }
 
-            // 添加到输出列表
             ClientEnvelope envelope = TcpEnvelopeCodecSupport.decode(msgType, operationID, dataBytes);
             out.add(envelope);
 
@@ -113,13 +101,11 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
         } catch (Exception e) {
             logger.error("Failed to decode TCP message from {}", ctx.channel().remoteAddress(), e);
 
-            // 重置读取位置并跳过一个字节
             in.resetReaderIndex();
             if (in.readableBytes() > 0) {
                 in.readByte();
             }
 
-            // 关闭连接以防止进一步的错误
             ctx.close();
         }
     }

@@ -10,109 +10,47 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 用户连接实体
- * 封装用户的WebSocket连接信息和状态
+ * 网关用户长连接实体，封装 TCP/WebSocket 连接元数据、认证上下文与运行态计数。
  *
  * @author xxxcrel
  */
 @Data
 public class UserConnection implements Serializable {
 
-    // 连接状态常量
     public static final int STATUS_CONNECTING = 0;
     public static final int STATUS_CONNECTED = 1;
     public static final int STATUS_AUTHENTICATED = 2;
     public static final int STATUS_DISCONNECTED = 3;
     private static final long serialVersionUID = 1L;
-    /**
-     * 心跳计数器
-     */
     private final AtomicLong heartbeatCount = new AtomicLong(0);
-    /**
-     * 发送消息计数器
-     */
     private final AtomicLong sendMsgCount = new AtomicLong(0);
-    /**
-     * 接收消息计数器
-     */
     private final AtomicLong recvMsgCount = new AtomicLong(0);
-    /**
-     * 当前在途异步 CHAT_SEND 计数，用于单连接背压限流
-     */
+    /** 当前在途异步 CHAT_SEND 计数，用于单连接背压限流。 */
     private final AtomicInteger inflightSends = new AtomicInteger(0);
-    /**
-     * 连接ID，全局唯一
-     */
+    /** 连接全局唯一标识。 */
     private String connectionID;
-    /**
-     * 用户ID
-     */
     private String userID;
-    /**
-     * 平台ID (1:iOS 2:Android 3:Windows 4:OSX 5:WEB 6:MiniWeb 7:Linux)
-     */
+    /** 终端平台枚举（1:iOS 2:Android 3:Windows 4:OSX 5:Web 6:MiniWeb 7:Linux 8:CLI）。 */
     private PlatformType platformType;
-    /**
-     * 会话ID
-     */
     private String sessionId;
-    /**
-     * 设备ID
-     */
     private String deviceId;
-    /**
-     * 租户ID
-     */
     private String tenantId;
-    /**
-     * 平台标识
-     */
     private String platform;
-    /**
-     * token版本
-     */
     private Long tokenVersion;
     /** Redis 全局登录 lease 的 fencing generation；未启用 lease 时为 null。 */
     private Long loginLeaseGeneration;
-    /**
-     * 协议类型 (WebSocket/TCP)
-     */
+    /** 传输协议类型（TCP / WebSocket）。 */
     private String protocol;
-    /**
-     * Netty Channel
-     */
     private transient Channel channel;
-    /**
-     * JWT Token
-     */
+    /** 认证凭证标记（IM Token 认证态）。 */
     private String token;
-    /**
-     * 连接建立时间
-     */
     private Long connectTime;
-    /**
-     * 最后活跃时间
-     */
     private volatile Long lastActiveTime;
-    /**
-     * 是否已认证
-     */
     private volatile boolean authenticated;
-    /**
-     * 客户端IP地址
-     */
     private String clientIP;
-    /**
-     * 用户代理信息
-     */
     private String userAgent;
-    /**
-     * 连接状态 (0:连接中 1:已连接 2:已认证 3:已断开)
-     */
+    /** 连接状态（0:连接中 1:已连接 2:已认证 3:已断开）。 */
     private volatile int status;
-    /**
-     * 连接身份上下文
-     */
     private ConnectionContext context;
 
     public UserConnection() {
@@ -131,9 +69,6 @@ public class UserConnection implements Serializable {
         this.status = STATUS_CONNECTED;
     }
 
-    /**
-     * 更新最后活跃时间
-     */
     public void updateLastActiveTime() {
         this.lastActiveTime = System.currentTimeMillis();
         if (context != null) {
@@ -141,9 +76,6 @@ public class UserConnection implements Serializable {
         }
     }
 
-    /**
-     * 设置为已认证状态
-     */
     public void setAuthenticated(String token) {
         this.authenticated = true;
         this.token = token;
@@ -163,39 +95,24 @@ public class UserConnection implements Serializable {
         }
     }
 
-    /**
-     * 检查连接是否活跃
-     */
     public boolean isActive() {
         return channel != null && channel.isActive();
     }
 
-    /**
-     * 检查连接是否超时
-     */
     public boolean isTimeout(long timeoutMs) {
         return System.currentTimeMillis() - lastActiveTime > timeoutMs;
     }
 
-    /**
-     * 增加心跳计数
-     */
     public void incrementHeartbeat() {
         heartbeatCount.incrementAndGet();
         updateLastActiveTime();
     }
 
-    /**
-     * 增加发送消息计数
-     */
     public void incrementSendMsg() {
         sendMsgCount.incrementAndGet();
         updateLastActiveTime();
     }
 
-    /**
-     * 增加接收消息计数
-     */
     public void incrementRecvMsg() {
         recvMsgCount.incrementAndGet();
         updateLastActiveTime();
@@ -220,23 +137,14 @@ public class UserConnection implements Serializable {
         }
     }
 
-    /**
-     * 释放一个单连接在途发送名额。
-     */
     public void releaseInflightSend() {
         inflightSends.updateAndGet(current -> Math.max(0, current - 1));
     }
 
-    /**
-     * 获取当前在途发送计数。
-     */
     public int getInflightSendCount() {
         return inflightSends.get();
     }
 
-    /**
-     * 获取平台名称
-     */
     public String getPlatformName() {
         return platformType == null ? PlatformType.UNKNOWN.getDisplayName() : platformType.getDisplayName();
     }

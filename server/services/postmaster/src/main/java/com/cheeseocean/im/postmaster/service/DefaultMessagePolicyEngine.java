@@ -4,7 +4,11 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import org.springframework.stereotype.Component;
 
-/** 根据消息选项决定 ingress 的持久化、投递及通知分流。 */
+/**
+ * 根据消息选项决定 ingress 的持久化、投递及通知分流。
+ *
+ * @author xxxcrel
+ */
 @Component
 public class DefaultMessagePolicyEngine implements MessagePolicyEngine {
 

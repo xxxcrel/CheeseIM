@@ -44,6 +44,8 @@ import static org.mockito.Mockito.when;
  * R10 端到端代码验收测试：覆盖 s:/g:/n:/ng: 四类离线事件经 Factory → Protobuf → MessagePushServiceImpl
  * → OfflinePushServiceImpl → 全部 5 家 PushProvider 负载构造，验证规范会话 ID、seq 与群 ID 原样保留，
  * 且绝不拼装旧 {@code single_} 或 {@code group_null}，也不泄漏内部队列属性。
+ *
+ * @author xxxcrel
  */
 class CanonicalPushPayloadTest {
 

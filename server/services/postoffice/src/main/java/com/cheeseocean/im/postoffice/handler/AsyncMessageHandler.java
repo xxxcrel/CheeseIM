@@ -10,6 +10,8 @@ import java.util.concurrent.CompletableFuture;
  *
  * <p>仅需要非阻塞外部 I/O（如 Kafka 异步发送等待 broker ACK）的命令处理器实现此接口，
  * 避免普通同步命令每次分配 {@link CompletableFuture}，并使网关仅对显式异步处理器挂接回调。</p>
+ *
+ * @author xxxcrel
  */
 public interface AsyncMessageHandler extends MessageHandler {
 

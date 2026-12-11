@@ -4,6 +4,8 @@ import lombok.Data;
 
 /**
  * 会话读写水位快照响应。
+ *
+ * @author xxxcrel
  */
 @Data
 public class ConversationReadSnapshotResponse {

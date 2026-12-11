@@ -15,6 +15,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
  * postoffice 跨节点直连客户端装配，供踢线命令路由至目标网关节点。
+ *
+ * @author xxxcrel
  */
 @Configuration
 @EnableConfigurationProperties(GatewayPushClientProperties.class)

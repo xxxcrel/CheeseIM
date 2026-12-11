@@ -23,8 +23,7 @@ import jakarta.annotation.PostConstruct;
 import java.util.Map;
 
 /**
- * 极光推送服务实现
- * 基于JPush SDK实现多平台推送
+ * 基于极光 JPush SDK 的多平台离线推送通道实现。
  *
  * @author xxxcrel
  */
@@ -64,7 +63,6 @@ public class JPushProvider implements PushProvider {
                 return;
             }
 
-            // 创建极光推送客户端
             ClientConfig clientConfig = ClientConfig.getInstance();
             clientConfig.setTimeToLive(timeToLive);
             clientConfig.setApnsProduction(production);
@@ -87,16 +85,13 @@ public class JPushProvider implements PushProvider {
         }
 
         try {
-            // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
                 return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
 
-            // 构建推送负载
             PushPayload payload = buildPushPayload(pushMessage);
 
-            // 发送推送
             long startTime = System.currentTimeMillis();
             cn.jpush.api.push.PushResult result = jpushClient.sendPush(payload);
             long responseTime = System.currentTimeMillis() - startTime;
@@ -150,22 +145,16 @@ public class JPushProvider implements PushProvider {
         }
     }
 
-    /**
-     * 构建推送负载
-     */
     PushPayload buildPushPayload(PushMessage pushMessage) {
         PushPayload.Builder builder = PushPayload.newBuilder();
         Map<String, String> payloadExtras = PushPayloadFields.toStringMap(pushMessage);
 
-        // 设置平台
         PlatformType platformType = pushMessage.getPlatformType();
         Platform platform = determinePlatform(platformType);
         builder.setPlatform(platform);
 
-        // 设置目标设备
         builder.setAudience(Audience.registrationId(pushMessage.getDeviceToken()));
 
-        // 构建通知
         Notification.Builder notificationBuilder = Notification.newBuilder();
 
         if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
@@ -174,9 +163,7 @@ public class JPushProvider implements PushProvider {
             notificationBuilder.setAlert(pushMessage.getContent());
         }
 
-        // 根据平台设置特定通知
         if (platformType == PlatformType.IOS) {
-            // iOS通知
             IosNotification.Builder iosBuilder = IosNotification.newBuilder();
 
             if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
@@ -200,7 +187,6 @@ public class JPushProvider implements PushProvider {
             notificationBuilder.addPlatformNotification(iosBuilder.build());
 
         } else if (platformType == PlatformType.ANDROID) {
-            // Android通知
             AndroidNotification.Builder androidBuilder = AndroidNotification.newBuilder();
 
             if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
@@ -211,17 +197,16 @@ public class JPushProvider implements PushProvider {
                 androidBuilder.setAlert(pushMessage.getContent());
             }
 
-            // 设置优先级
             if (pushMessage.getPriority() != null) {
                 switch (pushMessage.getPriority()) {
                     case 0:
-                        androidBuilder.setPriority(0); // 低优先级
+                        androidBuilder.setPriority(0);
                         break;
                     case 2:
-                        androidBuilder.setPriority(2); // 高优先级
+                        androidBuilder.setPriority(2);
                         break;
                     default:
-                        androidBuilder.setPriority(1); // 正常优先级
+                        androidBuilder.setPriority(1);
                         break;
                 }
             }
@@ -235,7 +220,6 @@ public class JPushProvider implements PushProvider {
 
         builder.setNotification(notificationBuilder.build());
 
-        // 设置消息（透传消息）
         if (!payloadExtras.isEmpty()) {
             Message.Builder messageBuilder = Message.newBuilder();
             messageBuilder.setMsgContent(pushMessage.getContent() != null ? pushMessage.getContent() : "");
@@ -247,7 +231,6 @@ public class JPushProvider implements PushProvider {
             builder.setMessage(messageBuilder.build());
         }
 
-        // 设置选项
         Options.Builder optionsBuilder = Options.newBuilder();
         optionsBuilder.setApnsProduction(production);
         optionsBuilder.setTimeToLive(timeToLive);
@@ -257,9 +240,6 @@ public class JPushProvider implements PushProvider {
         return builder.build();
     }
 
-    /**
-     * 确定推送平台
-     */
     private Platform determinePlatform(PlatformType platformType) {
         if (platformType == null || platformType == PlatformType.UNKNOWN) {
             return Platform.all();
@@ -286,9 +266,6 @@ public class JPushProvider implements PushProvider {
         return enabled && jpushClient != null;
     }
 
-    /**
-     * 掩码Token用于日志输出
-     */
     private String maskToken(String token) {
         if (token == null || token.length() < 10) {
             return "***";

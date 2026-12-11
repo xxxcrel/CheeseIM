@@ -15,6 +15,8 @@ import java.util.Map;
 
 /**
  * 撤回长连接入口。撤回权限、时间窗和幂等性由消息 mutation 服务集中处理。
+ *
+ * @author xxxcrel
  */
 @Component
 public class ChatRevokeMessageHandler implements MessageHandler {

@@ -19,6 +19,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * 在线消息投递 RPC 降级入口实现（直连推流不可用时回退）。
+ *
+ * @author xxxcrel
+ */
 @DubboService(interfaceClass = OnlineDispatcher.class)
 public class OnlineDispatcherImpl implements OnlineDispatcher {
 

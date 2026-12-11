@@ -9,6 +9,8 @@ import java.util.List;
 
 /**
  * 离线推送服务接口。
+ *
+ * @author xxxcrel
  */
 public interface OfflinePushService {
 

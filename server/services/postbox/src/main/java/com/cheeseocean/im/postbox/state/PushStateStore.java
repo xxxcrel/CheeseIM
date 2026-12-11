@@ -11,6 +11,8 @@ import java.util.Optional;
  *
  * <p>同一服务端消息的推送尝试、租约和投递状态在同一个共享键内原子演进，
  * 保证重试可恢复、成功不重复、模糊结果不无条件删除去重且旧 ownerToken 无法覆盖新租约。</p>
+ *
+ * @author xxxcrel
  */
 public interface PushStateStore {
 
@@ -82,7 +84,7 @@ public interface PushStateStore {
     Optional<PushAttempt> findAttempt(String serverMsgId, String userId);
 
     /**
-     * 查询同一消息的任一推送尝试，用于兼容未携带 userId 的旧调用。
+     * 查询同一消息的任一推送尝试（不限定用户维度）。
      */
     Optional<PushAttempt> findAnyAttempt(String serverMsgId);
 
@@ -102,7 +104,7 @@ public interface PushStateStore {
     int getDailyPushCount(String userId);
 
     /**
-     * 本地 claim 判定状态（仅限 postman 进程内分支决策，不单独持久化）。
+     * 本地 claim 判定状态（仅限 postbox 进程内分支决策，不单独持久化）。
      */
     enum ClaimStatus {
         CLAIMED("已取得执行租约"),

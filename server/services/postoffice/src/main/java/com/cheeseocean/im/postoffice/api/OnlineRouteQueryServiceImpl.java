@@ -8,6 +8,11 @@ import org.apache.dubbo.config.annotation.DubboService;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * 在线路由查询 RPC 服务实现。
+ *
+ * @author xxxcrel
+ */
 @DubboService
 public class OnlineRouteQueryServiceImpl implements OnlineRouteQueryService {
 

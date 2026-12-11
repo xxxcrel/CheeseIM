@@ -15,6 +15,8 @@ import java.util.Map;
 
 /**
  * 已读位点长连接入口。网关只负责认证与协议解析，单调推进等领域规则由共享服务保证。
+ *
+ * @author xxxcrel
  */
 @Component
 public class ChatReadMessageHandler implements MessageHandler {

@@ -14,6 +14,8 @@ import java.util.List;
 /**
  * {@code OFFLINE_PUSH} 队列生产者：将 {@link OfflinePushEvent} 序列化为 protobuf 字节后经
  * {@link QueueAdapter} 投递至独立离线推送服务 {@code postbox}。
+ *
+ * @author xxxcrel
  */
 @Component
 public class OfflinePushEventProducer implements QueueProducer<OfflinePushEvent> {

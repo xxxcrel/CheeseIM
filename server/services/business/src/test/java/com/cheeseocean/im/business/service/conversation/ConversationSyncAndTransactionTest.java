@@ -63,6 +63,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * R15（同步版本与窗口）、R16（统一事务开关）、R17（提交后缓存补偿）业务层验收测试。
+ *
+ * @author xxxcrel
  */
 class ConversationSyncAndTransactionTest {
 

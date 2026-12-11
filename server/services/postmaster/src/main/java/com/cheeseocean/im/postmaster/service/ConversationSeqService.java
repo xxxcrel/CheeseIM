@@ -4,6 +4,11 @@ import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqAllocator;
 import org.springframework.stereotype.Service;
 
+/**
+ * 会话序列号查询与分配门面服务。
+ *
+ * @author xxxcrel
+ */
 @Service
 public class ConversationSeqService {
 

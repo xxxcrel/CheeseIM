@@ -33,6 +33,8 @@ import java.util.Map;
  * {@code (reader, conversationId, readSeq)} 固定的幂等键，使首次推进后部分失败的相同 ACK 重试
  * 在水位不变时仍可安全补齐缺失事件而不产生重复版本或重复 outbox。在线投递失败保留
  * {@code PENDING}，由控制事件补偿调度器与客户端游标拉取恢复。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 @DubboService

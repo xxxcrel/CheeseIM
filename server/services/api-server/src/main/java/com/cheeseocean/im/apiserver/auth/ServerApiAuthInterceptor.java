@@ -15,6 +15,8 @@ import java.security.MessageDigest;
 
 /**
  * {@code /api/server/**} 业务后端 S2S 鉴权拦截器。
+ *
+ * @author xxxcrel
  */
 @Component
 public class ServerApiAuthInterceptor implements HandlerInterceptor {

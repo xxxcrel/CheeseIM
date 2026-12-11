@@ -14,6 +14,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * TCP 网关入站处理器，负责建连注册与已解码 {@link ClientEnvelope} 的收发。
+ *
+ * @author xxxcrel
  */
 @Component
 @ChannelHandler.Sharable

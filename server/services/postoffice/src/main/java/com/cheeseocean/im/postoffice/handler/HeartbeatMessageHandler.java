@@ -39,10 +39,8 @@ public class HeartbeatMessageHandler implements MessageHandler {
 
     /**
      * Netty EventLoop 非阻塞心跳快速路径。
-     *
-     * <p>为什么在 EventLoop 内直返 pong：当连接已认证且 session 本地租约未到期时，心跳只更新内存计数器
-     * 与两个无阻塞内存缓冲（routeHeartbeatBuffer / loginLeaseHeartbeatBuffer），无锁无 I/O；
-     * 省去百万连接下每秒数万次线程切换与队列争用。未认证或租约到期时返回 {@code null}，退回业务池复核。</p>
+     * 连接已认证且本地会话租约未到期时，仅更新内存计数与无阻塞路由/租约心跳缓冲并直接返回 pong；
+     * 未认证或租约到期时返回 {@code null}，退回业务池复核。
      */
     public ServerEnvelope tryHandleFastPath(UserConnection connection, ClientEnvelope envelope) {
         if (connection == null || envelope == null || !connectionSessionGuard.isLeaseValid(connection)) {
@@ -65,14 +63,12 @@ public class HeartbeatMessageHandler implements MessageHandler {
 
             connectionSessionGuard.ensureSessionActive(connection);
 
-            // 更新连接的最后活跃时间
             connection.incrementHeartbeat();
             routeHeartbeatBuffer.record(connection);
             loginLeaseHeartbeatBuffer.record(connection);
 
             String operationID = envelope.getRequestId();
 
-            // 创建心跳响应
             ServerEnvelope heartbeatResp = ServerEnvelope.heartbeat(operationID, "pong");
 
             logger.debug("Heartbeat processed: userID={}, connectionID={}, count={}",

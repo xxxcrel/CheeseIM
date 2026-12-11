@@ -18,6 +18,11 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 
+/**
+ * 用户资料与设置 HTTP 接口控制器。
+ *
+ * @author xxxcrel
+ */
 @RestController
 @RequestMapping("/api/im/user")
 public class UserController {

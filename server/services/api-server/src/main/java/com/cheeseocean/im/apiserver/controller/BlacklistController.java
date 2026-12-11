@@ -14,6 +14,11 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
+/**
+ * 黑名单管理 HTTP 接口控制器。
+ *
+ * @author xxxcrel
+ */
 @RestController
 @RequestMapping("/api/im/blacklist")
 public class BlacklistController {

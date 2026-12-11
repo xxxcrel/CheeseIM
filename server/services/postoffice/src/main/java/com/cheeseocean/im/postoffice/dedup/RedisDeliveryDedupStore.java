@@ -13,7 +13,11 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
-/** Redis 原子 claim/commit/abort 投递去重状态机。 */
+/**
+ * Redis 原子 claim/commit/abort 投递去重状态机。
+ *
+ * @author xxxcrel
+ */
 @Service
 public class RedisDeliveryDedupStore implements DeliveryDedupStore {
 

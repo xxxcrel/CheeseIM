@@ -10,6 +10,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * 离线推送模块定时维护任务。
+ *
+ * @author xxxcrel
  */
 @Component
 @EnableScheduling

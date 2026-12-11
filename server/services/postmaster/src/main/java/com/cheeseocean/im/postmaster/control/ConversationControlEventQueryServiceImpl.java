@@ -8,7 +8,11 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 
-/** 会话控制事件的 postmaster 查询适配器。 */
+/**
+ * 会话控制事件的 postmaster 查询适配器。
+ *
+ * @author xxxcrel
+ */
 @Service
 @DubboService
 public class ConversationControlEventQueryServiceImpl implements ConversationControlEventQueryService {

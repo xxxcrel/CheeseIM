@@ -2,7 +2,11 @@ package com.cheeseocean.im.apiserver.model.response;
 
 import lombok.Data;
 
-/** 消息 mutation 的 HTTP 表示，避免向 Controller 泄露领域对象。 */
+/**
+ * 消息 mutation 的 HTTP 表示，避免向 Controller 泄露领域对象。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class MessageMutationResponse {
 

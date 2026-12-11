@@ -20,6 +20,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 按连接哈希投递到固定单线程分片；送达回执、已读回执与输入态等幂等/单调状态命令走独立并发池
  * {@code statusExecutor}，避免同步状态 RPC 在热分片上造成 {@code CHAT_SEND} 队头阻塞。队列满时拒绝新任务，
  * 由调用方立即回复 503，避免在内存中无界堆积。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class BusinessMessageExecutor {

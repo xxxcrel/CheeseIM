@@ -26,12 +26,11 @@ import java.util.Objects;
 import java.util.function.LongSupplier;
 
 /**
- * postman 侧直读 Redis 在线路由表。
+ * postman 侧只读 Redis 在线路由读取器。
+ * 直接读取并解析 {@code online:user:v2:{userId}}（不修改路由状态），支持单用户与批量 Pipeline 查询；
+ * 无 Redis 装配时由调用方回退到 Dubbo {@code OnlineRouteQueryService}。
  *
- * <p>为什么跳过 Dubbo 查路由：在线路由真相位于 Redis HASH {@code online:user:v2:{userId}}，
- * 原本 postman 每条投递都要跨进程 Dubbo 调用随机一台 postoffice 再由 postoffice 查 Redis，
- * 放大 2 倍网络跳数且在峰值下把 postoffice Dubbo 线程池打满。
- * 本组件直连 Redis 只读解析（不修改路由状态），在无 Redis 时调用方自动回退到 Dubbo {@code OnlineRouteQueryService}。</p>
+ * @author xxxcrel
  */
 @Component
 @ConditionalOnBean(StringRedisTemplate.class)

@@ -25,6 +25,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+/**
+ * @author xxxcrel
+ */
 class ConversationPermissionServiceImplTest {
 
     @ParameterizedTest

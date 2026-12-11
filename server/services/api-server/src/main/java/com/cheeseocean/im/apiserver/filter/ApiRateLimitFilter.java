@@ -25,6 +25,8 @@ import java.time.Clock;
  *
  * <p>Redis 故障时按入口可用性策略 fail-open，但记录 unavailable 指标；边缘网关仍应提供
  * 独立的连接数、带宽和 DDoS 防护，本过滤器只承担应用层第二道限流。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 20)

@@ -22,6 +22,8 @@ import java.util.List;
  * <p>{@link #publish(String, Message)} 保持单聊/通知的"原消息直发"语义；
  * {@link #publishForTargets(List, List)} 用于群写扩散，
  * 通过 protobuf builder 重写 {@code receiverId}，避免 Java 侧深拷贝 {@link Message}。
+ *
+ * @author xxxcrel
  */
 @Component
 public class MessageProducer implements QueueProducer<Message> {
@@ -85,9 +87,7 @@ public class MessageProducer implements QueueProducer<Message> {
 
     /**
      * 批量完成普通群写扩散。
-     *
-     * <p>每条消息只转换一次基础 protobuf；随后对一个成员切片重写 receiverId，并通过队列批量接口提交。
-     * 这样避免原实现为每个成员重复执行完整 Message → ProtoMessage 转换。
+     * 每条消息仅转换一次基础 Protobuf 模板，再按成员切片重写 {@code receiverId} 并批量提交队列。
      */
     public void publishForTargets(List<Message> templates, List<KeyedMessage<String>> targets) {
         if (templates == null || templates.isEmpty() || targets == null || targets.isEmpty()) {

@@ -25,13 +25,12 @@ import jakarta.annotation.PreDestroy;
 import java.util.concurrent.TimeUnit;
 
 /**
- * TCP服务器
- * 基于Netty实现的高性能TCP服务器，使用自定义二进制协议
+ * 基于 Netty 的 TCP 长连接服务端，承载自定义二进制协议帧。
  *
  * @author xxxcrel
  */
 @Component
-@Order(2) // 在WebSocketServer之后启动
+@Order(2) // 在 WsServer 之后启动
 public class TcpServer implements CommandLineRunner, Server {
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
@@ -42,9 +41,6 @@ public class TcpServer implements CommandLineRunner, Server {
     private final NettyTransportSupport transportSupport;
     private final TcpEnvelopeEncoder sharedTcpEncoder = new TcpEnvelopeEncoder();
     private final OutboundBackpressureHandler sharedBackpressureHandler = new OutboundBackpressureHandler();
-    /**
-     * TCP服务相关配置
-     */
     private ServerProperties.TcpConfig tcpConfig;
     private ChannelFuture channelFuture;
     private long startTime;
@@ -70,16 +66,12 @@ public class TcpServer implements CommandLineRunner, Server {
         }
     }
 
-    /**
-     * 启动TCP服务器
-     */
     public void start() throws Exception {
         logger.info("Starting TCP Server on port: {}", tcpConfig.getPort());
 
         TcpChannelInitializer channelInitializer = new TcpChannelInitializer();
         channelInitializer.initSslContext();
 
-        // 复用原生传输与共享 EventLoopGroup，避免 TCP/WS 重复创建线程组
         try {
             ServerBootstrap bootstrap = new ServerBootstrap();
             bootstrap.group(transportSupport.bossGroup(), transportSupport.workerGroup())
@@ -101,7 +93,6 @@ public class TcpServer implements CommandLineRunner, Server {
             }
 
             startTime = System.currentTimeMillis();
-            // 绑定端口并启动服务器
             channelFuture = bootstrap.bind(tcpConfig.getPort()).sync();
 
             logger.info("TCP Server started successfully on port: {} (transport={})",
@@ -118,9 +109,6 @@ public class TcpServer implements CommandLineRunner, Server {
         }
     }
 
-    /**
-     * 关闭TCP服务器
-     */
     @PreDestroy
     public void shutdown() {
         logger.info("Shutting down TCP Server...");
@@ -138,10 +126,7 @@ public class TcpServer implements CommandLineRunner, Server {
     }
 
     /**
-     * TCP通道初始化器
-     * 负责配置TCP连接的处理管道
-     *
-     * @author xxxcrel
+     * TCP 连接通道初始化器，负责装配 SSL、空闲检测、编解码与业务处理管线。
      */
     public class TcpChannelInitializer extends ChannelInitializer<SocketChannel> {
 
@@ -149,9 +134,6 @@ public class TcpServer implements CommandLineRunner, Server {
 
         private SslContext sslContext;
 
-        /**
-         * 初始化SSL上下文
-         */
         public void initSslContext() throws Exception {
             ServerProperties.TcpConfig tcpConfig = serverProperties.getTcp();
             ServerProperties.SslConfig sslConfig = tcpConfig.getSsl();
@@ -163,13 +145,12 @@ public class TcpServer implements CommandLineRunner, Server {
 
             try {
                 if (sslConfig.getCertPath().isEmpty() || sslConfig.getKeyPath().isEmpty()) {
-                    // 使用自签名证书（仅用于测试；生产须配置 certPath/keyPath）
+                    // 未配置证书路径时生成自签名证书，仅限开发测试环境使用。
                     logger.warn("Using self-signed certificate for TCP SSL (NOT for production!)");
                     @SuppressWarnings("deprecation")
                     SelfSignedCertificate ssc = new SelfSignedCertificate();
                     sslContext = SslContextBuilder.forServer(ssc.certificate(), ssc.privateKey()).build();
                 } else {
-                    // 使用指定的证书文件
                     logger.info("Using certificate files for TCP SSL: cert={}, key={}",
                             sslConfig.getCertPath(),
                             sslConfig.getKeyPath());
@@ -191,26 +172,20 @@ public class TcpServer implements CommandLineRunner, Server {
             ServerProperties.TcpConfig tcpConfig = serverProperties.getTcp();
             ChannelPipeline            pipeline  = ch.pipeline();
 
-            // SSL处理器（如果启用）
             if (tcpConfig.getSsl().isEnabled() && sslContext != null) {
                 pipeline.addLast("ssl", sslContext.newHandler(ch.alloc()));
                 logger.debug("Added SSL handler to TCP pipeline for {}", ch.remoteAddress());
             }
 
-            // 空闲状态处理器，用于检测连接空闲状态
             pipeline.addLast("idle-state",
                     new IdleStateHandler(tcpConfig.getIdleTimeout(),
                             tcpConfig.getIdleTimeout(),
                             tcpConfig.getIdleTimeout(),
                             TimeUnit.SECONDS));
 
-            // TCP消息解码器
             pipeline.addLast("tcp-decoder", new TcpEnvelopeDecoder(tcpConfig.getMaxFrameLength()));
-
-            // TCP消息编码器（@Sharable 单例复用）
+            // 无状态 @Sharable 处理器在全连接间单例复用
             pipeline.addLast("tcp-encoder", sharedTcpEncoder);
-
-            // TCP服务器处理器（@Sharable 单例复用）
             pipeline.addLast("outbound-backpressure", sharedBackpressureHandler);
             pipeline.addLast("tcp-handler", tcpServerHandler);
 

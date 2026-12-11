@@ -13,6 +13,8 @@ import org.springframework.web.servlet.HandlerInterceptor;
  *
  * <p>认证结果写入 request attribute，参数解析器和幂等拦截器复用同一结果，
  * 避免一个请求重复查询 session。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class ApiAuthenticationInterceptor implements HandlerInterceptor {

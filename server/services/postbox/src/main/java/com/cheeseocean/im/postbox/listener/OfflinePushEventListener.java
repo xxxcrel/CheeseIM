@@ -23,6 +23,8 @@ import java.util.List;
  *
  * <p>执行在线复检与厂商离线推送；仅对成功或业务抑制结果正常返回，
  * 可重试失败、模糊结果与最终失败均显式抛出交由队列重试或转入 DLT。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class OfflinePushEventListener {

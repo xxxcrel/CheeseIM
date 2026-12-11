@@ -31,6 +31,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>独立部署时 {@code MessageHistoryRepository} 为空，保持 {@code postoffice} 零 MongoDB 依赖；
  * all-in-one 模式下自动复用进程内仓储。异步发送的 broker ACK 后置回调使用独立有界线程池，
  * 避免在 Kafka producer I/O 线程上执行 Redis {@code markAccepted}/{@code release}。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class LocalMessageSendService {

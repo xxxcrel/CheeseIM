@@ -18,8 +18,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 小米推送服务实现
- * 基于小米Push SDK实现小米设备推送
+ * 基于小米 Push HTTP API 的 Android 离线推送通道实现。
  *
  * @author xxxcrel
  */
@@ -80,26 +79,21 @@ public class XiaomiPushProvider implements PushProvider {
         }
 
         try {
-            // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
                 return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
 
-            // 构建推送消息
             Map<String, Object> message = buildPushMessage(pushMessage);
 
-            // 发送推送
             long startTime = System.currentTimeMillis();
             String response = sendPushRequest(message);
             long responseTime = System.currentTimeMillis() - startTime;
 
-            // 解析响应
             Map<String, Object> responseMap = objectMapper.readValue(response, MAP_TYPE);
             String result = responseMap.get("result").toString();
 
             if ("ok".equals(result)) {
-                // 推送成功
                 String messageId = responseMap.get("id") != null ?
                         responseMap.get("id").toString() : null;
 
@@ -115,7 +109,6 @@ public class XiaomiPushProvider implements PushProvider {
 
                 return pushResult;
             } else {
-                // 推送失败
                 String description = responseMap.get("description") != null ?
                         responseMap.get("description").toString() : "未知错误";
                 String code = responseMap.get("code") != null ? responseMap.get("code").toString() : "";
@@ -144,16 +137,11 @@ public class XiaomiPushProvider implements PushProvider {
         return "20301".equals(code) || "20302".equals(code) || "66001".equals(code);
     }
 
-    /**
-     * 构建推送消息
-     */
     Map<String, Object> buildPushMessage(PushMessage pushMessage) {
         Map<String, Object> message = new HashMap<>();
 
-        // 设置目标设备
         message.put("registration_id", pushMessage.getDeviceToken());
 
-        // 设置消息内容
         if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
             message.put("title", pushMessage.getTitle());
         }
@@ -162,38 +150,32 @@ public class XiaomiPushProvider implements PushProvider {
             message.put("description", pushMessage.getContent());
         }
 
-        // 设置通知类型
-        message.put("notify_type", 1); // 通知栏消息
-
-        // 设置包名
+        message.put("notify_type", 1);
         message.put("restricted_package_name", packageName);
 
-        // 设置优先级
         if (pushMessage.getPriority() != null) {
             switch (pushMessage.getPriority()) {
                 case 0:
-                    message.put("notify_id", 0); // 低优先级
+                    message.put("notify_id", 0);
                     break;
                 case 2:
-                    message.put("notify_id", 2); // 高优先级
+                    message.put("notify_id", 2);
                     break;
                 default:
-                    message.put("notify_id", 1); // 正常优先级
+                    message.put("notify_id", 1);
                     break;
             }
         }
 
-        // 设置过期时间
         if (pushMessage.getExpireTime() != null) {
             long ttl = (pushMessage.getExpireTime() - System.currentTimeMillis()) / 1000;
             if (ttl > 0) {
                 message.put("time_to_live", ttl);
             }
         } else {
-            message.put("time_to_live", 86400); // 默认24小时
+            message.put("time_to_live", 86400);
         }
 
-        // 设置自定义数据
         Map<String, String> extra = PushPayloadFields.toStringMap(pushMessage);
         if (!extra.isEmpty()) {
             message.put("extra", extra);
@@ -202,11 +184,7 @@ public class XiaomiPushProvider implements PushProvider {
         return message;
     }
 
-    /**
-     * 发送推送请求
-     */
     private String sendPushRequest(Map<String, Object> message) throws Exception {
-        // 构建表单数据
         StringBuilder formData = new StringBuilder();
         for (Map.Entry<String, Object> entry : message.entrySet()) {
             if (formData.length() > 0) {
@@ -245,9 +223,6 @@ public class XiaomiPushProvider implements PushProvider {
         return enabled && appSecret != null && packageName != null;
     }
 
-    /**
-     * 掩码Token用于日志输出
-     */
     private String maskToken(String token) {
         if (token == null || token.length() < 10) {
             return "***";

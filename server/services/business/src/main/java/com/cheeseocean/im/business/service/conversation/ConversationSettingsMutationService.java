@@ -28,6 +28,8 @@ import java.util.stream.Collectors;
  *
  * <p>负责单聊/群聊视图创建、授权预检后的配置变更及删除，统一经 {@link PersistenceTransactionExecutor}
  * 执行多集合写入，并在提交后通过 {@link ConversationViewCache#evictAfterCommit} 失效缓存。</p>
+ *
+ * @author xxxcrel
  */
 final class ConversationSettingsMutationService {
 

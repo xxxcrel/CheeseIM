@@ -8,7 +8,11 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadPoolExecutor;
 
-/** 离线推送专用有界执行器，禁止占用 JVM common ForkJoinPool。 */
+/**
+ * 离线推送专用有界执行器，禁止占用 JVM common ForkJoinPool。
+ *
+ * @author xxxcrel
+ */
 @Configuration
 @EnableConfigurationProperties(OfflinePushExecutorProperties.class)
 public class OfflinePushExecutorConfiguration {

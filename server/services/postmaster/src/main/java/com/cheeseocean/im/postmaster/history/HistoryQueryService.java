@@ -37,6 +37,8 @@ import java.util.function.IntFunction;
 
 /**
  * 历史消息查询服务，归口于 {@code postmaster} 与历史块写入同源。
+ *
+ * @author xxxcrel
  */
 @Service
 @DubboService

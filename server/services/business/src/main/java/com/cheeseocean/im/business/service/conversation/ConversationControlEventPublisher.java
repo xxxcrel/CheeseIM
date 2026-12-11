@@ -18,6 +18,8 @@ import java.util.Map;
  *
  * <p>集中维护分区追加、已 {@code DELIVERED} 跳过、在线派发及全目标成功后 CAS 标记
  * {@code DELIVERED}，避免 {@link ReadStateServiceImpl} 与 {@link DeliveryStateServiceImpl} 各自重复编排。</p>
+ *
+ * @author xxxcrel
  */
 final class ConversationControlEventPublisher {
 

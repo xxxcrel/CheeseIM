@@ -42,6 +42,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+/**
+ * @author xxxcrel
+ */
 class ConversationAuthorizationTest {
     private final UserConversationRepository views = mock(UserConversationRepository.class);
     private final ConversationVersionLogRepository logs = mock(ConversationVersionLogRepository.class);

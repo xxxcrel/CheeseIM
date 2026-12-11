@@ -21,6 +21,8 @@ import java.util.Set;
 
 /**
  * 好友关系 HTTP facade，负责好友列表与申请流转，并在好友未设备注时回填对端用户昵称。
+ *
+ * @author xxxcrel
  */
 @Service
 public class FriendFacade {

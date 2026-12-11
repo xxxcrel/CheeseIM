@@ -9,6 +9,8 @@ import org.springframework.stereotype.Component;
  *
  * <p>同端口隔离策略：强制校验 {@code X-IM-Server-Secret}（支持新旧双密钥平滑轮换），
  * 未配置密钥时默认 fail-closed 拒绝全部管理请求；可选配置 {@code allowedIps} 叠加内网 IP/CIDR 白名单。</p>
+ *
+ * @author xxxcrel
  */
 @Data
 @Component

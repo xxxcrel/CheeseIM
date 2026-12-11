@@ -46,6 +46,8 @@ import java.util.UUID;
  *
  * <p>仅受 {@link com.cheeseocean.im.apiserver.auth.ServerApiAuthInterceptor} 保护，
  * 供任意语言业务后端执行代签 IM Token、用户资料同步、封禁/踢线、建群/成员管理与系统通知代发。</p>
+ *
+ * @author xxxcrel
  */
 @RestController
 @RequestMapping("/api/server")

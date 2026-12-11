@@ -24,6 +24,8 @@ import java.util.Map;
  * 用户侧会话自助操作入口（登出、踢自己设备、踢自己全端）。
  *
  * <p>IM Token 签发统一由业务后端本地直签或经 {@code /api/server/tokens} 代签完成。</p>
+ *
+ * @author xxxcrel
  */
 @RestController
 @RequestMapping("/api/auth")

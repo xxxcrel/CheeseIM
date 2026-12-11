@@ -8,6 +8,8 @@ import java.time.Instant;
  * 离线推送单用户尝试快照。
  *
  * <p>承载尝试状态、租约到期时间、重试计数与 ownerToken，用于跨副本并发隔离与租约恢复。</p>
+ *
+ * @author xxxcrel
  */
 public class PushAttempt {
 

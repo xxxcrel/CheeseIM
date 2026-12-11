@@ -13,7 +13,11 @@ import org.springframework.stereotype.Component;
 
 import java.util.Map;
 
-/** 客户端设备批量送达 ACK 入口。 */
+/**
+ * 客户端设备批量送达 ACK 入口。
+ *
+ * @author xxxcrel
+ */
 @Component
 public class ChatDeliveryMessageHandler implements MessageHandler {
     private final ConnectionSessionGuard sessionGuard;

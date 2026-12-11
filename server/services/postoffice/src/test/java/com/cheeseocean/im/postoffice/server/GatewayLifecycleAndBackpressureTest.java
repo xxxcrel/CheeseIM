@@ -59,6 +59,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * R25 生命周期隔离、远端清理防误删与出站响应背压回归测试。
+ *
+ * @author xxxcrel
  */
 class GatewayLifecycleAndBackpressureTest {
 

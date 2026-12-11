@@ -10,6 +10,11 @@ import com.cheeseocean.im.common.api.enums.CommandType;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
+/**
+ * TCP 二进制协议帧头常量与信封编解码辅助工具。
+ *
+ * @author xxxcrel
+ */
 final class TcpEnvelopeCodecSupport {
 
     static final short MAGIC = (short) 0xCEEE;

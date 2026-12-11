@@ -13,6 +13,8 @@ import org.springframework.web.method.support.ModelAndViewContainer;
 
 /**
  * 将 HTTP Bearer access token 解析为当前请求对应的会话主体。
+ *
+ * @author xxxcrel
  */
 @Component
 public class CurrentPrincipalArgumentResolver implements HandlerMethodArgumentResolver {

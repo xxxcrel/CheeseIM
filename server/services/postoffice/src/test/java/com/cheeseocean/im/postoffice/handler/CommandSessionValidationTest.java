@@ -62,7 +62,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-/** 使用真实租约守卫验证命令入口，业务 RPC 和基础设施均为 mock。 */
+/**
+ * 使用真实租约守卫验证命令入口，业务 RPC 和基础设施均为 mock。
+ *
+ * @author xxxcrel
+ */
 class CommandSessionValidationTest {
     private static final String CONVERSATION = "s:user-1:user-2";
     private final ImTokenAuthenticator authenticator = mock(ImTokenAuthenticator.class);

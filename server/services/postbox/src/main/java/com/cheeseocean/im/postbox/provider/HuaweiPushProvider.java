@@ -20,8 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 华为推送服务实现
- * 基于华为Push Kit实现华为设备推送
+ * 基于华为 Push Kit 的 Android 离线推送通道实现。
  *
  * @author xxxcrel
  */
@@ -73,7 +72,6 @@ public class HuaweiPushProvider implements PushProvider {
                 return;
             }
 
-            // 获取访问令牌
             refreshAccessToken();
 
             logger.info("华为推送服务初始化成功: appId={}", appId);
@@ -91,31 +89,25 @@ public class HuaweiPushProvider implements PushProvider {
         }
 
         try {
-            // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
                 return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
 
-            // 检查并刷新访问令牌
             if (needRefreshToken()) {
                 refreshAccessToken();
             }
 
-            // 构建推送消息
             Map<String, Object> message = buildPushMessage(pushMessage);
 
-            // 发送推送
             long startTime = System.currentTimeMillis();
             String response = sendPushRequest(message);
             long responseTime = System.currentTimeMillis() - startTime;
 
-            // 解析响应
             Map<String, Object> responseMap = objectMapper.readValue(response, MAP_TYPE);
             String code = responseMap.get("code").toString();
 
             if ("80000000".equals(code)) {
-                // 推送成功
                 String requestId = responseMap.get("requestId") != null ?
                         responseMap.get("requestId").toString() : null;
 
@@ -131,7 +123,6 @@ public class HuaweiPushProvider implements PushProvider {
 
                 return result;
             } else {
-                // 推送失败
                 String msg = responseMap.get("msg") != null ? responseMap.get("msg").toString() : "未知错误";
                 PushResult result = isRetryableHuaweiCode(code)
                         ? PushResult.retryableFailure("华为推送失败: " + code + " - " + msg, getProviderName())
@@ -158,13 +149,9 @@ public class HuaweiPushProvider implements PushProvider {
         return "81000001".equals(code) || "82000005".equals(code) || "80200003".equals(code);
     }
 
-    /**
-     * 构建推送消息
-     */
     Map<String, Object> buildPushMessage(PushMessage pushMessage) {
         Map<String, Object> message = new HashMap<>();
 
-        // 设置通知消息
         Map<String, Object> notification = new HashMap<>();
         if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
             notification.put("title", pushMessage.getTitle());
@@ -173,7 +160,6 @@ public class HuaweiPushProvider implements PushProvider {
             notification.put("body", pushMessage.getContent());
         }
 
-        // Android特定配置
         Map<String, Object> androidNotification = new HashMap<>();
         if (pushMessage.getSound() != null && !pushMessage.getSound().trim().isEmpty()) {
             androidNotification.put("sound", pushMessage.getSound());
@@ -181,15 +167,13 @@ public class HuaweiPushProvider implements PushProvider {
         androidNotification.put("default_sound", true);
         androidNotification.put("channel_id", "default");
 
-        // 设置点击行为
         Map<String, Object> clickAction = new HashMap<>();
-        clickAction.put("type", 1); // 打开应用
+        clickAction.put("type", 1);
         androidNotification.put("click_action", clickAction);
 
         notification.put("android", androidNotification);
         message.put("notification", notification);
 
-        // 设置数据消息
         Map<String, String> data = PushPayloadFields.toStringMap(pushMessage);
         if (pushMessage.getPushType() != null) {
             data.put("pushType", pushMessage.getPushType().toString());
@@ -203,23 +187,18 @@ public class HuaweiPushProvider implements PushProvider {
             }
         }
 
-        // 设置Android特定配置
         Map<String, Object> android = new HashMap<>();
         android.put("collapse_key", -1);
         android.put("urgency", "HIGH");
         android.put("ttl", "86400s");
         message.put("android", android);
 
-        // 设置目标设备
         List<String> tokens = Arrays.asList(pushMessage.getDeviceToken());
         message.put("token", tokens);
 
         return message;
     }
 
-    /**
-     * 发送推送请求
-     */
     private String sendPushRequest(Map<String, Object> message) throws Exception {
         String url = pushUrl + "/" + appId + "/messages:send";
 
@@ -242,9 +221,6 @@ public class HuaweiPushProvider implements PushProvider {
         }
     }
 
-    /**
-     * 刷新访问令牌
-     */
     private void refreshAccessToken() throws Exception {
         String body = "grant_type=client_credentials" +
                 "&client_id=" + appId +
@@ -262,7 +238,8 @@ public class HuaweiPushProvider implements PushProvider {
 
             this.accessToken = responseMap.get("access_token").toString();
             Integer expiresIn = Integer.parseInt(responseMap.get("expires_in").toString());
-            this.tokenExpireTime = System.currentTimeMillis() + (expiresIn - 300) * 1000L; // 提前5分钟刷新
+            // 提前 5 分钟触发令牌刷新。
+            this.tokenExpireTime = System.currentTimeMillis() + (expiresIn - 300) * 1000L;
 
             logger.info("华为推送访问令牌已刷新: expiresIn={}", expiresIn);
         } else {
@@ -270,9 +247,6 @@ public class HuaweiPushProvider implements PushProvider {
         }
     }
 
-    /**
-     * 检查是否需要刷新令牌
-     */
     private boolean needRefreshToken() {
         return accessToken == null || System.currentTimeMillis() >= tokenExpireTime;
     }
@@ -292,9 +266,6 @@ public class HuaweiPushProvider implements PushProvider {
         return enabled && appId != null && appSecret != null;
     }
 
-    /**
-     * 掩码Token用于日志输出
-     */
     private String maskToken(String token) {
         if (token == null || token.length() < 10) {
             return "***";

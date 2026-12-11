@@ -28,6 +28,8 @@ import java.util.UUID;
  *
  * <p>只校验会话成员并向当前在线目标分发，不创建消息、会话、seq 或离线推送。START 使用服务端
  * TTL，客户端即使漏掉 STOP 也能在过期后自行清理状态。
+ *
+ * @author xxxcrel
  */
 @DubboService(retries = 0)
 public class TypingStateServiceImpl implements TypingStateService {

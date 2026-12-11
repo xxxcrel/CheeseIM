@@ -34,6 +34,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * 验证送达/已读/输入态命令与 CHAT_SEND 有序分片池隔离，防止同步状态 RPC 造成队头阻塞。
+ *
+ * @author xxxcrel
  */
 class BusinessExecutorIsolationTest {
 

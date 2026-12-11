@@ -13,6 +13,8 @@ import org.springframework.util.StringUtils;
 
 /**
  * 解析 HTTP Bearer IM Token，本地完成 HS256 验签与单 key Redis 撤销检查并映射为 {@link SessionPrincipal}。
+ *
+ * @author xxxcrel
  */
 @Component("socialAccessTokenSessionResolver")
 public class AccessTokenSessionResolver {

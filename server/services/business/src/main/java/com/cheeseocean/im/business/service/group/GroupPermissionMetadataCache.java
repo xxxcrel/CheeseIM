@@ -15,6 +15,8 @@ import java.util.function.Supplier;
  *
  * <p>成员 mutation 只需精确失效群元数据；发送者权限缓存 key 包含成员版本，
  * 因而无需扫描删除上一版本的所有发送者 key。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class GroupPermissionMetadataCache {

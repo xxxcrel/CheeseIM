@@ -24,6 +24,8 @@ import java.time.Duration;
  *
  * <p>只在客户端明确携带 {@code Idempotency-Key} 时生效。首次请求占位并在成功/4xx 响应后保留至 TTL 到期，
  * 同一 key 的重复请求返回 409；若服务端抛出异常或返回 5xx，则在 {@code afterCompletion} 释放占位键以便安全重试。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class ApiIdempotencyInterceptor implements HandlerInterceptor {

@@ -57,6 +57,8 @@ import java.util.Set;
 
 /**
  * 会话 HTTP facade，负责处理登录态解析和 HTTP 查询编排。
+ *
+ * @author xxxcrel
  */
 @Service
 public class ConversationFacade {

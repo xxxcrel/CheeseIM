@@ -26,6 +26,8 @@ import org.springframework.context.annotation.Primary;
  * 独立进程无需本地 provider。Primary 保证 all-in-one 中存在本地 provider 时，
  * HTTP 入口仍使用同一引用及重试策略；是否走 injvm 由部署配置决定。
  * 含写操作的混合契约整体禁重试，避免后续新增写调用继承查询的自动重试。</p>
+ *
+ * @author xxxcrel
  */
 @Configuration(proxyBeanMethods = false)
 public class ApiServerConsumerConfiguration {
@@ -86,7 +88,7 @@ public class ApiServerConsumerConfiguration {
         return new ReferenceBean<>();
     }
 
-    /** 历史查询只消费 postbox 的公共契约。 */
+    /** 历史查询经 common-api 公共契约消费 postmaster。 */
     @Bean
     @Primary
     @DubboReference(check = false)

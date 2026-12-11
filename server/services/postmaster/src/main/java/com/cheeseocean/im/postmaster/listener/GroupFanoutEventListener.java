@@ -24,6 +24,8 @@ import java.util.UUID;
 
 /**
  * 普通群写扩散 worker，隔离成员枚举与 O(成员数) 投递对 ingress consumer 的阻塞。
+ *
+ * @author xxxcrel
  */
 @Component
 public class GroupFanoutEventListener {
@@ -254,7 +256,7 @@ public class GroupFanoutEventListener {
                     memberId, event.getConversationId(), maxSeq, unreadSeqs.size(), minSeq, unreadSeqs));
         }
         messageProducer.publishForTargets(messages, targets);
-        // 整批推进成员热 maxSeq 与按 seq 去重的未读增量，消除每批 200 次串行 Redis RTT。
+        // 整批推进成员热 maxSeq 与按 seq 去重的未读增量，减少逐成员 Redis 往返。
         conversationStateStore.advanceUserMaxSeqBatch(advances);
         for (String memberId : batch) {
             persistenceWriter.enqueue(memberId, event.getConversationId(), maxSeq);

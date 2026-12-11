@@ -12,6 +12,8 @@ import java.util.function.LongSupplier;
  * <p>用于在断网重连风暴场景下平滑削峰，保护 Redis 撤销检查与路由注册不被瞬时打垮；
  * 触发限流时在调用 {@code ImTokenAuthenticator.authenticate} 之前快速返回 429，
  * 便于客户端按退避策略携带原 IM Token 重试。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class AuthAdmissionLimiter {

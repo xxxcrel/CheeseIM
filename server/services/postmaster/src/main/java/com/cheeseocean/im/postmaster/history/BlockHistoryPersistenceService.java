@@ -10,6 +10,8 @@ import java.util.List;
  * 历史块持久化：按 (conversationId, blockNo) 分桶后，
  * 用 unordered bulk（message block + attachment metadata + id mapping）落 Mongo，
  * 支持跨会话批量合并往返并严格保证先块后映射顺序；upsert 以确定性 _id 幂等。
+ *
+ * @author xxxcrel
  */
 @Service
 public class BlockHistoryPersistenceService {

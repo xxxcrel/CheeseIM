@@ -12,6 +12,8 @@ import org.springframework.stereotype.Component;
  * 跨节点踢线命令发布器。
  *
  * <p>通过网关直连推流通道（{@link GatewayPushTransport#pushKickoff}）将踢线命令同步发送至持有目标连接的 postoffice 节点。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class NodeCommandPublisher {

@@ -14,6 +14,8 @@ import java.util.List;
 
 /**
  * 注册 API Server 侧的 MVC 参数解析器与鉴权/限流/幂等拦截器。
+ *
+ * @author xxxcrel
  */
 @Configuration
 public class ApiServerWebMvcConfigurer implements WebMvcConfigurer {

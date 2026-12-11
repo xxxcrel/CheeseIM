@@ -25,6 +25,8 @@ import java.util.Set;
  *
  * <p>会话视图是用户设置，不是授权凭证。单聊和个人通知按规范 ID 判定归属，群及群通知读取当前成员事实；
  * 不缓存正授权，保证退出群及仓储故障不会复用旧放行结果。当前契约只判定访问关系，不定义入群历史窗口。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 @DubboService
@@ -77,9 +79,8 @@ public class ConversationPermissionServiceImpl implements ConversationPermission
     /**
      * 批量实时过滤用户有权限访问的会话 ID 集合。
      *
-     * <p>为什么批量化：登录会话列表同步常含数十至数百个群会话，逐条调 {@code existsByGroupAndUser}
-     * 会在百万登录峰值下造成严重 Mongo N+1 读放大。此处对 {@code s:/n:} 做 O(1) 规范校验，
-     * 对多个群会话合并为单次 {@code findInGroups} 实时查询；不缓存正授权，仓储异常时对群会话 fail-closed。</p>
+     * <p>对 {@code s:/n:} 执行 O(1) 规范参与者校验，对全部群会话合并为单次 {@code findInGroups}
+     * 实时查询；不缓存正授权，群仓储异常时 fail-closed。</p>
      */
     public Set<String> filterAccessible(String userId, Collection<String> conversationIds) {
         if (blank(userId) || conversationIds == null || conversationIds.isEmpty()) {

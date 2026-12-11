@@ -68,7 +68,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-/** 验证真实事件编码与带租约/稳定 seq 的状态迁移，故障精确注入在发布边界。 */
+/**
+ * 验证真实事件编码与带租约/稳定 seq 的状态迁移，故障精确注入在发布边界。
+ *
+ * @author xxxcrel
+ */
 class IngressCanonicalBatchTest {
 
     @ParameterizedTest

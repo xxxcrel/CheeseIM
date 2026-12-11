@@ -16,6 +16,11 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 
 import java.util.Map;
 
+/**
+ * CheeseIM 单 JVM 全量集成运行入口（all-in-one 模式）。
+ *
+ * @author xxxcrel
+ */
 @SpringBootApplication
 @ComponentScan(
         basePackages = {
@@ -34,8 +39,7 @@ import java.util.Map;
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = Postman.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = Business.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = ApiServerApplication.class),
-                // 物理拆分后 adapter 的 AutoConfiguration 与 port 共用 common 包前缀。
-                // 若被普通 ComponentScan 提前注册，ConditionalOnBean 会在 Mongo/Redis 自动装配前误判为 false。
+                // 排除自动配置类，避免 ComponentScan 在 Mongo/Redis 自动装配前提前注册 adapter 导致 ConditionalOnBean 误判。
                 @ComponentScan.Filter(type = FilterType.ANNOTATION, classes = AutoConfiguration.class),
         }
 )

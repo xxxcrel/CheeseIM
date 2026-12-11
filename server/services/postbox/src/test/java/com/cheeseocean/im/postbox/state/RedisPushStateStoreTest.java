@@ -28,6 +28,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * 验证 {@link RedisPushStateStore} 的单 key Lua 租约状态机、ownerToken 围栏、模糊结果保留去重与旧格式兼容。
+ *
+ * @author xxxcrel
  */
 class RedisPushStateStoreTest {
 

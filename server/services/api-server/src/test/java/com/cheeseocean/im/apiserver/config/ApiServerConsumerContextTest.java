@@ -46,6 +46,8 @@ import static org.mockito.Mockito.mock;
 
 /**
  * 独立 API 的真实 Spring/Dubbo consumer 装配验收。
+ *
+ * @author xxxcrel
  */
 class ApiServerConsumerContextTest {
 

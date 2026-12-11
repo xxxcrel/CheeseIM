@@ -11,6 +11,8 @@ import java.util.Map;
  * <p>保留旧客户端读取的 {@code conversationID/messageID/senderID} 键名，同时写入规范
  * {@code conversationId/seq/groupId/messageId/senderId/conversationType} 字段供客户端点击补拉，
  * 并过滤内部队列控制属性（{@code _cheeseim_*}）。</p>
+ *
+ * @author xxxcrel
  */
 final class PushPayloadFields {
 

@@ -40,6 +40,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+/**
+ * {@code INGRESS} 队列批量消费者，负责群权限聚合、定序、发布历史与投递事件。
+ *
+ * @author xxxcrel
+ */
 @Component
 public class IngressEventListener {
 
@@ -270,7 +275,7 @@ public class IngressEventListener {
         // 4. 瞬时消息与在线投递 / 群扩散在 HISTORY 受理后再发出
         pushTransient(transientList);
 
-        // 在线推送：按批次聚合，群聊同一 groupId 只查询一次群类型和成员。
+        // 在线投递与群扩散：单聊/通知按批次直发 DELIVERY；群聊复用预检权限并发布 GROUP_FANOUT 任务。
         List<KeyedMessage<Message>> directDeliveries = new ArrayList<>();
         Map<String, List<Message>> groupDeliveries = new LinkedHashMap<>();
         List<EventCtx> orderedStorage = new ArrayList<>(storageList.size());

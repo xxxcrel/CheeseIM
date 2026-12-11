@@ -12,8 +12,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 消息处理器工厂
- * 负责管理和分发各种消息类型的处理器
+ * 客户端命令处理器注册表，按 {@link CommandType} 路由到对应 {@link MessageHandler}。
  *
  * @author xxxcrel
  */
@@ -30,9 +29,6 @@ public class MessageHandlerFactory {
         this.messageHandlers = messageHandlers;
     }
 
-    /**
-     * 初始化处理器映射
-     */
     @PostConstruct
     public void init() {
         for (MessageHandler handler : messageHandlers) {
@@ -51,40 +47,18 @@ public class MessageHandlerFactory {
         logger.info("MessageHandlerFactory initialized with {} handlers", handlerMap.size());
     }
 
-    /**
-     * 获取消息处理器
-     *
-     * @param commandType 命令类型
-     * @return 消息处理器，如果不存在则返回null
-     */
     public MessageHandler getHandler(CommandType commandType) {
         return handlerMap.get(commandType);
     }
 
-    /**
-     * 检查是否支持指定的命令类型
-     *
-     * @param commandType 命令类型
-     * @return 是否支持
-     */
     public boolean isSupported(CommandType commandType) {
         return handlerMap.containsKey(commandType);
     }
 
-    /**
-     * 获取所有支持的命令类型
-     *
-     * @return 支持的命令类型集合
-     */
     public Set<CommandType> getSupportedCommands() {
         return handlerMap.keySet();
     }
 
-    /**
-     * 获取处理器数量
-     *
-     * @return 处理器数量
-     */
     public int getHandlerCount() {
         return handlerMap.size();
     }

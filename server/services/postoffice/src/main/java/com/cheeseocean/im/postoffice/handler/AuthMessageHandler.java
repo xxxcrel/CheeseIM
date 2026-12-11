@@ -26,6 +26,8 @@ import java.util.Map;
  *
  * <p>本地执行 IM Token HS256 验签与 Redis 撤销态检查，不依赖任何远程认证 RPC；
  * 同一 {@code (userId, deviceId, platform)} 在已认证连接上重发 {@code AUTH} 帧可在线刷新 Token 过期时间与 {@code jti}。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class AuthMessageHandler implements MessageHandler {

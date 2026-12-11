@@ -29,6 +29,8 @@ import java.util.HexFormat;
  *
  * <p>每批只点查一次群资料，并通过 compound index 批量读取发送者成员记录；
  * 不加载全量群成员，超级群发送校验也保持 O(发送者数)。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 @DubboService

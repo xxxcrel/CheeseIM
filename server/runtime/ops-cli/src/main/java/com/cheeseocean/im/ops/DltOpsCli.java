@@ -18,6 +18,8 @@ import java.util.Map;
  *
  * <p>当前只提供 Kafka DLT 非破坏性查询与单条受控 redrive。它不开放 HTTP 端口，
  * Kafka/Mongo 凭据与运行主机权限构成运维授权边界。</p>
+ *
+ * @author xxxcrel
  */
 @SpringBootApplication
 @Import({

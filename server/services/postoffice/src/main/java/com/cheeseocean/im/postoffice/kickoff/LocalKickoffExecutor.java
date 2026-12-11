@@ -5,6 +5,8 @@ import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 
 /**
  * 本节点踢线命令执行器，统一处理 connection / device / session / user 四个粒度的断连逻辑。
+ *
+ * @author xxxcrel
  */
 public final class LocalKickoffExecutor {
 

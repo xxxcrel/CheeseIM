@@ -7,6 +7,8 @@ import java.util.List;
 
 /**
  * 会话元数据增量同步 HTTP 响应。
+ *
+ * @author xxxcrel
  */
 @Data
 public class ConversationIncrementalSyncResponse {

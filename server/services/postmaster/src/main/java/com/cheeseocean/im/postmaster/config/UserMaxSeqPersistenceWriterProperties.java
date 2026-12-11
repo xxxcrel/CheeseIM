@@ -6,6 +6,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * user maxSeq 写后缓冲配置。
+ *
+ * @author xxxcrel
  */
 @Data
 @Component

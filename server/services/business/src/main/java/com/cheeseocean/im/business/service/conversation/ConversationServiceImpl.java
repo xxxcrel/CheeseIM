@@ -25,6 +25,8 @@ import java.util.function.LongSupplier;
  * {@link ConversationViewCache}（视图查询与缓存失效）、
  * {@link ConversationVersionSyncCoordinator}（版本增量/全量同步）与
  * {@link ConversationSettingsMutationService}（创建、授权预检配置更新与删除）。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 @DubboService

@@ -13,6 +13,8 @@ import java.util.HexFormat;
 
 /**
  * ingress inbox 的稳定身份与载荷指纹。
+ *
+ * @author xxxcrel
  */
 final class IngressMessageFingerprint {
 

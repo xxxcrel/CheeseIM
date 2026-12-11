@@ -7,7 +7,7 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 
 /**
- * 用户离线推送配置类。
+ * 用户离线推送偏好与每日配额/免打扰时段配置。
  *
  * @author xxxcrel
  */
@@ -16,28 +16,15 @@ public class OfflinePushConfig implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    /** 用户ID */
     private String userID;
-
-    /** 是否启用离线推送 */
     private boolean enabled;
-
-    /** 每日推送上限 */
     private Integer maxDailyCount;
-
-    /** 当前每日推送计数 */
     private Integer currentDailyCount;
-
-    /** 免打扰开始时间（格式：HH:mm） */
+    /** 免打扰开始时间（HH:mm）。 */
     private String quietStartTime;
-
-    /** 免打扰结束时间（格式：HH:mm） */
+    /** 免打扰结束时间（HH:mm）。 */
     private String quietEndTime;
-
-    /** 免打扰期间是否允许推送 */
     private boolean allowDuringQuietTime;
-
-    /** 最后更新时间 */
     private Long lastUpdateTime;
 
     public OfflinePushConfig() {

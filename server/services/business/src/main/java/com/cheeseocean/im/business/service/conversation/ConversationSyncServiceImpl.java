@@ -32,6 +32,8 @@ import java.util.Set;
  *
  * <p>负责组织 Redis 热状态、Mongo 同步位点和历史块查询，
  * 为客户端提供基于 seq 的增量同步与精确未读快照能力。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 @DubboService

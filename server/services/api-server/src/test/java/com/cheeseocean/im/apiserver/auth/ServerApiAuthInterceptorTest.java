@@ -11,6 +11,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 验证 /api/server/** 同端口 S2S 鉴权拦截器：未配置即拒绝、双密钥轮换与可选 CIDR 白名单。
+ *
+ * @author xxxcrel
  */
 class ServerApiAuthInterceptorTest {
 

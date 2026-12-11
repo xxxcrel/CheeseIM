@@ -7,6 +7,8 @@ import java.util.List;
 
 /**
  * 单会话消息拉取结果。
+ *
+ * @author xxxcrel
  */
 @Data
 public class PulledConversationMessagesResponse {

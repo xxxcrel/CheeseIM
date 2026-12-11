@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * 合并客户端心跳产生的全局登录 lease 续租。
  *
  * <p>续租返回 FENCED/MISSING 时立即精确关闭本地旧连接，使 Redis 逻辑 fencing 收敛到物理 channel。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class LoginLeaseHeartbeatBuffer {
@@ -119,11 +121,9 @@ public class LoginLeaseHeartbeatBuffer {
     }
 
     /**
-     * 服务端主动扫描本地连接，不依赖客户端主动心跳，恶意静默连接也不能绕过 lease fencing。
-     *
-     * <p>为什么引入确定性抖动窗口：若把所有活跃连接统一排在同一毫秒（{@code renewAt = now}），
-     * 每 60s 会产生瞬时 10 万条续租惊群。按 {@code connectionId} 均匀分散到 {@code [now, now + renewIntervalMs/2)}，
-     * 把单秒尖峰打散为平滑小批次，同时仍在 {@code ttlMs >= 2 * renewIntervalMs} 安全窗口内完成续租与 fencing。</p>
+     * 周期主动扫描本地已认证连接并排入续租队列，保证静默连接仍受 lease fencing 约束。
+     * 按 {@code connectionId} 哈希将续租时刻分散到 {@code [now, now + renewIntervalMs/2)} 抖动窗口，
+     * 平滑批刷负载并在 {@code ttlMs >= 2 * renewIntervalMs} 安全窗口内完成续租。
      */
     void stageFullRenewalIfDue(long now) {
         long expected = nextFullRenewAt.get();

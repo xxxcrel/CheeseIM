@@ -11,6 +11,8 @@ import org.springframework.context.annotation.Configuration;
  *
  * <p>只提供共享 Jackson 2 ObjectMapper；Redis 幂等状态存储由 {@code infra-state}
  * 经 {@code IdempotencyStoreAutoConfiguration} 按 port 自动装配。</p>
+ *
+ * @author xxxcrel
  */
 @Configuration(proxyBeanMethods = false)
 public class ApiServerInfrastructureConfiguration {

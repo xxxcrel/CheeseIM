@@ -39,6 +39,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * 验证 M1M-03 心跳 EventLoop 快速路径、租约过期回退业务线程池及传输默认参数与 {@code @Sharable} 约束。
+ *
+ * @author xxxcrel
  */
 class HeartbeatFastPathTest {
 

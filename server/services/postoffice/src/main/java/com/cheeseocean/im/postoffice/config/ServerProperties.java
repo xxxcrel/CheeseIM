@@ -6,7 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * IM server transport configuration.
+ * postoffice 网关传输、连接、线程池与限流配置。
  *
  * @author xxxcrel
  */
@@ -113,13 +113,13 @@ public class ServerProperties {
         private long timeoutMs = 300_000L;
         /** 单 postoffice 节点的 TCP + WS 总连接上限，包含未认证连接。 */
         private int maxConnections = 100_000;
-        /** 单节点内单用户已认证连接上限；跨节点一致性由后续全局 login policy 负责。 */
+        /** 单节点内单用户已认证连接上限；跨节点一致性由 {@link LoginLeaseConfig} 全局登录租约负责。 */
         private int maxConnectionsPerUser = 10;
         /** 断连后远端 Redis 路由/租约清理线程数；<=0 时按 CPU 核数（至少 4）自动取值。 */
         private int cleanupThreads = 0;
         /** 断连清理队列容量，吸收弱网重连风暴。 */
         private int cleanupQueueCapacity = 50_000;
-        /** 单网关节点每秒允许进入远端 ticket 核销的 AUTH 令牌速率，<=0 表示不限流。 */
+        /** 单网关节点每秒允许进入 IM Token 验签与撤销态校验的 AUTH 令牌速率，<=0 表示不限流。 */
         private int authRateLimitPerSecond = 0;
         /** AUTH 限流令牌桶突发容量；<=0 时取 max(100, authRateLimitPerSecond)。 */
         private int authRateLimitBurst = 0;
@@ -153,9 +153,7 @@ public class ServerProperties {
         private String path = "/ws";
         /**
          * 是否启用 permessage-deflate 压缩；默认关闭。
-         *
-         * <p>为什么默认关闭：zlib 压缩上下文每连接占用 64-256KB 堆外内存，
-         * 10 万连接仅压缩窗口就需要 6-25GB 内存，且 Protobuf 二进制帧压缩收益极低。</p>
+         * 开启后每连接需常驻 64-256KB zlib 堆外压缩上下文，且对 Protobuf 二进制帧压缩收益极低。
          */
         private boolean compressionEnabled = false;
     }

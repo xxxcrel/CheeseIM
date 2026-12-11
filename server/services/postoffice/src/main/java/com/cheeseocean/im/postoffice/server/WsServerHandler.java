@@ -24,6 +24,8 @@ import java.util.Map;
 
 /**
  * WebSocket 网关入站处理器，负责握手完成建连及 Binary Frame Protobuf 编解码。
+ *
+ * @author xxxcrel
  */
 @Component
 @ChannelHandler.Sharable

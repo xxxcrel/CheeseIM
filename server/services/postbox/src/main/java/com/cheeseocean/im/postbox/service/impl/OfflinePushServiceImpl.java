@@ -41,6 +41,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <p>通过有界执行器向多厂商提供商派发离线推送，区分业务抑制、可重试失败、模糊超时结果与最终失败，
  * 并在推送载体中保留规范会话身份（s:/g:/n:/ng:）、{@code seq} 与群 ID。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 public class OfflinePushServiceImpl implements OfflinePushService {
@@ -151,7 +153,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                     return;
                                 }
 
-                                // 先原子预占配额，避免多个 postman 副本同时越过每日上限。
+                                // 先原子预占配额，避免多个 postbox 副本同时越过每日上限。
                                 int maxDailyCount = config.getMaxDailyCount() == null ? 0 : config.getMaxDailyCount();
                                 if (!pushStateStore.claimDailyQuota(userID, maxDailyCount)) {
                                     ImMetrics.offlinePushOutcome("none", "suppressed");

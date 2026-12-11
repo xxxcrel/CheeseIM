@@ -52,7 +52,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-/** 覆盖 R11 持久化先于状态暴露/过期重放 seq 恢复，以及 R08 双向批/群多发送者/撤回失效未读语义。 */
+/**
+ * 覆盖 R11 持久化先于状态暴露/过期重放 seq 恢复，以及 R08 双向批/群多发送者/撤回失效未读语义。
+ *
+ * @author xxxcrel
+ */
 class IngressDurabilityAndUnreadTest {
 
     @Test

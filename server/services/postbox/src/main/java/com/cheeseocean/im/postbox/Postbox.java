@@ -12,6 +12,8 @@ import java.util.Map;
  *
  * <p>消费 {@code OFFLINE_PUSH} 队列，维护离线推送租约状态机、日配额、设备 Token 清理及五厂商推送通道，
  * 与纯内网在线直推服务 {@code postman} 故障域隔离。</p>
+ *
+ * @author xxxcrel
  */
 @SpringBootApplication(scanBasePackages = {"com.cheeseocean.im.postbox", "com.cheeseocean.im.common"})
 @EnableDubbo

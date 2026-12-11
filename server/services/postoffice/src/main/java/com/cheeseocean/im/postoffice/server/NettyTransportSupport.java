@@ -25,14 +25,11 @@ import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
 
 /**
- * 网关 Netty 传输层共享设施（原生 Epoll/KQueue 自动探测 + TCP/WS 共享 EventLoopGroup）。
+ * 网关 Netty 传输层共享设施。
+ * 负责原生传输自动探测（Linux 优先 {@code Epoll} 与 {@code SO_REUSEPORT}，macOS 优先 {@code KQueue}，其余回退 {@code NIO}），
+ * 并由 TCP 与 WebSocket 共享同一组 boss/worker {@link EventLoopGroup}。
  *
- * <p>为什么合并 TCP 与 WS 的 EventLoopGroup 并优先选择原生传输：
- * <ol>
- *   <li>Linux 生产环境优先使用 {@code Epoll}（边缘触发 + {@code SO_REUSEPORT}），macOS 优先 {@code KQueue}，
- *       其余平台自动回退 {@code NIO}，避免 JDK Selector 在 10 万+ fd 下的唤醒开销与锁竞争。</li>
- *   <li>TCP 与 WebSocket 共享同一组 boss/worker 线程，避免原本 4×CPU 核心线程互相抢占 L1/L2 缓存。</li>
- * </ol>
+ * @author xxxcrel
  */
 @Component
 public class NettyTransportSupport {

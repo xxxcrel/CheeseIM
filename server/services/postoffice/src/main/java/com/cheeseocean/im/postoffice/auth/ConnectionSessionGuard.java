@@ -15,7 +15,9 @@ import org.springframework.stereotype.Component;
  * 网关连接认证与周期性撤销态守卫。
  *
  * <p>基于本地租约间隔（默认 60s）周期性复核连接绑定 IM Token 的过期时间与 Redis 撤销态；
- * 实时踢线由 {@code KickoffCommandService} 经节点命令总线推送，此守卫作为最终一致兜底。</p>
+ * 实时踢线由 {@code KickoffCommandService} 经 {@code GatewayPushTransport} 直推目标网关，此守卫作为兜底。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 public class ConnectionSessionGuard {

@@ -16,6 +16,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
+/**
+ * 群组与群成员管理 HTTP 接口控制器。
+ *
+ * @author xxxcrel
+ */
 @RestController
 @RequestMapping("/api/im/groups")
 public class GroupController {

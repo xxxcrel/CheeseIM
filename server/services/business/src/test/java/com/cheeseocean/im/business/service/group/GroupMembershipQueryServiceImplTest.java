@@ -23,6 +23,8 @@ import static org.mockito.Mockito.when;
  *
  * <p>其它方法（queryConversationMembers/queryGroupMembers/isGroupMember）已有累计行为契约变更，
  * 在 P0-3 单独评审覆盖，本测试不打宽口径。
+ *
+ * @author xxxcrel
  */
 class GroupMembershipQueryServiceImplTest {
 

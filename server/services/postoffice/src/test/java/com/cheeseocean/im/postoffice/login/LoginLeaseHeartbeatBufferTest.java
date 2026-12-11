@@ -20,6 +20,8 @@ import static org.mockito.Mockito.when;
 /**
  * 验证 {@link LoginLeaseHeartbeatBuffer} 的周期全量扫描已使用确定性抖动分散续租时间，
  * 避免 10 万连接在同一毫秒同时触发续租惊群。
+ *
+ * @author xxxcrel
  */
 class LoginLeaseHeartbeatBufferTest {
 

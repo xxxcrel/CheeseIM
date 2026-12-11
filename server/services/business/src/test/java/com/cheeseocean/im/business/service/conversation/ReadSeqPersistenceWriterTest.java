@@ -17,6 +17,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 
+/**
+ * @author xxxcrel
+ */
 class ReadSeqPersistenceWriterTest {
 
     @Test

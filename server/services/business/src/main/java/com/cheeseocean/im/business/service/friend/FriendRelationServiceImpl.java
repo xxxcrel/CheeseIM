@@ -33,6 +33,8 @@ import java.util.stream.Collectors;
  * 并通过 {@link FriendRealtimeNotifier} 向对端推送实时通知。
  * 好友列表和好友申请列表采用类型化远端缓存做读穿透，
  * 写路径统一在仓储提交后经 {@link PostCommitCacheInvalidator} 隔离失效关联缓存。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 @DubboService

@@ -29,6 +29,8 @@ import java.util.Optional;
  * 离线推送编排入口。
  *
  * <p>负责租约申请、规范会话身份（s:/g:/n:/ng:）与 seq 透传、厂商推送调用以及按 ownerToken 围栏提交尝试状态。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 @DubboService(interfaceClass = OfflinePusher.class)

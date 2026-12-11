@@ -37,6 +37,8 @@ import java.util.Map;
  *
  * <p>在写 overlay 前以服务端 mapping 验证目标消息、会话、发送者和服务端发送时间，
  * 因此客户端无法通过伪造时间或会话 ID 扩大撤回权限。
+ *
+ * @author xxxcrel
  */
 @DubboService(retries = 0)
 public class MessageMutationServiceImpl implements MessageMutationService {

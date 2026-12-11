@@ -14,8 +14,10 @@ import org.springframework.util.StringUtils;
 /**
  * 消息发送权限聚合服务实现。
  *
- * <p>把发送热路径原本分散在 postbox 的三次远程调用收敛到 business 本地服务调用，
- * 保留各领域服务已有缓存语义，同时让 postbox 只承担一次 Dubbo RTT。
+ * <p>在 business 进程内聚合黑名单、用户全局接收选项与会话级接收选项查询，
+ * 供发送管线（postoffice/postmaster）以单次 Dubbo 调用完成前置权限校验。</p>
+ *
+ * @author xxxcrel
  */
 @Service
 @DubboService

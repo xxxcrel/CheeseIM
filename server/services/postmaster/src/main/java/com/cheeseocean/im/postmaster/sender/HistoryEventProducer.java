@@ -13,6 +13,8 @@ import java.util.List;
 
 /**
  * 历史落库事件生产者，支持单条与批量提交到 {@link TopicNames#HISTORY}。
+ *
+ * @author xxxcrel
  */
 @Component
 public class HistoryEventProducer implements QueueProducer<HistoryEvent> {

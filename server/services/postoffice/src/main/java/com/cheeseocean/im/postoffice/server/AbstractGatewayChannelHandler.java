@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
  * 业务线程池分片派发、空闲超时与未认证超时驱逐。
  *
  * @param <T> Netty 入站消息类型（WebSocket 为 {@code BinaryWebSocketFrame}，TCP 为 {@code ClientEnvelope}）
+ * @author xxxcrel
  */
 public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInboundHandler<T> {
 

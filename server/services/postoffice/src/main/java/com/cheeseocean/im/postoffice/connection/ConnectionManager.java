@@ -46,31 +46,27 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
 /**
- * Tracks authenticated gateway connections and pushes messages to active devices.
+ * 网关连接管理器：维护本地连接索引、多端登录冲突处理与在线下行写入。
+ *
+ * @author xxxcrel
  */
 @Component
 public class ConnectionManager {
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
-    /**
-     * 用户维度分片锁数量。连接注册/移除的热点是同一用户多端重连，不需要全局串行。
-     */
+    /** 用户维度分片锁数量，避免同一用户多端重连引发全局串行。 */
     private static final int USER_LOCK_SHARDS = 64;
 
-    /**
-     * 未认证连接没有 userId，用 connectionId 分片保护 pending 索引。
-     */
+    /** 未认证连接按 connectionId 分片加锁，保护 pending 索引。 */
     private static final int CONNECTION_LOCK_SHARDS = 64;
 
     private final OnlineRouteService onlineRouteService;
 
     /**
-     * 投递去重存储。生产环境由 {@link com.cheeseocean.im.postoffice.dedup.RedisDeliveryDedupStore}
-     * 提供 Redis 跨节点 claim/commit/abort + TTL 自动过期；测试环境不注入时走 NO-OP（直接放行）回退，
-     * 因为单元测试不连 Redis，重复投递的副作用由测试断言决定而非依赖真实去重。
-     *
-     * <p>禁止再换一份本地 Set 来"修复"无界增长问题（见 ASSESSMENT P0-5 + 根 AGENTS §8）。
+     * 投递去重存储。
+     * 生产环境由 {@link com.cheeseocean.im.postoffice.dedup.RedisDeliveryDedupStore} 提供基于 Redis 的跨节点 claim/commit/abort 与 TTL 清理；
+     * 未注入时退回 NO-OP 直接放行。
      */
     private final DeliveryDedupStore deliveryDedupStore;
 
@@ -81,39 +77,25 @@ public class ConnectionManager {
     private final LoginLeaseStore loginLeaseStore;
     private final NodeCommandPublisher nodeCommandPublisher;
 
-    /**
-     * Connection ID to connection metadata.
-     */
+    /** connectionId -> 连接元数据。 */
     private final Map<String, UserConnection> connectionMap = new ConcurrentHashMap<>();
 
-    /**
-     * User ID to active connection IDs.
-     */
+    /** userId -> 活跃连接 ID 集合。 */
     private final Map<String, Set<String>> userConnectionMap = new ConcurrentHashMap<>();
 
-    /**
-     * Session ID to active authenticated connection IDs.
-     */
+    /** sessionId -> 已认证活跃连接 ID 集合。 */
     private final Map<String, Set<String>> sessionConnectionMap = new ConcurrentHashMap<>();
 
-    /**
-     * userId:deviceId to active authenticated connection IDs.
-     */
+    /** userId:deviceId -> 已认证活跃连接 ID 集合。 */
     private final Map<String, Set<String>> deviceConnectionMap = new ConcurrentHashMap<>();
 
-    /**
-     * Netty channel to connection ID.
-     */
+    /** Netty Channel -> connectionId。 */
     private final Map<Channel, String> channelConnectionMap = new ConcurrentHashMap<>();
 
-    /**
-     * Distinct online-user count.
-     */
+    /** 当前在线去重用户数。 */
     private final AtomicLong onlineUserCount = new AtomicLong(0);
 
-    /**
-     * Total active connection count.
-     */
+    /** 当前活跃连接总数。 */
     private final AtomicLong totalConnectionCount = new AtomicLong(0);
     private final AtomicLong rejectedConnectionCount = new AtomicLong(0);
     private final AtomicLong unwritableWriteCount = new AtomicLong(0);
@@ -122,19 +104,13 @@ public class ConnectionManager {
 
     private final ReentrantLock[] connectionLocks = createLocks(CONNECTION_LOCK_SHARDS);
 
-    /**
-     * Active multi-device conflict policy.
-     */
+    /** 当前生效的多端登录冲突策略。 */
     private MultiLoginStrategy multiLoginStrategy = MultiLoginStrategy.SAME_TERMINAL_KICK;
 
-    /**
-     * Connection timeout in milliseconds.
-     */
+    /** 连接空闲超时时间（毫秒）。 */
     private long connectionTimeoutMs = 5 * 60 * 1000;
 
-    /**
-     * Background scheduler for cleanup and metrics updates.
-     */
+    /** 定时超时清理与连接指标上报调度器。 */
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
 
     /** 连接关闭清理可能访问 Redis，必须与 Netty EventLoop 隔离；支持按核数扩容以承接重连风暴。 */
@@ -181,15 +157,9 @@ public class ConnectionManager {
         }
     }
 
-    /**
-     * 初始化连接管理器
-     */
     @PostConstruct
     public void init() {
-        // 启动定时清理任务，每分钟执行一次
         scheduler.scheduleAtFixedRate(this::cleanupTimeoutConnections, 1, 1, TimeUnit.MINUTES);
-
-        // 启动统计任务，每30秒执行一次
         scheduler.scheduleAtFixedRate(this::updateStatistics, 30, 30, TimeUnit.SECONDS);
 
         logger.info("ConnectionManager initialized, multiLoginStrategy={}, timeoutMs={}, maxConnections={}, maxConnectionsPerUser={}",
@@ -318,7 +288,6 @@ public class ConnectionManager {
             }
             bindIdentityLocked(connection, session);
 
-            // 获取用户现有连接
             List<UserConnection> existingConnections = getUserConnections(userID);
 
             if (loginLeaseEnforced) {
@@ -336,7 +305,7 @@ public class ConnectionManager {
                 globallyEvicted = claim.evicted();
                 leaseClaimed = true;
             } else {
-                // 未开启全局 lease 时保留节点本地策略，供 all-in-one 与两阶段滚动升级 shadow 期使用。
+                // 未开启全局登录租约时，仅在当前节点本地执行多端冲突检查与单用户上限控制。
                 List<UserConnection> kickCandidates = multiLoginStrategy.getConnectionsToKick(
                         connection, existingConnections);
                 connectionsToKick = kickCandidates;
@@ -351,11 +320,9 @@ public class ConnectionManager {
                 }
             }
 
-            // 添加或提升连接
             connectionMap.put(connectionID, connection);
             channelConnectionMap.put(connection.getChannel(), connectionID);
 
-            // 更新用户连接映射
             userConnectionMap.computeIfAbsent(userID, k -> ConcurrentHashMap.newKeySet())
                     .add(connectionID);
 
@@ -370,7 +337,6 @@ public class ConnectionManager {
                         .add(connectionID);
             }
 
-            // 更新计数器
             if (getUserConnections(userID).size() == 1) {
                 onlineUserCount.incrementAndGet();
             }
@@ -459,10 +425,8 @@ public class ConnectionManager {
         String userID = connection.getUserID();
         connection.markClosed();
 
-        // 移除Channel映射
         channelConnectionMap.remove(connection.getChannel());
 
-        // 更新用户连接映射
         if (userID != null) {
             Set<String> userConnections = userConnectionMap.get(userID);
             if (userConnections != null) {
@@ -483,7 +447,6 @@ public class ConnectionManager {
             removeIndex(deviceConnectionMap, deviceKey, connectionID);
         }
 
-        // 更新计数器
         totalConnectionCount.decrementAndGet();
 
         logger.debug("Connection removed: userID={}, connectionID={}, platform={}, total={}",
@@ -509,9 +472,6 @@ public class ConnectionManager {
         }
     }
 
-    /**
-     * 根据Channel移除连接
-     */
     public boolean removeConnectionByChannel(Channel channel) {
         String connectionID = channelConnectionMap.get(channel);
         if (connectionID != null) {
@@ -604,24 +564,15 @@ public class ConnectionManager {
     private record LocalDetachResult(LocalDetachStatus status, UserConnection connection) {
     }
 
-    /**
-     * 获取连接
-     */
     public UserConnection getConnection(String connectionID) {
         return connectionMap.get(connectionID);
     }
 
-    /**
-     * 根据Channel获取连接
-     */
     public UserConnection getConnectionByChannel(Channel channel) {
         String connectionID = channelConnectionMap.get(channel);
         return connectionID != null ? connectionMap.get(connectionID) : null;
     }
 
-    /**
-     * 获取用户的所有连接
-     */
     public List<UserConnection> getUserConnections(String userID) {
         Set<String> connectionIDs = userConnectionMap.get(userID);
         if (connectionIDs == null || connectionIDs.isEmpty()) {
@@ -695,19 +646,16 @@ public class ConnectionManager {
     }
 
     /**
-     * 踢掉连接
+     * 向指定连接发送强制下线通知、关闭底层 Channel 并清理本地与远端状态。
      */
     public void kickConnection(UserConnection connection, String reason) {
         try {
-            // 发送强制下线通知
             sendMessageToConnection(connection, ServerEnvelope.forceLogout("system", reason));
 
-            // 关闭连接
             if (connection.getChannel() != null && connection.getChannel().isActive()) {
                 connection.getChannel().close();
             }
 
-            // 移除连接
             removeConnection(connection.getConnectionID());
 
             logger.info("Connection kicked: userID={}, connectionID={}, reason={}",
@@ -718,9 +666,6 @@ public class ConnectionManager {
         }
     }
 
-    /**
-     * 向连接发送消息
-     */
     public boolean sendMessageToConnection(UserConnection connection, ServerEnvelope envelope) {
         return writeMessageToConnection(connection, envelope) != null;
     }
@@ -766,9 +711,6 @@ public class ConnectionManager {
         }
     }
 
-    /**
-     * 清理超时连接
-     */
     private void cleanupTimeoutConnections() {
         try {
             List<UserConnection> timeoutConnections = connectionMap.values().stream()
@@ -792,9 +734,6 @@ public class ConnectionManager {
         }
     }
 
-    /**
-     * 更新统计信息
-     */
     private void updateStatistics() {
         try {
             long total = totalConnectionCount.get();
@@ -840,8 +779,6 @@ public class ConnectionManager {
         onlineRouteService.unregister(connection.getUserID(), deviceId, connection.getConnectionID());
     }
 
-    // ============ Getter and Setter ============
-
     public long getOnlineUserCount() {
         return onlineUserCount.get();
     }
@@ -850,9 +787,6 @@ public class ConnectionManager {
         return totalConnectionCount.get();
     }
 
-    /**
-     * 销毁连接管理器
-     */
     @PreDestroy
     public void destroy() {
         if (loginLeaseEnforced && loginLeaseStore != null) {

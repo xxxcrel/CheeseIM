@@ -23,8 +23,7 @@ import java.io.IOException;
 import java.util.Map;
 
 /**
- * FCM推送服务实现
- * 基于Firebase Cloud Messaging实现Android推送
+ * 基于 Firebase Cloud Messaging 的 Android 离线推送通道实现。
  *
  * @author xxxcrel
  */
@@ -60,7 +59,6 @@ public class FCMPushProvider implements PushProvider {
                 return;
             }
 
-            // 检查是否已经初始化
             boolean appExists = false;
             for (FirebaseApp app : FirebaseApp.getApps()) {
                 if (appName.equals(app.getName())) {
@@ -70,7 +68,6 @@ public class FCMPushProvider implements PushProvider {
             }
 
             if (!appExists) {
-                // 初始化Firebase
                 FileInputStream serviceAccount = new FileInputStream(serviceAccountKeyPath);
 
                 FirebaseOptions options = FirebaseOptions.builder()
@@ -101,20 +98,17 @@ public class FCMPushProvider implements PushProvider {
         }
 
         try {
-            // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
                 return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
 
-            // 构建FCM消息
             Message.Builder messageBuilder = Message.builder();
 
             // FCM 仍按设备注册 Token 路由（setFid 为 Firebase Installation ID，不可直接替换）。
             @SuppressWarnings("deprecation")
             Message.Builder ignoredTokenBuilder = messageBuilder.setToken(deviceToken);
 
-            // 构建通知
             Notification.Builder notificationBuilder = Notification.builder();
 
             if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
@@ -127,38 +121,33 @@ public class FCMPushProvider implements PushProvider {
 
             messageBuilder.setNotification(notificationBuilder.build());
 
-            // 构建数据负载
             Map<String, String> data = buildDataPayload(pushMessage);
             if (!data.isEmpty()) {
                 messageBuilder.putAllData(data);
             }
 
-            // 构建Android特定配置
             AndroidConfig.Builder androidConfigBuilder = AndroidConfig.builder();
 
-            // 设置优先级
             if (pushMessage.getPriority() != null) {
                 switch (pushMessage.getPriority()) {
-                    case 0: // 低优先级
+                    case 0:
                         androidConfigBuilder.setPriority(AndroidConfig.Priority.NORMAL);
                         break;
-                    case 2: // 高优先级
+                    case 2:
                         androidConfigBuilder.setPriority(AndroidConfig.Priority.HIGH);
                         break;
-                    default: // 正常优先级
+                    default:
                         androidConfigBuilder.setPriority(AndroidConfig.Priority.NORMAL);
                         break;
                 }
             }
 
-            // 设置通知配置
             AndroidNotification.Builder androidNotificationBuilder = AndroidNotification.builder();
 
             if (pushMessage.getSound() != null && !pushMessage.getSound().trim().isEmpty()) {
                 androidNotificationBuilder.setSound(pushMessage.getSound());
             }
 
-            // 设置通道ID
             Object channelId = pushMessage.getExtras() != null ? pushMessage.getExtras().get("android_channel_id") : null;
             if (channelId != null) {
                 androidNotificationBuilder.setChannelId(channelId.toString());
@@ -168,7 +157,6 @@ public class FCMPushProvider implements PushProvider {
 
             androidConfigBuilder.setNotification(androidNotificationBuilder.build());
 
-            // 设置TTL
             if (pushMessage.getExpireTime() != null) {
                 long ttl = pushMessage.getExpireTime() - System.currentTimeMillis();
                 if (ttl > 0) {
@@ -180,7 +168,6 @@ public class FCMPushProvider implements PushProvider {
 
             Message message = messageBuilder.build();
 
-            // 发送推送
             long startTime = System.currentTimeMillis();
             String response = firebaseMessaging.send(message);
             long responseTime = System.currentTimeMillis() - startTime;
@@ -247,9 +234,6 @@ public class FCMPushProvider implements PushProvider {
         return enabled && firebaseMessaging != null;
     }
 
-    /**
-     * 掩码Token用于日志输出
-     */
     private String maskToken(String token) {
         if (token == null || token.length() < 10) {
             return "***";

@@ -18,10 +18,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * API Server 统一异常封装。
+ * API Server 统一异常处理，按接口契约映射 HTTP 状态码与业务错误码。
  *
- * <p>当前仍需保持不同 HTTP 接口原有的错误码语义，因此这里按请求路径回填
- * 既有的 status/code 组合，先完成 controller 层去重，再视后续情况继续收敛异常模型。
+ * @author xxxcrel
  */
 @RestControllerAdvice(basePackages = "com.cheeseocean.im.apiserver.controller")
 public class ApiExceptionHandler {
@@ -52,18 +51,12 @@ public class ApiExceptionHandler {
                 .body(Map.of("code", 40002, "message", e.getMessage()));
     }
 
-    /**
-     * 处理黑名单接口的参数非法错误。
-     */
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, Object>> handleIllegalArgument(IllegalArgumentException e) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(Map.of("code", 40001, "message", e.getMessage()));
     }
 
-    /**
-     * 处理请求体校验异常。
-     */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, Object>> handleValidationException(
             MethodArgumentNotValidException e,
@@ -79,9 +72,6 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
     }
 
-    /**
-     * 处理 query/form 参数绑定异常。
-     */
     @ExceptionHandler(BindException.class)
     public ResponseEntity<Map<String, Object>> handleBindException(BindException e, HttpServletRequest request) {
         log.warn("参数绑定失败: {}", e.getMessage());
@@ -95,9 +85,6 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
     }
 
-    /**
-     * 处理参数类型不匹配异常。
-     */
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<Map<String, Object>> handleTypeMismatchException(
             MethodArgumentTypeMismatchException e,
@@ -113,9 +100,6 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
     }
 
-    /**
-     * 处理空指针异常。
-     */
     @ExceptionHandler(NullPointerException.class)
     public ResponseEntity<Map<String, Object>> handleNullPointerException(
             NullPointerException e,
@@ -130,9 +114,6 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(error);
     }
 
-    /**
-     * 处理运行时异常。
-     */
     @ExceptionHandler(RuntimeException.class)
     public ResponseEntity<Map<String, Object>> handleRuntimeException(
             RuntimeException e,
@@ -147,9 +128,6 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(error);
     }
 
-    /**
-     * 处理兜底异常。
-     */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleException(Exception e, HttpServletRequest request) {
         log.error("未知异常: {}", request.getRequestURI(), e);
@@ -171,7 +149,7 @@ public class ApiExceptionHandler {
     }
 
     /**
-     * 认证失败统一返回 401，不再按 Controller 路径猜测错误语义。
+     * 认证失败统一返回 401。
      */
     @ExceptionHandler(ApiAuthenticationException.class)
     public ResponseEntity<Map<String, Object>> handleAuthentication(ApiAuthenticationException exception) {

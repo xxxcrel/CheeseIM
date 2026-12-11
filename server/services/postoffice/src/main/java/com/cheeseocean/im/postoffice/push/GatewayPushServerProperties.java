@@ -5,7 +5,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * postoffice 直连推流服务端配置（供 postman 持久通道直推在线消息与踢线命令）。
+ * postoffice 内部直连推流服务端配置（接收 postman 在线投递与对等网关跨节点踢线帧）。
+ *
+ * @author xxxcrel
  */
 @Data
 @Component

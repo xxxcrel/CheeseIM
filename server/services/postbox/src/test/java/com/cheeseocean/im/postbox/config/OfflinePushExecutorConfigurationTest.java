@@ -8,6 +8,9 @@ import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+/**
+ * @author xxxcrel
+ */
 class OfflinePushExecutorConfigurationTest {
 
     @Test

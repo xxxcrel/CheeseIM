@@ -12,6 +12,11 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * 好友关系变更实时控制通知发送器。
+ *
+ * @author xxxcrel
+ */
 @Component
 public class FriendRealtimeNotifier {
 

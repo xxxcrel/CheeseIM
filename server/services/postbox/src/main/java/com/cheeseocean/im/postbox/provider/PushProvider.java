@@ -5,45 +5,26 @@ import com.cheeseocean.im.postbox.entity.PushMessage;
 import lombok.Data;
 
 /**
- * 推送提供商服务接口
- * 定义推送提供商的通用接口，支持多种推送服务
+ * 第三方离线推送通道接口（APNs / FCM / Huawei / Xiaomi / JPush）。
  *
  * @author xxxcrel
  */
 public interface PushProvider {
 
-    /**
-     * 发送推送消息
-     *
-     * @param pushMessage 推送消息
-     * @return 推送结果
-     */
+    /** 向目标设备发送单条离线推送并返回厂商响应分类。 */
     PushResult sendPush(PushMessage pushMessage);
 
-    /**
-     * 获取推送提供商名称
-     *
-     * @return 提供商名称
-     */
+    /** 返回当前厂商通道名称。 */
     String getProviderName();
 
-    /**
-     * 检查是否支持指定平台
-     *
-     * @param platformType 平台类型
-     * @return 是否支持
-     */
+    /** 判断当前通道是否支持指定终端平台。 */
     boolean supportsPlatform(PlatformType platformType);
 
-    /**
-     * 检查推送服务是否可用
-     *
-     * @return 是否可用
-     */
+    /** 返回当前通道是否已完成配置并可发送。 */
     boolean isAvailable();
 
     /**
-     * 厂商单次发送失败的本地处置分类（仅限 postman 进程内状态决策，不跨进程持久化）。
+     * 厂商单次发送失败的本地处置分类（仅限 postbox 进程内状态决策，不跨进程持久化）。
      */
     enum FailureDisposition {
         NONE("成功"),
@@ -62,9 +43,7 @@ public interface PushProvider {
         }
     }
 
-    /**
-     * 推送结果类
-     */
+    /** 厂商单次离线推送调用结果。 */
     @Data
     class PushResult {
         private boolean success;

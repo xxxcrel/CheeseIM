@@ -7,6 +7,8 @@ import java.util.List;
 
 /**
  * HTTP 按 seq 范围拉取消息请求。
+ *
+ * @author xxxcrel
  */
 @Data
 public class PullMessagesRequest {

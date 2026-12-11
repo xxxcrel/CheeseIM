@@ -53,6 +53,8 @@ import static org.mockito.Mockito.when;
 /**
  * R09 端到端代码验收测试：覆盖厂商可重试失败、执行器拒绝/超时、模糊结果去重保护与晚成功收敛、
  * claim 后崩溃租约恢复、ownerToken 围栏、重试耗尽/永久拒绝进终态与 DLT、以及重新上线不误推。
+ *
+ * @author xxxcrel
  */
 class OfflinePushRecoveryTest {
 

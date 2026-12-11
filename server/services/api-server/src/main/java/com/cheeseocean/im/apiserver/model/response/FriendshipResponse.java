@@ -2,6 +2,11 @@ package com.cheeseocean.im.apiserver.model.response;
 
 import lombok.Data;
 
+/**
+ * 好友关系 HTTP 响应体。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class FriendshipResponse {
     private String id;

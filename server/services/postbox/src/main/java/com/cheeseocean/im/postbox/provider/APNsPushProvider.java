@@ -24,8 +24,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutionException;
 
 /**
- * APNs推送服务实现
- * 基于Apple Push Notification service实现iOS推送
+ * 基于 Apple Push Notification service 的 iOS 离线推送通道实现。
  *
  * @author xxxcrel
  */
@@ -70,7 +69,6 @@ public class APNsPushProvider implements PushProvider {
                 return;
             }
 
-            // 加载APNs签名密钥
             File keyFile = new File(keyPath);
             if (!keyFile.exists()) {
                 logger.error("APNs密钥文件不存在: {}", keyPath);
@@ -79,7 +77,6 @@ public class APNsPushProvider implements PushProvider {
 
             ApnsSigningKey signingKey = ApnsSigningKey.loadFromPkcs8File(keyFile, teamId, keyId);
 
-            // 创建APNs客户端
             ApnsClientBuilder clientBuilder = new ApnsClientBuilder()
                     .setApnsServer(production ?
                             ApnsClientBuilder.PRODUCTION_APNS_HOST :
@@ -104,7 +101,6 @@ public class APNsPushProvider implements PushProvider {
         }
 
         try {
-            // 验证设备Token
             String deviceToken = pushMessage.getDeviceToken();
             if (deviceToken == null || deviceToken.trim().isEmpty()) {
                 return PushResult.terminalFailure("设备Token不能为空", getProviderName());
@@ -112,11 +108,9 @@ public class APNsPushProvider implements PushProvider {
 
             String payload = buildPayload(pushMessage);
 
-            // 创建推送通知
             SimpleApnsPushNotification pushNotification = new SimpleApnsPushNotification(
                     deviceToken, bundleId, payload);
 
-            // 设置过期时间
             if (pushMessage.getExpireTime() != null) {
                 pushNotification = new SimpleApnsPushNotification(
                         deviceToken, bundleId, payload,
@@ -124,7 +118,6 @@ public class APNsPushProvider implements PushProvider {
                         (DeliveryPriority) null, (PushType) null);
             }
 
-            // 发送推送
             long startTime = System.currentTimeMillis();
             PushNotificationResponse<SimpleApnsPushNotification> response =
                     apnsClient.sendNotification(pushNotification).get();
@@ -224,9 +217,6 @@ public class APNsPushProvider implements PushProvider {
         return enabled && apnsClient != null;
     }
 
-    /**
-     * 掩码Token用于日志输出
-     */
     private String maskToken(String token) {
         if (token == null || token.length() < 10) {
             return "***";
@@ -234,9 +224,6 @@ public class APNsPushProvider implements PushProvider {
         return token.substring(0, 6) + "***" + token.substring(token.length() - 4);
     }
 
-    /**
-     * 销毁服务
-     */
     @PreDestroy
     public void destroy() {
         if (apnsClient != null) {

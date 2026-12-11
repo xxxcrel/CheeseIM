@@ -15,6 +15,8 @@ import java.util.List;
 
 /**
  * deliveredSeq 按 userId 分桶的多 worker 有界批量 write-behind 写入器。
+ *
+ * @author xxxcrel
  */
 @Component
 public class DeliverySeqPersistenceWriter {

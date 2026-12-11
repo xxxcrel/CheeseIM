@@ -29,6 +29,8 @@ import java.util.stream.Collectors;
  *
  * <p>集中管理 5 个会话相关 {@link CacheRegion}，保证所有视图读取都经过当前归属与群成员事实过滤，
  * 并按 canonical ID 还原防御性副本；写后通过 {@link PostCommitCacheInvalidator} 隔离失效。</p>
+ *
+ * @author xxxcrel
  */
 final class ConversationViewCache {
 
@@ -180,7 +182,7 @@ final class ConversationViewCache {
                 .collect(Collectors.toCollection(ArrayList::new));
     }
 
-    /** 每次读取都按当前成员事实批量过滤，兼容库中和缓存中残留的旧伪视图同时避免 N+1 查询。 */
+    /** 每次读取都按当前成员关系批量过滤可访问会话，同时避免 N+1 权限查询。 */
     List<String> visibleIds(String ownerUserId, List<String> conversationIds) {
         if (conversationIds == null || conversationIds.isEmpty()) {
             return new ArrayList<>();

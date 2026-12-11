@@ -13,6 +13,8 @@ import java.util.List;
 
 /**
  * user maxSeq 异步写入 MongoDB 的写后缓冲，按 userId 分桶聚合批写持久化位点。
+ *
+ * @author xxxcrel
  */
 @Component
 public class UserMaxSeqPersistenceWriter {

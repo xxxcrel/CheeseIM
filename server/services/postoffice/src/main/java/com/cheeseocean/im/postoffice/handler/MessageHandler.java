@@ -7,32 +7,19 @@ import com.cheeseocean.im.postoffice.connection.UserConnection;
 import lombok.Data;
 
 /**
- * 消息处理器接口
- * 定义各种消息类型的处理方法
+ * 网关客户端命令处理器接口，按 {@link CommandType} 路由处理上行请求。
  *
  * @author xxxcrel
  */
 public interface MessageHandler {
 
-    /**
-     * 处理消息
-     *
-     * @param connection 用户连接
-     * @param envelope 客户端统一消息包
-     * @return 处理结果
-     */
+    /** 处理客户端上行命令并返回响应或关闭连接指令。 */
     HandleResult handle(UserConnection connection, ClientEnvelope envelope);
 
-    /**
-     * 获取支持的命令类型
-     *
-     * @return 命令类型
-     */
+    /** 返回当前处理器绑定的命令类型。 */
     CommandType getSupportedCommand();
 
-    /**
-     * 处理结果类
-     */
+    /** 命令处理结果与响应信封封装。 */
     @Data
     class HandleResult {
         private boolean success;

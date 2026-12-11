@@ -23,7 +23,11 @@ import org.springframework.stereotype.Service;
 import java.util.List;
 import java.util.Map;
 
-/** 设备送达高水位统一实现；只接受客户端显式 ACK，不接入 channel write 结果。 */
+/**
+ * 设备送达高水位统一实现；只接受客户端显式 ACK，不接入 channel write 结果。
+ *
+ * @author xxxcrel
+ */
 @Service
 @DubboService
 public class DeliveryStateServiceImpl implements DeliveryStateService {

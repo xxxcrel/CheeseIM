@@ -16,6 +16,9 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * @author xxxcrel
+ */
 class FriendRealtimeNotifierTest {
 
     @Test

@@ -32,6 +32,8 @@ import java.util.concurrent.RejectedExecutionException;
  * <p>心跳帧在 EventLoop 直接回写，投递与踢线命令派发到独立工作池，不阻塞网关 I/O 线程。
  * 仅当本地分发返回确定性结果时才返回 {@code DELIVERED / NO_CONN / UNWRITABLE}；
  * {@code WRITE_PENDING / DELIVERY_IN_PROGRESS} 返回 {@code FAILED}，交由调用方触发重试。</p>
+ *
+ * @author xxxcrel
  */
 @ChannelHandler.Sharable
 public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBuf> {

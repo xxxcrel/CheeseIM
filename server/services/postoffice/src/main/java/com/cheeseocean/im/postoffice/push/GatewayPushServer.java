@@ -36,8 +36,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * postoffice 内部直连推流服务端。
  *
- * <p>复用网关共享 Netty EventLoop，接收来自 postman 的持久 TCP 多路复用帧，
- * 并在 Redis 注册 {@code gateway:push:node:{nodeId} -> host:port} 带 TTL 心跳续期。</p>
+ * <p>复用网关共享 Netty EventLoop，接收来自 postman（在线投递与控制通知）及对等 postoffice 节点（跨节点踢线）
+ * 的持久 TCP 多路复用帧，并在 Redis 注册 {@code gateway:push:node:{nodeId} -> host:port} 带 TTL 心跳续期。</p>
+ *
+ * @author xxxcrel
  */
 @Component
 @ConditionalOnProperty(prefix = "cheeseim.postoffice.direct-push", name = "enabled", havingValue = "true", matchIfMissing = true)

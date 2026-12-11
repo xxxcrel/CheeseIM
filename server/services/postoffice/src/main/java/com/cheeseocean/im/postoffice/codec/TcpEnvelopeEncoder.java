@@ -9,8 +9,7 @@ import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import org.slf4j.Logger;
 
 /**
- * TCP消息编码器
- * 负责将统一服务端消息包编码为TCP字节流。无实例状态，标记 {@code @Sharable} 以全连接共享。
+ * TCP 二进制帧编码器，将 {@link ServerEnvelope} 编码为字节流。无实例状态，支持全连接 {@code @Sharable} 单例复用。
  *
  * @author xxxcrel
  */
@@ -23,8 +22,6 @@ public class TcpEnvelopeEncoder extends MessageToByteEncoder<ServerEnvelope> {
     protected void encode(ChannelHandlerContext ctx, ServerEnvelope msg, ByteBuf out) throws Exception {
         try {
             byte[] messageBytes = TcpEnvelopeCodecSupport.encode(msg);
-
-            // 写入ByteBuf
             out.writeBytes(messageBytes);
 
             logger.debug("Encoded TCP message: command={}, requestId={}",
