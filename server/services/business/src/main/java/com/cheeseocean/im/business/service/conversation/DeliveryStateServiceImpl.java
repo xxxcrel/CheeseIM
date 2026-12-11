@@ -56,6 +56,8 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
     private final UserConversationSyncPointRepository syncPointRepository;
     private final ConversationSequenceRepository sequenceRepository;
     private final ConversationControlEventRepository controlEventRepository;
+    private final ControlEventDeliveredBatchWriter deliveredBatchWriter;
+    private final DeliveryNotificationBatchDispatcher notificationBatchDispatcher;
     private final ObjectMapper objectMapper;
     private final long controlEventTtlMillis;
     private final Executor notifyExecutor;
@@ -73,13 +75,13 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             UserConversationSyncPointRepository syncPointRepository,
             ConversationSequenceRepository sequenceRepository,
             ConversationControlEventRepository controlEventRepository,
+            ControlEventDeliveredBatchWriter deliveredBatchWriter,
+            DeliveryNotificationBatchDispatcher notificationBatchDispatcher,
             ObjectMapper objectMapper,
-            @Value("${cheeseim.delivery-state.control-event-ttl-days:7}") long controlEventTtlDays,
-            @Value("${cheeseim.delivery-state.notify-threads:0}") int notifyThreads,
-            @Value("${cheeseim.delivery-state.notify-queue-capacity:50000}") int notifyQueueCapacity) {
+            @Value("${cheeseim.delivery-state.control-event-ttl-days:7}") long controlEventTtlDays) {
         this(conversationService, conversationStateStore, deliveryStateStore, persistenceWriter,
-                syncPointRepository, sequenceRepository, controlEventRepository, objectMapper,
-                controlEventTtlDays, createNotifyExecutor(notifyThreads, notifyQueueCapacity), true);
+                syncPointRepository, sequenceRepository, controlEventRepository, deliveredBatchWriter,
+                notificationBatchDispatcher, objectMapper, controlEventTtlDays, Runnable::run, false);
     }
 
     public DeliveryStateServiceImpl(
@@ -93,7 +95,7 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             ObjectMapper objectMapper,
             long controlEventTtlDays) {
         this(conversationService, conversationStateStore, deliveryStateStore, persistenceWriter,
-                syncPointRepository, sequenceRepository, controlEventRepository, objectMapper,
+                syncPointRepository, sequenceRepository, controlEventRepository, null, null, objectMapper,
                 controlEventTtlDays, Runnable::run, false);
     }
 
@@ -107,7 +109,7 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             ConversationControlEventRepository controlEventRepository,
             ObjectMapper objectMapper) {
         this(conversationService, conversationStateStore, deliveryStateStore, persistenceWriter,
-                syncPointRepository, sequenceRepository, controlEventRepository, objectMapper,
+                syncPointRepository, sequenceRepository, controlEventRepository, null, null, objectMapper,
                 DEFAULT_CONTROL_EVENT_TTL_DAYS, Runnable::run, false);
     }
 
@@ -123,6 +125,25 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             long controlEventTtlDays,
             Executor notifyExecutor,
             boolean ownsExecutor) {
+        this(conversationService, conversationStateStore, deliveryStateStore, persistenceWriter,
+                syncPointRepository, sequenceRepository, controlEventRepository, null, null, objectMapper,
+                controlEventTtlDays, notifyExecutor, ownsExecutor);
+    }
+
+    DeliveryStateServiceImpl(
+            ConversationService conversationService,
+            ConversationStateStore conversationStateStore,
+            DeliveryStateStore deliveryStateStore,
+            DeliverySeqPersistenceWriter persistenceWriter,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationSequenceRepository sequenceRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ControlEventDeliveredBatchWriter deliveredBatchWriter,
+            DeliveryNotificationBatchDispatcher notificationBatchDispatcher,
+            ObjectMapper objectMapper,
+            long controlEventTtlDays,
+            Executor notifyExecutor,
+            boolean ownsExecutor) {
         this.conversationService = conversationService;
         this.conversationStateStore = conversationStateStore;
         this.deliveryStateStore = deliveryStateStore;
@@ -130,6 +151,8 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         this.syncPointRepository = syncPointRepository;
         this.sequenceRepository = sequenceRepository;
         this.controlEventRepository = controlEventRepository;
+        this.deliveredBatchWriter = deliveredBatchWriter;
+        this.notificationBatchDispatcher = notificationBatchDispatcher;
         this.objectMapper = objectMapper;
         this.controlEventTtlMillis = Math.max(1L, controlEventTtlDays) * MILLIS_PER_DAY;
         this.notifyExecutor = notifyExecutor == null ? Runnable::run : notifyExecutor;
@@ -193,6 +216,19 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
                 || conversation.getTargetId().equals(update.getRecipientUserId())) {
             return;
         }
+        if (notificationBatchDispatcher != null) {
+            long now = System.currentTimeMillis();
+            notificationBatchDispatcher.enqueue(
+                    update.getConversationId(),
+                    update.getRecipientUserId(),
+                    update.getDeviceId(),
+                    conversation.getTargetId(),
+                    update.getDeliveredSeq(),
+                    now,
+                    now + controlEventTtlMillis,
+                    notificationDispatcher);
+            return;
+        }
         try {
             notifyExecutor.execute(() -> notifyPrivateSender(conversation, update, opId));
         } catch (RejectedExecutionException exception) {
@@ -228,7 +264,8 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
                 List.of(conversation.getTargetId()),
                 body,
                 now + controlEventTtlMillis,
-                false);
+                false,
+                deliveredBatchWriter != null ? deliveredBatchWriter::enqueue : null);
     }
 
     private DeliverySeqUpdate result(

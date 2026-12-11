@@ -9,6 +9,8 @@ import com.cheeseocean.im.common.core.business.repository.ConversationControlEve
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.BulkOperationException;
+import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -123,6 +125,70 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
             }
         }
         return appended;
+    }
+
+    @Override
+    public List<ConversationControlEvent> appendBatch(List<ConversationControlEvent> events) {
+        if (events == null || events.isEmpty()) {
+            return List.of();
+        }
+        List<ConversationControlEvent> appendable = new ArrayList<>(events.size());
+        for (ConversationControlEvent event : events) {
+            if (!isAppendable(event)) {
+                continue;
+            }
+            validateSingleShardEvent(event);
+            appendable.add(event);
+        }
+        if (appendable.isEmpty()) {
+            return List.of();
+        }
+        if (appendable.size() == 1) {
+            ConversationControlEvent saved = appendIdempotently(appendable.get(0));
+            return saved == null ? List.of() : List.of(saved);
+        }
+        Instant now = Instant.now();
+        List<ConversationControlEventDoc> docs = new ArrayList<>(appendable.size());
+        for (ConversationControlEvent event : appendable) {
+            docs.add(buildDoc(event, now));
+        }
+        try {
+            mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, ConversationControlEventDoc.class)
+                    .insert(docs)
+                    .execute();
+            List<ConversationControlEvent> result = new ArrayList<>(docs.size());
+            for (ConversationControlEventDoc doc : docs) {
+                result.add(toDomain(doc));
+            }
+            return result;
+        } catch (BulkOperationException | DuplicateKeyException exception) {
+            // 批插出现幂等重复键时回退单条幂等恢复，避免整批丢失胜出文档。
+            List<ConversationControlEvent> recovered = new ArrayList<>(appendable.size());
+            for (ConversationControlEvent event : appendable) {
+                ConversationControlEvent saved = appendIdempotently(event);
+                if (saved != null) {
+                    recovered.add(saved);
+                }
+            }
+            return recovered;
+        }
+    }
+
+    private ConversationControlEventDoc buildDoc(ConversationControlEvent event, Instant now) {
+        int cursorShard = cursorShard(event.getTargetUserIds().get(0));
+        ConversationControlEventDoc doc = new ConversationControlEventDoc();
+        doc.setId(event.getEventId());
+        doc.setCursor(nextCursor(cursorShard));
+        doc.setCursorShard(cursorShard);
+        doc.setConversationId(event.getConversationId());
+        doc.setTypeCode(event.getType().getCode());
+        doc.setTargetUserIds(new ArrayList<>(event.getTargetUserIds()));
+        doc.setPayload(event.getPayload());
+        doc.setDeliveryStateCode(ControlEventDeliveryStateEnum.PENDING.getCode());
+        doc.setDeliveryAttempt(0);
+        doc.setCreatedAt(now);
+        doc.setExpiresAt(Instant.ofEpochMilli(event.getExpiresAt()));
+        return doc;
     }
 
     @Override
@@ -242,6 +308,29 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
                 .set("deliveredAt", Instant.now())
                 .inc("deliveryAttempt", 1);
         return mongoTemplate.updateFirst(query, update, ConversationControlEventDoc.class).getModifiedCount() == 1;
+    }
+
+    @Override
+    public long markDeliveredDirectlyBatch(List<String> eventIds) {
+        if (eventIds == null || eventIds.isEmpty()) {
+            return 0L;
+        }
+        List<String> validIds = eventIds.stream()
+                .filter(id -> !isBlank(id))
+                .distinct()
+                .toList();
+        if (validIds.isEmpty()) {
+            return 0L;
+        }
+        Query query = Query.query(new Criteria().andOperator(
+                Criteria.where("_id").in(validIds),
+                Criteria.where("deliveryStateCode").is(ControlEventDeliveryStateEnum.PENDING.getCode())
+        ));
+        Update update = new Update()
+                .set("deliveryStateCode", ControlEventDeliveryStateEnum.DELIVERED.getCode())
+                .set("deliveredAt", Instant.now())
+                .inc("deliveryAttempt", 1);
+        return mongoTemplate.updateMulti(query, update, ConversationControlEventDoc.class).getModifiedCount();
     }
 
     private long nextCursor(int shardId) {

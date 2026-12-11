@@ -58,4 +58,22 @@ class ConversationControlEventFastPathTest {
         ConversationControlEventRepositoryImpl repository = new ConversationControlEventRepositoryImpl(mongoTemplate);
         assertFalse(repository.markDeliveredDirectly("  "));
     }
+
+    @Test
+    void markDeliveredDirectlyBatchUsesSingleUpdateMultiForPendingIds() {
+        MongoTemplate mongoTemplate = mock(MongoTemplate.class);
+        when(mongoTemplate.updateMulti(any(Query.class), any(Update.class), eq(ConversationControlEventDoc.class)))
+                .thenReturn(UpdateResult.acknowledged(2L, 2L, null));
+
+        ConversationControlEventRepositoryImpl repository = new ConversationControlEventRepositoryImpl(mongoTemplate);
+        long modified = repository.markDeliveredDirectlyBatch(java.util.List.of("evt-1", "evt-2", "evt-1", " "));
+
+        assertEquals(2L, modified);
+        ArgumentCaptor<Query> queryCaptor = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).updateMulti(queryCaptor.capture(), any(Update.class), eq(ConversationControlEventDoc.class));
+        String queryJson = queryCaptor.getValue().getQueryObject().toJson();
+        assertTrue(queryJson.contains("evt-1"));
+        assertTrue(queryJson.contains("evt-2"));
+        assertTrue(queryJson.contains("$in"));
+    }
 }

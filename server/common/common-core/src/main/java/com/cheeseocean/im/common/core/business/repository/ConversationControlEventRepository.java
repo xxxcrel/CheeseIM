@@ -32,6 +32,23 @@ public interface ConversationControlEventRepository {
     List<ConversationControlEvent> appendPartitioned(ConversationControlEvent event);
 
     /**
+     * 批量追加已满足单分片约束的控制事件，使用 Mongo 无序批写降低高频回执写入放大。
+     */
+    default List<ConversationControlEvent> appendBatch(List<ConversationControlEvent> events) {
+        if (events == null || events.isEmpty()) {
+            return List.of();
+        }
+        List<ConversationControlEvent> result = new java.util.ArrayList<>(events.size());
+        for (ConversationControlEvent event : events) {
+            ConversationControlEvent saved = append(event);
+            if (saved != null) {
+                result.add(saved);
+            }
+        }
+        return result;
+    }
+
+    /**
      * 按用户和稳定游标读取未过期控制事件，结果按 cursor 升序排列。
      */
     List<ConversationControlEvent> findAfter(String targetUserId, long cursor, int limit);
@@ -61,5 +78,21 @@ public interface ConversationControlEventRepository {
      */
     default boolean markDeliveredDirectly(String eventId) {
         return false;
+    }
+
+    /**
+     * 批量将在线快路径已投递的 PENDING 事件原子标记为 DELIVERED，压缩高并发回执的 Mongo 写往返。
+     */
+    default long markDeliveredDirectlyBatch(List<String> eventIds) {
+        if (eventIds == null || eventIds.isEmpty()) {
+            return 0L;
+        }
+        long count = 0L;
+        for (String eventId : eventIds) {
+            if (markDeliveredDirectly(eventId)) {
+                count++;
+            }
+        }
+        return count;
     }
 }

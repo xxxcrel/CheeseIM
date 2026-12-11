@@ -252,6 +252,37 @@ class ConversationControlEventRepositoryImplTest {
         assertEquals(41L, saved.getCursor());
     }
 
+    @Test
+    void appendBatchShouldUseSingleUnorderedBulkInsert() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        org.springframework.data.mongodb.core.BulkOperations bulkOps =
+                mock(org.springframework.data.mongodb.core.BulkOperations.class);
+        when(mongo.bulkOps(org.springframework.data.mongodb.core.BulkOperations.BulkMode.UNORDERED,
+                ConversationControlEventDoc.class)).thenReturn(bulkOps);
+        when(bulkOps.insert(any(List.class))).thenReturn(bulkOps);
+        ConversationControlEventCursorDoc cursorDoc = new ConversationControlEventCursorDoc();
+        cursorDoc.setCursor(256L);
+        when(mongo.findById(anyString(), eq(ConversationControlEventCursorDoc.class))).thenReturn(null);
+        when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventCursorDoc.class)))
+                .thenReturn(mock(UpdateResult.class));
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(),
+                eq(ConversationControlEventCursorDoc.class))).thenReturn(cursorDoc);
+
+        ConversationControlEventRepositoryImpl repository = new ConversationControlEventRepositoryImpl(mongo);
+        List<String> target = usersInSameShard(1);
+        ConversationControlEvent e1 = event(target);
+        e1.setEventId("delivery:batch-1");
+        ConversationControlEvent e2 = event(target);
+        e2.setEventId("delivery:batch-2");
+
+        List<ConversationControlEvent> saved = repository.appendBatch(List.of(e1, e2));
+
+        assertEquals(2, saved.size());
+        assertTrue(saved.get(1).getCursor() > saved.get(0).getCursor());
+        org.mockito.Mockito.verify(bulkOps, org.mockito.Mockito.times(1)).insert(any(List.class));
+        org.mockito.Mockito.verify(bulkOps, org.mockito.Mockito.times(1)).execute();
+    }
+
     @SuppressWarnings("unchecked")
     private static ConversationControlEventDoc eventDoc(Document updateObject) {
         Document values = (Document) updateObject.get("$setOnInsert");

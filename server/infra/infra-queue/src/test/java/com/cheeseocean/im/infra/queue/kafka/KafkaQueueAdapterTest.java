@@ -89,8 +89,15 @@ class KafkaQueueAdapterTest {
         assertThat(coalesced).isNotNull();
         assertThat(coalesced.getConfigurationProperties())
                 .containsEntry("max.poll.records", 200)
-                .containsEntry("fetch.min.bytes", 16 * 1024)
+                .containsEntry("fetch.min.bytes", 32 * 1024)
                 .containsEntry("fetch.max.wait.ms", 15);
+
+        DefaultKafkaConsumerFactory<String, byte[]> lowLatency =
+                ReflectionTestUtils.invokeMethod(adapter, "consumerFactory", "group", 200, 2L);
+        assertThat(lowLatency).isNotNull();
+        assertThat(lowLatency.getConfigurationProperties())
+                .containsEntry("fetch.min.bytes", 4 * 1024)
+                .containsEntry("fetch.max.wait.ms", 2);
     }
 
     @Test

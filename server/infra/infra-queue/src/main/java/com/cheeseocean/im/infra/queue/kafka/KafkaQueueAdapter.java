@@ -239,7 +239,8 @@ public class KafkaQueueAdapter implements QueueAdapter {
         return objectMapper.readValue(payload, payloadType);
     }
 
-    private static final int BATCH_FETCH_MIN_BYTES = 16 * 1024;
+    private static final int LOW_LATENCY_FETCH_MIN_BYTES = 4 * 1024;
+    private static final int BATCH_FETCH_MIN_BYTES = 32 * 1024;
     private static final int MAX_BATCH_FETCH_WAIT_MS = 500;
 
     private ConsumerFactory<String, byte[]> consumerFactory(String group) {
@@ -268,7 +269,8 @@ public class KafkaQueueAdapter implements QueueAdapter {
         }
         if (batchIntervalMs > 0L) {
             int fetchMaxWaitMs = (int) Math.min(MAX_BATCH_FETCH_WAIT_MS, Math.max(1L, batchIntervalMs));
-            config.putIfAbsent(ConsumerConfig.FETCH_MIN_BYTES_CONFIG, BATCH_FETCH_MIN_BYTES);
+            int fetchMinBytes = batchIntervalMs <= 5L ? LOW_LATENCY_FETCH_MIN_BYTES : BATCH_FETCH_MIN_BYTES;
+            config.putIfAbsent(ConsumerConfig.FETCH_MIN_BYTES_CONFIG, fetchMinBytes);
             config.putIfAbsent(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, fetchMaxWaitMs);
         }
         return new DefaultKafkaConsumerFactory<>(config);

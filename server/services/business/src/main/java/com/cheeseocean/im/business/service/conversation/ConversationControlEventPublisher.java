@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * 会话控制事件（已读/送达）统一 outbox 落库与在线快路径派发器。
@@ -38,6 +39,23 @@ final class ConversationControlEventPublisher {
             Map<String, Object> body,
             long expiresAtMillis,
             boolean propagateOutboxFailure) {
+        publish(controlEventRepository, objectMapper, dispatcher, conversationId, stableEventId,
+                eventType, commandType, targetUserIds, body, expiresAtMillis, propagateOutboxFailure, null);
+    }
+
+    static void publish(
+            ConversationControlEventRepository controlEventRepository,
+            ObjectMapper objectMapper,
+            ControlNotificationDispatcher dispatcher,
+            String conversationId,
+            String stableEventId,
+            ControlEventTypeEnum eventType,
+            CommandType commandType,
+            List<String> targetUserIds,
+            Map<String, Object> body,
+            long expiresAtMillis,
+            boolean propagateOutboxFailure,
+            Consumer<String> deliveredMarker) {
         List<ConversationControlEvent> events = appendOutbox(
                 controlEventRepository,
                 objectMapper,
@@ -61,9 +79,13 @@ final class ConversationControlEventPublisher {
             }
             boolean allAccepted = dispatchTargets(
                     dispatcher, commandType, event.getTargetUserIds(), event.getEventId(), body);
-            if (allAccepted && controlEventRepository != null) {
+            if (allAccepted) {
                 try {
-                    controlEventRepository.markDeliveredDirectly(event.getEventId());
+                    if (deliveredMarker != null) {
+                        deliveredMarker.accept(event.getEventId());
+                    } else if (controlEventRepository != null) {
+                        controlEventRepository.markDeliveredDirectly(event.getEventId());
+                    }
                 } catch (RuntimeException ignored) {
                     // 标记失败保留 PENDING，由补偿调度器去重收口。
                 }
