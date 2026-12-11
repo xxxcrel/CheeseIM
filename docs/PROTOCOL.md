@@ -31,8 +31,8 @@
 | `needHistory` | 已执行 | `postmaster` 控制是否写入历史消息块 |
 | `needUnreadCount` | 已执行 | `postmaster` 热未读累加与 `storage-history` 冷重算均按该位计入未读 |
 | `needOnlinePush` | 已执行 | `postmaster` 控制是否发布在线投递事件 |
-| `needOfflinePush` | 已执行 | `postbox` 免打扰策略覆盖与 `postman` 离线推送门控读取该位 |
-| `notification` | 已执行 | `postbox` / `postmaster` / `common-core` / `postman` 用于区分通知流（含 `n:`/`ng:` 路由与免打扰判断） |
+| `needOfflinePush` | 已执行 | `common-core` 发送管线（`postoffice`/`postmaster`）免打扰策略覆盖、`postman` 离线事件门控与 `postbox` 离线推送读取该位 |
+| `notification` | 已执行 | `common-core` / `postoffice` / `postmaster` / `postman` 用于区分通知流（含 `n:`/`ng:` 路由与免打扰判断） |
 | `needConversation` | 保留兼容 | 无独立执行语义，不控制会话创建/更新 |
 | `senderSync` | 保留兼容 | 无独立执行语义，不保证发送方其他设备实时同步 |
 | `needLastMessage` | 保留兼容 | 无独立执行语义，不控制会话最新消息更新 |

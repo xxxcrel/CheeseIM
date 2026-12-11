@@ -20,9 +20,9 @@
 | api-server | `REDIS_PASSWORD`、`CHEESEIM_TOKEN_SECRET`、`CHEESEIM_SERVER_API_SECRET`（轮换期可选 `*_PREVIOUS_SECRET`） |
 | business | `MONGODB_URI`、`REDIS_PASSWORD` |
 | postoffice | `REDIS_PASSWORD`、`CHEESEIM_TOKEN_SECRET`（轮换期可选 `CHEESEIM_TOKEN_PREVIOUS_SECRET`） |
-| postbox | `MONGODB_URI`、`REDIS_PASSWORD` |
+| postbox | `MONGODB_URI`、`REDIS_PASSWORD`、启用厂商所需 push secret |
 | postmaster | `MONGODB_URI`、`REDIS_PASSWORD` |
-| postman | `MONGODB_URI`、`REDIS_PASSWORD`、启用厂商所需 push secret |
+| postman | `MONGODB_URI`、`REDIS_PASSWORD` |
 
 `postoffice` 与 `api-server` 已不再依赖 Mongo adapter，无需注入 `MONGODB_URI`。
 
@@ -42,8 +42,7 @@ helm upgrade --install cheeseim distro/helm/cheeseim \
 Chart 使用 `maxUnavailable=0/maxSurge=1`、PDB、双 topology spread、read-only root filesystem、
 非 root UID 10001、禁用 ServiceAccount token、liveness/readiness/startup probes 和 preStop 延迟。
 postoffice 使用 StatefulSet 和 headless Service，以稳定 ordinal Pod 名作为 gateway nodeId；
-其它无状态模块使用 Deployment。不要把 postoffice 改回随机 Pod 名的 Deployment，除非先提供旧 node queue
-接管/重路由机制。
+其它无状态模块使用 Deployment，以保持 `gateway:push:node:{nodeId}` 直连端点在滚动发布期间稳定可寻址。
 
 business/postmaster 因包含进程内 write-behind，默认使用 120 秒 termination grace 与 15 秒
 preStop；writer 最多等待当前批次 30 秒后 drain 队列。生产需用 oldest-age 与退出耗时演练校准，
@@ -75,6 +74,7 @@ NetworkPolicy 默认启用：
 - 同 namespace Pod 只访问 Dubbo/内部 business HTTP；
 - ingress namespace 只访问 api-server HTTP 与 postoffice TCP/WS；
 - monitoring namespace 只访问 management；
-- 不限制 egress，避免在未列全 Consul/Kafka/Mongo/Redis/DNS 地址前误断主链路。
+- `postman` 仅运行于内网无需公网 egress；仅 `postbox` 对接五厂商推送网关时需要公网 443 egress。
+- 默认不限制 egress，待列全 Consul/Kafka/Mongo/Redis/DNS 与厂商推送地址后再按服务分别收紧。
 
 部署前必须按集群真实 namespace label 修改两个 selector。CNI 对 node→Pod 探针流量的处理也必须在预发布验证。

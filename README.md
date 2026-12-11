@@ -20,18 +20,19 @@
 ---
 
 ### **邮局域模型**拆分实时通信链路：
-- `postoffice` 负责长连接网关与定向投递。
-- `postbox` 负责消息接入与历史查询。
-- `postmaster` 负责会话排序、历史落块与群扩散。
-- `postman` 负责在线结果聚合与离线厂商推送。 
+- `postoffice` 负责长连接网关、本地异步发送接入与定向投递。
+- `postmaster` 负责会话排序、历史块读写归口、S2S 发送与群扩散。
+- `postman` 负责纯内网批量在线路由投递与控制事件补偿。
+- `postbox` 负责独立离线推送（信箱）服务与五厂商 SDK 适配。
 - `bootstrap-all` 单 JVM 本地联调，也支持独立服务 + Kafka + Redis Cluster + MongoDB 的集群部署。
 
 ```text
-Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS──> postmaster ──DELIVERY──> postman ──> postoffice ──> Client
-                                                                       │                       │
-                                                                       ├─ ConversationSeqAllocator (Lua + Mongo $inc)
-                                                                       ├─ HISTORY ──> Mongo 100-msg block storage
-                                                                       └─ GROUP_FANOUT ──> keyset paginated fanout
+Client ──TCP/WS (Protobuf)──> postoffice ──INGRESS (async)──> postmaster ──DELIVERY──> postman ──> postoffice ──> Client
+                                                                  │                       │
+                                                                  ├─ ConversationSeqAllocator (Lua + Mongo $inc)
+                                                                  ├─ HISTORY (batch) ──> Mongo 100-msg block storage
+                                                                  ├─ GROUP_FANOUT ──> keyset paginated fanout
+                                                                  └─ OFFLINE_PUSH ──> postbox ──> APNs/FCM/Huawei/Xiaomi/JPush
 ```
 
 ---
@@ -98,9 +99,9 @@ CheeseWeb、CheeseDesk与 CheeseBox（Bubble Tea 终端客户端）基于同一�
 
 ![CheeseIM 服务总览](docs/assets/cheeseim-architecture.svg)
 
-- **控制面**：`api-server` 承接 HTTP 入口，基于无状态 HS256 IM Token（`ImTokenAuthenticator` + Redis `TokenRevocationStore`）本地鉴权，并提供 `/api/server/**` S2S 管理面，委托 `business`（社交 / 权限 / 同步）；历史与撤回分别路由至 `postbox` / `postmaster`。
-- **消息主干**：`postoffice → postbox → INGRESS → postmaster → DELIVERY → postman`，`postmaster` 负责整批 inbox 幂等、唯一 `seq` 分配、历史落块与普通群扩散。
-- **投递与兜底**：`postman` 直读 Redis 在线路由，经 `NettyGatewayPushTransport` 直连目标 `postoffice` 节点（`GatewayPushServer:5149`）推送；全部目标节点不可达或离线时即时触发五厂商推送。
+- **控制面**：`api-server` 承接 HTTP 入口，基于无状态 HS256 IM Token（`ImTokenAuthenticator` + Redis `TokenRevocationStore`）本地鉴权，并提供 `/api/server/**` S2S 管理面，委托 `business`（社交 / 权限 / 同步）；历史查询、撤回与 S2S 代发统一路由至 `postmaster`。
+- **消息主干**：`postoffice → INGRESS → postmaster → DELIVERY → postman`，`postoffice` 经无状态 `MessageSendPipeline` 本地异步入队消除网关到接入层的额外 RPC 跳数；`postmaster` 负责整批 inbox 幂等、唯一 `seq` 分配、微批历史落块与普通群扩散。
+- **投递与离线解耦**：`postman` 仅运行于纯内网，批量直读 Redis 在线路由并经 `NettyGatewayPushTransport` 多路复用并发直推至目标 `postoffice` 节点（`GatewayPushServer:5149`）；离线或全节点不可达时批量发布 `OFFLINE_PUSH`，由独立离线推送服务 `postbox` 消费并执行五厂商推送。
 
 ### 回执与送达语义
 
@@ -117,35 +118,38 @@ CheeseWeb、CheeseDesk与 CheeseBox（Bubble Tea 终端客户端）基于同一�
 sequenceDiagram
     participant S as Sender
     participant G as postoffice nodes
-    participant B as postbox
     participant Q as QueueAdapter (Kafka / Chronicle)
     participant M as postmaster
     participant P as postman
+    participant B as postbox
     participant R as Redis
     participant DB as MongoDB
     participant Recv as Recipient
 
     Note over S,G: Stateless HS256 IM Token authentication completed
     S->>G: CHAT_SEND (Protobuf)
-    G->>B: MessageSender.sendMessage
-    B->>Q: Publish INGRESS
+    G->>G: LocalMessageSendService (MessageSendPipeline)
+    G->>Q: sendAsync INGRESS
     par Sender acceptance
-        Q-->>B: Publish confirmed
-        B-->>G: Stable serverMsgId
+        Q-->>G: Broker ACK (async callback)
         G-->>S: CHAT_SEND_ACK / BROKER_ACCEPTED
     and Asynchronous processing
         Q-->>M: Consume INGRESS (full batch)
-        M->>M: Claim inbox & bind monotonic conversation seq
+        M->>M: Claim inbox, prefetch mappings & bind monotonic seq
         M->>Q: Publish HISTORY
         M->>Q: Publish DELIVERY
         par Targeted online delivery
-            Q-->>P: Consume DELIVERY
-            P->>R: Direct read online:user:v2:{uid}
-            P->>G: Netty direct push (GatewayPushServer :5149)
+            Q-->>P: Consume DELIVERY (batch)
+            P->>R: Batch read online:user:v2:{uid}
+            P->>G: Multiplexed Netty direct push (:5149)
             G-->>Recv: CHAT_RECV (Protobuf)
+            opt Recipient offline / unreachable
+                P->>Q: Publish batch OFFLINE_PUSH
+                Q-->>B: Consume OFFLINE_PUSH -> 5 vendor SDKs
+            end
         and Block history persistence
-            Q-->>M: Consume HISTORY
-            M->>DB: Unordered BulkWrite (100-msg blocks + id mappings)
+            Q-->>M: Consume HISTORY (batch)
+            M->>DB: Cross-conversation Unordered BulkWrite (blocks + mappings)
         end
     end
 ```
@@ -162,11 +166,11 @@ sequenceDiagram
 
 | 模块 | 设计 |
 | --- | --- |
-| **Redis Cluster 批处理** | `RedisClusterSafeBatchExecutor` 替代跨槽 `executePipelined`；路由、租约、缓存、inbox 批量统一走 `EVALSHA` + 分片 `NOSCRIPT` 回退 |
-| **持久层与登录路径** | `updateReadSeq` 按 `_id` + `$max` 无序 BulkWrite；`ReadSeq` / `DeliverySeq` 分片多 worker 批量落盘；送达控制事件采用确定性 `eventId` + 7 天 TTL；群扇出批量推进水位；登录多群单次 `findInGroups` 批查 |
-| **网关传输层** | 原生 Epoll/KQueue + 共享 EventLoop；OS 动态 socket 缓冲、`backlog=16384`、WS 默认关闭 zlib 压缩、15s 认证前超时、`@Sharable` 单例复用；断连远端清理移出分片锁；心跳 EventLoop 快路径；Murmur3 抖动续租 |
-| **Kafka 吞吐模型** | 按 topic 独立配置分区（`.DLT` 自动继承）；支持非 2PC 幂等直发与 `AckMode.BATCH`；`IngressEventListener` 启用 `groupByKey=false` 整批消费 |
-| **并发在线投递面** | `GatewayPushServer`（`:5149`）+ `NettyGatewayPushTransport` 持久多路复用直连推流，统一承载在线消息、控制通知与跨节点 `KICKOFF`；`postman` 直读 Redis 路由，全部节点不可达时即时回退离线推送 |
+| **Redis Cluster 批处理** | `RedisClusterSafeBatchExecutor` 替代跨槽 `executePipelined`；路由批量 `HGETALL`（`findByUsers`）、租约、缓存、inbox 批量统一走 `EVALSHA` + 分片 `NOSCRIPT` 回退 |
+| **持久层与登录路径** | `HistoryEventListener` 微批（`batchSize=200`）跨会话合并 `BulkOperations` 落盘；`IngressEventListener` 整批预取已落盘映射；`updateReadSeq` 按 `_id` + `$max` 无序 BulkWrite；`ReadSeq` / `DeliverySeq` 分片多 worker 批量落盘；登录多群单次 `findInGroups` 批查 |
+| **网关传输层** | 原生 Epoll/KQueue + 共享 EventLoop；本地异步发送（`sendAsync` + 独立回调池 + 单连接 `max-inflight-sends-per-conn=16` 429 背压）；OS 动态 socket 缓冲、`backlog=16384`、WS 默认关闭 zlib 压缩、15s 认证前超时、`@Sharable` 单例复用；断连远端清理队列 `120000`；心跳 EventLoop 快路径；Murmur3 抖动续租 |
+| **Kafka 吞吐模型** | 按 topic 独立配置分区（集群默认 `ingress`/`delivery`/`history`=32，`group-fanout`/`offlinepush`=16，`.DLT` 自动继承）；默认关闭 2PC 事务走幂等直发与 `AckMode.BATCH`；`ingress` / `history` / `delivery` 全面启用 `groupByKey=false` 批消费 |
+| **并发在线与离线隔离** | `GatewayPushServer`（`:5149`）+ `NettyGatewayPushTransport.pushDeliveryAsync` 持久多路复用并发直推；`postman` 纯内网批量查路由与直推，离线时批量投递 `OFFLINE_PUSH` 至独立服务 `postbox` 执行五厂商推送 |
 | **热状态治理与指标** | `uc:*` / `conv:maxSeq:*` 配置 7 天 TTL；控制事件空扫指数退避；seq 分配抖动指数退避；低基数 Micrometer 网关与投递指标 |
 
 ---
@@ -182,7 +186,7 @@ sequenceDiagram
 ```
 
 脚本自动拉起 MongoDB 单节点副本集与 Redis、注入本地测试密钥、启动 `bootstrap-all` 并执行真实双用户端到端闭环：
-**登录 → 签发 WS ticket → TCP 鉴权 → 发消息与 broker ACK → 对端接收 → 送达/已读回执 → 撤回 → 历史最终可见。**
+**签发无状态 IM Token → TCP 鉴权 → 发消息与 broker ACK → 对端接收 → 送达/已读回执 → 撤回 → 历史最终可见。**
 
 > 退出时默认停止中间件与服务端；设置 `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` 可保留中间件以便继续手工调试。
 
@@ -281,10 +285,10 @@ CheeseIM/
 | --- | --- | --- |
 | `api-server` | HTTP Controller / Facade、无状态 IM Token 鉴权、S2S 管理面、边缘限流与幂等 | [`ARCH.md`](server/services/api-server/ARCH.md) |
 | `business` | 用户、好友、黑名单、群、会话、实时访问权限、同步点与控制事件 outbox | [`ARCH.md`](server/services/business/ARCH.md) |
-| `postoffice` | Netty TCP/WS 网关、连接生命周期、在线路由、登录租约与直连推流接收端 | [`ARCH.md`](server/services/postoffice/ARCH.md) |
-| `postbox` | 消息发送接入、发送 inbox 幂等、`INGRESS` 发布与历史查询 | [`ARCH.md`](server/services/postbox/ARCH.md) |
-| `postmaster` | `INGRESS` 整批编排、唯一 seq 分配、`HISTORY` 落块与普通群 fanout | [`ARCH.md`](server/services/postmaster/ARCH.md) |
-| `postman` | 直读 Redis 路由分发、Netty 直连推流、控制事件补偿与五厂商离线推送 | [`ARCH.md`](server/services/postman/ARCH.md) |
+| `postoffice` | Netty TCP/WS 网关、本地异步发送接入、连接生命周期、在线路由、登录租约与直连推流接收端 | [`ARCH.md`](server/services/postoffice/ARCH.md) |
+| `postbox` | 独立离线推送（信箱）服务：`OFFLINE_PUSH` 消费、推送租约状态机、日配额与五厂商 SDK 适配 | [`ARCH.md`](server/services/postbox/ARCH.md) |
+| `postmaster` | `INGRESS` 整批编排、唯一 seq 分配、微批 `HISTORY` 落块、历史查询、S2S `MessageSender` 与普通群 fanout | [`ARCH.md`](server/services/postmaster/ARCH.md) |
+| `postman` | 纯内网在线投递服务：批量 Redis 路由查询、多路复用 Netty 并发直推、控制事件补偿与批量 `OFFLINE_PUSH` 生产 | [`ARCH.md`](server/services/postman/ARCH.md) |
 
 <details>
 <summary><strong>展开：其余 9 个共享库、基础设施 adapter 与运行入口</strong></summary>
@@ -292,7 +296,7 @@ CheeseIM/
 | 模块 | 角色 |
 | --- | --- |
 | `common/common-api` | 跨进程 RPC / 领域模型 / 事件 / 枚举与唯一 Protobuf 契约源 |
-| `common/common-core` | Repository / Queue / Cache / State port、无状态 IM Token 编解码与 `ConversationSeqAllocator` |
+| `common/common-core` | Repository / Queue / Cache / State port、无状态发送管线（`MessageSendPipeline`）、`OfflinePushEventFactory`、`AsyncGatewayPushTransport`、无状态 IM Token 编解码与 `ConversationSeqAllocator` |
 | `infra/infra-queue` | Kafka / Chronicle Queue 运行时 adapter、分区契约校验与 DLT 处理 |
 | `infra/infra-state` | Redis 状态 adapter、`RedisClusterSafeBatchExecutor` 与撤销态/seq Lua |
 | `infra/storage-history` | 消息历史块（`message_block`）与 ID 映射（`message_id_mapping`）Mongo 实现 |
@@ -339,7 +343,7 @@ cd apps/CheeseWeb && npm test && npm run build
 | 主题 | 文档入口 |
 | --- | --- |
 | 全仓文档总索引与状态 | [docs/INDEX.md](docs/INDEX.md) |
-| 架构评估与百万级重设计方案 | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) |
+| 架构评估与演进方案 | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) · [POSTBOX_RESHAPE_AND_HARDENING_PLAN.md](server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md) · [NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md](server/docs/architecture/NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md) |
 | 缺陷审查与修复验收账本 | [review-remediation-plan-2026-09-30.md](docs/review-remediation-plan-2026-09-30.md) |
 | 协议与 TCP/WS 帧规范 | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
 | 客户端联调与 E2E 手册 | [docs/client-runbook.md](docs/client-runbook.md) |

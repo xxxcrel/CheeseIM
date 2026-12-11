@@ -1,28 +1,28 @@
 # infra-state/ARCH.md — Redis 状态基础设施事实快照
 
-> Session、refresh token、会话水位、幂等 inbox、delivery、typing、seq cache 与 typed cache 的 Redis 运行时实现。
+> Token 撤销态、在线路由、登录租约、会话水位、幂等 inbox、delivery、typing、seq cache 与 typed cache 的 Redis 运行时实现。
 
 ## 1. 模块边界
 
 - `common-core` 只保留 Store/Cache port、状态机结果、seq allocator 和稳定业务模型；
 - 本模块拥有 Redis Lua/pipeline、状态配置与自动装配；
 - feature 仅编译期依赖 `common-core` port，所有 `:infra-*` / `:storage-*` adapter 统一经 `runtimeOnly` 自动装配，不再保留任何白名单例外；
-- 在线路由（`RedisOnlineRouteService`）与全局登录 lease（`RedisLoginLeaseStore`）已收归本模块实现，端口位于 `common-core`。
+- 在线路由（`RedisOnlineRouteService`，支持 `findByUsers` 批量查询）与全局登录 lease（`RedisLoginLeaseStore`）由本模块实现，端口位于 `common-core`。
 
 ## 2. 自动装配
 
-- `StateStoreAutoConfigurer`、`IdempotencyStoreAutoConfiguration`、`CacheAutoConfigurer`、`ConversationSeqAllocatorConfigurer` 通过
+- `StateStoreAutoConfigurer`、`IdempotencyStoreAutoConfiguration`、`ImTokenAuthAutoConfiguration`、`CacheAutoConfigurer`、`ConversationSeqAllocatorConfigurer` 通过
   `AutoConfiguration.imports` 注册；
-- 默认 `cheeseim.state.auto-config-enabled=true`；`api-server` 固定为 false，仅经独立的 `IdempotencyStoreAutoConfiguration` 按 `IdempotencyStore` port 装配最小 Redis 幂等适配器；
+- 默认 `cheeseim.state.auto-config-enabled=true`；`api-server` 固定为 false，仅经 `IdempotencyStoreAutoConfiguration` 与 `ImTokenAuthAutoConfiguration` 装配最小 Redis 幂等与 Token 撤销态校验适配器；
 - 运行时全部状态存储均基于 Redis；缺失 `StringRedisTemplate` 或未启用 Redis 时不做本地嵌入式存储回退；
 - 每个 port 都允许业务装配层提供自定义 Bean 覆盖默认实现。
 
 ## 3. 正确性与性能不变量
 
-- Redis 多 key Lua 必须使用同一 hash tag；跨 slot 批量必须通过 `RedisClusterSafeBatchExecutor`（Redis Cluster 走 Lettuce 异步命令、Standalone 走 pipeline，Lua 批执行默认 `EVALSHA` + `NOSCRIPT` 回退），禁止跨 slot 直接 `executePipelined` / `MGET` / 多 key `DEL`；
+- Redis 多 key Lua 必须使用同一 hash tag；跨 slot 批量读写必须通过 `RedisClusterSafeBatchExecutor`（支持 `executeGets`/`executeHashGetAlls`/`executeSets`/`executeDeletes`/`executeLuaBatch`，Redis Cluster 走 Lettuce 异步命令、Standalone 走 pipeline，Lua 批执行默认 `EVALSHA` + `NOSCRIPT` 回退），禁止跨 slot 直接 `executePipelined` / `MGET` / 多 key `DEL`；
 - `uc:max` / `uc:read` / `uc:unread` / `conv:maxSeq` 热状态由 `cheeseim.state.conversation.ttl-seconds`（默认 7 天，`<=0` 关闭）控制 TTL，冷读回源 Mongo；
 - read/max/delivery 水位只允许单调推进，禁止 `$set`/read-modify-write 导致回退；
-- refresh token family 的 rotate/reuse/revoke 必须保持单 key 原子且只保存 token hash；
+- `TokenRevocationStore` 使用单 key Redis HASH 维护封禁、全端/设备水位与单 `jti` 撤销记录；
 - message/ingress inbox 必须保留 claim、稳定 ID/seq binding、complete/release 语义，不能退化成通用 SETNX；
 - 状态 key、TTL 或 codec 变化必须给出存量兼容、清空或 migration 策略。
 

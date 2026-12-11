@@ -30,7 +30,7 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 | Facade | 文件 | 说明 |
 | --- | --- | --- |
 | `FriendFacade` | | 友链编排 |
-| `ConversationFacade` | `ConversationFacade.java` | 编排 ConversationService + ConversationSyncService + HistoryQueryService + UserInfoService（单聊对端昵称批量 `getUsersInfo` 查询，权限由 `business` 层统一过滤） |
+| `ConversationFacade` | `ConversationFacade.java` | 编排 `ConversationService` + `ConversationSyncService` + `MessageHistoryQueryService`（`postmaster` 提供）+ `UserInfoService`（单聊对端昵称批量 `getUsersInfo` 查询，权限由 `business` 层统一过滤） |
 | `UserFacade` | | 用户设置 |
 
 ## 3. 鉴权与 Principal

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 776" role="img" aria-labelledby="architecture-title architecture-desc">
   <title id="architecture-title">CheeseIM 系统架构</title>
-  <desc id="architecture-desc">CheeseIM 6 个核心服务与共享基础设施架构图：HTTP 控制面（api-server、business）、实时消息主干（postoffice、postbox、postmaster、postman）、Netty 多路复用直连推流、异步队列、Redis 状态与撤销态、MongoDB 历史块与离线厂商推送。</desc>
+  <desc id="architecture-desc">CheeseIM 6 个核心服务与共享基础设施架构图：HTTP 控制面（api-server、business）、实时消息主干（postoffice、postmaster、postman、postbox）、Netty 多路复用直连推流、异步队列、Redis 状态与撤销态、MongoDB 历史块与离线厂商推送。</desc>
   <defs>
     <marker id="rpc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10Z" fill="#1e3a5f"/>
@@ -174,34 +174,36 @@
   <text class="amber-label" x="259" y="358">TCP / WS</text>
   <text class="small" x="259" y="387" text-anchor="middle">Protobuf</text>
 
-  <path class="send" d="M492 370H518"/>
-  <text class="amber-label" x="505" y="358">RPC</text>
+  <path class="queue" d="M492 370H518"/>
+  <line class="guide" x1="505" y1="308" x2="505" y2="361"/>
+  <rect class="badge-bg" x="469" y="287" width="72" height="21" rx="6"/>
+  <text class="queue-pill-text mono" x="505" y="301">INGRESS</text>
 
   <path class="queue" d="M726 370H752"/>
-  <line class="guide" x1="740" y1="308" x2="740" y2="361"/>
-  <rect class="badge-bg" x="704" y="287" width="72" height="21" rx="6"/>
-  <text class="queue-pill-text mono" x="740" y="301">INGRESS</text>
+  <line class="guide" x1="739" y1="308" x2="739" y2="361"/>
+  <rect class="badge-bg" x="701" y="287" width="76" height="21" rx="6"/>
+  <text class="queue-pill-text mono" x="739" y="301">DELIVERY</text>
 
   <path class="queue" d="M960 370H986"/>
-  <line class="guide" x1="974" y1="308" x2="974" y2="361"/>
-  <rect class="badge-bg" x="936" y="287" width="76" height="21" rx="6"/>
-  <text class="queue-pill-text mono" x="974" y="301">DELIVERY</text>
+  <line class="guide" x1="973" y1="308" x2="973" y2="361"/>
+  <rect class="badge-bg" x="921" y="287" width="104" height="21" rx="6"/>
+  <text class="queue-pill-text mono" x="973" y="301">OFFLINE_PUSH</text>
 
-  <!-- 定向在线投递回环 -->
-  <path class="online" d="M1036 422V456H389V424"/>
-  <rect class="online-bg" x="470" y="444" width="280" height="23" rx="7"/>
-  <text class="online-pill-text" x="610" y="459">Netty 多路复用直连推流 · 含 KICKOFF</text>
+  <!-- 定向在线投递回环（postman -> postoffice） -->
+  <path class="online" d="M857 422V456H389V424"/>
+  <rect class="online-bg" x="402" y="444" width="246" height="23" rx="7"/>
+  <text class="online-pill-text" x="525" y="459">Netty 多路复用直连推流 · 含 KICKOFF</text>
 
   <!-- HISTORY 异步历史落块（衬线避让交叉） -->
-  <path d="M857 446V466" stroke="#f7f4ee" stroke-width="10"/>
-  <path class="queue" d="M857 422V494"/>
-  <rect class="badge-bg" x="821" y="465" width="72" height="21" rx="6"/>
-  <text class="queue-pill-text mono" x="857" y="479">HISTORY</text>
+  <path d="M690 446V466" stroke="#f7f4ee" stroke-width="10"/>
+  <path class="queue" d="M690 422V494"/>
+  <rect class="badge-bg" x="654" y="468" width="72" height="21" rx="6"/>
+  <text class="queue-pill-text mono" x="690" y="482">HISTORY</text>
 
-  <!-- OFFLINE_PUSH 离线推送 -->
-  <path class="queue" d="M1120 422V494"/>
-  <rect class="badge-bg" x="1068" y="446" width="104" height="21" rx="6"/>
-  <text class="queue-pill-text mono" x="1120" y="460">OFFLINE_PUSH</text>
+  <!-- postbox 外网厂商通道 -->
+  <path class="rpc" d="M1091 422V494"/>
+  <rect x="1043" y="447" width="96" height="21" rx="6" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+  <text class="edge-label" x="1091" y="461">外网 HTTPS/TLS</text>
 
   <!-- 消息主干 4 核心服务 -->
   <g>
@@ -209,50 +211,57 @@
     <circle cx="304" cy="340" r="10" fill="#d97706"/>
     <text class="step-num" x="304" y="344">1</text>
     <text class="name" x="321" y="345">postoffice</text>
-    <text class="role" x="300" y="370">长连接网关</text>
+    <text class="role" x="300" y="370">长连接网关与发信接入</text>
     <text class="small" x="300" y="390">Epoll/KQueue · 心跳快路径</text>
-    <text class="small" x="300" y="407">直连推流 · 隔离回执池</text>
+    <text class="small" x="300" y="407">异步发信 · 直连推流</text>
   </g>
   <g>
-    <rect class="service" x="520" y="318" width="206" height="104" rx="10"/>
-    <circle cx="538" cy="340" r="10" fill="#d97706"/>
+    <rect class="core-service" x="520" y="318" width="206" height="104" rx="10"/>
+    <circle cx="538" cy="340" r="10" fill="#b45309"/>
     <text class="step-num" x="538" y="344">2</text>
-    <text class="name" x="555" y="345">postbox</text>
-    <text class="role" x="534" y="374">消息接入与查询</text>
-    <text class="small" x="534" y="398">权限聚合 · 发送幂等 Inbox</text>
+    <text class="name" x="555" y="345">postmaster</text>
+    <text class="role" x="534" y="370">定序、落块与查询</text>
+    <text class="small" x="534" y="390">唯一 Seq · 批量落块</text>
+    <text class="small" x="534" y="407">群扩散 · 历史查询 · 撤回</text>
   </g>
   <g>
-    <rect class="core-service" x="754" y="318" width="206" height="104" rx="10"/>
-    <circle cx="772" cy="340" r="10" fill="#b45309"/>
+    <rect class="service" x="754" y="318" width="206" height="104" rx="10"/>
+    <circle cx="772" cy="340" r="10" fill="#d97706"/>
     <text class="step-num" x="772" y="344">3</text>
-    <text class="name" x="789" y="345">postmaster</text>
-    <text class="role" x="768" y="370">定序与核心编排</text>
-    <text class="small" x="768" y="390">唯一 Seq</text>
-    <text class="small" x="768" y="407">历史落块 · 群扩散 · 撤回</text>
+    <text class="name" x="789" y="345">postman</text>
+    <text class="role" x="768" y="370">内网在线投递路由</text>
+    <text class="small" x="768" y="390">批量直读 Redis 路由</text>
+    <text class="small" x="768" y="407">Netty 异步推流 · 控制补偿</text>
   </g>
   <g>
     <rect class="service" x="988" y="318" width="206" height="104" rx="10"/>
     <circle cx="1006" cy="340" r="10" fill="#d97706"/>
     <text class="step-num" x="1006" y="344">4</text>
-    <text class="name" x="1023" y="345">postman</text>
-    <text class="role" x="1002" y="370">投递路由与离线推送</text>
-    <text class="small" x="1002" y="390">直读 Redis 路由 · Netty 推流</text>
-    <text class="small" x="1002" y="407">Outbox 补偿 · 离线兜底</text>
+    <text class="name" x="1023" y="345">postbox</text>
+    <text class="role" x="1002" y="370">独立离线信箱服务</text>
+    <text class="small" x="1002" y="390">离线复检 · 租约去重</text>
+    <text class="small" x="1002" y="407">多厂商推送 · 日配额</text>
   </g>
 
   <!-- 消息主干下层 -->
   <g>
-    <rect class="callout" x="286" y="496" width="440" height="70" rx="10"/>
-    <text class="role" x="302" y="519">群扩散与恢复</text>
-    <text class="detail" x="302" y="538">普通群：分页扩散 · 超级群：落块按 seq 拉取</text>
-    <text class="detail" x="302" y="555">断线恢复：按会话 seq 与控制事件游标幂等补拉</text>
+    <rect class="callout" x="286" y="496" width="206" height="70" rx="10"/>
+    <text class="role" x="300" y="519">断线恢复与补拉</text>
+    <text class="small" x="300" y="538">按会话 seq 补拉历史</text>
+    <text class="small" x="300" y="555">控制事件游标幂等追平</text>
   </g>
   <g>
-    <rect class="resource" x="754" y="496" width="206" height="70" rx="10"/>
-    <rect class="logo-tile" x="766" y="513" width="36" height="36" rx="8"/>
-    <use href="#logo-mongo" x="772" y="519" width="24" height="24"/>
-    <text class="name" x="812" y="526">历史消息块</text>
-    <text class="detail" x="812" y="547">MongoDB</text>
+    <rect class="resource" x="520" y="496" width="206" height="70" rx="10"/>
+    <rect class="logo-tile" x="532" y="513" width="36" height="36" rx="8"/>
+    <use href="#logo-mongo" x="538" y="519" width="24" height="24"/>
+    <text class="name" x="578" y="526">历史消息块</text>
+    <text class="detail" x="578" y="547">MongoDB</text>
+  </g>
+  <g>
+    <rect class="callout" x="754" y="496" width="206" height="70" rx="10"/>
+    <text class="role" x="768" y="519">群扩散策略</text>
+    <text class="small" x="768" y="538">普通群：分页异步扩散</text>
+    <text class="small" x="768" y="555">超级群：落块按 seq 拉取</text>
   </g>
   <g>
     <rect class="resource" x="988" y="496" width="206" height="70" rx="10"/>

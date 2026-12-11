@@ -1,7 +1,7 @@
 # postoffice/ARCH.md — 网关事实快照
 
-> TCP/WS 长连接网关 + 在线路由 + 连接管理 + 心跳 + 踢下线。
-> 详细架构评估见 `server/docs/architecture/ASSESSMENT.md` P0 项。
+> TCP/WS 长连接网关 + 本地异步发送接入 + 在线路由 + 连接管理 + 心跳 + 踢下线。
+> 详细架构评估见 `server/docs/architecture/ASSESSMENT.md`。
 
 ## 1. 端口与协议
 
@@ -15,11 +15,11 @@ TCP/WS 共用 `ProtoClientEnvelope` / `ProtoServerEnvelope`；异步在线投递
 
 TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前限制 envelope body，并按内容类型限制 content：文本 16 KiB、自定义 64 KiB、富媒体 metadata 32 KiB、其他 32 KiB。所有阈值在 `module-postoffice.yml` 可通过环境变量覆盖。旧普通消息 `READ_RECEIPT` 明确拒绝，已读只允许 typed `CHAT_READ`。
 
-`CHAT_SEND` 只允许 TEXT/IMAGE/VOICE/VIDEO/FILE/LOCATION/CUSTOM。网关覆盖 sender/source/platform，并清除 options/serverMsgId/time/status/seq 等服务端字段；客户端不能伪装 SYSTEM/ADMIN、系统通知或改变历史/投递策略。`ChatMessageHandler` 优先经进程内 `LocalMessageSendService`（包装 `common-core` `MessageSendPipeline`）直接完成 send-inbox 幂等、单跳 `business` 权限聚合与 `TopicNames.INGRESS` 发布，消除网关到接入层的额外 Dubbo 跳数，同时保持 `postoffice` 零 Mongo 依赖。结构化发送错误码由网关原样写入错误 envelope。
+`CHAT_SEND` 只允许 TEXT/IMAGE/VOICE/VIDEO/FILE/LOCATION/CUSTOM。网关覆盖 sender/source/platform，并清除 options/serverMsgId/time/status/seq 等服务端字段；客户端不能伪装 SYSTEM/ADMIN、系统通知或改变历史/投递策略。`ChatMessageHandler` 实现 `AsyncMessageHandler`，优先经进程内 `LocalMessageSendService`（包装 `common-core` `MessageSendPipeline.sendMessageAsync`）完成 send-inbox 幂等、单跳 `business` 权限聚合与 `QueueAdapter.sendAsync` 非阻塞发布；broker ACK 后于独立有界 `postoffice-send-completion-*` 线程池执行 `markAccepted`/`release`，再切回通道 EventLoop 回写 `CHAT_SEND_ACK` / `ERROR`，保持 `postoffice` 零 Mongo 依赖。单连接在途异步发送受 `max-inflight-sends-per-conn`（默认 16）限制，超限直接返回 429。
 
 网关通过 `ImTokenAuthenticator` 本地执行 IM Token HS256 验签（支持 `secret` / `previousSecret` 双密钥平滑轮换）并单次查询 Redis `TokenRevocationStore`，零跨进程认证 RPC。`ProtoAuthRequest` 字段 1 承载 IM Token；同一 `(userId, deviceId, platform)` 在已认证连接上重发 `AUTH` 帧可原地刷新 `jti` 与过期时间。
 
-`CHAT_SEND` 是有副作用调用，Dubbo consumer 显式 `retries=0`：消息重试由后续 clientMsgId inbox 提供业务幂等，禁止依赖框架透明重试。
+回退 Dubbo `MessageSender`（仅用于未装配 `LocalMessageSendService` 的单测或扩展场景）时显式 `retries=0`：消息重试由 send-inbox 保证业务幂等，禁止依赖框架透明重试。
 
 ## 2. 核心组件
 
@@ -27,7 +27,9 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 | --- | --- | --- |
 | `NettyTransportSupport` | `server/NettyTransportSupport.java` | 原生 Epoll（含 `SO_REUSEPORT`）/ KQueue / NIO 自动探测、TCP/WS/直连推流共享 EventLoopGroup，并绑定 `PooledByteBufAllocator` 堆外/堆内内存与 EventLoop 任务数指标 |
 | `GatewayPushServer` | `push/GatewayPushServer.java` | 内部直连推流 Netty TCP 服务端（默认端口 `5149`，默认启用），按 `requestId` 多路复用在线投递与跨节点踢线命令，并向 Redis 注册 `gateway:push:node:{nodeId}` 心跳地址 |
-| `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压与按连接分片分发基类；`TcpServerHandler`/`WsServerHandler` 仅保留协议帧编解码差异 |
+| `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压、按连接分片分发与 `AsyncMessageHandler` 异步回包基类；`TcpServerHandler`/`WsServerHandler` 仅保留协议帧编解码差异 |
+| `LocalMessageSendService` | `send/LocalMessageSendService.java` | 网关本地异步发送服务，包装 `MessageSendPipeline` 与独立有界 ACK 回调池（`postoffice-send-completion-*`），零 Mongo 依赖 |
+| `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatMessageHandler` 实现以避免阻塞业务分片线程 |
 | `ConnectionManager` | `connection/ConnectionManager.java` | 本地 `ConcurrentHashMap` 持连接态；分片锁仅保护内存状态，远端 Redis 路由注销与租约释放移出锁外执行 |
 | `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
 | `OnlineDispatcherImpl` | `api/OnlineDispatcherImpl.java:67` | Dubbo/本地投递入口，仅执行本节点本地 dispatch |
@@ -59,7 +61,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 - `findByUser` 走 `HGETALL`，Java 侧合并 `route:` / `heartbeat:` 双字段，按 `deviceId` 排序
 - `gatewayNode` 经 `NodeIdentityProvider` 写入真实节点 ID；all-in-one 可使用进程内默认值，cluster 必须显式配置稳定 node-id
 - 跨节点在线投递与踢线均通过 `GatewayPushServer`（默认端口 `5149`）直连推流执行：节点启动后注册 `gateway:push:node:{nodeId}` 地址心跳，服务端按 `requestId` 接收 `DELIVER` / `KICKOFF` 帧并在业务线程异步执行本地投递或 `LocalKickoffExecutor`，即时回写结果帧
-- 网关传输默认参数：`SO_RCVBUF`/`SO_SNDBUF=0`（交由 OS 动态调优）、`SO_BACKLOG=16384`、WS 默认关闭 zlib 压缩且不含 `ChunkedWriteHandler`、`TcpEnvelopeEncoder`/`OutboundBackpressureHandler` `@Sharable` 单例复用、建连/握手后未认证 15s 自动断连、`write-timeout-ms=100`
+- 网关传输默认参数：`SO_RCVBUF`/`SO_SNDBUF=0`（交由 OS 动态调优）、`SO_BACKLOG=16384`、WS 默认关闭 zlib 压缩且不含 `ChunkedWriteHandler`、`TcpEnvelopeEncoder`/`OutboundBackpressureHandler` `@Sharable` 单例复用、建连/握手后未认证 15s 自动断连、`write-timeout-ms=100`、`cleanup-queue-capacity=50000`（cluster 默认 `120000`）
 - 已认证且本地租约有效的心跳经 `HeartbeatMessageHandler.tryHandleFastPath` 在 Netty EventLoop 内直返 `pong`（零线程池切换与 RPC）；`LoginLeaseHeartbeatBuffer` 使用 Murmur3 哈希抖动将全量续租分散至半周期窗口
 - `OnlineDispatcherImpl.java:67` 只做本地连接查找；跨节点命中由 postman 按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直连目标 `GatewayPushServer` 保证
 
@@ -98,11 +100,11 @@ RENEW/RELEASE 必须携带 connectionId + generation。节点每 60 秒主动批
 
 已认证连接在 IM Token 验签通过时建立本地撤销复核租约（默认 60 秒，cluster 默认 300 秒）。租约内聊天、回执、控制命令和心跳仅校验本地上下文与 Token 过期时间；到期后同一连接单飞调用一次本地 `ImTokenAuthenticator.verifyNotRevoked` 查 Redis 撤销态。主动撤销仍以跨节点 kickoff 为主，周期复核只兜底丢通知，配置为 `cheeseim.postoffice.session-validation.interval-ms`。
 
-2026-09-30 review R04：`CHAT_SEND/CHAT_READ/CHAT_REVOKE/CHAT_TYPING/CHAT_DELIVERY` 与心跳统一调用
-`ConnectionSessionGuard.ensureSessionActive`。不发心跳但持续业务流量也会触发到期复核；invalid 或 RPC 异常
-不续租、不调用后续业务服务。租约内不增加逐条 RPC，心跳计数及 route/login lease buffer 行为保持。
+`CHAT_SEND/CHAT_READ/CHAT_REVOKE/CHAT_TYPING/CHAT_DELIVERY` 与心跳统一调用
+`ConnectionSessionGuard.ensureSessionActive`。不发心跳但持续业务流量也会触发到期复核；invalid 或异常
+不续租、不调用后续业务服务。租约内不增加逐条复核，心跳计数及 route/login lease buffer 行为保持。
 
-2026-09-30 review R19：`ConnectionBindService` 只转交 ticket 返回的 principal，身份字段写入、认证状态提升
+`ConnectionBindService` 接收 `ImTokenAuthenticator` 解析出的 principal，身份字段写入与认证状态提升
 均在 `ConnectionManager` 的 connection → user 分片锁内完成。提升要求本地索引仍持有**同一实例**、channel
 活跃且状态为 pending；缺失/被替换/closing/closed/disconnected 直接拒绝，在路由注册、lease claim 和多端
 踢下线决策之前返回。移除在同一生命周期锁内标记 CLOSED 并只释放一次连接槽；移除先完成时，认证晚返回
@@ -134,15 +136,7 @@ fencing/TTL。租约内仍存在最长一个复核间隔的撤销窗口，主动
 - 测试环境不注入 `DeliveryDedupStore` 时走 NO-OP 放行，由测试用例自行断言期望的推送次数
 - **禁止**把旧的本地 `ConcurrentHashMap.newKeySet()` 重新引入或换另一份本地 Set（根 AGENTS §8、ASSESSMENT P0-5）
 
-## 7. 修复优先级（按 ASSESSMENT）
-
-1. ~~P0-3 路由注册改 Lua 原子~~（已修复 2026-07-06）
-2. ~~P0-1 真实 gatewayNode + 跨节点投递~~（已演进为 `GatewayPushServer` 直连推流）
-3. ~~P1 ConnectionManager 分片去 global lock~~（已修复 2026-07-07）
-4. ~~P1 踢下线跨节点~~（经 `GatewayPushTransport.pushKickoff` 直推目标网关）
-5. ~~P2-16 Netty 业务线程隔离 + bounded queue 背压~~（已修复 2026-07-13）
-
-## 8. 改动评估 checklist
+## 7. 改动评估 checklist
 
 - [ ] 改 `ConnectionManager` 数据结构会同时影响 dispatch / heartbeat / kick 三条链路
 - [ ] 改路由表结构需同步 postman 的 `OnlineDispatcher` 调用

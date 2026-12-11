@@ -11,26 +11,33 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 
 | 包 | 职责 | 关键实现 |
 | --- | --- | --- |
+| `auth/` | 无状态 HS256 IM Token 签发、验签与双密钥轮换 | `ImTokenService`、`ImTokenAuthenticator` |
 | `business/repository/` | 业务 Repository port；Mongo adapter 在 storage-business | `UserRepository` 等 |
 | `business/transaction/` | 持久化事务 port；Mongo transaction executor 在 storage-business | `PersistenceTransactionExecutor` |
 | `cache/` | typed `CacheStore` / `CacheRegion` port；Redis 实现在 infra-state | `CacheStore` |
-| `history/` | 历史 port + 无框架 model；Mongo 实现在 storage-history | `MessageHistoryRepository`、`history/model` |
-| `queue/` | `QueueAdapter` port、消息/订阅模型、handler 与监听注解；运行时实现在 infra-queue | `QueueAdapter`、`QueueListener` |
+| `history/` | 历史 port（含 `persistBatch`）+ 无框架 model；Mongo 实现在 storage-history | `MessageHistoryRepository`、`history/model` |
+| `metrics/` | 低基数 Micrometer 指标注册与打点 | `ImMetrics` |
+| `push/` | 规范离线推送事件构造工厂 | `OfflinePushEventFactory` |
+| `queue/` | `QueueAdapter` port（含 `sendAsync`/`sendBatch`/`subscribeBatch`）、消息/订阅模型、handler 与监听注解；运行时实现在 infra-queue | `QueueAdapter`、`QueueListener` |
 | `queue/dlt/` | DLT 查询/redrive port 与审计存储契约；Kafka 实现在 infra-queue | `DltOperations`、`DltRedriveAuditStore` |
+| `send/` | 无状态消息发送核心编排管线（幂等 inbox、权限聚合、异步/同步发布 `INGRESS`） | `MessageSendPipeline`、`IngressMessagePublisher`、`MessageOptionPolicy`、`MessageSendFingerprint` |
+| `store/auth/` | Token 撤销态存储 port；Redis 实现在 infra-state | `TokenRevocationStore` |
+| `store/route/` | 在线路由存储 port（含 `findByUsers` 批查）与心跳批刷模型；Redis 实现在 infra-state | `OnlineRouteService`、`OnlineRouteHeartbeatWriter` |
+| `store/login/` | 跨节点登录 lease 存储 port；Redis 实现在 infra-state | `LoginLeaseStore` |
+| `store/delivery/` | 设备送达水位与投递去重 port；Redis 实现在 infra-state | `DeliveryStateStore`、`DeliveryDedupStore` |
+| `store/typing/` | 输入中短 TTL 状态 port；Redis 实现在 infra-state | `TypingStateStore` |
 | `store/sequence/conversation/` | **会话 seq allocator/状态 model/port**；cache adapter 在 infra-state | `ConversationSeqAllocator` |
-| `store/session/` | SessionStateStore port；Redis 实现在 infra-state | `SessionStateStore` |
-| `store/session/refresh/` | Refresh token family port/result；codec 与实现位于 infra-state | `RefreshTokenStateStore` |
-| `store/conversation/` | ConversationStateStore（每用户 maxSeq/readSeq/minSeq hot state） | |
-| `store/idempotency/message/` | postbox 发送 inbox（稳定消息身份、短租约、首次 ACK） | Redis Lua 实现 |
-| `store/idempotency/ingress/` | postmaster ingress inbox（处理租约、稳定 seq、完成状态） | Redis pipeline + 单 key Lua 实现 |
-| `store/fanout/` | 大群 fanout job lease、generation fencing 与页游标 | `MongoGroupFanoutJobStore` |
+| `store/conversation/` | ConversationStateStore（每用户 maxSeq/readSeq/unread 热状态） | `ConversationStateStore` |
+| `store/idempotency/message/` | 发送入口 inbox（稳定消息身份、短租约、首次 ACK，供 `MessageSendPipeline` 使用） | `MessageSendInboxStore` |
+| `store/idempotency/ingress/` | postmaster ingress inbox（处理租约、稳定 seq、完成状态） | `IngressMessageInboxStore` |
+| `store/fanout/` | 大群 fanout job lease、generation fencing 与页游标 port（Mongo 实现在 storage-business） | `GroupFanoutJobStore` |
 | `concurrent/` | 通用分片异步批量落库执行器（主/回退有界队列 + 退避补偿 + 优雅停机） | `ShardedAsyncBatchWriter` |
-| `gateway/` | 网关直连 Netty 多路复用客户端（在线投递 / 跨节点踢线） | `NettyGatewayPushTransport`、`GatewayPushClientProperties` |
-| `notification/` | `NotificationSender` 基于 MessageSender 发系统通知，规则在 `NotificationRules` | `NotificationSender.java:36` |
+| `gateway/` | 网关直连 Netty 多路复用客户端（同步与 `pushDeliveryAsync` 并发推流 / 跨节点踢线） | `GatewayPushTransport`、`AsyncGatewayPushTransport`、`NettyGatewayPushTransport` |
+| `notification/` | `NotificationSender` 基于 MessageSender 发系统通知，规则在 `NotificationRules` | `NotificationSender` |
 
 ## 2. Mongo 持久层不变量
 
-- 所有 `*Doc` 用拼接字符串作复合 `_id`（shard-friendly），见 `UserConversationRepositoryImpl.java:293`。
+- 所有 `*Doc` 用拼接字符串作复合 `_id`（shard-friendly，具体实现位于 `storage-business` / `storage-history`）。
 - 已分片集合的 upsert/query 必须显式携带 shard key；`_id` 是复合字符串不代表 mongos 能从中推导路由字段。
 - 写热点（`conversation_sequence`）用 `findAndModify $inc`，禁止 read-modify-write。
 - 用户 maxSeq 单条与批量更新统一使用 `$max`；writer drain 通过 unordered bulk upsert 落库，
@@ -73,12 +80,12 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - `dlt_redrive_audit` 默认长期保留；operationId 与记录身份、operator、reason 永久绑定。
 - 缓存写操作必须 `afterCommit` 删 key，避免脏读
 - 业务缓存统一 `StringRedisTemplate` + 显式 JSON 类型；不使用本地 L1、Java 序列化或 DefaultTyping
-- `SessionStateStore`、`ConversationStateStore`、`IdempotencyStore` 和 seq Lua 是原子状态接口，不属于通用缓存
+- `TokenRevocationStore`、`OnlineRouteService`、`LoginLeaseStore`、`ConversationStateStore`、`IdempotencyStore` 和 seq Lua 是原子状态接口，不属于通用缓存
 - `MessageSendInboxStore` 是专用状态机，不下沉到通用 `IdempotencyStore`：它需要固定 `serverMsgId/createTime`、载荷冲突检测、执行租约和首次 ACK，不能用简单 `SET NX` 表达
 - `IngressMessageInboxStore` 同样是专用状态机：消费前 `SET NX` 会在崩溃时丢消息，因此必须使用 claim/seq binding/complete/release；Redis 批量实现不得退化为逐消息网络往返
-- `RefreshTokenStateStore` 按 family 聚合 current/used/status/session；Redis key 使用 family hash tag，rotate/reuse detection 必须保持单 key 原子，且只存 token hash、绝不存原 token
+- `TokenRevocationStore` 使用单 key Redis HASH 维护用户封禁态、全端/设备吊销水位与单 `jti` 撤销记录，供 `api-server` 与 `postoffice` 本地验签后零 RPC 校验
 - Redis 多 key 不变量：同一 `(userId, conversationId)` 的 read/max/unread 共享 `uc` tag；tag 对长度分隔身份做 URL-safe Base64，禁止直接拼接不可信 `{}` 字符
-- 跨任意 slot 的批量缓存读取/删除禁止使用 MGET/多 key DEL，统一使用按 key pipeline；pipeline 只降低 RTT，不提供跨 key 原子性
+- 跨任意 slot 的批量缓存读取/删除禁止使用 MGET/多 key DEL 或跨槽 `executePipelined`，统一经 `RedisClusterSafeBatchExecutor` 执行
 
 ## 5. 伸缩性约束（目前）
 

@@ -1,17 +1,15 @@
 # bootstrap-all/ARCH.md — all-in-one 单 JVM 联调入口
 
-> 开发与本地联调推荐入口。单 JVM 装配所有模块，Dubbo 走 injvm，队走 Chronicle。
+> 开发与本地联调入口。单 JVM 装配全部业务模块，Dubbo 走 `injvm`，队列默认走分片 Chronicle Queue。
 > 详细端口/配置矩阵见 `server/AGENTS.md` §9。
 
 ## 1. 装配事实
 
-- Spring Boot 应用，启动类在同包
-- 装配：当前 server 为 16 个子模块，bootstrap-all 通过构建依赖装配业务服务及基础设施；ops-cli 是独立运维入口
-- Dubbo：injvm 协议，`register:false` / `subscribe:false`，不连 Consul
-- 队列：`cheeseim.queue.type=chronicle`，本地 `data/queue`
-- 缓存：`cache.data-dir=data/cache`
-- 状态：`state.data-dir=data/state`
-- seq 段大小 100
+- Spring Boot 应用，启动类为 `AllInOneApplication`
+- 装配：当前 `server/` 共 15 个子模块，`bootstrap-all` 通过构建依赖装配 6 个业务服务及基础设施；`ops-cli` 为独立运维入口
+- Dubbo：`injvm` 协议，`register:false` / `subscribe:false`，不连 Consul
+- 队列：`cheeseim.queue.type=chronicle`，本地 `data/queue`，默认 8 分片并发消费（`cheeseim.queue.chronicle.partitions: 8`）
+- 状态与缓存：统一基于 Redis（`infra-state`）与 MongoDB（`storage-history`、`storage-business`）
 - profile：`all-in-one`
 
 ## 2. 暴露端口
@@ -19,14 +17,16 @@
 | 服务 | 端口 |
 | --- | --- |
 | HTTP API | 18079 |
+| Management / Actuator | 19079 |
 | WebSocket | 5147，path `/ws` |
 | TCP | 5148 |
+| DirectPush（内网直连推流） | 5149 |
 
 ## 3. 边界
 
-- **all-in-one 只用于本地联调**，不可生产部署。生产用分模块 profile（见 `server/AGENTS.md` §9）。
+- **all-in-one 仅用于本地联调**，不可生产部署；生产使用分模块 + `cluster` profile（见 `server/AGENTS.md` §9）。
 - Chronicle 队列是单机文件，不可跨 JVM 共享；多节点必须切 `cheeseim.queue.type=kafka`。
-- injvm Dubbo 不能模拟跨节点；任何"跨节点路由 / 踢下线"相关 bug 在 all-in-one 下**复现不了**，需要分模块启动或集群 chaos 测试。
+- `injvm` Dubbo 无法模拟跨节点网络，跨节点路由与踢下线需分模块启动或集群压测验证。
 
 ## 4. 启动
 
@@ -35,9 +35,7 @@ cd server
 ./gradlew :bootstrap-all:bootRun
 ```
 
-前置中间件：MongoDB / Redis；在线路由和节点投递依赖 Redis，JWT 密钥必须由
-`CHEESEIM_AUTH_JWT_SECRET` 提供。会话服务仍有直接 `@Transactional` 路径，
-自定义事务执行器的关闭开关不能覆盖这些方法；standalone Mongo 兼容性尚待修复和启动验证。
+前置中间件：MongoDB 与 Redis。本地开发在 `application-all.yml` 提供默认 `CHEESEIM_TOKEN_SECRET` 与 `CHEESEIM_SERVER_API_SECRET`（可通过环境变量覆盖）；单机非副本集 Mongo 可设置 `CHEESEIM_MONGO_TRANSACTIONS_ENABLED=false` 关闭多文档事务（统一由 `PersistenceTransactionExecutor` 控制）。
 
 ## 5. 改动评估 checklist
 

@@ -24,7 +24,8 @@
 | --- | --- |
 | `server/docs/architecture/ASSESSMENT.md` | 服务端架构评估、百万级连接瓶颈分析与演进路线 |
 | `server/docs/architecture/MILLION_SCALE_REDESIGN.md` | 百万级连接重设计架构文档、分层验收标准与实现 Review |
-| `server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md` | `postbox` 离线推送独立化重塑与百万并发热路径加固改造方案（Phase 1–5） |
+| `server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md` | `postbox` 离线推送独立化重塑与百万并发热路径加固改造方案（Phase 1–5，含 Phase 1–4 实测结果） |
+| `server/docs/architecture/NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md` | Phase 6 瓶颈优化设计方案（`postmaster-ingress` 整批流水线、接入去阻塞、直推多连接批帧与多节点压测） |
 | `docs/review-remediation-plan-2026-09-30.md` | 源码审查修复任务（R01–R25 / V / M）验收标准与执行状态 |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
@@ -36,10 +37,10 @@
 | --- | --- | --- |
 | `api-server` | `server/services/api-server/ARCH.md` | 独立 HTTP 入口、Controller/Facade、无状态 IM Token 鉴权、S2S 管理面与显式 Dubbo consumer |
 | `business` | `server/services/business/ARCH.md` | 用户、好友、黑名单、群、会话、访问权限与同步模型 |
-| `postoffice` | `server/services/postoffice/ARCH.md` | TCP/WS 网关、连接生命周期、在线路由与本地投递 |
-| `postbox` | `server/services/postbox/ARCH.md` | 消息发送接入、发送 inbox、INGRESS 发布与历史查询 |
-| `postmaster` | `server/services/postmaster/ARCH.md` | seq 分配、ingress 编排、历史块持久化、群 fanout 与撤回 |
-| `postman` | `server/services/postman/ARCH.md` | 节点在线投递调度、结果聚合、离线推送与控制事件补偿 |
+| `postoffice` | `server/services/postoffice/ARCH.md` | TCP/WS 网关、连接生命周期、在线路由、本地异步发送接入与本地投递 |
+| `postbox` | `server/services/postbox/ARCH.md` | 独立离线推送服务（5 厂商 SDK 适配、推送状态机、设备 Token 与失败补偿） |
+| `postmaster` | `server/services/postmaster/ARCH.md` | seq 分配、ingress 编排、历史块持久化与查询、S2S `MessageSender`、群 fanout 与撤回 |
+| `postman` | `server/services/postman/ARCH.md` | 纯内网在线投递调度、批量直推、离线事件转发与控制事件补偿 |
 | `common-api` | `server/common/common-api/ARCH.md` | 跨模块领域模型、RPC 契约、事件、枚举与 Protobuf 源 |
 | `common-core` | `server/common/common-core/ARCH.md` | 共享 port/model、序列状态机与核心不变量 |
 | `infra-queue` | `server/infra/infra-queue/ARCH.md` | Kafka / Chronicle 队列运行时与 DLT 实现 |

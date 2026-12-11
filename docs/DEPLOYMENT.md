@@ -62,13 +62,13 @@ profile 名自动加载另一个 base name 的 `application-cluster.yml`。
 ```bash
 ./distro/create-im-topics.sh \
   --bootstrap-server '<broker-list>' \
-  --partitions 12 \
+  --partitions 32 \
   --replication-factor 3 \
   --min-in-sync-replicas 2 \
   --retention-ms 604800000
 ```
 
-脚本从 `TopicNames` 读取六个主 topic，并同时创建十二个主/DLT topic。已有 topic 不会被静默改分区、
+脚本从 `TopicNames` 读取 5 个主 topic（`ingress` / `history` / `delivery` / `group-fanout` / `offlinepush`），并同时创建 10 个主/DLT topic（集群默认 `ingress`/`delivery`/`history` 为 32 分区，`group-fanout`/`offlinepush` 为 16 分区）。已有 topic 不会被静默改分区、
 副本或配置；若与契约不兼容，应用启动校验会失败，运维必须使用显式 partition expansion、
 replica reassignment 或 `kafka-configs` migration，不能由业务 Pod 自动修改。
 
@@ -96,8 +96,8 @@ docker build \
 
 镜像默认启用 `cluster` profile，以 UID/GID 10001 非 root 运行，并让 JVM 按容器内存上限计算 heap。
 Spring Boot fat jar 在构建阶段拆成 dependency/loader/application 层，业务代码变化不会让基础依赖层全部失效。
-部署必须显式设置前述中间件环境变量、模块端口、CPU/内存 request/limit 和唯一
-`KAFKA_TRANSACTION_ID_PREFIX`。`/app/logs`、`/app/data` 可写，但 cluster 模式不得把本地目录当作
+部署必须显式设置前述中间件环境变量、模块端口、CPU/内存 request/limit（集群默认关闭 2PC 事务 `KAFKA_TRANSACTIONAL_SEND=false`；显式开启强事务时须同时设置唯一
+`KAFKA_TRANSACTION_ID_PREFIX`）。`/app/logs`、`/app/data` 可写，但 cluster 模式不得把本地目录当作
 可靠消息或业务数据存储。
 
 基础镜像 tag 当前尚未使用 digest 固定；进入正式供应链前必须由镜像同步流程锁定 digest、生成 SBOM
@@ -108,10 +108,10 @@ Spring Boot fat jar 在构建阶段拆成 dependency/loader/application 层，�
 
 | 模块 | HTTP/长连接端口 | Dubbo 端口 |
 | --- | --- | --- |
-| all-in-one | HTTP 18079 / WS 5147 / TCP 5148 | injvm |
+| all-in-one | HTTP 18079 / WS 5147 / TCP 5148 / DirectPush 5149 | injvm |
 | api-server | HTTP 18079 / management 19079 | consumer only |
 | business | HTTP 18085 / management 19085 | 20885 |
-| postoffice | WS 5147 / TCP 5148 / management 19080 | 20880 |
+| postoffice | WS 5147 / TCP 5148 / DirectPush 5149 / management 19080 | 20880 |
 | postbox | management 19082 | 20882 |
 | postmaster | management 19081 | 20881 |
 | postman | management 19083 | 20883 |
@@ -135,7 +135,7 @@ api-server 默认按 socket peer 做 120 请求/60 秒的应用层限流。只�
 关键约束：
 
 - api-server/business/postbox/postmaster/postman 使用 Deployment；
-- postoffice 使用 StatefulSet，以稳定 ordinal Pod 名作为 gateway nodeId，避免替换后遗留无人消费的旧 node queue；
+- postoffice 使用 StatefulSet，以稳定 ordinal Pod 名作为 gateway nodeId，保证 `gateway:push:node:{nodeId}` 直连端点稳定可路由；
 - 默认 3 副本、PDB `minAvailable=2`、双 topology spread；这只是 HA 基线，不是百万 DAU 容量证明；
 - root filesystem 只读、UID 10001、禁提权、drop all capabilities、不挂载 ServiceAccount token；
 - image 必须在生产 values 中改为不可变 digest；
@@ -143,8 +143,7 @@ api-server 默认按 socket peer 做 120 请求/60 秒的应用层限流。只�
 - NetworkPolicy 默认只允许同 namespace Dubbo、ingress namespace 的外部入口和 monitoring namespace 的管理端口；
 - egress 暂不限制，待列全 DNS/Consul/Kafka/Mongo/Redis/厂商推送地址后再收紧。
 
-正式安装前必须执行 `helm lint`、`helm template` 和 `kubectl apply --dry-run=server`。当前仓库环境
-没有 Helm/kubectl，因此 Chart 只完成 values/YAML/模板人工审计，不能据此宣称集群验收通过。
+正式安装前必须执行 `helm lint`、`helm template` 和 `kubectl apply --dry-run=server`。
 
 business/postmaster 包含 read/max/delivery write-behind，默认 termination grace 为 120 秒、
 preStop 为 15 秒；writer 在收到停机后最多等待当前批次 30 秒，再 drain 队列。发布前观察
@@ -167,5 +166,5 @@ Redis 恢复使用空集群或新 namespace，禁止整体回灌与 Mongo/Kafka 
 特别是会话 seq 的 Mongo 预留上界与 Redis 号段内消费位置不能跨时间点拼接，否则可能重复发号。
 
 Kafka retention 只提供重放窗口，不等于备份；生产需保留 topic/consumer offset 时间线并按业务 RPO
-部署跨区域复制。每季度在隔离环境完成 PITR、空 Redis 重建、Kafka offset、七服务灰度恢复和 k6 smoke，
-保存实际 RPO/RTO 证据。当前仓库仅提供手册，尚无真实恢复演练证据。
+部署跨区域复制。每季度在隔离环境完成 PITR、空 Redis 重建、Kafka offset、六服务灰度恢复和 k6 smoke，
+保存实际 RPO/RTO 证据。

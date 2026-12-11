@@ -1,36 +1,36 @@
 # postmaster/ARCH.md — 消息编排核心事实快照
 
-> seq 分配 + 历史块持久化 + delivery event 发布 + 策略引擎。
-> 阻断性问题见 `server/docs/architecture/ASSESSMENT.md`。
-> 独立进程由 `application-postmaster.yml` 启动，唯一导入 `module-postmaster.yml`，Dubbo application 名为 `cheese-im-postmaster`（20881）；稳定队列 group 为 `postmaster-ingress` 与 `postmaster-history`。
+> seq 分配 + 历史块持久化与只读查询 + S2S `MessageSender` 导出 + delivery/group-fanout 编排 + 策略引擎。
+> 详细演进与架构评估见 `server/docs/architecture/ASSESSMENT.md`。
+> 独立进程由 `application-postmaster.yml` 启动，唯一导入 `module-postmaster.yml`，Dubbo application 名为 `cheese-im-postmaster`（20881）；稳定队列 group 为 `postmaster-ingress`、`postmaster-history` 与 `postmaster-group-fanout`。
 
 ## 1. 核心组件
 
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
-| `IngressEventListener` | `listener/IngressEventListener.java` | 消费 ingress topic，批处理 batchSize=500，逐条 canonical 身份与执行语义分组；queue key 仅用于分区 |
+| `IngressEventListener` | `listener/IngressEventListener.java` | 消费 ingress topic，批处理 `batchSize=500, groupByKey=false`，整批预取已落盘映射并按 canonical 身份与执行语义分组 |
 | `IngressMessageFingerprint` | `listener/IngressMessageFingerprint.java` | 对 ingress 载荷做确定性指纹，seq 不参与重放冲突判定 |
-| `HistoryEventListener` | `listener/HistoryEventListener.java:23` | 消费 history topic，写入 `message_block` |
-| `HistoryQueryService` / `MessagePreviewResolver` | `history/` | 历史消息查询、有界 seq-range gap repair 与精确未读计数（导出 `@DubboService MessageHistoryQueryService`，与历史写同源） |
+| `HistoryEventListener` | `listener/HistoryEventListener.java` | 微批消费 history topic（`batch=true, batchSize=200, batchIntervalMs=5, groupByKey=false`），合并落盘 `message_block` 与 `message_id_mapping` |
+| `HistoryQueryService` / `MessagePreviewResolver` | `history/` | 历史消息查询、附件鉴权、有界 seq-range gap repair 与精确未读计数（导出 `@DubboService MessageHistoryQueryService`，与历史写同源） |
 | `MessageSenderImpl` | `service/MessageSenderImpl.java` | 基于 `common-core` `MessageSendPipeline` 导出 `@DubboService MessageSender`，承接 `api-server` S2S 代发与 `NotificationSender` 系统通知 |
-| `ConversationSeqService` | `service/ConversationSeqService.java:20` | seq 分配薄包装，委托 `ConversationSeqAllocator`（common-core） |
-| `BlockHistoryPersistenceService` | `history/BlockHistoryPersistenceService.java:25` | 历史块 + message id mapping 双 unordered bulk upsert（2026-07-08 P1-8 修复） |
-| `DefaultMessagePolicyEngine` | `service/DefaultMessagePolicyEngine.java` | 仅输出实际消费的 persistHistory/notification/sendDelivery |
-| `GroupFanoutPlanner` | `service/GroupFanoutPlanner.java` | 群扩散规划器：成员切片 + delivery key 生成（`g:{groupId}:{memberId}`）；2026-07-06 P0-2 修复接通 |
+| `ConversationSeqService` | `service/ConversationSeqService.java` | seq 分配薄包装，委托 `ConversationSeqAllocator`（common-core） |
+| `BlockHistoryPersistenceService` | `history/BlockHistoryPersistenceService.java` | 历史块 + 附件元数据 + ID 映射的批量 unordered bulk upsert（`persist` / `persistBatch`） |
+| `DefaultMessagePolicyEngine` | `service/DefaultMessagePolicyEngine.java` | 仅输出实际消费的 `persistHistory`/`notification`/`sendDelivery` |
+| `GroupFanoutPlanner` | `service/GroupFanoutPlanner.java` | 群扩散规划器：成员切片 + delivery key 生成（`g:{groupId}:{memberId}`） |
 | `UserMaxSeqPersistenceWriter` | `service/UserMaxSeqPersistenceWriter.java` | 用户 maxSeq 异步写 Mongo（按 userId 分桶多线程 drain + 单桶聚合最大水位，workerCount/queueCapacity 可配） |
 | `MessageMutationServiceImpl` | `mutation/MessageMutationServiceImpl.java` | 按 serverMsgId 点查原消息，校验发送者/会话/两分钟窗口，幂等 upsert `message_mutation(REVOKED)`；按 `createdAt + mutationId` 复合游标提供离线增量同步并校验会话成员权限 |
 
 ## 2. Ingress 处理流程（`IngressEventListener.handle`）
 
-1. 生产 ingress 仍按 `ConversationIdUtil.buildQueueKey` 分区，runtime 按 queue key 分桶；PRIVATE/NOTIFICATION 共用排序后的双方 key，GROUP 共用 groupId。该 key 不是领域会话身份，不能用首条 sample 决定整批会话；
+1. 生产 ingress 按 `ConversationIdUtil.buildQueueKey` 分区，`IngressEventListener` 声明 `groupByKey=false` 整批接收；PRIVATE/NOTIFICATION 共用排序后的双方 key，GROUP 共用 groupId。该 key 不是领域会话身份，内部按 canonical 身份重新分桶；
 2. 以稳定 `serverMsgId` claim ingress inbox：已完成消息跳过、冲突消息拒绝、活跃租约等待恢复；
 3. 群消息按 `(groupId, unique senderIds)` 一次防御性权限查询；拒绝非成员/禁言/异常群，并复用返回的 groupType；
 4. `DefaultMessagePolicyEngine.decide` 输出每条消息的策略位，逐条计算 canonical conversationId：普通 PRIVATE → `s:`，纯 NOTIFICATION → 接收方 `n:`；notification flag 的 PRIVATE → 接收方 `n:`，GROUP → `ng:`，普通 GROUP → `g:`；
-5. 先按 canonical 会话分桶，再按 `(chatType, notification 决策位)` 切分连续执行语义段。同属 `n:` 的 PRIVATE + notification flag 与纯 NOTIFICATION 不混用创建/状态更新语义；同会话 A/B/A 语义交错保持原顺序，各段内部再按持久化/瞬时分类；
-6. 仅为 inbox 尚未绑定 seq 且 Mongo `message_id_mapping` 中无既有 `serverMsgId` 映射的持久化消息批量申请 seq；若 Redis ingress inbox 已过期但 Mongo 已持久化则直接复用原 seq，并在任何外部副作用前固定；
-7. 先发布 `TopicNames.HISTORY` 事件（per-batch），再更新用户/会话热状态、创建会话并发布 delivery 或群 fanout 任务；HISTORY 发布失败时不暴露未持久化消息水位或在线投递；
+5. 先按 canonical 会话分桶，再按 `(chatType, notification 决策位)` 切分连续执行语义段；整批一次性调用 `messageHistoryRepository.findMappingsByServerMessageIds` 预取需持久化且未绑定 seq 的已落盘映射，避免按会话逐查 Mongo；
+6. 仅为 inbox 尚未绑定 seq 且预取映射中无既有 `serverMsgId` 映射的持久化消息批量申请 seq；若 Redis ingress inbox 已过期但 Mongo 已持久化则直接复用原 seq，并在任何外部副作用前固定；
+7. 先发布 `TopicNames.HISTORY` 事件（多事件经 `HistoryEventProducer.publishBatch` 合并提交），再更新用户/会话热状态、创建首会话并发布 delivery 或群 fanout 任务；HISTORY 发布失败时不暴露未持久化消息水位或在线投递；
 8. 普通群首会话创建交给独立 fanout worker；超级群不枚举全量成员创建用户会话；
-9. delivery 发布分两路（2026-07-13 已接入 `QueueAdapter.sendBatch`），持久化群 fanout 任务携带本执行段 canonical conversationId（`g:` 或 `ng:`），但保留 `g:{groupId}` fanout key 和 `g:{groupId}:{memberId}` delivery key：
+9. delivery 发布分两路（经 `QueueAdapter.sendBatch`），持久化群 fanout 任务携带本执行段 canonical conversationId（`g:` 或 `ng:`），保留 `g:{groupId}` fanout key 和 `g:{groupId}:{memberId}` delivery key：
    - 群聊（`ChatType.GROUP`）根据权限聚合返回的 `GroupTypeEnum` 选择
      - `NORMAL_GROUP`：ingress 只发布按 groupId 分区的 `GROUP_FANOUT` 紧凑任务；独立 worker 查询成员、
        创建首会话、切片并调用 `MessageProducer.publishForTargets`（**写扩散**）
@@ -57,14 +57,13 @@ Mongo 使用 `$max`，多副本与 fallback 乱序不会回退水位。writer �
 - 每条消息块内字段：`messages.{seq-offset}`
 - 单独 `MessageIdMappingDoc` 保存 `serverMsgId ⇄ {convId, seq, blockNo, offset}` 映射
 
-**块先于映射批量写（R07）**：一个 `HistoryEvent` 内先将按 `blockNo` 分桶的块更新合入 unordered `bulkOps` upsert，再写附件元数据，最后写 `message_id_mapping` unordered `bulkOps` upsert（`_id` 按发送者作用域隔离，全部不可变字段仅用 `$setOnInsert`，并发 `E11000` 校验已存储 `(serverMsgId, seq)` 一致后收敛）。块写失败不会留下阻断重试的幽灵 mapping。
+**跨会话块先于映射批量写**：`HistoryEventListener.onBatch` 按微批（默认 `batchSize=200, batchIntervalMs=5`）解码整批 `HistoryEvent` 并调用 `BlockHistoryPersistenceService.persistBatch`。底层 `MongoMessageHistoryRepository.persistBatch` 跨会话按 `(conversationId, blockNo)` 分桶合并为单次 `message_block` unordered `BulkOperations`，再写附件元数据，最后执行 `message_id_mapping` unordered `BulkOperations`（`_id` 按发送者作用域隔离，全部不可变字段仅用 `$setOnInsert`，并发 `E11000` 校验已存储 `(serverMsgId, seq)` 一致后收敛）。块写失败不会留下阻断重试的幽灵 mapping。
 
-**附件元数据（2026-07-08 P1-10）**：`ContentType.hasAttachment()`（IMAGE/VOICE/VIDEO/FILE）的消息，从 content JSON 提取 `attachmentId` 后批量 upsert `attachment_metadata`（`_id = attachmentId`，含 conversationId/serverMsgId/seq/senderId/contentType/sendTime）；content 非 JSON 或缺 `attachmentId` 静默跳过。postbox 附件鉴权按 `_id` 点查（见 `postbox/ARCH.md` §4）。
+**附件元数据**：`ContentType.hasAttachment()`（IMAGE/VOICE/VIDEO/FILE）的消息，从 content JSON 提取 `attachmentId` 后批量 upsert `attachment_metadata`（`_id = attachmentId`，含 conversationId/serverMsgId/seq/senderId/contentType/sendTime）；content 非 JSON 或缺 `attachmentId` 静默跳过。本模块 `HistoryQueryService` 按 `_id` 点查并校验会话权限。
 
-postmaster 的历史持久化与 mutation 服务只依赖 `MessageHistoryRepository` 的纯 model。Mongo `*Doc`
-仅留在独立 `storage-history` adapter，撤回业务不再构造或接收持久化对象。
+postmaster 的历史持久化、查询与 mutation 服务只依赖 `MessageHistoryRepository` 的纯 model，Mongo `*Doc` 仅留在独立 `storage-history` adapter。
 
-## 5. 群扩散（**已闭环 2026-07-06**）
+## 5. 群扩散
 
 - `GroupFanoutPlanner.partition(memberIds)` 把成员按 `cheeseim.delivery.group-fanout.batch-size`（默认 200）切片
 - ingress 按默认 50 条 / 512 KiB 估算拆分 job，并在发布前执行 768 KiB 实际 wire hard limit
@@ -88,7 +87,7 @@ postmaster 的历史持久化与 mutation 服务只依赖 `MessageHistoryReposit
 
 ## 7. 边界
 
-- `MessageRouteDecision` 表达 ingress 消费的路由位（`needHistory`/`needOnlinePush`/`notification`）；`needUnreadCount` 由 `postmaster` 热未读与 `storage-history` 冷重算执行；`needOfflinePush` 由 `postbox` 与 `postman` 读取；仅 `needConversation`/`senderSync`/`needLastMessage` 保留 wire 兼容，不提供独立控制语义。保留原默认值与序列化，避免改变发送 inbox 指纹。
+- `MessageRouteDecision` 表达 ingress 消费的路由位（`needHistory`/`needOnlinePush`/`notification`）；`needUnreadCount` 由 `postmaster` 热未读与 `storage-history` 冷重算执行；`needOfflinePush` 由 `common-core` 发送管线覆写、`postman` 门控 `OFFLINE_PUSH` 并由 `postbox` 执行离线推送；仅 `needConversation`/`senderSync`/`needLastMessage` 保留 wire 兼容，不提供独立控制语义。保留原默认值与序列化，避免改变发送 inbox 指纹。
 - 客户端 `CHAT_SEND` 传入的 `options` 在网关置空；`senderSync` 不提供发送者其他设备实时投递，会话与最新消息更新不受保留字段控制。
 
 - postmaster 不接客户端，不直接做在线投递（在线投递在 postman + postoffice）
@@ -104,14 +103,12 @@ postmaster 的历史持久化与 mutation 服务只依赖 `MessageHistoryReposit
 - [ ] 改 history block 切分 blockSize 必须同步客户端 gap repair 与历史查询
 - [ ] 群扩散改动必须保证成员 receiverId、稳定 delivery key 与下游 ProtoMessage 载荷一致
 
-## 9. R06 验收（2026-09-30）
+## 9. 核心一致性测试覆盖
 
-`listener/IngressCanonicalBatchTest.java` 使用真实 Protobuf/JSON 编码、严格 owner/终态的内存 inbox 和精确发布故障注入，覆盖：
+`listener/IngressCanonicalBatchTest.java`、`IngressDurabilityAndUnreadTest.java` 与 `history/HistoryQuery*Test.java` 使用真实 Protobuf/JSON 编码、严格 owner/终态的内存 inbox 和精确发布故障注入，覆盖：
 
-- 同生产 queue key 的 PRIVATE + NOTIFICATION、双向 NOTIFICATION、普通 GROUP + notification flag 群通知，各自交换首条顺序后 history/seq/delivery 或 fanout 归属正确；群 worker 成员投递及 `g:`/`ng:` 创建/水位归属贯通。
-- 同 `n:` 但不同 chatType/notification 执行语义的交错批次，保持会话内序列顺序与既有状态更新分流。
-- 已完成重放跳过；后续会话 history/delivery 失败，已完成段保持终态，失败/未执行段释放；重建 wire 消息重试复用 seq。
-- 同段 delivery 部分 append、群 fanout 第二 chunk 失败、seq bind/completion 已落状态但响应失败、claim 冲突的兄弟消息清理；重放 seq 和 fanout job ID 稳定。
-- READ_RECEIPT claim 前过滤、无副作用消息完成、瞬时通知不分配 seq。
+- 同生产 queue key 的 PRIVATE + NOTIFICATION、双向 NOTIFICATION、普通 GROUP + notification flag 群通知的归属、序列顺序与状态更新分流；
+- 批次重放、后续会话失败释放、群 fanout 分片失败、claim 冲突清理与 seq 复用；
+- `HistoryEventListener.onBatch` 批量落盘、精确未读累加/冷恢复与撤回失效热未读。
 
-验证命令：`./gradlew :postmaster:test`。上述是两后端共享 listener 的代码/编码及状态机验收；真实 Kafka broker/Chronicle runtime 的消费批次联调仍需环境证据。合入远端后按实际收件数传入unreadDelta；已读/冷恢复的精确未读仍需R08完整验收。
+验证命令：`./gradlew :postmaster:test`。

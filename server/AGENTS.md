@@ -15,7 +15,7 @@
 server/
 ├── common/
 │   ├── common-api        跨模块契约：领域模型 + Protobuf + 事件 + 枚举
-│   └── common-core       共享 port/model + CacheStore + 序列状态机 + 推送发送（不依赖 Mongo/Kafka/Redis adapter）
+│   └── common-core       共享 port/model + CacheStore + 序列状态机 + 无状态发送管线 + 网关直连推流客户端（不依赖 Mongo/Kafka/Redis adapter）
 ├── infra/
 │   ├── infra-queue       队列运行时：Kafka/Chronicle adapter + listener 装配 + DLT 实现
 │   ├── infra-state       状态运行时：Redis adapter + Cache/State/seq 装配
@@ -47,7 +47,7 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 | `postmaster` | seq 分配（`ConversationSeqService`）+ history block 读写归口 + `MessageSender` 导出 + delivery/fanout 编排 | 不接客户端、不做最终在线投递 |
 | `postman` | 纯内网在线投递执行（`GatewayPushServer` 直连推流）+ 在线控制通知补偿 + `OFFLINE_PUSH` 发布 | 不分配 seq、不写历史、不直连外部厂商 SDK |
 | `common-api` | 领域模型（`domain/`）+ Protobuf（`proto/` + 生成 `protocol/`）+ 事件（`event/`）+ 枚举 + DTO | **不写业务逻辑**、**不依赖 Spring Data** |
-| `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 序列/会话状态机 + 直连投递客户端 + 推送发送 | 不依赖 Mongo/Kafka/Chronicle adapter 实现 |
+| `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 序列/会话状态机 + 无状态发送管线 + `OfflinePushEventFactory` + 网关直连推流客户端 | 不依赖 Mongo/Kafka/Chronicle adapter 实现 |
 | `infra-queue` | Kafka/Chronicle adapter、listener runtime、topic 校验与 Kafka DLT 实现 | 不放业务 listener；不被 feature 源码直接 import |
 | `infra-state` | Redis 状态、typed cache、幂等 inbox、seq cache 与自动装配 | 不放业务编排；不引入本地嵌入式状态回退 |
 | `storage-history` | `MessageHistoryRepository` 的 Mongo 实现、历史 Document 与转换 | 不放历史业务规则；不向 feature 暴露 Document/BSON |
@@ -78,8 +78,8 @@ storage-business → common-api, common-core
 common-api    → 无其它 Java 业务模块
 ```
 
-RPC 调用与上述依赖分开：api-server 经 common-api 契约调用 business/postbox/postoffice 等服务；
-postmaster 经契约调用 business，postoffice 本地完成 IM Token 验签并经契约调用消息与控制服务。
+RPC 调用与上述依赖分开：api-server 经 common-api 契约调用 business/postmaster/postoffice 等服务；
+postmaster 经契约调用 business，postoffice 本地完成 IM Token 验签并经本地发送管线直写 INGRESS，仅按需经契约调用权限与控制服务。
 all-in-one 将 provider 装配在同一 JVM，不能据此推导独立服务依赖了 provider 实现模块。
 
 禁止反向依赖（业务模块 → common-api 之外的契约循环）。Gradle 实现层校验见根 `build.gradle`。
@@ -111,7 +111,7 @@ all-in-one 将 provider 装配在同一 JVM，不能据此推导独立服务依�
 ## 4. 分层与依赖方向
 
 ```
-api-server Controller  ──HTTP──> Facade ──Dubbo──> business / postbox / postoffice Service
+api-server Controller  ──HTTP──> Facade ──Dubbo──> business / postmaster / postoffice Service
                                                           │
                                                           └──> common-core Repository 接口
                                                                    │
@@ -166,8 +166,8 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 - Kafka 路径 P0-6 已修复；集群部署用 `application-cluster.yml` 通过环境变量启用 `cheeseim.queue.type=kafka` 与 `spring.kafka.bootstrap-servers`，默认 all-in-one 仍保持 Chronicle。
 - Kafka 主 topic（`ingress` / `history` / `delivery` / `group-fanout` / `offlinepush`）及各自 `.DLT`（共 10 个 topic）
   由统一 topic 契约声明；cluster 强制校验，生产默认不授予应用 DDL 权限，由 migration 预创建。
-  默认 12 分区、3 副本、minISR 2、retention 7 天，可通过 `KAFKA_TOPIC_*` 覆盖。
-- Kafka 批量发送使用事务；`transaction-id-prefix` 必须包含节点唯一部分，多副本不得共用固定 prefix。
+  全局默认 12 分区，`application-cluster.yml` 默认按主题覆盖为 `ingress`/`delivery`/`history` 32 分区、`group-fanout`/`offlinepush` 16 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
+- 集群默认关闭 2PC 事务（`transactional-send=false`）走幂等 producer + `acks=all`，支持非阻塞 `sendAsync`；需强事务语义时可显式开启，`transaction-id-prefix` 必须包含节点唯一部分，多副本不得共用固定 prefix。
 - Topic 命名集中在 `TopicNames`；`buildQueueKey` 用 `ConversationIdUtil`，保证同会话同一 Kafka 分区。
 - 消费者用 `@QueueListener`，批量消费 `batch=true` 优先。
 
@@ -176,7 +176,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 - 业务缓存只可经 `CacheStore` 创建类型固定的 `CacheRegion`；底层统一 `StringRedisTemplate` + 显式 JSON 类型。
 - **写操作**：先 DB 后缓存，缓存删除放在 `@Transactional` 的 `afterCommit`，保证不脏读。
 - 默认只使用 Redis 远端缓存；本地缓存须有明确一致性证明，不能作为通用开关。
-- `SessionStateStore`、`ConversationStateStore`、`IdempotencyStore`、seq Lua 等原子状态仍使用专用 Store，不得套入通用缓存。
+- `TokenRevocationStore`、`OnlineRouteService`、`LoginLeaseStore`、`ConversationStateStore`、`IdempotencyStore`、seq Lua 等原子状态仍使用专用 Store，不得套入通用缓存。
 
 ## 9. 配置矩阵（端口/中间件事实）
 

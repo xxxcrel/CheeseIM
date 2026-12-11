@@ -27,4 +27,5 @@
 ## 3. 边界
 
 - `postbox` 专注离线信箱，与纯内网在线直推服务 `postman` 故障域和网络策略彻底隔离（仅 `postbox` 需要公网 443 Egress 访问厂商推送网关）；
-- 不依赖 `storage-history`，不处理客户端长连接，不承担消息发送接入与历史查询（发送管线位于 `common-core/send/MessageSendPipeline`，由 `postoffice` 本地直调与 `postmaster` 导出 RPC；历史查询归口 `postmaster`）。
+- 编译期仅依赖 `common-api` / `common-core`，运行时装配 `infra-queue` / `infra-state` / `storage-business`，不依赖 `storage-history`；不处理客户端长连接，不承担消息发送接入与历史查询（发送管线位于 `common-core/send/MessageSendPipeline`，由 `postoffice` 本地直调与 `postmaster` 导出 RPC；历史查询归口 `postmaster`）；
+- 队列消费组 `push-offline` 默认并发 `3`（cluster 默认 `4`），`offlinepush` 主题集群默认 `16` 分区，线程池与厂商开关统一由 `module-postbox.yml` 与 `CHEESEIM_PUSH_*` 环境变量配置。

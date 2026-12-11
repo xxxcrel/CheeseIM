@@ -11,8 +11,12 @@
 | `cheeseim_queue_publish_total` / `cheeseim_queue_publish_latency_seconds` | backend, topic, result | Kafka/Chronicle 发布结果与 broker/append 延迟 |
 | `cheeseim_ingress_batch_total` / `cheeseim_ingress_batch_latency_seconds` | result | ingress 批处理结果与延迟 |
 | `cheeseim_ingress_messages_total` | result | ingress 消息吞吐 |
-| `cheeseim_node_queue_depth` | node, state | ready/processing/dead 队列长度 |
-| `cheeseim_node_queue_retry_total` | result | requeued/dead/malformed |
+| `cheeseim_gateway_connections` | state | 网关当前总连接数与在线用户数（`total` / `online_users`） |
+| `cheeseim_gateway_event_total` | event | 网关关键事件计数（`heartbeat_fastpath` / `auth_timeout` / `outbound_unwritable` / `business_queue_full` 等） |
+| `cheeseim_gateway_direct_push_total` / `cheeseim_gateway_direct_push_latency_seconds` | result | 网关直连推流（`:5149`）结果与延迟（`delivered` / `no_conn` / `unwritable` / `rejected` / `failed` / `fallback`） |
+| `cheeseim_gateway_business_executor_queue` | stat | 业务执行器分片队列积压与容量（`total` / `max_shard` / `capacity`） |
+| `cheeseim_gateway_eventloop_pending_tasks` / `cheeseim_gateway_eventloop_workers` | transport | Netty EventLoop 待处理任务数与工作线程数 |
+| `cheeseim_netty_memory_used_bytes` | type | Netty 堆内/堆外池化内存占用（`direct` / `heap`） |
 | `cheeseim_online_route_lookup_total` | result | hit/miss/stale |
 | `cheeseim_delivery_dedup_claim_total` | status | acquired/delivered/in_progress/unavailable |
 | `cheeseim_read_advance_total` | result | advanced/unchanged/invalid/not_found |
@@ -23,6 +27,8 @@
 | `cheeseim_offline_push_total` / `cheeseim_offline_push_latency_seconds` | provider, result | 厂商推送尝试、结果和延迟 |
 | `cheeseim_dlt_operation_total` / `cheeseim_dlt_operation_latency_seconds` | operation, topic, result | DLT 摘要查询与单条 redrive 的结果、耗时 |
 | `cheeseim_api_rate_limit_total` | result | API 限流 allowed/rejected/unavailable；unavailable 表示 Redis fail-open |
+| `cheeseim_api_auth_total` | result | HTTP 无状态 IM Token 鉴权结果 |
+| `cheeseim_cache_invalidation_backlog_depth` / `cheeseim_cache_invalidation_backlog_oldest_age_milliseconds` | — | 提交后缓存失效补偿积压深度与最老等待时长 |
 
 ## Grafana
 
@@ -31,8 +37,9 @@
 
 ## 健康端点
 
-七个独立服务显式启用 Actuator 和 Prometheus。api-server 使用 19079，其余模块使用
-19080–19085（与 Dubbo 20880–20885 按模块尾号对应）。只开放 health/info/prometheus，
+六个独立服务显式启用 Actuator 和 Prometheus：`api-server` 使用 `19079`，`postoffice` `19080`，
+`postmaster` `19081`，`postbox` `19082`，`postman` `19083`，`business` `19085`
+（与 Dubbo `20880–20885` 按模块尾号对应）。只开放 health/info/prometheus，
 健康详情默认隐藏。
 
 - `/actuator/health/liveness`：只看 JVM/Spring 可用状态，中间件故障不能触发全副本重启；

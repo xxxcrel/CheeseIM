@@ -2,7 +2,7 @@
 
 > 评估对象：`server/` 全模块（Java 25 + Spring Boot 4.2 + Dubbo 3 + Gradle 9 + MongoDB + Redis + Kafka + Consul）
 > 事实基准：2026-12 源码全量审查与清理后的当前实现；**不含真实百万连接集群压测证据**。
-> 维护原则：与代码冲突时以代码为准；各模块具体契约以对应 `server/*/ARCH.md` 为准，缺陷修复追踪以 `docs/review-remediation-plan-2026-09-30.md` 为准，百万级重设计方案与验收标准见 [MILLION_SCALE_REDESIGN.md](MILLION_SCALE_REDESIGN.md)。
+> 维护原则：与代码冲突时以代码为准；各模块具体契约以对应 `server/*/ARCH.md` 为准，缺陷修复追踪以 `docs/review-remediation-plan-2026-09-30.md` 为准，百万级重设计与热路径演进方案见 [MILLION_SCALE_REDESIGN.md](MILLION_SCALE_REDESIGN.md)、[POSTBOX_RESHAPE_AND_HARDENING_PLAN.md](POSTBOX_RESHAPE_AND_HARDENING_PLAN.md) 与 [NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md](NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md)。
 
 ---
 
@@ -26,13 +26,13 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 | 能力 | 当前实现 | 关键位置 |
 | --- | --- | --- |
 | 分段会话 seq 分配 | Redis Lua 状态机 + Mongo `findAndModify $inc` 段预分配 + cluster Redis 守卫 | `common-core/.../ConversationSeqAllocator`、`infra-state` |
-| 块状消息历史与持久化重放 | 100 条/块 `message_block` + sender 作用域 `message_id_mapping`（先块后 mapping、`$setOnInsert` 不可变、E11000 幂等收敛/冲突拒绝、`idx_message_mapping_conv_sender_client`）；`HISTORY` 先行发布，inbox 过期从持久 mapping 恢复 `serverMsgId`/`seq`；有界 gap repair（单次 ≤ 16 块 / 200 条 / 100 区间 + `SeqRangePage` 真实游标） | `storage-history/.../MongoMessageHistoryRepository`、`postbox`、`postmaster` |
+| 块状消息历史与持久化重放 | 100 条/块 `message_block` + sender 作用域 `message_id_mapping`（先块后 mapping、`$setOnInsert` 不可变、E11000 幂等收敛/冲突拒绝、`idx_message_mapping_conv_sender_client`）；`HistoryEventListener` 微批（`batchSize=200`）跨会话合并 `persistBatch`；`IngressEventListener` 整批预取已落盘映射；`HISTORY` 先行发布，inbox 过期从持久 mapping 恢复 `serverMsgId`/`seq`；历史读写统一归口 `postmaster`，有界 gap repair（单次 ≤ 16 块 / 200 条 / 100 区间 + `SeqRangePage` 真实游标） | `storage-history/.../MongoMessageHistoryRepository`、`postmaster` |
 | 群扩散分层 | `NORMAL_GROUP` 经 `GROUP_FANOUT` 按 `group_member_epoch` keyset 分页写扩散；`SUPER_GROUP` 读扩散 | `postmaster/.../IngressEventListener`、`GroupFanoutEventListener` |
 | 统一二进制协议 | TCP/WS 共享 `message_protocol.proto` typed envelope 与 `AbstractGatewayChannelHandler`；网关覆盖权威字段、剥离客户端 `options` 并校验内容长度 | `postoffice/.../ChatMessageHandler`、`AbstractGatewayChannelHandler`、`TcpEnvelopeCodecSupport` |
 | 鉴权与会话安全 | 无状态 HS256 IM Token（`ImTokenService` / `ImTokenAuthenticator`，支持双密钥平滑轮换）+ Redis 单 key 撤销态 `TokenRevocationStore`（封禁、全端/设备水位与单 `jti` 吊销，零认证 RPC）；S2S 管理面 `/api/server/**` 由 `ServerApiAuthInterceptor` 独立隔离（双密钥 + 可选 IP/CIDR 白名单，默认 fail-closed）；`user_security_state` 落 Mongo | `common-core`、`api-server`、`postoffice`、`infra-state` |
 | 会话同步、精确未读与事务补偿 | 独立 `ConversationVersionCursor` 锚点 + 连续前缀/晚提交宽限/idHash 校验；`ConversationSeqResolver` 统一 4 层水位回退；seq 感知未读更新（杜绝重放重复累加与 `maxSeq - readSeq` 伪差值）、冷缓存 Mongo 精确重算 + CAS 回填、部分已读保留准确未读、撤回失效热态未读；统一 `PersistenceTransactionExecutor`（单机关事务/cluster 原子事务，源码门禁禁止 `@Transactional`）、`PostCommitCacheInvalidator` 区域隔离与有界指数退避补偿、已读 ACK 幂等补齐 version-log 与 outbox | `business`、`common-core`、`infra-state`、`storage-business` |
 | 出站背压与边界门禁 | `OutboundBackpressureHandler` + watermark、EventLoop 无阻塞断连摘除与 `connectionId` 围栏注销；Gradle 6 项架构边界与代码门禁（历史/队列/业务存储/状态 import 隔离、依赖图 `runtimeOnly` adapter 强制、全模块包名所有权与代码规范校验） | `postoffice`、`server/build.gradle` |
-| 离线推送与运维基线 | 5 厂商真实 SDK 集成（默认关闭）、单 key Redis Lua 租约重试/模糊结果去重/DLT 闭环、全链路规范 `s:/g:/n:/ng:` 身份与 `seq` 透传、Micrometer 低基数指标（含厂商与前哨结果）、`ops-cli` DLT 受控单条 redrive、OCI/Helm/k6/chaos 基线 | `postman`、`ops-cli`、`distro/`、`server/perf/` |
+| 离线推送与运维基线 | 离线推送独立拆分为 `postbox` 微服务（与纯内网 `postman` 故障与网络物理隔离），5 厂商真实 SDK 集成（默认关闭）、单 key Redis Lua 租约重试/模糊结果去重/DLT 闭环、全链路规范 `s:/g:/n:/ng:` 身份与 `seq` 透传、Micrometer 低基数指标、`ops-cli` DLT 受控单条 redrive、OCI/Helm/k6/chaos 基线 | `postbox`、`ops-cli`、`distro/`、`server/perf/` |
 
 ### 未完成功能与遗留边界（详见 `docs/review-remediation-plan-2026-09-30.md`）
 
@@ -54,11 +54,11 @@ CheeseIM 的**分层骨架与模块边界清晰**（`postoffice` / `postbox` / `
 
 4. **网关 C100K+/节点改造（已完成）**：
    - `NettyTransportSupport` 自动选择 Linux Epoll（含 `SO_REUSEPORT`）/ KQueue / NIO 并共享 EventLoopGroup；`SO_RCVBUF`/`SO_SNDBUF` 默认 `0` 交由内核动态调优；`SO_BACKLOG=16384`；WS 默认关闭 zlib 压缩并移除 `ChunkedWriteHandler`；`@Sharable` 单例复用；认证前 15s 超时驱逐；TCP/WS 处理器共享 `AbstractGatewayChannelHandler`。
-   - **快慢路径分离**：心跳租约有效期内直返 EventLoop；`ConnectionManager` 断连远端 Redis I/O 移出分片锁；清理池扩容至 `max(4, cores)` + 50,000 队列；`LoginLeaseHeartbeatBuffer` Murmur3 抖动分散续租；`module-postoffice.yml` 周期复核调至 300s。
-5. **重设计在线投递面（已完成）**：
-   - `GatewayPushServer`（`postoffice:5149`，默认启用）与 `NettyGatewayPushTransport`（`common-core`）建立按 `gatewayNode` 持久多路复用直连通道，统一承载在线消息投递、控制通知与跨节点 `KICKOFF`；`DirectRedisOnlineRouteReader` 直读 Redis 在线路由；全部目标节点无可用连接或不可达时即时触发离线推送，移除 Redis 节点队列与 Kafka `delivery-outcome` 回路。
+   - **快慢路径分离与异步发送**：心跳租约有效期内直返 EventLoop；`postoffice` 嵌入本地 `MessageSendPipeline` 并经 `QueueAdapter.sendAsync` 异步入队（独立回调池执行 `markAccepted`/`release`，单连接 `max-inflight-sends-per-conn=16` 返回 429）；`ConnectionManager` 断连远端 Redis I/O 移出分片锁；清理池集群默认队列 `120,000`；`LoginLeaseHeartbeatBuffer` Murmur3 抖动分散续租；`module-postoffice.yml` 周期复核调至 300s。
+5. **重设计在线投递面与离线解耦（已完成）**：
+   - `GatewayPushServer`（`postoffice:5149`，默认启用）与 `NettyGatewayPushTransport.pushDeliveryAsync`（`common-core`）建立按 `gatewayNode` 持久多路复用并发直连通道，统一承载在线消息投递、控制通知与跨节点 `KICKOFF`；`postman` 纯内网运行，经 `DeliveryEventListener` 微批（`batchSize=200`）+ `OnlineRouteService.findByUsers` 集群安全批查路由并发直推，离线时批量发布 `OFFLINE_PUSH` 至独立 `postbox` 服务。
 6. **重设计 Kafka 吞吐模型（已完成）**：
-   - 主 topic 收敛为 5 个（`ingress`/`history`/`delivery`/`group-fanout`/`offlinepush`）及各自 `.DLT`；支持 `KAFKA_TRANSACTIONAL_SEND=false` 非事务幂等直发与 `KAFKA_SINGLE_CONSUMER_ACK_MODE=BATCH` 批提交；`KafkaTopicProperties.topicPartitions` 支持按 topic 独立声明分区数且 `.DLT` 自动继承；`IngressEventListener` 启用 `@QueueListener(groupByKey=false)` 整批透传。
+   - 主 topic 收敛为 5 个（`ingress`/`history`/`delivery`/`group-fanout`/`offlinepush`）及各自 `.DLT`；集群默认分区升级为 `ingress`/`delivery`/`history` 32 分区、`group-fanout`/`offlinepush` 16 分区，监听并发 `8`；支持 `KAFKA_TRANSACTIONAL_SEND=false` 非事务幂等直发与 `KAFKA_SINGLE_CONSUMER_ACK_MODE=BATCH` 批提交；`ingress` / `history` / `delivery` 均启用 `@QueueListener(groupByKey=false)` 批消费。
 7. **压缩 Redis 内存占用与控制事件成本（已完成）**：
    - `uc:*` / `conv:maxSeq:*` 可配 7 天 TTL；集群 `idem:message-send` / `idem:ingress-message` 默认调优至 `900s`；`CHAT_DELIVERY` 确定性 `eventId` + 7 天 TTL；控制事件在线快路径全目标送达后 CAS 标记 `DELIVERED`，消除补偿轮询重复投递；`ControlEventDeliveryScheduler` 构造器直注本地 `ControlNotificationDispatcher` 且空扫指数退避；`ConversationSeqAllocator` 抖动指数退避。
 

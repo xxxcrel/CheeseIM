@@ -1,104 +1,47 @@
 # postman/ARCH.md — 纯内网在线投递服务事实快照
 
-> 在线投递执行（`DELIVERY` → `GatewayPushServer` 直连推流）+ 在线控制通知补偿 + `OFFLINE_PUSH` 生产。
-> 五厂商离线推送已独立迁入 `postbox`（见 `server/services/postbox/ARCH.md` 与 `POSTBOX_RESHAPE_AND_HARDENING_PLAN.md`）。
+> 纯内网在线投递执行（`DELIVERY` 批消费 → `GatewayPushServer` 并发直连推流）+ 在线控制通知补偿 + `OFFLINE_PUSH` 批量生产。
+> 五厂商离线推送由独立服务 `postbox` 承担（见 `server/services/postbox/ARCH.md`）。
 
 ## 1. 核心组件
 
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
-| `DeliveryEventListener` | `listener/DeliveryEventListener.java` | 消费 `TopicNames.DELIVERY`，优先通过 `DirectRedisOnlineRouteReader` 直读 Redis 路由（无 Redis 回退 Dubbo），按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直推目标网关，离线时经 `OfflinePushEventProducer` 发布 `OFFLINE_PUSH` 交由 `postbox` 异步处理 |
-| `NettyGatewayPushTransport` | **在 common-core**（`gateway/NettyGatewayPushTransport.java`） | 按 `gatewayNode` 维护持久多路复用 Netty TCP 连接、端点 TTL 缓存与节点断路器；读取 `gateway:push:node:{nodeId}` |
-| `DirectRedisOnlineRouteReader` | `route/DirectRedisOnlineRouteReader.java` | 只读 `online:user:v2:{userId}` Redis HASH，消除 `postman → postoffice` 查路由 Dubbo 跳数 |
-| `OfflinePushEventFactory` | **在 common-core**（`push/OfflinePushEventFactory.java`） | 规范 `OfflinePushEvent` 唯一构造入口（`postman` 生产与 `postbox` 测试共用） |
-| `OfflinePushEventProducer` | `sender/OfflinePushEventProducer.java` | 经 `QueueAdapter` 将离线事件发布至 `TopicNames.OFFLINE_PUSH` |
-| `OnlineDispatcherImpl` | **在 postoffice**（`postoffice/api/OnlineDispatcherImpl.java:67`） | 本地/单机降级 Dubbo 投递执行 |
+| `DeliveryEventListener` | `listener/DeliveryEventListener.java` | 批量消费 `TopicNames.DELIVERY`（`batch=true, batchSize=200, batchIntervalMs=5, groupByKey=false`），整批查路由、并发直推目标网关，离线时批量发布 `OFFLINE_PUSH` 交由 `postbox` |
+| `NettyGatewayPushTransport` | **在 common-core**（`gateway/NettyGatewayPushTransport.java`） | 实现 `AsyncGatewayPushTransport`，按 `gatewayNode` 维护持久多路复用 Netty TCP 连接、端点 TTL 缓存与节点断路器，支持 `pushDeliveryAsync` 并发派发与 EventLoop 超时调度 |
+| `DirectRedisOnlineRouteReader` | `route/DirectRedisOnlineRouteReader.java` | 委托 `OnlineRouteService.findByUsers` 执行集群安全的批量 `HGETALL`（Standalone 单 RTT pipeline / Redis Cluster 异步命令） |
+| `OfflinePushEventFactory` | **在 common-core**（`push/OfflinePushEventFactory.java`） | 规范 `OfflinePushEvent` 唯一构造入口（`postman` 生产与 `postbox` 消费共用） |
+| `OfflinePushEventProducer` | `sender/OfflinePushEventProducer.java` | 经 `QueueAdapter.send` / `sendBatch` 将离线事件序列化为 Protobuf 字节发布至 `TopicNames.OFFLINE_PUSH` |
+| `OnlineDispatcherImpl` | **在 postoffice**（`postoffice/api/OnlineDispatcherImpl.java`） | 单机或禁用直推时的降级本地/Dubbo 投递执行 |
 | `ControlNotificationDispatcherImpl` | `delivery/ControlNotificationDispatcherImpl.java` | 按 `gatewayNode` 通过 `NettyGatewayPushTransport` 跨节点直推已读/撤回/输入中控制通知 |
 | `ControlEventDeliveryScheduler` | `task/ControlEventDeliveryScheduler.java` | 构造器直注本地 `ControlNotificationDispatcher`，claim `conversation_control_event` 后补偿在线控制通知；不触发离线推送 |
 
-## 2. 在线投递链路
+## 2. 批量在线投递链路
 
-`DeliveryEventListener.deliverToUser`：
-1. 优先通过 `DirectRedisOnlineRouteReader.findByUser(userId)` 直读 Redis 在线路由（含真实 `gatewayNode`），无 Redis 时回退 `onlineRouteQueryService.findByUser(userId)`
-2. 按 `gatewayNode` 分组路由
-3. 对每个节点：
-   - 当 `GatewayPushTransport` 可用且 `gatewayNode` 非空时，通过 `NettyGatewayPushTransport.pushMessage` 经持久多路复用 Netty TCP 连接直推目标 `GatewayPushServer`（默认端口 `5149`）并即时取得结果（`DELIVERED` / `NO_CONN` / `UNWRITABLE` / `UNREACHABLE` / `CIRCUIT_OPEN` 等）
-   - 否则在单机无直连客户端或 `gatewayNode` 为空时降级为本地/Dubbo `OnlineDispatcher.dispatchMessage`
-4. 结果收敛：
-   - 任一目标节点返回 `DELIVERED` 即确认在线送达；
-   - 全部节点均不可达或无可用连接时，按 `needOfflinePush` 策略即时经 `OfflinePushEventProducer` 发布 `TopicNames.OFFLINE_PUSH`（不再经过 Redis 节点队列或 Kafka `delivery-outcome` 二次回路）
+`DeliveryEventListener.handleBatch(List<Message>)`：
+1. 汇总整批接收方与单聊发件同步方（`shouldSyncSenderOnline`）的去重 `userId` 集合，经 `DirectRedisOnlineRouteReader.findByUsers` 一次性批量查询在线路由（无 Redis 时按接收方与发件同步方隔离回退 `onlineRouteQueryService.findByUser`）；
+2. 按 `gatewayNode` 分组，经 `AsyncGatewayPushTransport.pushDeliveryAsync` 并发发出整批所有目标节点的直连推流请求至目标 `GatewayPushServer`（默认端口 `5149`）；`gatewayNode` 为空或禁用直推时降级调用 `OnlineDispatcher.dispatchMessage`；
+3. 收敛每条消息的节点结果：
+   - 任一目标节点返回 `DELIVERED` 即完成在线投递；
+   - 全部节点确定性失联（无路由、`NO_CONN` / `UNWRITABLE` / `endpoint_missing`）且 `needOfflinePush=true` 时收集为离线事件，批末经 `OfflinePushEventProducer.publishBatch` 一次性发布 `TopicNames.OFFLINE_PUSH`；
+   - 若无节点送达且存在可重试瞬态故障（超时、断路器打开、队列满等），抛出 `IllegalStateException` 交由队列容器重试/DLT；
+4. 单聊发件人在线同步失败仅记告警日志，不阻断接收方主投递。
 
-## 3. 群投递（**已闭环 2026-07-06**，P0-2 修复项）
+## 3. 群投递与去重边界
 
-postmaster ingress 编排按 `GroupTypeEnum` 分流；当前普通群扩散由独立 `GroupFanoutEventListener` worker 执行：
+- 写扩散群消息由 `postmaster` 的 `GroupFanoutEventListener` 按成员切片写入 `TopicNames.DELIVERY`（每条已带成员 `receiverId`），`DeliveryEventListener` 统一按 `receiverId` 投递；超级群走读扩散，不进入 `DELIVERY`。
+- 节点侧在线去重由 `postoffice` 的 `OnlineDispatcherImpl` + `RedisDeliveryDedupStore`（单 key Lua claim/commit/abort）完成，仅当 Netty `ChannelFuture` 写成功时提交。
 
-- NORMAL_GROUP → 发布 `GROUP_FANOUT` 紧凑任务；worker 按 membershipVersion 从成员 epoch keyset 分页、切片并通过 `publishForTargets` 发布成员级 keyed DeliveryEvent
-- SUPER_GROUP → 读扩散：仅持久化，客户端按 seq 拉取
-
-重试的 seq 稳定性来自 ingress inbox 的 claim/bind/complete，而非吞异常；批次 sample sender 的未读处理仍有缺口，见最新审查账本。
-
-postman `DeliveryEventListener.resolveTargets` 已**移除** `ChatType.GROUP` 跳过分支：写扩散后每条 DeliveryEvent 已带 `receiverId`，直接按 `receiverId` 投递即可。详见 `postmaster/ARCH.md` §5。
-
-## 4. 投递去重
-
-postoffice 的 `OnlineDispatcherImpl` 经 `DeliveryDedupStore` 执行 claim/commit/abort，只有 ChannelFuture 成功才提交；
-生产 `RedisDeliveryDedupStore` 使用单 key Lua 与 TTL，失败释放、超时恢复。不能把旧 SET NX 受理直接解释为已投递。
-
-`MessagePushServiceImpl` 通过 `PushStateStore`（生产实现 `RedisPushStateStore`）在单 key Redis HASH（`cheese_im:push_state:{serverMsgId}`）内维护用户级推送租约状态机（`CLAIMED` / `RETRYABLE_FAILED` / `AMBIGUOUS` / `SUCCEEDED` / `SKIPPED` / `TERMINAL_FAILED` / `CANCELLED`）与 `DeliveryState`：
-
-- `claimPush` 原子拒绝 `ONLINE_CONFIRMED` / `READ` / `SUCCEEDED` / `SKIPPED` / `CANCELLED` / `TERMINAL_FAILED` 以及仍在租约期内的 `CLAIMED` / `AMBIGUOUS`；对 `RETRYABLE_FAILED` 及租约到期的 `CLAIMED` / `AMBIGUOUS` 在未达 `max-attempts`（默认 3，可配 `cheeseim.push-state.max-attempts`）时递增重试计数并签发新 `ownerToken` 与新租约（默认 30s，可配 `cheeseim.push-state.lease-ms`），达到上限时原子收敛为 `TERMINAL_FAILED` + `DeliveryState.FAILED_FINAL`。
-- 所有提交均按 `ownerToken` 围栏校验，旧租约晚到结果无法覆盖新租约；模糊发送结果（厂商调用中超时或读超时）进入 `AMBIGUOUS` 并保留原租约与去重字段而不删除，租约期内若原调用晚成功则收敛为 `SUCCEEDED`。
-- `OfflinePushEventListener` 仅对成功或业务抑制结果正常返回，对可重试失败、模糊结果与最终失败显式抛出 `OfflinePushDeliveryException` 交由 `QueueAdapter` 重试或路由至 `OFFLINE_PUSH.DLT`；普通离线事件每次重试前复检在线路由，重新上线或收到 `ONLINE_CONFIRMED` / `READ` 不再触发厂商推送。
-- 规范身份透传：`OfflinePushEventFactory` → `OfflinePushEvent` → `OfflinePushReq` → `Message` → `PushMessage` → `PushPayloadFields` 全链路保留规范 `conversationId`（`s:/g:/n:/ng:`）、`seq` 与群组 ID（`g:`/`ng:`），5 家厂商负载同时输出规范键名（`conversationId`/`seq`/`groupId`/`messageId`/`senderId`/`conversationType`）与兼容旧键名（`conversationID`/`messageID`/`senderID`），不再拼装 `single_` 或 `group_null`，并过滤内部 `_cheeseim_*` 控制属性。状态默认保留 24 小时，可用 `CHEESEIM_PUSH_STATE_TTL_SECONDS` 调整，并兼容升级前旧 `createdAt|0` / `createdAt|1` 字段格式。
-
-## 5. 离线推送 5 厂商
-
-每个 provider 真实 SDK 调用，`enabled:false` 默认，`@ConditionalOnProperty` 装配：
-
-| Provider | 文件 | SDK |
-| --- | --- | --- |
-| APNs | `provider/APNsPushProvider.java:36` | pushy，同步 `sendNotification().get()` |
-| FCM | `provider/FCMPushProvider.java` | Firebase Admin |
-| Huawei | `provider/HuaweiPushProvider.java` | HuaweiPush SDK |
-| Xiaomi | `provider/XiaomiPushProvider.java` | MiPush SDK |
-| JPush | `provider/JPushPushProvider.java:104` | `jpushClient.sendPush(payload)` |
-
-`OfflinePushServiceImpl.selectPushProvider`（line 284）按优先级 O(n) 选择可用 provider。
-
-## 6. 离线推送 fan-out
-
-- `OfflinePushServiceImpl` 使用独立 `offlinePushExecutor`：默认 core 8、max 32、有界队列 2,000，拒绝策略为 Abort；禁止使用 common ForkJoinPool
-- 目标用户按默认 500 人分批提交并等待，限制在途 futures 数量；线程池过载时该用户明确返回“服务繁忙”，不静默丢任务
-- 线程数、队列容量和提交批次均可通过 `CHEESEIM_PUSH_EXECUTOR_*` 调整
-- 日推送计数通过 `PushStateStore.claimDailyQuota` 的 Redis Lua 在发送前原子预占，按用户/自然日计数并在次日自动过期；厂商全部失败时归还配额，多副本不会越过上限
-
-## 7. Kafka 序列化绕过 QueueAdapter（**已修复 2026-07-07**，P0-6）
-
-旧：`DeliveryEventListener.emitOfflinePushIfNeeded` 直连 `kafkaTemplate.send` 旁路 `QueueAdapter`，切回 Chronicle 队列模式时离线推送失效。
-新：经 `OfflinePushEventProducer`（postman 模块新增）通过 `QueueAdapter.send(OFFLINE_PUSH, userId, bytes)` 投递，Chronicle / Kafka 两种 `cheeseim.queue.type` 后端共用 payload 与消费契约。Kafka 另提供 broker ACK、事务 batch 和 DLT；Chronicle 为单机路径，不把两者的可靠性语义视为完全相同。
-
-`QueueAdapter` 抽象层同时修复端到端不兼容（ASSESSMENT P1-6 根因）：
-
-- `KafkaQueueAdapter.subscribe` 的反序列化路径**对齐 `ChronicleQueueAdapter.deserialize`**：`byte[]` 透传、`Message`/`HistoryEvent`/`OfflinePushEvent` 走 protobuf 原生解析，其它类型才走 Jackson 兜底。原 Jackson `readValue(String, payloadType)` 对 protobuf 字节就是错的，故以字节级 template + 反序列化原生 protobuf 取代。
-- `KafkaQueueConfiguration` 仅提供 `byteKafkaTemplate()`（`ByteArraySerializer`），由 `QueueAutoConfigurer.kafkaQueueAdapter` 注入；不再保留未接入的对象/String Kafka 模板或 `@EnableKafka` 监听路径，防止绕过 `QueueAdapter` 形成第二条消息通道。
-
-消费端 `OfflinePushEventListener.onMessage(byte[])` 仍是 protobuf 字节直收 → `ProtoOfflinePushEventMapper.parse(byte[])`，路径不变。
-
-## 8. 配置
+## 4. 配置
 
 `application-postman.yml` 导入 `module-postman.yml`：
-- 5 厂商开关全部 `enabled:false`
-- `max-retry=3`、`max-daily-push-count=100`
-- 定时任务清理 `scheduled-tasks interval=6h`
-- 稳定 consumer group：`push-delivery`、`push-offline`；
-  并发分别由 `cheeseim.queue.listeners.<group>.concurrency` 配置
-- 所有厂商配置统一在 `cheeseim.push.*`，由 `CHEESEIM_PUSH_*` 环境变量注入
-- actuator + Prometheus
-- 控制事件补偿：`cheeseim.control-event.delivery`，默认每秒扫描、每次 100 条、30 秒 claim lease、最多 3 次在线投递；连续空扫描按 `1→2→4→7` 周期指数退避跳过（最高 8× 间隔），发现事件立即恢复；repository 按 64 个 cursor shard 轮转扫描 PENDING / 租约过期 CLAIMED，使用与查询顺序对齐的复合索引，避免 DELIVERED backlog 参与全局排序；scheduler 对候选 eventId 再去重。超出次数的离线补齐交由客户端 control-events cursor 拉取。
+- 直连推流客户端：`cheeseim.direct-push.client.*`（`enabled=true`、`request-timeout-ms=150`、`connect-timeout-ms=500`、`endpoint-cache-ttl-ms=10000`）；
+- 队列消费组：`push-delivery`（默认并发 `3`，cluster 默认 `8`；`batch-size=200`、`batch-interval-millis=5`）；
+- 控制事件补偿：`cheeseim.control-event.delivery`（默认每秒扫描、每次 100 条、30s claim lease、最多 3 次在线投递、连续空扫 `1→2→4→7` 周期指数退避，64 cursor shard 轮转扫描）；
+- Actuator + Prometheus（管理端口 `19083`）；无公网厂商 SDK 依赖，仅需内网访问。
 
-## 9. 改动评估 checklist
+## 5. 改动评估 checklist
 
-- [ ] 改在线 dispatch 必须同步 postoffice `OnlineDispatcherImpl`
-- [ ] 加新推送厂商继承 `PushProvider` 接口，加 `enabled` 开关
-- [ ] 改 `OfflinePushEvent` 结构需同步 `IngressEventListener` 发布侧
-- [ ] 加跨节点去重 key 必须上 Redis，禁止本地 Set/Map
+- [ ] 改在线 dispatch 契约必须同步 `postoffice` `OnlineDispatcherImpl` 与 `GatewayPushServer`
+- [ ] 改 `OfflinePushEvent` 结构必须同步 `common-core` `OfflinePushEventFactory` 与 `postbox` `OfflinePushEventListener`
+- [ ] 跨节点去重状态必须落 Redis，禁止本地 Set/Map

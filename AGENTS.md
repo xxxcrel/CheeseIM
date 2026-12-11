@@ -28,15 +28,15 @@ apps/        CheeseBox（Go TUI）、CheeseDesk（Go Core + Wails v3 全平台�
 
 - 三块工程**不共享构建**，分别用 `./gradlew` / `go test`。
 - **不要给 Go 代码引入 Java 依赖**，反之亦然。
-- `server/common-api` 是所有 Java 模块的共享契约（领域模型 + Protobuf + 事件 + 枚举）；任何字段变更需评估对 postoffice/postbox/postmaster/postman/business/api-server 的影响。
+- `server/common/common-api` 是所有 Java 模块的共享契约（领域模型 + Protobuf + 事件 + 枚举）；任何字段变更需评估对 postoffice/postbox/postmaster/postman/business/api-server 的影响。
 
 ## 2. 架构心智模型（一句话版）
 
 ```
-Client ──TCP/WS──> postoffice ──> postbox ──ingress──> postmaster ──delivery──> postman ──> postoffice ──> Client
-                                                             │                      │
-                                                             ├──> seq allocate      └──> APNs/FCM/Huawei/Xiaomi/JPush
-                                                             └──> Mongo history
+Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ──delivery──> postman ──> postoffice ──> Client
+                                                      │                       │
+                                                      ├──> seq allocate       └──OFFLINE_PUSH──> postbox ──> APNs/FCM/Huawei/Xiaomi/JPush
+                                                      └──> Mongo history
 ```
 
 详细链路、模块边界、阻断性问题见 `server/docs/architecture/ASSESSMENT.md`。
@@ -52,7 +52,7 @@ Client ──TCP/WS──> postoffice ──> postbox ──ingress──> postm
 7. **禁止 AI 式解释文字**：文档（README、HTML、架构图）与代码注释只陈述架构与设计本身，禁止自我解释、免责声明、读图教学、样板重复注释或用注释替代 commit message。
 8. **不要尝试单测里硬连真实 Mongo/Redis**：用嵌入式或 mock，CI 不可依赖外部中间件。
 9. **会话 seq 只走 `ConversationSeqAllocator`**（Lua + Mongo `$inc`）：禁止用普通 `INCRBY` 或新增第二条分配路径，见 `server/AGENTS.md`。
-10. **不要新增 `mongodb://localhost` 等单机配置到默认 profile**：默认 profile 是 `all-in-one`，生产 profile 待落地。新中间件地址优先走环境变量。
+10. **不要新增 `mongodb://localhost` 等单机配置到默认 profile**：默认本地 profile 为 `all-in-one`，集群 profile 为 `application-cluster.yml`，新中间件地址优先走环境变量。
 
 ## 4. 跨语言约定
 
@@ -106,9 +106,9 @@ Client ──TCP/WS──> postoffice ──> postbox ──ingress──> postm
 | 新增 `ConversationId` 前缀 | 仅允许 `s:/g:/n:/ng:`；不得新增其它前缀 |
 | 在 `api-server` Controller 调用 Mongo Repository | 违反分层 |
 | 给新消息字段在 `message_protocol.proto` 用 `int32` 装复杂结构 | 用类型化 nested message |
-| 在 `MessageSender` 同步链路新增 Dubbo 调用 | 已有权限聚合单次调用，禁止再加同步 RPC |
-| 在 `DeliveryEventListener` 直连 `KafkaTemplate.send` | 必须经 `OfflinePushEventProducer` → `QueueAdapter.send` |
-| 不读 `RouteSnapshot.gatewayNode` 就调 `OnlineDispatcher.dispatchMessage` | 跨节点在线投递需按 node 路由 |
+| 在 `MessageSendPipeline` / `MessageSender` 同步链路新增 Dubbo 调用 | 已有权限聚合单次调用，禁止再加同步 RPC |
+| 在 `DeliveryEventListener` 直连 `KafkaTemplate.send` | 必须经 `OfflinePushEventProducer` → `QueueAdapter.send` / `sendBatch` |
+| 不读 `RouteSnapshot.gatewayNode` 就调 `OnlineDispatcher.dispatchMessage` | 跨节点在线投递优先经 `NettyGatewayPushTransport` 按 node 直推，`OnlineDispatcher` 仅作降级 |
 
 ## 9. 验证命令速查
 

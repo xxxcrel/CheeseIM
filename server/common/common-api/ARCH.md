@@ -1,6 +1,6 @@
 # common-api/ARCH.md — 跨模块契约事实快照
 
-> 服务端所有模块的共享契约层。任何字段变更需评估对 8 个消费模块的影响。
+> 服务端所有模块的共享契约层。任何字段变更需评估对各服务与基础设施模块的影响。
 > 详细评估见 `server/docs/architecture/ASSESSMENT.md`。
 
 跨模块业务失败使用稳定 `ErrorCode` + `BusinessException`；不得把底层异常文本当作 RPC/HTTP 契约。
@@ -45,8 +45,8 @@
 - 领域类全部 `Serializable` + Lombok `@Data`，**禁止 import `org.springframework.data.*`**（根 AGENTS 第 3 条）。
 - `Message.seq` 是 server-filled，客户端发送时留空。
 - `MessageOptions` 八位 `Boolean` 与 `ProtoMessageOptions` 1:1。
-- 其中 `needConversation/needUnreadCount/senderSync/needLastMessage` 仅兼容保留，不提供独立策略控制；
-  `needHistory/needOnlinePush/notification` 由 ingress 消费，`needOfflinePush` 由 postman 消费。
+- 其中 `needConversation/senderSync/needLastMessage` 仅兼容保留，不提供独立策略控制；
+  `needHistory/needOnlinePush/notification` 由 ingress 消费，`needUnreadCount` 由 `postmaster` 热未读与 `storage-history` 冷重算执行，`needOfflinePush` 由发送管线覆写、`postman` 门控并由 `postbox` 执行离线推送。
 - 枚举新值一律加在末尾，受 Protobuf 兼容性约束。
 - `KickoffCommand.connectionId` 存在时必须精确踢指定连接，消费方不得在目标缺失时降级扩大到 device/session/user。
 - `RouteSnapshot.platformId` 使用 `PlatformType.code`，用于跨节点 admission；禁止用展示名作为稳定策略字段。
@@ -66,8 +66,8 @@
 - `GroupMembershipCommandService` 是成员关系唯一写契约；批变更返回单调 `membershipVersion`。
 - `GroupMemberPage` 的游标固定为 `(joinedVersion,userId,epochId)`；禁止回退 offset 或 joinTime 快照。
 - `ConversationPermissionService` 是会话访问权限的共享契约；接口名不暴露 Dubbo/RPC 基础设施，provider 和 consumer 均使用该名称。
-- 该provider唯一归business，按canonical ID归属/当前群成员授权，不能以会话视图存在或旧allow缓存作为凭证。
-  `SetConversationRequest`只更新已有授权视图；新增 `CONVERSATION_ACCESS_DENIED(1201)` 由HTTP映射403，不改proto字段。
+- 该 provider 唯一归 `business`，按 canonical ID 归属与当前群成员授权，不能以会话视图存在或缓存作为授权凭证。
+  `SetConversationRequest` 只更新已有授权视图；`CONVERSATION_ACCESS_DENIED(1201)` 由 HTTP 映射 403，不改 proto 字段。
 - `GroupMessageSendPermissionService` 是群发送权限唯一共享契约；`GroupSendPermissionCode` 使用稳定 code，禁止退化为字符串原因或 ordinal。
 - `MessageMutationService` 是撤回入口唯一共享契约；撤回不改写 `message_block`，历史读取必须 merge `message_mutation`。
 - `ConversationControlEvent` 是已读、撤回的可靠控制事件载荷；业务侧只 append，`common-core` 负责 Mongo outbox 的 cursor、claim 与交付状态，客户端可按 cursor 补齐。输入中不属于可靠事件，只使用 Redis 短 TTL 状态和在线尽力通知。
@@ -77,4 +77,4 @@
 - [ ] 改 proto 后 `./gradlew :common-api:generateProto`？
 - [ ] 改领域对象字段名后所有 `Converter` / Mapper 同步？
 - [ ] 持久化/wire 枚举新增值后 `fromCode` 分支覆盖 + protos int32 兼容？纯展示/本地枚举是否仍未被误用为 code？
-- [ ] 改事件结构后 postmaster/postman 消费者对齐？
+- [ ] 改事件结构后 `postoffice` / `postmaster` / `postman` / `postbox` 生产与消费方对齐？

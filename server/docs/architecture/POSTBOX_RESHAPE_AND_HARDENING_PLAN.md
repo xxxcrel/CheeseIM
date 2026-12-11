@@ -62,7 +62,7 @@ flowchart LR
 | --- | --- | --- |
 | `postbox/.../MessageSendFingerprint.java`<br>`postbox/.../MessageOptionPolicy.java`<br>`postbox/.../IngressMessagePublisher.java`<br>`postbox/.../MessageSenderImpl.java`（核心编排逻辑） | 抽取无状态 `MessageSendPipeline` 至 `common-core/send/` | 仅依赖 `QueueAdapter`、`MessageSendInboxStore`、`MessageSendPermissionService`、`GroupMessageSendPermissionService`、`MessageHistoryQueryService` port，不依赖任何基础设施实现；`postoffice` 本地直调，`postmaster` 包装为 `@DubboService MessageSender` 供 `api-server` S2S 代发与 `NotificationSender` 调用 |
 | `postbox/.../HistoryQueryService.java`<br>`postbox/.../MessagePreviewResolver.java` | 迁入 `services/postmaster/history/` | `postmaster` 统一拥有 `storage-history` 读写职责，继续导出 `@DubboService MessageHistoryQueryService`，下游消费方（`api-server`、`business`）零契约变更 |
-| `postman/.../listener/OfflinePushEventListener.java`<br>`postman/.../listener/OfflinePushDeliveryException.java`<br>`postman/.../service/OfflinePushService.java`<br>`postman/.../service/PushDecisionService.java`<br>`postman/.../service/impl/{DeviceTokenServiceImpl,MessagePushServiceImpl,OfflinePushServiceImpl}.java`<br>`postman/.../state/{PushStateStore,RedisPushStateStore}.java`<br>`postman/.../config/OfflinePushExecutor*.java`<br>`postman/.../task/PushScheduledTasks.java`<br>`postman/.../entity/*`<br>`postman/.../provider/*` | 迁入 `services/postbox/`（包名迁移至 `com.cheeseocean.im.postbox.*`） | `OfflinePushEventProducer` 与 `OfflinePushEventFactory` 留在 `postman`（由在线投递失败时生产 `TopicNames.OFFLINE_PUSH` 事件）；`postbox` 成为 `push-offline` 消费组唯一拥有者 |
+| `postman/.../listener/OfflinePushEventListener.java`<br>`postman/.../listener/OfflinePushDeliveryException.java`<br>`postman/.../service/OfflinePushService.java`<br>`postman/.../service/PushDecisionService.java`<br>`postman/.../service/impl/{DeviceTokenServiceImpl,MessagePushServiceImpl,OfflinePushServiceImpl}.java`<br>`postman/.../state/{PushStateStore,RedisPushStateStore}.java`<br>`postman/.../config/OfflinePushExecutor*.java`<br>`postman/.../task/PushScheduledTasks.java`<br>`postman/.../entity/*`<br>`postman/.../provider/*` | 迁入 `services/postbox/`（包名迁移至 `com.cheeseocean.im.postbox.*`） | `OfflinePushEventProducer` 留在 `postman`（在线投递失败时生产 `TopicNames.OFFLINE_PUSH` 事件），`OfflinePushEventFactory` 下沉至 `common-core/push/` 供 `postman` 与 `postbox` 共用；`postbox` 成为 `push-offline` 消费组唯一拥有者 |
 
 > **关键边界校验**：`postoffice` 嵌入 `MessageSendPipeline` 时，对 `MessageSendInboxStore` 过期后的 0.01% 冷重放兜底（查 `message_id_mapping`），通过已有的 `MessageHistoryQueryService` port 走异步/按需调用 `postmaster`，从而确保 **`postoffice` 绝对不引入 `storage-history` 或 MongoDB 连接池**。
 
@@ -107,7 +107,7 @@ flowchart LR
 ### 加固 4：Kafka 分区扩容、保活瘦身与 `business` 热冷隔离
 
 1. **Kafka 分区基线提升**：
-   - 将 [application-cluster.yml](file:///home/crel/develop/CheeseIM/server/infra/config/src/main/resources/application-cluster.yml) 与 `distro/create-im-topics.sh` 建议默认分区按 topic 分级：`ingress` / `delivery` / `history` 为 **32（百万级建议 64）**，`group-fanout` / `offlinepush` 为 **16**。
+   - 将 `server/infra/config/src/main/resources/application-cluster.yml` 与 `distro/create-im-topics.sh` 建议默认分区按 topic 分级：`ingress` / `delivery` / `history` 为 **32（百万级建议 64）**，`group-fanout` / `offlinepush` 为 **16**。
 2. **百万连接保活参数校准**：
    - `postoffice` 的 `cleanup-queue-capacity` 从 `50,000` 调整为 `120,000`（覆盖单节点 10w 满载断网）；
    - `route-heartbeat.persist-interval-ms` 与 `login-lease.renew-interval-ms` 在 100w 规模下可平滑调至 `90s–120s`（配合 `route TTL=30min`、`lease TTL=300s`），将稳态保活 Redis 写压力减半至 `~1.6w/s`。
@@ -163,7 +163,7 @@ flowchart LR
 
 ### 7.1 已落地变更
 
-- **Phase 1（已提交 `ef52b3ec`）**：
+- **Phase 1（`21d591fb`）**：
   - `common-core` 抽离无状态 `MessageSendPipeline` / `IngressMessagePublisher` / `MessageOptionPolicy` / `MessageSendFingerprint` 与 `OfflinePushEventFactory`；
   - `postoffice` 嵌入 `LocalMessageSendService` 本地直调发送管线（保持零 MongoDB 依赖）；
   - `postmaster` 统一收口历史读写（`HistoryQueryService`）与 S2S `MessageSender`；
@@ -180,7 +180,8 @@ flowchart LR
   - `RedisClusterSafeBatchExecutor.executeHashGetAlls` + `OnlineRouteService.findByUsers`（Standalone 单 RTT pipeline，Redis Cluster Lettuce 异步扇出）；
   - `AsyncGatewayPushTransport` + `NettyGatewayPushTransport.pushDeliveryAsync`（复用长连接多路复用并发派发 + EventLoop 超时调度）；
   - `DeliveryEventListener` 切为 `@QueueListener(batch=true, batchSize=200, batchIntervalMs=5, groupByKey=false)` + `OfflinePushEventProducer.publishBatch`；
-  - `application-cluster.yml` 升级默认 topic 分区（`ingress`/`delivery`/`history`=32，`group-fanout`/`offlinepush`=16）与批处理监听参数，`postoffice.connection.cleanup-queue-capacity=120000`。
+  - `application-cluster.yml` 升级默认 topic 分区（`ingress`/`delivery`/`history`=32，`group-fanout`/`offlinepush`=16）与批处理监听参数，`cheeseim.postoffice.connection.cleanup-queue-capacity=120000`。
+  - 原设计中“跨会话批量 `ConversationSeqAllocator` / `ensureConversationsBatch` / 整批 `HISTORY`+`DELIVERY` 流水线”因涉及 `IngressCanonicalBatchTest` 组间部分失败语义重构，已收口至独立方案 [NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md](NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md)（Phase 6A）。
 
 ### 7.2 验证与 WSL 1w TCP 6 微服务实测对比
 

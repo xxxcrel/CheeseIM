@@ -6,7 +6,7 @@
 
 - Repository/store port 与事务抽象保留在 common-core，领域对象保留在 common-api/common-core；
 - 本模块拥有 Mongo Document、MongoTemplate 实现、索引注解和事务管理器装配；
-- business/postmaster/postman 只依赖 port，不得 import `mongo.document` / `mongo.impl`；
+- `business` / `postmaster` / `postman` / `postbox` 只依赖 port，不得 import `mongo.document` / `mongo.impl`；
 - 模块是共享 library，不是独立服务，不增加 RPC；集合名、`_id`、shard key 和事务语义不变。
 
 ## 自动装配

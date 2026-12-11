@@ -19,18 +19,20 @@ Distributed Messaging Server · Go Client SDK · CheeseWeb / CheeseDesk / Cheese
 
 ---
 
-real-time messaging along a clear **post-office domain model**: 
-- `postoffice` handles persistent TCP/WS connections and node-local dispatch.
-- `postbox` accepts messages and serves history queries.
-- `postmaster` orchestrates ordering, block persistence, and group fanout, and `postman` handles targeted online routing and offline push compensation. 
-- `bootstrap-all` for local development and as independent microservices over Kafka, Redis Cluster, and MongoDB in cluster mode.
+CheeseIM separates real-time messaging along a clear **post-office domain model**:
+- `postoffice` handles persistent TCP/WS connections, local async message ingress, and node-local dispatch.
+- `postmaster` orchestrates ordering, block history reads/writes, S2S `MessageSender`, and group fanout.
+- `postman` runs inside the private intranet for batched online route lookup, multiplexed direct push, and control-event compensation.
+- `postbox` runs as an isolated offline-push mailbox service integrating APNs, FCM, Huawei, Xiaomi, and JPush.
+- `bootstrap-all` provides single-JVM local development, alongside independent microservices over Kafka, Redis Cluster, and MongoDB in cluster mode.
 
 ```text
-Client ──TCP/WS (Protobuf)──> postoffice ──> postbox ──INGRESS──> postmaster ──DELIVERY──> postman ──> postoffice ──> Client
-                                                                       │                       │
-                                                                       ├─ ConversationSeqAllocator (Lua + Mongo $inc)
-                                                                       ├─ HISTORY ──> Mongo 100-msg block storage
-                                                                       └─ GROUP_FANOUT ──> keyset paginated fanout
+Client ──TCP/WS (Protobuf)──> postoffice ──INGRESS (async)──> postmaster ──DELIVERY──> postman ──> postoffice ──> Client
+                                                                  │                       │
+                                                                  ├─ ConversationSeqAllocator (Lua + Mongo $inc)
+                                                                  ├─ HISTORY (batch) ──> Mongo 100-msg block storage
+                                                                  ├─ GROUP_FANOUT ──> keyset paginated fanout
+                                                                  └─ OFFLINE_PUSH ──> postbox ──> APNs/FCM/Huawei/Xiaomi/JPush
 ```
 
 ---
@@ -97,9 +99,9 @@ CheeseWeb (React 19), CheeseDesk (Go Core + Wails v3 sharing the `@cheeseim/ui` 
 
 ![CheeseIM Service Overview](docs/assets/cheeseim-architecture.en.svg)
 
-- **Control Plane**: `api-server` fronts HTTP traffic with stateless HS256 IM Token verification (`ImTokenAuthenticator` + Redis `TokenRevocationStore`), exposes the `/api/server/**` S2S admin plane, and delegates to `business` (social / ACL / sync); history and revoke route to `postbox` and `postmaster`.
-- **Messaging Backbone**: `postoffice → postbox → INGRESS → postmaster → DELIVERY → postman`; `postmaster` runs batch inbox claims, monotonic `seq` allocation, block history writes, and normal-group fanout.
-- **Delivery & Fallback**: `postman` reads Redis online routes directly and pushes over persistent multiplexed Netty channels (`NettyGatewayPushTransport` → `GatewayPushServer:5149`), falling back to 5-vendor offline push immediately when no target gateway node is reachable.
+- **Control Plane**: `api-server` fronts HTTP traffic with stateless HS256 IM Token verification (`ImTokenAuthenticator` + Redis `TokenRevocationStore`), exposes the `/api/server/**` S2S admin plane, and delegates to `business` (social / ACL / sync); history queries, revoke, and S2S message send route to `postmaster`.
+- **Messaging Backbone**: `postoffice → INGRESS → postmaster → DELIVERY → postman`; `postoffice` embeds the stateless `MessageSendPipeline` for local async enqueue without an extra gateway-to-ingress Dubbo hop, while `postmaster` runs full-batch inbox claims, monotonic `seq` allocation, batched block history writes, and normal-group fanout.
+- **Delivery & Offline Isolation**: `postman` stays purely inside the intranet, batch-reading Redis online routes and pushing concurrently over multiplexed Netty channels (`NettyGatewayPushTransport` → `GatewayPushServer:5149`); offline or unreachable deliveries emit batched `OFFLINE_PUSH` events consumed by the independent `postbox` service for 5-vendor push.
 
 ### Delivery & Receipt Semantics
 
@@ -116,35 +118,38 @@ CheeseWeb (React 19), CheeseDesk (Go Core + Wails v3 sharing the `@cheeseim/ui` 
 sequenceDiagram
     participant S as Sender
     participant G as postoffice nodes
-    participant B as postbox
     participant Q as QueueAdapter (Kafka / Chronicle)
     participant M as postmaster
     participant P as postman
+    participant B as postbox
     participant R as Redis
     participant DB as MongoDB
     participant Recv as Recipient
 
     Note over S,G: Stateless HS256 IM Token authentication completed
     S->>G: CHAT_SEND (Protobuf)
-    G->>B: MessageSender.sendMessage
-    B->>Q: Publish INGRESS
+    G->>G: LocalMessageSendService (MessageSendPipeline)
+    G->>Q: sendAsync INGRESS
     par Sender acceptance
-        Q-->>B: Publish confirmed
-        B-->>G: Stable serverMsgId
+        Q-->>G: Broker ACK (async callback)
         G-->>S: CHAT_SEND_ACK / BROKER_ACCEPTED
     and Asynchronous processing
         Q-->>M: Consume INGRESS (full batch)
-        M->>M: Claim inbox & bind monotonic conversation seq
+        M->>M: Claim inbox, prefetch mappings & bind monotonic seq
         M->>Q: Publish HISTORY
         M->>Q: Publish DELIVERY
         par Targeted online delivery
-            Q-->>P: Consume DELIVERY
-            P->>R: Direct read online:user:v2:{uid}
-            P->>G: Netty direct push (GatewayPushServer :5149)
+            Q-->>P: Consume DELIVERY (batch)
+            P->>R: Batch read online:user:v2:{uid}
+            P->>G: Multiplexed Netty direct push (:5149)
             G-->>Recv: CHAT_RECV (Protobuf)
+            opt Recipient offline / unreachable
+                P->>Q: Publish batch OFFLINE_PUSH
+                Q-->>B: Consume OFFLINE_PUSH -> 5 vendor SDKs
+            end
         and Block history persistence
-            Q-->>M: Consume HISTORY
-            M->>DB: Unordered BulkWrite (100-msg blocks + id mappings)
+            Q-->>M: Consume HISTORY (batch)
+            M->>DB: Cross-conversation Unordered BulkWrite (blocks + mappings)
         end
     end
 ```
@@ -161,11 +166,11 @@ Full architecture specification in [MILLION_SCALE_REDESIGN.md](server/docs/archi
 
 | Area | Design |
 | --- | --- |
-| **Redis Cluster Batching** | `RedisClusterSafeBatchExecutor` replaces cross-slot `executePipelined`; routes, login leases, caches, and ingress inbox execute via `EVALSHA` + per-shard `NOSCRIPT` fallback |
-| **Storage & Login Path** | `updateReadSeq` uses `_id`-only `$max` unordered bulk writes; sharded multi-worker `ReadSeq`/`DeliverySeq` bulk writers; deterministic `eventId` + 7-day TTL for delivery control events; batched group `advanceUserMaxSeqBatch`; single `findInGroups` permission batching |
-| **Gateway Transport** | Native Epoll/KQueue + shared EventLoop; OS autotuned socket buffers, `backlog=16384`, WS zlib compression off by default, 15s pre-auth timeout, `@Sharable` handler reuse; lock-free remote Redis cleanup; EventLoop heartbeat fast-path; Murmur3 jittered lease renewal |
-| **Kafka Throughput Model** | Per-topic partition configuration (`.DLT` inherits main topic count); configurable non-2PC idempotent publishing and `AckMode.BATCH`; `groupByKey=false` full-batch delivery on `IngressEventListener` |
-| **Concurrent Delivery Plane** | Persistent multiplexed Netty direct push (`GatewayPushServer :5149` + `NettyGatewayPushTransport`) carrying online messages, control notifications, and cross-node `KICKOFF`; direct Redis route lookup in `postman` with immediate offline-push fallback when no gateway node is reachable |
+| **Redis Cluster Batching** | `RedisClusterSafeBatchExecutor` replaces cross-slot `executePipelined`; batched route `HGETALL` (`findByUsers`), login leases, caches, and ingress inbox execute via `EVALSHA` + per-shard `NOSCRIPT` fallback |
+| **Storage & Login Path** | Batched `HistoryEventListener` (`batchSize=200`) merges cross-conversation `BulkOperations`; `IngressEventListener` prefetches persisted mappings once per batch; `updateReadSeq` uses `_id`-only `$max` unordered bulk writes; sharded multi-worker `ReadSeq`/`DeliverySeq` bulk writers; single `findInGroups` permission batching |
+| **Gateway Transport** | Native Epoll/KQueue + shared EventLoop; local async send (`sendAsync` + bounded completion pool + per-connection `max-inflight-sends-per-conn=16` 429 backpressure); OS autotuned socket buffers, `backlog=16384`, WS zlib off by default, 15s pre-auth timeout, `@Sharable` reuse; `120000` disconnect cleanup queue; EventLoop heartbeat fast-path; Murmur3 jittered lease renewal |
+| **Kafka Throughput Model** | Per-topic partitions (cluster defaults: 32 for `ingress`/`delivery`/`history`, 16 for `group-fanout`/`offlinepush`, `.DLT` inherits); non-2PC idempotent publishing + `AckMode.BATCH` by default; `groupByKey=false` batched consumers on `ingress`, `history`, and `delivery` |
+| **Online Delivery & Offline Isolation** | Persistent multiplexed Netty direct push (`GatewayPushServer :5149` + `NettyGatewayPushTransport.pushDeliveryAsync`); intranet-only `postman` batch-reads Redis routes and emits batched `OFFLINE_PUSH` events to isolated `postbox` for 5-vendor push |
 | **Hot-State Governance & Metrics** | 7-day TTL on `uc:*` / `conv:maxSeq:*`, exponential idle backoff in `ControlEventDeliveryScheduler`, jittered exponential backoff in `ConversationSeqAllocator`, low-cardinality gateway & delivery batch metrics |
 
 ---
@@ -181,7 +186,7 @@ Prerequisites: **JDK 25 · Go 1.26.0 · Docker & Docker Compose**. From the repo
 ```
 
 This script starts a single-node MongoDB replica set and Redis, configures local test secrets, launches `bootstrap-all`, and runs a live two-user integration test:
-**Login → WS ticket → TCP auth → send & broker ACK → peer receive → delivery/read receipts → revoke → persisted history verification.**
+**Stateless IM Token issuance → TCP auth → send & broker ACK → peer receive → delivery/read receipts → revoke → persisted history verification.**
 
 > Services stop automatically on exit. Set `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` to keep MongoDB and Redis running for interactive debugging.
 
@@ -280,10 +285,10 @@ CheeseIM/
 | --- | --- | --- |
 | `api-server` | HTTP controllers, facades, stateless IM Token verification, S2S admin plane, rate limiting & idempotency | [`ARCH.md`](server/services/api-server/ARCH.md) |
 | `business` | Users, friends, blacklists, groups, conversations, real-time permissions, sync cursors, control outbox | [`ARCH.md`](server/services/business/ARCH.md) |
-| `postoffice` | Netty TCP/WS gateway, connection lifecycle, online routes, login leases, direct-push receiver | [`ARCH.md`](server/services/postoffice/ARCH.md) |
-| `postbox` | Message send ingress, send inbox idempotency, `INGRESS` publishing, history queries | [`ARCH.md`](server/services/postbox/ARCH.md) |
-| `postmaster` | Full-batch `INGRESS` orchestration, monotonic `seq`, `HISTORY` block writer, normal-group fanout | [`ARCH.md`](server/services/postmaster/ARCH.md) |
-| `postman` | Direct Redis route lookup, Netty direct push, control compensation, 5-vendor offline push | [`ARCH.md`](server/services/postman/ARCH.md) |
+| `postoffice` | Netty TCP/WS gateway, local async send ingress, connection lifecycle, online routes, login leases, direct-push receiver | [`ARCH.md`](server/services/postoffice/ARCH.md) |
+| `postbox` | Isolated offline-push mailbox service: `OFFLINE_PUSH` consumer, push lease state machine, daily quotas, 5-vendor SDKs | [`ARCH.md`](server/services/postbox/ARCH.md) |
+| `postmaster` | Full-batch `INGRESS` orchestration, monotonic `seq`, batched `HISTORY` block writer, history queries, S2S `MessageSender`, normal-group fanout | [`ARCH.md`](server/services/postmaster/ARCH.md) |
+| `postman` | Intranet-only online delivery: batched Redis route lookup, multiplexed Netty direct push, control compensation, batched `OFFLINE_PUSH` producer | [`ARCH.md`](server/services/postman/ARCH.md) |
 
 <details>
 <summary><strong>Expand: 9 Shared Libraries, Infrastructure Adapters & Entrypoints</strong></summary>
@@ -291,7 +296,7 @@ CheeseIM/
 | Module | Role |
 | --- | --- |
 | `common/common-api` | Shared RPC / domain / event / enum contracts and the single Protobuf source |
-| `common/common-core` | Repository / Queue / Cache / State ports, stateless IM Token codec, and `ConversationSeqAllocator` |
+| `common/common-core` | Repository / Queue / Cache / State ports, stateless send pipeline (`MessageSendPipeline`), `OfflinePushEventFactory`, `AsyncGatewayPushTransport`, stateless IM Token codec, and `ConversationSeqAllocator` |
 | `infra/infra-queue` | Kafka / Chronicle Queue runtime adapters, partition contract validation, DLT handling |
 | `infra/infra-state` | Redis runtime adapters, `RedisClusterSafeBatchExecutor`, and revocation/seq Lua scripts |
 | `infra/storage-history` | MongoDB block history (`message_block`) and ID mapping (`message_id_mapping`) persistence |
@@ -338,7 +343,7 @@ cd apps/CheeseWeb && npm test && npm run build
 | Topic | Entrypoint |
 | --- | --- |
 | Full documentation map & status | [docs/INDEX.md](docs/INDEX.md) |
-| Architecture assessment & million-scale redesign | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) |
+| Architecture assessment & optimization plans | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) · [POSTBOX_RESHAPE_AND_HARDENING_PLAN.md](server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md) · [NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md](server/docs/architecture/NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md) |
 | Review & remediation ledger | [review-remediation-plan-2026-09-30.md](docs/review-remediation-plan-2026-09-30.md) |
 | Wire protocol & TCP/WS framing | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
 | Client debugging & E2E runbook | [docs/client-runbook.md](docs/client-runbook.md) |
