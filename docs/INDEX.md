@@ -76,6 +76,7 @@
 | `distro/helm/cheeseim/README.md` | 六服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
 | `distro/mongo/README.md` | Mongo 分片 migration（`enable-im-sharding.js`）执行与回滚约束 |
 | `server/perf/README.md` | k6 长连接容量压测与多节点 chaos 验证手册 |
+| `server/perf/tcp-1w/README.md` | WSL 1w TCP 双模式（`bootstrap-all` vs 微服务）压测手册与 Go 压测器入口 |
 | `server/perf/M05_CLUSTER_VERIFICATION_REPORT.md` | M05 单机全栈分布式集群压测、分片验证与 4 项 Chaos 实测报告 |
 
 ## 维护规则

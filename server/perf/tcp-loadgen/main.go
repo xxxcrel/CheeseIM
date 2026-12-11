@@ -1,0 +1,147 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func main() {
+	var (
+		runID           = flag.String("run-id", fmt.Sprintf("tcp-%d", time.Now().Unix()), "唯一压测批次 ID（同时作为 clientMsgId 前缀）")
+		modeLabel       = flag.String("mode", "all-in-one", "模式标签（如 all-in-one / microservices）")
+		addrsRaw        = flag.String("addrs", "127.0.0.1:5148", "逗号分隔的 TCP 网关地址列表")
+		localIPsRaw     = flag.String("local-ips", "", "逗号分隔的本地源 IP 列表（用于 5w/10w 突破单 IP 端口限制）")
+		connections     = flag.Int("connections", 10000, "目标并发 TCP 连接数（必须为偶数）")
+		ramp            = flag.Duration("ramp", 10*time.Second, "建连爬坡时长")
+		hold            = flag.Duration("hold", 5*time.Minute, "稳态保持时长（未配置 rate-stages 时生效）")
+		drain           = flag.Duration("drain", 15*time.Second, "停止发送后的收尾排空时长")
+		rate            = flag.Int("rate", 500, "全局目标发送速率（msg/s，0 表示纯连接心跳测试）")
+		rateStagesRaw   = flag.String("rate-stages", "", "阶梯速率配置，例如 500:2m,1000:2m,1500:2m,2000:2m")
+		heartbeat       = flag.Duration("heartbeat", 30*time.Second, "心跳周期（0 表示关闭心跳）")
+		dialTimeout     = flag.Duration("dial-timeout", 5*time.Second, "TCP 建连超时")
+		authTimeout     = flag.Duration("auth-timeout", 10*time.Second, "AUTH 响应超时")
+		writeTimeout    = flag.Duration("write-timeout", 3*time.Second, "单帧写入超时")
+		payloadBytes    = flag.Int("payload-bytes", 64, "单条消息 content 字节数（>=16）")
+		sendDeliveryAck = flag.Bool("send-delivery-ack", true, "收件人是否发送 CHAT_DELIVERY ACK")
+		sendReadAck     = flag.Bool("send-read-ack", false, "收件人是否发送 CHAT_READ ACK")
+		userPrefix      = flag.String("user-prefix", "tcp1w", "压测用户 ID 前缀")
+		platformID      = flag.Int("platform-id", 1, "IM Token 平台码")
+		tokenSecret     = flag.String("token-secret", envOrDefault("CHEESEIM_TOKEN_SECRET", "cheeseim-dev-token-secret-change-in-production-32bytes"), "HS256 IM Token 密钥（>=32 字节）")
+		tokenIssuer     = flag.String("token-issuer", envOrDefault("CHEESEIM_TOKEN_ISSUER", "cheeseim"), "IM Token iss")
+		tokenTTL        = flag.Int64("token-ttl", 7200, "IM Token TTL（秒）")
+		summaryOut      = flag.String("summary-out", "", "输出 JSON summary 文件路径")
+	)
+	flag.Parse()
+
+	addrs := splitCSV(*addrsRaw)
+	var localIPs []net.IP
+	for _, ipStr := range splitCSV(*localIPsRaw) {
+		ip := net.ParseIP(ipStr)
+		if ip == nil {
+			fmt.Fprintf(os.Stderr, "invalid local IP: %q\n", ipStr)
+			os.Exit(2)
+		}
+		localIPs = append(localIPs, ip)
+	}
+
+	stages, err := ParseRateStages(*rateStagesRaw)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "parse rate-stages failed: %v\n", err)
+		os.Exit(2)
+	}
+
+	cfg := RunConfig{
+		RunID:           *runID,
+		ModeLabel:       *modeLabel,
+		Addrs:           addrs,
+		LocalIPs:        localIPs,
+		Connections:     *connections,
+		Ramp:            *ramp,
+		Hold:            *hold,
+		Drain:           *drain,
+		RatePerSec:      *rate,
+		RateStages:      stages,
+		Heartbeat:       *heartbeat,
+		DialTimeout:     *dialTimeout,
+		AuthTimeout:     *authTimeout,
+		WriteTimeout:    *writeTimeout,
+		PayloadBytes:    *payloadBytes,
+		SendDeliveryAck: *sendDeliveryAck,
+		SendReadAck:     *sendReadAck,
+		UserPrefix:      *userPrefix,
+		PlatformID:      *platformID,
+		Token: TokenConfig{
+			Secret:     *tokenSecret,
+			Issuer:     *tokenIssuer,
+			TTLSeconds: *tokenTTL,
+		},
+	}
+
+	runner, err := NewRunner(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "init runner failed: %v\n", err)
+		os.Exit(2)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	fmt.Printf("=== CheeseIM TCP Loadgen ===\nrunId=%s mode=%s addrs=%v conns=%d ramp=%s hold=%s rate=%d/s stages=%d deliveryAck=%v readAck=%v\n",
+		cfg.RunID, cfg.ModeLabel, cfg.Addrs, cfg.Connections, cfg.Ramp, cfg.Hold, cfg.RatePerSec, len(cfg.RateStages), cfg.SendDeliveryAck, cfg.SendReadAck)
+
+	summary := runner.Run(ctx)
+
+	encoded, err := json.MarshalIndent(summary, "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "marshal summary failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("\n=== Summary ===\n%s\n", string(encoded))
+
+	if *summaryOut != "" {
+		if dir := filepath.Dir(*summaryOut); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				fmt.Fprintf(os.Stderr, "mkdir summary dir failed: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		if err := os.WriteFile(*summaryOut, encoded, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "write summary failed: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
+	if !summary.Passed {
+		os.Exit(1)
+	}
+}
+
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func envOrDefault(key, fallback string) string {
+	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
+		return val
+	}
+	return fallback
+}

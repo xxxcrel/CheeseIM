@@ -31,3 +31,5 @@ node_modules/
 dist/
 .dart_tool/
 .env.local
+server/perf/artifacts/
+server/perf/tcp-loadgen/tcp-loadgen

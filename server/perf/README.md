@@ -45,7 +45,11 @@ server/perf/chaos/run-chaos.sh postoffice-restart
 
 每次执行保存：k6 summary、Prometheus 故障前/中/后快照、各模块日志、Kafka consumer lag、Mongo replica 状态和脚本时间戳。Prometheus 至少核对：`cheeseim_queue_publish_total{result="failure"}`、`cheeseim_node_queue_depth{state=~"ready|processing|dead"}`、`cheeseim_node_queue_retry_total`、`cheeseim_delivery_dedup_claim_total`、`cheeseim_writer_operation_total{result=~"drop|sync_failed|retry_exhausted_backpressure"}`、`cheeseim_online_route_lookup_total{result="stale"}`。
 
-## 3. Smoke 与语法验证
+## 3. Go 高并发 TCP 压测（1w~10w 连接）
+
+单机 k6 受每 VU 独立 JS 运行时内存限制，仅适合中小并发回归。1w~10w 长连接压测请使用零外部依赖 Go 压测器与双模式对比脚本，见 `server/perf/tcp-1w/README.md`（压测器源码在 `server/perf/tcp-loadgen/`）。
+
+## 4. Smoke 与语法验证
 
 ```bash
 node --input-type=module --check < server/perf/k6/ws-im.js
