@@ -108,4 +108,35 @@ class DeliveryStateServiceImplTest {
                         && event.getExpiresAt() >= before + sevenDaysMs
                         && event.getExpiresAt() <= after + sevenDaysMs + 1_000L));
     }
+
+    @Test
+    void acknowledgeShouldOffloadSenderNotificationToConfiguredExecutor() {
+        ConversationService conversations = mock(ConversationService.class);
+        ConversationStateStore conversationState = mock(ConversationStateStore.class);
+        DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeliverySeqPersistenceWriter writer = mock(DeliverySeqPersistenceWriter.class);
+        ConversationControlEventRepository controlEvents = mock(ConversationControlEventRepository.class);
+        UserConversation conversation = new UserConversation();
+        conversation.setConversationId("s:u1:u2");
+        conversation.setChatType(ChatType.PRIVATE.getCode());
+        conversation.setTargetId("u1");
+        when(conversations.getConversation("u2", "s:u1:u2")).thenReturn(conversation);
+        when(conversationState.getUserMaxSeq("u2", "s:u1:u2")).thenReturn(15L);
+        when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 15L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(15L, true));
+
+        java.util.List<Runnable> queuedTasks = new java.util.ArrayList<>();
+        DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
+                conversations, conversationState, deliveryState, writer,
+                mock(UserConversationSyncPointRepository.class), mock(ConversationSequenceRepository.class),
+                controlEvents, new ObjectMapper(), 7L, queuedTasks::add, false);
+
+        DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 15L, "op-async");
+
+        assertEquals(15L, result.getDeliveredSeq());
+        assertEquals(1, queuedTasks.size());
+        org.mockito.Mockito.verifyNoInteractions(controlEvents);
+        queuedTasks.get(0).run();
+        verify(controlEvents).appendPartitioned(org.mockito.ArgumentMatchers.any());
+    }
 }

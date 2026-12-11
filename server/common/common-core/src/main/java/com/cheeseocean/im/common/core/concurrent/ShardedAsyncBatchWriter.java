@@ -35,6 +35,7 @@ import java.util.function.Function;
 public final class ShardedAsyncBatchWriter<K, V> {
 
     private static final long POLL_TIMEOUT_MS = 1_000L;
+    private static final long DEFAULT_BATCH_LINGER_MS = 15L;
     private static final int MAX_RETRY_ATTEMPTS = 3;
     private static final long RETRY_BACKOFF_BASE_MS = 25L;
     private static final long RETRY_BACKOFF_MAX_MS = 500L;
@@ -48,6 +49,7 @@ public final class ShardedAsyncBatchWriter<K, V> {
 
     private final String metricName;
     private final int batchSize;
+    private final long batchLingerMs;
     private final Logger log;
     private final Function<V, K> coalesceKeyExtractor;
     private final BinaryOperator<V> valueMerger;
@@ -81,6 +83,24 @@ public final class ShardedAsyncBatchWriter<K, V> {
             BinaryOperator<V> valueMerger,
             Consumer<List<V>> batchPersister,
             Consumer<V> syncPersister) {
+        this(metricName, threadNamePrefix, log, workerCount, queueCapacityPerWorker, batchSize,
+                DEFAULT_BATCH_LINGER_MS, startWorkers, coalesceKeyExtractor, valueMerger,
+                batchPersister, syncPersister);
+    }
+
+    public ShardedAsyncBatchWriter(
+            String metricName,
+            String threadNamePrefix,
+            Logger log,
+            int workerCount,
+            int queueCapacityPerWorker,
+            int batchSize,
+            long batchLingerMs,
+            boolean startWorkers,
+            Function<V, K> coalesceKeyExtractor,
+            BinaryOperator<V> valueMerger,
+            Consumer<List<V>> batchPersister,
+            Consumer<V> syncPersister) {
         if (workerCount <= 0) {
             throw new IllegalArgumentException("workerCount must be positive");
         }
@@ -93,6 +113,7 @@ public final class ShardedAsyncBatchWriter<K, V> {
         this.metricName = Objects.requireNonNull(metricName, "metricName");
         this.log = Objects.requireNonNull(log, "log");
         this.batchSize = batchSize;
+        this.batchLingerMs = Math.max(0L, batchLingerMs);
         this.coalesceKeyExtractor = Objects.requireNonNull(coalesceKeyExtractor, "coalesceKeyExtractor");
         this.valueMerger = Objects.requireNonNull(valueMerger, "valueMerger");
         this.batchPersister = Objects.requireNonNull(batchPersister, "batchPersister");
@@ -269,6 +290,24 @@ public final class ShardedAsyncBatchWriter<K, V> {
         }
         if (batch.size() < batchSize) {
             queue.drainTo(batch, batchSize - batch.size());
+        }
+        // 微批聚合窗口：避免高并发下 worker 唤醒即单条落盘，把多次单条 upsert 合并为单次 Mongo BulkOperations。
+        if (batchLingerMs > 0L && batch.size() < batchSize && running) {
+            long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(batchLingerMs);
+            while (batch.size() < batchSize && running) {
+                long remainingNanos = deadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    break;
+                }
+                Envelope<K, V> next = queue.poll(remainingNanos, TimeUnit.NANOSECONDS);
+                if (next == null) {
+                    break;
+                }
+                batch.add(next);
+                if (batch.size() < batchSize) {
+                    queue.drainTo(batch, batchSize - batch.size());
+                }
+            }
         }
         return batch;
     }

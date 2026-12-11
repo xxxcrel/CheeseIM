@@ -83,6 +83,14 @@ class KafkaQueueAdapterTest {
         assertThat(batch.getConfigurationProperties())
                 .containsEntry("isolation.level", "read_committed")
                 .containsEntry("max.poll.records", 50);
+
+        DefaultKafkaConsumerFactory<String, byte[]> coalesced =
+                ReflectionTestUtils.invokeMethod(adapter, "consumerFactory", "group", 200, 15L);
+        assertThat(coalesced).isNotNull();
+        assertThat(coalesced.getConfigurationProperties())
+                .containsEntry("max.poll.records", 200)
+                .containsEntry("fetch.min.bytes", 16 * 1024)
+                .containsEntry("fetch.max.wait.ms", 15);
     }
 
     @Test

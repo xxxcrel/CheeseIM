@@ -203,7 +203,7 @@ public class KafkaQueueAdapter implements QueueAdapter {
             }
         });
         ConcurrentMessageListenerContainer<String, byte[]> container =
-                new ConcurrentMessageListenerContainer<>(consumerFactory(group, batchSize), properties);
+                new ConcurrentMessageListenerContainer<>(consumerFactory(group, batchSize, batchIntervalMs), properties);
         configureFailureHandling(container);
         container.setConcurrency(Math.max(1, concurrency));
         container.start();
@@ -239,11 +239,21 @@ public class KafkaQueueAdapter implements QueueAdapter {
         return objectMapper.readValue(payload, payloadType);
     }
 
+    private static final int BATCH_FETCH_MIN_BYTES = 16 * 1024;
+    private static final int MAX_BATCH_FETCH_WAIT_MS = 500;
+
     private ConsumerFactory<String, byte[]> consumerFactory(String group) {
-        return consumerFactory(group, null);
+        return consumerFactory(group, null, 0L);
     }
 
     private ConsumerFactory<String, byte[]> consumerFactory(String group, Integer maxPollRecords) {
+        return consumerFactory(group, maxPollRecords, 0L);
+    }
+
+    private ConsumerFactory<String, byte[]> consumerFactory(
+            String group,
+            Integer maxPollRecords,
+            long batchIntervalMs) {
         Map<String, Object> config = new HashMap<>(KafkaConfigBuilder.of(kafkaProperties).consumer().build());
         config.put(ConsumerConfig.GROUP_ID_CONFIG, group);
         config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
@@ -255,6 +265,11 @@ public class KafkaQueueAdapter implements QueueAdapter {
         config.putIfAbsent(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "latest");
         if (maxPollRecords != null) {
             config.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, maxPollRecords);
+        }
+        if (batchIntervalMs > 0L) {
+            int fetchMaxWaitMs = (int) Math.min(MAX_BATCH_FETCH_WAIT_MS, Math.max(1L, batchIntervalMs));
+            config.putIfAbsent(ConsumerConfig.FETCH_MIN_BYTES_CONFIG, BATCH_FETCH_MIN_BYTES);
+            config.putIfAbsent(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, fetchMaxWaitMs);
         }
         return new DefaultKafkaConsumerFactory<>(config);
     }

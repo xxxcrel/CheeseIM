@@ -26,6 +26,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
@@ -112,24 +113,26 @@ class ConversationControlEventRepositoryImplTest {
         when(mongo.findById(anyString(), eq(ConversationControlEventCursorDoc.class))).thenReturn(null);
         when(mongo.findAndModify(any(Query.class), any(Update.class), any(),
                 eq(ConversationControlEventCursorDoc.class))).thenAnswer(invocation -> {
+            Update update = invocation.getArgument(1);
+            long delta = ((Number) update.getUpdateObject().get("$inc", Document.class).get("cursor")).longValue();
             ConversationControlEventCursorDoc doc = new ConversationControlEventCursorDoc();
-            doc.setCursor(cursor.incrementAndGet());
+            doc.setCursor(cursor.addAndGet(delta));
             return doc;
         });
         when(mongo.findById(anyString(), eq(ConversationControlEventDoc.class)))
                 .thenAnswer(invocation -> stored.get(invocation.getArgument(0)));
         when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventCursorDoc.class)))
                 .thenReturn(mock(UpdateResult.class));
-        when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventDoc.class)))
+        when(mongo.insert(any(ConversationControlEventDoc.class)))
                 .thenAnswer(invocation -> {
                     if (eventInsertAttempts.incrementAndGet() == 2L && failSecondInsertOnce.getAndSet(false)) {
                         throw new IllegalStateException("simulated second partition failure");
                     }
-                    Query query = invocation.getArgument(0);
-                    Update update = invocation.getArgument(1);
-                    String id = query.getQueryObject().getString("_id");
-                    stored.computeIfAbsent(id, ignored -> eventDoc(update.getUpdateObject()));
-                    return mock(UpdateResult.class);
+                    ConversationControlEventDoc doc = invocation.getArgument(0);
+                    if (stored.putIfAbsent(doc.getId(), doc) != null) {
+                        throw new DuplicateKeyException("duplicate eventId: " + doc.getId());
+                    }
+                    return doc;
                 });
         ConversationControlEventRepositoryImpl repository = new ConversationControlEventRepositoryImpl(mongo);
         ConversationControlEvent logical = event(usersInSameShard(201));
@@ -143,42 +146,45 @@ class ConversationControlEventRepositoryImplTest {
 
         assertEquals(2, retried.size());
         assertEquals(2, stored.size());
-        assertEquals(cursorAfterFailure + 1L, cursor.get(),
-                "重入不得为已存在分片再次分配 cursor");
+        assertEquals(cursorAfterFailure, cursor.get(),
+                "分片已预留号段内重入不得触发额外 Mongo 游标分配");
         assertEquals(2, retried.stream().map(ConversationControlEvent::getEventId).distinct().count());
     }
 
     @Test
-    void nextCursorShouldCacheInitializedShardAndSkipRepeatedGlobalCursorLookups() {
+    void nextCursorShouldReserveBatchPerShardAndInsertWithoutFindByIdOnFreshEvents() {
         MongoTemplate mongo = mock(MongoTemplate.class);
         Map<String, ConversationControlEventDoc> stored = new java.util.concurrent.ConcurrentHashMap<>();
         AtomicLong cursor = new AtomicLong(0L);
         when(mongo.findById(anyString(), eq(ConversationControlEventCursorDoc.class))).thenReturn(null);
         when(mongo.findAndModify(any(Query.class), any(Update.class), any(),
                 eq(ConversationControlEventCursorDoc.class))).thenAnswer(invocation -> {
+            Update update = invocation.getArgument(1);
+            long delta = ((Number) update.getUpdateObject().get("$inc", Document.class).get("cursor")).longValue();
             ConversationControlEventCursorDoc doc = new ConversationControlEventCursorDoc();
-            doc.setCursor(cursor.incrementAndGet());
+            doc.setCursor(cursor.addAndGet(delta));
             return doc;
         });
-        when(mongo.findById(anyString(), eq(ConversationControlEventDoc.class)))
-                .thenAnswer(invocation -> stored.get(invocation.getArgument(0)));
         when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventCursorDoc.class)))
                 .thenReturn(mock(UpdateResult.class));
-        when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventDoc.class)))
+        when(mongo.insert(any(ConversationControlEventDoc.class)))
                 .thenAnswer(invocation -> {
-                    Query query = invocation.getArgument(0);
-                    Update update = invocation.getArgument(1);
-                    String id = query.getQueryObject().getString("_id");
-                    stored.computeIfAbsent(id, ignored -> eventDoc(update.getUpdateObject()));
-                    return mock(UpdateResult.class);
+                    ConversationControlEventDoc doc = invocation.getArgument(0);
+                    if (stored.putIfAbsent(doc.getId(), doc) != null) {
+                        throw new DuplicateKeyException("duplicate eventId: " + doc.getId());
+                    }
+                    return doc;
                 });
 
-        ConversationControlEventRepositoryImpl repository = new ConversationControlEventRepositoryImpl(mongo);
+        ConversationControlEventRepositoryImpl repository = new ConversationControlEventRepositoryImpl(mongo, 4);
         List<String> sameShardUsers = usersInSameShard(1);
+        long prevCursor = 0L;
         for (int i = 0; i < 5; i++) {
             ConversationControlEvent evt = event(sameShardUsers);
             evt.setEventId("evt-cursor-cache-" + i);
-            repository.append(evt);
+            ConversationControlEvent saved = repository.append(evt);
+            assertTrue(saved.getCursor() > prevCursor);
+            prevCursor = saved.getCursor();
         }
 
         org.mockito.Mockito.verify(mongo, org.mockito.Mockito.times(1))
@@ -186,9 +192,11 @@ class ConversationControlEventRepositoryImplTest {
                         eq(ConversationControlEventCursorDoc.class));
         org.mockito.Mockito.verify(mongo, org.mockito.Mockito.times(1))
                 .upsert(any(Query.class), any(Update.class), eq(ConversationControlEventCursorDoc.class));
-        org.mockito.Mockito.verify(mongo, org.mockito.Mockito.times(5))
+        org.mockito.Mockito.verify(mongo, org.mockito.Mockito.times(2))
                 .findAndModify(any(Query.class), any(Update.class), any(),
                         eq(ConversationControlEventCursorDoc.class));
+        org.mockito.Mockito.verify(mongo, org.mockito.Mockito.never())
+                .findById(anyString(), eq(ConversationControlEventDoc.class));
     }
 
     @Test
@@ -226,10 +234,9 @@ class ConversationControlEventRepositoryImplTest {
         winner.setExpiresAt(java.time.Instant.now().plusSeconds(60));
 
         when(mongo.findById("read:u1:s:u1:u2:10", ConversationControlEventDoc.class))
-                .thenReturn(null)
                 .thenReturn(winner);
-        when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventDoc.class)))
-                .thenThrow(new org.springframework.dao.DuplicateKeyException("concurrent eventId insert"));
+        when(mongo.insert(any(ConversationControlEventDoc.class)))
+                .thenThrow(new DuplicateKeyException("concurrent eventId insert"));
 
         ConversationControlEventRepositoryImpl repository = new ConversationControlEventRepositoryImpl(mongo);
         ConversationControlEvent req = new ConversationControlEvent();

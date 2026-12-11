@@ -29,10 +29,12 @@ cheeseim:
     listeners:
       postmaster-ingress:
         concurrency: ${KAFKA_INGRESS_CONCURRENCY:8}
+        batch-size: ${KAFKA_INGRESS_BATCH_SIZE:500}
+        batch-interval-millis: ${KAFKA_INGRESS_BATCH_INTERVAL_MS:5}
       postmaster-history:
         concurrency: ${KAFKA_HISTORY_CONCURRENCY:8}
         batch-size: ${KAFKA_HISTORY_BATCH_SIZE:200}
-        batch-interval-millis: ${KAFKA_HISTORY_BATCH_INTERVAL_MS:5}
+        batch-interval-millis: ${KAFKA_HISTORY_BATCH_INTERVAL_MS:20}
       postmaster-group-fanout:
         concurrency: ${KAFKA_GROUP_FANOUT_CONCURRENCY:4}
       push-delivery:

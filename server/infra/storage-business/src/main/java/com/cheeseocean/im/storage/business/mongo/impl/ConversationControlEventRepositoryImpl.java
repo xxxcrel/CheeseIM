@@ -6,6 +6,8 @@ import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.storage.business.mongo.document.conversation.ConversationControlEventCursorDoc;
 import com.cheeseocean.im.storage.business.mongo.document.conversation.ConversationControlEventDoc;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -43,14 +45,27 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
     private static final int MAX_QUERY_LIMIT = 500;
     static final int CURSOR_SHARD_COUNT = 64;
     static final int MAX_TARGETS_PER_EVENT = 200;
+    static final int DEFAULT_CURSOR_RESERVE_BATCH = 256;
 
     private final MongoTemplate mongoTemplate;
+    private final int cursorReserveBatch;
     private final AtomicInteger claimScanStart = new AtomicInteger();
     /** 已完成旧全局游标迁移引导的分片集合，热路径免重复读 GLOBAL_CURSOR_ID 与 setOnInsert upsert。 */
     private final Set<Integer> initializedCursorShards = ConcurrentHashMap.newKeySet();
+    /** 按分片本地预留的游标号段，避免每条控制事件都触发一次 Mongo findAndModify。 */
+    private final ShardCursorRange[] shardCursorRanges = new ShardCursorRange[CURSOR_SHARD_COUNT];
 
+    @Autowired
     public ConversationControlEventRepositoryImpl(MongoTemplate mongoTemplate) {
+        this(mongoTemplate, DEFAULT_CURSOR_RESERVE_BATCH);
+    }
+
+    ConversationControlEventRepositoryImpl(MongoTemplate mongoTemplate, int cursorReserveBatch) {
         this.mongoTemplate = mongoTemplate;
+        this.cursorReserveBatch = Math.max(1, cursorReserveBatch);
+        for (int i = 0; i < CURSOR_SHARD_COUNT; i++) {
+            shardCursorRanges[i] = new ShardCursorRange();
+        }
     }
 
     @Override
@@ -65,34 +80,30 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
     private ConversationControlEvent appendIdempotently(ConversationControlEvent event) {
         Instant now = Instant.now();
         String eventId = event.getEventId();
-        ConversationControlEventDoc existing = mongoTemplate.findById(eventId, ConversationControlEventDoc.class);
-        if (existing != null) {
+        int cursorShard = cursorShard(event.getTargetUserIds().get(0));
+        ConversationControlEventDoc doc = new ConversationControlEventDoc();
+        doc.setId(eventId);
+        doc.setCursor(nextCursor(cursorShard));
+        doc.setCursorShard(cursorShard);
+        doc.setConversationId(event.getConversationId());
+        doc.setTypeCode(event.getType().getCode());
+        doc.setTargetUserIds(new ArrayList<>(event.getTargetUserIds()));
+        doc.setPayload(event.getPayload());
+        doc.setDeliveryStateCode(ControlEventDeliveryStateEnum.PENDING.getCode());
+        doc.setDeliveryAttempt(0);
+        doc.setCreatedAt(now);
+        doc.setExpiresAt(Instant.ofEpochMilli(event.getExpiresAt()));
+        try {
+            mongoTemplate.insert(doc);
+            return toDomain(doc);
+        } catch (DuplicateKeyException ignored) {
+            // 并发或重试命中相同确定性 eventId 时回查既有文档，正常新事件路径免去前后两次 findById。
+            ConversationControlEventDoc existing = mongoTemplate.findById(eventId, ConversationControlEventDoc.class);
+            if (existing == null) {
+                throw new IllegalStateException("Control event duplicate key but document is missing: " + eventId);
+            }
             return toDomain(existing);
         }
-        int cursorShard = cursorShard(event.getTargetUserIds().get(0));
-        Query query = Query.query(Criteria.where("_id").is(eventId));
-        Update insert = new Update()
-                .setOnInsert("_id", eventId)
-                .setOnInsert("cursor", nextCursor(cursorShard))
-                .setOnInsert("cursorShard", cursorShard)
-                .setOnInsert("conversationId", event.getConversationId())
-                .setOnInsert("typeCode", event.getType().getCode())
-                .setOnInsert("targetUserIds", new ArrayList<>(event.getTargetUserIds()))
-                .setOnInsert("payload", event.getPayload())
-                .setOnInsert("deliveryStateCode", ControlEventDeliveryStateEnum.PENDING.getCode())
-                .setOnInsert("deliveryAttempt", 0)
-                .setOnInsert("createdAt", now)
-                .setOnInsert("expiresAt", Instant.ofEpochMilli(event.getExpiresAt()));
-        try {
-            mongoTemplate.upsert(query, insert, ConversationControlEventDoc.class);
-        } catch (org.springframework.dao.DuplicateKeyException ignored) {
-            // 并发重试同一确定性 eventId 时回查胜出记录。
-        }
-        ConversationControlEventDoc stored = mongoTemplate.findById(eventId, ConversationControlEventDoc.class);
-        if (stored == null) {
-            throw new IllegalStateException("Control event upsert completed but document is missing: " + eventId);
-        }
-        return toDomain(stored);
     }
 
     @Override
@@ -234,27 +245,43 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
     }
 
     private long nextCursor(int shardId) {
-        String cursorId = ConversationControlEventCursorDoc.shardCursorId(shardId);
-        Query query = Query.query(Criteria.where("_id").is(cursorId));
-        long legacyCursor = 0L;
-        if (!initializedCursorShards.contains(shardId)) {
-            ConversationControlEventCursorDoc legacy = mongoTemplate.findById(
-                    ConversationControlEventCursorDoc.GLOBAL_CURSOR_ID, ConversationControlEventCursorDoc.class);
-            legacyCursor = legacy == null ? 0L : Math.max(legacy.getCursor(), 0L);
-            mongoTemplate.upsert(query, new Update()
-                    .setOnInsert("_id", cursorId)
-                    .setOnInsert("cursor", legacyCursor), ConversationControlEventCursorDoc.class);
-            initializedCursorShards.add(shardId);
+        ShardCursorRange range = shardCursorRanges[shardId];
+        synchronized (range) {
+            if (range.next <= range.limit) {
+                return encodeCursor(range.next++, shardId);
+            }
+            String cursorId = ConversationControlEventCursorDoc.shardCursorId(shardId);
+            Query query = Query.query(Criteria.where("_id").is(cursorId));
+            long legacyCursor = 0L;
+            if (!initializedCursorShards.contains(shardId)) {
+                ConversationControlEventCursorDoc legacy = mongoTemplate.findById(
+                        ConversationControlEventCursorDoc.GLOBAL_CURSOR_ID, ConversationControlEventCursorDoc.class);
+                legacyCursor = legacy == null ? 0L : Math.max(legacy.getCursor(), 0L);
+                mongoTemplate.upsert(query, new Update()
+                        .setOnInsert("_id", cursorId)
+                        .setOnInsert("cursor", legacyCursor), ConversationControlEventCursorDoc.class);
+                initializedCursorShards.add(shardId);
+            }
+            Update update = new Update().inc("cursor", (long) cursorReserveBatch);
+            ConversationControlEventCursorDoc cursorDoc = mongoTemplate.findAndModify(
+                    query,
+                    update,
+                    FindAndModifyOptions.options().upsert(true).returnNew(true),
+                    ConversationControlEventCursorDoc.class
+            );
+            long endInclusive = cursorDoc == null
+                    ? legacyCursor + cursorReserveBatch
+                    : cursorDoc.getCursor();
+            long startInclusive = endInclusive - cursorReserveBatch + 1L;
+            range.next = startInclusive + 1L;
+            range.limit = endInclusive;
+            return encodeCursor(startInclusive, shardId);
         }
-        Update update = new Update().inc("cursor", 1L);
-        ConversationControlEventCursorDoc cursorDoc = mongoTemplate.findAndModify(
-                query,
-                update,
-                FindAndModifyOptions.options().upsert(true).returnNew(true),
-                ConversationControlEventCursorDoc.class
-        );
-        long localCursor = cursorDoc == null ? legacyCursor + 1L : cursorDoc.getCursor();
-        return encodeCursor(localCursor, shardId);
+    }
+
+    private static final class ShardCursorRange {
+        private long next = 1L;
+        private long limit = 0L;
     }
 
     private ConversationControlEvent toDomain(ConversationControlEventDoc doc) {

@@ -108,4 +108,42 @@ class ShardedAsyncBatchWriterTest {
         assertEquals(1L, writer.stats().exhaustedFailures());
         writer.shutdown();
     }
+
+    @Test
+    void lingerWindowCoalescesRapidEnqueuesIntoSingleBatchFlush() throws Exception {
+        AtomicInteger batchCalls = new AtomicInteger();
+        List<Item> persisted = new CopyOnWriteArrayList<>();
+        CountDownLatch done = new CountDownLatch(1);
+        ShardedAsyncBatchWriter<String, Item> writer = new ShardedAsyncBatchWriter<>(
+                "test_linger",
+                "test-linger-",
+                LoggerFactory.getLogger(ShardedAsyncBatchWriterTest.class),
+                1,
+                64,
+                16,
+                40L,
+                true,
+                Item::key,
+                (a, b) -> b.seq() > a.seq() ? b : a,
+                batch -> {
+                    batchCalls.incrementAndGet();
+                    persisted.addAll(batch);
+                    if (persisted.size() >= 3) {
+                        done.countDown();
+                    }
+                },
+                item -> {
+                });
+
+        writer.enqueue("u1", new Item("k1", 1L));
+        Thread.sleep(5L);
+        writer.enqueue("u1", new Item("k1", 2L));
+        writer.enqueue("u1", new Item("k2", 3L));
+        writer.enqueue("u1", new Item("k3", 4L));
+
+        assertTrue(done.await(2, TimeUnit.SECONDS));
+        writer.shutdown();
+        assertEquals(1, batchCalls.get());
+        assertEquals(3, persisted.size());
+    }
 }

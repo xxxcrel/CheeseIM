@@ -148,7 +148,7 @@ public class IngressEventListener {
 
     // 队列 key 只保证分区顺序，不能代表批次内每条消息的领域会话身份；
     // 内部已按 canonical 会话分组并批量 claim inbox，设为 groupByKey=false 避免框架把整批拆碎成单条调用。
-    @QueueListener(topic = TopicNames.INGRESS, group = "postmaster-ingress", concurrency = 1, batch = true, batchSize = 500, groupByKey = false)
+    @QueueListener(topic = TopicNames.INGRESS, group = "postmaster-ingress", concurrency = 1, batch = true, batchSize = 500, batchIntervalMs = 5, groupByKey = false)
     public void onMessage(List<Message> msgs) {
         long started = ImMetrics.startTimer();
         try {
