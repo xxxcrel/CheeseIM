@@ -1,10 +1,26 @@
 package com.cheeseocean.im.common.core.queue;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 public interface QueueAdapter {
 
     void send(String topic, String key, byte[] message);
+
+    /**
+     * 异步发送单条消息，待队列后端确认持久化或 broker ACK 后完成返回 Future。
+     *
+     * <p>默认实现委托给同步 {@link #send} 并立即返回已完成的 Future；异步原生后端
+     * （如 Kafka 非事务直发模式）可覆盖此方法以避免阻塞调用方业务线程。</p>
+     */
+    default CompletableFuture<Void> sendAsync(String topic, String key, byte[] message) {
+        try {
+            send(topic, key, message);
+            return CompletableFuture.completedFuture(null);
+        } catch (RuntimeException exception) {
+            return CompletableFuture.failedFuture(exception);
+        }
+    }
 
     /**
      * 批量发送同一 topic 的消息。

@@ -7,6 +7,7 @@ import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
+import com.cheeseocean.im.postoffice.handler.AsyncMessageHandler;
 import com.cheeseocean.im.postoffice.handler.HeartbeatMessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
@@ -17,6 +18,7 @@ import io.netty.handler.timeout.IdleStateEvent;
 import org.slf4j.Logger;
 
 import java.net.InetSocketAddress;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -171,23 +173,66 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
                 return;
             }
 
-            MessageHandler.HandleResult result = handler.handle(connection, envelope);
-            if (result.getResponseEnvelope() != null) {
-                sendMessage(ctx, result.getResponseEnvelope());
-            }
-            if (!result.isSuccess()) {
-                logger.warn("Message handling failed: commandType={}, error={}, from={}",
-                        commandType, result.getErrorMessage(), ctx.channel().remoteAddress());
-            }
-            if (result.isShouldClose()) {
-                logger.info("Closing {} connection due to handling result: {}",
-                        protocolName(), ctx.channel().remoteAddress());
-                ctx.close();
+            if (handler instanceof AsyncMessageHandler asyncHandler) {
+                CompletableFuture<MessageHandler.HandleResult> resultFuture =
+                        asyncHandler.handleAsync(connection, envelope);
+                if (resultFuture == null) {
+                    return;
+                }
+                if (resultFuture.isDone()) {
+                    try {
+                        applyHandleOutcome(ctx, commandType, envelope.getRequestId(), resultFuture.join(), null);
+                    } catch (Throwable throwable) {
+                        applyHandleOutcome(ctx, commandType, envelope.getRequestId(), null, throwable);
+                    }
+                } else {
+                    resultFuture.whenComplete((result, throwable) -> {
+                        Runnable finish = () -> applyHandleOutcome(
+                                ctx, commandType, envelope.getRequestId(), result, throwable);
+                        if (ctx.executor() != null && !ctx.executor().inEventLoop()) {
+                            ctx.executor().execute(finish);
+                        } else {
+                            finish.run();
+                        }
+                    });
+                }
+            } else {
+                MessageHandler.HandleResult result = handler.handle(connection, envelope);
+                applyHandleOutcome(ctx, commandType, envelope.getRequestId(), result, null);
             }
         } catch (Exception e) {
             logger.error("Failed to handle {} message: commandType={}, from={}",
                     protocolName(), commandType, ctx.channel().remoteAddress(), e);
             sendErrorResponse(ctx, envelope.getRequestId(), "消息处理异常");
+        }
+    }
+
+    private void applyHandleOutcome(
+            ChannelHandlerContext ctx,
+            CommandType commandType,
+            String requestId,
+            MessageHandler.HandleResult result,
+            Throwable throwable) {
+        if (throwable != null) {
+            logger.error("Failed to handle {} message: commandType={}, from={}",
+                    protocolName(), commandType, ctx.channel().remoteAddress(), throwable);
+            sendErrorResponse(ctx, requestId, "消息处理异常");
+            return;
+        }
+        if (result == null) {
+            return;
+        }
+        if (result.getResponseEnvelope() != null) {
+            sendMessage(ctx, result.getResponseEnvelope());
+        }
+        if (!result.isSuccess()) {
+            logger.warn("Message handling failed: commandType={}, error={}, from={}",
+                    commandType, result.getErrorMessage(), ctx.channel().remoteAddress());
+        }
+        if (result.isShouldClose()) {
+            logger.info("Closing {} connection due to handling result: {}",
+                    protocolName(), ctx.channel().remoteAddress());
+            ctx.close();
         }
     }
 

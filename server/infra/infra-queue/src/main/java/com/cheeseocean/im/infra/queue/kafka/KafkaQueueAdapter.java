@@ -76,6 +76,34 @@ public class KafkaQueueAdapter implements QueueAdapter {
     }
 
     @Override
+    public CompletableFuture<Void> sendAsync(String topic, String key, byte[] message) {
+        if (queueProperties.getKafka().isTransactionalSend()) {
+            // 事务发送依赖线程绑定的 producer 事务上下文，回退同步提交以维持事务原子性。
+            return QueueAdapter.super.sendAsync(topic, key, message);
+        }
+        long started = ImMetrics.startTimer();
+        try {
+            CompletableFuture<SendResult<String, byte[]>> sendFuture = kafkaTemplate.send(topic, key, message);
+            return sendFuture.handle((result, throwable) -> {
+                if (throwable != null) {
+                    ImMetrics.queuePublish("kafka", topic, false, started);
+                    Throwable cause = throwable instanceof java.util.concurrent.CompletionException
+                            && throwable.getCause() != null
+                            ? throwable.getCause()
+                            : throwable;
+                    throw new IllegalStateException("Kafka broker rejected queue message", cause);
+                }
+                ImMetrics.queuePublish("kafka", topic, true, started);
+                return null;
+            });
+        } catch (RuntimeException exception) {
+            ImMetrics.queuePublish("kafka", topic, false, started);
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("Failed to publish Kafka queue message", exception));
+        }
+    }
+
+    @Override
     public void sendBatch(String topic, List<KeyedMessage<byte[]>> messages) {
         if (messages == null || messages.isEmpty()) {
             return;
@@ -182,7 +210,7 @@ public class KafkaQueueAdapter implements QueueAdapter {
      * 对齐，保证 Kafka / Chronicle 两种队列后端对同一 payloadType 行为一致：
      * <ul>
      *   <li>{@code byte[]} → 透传原字节，由消费侧自行解析 protobuf（见
-     *       {@link com.cheeseocean.im.postman.listener.OfflinePushEventListener#onMessage(byte[])}）</li>
+     *       {@code postbox} 离线推送监听器）</li>
      *   <li>{@link com.cheeseocean.im.common.api.dto.message.Message} / {@link com.cheeseocean.im.common.api.event.HistoryEvent} /
      *       {@link com.cheeseocean.im.common.api.event.OfflinePushEvent} → 同样走 protobuf 原生解析，
      *       修复 ASSESSMENT P1-6 提到的"Kafka 路径用 Jackson，Producer 发 Protobuf 字节端到端不兼容"</li>

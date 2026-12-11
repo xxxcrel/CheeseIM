@@ -285,6 +285,43 @@ class KafkaQueueAdapterTest {
         assertThat(containerProps.isSyncCommits()).isTrue();
     }
 
+    @Test
+    void shouldPublishAsynchronouslyWithoutBlockingWhenNonTransactional() {
+        KafkaTemplate<String, byte[]> template = mock();
+        CompletableFuture<SendResult<String, byte[]>> brokerFuture = new CompletableFuture<>();
+        when(template.send("ingress", "s:u1:u2", new byte[]{9})).thenReturn(brokerFuture);
+
+        QueueProperties queueProps = new QueueProperties();
+        queueProps.getKafka().setTransactionalSend(false);
+        KafkaQueueAdapter adapter = new KafkaQueueAdapter(template, new ObjectMapper(), new KafkaProperties(), queueProps);
+
+        CompletableFuture<Void> publishFuture = adapter.sendAsync("ingress", "s:u1:u2", new byte[]{9});
+        assertThat(publishFuture).isNotDone();
+        verify(template, never()).executeInTransaction(any());
+
+        SendResult<String, byte[]> sendResult = mock();
+        brokerFuture.complete(sendResult);
+        assertThat(publishFuture).isCompleted();
+    }
+
+    @Test
+    void shouldFailAsyncFutureWhenBrokerRejectsRecord() {
+        KafkaTemplate<String, byte[]> template = mock();
+        CompletableFuture<SendResult<String, byte[]>> brokerFuture = new CompletableFuture<>();
+        when(template.send("ingress", "s:u1:u2", new byte[]{9})).thenReturn(brokerFuture);
+
+        QueueProperties queueProps = new QueueProperties();
+        queueProps.getKafka().setTransactionalSend(false);
+        KafkaQueueAdapter adapter = new KafkaQueueAdapter(template, new ObjectMapper(), new KafkaProperties(), queueProps);
+
+        CompletableFuture<Void> publishFuture = adapter.sendAsync("ingress", "s:u1:u2", new byte[]{9});
+        brokerFuture.completeExceptionally(new IllegalStateException("broker down"));
+
+        assertThatThrownBy(publishFuture::join)
+                .hasCauseInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage("broker down");
+    }
+
     private KafkaQueueAdapter adapter(KafkaTemplate<String, byte[]> template) {
         doAnswer(invocation -> {
             KafkaOperations.OperationsCallback<String, byte[], Object> callback =

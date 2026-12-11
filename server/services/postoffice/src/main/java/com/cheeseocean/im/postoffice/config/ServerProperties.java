@@ -33,6 +33,8 @@ public class ServerProperties {
         private int maxCustomBytes = 65536;
         private int maxMediaMetadataBytes = 32768;
         private int maxDefaultBytes = 32768;
+        /** 单连接允许同时在途的异步 CHAT_SEND 上限，防止慢下游时单连接无限积压内存；<=0 表示不限制。 */
+        private int maxInflightSendsPerConn = 16;
     }
 
     /** 长连接命令处理线程池配置，独立于 Netty EventLoop。 */
@@ -44,6 +46,10 @@ public class ServerProperties {
         private int statusThreads = 0;
         /** 非强序控制命令独立并发池队列容量。 */
         private int statusQueueCapacity = 20000;
+        /** 异步 CHAT_SEND 取得 broker ACK 后执行 accepted 落盘与回包的回调线程池大小。 */
+        private int sendCompletionThreads = 0;
+        /** 异步 CHAT_SEND 回调线程池队列容量。 */
+        private int sendCompletionQueueCapacity = 50000;
 
         public int getActualThreads() {
             return threads <= 0
@@ -55,6 +61,12 @@ public class ServerProperties {
             return statusThreads <= 0
                     ? Math.max(4, Runtime.getRuntime().availableProcessors() * 2)
                     : statusThreads;
+        }
+
+        public int getActualSendCompletionThreads() {
+            return sendCompletionThreads <= 0
+                    ? Math.max(4, Runtime.getRuntime().availableProcessors() * 2)
+                    : sendCompletionThreads;
         }
     }
 

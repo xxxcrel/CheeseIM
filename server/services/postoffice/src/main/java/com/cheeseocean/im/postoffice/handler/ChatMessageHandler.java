@@ -23,6 +23,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * 聊天消息处理器
@@ -31,7 +32,7 @@ import java.util.Map;
  * @author xxxcrel
  */
 @Component
-public class ChatMessageHandler implements MessageHandler {
+public class ChatMessageHandler implements AsyncMessageHandler {
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
@@ -65,19 +66,24 @@ public class ChatMessageHandler implements MessageHandler {
 
     @Override
     public HandleResult handle(UserConnection connection, ClientEnvelope envelope) {
-        try {
-            String operationID = envelope.getRequestId();
+        return handleAsync(connection, envelope).join();
+    }
 
+    @Override
+    public CompletableFuture<HandleResult> handleAsync(UserConnection connection, ClientEnvelope envelope) {
+        String operationID = envelope.getRequestId();
+        boolean acquiredInflight = false;
+        try {
             // 检查用户是否已认证
             if (!connection.isAuthenticated()) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 403, "用户未认证，无法发送消息");
-                return HandleResult.failure("用户未认证", errorResp);
+                return CompletableFuture.completedFuture(HandleResult.failure("用户未认证", errorResp));
             }
 
             ConnectionContext context = connection.getContext();
             if (context == null || !context.isAuthenticated()) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 403, "连接上下文无效");
-                return HandleResult.failure("连接上下文无效", errorResp);
+                return CompletableFuture.completedFuture(HandleResult.failure("连接上下文无效", errorResp));
             }
 
             connectionSessionGuard.ensureSessionActive(connection);
@@ -85,71 +91,111 @@ public class ChatMessageHandler implements MessageHandler {
             // 检查消息数据
             if (envelope.getBody() == null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "消息数据不能为空");
-                return HandleResult.failure("消息数据不能为空", errorResp);
+                return CompletableFuture.completedFuture(HandleResult.failure("消息数据不能为空", errorResp));
             }
             if (envelope.getBody().length > messageLimits.getMaxEnvelopeBodyBytes()) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 413, "消息帧超过允许大小");
-                return HandleResult.failure("消息帧超过允许大小", errorResp);
+                return CompletableFuture.completedFuture(HandleResult.failure("消息帧超过允许大小", errorResp));
             }
 
             // 解析消息数据
             Message msgData = parseMessageFromBody(envelope.getBody(), connection);
             if (msgData == null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "消息数据格式错误");
-                return HandleResult.failure("消息数据格式错误", errorResp);
+                return CompletableFuture.completedFuture(HandleResult.failure("消息数据格式错误", errorResp));
             }
 
             // 验证消息参数
             String validationError = validateMessage(msgData, connection);
             if (validationError != null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, validationError);
-                return HandleResult.failure(validationError, errorResp);
+                return CompletableFuture.completedFuture(HandleResult.failure(validationError, errorResp));
             }
+
+            if (!connection.tryAcquireInflightSend(messageLimits.getMaxInflightSendsPerConn())) {
+                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 429, "发送并发超限，请稍后重试");
+                return CompletableFuture.completedFuture(HandleResult.failure("发送并发超限", errorResp));
+            }
+            acquiredInflight = true;
 
             SendMessageReq sendReq = new SendMessageReq(msgData);
-            SendMessageResp deliveryResult = localMessageSendService != null
-                    ? localMessageSendService.sendMessage(sendReq)
-                    : messageSender.sendMessage(sendReq);
-
-            // 更新连接统计
-            connection.incrementSendMsg();
-
-            // 检查发送结果
-            if (deliveryResult == null || !deliveryResult.isAccepted()) {
-                logger.warn("Message send failed: userID={}, clientMsgID={}",
-                        connection.getUserID(), msgData.getClientMsgId());
-
-                int errorCode = deliveryResult == null || deliveryResult.getErrorCode() <= 0
-                        ? 1004 : deliveryResult.getErrorCode();
-                String errorMessage = deliveryResult == null || deliveryResult.getErrorMessage() == null
-                        ? "消息发送失败" : deliveryResult.getErrorMessage();
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, errorCode, errorMessage);
-                return HandleResult.failure(errorMessage, errorResp);
+            if (localMessageSendService != null) {
+                CompletableFuture<SendMessageResp> sendFuture = localMessageSendService.sendMessageAsync(sendReq);
+                return sendFuture.handle((deliveryResult, throwable) -> {
+                    try {
+                        if (throwable != null) {
+                            logger.error("Failed to handle async chat message: userID={}, connectionID={}",
+                                    connection.getUserID(), connection.getConnectionID(), throwable);
+                            ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "消息处理失败");
+                            return HandleResult.failure("消息处理失败", errorResp);
+                        }
+                        return buildSendHandleResult(connection, context, msgData, operationID, deliveryResult);
+                    } finally {
+                        connection.releaseInflightSend();
+                    }
+                });
             }
 
-            logger.debug("Message accepted successfully: userID={}, clientMsgID={}, serverMsgID={}",
-                    context.getUserId(), msgData.getClientMsgId(), deliveryResult.getServerMsgId());
-
-            // 创建发送消息响应
-            ServerEnvelope sendMsgRespMsg = ServerEnvelope.chatSendAck(operationID, Map.of(
-                    "serverMsgID", deliveryResult.getServerMsgId(),
-                    "clientMsgID", msgData.getClientMsgId(),
-                    "sendTime", System.currentTimeMillis(),
-                    "acceptedAt", deliveryResult.getAcceptedAt()
-            ));
-
-            return HandleResult.success(sendMsgRespMsg);
-
+            try {
+                SendMessageResp deliveryResult = messageSender.sendMessage(sendReq);
+                return CompletableFuture.completedFuture(
+                        buildSendHandleResult(connection, context, msgData, operationID, deliveryResult));
+            } finally {
+                connection.releaseInflightSend();
+                acquiredInflight = false;
+            }
         } catch (IllegalStateException e) {
-            ServerEnvelope errorResp = ServerEnvelope.error(envelope.getRequestId(), 403, e.getMessage());
-            return HandleResult.failureAndClose(e.getMessage(), errorResp);
+            if (acquiredInflight) {
+                connection.releaseInflightSend();
+            }
+            ServerEnvelope errorResp = ServerEnvelope.error(operationID, 403, e.getMessage());
+            return CompletableFuture.completedFuture(HandleResult.failureAndClose(e.getMessage(), errorResp));
         } catch (Exception e) {
+            if (acquiredInflight) {
+                connection.releaseInflightSend();
+            }
             logger.error("Failed to handle chat message: userID={}, connectionID={}",
                     connection.getUserID(), connection.getConnectionID(), e);
 
-            ServerEnvelope errorResp = ServerEnvelope.error(envelope.getRequestId(), 500, "消息处理失败");
-            return HandleResult.failure("消息处理失败", errorResp);
+            ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "消息处理失败");
+            return CompletableFuture.completedFuture(HandleResult.failure("消息处理失败", errorResp));
         }
+    }
+
+    private HandleResult buildSendHandleResult(
+            UserConnection connection,
+            ConnectionContext context,
+            Message msgData,
+            String operationID,
+            SendMessageResp deliveryResult) {
+        // 更新连接统计
+        connection.incrementSendMsg();
+
+        // 检查发送结果
+        if (deliveryResult == null || !deliveryResult.isAccepted()) {
+            logger.warn("Message send failed: userID={}, clientMsgID={}",
+                    connection.getUserID(), msgData.getClientMsgId());
+
+            int errorCode = deliveryResult == null || deliveryResult.getErrorCode() <= 0
+                    ? 1004 : deliveryResult.getErrorCode();
+            String errorMessage = deliveryResult == null || deliveryResult.getErrorMessage() == null
+                    ? "消息发送失败" : deliveryResult.getErrorMessage();
+            ServerEnvelope errorResp = ServerEnvelope.error(operationID, errorCode, errorMessage);
+            return HandleResult.failure(errorMessage, errorResp);
+        }
+
+        logger.debug("Message accepted successfully: userID={}, clientMsgID={}, serverMsgID={}",
+                context.getUserId(), msgData.getClientMsgId(), deliveryResult.getServerMsgId());
+
+        // 创建发送消息响应
+        ServerEnvelope sendMsgRespMsg = ServerEnvelope.chatSendAck(operationID, Map.of(
+                "serverMsgID", deliveryResult.getServerMsgId(),
+                "clientMsgID", msgData.getClientMsgId(),
+                "sendTime", System.currentTimeMillis(),
+                "acceptedAt", deliveryResult.getAcceptedAt()
+        ));
+
+        return HandleResult.success(sendMsgRespMsg);
     }
 
     @Override

@@ -6,6 +6,7 @@ import io.netty.channel.Channel;
 import lombok.Data;
 
 import java.io.Serializable;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -35,6 +36,10 @@ public class UserConnection implements Serializable {
      * 接收消息计数器
      */
     private final AtomicLong recvMsgCount = new AtomicLong(0);
+    /**
+     * 当前在途异步 CHAT_SEND 计数，用于单连接背压限流
+     */
+    private final AtomicInteger inflightSends = new AtomicInteger(0);
     /**
      * 连接ID，全局唯一
      */
@@ -194,6 +199,39 @@ public class UserConnection implements Serializable {
     public void incrementRecvMsg() {
         recvMsgCount.incrementAndGet();
         updateLastActiveTime();
+    }
+
+    /**
+     * 尝试占用一个单连接在途发送名额；当 {@code limit <= 0} 时不限额。
+     */
+    public boolean tryAcquireInflightSend(int limit) {
+        if (limit <= 0) {
+            inflightSends.incrementAndGet();
+            return true;
+        }
+        while (true) {
+            int current = inflightSends.get();
+            if (current >= limit) {
+                return false;
+            }
+            if (inflightSends.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    /**
+     * 释放一个单连接在途发送名额。
+     */
+    public void releaseInflightSend() {
+        inflightSends.updateAndGet(current -> Math.max(0, current - 1));
+    }
+
+    /**
+     * 获取当前在途发送计数。
+     */
+    public int getInflightSendCount() {
+        return inflightSends.get();
     }
 
     /**

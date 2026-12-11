@@ -28,6 +28,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
 /**
@@ -59,14 +63,63 @@ public class MessageSendPipeline {
     }
 
     public SendMessageResp sendMessage(SendMessageReq req) {
+        PreparedSend prepared = prepareSend(req);
+        if (prepared.immediateResp() != null) {
+            return prepared.immediateResp();
+        }
+        try {
+            ingressMessagePublisher.publish(prepared.message());
+        } catch (RuntimeException exception) {
+            releaseAfterFailure(prepared.inboxKey(), prepared.ownerToken(), exception);
+            throw exception;
+        }
+        return markAcceptedAndBuildResp(prepared);
+    }
+
+    /**
+     * 异步发送消息：前置幂等抢占与权限校验仍在调用方线程顺序完成（保证同连接入队 FIFO），
+     * 仅将入口队列写入与 broker ACK 后的 accepted 落盘解耦为非阻塞 Future。
+     *
+     * @param req                发送请求
+     * @param completionExecutor broker ACK 后的回调执行器，避免阻塞 Kafka producer I/O 线程
+     */
+    public CompletableFuture<SendMessageResp> sendMessageAsync(SendMessageReq req, Executor completionExecutor) {
+        PreparedSend prepared;
+        try {
+            prepared = prepareSend(req);
+        } catch (RuntimeException exception) {
+            return CompletableFuture.failedFuture(exception);
+        }
+        if (prepared.immediateResp() != null) {
+            return CompletableFuture.completedFuture(prepared.immediateResp());
+        }
+
+        CompletableFuture<Void> publishFuture;
+        try {
+            publishFuture = ingressMessagePublisher.publishAsync(prepared.message());
+        } catch (RuntimeException exception) {
+            releaseAfterFailure(prepared.inboxKey(), prepared.ownerToken(), exception);
+            return CompletableFuture.failedFuture(exception);
+        }
+
+        if (publishFuture.isDone()) {
+            return completeAfterPublishInline(publishFuture, prepared);
+        }
+        Executor executor = completionExecutor != null ? completionExecutor : Runnable::run;
+        return publishFuture.handleAsync(
+                (ignored, throwable) -> finalizeAfterPublish(throwable, prepared),
+                executor);
+    }
+
+    private PreparedSend prepareSend(SendMessageReq req) {
         Message msg = req == null ? null : req.getMsg();
         if (msg == null || msg.getContentType() == ContentType.TYPING) {
             // 输入中只能走 CHAT_TYPING 控制命令，禁止混入 ingress/history/seq 主链路。
-            return rejectedResp(msg == null ? new Message() : msg, ErrorCode.INVALID_PARAM);
+            return PreparedSend.immediate(rejectedResp(msg == null ? new Message() : msg, ErrorCode.INVALID_PARAM));
         }
         if (msg.getClientMsgId() == null || msg.getClientMsgId().isBlank()
                 || msg.getSenderId() == null || msg.getSenderId().isBlank()) {
-            return rejectedResp(msg, ErrorCode.INVALID_PARAM);
+            return PreparedSend.immediate(rejectedResp(msg, ErrorCode.INVALID_PARAM));
         }
         String conversationId = ConversationIdUtil.buildConversationId(
                 msg.getChatType(), msg.getSenderId(), msg.getReceiverId(), msg.getGroupId());
@@ -87,7 +140,7 @@ public class MessageSendPipeline {
 
         if (claim.status() == MessageSendInboxStore.ClaimStatus.CONFLICT) {
             msg.setServerMsgId(null);
-            return rejectedResp(msg, ErrorCode.IDEMPOTENCY_CONFLICT);
+            return PreparedSend.immediate(rejectedResp(msg, ErrorCode.IDEMPOTENCY_CONFLICT));
         }
 
         msg.setServerMsgId(claim.serverMsgId());
@@ -96,17 +149,17 @@ public class MessageSendPipeline {
         msg.setCreateTime(claim.createdAt());
 
         if (claim.status() == MessageSendInboxStore.ClaimStatus.ACCEPTED) {
-            return buildResp(msg, true, claim.acceptedAt(), ErrorCode.SUCCESS);
+            return PreparedSend.immediate(buildResp(msg, true, claim.acceptedAt(), ErrorCode.SUCCESS));
         }
         if (claim.status() == MessageSendInboxStore.ClaimStatus.IN_PROGRESS) {
-            return rejectedResp(msg, ErrorCode.MESSAGE_IN_PROGRESS);
+            return PreparedSend.immediate(rejectedResp(msg, ErrorCode.MESSAGE_IN_PROGRESS));
         }
 
         // Redis send-inbox 过期后的远期重放：回查持久映射，复用既有 serverMsgId 并检测载荷冲突。
         SendMessageResp durableReplayResp = tryRecoverFromDurableMapping(
                 msg, conversationId, inboxKey, payloadFingerprint, ownerToken);
         if (durableReplayResp != null) {
-            return durableReplayResp;
+            return PreparedSend.immediate(durableReplayResp);
         }
 
         Boolean effectiveOfflinePush = claim.effectiveOfflinePush();
@@ -118,7 +171,7 @@ public class MessageSendPipeline {
                     messageSendInboxStore.release(inboxKey, ownerToken);
                     msg.setServerMsgId(null);
                     blocked.setServerMsgId(null);
-                    return blocked;
+                    return PreparedSend.immediate(blocked);
                 }
             } catch (RuntimeException exception) {
                 releaseAfterFailure(inboxKey, ownerToken, exception);
@@ -137,21 +190,76 @@ public class MessageSendPipeline {
             }
         }
         options.setNeedOfflinePush(effectiveOfflinePush);
+        return PreparedSend.ready(msg, inboxKey, payloadFingerprint, claim.serverMsgId(), ownerToken);
+    }
 
+    private CompletableFuture<SendMessageResp> completeAfterPublishInline(
+            CompletableFuture<Void> publishFuture,
+            PreparedSend prepared) {
+        Throwable failure = null;
         try {
-            ingressMessagePublisher.publish(msg);
-        } catch (RuntimeException exception) {
-            releaseAfterFailure(inboxKey, ownerToken, exception);
-            throw exception;
+            publishFuture.join();
+        } catch (Throwable throwable) {
+            failure = throwable;
         }
+        try {
+            return CompletableFuture.completedFuture(finalizeAfterPublish(failure, prepared));
+        } catch (RuntimeException exception) {
+            return CompletableFuture.failedFuture(exception);
+        }
+    }
 
+    private SendMessageResp finalizeAfterPublish(Throwable throwable, PreparedSend prepared) {
+        if (throwable != null) {
+            RuntimeException failure = unwrapRuntime(throwable);
+            releaseAfterFailure(prepared.inboxKey(), prepared.ownerToken(), failure);
+            throw failure;
+        }
+        return markAcceptedAndBuildResp(prepared);
+    }
+
+    private SendMessageResp markAcceptedAndBuildResp(PreparedSend prepared) {
         // 消息进入入口队列并取得 broker ACK 后才标记 accepted。
         long acceptedAt = messageSendInboxStore.markAccepted(
-                inboxKey,
-                payloadFingerprint,
-                claim.serverMsgId(),
+                prepared.inboxKey(),
+                prepared.payloadFingerprint(),
+                prepared.serverMsgId(),
                 System.currentTimeMillis());
-        return buildResp(msg, true, acceptedAt, ErrorCode.SUCCESS);
+        return buildResp(prepared.message(), true, acceptedAt, ErrorCode.SUCCESS);
+    }
+
+    private static RuntimeException unwrapRuntime(Throwable throwable) {
+        Throwable current = throwable;
+        while ((current instanceof CompletionException || current instanceof ExecutionException)
+                && current.getCause() != null) {
+            current = current.getCause();
+        }
+        if (current instanceof RuntimeException runtime) {
+            return runtime;
+        }
+        return new IllegalStateException("Failed to publish ingress message", current);
+    }
+
+    private record PreparedSend(
+            SendMessageResp immediateResp,
+            Message message,
+            String inboxKey,
+            String payloadFingerprint,
+            String serverMsgId,
+            String ownerToken) {
+
+        private static PreparedSend immediate(SendMessageResp resp) {
+            return new PreparedSend(resp, null, null, null, null, null);
+        }
+
+        private static PreparedSend ready(
+                Message message,
+                String inboxKey,
+                String payloadFingerprint,
+                String serverMsgId,
+                String ownerToken) {
+            return new PreparedSend(null, message, inboxKey, payloadFingerprint, serverMsgId, ownerToken);
+        }
     }
 
     private SendMessageResp tryRecoverFromDurableMapping(
