@@ -200,6 +200,36 @@ class OnlineDispatcherImplTest {
         verify(manager, timeout(1_000)).commitDelivery(retry);
     }
 
+    @Test
+    void dispatchMessageAsyncShouldCompleteNonBlockingAndCommitDelivery() throws Exception {
+        ConnectionManager manager = mock(ConnectionManager.class);
+        EmbeddedChannel channel = new EmbeddedChannel();
+        UserConnection connection = new UserConnection("conn-async-1", "userB", 1, channel);
+        when(manager.getConnection("conn-async-1")).thenReturn(connection);
+        DeliveryDedupStore.Claim claim = DeliveryDedupStore.Claim.acquired("key-async", "token-async");
+        when(manager.claimDelivery("srv-async", "userB", "conn-async-1")).thenReturn(claim);
+        io.netty.channel.ChannelPromise promise = channel.newPromise();
+        when(manager.writeMessageToConnection(eq(connection), any(ServerEnvelope.class))).thenReturn(promise);
+        when(manager.commitDelivery(claim)).thenReturn(true);
+
+        OnlineDispatcherImpl dispatcher = dispatcher(manager);
+        DispatchMessageReq request = new DispatchMessageReq();
+        request.setUserId("userB");
+        request.setConnectionIds(List.of("conn-async-1"));
+        request.setPayload(payload("srv-async", "hello-async"));
+
+        var future = dispatcher.dispatchMessageAsync(request);
+        assertFalse(future.isDone());
+
+        promise.setSuccess();
+        var resp = future.get(2, java.util.concurrent.TimeUnit.SECONDS);
+
+        assertEquals(1, resp.getResults().size());
+        assertEquals(true, resp.getResults().get(0).isSuccess());
+        assertEquals("OK", resp.getResults().get(0).getCode());
+        verify(manager).commitDelivery(claim);
+    }
+
     private static ConnectionManager connectionManager() {
         return new ConnectionManager(emptyProvider(), emptyProvider(), new NodeIdentityProvider("test-node"),
                 new com.cheeseocean.im.postoffice.config.ServerProperties(), emptyProvider(), emptyProvider());

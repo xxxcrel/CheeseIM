@@ -11,6 +11,7 @@ import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
+import io.netty.channel.EventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
@@ -57,6 +58,7 @@ public class GatewayPushServer {
 
     private ExecutorService controlExecutor;
     private ExecutorService[] deliveryShards;
+    private EventLoopGroup pushWorkerGroup;
     private ScheduledExecutorService endpointScheduler;
     private Channel serverChannel;
     private volatile int boundPort = -1;
@@ -97,8 +99,12 @@ public class GatewayPushServer {
                 deliveryShards,
                 properties.getAuthToken());
 
+        this.pushWorkerGroup = transportSupport.createDedicatedEventLoopGroup(
+                Math.max(2, Runtime.getRuntime().availableProcessors()),
+                "gateway-push-io");
+
         ServerBootstrap bootstrap = new ServerBootstrap();
-        bootstrap.group(transportSupport.bossGroup(), transportSupport.workerGroup())
+        bootstrap.group(transportSupport.bossGroup(), pushWorkerGroup)
                 .channel(transportSupport.serverChannelClass())
                 .option(ChannelOption.SO_BACKLOG, 1024)
                 .option(ChannelOption.SO_REUSEADDR, true)
@@ -152,6 +158,9 @@ public class GatewayPushServer {
             for (ExecutorService shard : deliveryShards) {
                 shard.shutdownNow();
             }
+        }
+        if (pushWorkerGroup != null) {
+            pushWorkerGroup.shutdownGracefully(0, 2, TimeUnit.SECONDS).syncUninterruptibly();
         }
     }
 

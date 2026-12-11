@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.protocol.ProtoEnvelopeMapper;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
 import com.cheeseocean.im.common.api.enums.CommandType;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -16,6 +17,8 @@ import java.nio.charset.StandardCharsets;
  * @author xxxcrel
  */
 final class TcpEnvelopeCodecSupport {
+
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     static final short MAGIC = (short) 0xCEEE;
     static final byte VERSION = 0x01;
@@ -171,8 +174,13 @@ final class TcpEnvelopeCodecSupport {
     }
 
     private static byte resolveChatRecvMsgType(Object body) {
-        DispatchPayload payload = new com.fasterxml.jackson.databind.ObjectMapper().convertValue(body, DispatchPayload.class);
-        if (payload.getMsg() == null || payload.getMsg().getAttributes() == null) {
+        if (body == null) {
+            return TCP_RECV_MSG_NOTIFY;
+        }
+        DispatchPayload payload = body instanceof DispatchPayload direct
+                ? direct
+                : OBJECT_MAPPER.convertValue(body, DispatchPayload.class);
+        if (payload == null || payload.getMsg() == null || payload.getMsg().getAttributes() == null) {
             return TCP_RECV_MSG_NOTIFY;
         }
         String notificationType = payload.getMsg().getAttributes().get("notificationType");

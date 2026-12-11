@@ -1,19 +1,24 @@
 package com.cheeseocean.im.postoffice.delivery;
 
+import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
+import com.cheeseocean.im.common.api.enums.DispatchResultCode;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.dedup.DeliveryDedupStore;
 import io.netty.channel.ChannelFuture;
+import io.netty.util.concurrent.ScheduledFuture;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
 
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -60,6 +65,68 @@ public class DeliveryWriteFinalizer {
                 log.error("Delivery completion queue full, claim will recover by TTL, key={}", claim.key());
             }
         });
+    }
+
+    /**
+     * 异步等待单连接写入回执并在专用有界线程池执行 Redis 去重 commit/abort；
+     * 若超过 {@code timeoutMs} 仍未写完则返回 {@link DispatchResultCode#WRITE_PENDING}，并保留后台终态收口。
+     */
+    public CompletableFuture<DispatchResult> awaitAndFinalizeAsync(
+            ChannelFuture writeFuture,
+            DeliveryDedupStore.Claim claim,
+            String connectionId,
+            long timeoutMs) {
+        CompletableFuture<DispatchResult> resultFuture = new CompletableFuture<>();
+        AtomicBoolean timedOut = new AtomicBoolean(false);
+        ScheduledFuture<?> timeoutTask = writeFuture.channel().eventLoop().schedule(() -> {
+            if (timedOut.compareAndSet(false, true)) {
+                resultFuture.complete(new DispatchResult(
+                        connectionId,
+                        false,
+                        DispatchResultCode.WRITE_PENDING.getCode(),
+                        DispatchResultCode.WRITE_PENDING.getDesc()));
+            }
+        }, Math.max(1L, timeoutMs), TimeUnit.MILLISECONDS);
+
+        writeFuture.addListener(completed -> {
+            timeoutTask.cancel(false);
+            boolean lateSettlement = !timedOut.compareAndSet(false, true);
+            Runnable task = () -> {
+                if (lateSettlement) {
+                    finalizeClaim(writeFuture, claim);
+                    return;
+                }
+                if (writeFuture.isSuccess()) {
+                    if (connectionManager.commitDelivery(claim)) {
+                        resultFuture.complete(new DispatchResult(
+                                connectionId, true, DispatchResultCode.OK.getCode(), DispatchResultCode.OK.getDesc()));
+                    } else {
+                        resultFuture.complete(new DispatchResult(
+                                connectionId, false,
+                                DispatchResultCode.DEDUP_COMMIT_FAILED.getCode(),
+                                DispatchResultCode.DEDUP_COMMIT_FAILED.getDesc()));
+                    }
+                } else {
+                    connectionManager.abortDelivery(claim);
+                    resultFuture.complete(new DispatchResult(
+                            connectionId, false,
+                            DispatchResultCode.SEND_FAILED.getCode(),
+                            DispatchResultCode.SEND_FAILED.getDesc()));
+                }
+            };
+            try {
+                executor.execute(task);
+            } catch (RejectedExecutionException exception) {
+                log.error("Delivery completion queue full, claim will recover by TTL, key={}", claim.key());
+                if (!lateSettlement) {
+                    resultFuture.complete(new DispatchResult(
+                            connectionId, false,
+                            DispatchResultCode.WRITE_PENDING.getCode(),
+                            DispatchResultCode.WRITE_PENDING.getDesc()));
+                }
+            }
+        });
+        return resultFuture;
     }
 
     @PreDestroy

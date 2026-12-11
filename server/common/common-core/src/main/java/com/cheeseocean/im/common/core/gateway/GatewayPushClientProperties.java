@@ -15,16 +15,21 @@ public class GatewayPushClientProperties {
     private boolean enabled = true;
     private String authToken = "";
     private int ioThreads = Math.max(2, Runtime.getRuntime().availableProcessors());
-    private long requestTimeoutMs = 150L;
+    private int channelsPerNode = 4;
+    private long requestTimeoutMs = 300L;
     private int connectTimeoutMs = 500;
     private int maxFrameBytes = 4 * 1024 * 1024;
     private int maxInFlightPerNode = 4096;
     private long endpointCacheTtlMs = 10_000L;
-    private int circuitBreakerFailureThreshold = 5;
+    private int circuitBreakerFailureThreshold = 10;
     private long circuitBreakerOpenMs = 10_000L;
 
     public int getIoThreads() {
         return Math.max(1, ioThreads);
+    }
+
+    public int getChannelsPerNode() {
+        return Math.min(32, Math.max(1, channelsPerNode));
     }
 
     public long getRequestTimeoutMs() {

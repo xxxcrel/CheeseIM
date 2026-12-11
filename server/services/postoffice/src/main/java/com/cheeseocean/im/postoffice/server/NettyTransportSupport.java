@@ -105,6 +105,11 @@ public class NettyTransportSupport {
         return workerGroup;
     }
 
+    /** 创建与当前传输模式一致的独立 EventLoopGroup，用于隔离内网直推与公网长连接 I/O。 */
+    public EventLoopGroup createDedicatedEventLoopGroup(int threads, String poolName) {
+        return createEventLoopGroup(Math.max(1, threads), poolName);
+    }
+
     /**
      * 在原生 Epoll 模式下启用 {@code SO_REUSEPORT}，其余传输模式自动跳过。
      */

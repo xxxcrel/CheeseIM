@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.api.enums.GatewayPushFrameType;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.postoffice.api.AsyncOnlineDispatcher;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.kickoff.LocalKickoffExecutor;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -117,6 +118,18 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             return;
         }
         try {
+            if (onlineDispatcher instanceof AsyncOnlineDispatcher asyncDispatcher) {
+                asyncDispatcher.dispatchMessageAsync(req).whenComplete((resp, throwable) -> {
+                    if (throwable != null) {
+                        log.warn("直连推流本地异步分发异常，userId={}", req.getUserId(), throwable);
+                        writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.FAILED, throwable.getMessage()));
+                        return;
+                    }
+                    GatewayPushStatus status = classifyDispatchResp(resp);
+                    writeFrame(ctx, GatewayPushFrame.response(requestId, status, status.getDesc()));
+                });
+                return;
+            }
             DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
             GatewayPushStatus status = classifyDispatchResp(resp);
             writeFrame(ctx, GatewayPushFrame.response(requestId, status, status.getDesc()));

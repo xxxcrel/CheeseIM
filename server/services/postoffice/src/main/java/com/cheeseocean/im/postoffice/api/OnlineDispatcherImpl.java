@@ -17,15 +17,16 @@ import org.apache.dubbo.config.annotation.DubboService;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 在线消息投递 RPC 降级入口实现（直连推流不可用时回退）。
+ * 在线消息投递入口实现（支持同步 RPC 降级与直连推流全异步下发）。
  *
  * @author xxxcrel
  */
 @DubboService(interfaceClass = OnlineDispatcher.class)
-public class OnlineDispatcherImpl implements OnlineDispatcher {
+public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
 
     private final ConnectionManager connectionManager;
     private final DeliveryWriteFinalizer deliveryWriteFinalizer;
@@ -71,6 +72,87 @@ public class OnlineDispatcherImpl implements OnlineDispatcher {
         }
         resp.setResults(results);
         return resp;
+    }
+
+    @Override
+    public CompletableFuture<DispatchMessageResp> dispatchMessageAsync(DispatchMessageReq req) {
+        if (req == null || req.getUserId() == null || req.getPayload() == null
+                || (req.getPayload().getMsg() == null && req.getPayload().getEnvelope() == null)) {
+            return CompletableFuture.completedFuture(new DispatchMessageResp());
+        }
+
+        List<CompletableFuture<DispatchResult>> futures = new ArrayList<>();
+        DispatchPayload payload = req.getPayload();
+        if (req.getConnectionIds() != null && !req.getConnectionIds().isEmpty()) {
+            for (String connectionId : req.getConnectionIds()) {
+                UserConnection connection = connectionManager.getConnection(connectionId);
+                if (connection == null || !req.getUserId().equals(connection.getUserID())) {
+                    futures.add(CompletableFuture.completedFuture(
+                            result(connectionId, false, DispatchResultCode.CONNECTION_NOT_FOUND)));
+                    continue;
+                }
+                futures.add(dispatchAsync(connection, req.getUserId(), payload));
+            }
+        } else {
+            for (UserConnection connection : connectionManager.getUserConnections(req.getUserId())) {
+                futures.add(dispatchAsync(connection, req.getUserId(), payload));
+            }
+        }
+        if (futures.isEmpty()) {
+            DispatchMessageResp resp = new DispatchMessageResp();
+            resp.setResults(List.of());
+            return CompletableFuture.completedFuture(resp);
+        }
+        return CompletableFuture.allOf(futures.toArray(new CompletableFuture<?>[0]))
+                .thenApply(ignored -> {
+                    List<DispatchResult> results = new ArrayList<>(futures.size());
+                    for (CompletableFuture<DispatchResult> future : futures) {
+                        results.add(future.join());
+                    }
+                    DispatchMessageResp resp = new DispatchMessageResp();
+                    resp.setResults(results);
+                    return resp;
+                });
+    }
+
+    private CompletableFuture<DispatchResult> dispatchAsync(
+            UserConnection connection,
+            String userId,
+            DispatchPayload payload) {
+        String connectionId = connection.getConnectionID();
+        String deliveryId = payload.getDeliveryId();
+        if (deliveryId == null && payload.getMsg() != null) {
+            deliveryId = payload.getMsg().getServerMsgId();
+        }
+        DeliveryDedupStore.Claim claim = connectionManager.claimDelivery(deliveryId, userId, connectionId);
+        if (claim.status() == DeliveryDedupStore.ClaimStatus.DELIVERED) {
+            return CompletableFuture.completedFuture(result(connectionId, true, DispatchResultCode.DUPLICATE));
+        }
+        if (claim.status() == DeliveryDedupStore.ClaimStatus.IN_PROGRESS) {
+            return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.DELIVERY_IN_PROGRESS));
+        }
+        if (claim.status() != DeliveryDedupStore.ClaimStatus.ACQUIRED) {
+            return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.DEDUP_UNAVAILABLE));
+        }
+        ServerEnvelope envelope = payload.getEnvelope() != null
+                ? payload.getEnvelope()
+                : ServerEnvelope.chatRecv(deliveryId, payload);
+        ChannelFuture writeFuture = connectionManager.writeMessageToConnection(connection, envelope);
+        if (writeFuture == null) {
+            connectionManager.abortDelivery(claim);
+            return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
+        }
+        if (writeFuture.isDone()) {
+            if (writeFuture.isSuccess()) {
+                if (connectionManager.commitDelivery(claim)) {
+                    return CompletableFuture.completedFuture(result(connectionId, true, DispatchResultCode.OK));
+                }
+                return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.DEDUP_COMMIT_FAILED));
+            }
+            connectionManager.abortDelivery(claim);
+            return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
+        }
+        return deliveryWriteFinalizer.awaitAndFinalizeAsync(writeFuture, claim, connectionId, writeTimeoutMs);
     }
 
     private DispatchResult dispatch(
