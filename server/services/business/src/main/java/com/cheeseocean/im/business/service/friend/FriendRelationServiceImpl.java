@@ -13,6 +13,7 @@ import com.cheeseocean.im.common.core.business.repository.FriendshipRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -31,7 +33,7 @@ import java.util.stream.Collectors;
  *
  * <p>通过好友关系、好友申请、黑名单三个仓储完成好友域业务逻辑，
  * 并通过 {@link FriendRealtimeNotifier} 向对端推送实时通知。
- * 好友列表和好友申请列表采用类型化远端缓存做读穿透，
+ * 好友列表、好友申请列表和黑名单判定均采用缓存穿透优化（黑名单支持 L1 短 TTL + Redis 负缓存），
  * 写路径统一在仓储提交后经 {@link PostCommitCacheInvalidator} 隔离失效关联缓存。</p>
  *
  * @author xxxcrel
@@ -41,6 +43,9 @@ import java.util.stream.Collectors;
 public class FriendRelationServiceImpl implements FriendRelationService {
 
     private static final Duration FRIEND_CACHE_TTL = Duration.ofMinutes(10);
+    private static final Duration BLACKLIST_CACHE_TTL = Duration.ofMinutes(10);
+    private static final long DEFAULT_BLACKLIST_LOCAL_CACHE_TTL_MS = 5_000L;
+    private static final int DEFAULT_BLACKLIST_LOCAL_CACHE_MAX_SIZE = 100_000;
 
     private final FriendshipRepository friendshipRepository;
     private final FriendRequestRepository friendRequestRepository;
@@ -52,6 +57,10 @@ public class FriendRelationServiceImpl implements FriendRelationService {
     private final CacheRegion<List<Friendship>> friendListCache;
     private final CacheRegion<List<FriendRequest>> incomingRequestCache;
     private final CacheRegion<List<FriendRequest>> outgoingRequestCache;
+    private final CacheRegion<Boolean> blacklistCache;
+    private final long blacklistLocalCacheTtlMs;
+    private final int blacklistLocalCacheMaxSize;
+    private final ConcurrentHashMap<String, LocalBooleanEntry> blacklistLocalCache = new ConcurrentHashMap<>();
 
     @Autowired
     public FriendRelationServiceImpl(
@@ -61,7 +70,9 @@ public class FriendRelationServiceImpl implements FriendRelationService {
             FriendRealtimeNotifier friendRealtimeNotifier,
             PersistenceTransactionExecutor persistenceTransactionExecutor,
             CacheStore cacheStore,
-            PostCommitCacheInvalidator cacheInvalidator) {
+            PostCommitCacheInvalidator cacheInvalidator,
+            @Value("${cheeseim.business.blacklist.local-cache-ttl-ms:5000}") long blacklistLocalCacheTtlMs,
+            @Value("${cheeseim.business.blacklist.local-cache-max-size:100000}") int blacklistLocalCacheMaxSize) {
         this.friendshipRepository = friendshipRepository;
         this.friendRequestRepository = friendRequestRepository;
         this.blacklistRepository = blacklistRepository;
@@ -72,6 +83,22 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         this.friendListCache = cacheStore.listRegion("business:friend:list:", Friendship.class, FRIEND_CACHE_TTL);
         this.incomingRequestCache = cacheStore.listRegion("business:friend:incoming:", FriendRequest.class, FRIEND_CACHE_TTL);
         this.outgoingRequestCache = cacheStore.listRegion("business:friend:outgoing:", FriendRequest.class, FRIEND_CACHE_TTL);
+        this.blacklistCache = cacheStore.region("business:friend:blocked:", Boolean.class, BLACKLIST_CACHE_TTL);
+        this.blacklistLocalCacheTtlMs = Math.max(0L, blacklistLocalCacheTtlMs);
+        this.blacklistLocalCacheMaxSize = Math.max(1_000, blacklistLocalCacheMaxSize);
+    }
+
+    public FriendRelationServiceImpl(
+            FriendshipRepository friendshipRepository,
+            FriendRequestRepository friendRequestRepository,
+            BlacklistRepository blacklistRepository,
+            FriendRealtimeNotifier friendRealtimeNotifier,
+            PersistenceTransactionExecutor persistenceTransactionExecutor,
+            CacheStore cacheStore,
+            PostCommitCacheInvalidator cacheInvalidator) {
+        this(friendshipRepository, friendRequestRepository, blacklistRepository, friendRealtimeNotifier,
+                persistenceTransactionExecutor, cacheStore, cacheInvalidator,
+                DEFAULT_BLACKLIST_LOCAL_CACHE_TTL_MS, DEFAULT_BLACKLIST_LOCAL_CACHE_MAX_SIZE);
     }
 
     public FriendRelationServiceImpl(
@@ -87,6 +114,11 @@ public class FriendRelationServiceImpl implements FriendRelationService {
 
     private static String friendshipKey(String userId, String friendUserId) {
         return userId + ":" + friendUserId;
+    }
+
+    /** 统一以“拉黑方:被拉黑方”作为缓存键，与 {@link BlacklistRepository} 存储方向一致。 */
+    private static String blockedKey(String blockerUserId, String blockedUserId) {
+        return blockerUserId + ":" + blockedUserId;
     }
 
     @Override
@@ -246,7 +278,26 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         if (userId == null || targetUserId == null) {
             return false;
         }
-        return blacklistRepository.isBlocked(userId, targetUserId);
+        String key = blockedKey(targetUserId, userId);
+        if (blacklistLocalCacheTtlMs > 0L) {
+            long now = System.currentTimeMillis();
+            LocalBooleanEntry local = blacklistLocalCache.get(key);
+            if (local != null && now < local.expiresAtMs()) {
+                return local.value();
+            }
+        }
+        Boolean blocked = blacklistCache.getOrLoad(
+                key,
+                () -> Boolean.valueOf(blacklistRepository.isBlocked(userId, targetUserId))
+        );
+        boolean result = Boolean.TRUE.equals(blocked);
+        if (blacklistLocalCacheTtlMs > 0L) {
+            if (blacklistLocalCache.size() >= blacklistLocalCacheMaxSize) {
+                blacklistLocalCache.clear();
+            }
+            blacklistLocalCache.put(key, new LocalBooleanEntry(result, System.currentTimeMillis() + blacklistLocalCacheTtlMs));
+        }
+        return result;
     }
 
     @Override
@@ -258,6 +309,7 @@ public class FriendRelationServiceImpl implements FriendRelationService {
             throw new IllegalArgumentException("cannot block self");
         }
         blacklistRepository.blockUser(userId, targetUserId);
+        evictBlacklistCache(userId, targetUserId);
         friendRealtimeNotifier.blackAdded(userId, targetUserId);
     }
 
@@ -267,7 +319,17 @@ public class FriendRelationServiceImpl implements FriendRelationService {
             return;
         }
         blacklistRepository.unblockUser(userId, targetUserId);
+        evictBlacklistCache(userId, targetUserId);
         friendRealtimeNotifier.blackDeleted(userId, targetUserId);
+    }
+
+    private void evictBlacklistCache(String blockerUserId, String blockedUserId) {
+        String key = blockedKey(blockerUserId, blockedUserId);
+        blacklistLocalCache.remove(key);
+        cacheInvalidator.evict(blacklistCache, key);
+    }
+
+    private record LocalBooleanEntry(boolean value, long expiresAtMs) {
     }
 
     @Override

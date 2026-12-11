@@ -22,7 +22,7 @@ cheeseim:
           delivery: ${KAFKA_DELIVERY_PARTITIONS:32}
           history: ${KAFKA_HISTORY_PARTITIONS:32}
           group-fanout: ${KAFKA_GROUP_FANOUT_PARTITIONS:16}
-          offlinepush: ${KAFKA_OFFLINE_PUSH_PARTITIONS:16}
+          offlinepush: ${KAFKA_OFFLINE_PUSH_PARTITIONS:64}
         replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:3}
         retention-ms: ${KAFKA_TOPIC_RETENTION_MS:604800000}
         min-in-sync-replicas: ${KAFKA_TOPIC_MIN_ISR:2}
@@ -40,7 +40,9 @@ cheeseim:
         batch-size: ${KAFKA_DELIVERY_BATCH_SIZE:200}
         batch-interval-millis: ${KAFKA_DELIVERY_BATCH_INTERVAL_MS:5}
       push-offline:
-        concurrency: ${KAFKA_OFFLINE_PUSH_CONCURRENCY:4}
+        concurrency: ${KAFKA_OFFLINE_PUSH_CONCURRENCY:8}
+        batch-size: ${KAFKA_OFFLINE_PUSH_BATCH_SIZE:100}
+        batch-interval-millis: ${KAFKA_OFFLINE_PUSH_BATCH_INTERVAL_MS:5}
     dlt:
       operations:
         max-query-records: ${CHEESEIM_DLT_MAX_QUERY_RECORDS:100}
@@ -69,7 +71,9 @@ cheeseim:
     client:
       enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}
       auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
-      request-timeout-ms: ${CHEESEIM_DIRECT_PUSH_TIMEOUT_MS:150}
+      channels-per-node: ${CHEESEIM_DIRECT_PUSH_CHANNELS_PER_NODE:4}
+      request-timeout-ms: ${CHEESEIM_DIRECT_PUSH_TIMEOUT_MS:300}
+      circuit-breaker-failure-threshold: ${CHEESEIM_DIRECT_PUSH_CB_THRESHOLD:10}
   auth:
     token:
       secret: ${CHEESEIM_TOKEN_SECRET:}
@@ -107,9 +111,10 @@ spring:
     producer:
       acks: ${KAFKA_PRODUCER_ACKS:all}
       retries: ${KAFKA_PRODUCER_RETRIES:3}
-      batch-size: ${KAFKA_PRODUCER_BATCH_SIZE:16384}
-      linger-ms: ${KAFKA_PRODUCER_LINGER_MS:1}
-      buffer-memory: ${KAFKA_PRODUCER_BUFFER_MEMORY:33554432}
+      batch-size: ${KAFKA_PRODUCER_BATCH_SIZE:131072}
+      linger-ms: ${KAFKA_PRODUCER_LINGER_MS:5}
+      buffer-memory: ${KAFKA_PRODUCER_BUFFER_MEMORY:67108864}
+      compression-type: ${KAFKA_PRODUCER_COMPRESSION_TYPE:lz4}
     consumer:
       auto-offset-reset: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:latest}
       enable-auto-commit: ${KAFKA_CONSUMER_ENABLE_AUTO_COMMIT:false}
@@ -131,6 +136,7 @@ dubbo:
       group: ${CONSUL_GROUP:cheeseim}
   protocol:
     name: dubbo
+    threads: ${DUBBO_PROTOCOL_THREADS:500}
     injvm: false
   consumer:
     injvm: false

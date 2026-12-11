@@ -3,14 +3,21 @@ package com.cheeseocean.im.postbox.service.impl;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.connection.RedisClusterConnection;
+import org.springframework.data.redis.connection.RedisClusterNode;
 import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Redis 设备推送 Token 存储与过期清理服务。
@@ -25,7 +32,10 @@ public class DeviceTokenServiceImpl {
     private static final String DEVICE_TOKEN_KEY_PREFIX = "cheese_im:device_token:";
     private static final String USER_DEVICE_TOKEN_KEY_PREFIX = "cheese_im:user_device_token:";
     private static final String TOKEN_ACTIVE_TIME_KEY_PREFIX = "cheese_im:token_active_time:";
+    private static final String CLEANUP_LOCK_KEY = "cheese_im:lock:device_token_cleanup";
+    private static final Duration CLEANUP_LOCK_TTL = Duration.ofMinutes(5);
     private static final int CLEANUP_SCAN_COUNT = 200;
+    private static final int MAX_CLEANUP_KEYS_PER_RUN = 50_000;
 
     private final StringRedisTemplate redisTemplate;
     private final int cacheExpireDays;
@@ -153,18 +163,24 @@ public class DeviceTokenServiceImpl {
     }
 
     /**
-     * 使用游标 SCAN 分批清理过期设备 Token，避免阻塞 Redis 主线程。
+     * 通过分布式锁与 Cluster 兼容的按主节点游标 SCAN 清理过期设备 Token，避免多副本并发扫描或 Cluster 不兼容。
      */
     public int cleanupExpiredTokens() {
+        String lockOwner = UUID.randomUUID().toString();
+        Boolean acquired = redisTemplate.opsForValue().setIfAbsent(CLEANUP_LOCK_KEY, lockOwner, CLEANUP_LOCK_TTL);
+        if (!Boolean.TRUE.equals(acquired)) {
+            logger.debug("跳过过期设备Token清理：其他副本已持有清理租约");
+            return 0;
+        }
         int cleanedCount = 0;
         long expireTime = System.currentTimeMillis() - (cacheExpireDays * 24L * 60L * 60L * 1000L);
         ScanOptions options = ScanOptions.scanOptions()
                 .match(TOKEN_ACTIVE_TIME_KEY_PREFIX + "*")
                 .count(CLEANUP_SCAN_COUNT)
                 .build();
-        try (Cursor<String> cursor = redisTemplate.scan(options)) {
-            while (cursor.hasNext()) {
-                String activeTimeKey = cursor.next();
+        try {
+            List<String> keys = scanActiveTimeKeys(options);
+            for (String activeTimeKey : keys) {
                 try {
                     String activeTimeStr = redisTemplate.opsForValue().get(activeTimeKey);
                     if (activeTimeStr == null) {
@@ -191,8 +207,42 @@ public class DeviceTokenServiceImpl {
             logger.info("过期设备Token清理完成: cleanedCount={}", cleanedCount);
         } catch (Exception e) {
             logger.error("清理过期设备Token失败", e);
+        } finally {
+            String currentOwner = redisTemplate.opsForValue().get(CLEANUP_LOCK_KEY);
+            if (lockOwner.equals(currentOwner)) {
+                redisTemplate.delete(CLEANUP_LOCK_KEY);
+            }
         }
         return cleanedCount;
+    }
+
+    private List<String> scanActiveTimeKeys(ScanOptions options) {
+        List<String> keys = new ArrayList<>();
+        redisTemplate.execute((RedisCallback<Void>) connection -> {
+            if (connection instanceof RedisClusterConnection clusterConnection) {
+                for (RedisClusterNode node : clusterConnection.clusterGetNodes()) {
+                    if (!node.isMaster()) {
+                        continue;
+                    }
+                    try (Cursor<byte[]> cursor = clusterConnection.scan(node, options)) {
+                        while (cursor.hasNext() && keys.size() < MAX_CLEANUP_KEYS_PER_RUN) {
+                            keys.add(new String(cursor.next(), StandardCharsets.UTF_8));
+                        }
+                    }
+                    if (keys.size() >= MAX_CLEANUP_KEYS_PER_RUN) {
+                        break;
+                    }
+                }
+            } else {
+                try (Cursor<byte[]> cursor = connection.keyCommands().scan(options)) {
+                    while (cursor.hasNext() && keys.size() < MAX_CLEANUP_KEYS_PER_RUN) {
+                        keys.add(new String(cursor.next(), StandardCharsets.UTF_8));
+                    }
+                }
+            }
+            return null;
+        });
+        return keys;
     }
 
     private String lookupDeviceToken(String userID, Integer platformID) {

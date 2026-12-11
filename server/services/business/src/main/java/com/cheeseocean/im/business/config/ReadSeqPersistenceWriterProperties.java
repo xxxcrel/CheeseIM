@@ -15,5 +15,5 @@ import org.springframework.stereotype.Component;
 public class ReadSeqPersistenceWriterProperties {
 
     private int workerCount = 4;
-    private int queueCapacityPerWorker = 1000;
+    private int queueCapacityPerWorker = 10_000;
 }

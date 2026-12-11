@@ -22,6 +22,8 @@ import java.io.File;
 import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * 基于 Apple Push Notification service 的 iOS 离线推送通道实现。
@@ -81,7 +83,8 @@ public class APNsPushProvider implements PushProvider {
                     .setApnsServer(production ?
                             ApnsClientBuilder.PRODUCTION_APNS_HOST :
                             ApnsClientBuilder.DEVELOPMENT_APNS_HOST)
-                    .setSigningKey(signingKey);
+                    .setSigningKey(signingKey)
+                    .setConcurrentConnections(4);
 
             apnsClient = clientBuilder.build();
 
@@ -120,7 +123,7 @@ public class APNsPushProvider implements PushProvider {
 
             long startTime = System.currentTimeMillis();
             PushNotificationResponse<SimpleApnsPushNotification> response =
-                    apnsClient.sendNotification(pushNotification).get();
+                    apnsClient.sendNotification(pushNotification).get(5, TimeUnit.SECONDS);
             long responseTime = System.currentTimeMillis() - startTime;
 
             if (response.isAccepted()) {
@@ -153,6 +156,10 @@ public class APNsPushProvider implements PushProvider {
 
                 return result;
             }
+
+        } catch (TimeoutException e) {
+            logger.warn("APNs推送超时: userID={}", pushMessage.getUserID());
+            return PushResult.ambiguousFailure("APNs推送超时", getProviderName());
 
         } catch (ExecutionException e) {
             logger.error("APNs推送执行异常: userID={}", pushMessage.getUserID(), e);

@@ -149,6 +149,49 @@ class ConversationControlEventRepositoryImplTest {
     }
 
     @Test
+    void nextCursorShouldCacheInitializedShardAndSkipRepeatedGlobalCursorLookups() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        Map<String, ConversationControlEventDoc> stored = new java.util.concurrent.ConcurrentHashMap<>();
+        AtomicLong cursor = new AtomicLong(0L);
+        when(mongo.findById(anyString(), eq(ConversationControlEventCursorDoc.class))).thenReturn(null);
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(),
+                eq(ConversationControlEventCursorDoc.class))).thenAnswer(invocation -> {
+            ConversationControlEventCursorDoc doc = new ConversationControlEventCursorDoc();
+            doc.setCursor(cursor.incrementAndGet());
+            return doc;
+        });
+        when(mongo.findById(anyString(), eq(ConversationControlEventDoc.class)))
+                .thenAnswer(invocation -> stored.get(invocation.getArgument(0)));
+        when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventCursorDoc.class)))
+                .thenReturn(mock(UpdateResult.class));
+        when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventDoc.class)))
+                .thenAnswer(invocation -> {
+                    Query query = invocation.getArgument(0);
+                    Update update = invocation.getArgument(1);
+                    String id = query.getQueryObject().getString("_id");
+                    stored.computeIfAbsent(id, ignored -> eventDoc(update.getUpdateObject()));
+                    return mock(UpdateResult.class);
+                });
+
+        ConversationControlEventRepositoryImpl repository = new ConversationControlEventRepositoryImpl(mongo);
+        List<String> sameShardUsers = usersInSameShard(1);
+        for (int i = 0; i < 5; i++) {
+            ConversationControlEvent evt = event(sameShardUsers);
+            evt.setEventId("evt-cursor-cache-" + i);
+            repository.append(evt);
+        }
+
+        org.mockito.Mockito.verify(mongo, org.mockito.Mockito.times(1))
+                .findById(eq(ConversationControlEventCursorDoc.GLOBAL_CURSOR_ID),
+                        eq(ConversationControlEventCursorDoc.class));
+        org.mockito.Mockito.verify(mongo, org.mockito.Mockito.times(1))
+                .upsert(any(Query.class), any(Update.class), eq(ConversationControlEventCursorDoc.class));
+        org.mockito.Mockito.verify(mongo, org.mockito.Mockito.times(5))
+                .findAndModify(any(Query.class), any(Update.class), any(),
+                        eq(ConversationControlEventCursorDoc.class));
+    }
+
+    @Test
     void claimableIndexesShouldStartWithShardAndDeliveryState() {
         CompoundIndexes indexes = ConversationControlEventDoc.class.getAnnotation(CompoundIndexes.class);
         List<String> definitions = java.util.Arrays.stream(indexes.value())

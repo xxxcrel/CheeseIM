@@ -119,7 +119,8 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                 if (taskPhase.get() == PHASE_ABORTED) {
                                     return;
                                 }
-                                if (!isOfflinePushEnabled(userID)) {
+                                OfflinePushConfig config = getUserOfflinePushConfig(userID);
+                                if (!config.isEnabled()) {
                                     ImMetrics.offlinePushOutcome("none", "suppressed");
                                     recordOutcome(outcomes, userID,
                                             UserPushOutcome.of(PushOutcomeType.SUPPRESSED, "用户已禁用离线推送", userProviderResults),
@@ -127,7 +128,6 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                     return;
                                 }
 
-                                OfflinePushConfig config = getUserOfflinePushConfig(userID);
                                 if (config.isInQuietTime() && !config.isAllowDuringQuietTime()) {
                                     ImMetrics.offlinePushOutcome("none", "suppressed");
                                     recordOutcome(outcomes, userID,

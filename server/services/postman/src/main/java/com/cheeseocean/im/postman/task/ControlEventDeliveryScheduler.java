@@ -10,15 +10,20 @@ import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * 控制事件 outbox 的可靠在线投递补偿器。
@@ -37,29 +42,48 @@ public class ControlEventDeliveryScheduler {
     private static final Logger log = CommonLoggers.POSTMAN;
 
     private static final int MAX_IDLE_SKIP_TICKS = 7;
+    private static final String POLL_LOCK_KEY = "cheese_im:lock:control_event_delivery_poll";
 
     private final ConversationControlEventRepository controlEventRepository;
     private final ControlNotificationDispatcher controlNotificationDispatcher;
     private final ObjectMapper objectMapper;
+    private final StringRedisTemplate redisTemplate;
     private final int batchSize;
     private final long claimLeaseMillis;
     private final int maxAttempts;
+    private final long pollLockMillis;
     private int consecutiveEmptyPolls;
     private int idleSkipsRemaining;
+
+    @Autowired
+    public ControlEventDeliveryScheduler(
+            ConversationControlEventRepository controlEventRepository,
+            ControlNotificationDispatcher controlNotificationDispatcher,
+            ObjectMapper objectMapper,
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            @Value("${cheeseim.control-event.delivery.batch-size:100}") int batchSize,
+            @Value("${cheeseim.control-event.delivery.claim-lease-ms:30000}") long claimLeaseMillis,
+            @Value("${cheeseim.control-event.delivery.max-attempts:3}") int maxAttempts,
+            @Value("${cheeseim.control-event.delivery.poll-lock-ms:5000}") long pollLockMillis) {
+        this.controlEventRepository = controlEventRepository;
+        this.controlNotificationDispatcher = controlNotificationDispatcher;
+        this.objectMapper = objectMapper;
+        this.redisTemplate = redisTemplateProvider == null ? null : redisTemplateProvider.getIfAvailable();
+        this.batchSize = Math.max(1, batchSize);
+        this.claimLeaseMillis = Math.max(1_000L, claimLeaseMillis);
+        this.maxAttempts = Math.max(1, maxAttempts);
+        this.pollLockMillis = Math.max(1_000L, pollLockMillis);
+    }
 
     public ControlEventDeliveryScheduler(
             ConversationControlEventRepository controlEventRepository,
             ControlNotificationDispatcher controlNotificationDispatcher,
             ObjectMapper objectMapper,
-            @Value("${cheeseim.control-event.delivery.batch-size:100}") int batchSize,
-            @Value("${cheeseim.control-event.delivery.claim-lease-ms:30000}") long claimLeaseMillis,
-            @Value("${cheeseim.control-event.delivery.max-attempts:3}") int maxAttempts) {
-        this.controlEventRepository = controlEventRepository;
-        this.controlNotificationDispatcher = controlNotificationDispatcher;
-        this.objectMapper = objectMapper;
-        this.batchSize = Math.max(1, batchSize);
-        this.claimLeaseMillis = Math.max(1_000L, claimLeaseMillis);
-        this.maxAttempts = Math.max(1, maxAttempts);
+            int batchSize,
+            long claimLeaseMillis,
+            int maxAttempts) {
+        this(controlEventRepository, controlNotificationDispatcher, objectMapper, null,
+                batchSize, claimLeaseMillis, maxAttempts, 5_000L);
     }
 
     @Scheduled(fixedDelayString = "${cheeseim.control-event.delivery.poll-interval-ms:1000}")
@@ -70,24 +94,61 @@ public class ControlEventDeliveryScheduler {
             idleSkipsRemaining--;
             return;
         }
-        List<ConversationControlEvent> candidates = controlEventRepository.findClaimable(
-                batchSize);
-        if (candidates == null || candidates.isEmpty()) {
-            int skip = Math.min(MAX_IDLE_SKIP_TICKS, 1 << Math.min(consecutiveEmptyPolls, 3));
-            consecutiveEmptyPolls = Math.min(consecutiveEmptyPolls + 1, 4);
-            idleSkipsRemaining = skip;
+        String lockOwner = tryAcquirePollLock();
+        if (redisTemplate != null && lockOwner == null) {
             return;
         }
-        consecutiveEmptyPolls = 0;
-        idleSkipsRemaining = 0;
-        Set<String> claimedEventIds = new HashSet<>();
-        for (ConversationControlEvent candidate : candidates) {
-            if (candidate == null || candidate.getEventId() == null
-                    || !claimedEventIds.add(candidate.getEventId())) {
-                continue;
+        try {
+            List<ConversationControlEvent> candidates = controlEventRepository.findClaimable(
+                    batchSize);
+            if (candidates == null || candidates.isEmpty()) {
+                int skip = Math.min(MAX_IDLE_SKIP_TICKS, 1 << Math.min(consecutiveEmptyPolls, 3));
+                consecutiveEmptyPolls = Math.min(consecutiveEmptyPolls + 1, 4);
+                idleSkipsRemaining = skip;
+                return;
             }
-            controlEventRepository.claim(candidate.getEventId(), claimLeaseMillis)
-                    .ifPresent(this::deliverClaimedEvent);
+            consecutiveEmptyPolls = 0;
+            idleSkipsRemaining = 0;
+            Set<String> claimedEventIds = new HashSet<>();
+            for (ConversationControlEvent candidate : candidates) {
+                if (candidate == null || candidate.getEventId() == null
+                        || !claimedEventIds.add(candidate.getEventId())) {
+                    continue;
+                }
+                controlEventRepository.claim(candidate.getEventId(), claimLeaseMillis)
+                        .ifPresent(this::deliverClaimedEvent);
+            }
+        } finally {
+            releasePollLock(lockOwner);
+        }
+    }
+
+    private String tryAcquirePollLock() {
+        if (redisTemplate == null) {
+            return null;
+        }
+        String owner = UUID.randomUUID().toString();
+        try {
+            Boolean acquired = redisTemplate.opsForValue()
+                    .setIfAbsent(POLL_LOCK_KEY, owner, Duration.ofMillis(pollLockMillis));
+            return Boolean.TRUE.equals(acquired) ? owner : null;
+        } catch (RuntimeException exception) {
+            log.debug("获取控制事件轮询租约失败，本轮跳过扫描", exception);
+            return null;
+        }
+    }
+
+    private void releasePollLock(String owner) {
+        if (redisTemplate == null || owner == null) {
+            return;
+        }
+        try {
+            String current = redisTemplate.opsForValue().get(POLL_LOCK_KEY);
+            if (owner.equals(current)) {
+                redisTemplate.delete(POLL_LOCK_KEY);
+            }
+        } catch (RuntimeException exception) {
+            log.debug("释放控制事件轮询租约失败，将随 TTL 自动过期", exception);
         }
     }
 

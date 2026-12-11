@@ -14,6 +14,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -187,10 +189,15 @@ public class XiaomiPushProvider implements PushProvider {
     private String sendPushRequest(Map<String, Object> message) throws Exception {
         StringBuilder formData = new StringBuilder();
         for (Map.Entry<String, Object> entry : message.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) {
+                continue;
+            }
             if (formData.length() > 0) {
                 formData.append("&");
             }
-            formData.append(entry.getKey()).append("=").append(entry.getValue());
+            formData.append(URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8))
+                    .append("=")
+                    .append(URLEncoder.encode(String.valueOf(entry.getValue()), StandardCharsets.UTF_8));
         }
 
         ResponseEntity<String> response = restClient.post()

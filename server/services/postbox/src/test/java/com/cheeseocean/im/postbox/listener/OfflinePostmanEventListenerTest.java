@@ -5,16 +5,23 @@ import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postbox.service.impl.MessagePushServiceImpl;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -73,6 +80,51 @@ class OfflinePostmanEventListenerTest {
         listener.onMessage(ProtoOfflinePushEventMapper.toProto(event()).toByteArray());
 
         verify(messagePushService).pushOffline(any(OfflinePushEvent.class));
+    }
+
+    @Test
+    void onBatchShouldBatchLookupRoutesAndDispatchOfflineUsersConcurrently() throws Exception {
+        OnlineRouteService onlineRouteService = mock(OnlineRouteService.class);
+        when(onlineRouteService.findByUsers(anyCollection())).thenReturn(Map.of(
+                "u-online", List.of(new RouteSnapshot()),
+                "u-off-1", List.of(),
+                "u-off-2", List.of()));
+        MessagePushServiceImpl messagePushService = mock(MessagePushServiceImpl.class);
+        when(messagePushService.pushOffline(any(OfflinePushEvent.class)))
+                .thenAnswer(inv -> PushResult.success(inv.<OfflinePushEvent>getArgument(0).getUserId(), "ok"));
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            @SuppressWarnings("unchecked")
+            ObjectProvider<OnlineRouteService> routeProvider = mock(ObjectProvider.class);
+            when(routeProvider.getIfAvailable()).thenReturn(onlineRouteService);
+            @SuppressWarnings("unchecked")
+            ObjectProvider<java.util.concurrent.Executor> executorProvider = mock(ObjectProvider.class);
+            when(executorProvider.getIfAvailable()).thenReturn(pool);
+
+            OfflinePushEventListener listener = new OfflinePushEventListener(
+                    messagePushService, routeProvider, executorProvider);
+
+            OfflinePushEvent e1 = event();
+            e1.setUserId("u-online");
+            e1.setServerMsgId("m1");
+            OfflinePushEvent e2 = event();
+            e2.setUserId("u-off-1");
+            e2.setServerMsgId("m2");
+            OfflinePushEvent e3 = event();
+            e3.setUserId("u-off-2");
+            e3.setServerMsgId("m3");
+
+            listener.onBatch(List.of(
+                    ProtoOfflinePushEventMapper.toProto(e1).toByteArray(),
+                    ProtoOfflinePushEventMapper.toProto(e2).toByteArray(),
+                    ProtoOfflinePushEventMapper.toProto(e3).toByteArray()));
+
+            verify(onlineRouteService, times(1)).findByUsers(anyCollection());
+            verify(messagePushService, times(2)).pushOffline(any(OfflinePushEvent.class));
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     private static OfflinePushEvent event() {

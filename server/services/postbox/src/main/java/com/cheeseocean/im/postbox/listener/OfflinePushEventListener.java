@@ -13,15 +13,23 @@ import com.cheeseocean.im.postbox.service.impl.MessagePushServiceImpl;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
 
 /**
  * {@code OFFLINE_PUSH} 队列消费者，归属独立离线信箱服务 {@code postbox}。
  *
- * <p>执行在线复检与厂商离线推送；仅对成功或业务抑制结果正常返回，
+ * <p>支持批量消费、批量在线路由复检与有界并发厂商派发；仅对成功或业务抑制结果正常返回，
  * 可重试失败、模糊结果与最终失败均显式抛出交由队列重试或转入 DLT。</p>
  *
  * @author xxxcrel
@@ -31,6 +39,7 @@ public class OfflinePushEventListener {
 
     private final MessagePushServiceImpl messagePushService;
     private final OnlineRouteService onlineRouteService;
+    private final Executor offlinePushExecutor;
 
     @DubboReference(check = false)
     private OnlineRouteQueryService onlineRouteQueryService;
@@ -38,23 +47,132 @@ public class OfflinePushEventListener {
     @Autowired
     public OfflinePushEventListener(
             MessagePushServiceImpl messagePushService,
+            ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
+            @Qualifier("offlinePushExecutor") ObjectProvider<Executor> offlinePushExecutorProvider) {
+        this.messagePushService = messagePushService;
+        this.onlineRouteService = onlineRouteServiceProvider.getIfAvailable();
+        this.offlinePushExecutor = offlinePushExecutorProvider.getIfAvailable();
+    }
+
+    public OfflinePushEventListener(
+            MessagePushServiceImpl messagePushService,
             ObjectProvider<OnlineRouteService> onlineRouteServiceProvider) {
         this.messagePushService = messagePushService;
         this.onlineRouteService = onlineRouteServiceProvider.getIfAvailable();
+        this.offlinePushExecutor = null;
     }
 
     public OfflinePushEventListener(MessagePushServiceImpl messagePushService) {
         this.messagePushService = messagePushService;
         this.onlineRouteService = null;
+        this.offlinePushExecutor = null;
     }
 
-    @QueueListener(topic = TopicNames.OFFLINE_PUSH, group = "push-offline")
+    @QueueListener(
+            topic = TopicNames.OFFLINE_PUSH,
+            group = "push-offline",
+            batch = true,
+            batchSize = 100,
+            batchIntervalMs = 5,
+            groupByKey = false)
+    public void onBatch(List<byte[]> payloads) {
+        if (payloads == null || payloads.isEmpty()) {
+            return;
+        }
+        if (payloads.size() == 1) {
+            onMessage(payloads.get(0));
+            return;
+        }
+        List<OfflinePushEvent> events = new ArrayList<>(payloads.size());
+        for (byte[] payload : payloads) {
+            try {
+                events.add(ProtoOfflinePushEventMapper.parse(payload));
+            } catch (IOException exception) {
+                throw new IllegalArgumentException("Malformed offline push protobuf payload", exception);
+            }
+        }
+        handleBatch(events);
+    }
+
     public void onMessage(byte[] payload) {
         try {
             handle(ProtoOfflinePushEventMapper.parse(payload));
         } catch (IOException exception) {
             // 交给 QueueAdapter 的有限重试 + DLT，避免毒消息被日志吞掉后直接提交 offset。
             throw new IllegalArgumentException("Malformed offline push protobuf payload", exception);
+        }
+    }
+
+    void handleBatch(List<OfflinePushEvent> events) {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
+        Set<String> recheckUserIds = new LinkedHashSet<>();
+        for (OfflinePushEvent event : events) {
+            if (event != null
+                    && event.getTriggerReason() != OfflinePushTriggerReason.NODE_DELIVERY_FAILED
+                    && event.getUserId() != null && !event.getUserId().isBlank()) {
+                recheckUserIds.add(event.getUserId());
+            }
+        }
+        Map<String, List<RouteSnapshot>> batchRoutes = findUsersRoutes(recheckUserIds);
+
+        List<OfflinePushEvent> toPush = new ArrayList<>(events.size());
+        for (OfflinePushEvent event : events) {
+            if (event == null) {
+                continue;
+            }
+            boolean nodeFailureCompensation = event.getTriggerReason() == OfflinePushTriggerReason.NODE_DELIVERY_FAILED;
+            if (!nodeFailureCompensation) {
+                List<RouteSnapshot> routes = batchRoutes != null
+                        ? batchRoutes.getOrDefault(event.getUserId(), List.of())
+                        : findUserRoutes(event.getUserId());
+                if (!routes.isEmpty()) {
+                    continue;
+                }
+            }
+            // 触发原因只服务于内部消费决策，不下发给厂商或客户端。
+            event.setTriggerReason(null);
+            toPush.add(event);
+        }
+        if (toPush.isEmpty()) {
+            return;
+        }
+        if (offlinePushExecutor == null || toPush.size() == 1) {
+            for (OfflinePushEvent event : toPush) {
+                dispatchPush(event);
+            }
+            return;
+        }
+        List<CompletableFuture<RuntimeException>> futures = new ArrayList<>(toPush.size());
+        for (OfflinePushEvent event : toPush) {
+            futures.add(CompletableFuture.supplyAsync(() -> {
+                try {
+                    dispatchPush(event);
+                    return null;
+                } catch (RuntimeException exception) {
+                    return exception;
+                }
+            }, offlinePushExecutor));
+        }
+        RuntimeException firstFailure = null;
+        for (CompletableFuture<RuntimeException> future : futures) {
+            try {
+                RuntimeException failure = future.join();
+                if (failure != null && firstFailure == null) {
+                    firstFailure = failure;
+                }
+            } catch (CompletionException exception) {
+                RuntimeException unwrapped = exception.getCause() instanceof RuntimeException runtime
+                        ? runtime
+                        : new IllegalStateException("Offline push batch task failed", exception.getCause());
+                if (firstFailure == null) {
+                    firstFailure = unwrapped;
+                }
+            }
+        }
+        if (firstFailure != null) {
+            throw firstFailure;
         }
     }
 
@@ -65,6 +183,10 @@ public class OfflinePushEventListener {
         }
         // 触发原因只服务于内部消费决策，不下发给厂商或客户端。
         event.setTriggerReason(null);
+        dispatchPush(event);
+    }
+
+    private void dispatchPush(OfflinePushEvent event) {
         PushResult result = messagePushService.pushOffline(event);
         if (result == null || result.isSuccess() || result.isSuppressed()) {
             return;
@@ -75,6 +197,16 @@ public class OfflinePushEventListener {
                         + ", userId=" + event.getUserId()
                         + ", serverMsgId=" + event.getServerMsgId()
                         + ", reason=" + result.getTraceId());
+    }
+
+    private Map<String, List<RouteSnapshot>> findUsersRoutes(Set<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        if (onlineRouteService != null) {
+            return onlineRouteService.findByUsers(userIds);
+        }
+        return null;
     }
 
     private List<RouteSnapshot> findUserRoutes(String userId) {

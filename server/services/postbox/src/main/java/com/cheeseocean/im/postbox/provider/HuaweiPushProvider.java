@@ -50,8 +50,9 @@ public class HuaweiPushProvider implements PushProvider {
 
     private final ObjectMapper objectMapper;
 
-    private String accessToken;
-    private long tokenExpireTime;
+    private final Object tokenRefreshLock = new Object();
+    private volatile String accessToken;
+    private volatile long tokenExpireTime;
 
     public HuaweiPushProvider(RestClient restClient, ObjectMapper objectMapper) {
         this.restClient = restClient;
@@ -222,28 +223,33 @@ public class HuaweiPushProvider implements PushProvider {
     }
 
     private void refreshAccessToken() throws Exception {
-        String body = "grant_type=client_credentials" +
-                "&client_id=" + appId +
-                "&client_secret=" + appSecret;
+        synchronized (tokenRefreshLock) {
+            if (!needRefreshToken()) {
+                return;
+            }
+            String body = "grant_type=client_credentials" +
+                    "&client_id=" + appId +
+                    "&client_secret=" + appSecret;
 
-        ResponseEntity<String> response = restClient.post()
-                .uri(authUrl)
-                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
-                .body(body)
-                .retrieve()
-                .toEntity(String.class);
+            ResponseEntity<String> response = restClient.post()
+                    .uri(authUrl)
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                    .body(body)
+                    .retrieve()
+                    .toEntity(String.class);
 
-        if (response.getStatusCode() == HttpStatus.OK) {
-            Map<String, Object> responseMap = objectMapper.readValue(response.getBody(), MAP_TYPE);
+            if (response.getStatusCode() == HttpStatus.OK) {
+                Map<String, Object> responseMap = objectMapper.readValue(response.getBody(), MAP_TYPE);
 
-            this.accessToken = responseMap.get("access_token").toString();
-            Integer expiresIn = Integer.parseInt(responseMap.get("expires_in").toString());
-            // 提前 5 分钟触发令牌刷新。
-            this.tokenExpireTime = System.currentTimeMillis() + (expiresIn - 300) * 1000L;
+                this.accessToken = responseMap.get("access_token").toString();
+                Integer expiresIn = Integer.parseInt(responseMap.get("expires_in").toString());
+                // 提前 5 分钟触发令牌刷新。
+                this.tokenExpireTime = System.currentTimeMillis() + (expiresIn - 300) * 1000L;
 
-            logger.info("华为推送访问令牌已刷新: expiresIn={}", expiresIn);
-        } else {
-            throw new RuntimeException("获取华为推送访问令牌失败: " + response.getStatusCode());
+                logger.info("华为推送访问令牌已刷新: expiresIn={}", expiresIn);
+            } else {
+                throw new RuntimeException("获取华为推送访问令牌失败: " + response.getStatusCode());
+            }
         }
     }
 

@@ -25,7 +25,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -44,6 +46,8 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
 
     private final MongoTemplate mongoTemplate;
     private final AtomicInteger claimScanStart = new AtomicInteger();
+    /** 已完成旧全局游标迁移引导的分片集合，热路径免重复读 GLOBAL_CURSOR_ID 与 setOnInsert upsert。 */
+    private final Set<Integer> initializedCursorShards = ConcurrentHashMap.newKeySet();
 
     public ConversationControlEventRepositoryImpl(MongoTemplate mongoTemplate) {
         this.mongoTemplate = mongoTemplate;
@@ -231,13 +235,17 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
 
     private long nextCursor(int shardId) {
         String cursorId = ConversationControlEventCursorDoc.shardCursorId(shardId);
-        ConversationControlEventCursorDoc legacy = mongoTemplate.findById(
-                ConversationControlEventCursorDoc.GLOBAL_CURSOR_ID, ConversationControlEventCursorDoc.class);
-        long legacyCursor = legacy == null ? 0L : Math.max(legacy.getCursor(), 0L);
         Query query = Query.query(Criteria.where("_id").is(cursorId));
-        mongoTemplate.upsert(query, new Update()
-                .setOnInsert("_id", cursorId)
-                .setOnInsert("cursor", legacyCursor), ConversationControlEventCursorDoc.class);
+        long legacyCursor = 0L;
+        if (!initializedCursorShards.contains(shardId)) {
+            ConversationControlEventCursorDoc legacy = mongoTemplate.findById(
+                    ConversationControlEventCursorDoc.GLOBAL_CURSOR_ID, ConversationControlEventCursorDoc.class);
+            legacyCursor = legacy == null ? 0L : Math.max(legacy.getCursor(), 0L);
+            mongoTemplate.upsert(query, new Update()
+                    .setOnInsert("_id", cursorId)
+                    .setOnInsert("cursor", legacyCursor), ConversationControlEventCursorDoc.class);
+            initializedCursorShards.add(shardId);
+        }
         Update update = new Update().inc("cursor", 1L);
         ConversationControlEventCursorDoc cursorDoc = mongoTemplate.findAndModify(
                 query,
