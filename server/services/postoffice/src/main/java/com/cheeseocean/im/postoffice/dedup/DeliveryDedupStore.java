@@ -1,5 +1,7 @@
 package com.cheeseocean.im.postoffice.dedup;
 
+import java.util.concurrent.CompletableFuture;
+
 /**
  * 在线投递去重状态机。
  *
@@ -15,6 +17,18 @@ public interface DeliveryDedupStore {
     boolean commit(Claim claim);
 
     boolean abort(Claim claim);
+
+    default CompletableFuture<Claim> claimAsync(String deliveryId, String userId, String deviceId) {
+        return CompletableFuture.completedFuture(claim(deliveryId, userId, deviceId));
+    }
+
+    default CompletableFuture<Boolean> commitAsync(Claim claim) {
+        return CompletableFuture.completedFuture(commit(claim));
+    }
+
+    default CompletableFuture<Boolean> abortAsync(Claim claim) {
+        return CompletableFuture.completedFuture(abort(claim));
+    }
 
     enum ClaimStatus {
         ACQUIRED,

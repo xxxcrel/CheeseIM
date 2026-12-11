@@ -41,7 +41,7 @@ public class ServerProperties {
     @Data
     public static class BusinessConfig {
         private int threads = 0;
-        private int queueCapacity = 20000;
+        private int queueCapacity = 40000;
         /** 送达/已读/输入态等非强序控制命令独立并发池线程数，避免阻塞同分片 CHAT_SEND。 */
         private int statusThreads = 0;
         /** 非强序控制命令独立并发池队列容量。 */

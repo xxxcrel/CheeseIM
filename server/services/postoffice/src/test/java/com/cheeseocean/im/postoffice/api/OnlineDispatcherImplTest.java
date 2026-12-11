@@ -207,10 +207,12 @@ class OnlineDispatcherImplTest {
         UserConnection connection = new UserConnection("conn-async-1", "userB", 1, channel);
         when(manager.getConnection("conn-async-1")).thenReturn(connection);
         DeliveryDedupStore.Claim claim = DeliveryDedupStore.Claim.acquired("key-async", "token-async");
-        when(manager.claimDelivery("srv-async", "userB", "conn-async-1")).thenReturn(claim);
+        java.util.concurrent.CompletableFuture<DeliveryDedupStore.Claim> claimFuture = new java.util.concurrent.CompletableFuture<>();
+        when(manager.claimDeliveryAsync("srv-async", "userB", "conn-async-1")).thenReturn(claimFuture);
         io.netty.channel.ChannelPromise promise = channel.newPromise();
         when(manager.writeMessageToConnection(eq(connection), any(ServerEnvelope.class))).thenReturn(promise);
-        when(manager.commitDelivery(claim)).thenReturn(true);
+        java.util.concurrent.CompletableFuture<Boolean> commitFuture = new java.util.concurrent.CompletableFuture<>();
+        when(manager.commitDeliveryAsync(claim)).thenReturn(commitFuture);
 
         OnlineDispatcherImpl dispatcher = dispatcher(manager);
         DispatchMessageReq request = new DispatchMessageReq();
@@ -221,13 +223,19 @@ class OnlineDispatcherImplTest {
         var future = dispatcher.dispatchMessageAsync(request);
         assertFalse(future.isDone());
 
+        claimFuture.complete(claim);
+        assertFalse(future.isDone());
+
         promise.setSuccess();
+        assertFalse(future.isDone());
+
+        commitFuture.complete(true);
         var resp = future.get(2, java.util.concurrent.TimeUnit.SECONDS);
 
         assertEquals(1, resp.getResults().size());
         assertEquals(true, resp.getResults().get(0).isSuccess());
         assertEquals("OK", resp.getResults().get(0).getCode());
-        verify(manager).commitDelivery(claim);
+        verify(manager).commitDeliveryAsync(claim);
     }
 
     private static ConnectionManager connectionManager() {

@@ -21,7 +21,7 @@ public class GatewayPushServerProperties {
     private String authToken = "";
     private int maxFrameBytes = 4 * 1024 * 1024;
     private int workerThreads = Math.max(4, Runtime.getRuntime().availableProcessors());
-    private int workerQueueCapacity = 8192;
+    private int workerQueueCapacity = 65536;
     private long endpointTtlSeconds = 60L;
     private long heartbeatIntervalMs = 20_000L;
 

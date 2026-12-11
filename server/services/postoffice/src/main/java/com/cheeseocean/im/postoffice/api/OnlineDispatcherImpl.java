@@ -124,35 +124,60 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
         if (deliveryId == null && payload.getMsg() != null) {
             deliveryId = payload.getMsg().getServerMsgId();
         }
-        DeliveryDedupStore.Claim claim = connectionManager.claimDelivery(deliveryId, userId, connectionId);
-        if (claim.status() == DeliveryDedupStore.ClaimStatus.DELIVERED) {
-            return CompletableFuture.completedFuture(result(connectionId, true, DispatchResultCode.DUPLICATE));
+        CompletableFuture<DeliveryDedupStore.Claim> claimFuture =
+                connectionManager.claimDeliveryAsync(deliveryId, userId, connectionId);
+        if (claimFuture == null) {
+            claimFuture = CompletableFuture.completedFuture(
+                    connectionManager.claimDelivery(deliveryId, userId, connectionId));
         }
-        if (claim.status() == DeliveryDedupStore.ClaimStatus.IN_PROGRESS) {
-            return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.DELIVERY_IN_PROGRESS));
-        }
-        if (claim.status() != DeliveryDedupStore.ClaimStatus.ACQUIRED) {
-            return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.DEDUP_UNAVAILABLE));
-        }
-        ServerEnvelope envelope = payload.getEnvelope() != null
-                ? payload.getEnvelope()
-                : ServerEnvelope.chatRecv(deliveryId, payload);
-        ChannelFuture writeFuture = connectionManager.writeMessageToConnection(connection, envelope);
-        if (writeFuture == null) {
-            connectionManager.abortDelivery(claim);
-            return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
-        }
-        if (writeFuture.isDone()) {
-            if (writeFuture.isSuccess()) {
-                if (connectionManager.commitDelivery(claim)) {
-                    return CompletableFuture.completedFuture(result(connectionId, true, DispatchResultCode.OK));
-                }
-                return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.DEDUP_COMMIT_FAILED));
+        final String resolvedDeliveryId = deliveryId;
+        return claimFuture.thenCompose(claim -> {
+            if (claim == null || claim.status() == DeliveryDedupStore.ClaimStatus.UNAVAILABLE) {
+                return CompletableFuture.completedFuture(
+                        result(connectionId, false, DispatchResultCode.DEDUP_UNAVAILABLE));
             }
+            if (claim.status() == DeliveryDedupStore.ClaimStatus.DELIVERED) {
+                return CompletableFuture.completedFuture(result(connectionId, true, DispatchResultCode.DUPLICATE));
+            }
+            if (claim.status() == DeliveryDedupStore.ClaimStatus.IN_PROGRESS) {
+                return CompletableFuture.completedFuture(
+                        result(connectionId, false, DispatchResultCode.DELIVERY_IN_PROGRESS));
+            }
+            if (claim.status() != DeliveryDedupStore.ClaimStatus.ACQUIRED) {
+                return CompletableFuture.completedFuture(
+                        result(connectionId, false, DispatchResultCode.DEDUP_UNAVAILABLE));
+            }
+            ServerEnvelope envelope = payload.getEnvelope() != null
+                    ? payload.getEnvelope()
+                    : ServerEnvelope.chatRecv(resolvedDeliveryId, payload);
+            ChannelFuture writeFuture = connectionManager.writeMessageToConnection(connection, envelope);
+            if (writeFuture == null) {
+                abortAsyncSafe(claim);
+                return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
+            }
+            if (writeFuture.isDone()) {
+                if (writeFuture.isSuccess()) {
+                    return commitAsyncSafe(claim).thenApply(committed -> Boolean.TRUE.equals(committed)
+                            ? result(connectionId, true, DispatchResultCode.OK)
+                            : result(connectionId, false, DispatchResultCode.DEDUP_COMMIT_FAILED));
+                }
+                abortAsyncSafe(claim);
+                return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
+            }
+            return deliveryWriteFinalizer.awaitAndFinalizeAsync(writeFuture, claim, connectionId, writeTimeoutMs);
+        });
+    }
+
+    private CompletableFuture<Boolean> commitAsyncSafe(DeliveryDedupStore.Claim claim) {
+        CompletableFuture<Boolean> future = connectionManager.commitDeliveryAsync(claim);
+        return future != null ? future : CompletableFuture.completedFuture(connectionManager.commitDelivery(claim));
+    }
+
+    private void abortAsyncSafe(DeliveryDedupStore.Claim claim) {
+        CompletableFuture<Boolean> future = connectionManager.abortDeliveryAsync(claim);
+        if (future == null) {
             connectionManager.abortDelivery(claim);
-            return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
         }
-        return deliveryWriteFinalizer.awaitAndFinalizeAsync(writeFuture, claim, connectionId, writeTimeoutMs);
     }
 
     private DispatchResult dispatch(

@@ -638,6 +638,29 @@ public class ConnectionManager {
         return deliveryDedupStore == null || deliveryDedupStore.abort(claim);
     }
 
+    public java.util.concurrent.CompletableFuture<DeliveryDedupStore.Claim> claimDeliveryAsync(
+            String deliveryId, String userId, String deviceId) {
+        if (deliveryDedupStore == null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(
+                    DeliveryDedupStore.Claim.acquired("noop", UUID.randomUUID().toString()));
+        }
+        return deliveryDedupStore.claimAsync(deliveryId, userId, deviceId);
+    }
+
+    public java.util.concurrent.CompletableFuture<Boolean> commitDeliveryAsync(DeliveryDedupStore.Claim claim) {
+        if (deliveryDedupStore == null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(true);
+        }
+        return deliveryDedupStore.commitAsync(claim);
+    }
+
+    public java.util.concurrent.CompletableFuture<Boolean> abortDeliveryAsync(DeliveryDedupStore.Claim claim) {
+        if (deliveryDedupStore == null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(true);
+        }
+        return deliveryDedupStore.abortAsync(claim);
+    }
+
     /**
      * 返回当前连接快照，供节点级 lease 续租等批处理使用；调用方不得修改内部索引。
      */

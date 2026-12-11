@@ -3,15 +3,23 @@ package com.cheeseocean.im.postoffice.dedup;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import io.lettuce.core.RedisFuture;
+import io.lettuce.core.RedisNoScriptException;
+import io.lettuce.core.ScriptOutputType;
+import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 /**
  * Redis 原子 claim/commit/abort 投递去重状态机。
@@ -98,6 +106,146 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
     @Override
     public boolean abort(Claim claim) {
         return transition(ABORT_SCRIPT, claim, null, "abort");
+    }
+
+    @Override
+    public CompletableFuture<Claim> claimAsync(String deliveryId, String userId, String deviceId) {
+        if (deliveryId == null || userId == null) {
+            ImMetrics.dedup("unavailable");
+            return CompletableFuture.completedFuture(Claim.status(ClaimStatus.UNAVAILABLE));
+        }
+        String key = RedisKeys.deliveryIdem(deliveryId, userId, deviceId == null ? "*" : deviceId);
+        String token = UUID.randomUUID().toString();
+        CompletableFuture<Object> evalFuture = tryAsyncEvalLong(
+                CLAIM_SCRIPT, key, CLAIM_PREFIX + token, Long.toString(claimTtlSeconds));
+        if (evalFuture == null) {
+            return CompletableFuture.completedFuture(claim(deliveryId, userId, deviceId));
+        }
+        return evalFuture.handle((raw, throwable) -> {
+            if (throwable != null) {
+                logger.error("Redis async delivery claim failed for key={}", key, unwrap(throwable));
+                ImMetrics.dedup("unavailable");
+                return Claim.status(ClaimStatus.UNAVAILABLE);
+            }
+            Long result = toLong(raw);
+            if (result == null) {
+                logger.warn("Redis async delivery claim returned null for key={}", key);
+                return Claim.status(ClaimStatus.UNAVAILABLE);
+            }
+            Claim claim = switch (result.intValue()) {
+                case 1 -> Claim.acquired(key, token);
+                case 2 -> Claim.status(ClaimStatus.DELIVERED);
+                case 3 -> Claim.status(ClaimStatus.IN_PROGRESS);
+                default -> Claim.status(ClaimStatus.UNAVAILABLE);
+            };
+            ImMetrics.dedup(claim.status().name().toLowerCase());
+            return claim;
+        });
+    }
+
+    @Override
+    public CompletableFuture<Boolean> commitAsync(Claim claim) {
+        return transitionAsync(COMMIT_SCRIPT, claim, Long.toString(deliveredTtlSeconds), "commit");
+    }
+
+    @Override
+    public CompletableFuture<Boolean> abortAsync(Claim claim) {
+        return transitionAsync(ABORT_SCRIPT, claim, null, "abort");
+    }
+
+    private CompletableFuture<Boolean> transitionAsync(
+            DefaultRedisScript<Long> script,
+            Claim claim,
+            String ttl,
+            String operation) {
+        if (claim == null || claim.status() != ClaimStatus.ACQUIRED || claim.key() == null || claim.token() == null) {
+            return CompletableFuture.completedFuture(false);
+        }
+        String claimValue = CLAIM_PREFIX + claim.token();
+        CompletableFuture<Object> evalFuture = ttl == null
+                ? tryAsyncEvalLong(script, claim.key(), claimValue)
+                : tryAsyncEvalLong(script, claim.key(), claimValue, ttl);
+        if (evalFuture == null) {
+            return CompletableFuture.completedFuture(transition(script, claim, ttl, operation));
+        }
+        return evalFuture.handle((raw, throwable) -> {
+            if (throwable != null) {
+                logger.error("Redis async delivery {} failed for key={}", operation, claim.key(), unwrap(throwable));
+                return false;
+            }
+            return Long.valueOf(1L).equals(toLong(raw));
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private CompletableFuture<Object> tryAsyncEvalLong(
+            DefaultRedisScript<Long> script,
+            String key,
+            String... args) {
+        try {
+            byte[][] keyBytes = new byte[][]{key.getBytes(StandardCharsets.UTF_8)};
+            byte[][] argBytes = new byte[args.length][];
+            for (int i = 0; i < args.length; i++) {
+                argBytes[i] = args[i].getBytes(StandardCharsets.UTF_8);
+            }
+            return redisTemplate.execute((RedisCallback<CompletableFuture<Object>>) connection -> {
+                Object nativeConn = connection.getNativeConnection();
+                if (!(nativeConn instanceof RedisClusterAsyncCommands<?, ?> rawAsync)) {
+                    return null;
+                }
+                RedisClusterAsyncCommands<byte[], byte[]> async =
+                        (RedisClusterAsyncCommands<byte[], byte[]>) rawAsync;
+                RedisFuture<Object> shaFuture = async.evalsha(
+                        script.getSha1(), ScriptOutputType.INTEGER, keyBytes, argBytes);
+                return shaFuture.toCompletableFuture().handle((value, throwable) -> {
+                    if (throwable == null) {
+                        return CompletableFuture.completedFuture(value);
+                    }
+                    if (isNoScript(throwable)) {
+                        return async.eval(script.getScriptAsString(), ScriptOutputType.INTEGER, keyBytes, argBytes)
+                                .toCompletableFuture();
+                    }
+                    return CompletableFuture.<Object>failedFuture(unwrap(throwable));
+                }).thenCompose(stage -> stage);
+            });
+        } catch (RuntimeException exception) {
+            return CompletableFuture.failedFuture(exception);
+        }
+    }
+
+    private static Long toLong(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof Number number) {
+            return number.longValue();
+        }
+        if (raw instanceof byte[] bytes) {
+            return Long.parseLong(new String(bytes, StandardCharsets.UTF_8));
+        }
+        return Long.parseLong(String.valueOf(raw));
+    }
+
+    private static boolean isNoScript(Throwable throwable) {
+        Throwable cursor = throwable;
+        while (cursor != null) {
+            if (cursor instanceof RedisNoScriptException) {
+                return true;
+            }
+            String message = cursor.getMessage();
+            if (message != null && message.contains("NOSCRIPT")) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
+    private static Throwable unwrap(Throwable throwable) {
+        if (throwable instanceof CompletionException && throwable.getCause() != null) {
+            return throwable.getCause();
+        }
+        return throwable;
     }
 
     private boolean transition(DefaultRedisScript<Long> script, Claim claim, String ttl, String operation) {

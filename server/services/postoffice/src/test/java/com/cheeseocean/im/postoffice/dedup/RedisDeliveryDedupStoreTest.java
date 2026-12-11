@@ -1,6 +1,12 @@
 package com.cheeseocean.im.postoffice.dedup;
 
+import io.lettuce.core.RedisFuture;
+import io.lettuce.core.RedisNoScriptException;
+import io.lettuce.core.ScriptOutputType;
+import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
@@ -10,6 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -90,5 +98,40 @@ class RedisDeliveryDedupStoreTest {
         assertThat(List.of(first.join(), second.join()))
                 .containsExactlyInAnyOrder(DeliveryDedupStore.ClaimStatus.ACQUIRED,
                         DeliveryDedupStore.ClaimStatus.IN_PROGRESS);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void asyncClaimAndCommitShouldUseSharedLettuceAsyncCommandsWithNoScriptFallback() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        RedisConnection connection = mock(RedisConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        when(connection.getNativeConnection()).thenReturn(async);
+        when(redis.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(connection);
+        });
+
+        RedisFuture<Object> noScriptFuture = mock(RedisFuture.class);
+        CompletableFuture<Object> failed = new CompletableFuture<>();
+        failed.completeExceptionally(new RedisNoScriptException("NOSCRIPT"));
+        when(noScriptFuture.toCompletableFuture()).thenReturn(failed);
+
+        RedisFuture<Object> evalOkFuture = mock(RedisFuture.class);
+        when(evalOkFuture.toCompletableFuture()).thenReturn(CompletableFuture.completedFuture(1L));
+
+        RedisFuture<Object> commitOkFuture = mock(RedisFuture.class);
+        when(commitOkFuture.toCompletableFuture()).thenReturn(CompletableFuture.completedFuture(1L));
+
+        when(async.evalsha(anyString(), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class)))
+                .thenReturn(noScriptFuture, commitOkFuture);
+        when(async.eval(anyString(), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class)))
+                .thenReturn(evalOkFuture);
+
+        RedisDeliveryDedupStore store = new RedisDeliveryDedupStore(redis, 600, 30);
+        DeliveryDedupStore.Claim claim = store.claimAsync("m-async", "u1", "c1").join();
+
+        assertThat(claim.status()).isEqualTo(DeliveryDedupStore.ClaimStatus.ACQUIRED);
+        assertThat(store.commitAsync(claim).join()).isTrue();
     }
 }

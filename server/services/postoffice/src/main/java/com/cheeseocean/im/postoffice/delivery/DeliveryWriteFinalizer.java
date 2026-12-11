@@ -92,6 +92,47 @@ public class DeliveryWriteFinalizer {
         writeFuture.addListener(completed -> {
             timeoutTask.cancel(false);
             boolean lateSettlement = !timedOut.compareAndSet(false, true);
+            if (writeFuture.isSuccess()) {
+                CompletableFuture<Boolean> commitFuture = connectionManager.commitDeliveryAsync(claim);
+                if (commitFuture != null) {
+                    commitFuture.whenComplete((committed, throwable) -> {
+                        boolean ok = throwable == null && Boolean.TRUE.equals(committed);
+                        if (lateSettlement) {
+                            if (!ok) {
+                                log.error("Failed to commit delayed delivery claim, key={}", claim.key());
+                            }
+                            return;
+                        }
+                        if (ok) {
+                            resultFuture.complete(new DispatchResult(
+                                    connectionId, true, DispatchResultCode.OK.getCode(), DispatchResultCode.OK.getDesc()));
+                        } else {
+                            resultFuture.complete(new DispatchResult(
+                                    connectionId, false,
+                                    DispatchResultCode.DEDUP_COMMIT_FAILED.getCode(),
+                                    DispatchResultCode.DEDUP_COMMIT_FAILED.getDesc()));
+                        }
+                    });
+                    return;
+                }
+            } else {
+                CompletableFuture<Boolean> abortFuture = connectionManager.abortDeliveryAsync(claim);
+                if (abortFuture != null) {
+                    abortFuture.whenComplete((aborted, throwable) -> {
+                        if (lateSettlement) {
+                            if (throwable != null || !Boolean.TRUE.equals(aborted)) {
+                                log.warn("Failed to abort delayed delivery claim, key={}", claim.key());
+                            }
+                            return;
+                        }
+                        resultFuture.complete(new DispatchResult(
+                                connectionId, false,
+                                DispatchResultCode.SEND_FAILED.getCode(),
+                                DispatchResultCode.SEND_FAILED.getDesc()));
+                    });
+                    return;
+                }
+            }
             Runnable task = () -> {
                 if (lateSettlement) {
                     finalizeClaim(writeFuture, claim);

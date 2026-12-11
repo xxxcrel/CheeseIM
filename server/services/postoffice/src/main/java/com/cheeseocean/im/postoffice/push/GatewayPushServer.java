@@ -12,6 +12,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
@@ -47,6 +48,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class GatewayPushServer {
 
     private static final Logger log = CommonLoggers.POSTOFFICE;
+    private static final WriteBufferWaterMark INTERNAL_PUSH_WATER_MARK =
+            new WriteBufferWaterMark(1024 * 1024, 4 * 1024 * 1024);
 
     private final GatewayPushServerProperties properties;
     private final NettyTransportSupport transportSupport;
@@ -110,6 +113,7 @@ public class GatewayPushServer {
                 .option(ChannelOption.SO_REUSEADDR, true)
                 .childOption(ChannelOption.TCP_NODELAY, true)
                 .childOption(ChannelOption.SO_KEEPALIVE, true)
+                .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, INTERNAL_PUSH_WATER_MARK)
                 .childHandler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) {
