@@ -72,8 +72,9 @@ cheeseim:
       enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}
       auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
       channels-per-node: ${CHEESEIM_DIRECT_PUSH_CHANNELS_PER_NODE:4}
-      request-timeout-ms: ${CHEESEIM_DIRECT_PUSH_TIMEOUT_MS:300}
-      circuit-breaker-failure-threshold: ${CHEESEIM_DIRECT_PUSH_CB_THRESHOLD:10}
+      request-timeout-ms: ${CHEESEIM_DIRECT_PUSH_TIMEOUT_MS:500}
+      circuit-breaker-failure-threshold: ${CHEESEIM_DIRECT_PUSH_CB_THRESHOLD:20}
+      circuit-breaker-open-ms: ${CHEESEIM_DIRECT_PUSH_CB_OPEN_MS:2000}
   auth:
     token:
       secret: ${CHEESEIM_TOKEN_SECRET:}

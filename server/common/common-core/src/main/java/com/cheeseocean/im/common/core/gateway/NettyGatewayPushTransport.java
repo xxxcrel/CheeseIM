@@ -17,6 +17,7 @@ import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.epoll.Epoll;
 import io.netty.channel.epoll.EpollIoHandler;
 import io.netty.channel.epoll.EpollSocketChannel;
@@ -55,6 +56,9 @@ import java.util.function.Function;
 public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
 
     private static final Logger log = LoggerFactory.getLogger(NettyGatewayPushTransport.class);
+    /** 内部网关直连长连接多路复用高并发帧，放宽写水位避免默认 64KB 瞬时触发误判 channel_unavailable。 */
+    private static final WriteBufferWaterMark INTERNAL_PUSH_WATER_MARK =
+            new WriteBufferWaterMark(1024 * 1024, 4 * 1024 * 1024);
 
     private final GatewayPushClientProperties properties;
     private final Function<String, String> endpointResolver;
@@ -257,6 +261,7 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
                         .option(ChannelOption.TCP_NODELAY, true)
                         .option(ChannelOption.SO_KEEPALIVE, true)
                         .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, properties.getConnectTimeoutMs())
+                        .option(ChannelOption.WRITE_BUFFER_WATER_MARK, INTERNAL_PUSH_WATER_MARK)
                         .handler(new ChannelInitializer<SocketChannel>() {
                             @Override
                             protected void initChannel(SocketChannel ch) {

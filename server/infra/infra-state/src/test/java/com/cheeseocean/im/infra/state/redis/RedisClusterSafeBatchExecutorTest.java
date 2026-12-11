@@ -149,6 +149,36 @@ class RedisClusterSafeBatchExecutorTest {
         verify(scripting, times(4)).evalSha(eq(script.getSha1()), eq(ReturnType.INTEGER), anyInt(), any(byte[][].class));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void standaloneLettuceConnectionShouldReuseSharedAsyncCommandsWithoutOpenPipeline() {
+        StringRedisTemplate template = mock(StringRedisTemplate.class);
+        RedisConnection standaloneLettuceConn = mock(RedisConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        when(standaloneLettuceConn.getNativeConnection()).thenReturn(async);
+        when(template.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(standaloneLettuceConn);
+        });
+
+        DefaultRedisScript<Long> script = new DefaultRedisScript<>("return 1", Long.class);
+        RedisFuture<Object> f1 = completedFuture(10L);
+        RedisFuture<Object> f2 = completedFuture(20L);
+        when(async.evalsha(eq(script.getSha1()), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class)))
+                .thenReturn(f1, f2);
+
+        List<Object> results = RedisClusterSafeBatchExecutor.executeLuaBatch(
+                template,
+                script,
+                ReturnType.INTEGER,
+                List.of(
+                        new LuaInvocation(List.of("k1"), List.of("a1")),
+                        new LuaInvocation(List.of("k2"), List.of("a2"))));
+
+        assertEquals(List.of(10L, 20L), results);
+        verify(standaloneLettuceConn, never()).openPipeline();
+    }
+
     private static <T> RedisFuture<T> completedFuture(T value) {
         return wrapFuture(CompletableFuture.completedFuture(value));
     }

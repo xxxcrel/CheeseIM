@@ -9,6 +9,7 @@ import org.springframework.data.redis.connection.ReturnType;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -125,7 +126,7 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
                     ConversationSeqRangeState.MISS,
                     0L,
                     0L,
-                    String.valueOf(result.get(1)),
+                    decodeString(result.get(1)),
                     parseLong(result.get(2))
             );
             case 2 -> new ConversationSeqCacheResult(ConversationSeqRangeState.LOCKED, 0L, 0L, null, nowMillis);
@@ -133,7 +134,7 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
                     ConversationSeqRangeState.EXHAUSTED,
                     parseLong(result.get(1)),
                     parseLong(result.get(2)),
-                    String.valueOf(result.get(3)),
+                    decodeString(result.get(3)),
                     parseLong(result.get(4))
             );
             default -> throw new IllegalStateException("Unknown Redis conversation seq state: " + state);
@@ -178,7 +179,17 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
     }
 
     private long parseLong(Object value) {
-        return Long.parseLong(String.valueOf(value));
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        return Long.parseLong(decodeString(value));
+    }
+
+    private String decodeString(Object value) {
+        if (value instanceof byte[] bytes) {
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+        return String.valueOf(value);
     }
 
     private String allocateLua() {

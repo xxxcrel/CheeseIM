@@ -42,9 +42,10 @@ public class DeliveryWriteFinalizer {
             ServerProperties serverProperties) {
         this.connectionManager = connectionManager;
         ServerProperties.DeliveryConfig config = serverProperties.getDelivery();
+        int threads = config.getActualCompletionThreads();
         this.executor = new ThreadPoolExecutor(
-                Math.max(1, config.getCompletionThreads()),
-                Math.max(1, config.getCompletionThreads()),
+                threads,
+                threads,
                 0L,
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(Math.max(1, config.getCompletionQueueCapacity())),
