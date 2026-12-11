@@ -30,7 +30,7 @@
 - KafkaTemplate 保留允许非事务幂等发送的兼容配置；QueueAdapter 的单条/批量发布仍统一显式事务，业务不得绕过 port；
 - batch listener 必须保留按 key 顺序，不能为了并行吞吐打乱单会话消息；
 - cluster 环境的 topic 分区、副本、minISR、retention 必须通过启动校验；业务 Pod 是否拥有 DDL 权限由配置独立控制；
-- Chronicle 仅用于 all-in-one/本地单机，不是多副本生产后端。
+- Chronicle 支持按 `cheeseim.queue.chronicle.partitions` 本地分片路由（同 key 固定分片保序、跨分片按 `concurrency` 并行消费）与写入事件唤醒，仅用于 all-in-one/本地单机，不是多副本生产后端。
 
 ## 4. 依赖方向
 

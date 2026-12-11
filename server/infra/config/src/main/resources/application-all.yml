@@ -35,6 +35,21 @@ cheeseim:
   queue:
     type: chronicle
     data-dir: data/queue
+    poll-interval-millis: ${CHEESEIM_QUEUE_POLL_INTERVAL_MS:20}
+    chronicle:
+      partitions: ${CHEESEIM_CHRONICLE_PARTITIONS:8}
+    listeners:
+      postmaster-ingress:
+        concurrency: ${CHEESEIM_CHRONICLE_INGRESS_CONCURRENCY:8}
+        batch-interval-millis: ${CHEESEIM_CHRONICLE_INGRESS_BATCH_INTERVAL_MS:5}
+      postmaster-history:
+        concurrency: ${CHEESEIM_CHRONICLE_HISTORY_CONCURRENCY:4}
+      postmaster-group-fanout:
+        concurrency: ${CHEESEIM_CHRONICLE_GROUP_FANOUT_CONCURRENCY:4}
+      push-delivery:
+        concurrency: ${CHEESEIM_CHRONICLE_DELIVERY_CONCURRENCY:8}
+      push-offline:
+        concurrency: ${CHEESEIM_CHRONICLE_OFFLINE_PUSH_CONCURRENCY:2}
   runtime:
     mode: all-in-one
   mongo:

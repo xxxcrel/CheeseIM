@@ -15,11 +15,16 @@ public class QueueProperties {
     private String dataDir = "data/queue";
     private int pollIntervalMillis = 100;
     private Consumer consumer = new Consumer();
+    private Chronicle chronicle = new Chronicle();
     private Kafka kafka = new Kafka();
     private Map<String, Listener> listeners = new HashMap<>();
 
     public void setConsumer(Consumer consumer) {
         this.consumer = consumer == null ? new Consumer() : consumer;
+    }
+
+    public void setChronicle(Chronicle chronicle) {
+        this.chronicle = chronicle == null ? new Chronicle() : chronicle;
     }
 
     public void setKafka(Kafka kafka) {
@@ -49,12 +54,34 @@ public class QueueProperties {
         return Path.of(dataDir).resolve(topic);
     }
 
+    /**
+     * 返回指定 topic 分片的物理目录；单分片模式保持既有 topic 根目录兼容。
+     */
+    public Path partitionDir(String topic, int partition) {
+        if (chronicle.getPartitions() <= 1) {
+            return topicDir(topic);
+        }
+        return topicDir(topic).resolve("p" + Math.max(0, partition));
+    }
+
     private static int positive(Integer configured, int fallback) {
         return configured == null ? Math.max(1, fallback) : Math.max(1, configured);
     }
 
     private static long positive(Long configured, long fallback) {
         return configured == null ? Math.max(1L, fallback) : Math.max(1L, configured);
+    }
+
+    /** Chronicle 单机队列分片与本地消费并发配置。 */
+    @Data
+    public static class Chronicle {
+
+        /** 每个 topic 的本地分片数；默认为 1 保持兼容，调大后按 key 哈希保序并行消费。 */
+        private int partitions = 1;
+
+        public void setPartitions(int partitions) {
+            this.partitions = Math.max(1, partitions);
+        }
     }
 
     /** Kafka 吞吐与投递模式开关，默认保持强事务与单条 ACK 兼容既有行为。 */
