@@ -28,6 +28,8 @@ cheeseim:
         batch-interval-millis: ${CHEESEIM_QUEUE_POSTMASTER_INGRESS_BATCH_INTERVAL_MILLIS:500}
       postmaster-history:
         concurrency: ${CHEESEIM_QUEUE_POSTMASTER_HISTORY_CONCURRENCY:1}
+        batch-size: ${CHEESEIM_QUEUE_POSTMASTER_HISTORY_BATCH_SIZE:200}
+        batch-interval-millis: ${CHEESEIM_QUEUE_POSTMASTER_HISTORY_BATCH_INTERVAL_MILLIS:5}
       postmaster-group-fanout:
         concurrency: ${CHEESEIM_QUEUE_POSTMASTER_GROUP_FANOUT_CONCURRENCY:3}
   message-mutation:

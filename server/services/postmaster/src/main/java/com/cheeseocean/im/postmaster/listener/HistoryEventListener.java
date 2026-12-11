@@ -7,9 +7,11 @@ import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.postmaster.history.BlockHistoryPersistenceService;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * 历史消息队列Listener
- * @author xxxcrel
+ * 历史消息队列监听器，按微批聚合跨会话历史事件并合并单次 Mongo BulkOperations 落库。
  */
 @Component
 public class HistoryEventListener {
@@ -20,14 +22,39 @@ public class HistoryEventListener {
         this.persistenceService = persistenceService;
     }
 
-    @QueueListener(topic = TopicNames.HISTORY, group = "postmaster-history", concurrency = 1)
+    @QueueListener(
+            topic = TopicNames.HISTORY,
+            group = "postmaster-history",
+            concurrency = 1,
+            batch = true,
+            batchSize = 200,
+            batchIntervalMs = 5,
+            groupByKey = false)
+    public void onBatch(List<byte[]> payloads) {
+        if (payloads == null || payloads.isEmpty()) {
+            return;
+        }
+        List<HistoryEvent> events = new ArrayList<>(payloads.size());
+        for (byte[] payload : payloads) {
+            if (payload == null || payload.length == 0) {
+                continue;
+            }
+            events.add(parseEvent(payload));
+        }
+        if (!events.isEmpty()) {
+            persistenceService.persistBatch(events);
+        }
+    }
+
     public void onMessage(byte[] payload) {
-        HistoryEvent event;
+        persistenceService.persist(parseEvent(payload));
+    }
+
+    private HistoryEvent parseEvent(byte[] payload) {
         try {
-            event = ProtoHistoryEventMapper.parse(payload);
+            return ProtoHistoryEventMapper.parse(payload);
         } catch (Exception e) {
             throw new IllegalArgumentException("failed to parse history event payload", e);
         }
-        persistenceService.persist(event);
     }
 }

@@ -201,13 +201,16 @@ public class IngressEventListener {
             }
             lastRun.add(new EventCtx(msg, convId, d, key, claim.assignedSeq()));
         }
-        for (List<EventCtx> group : groups.values().stream().flatMap(List::stream).toList()) {
+        List<List<EventCtx>> runs = groups.values().stream().flatMap(List::stream).toList();
+        // 一次批量回查本 poll 批次内全部需持久化且未绑定 seq 消息的已落盘映射，避免按会话逐个查询 Mongo。
+        Map<String, MessageIdMapping> prefetchedMappings = prefetchPersistedMappings(runs);
+        for (List<EventCtx> group : runs) {
             List<EventCtx> storageList = new ArrayList<>();
             List<EventCtx> transientList = new ArrayList<>();
             for (EventCtx ctx : group) {
                 (ctx.decision().persistHistory() ? storageList : transientList).add(ctx);
             }
-            handleMessage(storageList, transientList, groupPermissions, ownerToken);
+            handleMessage(storageList, transientList, groupPermissions, ownerToken, prefetchedMappings);
             List<String> completedKeys = group.stream().map(EventCtx::inboxKey).toList();
             // 本组全部副作用 ACK 后完成；后续组失败只释放尚未完成的消息。
             ingressMessageInboxStore.completeBatch(completedKeys, ownerToken);
@@ -223,7 +226,8 @@ public class IngressEventListener {
             List<EventCtx> storageList,
             List<EventCtx> transientList,
             Map<String, GroupMessageSendPermissionResult> groupPermissions,
-            String ownerToken) {
+            String ownerToken,
+            Map<String, MessageIdMapping> prefetchedMappings) {
         if (storageList.isEmpty() && transientList.isEmpty()) return;
 
         // 持久化消息：单聊、群聊、需保存的通知消息（群公告、拍一拍、群成员加入等）
@@ -238,16 +242,15 @@ public class IngressEventListener {
 
         // 1. 绑定稳定 seq（优先复用 Redis inbox 租约或已落盘 Mongo 映射，避免 inbox 过期重放重复分配 seq）
         if (!storageMsgList.isEmpty()) {
-            seqBatch = bindStableSeqs(storageMsgList, ownerToken);
+            seqBatch = bindStableSeqs(storageMsgList, ownerToken, prefetchedMappings);
         }
         if (!storageNotificationList.isEmpty()) {
-            notificationSeqBatch = bindStableSeqs(storageNotificationList, ownerToken);
+            notificationSeqBatch = bindStableSeqs(storageNotificationList, ownerToken, prefetchedMappings);
         }
 
         // 2. 持久化事件先进入 HISTORY 队列并取得 broker ACK，再暴露水位/未读与在线投递，
         // 避免 HISTORY 发布失败时客户端提前看到不可查的 maxSeq 或收到无法落库的消息。
-        publishHistoryEvent(storageMsgList, seqBatch);
-        publishHistoryEvent(storageNotificationList, notificationSeqBatch);
+        publishHistoryEvents(storageMsgList, seqBatch, storageNotificationList, notificationSeqBatch);
 
         // 3. 更新会话热水位、精确未读与首次会话视图
         if (!storageMsgList.isEmpty() && seqBatch != null) {
@@ -411,13 +414,17 @@ public class IngressEventListener {
         messageProducer.publishBatch(deliveries);
     }
 
-    private SeqAssignmentResult bindStableSeqs(List<EventCtx> messages, String ownerToken) {
+    private SeqAssignmentResult bindStableSeqs(
+            List<EventCtx> messages,
+            String ownerToken,
+            Map<String, MessageIdMapping> prefetchedMappings) {
         List<EventCtx> missing = messages.stream()
                 .filter(ctx -> ctx.assignedSeq() <= 0L)
                 .toList();
         ConversationSeqService.SeqBatch allocated = null;
         if (!missing.isEmpty()) {
-            Map<String, MessageIdMapping> persistedMappings = findPersistedMappings(missing);
+            Map<String, MessageIdMapping> persistedMappings =
+                    prefetchedMappings != null ? prefetchedMappings : findPersistedMappings(missing);
             List<EventCtx> recovered = new ArrayList<>();
             List<EventCtx> unpersisted = new ArrayList<>();
             for (EventCtx ctx : missing) {
@@ -465,6 +472,29 @@ public class IngressEventListener {
         long lastMaxSeq = allocated == null ? Math.max(0L, beginSeq - 1L) : allocated.lastMaxSeq();
         boolean newConversation = messages.stream().anyMatch(ctx -> ctx.msg().getSeq() == 1L);
         return new SeqAssignmentResult(beginSeq, endSeq, lastMaxSeq, newConversation);
+    }
+
+    private Map<String, MessageIdMapping> prefetchPersistedMappings(List<List<EventCtx>> runs) {
+        if (messageHistoryRepository == null || runs == null || runs.isEmpty()) {
+            return Map.of();
+        }
+        List<String> serverMsgIds = new ArrayList<>();
+        for (List<EventCtx> group : runs) {
+            for (EventCtx ctx : group) {
+                if (!ctx.decision().persistHistory() || ctx.assignedSeq() > 0L) {
+                    continue;
+                }
+                String serverMsgId = ctx.msg().getServerMsgId();
+                if (serverMsgId != null && !serverMsgId.isBlank()) {
+                    serverMsgIds.add(serverMsgId);
+                }
+            }
+        }
+        if (serverMsgIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, MessageIdMapping> found = messageHistoryRepository.findMappingsByServerMessageIds(serverMsgIds);
+        return found == null ? Map.of() : found;
     }
 
     private Map<String, MessageIdMapping> findPersistedMappings(List<EventCtx> missing) {
@@ -603,7 +633,29 @@ public class IngressEventListener {
                 IngressMessageFingerprint.serverMessageId(message.getServerMsgId()));
     }
 
-    private void publishHistoryEvent(List<EventCtx> ctxList, SeqAssignmentResult seqBatch) {
+    private void publishHistoryEvents(
+            List<EventCtx> storageMsgList,
+            SeqAssignmentResult seqBatch,
+            List<EventCtx> storageNotificationList,
+            SeqAssignmentResult notificationSeqBatch) {
+        List<KeyedMessage<HistoryEvent>> batch = new ArrayList<>(2);
+        addHistoryEvent(batch, storageMsgList, seqBatch);
+        addHistoryEvent(batch, storageNotificationList, notificationSeqBatch);
+        if (batch.isEmpty()) {
+            return;
+        }
+        if (batch.size() == 1) {
+            KeyedMessage<HistoryEvent> single = batch.get(0);
+            historyEventProducer.publish(single.key(), single.payload());
+            return;
+        }
+        historyEventProducer.publishBatch(batch);
+    }
+
+    private void addHistoryEvent(
+            List<KeyedMessage<HistoryEvent>> target,
+            List<EventCtx> ctxList,
+            SeqAssignmentResult seqBatch) {
         if (ctxList == null || ctxList.isEmpty() || seqBatch == null) {
             return;
         }
@@ -613,7 +665,7 @@ public class IngressEventListener {
         historyEvent.setBeginSeq(seqBatch.beginSeq());
         historyEvent.setEndSeq(seqBatch.endSeq());
         historyEvent.setMessages(ctxList.stream().map(EventCtx::msg).collect(Collectors.toList()));
-        historyEventProducer.publish(historyEvent.getConversationId(), historyEvent);
+        target.add(new KeyedMessage<>(historyEvent.getConversationId(), historyEvent));
     }
 
     private void createConversationIfNeeded(

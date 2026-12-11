@@ -55,12 +55,46 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
 
     @Override
     public void persist(HistoryEvent event) {
-        List<Message> messages = event.getMessages();
-        if (messages == null || messages.isEmpty()) return;
-        String conversationId = event.getConversationId();
-        if (conversationId == null || conversationId.isBlank()) {
-            throw new IllegalArgumentException("HistoryEvent requires conversationId");
+        if (event == null) {
+            return;
         }
+        persistBatch(List.of(event));
+    }
+
+    @Override
+    public void persistBatch(List<HistoryEvent> events) {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
+        Map<BlockKey, List<Message>> byBlock = new LinkedHashMap<>();
+        Map<String, List<Message>> messagesByConversation = new LinkedHashMap<>();
+        for (HistoryEvent event : events) {
+            if (event == null) {
+                continue;
+            }
+            List<Message> messages = event.getMessages();
+            if (messages == null || messages.isEmpty()) {
+                continue;
+            }
+            String conversationId = event.getConversationId();
+            if (conversationId == null || conversationId.isBlank()) {
+                throw new IllegalArgumentException("HistoryEvent requires conversationId");
+            }
+            List<Message> convMessages = messagesByConversation.computeIfAbsent(
+                    conversationId, ignored -> new ArrayList<>());
+            for (Message message : messages) {
+                if (message == null) {
+                    continue;
+                }
+                convMessages.add(message);
+                BlockKey blockKey = new BlockKey(conversationId, BlockIndexUtil.blockNo(message.getSeq()));
+                byBlock.computeIfAbsent(blockKey, ignored -> new ArrayList<>()).add(message);
+            }
+        }
+        if (byBlock.isEmpty()) {
+            return;
+        }
+
         BulkOperations blocks = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED,
                 MessageBlockDoc.class);
         BulkOperations mappings = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED,
@@ -68,10 +102,9 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         BulkOperations attachments = null;
         Instant now = Instant.now();
 
-        Map<Long, List<Message>> byBlock = messages.stream()
-                .collect(Collectors.groupingBy(message -> BlockIndexUtil.blockNo(message.getSeq())));
-        for (Map.Entry<Long, List<Message>> entry : byBlock.entrySet()) {
-            long blockNo = entry.getKey();
+        for (Map.Entry<BlockKey, List<Message>> entry : byBlock.entrySet()) {
+            String conversationId = entry.getKey().conversationId();
+            long blockNo = entry.getKey().blockNo();
             long start = blockNo * BlockIndexUtil.BLOCK_SIZE + 1L;
             Update update = new Update()
                     .setOnInsert("_id", conversationId + ":" + blockNo)
@@ -87,44 +120,50 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                     .is(conversationId + ":" + blockNo)
                     .and("conversationId").is(conversationId)), update);
         }
-        for (Message message : messages) {
-            // clientMsgId 只在发送者范围内稳定，映射身份必须与发送 inbox 保持同一作用域。
-            String mappingId = mappingId(conversationId, message.getSenderId(), message.getClientMsgId());
-            mappings.upsert(Query.query(Criteria.where("_id").is(mappingId)
-                            .and("serverMsgId").is(message.getServerMsgId())),
-                    new Update()
-                            .setOnInsert("createdAt", now)
-                            .setOnInsert("conversationId", conversationId)
-                            .setOnInsert("clientMsgId", message.getClientMsgId())
-                            .setOnInsert("serverMsgId", message.getServerMsgId())
-                            .setOnInsert("seq", message.getSeq())
-                            .setOnInsert("senderId", message.getSenderId())
-                            .setOnInsert("sendTime", message.getSendTime()));
-            if (message.getContentType() != null && message.getContentType().hasAttachment()) {
-                String attachmentId = attachmentId(message.getContent());
-                if (attachmentId != null) {
-                    if (attachments == null) {
-                        attachments = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED,
-                                AttachmentMetadataDoc.class);
+
+        for (Map.Entry<String, List<Message>> entry : messagesByConversation.entrySet()) {
+            String conversationId = entry.getKey();
+            for (Message message : entry.getValue()) {
+                // clientMsgId 只在发送者范围内稳定，映射身份必须与发送 inbox 保持同一作用域。
+                String mappingId = mappingId(conversationId, message.getSenderId(), message.getClientMsgId());
+                mappings.upsert(Query.query(Criteria.where("_id").is(mappingId)
+                                .and("serverMsgId").is(message.getServerMsgId())),
+                        new Update()
+                                .setOnInsert("createdAt", now)
+                                .setOnInsert("conversationId", conversationId)
+                                .setOnInsert("clientMsgId", message.getClientMsgId())
+                                .setOnInsert("serverMsgId", message.getServerMsgId())
+                                .setOnInsert("seq", message.getSeq())
+                                .setOnInsert("senderId", message.getSenderId())
+                                .setOnInsert("sendTime", message.getSendTime()));
+                if (message.getContentType() != null && message.getContentType().hasAttachment()) {
+                    String attachmentId = attachmentId(message.getContent());
+                    if (attachmentId != null) {
+                        if (attachments == null) {
+                            attachments = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED,
+                                    AttachmentMetadataDoc.class);
+                        }
+                        attachments.upsert(Query.query(Criteria.where("_id").is(attachmentId)),
+                                new Update()
+                                        .setOnInsert("createdAt", now)
+                                        .setOnInsert("conversationId", conversationId)
+                                        .setOnInsert("serverMsgId", message.getServerMsgId())
+                                        .setOnInsert("clientMsgId", message.getClientMsgId())
+                                        .setOnInsert("seq", message.getSeq())
+                                        .setOnInsert("senderId", message.getSenderId())
+                                        .setOnInsert("contentType", message.getContentType().getCode())
+                                        .setOnInsert("sendTime", message.getSendTime()));
                     }
-                    attachments.upsert(Query.query(Criteria.where("_id").is(attachmentId)),
-                            new Update()
-                                    .setOnInsert("createdAt", now)
-                                    .setOnInsert("conversationId", conversationId)
-                                    .setOnInsert("serverMsgId", message.getServerMsgId())
-                                    .setOnInsert("clientMsgId", message.getClientMsgId())
-                                    .setOnInsert("seq", message.getSeq())
-                                    .setOnInsert("senderId", message.getSenderId())
-                                    .setOnInsert("contentType", message.getContentType().getCode())
-                                    .setOnInsert("sendTime", message.getSendTime()));
                 }
             }
         }
         // 先写 message_block 与附件元数据，再写 mapping：
         // 避免 block 失败留下幽灵 mapping，也避免单条 mapping 冲突阻断同批健康消息落块。
         blocks.execute();
-        if (attachments != null) attachments.execute();
-        executeMappingsIdempotently(conversationId, messages, mappings);
+        if (attachments != null) {
+            attachments.execute();
+        }
+        executeMappingsBatchIdempotently(messagesByConversation, mappings);
     }
 
     static String mappingId(String conversationId, String senderId, String clientMsgId) {
@@ -142,18 +181,17 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                 + ":" + clientMsgId.length() + ":" + clientMsgId;
     }
 
-    private void executeMappingsIdempotently(
-            String conversationId,
-            List<Message> messages,
+    private void executeMappingsBatchIdempotently(
+            Map<String, List<Message>> messagesByConversation,
             BulkOperations mappings) {
         try {
             mappings.execute();
         } catch (BulkOperationException ex) {
-            if (!isDuplicateKeyOnly(ex) || !allMappingsMatchStoredIdentity(conversationId, messages)) {
+            if (!isDuplicateKeyOnly(ex) || !allBatchMappingsMatchStoredIdentity(messagesByConversation)) {
                 throw ex;
             }
         } catch (DuplicateKeyException ex) {
-            if (!allMappingsMatchStoredIdentity(conversationId, messages)) {
+            if (!allBatchMappingsMatchStoredIdentity(messagesByConversation)) {
                 throw ex;
             }
         }
@@ -172,6 +210,15 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         return true;
     }
 
+    private boolean allBatchMappingsMatchStoredIdentity(Map<String, List<Message>> messagesByConversation) {
+        for (Map.Entry<String, List<Message>> entry : messagesByConversation.entrySet()) {
+            if (!allMappingsMatchStoredIdentity(entry.getKey(), entry.getValue())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private boolean allMappingsMatchStoredIdentity(String conversationId, List<Message> messages) {
         for (Message message : messages) {
             MessageIdMapping existing = findMappingByClientMessageId(
@@ -183,6 +230,9 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
             }
         }
         return true;
+    }
+
+    private record BlockKey(String conversationId, long blockNo) {
     }
 
     @Override

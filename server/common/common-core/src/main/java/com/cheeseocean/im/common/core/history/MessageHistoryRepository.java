@@ -30,6 +30,21 @@ public interface MessageHistoryRepository {
 
     void persist(HistoryEvent event);
 
+    /**
+     * 批量持久化多个历史事件；默认逐条委托给 {@link #persist(HistoryEvent)}，
+     * 具体存储实现可覆盖此方法合并跨会话 BulkOperations 往返并严格保持先块后映射顺序。
+     */
+    default void persistBatch(List<HistoryEvent> events) {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
+        for (HistoryEvent event : events) {
+            if (event != null) {
+                persist(event);
+            }
+        }
+    }
+
     List<MessageBlock> findRecentBlocks(String conversationId, int limit, int maxWindows);
 
     List<MessageBlock> findBlocksBySeqRange(String conversationId, long beginSeq, long endSeq, int maxBlocks);

@@ -188,6 +188,35 @@ class IngressDurabilityAndUnreadTest {
     }
 
     @Test
+    void historyEventListenerOnBatchShouldPersistAllDecodedEventsInSingleBatchCall() {
+        MessageHistoryRepository repository = mock(MessageHistoryRepository.class);
+        HistoryEventListener listener = new HistoryEventListener(
+                new com.cheeseocean.im.postmaster.history.BlockHistoryPersistenceService(repository));
+
+        HistoryEvent first = new HistoryEvent();
+        first.setConversationId("s:A:B");
+        first.setBeginSeq(1L);
+        first.setEndSeq(1L);
+        Message m1 = privateMessage("m1", "A", "B", true);
+        m1.setSeq(1L);
+        first.setMessages(List.of(m1));
+
+        HistoryEvent second = new HistoryEvent();
+        second.setConversationId("s:C:D");
+        second.setBeginSeq(1L);
+        second.setEndSeq(1L);
+        Message m2 = privateMessage("m2", "C", "D", true);
+        m2.setSeq(1L);
+        second.setMessages(List.of(m2));
+
+        listener.onBatch(List.of(
+                ProtoHistoryEventMapper.toProto(first).toByteArray(),
+                ProtoHistoryEventMapper.toProto(second).toByteArray()));
+
+        verify(repository).persistBatch(org.mockito.ArgumentMatchers.argThat(events -> events != null && events.size() == 2));
+    }
+
+    @Test
     void revokeShouldInvalidateRecipientHotUnreadCache() {
         MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
         GroupMembershipFacade membership = mock(GroupMembershipFacade.class);

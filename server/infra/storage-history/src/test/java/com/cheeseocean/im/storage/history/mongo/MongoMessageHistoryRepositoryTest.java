@@ -130,6 +130,30 @@ class MongoMessageHistoryRepositoryTest {
     }
 
     @Test
+    void persistBatchShouldMergeMultipleConversationsAndSameBlockIntoSingleBulkRoundtrip() {
+        MongoTemplate mongoTemplate = mock(MongoTemplate.class);
+        BulkOperations blockBulk = mock(BulkOperations.class);
+        BulkOperations mappingBulk = mock(BulkOperations.class);
+        when(mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, MessageBlockDoc.class)).thenReturn(blockBulk);
+        when(mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, MessageIdMappingDoc.class)).thenReturn(mappingBulk);
+
+        MongoMessageHistoryRepository repository =
+                new MongoMessageHistoryRepository(mongoTemplate, new ObjectMapper());
+        HistoryEvent convA1 = historyEvent("s:u1:u2", List.of(message("u1", "c-1", "srv-1", 1L)));
+        HistoryEvent convA2 = historyEvent("s:u1:u2", List.of(message("u2", "c-2", "srv-2", 2L)));
+        HistoryEvent convB = historyEvent("s:u3:u4", List.of(message("u3", "c-3", "srv-3", 1L)));
+
+        repository.persistBatch(List.of(convA1, convA2, convB));
+
+        InOrder order = inOrder(blockBulk, mappingBulk);
+        order.verify(blockBulk).execute();
+        order.verify(mappingBulk).execute();
+        // s:u1:u2 的两条消息落在同一 blockNo=0 应合并为 1 条 upsert；加上 s:u3:u4 共 2 条 block upsert。
+        verify(blockBulk, org.mockito.Mockito.times(2)).upsert(any(Query.class), any(Update.class));
+        verify(mappingBulk, org.mockito.Mockito.times(3)).upsert(any(Query.class), any(Update.class));
+    }
+
+    @Test
     void persistShouldConvergeDuplicateKeyRaceWhenStoredMappingMatchesAndThrowOnConflict() {
         MongoTemplate mongoTemplate = mock(MongoTemplate.class);
         BulkOperations blockBulk = mock(BulkOperations.class);
