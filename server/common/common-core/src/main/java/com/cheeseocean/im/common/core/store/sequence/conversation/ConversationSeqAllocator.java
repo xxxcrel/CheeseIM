@@ -3,6 +3,8 @@ package com.cheeseocean.im.common.core.store.sequence.conversation;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -86,6 +88,50 @@ public class ConversationSeqAllocator {
             }
         }
         throw new IllegalStateException("Timed out waiting for conversation seq cache lock");
+    }
+
+    /**
+     * 为多个会话批量申请连续 seq。
+     *
+     * <p>热会话一次批量扣减缓存段，仅对 MISS/EXHAUSTED/LOCKED 的少数会话回源 Mongo 或重试。</p>
+     */
+    public Map<String, SequenceRange> allocateBatch(Map<String, Integer> sizeByConversation) {
+        return allocateBatch(sizeByConversation, System.currentTimeMillis());
+    }
+
+    Map<String, SequenceRange> allocateBatch(Map<String, Integer> sizeByConversation, long nowMillis) {
+        if (sizeByConversation == null || sizeByConversation.isEmpty()) {
+            return Map.of();
+        }
+        if (sizeByConversation.size() == 1) {
+            Map.Entry<String, Integer> single = sizeByConversation.entrySet().iterator().next();
+            return Map.of(single.getKey(), allocate(single.getKey(), single.getValue(), nowMillis));
+        }
+        for (Map.Entry<String, Integer> entry : sizeByConversation.entrySet()) {
+            Objects.requireNonNull(entry.getKey(), "conversationId");
+            if (entry.getValue() == null || entry.getValue() <= 0) {
+                throw new IllegalArgumentException("size must be positive for " + entry.getKey());
+            }
+        }
+        Map<String, ConversationSeqCacheResult> cacheResults = cacheStore.allocateBatch(sizeByConversation, nowMillis);
+        Map<String, SequenceRange> ranges = new LinkedHashMap<>(sizeByConversation.size());
+        for (Map.Entry<String, Integer> entry : sizeByConversation.entrySet()) {
+            String conversationId = entry.getKey();
+            int size = entry.getValue();
+            ConversationSeqCacheResult result = cacheResults == null ? null : cacheResults.get(conversationId);
+            if (result == null) {
+                ranges.put(conversationId, allocate(conversationId, size, nowMillis));
+                continue;
+            }
+            SequenceRange range = switch (result.state()) {
+                case ALLOCATED -> new SequenceRange(result.currentSeq() + 1L, result.currentSeq() + size);
+                case MISS -> initializeFromMongo(conversationId, size, nowMillis, result);
+                case EXHAUSTED -> expandFromMongo(conversationId, size, result);
+                case LOCKED -> allocate(conversationId, size, nowMillis);
+            };
+            ranges.put(conversationId, range);
+        }
+        return ranges;
     }
 
     public long getMaxSeq(String conversationId) {

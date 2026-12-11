@@ -40,18 +40,41 @@ public class KafkaQueueConfiguration {
     @Value("${HOSTNAME:local}")
     private String hostname;
 
+    @Value("${spring.kafka.producer.acks:all}")
+    private String producerAcks;
+
+    @Value("${spring.kafka.producer.retries:3}")
+    private int producerRetries;
+
+    @Value("${spring.kafka.producer.batch-size:65536}")
+    private int producerBatchSize;
+
+    @Value("${spring.kafka.producer.linger-ms:5}")
+    private int producerLingerMs;
+
+    @Value("${spring.kafka.producer.buffer-memory:67108864}")
+    private long producerBufferMemory;
+
+    @Value("${spring.kafka.producer.compression-type:lz4}")
+    private String producerCompressionType;
+
     @Bean
     public ProducerFactory<String, byte[]> byteProducerFactory() {
+        String resolvedAcks = StringUtils.hasText(producerAcks) ? producerAcks.trim() : "all";
+        boolean idempotent = "all".equalsIgnoreCase(resolvedAcks) || "-1".equals(resolvedAcks);
         Map<String, Object> configProps = new HashMap<>();
         configProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
         configProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
         configProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class);
-        configProps.put(ProducerConfig.ACKS_CONFIG, "all");
-        configProps.put(ProducerConfig.RETRIES_CONFIG, 3);
-        configProps.put(ProducerConfig.BATCH_SIZE_CONFIG, 16384);
-        configProps.put(ProducerConfig.LINGER_MS_CONFIG, 1);
-        configProps.put(ProducerConfig.BUFFER_MEMORY_CONFIG, 33554432);
-        configProps.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+        configProps.put(ProducerConfig.ACKS_CONFIG, resolvedAcks);
+        configProps.put(ProducerConfig.RETRIES_CONFIG, Math.max(0, producerRetries));
+        configProps.put(ProducerConfig.BATCH_SIZE_CONFIG, Math.max(1024, producerBatchSize));
+        configProps.put(ProducerConfig.LINGER_MS_CONFIG, Math.max(0, producerLingerMs));
+        configProps.put(ProducerConfig.BUFFER_MEMORY_CONFIG, Math.max(1024L * 1024L, producerBufferMemory));
+        configProps.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, idempotent);
+        if (StringUtils.hasText(producerCompressionType)) {
+            configProps.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, producerCompressionType.trim());
+        }
         DefaultKafkaProducerFactory<String, byte[]> producerFactory = new DefaultKafkaProducerFactory<>(configProps);
         producerFactory.setTransactionIdPrefix(resolveTransactionIdPrefix());
         return producerFactory;

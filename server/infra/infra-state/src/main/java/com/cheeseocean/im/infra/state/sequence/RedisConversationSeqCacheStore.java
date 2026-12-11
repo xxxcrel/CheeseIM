@@ -4,11 +4,16 @@ import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSe
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqCacheStore;
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqRangeState;
 import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor.LuaInvocation;
+import org.springframework.data.redis.connection.ReturnType;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -56,6 +61,57 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
         if (result == null || result.isEmpty()) {
             throw new IllegalStateException("Redis conversation seq allocate returned empty result");
         }
+        return parseAllocateResult(result, nowMillis);
+    }
+
+    @Override
+    public Map<String, ConversationSeqCacheResult> allocateBatch(
+            Map<String, Integer> sizeByConversation,
+            long nowMillis) {
+        if (sizeByConversation == null || sizeByConversation.isEmpty()) {
+            return Map.of();
+        }
+        if (sizeByConversation.size() == 1) {
+            Map.Entry<String, Integer> single = sizeByConversation.entrySet().iterator().next();
+            return Map.of(single.getKey(), allocate(single.getKey(), single.getValue(), nowMillis));
+        }
+        List<String> conversationIds = new ArrayList<>(sizeByConversation.size());
+        List<LuaInvocation> invocations = new ArrayList<>(sizeByConversation.size());
+        String lockArg = String.valueOf(lockTtlSeconds);
+        String dataArg = String.valueOf(dataTtlSeconds);
+        String nowArg = String.valueOf(nowMillis);
+        for (Map.Entry<String, Integer> entry : sizeByConversation.entrySet()) {
+            String conversationId = Objects.requireNonNull(entry.getKey(), "conversationId");
+            int size = Objects.requireNonNull(entry.getValue(), "size");
+            conversationIds.add(conversationId);
+            invocations.add(new LuaInvocation(
+                    Collections.singletonList(key(conversationId)),
+                    List.of(String.valueOf(size), UUID.randomUUID().toString(), lockArg, dataArg, nowArg)
+            ));
+        }
+        List<Object> rawResults = RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate,
+                allocateScript,
+                ReturnType.MULTI,
+                invocations
+        );
+        if (rawResults.size() != conversationIds.size()) {
+            throw new IllegalStateException("Redis conversation seq allocateBatch returned mismatched size: "
+                    + rawResults.size() + " != " + conversationIds.size());
+        }
+        Map<String, ConversationSeqCacheResult> results = new LinkedHashMap<>(conversationIds.size());
+        for (int i = 0; i < conversationIds.size(); i++) {
+            Object raw = rawResults.get(i);
+            if (!(raw instanceof List<?> list) || list.isEmpty()) {
+                throw new IllegalStateException("Redis conversation seq allocateBatch returned empty result for "
+                        + conversationIds.get(i));
+            }
+            results.put(conversationIds.get(i), parseAllocateResult(list, nowMillis));
+        }
+        return results;
+    }
+
+    private ConversationSeqCacheResult parseAllocateResult(List<?> result, long nowMillis) {
         long state = parseLong(result.get(0));
         return switch ((int) state) {
             case 0 -> new ConversationSeqCacheResult(

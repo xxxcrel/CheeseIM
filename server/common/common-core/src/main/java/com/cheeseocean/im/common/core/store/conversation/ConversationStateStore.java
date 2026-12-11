@@ -1,6 +1,7 @@
 package com.cheeseocean.im.common.core.store.conversation;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 会话热水位、未读数与同步状态存储端口接口。
@@ -32,6 +33,20 @@ public interface ConversationStateStore {
     }
 
     void setConversationMaxSeq(String conversationId, long seq);
+
+    /**
+     * 批量更新多个会话的最大序号；默认逐条回退，Redis 实现走集群安全批量写。
+     */
+    default void setConversationMaxSeqBatch(Map<String, Long> maxSeqByConversation) {
+        if (maxSeqByConversation == null || maxSeqByConversation.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, Long> entry : maxSeqByConversation.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null) {
+                setConversationMaxSeq(entry.getKey(), entry.getValue());
+            }
+        }
+    }
 
     Long getConversationMaxSeq(String conversationId);
 

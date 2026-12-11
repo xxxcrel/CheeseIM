@@ -1,5 +1,8 @@
 package com.cheeseocean.im.common.core.store.sequence.conversation;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * 会话 seq 缓存段存储。
  *
@@ -25,6 +28,24 @@ public interface ConversationSeqCacheStore {
      * @return 缓存层状态机结果；由上层 allocator 决定是否回源 Mongo
      */
     ConversationSeqCacheResult allocate(String conversationId, int size, long nowMillis);
+
+    /**
+     * 批量从缓存段中为多个会话申请 seq，默认逐个回退；Redis 实现走集群安全批量 Lua 执行。
+     */
+    default Map<String, ConversationSeqCacheResult> allocateBatch(
+            Map<String, Integer> sizeByConversation,
+            long nowMillis) {
+        if (sizeByConversation == null || sizeByConversation.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, ConversationSeqCacheResult> results = new LinkedHashMap<>(sizeByConversation.size());
+        for (Map.Entry<String, Integer> entry : sizeByConversation.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null) {
+                results.put(entry.getKey(), allocate(entry.getKey(), entry.getValue(), nowMillis));
+            }
+        }
+        return results;
+    }
 
     /**
      * 将新的缓存段写回缓存存储。

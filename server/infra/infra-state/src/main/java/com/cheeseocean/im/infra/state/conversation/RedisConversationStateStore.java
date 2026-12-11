@@ -10,7 +10,9 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -142,6 +144,28 @@ public class RedisConversationStateStore implements ConversationStateStore {
     @Override
     public void setConversationMaxSeq(String conversationId, long seq) {
         setWithOptionalTtl(RedisKeys.convMaxSeq(conversationId), String.valueOf(seq));
+    }
+
+    @Override
+    public void setConversationMaxSeqBatch(Map<String, Long> maxSeqByConversation) {
+        if (maxSeqByConversation == null || maxSeqByConversation.isEmpty()) {
+            return;
+        }
+        if (maxSeqByConversation.size() == 1) {
+            Map.Entry<String, Long> single = maxSeqByConversation.entrySet().iterator().next();
+            if (single.getKey() != null && single.getValue() != null) {
+                setConversationMaxSeq(single.getKey(), single.getValue());
+            }
+            return;
+        }
+        Map<String, String> entries = new LinkedHashMap<>(maxSeqByConversation.size());
+        for (Map.Entry<String, Long> entry : maxSeqByConversation.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null) {
+                entries.put(RedisKeys.convMaxSeq(entry.getKey()), String.valueOf(entry.getValue()));
+            }
+        }
+        Duration ttl = ttlSeconds > 0L ? Duration.ofSeconds(ttlSeconds) : null;
+        RedisClusterSafeBatchExecutor.executeSets(redisTemplate, entries, ttl);
     }
 
     @Override

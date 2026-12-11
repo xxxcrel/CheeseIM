@@ -45,6 +45,29 @@ class KafkaQueueConfigurationTest {
                 .isTrue());
     }
 
+    @Test
+    void shouldHonorSpringKafkaProducerTuningProperties() {
+        contextRunner.withPropertyValues(
+                        "spring.kafka.producer.acks=all",
+                        "spring.kafka.producer.retries=5",
+                        "spring.kafka.producer.batch-size=131072",
+                        "spring.kafka.producer.linger-ms=10",
+                        "spring.kafka.producer.buffer-memory=67108864",
+                        "spring.kafka.producer.compression-type=lz4")
+                .run(context -> {
+                    DefaultKafkaProducerFactory<?, ?> factory =
+                            (DefaultKafkaProducerFactory<?, ?>) context.getBean(ProducerFactory.class);
+                    var configs = factory.getConfigurationProperties();
+                    assertThat(configs.get("acks")).isEqualTo("all");
+                    assertThat(configs.get("retries")).isEqualTo(5);
+                    assertThat(configs.get("batch.size")).isEqualTo(131072);
+                    assertThat(configs.get("linger.ms")).isEqualTo(10);
+                    assertThat(configs.get("buffer.memory")).isEqualTo(67108864L);
+                    assertThat(configs.get("compression.type")).isEqualTo("lz4");
+                    assertThat(configs.get("enable.idempotence")).isEqualTo(true);
+                });
+    }
+
     private String transactionPrefix(ProducerFactory<?, ?> producerFactory) {
         return ((DefaultKafkaProducerFactory<?, ?>) producerFactory).getTransactionIdPrefix();
     }

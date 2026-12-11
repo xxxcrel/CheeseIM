@@ -53,13 +53,40 @@ public class MessageProducer implements QueueProducer<Message> {
 
     /** 发布紧凑群扩散任务，成员枚举与逐用户投递由独立 consumer 完成。 */
     public void publishGroupFanout(String key, GroupFanoutEvent event) {
+        queueAdapter.send(TopicNames.GROUP_FANOUT, key, serializeGroupFanout(event));
+    }
+
+    /** 批量发布紧凑群扩散任务，单条回退至单条发布以保持既有行为。 */
+    public void publishGroupFanoutBatch(List<KeyedMessage<GroupFanoutEvent>> events) {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
+        if (events.size() == 1) {
+            KeyedMessage<GroupFanoutEvent> single = events.get(0);
+            if (single != null && single.payload() != null) {
+                publishGroupFanout(single.key(), single.payload());
+            }
+            return;
+        }
+        List<KeyedMessage<byte[]>> payloads = new ArrayList<>(events.size());
+        for (KeyedMessage<GroupFanoutEvent> event : events) {
+            if (event != null && event.payload() != null) {
+                payloads.add(new KeyedMessage<>(event.key(), serializeGroupFanout(event.payload())));
+            }
+        }
+        if (!payloads.isEmpty()) {
+            queueAdapter.sendBatch(TopicNames.GROUP_FANOUT, payloads);
+        }
+    }
+
+    private byte[] serializeGroupFanout(GroupFanoutEvent event) {
         try {
             byte[] payload = objectMapper.writeValueAsBytes(event);
             if (payload.length > maxGroupFanoutWireBytes) {
                 throw new IllegalArgumentException(
                         "Serialized group fanout event exceeds max-wire-bytes: " + payload.length);
             }
-            queueAdapter.send(TopicNames.GROUP_FANOUT, key, payload);
+            return payload;
         } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
             throw new IllegalStateException("Failed to serialize group fanout event", exception);
         }

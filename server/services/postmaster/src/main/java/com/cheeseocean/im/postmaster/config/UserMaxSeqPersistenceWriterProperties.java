@@ -15,5 +15,5 @@ import org.springframework.stereotype.Component;
 public class UserMaxSeqPersistenceWriterProperties {
 
     private int workerCount = 4;
-    private int queueCapacityPerWorker = 2000;
+    private int queueCapacityPerWorker = 20_000;
 }
