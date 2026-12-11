@@ -1,7 +1,7 @@
 # CheeseIM 下一阶段瓶颈优化设计方案（Phase 6）
 
-> **基线依据**：Phase 1–4 改造（提交 `8c1d84e2`..`1587fa69`）完成后的 WSL2 1w TCP 实测与 Prometheus 埋点数据。  
-> **目标**：打通当前单 `postmaster` 实例 `~950 msg/s` 的下游吞吐天花板，压低 `2,000+ msg/s` 接入长尾延迟，消除高并发直推 `fallback`，为多节点 `5w–10w` 压测与百万级生产集群提供线性扩展能力。
+> **基线依据**：Phase 1–4 改造（提交 `73d4e5f6`..`f1d859d1`）完成后的 WSL2 1w TCP 实测、Prometheus 埋点及全服务百万级连接代码审计。  
+> **目标**：先清除 4 处百万级并发下的热路径 P0 硬伤（TCP 下行 `new ObjectMapper()`、单聊黑名单无缓存直打 Mongo、Kafka Producer 硬编码忽略调优参数、`postmaster-ingress` 逐会话串行 I/O 与无条件新消息 Mongo 查映射），再推进 P1/P2 异步化、连接池与重连风暴隔离，使 6 服务架构具备“百万活跃连接 + 10w+ msg/s”线性扩展能力。
 
 ---
 
@@ -14,10 +14,15 @@
 
 | 优先级 | 瓶颈位置 | 实测现象（T3 1w 连接，500→2,000 msg/s） | Prometheus / 代码根因 |
 | --- | --- | --- | --- |
-| **P0** | `postmaster-ingress` 逐组串行提交 | 单 `postmaster` 实例 CPU 仅 `118%`（1.18 核），下游稳态吞吐封顶 `~900–960 msg/s`（排空峰值 `1,078/s`） | 8 条消费线程总耗时 `2,093s`（接近 100% I/O 等待）：<br>1. `HISTORY` 逐组同步发布 130,116 次，累计 `341.1s`（均值 `2.62ms`）；<br>2. `DELIVERY` 逐组同步发布 130,115 次，累计 `347.8s`（均值 `2.67ms`）；<br>3. 逐会话 6 次串行 Redis 往返（`allocateBatch` / `bindSequences` / `advanceUserMaxSeq`×2 / `setConversationMaxSeq` / `completeBatch`），累计 `~1,400s`（占比 **67%**）。 |
-| **P1** | `postoffice` 接入热路径同步权限 RPC 与冷会话竞争 | 2,000 msg/s 下 100% 受理零报错，但 `brokerAckLatency` P50=`35ms` / P99=`1,495ms`；冷启动首次 T2 前 30s 出现 `935ms` 抖动 | 1. `MessageSendPipeline.prepareSend` 在 `BusinessMessageExecutor` 分片线程同步执行 `MessageSendPermissionService.check`（Dubbo RPC）与 2 次 Redis Lua；<br>2. 冷会话首次 `seq=1` 调用 `business.createSingleChatConversation`，与发送权限校验争抢 `business` 同一 Dubbo 线程池与 Mongo 连接。 |
-| **P1** | `postman → postoffice` 单连接直推与 JSON 编解码 | T3 期间 `cheeseim_gateway_direct_push_total` 出现 `11,539` 次 `fallback`（占比 `~2.1%`） | 单 `gatewayNode` 仅维护 1 条 Netty TCP 连接，单帧 JSON 序列化，且默认 `requestTimeoutMs=150ms` 在单机满载叠加时触发超时重试。 |
-| **P2** | `Consul` 本地并发连接限流 | 同机启动第 6 个微服务 `api-server` 触发 Consul `429` | Consul dev 默认 `http_max_conns_per_client=200`，多服务共享 `127.0.0.1` 并发写入 Dubbo 元数据时超限。 |
+| **P0** | `postoffice` TCP 下行热路径 | 高吞吐下行时 Netty EventLoop CPU 与 GC 陡升 | `TcpEnvelopeCodecSupport.resolveChatRecvMsgType` 对每帧 TCP `CHAT_RECV` 在 EventLoop 内 `new ObjectMapper().convertValue(...)`。 |
+| **P0** | `business` 单聊发信黑名单无缓存 | 10w 单聊 msg/s 直接转化为 10w MongoDB 读/s | `FriendRelationServiceImpl.isBlocked` 直查 `BlacklistRepositoryImpl.isBlocked`（`mongoTemplate.exists`），零缓存且 `RedisCacheRegion` 不缓存空值。 |
+| **P0** | `infra-queue` Kafka Producer 硬编码 | 集群 YAML 中 `KAFKA_PRODUCER_*` 调优参数全部失效 | `KafkaQueueConfiguration.byteProducerFactory()` 硬编码 `acks=all`、`batch.size=16384`、`linger.ms=1`、`buffer.memory=32MB` 且未开压缩。 |
+| **P0** | `postmaster-ingress` 逐组串行提交与新消息查 Mongo | 单 `postmaster` 实例 CPU 仅 `118%`（1.18 核），下游稳态吞吐封顶 `~900–960 msg/s`（排空峰值 `1,078/s`） | 8 条消费线程总耗时 `2,093s`（接近 100% I/O 等待）：<br>1. `HISTORY` 逐组同步发布 130,116 次，累计 `341.1s`（均值 `2.62ms`）；<br>2. `DELIVERY` 逐组同步发布 130,115 次，累计 `347.8s`（均值 `2.67ms`）；<br>3. 逐会话 6 次串行 Redis 往返，累计 `~1,400s`（占比 **67%**）；<br>4. 批内新消息无条件批量查 Mongo `message_id_mapping`。 |
+| **P1** | `postoffice` 下行直推阻塞分片与发信权限阻塞 | 2,000 msg/s 下 `brokerAckLatency` P99=`1,495ms`；慢客户端可拖垮网关直推分片 | 1. `OnlineDispatcherImpl` 在 `GatewayPushServer` 分片上同步 `writeFuture.await(100ms)` + 2 次 Redis 去重 Lua；<br>2. `MessageSendPipeline.prepareSend` 在 `BusinessMessageExecutor` 分片同步调 `business` 权限 RPC 与 2 次 Redis Lua；<br>3. `business` 默认 200 Dubbo 线程被重连风暴 N+1 同步与冷会话创建争抢。 |
+| **P1** | `postman → postoffice` 单连接直推与批重试放大 | T3 期间 `direct_push` 出现 `11,539` 次 `fallback`（占比 `~2.1%`） | 单 `gatewayNode` 仅 1 条 Netty TCP 连接、JSON 编解码、5 次 150ms 超时即熔断整节点 10s；`DeliveryEventListener` 单条失败触发整批 200 条重试；`ControlEventDeliveryScheduler` 无分布式协调每 tick 最多 128 次 Mongo 查询。 |
+| **P1** | `postbox` 离线推送单条阻塞消费与厂商客户端 | 全集群离线推送上限被锁死在 `~80–320 pushes/s` | `OfflinePushEventListener` 非批量消费 + 16 分片上限 + 同步等待厂商 HTTP；`RestClient` 无连接池（读超时 30s）；APNs `.get()` 无超时且单 HTTP/2 连接；`DeviceTokenServiceImpl` 在 Redis Cluster 下 `SCAN` 失效；单次推送重复读 2 次用户配置。 |
+| **P1** | `business` 控制事件写放大与重连风暴 N+1 | 5w ACK/s 可放大至 30w–50w Mongo ops/s；重连单请求 150–300 RTT | `ConversationControlEventRepositoryImpl.nextCursor` 每次均查旧 `GLOBAL_CURSOR_ID` + upsert + `$inc`；`ConversationSyncServiceImpl` 按会话串行 N+1 查 seq/unread/pull；`UserMaxSeqPersistenceWriter` 默认 8k 缓冲易溢出退化为同步 Mongo 写。 |
+| **P2** | 网关锁与心跳调度、Redis 内存与 Consul 限流 | 10w msg/s 下幂等收件箱吃 ~80–95 GB Redis；多服务同机触发 Consul 429 | `ConnectionManager` 锁内做 Redis 写、单线程 `@Scheduled` 扫全表、`login-lease.enforce` 默认 `false`；`idem:message-send:*` / `idem:ingress-message:*` 900s TTL 与 `im:seq:conv:*` 365d TTL 内存占用过高；Consul dev 默认 `http_max_conns_per_client=200`。 |
 
 ---
 
@@ -162,7 +167,7 @@ flowchart LR
 
 | 阶段 | 核心交付 | 独立验收标准 | 回滚方式 |
 | --- | --- | --- | --- |
-| **Phase 6A（P0）** | `postmaster-ingress` 五段式整批流水线（`ConversationSeqAllocator.allocateBatch` + `setConversationMaxSeqBatch` + `createSingleChatConversationsBatch` + 整批 `HISTORY`/`DELIVERY`/`completeBatch`） | 1. 全部单元与一致性测试通过（R06/R07/R08 零回归）；<br>2. WSL 1w TCP T3 下单 `postmaster` 实例稳态吞吐达 **`2,000+ msg/s`**（不积压、100% 实时投递、Mongo 守恒 PASS）。 | `cheeseim.postmaster.ingress.cross-conversation-batch-enabled=false` 无损回退逐组模式。 |
+| **Phase 6A（P0）** | 1. 消除 `TcpEnvelopeCodecSupport` 每帧 `new ObjectMapper()`；<br>2. `FriendRelationServiceImpl.isBlocked` 接入 L1 + Redis 负缓存与变更失效；<br>3. `KafkaQueueConfiguration` 接入 `spring.kafka.producer.*` 配置与 `lz4` 压缩；<br>4. `postmaster-ingress` 五段式整批流水线（`ConversationSeqAllocator.allocateBatch` + `setConversationMaxSeqBatch` + 整批 `HISTORY`/`DELIVERY`/`completeBatch` + 仅在恢复/重放或显式开启时回查 `message_id_mapping`） | 1. 全部单元与一致性测试通过（R06/R07/R08 零回归）；<br>2. WSL 1w TCP T3 下单 `postmaster` 实例稳态吞吐达 **`2,000+ msg/s`**（不积压、100% 实时投递、Mongo 守恒 PASS）。 | `cheeseim.postmaster.ingress.cross-conversation-batch-enabled=false` 无损回退逐组模式；Kafka 压缩与黑名单缓存可按配置关闭。 |
 | **Phase 6B（P1）** | `business` 权限线程池隔离 + `send-inbox` 免冗余绑定 + `postoffice` 权限异步化/短缓存 | 1. T3 @ 2,000 msg/s 接入侧 `brokerAckLatency` P50 `≤ 10ms`、P99 `≤ 80ms`；<br>2. 冷启动 5,000 新会话创建期间 `brokerAckLatency` P99 `≤ 150ms`。 | 独立开关关闭缓存/异步校验，回退同步路径。 |
 | **Phase 6C（P1）** | `NettyGatewayPushTransport` 多连接池（`channelsPerNode`）+ 批帧推送 + `:5149` 独立 EventLoop | T3 @ 2,000 msg/s 下 `postman` `direct_push` `fallback` 比率降至 **`< 0.05%`**，E2E P99 `≤ 120ms`。 | `channelsPerNode=1` + 禁用批帧开关回退。 |
 | **Phase 6D（P2）** | Consul 限流配置修复 + 多节点 `2w/5w/10w` TCP 压测与 Chaos 验证 | 6 服务同机零 `429` 启动；双 `postoffice` 节点完成 `5w` 连接稳态与节点摘除演练。 | — |
