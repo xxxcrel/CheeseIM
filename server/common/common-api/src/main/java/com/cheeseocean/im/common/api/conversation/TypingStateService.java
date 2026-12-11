@@ -7,6 +7,8 @@ import com.cheeseocean.im.common.api.enums.TypingActionEnum;
  * 会话输入中控制信号的唯一入口。
  *
  * <p>实现负责成员校验、TTL 约束和在线控制通知；不得写入普通消息 ingress、历史或 seq 链路。
+ *
+ * @author xxxcrel
  */
 public interface TypingStateService {
 

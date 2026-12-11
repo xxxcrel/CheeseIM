@@ -12,6 +12,8 @@ import java.util.List;
  *
  * <p>{@code full=true} 时客户端应以 {@link #insert} 全量重建本地会话列表；
  * {@code full=false} 时按 insert/update/delete 增量合并。
+ *
+ * @author xxxcrel
  */
 @Data
 public class ConversationIncrementalSyncResult implements Serializable {

@@ -6,6 +6,11 @@ import java.io.Serializable;
 import java.util.HashMap;
 import java.util.Map;
 
+/**
+ * 离线推送触发请求载荷。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class OfflinePushReq implements Serializable {
 

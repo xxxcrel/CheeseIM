@@ -18,6 +18,8 @@ import java.util.stream.Collectors;
 
 /**
  * {@link FriendRequestRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class FriendRequestRepositoryImpl implements FriendRequestRepository {
 

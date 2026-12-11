@@ -35,11 +35,13 @@ import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
 /**
- * 无状态消息发送核心编排管线，供 {@code postoffice} 本地直调（消除网关到接入层的额外 RPC 跳数）
- * 与 {@code postmaster} 统一导出 {@code MessageSender} RPC（服务 S2S 代发与系统通知）。
+ * 无状态消息发送核心编排管线，供 {@code postoffice} 本地直调与 {@code postmaster} 导出
+ * {@code MessageSender} RPC（承接 S2S 代发与系统通知）。
  *
  * <p>核心不变量：仅依赖 common-core port，不耦合任何 Mongo/Redis/Kafka 具体实现；
  * 严格执行 send-inbox 幂等、远期持久映射恢复、权限聚合校验、broker ACK 后标记 accepted。</p>
+ *
+ * @author xxxcrel
  */
 public class MessageSendPipeline {
 

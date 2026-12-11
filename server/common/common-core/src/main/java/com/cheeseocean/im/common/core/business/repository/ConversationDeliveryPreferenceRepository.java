@@ -4,6 +4,8 @@ import java.util.List;
 
 /**
  * 会话维度投递偏好读模型仓储。
+ *
+ * @author xxxcrel
  */
 public interface ConversationDeliveryPreferenceRepository {
 

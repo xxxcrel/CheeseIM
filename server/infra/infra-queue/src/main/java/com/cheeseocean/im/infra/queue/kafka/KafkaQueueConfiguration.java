@@ -21,6 +21,8 @@ import java.util.UUID;
  * Kafka 队列写入配置。
  *
  * <p>事件经 {@code QueueAdapter} 传递原始字节；这里不提供对象或字符串模板，避免绕过队列序列化契约形成第二条消息路径。</p>
+ *
+ * @author xxxcrel
  */
 @AutoConfiguration(after = KafkaAutoConfiguration.class)
 @ConditionalOnProperty(prefix = "cheeseim.queue", name = "type", havingValue = "kafka")

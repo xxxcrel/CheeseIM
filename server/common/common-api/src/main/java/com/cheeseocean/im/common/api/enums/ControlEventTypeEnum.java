@@ -4,6 +4,8 @@ package com.cheeseocean.im.common.api.enums;
  * 会话控制事件类型。
  *
  * <p>控制事件不进入普通消息历史和 seq 分配链路，供已读、撤回及瞬时状态使用。
+ *
+ * @author xxxcrel
  */
 public enum ControlEventTypeEnum {
     /** 已读游标已推进。 */

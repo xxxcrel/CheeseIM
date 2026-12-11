@@ -10,7 +10,11 @@ import org.springframework.data.mongodb.core.query.Update;
 
 import java.util.List;
 
-/** Mongo 设备送达水位实现，只允许使用 $max 前进。 */
+/**
+ * Mongo 设备送达水位实现，只允许使用 $max 前进。
+ *
+ * @author xxxcrel
+ */
 public class DeviceConversationDeliveryRepositoryImpl implements DeviceConversationDeliveryRepository {
     private final MongoTemplate mongoTemplate;
 

@@ -6,7 +6,11 @@ import lombok.Data;
 import java.util.HashMap;
 import java.util.Map;
 
-/** 历史块内的消息槽位；是存储端口模型，不属于 Mongo Document。 */
+/**
+ * 历史块内的消息槽位；是存储端口模型，不属于 Mongo Document。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class MessageSlot {
     private Long seq;

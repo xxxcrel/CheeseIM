@@ -3,6 +3,11 @@ package com.cheeseocean.im.common.core.util;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
+/**
+ * 分布式唯一 ID 生成工具。
+ *
+ * @author xxxcrel
+ */
 public final class IdGenerator {
 
     private static final AtomicLong SEQUENCE = new AtomicLong(0);

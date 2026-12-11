@@ -4,6 +4,11 @@ import lombok.Data;
 
 import java.io.Serializable;
 
+/**
+ * 发送消息受理结果响应。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class SendMessageResp implements Serializable {
 

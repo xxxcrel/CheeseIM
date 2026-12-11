@@ -8,6 +8,8 @@ import java.io.Serializable;
 /**
  * 用户信息更新请求。
  * 所有字段均为可选，null 表示不修改该字段（可选字段更新语义）。
+ *
+ * @author xxxcrel
  */
 @Data
 public class UpdateUserInfoRequest implements Serializable {

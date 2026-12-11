@@ -6,6 +6,11 @@ import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * 在线投递调度请求载荷。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class DispatchMessageReq implements Serializable {
 

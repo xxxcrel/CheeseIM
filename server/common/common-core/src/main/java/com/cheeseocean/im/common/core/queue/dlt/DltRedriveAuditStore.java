@@ -4,6 +4,8 @@ package com.cheeseocean.im.common.core.queue.dlt;
  * DLT 重放操作的租约与审计存储。
  *
  * <p>claim 状态仅用于节点本地流程，不持久化为 ordinal。</p>
+ *
+ * @author xxxcrel
  */
 public interface DltRedriveAuditStore {
 

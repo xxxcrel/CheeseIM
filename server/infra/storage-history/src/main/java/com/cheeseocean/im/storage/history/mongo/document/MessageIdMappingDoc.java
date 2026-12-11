@@ -9,7 +9,11 @@ import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
 
-/** client/server message id Mongo 反查索引。 */
+/**
+ * client/server message id Mongo 反查索引。
+ *
+ * @author xxxcrel
+ */
 @Data
 @Document("message_id_mapping")
 @CompoundIndexes({

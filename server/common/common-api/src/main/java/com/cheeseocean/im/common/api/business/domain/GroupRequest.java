@@ -10,6 +10,8 @@ import java.io.Serializable;
  *
  * <p>记录用户主动申请加群或被邀请入群的完整审批流程。
  * 处理结果用 {@link HandleResultEnum} 枚举表达。
+ *
+ * @author xxxcrel
  */
 @Data
 public class GroupRequest implements Serializable {

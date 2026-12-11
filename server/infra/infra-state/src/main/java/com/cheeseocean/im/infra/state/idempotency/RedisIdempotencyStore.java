@@ -6,6 +6,11 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import java.time.Duration;
 import java.util.Objects;
 
+/**
+ * 基于 Redis 的跨节点幂等键存储实现。
+ *
+ * @author xxxcrel
+ */
 public class RedisIdempotencyStore implements IdempotencyStore {
 
     private final StringRedisTemplate redisTemplate;

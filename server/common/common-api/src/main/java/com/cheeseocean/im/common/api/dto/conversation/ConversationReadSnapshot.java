@@ -6,6 +6,8 @@ import java.io.Serializable;
 
 /**
  * 用户视角下的会话读写水位快照。
+ *
+ * @author xxxcrel
  */
 @Data
 public class ConversationReadSnapshot implements Serializable {

@@ -4,6 +4,8 @@ import com.cheeseocean.im.common.api.enums.DltRedriveStatus;
 
 /**
  * DLT 重放结果。
+ *
+ * @author xxxcrel
  */
 public record DltRedriveResult(
         String operationId,

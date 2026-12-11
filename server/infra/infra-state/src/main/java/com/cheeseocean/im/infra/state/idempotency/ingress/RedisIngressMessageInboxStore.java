@@ -20,6 +20,8 @@ import java.util.Objects;
  *
  * <p>每条消息使用一个 HASH，单 key Lua 保证状态迁移原子；批量方法通过 pipeline
  * 合并网络往返，同时保持 Redis Cluster 跨槽兼容。</p>
+ *
+ * @author xxxcrel
  */
 public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
 

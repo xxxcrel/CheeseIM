@@ -4,24 +4,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 全局模块日志常量。
- *
- * <p>每个业务模块持有一个专属 Logger，对应 logback-spring.xml 中各自的文件 Appender：
+ * 全局模块日志常量，每个业务模块对应 logback-spring.xml 中各自的文件 Appender：
  * <ul>
- *   <li>{@link #POSTMASTER} → postmaster.log（消息路由、seq 分配、会话同步）</li>
- *   <li>{@link #POSTOFFICE}  → postoffice.log（WebSocket/TCP 长连接网关）</li>
- *   <li>{@link #POSTMAN}     → postman.log（在线推送 & 离线推送）</li>
- *   <li>{@link #POSTBOX}     → postbox.log（消息查询、会话 REST API）</li>
- *   <li>{@link #SOCIAL}      → social.log（社交关系，好友申请 / 关系维护）</li>
+ *   <li>{@link #POSTMASTER} → postmaster.log（seq 分配、ingress 编排、历史读写）</li>
+ *   <li>{@link #POSTOFFICE} → postoffice.log（TCP/WS 长连接网关、本地发送接入、在线路由）</li>
+ *   <li>{@link #POSTMAN} → postman.log（纯内网在线投递与控制通知补偿）</li>
+ *   <li>{@link #POSTBOX} → postbox.log（独立离线推送与五厂商适配）</li>
+ *   <li>{@link #SOCIAL} → social.log（社交关系与好友申请）</li>
  * </ul>
- *
- * <p><b>使用方式：</b>
- * <pre>{@code
- *   private static final Logger log = CommonLoggers.POSTMASTER;
- * }</pre>
- *
- * <p>logback-spring.xml 通过 {@code additivity="true"} 保证每条日志同时输出到
- * 对应模块文件和控制台（由 root logger 负责控制台聚合输出）。
  *
  * @author xxxcrel
  */

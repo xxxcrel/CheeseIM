@@ -2,6 +2,8 @@ package com.cheeseocean.im.common.core.store.login;
 
 /**
  * 全局登录 lease 的类型化视图。
+ *
+ * @author xxxcrel
  */
 public record LoginLease(
         String tenantId,

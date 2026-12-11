@@ -38,6 +38,8 @@ import java.util.concurrent.ExecutionException;
 
 /**
  * Kafka DLT 非破坏性查询与受控重放实现。
+ *
+ * @author xxxcrel
  */
 public class KafkaDltOperations implements DltOperations {
 

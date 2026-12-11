@@ -16,6 +16,11 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
+/**
+ * 服务启动完成后输出聚合启动摘要的执行器。
+ *
+ * @author xxxcrel
+ */
 @Component
 @Order(Ordered.LOWEST_PRECEDENCE)
 public class StartupSummaryRunner implements ApplicationListener<ApplicationReadyEvent> {

@@ -9,6 +9,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
  * 用户安全状态 MongoDB 持久化文档。
  *
  * <p>集合名：{@code user_security_state}，userId 直接作为 _id。
+ *
+ * @author xxxcrel
  */
 @Document("user_security_state")
 @Data

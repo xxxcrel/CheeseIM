@@ -9,6 +9,8 @@ import java.util.Map;
  * 好友关系仓储抽象接口。
  *
  * <p>每条记录表示 ownerUserId 视角下的一条好友关系。
+ *
+ * @author xxxcrel
  */
 public interface FriendshipRepository {
 

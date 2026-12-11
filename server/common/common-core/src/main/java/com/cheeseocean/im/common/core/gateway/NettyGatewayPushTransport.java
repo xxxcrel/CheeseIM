@@ -49,6 +49,8 @@ import java.util.function.Function;
  *
  * <p>按 {@code gatewayNode} 维护长连接、节点地址本地缓存与单节点断路器，供 postman 在线投递
  * 与 postoffice 跨节点踢线共用。</p>
+ *
+ * @author xxxcrel
  */
 public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
 

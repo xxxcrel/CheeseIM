@@ -8,6 +8,8 @@ import com.cheeseocean.im.common.api.dto.message.MessageMutationSyncResult;
  *
  * <p>撤回是历史消息上的 overlay，不修改原始消息块；所有客户端入口都必须经由该接口，
  * 以保证权限、时间窗口和幂等语义一致。
+ *
+ * @author xxxcrel
  */
 public interface MessageMutationService {
 

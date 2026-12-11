@@ -1,13 +1,14 @@
 package com.cheeseocean.im.common.core.queue;
 
 /**
+ * 队列事件生产者统一接口。
+ *
  * @author xxxcrel
- * @date 2026/4/5 22:01
  */
 public interface QueueProducer<T> {
 
     /**
-     * 发送数据到队列
+     * 按分区 key 发布队列事件。
      */
     void publish(String key, T data);
 }

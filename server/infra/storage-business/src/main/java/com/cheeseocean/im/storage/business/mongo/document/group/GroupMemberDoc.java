@@ -10,6 +10,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
 /**
  * 群成员 MongoDB 持久化文档。集合：{@code group_member}。
  * roleLevel 存储整数 code（1=成员，2=群主，3=管理员）。
+ *
+ * @author xxxcrel
  */
 @Document("group_member")
 @CompoundIndexes({

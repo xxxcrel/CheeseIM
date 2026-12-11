@@ -4,7 +4,11 @@ import lombok.Data;
 
 import java.io.Serializable;
 
-/** 会话权限校验的跨模块结果。 */
+/**
+ * 会话权限校验的跨模块结果。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class PermissionCheckResult implements Serializable {
 

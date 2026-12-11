@@ -11,6 +11,8 @@ import org.springframework.data.mongodb.core.query.Update;
 
 /**
  * {@link ConversationSequenceRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class ConversationSequenceRepositoryImpl implements ConversationSequenceRepository {
 

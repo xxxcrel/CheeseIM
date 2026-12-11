@@ -7,6 +7,8 @@ import java.io.Serializable;
 
 /**
  * 单个发送者的群消息权限结果。
+ *
+ * @author xxxcrel
  */
 @Data
 public class GroupMessageSendPermissionDecision implements Serializable {

@@ -13,6 +13,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
  *   <li>maxSeq — 服务端已分配最大消息 seq</li>
  *   <li>minSeq — 历史可见下界</li>
  * </ul>
+ *
+ * @author xxxcrel
  */
 @Document("conversation_sequence")
 @Data

@@ -13,6 +13,8 @@ import java.time.Instant;
  * 用户-会话业务状态 MongoDB 持久化文档。集合：{@code conversation}。
  *
  * <p>主键："{ownerUserId}:{conversationId}"（确定性复合主键，upsert 幂等）。
+ *
+ * @author xxxcrel
  */
 @Document("conversation")
 @CompoundIndexes({

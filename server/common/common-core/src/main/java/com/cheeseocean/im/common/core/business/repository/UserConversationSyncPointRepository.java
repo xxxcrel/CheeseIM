@@ -15,6 +15,8 @@ import java.util.Optional;
  * <p>该仓储是已读回执（read receipt）和多端同步的核心写路径，
  * 故意与业务属性表分离，
  * 以减小文档体积、降低高频写入带来的并发竞争。
+ *
+ * @author xxxcrel
  */
 public interface UserConversationSyncPointRepository {
 

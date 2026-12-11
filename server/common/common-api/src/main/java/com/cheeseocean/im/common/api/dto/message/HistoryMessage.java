@@ -9,6 +9,8 @@ import java.io.Serializable;
  * 历史消息查询结果。
  *
  * <p>该 DTO 是历史查询 Dubbo 契约的一部分；HTTP 层应自行转换为响应模型。
+ *
+ * @author xxxcrel
  */
 @Data
 public class HistoryMessage implements Serializable {

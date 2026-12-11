@@ -14,6 +14,8 @@ import java.util.Map;
  * <p>单用户所有撤销维度（封禁、全端时间水位、设备时间水位、单条 jti 黑名单）收拢到
  * {@code cheese_im:auth:rev:{<tag>}} 同一槽内，单次 {@code HGETALL} 完成全量校验；
  * 封禁状态使用 {@code PERSIST} 永不过期，普通登出/踢线随最大 Token TTL 自动回收。</p>
+ *
+ * @author xxxcrel
  */
 public class RedisTokenRevocationStore implements TokenRevocationStore {
 

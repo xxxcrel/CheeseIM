@@ -30,6 +30,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
  * Redis 状态存储自动装配。
+ *
+ * @author xxxcrel
  */
 @AutoConfiguration(afterName = "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration")
 @ConditionalOnProperty(prefix = "cheeseim.state", name = "auto-config-enabled",

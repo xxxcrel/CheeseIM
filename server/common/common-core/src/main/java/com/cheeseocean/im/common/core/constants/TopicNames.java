@@ -1,5 +1,10 @@
 package com.cheeseocean.im.common.core.constants;
 
+/**
+ * 全仓异步队列 Topic 名称常量。
+ *
+ * @author xxxcrel
+ */
 public final class TopicNames {
 
     public static final String INGRESS = "ingress";

@@ -6,6 +6,8 @@ import java.io.Serializable;
 
 /**
  * 单个会话的 seq 拉取区间。
+ *
+ * @author xxxcrel
  */
 @Data
 public class SeqRangeRequest implements Serializable {

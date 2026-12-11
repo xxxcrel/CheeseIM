@@ -17,6 +17,8 @@ import java.util.LinkedHashMap;
 
 /**
  * {@code Message} 与 protobuf 消息模型之间的转换器。
+ *
+ * @author xxxcrel
  */
 public final class ProtoMessageMapper {
 

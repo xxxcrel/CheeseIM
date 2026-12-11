@@ -10,6 +10,8 @@ import java.io.Serializable;
  *
  * <p>控制通知不进入消息历史和离线推送链路；{@code deliveryId} 由调用方稳定生成，
  * 供网关按连接去重。
+ *
+ * @author xxxcrel
  */
 @Data
 public class ControlNotificationReq implements Serializable {

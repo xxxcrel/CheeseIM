@@ -10,6 +10,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Kafka 生产者事务标识配置测试。
+ *
+ * @author xxxcrel
  */
 class KafkaQueueConfigurationTest {
 

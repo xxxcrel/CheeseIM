@@ -7,6 +7,11 @@ import java.io.Serializable;
 import java.util.HashMap;
 import java.util.Map;
 
+/**
+ * {@code OFFLINE_PUSH} 队列离线推送任务事件。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class OfflinePushEvent implements Serializable {
 

@@ -4,7 +4,11 @@ import lombok.Data;
 
 import java.time.Instant;
 
-/** attachmentId 到所属消息的查询模型；对象存储细节不属于该模型。 */
+/**
+ * attachmentId 到所属消息的查询模型；对象存储细节不属于该模型。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class AttachmentMetadata {
     private String id;

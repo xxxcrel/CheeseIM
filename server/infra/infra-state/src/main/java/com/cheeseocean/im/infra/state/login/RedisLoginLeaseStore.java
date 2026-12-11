@@ -24,6 +24,8 @@ import java.util.Set;
  *
  * <p>每个用户使用 active ZSET + metadata HASH；claim 在单次 Lua 内完成过期清理、冲突选择、
  * 全局限额、generation 分配与状态替换。</p>
+ *
+ * @author xxxcrel
  */
 public class RedisLoginLeaseStore implements LoginLeaseStore {
 

@@ -5,6 +5,8 @@ import java.util.Base64;
 
 /**
  * 服务端共享 Redis Key 命名契约。
+ *
+ * @author xxxcrel
  */
 public final class RedisKeys {
 
@@ -146,7 +148,7 @@ public final class RedisKeys {
     }
 
     /**
-     * postbox 消息发送 inbox。
+     * 消息发送入口 inbox 幂等键。
      */
     public static String messageSendInbox(String identityFingerprint) {
         return "idem:message-send:" + identityFingerprint;

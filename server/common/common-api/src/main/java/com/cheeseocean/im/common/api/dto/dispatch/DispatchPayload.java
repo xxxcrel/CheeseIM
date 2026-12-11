@@ -6,6 +6,11 @@ import lombok.Data;
 
 import java.io.Serializable;
 
+/**
+ * 网关下行投递载体（消息或控制通知）。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class DispatchPayload implements Serializable {
 

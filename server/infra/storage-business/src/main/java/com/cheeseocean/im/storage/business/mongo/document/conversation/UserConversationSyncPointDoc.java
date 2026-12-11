@@ -7,9 +7,10 @@ import org.springframework.data.mongodb.core.index.CompoundIndexes;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 /**
- * 用户-会话同步位点 MongoDB 持久化文档。集合：{@code user_conversation_sync_point}。
- * 专为高频写入（已读回执）优化：
- *   <li>readSeq — 用户已读水位线</li>
+ * 用户-会话同步位点 MongoDB 持久化文档（集合：{@code user_conversation_sync_point}），
+ * 独立承载高频写入的 {@code readSeq} 与 {@code maxSeq} 水位。
+ *
+ * @author xxxcrel
  */
 @Document("user_conversation_sync_point")
 @CompoundIndexes({

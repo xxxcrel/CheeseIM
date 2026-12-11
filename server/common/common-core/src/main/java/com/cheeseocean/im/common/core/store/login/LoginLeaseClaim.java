@@ -4,6 +4,8 @@ import java.util.List;
 
 /**
  * 全局登录 lease claim 结果。
+ *
+ * @author xxxcrel
  */
 public record LoginLeaseClaim(
         Status status,

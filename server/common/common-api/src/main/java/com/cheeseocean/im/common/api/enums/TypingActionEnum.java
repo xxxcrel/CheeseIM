@@ -6,6 +6,8 @@ import java.util.Arrays;
  * 输入中状态动作。
  *
  * <p>START 必须携带短 TTL，STOP 立即清除客户端展示状态。两者均为可重复投递的幂等信号。
+ *
+ * @author xxxcrel
  */
 public enum TypingActionEnum implements IEnum {
     /** 开始输入。 */

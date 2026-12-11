@@ -31,6 +31,8 @@ import java.util.concurrent.TimeUnit;
  * {@code getServiceAppMapping}，导致 Dubbo 3 应用级服务发现（{@code register-mode=instance}）
  * 无法在 Consul 下完成消费端接口到应用名的解析。本实现复用 Consul KV 与 CAS（{@code ModifyIndex}）
  * 语义完成并发安全的映射写入与周期监听。</p>
+ *
+ * @author xxxcrel
  */
 public class ConsulMappingMetadataReport extends ConsulMetadataReport {
 

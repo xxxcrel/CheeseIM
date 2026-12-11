@@ -14,6 +14,8 @@ import org.springframework.context.annotation.Bean;
  * 历史 Mongo adapter 的唯一装配入口。
  *
  * <p>只有显式依赖 storage-history 且已有 MongoTemplate 的进程才会获得历史仓储实现。</p>
+ *
+ * @author xxxcrel
  */
 @AutoConfiguration(after = {MongoAutoConfiguration.class, DataMongoAutoConfiguration.class})
 @ConditionalOnBean(MongoTemplate.class)

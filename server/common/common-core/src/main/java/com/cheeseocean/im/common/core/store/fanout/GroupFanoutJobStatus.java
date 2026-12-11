@@ -4,6 +4,8 @@ import java.util.Arrays;
 
 /**
  * 群扩散任务持久化状态。
+ *
+ * @author xxxcrel
  */
 public enum GroupFanoutJobStatus {
 

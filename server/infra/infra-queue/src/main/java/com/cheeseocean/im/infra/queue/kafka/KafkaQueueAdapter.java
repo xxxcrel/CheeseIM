@@ -30,6 +30,11 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 
+/**
+ * 基于 Kafka 的队列收发适配器实现。
+ *
+ * @author xxxcrel
+ */
 public class KafkaQueueAdapter implements QueueAdapter {
 
     private final KafkaTemplate<String, byte[]> kafkaTemplate;
@@ -206,15 +211,12 @@ public class KafkaQueueAdapter implements QueueAdapter {
     }
 
     /**
-     * 反序列化策略与 {@link com.cheeseocean.im.infra.queue.chronicle.ChronicleQueueAdapter#deserialize}
-     * 对齐，保证 Kafka / Chronicle 两种队列后端对同一 payloadType 行为一致：
+     * 与 {@link com.cheeseocean.im.infra.queue.chronicle.ChronicleQueueAdapter} 对齐的反序列化策略：
      * <ul>
-     *   <li>{@code byte[]} → 透传原字节，由消费侧自行解析 protobuf（见
-     *       {@code postbox} 离线推送监听器）</li>
+     *   <li>{@code byte[]}：透传原始字节，由消费侧自行解析 Protobuf</li>
      *   <li>{@link com.cheeseocean.im.common.api.dto.message.Message} / {@link com.cheeseocean.im.common.api.event.HistoryEvent} /
-     *       {@link com.cheeseocean.im.common.api.event.OfflinePushEvent} → 同样走 protobuf 原生解析，
-     *       修复 ASSESSMENT P1-6 提到的"Kafka 路径用 Jackson，Producer 发 Protobuf 字节端到端不兼容"</li>
-     *   <li>其它类型 → Jackson 兜底（兼容单元测试中传入的任意 DTO）</li>
+     *       {@link com.cheeseocean.im.common.api.event.OfflinePushEvent}：原生 Protobuf 反序列化</li>
+     *   <li>其它类型：Jackson JSON 反序列化</li>
      * </ul>
      */
     @SuppressWarnings("unchecked")

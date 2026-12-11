@@ -15,6 +15,8 @@ import java.util.Map;
  *
  * <p>用于承载消息在网关、投递、存储等链路中的通用字段，
  * 兼容单聊、群聊和通知三类会话场景。
+ *
+ * @author xxxcrel
  */
 @Data
 public class Message implements Serializable {

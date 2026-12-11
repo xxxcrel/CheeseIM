@@ -13,6 +13,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+/**
+ * @author xxxcrel
+ */
 class QueueListenerBeanPostProcessorTest {
 
     @Test

@@ -8,6 +8,8 @@ import org.springframework.util.StringUtils;
 
 /**
  * Redis 运行条件。
+ *
+ * @author xxxcrel
  */
 public final class RedisConfigurationConditions {
 

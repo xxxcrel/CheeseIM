@@ -5,6 +5,11 @@ import lombok.Data;
 
 import java.io.Serializable;
 
+/**
+ * 客户端上行协议统一信封模型。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class ClientEnvelope implements Serializable {
 

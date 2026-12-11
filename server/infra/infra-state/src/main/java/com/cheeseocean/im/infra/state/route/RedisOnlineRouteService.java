@@ -33,6 +33,8 @@ import java.util.function.LongSupplier;
  * <p>单 key 多 field 结构（{@code online:user:{userId}}）将路由快照、心跳时间戳与
  * {@code connectionId} 围栏收敛到单次 Lua 执行，跨 slot 批刷统一经
  * {@link RedisClusterSafeBatchExecutor} 使用 {@code EVALSHA} 执行。</p>
+ *
+ * @author xxxcrel
  */
 public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteHeartbeatWriter {
 

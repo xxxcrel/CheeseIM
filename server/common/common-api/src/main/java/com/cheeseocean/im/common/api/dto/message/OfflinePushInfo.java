@@ -6,7 +6,7 @@ import java.io.Serializable;
 import java.util.Map;
 
 /**
- * 离线推送信息
+ * 离线推送信息。
  *
  * @author xxxcrel
  */
@@ -15,25 +15,15 @@ public class OfflinePushInfo implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    /**
-     * 标题
-     */
+    /** 推送标题。 */
     private String title;
-    /**
-     * 标题
-     */
+    /** 推送摘要描述。 */
     private String desc;
-    /**
-     * 附加信息
-     */
+    /** 附加扩展信息。 */
     private String ex;
-    /**
-     * IOS 推送声音
-     */
+    /** iOS 推送提示音。 */
     private String iOSPushSound;
-    /**
-     * IOS 小圆点统计
-     */
+    /** 是否计入 iOS 角标。 */
     private Boolean iOSBadgeCount;
     private String signalInfo;
 

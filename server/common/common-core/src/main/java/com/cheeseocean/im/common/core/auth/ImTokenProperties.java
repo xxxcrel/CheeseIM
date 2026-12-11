@@ -5,6 +5,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
  * 无状态 IM Token（HS256 + 双密钥平滑轮换）配置。
+ *
+ * @author xxxcrel
  */
 @Data
 @ConfigurationProperties(prefix = "cheeseim.auth.token")

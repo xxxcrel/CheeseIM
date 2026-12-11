@@ -21,6 +21,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * 验证 Redis 单槽 IM Token 撤销状态读取与 Lua 原子更新契约。
+ *
+ * @author xxxcrel
  */
 class RedisTokenRevocationStoreTest {
 

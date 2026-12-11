@@ -10,6 +10,8 @@ import java.util.Optional;
  * 群成员/群资料查询 Dubbo 契约。
  *
  * <p>所有方法面向读路径；写路径见 {@code business} 群业务服务。
+ *
+ * @author xxxcrel
  */
 public interface GroupMembershipQueryService {
 
@@ -58,13 +60,13 @@ public interface GroupMembershipQueryService {
     /**
      * 查询群类型（{@link GroupTypeEnum#NORMAL_GROUP} 写扩散 / {@link GroupTypeEnum#SUPER_GROUP} 读扩散）。
      *
-     * <p>用于 postmaster 在 ingress 热路径决定群消息扩散模式：
+     * <p>用于 postmaster 决定群消息扩散模式：
      * <ul>
-     *   <li>NORMAL_GROUP：postmaster 写扩散，按成员批量 publish N 个 keyed DeliveryEvent</li>
-     *   <li>SUPER_GROUP：postmaster 仅持久化，不投递；客户端按 seq 同步拉取</li>
-     *   <li>null：群不存在或查询异常，调用方需自降级（默认按 NORMAL_GROUP 处理或跳过）</li>
+     *   <li>NORMAL_GROUP：发布 {@code GROUP_FANOUT} 任务，由独立扩散 worker 按成员切片写入 {@code DELIVERY}</li>
+     *   <li>SUPER_GROUP：仅持久化历史，不投递；客户端按 seq 同步拉取</li>
+     *   <li>null：群不存在或查询失败，发送链路按 fail-closed 拒绝</li>
      * </ul>
-     * 该方法应在 {@code business} 实现侧通过统一 CacheStore 加缓存，避免每条群消息都打 Mongo。
+     * 由 {@code business} 通过 {@code CacheStore} 缓存群类型，避免高频回源 Mongo。
      */
     GroupTypeEnum queryGroupType(String groupId);
 }

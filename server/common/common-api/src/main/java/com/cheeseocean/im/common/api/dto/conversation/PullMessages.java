@@ -10,6 +10,8 @@ import java.util.Map;
 
 /**
  * 按 seq 区间拉取消息的响应结果。
+ *
+ * @author xxxcrel
  */
 @Data
 public class PullMessages implements Serializable {

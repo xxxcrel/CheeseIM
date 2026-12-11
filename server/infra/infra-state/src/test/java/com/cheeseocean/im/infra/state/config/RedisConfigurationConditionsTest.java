@@ -5,6 +5,9 @@ import org.springframework.mock.env.MockEnvironment;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+/**
+ * @author xxxcrel
+ */
 class RedisConfigurationConditionsTest {
 
     @Test

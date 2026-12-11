@@ -11,6 +11,8 @@ import java.util.Objects;
 
 /**
  * 基于单 Redis HASH 的消息发送 inbox，所有状态迁移均由 Lua 原子完成。
+ *
+ * @author xxxcrel
  */
 public class RedisMessageSendInboxStore implements MessageSendInboxStore {
 

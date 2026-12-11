@@ -9,6 +9,8 @@ import java.util.List;
  *
  * <p>当前成员资料仍由 {@link GroupMemberRepository} 负责；本仓储仅服务版本化成员快照，
  * 防止扩散读模型与群资料写模型互相污染。</p>
+ *
+ * @author xxxcrel
  */
 public interface GroupMemberEpochRepository {
 

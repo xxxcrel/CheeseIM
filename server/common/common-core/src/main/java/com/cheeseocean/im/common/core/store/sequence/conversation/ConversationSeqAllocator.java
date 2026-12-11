@@ -9,7 +9,7 @@ import java.util.concurrent.ThreadLocalRandom;
 /**
  * 会话消息 seq 分配器。
  *
- * <p>Mongo 是全局真相源，Redis/RocksDB 只缓存已预留号段。
+ * <p>Mongo 是全局真相源，Redis 缓存已预留号段。
  *
  * <p>这层负责把缓存状态机与 Mongo 扩段动作组合成稳定的外部语义：
  * <ul>
@@ -19,6 +19,8 @@ import java.util.concurrent.ThreadLocalRandom;
  * </ul>
  *
  * <p>允许空洞，但不允许重复或回退。
+ *
+ * @author xxxcrel
  */
 public class ConversationSeqAllocator {
 
@@ -123,7 +125,7 @@ public class ConversationSeqAllocator {
             int size,
             long nowMillis,
             ConversationSeqCacheResult result) {
-        // ConversationRangeRepository.allocate 返回的是分配前 maxSeq。
+        // ConversationSequenceRepository.allocate 返回分配前的 maxSeq。
         long reserveSize = getReserveSize(conversationId, size);
         long previousMaxSeq = conversationSequenceRepository.allocate(conversationId, reserveSize);
         long startInclusive = previousMaxSeq + 1L;

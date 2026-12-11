@@ -9,6 +9,8 @@ import java.util.List;
  * 远端缓存访问边界。
  *
  * <p>缓存值的反序列化类型由调用方显式声明，禁止依赖 Redis 全局多态类型信息。
+ *
+ * @author xxxcrel
  */
 public interface CacheStore {
 

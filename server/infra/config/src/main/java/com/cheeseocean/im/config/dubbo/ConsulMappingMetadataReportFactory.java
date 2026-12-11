@@ -6,6 +6,8 @@ import org.apache.dubbo.metadata.report.support.AbstractMetadataReportFactory;
 
 /**
  * 创建支持 ServiceAppMapping 的 Consul 元数据中心客户端。
+ *
+ * @author xxxcrel
  */
 public class ConsulMappingMetadataReportFactory extends AbstractMetadataReportFactory {
 

@@ -6,6 +6,8 @@ import java.util.Arrays;
  * DLT 重放审计状态。
  *
  * <p>状态持久化到 Mongo，code 必须保持稳定。</p>
+ *
+ * @author xxxcrel
  */
 public enum DltRedriveStatus {
 

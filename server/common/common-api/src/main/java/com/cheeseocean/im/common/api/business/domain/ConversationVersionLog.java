@@ -11,6 +11,8 @@ import java.io.Serializable;
  * <p>该对象记录用户维度会话列表、配置与 readSeq 变化信号。
  * READ_STATE_UPDATED 只提示客户端刷新 read snapshot，不直接携带消息 seq 真相；消息可靠同步
  * 仍由 maxSeq/readSeq 和历史消息拉取承担。
+ *
+ * @author xxxcrel
  */
 @Data
 public class ConversationVersionLog implements Serializable {

@@ -6,6 +6,8 @@ import com.cheeseocean.im.common.api.enums.TypingActionEnum;
  * 输入中瞬时状态存储。
  *
  * <p>状态只用于跨实例节流和短时过期，不属于消息或控制事件的持久化真相。</p>
+ *
+ * @author xxxcrel
  */
 public interface TypingStateStore {
 

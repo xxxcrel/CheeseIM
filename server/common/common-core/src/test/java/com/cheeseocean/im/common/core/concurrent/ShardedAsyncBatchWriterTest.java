@@ -13,6 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * @author xxxcrel
+ */
 class ShardedAsyncBatchWriterTest {
 
     record Item(String key, long seq) {

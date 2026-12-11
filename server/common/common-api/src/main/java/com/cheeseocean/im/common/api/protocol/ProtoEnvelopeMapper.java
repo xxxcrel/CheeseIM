@@ -22,6 +22,8 @@ import java.util.Map;
 
 /**
  * 统一封装协议层 envelope 与 protobuf 结构之间的转换。
+ *
+ * @author xxxcrel
  */
 public final class ProtoEnvelopeMapper {
 

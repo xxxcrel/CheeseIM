@@ -9,7 +9,11 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import java.util.List;
 import java.util.Objects;
 
-/** Redis Lua 原子推进设备送达高水位。 */
+/**
+ * Redis Lua 原子推进设备送达高水位。
+ *
+ * @author xxxcrel
+ */
 public class RedisDeliveryStateStore implements DeliveryStateStore {
     private static final DefaultRedisScript<List<?>> SCRIPT = RedisClusterSafeBatchExecutor.listScript("""
             local current = tonumber(redis.call('GET', KEYS[1])) or 0

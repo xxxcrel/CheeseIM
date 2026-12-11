@@ -30,6 +30,8 @@ import java.util.function.LongSupplier;
  *     <li>失败键按 {@code (region, key)} 合并进入有界内存补偿队列，按指数退避重试并上报低基数指标；</li>
  *     <li>达到容量上限时丢弃新键并记录 {@code dropped} 指标，由各缓存区域有限 TTL 兜底最终收敛。</li>
  * </ul>
+ *
+ * @author xxxcrel
  */
 public class PostCommitCacheInvalidator implements AutoCloseable {
 

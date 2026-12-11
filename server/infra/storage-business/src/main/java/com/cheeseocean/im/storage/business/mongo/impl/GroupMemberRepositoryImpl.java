@@ -21,6 +21,8 @@ import java.util.stream.Collectors;
 
 /**
  * {@link GroupMemberRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class GroupMemberRepositoryImpl implements GroupMemberRepository {
 
@@ -38,7 +40,6 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
 
     @Override
     public Optional<GroupMember> findOwner(String groupId) {
-        // 群主查询是管理链路常用入口，单独保留比外面再按角色过滤更直接。
         Query query = Query.query(Criteria.where("groupId").is(groupId).and("roleLevel").is(GroupMemberRoleEnum.OWNER.getCode()));
         return Optional.ofNullable(mongoTemplate.findOne(query, GroupMemberDoc.class)).map(this::toDomain);
     }
@@ -156,7 +157,6 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
         if (members == null || members.isEmpty()) {
             return;
         }
-        // 群成员是典型的批量写场景：建群拉人、批量入群、角色同步都走这里。
         BulkOperations bulkOperations = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, GroupMemberDoc.class);
         int operations = 0;
         for (GroupMember member : members) {

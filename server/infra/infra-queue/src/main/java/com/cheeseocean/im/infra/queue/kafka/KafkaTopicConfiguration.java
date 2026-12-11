@@ -27,6 +27,8 @@ import java.util.Map;
  *
  * <p>应用自动创建是可选运维策略；cluster 模式无论是否创建都强制校验实际 topic，
  * 生产环境可由 Terraform/脚本预创建，不能把 DDL 权限强加给每个业务 Pod。</p>
+ *
+ * @author xxxcrel
  */
 @AutoConfiguration(after = KafkaAutoConfiguration.class)
 @ConditionalOnProperty(prefix = "cheeseim.queue", name = "type", havingValue = "kafka")

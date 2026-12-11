@@ -27,6 +27,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * 扫描并注册 {@code QueueListener} 消费者的后置处理器。
+ *
+ * @author xxxcrel
+ */
 public class QueueListenerBeanPostProcessor implements BeanPostProcessor, ApplicationContextAware, DisposableBean {
 
     private static final Logger logger = LoggerFactory.getLogger(QueueListenerBeanPostProcessor.class);

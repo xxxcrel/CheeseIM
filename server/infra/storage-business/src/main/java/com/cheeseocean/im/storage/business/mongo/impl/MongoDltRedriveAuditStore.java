@@ -13,6 +13,8 @@ import org.springframework.data.mongodb.core.query.Update;
 
 /**
  * Mongo 实现的 DLT 重放租约与审计。
+ *
+ * @author xxxcrel
  */
 public class MongoDltRedriveAuditStore implements DltRedriveAuditStore {
 

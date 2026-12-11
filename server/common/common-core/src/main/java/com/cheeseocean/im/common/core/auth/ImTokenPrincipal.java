@@ -6,6 +6,8 @@ import com.cheeseocean.im.common.api.session.SessionPrincipal;
 
 /**
  * 通过验签与撤销检查后的已认证 IM Token 主体。
+ *
+ * @author xxxcrel
  */
 public record ImTokenPrincipal(
         String userId,

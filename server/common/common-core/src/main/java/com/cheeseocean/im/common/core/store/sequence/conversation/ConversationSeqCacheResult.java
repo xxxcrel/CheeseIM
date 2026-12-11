@@ -14,6 +14,8 @@ package com.cheeseocean.im.common.core.store.sequence.conversation;
  *   <li>{@code ownerToken}: 扩段锁拥有者标识，仅在需要 install 时有意义</li>
  *   <li>{@code timestampMillis}: 缓存层时间字段</li>
  * </ul>
+ *
+ * @author xxxcrel
  */
 public record ConversationSeqCacheResult(
         ConversationSeqRangeState state,

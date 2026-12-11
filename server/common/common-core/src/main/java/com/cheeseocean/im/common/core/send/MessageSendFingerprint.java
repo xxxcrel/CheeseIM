@@ -18,6 +18,8 @@ import java.util.HexFormat;
  *
  * <p>服务端生成字段不参与指纹；protobuf map 使用确定性序列化，保证客户端重试时字段顺序变化
  * 不会被误判为不同载荷。</p>
+ *
+ * @author xxxcrel
  */
 public final class MessageSendFingerprint {
 

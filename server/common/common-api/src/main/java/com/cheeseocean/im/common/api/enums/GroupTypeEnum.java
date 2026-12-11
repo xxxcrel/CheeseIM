@@ -1,10 +1,8 @@
 package com.cheeseocean.im.common.api.enums;
 
 /**
- * 群组类型枚举。
- *
- * <p>决定群组的规模上限和路由策略：
- * 普通群走 Dubbo 写扩散，超级大群走读扩散（按需拉取）。
+ * 群组类型枚举，决定群消息的扩散路由策略：
+ * 普通群经异步 {@code GROUP_FANOUT} → {@code DELIVERY} 队列执行写扩散，超级大群走读扩散（按 seq 拉取）。
  *
  * @author xxxcrel
  */

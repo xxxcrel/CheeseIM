@@ -1,10 +1,7 @@
 package com.cheeseocean.im.common.api.enums;
 
 /**
- * 申请处理结果枚举。
- *
- * <p>通用于好友申请（FriendApplication）和群组申请（GroupRequest）。
- * 存储整数 code，应用逻辑使用 {@link #fromCode(int)} 转换。
+ * 申请处理结果枚举，通用于好友申请（{@code FriendRequest}）和群组申请（{@code GroupRequest}）。
  *
  * @author xxxcrel
  */

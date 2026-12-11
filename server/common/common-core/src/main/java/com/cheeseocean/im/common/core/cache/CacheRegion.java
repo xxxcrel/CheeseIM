@@ -10,6 +10,8 @@ import java.util.function.Supplier;
  *
  * <p>区域将 key 前缀、值类型和 TTL 固定在创建处，使业务代码无需选择 Redis 序列化方式，
  * 也避免不同调用方对同一 key 使用不一致的反序列化类型。
+ *
+ * @author xxxcrel
  */
 public interface CacheRegion<T> {
 

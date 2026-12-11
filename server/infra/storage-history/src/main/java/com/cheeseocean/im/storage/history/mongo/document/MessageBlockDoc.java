@@ -15,7 +15,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Mongo 历史消息块；collection、索引和稀疏 map 布局只属于 storage-history。 */
+/**
+ * Mongo 历史消息块；collection、索引和稀疏 map 布局只属于 storage-history。
+ *
+ * @author xxxcrel
+ */
 @Data
 @Document("message_block")
 @CompoundIndexes({

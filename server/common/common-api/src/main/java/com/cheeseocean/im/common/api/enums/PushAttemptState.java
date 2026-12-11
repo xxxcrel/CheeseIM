@@ -4,6 +4,8 @@ package com.cheeseocean.im.common.api.enums;
  * 离线推送单用户尝试的持久化状态机枚举。
  *
  * <p>状态按 {@code serverMsgId + userId} 持久化于 Redis HASH，结合租约与 ownerToken 实现可恢复重试与并发隔离。</p>
+ *
+ * @author xxxcrel
  */
 public enum PushAttemptState implements IEnum {
 

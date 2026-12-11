@@ -6,6 +6,11 @@ import lombok.Data;
 
 import java.io.Serializable;
 
+/**
+ * 已认证用户的会话身份主体。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class SessionPrincipal implements Serializable {
 
@@ -22,9 +27,9 @@ public class SessionPrincipal implements Serializable {
     private Long loginAt;
     private Long expiresAt;
     private Long lastActiveAt;
-    /** 当前会话绑定的 refresh token family，用于整族轮换与撤销。 */
+    /** 兼容保留字段：会话关联的刷新令牌族 ID。 */
     private String refreshTokenFamilyId;
-    /** refresh token family 的绝对过期时间，轮换不得延长。 */
+    /** 兼容保留字段：刷新令牌族的绝对过期时间戳。 */
     private Long refreshTokenExpireAt;
     /** 会话签发时的同设备撤销代际；低于设备当前代际即视为已撤销（存量 null 按 0 处理）。 */
     private Long deviceGeneration;

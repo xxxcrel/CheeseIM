@@ -12,6 +12,8 @@ import java.util.List;
  * <p>{@code coveredEndSeq} 表示本次受限扫描实际已覆盖的最高 seq；
  * 当命中块扫描预算或条目上限导致 {@code completed=false} 时，
  * 调用方可从 {@code nextBeginSeq}（即 {@code coveredEndSeq + 1}）继续续拉，避免稀疏空洞漏拉或死循环。</p>
+ *
+ * @author xxxcrel
  */
 @Data
 public class SeqRangePage implements Serializable {

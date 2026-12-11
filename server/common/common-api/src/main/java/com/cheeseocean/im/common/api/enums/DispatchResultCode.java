@@ -3,7 +3,9 @@ package com.cheeseocean.im.common.api.enums;
 /**
  * 单连接在线投递结果码。
  *
- * <p>code 会跨 Dubbo/节点队列边界传递，必须保持稳定。</p>
+ * <p>code 会跨 Dubbo 与网关直连推流边界传递，必须保持稳定。</p>
+ *
+ * @author xxxcrel
  */
 public enum DispatchResultCode {
 

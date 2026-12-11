@@ -20,6 +20,8 @@ import java.util.stream.Collectors;
 
 /**
  * {@link UserConversationSyncPointRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class UserConversationSyncPointRepositoryImpl implements UserConversationSyncPointRepository {
 

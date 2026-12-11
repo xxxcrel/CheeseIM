@@ -10,6 +10,8 @@ import java.util.Optional;
  *
  * <p>该接口集中稳定游标分配、TTL、领取租约和投递确认；业务模块只追加事件，投递器只领取并确认，
  * 不得自行维护状态或重试字段。
+ *
+ * @author xxxcrel
  */
 public interface ConversationControlEventRepository {
 

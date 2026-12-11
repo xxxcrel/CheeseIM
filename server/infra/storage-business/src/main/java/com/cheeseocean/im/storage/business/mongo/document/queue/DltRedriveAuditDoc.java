@@ -8,6 +8,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
 
 /**
  * DLT 重放审计。集合：{@code dlt_redrive_audit}。
+ *
+ * @author xxxcrel
  */
 @Document("dlt_redrive_audit")
 @CompoundIndexes({

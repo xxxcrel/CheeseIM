@@ -12,6 +12,11 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
+/**
+ * 状态存储二级缓存自动装配配置。
+ *
+ * @author xxxcrel
+ */
 @AutoConfiguration(afterName = "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration")
 @ConditionalOnProperty(prefix = "cheeseim.state", name = "auto-config-enabled",
         havingValue = "true", matchIfMissing = true)

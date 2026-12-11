@@ -43,6 +43,8 @@ import static org.mockito.Mockito.when;
  * 验证 (a) 写路径调用 Lua 脚本时传入正确的 key/argv（保证原子性走脚本、而非 read-modify-write），
  * (b) 读路径能够正确解析 HASH 中 route:* / heartbeat:* 双字段并合并心跳时间戳。
  * 真实 Redis 上的 Lua 反序列化端到端由集成测试覆盖。
+ *
+ * @author xxxcrel
  */
 class RedisOnlineRouteServiceTest {
 

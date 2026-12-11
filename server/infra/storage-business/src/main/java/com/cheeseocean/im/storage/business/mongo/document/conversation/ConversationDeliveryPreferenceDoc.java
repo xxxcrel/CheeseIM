@@ -12,6 +12,8 @@ import java.time.Instant;
  * 会话投递偏好的 conversation 维度读模型。集合：{@code conversation_delivery_preference}。
  *
  * <p>只保存非默认偏好；离线推送按 conversationId 查询时不再反扫 owner 维度会话当前态。</p>
+ *
+ * @author xxxcrel
  */
 @Document("conversation_delivery_preference")
 @CompoundIndexes({

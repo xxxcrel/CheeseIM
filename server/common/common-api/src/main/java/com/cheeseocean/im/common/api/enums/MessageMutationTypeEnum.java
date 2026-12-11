@@ -2,6 +2,8 @@ package com.cheeseocean.im.common.api.enums;
 
 /**
  * 消息 overlay 变更类型。
+ *
+ * @author xxxcrel
  */
 public enum MessageMutationTypeEnum {
     /** 消息已撤回。 */

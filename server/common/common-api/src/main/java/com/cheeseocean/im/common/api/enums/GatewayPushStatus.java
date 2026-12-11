@@ -2,6 +2,8 @@ package com.cheeseocean.im.common.api.enums;
 
 /**
  * 网关直连推流单次投递结果状态码。
+ *
+ * @author xxxcrel
  */
 public enum GatewayPushStatus {
     DELIVERED(1, "已投递到活跃连接"),

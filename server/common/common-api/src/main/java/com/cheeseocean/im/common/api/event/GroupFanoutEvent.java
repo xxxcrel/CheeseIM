@@ -7,7 +7,11 @@ import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 普通群写扩散任务。 */
+/**
+ * 普通群写扩散任务。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class GroupFanoutEvent implements Serializable {
 

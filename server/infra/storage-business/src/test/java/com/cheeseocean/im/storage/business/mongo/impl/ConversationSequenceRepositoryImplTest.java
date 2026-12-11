@@ -8,6 +8,9 @@ import java.lang.reflect.Method;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+/**
+ * @author xxxcrel
+ */
 class ConversationSequenceRepositoryImplTest {
 
     @Test

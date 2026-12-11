@@ -20,6 +20,8 @@ import java.util.stream.Collectors;
 
 /**
  * {@link UserRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class UserRepositoryImpl implements UserRepository {
 

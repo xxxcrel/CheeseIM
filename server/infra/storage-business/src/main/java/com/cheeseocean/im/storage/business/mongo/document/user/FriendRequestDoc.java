@@ -10,6 +10,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
 /**
  * 好友申请 MongoDB 持久化文档。集合：{@code friend_requests}。
  * handleResult 存储整数 code（0=待处理，1=已同意，-1=已拒绝）。
+ *
+ * @author xxxcrel
  */
 @Document("friend_requests")
 @CompoundIndexes({

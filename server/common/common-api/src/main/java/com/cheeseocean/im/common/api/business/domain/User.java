@@ -10,6 +10,8 @@ import java.io.Serializable;
  *
  * <p>表达用户核心业务属性，不依赖任何持久化框架。
  * 全局消息接收设置 {@link #receiveOpt} 与用户身份信息合并存储。
+ *
+ * @author xxxcrel
  */
 @Data
 public class User implements Serializable {

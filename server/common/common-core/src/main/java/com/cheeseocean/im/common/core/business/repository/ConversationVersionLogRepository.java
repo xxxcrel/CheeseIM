@@ -8,6 +8,8 @@ import java.util.Optional;
 
 /**
  * 用户会话元数据版本日志仓储。
+ *
+ * @author xxxcrel
  */
 public interface ConversationVersionLogRepository {
 

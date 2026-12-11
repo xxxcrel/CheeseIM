@@ -4,6 +4,8 @@ package com.cheeseocean.im.common.core.store.auth;
  * 无状态 IM Token 撤销与封禁状态存储端口。
  *
  * <p>仅记录发生封禁、踢线或主动登出的用户撤销水位，正常用户不占存储空间。</p>
+ *
+ * @author xxxcrel
  */
 public interface TokenRevocationStore {
 

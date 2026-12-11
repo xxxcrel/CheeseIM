@@ -6,6 +6,8 @@ import com.cheeseocean.im.common.api.business.domain.ConversationSequence;
  * 会话级序列范围仓储抽象接口。
  *
  * <p>用于维护会话全局消息序列分配与可见下界。
+ *
+ * @author xxxcrel
  */
 public interface ConversationSequenceRepository {
 

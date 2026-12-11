@@ -20,6 +20,8 @@ import java.util.stream.Collectors;
 
 /**
  * {@link UserConversationRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class UserConversationRepositoryImpl implements UserConversationRepository {
 
@@ -167,7 +169,6 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
 
     @Override
     public List<UserConversation> findAll(String ownerUserId) {
-        // 会话列表天然按最近活跃时间倒序读取。
         Query query = Query.query(Criteria.where("ownerUserId").is(ownerUserId))
                 .with(Sort.by(Sort.Direction.DESC, "updatedAt"));
         return mongoTemplate.find(query, UserConversationDoc.class).stream()
@@ -249,7 +250,6 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
     }
 
     private Update toUpsert(UserConversation conversation) {
-        // createIfAbsent 负责默认初始化；这里负责完整状态回写。
         Instant createdAt = toInstant(conversation.getCreatedAt());
         Instant updatedAt = toInstant(conversation.getUpdatedAt());
         Update update = new Update()

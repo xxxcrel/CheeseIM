@@ -16,7 +16,9 @@ import java.util.Set;
 /**
  * 消息历史的唯一持久化入口。
  *
- * <p>postbox 只读、postmaster 写入和撤回查询均经此接口，业务模块不得再直接使用 MongoTemplate。
+ * <p>postmaster 历史读写与撤回查询均经此接口，业务模块不得直接使用 MongoTemplate。</p>
+ *
+ * @author xxxcrel
  */
 public interface MessageHistoryRepository {
 

@@ -13,6 +13,8 @@ import java.util.stream.Collectors;
 
 /**
  * {@link BlacklistRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class BlacklistRepositoryImpl implements BlacklistRepository {
 

@@ -6,7 +6,11 @@ import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
 
-/** attachmentId 到消息的 Mongo 点查索引。 */
+/**
+ * attachmentId 到消息的 Mongo 点查索引。
+ *
+ * @author xxxcrel
+ */
 @Data
 @Document("attachment_metadata")
 public class AttachmentMetadataDoc {

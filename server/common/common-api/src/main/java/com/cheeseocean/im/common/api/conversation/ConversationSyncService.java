@@ -13,6 +13,8 @@ import java.util.Map;
  *
  * <p>统一承载客户端断线重连、前后台切换和 gap repair 场景下的
  * maxSeq/readSeq 查询与按 seq 范围拉取消息能力。
+ *
+ * @author xxxcrel
  */
 public interface ConversationSyncService {
 

@@ -10,6 +10,8 @@ import java.util.Date;
 
 /**
  * 群扩散分页任务进度。集合：{@code group_fanout_job}。
+ *
+ * @author xxxcrel
  */
 @Document("group_fanout_job")
 @CompoundIndex(name = "idx_fanout_status_lease", def = "{'status': 1, 'leaseUntil': 1}")

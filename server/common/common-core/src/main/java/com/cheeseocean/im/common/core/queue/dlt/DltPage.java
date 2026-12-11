@@ -4,6 +4,8 @@ import java.util.List;
 
 /**
  * DLT offset 分页。
+ *
+ * @author xxxcrel
  */
 public record DltPage(
         String sourceTopic,

@@ -10,6 +10,8 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * 入口消息发布器，按规范会话分区 key 将消息写入 {@link TopicNames#INGRESS}。
+ *
+ * @author xxxcrel
  */
 public class IngressMessagePublisher {
 

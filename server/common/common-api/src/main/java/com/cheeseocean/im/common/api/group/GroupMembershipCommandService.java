@@ -9,6 +9,8 @@ import java.util.List;
  * 群与群成员关系写契约。
  *
  * <p>所有建群、解散、入群、退群、踢人和批量导入最终都必须收口到此契约，禁止业务层直接组合多个仓储写操作。</p>
+ *
+ * @author xxxcrel
  */
 public interface GroupMembershipCommandService {
 

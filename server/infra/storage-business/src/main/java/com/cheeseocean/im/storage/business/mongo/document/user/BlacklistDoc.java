@@ -9,6 +9,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
 
 /**
  * 用户黑名单 MongoDB 持久化文档。集合：{@code blacklist}。
+ *
+ * @author xxxcrel
  */
 @Document("blacklist")
 @CompoundIndexes({

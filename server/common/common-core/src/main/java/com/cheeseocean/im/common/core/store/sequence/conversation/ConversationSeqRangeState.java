@@ -4,6 +4,8 @@ package com.cheeseocean.im.common.core.store.sequence.conversation;
  * 会话 seq 缓存段分配结果状态。
  *
  * <p>这组状态只描述缓存层结论，不表示 Mongo 是否已经扩段成功。
+ *
+ * @author xxxcrel
  */
 public enum ConversationSeqRangeState {
     /**

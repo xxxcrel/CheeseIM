@@ -18,6 +18,8 @@ import org.jspecify.annotations.Nullable;
  * 会话 seq 分配器自动配置。
  *
  * <p>会话 seq 缓存段统一由 Redis 承载，缺省未配置 Redis 时快速失败。
+ *
+ * @author xxxcrel
  */
 @AutoConfiguration(afterName = {
         "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration",

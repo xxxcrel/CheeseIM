@@ -7,6 +7,8 @@ import java.util.stream.Collectors;
 
 /**
  * {@code HistoryEvent} 与 protobuf 历史事件模型之间的转换器。
+ *
+ * @author xxxcrel
  */
 public final class ProtoHistoryEventMapper {
 

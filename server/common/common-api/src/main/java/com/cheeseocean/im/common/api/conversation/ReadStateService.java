@@ -7,6 +7,8 @@ import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
  *
  * <p>所有客户端入口均通过此接口推进 readSeq，保证成员校验、上界截断、单调写入和
  * 会话版本日志只实现一次。
+ *
+ * @author xxxcrel
  */
 public interface ReadStateService {
 

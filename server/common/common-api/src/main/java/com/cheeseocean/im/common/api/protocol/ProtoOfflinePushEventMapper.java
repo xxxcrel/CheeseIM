@@ -8,6 +8,8 @@ import java.util.HashMap;
 
 /**
  * {@code OfflinePushEvent} 与 protobuf 离线推送事件模型之间的转换器。
+ *
+ * @author xxxcrel
  */
 public final class ProtoOfflinePushEventMapper {
 

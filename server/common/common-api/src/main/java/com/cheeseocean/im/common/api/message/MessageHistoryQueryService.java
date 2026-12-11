@@ -10,7 +10,9 @@ import java.util.List;
 /**
  * 消息历史查询契约。
  *
- * <p>历史真相由 postmaster 持久化，postbox 负责提供此只读查询能力。
+ * <p>历史持久化与只读查询统一由 postmaster 提供，下游经此契约访问。
+ *
+ * @author xxxcrel
  */
 public interface MessageHistoryQueryService {
 

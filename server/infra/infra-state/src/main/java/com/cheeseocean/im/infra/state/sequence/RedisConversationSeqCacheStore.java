@@ -13,18 +13,15 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Redis 会话 seq 缓存段实现。
- *
- * <p>当前版本采用单 key hash 保存：
+ * Redis 会话 seq 缓存段实现，单 key HASH 保存：
  * <ul>
- *   <li>{@code CURR}: 当前已消费到的最大 seq</li>
- *   <li>{@code LAST}: 当前缓存段上界</li>
- *   <li>{@code TIME}: 最近分配时间</li>
- *   <li>{@code LOCK}: 扩段锁 owner</li>
+ *   <li>{@code CURR}：当前已消费到的最大 seq</li>
+ *   <li>{@code LAST}：当前缓存段上界</li>
+ *   <li>{@code TIME}：最近分配时间</li>
+ *   <li>{@code LOCK}：扩段锁 owner</li>
  * </ul>
  *
- * <p>后续可以按设计文档演进为 data key + lock key 双 key 模式，
- * 但不会影响当前接口层。
+ * @author xxxcrel
  */
 public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore {
 

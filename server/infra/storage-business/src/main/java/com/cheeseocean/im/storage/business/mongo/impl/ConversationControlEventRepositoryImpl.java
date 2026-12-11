@@ -31,6 +31,8 @@ import java.util.stream.Collectors;
 
 /**
  * {@link ConversationControlEventRepository} 的 MongoDB outbox 实现。
+ *
+ * @author xxxcrel
  */
 @Repository
 public class ConversationControlEventRepositoryImpl implements ConversationControlEventRepository {

@@ -10,6 +10,8 @@ import org.springframework.data.mongodb.core.mapping.Field;
 
 /**
  * 好友关系 MongoDB 持久化文档。集合：{@code friendships}。
+ *
+ * @author xxxcrel
  */
 @Document("friendships")
 @CompoundIndexes({

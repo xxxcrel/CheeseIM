@@ -7,7 +7,11 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.util.List;
 
-/** Redis 输入中状态实现：START 用 SET NX EX 原子节流，STOP 用 DEL 原子清除。 */
+/**
+ * Redis 输入中状态实现：START 用 SET NX EX 原子节流，STOP 用 DEL 原子清除。
+ *
+ * @author xxxcrel
+ */
 public class RedisTypingStateStore implements TypingStateStore {
 
     static final DefaultRedisScript<Long> UPDATE_SCRIPT = new DefaultRedisScript<>("""

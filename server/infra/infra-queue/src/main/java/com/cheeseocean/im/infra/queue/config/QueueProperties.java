@@ -7,6 +7,11 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 
+/**
+ * 消息队列基础设施配置属性。
+ *
+ * @author xxxcrel
+ */
 @Data
 @ConfigurationProperties(prefix = "cheeseim.queue")
 public class QueueProperties {

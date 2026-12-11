@@ -21,6 +21,8 @@ import java.util.UUID;
  * <p>标准声明：{@code sub}（userId）、{@code did}（deviceId）、{@code pid}（platformId）、
  * {@code jti}（唯一凭证 ID，用于单条精确登出）、{@code iat}/{@code exp}，以及可选高精度 {@code iat_ms}。
  * 外部业务后端只需共享同一 HS256 密钥即可直接本地签发兼容 Token。</p>
+ *
+ * @author xxxcrel
  */
 public class ImTokenService {
 

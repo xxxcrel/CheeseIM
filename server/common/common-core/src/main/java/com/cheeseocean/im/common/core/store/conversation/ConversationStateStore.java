@@ -2,6 +2,11 @@ package com.cheeseocean.im.common.core.store.conversation;
 
 import java.util.List;
 
+/**
+ * 会话热水位、未读数与同步状态存储端口接口。
+ *
+ * @author xxxcrel
+ */
 public interface ConversationStateStore {
 
     /** 已读状态原子推进结果。 */

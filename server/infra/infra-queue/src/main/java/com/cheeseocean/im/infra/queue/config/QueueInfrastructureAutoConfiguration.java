@@ -19,6 +19,11 @@ import com.cheeseocean.im.infra.queue.kafka.KafkaQueueConfiguration;
 import com.cheeseocean.im.infra.queue.kafka.KafkaTopicConfiguration;
 import org.springframework.kafka.core.KafkaTemplate;
 
+/**
+ * 消息队列基础设施自动装配入口（Kafka / Chronicle）。
+ *
+ * @author xxxcrel
+ */
 @AutoConfiguration(after = {KafkaQueueConfiguration.class, KafkaTopicConfiguration.class})
 @EnableConfigurationProperties(QueueProperties.class)
 public class QueueInfrastructureAutoConfiguration {

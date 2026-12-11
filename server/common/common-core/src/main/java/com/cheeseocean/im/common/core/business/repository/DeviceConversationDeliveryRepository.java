@@ -2,7 +2,11 @@ package com.cheeseocean.im.common.core.business.repository;
 
 import java.util.List;
 
-/** 设备会话送达高水位持久化 seam。 */
+/**
+ * 设备会话送达高水位持久化端口。
+ *
+ * @author xxxcrel
+ */
 public interface DeviceConversationDeliveryRepository {
 
     /** 批量更新设备送达高水位入参项。 */
@@ -12,7 +16,7 @@ public interface DeviceConversationDeliveryRepository {
     void updateDeliveredSeq(String userId, String deviceId, String conversationId, long deliveredSeq);
 
     /**
-     * 批量单调推进设备送达高水位，消除 write-behind 逐条 Mongo upsert RTT。
+     * 批量单调推进设备送达高水位。
      */
     default void updateDeliveredSeqBatch(List<DeliveredSeqUpdate> updates) {
         if (updates == null || updates.isEmpty()) {

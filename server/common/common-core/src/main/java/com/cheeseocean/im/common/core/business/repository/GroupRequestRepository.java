@@ -10,6 +10,8 @@ import java.util.Optional;
  * 入群申请仓储抽象接口。
  *
  * <p>负责群申请记录的写入、分页查询和待处理计数。
+ *
+ * @author xxxcrel
  */
 public interface GroupRequestRepository {
 

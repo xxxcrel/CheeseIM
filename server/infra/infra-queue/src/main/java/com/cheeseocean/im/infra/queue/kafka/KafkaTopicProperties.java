@@ -11,6 +11,8 @@ import java.util.Map;
  *
  * <p>支持按 topic 独立声明分区数（{@code topicPartitions}），使热点主题（如 delivery/ingress/history）
  * 独立扩容至 64/128 分区，同时保证每个 {@code .DLT} 主题自动继承其主主题分区数以维持同分区投递契约。</p>
+ *
+ * @author xxxcrel
  */
 @Data
 @ConfigurationProperties(prefix = "cheeseim.queue.kafka.topics")

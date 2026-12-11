@@ -22,6 +22,8 @@ import java.util.function.Function;
  *
  * <p>Redis 只保存 JSON 字符串；读取时使用缓存区域声明的 {@link JavaType} 反序列化，
  * 不启用 Jackson DefaultTyping，避免把运行时类名作为跨模块存储协议。
+ *
+ * @author xxxcrel
  */
 public class RedisCacheStore implements CacheStore {
 

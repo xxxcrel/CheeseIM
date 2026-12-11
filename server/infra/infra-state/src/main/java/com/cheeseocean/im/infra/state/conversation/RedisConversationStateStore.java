@@ -16,8 +16,9 @@ import java.util.Objects;
 /**
  * 基于 Redis 的会话热水位状态存储。
  *
- * <p>为什么附带可配 TTL：活跃会话水位属于热缓存，持久化真相在 Mongo；
- * 为 {@code uc:*} 与 {@code conv:maxSeq:*} 设定默认 7 天 TTL 可防止百万用户冷会话永久占满 Redis 内存。</p>
+ * <p>活跃会话水位（{@code uc:*} 与 {@code conv:maxSeq:*}）默认携带 7 天 TTL，冷读缺失时回源 Mongo。</p>
+ *
+ * @author xxxcrel
  */
 public class RedisConversationStateStore implements ConversationStateStore {
 

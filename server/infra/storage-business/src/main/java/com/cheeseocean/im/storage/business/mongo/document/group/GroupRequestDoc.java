@@ -10,6 +10,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
 /**
  * 入群申请 MongoDB 持久化文档。集合：{@code group_request}。
  * handleResult 存储整数 code（0=待处理，1=已同意，-1=已拒绝）。
+ *
+ * @author xxxcrel
  */
 @Document("group_request")
 @CompoundIndexes({

@@ -16,6 +16,8 @@ import java.util.function.Supplier;
  *
  * <p>使用 Micrometer global registry；没有 MeterRegistry 时所有调用安全退化为空操作。
  * 标签值必须来自有限枚举或固定 topic/provider，禁止传 userId、conversationId 等高基数字段。</p>
+ *
+ * @author xxxcrel
  */
 public final class ImMetrics {
 
@@ -74,8 +76,8 @@ public final class ImMetrics {
     /**
      * 记录 write-behind 当前积压和最老等待时长。
      *
-     * <p>writer/state 必须是代码内固定值。传入最老入队 epoch millis，
-     * gauge 在 scrape 时动态计算 age，依赖调用卡死后时长仍会继续增长。</p>
+     * <p>writer/state 必须是代码内固定值。传入最老入队毫秒时间戳，
+     * 采集时动态计算等待时长，依赖卡死后时长持续增长。</p>
      */
     public static void writerBacklog(String writer, String state, long depth, long oldestQueuedAtMillis) {
         setGauge("writer:depth:" + writer + ':' + state,
@@ -164,7 +166,7 @@ public final class ImMetrics {
     }
 
     /**
-     * api-server 鉴权路径统计。mode 仅允许 local_hit/local_rejected/dubbo_fallback。
+     * api-server 鉴权路径统计。mode 仅允许 local_hit/local_rejected。
      */
     public static void apiAuth(String mode) {
         count("cheeseim.api.auth", "mode", mode);

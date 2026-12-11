@@ -8,6 +8,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
 /**
  * 群组 MongoDB 持久化文档。集合：{@code group}。
  * status / groupType / needVerification 存储整数 code。
+ *
+ * @author xxxcrel
  */
 @Document("group")
 @Data

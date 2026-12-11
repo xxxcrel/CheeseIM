@@ -15,6 +15,8 @@ import java.util.Date;
 
 /**
  * Mongo 实现的群扩散任务进度存储。
+ *
+ * @author xxxcrel
  */
 public class MongoGroupFanoutJobStore implements GroupFanoutJobStore {
 

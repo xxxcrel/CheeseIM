@@ -10,6 +10,8 @@ import java.io.Serializable;
  *
  * <p>每对用户之间最多保留一条申请记录，重新申请时覆盖旧记录。
  * 处理结果用 {@link HandleResultEnum} 枚举表达，避免魔法值。
+ *
+ * @author xxxcrel
  */
 @Data
 public class FriendRequest implements Serializable {

@@ -11,6 +11,8 @@ import java.util.List;
  *
  * <p>游标使用 {@code (joinedVersion,userId,epochId)}，调用方必须原样回传 next 字段，
  * 禁止换成 offset。epochId 用于区分同一用户退群再入群产生的多个生命周期。</p>
+ *
+ * @author xxxcrel
  */
 @Data
 public class GroupMemberPage implements Serializable {

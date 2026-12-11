@@ -14,6 +14,8 @@ import java.util.List;
 
 /**
  * {@link GroupMemberEpochRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class GroupMemberEpochRepositoryImpl implements GroupMemberEpochRepository {
 

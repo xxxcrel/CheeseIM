@@ -9,6 +9,8 @@ import java.io.Serializable;
  *
  * <p>区间采用 {@code [joinedVersion,leftVersionExclusive)}。同一用户退群再入群会产生新的 epoch，
  * 旧 epoch 只关闭不覆盖，保证历史扩散任务能够按版本重放。</p>
+ *
+ * @author xxxcrel
  */
 @Data
 public class GroupMemberEpoch implements Serializable {

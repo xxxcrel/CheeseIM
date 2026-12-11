@@ -11,6 +11,8 @@ import java.util.List;
  *
  * <p>当 {@link #changed} 为 {@code true} 时，调用方应将该结果中的通知目标投递到在线端；
  * 业务层不依赖网关连接实现，以保证 HTTP、TCP 与 WS 入口共用同一状态变更路径。
+ *
+ * @author xxxcrel
  */
 @Data
 public class ReadSeqUpdate implements Serializable {

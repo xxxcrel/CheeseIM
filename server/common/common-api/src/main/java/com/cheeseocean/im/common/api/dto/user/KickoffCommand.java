@@ -4,6 +4,11 @@ import lombok.Data;
 
 import java.io.Serializable;
 
+/**
+ * 跨节点强制下线（kickoff）控制指令。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class KickoffCommand implements Serializable {
 

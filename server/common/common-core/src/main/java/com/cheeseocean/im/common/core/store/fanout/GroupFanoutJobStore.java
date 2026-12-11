@@ -4,6 +4,8 @@ package com.cheeseocean.im.common.core.store.fanout;
  * 群扩散任务租约与分页进度存储。
  *
  * <p>claim 状态仅用于 worker 本地流程，不进入 wire 或持久化，因此不需要稳定 code。</p>
+ *
+ * @author xxxcrel
  */
 public interface GroupFanoutJobStore {
 

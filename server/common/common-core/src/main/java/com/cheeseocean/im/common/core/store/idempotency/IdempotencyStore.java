@@ -4,6 +4,8 @@ import java.time.Duration;
 
 /**
  * 跨副本幂等占位存储抽象。
+ *
+ * @author xxxcrel
  */
 public interface IdempotencyStore {
 

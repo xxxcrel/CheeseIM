@@ -8,7 +8,7 @@ import java.util.List;
 /**
  * 好友关系领域服务。
  *
- * <p>服务接口直接返回领域对象，避免在 Dubbo 合约层引入展示型摘要对象。
+ * <p>服务接口直接返回领域对象，避免在 Dubbo 合约层引入展示型摘要对象。</p>
  *
  * @author xxxcrel
  */
@@ -55,8 +55,8 @@ public interface FriendRelationService {
     boolean areAcceptedFriends(String userId, String friendUserId);
 
     /**
-     * Returns true if targetUserId has blocked userId (i.e. userId is on targetUserId's blacklist).
-     * Used in sendMessage to decide whether to drop the message before delivery.
+     * 判断 {@code targetUserId} 是否已拉黑 {@code userId}（即 {@code userId} 位于对方黑名单中），
+     * 供消息发送前置权限校验拦截。
      */
     boolean isBlocked(String userId, String targetUserId);
 

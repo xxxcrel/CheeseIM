@@ -24,6 +24,8 @@ import java.util.Optional;
 
 /**
  * {@link GroupRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class GroupRepositoryImpl implements GroupRepository {
 

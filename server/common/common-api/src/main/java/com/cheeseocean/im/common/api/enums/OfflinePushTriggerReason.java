@@ -4,6 +4,8 @@ package com.cheeseocean.im.common.api.enums;
  * 离线推送触发原因。
  *
  * <p>code 写入 {@code OfflinePushEvent.attributes}，用于区分普通离线检查和节点失败补偿。</p>
+ *
+ * @author xxxcrel
  */
 public enum OfflinePushTriggerReason {
 

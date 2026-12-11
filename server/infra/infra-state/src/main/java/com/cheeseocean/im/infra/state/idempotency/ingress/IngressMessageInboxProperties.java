@@ -5,6 +5,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
  * ingress inbox 保留期与处理租约配置。
+ *
+ * @author xxxcrel
  */
 @Data
 @ConfigurationProperties(prefix = "cheeseim.ingress-inbox")

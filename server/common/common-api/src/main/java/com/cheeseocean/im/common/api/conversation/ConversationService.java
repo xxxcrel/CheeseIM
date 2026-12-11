@@ -11,6 +11,8 @@ import java.util.List;
  *
  * <p>统一承载会话查询、会话创建和会话配置更新能力，
  * 作为对外暴露的唯一 Dubbo 合约。
+ *
+ * @author xxxcrel
  */
 public interface ConversationService {
 

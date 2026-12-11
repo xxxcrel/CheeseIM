@@ -23,6 +23,8 @@ import java.util.stream.Collectors;
 
 /**
  * {@link ConversationVersionLogRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 @Repository
 public class ConversationVersionLogRepositoryImpl implements ConversationVersionLogRepository {

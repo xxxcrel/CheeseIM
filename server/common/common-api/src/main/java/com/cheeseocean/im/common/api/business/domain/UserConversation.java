@@ -13,6 +13,8 @@ import java.io.Serializable;
  *
  * <p>序列号相关字段（maxSeq / minSeq / readSeq）独立存储在偏移量对象中，
  * 避免高频已读回执写入污染本表。
+ *
+ * @author xxxcrel
  */
 @Data
 public class UserConversation implements Serializable {
@@ -22,7 +24,7 @@ public class UserConversation implements Serializable {
      */
     private String ownerUserId;
     /**
-     * 会话唯一标识（如 si_{A}_{B} 或 sg_{groupId}）
+     * 会话唯一标识（规范前缀：{@code s:{min}:{max}} / {@code g:{groupId}} / {@code n:{userId}} / {@code ng:{groupId}}）
      */
     private String conversationId;
     /**
@@ -52,8 +54,7 @@ public class UserConversation implements Serializable {
      */
     private String attachedInfo;
     /**
-     * 群 @ 强提醒类型。
-     * 取值见 {@link com.cheeseocean.im.common.api.enums.GroupAtTypeEnum}。
+     * 群 @ 强提醒类型（0=无提醒，1=@我，2=@所有人，3=@我且@所有人）
      */
     private int groupAtType;
     /**

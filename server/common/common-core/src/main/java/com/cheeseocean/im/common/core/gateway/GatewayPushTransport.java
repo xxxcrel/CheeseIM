@@ -6,8 +6,10 @@ import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 /**
  * 按 gatewayNode 直连推流端口。
  *
- * <p>在线投递优先经持久双向通道直达目标 postoffice 节点并即时返回确定结果，
- * 通道不可用或超时时调用方回退至 Redis 节点队列。</p>
+ * <p>在线投递与跨节点踢线经持久多路复用 TCP 通道直达目标 postoffice 节点并即时返回确定结果；
+ * 通道不可用或超时时返回 fallback 分类交由调用方重试或降级。</p>
+ *
+ * @author xxxcrel
  */
 public interface GatewayPushTransport {
 

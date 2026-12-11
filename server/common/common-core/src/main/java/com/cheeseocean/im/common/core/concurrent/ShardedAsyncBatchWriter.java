@@ -30,6 +30,7 @@ import java.util.function.Function;
  *
  * @param <K> 批次内去重聚合键类型
  * @param <V> 待持久化载荷类型
+ * @author xxxcrel
  */
 public final class ShardedAsyncBatchWriter<K, V> {
 

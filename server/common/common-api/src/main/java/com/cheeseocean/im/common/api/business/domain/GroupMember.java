@@ -10,6 +10,8 @@ import java.io.Serializable;
  *
  * <p>用枚举 {@link GroupMemberRoleEnum} 表达成员角色，
  * 提供 {@link #isMuted()} 和 {@link #isAdminOrOwner()} 业务方法。
+ *
+ * @author xxxcrel
  */
 @Data
 public class GroupMember implements Serializable {

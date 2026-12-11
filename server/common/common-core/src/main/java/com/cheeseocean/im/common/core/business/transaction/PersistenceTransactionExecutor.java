@@ -5,6 +5,8 @@ package com.cheeseocean.im.common.core.business.transaction;
  *
  * <p>业务模块只声明原子性需求，不直接依赖 Spring 或 MongoDB 的事务 API，
  * 以便单机联调可安全降级，而集群部署仍能启用数据库事务。
+ *
+ * @author xxxcrel
  */
 @FunctionalInterface
 public interface PersistenceTransactionExecutor {

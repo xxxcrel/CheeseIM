@@ -7,6 +7,8 @@ import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
  *
  * <p>{@code DELIVERED} 表示网关节点已确认送达；{@code NO_CONN / UNWRITABLE} 与 {@code endpoint_missing}
  * 表示目标连接或节点不可达，应直接触发离线推送；其余瞬态故障应交由上游队列重试。</p>
+ *
+ * @author xxxcrel
  */
 public record GatewayPushResult(
         GatewayPushStatus status,

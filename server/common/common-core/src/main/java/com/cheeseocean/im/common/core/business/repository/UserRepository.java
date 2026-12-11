@@ -10,6 +10,8 @@ import java.util.Optional;
  * 用户资料仓储抽象接口。
  *
  * <p>负责用户基础资料、通知账号筛选以及全局接收设置读取。
+ *
+ * @author xxxcrel
  */
 public interface UserRepository {
 

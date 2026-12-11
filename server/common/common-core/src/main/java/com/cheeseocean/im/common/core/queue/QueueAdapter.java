@@ -3,6 +3,11 @@ package com.cheeseocean.im.common.core.queue;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
+/**
+ * 消息队列抽象收发接口（支持 Kafka 与 Chronicle 实现）。
+ *
+ * @author xxxcrel
+ */
 public interface QueueAdapter {
 
     void send(String topic, String key, byte[] message);

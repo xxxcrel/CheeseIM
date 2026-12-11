@@ -11,6 +11,8 @@ import java.io.Serializable;
  * postman 与 postoffice 直连 Netty 通道的复用帧模型。
  *
  * <p>通过 requestId 在单条持久 TCP 连接上多路复用并发请求与响应。</p>
+ *
+ * @author xxxcrel
  */
 @Data
 public class GatewayPushFrame implements Serializable {

@@ -11,6 +11,8 @@ import java.util.Objects;
  *
  * <p>all-in-one 默认不要求单机 Mongo 以副本集启动，因此直接执行操作；
  * cluster 默认通过 {@link TransactionTemplate} 包裹操作，保证多文档写入原子提交。
+ *
+ * @author xxxcrel
  */
 public class MongoPersistenceTransactionExecutor implements PersistenceTransactionExecutor {
 

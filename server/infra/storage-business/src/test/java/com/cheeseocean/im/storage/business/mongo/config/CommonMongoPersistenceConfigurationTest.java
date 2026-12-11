@@ -39,6 +39,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+/**
+ * @author xxxcrel
+ */
 class CommonMongoPersistenceConfigurationTest {
 
     @Test

@@ -2,6 +2,8 @@ package com.cheeseocean.im.common.api.enums;
 
 /**
  * 用户会话元数据版本日志操作类型。
+ *
+ * @author xxxcrel
  */
 public enum ConversationVersionOperation {
     /**

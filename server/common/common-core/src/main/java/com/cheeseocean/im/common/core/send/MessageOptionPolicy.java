@@ -10,6 +10,8 @@ import java.util.function.Supplier;
 
 /**
  * 封装消息发送默认选项归一化逻辑，避免发送管线散落多组内容类型分支。
+ *
+ * @author xxxcrel
  */
 public final class MessageOptionPolicy {
 

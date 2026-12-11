@@ -8,6 +8,8 @@ import java.util.List;
  * 黑名单仓储抽象接口。
  *
  * <p>负责单向黑名单关系的读写。
+ *
+ * @author xxxcrel
  */
 public interface BlacklistRepository {
 

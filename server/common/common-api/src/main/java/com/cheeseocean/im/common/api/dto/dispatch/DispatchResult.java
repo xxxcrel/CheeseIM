@@ -4,6 +4,11 @@ import lombok.Data;
 
 import java.io.Serializable;
 
+/**
+ * 单条或单连接在线投递执行结果。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class DispatchResult implements Serializable {
 

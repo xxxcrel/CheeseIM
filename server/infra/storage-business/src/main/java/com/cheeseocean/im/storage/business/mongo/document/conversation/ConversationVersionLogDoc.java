@@ -12,6 +12,8 @@ import java.time.Instant;
 
 /**
  * 用户会话元数据版本日志 MongoDB 文档。
+ *
+ * @author xxxcrel
  */
 @Document("conversation_version_log")
 @CompoundIndexes({

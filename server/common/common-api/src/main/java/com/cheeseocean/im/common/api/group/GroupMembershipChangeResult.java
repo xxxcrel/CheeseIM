@@ -8,6 +8,8 @@ import java.util.List;
 
 /**
  * 群成员变更结果。
+ *
+ * @author xxxcrel
  */
 @Data
 public class GroupMembershipChangeResult implements Serializable {

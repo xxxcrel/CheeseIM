@@ -5,6 +5,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
  * 消息发送 inbox 的保留期与发布租约配置。
+ *
+ * @author xxxcrel
  */
 @Data
 @ConfigurationProperties(prefix = "cheeseim.message-send-inbox")

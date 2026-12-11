@@ -2,6 +2,8 @@ package com.cheeseocean.im.common.api.enums;
 
 /**
  * 会话控制事件 outbox 投递状态。
+ *
+ * @author xxxcrel
  */
 public enum ControlEventDeliveryStateEnum {
     /** 等待投递。 */

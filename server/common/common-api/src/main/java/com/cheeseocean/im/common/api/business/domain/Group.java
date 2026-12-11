@@ -14,6 +14,8 @@ import java.io.Serializable;
  * 群状态见 {@link GroupStatusEnum}，
  * 群类型见 {@link GroupTypeEnum}，
  * 入群验证方式见 {@link NeedVerificationEnum}。
+ *
+ * @author xxxcrel
  */
 @Data
 public class Group implements Serializable {

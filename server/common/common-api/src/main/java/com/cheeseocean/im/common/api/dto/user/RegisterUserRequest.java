@@ -8,6 +8,8 @@ import java.io.Serializable;
 /**
  * 用户注册请求。
  * 由管理员接口或服务内部批量调用。
+ *
+ * @author xxxcrel
  */
 @Data
 public class RegisterUserRequest implements Serializable {

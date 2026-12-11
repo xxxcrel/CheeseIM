@@ -3,6 +3,11 @@ package com.cheeseocean.im.common.core.util;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.enums.ChatType;
 
+/**
+ * 规范会话 ID（s:/g:/n:/ng:）构造、解析与校验工具。
+ *
+ * @author xxxcrel
+ */
 public final class ConversationIdUtil {
 
     private ConversationIdUtil() {
@@ -24,12 +29,11 @@ public final class ConversationIdUtil {
     }
 
     /**
-     * 计算 INGRESS 队列的分区 key
-     * <p>
-     * 重要：single chat 和 notification 消息使用相同的 key，会被归入同一批次，
-     * 由消费方的 handleMsg / handleNotification 在批次内分别处理。
-     *   SINGLE / NOTIFICATION → sort(senderId, recvId) 拼接，无前缀
-     *   GROUP                 → groupId，无前缀
+     * 计算 INGRESS 队列的分区 key。
+     *
+     * <p>单聊与通知共享同一分区 key，进入同一消费批次后由 postmaster 按规范会话身份分流：
+     * {@code PRIVATE / NOTIFICATION} → {@code min(senderId, receiverId):max(senderId, receiverId)}；
+     * {@code GROUP} → {@code groupId}。</p>
      */
     public static String buildQueueKey(ChatType chatType, String senderId, String receiverId, String groupId) {
         return switch (chatType) {
@@ -45,10 +49,9 @@ public final class ConversationIdUtil {
     }
 
     /**
-     * 计算通知会话 conversationId。
-     * 与 buildConversationId 使用各自独立的 seq 计数器：
-     *   SINGLE / NOTIFICATION → c3:{recvId}（接收方的通知收件箱）
-     *   GROUP                 → c3:{groupId}（群通知频道）
+     * 计算通知会话 conversationId，与普通会话使用各自独立的 seq 计数器：
+     * {@code PRIVATE / NOTIFICATION} → {@code n:{receiverId}}，
+     * {@code GROUP} → {@code ng:{groupId}}。
      */
     public static String buildNotificationConversationId(ChatType chatType, String receiverId, String groupId) {
         return switch (chatType) {

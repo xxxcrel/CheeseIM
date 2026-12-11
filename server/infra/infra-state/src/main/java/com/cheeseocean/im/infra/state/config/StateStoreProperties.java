@@ -3,6 +3,11 @@ package com.cheeseocean.im.infra.state.config;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+/**
+ * 状态存储基础设施配置属性。
+ *
+ * @author xxxcrel
+ */
 @Data
 @ConfigurationProperties(prefix = "cheeseim.state")
 public class StateStoreProperties {
@@ -15,7 +20,7 @@ public class StateStoreProperties {
     @Data
     public static class Conversation {
 
-        /** 默认 7 天过期，设为 <=0 时关闭过期以兼容旧行为。 */
+        /** 默认 7 天过期，设为 <=0 时关闭过期。 */
         private long ttlSeconds = 604_800L;
     }
 }

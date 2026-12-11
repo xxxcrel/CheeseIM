@@ -9,6 +9,8 @@ import java.io.Serializable;
  *
  * <p>记录单个用户在某条会话中的读写水位线，用于计算未读数和支持增量拉取。
  * readSeq/maxSeq/minSeq 默认值必须为 0L，不允许 null。
+ *
+ * @author xxxcrel
  */
 @Data
 public class UserConversationSyncPoint implements Serializable {

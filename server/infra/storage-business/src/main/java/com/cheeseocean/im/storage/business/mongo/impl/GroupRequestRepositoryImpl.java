@@ -20,6 +20,8 @@ import java.util.Optional;
 
 /**
  * {@link GroupRequestRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class GroupRequestRepositoryImpl implements GroupRequestRepository {
 
@@ -89,7 +91,6 @@ public class GroupRequestRepositoryImpl implements GroupRequestRepository {
 
     @Override
     public List<GroupRequest> pageByUser(String userId, List<String> groupIds, List<Integer> handleResults, int limit, int offset) {
-        // 这是“某用户发起过哪些加群申请”的查询入口。
         Criteria criteria = Criteria.where("userId").is(userId);
         if (groupIds != null && !groupIds.isEmpty()) {
             criteria = criteria.and("groupId").in(groupIds);
@@ -107,7 +108,6 @@ public class GroupRequestRepositoryImpl implements GroupRequestRepository {
         if (groupIds == null || groupIds.isEmpty()) {
             return new ArrayList<>();
         }
-        // 这是“我管理的群收到哪些申请”的查询入口。
         Criteria criteria = Criteria.where("groupId").in(groupIds);
         if (handleResults != null && !handleResults.isEmpty()) {
             criteria = criteria.and("handleResult").in(handleResults);

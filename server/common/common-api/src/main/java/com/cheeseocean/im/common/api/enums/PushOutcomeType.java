@@ -4,6 +4,8 @@ package com.cheeseocean.im.common.api.enums;
  * 离线推送执行结果分类。
  *
  * <p>区分成功、业务抑制、可重试失败、模糊结果与最终失败，供队列消费者决定 ACK、重试或转入 DLT。</p>
+ *
+ * @author xxxcrel
  */
 public enum PushOutcomeType implements IEnum {
 

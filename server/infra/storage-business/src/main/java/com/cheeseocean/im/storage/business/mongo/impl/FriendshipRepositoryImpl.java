@@ -16,6 +16,8 @@ import java.util.Map;
 
 /**
  * {@link FriendshipRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class FriendshipRepositoryImpl implements FriendshipRepository {
 

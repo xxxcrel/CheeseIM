@@ -6,6 +6,8 @@ import com.cheeseocean.im.common.core.store.auth.TokenRevocationStore;
 
 /**
  * 统一 IM Token 认证器（供 api-server 与 postoffice 本地调用，零跨进程鉴权 RPC）。
+ *
+ * @author xxxcrel
  */
 public class ImTokenAuthenticator {
 

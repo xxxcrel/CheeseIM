@@ -13,6 +13,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * 验证无状态 IM Token 签发、HS256 双密钥平滑轮换、过期校验与撤销语义。
+ *
+ * @author xxxcrel
  */
 class ImTokenServiceTest {
 

@@ -10,6 +10,8 @@ import java.util.Optional;
  * 群成员仓储抽象接口。
  *
  * <p>负责群成员关系、角色、搜索和成员列表读取。
+ *
+ * @author xxxcrel
  */
 public interface GroupMemberRepository {
 

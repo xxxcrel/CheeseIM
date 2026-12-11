@@ -7,6 +7,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * 会话 seq 分配配置。
  *
  * <p>这组配置专门服务于消息 seq 分配，不复用通用 ID 生成器配置。
+ *
+ * @author xxxcrel
  */
 @Data
 @ConfigurationProperties(prefix = "cheeseim.conversation-seq")

@@ -10,6 +10,8 @@ import java.time.Duration;
 
 /**
  * 共享 HTTP 客户端配置，向业务模块提供统一超时参数的 {@link RestClient}。
+ *
+ * @author xxxcrel
  */
 @Configuration
 public class CommonHttpConfig {

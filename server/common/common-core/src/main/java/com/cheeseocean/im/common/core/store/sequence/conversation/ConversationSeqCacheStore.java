@@ -11,6 +11,8 @@ package com.cheeseocean.im.common.core.store.sequence.conversation;
  *   <li>把缓存层结果抽象成统一状态机返回给 allocator</li>
  *   <li>不直接访问 Mongo，也不决定下一段应该申请多大</li>
  * </ul>
+ *
+ * @author xxxcrel
  */
 public interface ConversationSeqCacheStore {
 

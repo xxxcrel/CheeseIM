@@ -12,6 +12,8 @@ import java.util.List;
  *
  * <p>这是已读、撤回和瞬时输入状态共享的可靠通知载体。{@code cursor} 是服务端分配的
  * 用户维度稳定游标；客户端按目标用户拉取时只需保存该值，不能跨用户复用，也不能以 createdAt 代替。
+ *
+ * @author xxxcrel
  */
 @Data
 public class ConversationControlEvent implements Serializable {

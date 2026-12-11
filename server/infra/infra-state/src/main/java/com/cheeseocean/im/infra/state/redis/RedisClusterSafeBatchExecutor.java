@@ -27,14 +27,11 @@ import java.util.concurrent.TimeoutException;
 /**
  * Redis Cluster 安全的批量执行器。
  *
- * <p>为什么需要单独封装：
- * <ol>
- *   <li>Spring Data Redis 的 {@code executePipelined} 在 Lettuce {@link RedisClusterConnection} 上会直接抛出
- *       {@link UnsupportedOperationException}，跨 slot 批量心跳、lease 续期、缓存与 ingress inbox 在集群模式下会直接失效。</li>
- *   <li>热点路径原本通过 {@code EVAL} 重复传输完整 Lua 源码，浪费带宽并增加 Redis 解析开销；
- *       统一改为 {@code EVALSHA} 并在遇到 {@code NOSCRIPT} 时按节点/连接精确回退加载执行。</li>
- *   <li>在 Standalone / Sentinel 模式下仍使用原生 pipeline，保持单 RTT 性能并兼容既有连接实现。</li>
- * </ol>
+ * <p>Standalone / Sentinel 模式下采用原生 pipeline 单 RTT 执行；Redis Cluster 模式下经
+ * Lettuce {@link RedisClusterAsyncCommands} 跨槽异步扇出，避免触发 {@code executePipelined} 限制。
+ * Lua 批执行默认走 {@code EVALSHA}，遇到 {@code NOSCRIPT} 时按分片自动加载脚本并重试。</p>
+ *
+ * @author xxxcrel
  */
 public final class RedisClusterSafeBatchExecutor {
 

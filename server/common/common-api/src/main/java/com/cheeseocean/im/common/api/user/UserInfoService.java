@@ -11,6 +11,8 @@ import java.util.List;
  *
  * <p>覆盖与用户信息增删改查相关的接口，
  * 包括普通用户、管理员账号以及通知系统账号的管理。
+ *
+ * @author xxxcrel
  */
 public interface UserInfoService {
 

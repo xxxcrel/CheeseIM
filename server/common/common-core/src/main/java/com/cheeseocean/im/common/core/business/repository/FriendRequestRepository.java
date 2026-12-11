@@ -9,6 +9,8 @@ import java.util.Map;
  * 好友申请仓储抽象接口。
  *
  * <p>每对发起方和接收方之间最多保留一条当前申请记录。
+ *
+ * @author xxxcrel
  */
 public interface FriendRequestRepository {
 

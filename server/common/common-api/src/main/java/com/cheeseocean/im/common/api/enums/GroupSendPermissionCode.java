@@ -6,6 +6,8 @@ import java.util.Arrays;
  * 群消息发送权限结果。
  *
  * <p>该 code 跨 Dubbo 传输并用于审计，必须保持稳定，不得按枚举 ordinal 序列化。</p>
+ *
+ * @author xxxcrel
  */
 public enum GroupSendPermissionCode implements IEnum {
 

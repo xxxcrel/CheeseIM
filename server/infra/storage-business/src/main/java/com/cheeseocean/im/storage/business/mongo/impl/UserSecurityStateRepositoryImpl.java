@@ -14,6 +14,8 @@ import java.util.Optional;
 
 /**
  * {@link UserSecurityStateRepository} 的 MongoDB 实现。
+ *
+ * @author xxxcrel
  */
 public class UserSecurityStateRepositoryImpl implements UserSecurityStateRepository {
 

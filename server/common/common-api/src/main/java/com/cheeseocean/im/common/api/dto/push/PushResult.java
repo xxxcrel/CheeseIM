@@ -7,6 +7,8 @@ import java.io.Serializable;
 
 /**
  * 离线推送调用结果。
+ *
+ * @author xxxcrel
  */
 @Data
 public class PushResult implements Serializable {

@@ -5,6 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
+/**
+ * 统一配置的 Jackson {@code ObjectMapper} 工厂。
+ *
+ * @author xxxcrel
+ */
 public final class ObjectMapperFactory {
 
     private ObjectMapperFactory() {

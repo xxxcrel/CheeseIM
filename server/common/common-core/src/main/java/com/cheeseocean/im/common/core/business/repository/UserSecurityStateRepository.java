@@ -6,6 +6,8 @@ import java.util.Optional;
 
 /**
  * 用户安全状态持久化仓储。
+ *
+ * @author xxxcrel
  */
 public interface UserSecurityStateRepository {
 

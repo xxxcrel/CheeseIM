@@ -18,6 +18,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.anyCollection;
 
+/**
+ * @author xxxcrel
+ */
 class KafkaTopicConfigurationTest {
 
     @Test

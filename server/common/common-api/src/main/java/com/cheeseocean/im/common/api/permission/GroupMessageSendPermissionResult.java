@@ -8,6 +8,8 @@ import java.util.List;
 
 /**
  * 群消息发送权限聚合结果。
+ *
+ * @author xxxcrel
  */
 @Data
 public class GroupMessageSendPermissionResult implements Serializable {

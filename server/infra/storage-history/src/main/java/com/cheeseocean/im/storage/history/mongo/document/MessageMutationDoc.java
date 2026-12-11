@@ -8,7 +8,11 @@ import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
 
-/** 消息撤回/编辑 overlay Mongo 文档；不得物理修改 message_block。 */
+/**
+ * 消息撤回/编辑 overlay Mongo 文档；不得物理修改 message_block。
+ *
+ * @author xxxcrel
+ */
 @Data
 @Document("message_mutation")
 @CompoundIndexes({

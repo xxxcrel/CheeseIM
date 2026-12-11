@@ -6,6 +6,8 @@ import java.io.Serializable;
 
 /**
  * 单条消息撤回结果。
+ *
+ * @author xxxcrel
  */
 @Data
 public class MessageMutationResult implements Serializable {

@@ -10,6 +10,11 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+/**
+ * 服务端下行协议统一信封模型。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class ServerEnvelope implements Serializable {
 

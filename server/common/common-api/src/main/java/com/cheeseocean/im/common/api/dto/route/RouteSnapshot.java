@@ -4,11 +4,16 @@ import lombok.Data;
 
 import java.io.Serializable;
 
+/**
+ * 用户在线连接路由快照，记录所属网关节点、设备与会话信息。
+ *
+ * @author xxxcrel
+ */
 @Data
 public class RouteSnapshot implements Serializable {
 
     private static final long serialVersionUID = 1L;
-    /** 当前节点支持全局 login lease generation。 */
+    /** 标识路由节点支持全局登录租约代际校验的版本号。 */
     public static final int LOGIN_LEASE_VERSION_1 = 1;
 
     private String userId;

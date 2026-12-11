@@ -17,12 +17,14 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Shared Mongo persistence registration for common-core owned business data.
+ * 业务域 Mongo 持久化适配器自动装配，注册 {@code common-core} 业务仓储实现与统一事务执行器。
+ *
+ * <p>使用 {@code @ConditionalOnClass} 而非 {@code @ConditionalOnBean}，避免单机全量装配时扫描早于
+ * {@code MongoAutoConfiguration} 导致仓储 Bean 漏注册。</p>
+ *
+ * @author xxxcrel
  */
 @AutoConfiguration(after = {MongoAutoConfiguration.class, DataMongoAutoConfiguration.class})
-// storage-business 本身是 Mongo adapter，依赖它的运行时必然携带 MongoTemplate 类。
-// 不用 ConditionalOnBean：all-in-one 的跨模块扫描可能早于 MongoAutoConfiguration 解析本类，
-// 会把永久存在的 Mongo bean 误判为缺失，导致整个持久层未注册。
 @ConditionalOnClass(MongoTemplate.class)
 @ComponentScan(
         basePackages = "com.cheeseocean.im.storage.business.mongo.impl",

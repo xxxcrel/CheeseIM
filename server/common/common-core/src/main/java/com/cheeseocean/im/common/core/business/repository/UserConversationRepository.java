@@ -11,6 +11,8 @@ import java.util.Map;
  * <p>管理 {@link UserConversation} 的持久化，
  * 仅涵盖业务配置类字段（置顶、免打扰、草稿等）以及少量兼容性展示字段。
  * 序列号同步字段（maxSeq / minSeq / readSeq）由偏移量仓储负责。
+ *
+ * @author xxxcrel
  */
 public interface UserConversationRepository {
 

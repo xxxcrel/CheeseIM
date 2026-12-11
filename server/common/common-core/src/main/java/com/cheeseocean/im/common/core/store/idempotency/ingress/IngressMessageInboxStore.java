@@ -8,6 +8,8 @@ import java.util.Map;
  *
  * <p>状态机以稳定 serverMsgId 对应的 key 为单位，保存处理租约与已分配 seq。
  * broker 重放可以复用原 seq；只有全部下游发布完成后才能标记 COMPLETED。</p>
+ *
+ * @author xxxcrel
  */
 public interface IngressMessageInboxStore {
 

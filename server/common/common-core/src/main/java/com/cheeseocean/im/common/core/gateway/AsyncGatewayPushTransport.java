@@ -9,6 +9,8 @@ import java.util.concurrent.CompletableFuture;
  *
  * <p>由支持单连接多路复用并发派发的客户端实现（如 {@link NettyGatewayPushTransport}），
  * 供批量投递消费者一次性发出整批推流请求再统一收敛结果。</p>
+ *
+ * @author xxxcrel
  */
 public interface AsyncGatewayPushTransport extends GatewayPushTransport {
 

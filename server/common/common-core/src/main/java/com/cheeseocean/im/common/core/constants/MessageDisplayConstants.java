@@ -2,6 +2,8 @@ package com.cheeseocean.im.common.core.constants;
 
 /**
  * 离线推送展示文案常量。
+ *
+ * @author xxxcrel
  */
 public final class MessageDisplayConstants {
 

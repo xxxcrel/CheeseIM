@@ -6,6 +6,8 @@ package com.cheeseocean.im.common.core.store.idempotency.message;
  * <p>同一 {@code senderId + conversationId + clientMsgId} 只生成一个 serverMsgId。
  * claim 使用短租约避免并发重复发布；进程在 broker ACK 前后崩溃时，后续请求可以在租约过期后
  * 复用原 serverMsgId 继续发布，为下游按稳定消息 ID 去重提供前提。</p>
+ *
+ * @author xxxcrel
  */
 public interface MessageSendInboxStore {
 

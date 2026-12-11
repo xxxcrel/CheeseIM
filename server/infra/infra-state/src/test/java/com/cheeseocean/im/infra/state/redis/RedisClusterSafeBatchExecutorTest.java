@@ -39,6 +39,8 @@ import static org.mockito.Mockito.when;
 /**
  * 验证 {@link RedisClusterSafeBatchExecutor} 在 Redis Cluster 与 Standalone 下的批量执行、
  * {@code EVALSHA} 优先与 {@code NOSCRIPT} 回退语义。
+ *
+ * @author xxxcrel
  */
 class RedisClusterSafeBatchExecutorTest {
 

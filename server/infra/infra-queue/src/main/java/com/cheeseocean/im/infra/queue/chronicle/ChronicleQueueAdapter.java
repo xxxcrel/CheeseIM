@@ -39,6 +39,8 @@ import java.util.concurrent.locks.LockSupport;
  * <p>支持按 topic 拆分为多个本地分片（{@code cheeseim.queue.chronicle.partitions}）：
  * 同一 {@code key} 经稳定哈希固定路由到同一分片并由固定工作线程串行消费，保证同会话严格 FIFO；
  * 不同分片按 {@code concurrency} 并行消费，并通过写入侧事件唤醒消除空队列固定长睡眠与凑批忙等。</p>
+ *
+ * @author xxxcrel
  */
 public class ChronicleQueueAdapter implements QueueAdapter {
 

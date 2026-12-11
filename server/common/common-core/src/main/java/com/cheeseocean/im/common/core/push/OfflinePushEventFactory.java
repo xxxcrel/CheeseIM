@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * 离线推送事件的唯一规范构造入口，保证在线投递侧与离线信箱侧共享同一字段语义。
+ *
+ * @author xxxcrel
  */
 @Component
 public class OfflinePushEventFactory {

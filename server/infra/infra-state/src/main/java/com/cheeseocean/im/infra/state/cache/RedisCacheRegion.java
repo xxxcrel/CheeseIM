@@ -10,7 +10,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
 
-/** StringRedisTemplate 支撑的类型化缓存区域。 */
+/**
+ * StringRedisTemplate 支撑的类型化缓存区域。
+ *
+ * @author xxxcrel
+ */
 final class RedisCacheRegion<T> implements CacheRegion<T> {
 
     private final RedisCacheStore store;

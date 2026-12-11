@@ -12,6 +12,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
  * <p>集合名：{@code user}，userId 直接作为 _id。
  * 与领域对象 {@link User} 通过
  * {@link com.cheeseocean.im.storage.business.mongo.impl.UserRepositoryImpl} 互相转换。
+ *
+ * @author xxxcrel
  */
 @Document("user")
 @Data

@@ -11,6 +11,8 @@ import java.io.Serializable;
  *
  * <p>仅更新已有且当前有权访问的会话；本请求不能创建会话。
  * conversationType（非零）/targetId（非空）仅作身份一致性校验，可选配置为 null 表示不修改。
+ *
+ * @author xxxcrel
  */
 @Data
 public class SetConversationRequest implements Serializable {

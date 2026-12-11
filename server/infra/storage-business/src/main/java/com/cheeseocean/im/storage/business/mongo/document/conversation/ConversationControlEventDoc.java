@@ -12,6 +12,8 @@ import java.util.List;
 
 /**
  * 会话控制事件 outbox MongoDB 文档。
+ *
+ * @author xxxcrel
  */
 @Document("conversation_control_event")
 @CompoundIndexes({

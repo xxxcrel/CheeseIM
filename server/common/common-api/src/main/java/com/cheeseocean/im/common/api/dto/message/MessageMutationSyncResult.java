@@ -8,6 +8,8 @@ import java.util.List;
 
 /**
  * 撤回 mutation 的会话增量同步结果。
+ *
+ * @author xxxcrel
  */
 @Data
 public class MessageMutationSyncResult implements Serializable {

@@ -6,6 +6,8 @@ import java.io.Serializable;
 
 /**
  * 消息发送权限聚合查询结果。
+ *
+ * @author xxxcrel
  */
 @Data
 public class MessageSendPermissionResult implements Serializable {

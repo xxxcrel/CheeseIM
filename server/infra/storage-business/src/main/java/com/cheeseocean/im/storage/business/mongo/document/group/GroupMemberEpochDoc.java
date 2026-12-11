@@ -10,6 +10,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
  * 群成员生命周期持久化文档。集合：{@code group_member_epoch}。
  *
  * <p>该集合是历史快照事实表，退群只关闭区间，禁止物理删除。</p>
+ *
+ * @author xxxcrel
  */
 @Document("group_member_epoch")
 @CompoundIndexes({

@@ -9,6 +9,8 @@ import java.io.Serializable;
  *
  * <p>发送热路径只应发起一次远程权限查询，避免黑名单、用户接收选项、
  * 会话接收选项分别 Dubbo 调用造成 RTT 放大。
+ *
+ * @author xxxcrel
  */
 @Data
 public class MessageSendPermissionRequest implements Serializable {

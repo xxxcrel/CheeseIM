@@ -8,6 +8,8 @@ import java.time.Instant;
 
 /**
  * 用户会话版本的原子分配游标，不参与 TTL 清理。
+ *
+ * @author xxxcrel
  */
 @Data
 @Document("conversation_version_cursor")
