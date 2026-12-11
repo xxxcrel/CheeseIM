@@ -18,6 +18,7 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoForceLogoutNotify;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoServerEnvelope;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -64,6 +65,103 @@ public final class ProtoEnvelopeMapper {
         return builder.build();
     }
 
+    /**
+     * 将 {@link ProtoServerEnvelope} 还原为领域 {@link ServerEnvelope}，供网关内部直推通道无损解码控制通知。
+     */
+    public static ServerEnvelope fromProto(ProtoServerEnvelope proto) {
+        if (proto == null) {
+            return null;
+        }
+        CommandType command = CommandType.fromCode(proto.getCommand());
+        String requestId = proto.getRequestId().isEmpty() ? null : proto.getRequestId();
+        Object body = switch (proto.getPayloadCase()) {
+            case CONNECT -> {
+                Map<String, Object> map = new LinkedHashMap<>();
+                map.put("connId", proto.getConnect().getConnId());
+                map.put("message", proto.getConnect().getMessage());
+                yield map;
+            }
+            case AUTH -> {
+                Map<String, Object> map = new LinkedHashMap<>();
+                map.put("userId", proto.getAuth().getUserId());
+                map.put("message", proto.getAuth().getMessage());
+                yield map;
+            }
+            case HEARTBEAT -> proto.getHeartbeat().getMessage();
+            case CHAT_SEND_ACK -> {
+                Map<String, Object> map = new LinkedHashMap<>();
+                map.put("serverMsgID", proto.getChatSendAck().getServerMsgId());
+                map.put("clientMsgID", proto.getChatSendAck().getClientMsgId());
+                map.put("sendTime", proto.getChatSendAck().getSendTime());
+                map.put("acceptedAt", proto.getChatSendAck().getAcceptedAt());
+                yield map;
+            }
+            case CHAT_MESSAGE -> {
+                DispatchPayload payload = new DispatchPayload();
+                payload.setMsg(ProtoMessageMapper.fromProto(proto.getChatMessage()));
+                yield payload;
+            }
+            case CHAT_READ_NOTIFY -> {
+                ProtoChatReadNotify notify = proto.getChatReadNotify();
+                Map<String, Object> map = new LinkedHashMap<>();
+                map.put("conversationId", notify.getConversationId());
+                map.put("readerId", notify.getReaderId());
+                map.put("readSeq", notify.getReadSeq());
+                map.put("updatedAt", notify.getUpdatedAt());
+                yield map;
+            }
+            case CHAT_REVOKE_NOTIFY -> {
+                ProtoChatRevokeNotify notify = proto.getChatRevokeNotify();
+                Map<String, Object> map = new LinkedHashMap<>();
+                map.put("conversationId", notify.getConversationId());
+                map.put("serverMsgId", notify.getServerMsgId());
+                map.put("operatorUserId", notify.getOperatorUserId());
+                map.put("operatorName", notify.getOperatorName());
+                map.put("targetSenderId", notify.getTargetSenderId());
+                map.put("targetSenderName", notify.getTargetSenderName());
+                map.put("revokedAt", notify.getRevokedAt());
+                map.put("mutationVersion", notify.getMutationVersion());
+                yield map;
+            }
+            case CHAT_TYPING_NOTIFY -> {
+                ProtoChatTypingNotify notify = proto.getChatTypingNotify();
+                Map<String, Object> map = new LinkedHashMap<>();
+                map.put("conversationId", notify.getConversationId());
+                map.put("senderId", notify.getSenderId());
+                map.put("action", notify.getAction());
+                map.put("expiresAt", notify.getExpiresAt());
+                yield map;
+            }
+            case CHAT_DELIVERY_NOTIFY -> {
+                ProtoChatDeliveryNotify notify = proto.getChatDeliveryNotify();
+                Map<String, Object> map = new LinkedHashMap<>();
+                map.put("conversationId", notify.getConversationId());
+                map.put("recipientId", notify.getRecipientId());
+                map.put("deviceId", notify.getDeviceId());
+                map.put("deliveredSeq", notify.getDeliveredSeq());
+                map.put("updatedAt", notify.getUpdatedAt());
+                yield map;
+            }
+            case FORCE_LOGOUT -> {
+                ProtoForceLogoutNotify notify = proto.getForceLogout();
+                Map<String, Object> map = new LinkedHashMap<>();
+                map.put("reason", notify.getReason());
+                map.put("sessionId", notify.getSessionId());
+                map.put("deviceId", notify.getDeviceId());
+                map.put("occurredAt", notify.getOccurredAt());
+                yield map;
+            }
+            case ERROR -> {
+                Map<String, Object> map = new LinkedHashMap<>();
+                map.put("code", proto.getError().getCode());
+                map.put("message", proto.getError().getMessage());
+                yield map;
+            }
+            case PAYLOAD_NOT_SET -> null;
+        };
+        return ServerEnvelope.of(command, requestId, body);
+    }
+
     private static byte[] resolveClientBody(ProtoClientEnvelope proto) {
         return switch (proto.getPayloadCase()) {
             case AUTH -> proto.getAuth().toByteArray();
@@ -107,7 +205,7 @@ public final class ProtoEnvelopeMapper {
     }
 
     private static ProtoChatSendAck toChatSendAck(Object body) {
-        Map<?, ?> map = OBJECT_MAPPER.convertValue(body, Map.class);
+        Map<?, ?> map = asMap(body);
         ProtoChatSendAck.Builder builder = ProtoChatSendAck.newBuilder();
         Object serverMsgId = firstNonNull(map.get("serverMsgID"), map.get("serverMsgId"));
         Object clientMsgId = firstNonNull(map.get("clientMsgID"), map.get("clientMsgId"));
@@ -130,7 +228,7 @@ public final class ProtoEnvelopeMapper {
     }
 
     private static ProtoErrorResponse toErrorResponse(Object body) {
-        Map<?, ?> map = OBJECT_MAPPER.convertValue(body, Map.class);
+        Map<?, ?> map = asMap(body);
         ProtoErrorResponse.Builder builder = ProtoErrorResponse.newBuilder();
         Object code = map.get("code");
         if (code instanceof Number number) {
@@ -144,7 +242,7 @@ public final class ProtoEnvelopeMapper {
     }
 
     private static ProtoChatReadNotify toChatReadNotify(Object body) {
-        Map<?, ?> map = OBJECT_MAPPER.convertValue(body, Map.class);
+        Map<?, ?> map = asMap(body);
         return ProtoChatReadNotify.newBuilder()
                 .setConversationId(stringValue(map.get("conversationId")))
                 .setReaderId(stringValue(map.get("readerId")))
@@ -154,7 +252,7 @@ public final class ProtoEnvelopeMapper {
     }
 
     private static ProtoChatRevokeNotify toChatRevokeNotify(Object body) {
-        Map<?, ?> map = OBJECT_MAPPER.convertValue(body, Map.class);
+        Map<?, ?> map = asMap(body);
         return ProtoChatRevokeNotify.newBuilder()
                 .setConversationId(stringValue(map.get("conversationId")))
                 .setServerMsgId(stringValue(map.get("serverMsgId")))
@@ -168,7 +266,7 @@ public final class ProtoEnvelopeMapper {
     }
 
     private static ProtoChatTypingNotify toChatTypingNotify(Object body) {
-        Map<?, ?> map = OBJECT_MAPPER.convertValue(body, Map.class);
+        Map<?, ?> map = asMap(body);
         return ProtoChatTypingNotify.newBuilder()
                 .setConversationId(stringValue(map.get("conversationId")))
                 .setSenderId(stringValue(map.get("senderId")))
@@ -178,7 +276,7 @@ public final class ProtoEnvelopeMapper {
     }
 
     private static ProtoChatDeliveryNotify toChatDeliveryNotify(Object body) {
-        Map<?, ?> map = OBJECT_MAPPER.convertValue(body, Map.class);
+        Map<?, ?> map = asMap(body);
         return ProtoChatDeliveryNotify.newBuilder()
                 .setConversationId(stringValue(map.get("conversationId")))
                 .setRecipientId(stringValue(map.get("recipientId")))
@@ -189,7 +287,7 @@ public final class ProtoEnvelopeMapper {
     }
 
     private static ProtoForceLogoutNotify toForceLogoutNotify(Object body) {
-        Map<?, ?> map = OBJECT_MAPPER.convertValue(body, Map.class);
+        Map<?, ?> map = asMap(body);
         return ProtoForceLogoutNotify.newBuilder()
                 .setReason(stringValue(map.get("reason")))
                 .setSessionId(stringValue(map.get("sessionId")))
@@ -198,7 +296,17 @@ public final class ProtoEnvelopeMapper {
                 .build();
     }
 
+    private static Map<?, ?> asMap(Object body) {
+        if (body instanceof Map<?, ?> map) {
+            return map;
+        }
+        return OBJECT_MAPPER.convertValue(body, Map.class);
+    }
+
     private static DispatchPayload toDispatchPayload(Object body) {
+        if (body instanceof DispatchPayload payload) {
+            return payload;
+        }
         return OBJECT_MAPPER.convertValue(body, DispatchPayload.class);
     }
 

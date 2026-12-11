@@ -9,6 +9,7 @@ import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.OfflinePushTriggerReason;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
+import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.TopicNames;
@@ -19,6 +20,7 @@ import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
+import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
@@ -54,6 +56,7 @@ public class DeliveryEventListener {
     private final OfflinePushEventProducer offlinePushProducer;
     private final GatewayPushTransport gatewayPushTransport;
     private final OfflinePushEventFactory offlinePushEventFactory;
+    private final QueueAdapter queueAdapter;
 
     @Autowired
     public DeliveryEventListener(
@@ -62,13 +65,26 @@ public class DeliveryEventListener {
             OnlineDispatcher onlineDispatcher,
             OfflinePushEventProducer offlinePushProducer,
             ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider,
-            OfflinePushEventFactory offlinePushEventFactory) {
+            OfflinePushEventFactory offlinePushEventFactory,
+            ObjectProvider<QueueAdapter> queueAdapterProvider) {
         this.onlineRouteQueryService = onlineRouteQueryService;
         this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
         this.onlineDispatcher = onlineDispatcher;
         this.offlinePushProducer = offlinePushProducer;
         this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
         this.offlinePushEventFactory = offlinePushEventFactory;
+        this.queueAdapter = queueAdapterProvider == null ? null : queueAdapterProvider.getIfAvailable();
+    }
+
+    public DeliveryEventListener(
+            OnlineRouteQueryService onlineRouteQueryService,
+            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
+            OnlineDispatcher onlineDispatcher,
+            OfflinePushEventProducer offlinePushProducer,
+            ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider,
+            OfflinePushEventFactory offlinePushEventFactory) {
+        this(onlineRouteQueryService, directRouteReaderProvider, onlineDispatcher,
+                offlinePushProducer, gatewayPushTransportProvider, offlinePushEventFactory, null);
     }
 
     /**
@@ -84,6 +100,7 @@ public class DeliveryEventListener {
         this.offlinePushProducer = offlinePushProducer;
         this.gatewayPushTransport = null;
         this.offlinePushEventFactory = new OfflinePushEventFactory();
+        this.queueAdapter = null;
     }
 
     @QueueListener(
@@ -154,10 +171,14 @@ public class DeliveryEventListener {
         // 1. 整批一次性查询所有接收方与发件同步方的在线路由（单 RTT Redis pipeline / 集群异步批读）。
         Map<String, List<RouteSnapshot>> routesByUser = findUsersRoutes(receiverUsers, senderOnlyUsers);
 
-        // 2. 并发发出整批所有目标节点的直连推流请求，充分利用多路复用 TCP 通道。
+        // 2. 按目标 gatewayNode 聚合批量直推请求，同节点多条消息自动合帧降低编解码与 syscall 开销。
         List<PendingReceiverDelivery> receiverDeliveries = new ArrayList<>(validMessages.size());
         List<PendingSenderSync> senderSyncs = new ArrayList<>(validMessages.size());
         List<KeyedMessage<OfflinePushEvent>> offlineEvents = new ArrayList<>();
+        Map<String, List<PendingNodeRequest>> batchedNodeRequests = new LinkedHashMap<>();
+        boolean batchTransportCapable = gatewayPushTransport instanceof AsyncGatewayPushTransport asyncTransport
+                && gatewayPushTransport.isAvailable()
+                && asyncTransport.supportsBatchDelivery();
 
         for (Message message : validMessages) {
             for (String userId : resolveTargets(message)) {
@@ -170,7 +191,7 @@ public class DeliveryEventListener {
                 List<CompletableFuture<NodeDispatchOutcome>> nodeFutures = new ArrayList<>(routesByNode.size());
                 for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
                     DispatchMessageReq req = buildDispatchReq(userId, entry.getValue(), message);
-                    nodeFutures.add(dispatchToNodeAsync(entry.getKey(), req));
+                    nodeFutures.add(enqueueOrDispatch(entry.getKey(), req, batchTransportCapable, batchedNodeRequests));
                 }
                 receiverDeliveries.add(new PendingReceiverDelivery(userId, message, nodeFutures));
             }
@@ -185,7 +206,7 @@ public class DeliveryEventListener {
                             senderSyncs.add(new PendingSenderSync(
                                     senderId,
                                     message.getServerMsgId(),
-                                    dispatchToNodeAsync(entry.getKey(), req)));
+                                    enqueueOrDispatch(entry.getKey(), req, batchTransportCapable, batchedNodeRequests)));
                         } catch (RuntimeException exception) {
                             log.warn("单聊发件人在线同步派发失败，忽略以免影响主投递，serverMsgId={}, senderId={}",
                                     message.getServerMsgId(), senderId, exception);
@@ -194,9 +215,11 @@ public class DeliveryEventListener {
                 }
             }
         }
+        flushBatchedNodeRequests(batchedNodeRequests);
 
         // 3. 收敛所有接收方直推结果；任一节点 DELIVERED 即完成，全部终态失联则转离线推送。
         String retryFailureDetail = null;
+        List<PendingReceiverDelivery> retryableDeliveries = new ArrayList<>();
         for (PendingReceiverDelivery delivery : receiverDeliveries) {
             boolean anyDelivered = false;
             boolean anyRetryableFailure = false;
@@ -216,6 +239,7 @@ public class DeliveryEventListener {
                 continue;
             }
             if (anyRetryableFailure) {
+                retryableDeliveries.add(delivery);
                 if (retryFailureDetail == null) {
                     retryFailureDetail = currentRetryDetail;
                 }
@@ -238,9 +262,16 @@ public class DeliveryEventListener {
             }
         }
 
-        // 5. 批量发布本批触发的离线推送事件，若有可重试瞬态故障则抛回队列重试。
+        // 5. 批量发布本批触发的离线推送事件。
         emitOfflineEvents(offlineEvents);
-        if (retryFailureDetail != null) {
+        // 6. 局部瞬态失败优先定向重投失败子集，避免整批 200 条全部重试放大；全批失败或重投异常仍抛回 Kafka 重试/DLT。
+        if (!retryableDeliveries.isEmpty()) {
+            if (queueAdapter != null && retryableDeliveries.size() < validMessages.size()
+                    && requeuePartialFailures(retryableDeliveries)) {
+                log.warn("批量投递出现局部瞬态失败，已定向重投失败子集，failed={}, batchSize={}, detail={}",
+                        retryableDeliveries.size(), validMessages.size(), retryFailureDetail);
+                return;
+            }
             throw new IllegalStateException("Direct gateway push retryable failure: " + retryFailureDetail);
         }
     }
@@ -270,6 +301,111 @@ public class DeliveryEventListener {
                 .collect(Collectors.groupingBy(r ->
                         r.getGatewayNode() != null && !r.getGatewayNode().isBlank()
                                 ? r.getGatewayNode() : ""));
+    }
+
+    private CompletableFuture<NodeDispatchOutcome> enqueueOrDispatch(
+            String gatewayNode,
+            DispatchMessageReq req,
+            boolean batchTransportCapable,
+            Map<String, List<PendingNodeRequest>> batchedNodeRequests) {
+        if (batchTransportCapable && !gatewayNode.isEmpty()) {
+            CompletableFuture<NodeDispatchOutcome> promise = new CompletableFuture<>();
+            batchedNodeRequests.computeIfAbsent(gatewayNode, ignored -> new ArrayList<>())
+                    .add(new PendingNodeRequest(req, promise));
+            return promise;
+        }
+        return dispatchToNodeAsync(gatewayNode, req);
+    }
+
+    private void flushBatchedNodeRequests(Map<String, List<PendingNodeRequest>> batchedNodeRequests) {
+        if (batchedNodeRequests.isEmpty()) {
+            return;
+        }
+        AsyncGatewayPushTransport asyncTransport = (AsyncGatewayPushTransport) gatewayPushTransport;
+        for (Map.Entry<String, List<PendingNodeRequest>> entry : batchedNodeRequests.entrySet()) {
+            String gatewayNode = entry.getKey();
+            List<PendingNodeRequest> items = entry.getValue();
+            if (items.size() == 1) {
+                PendingNodeRequest single = items.get(0);
+                dispatchToNodeAsync(gatewayNode, single.req()).whenComplete((outcome, throwable) -> {
+                    if (throwable != null) {
+                        single.promise().completeExceptionally(throwable);
+                    } else {
+                        single.promise().complete(outcome);
+                    }
+                });
+                continue;
+            }
+            long startedAt = ImMetrics.startTimer();
+            List<DispatchMessageReq> reqs = new ArrayList<>(items.size());
+            for (PendingNodeRequest item : items) {
+                reqs.add(item.req());
+            }
+            CompletableFuture<List<GatewayPushResult>> batchFuture =
+                    asyncTransport.pushDeliveryBatchAsync(gatewayNode, reqs);
+            if (batchFuture == null) {
+                for (PendingNodeRequest item : items) {
+                    dispatchToNodeAsync(gatewayNode, item.req()).whenComplete((outcome, throwable) -> {
+                        if (throwable != null) {
+                            item.promise().completeExceptionally(throwable);
+                        } else {
+                            item.promise().complete(outcome);
+                        }
+                    });
+                }
+                continue;
+            }
+            batchFuture.whenComplete((results, throwable) -> {
+                if (throwable != null) {
+                    String detail = gatewayNode + ":" + throwable.getClass().getSimpleName();
+                    for (PendingNodeRequest item : items) {
+                        ImMetrics.directPush("fallback", startedAt);
+                        item.promise().complete(NodeDispatchOutcome.retryable(detail));
+                    }
+                    return;
+                }
+                for (int i = 0; i < items.size(); i++) {
+                    GatewayPushResult raw = (results != null && i < results.size()) ? results.get(i) : null;
+                    GatewayPushResult normalized = raw == null
+                            ? GatewayPushResult.fallback("null_result")
+                            : raw;
+                    ImMetrics.directPush(metricLabel(normalized), startedAt);
+                    if (normalized.isDelivered()) {
+                        items.get(i).promise().complete(NodeDispatchOutcome.deliveredOutcome());
+                    } else if (normalized.isRetryableFailure()) {
+                        items.get(i).promise().complete(
+                                NodeDispatchOutcome.retryable(gatewayNode + ":" + normalized.detail()));
+                    } else {
+                        items.get(i).promise().complete(NodeDispatchOutcome.notDelivered());
+                    }
+                }
+            });
+        }
+    }
+
+    private boolean requeuePartialFailures(List<PendingReceiverDelivery> failedDeliveries) {
+        try {
+            List<KeyedMessage<byte[]>> retryPayloads = new ArrayList<>(failedDeliveries.size());
+            for (PendingReceiverDelivery failed : failedDeliveries) {
+                byte[] bytes = ProtoMessageMapper.toProto(failed.message()).toByteArray();
+                retryPayloads.add(new KeyedMessage<>(failed.userId(), bytes));
+            }
+            if (retryPayloads.size() == 1) {
+                KeyedMessage<byte[]> single = retryPayloads.get(0);
+                queueAdapter.send(TopicNames.DELIVERY, single.key(), single.payload());
+            } else {
+                queueAdapter.sendBatch(TopicNames.DELIVERY, retryPayloads);
+            }
+            return true;
+        } catch (RuntimeException exception) {
+            log.warn("定向重投局部失败投递事件失败，回退整批队列重试，count={}", failedDeliveries.size(), exception);
+            return false;
+        }
+    }
+
+    private record PendingNodeRequest(
+            DispatchMessageReq req,
+            CompletableFuture<NodeDispatchOutcome> promise) {
     }
 
     private CompletableFuture<NodeDispatchOutcome> dispatchToNodeAsync(String gatewayNode, DispatchMessageReq req) {

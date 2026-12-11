@@ -180,7 +180,7 @@ class MongoMessageHistoryRepositoryTest {
         stored.setClientMsgId("c-1");
         stored.setServerMsgId("srv-1");
         stored.setSeq(1L);
-        when(mongoTemplate.findById("g:crew:u1:c-1", MessageIdMappingDoc.class)).thenReturn(stored);
+        when(mongoTemplate.findOne(any(Query.class), eq(MessageIdMappingDoc.class))).thenReturn(stored);
 
         MongoMessageHistoryRepository repository =
                 new MongoMessageHistoryRepository(mongoTemplate, new ObjectMapper());

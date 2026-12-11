@@ -18,10 +18,10 @@ cheeseim:
         auto-create-enabled: ${KAFKA_TOPICS_AUTO_CREATE_ENABLED:false}
         partitions: ${KAFKA_TOPIC_PARTITIONS:12}
         topic-partitions:
-          ingress: ${KAFKA_INGRESS_PARTITIONS:32}
-          delivery: ${KAFKA_DELIVERY_PARTITIONS:32}
-          history: ${KAFKA_HISTORY_PARTITIONS:32}
-          group-fanout: ${KAFKA_GROUP_FANOUT_PARTITIONS:16}
+          ingress: ${KAFKA_INGRESS_PARTITIONS:64}
+          delivery: ${KAFKA_DELIVERY_PARTITIONS:128}
+          history: ${KAFKA_HISTORY_PARTITIONS:64}
+          group-fanout: ${KAFKA_GROUP_FANOUT_PARTITIONS:64}
           offlinepush: ${KAFKA_OFFLINE_PUSH_PARTITIONS:64}
         replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:3}
         retention-ms: ${KAFKA_TOPIC_RETENTION_MS:604800000}
@@ -36,7 +36,9 @@ cheeseim:
         batch-size: ${KAFKA_HISTORY_BATCH_SIZE:200}
         batch-interval-millis: ${KAFKA_HISTORY_BATCH_INTERVAL_MS:25}
       postmaster-group-fanout:
-        concurrency: ${KAFKA_GROUP_FANOUT_CONCURRENCY:4}
+        concurrency: ${KAFKA_GROUP_FANOUT_CONCURRENCY:8}
+        batch-size: ${KAFKA_GROUP_FANOUT_BATCH_SIZE:32}
+        batch-interval-millis: ${KAFKA_GROUP_FANOUT_BATCH_INTERVAL_MS:5}
       push-delivery:
         concurrency: ${KAFKA_DELIVERY_CONCURRENCY:8}
         batch-size: ${KAFKA_DELIVERY_BATCH_SIZE:200}
@@ -52,6 +54,11 @@ cheeseim:
         lease-millis: ${CHEESEIM_DLT_OPERATION_LEASE_MILLIS:60000}
   conversation-seq:
     deployment-mode: cluster
+    single-reserve-size: ${CHEESEIM_CONVERSATION_SEQ_SINGLE_RESERVE_SIZE:100}
+    group-reserve-size: ${CHEESEIM_CONVERSATION_SEQ_GROUP_RESERVE_SIZE:500}
+  control-event:
+    delivery:
+      poll-buckets: ${CHEESEIM_CONTROL_EVENT_POLL_BUCKETS:8}
   # 集群高吞吐默认缩短 Redis 幂等长尾 TTL 至 15 分钟，远期唯一性由 Mongo 唯一索引兜底。
   message-send-inbox:
     ttl-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_TTL_SECONDS:900}
@@ -62,6 +69,17 @@ cheeseim:
       auth-rate-limit-per-second: ${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_PER_SECOND:5000}
       auth-rate-limit-burst: ${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_BURST:5000}
       cleanup-queue-capacity: ${CHEESEIM_POSTOFFICE_CLEANUP_QUEUE_CAPACITY:120000}
+    business:
+      queue-capacity: ${CHEESEIM_POSTOFFICE_BUSINESS_QUEUE_CAPACITY:40000}
+      send-prepare-queue-capacity: ${CHEESEIM_POSTOFFICE_SEND_PREPARE_QUEUE_CAPACITY:40000}
+      send-completion-queue-capacity: ${CHEESEIM_POSTOFFICE_SEND_COMPLETION_QUEUE_CAPACITY:50000}
+    delivery:
+      completion-threads: ${CHEESEIM_POSTOFFICE_DELIVERY_COMPLETION_THREADS:0}
+      completion-queue-capacity: ${CHEESEIM_POSTOFFICE_DELIVERY_COMPLETION_QUEUE_CAPACITY:50000}
+    send-permission-cache:
+      enabled: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_ENABLED:true}
+      ttl-ms: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_TTL_MS:5000}
+      max-entries: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_MAX_ENTRIES:100000}
     message-limits:
       max-inflight-sends-per-conn: ${CHEESEIM_POSTOFFICE_MAX_INFLIGHT_SENDS_PER_CONN:16}
     direct-push:
@@ -74,6 +92,8 @@ cheeseim:
       enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}
       auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
       channels-per-node: ${CHEESEIM_DIRECT_PUSH_CHANNELS_PER_NODE:4}
+      max-in-flight-per-node: ${CHEESEIM_DIRECT_PUSH_MAX_IN_FLIGHT:16384}
+      max-batch-frame-items: ${CHEESEIM_DIRECT_PUSH_MAX_BATCH_FRAME_ITEMS:64}
       request-timeout-ms: ${CHEESEIM_DIRECT_PUSH_TIMEOUT_MS:500}
       circuit-breaker-failure-threshold: ${CHEESEIM_DIRECT_PUSH_CB_THRESHOLD:20}
       circuit-breaker-open-ms: ${CHEESEIM_DIRECT_PUSH_CB_OPEN_MS:2000}
@@ -105,9 +125,9 @@ spring:
       timeout: ${REDIS_TIMEOUT:3000ms}
       lettuce:
         pool:
-          max-active: ${REDIS_POOL_MAX_ACTIVE:64}
-          max-idle: ${REDIS_POOL_MAX_IDLE:32}
-          min-idle: ${REDIS_POOL_MIN_IDLE:8}
+          max-active: ${REDIS_POOL_MAX_ACTIVE:128}
+          max-idle: ${REDIS_POOL_MAX_IDLE:64}
+          min-idle: ${REDIS_POOL_MIN_IDLE:16}
           max-wait: ${REDIS_POOL_MAX_WAIT:3000ms}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}

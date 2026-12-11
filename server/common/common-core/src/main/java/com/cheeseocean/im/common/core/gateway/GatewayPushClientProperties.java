@@ -19,7 +19,8 @@ public class GatewayPushClientProperties {
     private long requestTimeoutMs = 500L;
     private int connectTimeoutMs = 500;
     private int maxFrameBytes = 4 * 1024 * 1024;
-    private int maxInFlightPerNode = 4096;
+    private int maxInFlightPerNode = 16_384;
+    private int maxBatchFrameItems = 64;
     private long endpointCacheTtlMs = 10_000L;
     private int circuitBreakerFailureThreshold = 20;
     private long circuitBreakerOpenMs = 2_000L;
@@ -46,6 +47,10 @@ public class GatewayPushClientProperties {
 
     public int getMaxInFlightPerNode() {
         return Math.max(64, maxInFlightPerNode);
+    }
+
+    public int getMaxBatchFrameItems() {
+        return Math.min(256, Math.max(1, maxBatchFrameItems));
     }
 
     public long getEndpointCacheTtlMs() {

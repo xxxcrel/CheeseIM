@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.api.enums.DispatchResultCode;
 import com.cheeseocean.im.common.api.enums.GatewayPushFrameType;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
+import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.api.AsyncOnlineDispatcher;
@@ -23,7 +24,9 @@ import org.slf4j.Logger;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 
@@ -43,7 +46,6 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
 
     private final OnlineDispatcher onlineDispatcher;
     private final ConnectionManager connectionManager;
-    private final ObjectMapper objectMapper;
     private final ExecutorService controlExecutor;
     private final ExecutorService[] deliveryShards;
     private final byte[] expectedTokenBytes;
@@ -51,18 +53,29 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
     public GatewayPushServerHandler(
             OnlineDispatcher onlineDispatcher,
             ConnectionManager connectionManager,
-            ObjectMapper objectMapper,
             ExecutorService controlExecutor,
             ExecutorService[] deliveryShards,
             String authToken) {
         this.onlineDispatcher = onlineDispatcher;
         this.connectionManager = connectionManager;
-        this.objectMapper = objectMapper;
         this.controlExecutor = controlExecutor;
         this.deliveryShards = deliveryShards;
         this.expectedTokenBytes = authToken == null || authToken.isBlank()
                 ? null
                 : authToken.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 兼容历史构造签名；通道帧编解码已统一采用二进制 Protobuf。
+     */
+    public GatewayPushServerHandler(
+            OnlineDispatcher onlineDispatcher,
+            ConnectionManager connectionManager,
+            ObjectMapper ignoredObjectMapper,
+            ExecutorService controlExecutor,
+            ExecutorService[] deliveryShards,
+            String authToken) {
+        this(onlineDispatcher, connectionManager, controlExecutor, deliveryShards, authToken);
     }
 
     @Override
@@ -71,7 +84,7 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
         try {
             byte[] bytes = new byte[msg.readableBytes()];
             msg.readBytes(bytes);
-            frame = objectMapper.readValue(bytes, GatewayPushFrame.class);
+            frame = ProtoGatewayPushFrameMapper.parse(bytes);
         } catch (Exception exception) {
             log.warn("直连推流帧反序列化失败", exception);
             return;
@@ -98,6 +111,7 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
                 ExecutorService shard = selectDeliveryShard(frame.getDeliveryReq());
                 submit(ctx, shard, requestId, () -> handleDelivery(ctx, frame));
             }
+            case DELIVERY_BATCH_REQ -> handleDeliveryBatch(ctx, frame);
             default -> writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.REJECTED, "unsupported frame"));
         }
     }
@@ -107,6 +121,68 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             executor.execute(task);
         } catch (RejectedExecutionException exception) {
             writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.REJECTED, "executor overloaded"));
+        }
+    }
+
+    private void handleDeliveryBatch(ChannelHandlerContext ctx, GatewayPushFrame frame) {
+        long requestId = frame.getRequestId();
+        List<DispatchMessageReq> batch = frame.getDeliveryBatch();
+        if (batch == null || batch.isEmpty()) {
+            writeFrame(ctx, GatewayPushFrame.deliveryBatchResponse(requestId, List.of()));
+            return;
+        }
+        List<CompletableFuture<GatewayPushFrame.BatchItemResult>> itemFutures = new ArrayList<>(batch.size());
+        for (DispatchMessageReq req : batch) {
+            if (req == null) {
+                itemFutures.add(CompletableFuture.completedFuture(
+                        new GatewayPushFrame.BatchItemResult(GatewayPushStatus.REJECTED, "deliveryReq missing")));
+                continue;
+            }
+            CompletableFuture<GatewayPushFrame.BatchItemResult> itemFuture = new CompletableFuture<>();
+            itemFutures.add(itemFuture);
+            ExecutorService shard = selectDeliveryShard(req);
+            try {
+                shard.execute(() -> dispatchSingleItem(req, itemFuture));
+            } catch (RejectedExecutionException exception) {
+                itemFuture.complete(
+                        new GatewayPushFrame.BatchItemResult(GatewayPushStatus.REJECTED, "executor overloaded"));
+            }
+        }
+        CompletableFuture.allOf(itemFutures.toArray(new CompletableFuture<?>[0]))
+                .whenComplete((ignored, throwable) -> {
+                    List<GatewayPushFrame.BatchItemResult> results = new ArrayList<>(itemFutures.size());
+                    for (CompletableFuture<GatewayPushFrame.BatchItemResult> future : itemFutures) {
+                        results.add(future.getNow(
+                                new GatewayPushFrame.BatchItemResult(GatewayPushStatus.FAILED, "incomplete")));
+                    }
+                    writeFrame(ctx, GatewayPushFrame.deliveryBatchResponse(requestId, results));
+                });
+    }
+
+    private void dispatchSingleItem(
+            DispatchMessageReq req,
+            CompletableFuture<GatewayPushFrame.BatchItemResult> itemFuture) {
+        try {
+            if (onlineDispatcher instanceof AsyncOnlineDispatcher asyncDispatcher) {
+                asyncDispatcher.dispatchMessageAsync(req).whenComplete((resp, throwable) -> {
+                    if (throwable != null) {
+                        log.warn("直连批推本地异步分发异常，userId={}", req.getUserId(), throwable);
+                        itemFuture.complete(new GatewayPushFrame.BatchItemResult(
+                                GatewayPushStatus.FAILED, throwable.getMessage()));
+                        return;
+                    }
+                    GatewayPushStatus status = classifyDispatchResp(resp);
+                    itemFuture.complete(new GatewayPushFrame.BatchItemResult(status, status.getDesc()));
+                });
+                return;
+            }
+            DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
+            GatewayPushStatus status = classifyDispatchResp(resp);
+            itemFuture.complete(new GatewayPushFrame.BatchItemResult(status, status.getDesc()));
+        } catch (Exception exception) {
+            log.warn("直连批推本地分发异常，userId={}", req.getUserId(), exception);
+            itemFuture.complete(new GatewayPushFrame.BatchItemResult(
+                    GatewayPushStatus.FAILED, exception.getMessage()));
         }
     }
 
@@ -216,7 +292,7 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             return;
         }
         try {
-            byte[] encoded = objectMapper.writeValueAsBytes(response);
+            byte[] encoded = ProtoGatewayPushFrameMapper.toBytes(response);
             ctx.writeAndFlush(Unpooled.wrappedBuffer(encoded));
         } catch (Exception exception) {
             log.warn("直连推流响应序列化失败，requestId={}", response.getRequestId(), exception);

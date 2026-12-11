@@ -113,9 +113,6 @@ extra_args=()
 if [[ -n "$bootstrap_server" ]]; then
   extra_args+=(--bootstrap-server "$bootstrap_server")
 fi
-if [[ -n "$partitions" ]]; then
-  extra_args+=(--partitions "$partitions")
-fi
 if [[ -n "$replication_factor" ]]; then
   extra_args+=(--replication-factor "$replication_factor")
 fi
@@ -129,12 +126,30 @@ if [[ -n "$kafka_home" ]]; then
   extra_args+=(--kafka-home "$kafka_home")
 fi
 
+default_partitions_for_topic() {
+  case "$1" in
+    ingress|history|group-fanout|offlinepush)
+      echo "64"
+      ;;
+    delivery)
+      echo "128"
+      ;;
+    *)
+      echo "12"
+      ;;
+  esac
+}
+
 echo "Discovered ${#topic_names[@]} IM base topics from TopicNames.java"
 
 for topic_name in "${topic_names[@]}"; do
+  topic_partitions="$partitions"
+  if [[ -z "$topic_partitions" ]]; then
+    topic_partitions="$(default_partitions_for_topic "$topic_name")"
+  fi
   for concrete_topic in "$topic_name" "$topic_name.DLT"; do
-    echo "==> $concrete_topic"
-    command_args=("$CREATE_TOPIC_SCRIPT" "$concrete_topic")
+    echo "==> $concrete_topic (partitions=$topic_partitions)"
+    command_args=("$CREATE_TOPIC_SCRIPT" "$concrete_topic" --partitions "$topic_partitions")
     if [[ ${#extra_args[@]} -gt 0 ]]; then
       command_args+=("${extra_args[@]}")
     fi

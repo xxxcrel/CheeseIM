@@ -3,8 +3,9 @@ package com.cheeseocean.im.common.core.gateway;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.GatewayPushFrame;
 import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
+import com.cheeseocean.im.common.api.enums.GatewayPushFrameType;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -23,6 +24,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -58,14 +61,13 @@ class NettyGatewayPushTransportTest {
 
     @Test
     void pushDeliveryAndKickoffMultiplexResponsesAndRespectTerminalStatuses() throws Exception {
-        ObjectMapper objectMapper = new ObjectMapper();
         AtomicReference<GatewayPushStatus> nextStatus = new AtomicReference<>(GatewayPushStatus.DELIVERED);
-        int port = startMockServer(objectMapper, nextStatus);
+        int port = startMockServer(nextStatus);
 
         GatewayPushClientProperties properties = new GatewayPushClientProperties();
         properties.setEnabled(true);
         properties.setRequestTimeoutMs(500L);
-        transport = new NettyGatewayPushTransport(properties, node -> "127.0.0.1:" + port, objectMapper);
+        transport = new NettyGatewayPushTransport(properties, node -> "127.0.0.1:" + port);
 
         DispatchMessageReq req = new DispatchMessageReq();
         req.setUserId("u1");
@@ -87,6 +89,15 @@ class NettyGatewayPushTransportTest {
         GatewayPushResult unwritable = transport.pushDelivery("node-1", req);
         assertTrue(unwritable.isTerminalMiss());
         assertEquals(GatewayPushStatus.UNWRITABLE, unwritable.status());
+
+        nextStatus.set(GatewayPushStatus.DELIVERED);
+        DispatchMessageReq req2 = new DispatchMessageReq();
+        req2.setUserId("u2");
+        List<GatewayPushResult> batchResults = transport.pushDeliveryBatchAsync("node-1", List.of(req, req2))
+                .get(3, TimeUnit.SECONDS);
+        assertEquals(2, batchResults.size());
+        assertTrue(batchResults.get(0).isDelivered());
+        assertTrue(batchResults.get(1).isDelivered());
     }
 
     @Test
@@ -97,7 +108,7 @@ class NettyGatewayPushTransportTest {
         properties.setCircuitBreakerFailureThreshold(2);
         properties.setCircuitBreakerOpenMs(5_000L);
 
-        transport = new NettyGatewayPushTransport(properties, node -> null, new ObjectMapper());
+        transport = new NettyGatewayPushTransport(properties, node -> null);
         DispatchMessageReq req = new DispatchMessageReq();
         req.setUserId("u1");
 
@@ -108,7 +119,7 @@ class NettyGatewayPushTransportTest {
         assertEquals(GatewayPushResult.DETAIL_ENDPOINT_MISSING, result.detail());
     }
 
-    private int startMockServer(ObjectMapper objectMapper, AtomicReference<GatewayPushStatus> nextStatus) throws Exception {
+    private int startMockServer(AtomicReference<GatewayPushStatus> nextStatus) throws Exception {
         bossGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         workerGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         serverChannel = new ServerBootstrap()
@@ -124,10 +135,20 @@ class NettyGatewayPushTransportTest {
                             protected void channelRead0(ChannelHandlerContext ctx, ByteBuf msg) throws Exception {
                                 byte[] bytes = new byte[msg.readableBytes()];
                                 msg.readBytes(bytes);
-                                GatewayPushFrame req = objectMapper.readValue(bytes, GatewayPushFrame.class);
-                                GatewayPushFrame resp = GatewayPushFrame.response(
-                                        req.getRequestId(), nextStatus.get(), "mock");
-                                ctx.writeAndFlush(Unpooled.wrappedBuffer(objectMapper.writeValueAsBytes(resp)));
+                                GatewayPushFrame req = ProtoGatewayPushFrameMapper.parse(bytes);
+                                GatewayPushFrame resp;
+                                if (req.getFrameType() == GatewayPushFrameType.DELIVERY_BATCH_REQ.getCode()) {
+                                    int count = req.getDeliveryBatch() == null ? 0 : req.getDeliveryBatch().size();
+                                    List<GatewayPushFrame.BatchItemResult> items = new ArrayList<>(count);
+                                    for (int i = 0; i < count; i++) {
+                                        items.add(new GatewayPushFrame.BatchItemResult(nextStatus.get(), "mock"));
+                                    }
+                                    resp = GatewayPushFrame.deliveryBatchResponse(req.getRequestId(), items);
+                                } else {
+                                    resp = GatewayPushFrame.response(
+                                            req.getRequestId(), nextStatus.get(), "mock");
+                                }
+                                ctx.writeAndFlush(Unpooled.wrappedBuffer(ProtoGatewayPushFrameMapper.toBytes(resp)));
                             }
                         });
                     }

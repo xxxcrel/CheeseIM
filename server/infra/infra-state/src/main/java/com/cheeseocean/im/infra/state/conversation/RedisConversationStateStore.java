@@ -174,6 +174,11 @@ public class RedisConversationStateStore implements ConversationStateStore {
     }
 
     @Override
+    public Map<String, Long> getConversationMaxSeqBatch(List<String> conversationIds) {
+        return batchGetLongs(conversationIds, RedisKeys::convMaxSeq);
+    }
+
+    @Override
     public void setUserMaxSeq(String userId, String conversationId, long seq) {
         setWithOptionalTtl(RedisKeys.userMaxSeq(userId, conversationId), String.valueOf(seq));
     }
@@ -245,6 +250,14 @@ public class RedisConversationStateStore implements ConversationStateStore {
     }
 
     @Override
+    public Map<String, Long> getUserMaxSeqBatch(String userId, List<String> conversationIds) {
+        if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        return batchGetLongs(conversationIds, convId -> RedisKeys.userMaxSeq(userId, convId));
+    }
+
+    @Override
     public void setUserReadSeq(String userId, String conversationId, long seq) {
         setWithOptionalTtl(RedisKeys.userReadSeq(userId, conversationId), String.valueOf(seq));
     }
@@ -252,6 +265,14 @@ public class RedisConversationStateStore implements ConversationStateStore {
     @Override
     public Long getUserReadSeq(String userId, String conversationId) {
         return parseLong(redisTemplate.opsForValue().get(RedisKeys.userReadSeq(userId, conversationId)));
+    }
+
+    @Override
+    public Map<String, Long> getUserReadSeqBatch(String userId, List<String> conversationIds) {
+        if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        return batchGetLongs(conversationIds, convId -> RedisKeys.userReadSeq(userId, convId));
     }
 
     @Override
@@ -320,6 +341,51 @@ public class RedisConversationStateStore implements ConversationStateStore {
     public Integer getUnreadOrNull(String userId, String conversationId) {
         Long value = parseLong(redisTemplate.opsForValue().get(RedisKeys.userUnread(userId, conversationId)));
         return value == null ? null : (int) Math.min(Integer.MAX_VALUE, Math.max(0L, value));
+    }
+
+    @Override
+    public Map<String, Integer> getUnreadOrNullBatch(String userId, List<String> conversationIds) {
+        if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> raw = batchGetLongs(conversationIds, convId -> RedisKeys.userUnread(userId, convId));
+        if (raw.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Integer> result = new LinkedHashMap<>(raw.size());
+        for (Map.Entry<String, Long> entry : raw.entrySet()) {
+            result.put(entry.getKey(), (int) Math.min(Integer.MAX_VALUE, Math.max(0L, entry.getValue())));
+        }
+        return result;
+    }
+
+    private Map<String, Long> batchGetLongs(
+            List<String> conversationIds,
+            java.util.function.Function<String, String> keyBuilder) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> distinctIds = new ArrayList<>(conversationIds.size());
+        List<String> keys = new ArrayList<>(conversationIds.size());
+        java.util.Set<String> seen = new java.util.HashSet<>(conversationIds.size());
+        for (String convId : conversationIds) {
+            if (convId != null && seen.add(convId)) {
+                distinctIds.add(convId);
+                keys.add(keyBuilder.apply(convId));
+            }
+        }
+        if (keys.isEmpty()) {
+            return Map.of();
+        }
+        List<String> values = RedisClusterSafeBatchExecutor.executeGets(redisTemplate, keys);
+        Map<String, Long> result = new LinkedHashMap<>(distinctIds.size());
+        for (int i = 0; i < distinctIds.size() && i < values.size(); i++) {
+            Long parsed = parseLong(values.get(i));
+            if (parsed != null) {
+                result.put(distinctIds.get(i), parsed);
+            }
+        }
+        return result;
     }
 
     @Override

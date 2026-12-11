@@ -86,12 +86,33 @@ public class MessageSendPipeline {
      * @param completionExecutor broker ACK 后的回调执行器，避免阻塞 Kafka producer I/O 线程
      */
     public CompletableFuture<SendMessageResp> sendMessageAsync(SendMessageReq req, Executor completionExecutor) {
+        return sendMessageAsync(req, null, completionExecutor);
+    }
+
+    /**
+     * 全链路异步发送消息：当提供独立 {@code prepareExecutor} 时，将前置 Redis inbox 抢占与权限校验
+     * 从网关分片线程卸载至独立有界执行池，避免下游 RPC 抖动引发同分片队头阻塞。
+     */
+    public CompletableFuture<SendMessageResp> sendMessageAsync(
+            SendMessageReq req,
+            Executor prepareExecutor,
+            Executor completionExecutor) {
+        if (prepareExecutor != null) {
+            return CompletableFuture.supplyAsync(() -> prepareSend(req), prepareExecutor)
+                    .thenCompose(prepared -> publishPreparedAsync(prepared, completionExecutor));
+        }
         PreparedSend prepared;
         try {
             prepared = prepareSend(req);
         } catch (RuntimeException exception) {
             return CompletableFuture.failedFuture(exception);
         }
+        return publishPreparedAsync(prepared, completionExecutor);
+    }
+
+    private CompletableFuture<SendMessageResp> publishPreparedAsync(
+            PreparedSend prepared,
+            Executor completionExecutor) {
         if (prepared.immediateResp() != null) {
             return CompletableFuture.completedFuture(prepared.immediateResp());
         }
@@ -133,12 +154,22 @@ public class MessageSendPipeline {
                 conversationId,
                 msg.getClientMsgId()));
         String ownerToken = IdGenerator.generateUUID();
-        MessageSendInboxStore.Claim claim = messageSendInboxStore.claim(
-                inboxKey,
-                payloadFingerprint,
-                IdGenerator.generateMsgId(),
-                ownerToken,
-                System.currentTimeMillis());
+        boolean defaultOfflinePush = Boolean.TRUE.equals(options.getNeedOfflinePush());
+        boolean inlineOfflinePushSupported = messageSendInboxStore.supportsInlineOfflinePushClaim();
+        MessageSendInboxStore.Claim claim = inlineOfflinePushSupported
+                ? messageSendInboxStore.claim(
+                        inboxKey,
+                        payloadFingerprint,
+                        IdGenerator.generateMsgId(),
+                        ownerToken,
+                        System.currentTimeMillis(),
+                        defaultOfflinePush)
+                : messageSendInboxStore.claim(
+                        inboxKey,
+                        payloadFingerprint,
+                        IdGenerator.generateMsgId(),
+                        ownerToken,
+                        System.currentTimeMillis());
 
         if (claim.status() == MessageSendInboxStore.ClaimStatus.CONFLICT) {
             msg.setServerMsgId(null);
@@ -181,14 +212,20 @@ public class MessageSendPipeline {
             }
         }
         if (effectiveOfflinePush == null) {
-            try {
-                effectiveOfflinePush = messageSendInboxStore.bindEffectiveOfflinePush(
-                        inboxKey,
-                        ownerToken,
-                        Boolean.TRUE.equals(options.getNeedOfflinePush()));
-            } catch (RuntimeException exception) {
-                releaseAfterFailure(inboxKey, ownerToken, exception);
-                throw exception;
+            boolean resolvedOfflinePush = Boolean.TRUE.equals(options.getNeedOfflinePush());
+            // 支持内联默认推送策略且权限决策未改写默认值时，免去第二次 Redis Lua 往返。
+            if (inlineOfflinePushSupported && resolvedOfflinePush == defaultOfflinePush) {
+                effectiveOfflinePush = resolvedOfflinePush;
+            } else {
+                try {
+                    effectiveOfflinePush = messageSendInboxStore.bindEffectiveOfflinePush(
+                            inboxKey,
+                            ownerToken,
+                            resolvedOfflinePush);
+                } catch (RuntimeException exception) {
+                    releaseAfterFailure(inboxKey, ownerToken, exception);
+                    throw exception;
+                }
             }
         }
         options.setNeedOfflinePush(effectiveOfflinePush);

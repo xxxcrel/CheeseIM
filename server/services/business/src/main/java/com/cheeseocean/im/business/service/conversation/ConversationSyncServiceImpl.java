@@ -1,6 +1,7 @@
 package com.cheeseocean.im.business.service.conversation;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
+import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
@@ -41,6 +42,8 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
 
     private static final int DEFAULT_PULL_LIMIT = 100;
     private static final int MAX_PULL_LIMIT = 200;
+    /** 单次读快照允许冷回源扫描历史块精确重算未读的会话上限，防止重连风暴击穿 postmaster 与 Mongo。 */
+    private static final int MAX_COLD_UNREAD_RECOUNTS_PER_CALL = 20;
 
     private final ConversationService conversationService;
     private final ConversationSequenceRepository conversationSequenceRepository;
@@ -80,11 +83,10 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     @Override
     public Map<String, Long> getConversationMaxSeqs(String userId, List<String> conversationIds) {
         List<String> visibleConversationIds = resolveVisibleConversationIds(userId, conversationIds);
-        Map<String, Long> result = new LinkedHashMap<>();
-        for (String conversationId : visibleConversationIds) {
-            result.put(conversationId, resolveUserMaxSeq(userId, conversationId));
+        if (visibleConversationIds.isEmpty()) {
+            return new LinkedHashMap<>();
         }
-        return result;
+        return resolveUserMaxSeqBatch(userId, visibleConversationIds);
     }
 
     @Override
@@ -96,13 +98,17 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         int effectiveLimit = limitPerConversation <= 0
                 ? DEFAULT_PULL_LIMIT
                 : Math.min(limitPerConversation, MAX_PULL_LIMIT);
-        Set<String> visibleIds = new LinkedHashSet<>(resolveVisibleConversationIds(
+        List<String> visibleList = resolveVisibleConversationIds(
                 userId,
                 ranges.stream()
                         .map(SeqRangeRequest::getConversationId)
                         .filter(Objects::nonNull)
                         .collect(java.util.stream.Collectors.toCollection(ArrayList::new))
-        ));
+        );
+        Set<String> visibleIds = new LinkedHashSet<>(visibleList);
+        Map<String, Long> maxSeqByConv = visibleList.isEmpty()
+                ? Map.of()
+                : resolveUserMaxSeqBatch(userId, visibleList);
         for (SeqRangeRequest range : ranges) {
             if (range == null || isBlank(range.getConversationId())) {
                 continue;
@@ -114,7 +120,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                 response.getCompletedByConversation().put(conversationId, Boolean.TRUE);
                 continue;
             }
-            long maxVisibleSeq = resolveUserMaxSeq(userId, conversationId);
+            long maxVisibleSeq = maxSeqByConv.getOrDefault(conversationId, 0L);
             long effectiveEndSeq = Math.min(range.getEndSeq(), maxVisibleSeq);
             if (effectiveEndSeq < range.getBeginSeq()) {
                 response.getMessagesByConversation().put(conversationId, new ArrayList<>());
@@ -163,10 +169,37 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     public Map<String, ConversationReadSnapshot> getConversationReadSnapshots(String userId, List<String> conversationIds) {
         List<String> visibleConversationIds = resolveVisibleConversationIds(userId, conversationIds);
         Map<String, ConversationReadSnapshot> snapshots = new LinkedHashMap<>();
+        if (visibleConversationIds.isEmpty()) {
+            return snapshots;
+        }
+        Map<String, Long> readSeqByConv = resolveReadSeqBatch(userId, visibleConversationIds);
+        Map<String, Long> maxSeqByConv = resolveUserMaxSeqBatch(userId, visibleConversationIds);
+        Map<String, Integer> hotUnreadByConv;
+        if (visibleConversationIds.size() == 1) {
+            String singleId = visibleConversationIds.get(0);
+            Integer singleUnread = conversationStateStore.getUnreadOrNull(userId, singleId);
+            hotUnreadByConv = singleUnread == null ? Map.of() : Map.of(singleId, singleUnread);
+        } else {
+            hotUnreadByConv = conversationStateStore.getUnreadOrNullBatch(userId, visibleConversationIds);
+        }
+        int coldRecounts = 0;
         for (String conversationId : visibleConversationIds) {
-            long readSeq = resolveReadSeq(userId, conversationId);
-            long maxSeq = resolveUserMaxSeq(userId, conversationId);
-            long unread = resolveExactUnread(userId, conversationId, readSeq, maxSeq);
+            long readSeq = readSeqByConv.getOrDefault(conversationId, 0L);
+            long maxSeq = maxSeqByConv.getOrDefault(conversationId, 0L);
+            Integer hotUnread = hotUnreadByConv.get(conversationId);
+            long unread;
+            if (hotUnread != null) {
+                unread = Math.max(0L, hotUnread);
+            } else if (maxSeq <= readSeq) {
+                conversationStateStore.warmUnreadState(userId, conversationId, maxSeq, readSeq, 0);
+                unread = 0L;
+            } else if (coldRecounts < MAX_COLD_UNREAD_RECOUNTS_PER_CALL) {
+                coldRecounts++;
+                unread = resolveColdUnread(userId, conversationId, readSeq, maxSeq);
+            } else {
+                // 超出单次冷回源预算时返回差值上界且不污染热缓存，避免重连风暴扫爆历史块。
+                unread = Math.max(0L, maxSeq - readSeq);
+            }
 
             ConversationReadSnapshot snapshot = new ConversationReadSnapshot();
             snapshot.setConversationId(conversationId);
@@ -178,15 +211,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         return snapshots;
     }
 
-    private long resolveExactUnread(String userId, String conversationId, long readSeq, long maxSeq) {
-        Integer hotUnread = conversationStateStore.getUnreadOrNull(userId, conversationId);
-        if (hotUnread != null) {
-            return Math.max(0L, hotUnread);
-        }
-        if (maxSeq <= readSeq) {
-            conversationStateStore.warmUnreadState(userId, conversationId, maxSeq, readSeq, 0);
-            return 0L;
-        }
+    private long resolveColdUnread(String userId, String conversationId, long readSeq, long maxSeq) {
         if (messageHistoryQueryService != null) {
             long exact = messageHistoryQueryService.countUnreadMessages(conversationId, userId, readSeq, maxSeq);
             if (exact >= 0L) {
@@ -196,6 +221,105 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             }
         }
         return Math.max(0L, conversationStateStore.getUnread(userId, conversationId));
+    }
+
+    private Map<String, Long> resolveUserMaxSeqBatch(String userId, List<String> conversationIds) {
+        if (conversationIds.size() == 1) {
+            String convId = conversationIds.get(0);
+            Map<String, Long> single = new LinkedHashMap<>(1);
+            single.put(convId, resolveUserMaxSeq(userId, convId));
+            return single;
+        }
+        Map<String, Long> hotUserMax = conversationStateStore.getUserMaxSeqBatch(userId, conversationIds);
+        List<String> missUserMax = new ArrayList<>();
+        for (String convId : conversationIds) {
+            Long value = hotUserMax.get(convId);
+            if (value == null || value <= 0L) {
+                missUserMax.add(convId);
+            }
+        }
+        Map<String, Long> hotConvMax = missUserMax.isEmpty()
+                ? Map.of()
+                : conversationStateStore.getConversationMaxSeqBatch(missUserMax);
+        List<String> missBothHot = new ArrayList<>();
+        for (String convId : missUserMax) {
+            Long value = hotConvMax.get(convId);
+            if (value == null || value <= 0L) {
+                missBothHot.add(convId);
+            }
+        }
+        Map<String, Long> persistedUserMax = new LinkedHashMap<>();
+        if (!missBothHot.isEmpty() && syncPointRepository != null) {
+            List<UserConversationSyncPoint> syncPoints = syncPointRepository.findByIds(userId, missBothHot);
+            if (syncPoints != null) {
+                for (UserConversationSyncPoint sp : syncPoints) {
+                    if (sp != null && sp.getConversationId() != null && sp.getMaxSeq() > 0L) {
+                        persistedUserMax.put(sp.getConversationId(), sp.getMaxSeq());
+                    }
+                }
+            }
+        }
+        List<String> missSyncPoint = new ArrayList<>();
+        for (String convId : missBothHot) {
+            if (!persistedUserMax.containsKey(convId)) {
+                missSyncPoint.add(convId);
+            }
+        }
+        Map<String, Long> persistedConvMax = (!missSyncPoint.isEmpty() && conversationSequenceRepository != null)
+                ? conversationSequenceRepository.getMaxSeqBatch(missSyncPoint)
+                : Map.of();
+
+        Map<String, Long> result = new LinkedHashMap<>(conversationIds.size());
+        for (String convId : conversationIds) {
+            Long hot = hotUserMax.get(convId);
+            if (hot != null && hot > 0L) {
+                result.put(convId, hot);
+                continue;
+            }
+            Long convHot = hotConvMax.get(convId);
+            if (convHot != null && convHot > 0L) {
+                result.put(convId, convHot);
+                continue;
+            }
+            Long spMax = persistedUserMax.get(convId);
+            if (spMax != null && spMax > 0L) {
+                result.put(convId, spMax);
+                continue;
+            }
+            Long seqMax = persistedConvMax.get(convId);
+            result.put(convId, seqMax != null && seqMax > 0L ? seqMax : 0L);
+        }
+        return result;
+    }
+
+    private Map<String, Long> resolveReadSeqBatch(String userId, List<String> conversationIds) {
+        if (conversationIds.size() == 1) {
+            String convId = conversationIds.get(0);
+            Map<String, Long> single = new LinkedHashMap<>(1);
+            single.put(convId, resolveReadSeq(userId, convId));
+            return single;
+        }
+        Map<String, Long> hotRead = conversationStateStore.getUserReadSeqBatch(userId, conversationIds);
+        List<String> missHot = new ArrayList<>();
+        for (String convId : conversationIds) {
+            if (!hotRead.containsKey(convId)) {
+                missHot.add(convId);
+            }
+        }
+        Map<String, Long> persistedRead = (!missHot.isEmpty() && syncPointRepository != null)
+                ? syncPointRepository.getReadSeqMap(userId, missHot)
+                : Map.of();
+        Map<String, Long> result = new LinkedHashMap<>(conversationIds.size());
+        for (String convId : conversationIds) {
+            Long hot = hotRead.get(convId);
+            if (hot != null) {
+                result.put(convId, Math.max(0L, hot));
+            } else {
+                Long persisted = persistedRead == null ? null : persistedRead.get(convId);
+                result.put(convId, persisted == null ? 0L : Math.max(0L, persisted));
+            }
+        }
+        return result;
     }
 
     @Override

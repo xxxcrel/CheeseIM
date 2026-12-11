@@ -128,10 +128,11 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         for (Map.Entry<String, List<Message>> entry : messagesByConversation.entrySet()) {
             String conversationId = entry.getKey();
             for (Message message : entry.getValue()) {
-                // clientMsgId 只在发送者范围内稳定，映射身份必须与发送 inbox 保持同一作用域。
+                // clientMsgId 只在发送者范围内稳定，映射身份必须与发送 inbox 保持同一作用域；
+                // upsert 携带 conversationId 匹配 {conversationId: "hashed"} 分片键，实现单分片强唯一。
                 String mappingId = mappingId(conversationId, message.getSenderId(), message.getClientMsgId());
                 mappings.upsert(Query.query(Criteria.where("_id").is(mappingId)
-                                .and("serverMsgId").is(message.getServerMsgId())),
+                                .and("conversationId").is(conversationId)),
                         new Update()
                                 .setOnInsert("createdAt", now)
                                 .setOnInsert("conversationId", conversationId)
@@ -348,8 +349,10 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                 || clientMsgId == null || clientMsgId.isBlank()) {
             return null;
         }
-        MessageIdMappingDoc byId = mongoTemplate.findById(
-                mappingId(conversationId, senderId, clientMsgId), MessageIdMappingDoc.class);
+        MessageIdMappingDoc byId = mongoTemplate.findOne(
+                Query.query(Criteria.where("_id").is(mappingId(conversationId, senderId, clientMsgId))
+                        .and("conversationId").is(conversationId)),
+                MessageIdMappingDoc.class);
         if (byId != null) {
             return toModel(byId);
         }

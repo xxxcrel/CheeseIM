@@ -181,12 +181,12 @@ class ConnectionBindServiceTest {
                 return manager.removeConnection("conn-1");
             });
             assertTrue(removalStarted.await(5, TimeUnit.SECONDS));
-            assertFalse(removal.isDone());
+            // 路由注册已移出分片锁，并发断连移除必须无阻塞立即完成，不再被慢 Redis 卡死。
+            assertTrue(removal.get(2, TimeUnit.SECONDS));
         } finally {
             finishRoute.countDown();
         }
-        assertTrue(binding.get(5, TimeUnit.SECONDS));
-        assertTrue(removal.get(5, TimeUnit.SECONDS));
+        assertFalse(binding.get(5, TimeUnit.SECONDS));
         assertFalse(manager.removeConnection("conn-1"));
         assertFalse(binder.bindAuthenticated(connection, session("session-1")));
         assertFalse(connection.isAuthenticated());
@@ -200,7 +200,7 @@ class ConnectionBindServiceTest {
         verify(leases, times(1)).claim(any(), any(), anyInt());
         verify(leases, times(1)).release(any());
         verify(routes, times(1)).register(any());
-        verify(routes, times(1)).unregister("userA", "android-2", "conn-1");
+        verify(routes, org.mockito.Mockito.atLeastOnce()).unregister("userA", "android-2", "conn-1");
     }
 
     @ParameterizedTest

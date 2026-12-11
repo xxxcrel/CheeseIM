@@ -50,6 +50,25 @@ public interface ConversationStateStore {
 
     Long getConversationMaxSeq(String conversationId);
 
+    /**
+     * 批量查询多个会话的最大序号；默认逐条回退，Redis 实现走集群安全跨槽并发批量读。
+     */
+    default Map<String, Long> getConversationMaxSeqBatch(List<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> result = new java.util.LinkedHashMap<>(conversationIds.size());
+        for (String conversationId : conversationIds) {
+            if (conversationId != null) {
+                Long value = getConversationMaxSeq(conversationId);
+                if (value != null) {
+                    result.put(conversationId, value);
+                }
+            }
+        }
+        return result;
+    }
+
     void setUserMaxSeq(String userId, String conversationId, long seq);
 
     /** 原子推进用户 maxSeq，并按本批真实接收消息数增加未读。 */
@@ -101,9 +120,47 @@ public interface ConversationStateStore {
 
     Long getUserMaxSeq(String userId, String conversationId);
 
+    /**
+     * 批量查询单用户在多个会话中的热 maxSeq，缺失会话不出现在返回 Map 中。
+     */
+    default Map<String, Long> getUserMaxSeqBatch(String userId, List<String> conversationIds) {
+        if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> result = new java.util.LinkedHashMap<>(conversationIds.size());
+        for (String conversationId : conversationIds) {
+            if (conversationId != null) {
+                Long value = getUserMaxSeq(userId, conversationId);
+                if (value != null) {
+                    result.put(conversationId, value);
+                }
+            }
+        }
+        return result;
+    }
+
     void setUserReadSeq(String userId, String conversationId, long seq);
 
     Long getUserReadSeq(String userId, String conversationId);
+
+    /**
+     * 批量查询单用户在多个会话中的热 readSeq，缺失会话不出现在返回 Map 中。
+     */
+    default Map<String, Long> getUserReadSeqBatch(String userId, List<String> conversationIds) {
+        if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> result = new java.util.LinkedHashMap<>(conversationIds.size());
+        for (String conversationId : conversationIds) {
+            if (conversationId != null) {
+                Long value = getUserReadSeq(userId, conversationId);
+                if (value != null) {
+                    result.put(conversationId, value);
+                }
+            }
+        }
+        return result;
+    }
 
     /**
      * 原子推进用户已读水位并维护未读热状态。
@@ -143,6 +200,25 @@ public interface ConversationStateStore {
      */
     default Integer getUnreadOrNull(String userId, String conversationId) {
         return null;
+    }
+
+    /**
+     * 批量读取单用户在多个会话中的热未读数；键缺失不出现在返回 Map 中，与精确未读 {@code 0} 明确区分。
+     */
+    default Map<String, Integer> getUnreadOrNullBatch(String userId, List<String> conversationIds) {
+        if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Integer> result = new java.util.LinkedHashMap<>(conversationIds.size());
+        for (String conversationId : conversationIds) {
+            if (conversationId != null) {
+                Integer value = getUnreadOrNull(userId, conversationId);
+                if (value != null) {
+                    result.put(conversationId, value);
+                }
+            }
+        }
+        return result;
     }
 
     /**

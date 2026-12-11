@@ -211,12 +211,26 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
 
     @Override
     public List<ConversationControlEvent> findClaimable(int limit) {
+        return findClaimableInShardRange(0, CURSOR_SHARD_COUNT, limit);
+    }
+
+    @Override
+    public List<ConversationControlEvent> findClaimableInShardRange(
+            int startShardInclusive,
+            int endShardExclusive,
+            int limit) {
         int effectiveLimit = limit <= 0 ? DEFAULT_QUERY_LIMIT : Math.min(limit, MAX_QUERY_LIMIT);
+        int start = Math.max(0, startShardInclusive);
+        int end = Math.min(CURSOR_SHARD_COUNT, endShardExclusive);
+        if (start >= end) {
+            return new ArrayList<>();
+        }
+        int span = end - start;
         Instant now = Instant.now();
         List<ConversationControlEventDoc> candidates = new ArrayList<>(effectiveLimit);
-        int firstShard = Math.floorMod(claimScanStart.getAndIncrement(), CURSOR_SHARD_COUNT);
-        for (int offset = 0; offset < CURSOR_SHARD_COUNT && candidates.size() < effectiveLimit; offset++) {
-            int shard = (firstShard + offset) % CURSOR_SHARD_COUNT;
+        int firstOffset = Math.floorMod(claimScanStart.getAndIncrement(), span);
+        for (int offset = 0; offset < span && candidates.size() < effectiveLimit; offset++) {
+            int shard = start + (firstOffset + offset) % span;
             findClaimableInShard(shard, ControlEventDeliveryStateEnum.PENDING, now,
                     effectiveLimit - candidates.size(), candidates);
             if (candidates.size() < effectiveLimit) {
@@ -229,6 +243,11 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
                 .limit(effectiveLimit)
                 .map(this::toDomain)
                 .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    @Override
+    public int cursorShardCount() {
+        return CURSOR_SHARD_COUNT;
     }
 
     private void findClaimableInShard(

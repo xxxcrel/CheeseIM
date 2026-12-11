@@ -63,7 +63,7 @@ class ConnectionManagerConcurrencyTest {
 
         // 构造两个落入同一 connectionLock 与 userLock 分片的连接
         String connId1 = "conn-1";
-        String connId2 = findSameShardId(connId1, 64);
+        String connId2 = findSameShardId(connId1, ConnectionManager.CONNECTION_LOCK_SHARDS);
 
         UserConnection first = authenticatedConnection(connId1, "user-same", "ios-1", "sess-1");
         UserConnection second = pendingConnection(connId2);
@@ -115,7 +115,7 @@ class ConnectionManagerConcurrencyTest {
 
     private static String findSameShardId(String reference, int shards) {
         int target = Math.floorMod(reference.hashCode(), shards);
-        for (int i = 2; i < 10_000; i++) {
+        for (int i = 2; i < 100_000; i++) {
             String candidate = "conn-" + i;
             if (Math.floorMod(candidate.hashCode(), shards) == target) {
                 return candidate;

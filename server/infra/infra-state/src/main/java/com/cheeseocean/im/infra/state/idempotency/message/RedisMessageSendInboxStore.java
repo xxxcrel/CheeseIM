@@ -39,12 +39,29 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
     }
 
     @Override
+    public boolean supportsInlineOfflinePushClaim() {
+        return true;
+    }
+
+    @Override
     public Claim claim(
             String key,
             String payloadFingerprint,
             String proposedServerMsgId,
             String ownerToken,
             long nowMillis) {
+        return claim(key, payloadFingerprint, proposedServerMsgId, ownerToken, nowMillis, null);
+    }
+
+    @Override
+    public Claim claim(
+            String key,
+            String payloadFingerprint,
+            String proposedServerMsgId,
+            String ownerToken,
+            long nowMillis,
+            Boolean defaultOfflinePush) {
+        String defaultPushArg = defaultOfflinePush == null ? "-1" : (defaultOfflinePush ? "1" : "0");
         List<?> result = redisTemplate.execute(
                 CLAIM_SCRIPT,
                 Collections.singletonList(key),
@@ -53,7 +70,8 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                 ownerToken,
                 Long.toString(nowMillis),
                 Long.toString(nowMillis + leaseMillis),
-                Long.toString(ttlSeconds));
+                Long.toString(ttlSeconds),
+                defaultPushArg);
         if (result == null || result.size() < 5) {
             throw new IllegalStateException("Message send inbox claim returned invalid result");
         }
@@ -136,6 +154,7 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                 local now = tonumber(ARGV[4])
                 local leaseUntil = tonumber(ARGV[5])
                 local ttlSeconds = tonumber(ARGV[6])
+                local defaultOfflinePush = tonumber(ARGV[7] or '-1')
 
                 if redis.call('EXISTS', key) == 0 then
                     redis.call('HSET', key,
@@ -146,7 +165,8 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                         'leaseUntil', leaseUntil,
                         'createdAt', now,
                         'acceptedAt', 0,
-                        'offlinePush', -1)
+                        'offlinePush', defaultOfflinePush,
+                        'offlinePushBound', 0)
                     redis.call('EXPIRE', key, ttlSeconds)
                     return {'ACQUIRED', proposedServerMsgId, tostring(now), '0', '-1'}
                 end
@@ -156,8 +176,10 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                 local createdAt = redis.call('HGET', key, 'createdAt') or '0'
                 local acceptedAt = redis.call('HGET', key, 'acceptedAt') or '0'
                 local offlinePush = redis.call('HGET', key, 'offlinePush') or '-1'
+                local offlinePushBound = tonumber(redis.call('HGET', key, 'offlinePushBound') or '1')
+                local exposedOfflinePush = offlinePushBound == 1 and offlinePush or '-1'
                 if storedFingerprint ~= fingerprint then
-                    return {'CONFLICT', storedServerMsgId, createdAt, acceptedAt, offlinePush}
+                    return {'CONFLICT', storedServerMsgId, createdAt, acceptedAt, exposedOfflinePush}
                 end
                 if redis.call('HGET', key, 'status') == 'ACCEPTED' then
                     redis.call('EXPIRE', key, ttlSeconds)
@@ -168,9 +190,9 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                 if storedLeaseUntil <= now then
                     redis.call('HSET', key, 'owner', owner, 'leaseUntil', leaseUntil)
                     redis.call('EXPIRE', key, ttlSeconds)
-                    return {'ACQUIRED', storedServerMsgId, createdAt, '0', offlinePush}
+                    return {'ACQUIRED', storedServerMsgId, createdAt, '0', exposedOfflinePush}
                 end
-                return {'IN_PROGRESS', storedServerMsgId, createdAt, '0', offlinePush}
+                return {'IN_PROGRESS', storedServerMsgId, createdAt, '0', exposedOfflinePush}
                 """;
     }
 
@@ -181,9 +203,10 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                 if redis.call('HGET', key, 'status') ~= 'PENDING' then return -1 end
                 if redis.call('HGET', key, 'owner') ~= ARGV[1] then return -1 end
                 local stored = tonumber(redis.call('HGET', key, 'offlinePush') or '-1')
-                if stored < 0 then
+                local bound = tonumber(redis.call('HGET', key, 'offlinePushBound') or '0')
+                if bound == 0 or stored < 0 then
                     stored = tonumber(ARGV[2])
-                    redis.call('HSET', key, 'offlinePush', stored)
+                    redis.call('HSET', key, 'offlinePush', stored, 'offlinePushBound', 1)
                 end
                 redis.call('EXPIRE', key, tonumber(ARGV[3]))
                 return stored
@@ -202,6 +225,7 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                 redis.call('HSET', key,
                     'status', 'ACCEPTED',
                     'acceptedAt', acceptedAt,
+                    'offlinePushBound', 1,
                     'owner', '',
                     'leaseUntil', 0)
                 redis.call('EXPIRE', key, tonumber(ARGV[4]))

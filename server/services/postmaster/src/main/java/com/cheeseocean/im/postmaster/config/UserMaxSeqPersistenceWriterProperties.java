@@ -14,6 +14,6 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "cheeseim.postmaster.user-max-seq-writer")
 public class UserMaxSeqPersistenceWriterProperties {
 
-    private int workerCount = 4;
-    private int queueCapacityPerWorker = 20_000;
+    private int workerCount = 8;
+    private int queueCapacityPerWorker = 50_000;
 }

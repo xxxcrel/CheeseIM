@@ -66,7 +66,22 @@ public class GroupFanoutEventListener {
         this.jobLeaseMillis = Math.min(60L, Math.max(10L, jobLeaseSeconds)) * 1_000L;
     }
 
-    @QueueListener(topic = TopicNames.GROUP_FANOUT, group = "postmaster-group-fanout")
+    @QueueListener(
+            topic = TopicNames.GROUP_FANOUT,
+            group = "postmaster-group-fanout",
+            batch = true,
+            batchSize = 32,
+            batchIntervalMs = 5,
+            groupByKey = false)
+    public void onBatch(List<byte[]> payloads) {
+        if (payloads == null || payloads.isEmpty()) {
+            return;
+        }
+        for (byte[] payload : payloads) {
+            onMessage(payload);
+        }
+    }
+
     public void onMessage(byte[] payload) {
         try {
             handle(objectMapper.readValue(payload, GroupFanoutEvent.class));

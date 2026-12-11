@@ -18,6 +18,7 @@ global:
     sentinelMaster: ""
     sentinelNodes: ""
   shutdownTimeout: "30s"
+  jvmOpts: "-XX:+UseZGC -XX:+ZGenerational -XX:MaxRAMPercentage=70.0"
   podAnnotations: {}
   podLabels: {}
 
@@ -76,8 +77,13 @@ services:
       dubbo: 20880
       management: 19080
     resources:
-      requests: {cpu: "2", memory: 2Gi}
-      limits: {cpu: "4", memory: 4Gi}
+      requests: {cpu: "4", memory: 6Gi}
+      limits: {cpu: "8", memory: 12Gi}
+    hpa:
+      enabled: false
+      minReplicas: 3
+      maxReplicas: 20
+      targetCPUUtilizationPercentage: 65
     terminationGracePeriodSeconds: 120
     preStopSeconds: 30
     pdb:

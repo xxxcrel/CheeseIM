@@ -61,6 +61,22 @@ public interface ConversationControlEventRepository {
     List<ConversationControlEvent> findClaimable(int limit);
 
     /**
+     * 按游标分片范围 {@code [startShardInclusive, endShardExclusive)} 扫描可领取的未过期控制事件，
+     * 供多副本投递器按分片桶并发补偿，避免全局单锁串行瓶颈。
+     */
+    default List<ConversationControlEvent> findClaimableInShardRange(
+            int startShardInclusive,
+            int endShardExclusive,
+            int limit) {
+        return findClaimable(limit);
+    }
+
+    /** 返回底层控制事件游标分片总数。 */
+    default int cursorShardCount() {
+        return 64;
+    }
+
+    /**
      * 原子领取一个待投递事件；已过期租约可由新的投递器接管。
      *
      * @param claimLeaseMillis 领取租约时长，必须大于零

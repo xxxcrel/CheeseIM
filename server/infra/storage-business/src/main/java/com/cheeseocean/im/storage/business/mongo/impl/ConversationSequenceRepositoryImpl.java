@@ -9,6 +9,10 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
 /**
  * {@link ConversationSequenceRepository} 的 MongoDB 实现。
  *
@@ -52,6 +56,29 @@ public class ConversationSequenceRepositoryImpl implements ConversationSequenceR
     }
 
     @Override
+    public Map<String, Long> getMaxSeqBatch(List<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> validIds = conversationIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (validIds.isEmpty()) {
+            return Map.of();
+        }
+        Query query = Query.query(Criteria.where("_id").in(validIds));
+        List<ConversationSequenceDoc> docs = mongoTemplate.find(query, ConversationSequenceDoc.class);
+        Map<String, Long> result = new LinkedHashMap<>(docs.size());
+        for (ConversationSequenceDoc doc : docs) {
+            if (doc != null && doc.getConversationId() != null) {
+                result.put(doc.getConversationId(), doc.getMaxSeq());
+            }
+        }
+        return result;
+    }
+
+    @Override
     public void setMinSeq(String conversationId, long seq) {
         upsertSeq(conversationId, "minSeq", seq, "maxSeq", 0L);
     }
@@ -64,8 +91,8 @@ public class ConversationSequenceRepositoryImpl implements ConversationSequenceR
 
     @Override
     public ConversationSequence find(String conversationId) {
-        Query                   query = Query.query(Criteria.where("_id").is(conversationId));
-        ConversationSequenceDoc doc   = mongoTemplate.findOne(query, ConversationSequenceDoc.class);
+        Query query = Query.query(Criteria.where("_id").is(conversationId));
+        ConversationSequenceDoc doc = mongoTemplate.findOne(query, ConversationSequenceDoc.class);
         if (doc == null) {
             return null;
         }

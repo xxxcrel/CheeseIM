@@ -18,6 +18,26 @@ public interface MessageSendInboxStore {
             long nowMillis);
 
     /**
+     * 声明是否支持在 {@link #claim} 阶段内联写入默认离线推送策略，
+     * 使未改写默认策略的常规允许路径免去二次 {@link #bindEffectiveOfflinePush} 往返。
+     */
+    default boolean supportsInlineOfflinePushClaim() {
+        return false;
+    }
+
+    /**
+     * 抢占消息发送 inbox 并可选写入默认离线推送策略。
+     */
+    default Claim claim(String key,
+            String payloadFingerprint,
+            String proposedServerMsgId,
+            String ownerToken,
+            long nowMillis,
+            Boolean defaultOfflinePush) {
+        return claim(key, payloadFingerprint, proposedServerMsgId, ownerToken, nowMillis);
+    }
+
+    /**
      * 固定首次权限检查得到的离线推送决策。
      *
      * <p>broker ACK 不明确时，后续租约恢复必须复用同一决策，避免同一个 serverMsgId

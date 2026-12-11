@@ -83,10 +83,15 @@
 
     // 先完成全量 preflight，避免执行一半才发现已有环境与计划不兼容。
     preflightShardKey("message_block", {conversationId: "hashed"});
-    preflightShardKey("message_id_mapping", {serverMsgId: "hashed"});
+    preflightShardKey("message_id_mapping", {conversationId: "hashed"});
+    preflightShardKey("message_mutation", {conversationId: "hashed"});
     preflightShardKey("conversation_sequence", {_id: "hashed"});
     preflightShardKey("user_conversation_sync_point", {userId: 1, conversationId: 1});
     preflightShardKey("device_conversation_delivery", {userId: 1, deviceId: 1, conversationId: 1});
+    preflightShardKey("conversation_control_event", {_id: "hashed"});
+    preflightShardKey("conversation_version_log", {ownerUserId: "hashed"});
+    preflightShardKey("group_member", {groupId: 1, userId: 1});
+    preflightShardKey("friendships", {ownerUserId: 1, friendUserId: 1});
     preflightShardKey("group_member_epoch", {groupId: 1});
     preflightShardKey("group_fanout_job", {_id: "hashed"});
     preflightShardKey("dlt_redrive_audit", {_id: "hashed"});
@@ -126,13 +131,33 @@
 
     ensureIndex(
         "message_id_mapping",
-        {serverMsgId: "hashed"},
-        {name: "shard_message_mapping_server"}
+        {conversationId: "hashed"},
+        {name: "shard_message_mapping_conversation"}
+    );
+    ensureIndex(
+        "message_id_mapping",
+        {serverMsgId: 1},
+        {name: "idx_message_mapping_server_msg_id"}
     );
     ensureIndex(
         "conversation_version_cursor",
         {_id: "hashed"},
         {name: "shard_conversation_version_cursor_owner"}
+    );
+    ensureIndex(
+        "conversation_control_event",
+        {_id: "hashed"},
+        {name: "shard_control_event_id"}
+    );
+    ensureIndex(
+        "conversation_version_log",
+        {ownerUserId: "hashed"},
+        {name: "shard_conversation_version_log_owner"}
+    );
+    ensureIndex(
+        "message_mutation",
+        {conversationId: "hashed"},
+        {name: "shard_message_mutation_conversation"}
     );
     ensureIndex(
         "message_id_mapping",
@@ -323,10 +348,15 @@
     ]).toArray();
 
     ensureSharded("message_block", {conversationId: "hashed"});
-    ensureSharded("message_id_mapping", {serverMsgId: "hashed"});
+    ensureSharded("message_id_mapping", {conversationId: "hashed"});
+    ensureSharded("message_mutation", {conversationId: "hashed"});
     ensureSharded("conversation_sequence", {_id: "hashed"});
     ensureSharded("user_conversation_sync_point", {userId: 1, conversationId: 1});
     ensureSharded("device_conversation_delivery", {userId: 1, deviceId: 1, conversationId: 1});
+    ensureSharded("conversation_control_event", {_id: "hashed"});
+    ensureSharded("conversation_version_log", {ownerUserId: "hashed"});
+    ensureSharded("group_member", {groupId: 1, userId: 1});
+    ensureSharded("friendships", {ownerUserId: 1, friendUserId: 1});
     ensureSharded("group_member_epoch", {groupId: 1});
     ensureSharded("group_fanout_job", {_id: "hashed"});
     ensureSharded("dlt_redrive_audit", {_id: "hashed"});

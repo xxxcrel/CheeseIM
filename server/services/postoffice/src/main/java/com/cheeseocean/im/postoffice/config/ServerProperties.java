@@ -24,6 +24,15 @@ public class ServerProperties {
     private final RouteHeartbeatConfig routeHeartbeat = new RouteHeartbeatConfig();
     private final LoginLeaseConfig loginLease = new LoginLeaseConfig();
     private final MessageLimitsConfig messageLimits = new MessageLimitsConfig();
+    private final SendPermissionCacheConfig sendPermissionCache = new SendPermissionCacheConfig();
+
+    /** 网关侧单聊发送权限只读短 TTL L1 缓存配置，削减高频单聊跨进程 Dubbo RPC。 */
+    @Data
+    public static class SendPermissionCacheConfig {
+        private boolean enabled = true;
+        private long ttlMs = 5_000L;
+        private int maxEntries = 100_000;
+    }
 
     /** 客户端 CHAT_SEND 的 envelope 与各类 content 上限，单位均为字节。 */
     @Data
@@ -46,6 +55,10 @@ public class ServerProperties {
         private int statusThreads = 0;
         /** 非强序控制命令独立并发池队列容量。 */
         private int statusQueueCapacity = 20000;
+        /** 异步 CHAT_SEND 前置 Redis 抢占与权限校验独立线程池大小，避免阻塞网关分片线程。 */
+        private int sendPrepareThreads = 0;
+        /** 异步 CHAT_SEND 前置校验线程池队列容量。 */
+        private int sendPrepareQueueCapacity = 40_000;
         /** 异步 CHAT_SEND 取得 broker ACK 后执行 accepted 落盘与回包的回调线程池大小。 */
         private int sendCompletionThreads = 0;
         /** 异步 CHAT_SEND 回调线程池队列容量。 */
@@ -61,6 +74,12 @@ public class ServerProperties {
             return statusThreads <= 0
                     ? Math.max(4, Runtime.getRuntime().availableProcessors() * 2)
                     : statusThreads;
+        }
+
+        public int getActualSendPrepareThreads() {
+            return sendPrepareThreads <= 0
+                    ? Math.max(8, Runtime.getRuntime().availableProcessors() * 4)
+                    : sendPrepareThreads;
         }
 
         public int getActualSendCompletionThreads() {

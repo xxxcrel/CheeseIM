@@ -10,7 +10,9 @@ public enum GatewayPushFrameType {
     KICKOFF_REQ(2, "踢下线控制请求"),
     PUSH_RESP(3, "直连投递响应"),
     PING(4, "通道心跳请求"),
-    PONG(5, "通道心跳响应");
+    PONG(5, "通道心跳响应"),
+    DELIVERY_BATCH_REQ(6, "批量在线消息投递请求"),
+    DELIVERY_BATCH_RESP(7, "批量在线消息投递响应");
 
     private final int code;
     private final String desc;

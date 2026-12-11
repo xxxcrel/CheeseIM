@@ -13,9 +13,11 @@
 
     // 历史与消息变更
     ensureIndex("message_block", {conversationId: 1, blockNo: -1}, {name: "idx_message_block_conversation_block"});
+    ensureIndex("message_id_mapping", {conversationId: "hashed"}, {name: "shard_message_mapping_conversation"});
     ensureIndex("message_id_mapping", {serverMsgId: 1}, {name: "idx_message_mapping_server_msg_id"});
     ensureIndex("message_id_mapping", {conversationId: 1, seq: 1}, {name: "idx_message_mapping_conversation_seq"});
     ensureIndex("message_id_mapping", {conversationId: 1, senderId: 1, clientMsgId: 1}, {name: "idx_message_mapping_conv_sender_client"});
+    ensureIndex("message_mutation", {conversationId: "hashed"}, {name: "shard_message_mutation_conversation"});
     ensureIndex("message_mutation", {conversationId: 1, createdAt: 1, _id: 1}, {name: "conversation_created_mutation_idx"});
 
     // 会话、同步水位与控制事件
@@ -26,10 +28,12 @@
     ensureIndex("conversation_delivery_preference", {conversationId: 1, receiveOption: 1, ownerUserId: 1}, {name: "idx_conversation_option_owner"});
     ensureIndex("user_conversation_sync_point", {userId: 1, conversationId: 1}, {name: "idx_user_conv", unique: true});
     ensureIndex("device_conversation_delivery", {userId: 1, deviceId: 1, conversationId: 1}, {name: "user_device_conversation", unique: true});
+    ensureIndex("conversation_control_event", {_id: "hashed"}, {name: "shard_control_event_id"});
     ensureIndex("conversation_control_event", {targetUserIds: 1, cursor: 1}, {name: "target_cursor"});
     ensureIndex("conversation_control_event", {cursorShard: 1, deliveryStateCode: 1, cursor: 1, expiresAt: 1}, {name: "pending_by_shard"});
     ensureIndex("conversation_control_event", {cursorShard: 1, deliveryStateCode: 1, claimExpiresAt: 1, cursor: 1}, {name: "expired_claim_by_shard"});
     ensureIndex("conversation_control_event", {expiresAt: 1}, {name: "ttl_control_event_expires_at", expireAfterSeconds: 0});
+    ensureIndex("conversation_version_log", {ownerUserId: "hashed"}, {name: "shard_conversation_version_log_owner"});
     ensureIndex("conversation_version_log", {ownerUserId: 1, version: -1}, {name: "owner_version"});
     ensureIndex("conversation_version_log", {ownerUserId: 1, versionId: 1, version: 1}, {name: "owner_version_id_version"});
     ensureIndex("conversation_version_log", {createdAt: 1}, {name: "ttl_version_log_created_at", expireAfterSeconds: 15552000});

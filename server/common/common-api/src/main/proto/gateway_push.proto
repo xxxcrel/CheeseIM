@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package cheeseim.protocol;
+
+import "message_protocol.proto";
+
+option java_multiple_files = true;
+option java_package = "com.cheeseocean.im.common.api.protocol.proto";
+option java_outer_classname = "GatewayPushProto";
+
+// 服务端内部 :5149 直连推流通道载荷定义，不对外暴露至客户端协议。
+
+message ProtoDispatchPayload {
+  ProtoMessage msg = 1;
+  ProtoServerEnvelope envelope = 2;
+  string delivery_id = 3;
+}
+
+message ProtoDispatchMessageReq {
+  string user_id = 1;
+  repeated string connection_ids = 2;
+  ProtoDispatchPayload payload = 3;
+}
+
+message ProtoKickoffCommand {
+  string user_id = 1;
+  string session_id = 2;
+  string device_id = 3;
+  string connection_id = 4;
+  optional int64 login_lease_generation = 5;
+  string reason = 6;
+}
+
+message ProtoGatewayPushBatchItemResult {
+  optional int32 status_code = 1;
+  string message = 2;
+}
+
+message ProtoGatewayPushFrame {
+  int64 request_id = 1;
+  int32 frame_type = 2;
+  string auth_token = 3;
+  ProtoDispatchMessageReq delivery_req = 4;
+  repeated ProtoDispatchMessageReq delivery_batch = 5;
+  ProtoKickoffCommand kickoff_command = 6;
+  optional int32 status_code = 7;
+  string message = 8;
+  repeated ProtoGatewayPushBatchItemResult batch_results = 9;
+}

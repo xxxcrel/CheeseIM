@@ -3,7 +3,7 @@ package com.cheeseocean.im.common.core.gateway;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.GatewayPushFrame;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -40,7 +40,6 @@ class NettyGatewayPushTransportPoolTest {
 
     @Test
     void shouldUseMultipleChannelsPerGatewayNodeAcrossUsers() throws Exception {
-        ObjectMapper objectMapper = new ObjectMapper();
         Set<String> observedRemoteChannels = ConcurrentHashMap.newKeySet();
         EventLoopGroup boss = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         EventLoopGroup worker = new MultiThreadIoEventLoopGroup(2, NioIoHandler.newFactory());
@@ -61,10 +60,10 @@ class NettyGatewayPushTransportPoolTest {
                                     observedRemoteChannels.add(ctx.channel().id().asLongText());
                                     byte[] bytes = new byte[msg.readableBytes()];
                                     msg.readBytes(bytes);
-                                    GatewayPushFrame req = objectMapper.readValue(bytes, GatewayPushFrame.class);
+                                    GatewayPushFrame req = ProtoGatewayPushFrameMapper.parse(bytes);
                                     GatewayPushFrame resp = GatewayPushFrame.response(
                                             req.getRequestId(), GatewayPushStatus.DELIVERED, "OK");
-                                    ctx.writeAndFlush(Unpooled.wrappedBuffer(objectMapper.writeValueAsBytes(resp)));
+                                    ctx.writeAndFlush(Unpooled.wrappedBuffer(ProtoGatewayPushFrameMapper.toBytes(resp)));
                                 }
                             });
                         }
@@ -77,7 +76,7 @@ class NettyGatewayPushTransportPoolTest {
             GatewayPushClientProperties properties = new GatewayPushClientProperties();
             properties.setChannelsPerNode(4);
             properties.setRequestTimeoutMs(1_000L);
-            transport = new NettyGatewayPushTransport(properties, node -> "127.0.0.1:" + port, objectMapper);
+            transport = new NettyGatewayPushTransport(properties, node -> "127.0.0.1:" + port);
 
             List<CompletableFuture<GatewayPushResult>> futures = new ArrayList<>();
             for (int i = 0; i < 32; i++) {

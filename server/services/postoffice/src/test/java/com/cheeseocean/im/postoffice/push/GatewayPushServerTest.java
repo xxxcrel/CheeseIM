@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.api.enums.DispatchResultCode;
 import com.cheeseocean.im.common.api.enums.GatewayPushFrameType;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
+import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
@@ -122,7 +123,7 @@ class GatewayPushServerTest {
                             protected void channelRead0(ChannelHandlerContext ctx, ByteBuf msg) throws Exception {
                                 byte[] bytes = new byte[msg.readableBytes()];
                                 msg.readBytes(bytes);
-                                responses.offer(objectMapper.readValue(bytes, GatewayPushFrame.class));
+                                responses.offer(ProtoGatewayPushFrameMapper.parse(bytes));
                             }
                         });
                     }
@@ -135,33 +136,47 @@ class GatewayPushServerTest {
         DispatchMessageReq req = new DispatchMessageReq();
         req.setUserId("u1");
         channel.writeAndFlush(Unpooled.wrappedBuffer(
-                objectMapper.writeValueAsBytes(GatewayPushFrame.deliveryRequest(1L, "wrong-token", req)))).sync();
+                ProtoGatewayPushFrameMapper.toBytes(GatewayPushFrame.deliveryRequest(1L, "wrong-token", req)))).sync();
         GatewayPushFrame unauthorized = responses.poll(3, TimeUnit.SECONDS);
         assertNotNull(unauthorized);
         assertEquals(GatewayPushStatus.REJECTED.getCode(), unauthorized.getStatusCode());
 
         // 2. PING -> PONG
         channel.writeAndFlush(Unpooled.wrappedBuffer(
-                objectMapper.writeValueAsBytes(GatewayPushFrame.ping(2L, "secret-token")))).sync();
+                ProtoGatewayPushFrameMapper.toBytes(GatewayPushFrame.ping(2L, "secret-token")))).sync();
         GatewayPushFrame pong = responses.poll(3, TimeUnit.SECONDS);
         assertNotNull(pong);
         assertEquals(GatewayPushFrameType.PONG.getCode(), pong.getFrameType());
 
         // 3. 合法 DELIVERY_REQ -> DELIVERED
         channel.writeAndFlush(Unpooled.wrappedBuffer(
-                objectMapper.writeValueAsBytes(GatewayPushFrame.deliveryRequest(3L, "secret-token", req)))).sync();
+                ProtoGatewayPushFrameMapper.toBytes(GatewayPushFrame.deliveryRequest(3L, "secret-token", req)))).sync();
         GatewayPushFrame delivered = responses.poll(3, TimeUnit.SECONDS);
         assertNotNull(delivered);
         assertEquals(GatewayPushStatus.DELIVERED.getCode(), delivered.getStatusCode());
 
-        // 4. 合法 KICKOFF_REQ 携带 connectionId + generation fencing
+        // 4. 合法 DELIVERY_BATCH_REQ 批量合帧 -> DELIVERY_BATCH_RESP
+        DispatchMessageReq batchReq2 = new DispatchMessageReq();
+        batchReq2.setUserId("u2");
+        channel.writeAndFlush(Unpooled.wrappedBuffer(
+                ProtoGatewayPushFrameMapper.toBytes(
+                        GatewayPushFrame.deliveryBatchRequest(5L, "secret-token", List.of(req, batchReq2))))).sync();
+        GatewayPushFrame batchResp = responses.poll(3, TimeUnit.SECONDS);
+        assertNotNull(batchResp);
+        assertEquals(GatewayPushFrameType.DELIVERY_BATCH_RESP.getCode(), batchResp.getFrameType());
+        assertNotNull(batchResp.getBatchResults());
+        assertEquals(2, batchResp.getBatchResults().size());
+        assertEquals(GatewayPushStatus.DELIVERED.getCode(), batchResp.getBatchResults().get(0).getStatusCode());
+        assertEquals(GatewayPushStatus.DELIVERED.getCode(), batchResp.getBatchResults().get(1).getStatusCode());
+
+        // 5. 合法 KICKOFF_REQ 携带 connectionId + generation fencing
         KickoffCommand kickoff = new KickoffCommand();
         kickoff.setUserId("u1");
         kickoff.setConnectionId("conn-1");
         kickoff.setLoginLeaseGeneration(9L);
         kickoff.setReason("replaced");
         channel.writeAndFlush(Unpooled.wrappedBuffer(
-                objectMapper.writeValueAsBytes(GatewayPushFrame.kickoffRequest(4L, "secret-token", kickoff)))).sync();
+                ProtoGatewayPushFrameMapper.toBytes(GatewayPushFrame.kickoffRequest(4L, "secret-token", kickoff)))).sync();
         GatewayPushFrame kicked = responses.poll(3, TimeUnit.SECONDS);
         assertNotNull(kicked);
         assertEquals(GatewayPushStatus.DELIVERED.getCode(), kicked.getStatusCode());
