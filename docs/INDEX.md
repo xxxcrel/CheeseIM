@@ -24,6 +24,7 @@
 | --- | --- |
 | `server/docs/architecture/ASSESSMENT.md` | 服务端架构评估、百万级连接瓶颈分析与演进路线 |
 | `server/docs/architecture/MILLION_SCALE_REDESIGN.md` | 百万级连接重设计架构文档、分层验收标准与实现 Review |
+| `server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md` | `postbox` 离线推送独立化重塑与百万并发热路径加固改造方案（Phase 1–5） |
 | `docs/review-remediation-plan-2026-09-30.md` | 源码审查修复任务（R01–R25 / V / M）验收标准与执行状态 |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
