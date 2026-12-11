@@ -156,3 +156,46 @@ flowchart LR
 | T3 下游实时投递稳态上限 | `~550 msg/s`（排空峰值 `710 msg/s`） | **`≥ 1,800–2,500 msg/s`** |
 | `postbox` 故障隔离 | 离线推送与在线直推共进程 | 停止 `postbox` 进程期间，在线投递延迟与成功率 **零波动**，恢复后离线推送自动续消费 |
 | 正确性红线 | 零错 / 零重 / 守恒 PASS | 严格保持 **0 协议错 / 0 重复 / 0 丢失 / Mongo 守恒 PASS** |
+
+---
+
+## 七、Phase 1–4 落地验收与实测结果（2026-12-11）
+
+### 7.1 已落地变更
+
+- **Phase 1（已提交 `ef52b3ec`）**：
+  - `common-core` 抽离无状态 `MessageSendPipeline` / `IngressMessagePublisher` / `MessageOptionPolicy` / `MessageSendFingerprint` 与 `OfflinePushEventFactory`；
+  - `postoffice` 嵌入 `LocalMessageSendService` 本地直调发送管线（保持零 MongoDB 依赖）；
+  - `postmaster` 统一收口历史读写（`HistoryQueryService`）与 S2S `MessageSender`；
+  - `postbox` 复用为独立离线推送微服务（全量迁入 5 厂商 SDK、`OfflinePushEventListener`、`DeviceTokenService`、`PushStateStore` 与调度补偿），`postman` 瘦身为纯内网在线投递。
+- **Phase 2**：
+  - `QueueAdapter.sendAsync` + `KafkaQueueAdapter.sendAsync`（非事务模式直接返回 broker ACK `CompletableFuture`，不阻塞分片线程）；
+  - `MessageSendPipeline.sendMessageAsync`（broker ACK 后于独立有界 `postoffice-send-completion-*` 线程池执行 `markAccepted` / `release`，避免阻塞 Kafka producer I/O 线程）；
+  - `AsyncMessageHandler` + `ChatMessageHandler.handleAsync` + `AbstractGatewayChannelHandler` 异步回包至通道 EventLoop，新增单连接 `max-inflight-sends-per-conn=16`（超限返回 429）。
+- **Phase 3**：
+  - `MessageHistoryRepository.persistBatch` + `MongoMessageHistoryRepository.persistBatch` 跨会话合并 `MessageBlock` / `AttachmentMetadata` / `MessageIdMapping` 单次 `unordered BulkOperations`（严格先块后映射）；
+  - `HistoryEventListener` 切为 `@QueueListener(batch=true, batchSize=200, batchIntervalMs=5, groupByKey=false)`；
+  - `IngressEventListener` 整批预取一次 `findMappingsByServerMessageIds`（替代按会话逐查 Mongo），`HistoryEventProducer` 支持 `publishBatch`。
+- **Phase 4**：
+  - `RedisClusterSafeBatchExecutor.executeHashGetAlls` + `OnlineRouteService.findByUsers`（Standalone 单 RTT pipeline，Redis Cluster Lettuce 异步扇出）；
+  - `AsyncGatewayPushTransport` + `NettyGatewayPushTransport.pushDeliveryAsync`（复用长连接多路复用并发派发 + EventLoop 超时调度）；
+  - `DeliveryEventListener` 切为 `@QueueListener(batch=true, batchSize=200, batchIntervalMs=5, groupByKey=false)` + `OfflinePushEventProducer.publishBatch`；
+  - `application-cluster.yml` 升级默认 topic 分区（`ingress`/`delivery`/`history`=32，`group-fanout`/`offlinepush`=16）与批处理监听参数，`postoffice.connection.cleanup-queue-capacity=120000`。
+
+### 7.2 验证与 WSL 1w TCP 6 微服务实测对比
+
+- **单测与门禁**：10 个核心模块单测全量绿灯，6 项架构边界门禁全部通过，7 个 `bootJar` 全部构建通过。
+- **WSL2 同机 1w TCP 实测对照（20 核 / 15 GiB，Kafka 32/16 分区）**：
+
+| 指标（1w TCP 在线，单机 5/6 微服务） | 改造前基线（12 分区） | Phase 1–4 实测（32 分区） | 变化说明 |
+| --- | --- | --- | --- |
+| T2（500 msg/s，热态）Broker ACK P50 / P99 | `7.6 ms` / `20.0 ms` | **`5.1 ms` / `25.0 ms`** | P50 下降 **33%**；30,000/30,000 零错且 Mongo 守恒 PASS |
+| T2（500 msg/s，热态）E2E P50 / P99 | `38.0 ms` / `112.0 ms` | **`17.0 ms` / `182.0 ms`** | P50 下降 **55%**（2.2x 提速） |
+| T3 接入侧 @ 2,000 msg/s | `~1,850 msg/s` 瓶颈（ACK P99 `3,450 ms`） | **稳态 2,000 msg/s 100% 受理**（224,925/224,925，0 错误，ACK P50 `35 ms` / P99 `1,495 ms`） | 接入侧吞吐打穿 2,000/s，P99 下降 **57%** |
+| T3 下游实时稳态投递上限 | `~550 msg/s`（排空峰值 `710 msg/s`） | **`~900–960 msg/s`**（排空峰值 **`1,078 msg/s`**，Mongo 最终 224,925/224,925 100% 守恒） | 单实例吞吐提升 **+65%～75%** |
+| `postbox` 独立故障隔离验证 | 离线与在线共进程 | **停止 `postbox` 进程期间跑 T0**：199/199 零错误，ACK P50 `5.3 ms` / P99 `10.2 ms`，E2E P50 `13.0 ms` / P99 `21.0 ms`，Mongo 守恒 PASS | 离线推送完全解耦，零影响在线投递 |
+
+### 7.3 剩余单实例瓶颈诊断（面向下一轮深挖）
+
+- Prometheus 埋点显示当前单 `postmaster` 实例 CPU 仅 ~1.2 核，但 8 个 `postmaster-ingress` 消费线程在 `handleClaimed` 中仍按会话顺序逐组执行 `historyEventProducer.publish`（130k 次，合计 `341s`）+ `messageProducer.publishBatch`（130k 次，合计 `347s`）+ 6 次 Redis 往返（合计 `~1,400s`），这是为保留 `IngressCanonicalBatchTest` 的"同批后续会话失败时仅回滚未完成会话"语义所致。
+- 集群模式下 32 分区可直接横向扩展至 4 个 `postmaster` Pod（线性吞吐 `~3,600–4,000 msg/s`）；若需进一步把单 `postmaster` 实例推至 `3,000+ msg/s`，后续可将 `IngressEventListener` 演进为整批跨会话并行提交 `HISTORY`/`DELIVERY` + 批内 Redis Pipeline（同步调整组间部分失败重放策略）。

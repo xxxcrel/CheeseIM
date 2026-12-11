@@ -29,6 +29,8 @@ cheeseim:
     listeners:
       push-delivery:
         concurrency: ${CHEESEIM_QUEUE_PUSH_DELIVERY_CONCURRENCY:3}
+        batch-size: ${CHEESEIM_QUEUE_PUSH_DELIVERY_BATCH_SIZE:200}
+        batch-interval-millis: ${CHEESEIM_QUEUE_PUSH_DELIVERY_BATCH_INTERVAL_MILLIS:5}
 
 info:
   app:

@@ -8,15 +8,18 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.OfflinePushTriggerReason;
+import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
-import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
+import com.cheeseocean.im.common.core.queue.KeyedMessage;
+import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
 import org.slf4j.Logger;
@@ -24,12 +27,19 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 /**
- * {@code DELIVERY} 队列消费者，负责将消息按在线路由直推至目标 postoffice 节点，离线时触发离线推送。
+ * {@code DELIVERY} 队列消费者，按微批聚合路由查询并在多路复用直连通道上并发管道化投递至目标
+ * {@code postoffice} 节点，离线时批量触发 {@code OFFLINE_PUSH} 交由 {@code postbox} 处理。
  */
 @Component
 public class DeliveryEventListener {
@@ -74,7 +84,25 @@ public class DeliveryEventListener {
         this.offlinePushEventFactory = new OfflinePushEventFactory();
     }
 
-    @QueueListener(topic = TopicNames.DELIVERY, group = "push-delivery")
+    @QueueListener(
+            topic = TopicNames.DELIVERY,
+            group = "push-delivery",
+            batch = true,
+            batchSize = 200,
+            batchIntervalMs = 5,
+            groupByKey = false)
+    public void onBatch(List<Message> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return;
+        }
+        try {
+            handleBatch(messages);
+        } catch (RuntimeException exception) {
+            log.error("批量投递事件处理失败，等待队列重试，batchSize={}", messages.size(), exception);
+            throw exception;
+        }
+    }
+
     public void onMessage(Message message) {
         try {
             handle(message);
@@ -91,11 +119,127 @@ public class DeliveryEventListener {
         if (message == null) {
             return;
         }
-        for (String userId : resolveTargets(message)) {
-            deliverToUser(userId, message);
+        handleBatch(List.of(message));
+    }
+
+    void handleBatch(List<Message> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return;
         }
-        if (shouldSyncSenderOnline(message)) {
-            syncSenderOnline(message.getSenderId(), message);
+        List<Message> validMessages = new ArrayList<>(messages.size());
+        Set<String> receiverUsers = new LinkedHashSet<>();
+        Set<String> senderOnlyUsers = new LinkedHashSet<>();
+        for (Message message : messages) {
+            if (message == null) {
+                continue;
+            }
+            validMessages.add(message);
+            for (String target : resolveTargets(message)) {
+                receiverUsers.add(target);
+                senderOnlyUsers.remove(target);
+            }
+            if (shouldSyncSenderOnline(message)) {
+                String senderId = message.getSenderId();
+                if (!receiverUsers.contains(senderId)) {
+                    senderOnlyUsers.add(senderId);
+                }
+            }
+        }
+        if (validMessages.isEmpty()) {
+            return;
+        }
+
+        // 1. 整批一次性查询所有接收方与发件同步方的在线路由（单 RTT Redis pipeline / 集群异步批读）。
+        Map<String, List<RouteSnapshot>> routesByUser = findUsersRoutes(receiverUsers, senderOnlyUsers);
+
+        // 2. 并发发出整批所有目标节点的直连推流请求，充分利用多路复用 TCP 通道。
+        List<PendingReceiverDelivery> receiverDeliveries = new ArrayList<>(validMessages.size());
+        List<PendingSenderSync> senderSyncs = new ArrayList<>(validMessages.size());
+        List<KeyedMessage<OfflinePushEvent>> offlineEvents = new ArrayList<>();
+
+        for (Message message : validMessages) {
+            for (String userId : resolveTargets(message)) {
+                List<RouteSnapshot> routes = routesByUser.getOrDefault(userId, List.of());
+                if (routes == null || routes.isEmpty()) {
+                    collectOfflinePushIfNeeded(offlineEvents, userId, message, OfflinePushTriggerReason.ROUTE_ABSENT);
+                    continue;
+                }
+                Map<String, List<RouteSnapshot>> routesByNode = groupRoutesByNode(routes);
+                List<CompletableFuture<NodeDispatchOutcome>> nodeFutures = new ArrayList<>(routesByNode.size());
+                for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
+                    DispatchMessageReq req = buildDispatchReq(userId, entry.getValue(), message);
+                    nodeFutures.add(dispatchToNodeAsync(entry.getKey(), req));
+                }
+                receiverDeliveries.add(new PendingReceiverDelivery(userId, message, nodeFutures));
+            }
+            if (shouldSyncSenderOnline(message)) {
+                String senderId = message.getSenderId();
+                List<RouteSnapshot> senderRoutes = routesByUser.getOrDefault(senderId, List.of());
+                if (senderRoutes != null && !senderRoutes.isEmpty()) {
+                    Map<String, List<RouteSnapshot>> routesByNode = groupRoutesByNode(senderRoutes);
+                    for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
+                        try {
+                            DispatchMessageReq req = buildDispatchReq(senderId, entry.getValue(), message);
+                            senderSyncs.add(new PendingSenderSync(
+                                    senderId,
+                                    message.getServerMsgId(),
+                                    dispatchToNodeAsync(entry.getKey(), req)));
+                        } catch (RuntimeException exception) {
+                            log.warn("单聊发件人在线同步派发失败，忽略以免影响主投递，serverMsgId={}, senderId={}",
+                                    message.getServerMsgId(), senderId, exception);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. 收敛所有接收方直推结果；任一节点 DELIVERED 即完成，全部终态失联则转离线推送。
+        String retryFailureDetail = null;
+        for (PendingReceiverDelivery delivery : receiverDeliveries) {
+            boolean anyDelivered = false;
+            boolean anyRetryableFailure = false;
+            String currentRetryDetail = null;
+
+            for (CompletableFuture<NodeDispatchOutcome> future : delivery.nodeFutures()) {
+                NodeDispatchOutcome outcome = future.join();
+                if (outcome.delivered()) {
+                    anyDelivered = true;
+                } else if (outcome.retryableFailure()) {
+                    anyRetryableFailure = true;
+                    currentRetryDetail = outcome.detail();
+                }
+            }
+
+            if (anyDelivered) {
+                continue;
+            }
+            if (anyRetryableFailure) {
+                if (retryFailureDetail == null) {
+                    retryFailureDetail = currentRetryDetail;
+                }
+                continue;
+            }
+            collectOfflinePushIfNeeded(
+                    offlineEvents,
+                    delivery.userId(),
+                    delivery.message(),
+                    OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
+        }
+
+        // 4. 收敛发件人在线同步结果（失败仅记日志，不阻塞主投递）。
+        for (PendingSenderSync senderSync : senderSyncs) {
+            try {
+                senderSync.future().join();
+            } catch (RuntimeException exception) {
+                log.warn("单聊发件人在线同步失败，忽略以免影响主投递，serverMsgId={}, senderId={}",
+                        senderSync.serverMsgId(), senderSync.senderId(), exception);
+            }
+        }
+
+        // 5. 批量发布本批触发的离线推送事件，若有可重试瞬态故障则抛回队列重试。
+        emitOfflineEvents(offlineEvents);
+        if (retryFailureDetail != null) {
+            throw new IllegalStateException("Direct gateway push retryable failure: " + retryFailureDetail);
         }
     }
 
@@ -110,26 +254,6 @@ public class DeliveryEventListener {
         return senderId != null && !senderId.isBlank() && !senderId.equals(message.getReceiverId());
     }
 
-    /**
-     * 单聊发件人在线同步：向发件人当前在线设备直推带正式 {@code seq} 的权威消息副本，
-     * 供发件端即时回填 {@code seq} 与多端同步；发件人离线不触发离线推送，瞬态失败不阻塞主投递。
-     */
-    private void syncSenderOnline(String senderId, Message message) {
-        try {
-            List<RouteSnapshot> routes = findUserRoutes(senderId);
-            if (routes == null || routes.isEmpty()) {
-                return;
-            }
-            Map<String, List<RouteSnapshot>> routesByNode = groupRoutesByNode(routes);
-            for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
-                dispatchToNode(entry.getKey(), buildDispatchReq(senderId, entry.getValue(), message));
-            }
-        } catch (RuntimeException exception) {
-            log.warn("单聊发件人在线同步失败，忽略以免影响主投递，serverMsgId={}, senderId={}",
-                    message.getServerMsgId(), senderId, exception);
-        }
-    }
-
     private List<String> resolveTargets(Message message) {
         // 写扩散群消息已在 postmaster 端拆解为 per-member DeliveryEvent（chatType=GROUP, receiverId=memberId）；
         // 读扩散群消息（SUPER_GROUP）不进入 DELIVERY 队列。
@@ -139,47 +263,6 @@ public class DeliveryEventListener {
         return List.of(message.getReceiverId());
     }
 
-    /**
-     * 按 gatewayNode 分组直推至目标 postoffice 节点。
-     *
-     * <p>任一节点返回 {@code DELIVERED} 即完成在线投递；全部节点确定性失联（{@code NO_CONN / UNWRITABLE}
-     * 或节点 endpoint 已过期注销）则立即发布 {@code OFFLINE_PUSH}；若无节点送达且存在可重试瞬态故障
-     * （超时、背压、断路器打开或 {@code WRITE_PENDING}），抛出异常交由队列重试。</p>
-     */
-    private void deliverToUser(String userId, Message message) {
-        List<RouteSnapshot> routes = findUserRoutes(userId);
-        if (routes == null || routes.isEmpty()) {
-            emitOfflinePushIfNeeded(userId, message, OfflinePushTriggerReason.ROUTE_ABSENT);
-            return;
-        }
-
-        Map<String, List<RouteSnapshot>> routesByNode = groupRoutesByNode(routes);
-
-        boolean anyDelivered = false;
-        boolean anyRetryableFailure = false;
-        String retryFailureDetail = null;
-
-        for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
-            String gatewayNode = entry.getKey();
-            DispatchMessageReq req = buildDispatchReq(userId, entry.getValue(), message);
-            NodeDispatchOutcome outcome = dispatchToNode(gatewayNode, req);
-            if (outcome.delivered()) {
-                anyDelivered = true;
-            } else if (outcome.retryableFailure()) {
-                anyRetryableFailure = true;
-                retryFailureDetail = outcome.detail();
-            }
-        }
-
-        if (anyDelivered) {
-            return;
-        }
-        if (anyRetryableFailure) {
-            throw new IllegalStateException("Direct gateway push retryable failure: " + retryFailureDetail);
-        }
-        emitOfflinePushIfNeeded(userId, message, OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
-    }
-
     private Map<String, List<RouteSnapshot>> groupRoutesByNode(List<RouteSnapshot> routes) {
         return routes.stream()
                 .collect(Collectors.groupingBy(r ->
@@ -187,27 +270,109 @@ public class DeliveryEventListener {
                                 ? r.getGatewayNode() : ""));
     }
 
-    private NodeDispatchOutcome dispatchToNode(String gatewayNode, DispatchMessageReq req) {
+    private CompletableFuture<NodeDispatchOutcome> dispatchToNodeAsync(String gatewayNode, DispatchMessageReq req) {
         if (!gatewayNode.isEmpty() && gatewayPushTransport != null && gatewayPushTransport.isAvailable()) {
             long startedAt = ImMetrics.startTimer();
-            GatewayPushResult pushResult = gatewayPushTransport.pushDelivery(gatewayNode, req);
-            if (pushResult == null) {
-                pushResult = GatewayPushResult.fallback("null_result");
-            }
-            ImMetrics.directPush(metricLabel(pushResult), startedAt);
-            if (pushResult.isDelivered()) {
-                return NodeDispatchOutcome.deliveredOutcome();
-            }
-            if (pushResult.isRetryableFailure()) {
-                return NodeDispatchOutcome.retryable(gatewayNode + ":" + pushResult.detail());
-            }
-            return NodeDispatchOutcome.notDelivered();
+            CompletableFuture<GatewayPushResult> future = gatewayPushTransport instanceof AsyncGatewayPushTransport asyncTransport
+                    ? asyncTransport.pushDeliveryAsync(gatewayNode, req)
+                    : CompletableFuture.completedFuture(gatewayPushTransport.pushDelivery(gatewayNode, req));
+            return future.thenApply(pushResult -> {
+                GatewayPushResult normalized = pushResult == null
+                        ? GatewayPushResult.fallback("null_result")
+                        : pushResult;
+                ImMetrics.directPush(metricLabel(normalized), startedAt);
+                if (normalized.isDelivered()) {
+                    return NodeDispatchOutcome.deliveredOutcome();
+                }
+                if (normalized.isRetryableFailure()) {
+                    return NodeDispatchOutcome.retryable(gatewayNode + ":" + normalized.detail());
+                }
+                return NodeDispatchOutcome.notDelivered();
+            });
         }
         // 降级：gatewayNode 为空的历史数据或显式禁用直连推流时，直调 Dubbo OnlineDispatcher
         DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
-        return hasSuccessfulDispatch(resp)
+        return CompletableFuture.completedFuture(hasSuccessfulDispatch(resp)
                 ? NodeDispatchOutcome.deliveredOutcome()
-                : NodeDispatchOutcome.notDelivered();
+                : NodeDispatchOutcome.notDelivered());
+    }
+
+    private Map<String, List<RouteSnapshot>> findUsersRoutes(
+            Collection<String> receiverUsers,
+            Collection<String> senderOnlyUsers) {
+        if ((receiverUsers == null || receiverUsers.isEmpty())
+                && (senderOnlyUsers == null || senderOnlyUsers.isEmpty())) {
+            return Map.of();
+        }
+        if (directRedisOnlineRouteReader != null) {
+            Set<String> allUsers = new LinkedHashSet<>();
+            if (receiverUsers != null) {
+                allUsers.addAll(receiverUsers);
+            }
+            if (senderOnlyUsers != null) {
+                allUsers.addAll(senderOnlyUsers);
+            }
+            if (allUsers.size() == 1) {
+                String single = allUsers.iterator().next();
+                List<RouteSnapshot> routes = directRedisOnlineRouteReader.findByUser(single);
+                return Map.of(single, routes == null ? List.of() : routes);
+            }
+            Map<String, List<RouteSnapshot>> batch = directRedisOnlineRouteReader.findByUsers(allUsers);
+            return batch == null ? Map.of() : batch;
+        }
+        Map<String, List<RouteSnapshot>> result = new LinkedHashMap<>();
+        if (receiverUsers != null) {
+            for (String userId : receiverUsers) {
+                List<RouteSnapshot> routes = onlineRouteQueryService.findByUser(userId);
+                result.put(userId, routes == null ? List.of() : routes);
+            }
+        }
+        if (senderOnlyUsers != null) {
+            for (String senderId : senderOnlyUsers) {
+                try {
+                    List<RouteSnapshot> routes = onlineRouteQueryService.findByUser(senderId);
+                    result.put(senderId, routes == null ? List.of() : routes);
+                } catch (RuntimeException exception) {
+                    log.warn("单聊发件人在线同步路由查询失败，忽略以免影响主投递，senderId={}", senderId, exception);
+                }
+            }
+        }
+        return result;
+    }
+
+    private void emitOfflineEvents(List<KeyedMessage<OfflinePushEvent>> offlineEvents) {
+        if (offlineEvents.isEmpty()) {
+            return;
+        }
+        if (offlineEvents.size() == 1) {
+            KeyedMessage<OfflinePushEvent> single = offlineEvents.get(0);
+            offlinePushProducer.publish(single.key(), single.payload());
+            return;
+        }
+        offlinePushProducer.publishBatch(offlineEvents);
+    }
+
+    private void collectOfflinePushIfNeeded(
+            List<KeyedMessage<OfflinePushEvent>> target,
+            String userId,
+            Message message,
+            OfflinePushTriggerReason reason) {
+        if (!needsOfflinePush(message)) {
+            return;
+        }
+        target.add(new KeyedMessage<>(userId, offlinePushEventFactory.create(userId, message, reason)));
+    }
+
+    private record PendingReceiverDelivery(
+            String userId,
+            Message message,
+            List<CompletableFuture<NodeDispatchOutcome>> nodeFutures) {
+    }
+
+    private record PendingSenderSync(
+            String senderId,
+            String serverMsgId,
+            CompletableFuture<NodeDispatchOutcome> future) {
     }
 
     private record NodeDispatchOutcome(boolean delivered, boolean retryableFailure, String detail) {
@@ -237,13 +402,6 @@ public class DeliveryEventListener {
         };
     }
 
-    private List<RouteSnapshot> findUserRoutes(String userId) {
-        if (directRedisOnlineRouteReader != null) {
-            return directRedisOnlineRouteReader.findByUser(userId);
-        }
-        return onlineRouteQueryService.findByUser(userId);
-    }
-
     private DispatchMessageReq buildDispatchReq(String userId, List<RouteSnapshot> nodeRoutes, Message message) {
         DispatchMessageReq req = new DispatchMessageReq();
         req.setUserId(userId);
@@ -266,16 +424,6 @@ public class DeliveryEventListener {
             }
         }
         return false;
-    }
-
-    private void emitOfflinePushIfNeeded(
-            String userId,
-            Message message,
-            OfflinePushTriggerReason reason) {
-        if (!needsOfflinePush(message)) {
-            return;
-        }
-        offlinePushProducer.publish(userId, offlinePushEventFactory.create(userId, message, reason));
     }
 
     private boolean needsOfflinePush(Message message) {

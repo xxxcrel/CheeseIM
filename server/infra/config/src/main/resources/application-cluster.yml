@@ -17,18 +17,28 @@ cheeseim:
         # 可通过 cheeseim.queue.kafka.topics.topic-partitions.<topic>=<N> 按主题独立覆盖分区数（.DLT 自动继承）。
         auto-create-enabled: ${KAFKA_TOPICS_AUTO_CREATE_ENABLED:false}
         partitions: ${KAFKA_TOPIC_PARTITIONS:12}
+        topic-partitions:
+          ingress: ${KAFKA_INGRESS_PARTITIONS:32}
+          delivery: ${KAFKA_DELIVERY_PARTITIONS:32}
+          history: ${KAFKA_HISTORY_PARTITIONS:32}
+          group-fanout: ${KAFKA_GROUP_FANOUT_PARTITIONS:16}
+          offlinepush: ${KAFKA_OFFLINE_PUSH_PARTITIONS:16}
         replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:3}
         retention-ms: ${KAFKA_TOPIC_RETENTION_MS:604800000}
         min-in-sync-replicas: ${KAFKA_TOPIC_MIN_ISR:2}
     listeners:
       postmaster-ingress:
-        concurrency: ${KAFKA_INGRESS_CONCURRENCY:4}
+        concurrency: ${KAFKA_INGRESS_CONCURRENCY:8}
       postmaster-history:
-        concurrency: ${KAFKA_HISTORY_CONCURRENCY:4}
+        concurrency: ${KAFKA_HISTORY_CONCURRENCY:8}
+        batch-size: ${KAFKA_HISTORY_BATCH_SIZE:200}
+        batch-interval-millis: ${KAFKA_HISTORY_BATCH_INTERVAL_MS:5}
       postmaster-group-fanout:
         concurrency: ${KAFKA_GROUP_FANOUT_CONCURRENCY:4}
       push-delivery:
-        concurrency: ${KAFKA_DELIVERY_CONCURRENCY:4}
+        concurrency: ${KAFKA_DELIVERY_CONCURRENCY:8}
+        batch-size: ${KAFKA_DELIVERY_BATCH_SIZE:200}
+        batch-interval-millis: ${KAFKA_DELIVERY_BATCH_INTERVAL_MS:5}
       push-offline:
         concurrency: ${KAFKA_OFFLINE_PUSH_CONCURRENCY:4}
     dlt:
@@ -47,6 +57,9 @@ cheeseim:
     connection:
       auth-rate-limit-per-second: ${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_PER_SECOND:5000}
       auth-rate-limit-burst: ${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_BURST:5000}
+      cleanup-queue-capacity: ${CHEESEIM_POSTOFFICE_CLEANUP_QUEUE_CAPACITY:120000}
+    message-limits:
+      max-inflight-sends-per-conn: ${CHEESEIM_POSTOFFICE_MAX_INFLIGHT_SENDS_PER_CONN:16}
     direct-push:
       enabled: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ENABLED:true}
       port: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_PORT:5149}

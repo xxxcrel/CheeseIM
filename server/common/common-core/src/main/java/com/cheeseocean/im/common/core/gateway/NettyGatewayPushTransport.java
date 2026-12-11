@@ -28,6 +28,7 @@ import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
+import io.netty.util.concurrent.ScheduledFuture;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,6 +36,7 @@ import org.slf4j.LoggerFactory;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -48,7 +50,7 @@ import java.util.function.Function;
  * <p>按 {@code gatewayNode} 维护长连接、节点地址本地缓存与单节点断路器，供 postman 在线投递
  * 与 postoffice 跨节点踢线共用。</p>
  */
-public class NettyGatewayPushTransport implements GatewayPushTransport {
+public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
 
     private static final Logger log = LoggerFactory.getLogger(NettyGatewayPushTransport.class);
 
@@ -88,11 +90,16 @@ public class NettyGatewayPushTransport implements GatewayPushTransport {
 
     @Override
     public GatewayPushResult pushDelivery(String gatewayNode, DispatchMessageReq req) {
+        return pushDeliveryAsync(gatewayNode, req).join();
+    }
+
+    @Override
+    public CompletableFuture<GatewayPushResult> pushDeliveryAsync(String gatewayNode, DispatchMessageReq req) {
         if (!isAvailable() || gatewayNode == null || gatewayNode.isBlank() || req == null) {
-            return GatewayPushResult.fallback("transport_unavailable");
+            return CompletableFuture.completedFuture(GatewayPushResult.fallback("transport_unavailable"));
         }
         long requestId = requestIdGenerator.getAndIncrement();
-        return sendAndAwait(gatewayNode, GatewayPushFrame.deliveryRequest(requestId, properties.getAuthToken(), req));
+        return sendAsync(gatewayNode, GatewayPushFrame.deliveryRequest(requestId, properties.getAuthToken(), req));
     }
 
     @Override
@@ -101,36 +108,43 @@ public class NettyGatewayPushTransport implements GatewayPushTransport {
             return GatewayPushResult.fallback("transport_unavailable");
         }
         long requestId = requestIdGenerator.getAndIncrement();
-        return sendAndAwait(gatewayNode, GatewayPushFrame.kickoffRequest(requestId, properties.getAuthToken(), command));
+        return sendAsync(gatewayNode, GatewayPushFrame.kickoffRequest(requestId, properties.getAuthToken(), command)).join();
     }
 
-    private GatewayPushResult sendAndAwait(String gatewayNode, GatewayPushFrame request) {
+    private CompletableFuture<GatewayPushResult> sendAsync(String gatewayNode, GatewayPushFrame request) {
         NodeSession session = nodeSessions.computeIfAbsent(gatewayNode, NodeSession::new);
         long now = System.currentTimeMillis();
         if (session.isCircuitOpen(now)) {
-            return GatewayPushResult.fallback("circuit_open");
+            return CompletableFuture.completedFuture(GatewayPushResult.fallback("circuit_open"));
         }
 
         String endpoint = resolveEndpoint(gatewayNode, now);
         if (endpoint == null) {
-            return GatewayPushResult.fallback(GatewayPushResult.DETAIL_ENDPOINT_MISSING);
+            return CompletableFuture.completedFuture(GatewayPushResult.fallback(GatewayPushResult.DETAIL_ENDPOINT_MISSING));
         }
 
         if (session.inFlight.size() >= properties.getMaxInFlightPerNode()) {
-            return GatewayPushResult.fallback("inflight_limit");
+            return CompletableFuture.completedFuture(GatewayPushResult.fallback("inflight_limit"));
         }
 
         Channel channel = ensureChannel(session, endpoint);
         if (channel == null || !channel.isActive() || !channel.isWritable()) {
             session.recordFailure(properties);
             endpointCache.remove(gatewayNode);
-            return GatewayPushResult.fallback("channel_unavailable");
+            return CompletableFuture.completedFuture(GatewayPushResult.fallback("channel_unavailable"));
         }
 
         CompletableFuture<GatewayPushFrame> future = new CompletableFuture<>();
         session.inFlight.put(request.getRequestId(), future);
         try {
             byte[] payload = objectMapper.writeValueAsBytes(request);
+            ScheduledFuture<?> timeoutTask = channel.eventLoop().schedule(() -> {
+                CompletableFuture<GatewayPushFrame> pending = session.inFlight.remove(request.getRequestId());
+                if (pending != null) {
+                    pending.completeExceptionally(new TimeoutException("direct push request timeout"));
+                }
+            }, properties.getRequestTimeoutMs(), TimeUnit.MILLISECONDS);
+
             channel.writeAndFlush(Unpooled.wrappedBuffer(payload)).addListener(writeFuture -> {
                 if (!writeFuture.isSuccess()) {
                     CompletableFuture<GatewayPushFrame> pending = session.inFlight.remove(request.getRequestId());
@@ -139,19 +153,31 @@ public class NettyGatewayPushTransport implements GatewayPushTransport {
                     }
                 }
             });
-            GatewayPushFrame response = future.get(properties.getRequestTimeoutMs(), TimeUnit.MILLISECONDS);
-            session.recordSuccess();
-            return toResult(response);
-        } catch (TimeoutException timeout) {
-            session.inFlight.remove(request.getRequestId());
-            session.recordFailure(properties);
-            return GatewayPushResult.fallback("timeout");
+
+            return future.handle((response, throwable) -> {
+                timeoutTask.cancel(false);
+                if (throwable == null) {
+                    session.recordSuccess();
+                    return toResult(response);
+                }
+                session.inFlight.remove(request.getRequestId());
+                session.recordFailure(properties);
+                Throwable cause = throwable instanceof CompletionException && throwable.getCause() != null
+                        ? throwable.getCause()
+                        : throwable;
+                if (cause instanceof TimeoutException) {
+                    return GatewayPushResult.fallback("timeout");
+                }
+                endpointCache.remove(gatewayNode);
+                log.debug("直连推流失败，gatewayNode={}", gatewayNode, cause);
+                return GatewayPushResult.fallback(cause.getClass().getSimpleName());
+            });
         } catch (Exception exception) {
             session.inFlight.remove(request.getRequestId());
             session.recordFailure(properties);
             endpointCache.remove(gatewayNode);
             log.debug("直连推流失败，gatewayNode={}", gatewayNode, exception);
-            return GatewayPushResult.fallback(exception.getClass().getSimpleName());
+            return CompletableFuture.completedFuture(GatewayPushResult.fallback(exception.getClass().getSimpleName()));
         }
     }
 

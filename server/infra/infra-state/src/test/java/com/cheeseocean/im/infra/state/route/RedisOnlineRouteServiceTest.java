@@ -363,6 +363,39 @@ class RedisOnlineRouteServiceTest {
         verify(async, times(3)).evalsha(any(String.class), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void findByUsersShouldBatchReadClusterHashesWithoutPipeline() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        RedisClusterConnection clusterConn = mock(RedisClusterConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        RedisFuture<Map<byte[], byte[]>> u1Future = mock(RedisFuture.class);
+        RedisFuture<Map<byte[], byte[]>> u2Future = mock(RedisFuture.class);
+        RouteSnapshot u1Route = route("u1", "ios-1", 999_999L);
+        u1Route.setGatewayNode("gw-1");
+        Map<byte[], byte[]> u1Hash = new LinkedHashMap<>();
+        u1Hash.put("route:ios-1".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                mapper.writeValueAsString(u1Route).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        u1Hash.put("heartbeat:ios-1".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                "999999".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(u1Future.get(anyLong(), any(TimeUnit.class))).thenReturn(u1Hash);
+        when(u2Future.get(anyLong(), any(TimeUnit.class))).thenReturn(Map.of());
+        when(clusterConn.getNativeConnection()).thenReturn(async);
+        when(async.hgetall(any(byte[].class))).thenReturn(u1Future, u2Future);
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(clusterConn);
+        });
+
+        Map<String, List<RouteSnapshot>> routes = service.findByUsers(List.of("u1", "u2", "u1"));
+
+        verify(clusterConn, never()).openPipeline();
+        verify(async, times(2)).hgetall(any(byte[].class));
+        assertEquals(1, routes.get("u1").size());
+        assertEquals("gw-1", routes.get("u1").get(0).getGatewayNode());
+        assertTrue(routes.get("u2").isEmpty());
+    }
+
     private static RedisScript<Long> anyLongScript() {
         return any();
     }

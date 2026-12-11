@@ -145,6 +145,44 @@ class DeliveryEventListenerDirectPushTest {
         verify(offlineProducer, never()).publish(any(), any());
     }
 
+    @Test
+    void batchDeliveryShouldBatchLookupRoutesAndPublishOfflineFallbacksInBatch() {
+        OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
+        com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader routeReader =
+                mock(com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader.class);
+        com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport directPush =
+                mock(com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+
+        when(routeReader.findByUsers(any())).thenReturn(java.util.Map.of(
+                "u2", List.of(route("u2", "c1", "gw-1")),
+                "u3", List.of(),
+                "u4", List.of(route("u4", "c4", "gw-1"))));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.pushDeliveryAsync(eq("gw-1"), any())).thenAnswer(inv -> {
+            com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq req = inv.getArgument(1);
+            if ("u4".equals(req.getUserId())) {
+                return java.util.concurrent.CompletableFuture.completedFuture(GatewayPushResult.noConn());
+            }
+            return java.util.concurrent.CompletableFuture.completedFuture(GatewayPushResult.delivered());
+        });
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQuery,
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(directPush),
+                new OfflinePushEventFactory());
+
+        listener.onBatch(List.of(message("m1", "u2"), message("m2", "u3"), message("m3", "u4")));
+
+        verify(routeReader).findByUsers(any());
+        verify(offlineProducer).publishBatch(org.mockito.ArgumentMatchers.argThat(events ->
+                events != null && events.size() == 2));
+        verify(offlineProducer, never()).publish(any(), any());
+    }
+
     private static RouteSnapshot route(String userId, String connId, String nodeId) {
         RouteSnapshot route = new RouteSnapshot();
         route.setUserId(userId);

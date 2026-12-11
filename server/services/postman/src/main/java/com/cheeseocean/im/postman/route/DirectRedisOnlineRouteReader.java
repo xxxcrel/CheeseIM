@@ -4,9 +4,11 @@ import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -15,7 +17,9 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -42,25 +46,66 @@ public class DirectRedisOnlineRouteReader {
     private final ObjectMapper objectMapper;
     private final Duration routeTtl;
     private final LongSupplier currentTimeMillis;
+    private final OnlineRouteService onlineRouteService;
 
     @Autowired
     public DirectRedisOnlineRouteReader(
             StringRedisTemplate redisTemplate,
             ObjectMapper objectMapper,
-            @Value("${cheeseim.online-route.ttl-seconds:1800}") long routeTtlSeconds) {
+            @Value("${cheeseim.online-route.ttl-seconds:1800}") long routeTtlSeconds,
+            ObjectProvider<OnlineRouteService> onlineRouteServiceProvider) {
         this(redisTemplate, objectMapper,
                 Duration.ofSeconds(routeTtlSeconds > 0L ? routeTtlSeconds : DEFAULT_ROUTE_TTL_SECONDS),
-                System::currentTimeMillis);
+                System::currentTimeMillis,
+                onlineRouteServiceProvider.getIfAvailable());
+    }
+
+    public DirectRedisOnlineRouteReader(
+            StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper,
+            long routeTtlSeconds) {
+        this(redisTemplate, objectMapper,
+                Duration.ofSeconds(routeTtlSeconds > 0L ? routeTtlSeconds : DEFAULT_ROUTE_TTL_SECONDS),
+                System::currentTimeMillis,
+                null);
     }
 
     DirectRedisOnlineRouteReader(StringRedisTemplate redisTemplate,
             ObjectMapper objectMapper,
             Duration routeTtl,
             LongSupplier currentTimeMillis) {
+        this(redisTemplate, objectMapper, routeTtl, currentTimeMillis, null);
+    }
+
+    DirectRedisOnlineRouteReader(StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper,
+            Duration routeTtl,
+            LongSupplier currentTimeMillis,
+            OnlineRouteService onlineRouteService) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         this.routeTtl = Objects.requireNonNull(routeTtl, "routeTtl");
         this.currentTimeMillis = Objects.requireNonNull(currentTimeMillis, "currentTimeMillis");
+        this.onlineRouteService = onlineRouteService;
+    }
+
+    /**
+     * 批量查询多个用户的在线路由：优先委托 {@link OnlineRouteService#findByUsers} 走集群安全的单 RTT pipeline/异步命令。
+     */
+    public Map<String, List<RouteSnapshot>> findByUsers(Collection<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        if (onlineRouteService != null) {
+            return onlineRouteService.findByUsers(userIds);
+        }
+        Map<String, List<RouteSnapshot>> result = new LinkedHashMap<>();
+        for (String userId : userIds) {
+            if (userId != null && !userId.isBlank() && !result.containsKey(userId)) {
+                result.put(userId, findByUser(userId));
+            }
+        }
+        return result;
     }
 
     public List<RouteSnapshot> findByUser(String userId) {

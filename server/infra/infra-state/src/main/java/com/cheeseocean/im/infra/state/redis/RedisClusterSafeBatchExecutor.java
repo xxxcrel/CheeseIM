@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -75,6 +76,27 @@ public final class RedisClusterSafeBatchExecutor {
             return executeStandaloneGets(connection, keys);
         });
         return result == null ? Collections.nCopies(keys.size(), null) : result;
+    }
+
+    /**
+     * 批量读取多个 HASH 键的全部字段，返回结果与入参 {@code keys} 一一对应（缺失 key 对应空 Map）。
+     *
+     * <p>Standalone/Sentinel 走单次原生 pipeline；Redis Cluster 走 Lettuce 异步命令并发扇出，避免跨 slot 异常。</p>
+     */
+    public static List<Map<String, String>> executeHashGetAlls(
+            StringRedisTemplate redisTemplate,
+            List<String> keys) {
+        Objects.requireNonNull(redisTemplate, "redisTemplate");
+        if (keys == null || keys.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, String>> result = redisTemplate.execute((RedisCallback<List<Map<String, String>>>) connection -> {
+            if (connection instanceof RedisClusterConnection clusterConnection) {
+                return executeClusterHashGetAlls(clusterConnection, keys);
+            }
+            return executeStandaloneHashGetAlls(connection, keys);
+        });
+        return result == null ? Collections.nCopies(keys.size(), Map.of()) : result;
     }
 
     /**
@@ -182,6 +204,68 @@ public final class RedisClusterSafeBatchExecutor {
             values.add(decodeUtf8(item));
         }
         return values;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, String>> executeClusterHashGetAlls(
+            RedisClusterConnection connection,
+            List<String> keys) {
+        Object nativeConnection = connection.getNativeConnection();
+        if (nativeConnection instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
+            RedisClusterAsyncCommands<byte[], byte[]> async =
+                    (RedisClusterAsyncCommands<byte[], byte[]>) rawAsync;
+            List<RedisFuture<Map<byte[], byte[]>>> futures = new ArrayList<>(keys.size());
+            for (String key : keys) {
+                futures.add(async.hgetall(utf8(key)));
+            }
+            long deadlineNanos = System.nanoTime() + DEFAULT_BATCH_TIMEOUT.toNanos();
+            List<Map<String, String>> values = new ArrayList<>(keys.size());
+            for (RedisFuture<Map<byte[], byte[]>> future : futures) {
+                try {
+                    values.add(decodeHash(awaitFuture(future, deadlineNanos)));
+                } catch (ExecutionException exception) {
+                    throw new IllegalStateException("Redis Cluster 批量 HGETALL 失败", exception.getCause());
+                }
+            }
+            return values;
+        }
+        List<Map<String, String>> values = new ArrayList<>(keys.size());
+        for (String key : keys) {
+            values.add(decodeHash(connection.hashCommands().hGetAll(utf8(key))));
+        }
+        return values;
+    }
+
+    private static List<Map<String, String>> executeStandaloneHashGetAlls(
+            RedisConnection connection,
+            List<String> keys) {
+        if (keys.size() == 1) {
+            return Collections.singletonList(decodeHash(connection.hashCommands().hGetAll(utf8(keys.get(0)))));
+        }
+        List<Object> raw = runStandalonePipeline(connection, () -> {
+            for (String key : keys) {
+                connection.hashCommands().hGetAll(utf8(key));
+            }
+        });
+        List<Map<String, String>> values = new ArrayList<>(keys.size());
+        for (Object item : raw) {
+            values.add(decodeHash(item));
+        }
+        return values;
+    }
+
+    private static Map<String, String> decodeHash(Object raw) {
+        if (!(raw instanceof Map<?, ?> map) || map.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> decoded = new LinkedHashMap<>(map.size());
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            String field = decodeUtf8(entry.getKey());
+            if (field != null) {
+                decoded.put(field, decodeUtf8(entry.getValue()));
+            }
+        }
+        return decoded;
     }
 
     @SuppressWarnings("unchecked")

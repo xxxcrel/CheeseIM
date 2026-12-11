@@ -18,8 +18,10 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -192,12 +194,48 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
             return List.of();
         }
         Map<Object, Object> entries = redisTemplate.opsForHash().entries(RedisKeys.onlineUser(userId));
+        return parseUserRoutes(userId, entries);
+    }
+
+    @Override
+    public Map<String, List<RouteSnapshot>> findByUsers(Collection<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> uniqueUserIds = new ArrayList<>(userIds.size());
+        List<String> keys = new ArrayList<>(userIds.size());
+        Map<String, List<RouteSnapshot>> result = new LinkedHashMap<>();
+        for (String userId : userIds) {
+            if (userId == null || userId.isBlank() || result.containsKey(userId)) {
+                continue;
+            }
+            result.put(userId, List.of());
+            uniqueUserIds.add(userId);
+            keys.add(RedisKeys.onlineUser(userId));
+        }
+        if (keys.isEmpty()) {
+            return Map.of();
+        }
+        if (keys.size() == 1) {
+            String userId = uniqueUserIds.get(0);
+            result.put(userId, findByUser(userId));
+            return result;
+        }
+        List<Map<String, String>> rawHashes = RedisClusterSafeBatchExecutor.executeHashGetAlls(redisTemplate, keys);
+        for (int i = 0; i < uniqueUserIds.size(); i++) {
+            Map<String, String> entries = i < rawHashes.size() ? rawHashes.get(i) : Map.of();
+            result.put(uniqueUserIds.get(i), parseUserRoutes(uniqueUserIds.get(i), entries));
+        }
+        return result;
+    }
+
+    private List<RouteSnapshot> parseUserRoutes(String userId, Map<?, ?> entries) {
         if (entries == null || entries.isEmpty()) {
             ImMetrics.route("miss");
             return List.of();
         }
         List<RouteSnapshot> snapshots = new ArrayList<>(entries.size() / 2 + 1);
-        for (Map.Entry<Object, Object> entry : entries.entrySet()) {
+        for (Map.Entry<?, ?> entry : entries.entrySet()) {
             String field = String.valueOf(entry.getKey());
             if (!field.startsWith(ROUTE_PREFIX)) {
                 continue;
