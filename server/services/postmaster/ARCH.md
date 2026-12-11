@@ -11,6 +11,8 @@
 | `IngressEventListener` | `listener/IngressEventListener.java` | 消费 ingress topic，批处理 batchSize=500，逐条 canonical 身份与执行语义分组；queue key 仅用于分区 |
 | `IngressMessageFingerprint` | `listener/IngressMessageFingerprint.java` | 对 ingress 载荷做确定性指纹，seq 不参与重放冲突判定 |
 | `HistoryEventListener` | `listener/HistoryEventListener.java:23` | 消费 history topic，写入 `message_block` |
+| `HistoryQueryService` / `MessagePreviewResolver` | `history/` | 历史消息查询、有界 seq-range gap repair 与精确未读计数（导出 `@DubboService MessageHistoryQueryService`，与历史写同源） |
+| `MessageSenderImpl` | `service/MessageSenderImpl.java` | 基于 `common-core` `MessageSendPipeline` 导出 `@DubboService MessageSender`，承接 `api-server` S2S 代发与 `NotificationSender` 系统通知 |
 | `ConversationSeqService` | `service/ConversationSeqService.java:20` | seq 分配薄包装，委托 `ConversationSeqAllocator`（common-core） |
 | `BlockHistoryPersistenceService` | `history/BlockHistoryPersistenceService.java:25` | 历史块 + message id mapping 双 unordered bulk upsert（2026-07-08 P1-8 修复） |
 | `DefaultMessagePolicyEngine` | `service/DefaultMessagePolicyEngine.java` | 仅输出实际消费的 persistHistory/notification/sendDelivery |

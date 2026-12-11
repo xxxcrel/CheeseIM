@@ -15,8 +15,11 @@ import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -37,10 +40,27 @@ public class ChatMessageHandler implements MessageHandler {
 
     private final ConnectionSessionGuard connectionSessionGuard;
     private final ServerProperties.MessageLimitsConfig messageLimits;
+    private final LocalMessageSendService localMessageSendService;
+
+    @Autowired
+    public ChatMessageHandler(
+            ConnectionSessionGuard connectionSessionGuard,
+            ServerProperties serverProperties,
+            ObjectProvider<LocalMessageSendService> localMessageSendServiceProvider) {
+        this(connectionSessionGuard, serverProperties, localMessageSendServiceProvider.getIfAvailable());
+    }
 
     public ChatMessageHandler(ConnectionSessionGuard connectionSessionGuard, ServerProperties serverProperties) {
+        this(connectionSessionGuard, serverProperties, (LocalMessageSendService) null);
+    }
+
+    public ChatMessageHandler(
+            ConnectionSessionGuard connectionSessionGuard,
+            ServerProperties serverProperties,
+            LocalMessageSendService localMessageSendService) {
         this.connectionSessionGuard = connectionSessionGuard;
         this.messageLimits = serverProperties.getMessageLimits();
+        this.localMessageSendService = localMessageSendService;
     }
 
     @Override
@@ -86,7 +106,10 @@ public class ChatMessageHandler implements MessageHandler {
                 return HandleResult.failure(validationError, errorResp);
             }
 
-            SendMessageResp deliveryResult = messageSender.sendMessage(new SendMessageReq(msgData));
+            SendMessageReq sendReq = new SendMessageReq(msgData);
+            SendMessageResp deliveryResult = localMessageSendService != null
+                    ? localMessageSendService.sendMessage(sendReq)
+                    : messageSender.sendMessage(sendReq);
 
             // 更新连接统计
             connection.incrementSendMsg();

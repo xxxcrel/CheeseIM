@@ -33,10 +33,10 @@ public final class CommonLoggers {
     /** 接入网关模块：WebSocket / TCP 长连接管理、在线路由维护 */
     public static final Logger POSTOFFICE = LoggerFactory.getLogger("cheese-im-postoffice");
 
-    /** 推送模块：在线投递（DeliveryEvent）、离线推送（APNs / FCM / 厂商通道） */
+    /** 在线投递模块：DELIVERY 直连推流与在线控制通知补偿 */
     public static final Logger POSTMAN = LoggerFactory.getLogger("cheese-im-postman");
 
-    /** 邮箱模块：消息历史查询、会话列表 REST API、附件鉴权 */
+    /** 离线信箱模块：OFFLINE_PUSH 消费、推送租约状态机与五厂商离线推送 */
     public static final Logger POSTBOX = LoggerFactory.getLogger("cheese-im-postbox");
 
     /** 社交关系模块：好友申请、好友关系维护、实时通知 */

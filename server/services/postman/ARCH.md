@@ -1,23 +1,20 @@
-# postman/ARCH.md — 投递与离线推送事实快照
+# postman/ARCH.md — 纯内网在线投递服务事实快照
 
-> 在线投递执行 + 离线厂商推送（APNs/FCM/Huawei/Xiaomi/JPush）。
-> 跨节点在线投递 P0-1 代码路径已接通；长压/chaos 验证和剩余多副本一致性待办见 `server/docs/architecture/ASSESSMENT.md`。
+> 在线投递执行（`DELIVERY` → `GatewayPushServer` 直连推流）+ 在线控制通知补偿 + `OFFLINE_PUSH` 生产。
+> 五厂商离线推送已独立迁入 `postbox`（见 `server/services/postbox/ARCH.md` 与 `POSTBOX_RESHAPE_AND_HARDENING_PLAN.md`）。
 
 ## 1. 核心组件
 
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
-| `DeliveryEventListener` | `listener/DeliveryEventListener.java` | 消费 `TopicNames.DELIVERY`，优先通过 `DirectRedisOnlineRouteReader` 直读 Redis 路由（无 Redis 回退 Dubbo），按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直推目标网关，按即时返回结果收敛在线/离线分支 |
+| `DeliveryEventListener` | `listener/DeliveryEventListener.java` | 消费 `TopicNames.DELIVERY`，优先通过 `DirectRedisOnlineRouteReader` 直读 Redis 路由（无 Redis 回退 Dubbo），按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直推目标网关，离线时经 `OfflinePushEventProducer` 发布 `OFFLINE_PUSH` 交由 `postbox` 异步处理 |
 | `NettyGatewayPushTransport` | **在 common-core**（`gateway/NettyGatewayPushTransport.java`） | 按 `gatewayNode` 维护持久多路复用 Netty TCP 连接、端点 TTL 缓存与节点断路器；读取 `gateway:push:node:{nodeId}` |
 | `DirectRedisOnlineRouteReader` | `route/DirectRedisOnlineRouteReader.java` | 只读 `online:user:v2:{userId}` Redis HASH，消除 `postman → postoffice` 查路由 Dubbo 跳数 |
-| `OfflinePushEventListener` | `listener/OfflinePushEventListener.java:24` | 消费 `TopicNames.OFFLINE_PUSH`，调用厂商推送 |
+| `OfflinePushEventFactory` | **在 common-core**（`push/OfflinePushEventFactory.java`） | 规范 `OfflinePushEvent` 唯一构造入口（`postman` 生产与 `postbox` 测试共用） |
+| `OfflinePushEventProducer` | `sender/OfflinePushEventProducer.java` | 经 `QueueAdapter` 将离线事件发布至 `TopicNames.OFFLINE_PUSH` |
 | `OnlineDispatcherImpl` | **在 postoffice**（`postoffice/api/OnlineDispatcherImpl.java:67`） | 本地/单机降级 Dubbo 投递执行 |
-| `OfflinePushServiceImpl` | `service/impl/OfflinePushServiceImpl.java:58` | 多厂商推送 fan-out 编排 |
-| `MessagePushServiceImpl` | `service/impl/MessagePushServiceImpl.java:31` | 推送尝试记录 + 投递状态记录 |
-| `PushDecisionService` | `service/PushDecisionService.java:13` | 推送决策（依赖 `DeliveryState` 与 attempt 记录） |
 | `ControlNotificationDispatcherImpl` | `delivery/ControlNotificationDispatcherImpl.java` | 按 `gatewayNode` 通过 `NettyGatewayPushTransport` 跨节点直推已读/撤回/输入中控制通知 |
 | `ControlEventDeliveryScheduler` | `task/ControlEventDeliveryScheduler.java` | 构造器直注本地 `ControlNotificationDispatcher`，claim `conversation_control_event` 后补偿在线控制通知；不触发离线推送 |
-| `provider/*` | `provider/` | 5 个厂商真实实现 |
 
 ## 2. 在线投递链路
 

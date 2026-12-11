@@ -25,10 +25,10 @@ server/
 ├── services/
 │   ├── api-server        HTTP 出入口（C 端 REST + `/api/server/**` S2S 管理面 + Facade 编排）
 │   ├── business          用户/安全状态/好友/黑名单/群/会话/同步点业务域（CacheStore）
-│   ├── postoffice        TCP/WS 网关 + 本地 IM Token 验签 + 在线路由 + 心跳 + 踢下线
-│   ├── postbox           MessageSender 入口 + ingress event 发布 + 历史查询
-│   ├── postmaster        编排核心：seq 分配 + 历史块持久化 + delivery event 发出
-│   └── postman           投递执行 + 离线推送（APNs/FCM/Huawei/Xiaomi/JPush）
+│   ├── postoffice        TCP/WS 网关 + 本地 IM Token 验签 + 本地发送接入 + 在线路由 + 心跳 + 踢下线
+│   ├── postbox           独立离线推送（信箱）服务：OFFLINE_PUSH 消费 + 推送租约状态机 + 日配额 + 五厂商 SDK
+│   ├── postmaster        编排核心：seq 分配 + 历史块读写归口 + S2S/通知发送导出 + delivery/group-fanout
+│   └── postman           纯内网在线投递服务：DELIVERY 消费 + 直连推流 + 在线控制通知补偿 + OFFLINE_PUSH 生产
 └── runtime/
     ├── bootstrap-all     all-in-one 单 JVM 联调入口（推荐）
     └── ops-cli           DLT 等独立运维命令，不开放业务端口
@@ -42,10 +42,10 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 | --- | --- | --- |
 | `api-server` | 独立 HTTP 入口（C 端 `/api/im/**` + S2S `/api/server/**`）+ Controller + Facade + 本地 IM Token 认证 | Controller 不调 Mongo Repository；Response 模型不下沉；不扫描 common-core 全量实现 |
 | `business` | 业务域（用户/安全状态/好友/黑名单/群/会话/同步点）；历史在 postmaster，连接在 postoffice | 不持有消息历史、不操作连接 |
-| `postoffice` | 网关接入 + 在线路由 + 连接管理 + 踢下线 | 不做消息存储、不做 seq 分配 |
-| `postbox` | 消息发送 RPC（`MessageSender`）+ ingress event 发布 + 历史查询 RPC | 消息真相在 postmaster 落 Mongo，postbox 只发不存 |
-| `postmaster` | seq 分配（`ConversationSeqService`）+ history block 持久化 + delivery event 发布 + 策略引擎 | 不接客户端、不做最终在线投递 |
-| `postman` | 在线投递执行 + 离线推送 + 厂商适配 | 不分配 seq、不写历史 |
+| `postoffice` | 网关接入 + 本地发送接入（`MessageSendPipeline`）+ 在线路由 + 连接管理 + 踢下线 | 不做消息存储、不做 seq 分配、不引入 Mongo 依赖 |
+| `postbox` | 独立离线推送（信箱）服务：`OFFLINE_PUSH` 消费 + 推送租约状态机 + 日配额 + 5 厂商 SDK | 不处理在线直推、不持有消息历史 |
+| `postmaster` | seq 分配（`ConversationSeqService`）+ history block 读写归口 + `MessageSender` 导出 + delivery/fanout 编排 | 不接客户端、不做最终在线投递 |
+| `postman` | 纯内网在线投递执行（`GatewayPushServer` 直连推流）+ 在线控制通知补偿 + `OFFLINE_PUSH` 发布 | 不分配 seq、不写历史、不直连外部厂商 SDK |
 | `common-api` | 领域模型（`domain/`）+ Protobuf（`proto/` + 生成 `protocol/`）+ 事件（`event/`）+ 枚举 + DTO | **不写业务逻辑**、**不依赖 Spring Data** |
 | `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 序列/会话状态机 + 直连投递客户端 + 推送发送 | 不依赖 Mongo/Kafka/Chronicle adapter 实现 |
 | `infra-queue` | Kafka/Chronicle adapter、listener runtime、topic 校验与 Kafka DLT 实现 | 不放业务 listener；不被 feature 源码直接 import |
@@ -66,7 +66,7 @@ bootstrap-all → common-api, common-core, api-server, business, postoffice, pos
 ops-cli       → compile: common-api, common-core | runtimeOnly: infra-queue, storage-business
 api-server    → compile: common-api, common-core | runtimeOnly: infra-state（IdempotencyStore + ImTokenAuthAutoConfiguration）
 postoffice    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state
-postbox       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-history
+postbox       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business
 postmaster    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-history, storage-business
 postman       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business
 business      → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business

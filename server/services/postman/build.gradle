@@ -15,18 +15,5 @@ dependencies {
     implementation 'com.fasterxml.jackson.core:jackson-databind'
     implementation 'org.springframework.boot:spring-boot-starter-web'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
-
-    // 极光推送依赖
-    implementation "cn.jpush.api:jpush-client:${jpushClientVersion}"
-    implementation "cn.jpush.api:jiguang-common:${jiguangCommonVersion}"
-
-    // APNS推送依赖
-    implementation "com.eatthepath:pushy:${pushyVersion}"
-
-    // FCM推送依赖
-    implementation "com.google.firebase:firebase-admin:${firebaseAdminVersion}"
-
-    // Micrometer for metrics
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
-
 }

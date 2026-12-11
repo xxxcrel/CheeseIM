@@ -16,7 +16,7 @@ import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
-import com.cheeseocean.im.postman.delivery.OfflinePushEventFactory;
+import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
 import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
 import org.slf4j.Logger;

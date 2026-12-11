@@ -2,16 +2,29 @@ dependencies {
     implementation project(':common-core')
     runtimeOnly project(':infra-state')
     runtimeOnly project(':infra-queue')
-    runtimeOnly project(':storage-history')
+    runtimeOnly project(':storage-business')
     implementation project(':common-api')
     implementation project(':config')
     implementation 'org.springframework.boot:spring-boot-starter'
+    implementation 'org.springframework.boot:spring-boot-starter-data-redis'
     implementation 'org.apache.dubbo:dubbo-spring-boot-starter'
     implementation 'org.apache.dubbo.extensions:dubbo-registry-consul'
     implementation 'org.apache.dubbo.extensions:dubbo-configcenter-consul'
     implementation 'org.apache.dubbo.extensions:dubbo-metadata-report-consul'
+    implementation 'com.fasterxml.jackson.core:jackson-databind'
     implementation 'com.google.protobuf:protobuf-java'
     implementation 'org.springframework.boot:spring-boot-starter-web'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
+
+    // 极光推送依赖
+    implementation "cn.jpush.api:jpush-client:${jpushClientVersion}"
+    implementation "cn.jpush.api:jiguang-common:${jiguangCommonVersion}"
+
+    // APNs 推送依赖
+    implementation "com.eatthepath:pushy:${pushyVersion}"
+
+    // FCM 推送依赖
+    implementation "com.google.firebase:firebase-admin:${firebaseAdminVersion}"
+
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 }

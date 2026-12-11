@@ -17,7 +17,7 @@ import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
-import com.cheeseocean.im.postman.delivery.OfflinePushEventFactory;
+import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
 import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
 import com.fasterxml.jackson.databind.ObjectMapper;

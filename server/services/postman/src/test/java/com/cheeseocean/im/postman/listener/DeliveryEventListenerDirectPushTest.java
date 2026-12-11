@@ -9,7 +9,7 @@ import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
-import com.cheeseocean.im.postman.delivery.OfflinePushEventFactory;
+import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;

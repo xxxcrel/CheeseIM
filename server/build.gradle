@@ -34,7 +34,6 @@ def historyBoundarySources = files(
         fileTree('common/common-api/src/main/java') { include '**/*.java' },
         fileTree('common/common-core/src/main/java/com/cheeseocean/im/common/core/history/model') { include '**/*.java' },
         fileTree('common/common-core/src/main/java') { include '**/*.java' },
-        fileTree('services/postbox/src/main/java') { include '**/*.java' },
         fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/business/src/main/java') { include '**/*.java' }
 )
@@ -56,8 +55,7 @@ tasks.register('verifyHistoryArchitectureBoundary') {
                     && (text =~ /(?m)^\s*import\s+(org\.springframework\.data|org\.bson)\./)) {
                 violations << "history model depends on persistence technology: ${source}"
             }
-            if ((path.contains('/postbox/src/main/java/')
-                    || path.contains('/postmaster/src/main/java/')
+            if ((path.contains('/postmaster/src/main/java/')
                     || path.contains('/business/src/main/java/'))
                     && (text =~ /(?m)^\s*import\s+.*(history\.mongo\.document|common\.core\.history\.document|org\.bson\.)/)) {
                 violations << "feature leaks history persistence type: ${source}"
@@ -128,7 +126,8 @@ def businessStorageBoundarySources = files(
         fileTree('infra/storage-business/src/main/java') { include '**/*.java' },
         fileTree('services/business/src/main/java') { include '**/*.java' },
         fileTree('services/postmaster/src/main/java') { include '**/*.java' },
-        fileTree('services/postman/src/main/java') { include '**/*.java' }
+        fileTree('services/postman/src/main/java') { include '**/*.java' },
+        fileTree('services/postbox/src/main/java') { include '**/*.java' }
 )
 
 tasks.register('verifyBusinessStorageArchitectureBoundary') {
@@ -146,19 +145,21 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
             }
             if ((path.contains('/business/src/main/java/')
                     || path.contains('/postmaster/src/main/java/')
-                    || path.contains('/postman/src/main/java/'))
+                    || path.contains('/postman/src/main/java/')
+                    || path.contains('/postbox/src/main/java/'))
                     && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.storage\.business|com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl))\./) {
                 violations << "feature imports business persistence type: ${source}"
             }
             if ((path.contains('/business/src/main/java/')
                     || path.contains('/postmaster/src/main/java/')
-                    || path.contains('/postman/src/main/java/'))
+                    || path.contains('/postman/src/main/java/')
+                    || path.contains('/postbox/src/main/java/'))
                     && (text =~ /(?m)^\s*import\s+org\.springframework\.transaction\./
                     || text =~ /(?m)^\s*@Transactional\b/)) {
                 violations << "feature bypasses PersistenceTransactionExecutor with Spring transaction API: ${source}"
             }
             if (path.contains('/storage-business/src/main/java/')
-                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(business\.service|postmaster|postman)\./) {
+                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(business\.service|postmaster|postman|postbox)\./) {
                 violations << "storage-business depends back on feature: ${source}"
             }
         }

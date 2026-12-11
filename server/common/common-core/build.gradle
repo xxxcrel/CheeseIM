@@ -1,5 +1,6 @@
 dependencies {
     implementation project(':common-api')
+    implementation 'com.google.protobuf:protobuf-java'
     implementation 'org.springframework.boot:spring-boot-starter'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
     // common-core 只提供 RestClient 客户端，不应向所有业务模块传递嵌入式 Web Server。

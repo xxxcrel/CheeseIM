@@ -3,6 +3,9 @@ cheeseim:
     mode: standalone
   mongo:
     transactions-enabled: ${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:false}
+  message-send-inbox:
+    ttl-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_TTL_SECONDS:604800}
+    lease-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_LEASE_SECONDS:30}
   queue:
     consumer:
       # max-attempts 包含首次调用；Kafka 与 Chronicle 使用相同的总次数语义。
