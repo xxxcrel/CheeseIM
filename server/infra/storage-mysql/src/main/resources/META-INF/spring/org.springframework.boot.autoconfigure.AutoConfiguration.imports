@@ -1,0 +1,2 @@
+com.cheeseocean.im.storage.mysql.BusinessMysqlAutoConfiguration
+com.cheeseocean.im.storage.mysql.HistoryMysqlAutoConfiguration

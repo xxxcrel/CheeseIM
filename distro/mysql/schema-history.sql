@@ -1,0 +1,71 @@
+-- CheeseIM 消息历史 MySQL 8.0+ 建表与索引脚本（幂等可执行，兼容 InnoDB 聚簇主键与 TiDB）。
+-- 用法：mysql -h "$MYSQL_HOST" -u "$MYSQL_USER" -p "$MYSQL_DB" < distro/mysql/schema-history.sql
+
+CREATE TABLE IF NOT EXISTS im_message_history (
+    conversation_id   VARCHAR(128) NOT NULL,
+    seq               BIGINT       NOT NULL,
+    client_msg_id     VARCHAR(128),
+    server_msg_id     VARCHAR(128) NOT NULL,
+    sender_id         VARCHAR(128) NOT NULL,
+    sender_name       VARCHAR(256),
+    receiver_id       VARCHAR(128),
+    group_id          VARCHAR(128),
+    session_type      INT,
+    content_type      INT,
+    content           LONGBLOB,
+    send_time         BIGINT,
+    create_time       BIGINT,
+    status            INT,
+    platform_type     INT,
+    unique_id         VARCHAR(128),
+    source            INT,
+    need_unread_count BOOLEAN      NOT NULL DEFAULT TRUE,
+    options_json      TEXT,
+    attributes_json   TEXT,
+    created_at        TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (conversation_id, seq)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS im_message_id_mapping (
+    mapping_id      VARCHAR(384) NOT NULL,
+    conversation_id VARCHAR(128) NOT NULL,
+    sender_id       VARCHAR(128) NOT NULL,
+    client_msg_id   VARCHAR(128) NOT NULL,
+    server_msg_id   VARCHAR(128) NOT NULL,
+    seq             BIGINT       NOT NULL,
+    send_time       BIGINT,
+    created_at      TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (mapping_id),
+    UNIQUE KEY uk_im_msg_mapping_conv_sender_client (conversation_id, sender_id, client_msg_id),
+    KEY idx_im_msg_mapping_server_msg_id (server_msg_id),
+    KEY idx_im_msg_mapping_conv_seq (conversation_id, seq)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS im_attachment_metadata (
+    attachment_id   VARCHAR(128) NOT NULL,
+    conversation_id VARCHAR(128) NOT NULL,
+    server_msg_id   VARCHAR(128) NOT NULL,
+    client_msg_id   VARCHAR(128),
+    seq             BIGINT,
+    sender_id       VARCHAR(128),
+    content_type    INT,
+    send_time       BIGINT,
+    created_at      TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (attachment_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS im_message_mutation (
+    mutation_id        VARCHAR(160) NOT NULL,
+    server_msg_id      VARCHAR(128) NOT NULL,
+    conversation_id    VARCHAR(128) NOT NULL,
+    mutation_type      INT          NOT NULL,
+    operator_user_id   VARCHAR(128),
+    operator_name      VARCHAR(256),
+    target_sender_id   VARCHAR(128),
+    target_sender_name VARCHAR(256),
+    reason             VARCHAR(512),
+    mutation_version   BIGINT,
+    created_at         TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (mutation_id),
+    KEY idx_im_msg_mutation_conv_created (conversation_id, created_at, mutation_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

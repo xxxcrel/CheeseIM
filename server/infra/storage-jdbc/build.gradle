@@ -1,0 +1,27 @@
+plugins {
+    id 'java-test-fixtures'
+}
+
+dependencies {
+    implementation project(':common-api')
+    implementation project(':common-core')
+    implementation 'org.springframework:spring-jdbc'
+    implementation 'org.springframework.boot:spring-boot-autoconfigure'
+    implementation 'com.zaxxer:HikariCP'
+    implementation 'com.fasterxml.jackson.core:jackson-databind'
+
+    testFixturesImplementation project(':common-api')
+    testFixturesImplementation project(':common-core')
+    testFixturesImplementation 'org.junit.jupiter:junit-jupiter'
+    testFixturesImplementation 'org.assertj:assertj-core'
+    testFixturesImplementation 'org.springframework:spring-jdbc'
+    testFixturesImplementation 'com.fasterxml.jackson.core:jackson-databind'
+}
+
+bootJar {
+    enabled = false
+}
+
+jar {
+    enabled = true
+}

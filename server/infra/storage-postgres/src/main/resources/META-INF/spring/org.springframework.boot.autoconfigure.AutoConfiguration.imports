@@ -1,0 +1,2 @@
+com.cheeseocean.im.storage.postgres.BusinessPostgresAutoConfiguration
+com.cheeseocean.im.storage.postgres.HistoryPostgresAutoConfiguration

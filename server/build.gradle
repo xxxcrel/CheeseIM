@@ -57,12 +57,12 @@ tasks.register('verifyHistoryArchitectureBoundary') {
             }
             if ((path.contains('/postmaster/src/main/java/')
                     || path.contains('/business/src/main/java/'))
-                    && (text =~ /(?m)^\s*import\s+.*(history\.mongo\.document|common\.core\.history\.document|org\.bson\.)/)) {
+                    && (text =~ /(?m)^\s*import\s+.*(history\.mongo\.document|storage\.(jdbc|postgres|mysql)\.|common\.core\.history\.document|org\.bson\.|org\.springframework\.jdbc\.)/)) {
                 violations << "feature leaks history persistence type: ${source}"
             }
             if (path.contains('/common-core/src/main/java/')
-                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.storage\.history\./) {
-                violations << "common-core depends back on storage-history: ${source}"
+                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.storage\.(history|jdbc|postgres|mysql)\./) {
+                violations << "common-core depends back on storage adapter: ${source}"
             }
         }
         if (!violations.isEmpty()) {
@@ -124,6 +124,9 @@ tasks.named('check') {
 def businessStorageBoundarySources = files(
         fileTree('common/common-core/src') { include '**/*.java' },
         fileTree('infra/storage-business/src/main/java') { include '**/*.java' },
+        fileTree('infra/storage-jdbc/src/main/java') { include '**/*.java' },
+        fileTree('infra/storage-postgres/src/main/java') { include '**/*.java' },
+        fileTree('infra/storage-mysql/src/main/java') { include '**/*.java' },
         fileTree('services/business/src/main/java') { include '**/*.java' },
         fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postman/src/main/java') { include '**/*.java' },
@@ -132,7 +135,7 @@ def businessStorageBoundarySources = files(
 
 tasks.register('verifyBusinessStorageArchitectureBoundary') {
     group = 'verification'
-    description = '拒绝 common-core/feature 泄漏 business Mongo adapter、Document 或形成反向依赖。'
+    description = '拒绝 common-core/feature 泄漏 business 存储适配器（Mongo/JDBC/PG/MySQL）或形成反向依赖。'
     inputs.files(businessStorageBoundarySources)
     doLast { task ->
         def violations = []
@@ -140,14 +143,14 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
             def path = source.path.replace('\\', '/')
             def text = source.text
             if (path.contains('/common-core/src/')
-                    && text =~ /(?m)^\s*import\s+org\.springframework\.data\.mongodb\./) {
-                violations << "common-core depends on Mongo implementation: ${source}"
+                    && text =~ /(?m)^\s*import\s+(org\.springframework\.data\.mongodb|org\.springframework\.jdbc)\./) {
+                violations << "common-core depends on storage implementation: ${source}"
             }
             if ((path.contains('/business/src/main/java/')
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
                     || path.contains('/postbox/src/main/java/'))
-                    && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.storage\.business|com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl))\./) {
+                    && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.storage\.(business|jdbc|postgres|mysql)|com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl)|org\.springframework\.jdbc)\./) {
                 violations << "feature imports business persistence type: ${source}"
             }
             if ((path.contains('/business/src/main/java/')
@@ -158,9 +161,12 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
                     || text =~ /(?m)^\s*@Transactional\b/)) {
                 violations << "feature bypasses PersistenceTransactionExecutor with Spring transaction API: ${source}"
             }
-            if (path.contains('/storage-business/src/main/java/')
+            if ((path.contains('/storage-business/src/main/java/')
+                    || path.contains('/storage-jdbc/src/main/java/')
+                    || path.contains('/storage-postgres/src/main/java/')
+                    || path.contains('/storage-mysql/src/main/java/'))
                     && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(business\.service|postmaster|postman|postbox)\./) {
-                violations << "storage-business depends back on feature: ${source}"
+                violations << "storage adapter depends back on feature: ${source}"
             }
         }
         if (!violations.isEmpty()) {
@@ -271,7 +277,7 @@ tasks.register('verifyCodeConventions') {
 
 def moduleDependencyGraphViolations = []
 gradle.projectsEvaluated {
-    def adapterProjects = ['infra-queue', 'infra-state', 'storage-history', 'storage-business'] as Set
+    def adapterProjects = ['infra-queue', 'infra-state', 'storage-history', 'storage-jdbc', 'storage-postgres', 'storage-mysql', 'storage-business'] as Set
     def serviceProjects = ['api-server', 'business', 'postoffice', 'postbox', 'postmaster', 'postman'] as Set
     def runtimeProjects = ['bootstrap-all', 'ops-cli'] as Set
 
@@ -344,6 +350,9 @@ tasks.register('verifyPackageOwnershipBoundary') {
                 'infra/infra-queue'     : 'com.cheeseocean.im.infra.queue',
                 'infra/infra-state'     : 'com.cheeseocean.im.infra.state',
                 'infra/storage-history' : 'com.cheeseocean.im.storage.history',
+                'infra/storage-jdbc'    : 'com.cheeseocean.im.storage.jdbc',
+                'infra/storage-postgres': 'com.cheeseocean.im.storage.postgres',
+                'infra/storage-mysql'   : 'com.cheeseocean.im.storage.mysql',
                 'infra/storage-business': 'com.cheeseocean.im.storage.business',
                 'runtime/bootstrap-all' : 'com.cheeseocean.im.bootstrap.all',
                 'runtime/ops-cli'       : 'com.cheeseocean.im.ops',

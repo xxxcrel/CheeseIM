@@ -63,11 +63,17 @@ project(':common-core').projectDir = file('common/common-core')
 include 'infra-queue'
 include 'infra-state'
 include 'storage-history'
+include 'storage-jdbc'
+include 'storage-postgres'
+include 'storage-mysql'
 include 'storage-business'
 include 'config'
 project(':infra-queue').projectDir = file('infra/infra-queue')
 project(':infra-state').projectDir = file('infra/infra-state')
 project(':storage-history').projectDir = file('infra/storage-history')
+project(':storage-jdbc').projectDir = file('infra/storage-jdbc')
+project(':storage-postgres').projectDir = file('infra/storage-postgres')
+project(':storage-mysql').projectDir = file('infra/storage-mysql')
 project(':storage-business').projectDir = file('infra/storage-business')
 project(':config').projectDir = file('infra/config')
 
