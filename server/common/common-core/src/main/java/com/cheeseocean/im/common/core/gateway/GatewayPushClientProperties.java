@@ -23,6 +23,7 @@ public class GatewayPushClientProperties {
     private int maxBatchFrameItems = 64;
     private long endpointCacheTtlMs = 10_000L;
     private int circuitBreakerFailureThreshold = 20;
+    private int timeoutCircuitBreakerFailureThreshold = 40;
     private long circuitBreakerOpenMs = 2_000L;
 
     public int getIoThreads() {
@@ -59,6 +60,10 @@ public class GatewayPushClientProperties {
 
     public int getCircuitBreakerFailureThreshold() {
         return Math.max(1, circuitBreakerFailureThreshold);
+    }
+
+    public int getTimeoutCircuitBreakerFailureThreshold() {
+        return Math.max(getCircuitBreakerFailureThreshold(), timeoutCircuitBreakerFailureThreshold);
     }
 
     public long getCircuitBreakerOpenMs() {

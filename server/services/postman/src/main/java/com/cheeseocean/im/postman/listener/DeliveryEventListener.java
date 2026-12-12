@@ -49,6 +49,9 @@ import java.util.stream.Collectors;
 public class DeliveryEventListener {
 
     private static final Logger log = CommonLoggers.POSTMAN;
+    private static final long BACKPRESSURE_RETRY_MAX_WAIT_MS = 1_200L;
+    private static final long BACKPRESSURE_DEFAULT_WAIT_MS = 200L;
+    private static final long CIRCUIT_OPEN_SAFETY_MARGIN_MS = 50L;
 
     private final OnlineRouteQueryService onlineRouteQueryService;
     private final DirectRedisOnlineRouteReader directRedisOnlineRouteReader;
@@ -142,6 +145,10 @@ public class DeliveryEventListener {
     }
 
     void handleBatch(List<Message> messages) {
+        handleBatchInternal(messages, true);
+    }
+
+    private void handleBatchInternal(List<Message> messages, boolean allowBackpressureRetry) {
         if (messages == null || messages.isEmpty()) {
             return;
         }
@@ -264,7 +271,8 @@ public class DeliveryEventListener {
 
         // 5. 批量发布本批触发的离线推送事件。
         emitOfflineEvents(offlineEvents);
-        // 6. 局部瞬态失败优先定向重投失败子集，避免整批 200 条全部重试放大；全批失败或重投异常仍抛回 Kafka 重试/DLT。
+        // 6. 局部瞬态失败优先定向重投失败子集，避免整批 200 条全部重试放大；
+        //    全批遇到熔断/超时/在途限流等背压时先做一次有界退避就地重试，仍失败再抛回队列容器重试/DLT。
         if (!retryableDeliveries.isEmpty()) {
             if (queueAdapter != null && retryableDeliveries.size() < validMessages.size()
                     && requeuePartialFailures(retryableDeliveries)) {
@@ -272,7 +280,55 @@ public class DeliveryEventListener {
                         retryableDeliveries.size(), validMessages.size(), retryFailureDetail);
                 return;
             }
+            if (allowBackpressureRetry && isBackpressureDetail(retryFailureDetail)) {
+                long waitMs = computeBackpressureWaitMillis(retryFailureDetail);
+                log.warn("批量投递触发下游背压，退避 {}ms 后就地重试一次，failed={}, batchSize={}, detail={}",
+                        waitMs, retryableDeliveries.size(), validMessages.size(), retryFailureDetail);
+                sleepBackpressure(waitMs);
+                List<Message> retryMessages = new ArrayList<>(retryableDeliveries.size());
+                for (PendingReceiverDelivery delivery : retryableDeliveries) {
+                    retryMessages.add(delivery.message());
+                }
+                handleBatchInternal(retryMessages, false);
+                return;
+            }
             throw new IllegalStateException("Direct gateway push retryable failure: " + retryFailureDetail);
+        }
+    }
+
+    static boolean isBackpressureDetail(String detail) {
+        if (detail == null || detail.isBlank()) {
+            return false;
+        }
+        return detail.endsWith(":circuit_open")
+                || detail.endsWith(":timeout")
+                || detail.endsWith(":inflight_limit")
+                || "circuit_open".equals(detail)
+                || "timeout".equals(detail)
+                || "inflight_limit".equals(detail);
+    }
+
+    long computeBackpressureWaitMillis(String detail) {
+        if (detail != null && detail.endsWith(":circuit_open")
+                && gatewayPushTransport instanceof AsyncGatewayPushTransport asyncTransport) {
+            int sep = detail.lastIndexOf(':');
+            String node = sep > 0 ? detail.substring(0, sep) : "";
+            long remaining = asyncTransport.remainingCircuitOpenMillis(node);
+            if (remaining > 0L) {
+                return Math.min(remaining + CIRCUIT_OPEN_SAFETY_MARGIN_MS, BACKPRESSURE_RETRY_MAX_WAIT_MS);
+            }
+        }
+        return BACKPRESSURE_DEFAULT_WAIT_MS;
+    }
+
+    void sleepBackpressure(long waitMs) {
+        if (waitMs <= 0L) {
+            return;
+        }
+        try {
+            Thread.sleep(waitMs);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
         }
     }
 

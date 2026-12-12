@@ -485,7 +485,9 @@ public class ChronicleQueueAdapter implements QueueAdapter {
                 lastFailure = e;
                 logger.warn("Chronicle handler failed, attempt={}/{}", attempt, maxAttempts, e);
                 if (attempt < maxAttempts) {
-                    sleepQuietly(queueProperties.getConsumer().getRetryIntervalMillis());
+                    long baseInterval = queueProperties.getConsumer().getRetryIntervalMillis();
+                    long backoff = Math.min(baseInterval * attempt, baseInterval * 4L);
+                    sleepQuietly(backoff);
                 }
             }
         }

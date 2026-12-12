@@ -29,6 +29,13 @@ public interface AsyncGatewayPushTransport extends GatewayPushTransport {
     }
 
     /**
+     * 返回指定网关节点当前熔断剩余开启时长（毫秒）；未熔断或不支持熔断时返回 0。
+     */
+    default long remainingCircuitOpenMillis(String gatewayNode) {
+        return 0L;
+    }
+
+    /**
      * 异步向指定网关节点批量合帧直推多条在线消息，返回列表与入参 {@code requests} 一一对应。
      */
     default CompletableFuture<List<GatewayPushResult>> pushDeliveryBatchAsync(

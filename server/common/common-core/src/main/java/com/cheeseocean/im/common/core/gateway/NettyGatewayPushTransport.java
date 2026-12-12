@@ -48,6 +48,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
@@ -155,7 +156,7 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
         }
 
         NodeSession session = nodeSessions.computeIfAbsent(
-                gatewayNode, node -> new NodeSession(node, properties.getChannelsPerNode()));
+                gatewayNode, node -> new NodeSession(node, properties.getChannelsPerNode(), properties.getMaxInFlightPerNode()));
         int slotCount = session.slots.length;
         Map<Integer, List<IndexedReq>> bySlot = new LinkedHashMap<>();
         for (int i = 0; i < requests.size(); i++) {
@@ -206,12 +207,24 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
                 .join();
     }
 
+    @Override
+    public long remainingCircuitOpenMillis(String gatewayNode) {
+        if (gatewayNode == null || gatewayNode.isBlank()) {
+            return 0L;
+        }
+        NodeSession session = nodeSessions.get(gatewayNode);
+        if (session == null) {
+            return 0L;
+        }
+        return session.remainingCircuitOpenMillis(System.currentTimeMillis());
+    }
+
     private CompletableFuture<FrameOutcome> sendFrameAsync(
             String gatewayNode,
             String routeKey,
             GatewayPushFrame request) {
         NodeSession session = nodeSessions.computeIfAbsent(
-                gatewayNode, node -> new NodeSession(node, properties.getChannelsPerNode()));
+                gatewayNode, node -> new NodeSession(node, properties.getChannelsPerNode(), properties.getMaxInFlightPerNode()));
         ChannelSlot slot = session.selectSlot(routeKey);
         return sendFrameOnSlotAsync(gatewayNode, session, slot, request);
     }
@@ -222,22 +235,27 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
             ChannelSlot slot,
             GatewayPushFrame request) {
         long now = System.currentTimeMillis();
-        if (session.isCircuitOpen(now)) {
+        CircuitPermit permit = session.tryAcquireCircuitPermit(now);
+        if (permit == CircuitPermit.REJECTED) {
             return CompletableFuture.completedFuture(FrameOutcome.fallback("circuit_open"));
         }
+        boolean halfOpenProbe = permit == CircuitPermit.HALF_OPEN_PROBE;
 
         String endpoint = resolveEndpoint(gatewayNode, now);
         if (endpoint == null) {
+            if (halfOpenProbe) {
+                session.releaseHalfOpenProbeWithoutOutcome();
+            }
             return CompletableFuture.completedFuture(FrameOutcome.fallback(GatewayPushResult.DETAIL_ENDPOINT_MISSING));
         }
 
-        if (session.inFlightCount.get() >= properties.getMaxInFlightPerNode()) {
+        if (!halfOpenProbe && session.inFlightCount.get() >= session.effectiveInFlightLimit()) {
             return CompletableFuture.completedFuture(FrameOutcome.fallback("inflight_limit"));
         }
 
         Channel channel = ensureChannel(session, slot, endpoint);
         if (channel == null || !channel.isActive() || !channel.isWritable()) {
-            session.recordFailure(properties);
+            session.recordTransportFailure(properties, halfOpenProbe);
             endpointCache.remove(gatewayNode);
             return CompletableFuture.completedFuture(FrameOutcome.fallback("channel_unavailable"));
         }
@@ -266,24 +284,25 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
             return future.handle((response, throwable) -> {
                 timeoutTask.cancel();
                 if (throwable == null) {
-                    session.recordSuccess();
+                    session.recordSuccess(properties, halfOpenProbe);
                     return FrameOutcome.success(response);
                 }
                 removePending(session, slot, request.getRequestId());
-                session.recordFailure(properties);
                 Throwable cause = throwable instanceof CompletionException && throwable.getCause() != null
                         ? throwable.getCause()
                         : throwable;
                 if (cause instanceof TimeoutException) {
+                    session.recordTimeoutFailure(properties, halfOpenProbe);
                     return FrameOutcome.fallback("timeout");
                 }
+                session.recordTransportFailure(properties, halfOpenProbe);
                 endpointCache.remove(gatewayNode);
                 log.debug("直连推流失败，gatewayNode={}", gatewayNode, cause);
                 return FrameOutcome.fallback(cause.getClass().getSimpleName());
             });
         } catch (Exception exception) {
             removePending(session, slot, request.getRequestId());
-            session.recordFailure(properties);
+            session.recordTransportFailure(properties, halfOpenProbe);
             endpointCache.remove(gatewayNode);
             log.debug("直连推流失败，gatewayNode={}", gatewayNode, exception);
             return CompletableFuture.completedFuture(FrameOutcome.fallback(exception.getClass().getSimpleName()));
@@ -520,21 +539,34 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
         private volatile String connectedEndpoint;
     }
 
+    /** 单节点断路器请求许可状态（本地生命周期枚举，不进入持久化或 wire）。 */
+    private enum CircuitPermit {
+        CLOSED,
+        HALF_OPEN_PROBE,
+        REJECTED
+    }
+
     private static final class NodeSession {
+        private static final int AIMD_ADDITIVE_RECOVERY_STEP = 16;
+
         private final String gatewayNode;
         private final ChannelSlot[] slots;
         private final AtomicInteger inFlightCount = new AtomicInteger();
         private final AtomicInteger roundRobin = new AtomicInteger();
-        private final AtomicInteger consecutiveFailures = new AtomicInteger();
+        private final AtomicInteger consecutiveTransportFailures = new AtomicInteger();
+        private final AtomicInteger consecutiveTimeouts = new AtomicInteger();
         private final AtomicLong circuitOpenUntil = new AtomicLong();
+        private final AtomicBoolean halfOpenProbeInFlight = new AtomicBoolean();
+        private final AtomicInteger effectiveInFlightLimit;
 
-        private NodeSession(String gatewayNode, int channelsPerNode) {
+        private NodeSession(String gatewayNode, int channelsPerNode, int maxInFlightPerNode) {
             this.gatewayNode = gatewayNode;
             int size = Math.max(1, channelsPerNode);
             this.slots = new ChannelSlot[size];
             for (int i = 0; i < size; i++) {
                 this.slots[i] = new ChannelSlot();
             }
+            this.effectiveInFlightLimit = new AtomicInteger(Math.max(64, maxInFlightPerNode));
         }
 
         ChannelSlot selectSlot(String routeKey) {
@@ -550,19 +582,84 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
                     : Math.floorMod(roundRobin.getAndIncrement(), slots.length);
         }
 
-        boolean isCircuitOpen(long now) {
-            return now < circuitOpenUntil.get();
+        int effectiveInFlightLimit() {
+            return effectiveInFlightLimit.get();
         }
 
-        void recordSuccess() {
-            consecutiveFailures.set(0);
-            circuitOpenUntil.set(0L);
+        long remainingCircuitOpenMillis(long now) {
+            long openUntil = circuitOpenUntil.get();
+            if (openUntil <= 0L) {
+                return 0L;
+            }
+            return Math.max(0L, openUntil - now);
         }
 
-        void recordFailure(GatewayPushClientProperties properties) {
-            if (consecutiveFailures.incrementAndGet() >= properties.getCircuitBreakerFailureThreshold()) {
+        /**
+         * CLOSED 状态直接放行；OPEN 窗口内全部拒绝；窗口到期后仅放行单个 HALF_OPEN 探活帧避免惊群。
+         */
+        CircuitPermit tryAcquireCircuitPermit(long now) {
+            long openUntil = circuitOpenUntil.get();
+            if (openUntil <= 0L) {
+                return CircuitPermit.CLOSED;
+            }
+            if (now < openUntil) {
+                return CircuitPermit.REJECTED;
+            }
+            if (halfOpenProbeInFlight.compareAndSet(false, true)) {
+                return CircuitPermit.HALF_OPEN_PROBE;
+            }
+            return CircuitPermit.REJECTED;
+        }
+
+        void releaseHalfOpenProbeWithoutOutcome() {
+            halfOpenProbeInFlight.set(false);
+        }
+
+        void recordSuccess(GatewayPushClientProperties properties, boolean halfOpenProbe) {
+            consecutiveTransportFailures.set(0);
+            consecutiveTimeouts.set(0);
+            if (halfOpenProbe) {
+                circuitOpenUntil.set(0L);
+                halfOpenProbeInFlight.set(false);
+            }
+            int maxLimit = properties.getMaxInFlightPerNode();
+            effectiveInFlightLimit.updateAndGet(cur -> Math.min(maxLimit, cur + AIMD_ADDITIVE_RECOVERY_STEP));
+        }
+
+        /**
+         * 链路/通道故障按常规阈值快速熔断；HALF_OPEN 探活失败立即续期熔断窗口。
+         */
+        void recordTransportFailure(GatewayPushClientProperties properties, boolean halfOpenProbe) {
+            if (halfOpenProbe) {
                 circuitOpenUntil.set(System.currentTimeMillis() + properties.getCircuitBreakerOpenMs());
-                consecutiveFailures.set(0);
+                halfOpenProbeInFlight.set(false);
+                consecutiveTransportFailures.set(0);
+                consecutiveTimeouts.set(0);
+                return;
+            }
+            if (consecutiveTransportFailures.incrementAndGet() >= properties.getCircuitBreakerFailureThreshold()) {
+                circuitOpenUntil.set(System.currentTimeMillis() + properties.getCircuitBreakerOpenMs());
+                consecutiveTransportFailures.set(0);
+                consecutiveTimeouts.set(0);
+            }
+        }
+
+        /**
+         * 单帧超时属于下游背压：先按 AIMD 乘性减半在途并发上限，仅持续超时达到更高阈值才触发熔断。
+         */
+        void recordTimeoutFailure(GatewayPushClientProperties properties, boolean halfOpenProbe) {
+            int floor = Math.max(64, properties.getMaxInFlightPerNode() / 16);
+            effectiveInFlightLimit.updateAndGet(cur -> Math.max(floor, cur / 2));
+            if (halfOpenProbe) {
+                circuitOpenUntil.set(System.currentTimeMillis() + properties.getCircuitBreakerOpenMs());
+                halfOpenProbeInFlight.set(false);
+                consecutiveTimeouts.set(0);
+                return;
+            }
+            if (consecutiveTimeouts.incrementAndGet() >= properties.getTimeoutCircuitBreakerFailureThreshold()) {
+                circuitOpenUntil.set(System.currentTimeMillis() + properties.getCircuitBreakerOpenMs());
+                consecutiveTimeouts.set(0);
+                consecutiveTransportFailures.set(0);
             }
         }
     }

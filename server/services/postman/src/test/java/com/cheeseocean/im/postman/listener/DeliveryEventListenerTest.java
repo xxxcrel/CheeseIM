@@ -14,6 +14,7 @@ import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
@@ -31,6 +32,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -247,6 +251,52 @@ class DeliveryEventListenerTest {
 
         verify(onlineDispatcher, org.mockito.Mockito.times(1)).dispatchMessage(any(DispatchMessageReq.class));
         verify(routeQueryRpc, never()).findByUser("userA");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deliveryListenerShouldBackoffAndRetryOnceOnFullBatchCircuitOpen() {
+        OnlineRouteQueryService routeQueryRpc = mock(OnlineRouteQueryService.class);
+        OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+        AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        ObjectProvider<DirectRedisOnlineRouteReader> readerProvider = mock(ObjectProvider.class);
+        ObjectProvider<GatewayPushTransport> pushProvider = mock(ObjectProvider.class);
+        when(pushProvider.getIfAvailable()).thenReturn(directPush);
+
+        RouteSnapshot route = route("userB", "ios-b");
+        route.setGatewayNode("node-a");
+        route.setConnectionId("conn-1");
+        when(routeQueryRpc.findByUser("userB")).thenReturn(List.of(route));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true);
+        when(directPush.remainingCircuitOpenMillis("node-a")).thenReturn(400L);
+
+        AtomicInteger attempts = new AtomicInteger();
+        when(directPush.pushDeliveryAsync(eq("node-a"), any(DispatchMessageReq.class)))
+                .thenAnswer(invocation -> attempts.incrementAndGet() == 1
+                        ? CompletableFuture.completedFuture(GatewayPushResult.fallback("circuit_open"))
+                        : CompletableFuture.completedFuture(GatewayPushResult.delivered()));
+
+        AtomicLong sleptMs = new AtomicLong();
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQueryRpc,
+                readerProvider,
+                onlineDispatcher,
+                new OfflinePushEventProducer(queueAdapter),
+                pushProvider,
+                new OfflinePushEventFactory()) {
+            @Override
+            void sleepBackpressure(long waitMs) {
+                sleptMs.addAndGet(waitMs);
+            }
+        };
+
+        listener.handleBatch(List.of(message(false)));
+
+        assertEquals(2, attempts.get());
+        assertEquals(450L, sleptMs.get());
+        verify(queueAdapter, never()).send(any(), any(), any(byte[].class));
     }
 
     private static Message message(boolean needOfflinePush) {
