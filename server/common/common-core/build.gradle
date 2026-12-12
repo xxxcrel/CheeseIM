@@ -10,6 +10,8 @@ dependencies {
 
     implementation 'io.netty:netty-all'
     implementation 'io.micrometer:micrometer-core'
+    compileOnly 'org.springframework.boot:spring-boot-health'
+    testImplementation 'org.springframework.boot:spring-boot-health'
     implementation "io.jsonwebtoken:jjwt-api:${jjwtVersion}"
     runtimeOnly "io.jsonwebtoken:jjwt-impl:${jjwtVersion}"
     runtimeOnly "io.jsonwebtoken:jjwt-jackson:${jjwtVersion}"

@@ -7,7 +7,6 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
-import com.cheeseocean.im.common.core.history.model.MessageBlock;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
@@ -215,24 +214,81 @@ class MongoMessageHistoryRepositoryTest {
     }
 
     @Test
-    void findBlocksSliceBySeqRangeShouldProbeOneExtraBlockToDetectMoreBlocks() {
+    void findMessagesBySeqRangeShouldBoundBlockScansAndPaginateSparseRanges() {
         MongoTemplate mongoTemplate = mock(MongoTemplate.class);
         MongoMessageHistoryRepository repository =
                 new MongoMessageHistoryRepository(mongoTemplate, new ObjectMapper());
-        MessageBlockDoc b0 = blockDoc("s:u1:u2", 0L, List.of(slot(1L, "u2", true, MessageStatus.ACCEPTED)));
-        MessageBlockDoc b1 = blockDoc("s:u1:u2", 1L, List.of(slot(101L, "u2", true, MessageStatus.ACCEPTED)));
-        MessageBlockDoc b2 = blockDoc("s:u1:u2", 2L, List.of(slot(201L, "u2", true, MessageStatus.ACCEPTED)));
-        when(mongoTemplate.find(any(Query.class), eq(MessageBlockDoc.class))).thenReturn(List.of(b0, b1, b2));
+        List<MessageBlockDoc> allBlocks = new ArrayList<>();
+        for (long b = 0; b < 20; b++) {
+            allBlocks.add(blockDoc("s:u1:u2", b, List.of()));
+        }
+        allBlocks.add(blockDoc("s:u1:u2", 22L, List.of(
+                slot(2201L, "u2", true, MessageStatus.ACCEPTED),
+                slot(2205L, "u2", true, MessageStatus.ACCEPTED))));
+        allBlocks.add(blockDoc("s:u1:u2", 45L, List.of(
+                slot(4501L, "u2", true, MessageStatus.ACCEPTED))));
 
-        MessageHistoryRepository.BlockRangeSlice slice =
-                repository.findBlocksSliceBySeqRange("s:u1:u2", 1L, 300L, 2);
+        when(mongoTemplate.find(any(Query.class), eq(MessageBlockDoc.class))).thenAnswer(inv -> {
+            Query query = inv.getArgument(0);
+            org.bson.Document doc = query.getQueryObject();
+            org.bson.Document range = (org.bson.Document) doc.get("blockNo");
+            long gte = ((Number) range.get("$gte")).longValue();
+            long lte = ((Number) range.get("$lte")).longValue();
+            int limit = query.getLimit();
+            return allBlocks.stream()
+                    .filter(b -> b.getBlockNo() >= gte && b.getBlockNo() <= lte)
+                    .limit(limit > 0 ? limit : Long.MAX_VALUE)
+                    .toList();
+        });
 
-        assertThat(slice.hasMoreBlocks()).isTrue();
-        assertThat(slice.blocks()).extracting(MessageBlock::getBlockNo).containsExactly(0L, 1L);
+        List<Long> collected = new ArrayList<>();
+        long cursor = 1L;
+        long targetEnd = 1_000_000L;
+        int pages = 0;
+        boolean sawEmptyNonCompleted = false;
+        while (cursor <= targetEnd) {
+            MessageHistoryRepository.MessageRangeSlice slice =
+                    repository.findMessagesBySeqRange("s:u1:u2", cursor, targetEnd, 50);
+            pages++;
+            assertThat(slice.scannedUnits()).isLessThanOrEqualTo(MongoMessageHistoryRepository.MAX_RANGE_SCAN_BLOCKS);
+            slice.messages().stream().map(MessageSlot::getSeq).forEach(collected::add);
+            if (slice.completed()) {
+                assertThat(slice.coveredEndSeq()).isEqualTo(targetEnd);
+                break;
+            }
+            if (slice.messages().isEmpty()) {
+                sawEmptyNonCompleted = true;
+            }
+            assertThat(slice.coveredEndSeq()).isGreaterThanOrEqualTo(cursor);
+            cursor = slice.coveredEndSeq() + 1L;
+            assertThat(pages).isLessThan(10);
+        }
+
+        assertThat(sawEmptyNonCompleted).isTrue();
+        assertThat(collected).containsExactly(2201L, 2205L, 4501L);
     }
 
     @Test
-    void findRecentBlocksShouldCountNonNullSlotsInsteadOfNullPaddedListSize() {
+    void findMessagesBySeqRangeShouldStopAtLimitWithIncompleteFlag() {
+        MongoTemplate mongoTemplate = mock(MongoTemplate.class);
+        MongoMessageHistoryRepository repository =
+                new MongoMessageHistoryRepository(mongoTemplate, new ObjectMapper());
+        MessageBlockDoc b0 = blockDoc("s:u1:u2", 0L, List.of(
+                slot(1L, "u2", true, MessageStatus.ACCEPTED),
+                slot(2L, "u2", true, MessageStatus.ACCEPTED),
+                slot(3L, "u2", true, MessageStatus.ACCEPTED)));
+        when(mongoTemplate.find(any(Query.class), eq(MessageBlockDoc.class))).thenReturn(List.of(b0));
+
+        MessageHistoryRepository.MessageRangeSlice slice =
+                repository.findMessagesBySeqRange("s:u1:u2", 1L, 100L, 2);
+
+        assertThat(slice.completed()).isFalse();
+        assertThat(slice.coveredEndSeq()).isEqualTo(2L);
+        assertThat(slice.messages()).extracting(MessageSlot::getSeq).containsExactly(1L, 2L);
+    }
+
+    @Test
+    void findRecentMessagesShouldCountNonNullSlotsInsteadOfNullPaddedListSize() {
         MongoTemplate mongoTemplate = mock(MongoTemplate.class);
         MongoMessageHistoryRepository repository =
                 new MongoMessageHistoryRepository(mongoTemplate, new ObjectMapper());
@@ -254,9 +310,9 @@ class MongoMessageHistoryRepositoryTest {
                 .thenReturn(List.of(sparseLatest))
                 .thenReturn(List.of(older));
 
-        List<MessageBlock> blocks = repository.findRecentBlocks("s:u1:u2", 2, 16);
+        List<MessageSlot> recent = repository.findRecentMessages("s:u1:u2", 2);
 
-        assertThat(blocks).hasSize(2);
+        assertThat(recent).extracting(MessageSlot::getSeq).containsExactly(200L, 2L);
     }
 
     @Test

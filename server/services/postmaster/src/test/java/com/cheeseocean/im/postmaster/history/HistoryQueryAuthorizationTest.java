@@ -27,7 +27,7 @@ class HistoryQueryAuthorizationTest {
     @Test
     void permissionFailureAfterPreviousAllowShouldNotReadHistoryAgain() {
         MessageHistoryRepository history = mock(MessageHistoryRepository.class);
-        when(history.findRecentBlocks("g:crew", 10, 16)).thenReturn(List.of());
+        when(history.findRecentMessages("g:crew", 10)).thenReturn(List.of());
         ConversationPermissionService permission = mock(ConversationPermissionService.class);
         when(permission.check(any())).thenReturn(PermissionCheckResult.allow())
                 .thenThrow(new RpcException("permission unavailable"));
@@ -39,7 +39,7 @@ class HistoryQueryAuthorizationTest {
         assertThat(service.getConversationMessages(session, "g:crew", 10)).isEmpty();
         assertThat(service.getConversationMessages(session, "g:crew", 10)).isEmpty();
 
-        verify(history, times(1)).findRecentBlocks("g:crew", 10, 16);
+        verify(history, times(1)).findRecentMessages("g:crew", 10);
     }
 
     @Test

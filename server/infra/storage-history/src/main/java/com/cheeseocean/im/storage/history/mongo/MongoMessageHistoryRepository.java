@@ -5,7 +5,6 @@ import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
-import com.cheeseocean.im.common.core.history.model.MessageBlock;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
@@ -30,6 +29,7 @@ import org.springframework.data.mongodb.core.query.Update;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -48,6 +48,8 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
 
     private static final int DUPLICATE_KEY_ERROR_CODE = 11000;
     private static final int UNREAD_SCAN_PAGE_BLOCKS = 64;
+    static final int MAX_RECENT_BLOCK_WINDOWS = 16;
+    static final int MAX_RANGE_SCAN_BLOCKS = 16;
 
     private final MongoTemplate mongoTemplate;
     private final ObjectMapper objectMapper;
@@ -241,64 +243,150 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     @Override
-    public List<MessageBlock> findRecentBlocks(String conversationId, int limit, int maxWindows) {
+    public List<MessageSlot> findRecentMessages(String conversationId, int limit) {
+        if (conversationId == null || conversationId.isBlank() || limit <= 0) {
+            return List.of();
+        }
         MessageBlockDoc latest = mongoTemplate.findOne(Query.query(Criteria.where("conversationId")
                         .is(conversationId))
                 .with(Sort.by(Sort.Direction.DESC, "blockNo")).limit(1), MessageBlockDoc.class);
-        if (latest == null || latest.getBlockNo() == null) return List.of();
-        List<MessageBlock> result = new ArrayList<>();
+        if (latest == null || latest.getBlockNo() == null) {
+            return List.of();
+        }
+        List<MessageSlot> collected = new ArrayList<>(limit);
         long cursor = latest.getBlockNo();
         int windows = 0;
         int size = Math.max(1, (int) Math.ceil((double) limit / BlockIndexUtil.BLOCK_SIZE));
-        int collectedMessages = 0;
-        while (cursor >= 0 && collectedMessages < limit && windows++ < maxWindows) {
+        while (cursor >= 0 && collected.size() < limit && windows++ < MAX_RECENT_BLOCK_WINDOWS) {
             long begin = Math.max(0, cursor - size + 1);
-            List<MessageBlock> page = mongoTemplate.find(Query.query(Criteria.where("conversationId")
+            List<MessageBlockDoc> page = mongoTemplate.find(Query.query(Criteria.where("conversationId")
                                     .is(conversationId).and("blockNo").gte(begin).lte(cursor))
-                            .with(Sort.by(Sort.Direction.DESC, "blockNo")), MessageBlockDoc.class)
-                    .stream().map(this::toModel).toList();
-            for (MessageBlock block : page) {
-                result.add(block);
-                collectedMessages += countNonNullSlots(block);
+                            .with(Sort.by(Sort.Direction.DESC, "blockNo")), MessageBlockDoc.class);
+            for (MessageBlockDoc block : page) {
+                if (block == null || block.getMessages() == null) {
+                    continue;
+                }
+                for (MessageSlot slot : block.getMessages()) {
+                    if (slot != null) {
+                        collected.add(normalizeSlot(slot));
+                    }
+                }
             }
             cursor = begin - 1;
         }
-        return result;
+        collected.sort(Comparator.comparing(MessageSlot::getSeq, Comparator.nullsLast(Long::compareTo)).reversed());
+        return collected.size() > limit ? new ArrayList<>(collected.subList(0, limit)) : collected;
     }
 
     @Override
-    public List<MessageBlock> findBlocksBySeqRange(String conversationId, long beginSeq, long endSeq, int maxBlocks) {
-        return mongoTemplate.find(Query.query(Criteria.where("conversationId").is(conversationId)
-                        .and("blockNo").gte(BlockIndexUtil.blockNo(beginSeq)).lte(BlockIndexUtil.blockNo(endSeq)))
-                .with(Sort.by(Sort.Direction.ASC, "blockNo"))
-                .limit(Math.max(1, maxBlocks)), MessageBlockDoc.class)
-                .stream().map(this::toModel).toList();
-    }
-
-    @Override
-    public BlockRangeSlice findBlocksSliceBySeqRange(
+    public MessageRangeSlice findMessagesBySeqRange(
             String conversationId,
             long beginSeq,
             long endSeq,
-            int maxBlocks) {
-        if (conversationId == null || conversationId.isBlank() || beginSeq <= 0L || endSeq < beginSeq) {
-            return new BlockRangeSlice(List.of(), false);
+            int limit) {
+        if (conversationId == null || conversationId.isBlank()
+                || beginSeq <= 0L || endSeq <= 0L || endSeq < beginSeq || limit <= 0) {
+            return new MessageRangeSlice(List.of(), Math.max(0L, beginSeq - 1L), true, 0);
         }
-        int effectiveMaxBlocks = Math.max(1, maxBlocks);
-        int probeLimit = effectiveMaxBlocks == Integer.MAX_VALUE ? Integer.MAX_VALUE : effectiveMaxBlocks + 1;
-        List<MessageBlock> fetched = mongoTemplate.find(
-                        Query.query(Criteria.where("conversationId").is(conversationId)
-                                        .and("blockNo").gte(BlockIndexUtil.blockNo(beginSeq))
-                                        .lte(BlockIndexUtil.blockNo(endSeq)))
-                                .with(Sort.by(Sort.Direction.ASC, "blockNo"))
-                                .limit(probeLimit),
-                        MessageBlockDoc.class)
-                .stream()
-                .map(this::toModel)
-                .toList();
-        boolean hasMore = fetched.size() > effectiveMaxBlocks;
-        List<MessageBlock> page = hasMore ? fetched.subList(0, effectiveMaxBlocks) : fetched;
-        return new BlockRangeSlice(page, hasMore);
+        int perProbeBlocks = Math.min(
+                MAX_RANGE_SCAN_BLOCKS,
+                Math.max(2, (int) Math.ceil((double) limit / BlockIndexUtil.BLOCK_SIZE) + 1));
+
+        List<MessageSlot> collected = new ArrayList<>(Math.min(limit, BlockIndexUtil.BLOCK_SIZE));
+        long cursorSeq = beginSeq;
+        long coveredEndSeq = beginSeq - 1L;
+        int scannedBlocks = 0;
+        boolean completed = false;
+        boolean limitHit = false;
+
+        while (scannedBlocks < MAX_RANGE_SCAN_BLOCKS && cursorSeq <= endSeq) {
+            int remainingBudget = MAX_RANGE_SCAN_BLOCKS - scannedBlocks;
+            int batchBudget = Math.min(perProbeBlocks, remainingBudget);
+            int probeLimit = batchBudget == Integer.MAX_VALUE ? Integer.MAX_VALUE : batchBudget + 1;
+            List<MessageBlockDoc> fetched = mongoTemplate.find(
+                    Query.query(Criteria.where("conversationId").is(conversationId)
+                                    .and("blockNo").gte(BlockIndexUtil.blockNo(cursorSeq))
+                                    .lte(BlockIndexUtil.blockNo(endSeq)))
+                            .with(Sort.by(Sort.Direction.ASC, "blockNo"))
+                            .limit(probeLimit),
+                    MessageBlockDoc.class);
+            if (fetched == null || fetched.isEmpty()) {
+                coveredEndSeq = endSeq;
+                completed = true;
+                break;
+            }
+            boolean hasMoreBlocks = fetched.size() > batchBudget;
+            List<MessageBlockDoc> page = hasMoreBlocks ? fetched.subList(0, batchBudget) : fetched;
+            for (MessageBlockDoc block : page) {
+                if (block == null) {
+                    continue;
+                }
+                scannedBlocks++;
+                List<MessageSlot> slots = block.getMessages();
+                if (slots != null) {
+                    for (MessageSlot slot : slots) {
+                        if (slot == null || slot.getSeq() == null) {
+                            continue;
+                        }
+                        long seq = slot.getSeq();
+                        if (seq < cursorSeq || seq > endSeq) {
+                            continue;
+                        }
+                        if (collected.size() >= limit) {
+                            limitHit = true;
+                            coveredEndSeq = collected.get(collected.size() - 1).getSeq();
+                            break;
+                        }
+                        collected.add(normalizeSlot(slot));
+                    }
+                }
+                if (limitHit) {
+                    break;
+                }
+                long blockEndSeq = resolveBlockEndSeq(block, cursorSeq);
+                coveredEndSeq = Math.max(coveredEndSeq, Math.min(endSeq, blockEndSeq));
+                cursorSeq = coveredEndSeq + 1L;
+                if (coveredEndSeq >= endSeq) {
+                    completed = true;
+                    break;
+                }
+                if (collected.size() >= limit) {
+                    limitHit = true;
+                    break;
+                }
+            }
+            if (limitHit || completed) {
+                break;
+            }
+            if (!hasMoreBlocks) {
+                coveredEndSeq = endSeq;
+                completed = true;
+                break;
+            }
+        }
+
+        if (!completed && coveredEndSeq >= endSeq) {
+            completed = true;
+        }
+        return new MessageRangeSlice(collected, coveredEndSeq, completed, scannedBlocks);
+    }
+
+    private long resolveBlockEndSeq(MessageBlockDoc block, long fallbackSeq) {
+        if (block.getEndSeq() != null && block.getEndSeq() > 0L) {
+            return block.getEndSeq();
+        }
+        if (block.getBlockNo() != null && block.getBlockNo() >= 0L) {
+            return (block.getBlockNo() + 1L) * BlockIndexUtil.BLOCK_SIZE;
+        }
+        long maxSlotSeq = fallbackSeq;
+        if (block.getMessages() != null) {
+            for (MessageSlot slot : block.getMessages()) {
+                if (slot != null && slot.getSeq() != null && slot.getSeq() > maxSlotSeq) {
+                    maxSlotSeq = slot.getSeq();
+                }
+            }
+        }
+        return maxSlotSeq;
     }
 
     @Override
@@ -508,19 +596,6 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         return slot.getOptions() == null || !Boolean.FALSE.equals(slot.getOptions().getNeedUnreadCount());
     }
 
-    private int countNonNullSlots(MessageBlock block) {
-        if (block == null || block.getMessages() == null) {
-            return 0;
-        }
-        int count = 0;
-        for (MessageSlot slot : block.getMessages()) {
-            if (slot != null) {
-                count++;
-            }
-        }
-        return count;
-    }
-
     @Override
     public MessageMutation findMutationById(String mutationId) {
         return toModel(mongoTemplate.findById(mutationId, MessageMutationDoc.class));
@@ -563,20 +638,6 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                                 .and(Sort.by(Sort.Direction.ASC, "_id")))
                         .limit(limit), MessageMutationDoc.class)
                 .stream().map(this::toModel).toList();
-    }
-
-    private MessageBlock toModel(MessageBlockDoc document) {
-        if (document == null) return null;
-        MessageBlock model = new MessageBlock();
-        model.setId(document.getId());
-        model.setConversationId(document.getConversationId());
-        model.setBlockNo(document.getBlockNo());
-        model.setStartSeq(document.getStartSeq());
-        model.setEndSeq(document.getEndSeq());
-        model.setMessages(document.getMessages().stream().map(this::normalizeSlot).toList());
-        model.setCreatedAt(document.getCreatedAt());
-        model.setUpdatedAt(document.getUpdatedAt());
-        return model;
     }
 
     private MessageIdMapping toModel(MessageIdMappingDoc document) {

@@ -15,10 +15,8 @@ import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
-import com.cheeseocean.im.common.core.history.model.MessageBlock;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
-import com.cheeseocean.im.common.core.util.BlockIndexUtil;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
@@ -46,10 +44,8 @@ public class HistoryQueryService implements MessageHistoryQueryService {
 
     private static final int DEFAULT_HISTORY_LIMIT = 50;
     private static final int MAX_HISTORY_LIMIT = 200;
-    private static final int MAX_RECENT_BLOCK_WINDOWS = 16;
     static final int DEFAULT_PULL_LIMIT = 100;
     static final int MAX_PULL_LIMIT = 200;
-    static final int MAX_GAP_REPAIR_BLOCKS = 16;
 
     private final MessageHistoryRepository messageHistoryRepository;
     private final MessagePreviewResolver messagePreviewResolver;
@@ -73,14 +69,10 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             return new ArrayList<>();
         }
         int effectiveLimit = effectiveHistoryLimit(limit);
-        List<MessageBlock> blocks = findRecentBlocks(conversationId, effectiveLimit);
-
+        List<MessageSlot> fetched = messageHistoryRepository.findRecentMessages(conversationId, effectiveLimit);
         List<MessageSlot> slots = new ArrayList<>();
-        for (MessageBlock block : blocks) {
-            if (block == null || block.getMessages() == null) {
-                continue;
-            }
-            for (MessageSlot slot : block.getMessages()) {
+        if (fetched != null) {
+            for (MessageSlot slot : fetched) {
                 if (slot != null) {
                     slots.add(slot);
                 }
@@ -121,85 +113,44 @@ public class HistoryQueryService implements MessageHistoryQueryService {
         }
 
         int effectiveLimit = effectivePullLimit(limit);
-        int perProbeBlocks = Math.min(
-                MAX_GAP_REPAIR_BLOCKS,
-                Math.max(2, (int) Math.ceil((double) effectiveLimit / BlockIndexUtil.BLOCK_SIZE) + 1));
-
-        List<Message> messages = new ArrayList<>();
-        long cursorSeq = beginSeq;
-        long coveredEndSeq = beginSeq - 1L;
-        int scannedBlocks = 0;
-        boolean completed = false;
-        boolean limitHit = false;
-
-        while (scannedBlocks < MAX_GAP_REPAIR_BLOCKS && cursorSeq <= endSeq) {
-            int remainingBudget = MAX_GAP_REPAIR_BLOCKS - scannedBlocks;
-            int batchBudget = Math.min(perProbeBlocks, remainingBudget);
-            MessageHistoryRepository.BlockRangeSlice slice =
-                    messageHistoryRepository.findBlocksSliceBySeqRange(conversationId, cursorSeq, endSeq, batchBudget);
-            List<MessageBlock> blocks = slice == null || slice.blocks() == null ? List.of() : slice.blocks();
-            if (blocks.isEmpty()) {
-                coveredEndSeq = endSeq;
-                completed = true;
+        MessageHistoryRepository.MessageRangeSlice slice =
+                messageHistoryRepository.findMessagesBySeqRange(conversationId, beginSeq, endSeq, effectiveLimit);
+        List<MessageSlot> slots = slice == null || slice.messages() == null ? List.of() : slice.messages();
+        List<Message> messages = new ArrayList<>(Math.min(slots.size(), effectiveLimit));
+        boolean truncatedByLimit = false;
+        for (MessageSlot slot : slots) {
+            if (slot == null || slot.getSeq() == null) {
+                continue;
+            }
+            long seq = slot.getSeq();
+            if (seq < beginSeq || seq > endSeq) {
+                continue;
+            }
+            if (messages.size() >= effectiveLimit) {
+                truncatedByLimit = true;
                 break;
             }
-            for (MessageBlock block : blocks) {
-                if (block == null) {
-                    continue;
-                }
-                scannedBlocks++;
-                List<MessageSlot> slots = block.getMessages();
-                if (slots != null) {
-                    for (MessageSlot slot : slots) {
-                        if (slot == null || slot.getSeq() == null) {
-                            continue;
-                        }
-                        long seq = slot.getSeq();
-                        if (seq < cursorSeq || seq > endSeq) {
-                            continue;
-                        }
-                        if (messages.size() >= effectiveLimit) {
-                            limitHit = true;
-                            coveredEndSeq = messages.get(messages.size() - 1).getSeq();
-                            break;
-                        }
-                        messages.add(toMessage(slot));
-                    }
-                }
-                if (limitHit) {
-                    break;
-                }
-                long blockEndSeq = resolveBlockEndSeq(block, cursorSeq);
-                coveredEndSeq = Math.max(coveredEndSeq, Math.min(endSeq, blockEndSeq));
-                cursorSeq = coveredEndSeq + 1L;
-                if (coveredEndSeq >= endSeq) {
-                    completed = true;
-                    break;
-                }
-                if (messages.size() >= effectiveLimit) {
-                    limitHit = true;
-                    break;
-                }
-            }
-            if (limitHit || completed) {
-                break;
-            }
-            if (!slice.hasMoreBlocks()) {
-                coveredEndSeq = endSeq;
-                completed = true;
-                break;
-            }
+            messages.add(toMessage(slot));
         }
 
-        if (!completed && coveredEndSeq >= endSeq) {
+        long coveredEndSeq;
+        boolean completed;
+        if (truncatedByLimit && !messages.isEmpty()) {
+            coveredEndSeq = messages.get(messages.size() - 1).getSeq();
+            completed = coveredEndSeq >= endSeq;
+        } else if (slice == null) {
+            coveredEndSeq = endSeq;
             completed = true;
+        } else {
+            coveredEndSeq = Math.min(endSeq, Math.max(beginSeq - 1L, slice.coveredEndSeq()));
+            completed = slice.completed() || coveredEndSeq >= endSeq;
         }
         applyMutations(messages);
         page.setMessages(messages);
         page.setCoveredEndSeq(coveredEndSeq);
         page.setNextBeginSeq(coveredEndSeq + 1L);
         page.setCompleted(completed);
-        page.setScannedBlocks(scannedBlocks);
+        page.setScannedBlocks(slice == null ? 0 : Math.max(0, slice.scannedUnits()));
         return page;
     }
 
@@ -214,13 +165,6 @@ public class HistoryQueryService implements MessageHistoryQueryService {
                 conversationId, readerUserId, afterSeq, upToSeq));
     }
 
-    private List<MessageBlock> findRecentBlocks(String conversationId, int limit) {
-        if (conversationId == null || conversationId.isBlank()) {
-            return new ArrayList<>();
-        }
-        return messageHistoryRepository.findRecentBlocks(conversationId, limit, MAX_RECENT_BLOCK_WINDOWS);
-    }
-
     private int effectiveHistoryLimit(int limit) {
         if (limit <= 0) {
             return DEFAULT_HISTORY_LIMIT;
@@ -233,24 +177,6 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             return DEFAULT_PULL_LIMIT;
         }
         return Math.min(limit, MAX_PULL_LIMIT);
-    }
-
-    private long resolveBlockEndSeq(MessageBlock block, long fallbackSeq) {
-        if (block.getEndSeq() != null && block.getEndSeq() > 0L) {
-            return block.getEndSeq();
-        }
-        if (block.getBlockNo() != null && block.getBlockNo() >= 0L) {
-            return (block.getBlockNo() + 1L) * BlockIndexUtil.BLOCK_SIZE;
-        }
-        long maxSlotSeq = fallbackSeq;
-        if (block.getMessages() != null) {
-            for (MessageSlot slot : block.getMessages()) {
-                if (slot != null && slot.getSeq() != null && slot.getSeq() > maxSlotSeq) {
-                    maxSlotSeq = slot.getSeq();
-                }
-            }
-        }
-        return maxSlotSeq;
     }
 
     private HistoryMessage toHistoryMessage(

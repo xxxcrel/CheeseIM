@@ -1,0 +1,2 @@
+org.springframework.boot.autoconfigure.AutoConfigurationImportFilter=\
+com.cheeseocean.im.common.core.storage.StorageMongoAutoConfigurationFilter

@@ -2,7 +2,6 @@ package com.cheeseocean.im.common.core.history;
 
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
-import com.cheeseocean.im.common.core.history.model.MessageBlock;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
@@ -16,25 +15,32 @@ import java.util.Set;
 /**
  * 消息历史的唯一持久化入口。
  *
- * <p>postmaster 历史读写与撤回查询均经此接口，业务模块不得直接使用 MongoTemplate。</p>
+ * <p>端口面向消息槽位（{@link MessageSlot}）而非具体存储物理布局；
+ * Mongo 分块或关系型按行分区均封装在各自 {@code storage-history*} adapter 内部。</p>
  *
  * @author xxxcrel
  */
 public interface MessageHistoryRepository {
 
     /**
-     * 有界 seq 区间块扫描切片结果；{@code hasMoreBlocks} 精确反映区间内是否仍有未扫描的后续块。
+     * 有界 seq 区间消息分页切片。
+     *
+     * <p>{@code coveredEndSeq} 表示本次受限扫描实际已覆盖到的最高 seq；
+     * {@code completed} 为 {@code false} 时调用方可从 {@code coveredEndSeq + 1} 续拉；
+     * {@code scannedUnits} 记录底层扫描单元数（如 Mongo 扫描块数或关系库分页次数）。</p>
      */
-    record BlockRangeSlice(
-            List<MessageBlock> blocks,
-            boolean hasMoreBlocks) {
+    record MessageRangeSlice(
+            List<MessageSlot> messages,
+            long coveredEndSeq,
+            boolean completed,
+            int scannedUnits) {
     }
 
     void persist(HistoryEvent event);
 
     /**
      * 批量持久化多个历史事件；默认逐条委托给 {@link #persist(HistoryEvent)}，
-     * 具体存储实现可覆盖此方法合并跨会话 BulkOperations 往返并严格保持先块后映射顺序。
+     * 具体存储实现可覆盖此方法合并跨会话批量写往返并保持幂等语义。
      */
     default void persistBatch(List<HistoryEvent> events) {
         if (events == null || events.isEmpty()) {
@@ -47,21 +53,19 @@ public interface MessageHistoryRepository {
         }
     }
 
-    List<MessageBlock> findRecentBlocks(String conversationId, int limit, int maxWindows);
-
-    List<MessageBlock> findBlocksBySeqRange(String conversationId, long beginSeq, long endSeq, int maxBlocks);
+    /**
+     * 读取会话最近最多 {@code limit} 条消息槽位，按 {@code seq} 降序返回。
+     */
+    List<MessageSlot> findRecentMessages(String conversationId, int limit);
 
     /**
-     * 按 seq 区间执行有界块扫描，通过多探测 1 个块判定区间内是否仍有未扫描块。
+     * 按 {@code [beginSeq, endSeq]} 区间执行有界升序分页扫描，最多返回 {@code limit} 条消息槽位。
      */
-    default BlockRangeSlice findBlocksSliceBySeqRange(
+    MessageRangeSlice findMessagesBySeqRange(
             String conversationId,
             long beginSeq,
             long endSeq,
-            int maxBlocks) {
-        List<MessageBlock> blocks = findBlocksBySeqRange(conversationId, beginSeq, endSeq, maxBlocks);
-        return new BlockRangeSlice(blocks == null ? List.of() : blocks, false);
-    }
+            int limit);
 
     MessageSlot findSlot(String conversationId, long seq);
 
@@ -89,7 +93,7 @@ public interface MessageHistoryRepository {
     }
 
     /**
-     * 批量检查指定会话中已落盘到 {@code message_block} 的 seq 集合。
+     * 批量检查指定会话中已落盘历史消息的 seq 集合。
      */
     default Set<Long> findExistingSeqs(String conversationId, Collection<Long> seqs) {
         return Set.of();
