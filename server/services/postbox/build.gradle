@@ -3,6 +3,8 @@ dependencies {
     runtimeOnly project(':infra-state')
     runtimeOnly project(':infra-queue')
     runtimeOnly project(':storage-business')
+    runtimeOnly project(':storage-postgres')
+    runtimeOnly project(':storage-mysql')
     implementation project(':common-api')
     implementation project(':config')
     implementation 'org.springframework.boot:spring-boot-starter'

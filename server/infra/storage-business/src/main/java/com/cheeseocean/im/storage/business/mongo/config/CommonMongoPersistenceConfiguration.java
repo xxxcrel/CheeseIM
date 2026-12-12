@@ -2,6 +2,11 @@ package com.cheeseocean.im.storage.business.mongo.config;
 
 import com.cheeseocean.im.storage.business.mongo.transaction.MongoPersistenceTransactionExecutor;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
+import com.cheeseocean.im.common.core.storage.ConditionalOnStorageEngine;
+import com.cheeseocean.im.common.core.storage.StorageDomain;
+import com.cheeseocean.im.common.core.storage.StorageEngineType;
+import com.cheeseocean.im.common.core.storage.StorageHealthProbe;
+import com.cheeseocean.im.common.core.storage.StorageHealthStatus;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -26,6 +31,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @AutoConfiguration(after = {MongoAutoConfiguration.class, DataMongoAutoConfiguration.class})
 @ConditionalOnClass(MongoTemplate.class)
+@ConditionalOnStorageEngine(domain = StorageDomain.BUSINESS, engine = StorageEngineType.MONGO)
 @ComponentScan(
         basePackages = "com.cheeseocean.im.storage.business.mongo.impl",
         useDefaultFilters = false,
@@ -53,6 +59,37 @@ public class CommonMongoPersistenceConfiguration {
         }
         TransactionTemplate transactionTemplate = new TransactionTemplate(new MongoTransactionManager(databaseFactory));
         return new MongoPersistenceTransactionExecutor(transactionTemplate, true);
+    }
+
+    @Bean(name = "mongoBusinessStorageHealthProbe")
+    @ConditionalOnMissingBean(name = "mongoBusinessStorageHealthProbe")
+    public StorageHealthProbe mongoBusinessStorageHealthProbe(
+            MongoTemplate mongoTemplate,
+            Environment environment) {
+        validateClusterMongoUri(environment, "business");
+        return () -> {
+            try {
+                mongoTemplate.executeCommand("{ ping: 1 }");
+                return StorageHealthStatus.up("business:mongo", StorageEngineType.MONGO);
+            } catch (RuntimeException ex) {
+                return StorageHealthStatus.down(
+                        "business:mongo",
+                        StorageEngineType.MONGO,
+                        ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+            }
+        };
+    }
+
+    static void validateClusterMongoUri(Environment environment, String domain) {
+        if (!"cluster".equalsIgnoreCase(environment.getProperty("cheeseim.runtime.mode"))) {
+            return;
+        }
+        String uri = environment.getProperty("spring.mongodb.uri");
+        if (uri == null || uri.isBlank()) {
+            throw new IllegalStateException(
+                    "spring.mongodb.uri (MONGODB_URI) must be configured when cluster mode uses mongo "
+                            + domain + " storage");
+        }
     }
 
     static boolean resolveTransactionsEnabled(Environment environment) {

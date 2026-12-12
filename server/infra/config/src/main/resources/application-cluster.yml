@@ -117,7 +117,7 @@ spring:
     activate:
       on-profile: cluster
   mongodb:
-    uri: ${MONGODB_URI}
+    uri: ${MONGODB_URI:}
   data:
     redis:
       database: 0

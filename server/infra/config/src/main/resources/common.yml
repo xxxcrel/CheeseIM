@@ -1,6 +1,28 @@
 cheeseim:
   runtime:
     mode: standalone
+  storage:
+    type: ${CHEESEIM_STORAGE_TYPE:mongo}
+    business:
+      type: ${CHEESEIM_BUSINESS_STORAGE_TYPE:${cheeseim.storage.type}}
+    history:
+      type: ${CHEESEIM_HISTORY_STORAGE_TYPE:${cheeseim.storage.type}}
+    postgres:
+      url: ${CHEESEIM_POSTGRES_URL:}
+      history-url: ${CHEESEIM_HISTORY_POSTGRES_URL:}
+      username: ${CHEESEIM_POSTGRES_USERNAME:}
+      password: ${CHEESEIM_POSTGRES_PASSWORD:}
+      maximum-pool-size: ${CHEESEIM_POSTGRES_MAX_POOL_SIZE:32}
+      minimum-idle: ${CHEESEIM_POSTGRES_MIN_IDLE:4}
+      schema-init-enabled: ${CHEESEIM_POSTGRES_SCHEMA_INIT_ENABLED:false}
+    mysql:
+      url: ${CHEESEIM_MYSQL_URL:}
+      history-url: ${CHEESEIM_HISTORY_MYSQL_URL:}
+      username: ${CHEESEIM_MYSQL_USERNAME:}
+      password: ${CHEESEIM_MYSQL_PASSWORD:}
+      maximum-pool-size: ${CHEESEIM_MYSQL_MAX_POOL_SIZE:32}
+      minimum-idle: ${CHEESEIM_MYSQL_MIN_IDLE:4}
+      schema-init-enabled: ${CHEESEIM_MYSQL_SCHEMA_INIT_ENABLED:false}
   mongo:
     transactions-enabled: ${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:false}
   message-send-inbox:
@@ -8,8 +30,8 @@ cheeseim:
     lease-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_LEASE_SECONDS:30}
   queue:
     consumer:
-      # max-attempts 包含首次调用；Kafka 与 Chronicle 使用相同的总次数语义。
-      max-attempts: ${CHEESEIM_QUEUE_CONSUMER_MAX_ATTEMPTS:3}
+      # max-attempts 包含首次调用；需确保总退避跨度大于直推熔断恢复窗口，避免瞬态抖动直接落入 DLT。
+      max-attempts: ${CHEESEIM_QUEUE_CONSUMER_MAX_ATTEMPTS:5}
       retry-interval-millis: ${CHEESEIM_QUEUE_CONSUMER_RETRY_INTERVAL_MILLIS:1000}
 
 server:

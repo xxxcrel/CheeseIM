@@ -11,12 +11,16 @@ import com.cheeseocean.im.storage.business.mongo.impl.UserConversationRepository
 import com.cheeseocean.im.storage.business.mongo.impl.UserRepositoryImpl;
 import com.cheeseocean.im.storage.business.mongo.impl.UserSecurityStateRepositoryImpl;
 import com.cheeseocean.im.storage.business.mongo.transaction.MongoPersistenceTransactionExecutor;
+import com.cheeseocean.im.common.core.business.repository.UserRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.data.mongodb.MongoDatabaseFactory;
 import org.springframework.data.mongodb.MongoTransactionManager;
+import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.TransactionStatus;
@@ -140,5 +144,39 @@ class CommonMongoPersistenceConfigurationTest {
         assertNull(UserRepositoryImpl.class.getAnnotation(Repository.class));
         assertNull(UserSecurityStateRepositoryImpl.class.getAnnotation(Repository.class));
         assertNull(UserConversationSyncPointRepositoryImpl.class.getAnnotation(Repository.class));
+    }
+
+    @Test
+    void shouldActivateForDefaultMongoAndBackOffForPostgresOrMysql() {
+        ApplicationContextRunner runner = new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(CommonMongoPersistenceConfiguration.class))
+                .withBean(MongoTemplate.class, () -> mock(MongoTemplate.class))
+                .withBean(MongoDatabaseFactory.class, () -> mock(MongoDatabaseFactory.class));
+
+        runner.run(context -> {
+            assertNotNull(context.getBean(UserRepository.class));
+            assertNotNull(context.getBean(PersistenceTransactionExecutor.class));
+        });
+
+        runner.withPropertyValues("cheeseim.storage.type=postgres").run(context -> {
+            assertTrue(context.getBeansOfType(UserRepository.class).isEmpty());
+            assertTrue(context.getBeansOfType(PersistenceTransactionExecutor.class).isEmpty());
+        });
+
+        runner.withPropertyValues("cheeseim.storage.business.type=mysql").run(context -> {
+            assertTrue(context.getBeansOfType(UserRepository.class).isEmpty());
+            assertTrue(context.getBeansOfType(PersistenceTransactionExecutor.class).isEmpty());
+        });
+
+        runner.withPropertyValues("cheeseim.runtime.mode=cluster").run(context ->
+                assertNotNull(context.getStartupFailure()));
+
+        runner.withPropertyValues(
+                        "cheeseim.runtime.mode=cluster",
+                        "spring.mongodb.uri=mongodb://mongo:27017/cheese_im")
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertNotNull(context.getBean("mongoBusinessStorageHealthProbe"));
+                });
     }
 }

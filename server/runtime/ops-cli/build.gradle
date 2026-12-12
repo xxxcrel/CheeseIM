@@ -3,6 +3,8 @@ dependencies {
     implementation project(':common-core')
     runtimeOnly project(':infra-queue')
     runtimeOnly project(':storage-business')
+    runtimeOnly project(':storage-postgres')
+    runtimeOnly project(':storage-mysql')
     implementation project(':config')
     implementation 'org.springframework.boot:spring-boot-starter'
     implementation 'com.fasterxml.jackson.core:jackson-databind'

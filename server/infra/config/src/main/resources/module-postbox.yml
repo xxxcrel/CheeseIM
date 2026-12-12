@@ -16,7 +16,7 @@ management:
     health:
       group:
         readiness:
-          include: readinessState,mongo,redis
+          include: readinessState,storage,redis
 
 cheeseim:
   queue:
