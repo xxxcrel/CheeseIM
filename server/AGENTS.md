@@ -19,7 +19,10 @@ server/
 ├── infra/
 │   ├── infra-queue       队列运行时：Kafka/Chronicle adapter + listener 装配 + DLT 实现
 │   ├── infra-state       状态运行时：Redis adapter + Cache/State/seq 装配
-│   ├── storage-history   消息历史 Mongo adapter：Document + bulk/query + port 转换
+│   ├── storage-history   消息历史 Mongo adapter（默认）：Document + bulk/query + port 转换
+│   ├── storage-jdbc      关系型存储共享内核：`SqlDialect` SPI + 通用 JDBC 实现 + 共享 TCK
+│   ├── storage-postgres  PostgreSQL 薄方言模块：PostgresSqlDialect + pgjdbc + 自动装配
+│   ├── storage-mysql     MySQL 薄方言模块：MysqlSqlDialect + mysql-connector-j + 自动装配
 │   ├── storage-business  用户/群/会话等业务 Mongo adapter + Document + transaction
 │   └── config            application-*.yml 配置集合
 ├── services/
@@ -50,8 +53,11 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 | `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 序列/会话状态机 + 无状态发送管线 + `OfflinePushEventFactory` + 网关直连推流客户端 | 不依赖 Mongo/Kafka/Chronicle adapter 实现 |
 | `infra-queue` | Kafka/Chronicle adapter、listener runtime、topic 校验与 Kafka DLT 实现 | 不放业务 listener；不被 feature 源码直接 import |
 | `infra-state` | Redis 状态、typed cache、幂等 inbox、seq cache 与自动装配 | 不放业务编排；不引入本地嵌入式状态回退 |
-| `storage-history` | `MessageHistoryRepository` 的 Mongo 实现、历史 Document 与转换 | 不放历史业务规则；不向 feature 暴露 Document/BSON |
-| `storage-business` | 业务 Repository/store 的 Mongo 实现、Document 与事务装配 | 不放领域服务；不向 feature 暴露 Document/MongoTemplate |
+| `storage-history` | `MessageHistoryRepository` 的 Mongo 实现（默认 `cheeseim.storage.history.type=mongo`）、历史 Document 与转换 | 不放历史业务规则；不向 feature 暴露 Document/BSON |
+| `storage-jdbc` | 关系型共享内核（`SqlDialect` SPI、历史与全量 18 业务仓储 JDBC 实现、事务执行器、数据源复用与 TCK） | 不引入具体驱动；不引入 `spring-boot-starter-jdbc` |
+| `storage-postgres` | PostgreSQL 方言、历史/业务 DDL、驱动与 `@ConditionalOnStorageEngine(POSTGRES)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
+| `storage-mysql` | MySQL 8.0+ 方言、历史/业务 DDL、驱动与 `@ConditionalOnStorageEngine(MYSQL)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
+| `storage-business` | 业务 Repository/store 的 Mongo 实现（默认 `cheeseim.storage.business.type=mongo`）、Document 与事务装配 | 不放领域服务；不向 feature 暴露 Document/MongoTemplate |
 | `config` | `application-*.yml` + `module-*.yml` + `common.yml` | 不写 Java 代码 |
 | `bootstrap-all` | 单 JVM 拉起全部模块，Dubbo injvm + Chronicle | 不与 kafka/远程 Dubbo 混用 |
 | `ops-cli` | Kafka DLT 摘要查询、受控单条 redrive 与 Mongo 审计 | 不开放业务 HTTP/Dubbo；不输出 payload；不做无界批量重放 |
@@ -63,17 +69,20 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 
 ```
 bootstrap-all → common-api, common-core, api-server, business, postoffice, postbox, postmaster, postman（基础设施经传递 runtimeOnly 装配）
-ops-cli       → compile: common-api, common-core | runtimeOnly: infra-queue, storage-business
+ops-cli       → compile: common-api, common-core | runtimeOnly: infra-queue, storage-business, storage-postgres, storage-mysql
 api-server    → compile: common-api, common-core | runtimeOnly: infra-state（IdempotencyStore + ImTokenAuthAutoConfiguration）
 postoffice    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state
-postbox       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business
-postmaster    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-history, storage-business
-postman       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business
-business      → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business
+postbox       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business, storage-postgres, storage-mysql
+postmaster    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-history, storage-postgres, storage-mysql, storage-business
+postman       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business, storage-postgres, storage-mysql
+business      → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business, storage-postgres, storage-mysql
 infra-queue   → common-api, common-core
 infra-state   → common-api, common-core
 common-core   → common-api
-storage-history → common-api, common-core
+storage-history  → common-api, common-core
+storage-jdbc     → common-api, common-core
+storage-postgres → common-api, common-core, storage-jdbc
+storage-mysql    → common-api, common-core, storage-jdbc
 storage-business → common-api, common-core
 common-api    → 无其它 Java 业务模块
 ```
@@ -193,10 +202,10 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 | cluster overlay | `application-cluster.yml` | 与分模块 profile 叠加 | 沿用模块端口 | 沿用模块端口 |
 
 中间件事实：
-- `all-in-one`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖，启动前必须就绪。Mongo 支撑历史与业务持久化。
+- `all-in-one`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖，启动前必须就绪。持久化默认 Mongo，可通过 `CHEESEIM_STORAGE_TYPE=postgres|mysql` 切换为纯 PostgreSQL / MySQL（零 MongoDB 运行）。
 - 分模块 standalone：Consul 注册 + 配置中心 + Dubbo 远程；保留既有 `localhost:8500` 便捷默认，仅用于本地单机拆模块联调。
 - 无状态 HS256 IM Token 密钥由 `CHEESEIM_TOKEN_SECRET`（至少 32 字节，支持 `CHEESEIM_TOKEN_PREVIOUS_SECRET` 平滑轮换）注入 `api-server` 与 `postoffice`；S2S 管理面密钥 `CHEESEIM_SERVER_API_SECRET` 仅注入 `api-server`。撤销态统一经 Redis `TokenRevocationStore`（`cheese_im:auth:rev:{<userId>}`）单次校验。
-- 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`application-cluster.yml` 不提供 `localhost` 默认值，必须通过 `MONGODB_URI`、`KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`、`cheeseim.conversation-seq.deployment-mode=cluster`。
+- 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`application-cluster.yml` 不提供 `localhost` 默认值，必须通过对应存储凭据（Mongo 模式为 `MONGODB_URI`，PG/MySQL 模式为 `CHEESEIM_POSTGRES_URL` / `CHEESEIM_MYSQL_URL`）以及 `KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`、`cheeseim.conversation-seq.deployment-mode=cluster`。纯 PG/MySQL 模式下 `StorageMongoAutoConfigurationFilter` 自动过滤全部 Spring Boot Mongo 自动配置，不依赖 `MONGODB_URI` 或 MongoDB 进程。
 - Redis Cluster profile 强制使用 database 0；Cluster 不支持 SELECT，命名空间隔离必须依赖 key 前缀/ACL。
 - 全局多端策略通过 `CHEESEIM_POSTOFFICE_LOGIN_LEASE_ENFORCE` 启用。发布时必须先升级所有 postoffice
   并 drain 旧连接，再集中设为 true；混部期间禁止开启。
@@ -207,7 +216,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
   operatorId 和 reason，并长期写入 `dlt_redrive_audit`。详见 `docs/dlt-runbook.md`。
 - 六个独立生产进程显式拥有 Actuator/Prometheus，管理端口固定为 19079–19083 与 19085，可由
   `CHEESEIM_*_MANAGEMENT_PORT` 覆盖。只暴露 health/info/prometheus；liveness 不包含中间件，
-  readiness 包含该模块的 Mongo/Redis。管理端口必须只对 kubelet/Prometheus/运维网开放。
+  readiness 包含该模块的 `storage`（按生效存储引擎自动聚合 Mongo / PostgreSQL / MySQL 就绪探针）与 `redis`。管理端口必须只对 kubelet/Prometheus/运维网开放。
 - 所有 `application-{module}.yml` 必须显式 import 带 `on-profile: cluster` 的
   `application-cluster.yml`；仅设置 `spring.profiles.active=cluster` 不会绕过自定义
   `spring.config.name` 自动找到该文件。

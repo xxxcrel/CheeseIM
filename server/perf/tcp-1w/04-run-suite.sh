@@ -49,9 +49,18 @@ start_sys_sampler() {
     while true; do
       {
         echo "--- $(date -Iseconds) ---"
-        ss -s 2>/dev/null | head -n 6 || true
-        free -m | head -n 3
-        ps -eo pid,pcpu,pmem,rss,comm --sort=-rss | grep -E 'PID|java|redis|mongod|kafka|consul|tcp-loadgen' | head -n 15 || true
+        if command -v ss >/dev/null 2>&1; then
+          ss -s 2>/dev/null | head -n 6 || true
+        else
+          netstat -an -p tcp 2>/dev/null | awk '/ESTABLISHED/{e++} /TIME_WAIT/{tw++} END{printf "TCP established=%d time_wait=%d\n", e+0, tw+0}' || true
+        fi
+        if command -v free >/dev/null 2>&1; then
+          free -m | head -n 3
+          ps -eo pid,pcpu,pmem,rss,comm --sort=-rss | grep -E 'PID|java|redis|mongod|postgres|kafka|consul|tcp-loadgen' | head -n 15 || true
+        else
+          vm_stat 2>/dev/null | head -n 6 || true
+          ps -axo pid,pcpu,pmem,rss,comm | awk 'NR==1 || /java|redis|mongod|postgres|tcp-loadgen/' | sort -k4 -nr | head -n 15 || true
+        fi
       } >> "${out_file}"
       sleep 5
     done
@@ -59,9 +68,46 @@ start_sys_sampler() {
   SAMPLER_PID=$!
 }
 
-verify_mongo_conservation() {
+verify_storage_conservation() {
   local summary_file="$1"
   local out_file="$2"
+  local prefix accepted
+  prefix="$(grep -o '"clientMsgIdPrefix": *"[^"]*"' "${summary_file}" | head -n 1 | cut -d'"' -f4)"
+  accepted="$(grep -o '"brokerAccepted": *[0-9]*' "${summary_file}" | head -n 1 | awk '{print $2}')"
+  if [[ -z "${accepted}" || "${accepted}" == "0" ]]; then
+    echo "brokerAccepted=0，跳过存储守恒核对" | tee "${out_file}"
+    return 0
+  fi
+
+  if [[ "${CHEESEIM_HISTORY_STORAGE_TYPE}" == "postgres" ]]; then
+    local psql_bin=""
+    if command -v psql >/dev/null 2>&1; then
+      psql_bin="$(command -v psql)"
+    elif [[ -x "/opt/homebrew/opt/postgresql@17/bin/psql" ]]; then
+      psql_bin="/opt/homebrew/opt/postgresql@17/bin/psql"
+    fi
+    if [[ -z "${psql_bin}" ]]; then
+      echo "[skip] 未安装 psql，跳过 PostgreSQL im_message_id_mapping 守恒核对" | tee "${out_file}"
+      return 0
+    fi
+    local pg_uri="${CHEESEIM_POSTGRES_URL#jdbc:}"
+    local pg_count
+    pg_count="$(PGPASSWORD="${CHEESEIM_POSTGRES_PASSWORD}" "${psql_bin}" "${pg_uri}" -U "${CHEESEIM_POSTGRES_USERNAME}" -tAc \
+      "SELECT COUNT(*) FROM im_message_id_mapping WHERE client_msg_id LIKE '${prefix}%';" 2>/dev/null | tr -d '[:space:]')"
+    {
+      echo "storage=postgres"
+      echo "clientMsgIdPrefix=${prefix}"
+      echo "client_brokerAccepted=${accepted}"
+      echo "pg_im_message_id_mapping=${pg_count}"
+      if [[ "${pg_count}" == "${accepted}" ]]; then
+        echo "conservation=PASS"
+      else
+        echo "conservation=MISMATCH"
+      fi
+    } | tee "${out_file}"
+    return 0
+  fi
+
   local mongosh_bin=""
   if command -v mongosh >/dev/null 2>&1; then
     mongosh_bin="$(command -v mongosh)"
@@ -72,15 +118,10 @@ verify_mongo_conservation() {
     echo "[skip] 未安装 mongosh，跳过 Mongo message_id_mapping 守恒核对" | tee "${out_file}"
     return 0
   fi
-  local prefix accepted mongo_count
-  prefix="$(grep -o '"clientMsgIdPrefix": *"[^"]*"' "${summary_file}" | head -n 1 | cut -d'"' -f4)"
-  accepted="$(grep -o '"brokerAccepted": *[0-9]*' "${summary_file}" | head -n 1 | awk '{print $2}')"
-  if [[ -z "${accepted}" || "${accepted}" == "0" ]]; then
-    echo "brokerAccepted=0，跳过 Mongo 守恒核对" | tee "${out_file}"
-    return 0
-  fi
+  local mongo_count
   mongo_count="$("${mongosh_bin}" --quiet "${MONGODB_URI}" --eval "db.message_id_mapping.countDocuments({clientMsgId: /^${prefix}/})" 2>/dev/null | tail -n 1 | tr -d '[:space:]')"
   {
+    echo "storage=mongo"
     echo "clientMsgIdPrefix=${prefix}"
     echo "client_brokerAccepted=${accepted}"
     echo "mongo_message_id_mapping=${mongo_count}"
@@ -133,8 +174,8 @@ run_one_case() {
 
   local nofile
   nofile="$(ulimit -n)"
-  if (( nofile < 32768 )); then
-    ulimit -n 65536 2>/dev/null || echo "[warn] 当前 ulimit -n=${nofile}，跑 1w 连接前请先执行 ulimit -n 65536"
+  if [[ "${nofile}" != "unlimited" ]] && (( nofile < 32768 )); then
+    ulimit -n 65536 2>/dev/null || ulimit -n 32768 2>/dev/null || echo "[warn] 当前 ulimit -n=${nofile}，跑 1w 连接前请先执行 ulimit -n 65536"
   fi
 
   echo ""
@@ -156,7 +197,7 @@ run_one_case() {
   trap - RETURN
 
   if [[ -f "${out_dir}/summary.json" ]]; then
-    verify_mongo_conservation "${out_dir}/summary.json" "${out_dir}/mongo-conservation.txt"
+    verify_storage_conservation "${out_dir}/summary.json" "${out_dir}/storage-conservation.txt"
   fi
 
   echo "用例 ${run_id} 结束，exit_code=${exit_code}，产物见 ${out_dir}"

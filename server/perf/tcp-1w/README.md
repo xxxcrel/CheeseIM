@@ -22,10 +22,16 @@ bash server/perf/tcp-1w/01-wsl-tune.sh
 
 ### 2.2 启动中间件
 
-- **两种模式共用（MongoDB `:27017` + Redis `:6379`）**：
+- **两种模式共用（MongoDB `:27017` 或 PostgreSQL `:5432` + Redis `:6379`）**：
   ```bash
+  # MongoDB（默认）
   docker compose -f distro/docker/docker-compose.e2e.yml up -d
   mongosh mongodb://127.0.0.1:27017/cheese_im distro/mongo/ensure-im-indexes.js
+
+  # PostgreSQL 17（零 MongoDB 模式）
+  psql "$POSTGRES_URI" -f distro/postgres/schema-business.sql -f distro/postgres/schema-history.sql
+  psql "$POSTGRES_URI" -c "ANALYZE;"
+  # 启动与压测时传 CHEESEIM_STORAGE_TYPE=postgres CHEESEIM_POSTGRES_URL=jdbc:postgresql://127.0.0.1:5432/cheese_im
   ```
 - **仅微服务模式额外需要（Consul `:8500` + Kafka `:9092`）**：
   - Consul 单机多服务需设置 `limits.http_max_conns_per_client = 4000`。

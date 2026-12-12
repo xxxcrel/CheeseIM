@@ -58,8 +58,8 @@ start_service() {
 
   local nofile
   nofile="$(ulimit -n)"
-  if (( nofile < 32768 )); then
-    ulimit -n 65536 2>/dev/null || echo "[warn] 当前 ulimit -n=${nofile}，建议先在终端执行 ulimit -n 65536"
+  if [[ "${nofile}" != "unlimited" ]] && (( nofile < 32768 )); then
+    ulimit -n 65536 2>/dev/null || ulimit -n 32768 2>/dev/null || echo "[warn] 当前 ulimit -n=${nofile}，建议先在终端执行 ulimit -n 65536"
   fi
 
   local jar
@@ -74,19 +74,49 @@ start_service() {
     exit 1
   }
 
-  export SPRING_MONGODB_URI="${MONGODB_URI}"
   export CHEESEIM_QUEUE_DATA_DIR="${PID_DIR}/chronicle-queue"
   mkdir -p "${CHEESEIM_QUEUE_DATA_DIR}"
+
+  local app_args=(
+    --cheeseim.queue.data-dir="${CHEESEIM_QUEUE_DATA_DIR}"
+    --cheeseim.storage.type="${CHEESEIM_STORAGE_TYPE}"
+    --cheeseim.storage.business.type="${CHEESEIM_BUSINESS_STORAGE_TYPE}"
+    --cheeseim.storage.history.type="${CHEESEIM_HISTORY_STORAGE_TYPE}"
+    --spring.data.redis.host="${SPRING_DATA_REDIS_HOST}"
+    --spring.data.redis.port="${SPRING_DATA_REDIS_PORT}"
+    --cheeseim.postoffice.websocket.enabled="${CHEESEIM_POSTOFFICE_WEBSOCKET_ENABLED}"
+  )
+  if [[ "${CHEESEIM_STORAGE_TYPE}" == "postgres" || "${CHEESEIM_BUSINESS_STORAGE_TYPE}" == "postgres" || "${CHEESEIM_HISTORY_STORAGE_TYPE}" == "postgres" ]]; then
+    app_args+=(
+      --cheeseim.storage.postgres.url="${CHEESEIM_POSTGRES_URL}"
+      --cheeseim.storage.postgres.username="${CHEESEIM_POSTGRES_USERNAME}"
+      --cheeseim.storage.postgres.password="${CHEESEIM_POSTGRES_PASSWORD}"
+      --cheeseim.storage.postgres.maximum-pool-size="${CHEESEIM_POSTGRES_MAX_POOL_SIZE}"
+      --cheeseim.storage.postgres.minimum-idle="${CHEESEIM_POSTGRES_MIN_IDLE}"
+      --cheeseim.storage.postgres.schema-init-enabled="${CHEESEIM_POSTGRES_SCHEMA_INIT_ENABLED}"
+    )
+  fi
+  if [[ "${CHEESEIM_STORAGE_TYPE}" == "mongo" || "${CHEESEIM_BUSINESS_STORAGE_TYPE}" == "mongo" || "${CHEESEIM_HISTORY_STORAGE_TYPE}" == "mongo" ]]; then
+    export SPRING_MONGODB_URI="${MONGODB_URI}"
+    app_args+=(--spring.mongodb.uri="${MONGODB_URI}")
+  fi
 
   local jvm_heap="${ALL_IN_ONE_HEAP:--Xms2g -Xmx3g}"
   local jvm_direct="${ALL_IN_ONE_DIRECT:--XX:MaxDirectMemorySize=1g}"
 
-  echo "=== 启动 bootstrap-all (TCP :5148, mgmt :19079) ==="
+  echo "=== 启动 bootstrap-all (storage=${CHEESEIM_STORAGE_TYPE}, TCP :5148, mgmt :19079) ==="
   echo "JAR : ${jar}"
   echo "LOG : ${LOG_FILE}"
 
+  local launcher=()
+  if command -v setsid >/dev/null 2>&1; then
+    launcher=(setsid)
+  else
+    launcher=(nohup)
+  fi
+
   # shellcheck disable=SC2086
-  setsid "${java_bin}" \
+  "${launcher[@]}" "${java_bin}" \
     ${jvm_heap} ${jvm_direct} \
     -XX:+UseG1GC -XX:MaxGCPauseMillis=50 \
     -Dchronicle.analytics.disable=true \
@@ -104,11 +134,7 @@ start_service() {
     --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
     --add-opens=java.base/java.math=ALL-UNNAMED \
     -jar "${jar}" \
-    --cheeseim.queue.data-dir="${CHEESEIM_QUEUE_DATA_DIR}" \
-    --spring.mongodb.uri="${MONGODB_URI}" \
-    --spring.data.redis.host="${SPRING_DATA_REDIS_HOST}" \
-    --spring.data.redis.port="${SPRING_DATA_REDIS_PORT}" \
-    --cheeseim.postoffice.websocket.enabled="${CHEESEIM_POSTOFFICE_WEBSOCKET_ENABLED}" \
+    "${app_args[@]}" \
     </dev/null > "${LOG_FILE}" 2>&1 &
 
   echo $! > "${PID_FILE}"

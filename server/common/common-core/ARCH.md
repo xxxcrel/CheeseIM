@@ -15,7 +15,8 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 | `business/repository/` | 业务 Repository port；Mongo adapter 在 storage-business | `UserRepository` 等 |
 | `business/transaction/` | 持久化事务 port；Mongo transaction executor 在 storage-business | `PersistenceTransactionExecutor` |
 | `cache/` | typed `CacheStore` / `CacheRegion` port；Redis 实现在 infra-state | `CacheStore` |
-| `history/` | 历史 port（含 `persistBatch`）+ 无框架 model；Mongo 实现在 storage-history | `MessageHistoryRepository`、`history/model` |
+| `history/` | 历史 port（面向 `MessageSlot` 分页，含 `persistBatch`）+ 无框架 model；Mongo 实现在 `storage-history`，PG/MySQL 实现在 `storage-jdbc` + `storage-postgres` / `storage-mysql` | `MessageHistoryRepository`、`history/model` |
+| `storage/` | 存储平面与引擎切换 SPI、零 MongoDB 自动装配过滤器与统一 `storage` 就绪探针聚合 | `StorageDomain`、`StorageEngineType`、`ConditionalOnStorageEngine`、`StorageMongoAutoConfigurationFilter`、`StorageHealthProbe`、`StorageHealthAutoConfiguration` |
 | `metrics/` | 低基数 Micrometer 指标注册与打点 | `ImMetrics` |
 | `push/` | 规范离线推送事件构造工厂 | `OfflinePushEventFactory` |
 | `queue/` | `QueueAdapter` port（含 `sendAsync`/`sendBatch`/`subscribeBatch`）、消息/订阅模型、handler 与监听注解；运行时实现在 infra-queue | `QueueAdapter`、`QueueListener` |
@@ -32,7 +33,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 | `store/idempotency/ingress/` | postmaster ingress inbox（处理租约、稳定 seq、完成状态） | `IngressMessageInboxStore` |
 | `store/fanout/` | 大群 fanout job lease、generation fencing 与页游标 port（Mongo 实现在 storage-business） | `GroupFanoutJobStore` |
 | `concurrent/` | 通用分片异步批量落库执行器（主/回退有界队列 + 退避补偿 + 优雅停机） | `ShardedAsyncBatchWriter` |
-| `gateway/` | 网关直连 Netty 多路复用客户端（同步与 `pushDeliveryAsync` 并发推流 / 跨节点踢线） | `GatewayPushTransport`、`AsyncGatewayPushTransport`、`NettyGatewayPushTransport` |
+| `gateway/` | 网关直连 Netty 多路复用客户端（断链/超时分离 + AIMD 限流 + `HALF_OPEN` 单探针）与同 JVM 本地直派装饰器 | `GatewayPushTransport`、`AsyncGatewayPushTransport`、`NettyGatewayPushTransport`、`LocalGatewayDeliveryHandler`、`LocalAwareGatewayPushTransport` |
 | `notification/` | `NotificationSender` 基于 MessageSender 发系统通知，规则在 `NotificationRules` | `NotificationSender` |
 
 ## 2. Mongo 持久层不变量

@@ -46,7 +46,10 @@
 | `common-core` | `server/common/common-core/ARCH.md` | 共享 port/model、序列状态机与核心不变量 |
 | `infra-queue` | `server/infra/infra-queue/ARCH.md` | Kafka / Chronicle 队列运行时与 DLT 实现 |
 | `infra-state` | `server/infra/infra-state/ARCH.md` | Redis 状态、缓存、seq 与撤销态运行时 |
-| `storage-history` | `server/infra/storage-history/ARCH.md` | 消息历史、映射、附件与撤回 Mongo adapter |
+| `storage-history` | `server/infra/storage-history/ARCH.md` | 消息历史、映射、附件与撤回 Mongo adapter（默认） |
+| `storage-jdbc` | `server/infra/storage-jdbc/ARCH.md` | 关系型存储共享内核（`SqlDialect` SPI、JDBC 历史与全量业务实现、事务执行器与共享 TCK） |
+| `storage-postgres` | `server/infra/storage-postgres/ARCH.md` | PostgreSQL 存储方言、历史/业务建表脚本与条件自动装配 |
+| `storage-mysql` | `server/infra/storage-mysql/ARCH.md` | MySQL 8.0+ 存储方言、历史/业务建表脚本与条件自动装配 |
 | `storage-business` | `server/infra/storage-business/ARCH.md` | 用户、群、会话与同步点业务 Mongo adapter |
 | `bootstrap-all` | `server/runtime/bootstrap-all/ARCH.md` | 单 JVM 开发联调装配（Chronicle + injvm） |
 | `ops-cli` | `server/runtime/ops-cli/ARCH.md` | 独立 Kafka DLT 查询与受控单条 redrive 工具 |
@@ -78,6 +81,10 @@
 | `docs/disaster-recovery.md` | Mongo / Redis / Kafka / Consul 分级灾备与恢复边界 |
 | `distro/helm/cheeseim/README.md` | 六服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
 | `distro/mongo/README.md` | Mongo 分片 migration（`enable-im-sharding.js`）执行与回滚约束 |
+| `distro/postgres/schema-history.sql` | 消息历史 PostgreSQL 建表与索引脚本 |
+| `distro/postgres/schema-business.sql` | 业务存储 PostgreSQL 全量 21 张表、索引与热点表 HOT 更新调优脚本 |
+| `distro/mysql/schema-history.sql` | 消息历史 MySQL 8.0+ 建表与索引脚本 |
+| `distro/mysql/schema-business.sql` | 业务存储 MySQL 8.0+ 全量 21 张表与索引脚本 |
 | `server/perf/README.md` | k6 长连接容量压测与多节点 chaos 验证手册 |
 | `server/perf/tcp-1w/README.md` | WSL 1w TCP 双模式（`bootstrap-all` vs 微服务）压测手册与 Go 压测器入口 |
 | `server/perf/M05_CLUSTER_VERIFICATION_REPORT.md` | M05 单机全栈分布式集群压测、分片验证与 4 项 Chaos 实测报告 |

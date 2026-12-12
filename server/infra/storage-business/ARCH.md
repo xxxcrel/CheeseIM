@@ -12,7 +12,8 @@
 ## 自动装配
 
 - `CommonMongoPersistenceConfiguration` 通过 `AutoConfiguration.imports` 加载；
-- 只有存在 MongoTemplate 时才注册 adapter 和事务执行器；调用方不再使用自定义 enable 注解；
+- 受 `@ConditionalOnClass(MongoTemplate.class)` 与 `@ConditionalOnStorageEngine(domain = BUSINESS, engine = MONGO)` 双重守卫；切换为纯 `postgres` / `mysql` 时由 `common-core` 的 `StorageMongoAutoConfigurationFilter` 同步过滤全部 Spring Boot Mongo 自动配置，实现零 MongoClient 零 27017 探测运行；
+- 激活时注册 `mongoBusinessStorageHealthProbe` 接入统一 `storage` 就绪探针，并在 `cluster` 模式下校验 `spring.mongodb.uri` 非空；
 - cluster 默认启用 Mongo transaction，all-in-one 默认关闭，可由 `cheeseim.mongo.transactions-enabled` 覆盖；
 - DLT Kafka 运维端口额外要求 `cheeseim.queue.dlt.operations.enabled=true`，只有 ops-cli 默认开启。
 

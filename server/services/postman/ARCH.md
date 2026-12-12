@@ -8,7 +8,7 @@
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
 | `DeliveryEventListener` | `listener/DeliveryEventListener.java` | 批量消费 `TopicNames.DELIVERY`（`batch=true, batchSize=200, batchIntervalMs=5, groupByKey=false`），整批查路由、并发直推目标网关，离线时批量发布 `OFFLINE_PUSH` 交由 `postbox` |
-| `NettyGatewayPushTransport` | **在 common-core**（`gateway/NettyGatewayPushTransport.java`） | 实现 `AsyncGatewayPushTransport`，按 `gatewayNode` 维护持久多路复用 Netty TCP 连接、端点 TTL 缓存与节点断路器，支持 `pushDeliveryAsync` 并发派发与 EventLoop 超时调度 |
+| `NettyGatewayPushTransport` / `LocalAwareGatewayPushTransport` | **在 common-core**（`gateway/`） | 实现 `AsyncGatewayPushTransport`：远程节点按 `gatewayNode` 维护持久多路复用连接、端点缓存、断链/超时分离断路器（AIMD 限流 + `HALF_OPEN` 单探针）；同 JVM（`all-in-one`）命中本地节点经 `LocalGatewayDeliveryHandler` 零回环异步直派 |
 | `DirectRedisOnlineRouteReader` | `route/DirectRedisOnlineRouteReader.java` | 委托 `OnlineRouteService.findByUsers` 执行集群安全的批量 `HGETALL`（Standalone 单 RTT pipeline / Redis Cluster 异步命令） |
 | `OfflinePushEventFactory` | **在 common-core**（`push/OfflinePushEventFactory.java`） | 规范 `OfflinePushEvent` 唯一构造入口（`postman` 生产与 `postbox` 消费共用） |
 | `OfflinePushEventProducer` | `sender/OfflinePushEventProducer.java` | 经 `QueueAdapter.send` / `sendBatch` 将离线事件序列化为 Protobuf 字节发布至 `TopicNames.OFFLINE_PUSH` |
@@ -24,7 +24,7 @@
 3. 收敛每条消息的节点结果：
    - 任一目标节点返回 `DELIVERED` 即完成在线投递；
    - 全部节点确定性失联（无路由、`NO_CONN` / `UNWRITABLE` / `endpoint_missing`）且 `needOfflinePush=true` 时收集为离线事件，批末经 `OfflinePushEventProducer.publishBatch` 一次性发布 `TopicNames.OFFLINE_PUSH`；
-   - 若无节点送达且存在可重试瞬态故障（超时、断路器打开、队列满等），抛出 `IllegalStateException` 交由队列容器重试/DLT；
+   - 若无节点送达且存在可重试瞬态故障：局部失败优先定向重投失败子集（`requeuePartialFailures`）；全批遇到 `circuit_open` / `timeout` / `inflight_limit` 背压时，按剩余熔断时长做有界退避（上限 `1200ms`）并就地重试一次，仍失败才抛出 `IllegalStateException` 交由队列容器重试/DLT；
 4. 单聊发件人在线同步失败仅记告警日志，不阻断接收方主投递。
 
 ## 3. 群投递与去重边界
@@ -35,7 +35,7 @@
 ## 4. 配置
 
 `application-postman.yml` 导入 `module-postman.yml`：
-- 直连推流客户端：`cheeseim.direct-push.client.*`（`enabled=true`、`request-timeout-ms=150`、`connect-timeout-ms=500`、`endpoint-cache-ttl-ms=10000`）；
+- 直连推流客户端：`cheeseim.direct-push.client.*`（`enabled=true`、`request-timeout-ms=500`、`connect-timeout-ms=500`、`endpoint-cache-ttl-ms=10000`、`circuit-breaker-failure-threshold=20`、`timeout-circuit-breaker-failure-threshold=40`、`circuit-breaker-open-ms=2000`）；
 - 队列消费组：`push-delivery`（默认并发 `3`，cluster 默认 `8`；`batch-size=200`、`batch-interval-millis=5`）；
 - 控制事件补偿：`cheeseim.control-event.delivery`（默认每秒扫描、每次 100 条、30s claim lease、最多 3 次在线投递、连续空扫 `1→2→4→7` 周期指数退避，64 cursor shard 轮转扫描）；
 - Actuator + Prometheus（管理端口 `19083`）；无公网厂商 SDK 依赖，仅需内网访问。

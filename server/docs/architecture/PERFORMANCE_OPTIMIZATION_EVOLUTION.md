@@ -105,6 +105,22 @@ flowchart LR
   - **`business` Mongo 总操作数从 `1,007,634`（Round 1）累计压降至 `72,683`（-92.8%，13.9× 削减），耗时从 `563.0s → 127.1s`（-77.4%）**。
   - **T3 Stage 4（2,000/s）实时送达率跃升至 `83.4%`（`75,071/89,980`），全程 `e2e P50=153ms`、`P99=10.05s`（较基线降 83.3%），Drain 前 8s 内全部排空，0 错误、100% 守恒**。
 
+### 阶段 5（多引擎可插拔存储与直推熔断/本地直派加固）
+
+- **背景与目标**：在默认 MongoDB 零回归前提下，完成业务与历史双平面的可插拔多引擎存储架构（MongoDB / PostgreSQL / MySQL），实现纯 PG / 纯 MySQL 零 MongoDB 启动运行；并通过本机 macOS arm64 同口径 1w TCP 压测（PG 17.12 vs MongoDB 8.0）暴露并修复直推熔断与同 JVM 回环开销。
+- **关键改造**：
+  1. **多引擎可插拔存储架构（`common-core` + `storage-jdbc` + `storage-postgres` + `storage-mysql`）**：
+     - `MessageHistoryRepository` 解除对 Mongo `MessageBlock` 的耦合，收敛为纯 `MessageSlot` 分页契约（`findRecentMessages` / `findMessagesBySeqRange` / `MessageRangeSlice`）。
+     - 统一存储引擎切换 SPI（`StorageDomain` / `StorageEngineType` / `@ConditionalOnStorageEngine`，优先级 `cheeseim.storage.<domain>.type > cheeseim.storage.type > mongo`）。
+     - 抽取驱动无关的共享关系型内核 `storage-jdbc`（`SqlDialect` SPI、全量 18 个业务仓储 + 历史仓储 + `JdbcPersistenceTransactionExecutor` + `JdbcStorageRetentionCleaner` + 共享 TCK），PostgreSQL 与 MySQL 模块仅保留薄方言、DDL 与自动装配；同引擎且未拆库时历史域复用业务 HikariDataSource。
+     - 热点表按 PostgreSQL HOT 更新调优（`fillfactor=70, autovacuum_vacuum_scale_factor=0.02`），同步水位/设备送达先按主键排序合并批次执行单 RTT `UPDATE CASE WHEN`，实测 HOT 更新命中率 `98.56%–100%`。
+     - 新增 `StorageMongoAutoConfigurationFilter`（自动过滤全部 9 个 Spring Boot 4 Mongo 自动配置）与统一 `StorageHealthProbe` / `storage` 就绪探针，实现纯 PG/MySQL 零 MongoClient 零 27017 探测启动。
+  2. **直推熔断与重试退避加固 + 同 JVM 本地直派**：
+     - 对齐 `module-postman.yml` / `module-postoffice.yml` 直推超时至 `500ms`；`common.yml` 默认 `max-attempts=5` 且 `ChronicleQueueAdapter` 改为渐进退避（`1s→2s→3s→4s`），保证队列重试总跨度（`10s`）严格大于熔断开启窗口（`2s`）。
+     - `NettyGatewayPushTransport` 拆分链路故障与单帧超时：链路/通道异常按常规阈值快速熔断，单帧超时先按 AIMD 乘性减半在途并发上限（成功时加性恢复 `+16`）且需达更高持续超时阈值才熔断；熔断到期后经 `CAS` 仅放行单个 `HALF_OPEN` 探活帧消除多线程惊群二次熔断，并暴露 `remainingCircuitOpenMillis`。
+     - `DeliveryEventListener` 在全批触发 `circuit_open` / `timeout` / `inflight_limit` 背压时，按剩余熔断时长做有界退避（上限 `1200ms`）并就地重试一次，避免 0ms 连续撞 `OPEN` 熔断器消耗队列重试预算。
+     - 新增 `LocalGatewayDeliveryHandler` SPI 与 `LocalAwareGatewayPushTransport` 装饰器，`all-in-one` 同 JVM 命中本地 `gatewayNode` 直接走进程内异步派发，消除 `:5149` 回环编解码与误熔断，独立微服务模式零行为变化。
+
 ---
 
 ## 四、同口径实测总表（WSL2 1w TCP 微服务）
@@ -150,6 +166,34 @@ flowchart LR
 | `postman` `direct_push` 平均耗时 | `67.3 ms` | `101.6 ms` | **`8.84 ms`** | **-86.9%（较 R2 11.5×）** |
 | `postman` `direct_push` fallback 数 | `29,932` (`6.2%`) | `40,381` (`8.1%`) | **`0` (`0.00%`)** | **-100.0% 清零** |
 
+### 4.4 同机 `all-in-one` 1w TCP 实测对比（macOS arm64，PG 17.12 vs MongoDB 8.0 及熔断改造前后）
+
+同机环境：Apple Silicon macOS arm64，JDK 25（`-Xms2g -Xmx3g -XX:MaxDirectMemorySize=1g`），`bootstrap-all` + Redis 8.6.1，10,000 活跃 TCP，T2（`500 msg/s × 60s`）与 T3（`500→1000→1500→2000 msg/s × 60s`，`~299,955 msgs`，20s drain）。
+
+#### T2 稳态对比（10,000 连接，`500 msg/s × 60s`）
+
+| 指标 | MongoDB 8.0（已建索引） | PostgreSQL 17.12（`ANALYZE` 后） |
+| --- | ---: | ---: |
+| 送达率 / 错误 / 重复 | `100%` (`29,980/29,980`) / `0` / `0` | **`100%` (`29,990/29,990`) / `0` / `0`** |
+| Broker ACK P50 / P95 / P99 | `6.6 / 1,320 / 1,565 ms` | **`2.9 / 7.6 / 12.0 ms`** |
+| E2E 送达 P50 / P95 / P99 | `21 / 1,430 / 1,695 ms` | **`18 / 26 / 34 ms`** |
+| 存储守恒 | — | **`29,990 / 29,990`（PASS）** |
+
+#### T3 阶梯加压对比（10,000 连接，`500→1000→1500→2000 msg/s × 60s`）
+
+| 指标 | MongoDB 8.0（改造前） | PostgreSQL 17.12（改造前） | PostgreSQL 17.12（熔断 + 本地直派改造后） |
+| --- | ---: | ---: | ---: |
+| Stage 1 (`500/s`) 送达 / E2E P99 | `29,981` (`99.97%`) / `135 ms` | `29,975` (`99.97%`) / **`46 ms`** | `29,853` (`99.61%`) / `2,000 ms`（含前轮未清控制事件轮询干扰） |
+| Stage 2 (`1,000/s`) 送达 / E2E P99 | `59,683` (`99.99%`) / `1,630 ms` | `59,989` (`99.99%`) / **`63 ms`** | `59,942` (`100.0%`) / `1,665 ms` |
+| Stage 3 (`1,500/s`) 实时送达 | `44,824` (`49.8%`，触发熔断) | **`89,937` (`99.94%`，稳态满速)** | `76,047` (`84.7%`) |
+| Stage 4 (`2,000/s`) 实时送达 | `26,336` | `34,771` | **`58,865`（+69.3%）** |
+| Drain 峰值排空吞吐 | — | `2,725 msg/s` | **`3,493 msg/s`（+28.2%）** |
+| 总送达率（20s drain 截断） | `59.18%` | `83.39%` | **`94.42%`**（`282,954/299,690`，截断时仍在 `2,499/s` 排空） |
+| `direct_push` fallback / `circuit_open` DLT | `396,108` / 大量落 DLT | 大量落 DLT | **`0` / `0`（彻底清零）** |
+| PostgreSQL 持久化守恒 | — | `299,955 / 299,955` (**PASS**) | **`299,690 / 299,690`（PASS）** |
+
+- PostgreSQL 17.12 全轮累计写入 `360,139` 条消息后热点表 HOT 更新命中率：`im_user_conversation_sync_point` `98.56%`、`im_device_conversation_delivery` `99.00%`、`im_conversation_sequence` `100%`、`im_control_event_cursor` `100%`。
+
 ---
 
 ## 五、关键工程经验与后续演进方向
@@ -159,7 +203,9 @@ flowchart LR
 1. **避免在热路径假设 Spring Data Redis `openPipeline()` 零成本**：`LettuceConnection` 默认 `shareNativeConnection=true`，调用 `openPipeline()` 会为每次批处理新建/销毁独立 TCP 连接；批量命令应直接复用 `RedisClusterAsyncCommands` 异步多路复用。
 2. **原生 `EVALSHA` 返回需显式解码 `byte[]`**：经 `RedisClusterSafeBatchExecutor.executeLuaBatch` 或 `RedisClusterAsyncCommands.evalsha` 返回的 bulk string 为原始 `byte[]`，禁止直接 `String.valueOf`。
 3. **异步化必须核对全部下游承接池与水位**：将同步逻辑转为异步回调后，原为“低频回退”配置的小线程池（如 `DeliveryWriteFinalizer` 原 2 线程）与 Netty 默认 `64KB` 写水位会立刻暴露为新瓶颈。
-4. **单调高水位与幂等状态天然适合微批合并**：`deliveredSeq`、`userMaxSeq`、`markDeliveredDirectly` 均满足幂等/单调覆盖语义，15ms 微批聚合可将单条 Mongo RTT 压缩 5–10× 且不破坏持久性契约。
+4. **单调高水位与幂等状态天然适合微批合并**：`deliveredSeq`、`userMaxSeq`、`markDeliveredDirectly` 均满足幂等/单调覆盖语义，15ms 微批聚合可将单条存储 RTT 压缩 5–10× 且不破坏持久性契约。
+5. **熔断开启窗口与队列重试跨度必须满足不变量**：`队列重试总跨度 > circuitBreakerOpenMs`，且熔断器需区分连接失联（快熔断）与下游背压超时（AIMD 限流 + 高阈值）并采用 `HALF_OPEN` 单探针恢复，否则一次瞬态尾延迟抖动会在熔断期内耗尽重试将正常消息永久打入 DLT。
+6. **PostgreSQL 空库冷启动与热点表调优**：全新建表首次写入前需执行 `ANALYZE`（或调低 `autovacuum_naptime`）避免规划器在统计信息为 0 时对热表走 `Seq Scan`；高频单调覆盖表（同步位点、设备送达、会话序列）通过 `fillfactor=70` 与不含被更新列的索引布局可稳定获得 `98%–100%` HOT 更新。
 
 ### 5.2 后续继续突破单机 2,000+ msg/s 与多节点扩展的候选点
 

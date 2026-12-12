@@ -1,0 +1,20 @@
+# storage-mysql/ARCH.md — MySQL 存储方言适配器
+
+> 状态：权威。修改本模块前先读根 `AGENTS.md`、`server/AGENTS.md` 与 `storage-jdbc/ARCH.md`。
+
+## 1. 职责
+
+`storage-mysql` 是面向 MySQL 8.0+ / TiDB 的薄方言模块，只拥有：
+
+- `MysqlSqlDialect`（`INSERT IGNORE`、`useServerPrepStmts` / `cachePrepStmts` / `rewriteBatchedStatements` 驱动参数）；
+- `StorageMysqlProperties`（`cheeseim.storage.mysql.*`）；
+- `BusinessMysqlAutoConfiguration`（`@ConditionalOnStorageEngine(domain = BUSINESS, engine = MYSQL)`，导入 `JdbcBusinessRepositoryConfiguration` 注册全量 18 个业务仓储、`JdbcPersistenceTransactionExecutor` 与 `JdbcStorageRetentionCleaner`）；
+- `HistoryMysqlAutoConfiguration`（`@ConditionalOnStorageEngine(domain = HISTORY, engine = MYSQL)`，同引擎且未显式指定独立 `history-url` 时直接复用 `businessMysqlDataSource`）；
+- `schema-history-mysql.sql` 与 `schema-business-mysql.sql`（21 张业务表 + 4 张历史表；生产脚本见 `distro/mysql/schema-history.sql`、`distro/mysql/schema-business.sql`）；
+- `MysqlMessageHistoryContractTest`、`MysqlBusinessP2ContractTest`、`MysqlBusinessP3ContractTest`（继承 `storage-jdbc` TCK 在 H2 MySQL 模式验证）与业务/历史自动装配测试。
+
+## 2. 切换配置
+
+- 全局切换：`cheeseim.storage.type=mysql`（`CHEESEIM_STORAGE_TYPE=mysql`）
+- 按域独立切换：`cheeseim.storage.business.type=mysql` / `cheeseim.storage.history.type=mysql`
+- 连接配置：`cheeseim.storage.mysql.url`（历史拆库可覆写 `history-url`）、`username`、`password`、`schema-init-enabled`（默认 `false`）

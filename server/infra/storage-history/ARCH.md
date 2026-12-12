@@ -32,8 +32,8 @@ postmaster
 
 模块是 library，禁用 bootJar。Spring Boot 通过
 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports` 加载
-`HistoryMongoAutoConfiguration`；只有存在 `MongoTemplate` 且调用方没有自定义
-`MessageHistoryRepository` 时才创建默认 adapter。
+`HistoryMongoAutoConfiguration`；只有存在 `MongoTemplate`、历史引擎解析为 `mongo`（`cheeseim.storage.history.type` / `cheeseim.storage.type` 默认 `mongo`）且调用方没有自定义
+`MessageHistoryRepository` 时才创建默认 adapter，并注册 `mongoHistoryStorageHealthProbe` 接入统一 `storage` 就绪探针（`cluster` 模式下同时校验 `spring.mongodb.uri` 非空）。
 
 不要让 `postmaster` 扫描 storage 包，也不要把 adapter 放回 common-core 全量 component scan。
 
@@ -43,7 +43,7 @@ postmaster
 - `message_id_mapping` 以 serverMsgId 为 shard key，upsert 查询必须携带 serverMsgId；复合索引 `idx_message_mapping_conv_sender_client` 覆盖 `(conversationId, senderId, clientMsgId)`；
 - mapping `_id` 默认 `{conversationId}:{senderId}:{clientMsgId}`（当 `senderId`/`clientMsgId` 含 `:` 时使用长度前缀 `v2:`），全部不可变字段仅通过 `$setOnInsert` 写入；查询先按 `_id` 点查，缺失时按发送者作用域回查复合索引兼容存量文档；
 - 历史写支持单事件 `persist` 与跨会话合并批次 `persistBatch`，均严格遵循 `message_block` → `attachment_metadata` → `message_id_mapping` 顺序的 unordered bulk upsert；mapping 并发 `E11000` 仅在存储的 `(serverMsgId, seq)` 与当前批次完全一致时幂等收敛；
-- `findBlocksSliceBySeqRange` 多探测 1 个块判定 `hasMoreBlocks`；`findRecentBlocks` 统计非空槽位数；`countUnreadMessages` 按块分页统计排除自身发送、`needUnreadCount=false` 与 `REVOKED` overlay 后的精确未读收件数；
+- `findMessagesBySeqRange` 在适配器内部按块执行有界扫描（单次上限 16 块，多探测 1 块判定后续块），对外仅返回纯 `MessageSlot` 切片 `MessageRangeSlice`；`findRecentMessages` 在适配器内部按块窗口反扫并统计非空槽位数，对外返回降序 `MessageSlot` 列表；`countUnreadMessages` 按块分页统计排除自身发送、`needUnreadCount=false` 与 `REVOKED` overlay 后的精确未读收件数；
 - mutation 以确定性 `{serverMsgId}:REVOKED` ID 和 `$setOnInsert` 幂等写入；
 - BSON Binary 必须在 adapter 边界转为 `byte[]`，不得泄漏到业务服务；
 - collection/index 改动同步 `distro/mongo/ensure-im-indexes.js`、`distro/mongo/enable-im-sharding.js` 与灾备检查。

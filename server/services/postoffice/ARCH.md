@@ -27,6 +27,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 | --- | --- | --- |
 | `NettyTransportSupport` | `server/NettyTransportSupport.java` | 原生 Epoll（含 `SO_REUSEPORT`）/ KQueue / NIO 自动探测、TCP/WS/直连推流共享 EventLoopGroup，并绑定 `PooledByteBufAllocator` 堆外/堆内内存与 EventLoop 任务数指标 |
 | `GatewayPushServer` | `push/GatewayPushServer.java` | 内部直连推流 Netty TCP 服务端（默认端口 `5149`，默认启用），按 `requestId` 多路复用在线投递与跨节点踢线命令，并向 Redis 注册 `gateway:push:node:{nodeId}` 心跳地址 |
+| `PostOfficeGatewayPushConfiguration` | `push/PostOfficeGatewayPushConfiguration.java` | 暴露同 JVM `LocalGatewayDeliveryHandler`（供 `all-in-one` 进程内零回环直派）与 `LocalAwareGatewayPushTransport` 跨节点踢线客户端 |
 | `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压、按连接分片分发与 `AsyncMessageHandler` 异步回包基类；`TcpServerHandler`/`WsServerHandler` 仅保留协议帧编解码差异 |
 | `LocalMessageSendService` | `send/LocalMessageSendService.java` | 网关本地异步发送服务，包装 `MessageSendPipeline` 与独立有界 ACK 回调池（`postoffice-send-completion-*`），零 Mongo 依赖 |
 | `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatMessageHandler` 实现以避免阻塞业务分片线程 |

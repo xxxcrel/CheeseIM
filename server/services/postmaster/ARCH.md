@@ -61,7 +61,7 @@ Mongo 使用 `$max`，多副本与 fallback 乱序不会回退水位。writer �
 
 **附件元数据**：`ContentType.hasAttachment()`（IMAGE/VOICE/VIDEO/FILE）的消息，从 content JSON 提取 `attachmentId` 后批量 upsert `attachment_metadata`（`_id = attachmentId`，含 conversationId/serverMsgId/seq/senderId/contentType/sendTime）；content 非 JSON 或缺 `attachmentId` 静默跳过。本模块 `HistoryQueryService` 按 `_id` 点查并校验会话权限。
 
-postmaster 的历史持久化、查询与 mutation 服务只依赖 `MessageHistoryRepository` 的纯 model，Mongo `*Doc` 仅留在独立 `storage-history` adapter。
+postmaster 的历史持久化、查询与 mutation 服务只依赖 `MessageHistoryRepository` 的纯 `MessageSlot` 分页契约与 model，Mongo 块布局与 PostgreSQL/MySQL 行存分别封装在 `storage-history` 与 `storage-jdbc` + `storage-postgres` / `storage-mysql` 中，通过 `cheeseim.storage.history.type`（默认继承 `cheeseim.storage.type`，默认 `mongo`）条件切换。
 
 ## 5. 群扩散
 
