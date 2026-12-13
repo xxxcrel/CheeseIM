@@ -20,7 +20,7 @@ server/
 │   ├── infra-queue       队列运行时：Kafka/Chronicle adapter + listener 装配 + DLT 实现
 │   ├── infra-state       状态运行时：Redis adapter + Cache/State/seq 装配
 │   ├── storage-mongo     MongoDB 双域适配器（默认）：业务仓储 + 分块消息历史 + Document + 事务装配
-│   ├── storage-jdbc      关系型存储共享内核：`TableSpec` 表模型 + `SqlDialect` SPI + 通用 JDBC 实现 + 共享 TCK
+│   ├── storage-jdbc      关系型存储共享内核：jOOQ DDL 代码生成与 DSL + `SqlDialect` SPI + 通用 JDBC 实现 + 共享 TCK
 │   ├── storage-postgres  PostgreSQL 薄方言模块：PostgresSqlDialect + pgjdbc + 自动装配
 │   ├── storage-mysql     MySQL 薄方言模块：MysqlSqlDialect + mysql-connector-j + 自动装配
 │   └── config            application-*.yml 配置集合
@@ -53,7 +53,7 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 | `infra-queue` | Kafka/Chronicle adapter、listener runtime、topic 校验与 Kafka DLT 实现 | 不放业务 listener；不被 feature 源码直接 import |
 | `infra-state` | Redis 状态、typed cache、幂等 inbox、seq cache 与自动装配 | 不放业务编排；不引入本地嵌入式状态回退 |
 | `storage-mongo` | MongoDB 业务与消息历史双域适配器（`BusinessMongoAutoConfiguration` / `HistoryMongoAutoConfiguration`，受 `enabled-domains` 门控）、Document 与事务装配 | 不放领域服务或历史业务规则；不向 feature 暴露 Document/BSON/MongoTemplate |
-| `storage-jdbc` | 关系型共享内核（`TableSpec` 表描述符、`SqlDialect` SPI、历史与全量 18 业务仓储 JDBC 实现、保留期清理调度、事务执行器、数据源复用与 TCK） | 不引入具体驱动；不引入 `spring-boot-starter-jdbc` |
+| `storage-jdbc` | 关系型共享内核（基于 `distro/postgres/` DDL 生成的 jOOQ 类型安全表模型、`SqlDialect` SPI、历史与全量 18 业务仓储实现、保留期清理调度、事务执行器、数据源复用与 TCK） | 不引入具体驱动；不引入 `spring-boot-starter-jdbc` / `spring-boot-starter-jooq`；不向业务层泄漏 `org.jooq.*` |
 | `storage-postgres` | PostgreSQL 方言、历史/业务 DDL（来自 `distro/postgres/`）、驱动与 `@ConditionalOnStorageEngine(POSTGRES)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
 | `storage-mysql` | MySQL 8.0+ 方言、历史/业务 DDL（来自 `distro/mysql/`）、驱动与 `@ConditionalOnStorageEngine(MYSQL)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
 | `config` | `application-*.yml` + `module-*.yml` + `common.yml` | 不写 Java 代码 |

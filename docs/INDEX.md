@@ -48,7 +48,7 @@
 | `infra-queue` | `server/infra/infra-queue/ARCH.md` | Kafka / Chronicle 队列运行时与 DLT 实现 |
 | `infra-state` | `server/infra/infra-state/ARCH.md` | Redis 状态、缓存、seq 与撤销态运行时 |
 | `storage-mongo` | `server/infra/storage-mongo/ARCH.md` | MongoDB 业务与消息历史双域存储适配器（默认引擎，按 `enabled-domains` 条件装配） |
-| `storage-jdbc` | `server/infra/storage-jdbc/ARCH.md` | 关系型存储共享内核（`TableSpec` 表模型、`SqlDialect` SPI、JDBC 历史与全量业务实现、保留期调度、事务执行器与共享 TCK） |
+| `storage-jdbc` | `server/infra/storage-jdbc/ARCH.md` | 关系型存储共享内核（jOOQ DDL 代码生成与 DSL、`SqlDialect` SPI、JDBC 历史与全量业务实现、保留期调度、事务执行器与共享 TCK） |
 | `storage-postgres` | `server/infra/storage-postgres/ARCH.md` | PostgreSQL 存储方言、历史/业务建表脚本与条件自动装配 |
 | `storage-mysql` | `server/infra/storage-mysql/ARCH.md` | MySQL 8.0+ 存储方言、历史/业务建表脚本与条件自动装配 |
 | `bootstrap-all` | `server/runtime/bootstrap-all/ARCH.md` | 单 JVM 开发联调装配（Chronicle + injvm） |

@@ -6,16 +6,19 @@
 
 `storage-jdbc` 是 PostgreSQL / MySQL 共享的 JDBC 存储内核，不绑定具体数据库驱动，只拥有：
 
-- `table/`（`TableSpec<R>`、`Column<R, V>`）：零反射类型安全持久化表描述符，统一列名、主键、参数绑定与结果集映射，不侵入 `common-api` 领域模型；
-- `SqlDialect` SPI：基于 `TableSpec` / `Column` 原语收口 PostgreSQL / MySQL 在原子 upsert、单调高水位、原子累加、冲突忽略与驱动超时参数上的差异；
+- jOOQ DDL 代码生成与运行时装配（`org.jooq:jooq`，构建期经 `DDLDatabase` 直接从权威 `distro/postgres/schema-{business,history}.sql` 生成 25 张表的强类型 `Tables.*` / `*Record` 至 `build/generated-src/jooq/main`）：
+  - `StorageJdbcDataSourceFactory.createDslContext(...)`：通过 `TransactionAwareDataSourceProxy` 参与 Spring `TransactionTemplate` 事务（支持 `REQUIRED` / `REQUIRES_NEW`），挂载 `SpringJooqExceptionTranslator` 将 `SQLException` 翻译为 Spring `DataAccessException`；
+  - `JooqSupport`：收口 PostgreSQL / MySQL / H2 冲突忽略插入差异（MySQL 强制 `ON DUPLICATE KEY UPDATE pk = pk`，禁用宽泛 `INSERT IGNORE`；PostgreSQL/H2 使用 `ON CONFLICT DO NOTHING`）与大小写无关包含查询；
+  - `JooqCrudSupport`（单引擎双风格）：普通业务实体仓储（用户、群配置、群成员、好友、黑名单、好友/入群申请、投递偏好）直接基于生成表主键与 `UpdatableRecord` 自动派生跨方言参数化 Upsert/批写，消除手写列清单与位置绑定；高频并发、状态机与历史仓储继续使用显式 SQL DSL；
+- `SqlDialect` SPI：收口 PostgreSQL / MySQL 的 `jooqDialect()`、默认驱动类、DDL 资源路径与 Hikari 驱动超时/批写参数；
 - `StorageJdbcProperties`、`StorageJdbcDataSourceFactory`、`StorageJdbcRuntime`、`BusinessJdbcContext`、`JdbcStorageHealthProbe`：统一 HikariDataSource、连接池参数、可选建表初始化、同引擎同库连接池复用，以及基于 `SELECT 1` 的统一 `storage` 就绪探针；
 - `JdbcMessageHistoryRepository`：面向 `(conversation_id, seq)` 按行布局的历史消息、附件元数据、消息映射与撤回变更统一实现；
 - `JdbcPersistenceTransactionExecutor`：基于 `TransactionTemplate` 的关系型事务执行器（`isTransactionsEnabled() == true`）；
-- `business/`（18 个全量业务域 JDBC 仓储与 `JdbcStorageRetentionCleaner`）：
+- `business/`（18 个全量业务域 JDBC 仓储、`JdbcStorageRetentionCleaner` 与 `JdbcStorageRetentionScheduler`）：
   - 基础与账号域：`JdbcUserRepository`、`JdbcUserSecurityStateRepository`、`JdbcBlacklistRepository`、`JdbcFriendshipRepository`、`JdbcFriendRequestRepository`、`JdbcGroupRepository`、`JdbcGroupRequestRepository`、`JdbcConversationSequenceRepository`、`JdbcDltRedriveAuditStore`；
   - 群成员与会话域：`JdbcGroupMemberRepository`、`JdbcGroupMemberEpochRepository`、`JdbcUserConversationRepository`、`JdbcConversationDeliveryPreferenceRepository`；
   - 热路径水位与控制面：`JdbcUserConversationSyncPointRepository`、`JdbcDeviceConversationDeliveryRepository`、`JdbcGroupFanoutJobStore`、`JdbcConversationVersionLogRepository`、`JdbcConversationControlEventRepository`；
-  - 过期清理：`JdbcStorageRetentionCleaner`（替代 Mongo TTL 索引清理已完成扇出任务、旧版本日志与过期控制事件）；
+  - 过期清理：`JdbcStorageRetentionCleaner` 与 `JdbcStorageRetentionScheduler`（替代 Mongo TTL 索引按时间预算有界批删已完成扇出任务、旧版本日志与过期控制事件）；
 - `JdbcBusinessRepositoryConfiguration`：非自动装配的共享 `@Configuration`，由各具体方言自动装配类通过 `@Import` 引入；
 - `testFixtures`：`AbstractMessageHistoryRepositoryContractTest`、`AbstractBusinessP2ContractTest`、`AbstractBusinessP3ContractTest` 共享契约测试基类，供各数据库方言模块继承验证行为等价。
 
@@ -26,18 +29,18 @@ business / postmaster / postman / postbox / ops-cli
     │
     ├──> common-core: Business/History Repository + PersistenceTransactionExecutor + @ConditionalOnStorageEngine
     ├──> storage-mongo: Mongo adapter（默认）
-    ├──> storage-postgres ──> storage-jdbc（PostgresSqlDialect + pgjdbc）
-    └──> storage-mysql    ──> storage-jdbc（MysqlSqlDialect + mysql-connector-j）
+    ├──> storage-postgres ──> storage-jdbc（PostgresSqlDialect + pgjdbc + jOOQ POSTGRES）
+    └──> storage-mysql    ──> storage-jdbc（MysqlSqlDialect + mysql-connector-j + jOOQ MYSQL）
 ```
 
-- 不引入 `spring-boot-starter-jdbc`，避免在默认 Mongo 模式下触发 Spring Boot 全局 `DataSourceAutoConfiguration`；
+- 不引入 `spring-boot-starter-jdbc` 或 `spring-boot-starter-jooq`，避免在默认 Mongo 模式下触发 Spring Boot 全局 `DataSourceAutoConfiguration` / `JooqAutoConfiguration`；
 - 不依赖具体 JDBC 驱动，由 `storage-postgres` / `storage-mysql` 各自引入；
-- 业务模块严禁直接 import `com.cheeseocean.im.storage.(jdbc|postgres|mysql).*` 或 `org.springframework.jdbc.*`（由 `verifyBusinessStorageArchitectureBoundary` 强制校验）。
+- `common-api`、`common-core`、`services/*` 与 `ops-cli` 严禁直接 import `com.cheeseocean.im.storage.(jdbc|postgres|mysql).*`、`org.springframework.jdbc.*` 或 `org.jooq.*`（由 `verifyHistoryArchitectureBoundary` 与 `verifyBusinessStorageArchitectureBoundary` 强制校验）。
 
 ## 3. 不变量
 
-- 历史消息：`persistBatch` 在单一本地事务内按 `(conversation_id, seq)` 排序后依次批插 `im_message_history` → `im_attachment_metadata` → `im_message_id_mapping`；映射冲突时回查 `(server_msg_id, seq)`，一致则幂等收敛，不一致抛 `DataIntegrityViolationException` 触发整批回滚；
-- 历史查询：`findMessagesBySeqRange` 采用 `LIMIT (limit + 1)` 单次范围扫；`countUnreadMessages` 通过单条标准 SQL（`CONCAT` + `LEFT JOIN im_message_mutation`）排除自身发送、`need_unread_count = FALSE`、槽位 `REVOKED` 与撤回 overlay；
-- 热点水位：`JdbcUserConversationSyncPointRepository` 与 `JdbcDeviceConversationDeliveryRepository` 均先按主键排序合并批次并基于 `SqlDialect.upsertMonotonicMax` 单语句 `GREATEST` 原子推进，保证单调递增与死锁免疫；
-- 序列与租约：`JdbcConversationSequenceRepository`、`JdbcGroupFanoutJobStore`、`JdbcConversationVersionLogRepository` 通过 `FOR UPDATE` 行锁与代次（`generation`）/幂等键保障并发互斥；
-- 控制事件 outbox：`JdbcConversationControlEventRepository` 主表存 `im_control_event`、目标用户拆至 `im_control_event_target(target_user_id, cursor_val, event_id)`，64 分片游标通过本地号段预留压缩数据库写往返。
+- 历史消息：`persistBatch` 在开启事务前完成 JSON 序列化，在单一本地事务内按各表主键升序分块经参数化 `dsl.batch(template)` 依次写入 `im_message_history` → `im_attachment_metadata` → `im_message_id_mapping`；同时校验 `(conversation_id, seq)` 与 `(conversation_id, sender_id, client_msg_id)` 冲突，一致则幂等收敛，不一致抛 `DataIntegrityViolationException` 触发整批回滚；
+- 历史查询：`findMessagesBySeqRange` 采用 `LIMIT (limit + 1)` 单次范围扫；`countUnreadMessages` 通过 `LEFT JOIN im_message_mutation` 排除自身发送、`need_unread_count = FALSE`、槽位 `REVOKED` 与撤回 overlay；
+- 热点水位：`JdbcUserConversationSyncPointRepository` 与 `JdbcDeviceConversationDeliveryRepository` 先按主键排序合并批次并经 jOOQ 单语句 `GREATEST` upsert 原子推进，保证单调递增与死锁免疫；
+- 序列与租约：`JdbcConversationSequenceRepository`、`JdbcGroupFanoutJobStore`、`JdbcConversationVersionLogRepository` 通过 `FOR UPDATE` / `FOR SHARE` 行锁与代次（`generation`）/幂等键保障并发互斥，并对可重试死锁（SQLState `40001` / `40P01`）做有界退避重试；
+- 控制事件 outbox：`JdbcConversationControlEventRepository` 主表存 `im_control_event`、目标用户拆至 `im_control_event_target(target_user_id, cursor_val, event_id)`，64 分片游标经独立 `REQUIRES_NEW` 事务预留号段，并在提交成功后才推进内存游标段，防止外层事务回滚造成撞号。

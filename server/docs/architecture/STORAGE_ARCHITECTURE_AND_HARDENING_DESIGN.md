@@ -114,13 +114,16 @@
 | **元组游标比较** | `(a, b, c) > (?, ?, ?)` | `(a, b, c) > (?, ?, ?)` | 替代 `OR` 展开条件，恢复单次 B-Tree range seek |
 | **受控批量删除 / 争抢** | `DELETE FROM t WHERE pk IN (SELECT pk FROM t WHERE ... ORDER BY pk LIMIT ? FOR UPDATE SKIP LOCKED)` | `SELECT pk ... ORDER BY pk LIMIT ? FOR UPDATE SKIP LOCKED` + 按 PK 批删 | 防止大事务锁表、主从复制延迟与多节点清理死锁 |
 
-#### 3.1.1 类型安全表模型描述符（`TableSpec<R>` + `Column<R, V>`）
+#### 3.1.1 基于 DDL 代码生成的 jOOQ 强类型 SQL DSL
 
-在 `storage-jdbc` 内部通过 `com.cheeseocean.im.storage.jdbc.table.{TableSpec, Column}` 收口关系型表元数据，与 `common-api` 领域模型彻底解耦：
+在 `storage-jdbc` 内部采用 **jOOQ OSS（`org.jooq:jooq`，Apache 2.0，由 Spring Boot BOM 管理版本）** 替代手写 SQL 字符串与手维护表元数据，与 `common-api` 领域模型彻底解耦：
 
-- 每张表由 `TableSpec<R>` 声明表名、主键列、全量有序列表与 `RowMapper<R>`，构造期强校验合法 SQL 标识符、列名唯一性与主键归属；
-- `Column<R, V>` 绑定列类型（`string`/`int32`/`int64`/`bool`/`bytes`）、零反射提取器、`PreparedStatement` 显式空值类型绑定与 `ResultSet` 读取，消除手写列名清单与 `ps.set*(1..N)` 下标错位；
-- `SqlDialect` 提供基于 `TableSpec<R>` / `Column<R, ?>` 的强类型重载（`insertIgnore` / `upsert` / `upsertMonotonicMax` / `upsertAdd`），全量 19 个 JDBC 仓储（22 张表）均通过 `TableSpec` 生成原语 SQL 与 `setter`/`batchSetter`，复杂联表/元组游标/锁定清理继续保留显式 SQL。
+- 构建期任务 `prepareJooqInputs` / `generateJooq` 通过 `org.jooq.meta.extensions.ddl.DDLDatabase` 直接以 `distro/postgres/schema-{business,history}.sql` 为唯一事实源生成全部 25 张表的强类型表对象与 `Record`（输出到 `build/generated-src/jooq/main`，不污染源码树，且无需连接外部数据库）；
+- `StorageJdbcDataSourceFactory.createDslContext(...)` 将 Hikari `DataSource` 包装为 `TransactionAwareDataSourceProxy` 并挂载 `SpringJooqExceptionTranslator`，使全部 jOOQ 语句透明参与 Spring `TransactionTemplate`（含 `REQUIRED` 与 `REQUIRES_NEW`）并将 `SQLException` 统一翻译为 Spring `DataAccessException`；
+- 全量 19 个关系型仓储采用 **“单引擎、双风格”** 编写，统一使用同一 `DSLContext` 与 `DataSourceTransactionManager`（零第二套 ORM 与一级缓存冲突）：
+  - **普通业务实体表**（`im_user`、`im_group`、`im_group_member`、`im_friendship`、`im_blacklist`、`im_friend_request`、`im_group_request`、`im_conversation_delivery_preference`）：经 `JooqCrudSupport` 直接基于生成表主键与 `UpdatableRecord` 自动派生跨方言参数化 Upsert（PG `ON CONFLICT (pk...) DO UPDATE` / MySQL 8.0+ `AS excluded ON DUPLICATE KEY UPDATE`）与冲突忽略插入，新增列仅需修改 `toRecord`/`toDomain` 映射；
+  - **高频并发、状态机与消息历史表**：采用显式 jOOQ 类型安全 SQL DSL 精确表达 `GREATEST` 单调高水位、`DSL.row(...).gt(...)` 元组游标、`forUpdate().skipLocked()` 跳过锁抢占/批删、参数化 `dsl.batch(template).bind(...)`（保持 PG `reWriteBatchedInserts=true` 生效），并通过 `JooqSupport.insertIgnore(...)` 在 MySQL 下强制渲染 `ON DUPLICATE KEY UPDATE pk = pk`（禁用宽泛 `INSERT IGNORE`）；
+- `storage-jdbc` 不引入 `spring-boot-starter-jooq` / `spring-boot-starter-jdbc`（保持默认 Mongo 模式零 JDBC/jOOQ 自动装配），并由 `server/build.gradle` 的架构门禁禁止 `common-api`、`common-core`、`services/*` 与 `ops-cli` 导入 `org.jooq.*`。
 
 ### 3.2 并发与锁顺序硬约束
 
