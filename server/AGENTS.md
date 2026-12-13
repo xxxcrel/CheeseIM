@@ -172,7 +172,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 - Kafka 路径 P0-6 已修复；集群部署用 `application-cluster.yml` 通过环境变量启用 `cheeseim.queue.type=kafka` 与 `spring.kafka.bootstrap-servers`，默认 all-in-one 仍保持 Chronicle。
 - Kafka 主 topic（`ingress` / `history` / `delivery` / `group-fanout` / `offlinepush`）及各自 `.DLT`（共 10 个 topic）
   由统一 topic 契约声明；cluster 强制校验，生产默认不授予应用 DDL 权限，由 migration 预创建。
-  全局默认 12 分区，`application-cluster.yml` 默认按主题覆盖为 `ingress`/`delivery`/`history` 32 分区、`group-fanout`/`offlinepush` 16 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
+  全局默认 12 分区，`application-cluster.yml` 默认按主题覆盖为 `ingress`/`history`/`group-fanout`/`offlinepush` 64 分区、`delivery` 128 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
 - 集群默认关闭 2PC 事务（`transactional-send=false`）走幂等 producer + `acks=all`，支持非阻塞 `sendAsync`；需强事务语义时可显式开启，`transaction-id-prefix` 必须包含节点唯一部分，多副本不得共用固定 prefix。
 - Topic 命名集中在 `TopicNames`；`buildQueueKey` 用 `ConversationIdUtil`，保证同会话同一 Kafka 分区。
 - 消费者用 `@QueueListener`，批量消费 `batch=true` 优先。
@@ -181,7 +181,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 
 - 业务缓存只可经 `CacheStore` 创建类型固定的 `CacheRegion`；底层统一 `StringRedisTemplate` + 显式 JSON 类型。
 - **写操作**：先 DB 后缓存，缓存删除放在 `@Transactional` 的 `afterCommit`，保证不脏读。
-- 默认只使用 Redis 远端缓存；本地缓存须有明确一致性证明，不能作为通用开关。
+- 默认只使用 Redis 远端缓存；具备明确一致性与有界容量边界的短 TTL 热点本地缓存统一复用 `common-core` `BoundedLocalCache`（禁止手写无界 `ConcurrentHashMap` 缓存）。
 - `TokenRevocationStore`、`OnlineRouteService`、`LoginLeaseStore`、`ConversationStateStore`、`IdempotencyStore`、seq Lua 等原子状态仍使用专用 Store，不得套入通用缓存。
 
 ## 9. 配置矩阵（端口/中间件事实）

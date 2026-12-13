@@ -46,7 +46,7 @@
 - `Message.seq` 是 server-filled，客户端发送时留空。
 - `MessageOptions` 八位 `Boolean` 与 `ProtoMessageOptions` 1:1。
 - 其中 `needConversation/senderSync/needLastMessage` 仅兼容保留，不提供独立策略控制；
-  `needHistory/needOnlinePush/notification` 由 ingress 消费，`needUnreadCount` 由 `postmaster` 热未读与 `storage-history` 冷重算执行，`needOfflinePush` 由发送管线覆写、`postman` 门控并由 `postbox` 执行离线推送。
+  `needHistory/needOnlinePush/notification` 由 ingress 消费，`needUnreadCount` 由 `postmaster` 热未读与历史存储适配器（`storage-mongo` / `storage-jdbc`）冷重算执行，`needOfflinePush` 由发送管线覆写、`postman` 门控并由 `postbox` 执行离线推送。
 - 枚举新值一律加在末尾，受 Protobuf 兼容性约束。
 - `KickoffCommand.connectionId` 存在时必须精确踢指定连接，消费方不得在目标缺失时降级扩大到 device/session/user。
 - `RouteSnapshot.platformId` 使用 `PlatformType.code`，用于跨节点 admission；禁止用展示名作为稳定策略字段。

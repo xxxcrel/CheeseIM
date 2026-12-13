@@ -163,16 +163,16 @@ sequenceDiagram
 
 ## 高并发热路径设计
 
-详细设计与 1w 连接 PostgreSQL / MongoDB 同机实测演进见 [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) 与 [PERFORMANCE_OPTIMIZATION_EVOLUTION.md](server/docs/architecture/PERFORMANCE_OPTIMIZATION_EVOLUTION.md)：
+详细演进路径、瓶颈消除明细与 1w 连接 PostgreSQL 17 实测基准见 [OPTIMIZATION_PATH_AND_BENCHMARKS.md](server/docs/architecture/OPTIMIZATION_PATH_AND_BENCHMARKS.md)、[MILLION_DAU_TRANSFORMATION_DESIGN.md](server/docs/architecture/MILLION_DAU_TRANSFORMATION_DESIGN.md) 与 [CODE_SIMPLIFICATION_DESIGN.md](server/docs/architecture/CODE_SIMPLIFICATION_DESIGN.md)：
 
 | 模块 | 设计 |
 | --- | --- |
 | **Redis Cluster 批处理** | `RedisClusterSafeBatchExecutor` 替代跨槽 `executePipelined`；路由批量 `HGETALL`（`findByUsers`）、租约、缓存、inbox 批量统一走 `EVALSHA` + 分片 `NOSCRIPT` 回退 |
-| **持久层与登录路径** | `HistoryEventListener` 微批（`batchSize=200`）跨会话合并落盘（Mongo 无序 `BulkOperations` / JDBC 批量 upsert）；PostgreSQL 生产 DDL 配置 `fillfactor=70` 与高频 `autovacuum` 保障同步位点 HOT 更新；`IngressEventListener` 整批预取已落盘映射；`ReadSeq` / `DeliverySeq` 分片多 worker 单调批量落盘；登录多群单次 `findInGroups` 批查 |
-| **网关传输层** | 原生 Epoll/KQueue + 共享 EventLoop；本地异步发送（`sendAsync` + 独立回调池 + 单连接 `max-inflight-sends-per-conn=16` 429 背压）；OS 动态 socket 缓冲、`backlog=16384`、WS 默认关闭 zlib 压缩、15s 认证前超时、`@Sharable` 单例复用；断连远端清理队列 `120000`；心跳 EventLoop 快路径；Murmur3 抖动续租 |
-| **Kafka 与 Chronicle 吞吐** | Kafka 按 topic 独立配置分区（集群默认 `ingress`/`delivery`/`history`=32，`group-fanout`/`offlinepush`=16，`.DLT` 自动继承），默认关闭 2PC 事务走幂等直发与 `AckMode.BATCH`，全面启用 `groupByKey=false` 批消费；Chronicle 消费重试采用渐进退避（`max-attempts=5`、总窗口大于直推熔断恢复窗口） |
-| **并发在线与直推韧性** | 单 JVM 经 `LocalAwareGatewayPushTransport` 零回环进程内异步投递；跨节点走 `GatewayPushServer`（`:5149`）+ `NettyGatewayPushTransport.pushDeliveryAsync` 多路复用直推，区分链路故障快断与超时 AIMD 并发降载，配合 `DeliveryEventListener` 批级就地退避单次重试；离线时批量投递 `OFFLINE_PUSH` 至独立服务 `postbox` 执行五厂商推送 |
-| **热状态治理与指标** | `uc:*` / `conv:maxSeq:*` 配置 7 天 TTL；控制事件空扫指数退避；seq 分配抖动指数退避；低基数 Micrometer 网关与投递指标 |
+| **持久层与登录路径** | `HistoryEventListener` 微批（`batchSize=200`）跨会话合并落盘（Mongo 无序 `BulkOperations` / jOOQ 批量 upsert）并单调推进 `durableSeq`；PostgreSQL 生产 DDL 配置 `fillfactor=70`、`reWriteBatchedInserts=true` 与 32 路分区/Citus 模板；`IngressEventListener` 单管线整批预取已落盘映射；`ReadSeq` / `DeliverySeq` 分片多 worker 单调批量落盘；登录多群单次 `findInGroups` 批查 |
+| **网关传输层** | 原生 Epoll/KQueue + 共享 EventLoop；`LocalConnectionRegistry` 隔离内存索引与 1024 分片锁，`ConnectionManager` 远端清理移出锁外并异步驱逐；`AuthAdmissionLimiter` 令牌桶 + `statusExecutor` 隔离防队头阻塞；`ShardedPeriodicBatchBuffer` 统一心跳与 Murmur3 抖动租约续期；本地异步发送（`sendAsync` + 单连接 `max-inflight-sends-per-conn=16` 429 背压）；`RedisDeliveryDedupStore` L1 终态短路 |
+| **Kafka 与 Chronicle 吞吐** | Kafka 集群默认按主题配置分区（`ingress`/`history`/`group-fanout`/`offlinepush`=64、`delivery`=128，`.DLT` 自动继承），默认关闭 2PC 事务走幂等直发与 `AckMode.BATCH`，全面启用 `groupByKey=false` 批消费，支持按索引单条故障隔离与不可重试异常直达 `.DLT`、`SmartLifecycle` 优雅停机；Chronicle 支持分片消费与渐进退避重试 |
+| **并发在线与离线信箱** | 单 JVM 经 `LocalAwareGatewayPushTransport` 零回环直投；跨节点走纯二进制 Protobuf `GatewayPushServer`（`:5149`）+ `NettyGatewayPushTransport`（64 条合帧、断链快断 + 超时 AIMD + 单探针 `HALF_OPEN`），不可达节点快退批量发布 `OFFLINE_PUSH`；独立服务 `postbox` 物理隔离批编排池与厂商派发池，按厂商 `Semaphore` 并发舱壁与 Android OEM 路由精准推送 |
+| **热状态与公共原语** | 全仓 7 处 L1 驱逐缓存统一收敛至 `BoundedLocalCache`；`uc:*` / `conv:maxSeq:*` 配置 7 天 TTL；控制事件 16 桶并发与全离线首轮快速收敛；超级群 `SuperGroupSeqNudgeService` 节流在线提示；低基数 Micrometer 指标 |
 
 ---
 
@@ -215,7 +215,7 @@ psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-business.sq
 psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-history.sql
 ```
 
-启动 `bootstrap-all`（无需 MongoDB 进程，亦可通过 `CHEESEIM_BUSINESS_STORAGE_TYPE` / `CHEESEIM_HISTORY_STORAGE_TYPE` 独立指定双域引擎）：
+启动 `bootstrap-all`（无需 MongoDB 进程，亦可通过 `cheeseim.storage.postgres.history-url` 将历史库物理拆分为独立同构实例）：
 
 ```bash
 export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
@@ -279,7 +279,7 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 | --- | --- |
 | **鉴权与连接** | 无状态 HS256 IM Token（双密钥轮换）+ Redis 单 key 撤销态、S2S 管理面 `/api/server/**`、TCP/WS 统一 Protobuf、EventLoop 心跳快路径、Netty 直连定向踢线 |
 | **消息与群聊** | 单聊、普通群异步 keyset 写扩散、超级群读扩散、稳定 `serverMsgId`、分段 `seq`、可插拔历史存储（Mongo 100 条/块或 PostgreSQL / MySQL 关系型表）、同 JVM 零回环快路径与跨节点直推 |
-| **可插拔存储** | `MongoDB` / `PostgreSQL` / `MySQL 8.0+` 按 `business` / `history` 域独立切换、零 MongoDB 运行时自动过滤、统一 `storage` 就绪探针与双域 DDL 脚本 |
+| **可插拔存储** | `MongoDB` / `PostgreSQL` / `MySQL 8.0+` 单一全局在线引擎切换与同构物理双库拆库、零 MongoDB 运行时自动过滤、统一 `storage` 就绪探针与双域权威 DDL 脚本 |
 | **同步与控制流** | 会话列表/设置、seq 区间补拉、read snapshot、设备送达/已读/撤回/输入中通知、控制事件 cursor 增量同步 |
 | **社交关系** | 好友申请与审批、好友列表、黑名单校验、群成员管理与实时权限聚合查询 |
 | **离线推送** | APNs / FCM / Huawei / Xiaomi / JPush 五厂商适配（默认关闭）、日配额 Lua 原子预占 |
@@ -372,7 +372,7 @@ cd apps/CheeseWeb && npm test && npm run build
 | 主题 | 文档入口 |
 | --- | --- |
 | 全仓文档总索引与状态 | [docs/INDEX.md](docs/INDEX.md) |
-| 架构评估与演进方案 | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) · [PERFORMANCE_OPTIMIZATION_EVOLUTION.md](server/docs/architecture/PERFORMANCE_OPTIMIZATION_EVOLUTION.md) · [POSTBOX_RESHAPE_AND_HARDENING_PLAN.md](server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md) · [NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md](server/docs/architecture/NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md) |
+| 架构评估、优化路径与压测报告 | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [OPTIMIZATION_PATH_AND_BENCHMARKS.md](server/docs/architecture/OPTIMIZATION_PATH_AND_BENCHMARKS.md) · [STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md](server/docs/architecture/STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md) · [MILLION_DAU_TRANSFORMATION_DESIGN.md](server/docs/architecture/MILLION_DAU_TRANSFORMATION_DESIGN.md) · [CODE_SIMPLIFICATION_DESIGN.md](server/docs/architecture/CODE_SIMPLIFICATION_DESIGN.md) |
 | 缺陷审查与修复验收账本 | [review-remediation-plan-2026-09-30.md](docs/review-remediation-plan-2026-09-30.md) |
 | 协议与 TCP/WS 帧规范 | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
 | 客户端联调与 E2E 手册 | [docs/client-runbook.md](docs/client-runbook.md) |

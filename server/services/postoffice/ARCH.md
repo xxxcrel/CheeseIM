@@ -31,7 +31,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 | `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压、按连接分片分发与 `AsyncMessageHandler` 异步回包基类；`WsServerHandler` 在 `channelActive` 即注册待认证连接配额，`TcpEnvelopeDecoder` 遇到非法魔数/版本/长度立即断开连接 |
 | `LocalMessageSendService` | `send/LocalMessageSendService.java` | 网关本地异步发送服务，包装 `MessageSendPipeline`、单聊与群聊短 TTL 放行 L1 缓存（含抖动与局部驱逐）及独立有界 ACK 回调池（`postoffice-send-completion-*`），零 Mongo 依赖 |
 | `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatMessageHandler` 实现以避免阻塞业务分片线程 |
-| `ConnectionManager` | `connection/ConnectionManager.java` | 本地 `ConcurrentHashMap` 持连接态；分片锁仅保护内存状态，远端 Redis 路由注销与租约释放移出锁外执行，多连接跨节点驱逐并行异步下发 |
+| `ConnectionManager` / `LocalConnectionRegistry` | `connection/ConnectionManager.java`<br>`connection/LocalConnectionRegistry.java` | `LocalConnectionRegistry` 持纯内存连接索引、节点连接配额与分片锁；`ConnectionManager` 编排连接认证提升、全局登录租约与跨节点异步驱逐、在线路由同步及下行写入 |
 | `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
 | `OnlineDispatcherImpl` | `api/OnlineDispatcherImpl.java:67` | Dubbo/本地投递入口，仅执行本节点本地 dispatch；`RedisDeliveryDedupStore` 具备本地 L1 终态短路缓存，集群默认去重 TTL 为 120s |
 | `DeliveryWriteFinalizer` | `delivery/DeliveryWriteFinalizer.java` | 所有写入回执的 Redis dedup commit/abort 统一在有界专用线程池执行，禁止在公网 Netty EventLoop 上借连或同步阻塞 |

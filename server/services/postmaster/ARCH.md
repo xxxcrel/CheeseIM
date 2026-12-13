@@ -8,7 +8,7 @@
 
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
-| `IngressEventListener` | `listener/IngressEventListener.java` | 消费 ingress topic，批处理 `batchSize=500, groupByKey=false`，整批预取已落盘映射并按 canonical 身份与执行语义分组 |
+| `IngressEventListener` | `listener/IngressEventListener.java` | 消费 ingress topic，批处理 `batchSize=500, groupByKey=false`，经统一 `handleRuns` 单管线整批预取已落盘映射并按 canonical 身份与执行语义分组 |
 | `IngressMessageFingerprint` | `listener/IngressMessageFingerprint.java` | 对 ingress 载荷做确定性指纹，seq 不参与重放冲突判定 |
 | `HistoryEventListener` | `listener/HistoryEventListener.java` | 微批消费 history topic（`batch=true, batchSize=200, batchIntervalMs=5, groupByKey=false`），合并落盘 `message_block` 与 `message_id_mapping` |
 | `HistoryQueryService` / `MessagePreviewResolver` | `history/` | 历史消息查询、附件鉴权、有界 seq-range gap repair 与单会话/批量（上限 50 会话）精确未读计数（导出 `@DubboService MessageHistoryQueryService`，与历史写同源） |
@@ -17,6 +17,7 @@
 | `BlockHistoryPersistenceService` | `history/BlockHistoryPersistenceService.java` | 历史块 + 附件元数据 + ID 映射的批量 unordered bulk upsert（`persist` / `persistBatch`） |
 | `DefaultMessagePolicyEngine` | `service/DefaultMessagePolicyEngine.java` | 仅输出实际消费的 `persistHistory`/`notification`/`sendDelivery` |
 | `GroupFanoutPlanner` | `service/GroupFanoutPlanner.java` | 群扩散规划器：成员切片 + delivery key 生成（`g:{groupId}:{memberId}`） |
+| `SuperGroupSeqNudgeService` | `service/SuperGroupSeqNudgeService.java` | 超级群按群节流的轻量级在线 seq 提示服务（配合 `BoundedLocalCache` 控制窗口频次） |
 | `UserMaxSeqPersistenceWriter` | `service/UserMaxSeqPersistenceWriter.java` | 用户 maxSeq 异步写 Mongo（按 userId 分桶多线程 drain + 单桶聚合最大水位，workerCount/queueCapacity 可配） |
 | `MessageMutationServiceImpl` | `mutation/MessageMutationServiceImpl.java` | 按 serverMsgId 点查原消息，校验发送者/会话/两分钟窗口，幂等 upsert `message_mutation(REVOKED)`；撤回控制事件保留 7 天并经 `appendPartitioned -> appendBatch` 单次批写、`invalidateUnreadBatch` 批删热未读与 `dispatchBatch` 合并在线通知（>16 人大群异步派发）；按 `createdAt + mutationId` 复合游标提供离线增量同步并校验会话成员权限 |
 
@@ -61,7 +62,7 @@ Mongo 使用 `$max`，多副本与 fallback 乱序不会回退水位。writer �
 
 **附件元数据**：`ContentType.hasAttachment()`（IMAGE/VOICE/VIDEO/FILE）的消息，从 content JSON 提取 `attachmentId` 后批量 upsert `attachment_metadata`（`_id = attachmentId`，含 conversationId/serverMsgId/seq/senderId/contentType/sendTime）；content 非 JSON 或缺 `attachmentId` 静默跳过。本模块 `HistoryQueryService` 按 `_id` 点查并校验会话权限。
 
-postmaster 的历史持久化、查询与 mutation 服务只依赖 `MessageHistoryRepository` 的纯 `MessageSlot` 分页契约与 model，Mongo 块布局与 PostgreSQL/MySQL 行存分别封装在 `storage-history` 与 `storage-jdbc` + `storage-postgres` / `storage-mysql` 中，通过 `cheeseim.storage.history.type`（默认继承 `cheeseim.storage.type`，默认 `mongo`）条件切换。
+postmaster 的历史持久化、查询与 mutation 服务只依赖 `MessageHistoryRepository` 的纯 `MessageSlot` 分页契约与 model，Mongo 块布局与 PostgreSQL/MySQL 行存分别封装在 `storage-mongo` 与 `storage-jdbc` + `storage-postgres` / `storage-mysql` 中，通过全局单一引擎 `cheeseim.storage.type`（默认 `mongo`）条件切换。
 
 ## 5. 群扩散
 
@@ -85,7 +86,7 @@ postmaster 的历史持久化、查询与 mutation 服务只依赖 `MessageHisto
 
 ## 7. 边界
 
-- `MessageRouteDecision` 表达 ingress 消费的路由位（`needHistory`/`needOnlinePush`/`notification`）；`needUnreadCount` 由 `postmaster` 热未读与 `storage-history` 冷重算执行；`needOfflinePush` 由 `common-core` 发送管线覆写、`postman` 门控 `OFFLINE_PUSH` 并由 `postbox` 执行离线推送；仅 `needConversation`/`senderSync`/`needLastMessage` 保留 wire 兼容，不提供独立控制语义。保留原默认值与序列化，避免改变发送 inbox 指纹。
+- `MessageRouteDecision` 表达 ingress 消费的路由位（`needHistory`/`needOnlinePush`/`notification`）；`needUnreadCount` 由 `postmaster` 热未读与历史存储适配器（`storage-mongo` / `storage-jdbc`）冷重算执行；`needOfflinePush` 由 `common-core` 发送管线覆写、`postman` 门控 `OFFLINE_PUSH` 并由 `postbox` 执行离线推送；仅 `needConversation`/`senderSync`/`needLastMessage` 保留 wire 兼容，不提供独立控制语义。保留原默认值与序列化，避免改变发送 inbox 指纹。
 - 客户端 `CHAT_SEND` 传入的 `options` 在网关置空；`senderSync` 不提供发送者其他设备实时投递，会话与最新消息更新不受保留字段控制。
 
 - postmaster 不接客户端，不直接做在线投递（在线投递在 postman + postoffice）

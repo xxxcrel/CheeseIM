@@ -64,7 +64,7 @@
 
 - 业务模块禁止使用 `@Transactional` 或依赖 `org.springframework.transaction.*`（由 `verifyBusinessStorageArchitectureBoundary` 门禁强制）；所有多集合原子写统一经 `PersistenceTransactionExecutor.execute(...)` 执行，单机关闭事务时不创建 `MongoTransactionManager` 或 Mongo session。
 - 业务服务只通过 common-core `CacheStore` 创建带固定 key 前缀、值类型和 TTL 的 `CacheRegion`；不得直接注入 Redis 客户端。
-- 缓存一律使用 Redis JSON，读取类型显式声明；不使用 Java 序列化、DefaultTyping 或本地 L1。
+- 缓存一律使用 Redis JSON，读取类型显式声明，不使用 Java 序列化或 DefaultTyping；群权限与好友热点短 TTL 本地缓存统一复用 `common-core` `BoundedLocalCache`。
 - 提交后缓存失效统一经 `PostCommitCacheInvalidator` 按区域隔离执行：单个区域失效异常不阻断其余区域，失败 key 按 `(region, key)` 合并入有界指数退避重试队列并上报 Micrometer 指标，不向上抛出异常也不回滚已提交业务。
 - 用户资料/接收选项 TTL 为 5 分钟，好友关系为 10 分钟，会话视图为 12 小时；缓存未命中可接受，不做旧 key 双写。
 

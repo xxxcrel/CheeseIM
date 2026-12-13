@@ -21,7 +21,7 @@
 CheeseIM 是**多语言混合 Monorepo**，三块独立工程：
 
 ```
-server/      Java 25 + Spring Boot 4 + Dubbo 3 + Gradle 多模块（15 个子模块）
+server/      Java 25 + Spring Boot 4 + Dubbo 3 + Gradle 多模块（17 个子模块）
 sdks/go      通用 IM Client SDK（Go 1.26.0）
 apps/        CheeseBox（Go TUI）、CheeseDesk（Go Core + Wails v3 全平台桌面端）、CheeseWeb（React 19 Web 端）与共享 UI 包 shared/cheese-ui（@cheeseim/ui）
 ```

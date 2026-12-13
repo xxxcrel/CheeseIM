@@ -12,10 +12,10 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 | 包 | 职责 | 关键实现 |
 | --- | --- | --- |
 | `auth/` | 无状态 HS256 IM Token 签发、验签与双密钥轮换 | `ImTokenService`、`ImTokenAuthenticator` |
-| `business/repository/` | 业务 Repository port；Mongo adapter 在 storage-business | `UserRepository` 等 |
-| `business/transaction/` | 持久化事务 port；Mongo transaction executor 在 storage-business | `PersistenceTransactionExecutor` |
-| `cache/` | typed `CacheStore` / `CacheRegion` port；Redis 实现在 infra-state | `CacheStore` |
-| `history/` | 历史 port（面向 `MessageSlot` 分页，含 `persistBatch`）+ 无框架 model；Mongo 实现在 `storage-history`，PG/MySQL 实现在 `storage-jdbc` + `storage-postgres` / `storage-mysql` | `MessageHistoryRepository`、`history/model` |
+| `business/repository/` | 业务 Repository port 与双引擎共享游标/上限常量；Mongo 实现在 `storage-mongo`，关系型实现在 `storage-jdbc` | `UserRepository`、`ControlEventCursorCodec`、`RepositoryLimits` 等 |
+| `business/transaction/` | 持久化事务 port；实现分别在 `storage-mongo` 与 `storage-jdbc` | `PersistenceTransactionExecutor` |
+| `cache/` | typed `CacheStore` / `CacheRegion` port（Redis 实现在 `infra-state`）与有界短 TTL 本地缓存原语 | `CacheStore`、`BoundedLocalCache` |
+| `history/` | 历史 port（面向 `MessageSlot` 分页，含 `persistBatch`）+ 无框架 model；Mongo 实现在 `storage-mongo`，PG/MySQL 实现在 `storage-jdbc` + `storage-postgres` / `storage-mysql` | `MessageHistoryRepository`、`history/model` |
 | `storage/` | 存储平面与引擎切换 SPI、零 MongoDB 自动装配过滤器与统一 `storage` 就绪探针聚合 | `StorageDomain`、`StorageEngineType`、`ConditionalOnStorageEngine`、`StorageMongoAutoConfigurationFilter`、`StorageHealthProbe`、`StorageHealthAutoConfiguration` |
 | `metrics/` | 低基数 Micrometer 指标注册与打点 | `ImMetrics` |
 | `push/` | 规范离线推送事件构造工厂 | `OfflinePushEventFactory` |
@@ -31,14 +31,14 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 | `store/conversation/` | ConversationStateStore（每用户 maxSeq/readSeq/unread 热状态） | `ConversationStateStore` |
 | `store/idempotency/message/` | 发送入口 inbox（稳定消息身份、短租约、首次 ACK，供 `MessageSendPipeline` 使用） | `MessageSendInboxStore` |
 | `store/idempotency/ingress/` | postmaster ingress inbox（处理租约、稳定 seq、完成状态） | `IngressMessageInboxStore` |
-| `store/fanout/` | 大群 fanout job lease、generation fencing 与页游标 port（Mongo 实现在 storage-business） | `GroupFanoutJobStore` |
-| `concurrent/` | 通用分片异步批量落库执行器（主/回退有界队列 + 退避补偿 + 优雅停机） | `ShardedAsyncBatchWriter` |
+| `store/fanout/` | 大群 fanout job lease、generation fencing 与页游标 port（Mongo 实现在 `storage-mongo`，关系型实现在 `storage-jdbc`） | `GroupFanoutJobStore` |
+| `concurrent/` | 通用分片异步批量落库执行器、守护线程工厂与分片哈希混合工具 | `ShardedAsyncBatchWriter`、`DaemonThreadFactory`、`HashMix` |
 | `gateway/` | 网关直连 Netty 多路复用客户端（断链/超时分离 + AIMD 限流 + `HALF_OPEN` 单探针）与同 JVM 本地直派装饰器 | `GatewayPushTransport`、`AsyncGatewayPushTransport`、`NettyGatewayPushTransport`、`LocalGatewayDeliveryHandler`、`LocalAwareGatewayPushTransport` |
 | `notification/` | `NotificationSender` 基于 MessageSender 发系统通知，规则在 `NotificationRules` | `NotificationSender` |
 
 ## 2. Mongo 持久层不变量
 
-- 所有 `*Doc` 用拼接字符串作复合 `_id`（shard-friendly，具体实现位于 `storage-business` / `storage-history`）。
+- 所有 `*Doc` 用拼接字符串作复合 `_id`（shard-friendly，具体实现位于 `storage-mongo`）。
 - 已分片集合的 upsert/query 必须显式携带 shard key；`_id` 是复合字符串不代表 mongos 能从中推导路由字段。
 - 写热点（`conversation_sequence`）用 `findAndModify $inc`，禁止 read-modify-write。
 - 用户 maxSeq 单条与批量更新统一使用 `$max`；writer drain 通过 unordered bulk upsert 落库，
@@ -46,12 +46,12 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - write-behind 统一经 `ShardedAsyncBatchWriter` 实现分片聚合、定时/定量 drain、指数退避重试，并经 `ImMetrics.writerBacklog` 上报 queued/inflight depth 和基于最老入队时间戳动态计算的 age；标签仅使用固定 writer/state，不引入用户或会话高基数。
 - 历史块 `message_block._id = {conversationId}:{blockNo}`，块内消息存稀疏 `messages.{seq-offset}`。
 - `MessageHistoryRepository` 只返回 `history.model` 纯模型；`*Doc`、Mongo/BSON 类型不得穿过 port。
-  `storage-history` 在 adapter 边界转换 Document，并把 BSON Binary 规范为 `byte[]`。
+  `storage-mongo` 在 adapter 边界转换 Document，并把 BSON Binary 规范为 `byte[]`。
 - `group_member` 是当前成员资料；`group_member_epoch` 是不可物理删除的成员生命周期事实，
   以 `[joinedVersion,leftVersionExclusive)` 服务版本化 fanout 快照。
 - `conversation` 服务 owner 维度当前态；`conversation_delivery_preference` 服务 conversation 维度反向过滤，
   两者由 business 事务双写，禁止在 owner-sharded 当前态上恢复全会话 scatter-gather 查询。
-- Mongo Document、索引与 impl 已迁入 `storage-business`；common-core 禁止重新 import Spring Data Mongo。
+- Mongo Document、索引与 impl 已归口 `storage-mongo`；common-core 禁止重新 import Spring Data Mongo。
 
 ## 3. 会话 seq 分配器（生产级，不要乱改）
 
@@ -80,7 +80,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
   redrive 先校验精确 offset/checksum，再取得 Mongo 审计租约，broker ACK 后完成审计。
 - `dlt_redrive_audit` 默认长期保留；operationId 与记录身份、operator、reason 永久绑定。
 - 缓存写操作必须 `afterCommit` 删 key，避免脏读
-- 业务缓存统一 `StringRedisTemplate` + 显式 JSON 类型；不使用本地 L1、Java 序列化或 DefaultTyping
+- 业务缓存统一 `StringRedisTemplate` + 显式 JSON 类型，不使用 Java 序列化或 DefaultTyping；具备明确一致性与有界容量约束的短 TTL 热点本地缓存统一复用 `BoundedLocalCache`
 - `TokenRevocationStore`、`OnlineRouteService`、`LoginLeaseStore`、`ConversationStateStore`、`IdempotencyStore` 和 seq Lua 是原子状态接口，不属于通用缓存
 - `MessageSendInboxStore` 是专用状态机，不下沉到通用 `IdempotencyStore`：它需要固定 `serverMsgId/createTime`、载荷冲突检测、执行租约和首次 ACK，不能用简单 `SET NX` 表达
 - `IngressMessageInboxStore` 同样是专用状态机：消费前 `SET NX` 会在崩溃时丢消息，因此必须使用 claim/seq binding/complete/release；Redis 批量实现不得退化为逐消息网络往返

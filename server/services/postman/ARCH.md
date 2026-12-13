@@ -9,17 +9,17 @@
 | --- | --- | --- |
 | `DeliveryEventListener` | `listener/DeliveryEventListener.java` | 批量消费 `TopicNames.DELIVERY`（`batch=true, batchSize=200, batchIntervalMs=5, groupByKey=false`），整批查路由、并发直推目标网关，离线时批量发布 `OFFLINE_PUSH` 交由 `postbox` |
 | `NettyGatewayPushTransport` / `LocalAwareGatewayPushTransport` | **在 common-core**（`gateway/`） | 实现 `AsyncGatewayPushTransport`：远程节点按 `gatewayNode` 维护持久多路复用连接、端点缓存、断链/超时分离断路器（AIMD 限流 + `HALF_OPEN` 单探针）；同 JVM（`all-in-one`）命中本地节点经 `LocalGatewayDeliveryHandler` 零回环异步直派 |
-| `DirectRedisOnlineRouteReader` | `route/DirectRedisOnlineRouteReader.java` | 委托 `OnlineRouteService.findByUsers` 执行集群安全的批量 `HGETALL`（Standalone 单 RTT pipeline / Redis Cluster 异步命令） |
+| `OnlineRouteService` / `RedisOnlineRouteService` | **在 common-core / infra-state** | 集群安全的在线路由查询与批量 `HGETALL`（Standalone 单 RTT pipeline / Redis Cluster 异步命令） |
 | `OfflinePushEventFactory` | **在 common-core**（`push/OfflinePushEventFactory.java`） | 规范 `OfflinePushEvent` 唯一构造入口（`postman` 生产与 `postbox` 消费共用） |
 | `OfflinePushEventProducer` | `sender/OfflinePushEventProducer.java` | 经 `QueueAdapter.send` / `sendBatch` 将离线事件序列化为 Protobuf 字节发布至 `TopicNames.OFFLINE_PUSH` |
 | `OnlineDispatcherImpl` | **在 postoffice**（`postoffice/api/OnlineDispatcherImpl.java`） | 单机或禁用直推时的降级本地/Dubbo 投递执行 |
 | `ControlNotificationDispatcherImpl` | `delivery/ControlNotificationDispatcherImpl.java` | 按 `gatewayNode` 通过 `NettyGatewayPushTransport` 跨节点直推已读/撤回/输入中控制通知；`dispatchBatch` 合并批量 Redis 路由查询并按节点合帧并发直推 |
-| `ControlEventDeliveryScheduler` | `task/ControlEventDeliveryScheduler.java` | 构造器直注本地 `ControlNotificationDispatcher` 与可选 `DirectRedisOnlineRouteReader`，多桶分片（cluster 默认 16 桶、500ms 周期、每批 200 条）并发 claim `conversation_control_event`，通过原子 Lua 释放轮询锁；整桶批量预检在线路由，全部目标离线时首轮直接收敛 `DELIVERED`（离线端经 `/control-events` 游标补齐），其余在线目标整桶合批经 `dispatchBatch` 补偿投递；不触发离线推送 |
+| `ControlEventDeliveryScheduler` | `task/ControlEventDeliveryScheduler.java` | 构造器直注本地 `ControlNotificationDispatcher` 与可选 `OnlineRouteService`，多桶分片（cluster 默认 16 桶、500ms 周期、每批 200 条）并发 claim `conversation_control_event`，通过原子 Lua 释放轮询锁；整桶批量预检在线路由，全部目标离线时首轮直接收敛 `DELIVERED`（离线端经 `/control-events` 游标补齐），其余在线目标整桶合批经 `dispatchBatch` 补偿投递；不触发离线推送 |
 
 ## 2. 批量在线投递链路
 
 `DeliveryEventListener.handleBatch(List<Message>)`：
-1. 汇总整批接收方与单聊发件同步方（`shouldSyncSenderOnline`）的去重 `userId` 集合，经 `DirectRedisOnlineRouteReader.findByUsers` 一次性批量查询在线路由（无 Redis 时按接收方与发件同步方隔离回退 `onlineRouteQueryService.findByUser`）；
+1. 汇总整批接收方与单聊发件同步方（`shouldSyncSenderOnline`）的去重 `userId` 集合，经 `OnlineRouteService.findByUsers` 一次性批量查询在线路由（无直连路由存储时按接收方与发件同步方隔离回退 `onlineRouteQueryService.findByUser`）；
 2. 按 `gatewayNode` 分组，经 `AsyncGatewayPushTransport.pushDeliveryAsync` 并发发出整批所有目标节点的直连推流请求至目标 `GatewayPushServer`（默认端口 `5149`）；`gatewayNode` 为空或禁用直推时降级调用 `OnlineDispatcher.dispatchMessage`；
 3. 收敛每条消息的节点结果：
    - 任一目标节点返回 `DELIVERED` 即完成在线投递；

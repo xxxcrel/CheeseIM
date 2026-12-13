@@ -163,16 +163,16 @@ The `HISTORY` consumer resides in `postmaster`; broker ACK, batch history persis
 
 ## High-Concurrency Hot-Path Design
 
-Full architecture specification and 10k-connection PostgreSQL vs MongoDB benchmark findings in [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) and [PERFORMANCE_OPTIMIZATION_EVOLUTION.md](server/docs/architecture/PERFORMANCE_OPTIMIZATION_EVOLUTION.md):
+Full optimization trajectory, bottleneck eliminations, and 10k-connection PostgreSQL 17 empirical benchmarks in [OPTIMIZATION_PATH_AND_BENCHMARKS.md](server/docs/architecture/OPTIMIZATION_PATH_AND_BENCHMARKS.md), [MILLION_DAU_TRANSFORMATION_DESIGN.md](server/docs/architecture/MILLION_DAU_TRANSFORMATION_DESIGN.md), and [CODE_SIMPLIFICATION_DESIGN.md](server/docs/architecture/CODE_SIMPLIFICATION_DESIGN.md):
 
 | Area | Design |
 | --- | --- |
 | **Redis Cluster Batching** | `RedisClusterSafeBatchExecutor` replaces cross-slot `executePipelined`; batched route `HGETALL` (`findByUsers`), login leases, caches, and ingress inbox execute via `EVALSHA` + per-shard `NOSCRIPT` fallback |
-| **Storage & Login Path** | Batched `HistoryEventListener` (`batchSize=200`) merges cross-conversation writes (unordered `BulkOperations` on MongoDB / JDBC batch upserts on PostgreSQL & MySQL); PostgreSQL production DDL sets `fillfactor=70` and tuned `autovacuum` for HOT sync-cursor updates; `IngressEventListener` prefetches persisted mappings once per batch; sharded multi-worker `ReadSeq`/`DeliverySeq` monotonic bulk writers; single `findInGroups` permission batching |
-| **Gateway Transport** | Native Epoll/KQueue + shared EventLoop; local async send (`sendAsync` + bounded completion pool + per-connection `max-inflight-sends-per-conn=16` 429 backpressure); OS autotuned socket buffers, `backlog=16384`, WS zlib off by default, 15s pre-auth timeout, `@Sharable` reuse; `120000` disconnect cleanup queue; EventLoop heartbeat fast-path; Murmur3 jittered lease renewal |
-| **Kafka & Chronicle Throughput** | Kafka per-topic partitions (cluster defaults: 32 for `ingress`/`delivery`/`history`, 16 for `group-fanout`/`offlinepush`, `.DLT` inherits), non-2PC idempotent publishing + `AckMode.BATCH`, `groupByKey=false` batched consumers; Chronicle consumer retries use progressive backoff (`max-attempts=5`, total retry window exceeding direct-push circuit-open duration) |
-| **Online Delivery & Direct-Push Resilience** | Zero-loopback in-process delivery in single-JVM mode via `LocalAwareGatewayPushTransport`; cross-node persistent multiplexed Netty direct push (`GatewayPushServer :5149` + `NettyGatewayPushTransport.pushDeliveryAsync`) separating fast-trip transport failures from timeout AIMD concurrency shedding, paired with `DeliveryEventListener` single in-place batch backoff retry; offline deliveries emit batched `OFFLINE_PUSH` events to isolated `postbox` |
-| **Hot-State Governance & Metrics** | 7-day TTL on `uc:*` / `conv:maxSeq:*`, exponential idle backoff in `ControlEventDeliveryScheduler`, jittered exponential backoff in `ConversationSeqAllocator`, low-cardinality gateway & delivery batch metrics |
+| **Storage & Login Path** | Batched `HistoryEventListener` (`batchSize=200`) merges cross-conversation writes (unordered `BulkOperations` on MongoDB / jOOQ batch upserts on PostgreSQL & MySQL) and monotonically advances `durableSeq`; PostgreSQL production DDL sets `fillfactor=70`, `reWriteBatchedInserts=true`, and ships 32-partition/Citus templates; unified single-pipeline `IngressEventListener` prefetches persisted mappings once per batch; sharded multi-worker `ReadSeq`/`DeliverySeq` bulk writers; single `findInGroups` permission batching |
+| **Gateway Transport** | Native Epoll/KQueue + shared EventLoop; `LocalConnectionRegistry` isolates in-memory indexes and 1024 shard locks while `ConnectionManager` moves remote Redis I/O off-lock with async cross-node eviction; `AuthAdmissionLimiter` token bucket + `statusExecutor` isolation preventing HOL blocking; `ShardedPeriodicBatchBuffer` unifies heartbeat & Murmur3-jittered lease renewal; local async send (`sendAsync` + per-connection `max-inflight-sends-per-conn=16` 429 backpressure); `RedisDeliveryDedupStore` L1 terminal short-circuit |
+| **Kafka & Chronicle Throughput** | Cluster per-topic partitions default to 64 (`ingress`/`history`/`group-fanout`/`offlinepush`) and 128 (`delivery`, `.DLT` inherits), non-2PC idempotent publishing + `AckMode.BATCH`, `groupByKey=false` batched consumers with per-record index fault isolation, non-retryable fast-path DLT, and `SmartLifecycle` graceful drain; Chronicle uses partitioned local workers with progressive backoff retry |
+| **Online Delivery & Offline Mailbox** | Zero-loopback in-process delivery in single-JVM mode via `LocalAwareGatewayPushTransport`; cross-node pure binary Protobuf direct push (`GatewayPushServer :5149` + `NettyGatewayPushTransport` with 64-item batch framing, fast-trip link failures, timeout AIMD shedding, and single-probe `HALF_OPEN`) with unreachable fast-fallback to batched `OFFLINE_PUSH`; isolated `postbox` separates batch orchestration and vendor dispatch pools with per-vendor `Semaphore` bulkheads and Android OEM routing |
+| **Hot-State & Shared Primitives** | 7 bounded L1 caches unified on `BoundedLocalCache`; 7-day TTL on `uc:*` / `conv:maxSeq:*`; 16-shard control-event compensation with first-pass offline convergence; throttled `SuperGroupSeqNudgeService` for super-groups; low-cardinality Micrometer metrics |
 
 ---
 
@@ -215,7 +215,7 @@ psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-business.sq
 psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-history.sql
 ```
 
-Launch `bootstrap-all` without a running MongoDB instance (or mix engines per domain via `CHEESEIM_BUSINESS_STORAGE_TYPE` / `CHEESEIM_HISTORY_STORAGE_TYPE`):
+Launch `bootstrap-all` without a running MongoDB instance (optionally split history onto a dedicated homogeneous instance via `cheeseim.storage.postgres.history-url`):
 
 ```bash
 export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
@@ -279,7 +279,7 @@ See [docs/client-runbook.md](docs/client-runbook.md) for replica-set setup and t
 | --- | --- |
 | **Auth & Connections** | Stateless HS256 IM Token (dual-key rotation) + Redis single-key revocation, `/api/server/**` S2S admin plane, unified TCP/WS Protobuf, EventLoop heartbeat fast-path, direct Netty kickoff |
 | **Messaging & Groups** | Private chat, normal-group async keyset fanout, super-group read-on-pull, stable `serverMsgId`, range-allocated `seq`, pluggable history storage (Mongo 100-msg blocks or PostgreSQL / MySQL relational tables), single-JVM zero-loopback fast-path & cross-node direct push |
-| **Pluggable Storage** | Independent `business` / `history` domain switching across `MongoDB`, `PostgreSQL`, and `MySQL 8.0+`, automatic zero-MongoDB runtime filtering, unified `storage` readiness probe, and dual-domain DDL scripts |
+| **Pluggable Storage** | Single global online engine switching across `MongoDB`, `PostgreSQL`, and `MySQL 8.0+` with homogeneous physical business/history DB split, automatic zero-MongoDB runtime filtering, unified `storage` readiness probe, and authoritative dual-domain DDL scripts |
 | **Sync & Control Events** | Conversation list/settings, seq-range pull, read snapshots, delivery/read/revoke/typing notifications, control-event cursor catch-up |
 | **Social** | Friend requests/approvals, friend lists, blacklist enforcement, group membership & real-time permission queries |
 | **Offline Push** | Adapters for APNs, FCM, Huawei, Xiaomi, JPush (disabled by default), Lua daily quota reservation |
@@ -372,7 +372,7 @@ cd apps/CheeseWeb && npm test && npm run build
 | Topic | Entrypoint |
 | --- | --- |
 | Full documentation map & status | [docs/INDEX.md](docs/INDEX.md) |
-| Architecture assessment & optimization plans | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) · [PERFORMANCE_OPTIMIZATION_EVOLUTION.md](server/docs/architecture/PERFORMANCE_OPTIMIZATION_EVOLUTION.md) · [POSTBOX_RESHAPE_AND_HARDENING_PLAN.md](server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md) · [NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md](server/docs/architecture/NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md) |
+| Architecture, optimization path & benchmarks | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [OPTIMIZATION_PATH_AND_BENCHMARKS.md](server/docs/architecture/OPTIMIZATION_PATH_AND_BENCHMARKS.md) · [STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md](server/docs/architecture/STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md) · [MILLION_DAU_TRANSFORMATION_DESIGN.md](server/docs/architecture/MILLION_DAU_TRANSFORMATION_DESIGN.md) · [CODE_SIMPLIFICATION_DESIGN.md](server/docs/architecture/CODE_SIMPLIFICATION_DESIGN.md) |
 | Review & remediation ledger | [review-remediation-plan-2026-09-30.md](docs/review-remediation-plan-2026-09-30.md) |
 | Wire protocol & TCP/WS framing | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
 | Client debugging & E2E runbook | [docs/client-runbook.md](docs/client-runbook.md) |

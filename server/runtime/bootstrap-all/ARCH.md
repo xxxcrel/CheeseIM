@@ -6,10 +6,10 @@
 ## 1. 装配事实
 
 - Spring Boot 应用，启动类为 `AllInOneApplication`
-- 装配：当前 `server/` 共 15 个子模块，`bootstrap-all` 通过构建依赖装配 6 个业务服务及基础设施；`ops-cli` 为独立运维入口
+- 装配：当前 `server/` 共 17 个子模块，`bootstrap-all` 通过构建依赖装配 6 个业务服务及全部可插拔基础设施；`ops-cli` 为独立运维入口
 - Dubbo：`injvm` 协议，`register:false` / `subscribe:false`，不连 Consul
 - 队列：`cheeseim.queue.type=chronicle`，本地 `data/queue`，默认 8 分片并发消费（`cheeseim.queue.chronicle.partitions: 8`）
-- 状态与缓存：统一基于 Redis（`infra-state`）与 MongoDB（`storage-history`、`storage-business`）
+- 状态与持久化：状态与缓存统一基于 Redis（`infra-state`）；持久化默认 MongoDB（`storage-mongo`），可通过 `CHEESEIM_STORAGE_TYPE=postgres|mysql` 切换为关系型存储（`storage-jdbc` + `storage-postgres` / `storage-mysql`）零 MongoDB 运行
 - profile：`all-in-one`
 
 ## 2. 暴露端口
@@ -35,7 +35,7 @@ cd server
 ./gradlew :bootstrap-all:bootRun
 ```
 
-前置中间件：MongoDB 与 Redis。本地开发在 `application-all.yml` 提供默认 `CHEESEIM_TOKEN_SECRET` 与 `CHEESEIM_SERVER_API_SECRET`（可通过环境变量覆盖）；单机非副本集 Mongo 可设置 `CHEESEIM_MONGO_TRANSACTIONS_ENABLED=false` 关闭多文档事务（统一由 `PersistenceTransactionExecutor` 控制）。
+前置中间件：Redis + 对应存储引擎（默认 MongoDB，或 `CHEESEIM_STORAGE_TYPE=postgres|mysql`）。本地开发在 `application-all.yml` 提供默认 `CHEESEIM_TOKEN_SECRET` 与 `CHEESEIM_SERVER_API_SECRET`（可通过环境变量覆盖）；单机非副本集 Mongo 可设置 `CHEESEIM_MONGO_TRANSACTIONS_ENABLED=false` 关闭多文档事务（统一由 `PersistenceTransactionExecutor` 控制）。
 
 ## 5. 改动评估 checklist
 
