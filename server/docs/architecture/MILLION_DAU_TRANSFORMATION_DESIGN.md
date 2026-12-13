@@ -212,4 +212,7 @@ Phase 1 聚焦 7 组高危确定性缺陷，不改外部协议与数据库表结
 | **Phase 2** | 历史 `durableSeq` 读后写一致性 + `sync/pull` 有界防放大 + `READ_ADVANCED` 7 天保留 + Mongo Regex 转义 | P0-10, P0-11, P1-5 | 已完成 | `ConversationStateStore` / `BlockHistoryPersistenceService` / `HistoryQueryService` / `ConversationSyncServiceImpl` / `ReadStateServiceImpl` / `storage-mongo` |
 | **Phase 2** | Mongo 事务瞬态重试 / 批内 seq 去重 / `message_id_mapping` 90 天 TTL / `unreadCount` 补齐 + Kafka 批间隔与重试调优 + `ConversationSeqAllocator` 异常立即释放锁与 30 天 TTL | P0-12, P1-3, P1-4 | 已完成 | `MongoPersistenceTransactionExecutor` / `MongoMessageHistoryRepository` / `MessageIdMappingDoc` / `UserConversationRepositoryImpl` / `ConversationSeqAllocator` / `application-cluster.yml` |
 | **Phase 2 (后续)** | `SUPER_GROUP` 轻量 `SEQ_NUDGE` + 群撤回异步化 + 异步 `READ_ACK` 聚合刷库 + Big Key 分片化 | P0-6, P0-8, P0-10, P1-6 | 待排期 | 涉及跨端协议扩展或大范围数据结构迁移，单独排期验收 |
-| **Phase 3** | 历史与控制表分区分片 / PgBouncer + 读写分离 / 心跳分片抖动 / 去重降写 / 直连推流无锁建连 | P0-7, P0-9, P0-10, P1-7 | 待排期 | 依赖 Phase 2 完成后推进 |
+| **Phase 3** | 心跳/租约续期分片（≤500）与确定性抖动 + `RedisDeliveryDedupStore` L1 终态短路与 120s TTL | P0-7 | 已完成 | `RouteHeartbeatBuffer` / `LoginLeaseHeartbeatBuffer` / `RedisDeliveryDedupStore` / `application-cluster.yml` |
+| **Phase 3** | `NettyGatewayPushTransport` 无锁 CAS 异步建连合并 + 调度池与 Dubbo 线程比收敛 | P1-7 | 已完成 | `NettyGatewayPushTransport` / `application-cluster.yml` |
+| **Phase 3** | PG/MySQL 32 路声明式分区 DDL 与 PgBouncer Transaction Pooling 生产模板 | P0-9, P0-10, P1-7 | 已完成 | `distro/postgres/schema-history-partitioned.sql` / `distro/mysql/schema-history-partitioned.sql` / `distro/postgres/pgbouncer.ini` |
+| **Phase 3 (基础设施落地)** | 物理分库（Citus/应用路由）+ 只读副本读写分离 + 90 天冷历史对象存储归档 | P0-9, P1-7 | 待部署 | 随生产基础设施集群拓扑与冷存储服务接入落地 |

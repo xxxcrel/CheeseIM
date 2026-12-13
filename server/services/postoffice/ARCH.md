@@ -26,15 +26,15 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
 | `NettyTransportSupport` | `server/NettyTransportSupport.java` | 原生 Epoll（含 `SO_REUSEPORT`）/ KQueue / NIO 自动探测、TCP/WS/直连推流共享 EventLoopGroup，并绑定 `PooledByteBufAllocator` 堆外/堆内内存与 EventLoop 任务数指标 |
-| `GatewayPushServer` | `push/GatewayPushServer.java` | 内部直连推流 Netty TCP 服务端（默认端口 `5149`，默认启用），按 `requestId` 多路复用在线投递与跨节点踢线命令，并向 Redis 注册 `gateway:push:node:{nodeId}` 心跳地址 |
-| `PostOfficeGatewayPushConfiguration` | `push/PostOfficeGatewayPushConfiguration.java` | 暴露同 JVM `LocalGatewayDeliveryHandler`（供 `all-in-one` 进程内零回环直派）与 `LocalAwareGatewayPushTransport` 跨节点踢线客户端 |
-| `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压、按连接分片分发与 `AsyncMessageHandler` 异步回包基类；`TcpServerHandler`/`WsServerHandler` 仅保留协议帧编解码差异 |
-| `LocalMessageSendService` | `send/LocalMessageSendService.java` | 网关本地异步发送服务，包装 `MessageSendPipeline` 与独立有界 ACK 回调池（`postoffice-send-completion-*`），零 Mongo 依赖 |
+| `GatewayPushServer` | `push/GatewayPushServer.java` | 内部直连推流 Netty TCP 服务端（默认端口 `5149`，默认启用），按 `requestId` 多路复用在线投递与多线程跨节点踢线控制池，集群模式强制校验非空 `authToken`，并向 Redis 注册 `gateway:push:node:{nodeId}` 心跳地址 |
+| `PostOfficeGatewayPushConfiguration` | `push/PostOfficeGatewayPushConfiguration.java` | 暴露同 JVM `LocalGatewayDeliveryHandler`（供 `all-in-one` 进程内零回环直派）与 `LocalAwareGatewayPushTransport`（底层 `NettyGatewayPushTransport` 无锁 CAS 异步建连合并）跨节点踢线客户端 |
+| `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压、按连接分片分发与 `AsyncMessageHandler` 异步回包基类；`WsServerHandler` 在 `channelActive` 即注册待认证连接配额，`TcpEnvelopeDecoder` 遇到非法魔数/版本/长度立即断开连接 |
+| `LocalMessageSendService` | `send/LocalMessageSendService.java` | 网关本地异步发送服务，包装 `MessageSendPipeline`、单聊与群聊短 TTL 放行 L1 缓存（含抖动与局部驱逐）及独立有界 ACK 回调池（`postoffice-send-completion-*`），零 Mongo 依赖 |
 | `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatMessageHandler` 实现以避免阻塞业务分片线程 |
-| `ConnectionManager` | `connection/ConnectionManager.java` | 本地 `ConcurrentHashMap` 持连接态；分片锁仅保护内存状态，远端 Redis 路由注销与租约释放移出锁外执行 |
+| `ConnectionManager` | `connection/ConnectionManager.java` | 本地 `ConcurrentHashMap` 持连接态；分片锁仅保护内存状态，远端 Redis 路由注销与租约释放移出锁外执行，多连接跨节点驱逐并行异步下发 |
 | `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
-| `OnlineDispatcherImpl` | `api/OnlineDispatcherImpl.java:67` | Dubbo/本地投递入口，仅执行本节点本地 dispatch |
-| `DeliveryWriteFinalizer` | `delivery/DeliveryWriteFinalizer.java` | 超出同步期限的 ChannelFuture 在有界业务线程池完成 dedup commit/abort |
+| `OnlineDispatcherImpl` | `api/OnlineDispatcherImpl.java:67` | Dubbo/本地投递入口，仅执行本节点本地 dispatch；`RedisDeliveryDedupStore` 具备本地 L1 终态短路缓存，集群默认去重 TTL 为 120s |
+| `DeliveryWriteFinalizer` | `delivery/DeliveryWriteFinalizer.java` | 所有写入回执的 Redis dedup commit/abort 统一在有界专用线程池执行，禁止在公网 Netty EventLoop 上借连或同步阻塞 |
 | `LocalKickoffExecutor` | `kickoff/LocalKickoffExecutor.java` | 本节点踢线唯一执行器（精确 connectionId + generation 围栏、device/session/user 范围匹配与强制下线通知） |
 | `KickoffCommandServiceImpl` | `kickoff/KickoffCommandServiceImpl.java` | Dubbo 踢下线接口，本节点走 `LocalKickoffExecutor`，跨节点经 `NodeCommandPublisher` 通过 `GatewayPushTransport.pushKickoff` 直推目标网关 |
 | `HeartbeatMessageHandler` | `handler/HeartbeatMessageHandler.java:42` | 心跳处理 |
@@ -63,7 +63,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 - `gatewayNode` 经 `NodeIdentityProvider` 写入真实节点 ID；all-in-one 可使用进程内默认值，cluster 必须显式配置稳定 node-id
 - 跨节点在线投递与踢线均通过 `GatewayPushServer`（默认端口 `5149`）直连推流执行：节点启动后注册 `gateway:push:node:{nodeId}` 地址心跳，服务端按 `requestId` 接收 `DELIVER` / `KICKOFF` 帧并在业务线程异步执行本地投递或 `LocalKickoffExecutor`，即时回写结果帧
 - 网关传输默认参数：`SO_RCVBUF`/`SO_SNDBUF=0`（交由 OS 动态调优）、`SO_BACKLOG=16384`、WS 默认关闭 zlib 压缩且不含 `ChunkedWriteHandler`、`TcpEnvelopeEncoder`/`OutboundBackpressureHandler` `@Sharable` 单例复用、建连/握手后未认证 15s 自动断连、`write-timeout-ms=100`、`cleanup-queue-capacity=50000`（cluster 默认 `120000`）
-- 已认证且本地租约有效的心跳经 `HeartbeatMessageHandler.tryHandleFastPath` 在 Netty EventLoop 内直返 `pong`（零线程池切换与 RPC）；`LoginLeaseHeartbeatBuffer` 使用 Murmur3 哈希抖动将全量续租分散至半周期窗口
+- 已认证且本地租约有效的心跳经 `HeartbeatMessageHandler.tryHandleFastPath` 在 Netty EventLoop 内直返 `pong`（零线程池切换与 RPC）；`RouteHeartbeatBuffer` 与 `LoginLeaseHeartbeatBuffer` 均采用 Murmur3 确定性抖动并按 500 条分片批量刷写 Redis，集群默认配置 4 线程 `spring.task.scheduling.pool.size` 避免单线程互相阻塞
 - `OnlineDispatcherImpl.java:67` 只做本地连接查找；跨节点命中由 postman 按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直连目标 `GatewayPushServer` 保证
 
 ## 4. 多端登录策略

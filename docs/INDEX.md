@@ -83,8 +83,11 @@
 | `distro/helm/cheeseim/README.md` | 六服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
 | `distro/mongo/README.md` | Mongo 分片 migration（`enable-im-sharding.js`）执行与回滚约束 |
 | `distro/postgres/schema-history.sql` | 消息历史 PostgreSQL 建表与索引脚本 |
+| `distro/postgres/schema-history-partitioned.sql` | 百万 DAU PostgreSQL 声明式 32 路 HASH 分区消息历史脚本 |
+| `distro/postgres/pgbouncer.ini` | PostgreSQL 生产级 PgBouncer Transaction Pooling 配置模板 |
 | `distro/postgres/schema-business.sql` | 业务存储 PostgreSQL 全量 21 张表、索引与热点表 HOT 更新调优脚本 |
 | `distro/mysql/schema-history.sql` | 消息历史 MySQL 8.0+ 建表与索引脚本 |
+| `distro/mysql/schema-history-partitioned.sql` | 百万 DAU MySQL 8.0+ 声明式 32 路 KEY 分区消息历史脚本 |
 | `distro/mysql/schema-business.sql` | 业务存储 MySQL 8.0+ 全量 21 张表与索引脚本 |
 | `server/perf/README.md` | k6 长连接容量压测与多节点 chaos 验证手册 |
 | `server/perf/tcp-1w/README.md` | WSL 1w TCP 双模式（`bootstrap-all` vs 微服务）压测手册与 Go 压测器入口 |
