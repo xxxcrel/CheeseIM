@@ -13,8 +13,8 @@
 | `OfflinePushEventFactory` | **在 common-core**（`push/OfflinePushEventFactory.java`） | 规范 `OfflinePushEvent` 唯一构造入口（`postman` 生产与 `postbox` 消费共用） |
 | `OfflinePushEventProducer` | `sender/OfflinePushEventProducer.java` | 经 `QueueAdapter.send` / `sendBatch` 将离线事件序列化为 Protobuf 字节发布至 `TopicNames.OFFLINE_PUSH` |
 | `OnlineDispatcherImpl` | **在 postoffice**（`postoffice/api/OnlineDispatcherImpl.java`） | 单机或禁用直推时的降级本地/Dubbo 投递执行 |
-| `ControlNotificationDispatcherImpl` | `delivery/ControlNotificationDispatcherImpl.java` | 按 `gatewayNode` 通过 `NettyGatewayPushTransport` 跨节点直推已读/撤回/输入中控制通知 |
-| `ControlEventDeliveryScheduler` | `task/ControlEventDeliveryScheduler.java` | 构造器直注本地 `ControlNotificationDispatcher`，claim `conversation_control_event` 后补偿在线控制通知；不触发离线推送 |
+| `ControlNotificationDispatcherImpl` | `delivery/ControlNotificationDispatcherImpl.java` | 按 `gatewayNode` 通过 `NettyGatewayPushTransport` 跨节点直推已读/撤回/输入中控制通知；`dispatchBatch` 合并批量 Redis 路由查询并按节点合帧并发直推 |
+| `ControlEventDeliveryScheduler` | `task/ControlEventDeliveryScheduler.java` | 构造器直注本地 `ControlNotificationDispatcher`，多桶分片（cluster 默认 16 桶、500ms 周期、每批 200 条）并发 claim `conversation_control_event`，通过原子 Lua 释放轮询锁并经 `dispatchBatch` 批量补偿在线控制通知；不触发离线推送 |
 
 ## 2. 批量在线投递链路
 
