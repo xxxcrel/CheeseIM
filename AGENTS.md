@@ -79,7 +79,7 @@ Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ─
 ## 5. 改动协作流程
 
 1. **小步提交**：一次只改一个模块或一个关注点；跨模块改动按模块分别提交，便于 review。
-2. **不主动 commit/push**：除非用户明确要求；commit message 风格见 `git log --oneline -20`。
+2. **不主动 commit/push**：除非用户明确要求。commit message 统一采用 `<type>: <summary>` 格式（如 `fix:` / `perf:` / `feat:` / `refactor:` / `chore:` / `docs:`），**禁止在 type 后加括号 scope**（如禁止 `fix(storage):`），只阐述具体修复或优化的问题，不写阶段编号或宣传性标签（风格见 `git log --oneline -20`）。
 3. **不修改 `server/.claude/settings.local.json` 与 `.claude/settings.local.json`**：这些是本地权限配置。
 4. **跑测试**：完成改动后按 `server/AGENTS.md` / `sdks/go/AGENTS.md` 的「验证」章节跑对应命令，证据先于断言。
 5. **不修改协议文件**未与人对齐前：`server/common/common-api/src/main/proto/message_protocol.proto` 任何字段增删需要先评估所有消费方；改完必须 `./gradlew :common-api:generateProto` 重生成。
