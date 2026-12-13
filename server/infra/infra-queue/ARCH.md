@@ -28,6 +28,7 @@
 - 业务消费与 DLT 运维查询强制 `read_committed`，不可将未提交/已 abort 的事件当作有效输入；
 - KafkaTemplate 仅保留字节级模板（`ByteArraySerializer`），业务不得绕过 `QueueAdapter` port；
 - batch listener 默认按 `groupByKey=true` 保留同 key 分组顺序；声明 `groupByKey=false` 的批监听器（`IngressEventListener`、`HistoryEventListener`、`DeliveryEventListener`）整批接收后在业务内部按需分桶保序；
+- Kafka 批消费支持按索引单条故障隔离：单条反序列化失败或业务侧抛出 `BatchMessageProcessingException(failedIndex)` 时，转换为 Spring Kafka `BatchListenerFailedException(failedIndex)`，仅重试/转储目标记录至 `.DLT` 而不连坐同批健康消息；
 - cluster 环境的 topic 分区、副本、minISR、retention 必须通过启动校验；业务 Pod 是否拥有 DDL 权限由配置独立控制；
 - Chronicle 支持按 `cheeseim.queue.chronicle.partitions` 本地分片路由（同 key 固定分片保序、跨分片按 `concurrency` 并行消费）与写入事件唤醒，消费失败按渐进退避（`min(base * attempt, base * 4)`，`common.yml` 默认 `max-attempts=5`）重试后进入 DLT，确保退避总跨度覆盖下游直推熔断恢复窗口；仅用于 all-in-one/本地单机，不是多副本生产后端。
 

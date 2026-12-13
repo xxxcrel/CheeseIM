@@ -42,7 +42,7 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 - `ApiUserRateLimitInterceptor`（order `-90`）：位于鉴权之后，复用 `SessionPrincipal` 按 `rate:api:user:{userId}:{bucket}` 执行固定窗口限流（默认 120 请求/60 秒）
 - `CurrentPrincipalArgumentResolver`：解析 `SessionPrincipal` 参数
 - `ApiExceptionHandler`：统一异常处理
-- `ApiRateLimitFilter`：`/api/**` 边缘固定窗口限流，未认证请求默认每来源 120 请求/60 秒，携带 `Bearer` 请求默认放宽至 1200 请求/60 秒（`CHEESEIM_API_RATE_LIMIT_AUTH_IP_REQUESTS_PER_WINDOW`，避免 CGNAT 出口同 IP 互相误伤）；Redis 不可用时短熔断 fail-open。
+- `ApiRateLimitFilter`：`/api/**`（排除 `/api/server/**` S2S 管理面）边缘固定窗口限流，未认证请求默认每来源 120 请求/60 秒，携带 `Bearer` 请求单机默认 1200 请求/60 秒、集群默认 60000 请求/60 秒（`CHEESEIM_API_RATE_LIMIT_AUTH_IP_REQUESTS_PER_WINDOW`，避免 CGNAT 出口同 IP 互相误伤）；Redis 不可用时短熔断 fail-open。
 - 限流来源默认只取 socket peer；只有受控代理会覆盖转发头时才设置
   `CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS`。
 - `ApiIdempotencyInterceptor`：携带 `Idempotency-Key` 的、声明 `SessionPrincipal` 的 POST/PUT/DELETE 以 `userId + method + path + key 指纹` 做跨副本 SETNX 占位，重复请求返回 409；若下游抛出未捕获异常或响应状态 `>= 500`，在 `afterCompletion` 主动释放占位 key 以允许客户端立即重试；默认 TTL 300 秒，可通过 `CHEESEIM_API_IDEMPOTENCY_ENABLED`、`CHEESEIM_API_IDEMPOTENCY_TTL_SECONDS` 覆盖。当前不缓存首次响应。

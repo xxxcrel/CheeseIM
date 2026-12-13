@@ -28,6 +28,7 @@
 | `server/docs/architecture/NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md` | Phase 6 瓶颈优化设计方案（`postmaster-ingress` 整批流水线、接入去阻塞、直推多连接批帧与多节点压测） |
 | `server/docs/architecture/PERFORMANCE_OPTIMIZATION_EVOLUTION.md` | 服务端四轮性能瓶颈优化演进记录、根因剖析与 1w TCP 同口径实测对比 |
 | `server/docs/architecture/STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md` | 存储架构同构收敛、同构物理拆库、JDBC 并发/DDL 加固与历史冷热分层设计方案 |
+| `server/docs/architecture/MILLION_DAU_TRANSFORMATION_DESIGN.md` | 百万 DAU 架构改造详细设计（12 项 P0 / 7 项 P1 瓶颈与 Phase 1–3 分阶段改造及进度账本） |
 | `docs/review-remediation-plan-2026-09-30.md` | 源码审查修复任务（R01–R25 / V / M）验收标准与执行状态 |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |

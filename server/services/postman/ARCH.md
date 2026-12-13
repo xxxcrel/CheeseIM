@@ -24,7 +24,7 @@
 3. 收敛每条消息的节点结果：
    - 任一目标节点返回 `DELIVERED` 即完成在线投递；
    - 全部节点确定性失联（无路由、`NO_CONN` / `UNWRITABLE` / `endpoint_missing`）且 `needOfflinePush=true` 时收集为离线事件，批末经 `OfflinePushEventProducer.publishBatch` 一次性发布 `TopicNames.OFFLINE_PUSH`；
-   - 若无节点送达且存在可重试瞬态故障：局部失败优先定向重投失败子集（`requeuePartialFailures`）；全批遇到 `circuit_open` / `timeout` / `inflight_limit` 背压时，按剩余熔断时长做有界退避（上限 `1200ms`）并就地重试一次，仍失败才抛出 `IllegalStateException` 交由队列容器重试/DLT；
+   - 若无节点送达且存在可重试瞬态故障：局部失败优先定向重投失败子集（`requeuePartialFailures`），携带内部属性 `_cheeseim_delivery_retry_count` 执行指数退避（50ms 起步、上限 400ms）与最多 3 次重投截断，超限后停止重投并回落离线推送兜底；全批遇到 `circuit_open` / `timeout` / `inflight_limit` 背压时，按剩余熔断时长做有界退避（上限 `1200ms`）并就地重试一次，仍失败才抛出 `IllegalStateException` 交由队列容器重试/DLT；
 4. 单聊发件人在线同步失败仅记告警日志，不阻断接收方主投递。
 
 ## 3. 群投递与去重边界
