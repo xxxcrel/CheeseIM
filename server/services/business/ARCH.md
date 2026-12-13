@@ -24,7 +24,7 @@
 | `ConversationVersionLog` | `{owner}:{versionId}:{version}` | 用户会话列表变更日志，唯一索引 `(ownerUserId, versionId, version)`，可选 `idempotencyKey` 部分唯一索引 `(ownerUserId, idempotencyKey)` |
 | `ConversationVersionCursor` | `{ownerUserId}` | Mongo `$inc` 原子分配会话同步版本并保留 `(versionId, latestVersion, updatedAt)` 锚点，不随日志 TTL 清理 |
 
-`ConversationVersionLog.createdAt` 已声明 180 天 TTL。版本由独立 cursor 文档原子分配；增量同步以 cursor 锚点（含 epoch/latestVersion）校验窗口，检查连续版本前缀、晚提交宽限期（5s）、客户端超前/负版本与最新态 `idHash`，不满足连续窗口或全部日志过期时回退全量。
+`ConversationVersionLog.createdAt` 已声明 30 天 TTL（JDBC 清理默认保留 30 天）。版本由独立 cursor 文档原子分配；增量同步以 cursor 锚点（含 epoch/latestVersion）校验窗口，检查连续版本前缀、晚提交宽限期（5s）、客户端超前/负版本与最新态 `idHash`，不满足连续窗口或全部日志过期时回退全量。`UserConversationRepository.findAll` 强制上限 5000 条防止极端账号无界装载。
 
 ### 2.2 好友/黑名单
 
@@ -47,7 +47,7 @@
 - **会话元数据同步**：服务端维护 `ownerUserId` 维度的 `ConversationVersionCursor` 锚点与 `ConversationVersionLog`，客户端按 `(versionId, version, idHash)` 增量同步；单次增量超过 200 条、日志窗口截断或客户端版本超前/不合法时回退全量；未提交尾洞在宽限期（5s）内截断安全水位避免漏读，超宽限期回退全量。
 - **消息同步**：会话维度 seq/range/maxSeq，客户端按会话拉缺口消息；`pullMessagesBySeqRanges` 消费 `postmaster` 提供的 `MessageHistoryQueryService` `SeqRangePage`（`limitPerConversation` 上限 200），透传真实 `coveredEndSeq` 与 `completed` 标志避免稀疏空洞提前终止。`ConversationSeqResolver` 统一提供 4 层 `maxSeq`/`readSeq` 回退解析（Redis → syncPoint → 全局水位/历史）。
 - sync/pull 复用 `ConversationServiceImpl` 的实时归属与当前群成员过滤结果，避免重复查群成员表，历史脏视图不能获得消息权限。
-- **精确未读与已读（R08）**：`getConversationReadSnapshots` 优先读取热未读（含精确值 `0`）；热未读缺失且 `maxSeq > readSeq` 时调用 `MessageHistoryQueryService.countUnreadMessages` 按历史精确回算，并经 CAS `warmUnreadState` 回填（并发水位前进时放弃回填），不再使用 `maxSeq - readSeq` 近似。`ReadStateServiceImpl.acknowledge` 在部分已读时按历史计算剩余精确未读写入热状态，历史查询短时不可用或并发 `maxSeq` 推进时主动失效热未读键而不阻塞 `readSeq` 单调推进；`ReadSeqPersistenceWriter` 仅在追平时清零 `UserConversation.unreadCount`。
+- **精确未读与已读（R08）**：`getConversationReadSnapshots` 优先读取热未读（含精确值 `0`）；热未读缺失且 `maxSeq > readSeq` 时将最多 20 个冷会话合并为单次 `MessageHistoryQueryService.countUnreadMessagesBatch` RPC 按历史精确回算，并经 CAS `warmUnreadState` 回填（并发水位前进时放弃回填），不再逐会话串行 RPC 或使用 `maxSeq - readSeq` 近似。`ReadStateServiceImpl.acknowledge` 在部分已读时按历史计算剩余精确未读写入热状态，在线已读通知成功后经 `ControlEventDeliveredBatchWriter` 异步合批标记 `DELIVERED`；`DeliveryNotificationBatchDispatcher` 按 dispatcher 合并整批送达通知走 `dispatchBatch`；历史查询短时不可用或并发 `maxSeq` 推进时主动失效热未读键而不阻塞 `readSeq` 单调推进；`ReadSeqPersistenceWriter` 仅在追平时清零 `UserConversation.unreadCount`。
 - **readSeq / deliveredSeq**：Redis 即写 + Mongo write-behind。`ReadSeqPersistenceWriter` 与 `DeliverySeqPersistenceWriter` 统一基于 `ShardedAsyncBatchWriter`（按 userId 分桶聚合最大水位、有界主/回退队列、指数退避重试、停机先等待当前批次最多 30 秒再 drain 剩余队列，并上报 queued/inflight depth 与动态 oldest age）。Mongo 是恢复水位，Redis 是即时热状态。
   已读 ACK 在热水位推进或同水位重试（`requestedReadSeq >= readSeq`）时，以稳定幂等键 `read:{user}:{conv}:{seq}` 补齐 `ConversationVersionLog` 与控制事件 outbox；outbox 已 `DELIVERED` 时跳过在线通知，在线投递失败保持 `PENDING` 由补偿调度器与 `/control-events` 游标恢复。
 - **发送权限聚合**：`MessageSendPermissionServiceImpl` 聚合 `FriendRelationService` / `UserInfoService` / `ConversationService` 本地调用，供 `postoffice` 本地发送管线与 `postmaster` S2S 发送一次性校验；黑名单先短路，避免无谓的接收选项查询。

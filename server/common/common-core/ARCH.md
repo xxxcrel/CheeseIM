@@ -91,7 +91,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 ## 5. 伸缩性约束（目前）
 
 - `ReadSeqPersistenceWriter` / `DeliverySeqPersistenceWriter` / `UserMaxSeqPersistenceWriter` 统一基于 `ShardedAsyncBatchWriter` 分桶多线程 drain + Mongo unordered bulk `$max` 落库，退避补偿与优雅停机行为一致。
-- `ConversationVersionLogDoc.createdAt` 有 180 天 TTL 索引，版本日志只保留增量同步窗口；长期历史仍以会话与消息主表为准。
+- `ConversationVersionLogDoc.createdAt` 有 30 天 TTL 索引（JDBC 保留期 `cheeseim.storage.retention.version-log-days` 默认同样为 30 天，多副本经 `DistributedLeaseLock` 协调清理），版本日志只保留增量同步窗口；超期客户端回退全量快照同步。
 - 用 Mongo 时不要假设单节点；新代码按可分片原则写
 
 ## 6. 改动评估 checklist
