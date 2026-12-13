@@ -79,4 +79,17 @@ public class JdbcConversationDeliveryPreferenceRepository implements Conversatio
                 .and(IM_CONVERSATION_DELIVERY_PREFERENCE.RECEIVE_OPTION.eq(ReceiveOption.BLOCK.getCode()))
                 .fetch(IM_CONVERSATION_DELIVERY_PREFERENCE.OWNER_USER_ID);
     }
+
+    @Override
+    public List<String> findOfflinePushSuppressedOwnerUserIds(String conversationId) {
+        if (JdbcSqlSupport.isBlank(conversationId)) {
+            return List.of();
+        }
+        return dsl.select(IM_CONVERSATION_DELIVERY_PREFERENCE.OWNER_USER_ID)
+                .from(IM_CONVERSATION_DELIVERY_PREFERENCE)
+                .where(IM_CONVERSATION_DELIVERY_PREFERENCE.CONVERSATION_ID.eq(conversationId))
+                .and(IM_CONVERSATION_DELIVERY_PREFERENCE.RECEIVE_OPTION.in(
+                        ReceiveOption.BLOCK.getCode(), ReceiveOption.DO_NOT_DISTURB.getCode()))
+                .fetch(IM_CONVERSATION_DELIVERY_PREFERENCE.OWNER_USER_ID);
+    }
 }

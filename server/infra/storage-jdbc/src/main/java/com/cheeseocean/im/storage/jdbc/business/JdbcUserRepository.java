@@ -115,6 +115,7 @@ public class JdbcUserRepository implements UserRepository {
         }
         return new ArrayList<>(dsl.selectFrom(IM_USER)
                 .where(JooqSupport.lowerContains(IM_USER.NICKNAME, nickname))
+                .limit(200)
                 .fetch(JdbcUserRepository::toDomain));
     }
 

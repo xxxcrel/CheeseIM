@@ -205,7 +205,7 @@ public class GroupRepositoryImpl implements GroupRepository {
                 .set("groupName", group.getGroupName())
                 .set("notification", group.getNotification())
                 .set("introduction", group.getIntroduction())
-                .set("faceUrl", group.getAvatarUrl())
+                .set("avatarUrl", group.getAvatarUrl())
                 .set("ex", group.getEx())
                 .set("status", group.getStatus() != null ? group.getStatus().getCode() : GroupStatusEnum.NORMAL.getCode())
                 .set("creatorUserId", group.getCreatorUserId())

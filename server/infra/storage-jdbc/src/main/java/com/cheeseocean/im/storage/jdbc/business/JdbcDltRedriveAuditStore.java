@@ -52,46 +52,48 @@ public class JdbcDltRedriveAuditStore implements DltRedriveAuditStore {
         }
         String normalizedReason = truncate(command.reason(), MAX_TEXT_LENGTH);
         long leaseUntil = nowMillis + leaseMillis;
-        try {
-            dsl.insertInto(
-                            IM_DLT_REDRIVE_AUDIT,
-                            IM_DLT_REDRIVE_AUDIT.OPERATION_ID,
-                            IM_DLT_REDRIVE_AUDIT.SOURCE_TOPIC,
-                            IM_DLT_REDRIVE_AUDIT.DLT_TOPIC,
-                            IM_DLT_REDRIVE_AUDIT.PARTITION_ID,
-                            IM_DLT_REDRIVE_AUDIT.DLT_OFFSET,
-                            IM_DLT_REDRIVE_AUDIT.CHECKSUM,
-                            IM_DLT_REDRIVE_AUDIT.OPERATOR_ID,
-                            IM_DLT_REDRIVE_AUDIT.REASON,
-                            IM_DLT_REDRIVE_AUDIT.STATUS,
-                            IM_DLT_REDRIVE_AUDIT.OWNER_TOKEN,
-                            IM_DLT_REDRIVE_AUDIT.GENERATION,
-                            IM_DLT_REDRIVE_AUDIT.LEASE_UNTIL,
-                            IM_DLT_REDRIVE_AUDIT.CREATED_AT,
-                            IM_DLT_REDRIVE_AUDIT.COMPLETED_AT,
-                            IM_DLT_REDRIVE_AUDIT.FAILED_AT,
-                            IM_DLT_REDRIVE_AUDIT.ERROR)
-                    .values(
-                            command.operationId(),
-                            command.sourceTopic(),
-                            command.sourceTopic() + ".DLT",
-                            command.partition(),
-                            command.offset(),
-                            checksum,
-                            command.operatorId(),
-                            normalizedReason,
-                            DltRedriveStatus.PROCESSING.getCode(),
-                            ownerToken,
-                            1L,
-                            leaseUntil,
-                            nowMillis,
-                            0L,
-                            0L,
-                            "")
-                    .execute();
+        // 使用 insertIgnore 替代捕获 DuplicateKeyException，防止在外层 PostgreSQL 事务中被 23505 污染为 25P02。
+        int inserted = JooqSupport.insertIgnore(
+                        dsl,
+                        dsl.insertInto(
+                                        IM_DLT_REDRIVE_AUDIT,
+                                        IM_DLT_REDRIVE_AUDIT.OPERATION_ID,
+                                        IM_DLT_REDRIVE_AUDIT.SOURCE_TOPIC,
+                                        IM_DLT_REDRIVE_AUDIT.DLT_TOPIC,
+                                        IM_DLT_REDRIVE_AUDIT.PARTITION_ID,
+                                        IM_DLT_REDRIVE_AUDIT.DLT_OFFSET,
+                                        IM_DLT_REDRIVE_AUDIT.CHECKSUM,
+                                        IM_DLT_REDRIVE_AUDIT.OPERATOR_ID,
+                                        IM_DLT_REDRIVE_AUDIT.REASON,
+                                        IM_DLT_REDRIVE_AUDIT.STATUS,
+                                        IM_DLT_REDRIVE_AUDIT.OWNER_TOKEN,
+                                        IM_DLT_REDRIVE_AUDIT.GENERATION,
+                                        IM_DLT_REDRIVE_AUDIT.LEASE_UNTIL,
+                                        IM_DLT_REDRIVE_AUDIT.CREATED_AT,
+                                        IM_DLT_REDRIVE_AUDIT.COMPLETED_AT,
+                                        IM_DLT_REDRIVE_AUDIT.FAILED_AT,
+                                        IM_DLT_REDRIVE_AUDIT.ERROR)
+                                .values(
+                                        command.operationId(),
+                                        command.sourceTopic(),
+                                        command.sourceTopic() + ".DLT",
+                                        command.partition(),
+                                        command.offset(),
+                                        checksum,
+                                        command.operatorId(),
+                                        normalizedReason,
+                                        DltRedriveStatus.PROCESSING.getCode(),
+                                        ownerToken,
+                                        1L,
+                                        leaseUntil,
+                                        nowMillis,
+                                        0L,
+                                        0L,
+                                        ""),
+                        IM_DLT_REDRIVE_AUDIT.OPERATION_ID)
+                .execute();
+        if (inserted > 0) {
             return new Claim(ClaimStatus.ACQUIRED, 1L, leaseUntil);
-        } catch (DuplicateKeyException ignored) {
-            // 已存在记录：转入行锁接管路径。
         }
 
         return JdbcSqlSupport.executeWithDeadlockRetry(() ->

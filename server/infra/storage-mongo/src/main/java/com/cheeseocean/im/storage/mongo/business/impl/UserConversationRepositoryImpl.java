@@ -262,7 +262,9 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
 
     @Override
     public List<String> findConversationIds(String ownerUserId) {
-        Query query = Query.query(Criteria.where("ownerUserId").is(ownerUserId));
+        Query query = Query.query(Criteria.where("ownerUserId").is(ownerUserId))
+                .with(Sort.by(Sort.Direction.DESC, "updatedAt"))
+                .limit(MAX_FIND_ALL_LIMIT);
         query.fields().include("conversationId");
         return mongoTemplate.find(query, UserConversationDoc.class).stream()
                 .map(UserConversationDoc::getConversationId)

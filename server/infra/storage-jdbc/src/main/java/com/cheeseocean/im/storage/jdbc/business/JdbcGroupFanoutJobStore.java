@@ -55,33 +55,37 @@ public class JdbcGroupFanoutJobStore implements GroupFanoutJobStore {
             throw new IllegalArgumentException("leaseMillis must be positive: " + leaseMillis);
         }
         long leaseUntil = nowMillis + leaseMillis;
-        try {
-            dsl.insertInto(
-                            IM_GROUP_FANOUT_JOB,
-                            IM_GROUP_FANOUT_JOB.JOB_ID,
-                            IM_GROUP_FANOUT_JOB.STATUS,
-                            IM_GROUP_FANOUT_JOB.OWNER_TOKEN,
-                            IM_GROUP_FANOUT_JOB.GENERATION,
-                            IM_GROUP_FANOUT_JOB.LEASE_UNTIL,
-                            IM_GROUP_FANOUT_JOB.MEMBERSHIP_VERSION,
-                            IM_GROUP_FANOUT_JOB.JOINED_VERSION,
-                            IM_GROUP_FANOUT_JOB.CURSOR_USER_ID,
-                            IM_GROUP_FANOUT_JOB.CURSOR_EPOCH_ID,
-                            IM_GROUP_FANOUT_JOB.COMPLETED_AT,
-                            IM_GROUP_FANOUT_JOB.EXPIRE_AT)
-                    .values(
-                            jobId,
-                            GroupFanoutJobStatus.PROCESSING.getCode(),
-                            ownerToken,
-                            1L,
-                            leaseUntil,
-                            membershipVersion,
-                            Long.MIN_VALUE,
-                            "",
-                            "",
-                            0L,
-                            0L)
-                    .execute();
+        // 使用 insertIgnore 替代捕获 DuplicateKeyException，防止在外层 PostgreSQL 事务中被 23505 污染为 25P02。
+        int inserted = JooqSupport.insertIgnore(
+                        dsl,
+                        dsl.insertInto(
+                                        IM_GROUP_FANOUT_JOB,
+                                        IM_GROUP_FANOUT_JOB.JOB_ID,
+                                        IM_GROUP_FANOUT_JOB.STATUS,
+                                        IM_GROUP_FANOUT_JOB.OWNER_TOKEN,
+                                        IM_GROUP_FANOUT_JOB.GENERATION,
+                                        IM_GROUP_FANOUT_JOB.LEASE_UNTIL,
+                                        IM_GROUP_FANOUT_JOB.MEMBERSHIP_VERSION,
+                                        IM_GROUP_FANOUT_JOB.JOINED_VERSION,
+                                        IM_GROUP_FANOUT_JOB.CURSOR_USER_ID,
+                                        IM_GROUP_FANOUT_JOB.CURSOR_EPOCH_ID,
+                                        IM_GROUP_FANOUT_JOB.COMPLETED_AT,
+                                        IM_GROUP_FANOUT_JOB.EXPIRE_AT)
+                                .values(
+                                        jobId,
+                                        GroupFanoutJobStatus.PROCESSING.getCode(),
+                                        ownerToken,
+                                        1L,
+                                        leaseUntil,
+                                        membershipVersion,
+                                        Long.MIN_VALUE,
+                                        "",
+                                        "",
+                                        0L,
+                                        0L),
+                        IM_GROUP_FANOUT_JOB.JOB_ID)
+                .execute();
+        if (inserted > 0) {
             return new Claim(
                     ClaimStatus.ACQUIRED,
                     1L,
@@ -90,8 +94,6 @@ public class JdbcGroupFanoutJobStore implements GroupFanoutJobStore {
                     Long.MIN_VALUE,
                     "",
                     "");
-        } catch (DuplicateKeyException ignored) {
-            // 已存在记录：在独立事务中对确定存在的行加记录锁，杜绝间隙锁死锁。
         }
 
         return JdbcSqlSupport.executeWithDeadlockRetry(() ->

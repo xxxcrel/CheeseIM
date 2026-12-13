@@ -265,11 +265,11 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         Map<Field<?>, Object> merged = new LinkedHashMap<>(validated);
         merged.put(IM_USER_CONVERSATION.UPDATED_AT, System.currentTimeMillis());
         for (List<String> chunk : JdbcSqlSupport.chunked(validOwners)) {
-            dsl.update(IM_USER_CONVERSATION)
+            JdbcSqlSupport.executeWithDeadlockRetry(() -> dsl.update(IM_USER_CONVERSATION)
                     .set(merged)
                     .where(IM_USER_CONVERSATION.CONVERSATION_ID.eq(conversationId))
                     .and(IM_USER_CONVERSATION.OWNER_USER_ID.in(chunk))
-                    .execute();
+                    .execute());
         }
     }
 
@@ -360,6 +360,8 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         return new ArrayList<>(dsl.select(IM_USER_CONVERSATION.CONVERSATION_ID)
                 .from(IM_USER_CONVERSATION)
                 .where(IM_USER_CONVERSATION.OWNER_USER_ID.eq(ownerUserId))
+                .orderBy(IM_USER_CONVERSATION.UPDATED_AT.desc())
+                .limit(MAX_FIND_ALL_LIMIT)
                 .fetch(IM_USER_CONVERSATION.CONVERSATION_ID));
     }
 

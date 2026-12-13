@@ -57,7 +57,12 @@ public class BusinessMongoAutoConfiguration {
         if (!enabled) {
             return new MongoPersistenceTransactionExecutor(null, false);
         }
-        TransactionTemplate transactionTemplate = new TransactionTemplate(new MongoTransactionManager(databaseFactory));
+        com.mongodb.TransactionOptions txOptions = com.mongodb.TransactionOptions.builder()
+                .maxCommitTime(5L, java.util.concurrent.TimeUnit.SECONDS)
+                .build();
+        TransactionTemplate transactionTemplate =
+                new TransactionTemplate(new MongoTransactionManager(databaseFactory, txOptions));
+        transactionTemplate.setTimeout(10);
         return new MongoPersistenceTransactionExecutor(transactionTemplate, true);
     }
 

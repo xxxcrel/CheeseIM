@@ -1,7 +1,9 @@
 package com.cheeseocean.im.storage.jdbc.business;
 
+import com.cheeseocean.im.storage.jdbc.history.JdbcMessageHistoryRepository;
+
 /**
- * 关系型业务域过期数据清理入口，替代 Mongo TTL 索引按有界批次清理已完成扇出任务、旧版本日志与过期控制事件。
+ * 关系型存储过期数据清理入口，替代 Mongo TTL 索引按有界批次清理已完成扇出任务、旧版本日志、过期控制事件与过期历史映射。
  *
  * <p>各仓储依赖均允许为空，替换单个仓储实现不会连带禁用其余表的过期清理。</p>
  *
@@ -9,20 +11,31 @@ package com.cheeseocean.im.storage.jdbc.business;
  */
 public class JdbcStorageRetentionCleaner {
 
-    public static final int DEFAULT_BATCH_SIZE = 500;
-    public static final long DEFAULT_MAX_DURATION_MILLIS = 5_000L;
+    public static final int DEFAULT_BATCH_SIZE = 1_000;
+    public static final long DEFAULT_MAX_DURATION_MILLIS = 15_000L;
+    public static final long DEFAULT_MAPPING_RETENTION_MILLIS = 90L * 24 * 60 * 60 * 1000L;
 
     private final JdbcGroupFanoutJobStore groupFanoutJobStore;
     private final JdbcConversationVersionLogRepository versionLogRepository;
     private final JdbcConversationControlEventRepository controlEventRepository;
+    private final JdbcMessageHistoryRepository historyRepository;
 
     public JdbcStorageRetentionCleaner(
             JdbcGroupFanoutJobStore groupFanoutJobStore,
             JdbcConversationVersionLogRepository versionLogRepository,
             JdbcConversationControlEventRepository controlEventRepository) {
+        this(groupFanoutJobStore, versionLogRepository, controlEventRepository, null);
+    }
+
+    public JdbcStorageRetentionCleaner(
+            JdbcGroupFanoutJobStore groupFanoutJobStore,
+            JdbcConversationVersionLogRepository versionLogRepository,
+            JdbcConversationControlEventRepository controlEventRepository,
+            JdbcMessageHistoryRepository historyRepository) {
         this.groupFanoutJobStore = groupFanoutJobStore;
         this.versionLogRepository = versionLogRepository;
         this.controlEventRepository = controlEventRepository;
+        this.historyRepository = historyRepository;
     }
 
     /**
@@ -44,13 +57,16 @@ public class JdbcStorageRetentionCleaner {
         int deletedControlEvents = controlEventRepository == null
                 ? 0
                 : controlEventRepository.deleteExpired(nowMillis, limit);
+        if (historyRepository != null) {
+            historyRepository.deleteExpiredMappings(nowMillis - DEFAULT_MAPPING_RETENTION_MILLIS, limit);
+        }
         return new CleanupSummary(deletedFanoutJobs, deletedVersionLogs, deletedControlEvents);
     }
 
     /**
      * 在给定时间预算内按有界批次循环清理积压过期数据，直到各表清空或达到时间上限。
      *
-     * <p>时间预算在三张表之间按剩余表数均分并结转未使用配额，防止单表积压饿死其余表的过期清理。</p>
+     * <p>时间预算在各表之间按剩余表数均分并结转未使用配额，防止单表积压饿死其余表的过期清理。</p>
      */
     public CleanupSummary cleanWithinBudget(
             long nowMillis,
@@ -61,23 +77,35 @@ public class JdbcStorageRetentionCleaner {
         long nowNanos = System.nanoTime();
         long overallDeadlineNanos = nowNanos + Math.max(100L, maxDurationMillis) * 1_000_000L;
         long versionCutoff = nowMillis - Math.max(0L, versionLogRetentionMillis);
+        int tables = historyRepository == null ? 3 : 4;
 
-        long fanoutDeadline = tableDeadlineNanos(overallDeadlineNanos, 3);
+        long fanoutDeadline = tableDeadlineNanos(overallDeadlineNanos, tables);
         int totalFanout = drainTable(
                 () -> groupFanoutJobStore == null ? 0 : groupFanoutJobStore.deleteExpiredCompleted(nowMillis, limit),
                 limit,
                 fanoutDeadline);
 
-        long versionDeadline = tableDeadlineNanos(overallDeadlineNanos, 2);
+        long versionDeadline = tableDeadlineNanos(overallDeadlineNanos, tables - 1);
         int totalVersionLogs = drainTable(
                 () -> versionLogRepository == null ? 0 : versionLogRepository.deleteLogsCreatedBefore(versionCutoff, limit),
                 limit,
                 versionDeadline);
 
+        long controlDeadline = historyRepository == null
+                ? overallDeadlineNanos
+                : tableDeadlineNanos(overallDeadlineNanos, 2);
         int totalControlEvents = drainTable(
                 () -> controlEventRepository == null ? 0 : controlEventRepository.deleteExpired(nowMillis, limit),
                 limit,
-                overallDeadlineNanos);
+                controlDeadline);
+
+        if (historyRepository != null) {
+            long mappingCutoff = nowMillis - DEFAULT_MAPPING_RETENTION_MILLIS;
+            drainTable(
+                    () -> historyRepository.deleteExpiredMappings(mappingCutoff, limit),
+                    limit,
+                    overallDeadlineNanos);
+        }
         return new CleanupSummary(totalFanout, totalVersionLogs, totalControlEvents);
     }
 

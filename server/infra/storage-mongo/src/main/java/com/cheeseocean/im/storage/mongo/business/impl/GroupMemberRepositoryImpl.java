@@ -34,7 +34,9 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
 
     @Override
     public Optional<GroupMember> findByGroupAndUser(String groupId, String userId) {
-        Query query = Query.query(Criteria.where("_id").is(docId(groupId, userId)));
+        Query query = Query.query(Criteria.where("_id").is(docId(groupId, userId))
+                .and("groupId").is(groupId)
+                .and("userId").is(userId));
         return Optional.ofNullable(mongoTemplate.findOne(query, GroupMemberDoc.class)).map(this::toDomain);
     }
 
@@ -145,7 +147,9 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
 
     @Override
     public boolean existsByGroupAndUser(String groupId, String userId) {
-        Query query = Query.query(Criteria.where("_id").is(docId(groupId, userId)));
+        Query query = Query.query(Criteria.where("_id").is(docId(groupId, userId))
+                .and("groupId").is(groupId)
+                .and("userId").is(userId));
         return mongoTemplate.exists(query, GroupMemberDoc.class);
     }
 
@@ -166,7 +170,9 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
                 continue;
             }
             bulkOperations.upsert(
-                    Query.query(Criteria.where("_id").is(docId(member.getGroupId(), member.getUserId()))),
+                    Query.query(Criteria.where("_id").is(docId(member.getGroupId(), member.getUserId()))
+                            .and("groupId").is(member.getGroupId())
+                            .and("userId").is(member.getUserId())),
                     toUpdate(member)
             );
             operations++;
@@ -181,7 +187,9 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
         if (!StringUtils.hasText(groupId) || !StringUtils.hasText(userId) || fields == null || fields.isEmpty()) {
             return;
         }
-        Query query = Query.query(Criteria.where("_id").is(docId(groupId, userId)));
+        Query query = Query.query(Criteria.where("_id").is(docId(groupId, userId))
+                .and("groupId").is(groupId)
+                .and("userId").is(userId));
         Update update = new Update();
         fields.forEach((key, value) -> {
             if (key != null) {
@@ -200,7 +208,11 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
 
     @Override
     public void remove(String groupId, String userId) {
-        mongoTemplate.remove(Query.query(Criteria.where("_id").is(docId(groupId, userId))), GroupMemberDoc.class);
+        mongoTemplate.remove(
+                Query.query(Criteria.where("_id").is(docId(groupId, userId))
+                        .and("groupId").is(groupId)
+                        .and("userId").is(userId)),
+                GroupMemberDoc.class);
     }
 
     @Override
@@ -234,11 +246,11 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
 
     private Update toUpdate(GroupMember member) {
         return new Update()
-                .set("id", docId(member.getGroupId(), member.getUserId()))
+                .setOnInsert("_id", docId(member.getGroupId(), member.getUserId()))
                 .set("groupId", member.getGroupId())
                 .set("userId", member.getUserId())
                 .set("nickname", member.getNickname())
-                .set("faceUrl", member.getAvatarUrl())
+                .set("avatarUrl", member.getAvatarUrl())
                 .set("roleLevel", member.getRoleLevel() != null ? member.getRoleLevel().getCode() : GroupMemberRoleEnum.MEMBER.getCode())
                 .set("joinSource", member.getJoinSource())
                 .set("inviterUserId", member.getInviterUserId())

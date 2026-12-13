@@ -232,9 +232,31 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     private boolean allMappingsMatchStoredIdentity(String conversationId, List<Message> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return true;
+        }
+        // 单次 _id $in 批查替代逐条 findOne，缺失条目仅对旧 ID 形态回退点查，消除 O(2N) 串行 RTT。
+        List<String> expectedIds = new ArrayList<>(messages.size());
         for (Message message : messages) {
-            MessageIdMapping existing = findMappingByClientMessageId(
-                    conversationId, message.getSenderId(), message.getClientMsgId());
+            expectedIds.add(mappingId(conversationId, message.getSenderId(), message.getClientMsgId()));
+        }
+        List<MessageIdMappingDoc> fetched = mongoTemplate.find(
+                Query.query(Criteria.where("_id").in(expectedIds).and("conversationId").is(conversationId)),
+                MessageIdMappingDoc.class);
+        Map<String, MessageIdMappingDoc> byId = new LinkedHashMap<>(fetched == null ? 0 : fetched.size());
+        if (fetched != null) {
+            for (MessageIdMappingDoc doc : fetched) {
+                if (doc != null && doc.getId() != null) {
+                    byId.put(doc.getId(), doc);
+                }
+            }
+        }
+        for (int i = 0; i < messages.size(); i++) {
+            Message message = messages.get(i);
+            MessageIdMappingDoc doc = byId.get(expectedIds.get(i));
+            MessageIdMapping existing = doc != null
+                    ? toModel(doc)
+                    : findMappingByClientMessageId(conversationId, message.getSenderId(), message.getClientMsgId());
             if (existing == null
                     || !Objects.equals(existing.getServerMsgId(), message.getServerMsgId())
                     || !Objects.equals(existing.getSeq(), message.getSeq())) {
@@ -611,8 +633,13 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
     @Override
     public MessageMutation upsertMutation(MessageMutation mutation) {
         try {
+            Criteria filter = Criteria.where("_id").is(mutation.getId());
+            if (mutation.getConversationId() != null && !mutation.getConversationId().isBlank()) {
+                // 包含分片键 conversationId，避免分片 MongoDB upsert 触发 ShardKeyNotFound。
+                filter.and("conversationId").is(mutation.getConversationId());
+            }
             return toModel(mongoTemplate.findAndModify(
-                    Query.query(Criteria.where("_id").is(mutation.getId())),
+                    Query.query(filter),
                     new Update()
                             .setOnInsert("serverMsgId", mutation.getServerMsgId())
                             .setOnInsert("conversationId", mutation.getConversationId())
@@ -716,6 +743,7 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         slot.setClientMsgId(message.getClientMsgId());
         slot.setServerMsgId(message.getServerMsgId());
         slot.setSenderId(message.getSenderId());
+        slot.setSenderName(message.getSenderNickName());
         slot.setReceiverId(message.getReceiverId());
         slot.setGroupId(message.getGroupId());
         slot.setSessionType(message.getChatType() == null ? null : message.getChatType().getCode());

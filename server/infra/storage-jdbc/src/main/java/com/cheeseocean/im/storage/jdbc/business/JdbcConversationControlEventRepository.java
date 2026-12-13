@@ -349,21 +349,21 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         if (start >= end) {
             return new ArrayList<>();
         }
-        int endInclusive = end - 1;
         long now = System.currentTimeMillis();
         List<ConversationControlEvent> candidates = new ArrayList<>(effectiveLimit);
-        candidates.addAll(dsl.selectFrom(IM_CONTROL_EVENT)
-                .where(IM_CONTROL_EVENT.CURSOR_SHARD.ge(start))
-                .and(IM_CONTROL_EVENT.CURSOR_SHARD.le(endInclusive))
-                .and(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.PENDING.getCode()))
-                .and(IM_CONTROL_EVENT.EXPIRES_AT.gt(now))
-                .orderBy(IM_CONTROL_EVENT.CURSOR_VAL.asc())
-                .limit(effectiveLimit)
-                .fetch(JdbcConversationControlEventRepository::toDomain));
-        if (candidates.size() < effectiveLimit) {
+        // 按单分片等值条件查询，确保命中 (cursor_shard, delivery_state_code, cursor_val) 有序索引，消除范围查询导致的 filesort。
+        for (int shard = start; shard < end && candidates.size() < effectiveLimit; shard++) {
             candidates.addAll(dsl.selectFrom(IM_CONTROL_EVENT)
-                    .where(IM_CONTROL_EVENT.CURSOR_SHARD.ge(start))
-                    .and(IM_CONTROL_EVENT.CURSOR_SHARD.le(endInclusive))
+                    .where(IM_CONTROL_EVENT.CURSOR_SHARD.eq(shard))
+                    .and(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.PENDING.getCode()))
+                    .and(IM_CONTROL_EVENT.EXPIRES_AT.gt(now))
+                    .orderBy(IM_CONTROL_EVENT.CURSOR_VAL.asc())
+                    .limit(effectiveLimit - candidates.size())
+                    .fetch(JdbcConversationControlEventRepository::toDomain));
+        }
+        for (int shard = start; shard < end && candidates.size() < effectiveLimit; shard++) {
+            candidates.addAll(dsl.selectFrom(IM_CONTROL_EVENT)
+                    .where(IM_CONTROL_EVENT.CURSOR_SHARD.eq(shard))
                     .and(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.CLAIMED.getCode()))
                     .and(IM_CONTROL_EVENT.EXPIRES_AT.gt(now))
                     .and(IM_CONTROL_EVENT.CLAIM_EXPIRES_AT.le(now))

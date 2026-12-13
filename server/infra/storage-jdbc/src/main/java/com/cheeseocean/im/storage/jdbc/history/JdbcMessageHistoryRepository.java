@@ -275,43 +275,41 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     private void verifyHistoryConflicts(List<PendingMessage> pending, int[] counts) {
-        Map<String, List<PendingMessage>> suspectsByConv = new LinkedHashMap<>();
+        List<PendingMessage> suspects = new ArrayList<>();
         for (int i = 0; i < pending.size(); i++) {
             int updated = i < counts.length ? counts[i] : 0;
             if (updated == 0 || updated == Statement.SUCCESS_NO_INFO) {
-                PendingMessage entry = pending.get(i);
-                suspectsByConv.computeIfAbsent(entry.conversationId(), ignored -> new ArrayList<>()).add(entry);
+                suspects.add(pending.get(i));
             }
         }
-        if (suspectsByConv.isEmpty()) {
+        if (suspects.isEmpty()) {
             return;
         }
-        for (Map.Entry<String, List<PendingMessage>> convEntry : suspectsByConv.entrySet()) {
-            String conversationId = convEntry.getKey();
-            List<PendingMessage> suspects = convEntry.getValue();
-            Set<Long> seqs = new LinkedHashSet<>(suspects.size());
-            for (PendingMessage entry : suspects) {
-                seqs.add(entry.message().getSeq());
+        // 使用复合主键行值元组 IN 单次批查，消除 reWriteBatchedInserts=true 返回 SUCCESS_NO_INFO 时的 N 次串行回查。
+        Map<String, String> storedServerMsgIds = new HashMap<>(suspects.size());
+        for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(suspects, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            List<org.jooq.Row2<String, Long>> tupleKeys = new ArrayList<>(chunk.size());
+            for (PendingMessage entry : chunk) {
+                tupleKeys.add(DSL.row(entry.conversationId(), entry.message().getSeq()));
             }
-            Map<Long, String> storedServerMsgIds = new HashMap<>(seqs.size());
-            for (List<Long> chunk : JdbcSqlSupport.chunked(seqs)) {
-                List<Record2<Long, String>> rows = dsl.select(IM_MESSAGE_HISTORY.SEQ, IM_MESSAGE_HISTORY.SERVER_MSG_ID)
-                        .from(IM_MESSAGE_HISTORY)
-                        .where(IM_MESSAGE_HISTORY.CONVERSATION_ID.eq(conversationId))
-                        .and(IM_MESSAGE_HISTORY.SEQ.in(chunk))
-                        .fetch();
-                for (Record2<Long, String> row : rows) {
-                    storedServerMsgIds.put(row.value1(), row.value2());
-                }
+            List<org.jooq.Record3<String, Long, String>> rows = dsl.select(
+                            IM_MESSAGE_HISTORY.CONVERSATION_ID,
+                            IM_MESSAGE_HISTORY.SEQ,
+                            IM_MESSAGE_HISTORY.SERVER_MSG_ID)
+                    .from(IM_MESSAGE_HISTORY)
+                    .where(DSL.row(IM_MESSAGE_HISTORY.CONVERSATION_ID, IM_MESSAGE_HISTORY.SEQ).in(tupleKeys))
+                    .fetch();
+            for (org.jooq.Record3<String, Long, String> row : rows) {
+                storedServerMsgIds.put(row.value1() + '\0' + row.value2(), row.value3());
             }
-            for (PendingMessage entry : suspects) {
-                long seq = entry.message().getSeq();
-                String storedServerMsgId = storedServerMsgIds.get(seq);
-                if (!Objects.equals(storedServerMsgId, entry.message().getServerMsgId())) {
-                    throw new DataIntegrityViolationException(
-                            "Conflicting im_message_history identity for conversationId=" + conversationId
-                                    + ", seq=" + seq);
-                }
+        }
+        for (PendingMessage entry : suspects) {
+            String key = entry.conversationId() + '\0' + entry.message().getSeq();
+            String storedServerMsgId = storedServerMsgIds.get(key);
+            if (!Objects.equals(storedServerMsgId, entry.message().getServerMsgId())) {
+                throw new DataIntegrityViolationException(
+                        "Conflicting im_message_history identity for conversationId=" + entry.conversationId()
+                                + ", seq=" + entry.message().getSeq());
             }
         }
     }
@@ -351,53 +349,46 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     private void verifyMappingConflicts(List<PendingMessage> pending, int[] counts) {
-        Map<String, Map<String, List<PendingMessage>>> suspectsByConvAndSender = new LinkedHashMap<>();
+        List<PendingMessage> suspects = new ArrayList<>();
         for (int i = 0; i < pending.size(); i++) {
             int updated = i < counts.length ? counts[i] : 0;
             if (updated == 0 || updated == Statement.SUCCESS_NO_INFO) {
-                PendingMessage entry = pending.get(i);
-                suspectsByConvAndSender
-                        .computeIfAbsent(entry.conversationId(), ignored -> new LinkedHashMap<>())
-                        .computeIfAbsent(entry.message().getSenderId(), ignored -> new ArrayList<>())
-                        .add(entry);
+                suspects.add(pending.get(i));
             }
         }
-        if (suspectsByConvAndSender.isEmpty()) {
+        if (suspects.isEmpty()) {
             return;
         }
-        for (Map.Entry<String, Map<String, List<PendingMessage>>> convEntry : suspectsByConvAndSender.entrySet()) {
-            String conversationId = convEntry.getKey();
-            for (Map.Entry<String, List<PendingMessage>> senderEntry : convEntry.getValue().entrySet()) {
-                String senderId = senderEntry.getKey();
-                List<PendingMessage> suspects = senderEntry.getValue();
-                Set<String> clientMsgIds = new LinkedHashSet<>(suspects.size());
-                for (PendingMessage entry : suspects) {
-                    clientMsgIds.add(entry.message().getClientMsgId());
+        // 按复合主键 (conversation_id, sender_id, client_msg_id) 元组 IN 单次批查，消除逐发送方串行回查。
+        Map<String, MessageIdMapping> storedById = new HashMap<>(suspects.size());
+        for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(suspects, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            List<org.jooq.Row3<String, String, String>> tupleKeys = new ArrayList<>(chunk.size());
+            for (PendingMessage entry : chunk) {
+                tupleKeys.add(DSL.row(
+                        entry.conversationId(),
+                        entry.message().getSenderId(),
+                        entry.message().getClientMsgId()));
+            }
+            List<MessageIdMapping> rows = dsl.selectFrom(IM_MESSAGE_ID_MAPPING)
+                    .where(DSL.row(
+                            IM_MESSAGE_ID_MAPPING.CONVERSATION_ID,
+                            IM_MESSAGE_ID_MAPPING.SENDER_ID,
+                            IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID).in(tupleKeys))
+                    .fetch(JdbcMessageHistoryRepository::mapMapping);
+            for (MessageIdMapping row : rows) {
+                if (row != null && row.getId() != null) {
+                    storedById.putIfAbsent(row.getId(), row);
                 }
-                Map<String, MessageIdMapping> storedById = new HashMap<>(suspects.size());
-                for (List<String> chunk : JdbcSqlSupport.chunked(clientMsgIds)) {
-                    // 按复合主键 (conversation_id, sender_id, client_msg_id) 精确点查，避免全会话索引扫描。
-                    List<MessageIdMapping> rows = dsl.selectFrom(IM_MESSAGE_ID_MAPPING)
-                            .where(IM_MESSAGE_ID_MAPPING.CONVERSATION_ID.eq(conversationId))
-                            .and(IM_MESSAGE_ID_MAPPING.SENDER_ID.eq(senderId))
-                            .and(IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID.in(chunk))
-                            .fetch(JdbcMessageHistoryRepository::mapMapping);
-                    for (MessageIdMapping row : rows) {
-                        if (row != null && row.getId() != null) {
-                            storedById.putIfAbsent(row.getId(), row);
-                        }
-                    }
-                }
-                for (PendingMessage entry : suspects) {
-                    Message incoming = entry.message();
-                    MessageIdMapping stored = storedById.get(entry.mappingId());
-                    if (stored == null
-                            || !Objects.equals(stored.getServerMsgId(), incoming.getServerMsgId())
-                            || !Objects.equals(stored.getSeq(), incoming.getSeq())) {
-                        throw new DataIntegrityViolationException(
-                                "Conflicting message_id_mapping identity for mappingId=" + entry.mappingId());
-                    }
-                }
+            }
+        }
+        for (PendingMessage entry : suspects) {
+            Message incoming = entry.message();
+            MessageIdMapping stored = storedById.get(entry.mappingId());
+            if (stored == null
+                    || !Objects.equals(stored.getServerMsgId(), incoming.getServerMsgId())
+                    || !Objects.equals(stored.getSeq(), incoming.getSeq())) {
+                throw new DataIntegrityViolationException(
+                        "Conflicting message_id_mapping identity for mappingId=" + entry.mappingId());
             }
         }
     }
@@ -825,6 +816,40 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                     "Failed to parse history attributes_json: serverMsgId={}, seq={}", serverMsgId, seq, ex);
             return new HashMap<>();
         }
+    }
+
+    /**
+     * 按时间水位分批清理过期的客户端消息 ID 幂等映射，防止非时间分区部署下映射表无限膨胀。
+     */
+    public int deleteExpiredMappings(long cutoffEpochMillis, int batchLimit) {
+        int limit = Math.max(1, batchLimit);
+        Integer deleted = transactionTemplate.execute(status -> {
+            List<org.jooq.Record3<String, String, String>> expired = dsl.select(
+                            IM_MESSAGE_ID_MAPPING.CONVERSATION_ID,
+                            IM_MESSAGE_ID_MAPPING.SENDER_ID,
+                            IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID)
+                    .from(IM_MESSAGE_ID_MAPPING)
+                    .where(IM_MESSAGE_ID_MAPPING.CREATED_AT.gt(0L)
+                            .and(IM_MESSAGE_ID_MAPPING.CREATED_AT.lt(cutoffEpochMillis)))
+                    .orderBy(IM_MESSAGE_ID_MAPPING.CREATED_AT.asc())
+                    .limit(limit)
+                    .fetch();
+            if (expired.isEmpty()) {
+                return 0;
+            }
+            List<org.jooq.Row3<String, String, String>> keys = new ArrayList<>(expired.size());
+            for (org.jooq.Record3<String, String, String> row : expired) {
+                keys.add(DSL.row(row.value1(), row.value2(), row.value3()));
+            }
+            return dsl.deleteFrom(IM_MESSAGE_ID_MAPPING)
+                    .where(DSL.row(
+                                    IM_MESSAGE_ID_MAPPING.CONVERSATION_ID,
+                                    IM_MESSAGE_ID_MAPPING.SENDER_ID,
+                                    IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID)
+                            .in(keys))
+                    .execute();
+        });
+        return deleted == null ? 0 : deleted;
     }
 
     private record PendingMessage(

@@ -81,6 +81,17 @@ public class ConversationDeliveryPreferenceRepositoryImpl
                 .toList();
     }
 
+    @Override
+    public List<String> findOfflinePushSuppressedOwnerUserIds(String conversationId) {
+        Query query = Query.query(Criteria.where("conversationId").is(conversationId)
+                .and("receiveOption").in(ReceiveOption.BLOCK.getCode(), ReceiveOption.DO_NOT_DISTURB.getCode()));
+        query.fields().include("ownerUserId");
+        return mongoTemplate.find(query, ConversationDeliveryPreferenceDoc.class)
+                .stream()
+                .map(ConversationDeliveryPreferenceDoc::getOwnerUserId)
+                .toList();
+    }
+
     private Query identity(String ownerUserId, String conversationId) {
         return Query.query(Criteria.where("_id").is(docId(ownerUserId, conversationId))
                 .and("conversationId").is(conversationId)
