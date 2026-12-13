@@ -89,7 +89,12 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(@NonNull HttpServletRequest request) {
-        return !request.getRequestURI().startsWith("/api/");
+        String uri = request.getRequestURI();
+        if (uri == null || !uri.startsWith("/api/")) {
+            return true;
+        }
+        // S2S 管理面独立受 ServerApiAuthFilter 密钥与 IP 白名单保护，不落入 C 端匿名 IP 限流桶。
+        return uri.startsWith("/api/server/");
     }
 
     @Override

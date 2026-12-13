@@ -94,6 +94,11 @@ public class LocalAwareGatewayPushTransport implements AsyncGatewayPushTransport
     }
 
     @Override
+    public CompletableFuture<GatewayPushResult> pushKickoffAsync(String gatewayNode, KickoffCommand command) {
+        return delegate.pushKickoffAsync(gatewayNode, command);
+    }
+
+    @Override
     public GatewayPushResult pushKickoff(String gatewayNode, KickoffCommand command) {
         return delegate.pushKickoff(gatewayNode, command);
     }

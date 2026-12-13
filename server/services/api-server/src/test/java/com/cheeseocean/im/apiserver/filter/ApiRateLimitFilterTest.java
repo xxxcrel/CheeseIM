@@ -65,4 +65,18 @@ class ApiRateLimitFilterTest {
 
         verify(redisTemplate, times(1)).execute(any(RedisScript.class), anyList(), any());
     }
+
+    @Test
+    void bypassesS2SServerManagementPaths() throws Exception {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        Clock clock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
+        ApiRateLimitFilter filter = new ApiRateLimitFilter(redisTemplate, clock, true, 1L, 3L, 60L, 0, 1_000L);
+
+        MockHttpServletRequest s2sReq = new MockHttpServletRequest("POST", "/api/server/messages/send");
+        MockHttpServletResponse s2sResp = new MockHttpServletResponse();
+        filter.doFilter(s2sReq, s2sResp, new MockFilterChain());
+
+        assertEquals(200, s2sResp.getStatus());
+        verify(redisTemplate, times(0)).execute(any(RedisScript.class), anyList(), any());
+    }
 }

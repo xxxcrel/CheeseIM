@@ -52,4 +52,16 @@ class TcpEnvelopeCodecSupportTest {
         byte[] acceptedFrame = TcpEnvelopeCodecSupport.encode(ServerEnvelope.chatRecv("req-3", acceptedPayload));
         assertEquals(TcpEnvelopeCodecSupport.TCP_FRIEND_INFO_CHANGE_NOTIFY, acceptedFrame[3]);
     }
+
+    @Test
+    void decoderShouldCloseChannelImmediatelyOnInvalidMagic() {
+        io.netty.channel.embedded.EmbeddedChannel channel =
+                new io.netty.channel.embedded.EmbeddedChannel(new TcpEnvelopeDecoder(1024));
+        byte[] garbage = new byte[64];
+        java.util.Arrays.fill(garbage, (byte) 0x55);
+
+        channel.writeInbound(io.netty.buffer.Unpooled.wrappedBuffer(garbage));
+
+        assertTrue(!channel.isActive());
+    }
 }

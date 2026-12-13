@@ -196,15 +196,19 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
     }
 
     @Override
-    public GatewayPushResult pushKickoff(String gatewayNode, KickoffCommand command) {
+    public CompletableFuture<GatewayPushResult> pushKickoffAsync(String gatewayNode, KickoffCommand command) {
         if (!isAvailable() || gatewayNode == null || gatewayNode.isBlank() || command == null) {
-            return GatewayPushResult.fallback("transport_unavailable");
+            return CompletableFuture.completedFuture(GatewayPushResult.fallback("transport_unavailable"));
         }
         long requestId = requestIdGenerator.getAndIncrement();
         return sendFrameAsync(gatewayNode, command.getUserId(),
                 GatewayPushFrame.kickoffRequest(requestId, properties.getAuthToken(), command))
-                .thenApply(this::toSingleResult)
-                .join();
+                .thenApply(this::toSingleResult);
+    }
+
+    @Override
+    public GatewayPushResult pushKickoff(String gatewayNode, KickoffCommand command) {
+        return pushKickoffAsync(gatewayNode, command).join();
     }
 
     @Override

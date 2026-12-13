@@ -1020,27 +1020,55 @@ public class ConnectionManager {
     }
 
     private boolean dispatchEvictedConnections(List<LoginLease> evicted) {
+        if (evicted == null || evicted.isEmpty()) {
+            return true;
+        }
+        List<LoginLease> remoteVictims = new ArrayList<>();
         for (LoginLease victim : evicted) {
             if (nodeIdentityProvider.getNodeId().equals(victim.gatewayNode())) {
                 kickConnectionById(victim.connectionId(), victim.generation(), "新连接取得全局登录租约");
-                continue;
-            }
-            if (nodeCommandPublisher == null) {
-                return false;
-            }
-            com.cheeseocean.im.common.api.dto.user.KickoffCommand command =
-                    new com.cheeseocean.im.common.api.dto.user.KickoffCommand();
-            command.setUserId(victim.userId());
-            command.setSessionId(victim.sessionId());
-            command.setDeviceId(victim.deviceId());
-            command.setConnectionId(victim.connectionId());
-            command.setLoginLeaseGeneration(victim.generation());
-            command.setReason("新连接取得全局登录租约");
-            if (!nodeCommandPublisher.publishKickoff(victim.gatewayNode(), command)) {
-                return false;
+            } else {
+                remoteVictims.add(victim);
             }
         }
-        return true;
+        if (remoteVictims.isEmpty()) {
+            return true;
+        }
+        if (nodeCommandPublisher == null) {
+            return false;
+        }
+        if (remoteVictims.size() == 1) {
+            LoginLease victim = remoteVictims.get(0);
+            return nodeCommandPublisher.publishKickoff(victim.gatewayNode(), buildKickoffCommand(victim));
+        }
+        List<java.util.concurrent.CompletableFuture<Boolean>> futures = new ArrayList<>(remoteVictims.size());
+        for (LoginLease victim : remoteVictims) {
+            futures.add(nodeCommandPublisher.publishKickoffAsync(victim.gatewayNode(), buildKickoffCommand(victim)));
+        }
+        boolean allDelivered = true;
+        for (java.util.concurrent.CompletableFuture<Boolean> future : futures) {
+            try {
+                if (!Boolean.TRUE.equals(future.get(2_000L, TimeUnit.MILLISECONDS))) {
+                    allDelivered = false;
+                }
+            } catch (Exception exception) {
+                logger.warn("Remote kickoff dispatch timed out or failed", exception);
+                allDelivered = false;
+            }
+        }
+        return allDelivered;
+    }
+
+    private static com.cheeseocean.im.common.api.dto.user.KickoffCommand buildKickoffCommand(LoginLease victim) {
+        com.cheeseocean.im.common.api.dto.user.KickoffCommand command =
+                new com.cheeseocean.im.common.api.dto.user.KickoffCommand();
+        command.setUserId(victim.userId());
+        command.setSessionId(victim.sessionId());
+        command.setDeviceId(victim.deviceId());
+        command.setConnectionId(victim.connectionId());
+        command.setLoginLeaseGeneration(victim.generation());
+        command.setReason("新连接取得全局登录租约");
+        return command;
     }
 
     private void releaseLoginLease(UserConnection connection) {

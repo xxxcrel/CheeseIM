@@ -32,6 +32,7 @@ public class DeviceTokenServiceImpl {
     private static final String DEVICE_TOKEN_KEY_PREFIX = "cheese_im:device_token:";
     private static final String USER_DEVICE_TOKEN_KEY_PREFIX = "cheese_im:user_device_token:";
     private static final String TOKEN_ACTIVE_TIME_KEY_PREFIX = "cheese_im:token_active_time:";
+    private static final String VENDOR_FIELD_PREFIX = "vendor:";
     private static final String CLEANUP_LOCK_KEY = "cheese_im:lock:device_token_cleanup";
     private static final Duration CLEANUP_LOCK_TTL = Duration.ofMinutes(5);
     private static final int CLEANUP_SCAN_COUNT = 200;
@@ -47,7 +48,20 @@ public class DeviceTokenServiceImpl {
         this.cacheExpireDays = cacheExpireDays;
     }
 
+    /**
+     * 设备 Token 及可选推送厂商路由标识。
+     */
+    public record DeviceTokenEntry(
+            int platformId,
+            String deviceToken,
+            String vendor) {
+    }
+
     public boolean saveDeviceToken(String userID, Integer platformID, String deviceToken) {
+        return saveDeviceToken(userID, platformID, deviceToken, null);
+    }
+
+    public boolean saveDeviceToken(String userID, Integer platformID, String deviceToken, String vendor) {
         try {
             if (userID == null || userID.trim().isEmpty()
                     || platformID == null || platformID <= 0
@@ -57,6 +71,7 @@ public class DeviceTokenServiceImpl {
                 return false;
             }
 
+            String normalizedVendor = vendor == null || vendor.isBlank() ? null : vendor.trim();
             String tokenKey = DEVICE_TOKEN_KEY_PREFIX + deviceToken;
             String userTokenKey = USER_DEVICE_TOKEN_KEY_PREFIX + userID;
             String activeTimeKey = TOKEN_ACTIVE_TIME_KEY_PREFIX + deviceToken;
@@ -66,6 +81,9 @@ public class DeviceTokenServiceImpl {
             tokenInfo.put("userID", userID);
             tokenInfo.put("platformID", platformID.toString());
             tokenInfo.put("deviceToken", deviceToken);
+            if (normalizedVendor != null) {
+                tokenInfo.put("vendor", normalizedVendor);
+            }
             tokenInfo.put("createTime", String.valueOf(currentTime));
             tokenInfo.put("lastActiveTime", String.valueOf(currentTime));
 
@@ -74,12 +92,18 @@ public class DeviceTokenServiceImpl {
             redisTemplate.expire(tokenKey, expireDuration);
 
             redisTemplate.opsForHash().put(userTokenKey, platformID.toString(), deviceToken);
+            String vendorField = VENDOR_FIELD_PREFIX + platformID;
+            if (normalizedVendor != null) {
+                redisTemplate.opsForHash().put(userTokenKey, vendorField, normalizedVendor);
+            } else {
+                redisTemplate.opsForHash().delete(userTokenKey, vendorField);
+            }
             redisTemplate.expire(userTokenKey, expireDuration);
 
             redisTemplate.opsForValue().set(activeTimeKey, String.valueOf(currentTime), expireDuration);
 
-            logger.debug("设备Token已保存: userID={}, platformID={}, deviceToken={}",
-                    userID, platformID, maskToken(deviceToken));
+            logger.debug("设备Token已保存: userID={}, platformID={}, vendor={}, deviceToken={}",
+                    userID, platformID, normalizedVendor, maskToken(deviceToken));
             return true;
         } catch (Exception e) {
             logger.error("保存设备Token失败: userID={}, platformID={}, deviceToken={}",
@@ -113,8 +137,12 @@ public class DeviceTokenServiceImpl {
             Map<Object, Object> tokenMap = redisTemplate.opsForHash().entries(userTokenKey);
             if (tokenMap != null && !tokenMap.isEmpty()) {
                 for (Map.Entry<Object, Object> entry : tokenMap.entrySet()) {
+                    String rawKey = entry.getKey() == null ? "" : entry.getKey().toString();
+                    if (rawKey.startsWith(VENDOR_FIELD_PREFIX)) {
+                        continue;
+                    }
                     try {
-                        Integer platformID = Integer.parseInt(entry.getKey().toString());
+                        Integer platformID = Integer.parseInt(rawKey);
                         result.put(platformID, entry.getValue().toString());
                     } catch (NumberFormatException e) {
                         logger.warn("解析平台ID失败: key={}", entry.getKey());
@@ -128,6 +156,40 @@ public class DeviceTokenServiceImpl {
         return result;
     }
 
+    /**
+     * 获取用户所有设备 Token 及其可选推送厂商通道标识。
+     */
+    public List<DeviceTokenEntry> getUserDeviceTokenEntries(String userID) {
+        List<DeviceTokenEntry> entries = new ArrayList<>();
+        try {
+            if (userID == null || userID.trim().isEmpty()) {
+                return entries;
+            }
+            String userTokenKey = USER_DEVICE_TOKEN_KEY_PREFIX + userID;
+            Map<Object, Object> tokenMap = redisTemplate.opsForHash().entries(userTokenKey);
+            if (tokenMap == null || tokenMap.isEmpty()) {
+                return entries;
+            }
+            for (Map.Entry<Object, Object> entry : tokenMap.entrySet()) {
+                String rawKey = entry.getKey() == null ? "" : entry.getKey().toString();
+                if (rawKey.startsWith(VENDOR_FIELD_PREFIX)) {
+                    continue;
+                }
+                try {
+                    int platformID = Integer.parseInt(rawKey);
+                    Object vendorObj = tokenMap.get(VENDOR_FIELD_PREFIX + platformID);
+                    String vendor = vendorObj == null ? null : vendorObj.toString();
+                    entries.add(new DeviceTokenEntry(platformID, entry.getValue().toString(), vendor));
+                } catch (NumberFormatException e) {
+                    logger.warn("解析平台ID失败: key={}", entry.getKey());
+                }
+            }
+        } catch (Exception e) {
+            logger.error("获取用户设备Token列表失败: userID={}", userID, e);
+        }
+        return entries;
+    }
+
     public boolean removeDeviceToken(String userID, Integer platformID) {
         try {
             String deviceToken = lookupDeviceToken(userID, platformID);
@@ -136,7 +198,10 @@ public class DeviceTokenServiceImpl {
             }
 
             redisTemplate.delete(DEVICE_TOKEN_KEY_PREFIX + deviceToken);
-            redisTemplate.opsForHash().delete(USER_DEVICE_TOKEN_KEY_PREFIX + userID, platformID.toString());
+            redisTemplate.opsForHash().delete(
+                    USER_DEVICE_TOKEN_KEY_PREFIX + userID,
+                    platformID.toString(),
+                    VENDOR_FIELD_PREFIX + platformID);
             redisTemplate.delete(TOKEN_ACTIVE_TIME_KEY_PREFIX + deviceToken);
 
             logger.debug("设备Token已删除: userID={}, platformID={}, deviceToken={}",

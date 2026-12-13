@@ -184,6 +184,22 @@ class GatewayPushServerTest {
         channel.close().sync();
     }
 
+    @Test
+    void startShouldFailFastWhenRequireAuthTokenEnabledAndTokenBlank() {
+        GatewayPushServerProperties properties = new GatewayPushServerProperties();
+        properties.setEnabled(true);
+        properties.setRequireAuthToken(true);
+        properties.setAuthToken("");
+        transportSupport = new NettyTransportSupport(new ServerProperties());
+        @SuppressWarnings("unchecked")
+        ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redisProvider = mock(ObjectProvider.class);
+        GatewayPushServer unauthServer = new GatewayPushServer(
+                properties, transportSupport, mock(OnlineDispatcher.class), mock(ConnectionManager.class),
+                mock(NodeIdentityProvider.class), redisProvider, new ObjectMapper());
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, unauthServer::start);
+    }
+
     private static DispatchMessageResp resp(DispatchResult... results) {
         DispatchMessageResp resp = new DispatchMessageResp();
         resp.setResults(List.of(results));

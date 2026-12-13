@@ -186,6 +186,46 @@ class DeliveryEventListenerDirectPushTest {
         verify(offlineProducer, never()).publish(any(), any());
     }
 
+    @Test
+    void partialFailureRequeueShouldStopAfterMaxAttemptsAndFallbackToOfflinePush() {
+        OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
+        com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader routeReader =
+                mock(com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader.class);
+        com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport directPush =
+                mock(com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+        com.cheeseocean.im.common.core.queue.QueueAdapter queueAdapter =
+                mock(com.cheeseocean.im.common.core.queue.QueueAdapter.class);
+
+        when(routeReader.findByUsers(any())).thenReturn(java.util.Map.of(
+                "u-ok", List.of(route("u-ok", "c1", "gw-1")),
+                "u-fail", List.of(route("u-fail", "c2", "gw-2"))));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.pushDeliveryAsync(eq("gw-1"), any()))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(GatewayPushResult.delivered()));
+        when(directPush.pushDeliveryAsync(eq("gw-2"), any()))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(GatewayPushResult.fallback("timeout")));
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQuery,
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(directPush),
+                new OfflinePushEventFactory(),
+                provider(queueAdapter));
+
+        // 达到最大重投上限（3 次）的消息不再重投回 DELIVERY，转为离线推送兜底。
+        Message exhaustedMsg = message("m-exhausted", "u-fail");
+        exhaustedMsg.setAttributes(new java.util.HashMap<>(java.util.Map.of("_cheeseim_delivery_retry_count", "3")));
+
+        listener.onBatch(List.of(message("m-ok", "u-ok"), exhaustedMsg));
+
+        verify(queueAdapter, never()).send(any(), any(), any());
+        verify(queueAdapter, never()).sendBatch(any(), any());
+        verify(offlineProducer).publish(eq("u-fail"), any());
+    }
+
     private static RouteSnapshot route(String userId, String connId, String nodeId) {
         RouteSnapshot route = new RouteSnapshot();
         route.setUserId(userId);

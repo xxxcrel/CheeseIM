@@ -340,6 +340,39 @@ class KafkaQueueAdapterTest {
                 .hasRootCauseMessage("broker down");
     }
 
+    @Test
+    void shouldIsolateSingleIndexedBatchFailureToDltWithoutPoisoningPrecedingHealthyRecords() {
+        KafkaTemplate<String, byte[]> template = mock();
+        SendResult<String, byte[]> sendResult = mock();
+        when(template.send(org.mockito.ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
+                .thenReturn(CompletableFuture.completedFuture(sendResult));
+        DefaultErrorHandler handler = adapter(template)
+                .createErrorHandler(new FixedBackOff(0, 0));
+        TopicPartition partition = new TopicPartition("ingress", 0);
+        List<ConsumerRecord<String, byte[]>> records = List.of(
+                new ConsumerRecord<>("ingress", 0, 10L, "k1", new byte[]{1}),
+                new ConsumerRecord<>("ingress", 0, 11L, "k2", new byte[]{2}),
+                new ConsumerRecord<>("ingress", 0, 12L, "k3", new byte[]{3}));
+        ConsumerRecords<String, byte[]> batch =
+                new ConsumerRecords<>(Map.of(partition, records), Map.of());
+        MessageListenerContainer container = mock();
+        when(container.getContainerProperties()).thenReturn(new ContainerProperties("ingress"));
+
+        org.springframework.kafka.listener.BatchListenerFailedException indexedFailure =
+                new org.springframework.kafka.listener.BatchListenerFailedException("bad record at index 1", 1);
+        Consumer<?, ?> consumer = mock(Consumer.class);
+
+        // Spring Kafka 恢复单条失败记录（index=1）至 DLT 后，对后续未消费记录（offset=12）执行 seek 并抛出 Seek 信号。
+        assertThatThrownBy(() -> handler.handleBatch(indexedFailure, batch, consumer, container, () -> { }))
+                .isInstanceOf(org.springframework.kafka.KafkaException.class);
+
+        ArgumentCaptor<ProducerRecord<String, byte[]>> captor = ArgumentCaptor.captor();
+        verify(template, times(1)).send(captor.capture());
+        assertThat(captor.getValue().topic()).isEqualTo("ingress.DLT");
+        assertThat(captor.getValue().key()).isEqualTo("k2");
+        verify(consumer).seek(partition, 12L);
+    }
+
     private KafkaQueueAdapter adapter(KafkaTemplate<String, byte[]> template) {
         doAnswer(invocation -> {
             KafkaOperations.OperationsCallback<String, byte[], Object> callback =

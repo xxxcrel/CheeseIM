@@ -92,53 +92,35 @@ public class DeliveryWriteFinalizer {
         writeFuture.addListener(completed -> {
             timeoutTask.cancel(false);
             boolean lateSettlement = !timedOut.compareAndSet(false, true);
-            if (writeFuture.isSuccess()) {
-                CompletableFuture<Boolean> commitFuture = connectionManager.commitDeliveryAsync(claim);
-                if (commitFuture != null) {
-                    commitFuture.whenComplete((committed, throwable) -> {
-                        boolean ok = throwable == null && Boolean.TRUE.equals(committed);
-                        if (lateSettlement) {
-                            if (!ok) {
-                                log.error("Failed to commit delayed delivery claim, key={}", claim.key());
-                            }
-                            return;
-                        }
-                        if (ok) {
-                            resultFuture.complete(new DispatchResult(
-                                    connectionId, true, DispatchResultCode.OK.getCode(), DispatchResultCode.OK.getDesc()));
-                        } else {
-                            resultFuture.complete(new DispatchResult(
-                                    connectionId, false,
-                                    DispatchResultCode.DEDUP_COMMIT_FAILED.getCode(),
-                                    DispatchResultCode.DEDUP_COMMIT_FAILED.getDesc()));
-                        }
-                    });
-                    return;
-                }
-            } else {
-                CompletableFuture<Boolean> abortFuture = connectionManager.abortDeliveryAsync(claim);
-                if (abortFuture != null) {
-                    abortFuture.whenComplete((aborted, throwable) -> {
-                        if (lateSettlement) {
-                            if (throwable != null || !Boolean.TRUE.equals(aborted)) {
-                                log.warn("Failed to abort delayed delivery claim, key={}", claim.key());
-                            }
-                            return;
-                        }
-                        resultFuture.complete(new DispatchResult(
-                                connectionId, false,
-                                DispatchResultCode.SEND_FAILED.getCode(),
-                                DispatchResultCode.SEND_FAILED.getDesc()));
-                    });
-                    return;
-                }
-            }
+            // 始终离开 Netty EventLoop 再发起 Redis 借连与去重提交，避免连接池争用或同步回退阻塞公网 I/O 线程。
             Runnable task = () -> {
-                if (lateSettlement) {
-                    finalizeClaim(writeFuture, claim);
-                    return;
-                }
                 if (writeFuture.isSuccess()) {
+                    CompletableFuture<Boolean> commitFuture = connectionManager.commitDeliveryAsync(claim);
+                    if (commitFuture != null) {
+                        commitFuture.whenComplete((committed, throwable) -> {
+                            boolean ok = throwable == null && Boolean.TRUE.equals(committed);
+                            if (lateSettlement) {
+                                if (!ok) {
+                                    log.error("Failed to commit delayed delivery claim, key={}", claim.key());
+                                }
+                                return;
+                            }
+                            if (ok) {
+                                resultFuture.complete(new DispatchResult(
+                                        connectionId, true, DispatchResultCode.OK.getCode(), DispatchResultCode.OK.getDesc()));
+                            } else {
+                                resultFuture.complete(new DispatchResult(
+                                        connectionId, false,
+                                        DispatchResultCode.DEDUP_COMMIT_FAILED.getCode(),
+                                        DispatchResultCode.DEDUP_COMMIT_FAILED.getDesc()));
+                            }
+                        });
+                        return;
+                    }
+                    if (lateSettlement) {
+                        finalizeClaim(writeFuture, claim);
+                        return;
+                    }
                     if (connectionManager.commitDelivery(claim)) {
                         resultFuture.complete(new DispatchResult(
                                 connectionId, true, DispatchResultCode.OK.getCode(), DispatchResultCode.OK.getDesc()));
@@ -149,6 +131,26 @@ public class DeliveryWriteFinalizer {
                                 DispatchResultCode.DEDUP_COMMIT_FAILED.getDesc()));
                     }
                 } else {
+                    CompletableFuture<Boolean> abortFuture = connectionManager.abortDeliveryAsync(claim);
+                    if (abortFuture != null) {
+                        abortFuture.whenComplete((aborted, throwable) -> {
+                            if (lateSettlement) {
+                                if (throwable != null || !Boolean.TRUE.equals(aborted)) {
+                                    log.warn("Failed to abort delayed delivery claim, key={}", claim.key());
+                                }
+                                return;
+                            }
+                            resultFuture.complete(new DispatchResult(
+                                    connectionId, false,
+                                    DispatchResultCode.SEND_FAILED.getCode(),
+                                    DispatchResultCode.SEND_FAILED.getDesc()));
+                        });
+                        return;
+                    }
+                    if (lateSettlement) {
+                        finalizeClaim(writeFuture, claim);
+                        return;
+                    }
                     connectionManager.abortDelivery(claim);
                     resultFuture.complete(new DispatchResult(
                             connectionId, false,

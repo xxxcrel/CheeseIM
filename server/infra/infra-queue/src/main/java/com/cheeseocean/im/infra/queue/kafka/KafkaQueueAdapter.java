@@ -1,5 +1,6 @@
 package com.cheeseocean.im.infra.queue.kafka;
 
+import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueMessageHandler;
@@ -16,6 +17,7 @@ import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.listener.BatchListenerFailedException;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
@@ -192,13 +194,27 @@ public class KafkaQueueAdapter implements QueueAdapter {
         properties.setAckMode(ContainerProperties.AckMode.BATCH);
         properties.setSyncCommits(true);
         properties.setMessageListener((BatchMessageListener<String, byte[]>) records -> {
-            try {
-                List<KeyedMessage<T>> batch = new java.util.ArrayList<>(records.size());
-                for (org.apache.kafka.clients.consumer.ConsumerRecord<String, byte[]> record : records) {
+            List<KeyedMessage<T>> batch = new java.util.ArrayList<>(records.size());
+            for (int i = 0; i < records.size(); i++) {
+                ConsumerRecord<String, byte[]> record = records.get(i);
+                try {
                     batch.add(new KeyedMessage<>(record.key(), deserialize(record.value(), payloadType)));
+                } catch (Exception e) {
+                    // 单条反序列化失败精准标记记录下标，避免连坐同批健康消息进入 DLT。
+                    throw new BatchListenerFailedException(
+                            "Failed to deserialize Kafka queue batch record at index=" + i, e, i);
                 }
+            }
+            try {
                 handler.handle(batch);
+            } catch (BatchListenerFailedException e) {
+                throw e;
             } catch (Exception e) {
+                BatchMessageProcessingException indexed = BatchMessageProcessingException.unwrap(e);
+                if (indexed != null) {
+                    int boundedIndex = Math.min(Math.max(0, indexed.getFailedIndex()), Math.max(0, records.size() - 1));
+                    throw new BatchListenerFailedException(indexed.getMessage(), indexed, boundedIndex);
+                }
                 throw new IllegalStateException("Failed to process Kafka queue batch", e);
             }
         });

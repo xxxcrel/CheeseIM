@@ -79,6 +79,13 @@ class ImTokenServiceTest {
         BusinessException banEx = assertThrows(BusinessException.class, () -> authenticator.authenticate(issued.token()));
         assertEquals(ErrorCode.USER_BANNED, banEx.getErrorCode());
 
+        // 撤销记录 TTL 下界不得小于 maxTtlSeconds + allowedClockSkewSeconds，防止 Token 复活。
+        ImTokenProperties shortRevocation = new ImTokenProperties();
+        shortRevocation.setMaxTtlSeconds(604_800L);
+        shortRevocation.setAllowedClockSkewSeconds(30L);
+        shortRevocation.setRevocationTtlSeconds(86_400L);
+        assertEquals(604_830L, shortRevocation.getEffectiveRevocationTtlSeconds());
+
         // 全端时间水位高于签发时间 -> 拒绝
         when(revocationStore.check("u100", "dev-1", issued.jti()))
                 .thenReturn(new TokenRevocationStore.RevocationStatus(false, issued.issuedAtMs() + 10L, 0L, false));

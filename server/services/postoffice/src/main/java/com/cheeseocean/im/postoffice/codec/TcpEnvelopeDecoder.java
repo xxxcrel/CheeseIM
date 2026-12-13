@@ -44,22 +44,21 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
 
             short magic = in.readShort();
             if (magic != TcpEnvelopeCodecSupport.MAGIC) {
-                logger.warn("Invalid magic number: 0x{}, expected: 0x{}",
+                logger.warn("Invalid magic number: 0x{}, expected: 0x{}, closing channel {}",
                         Integer.toHexString(magic & 0xFFFF),
-                        Integer.toHexString(TcpEnvelopeCodecSupport.MAGIC & 0xFFFF));
-
-                // 回滚后前进 1 字节继续重同步帧头 Magic。
-                in.resetReaderIndex();
-                in.readByte();
+                        Integer.toHexString(TcpEnvelopeCodecSupport.MAGIC & 0xFFFF),
+                        ctx.channel().remoteAddress());
+                in.skipBytes(in.readableBytes());
+                ctx.close();
                 return;
             }
 
             byte version = in.readByte();
             if (version != TcpEnvelopeCodecSupport.VERSION) {
-                logger.warn("Unsupported protocol version: {}, expected: {}",
-                        version, TcpEnvelopeCodecSupport.VERSION);
-                in.resetReaderIndex();
-                in.readByte();
+                logger.warn("Unsupported protocol version: {}, expected: {}, closing channel {}",
+                        version, TcpEnvelopeCodecSupport.VERSION, ctx.channel().remoteAddress());
+                in.skipBytes(in.readableBytes());
+                ctx.close();
                 return;
             }
 
@@ -67,10 +66,10 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
             int dataLength = in.readInt();
 
             if (dataLength < 0 || dataLength > maxDataLength) {
-                logger.warn("Invalid data length: {}, max allowed: {}",
-                        dataLength, maxDataLength);
-                in.resetReaderIndex();
-                in.readByte();
+                logger.warn("Invalid data length: {}, max allowed: {}, closing channel {}",
+                        dataLength, maxDataLength, ctx.channel().remoteAddress());
+                in.skipBytes(in.readableBytes());
+                ctx.close();
                 return;
             }
 

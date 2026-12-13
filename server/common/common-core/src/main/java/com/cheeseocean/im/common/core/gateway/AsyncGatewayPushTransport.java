@@ -1,6 +1,7 @@
 package com.cheeseocean.im.common.core.gateway;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
+import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -20,6 +21,13 @@ public interface AsyncGatewayPushTransport extends GatewayPushTransport {
      * 异步向指定网关节点直推在线消息，返回始终以确定 {@link GatewayPushResult} 完成的 Future。
      */
     CompletableFuture<GatewayPushResult> pushDeliveryAsync(String gatewayNode, DispatchMessageReq req);
+
+    /**
+     * 异步向指定网关节点下发跨节点踢线指令，返回始终以确定 {@link GatewayPushResult} 完成的 Future。
+     */
+    default CompletableFuture<GatewayPushResult> pushKickoffAsync(String gatewayNode, KickoffCommand command) {
+        return CompletableFuture.completedFuture(pushKickoff(gatewayNode, command));
+    }
 
     /**
      * 声明实现是否原生支持多条在线投递合帧发送（{@code DELIVERY_BATCH_REQ}）。

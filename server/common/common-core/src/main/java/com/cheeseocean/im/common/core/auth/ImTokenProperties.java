@@ -24,6 +24,15 @@ public class ImTokenProperties {
     private long maxTtlSeconds = 604_800L;
     /** 跨机时钟偏移容忍窗口（秒）。 */
     private long allowedClockSkewSeconds = 30L;
-    /** 非封禁类撤销记录在 Redis 中的默认保留期（秒），应不小于业务常用 Token 有效期。 */
-    private long revocationTtlSeconds = 86_400L;
+    /** 非封禁类撤销记录在 Redis 中的默认保留期（秒），默认与最大 Token 有效期对齐（7 天）。 */
+    private long revocationTtlSeconds = 604_800L;
+
+    /**
+     * 计算生效撤销 TTL，确保不少于 {@code maxTtlSeconds + allowedClockSkewSeconds}，
+     * 防止已注销或踢线的 Token 在自身过期前因撤销键提前过期而复活。
+     */
+    public long getEffectiveRevocationTtlSeconds() {
+        long minRequired = Math.max(0L, maxTtlSeconds) + Math.max(0L, allowedClockSkewSeconds);
+        return Math.max(revocationTtlSeconds, minRequired);
+    }
 }

@@ -351,44 +351,52 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     private void verifyMappingConflicts(List<PendingMessage> pending, int[] counts) {
-        Map<String, List<PendingMessage>> suspectsByConv = new LinkedHashMap<>();
+        Map<String, Map<String, List<PendingMessage>>> suspectsByConvAndSender = new LinkedHashMap<>();
         for (int i = 0; i < pending.size(); i++) {
             int updated = i < counts.length ? counts[i] : 0;
             if (updated == 0 || updated == Statement.SUCCESS_NO_INFO) {
                 PendingMessage entry = pending.get(i);
-                suspectsByConv.computeIfAbsent(entry.conversationId(), ignored -> new ArrayList<>()).add(entry);
+                suspectsByConvAndSender
+                        .computeIfAbsent(entry.conversationId(), ignored -> new LinkedHashMap<>())
+                        .computeIfAbsent(entry.message().getSenderId(), ignored -> new ArrayList<>())
+                        .add(entry);
             }
         }
-        if (suspectsByConv.isEmpty()) {
+        if (suspectsByConvAndSender.isEmpty()) {
             return;
         }
-        for (Map.Entry<String, List<PendingMessage>> convEntry : suspectsByConv.entrySet()) {
+        for (Map.Entry<String, Map<String, List<PendingMessage>>> convEntry : suspectsByConvAndSender.entrySet()) {
             String conversationId = convEntry.getKey();
-            List<PendingMessage> suspects = convEntry.getValue();
-            Set<String> clientMsgIds = new LinkedHashSet<>(suspects.size());
-            for (PendingMessage entry : suspects) {
-                clientMsgIds.add(entry.message().getClientMsgId());
-            }
-            Map<String, MessageIdMapping> storedById = new HashMap<>(suspects.size());
-            for (List<String> chunk : JdbcSqlSupport.chunked(clientMsgIds)) {
-                List<MessageIdMapping> rows = dsl.selectFrom(IM_MESSAGE_ID_MAPPING)
-                        .where(IM_MESSAGE_ID_MAPPING.CONVERSATION_ID.eq(conversationId))
-                        .and(IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID.in(chunk))
-                        .fetch(JdbcMessageHistoryRepository::mapMapping);
-                for (MessageIdMapping row : rows) {
-                    if (row != null && row.getId() != null) {
-                        storedById.putIfAbsent(row.getId(), row);
+            for (Map.Entry<String, List<PendingMessage>> senderEntry : convEntry.getValue().entrySet()) {
+                String senderId = senderEntry.getKey();
+                List<PendingMessage> suspects = senderEntry.getValue();
+                Set<String> clientMsgIds = new LinkedHashSet<>(suspects.size());
+                for (PendingMessage entry : suspects) {
+                    clientMsgIds.add(entry.message().getClientMsgId());
+                }
+                Map<String, MessageIdMapping> storedById = new HashMap<>(suspects.size());
+                for (List<String> chunk : JdbcSqlSupport.chunked(clientMsgIds)) {
+                    // 按复合主键 (conversation_id, sender_id, client_msg_id) 精确点查，避免全会话索引扫描。
+                    List<MessageIdMapping> rows = dsl.selectFrom(IM_MESSAGE_ID_MAPPING)
+                            .where(IM_MESSAGE_ID_MAPPING.CONVERSATION_ID.eq(conversationId))
+                            .and(IM_MESSAGE_ID_MAPPING.SENDER_ID.eq(senderId))
+                            .and(IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID.in(chunk))
+                            .fetch(JdbcMessageHistoryRepository::mapMapping);
+                    for (MessageIdMapping row : rows) {
+                        if (row != null && row.getId() != null) {
+                            storedById.putIfAbsent(row.getId(), row);
+                        }
                     }
                 }
-            }
-            for (PendingMessage entry : suspects) {
-                Message incoming = entry.message();
-                MessageIdMapping stored = storedById.get(entry.mappingId());
-                if (stored == null
-                        || !Objects.equals(stored.getServerMsgId(), incoming.getServerMsgId())
-                        || !Objects.equals(stored.getSeq(), incoming.getSeq())) {
-                    throw new DataIntegrityViolationException(
-                            "Conflicting message_id_mapping identity for mappingId=" + entry.mappingId());
+                for (PendingMessage entry : suspects) {
+                    Message incoming = entry.message();
+                    MessageIdMapping stored = storedById.get(entry.mappingId());
+                    if (stored == null
+                            || !Objects.equals(stored.getServerMsgId(), incoming.getServerMsgId())
+                            || !Objects.equals(stored.getSeq(), incoming.getSeq())) {
+                        throw new DataIntegrityViolationException(
+                                "Conflicting message_id_mapping identity for mappingId=" + entry.mappingId());
+                    }
                 }
             }
         }

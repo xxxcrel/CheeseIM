@@ -86,9 +86,15 @@ public class GatewayPushServer {
 
     @PostConstruct
     public void start() throws InterruptedException {
+        if (properties.isRequireAuthToken()
+                && (properties.getAuthToken() == null || properties.getAuthToken().isBlank())) {
+            throw new IllegalStateException(
+                    "cheeseim.postoffice.direct-push.auth-token must be configured when require-auth-token=true");
+        }
         int shardCount = properties.getWorkerThreads();
+        int controlThreads = properties.getControlWorkerThreads();
         int queueCap = Math.max(64, properties.getWorkerQueueCapacity() / shardCount);
-        this.controlExecutor = createSingleWorker("gateway-push-control", queueCap);
+        this.controlExecutor = createWorkerPool("gateway-push-control", controlThreads, queueCap * controlThreads);
         this.deliveryShards = new ExecutorService[shardCount];
         for (int i = 0; i < shardCount; i++) {
             this.deliveryShards[i] = createSingleWorker("gateway-push-worker-" + i, queueCap);
@@ -223,13 +229,18 @@ public class GatewayPushServer {
     }
 
     private ExecutorService createSingleWorker(String name, int queueCapacity) {
+        return createWorkerPool(name, 1, queueCapacity);
+    }
+
+    private ExecutorService createWorkerPool(String name, int threads, int queueCapacity) {
         AtomicInteger idx = new AtomicInteger(1);
+        int boundedThreads = Math.max(1, threads);
         return new ThreadPoolExecutor(
-                1,
-                1,
+                boundedThreads,
+                boundedThreads,
                 0L,
                 TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(queueCapacity),
+                new ArrayBlockingQueue<>(Math.max(1, queueCapacity)),
                 r -> {
                     Thread t = new Thread(r, name + "-" + idx.getAndIncrement());
                     t.setDaemon(true);

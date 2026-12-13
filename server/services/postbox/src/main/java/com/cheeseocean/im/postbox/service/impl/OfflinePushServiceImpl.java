@@ -16,6 +16,7 @@ import com.cheeseocean.im.postbox.provider.PushProvider;
 import com.cheeseocean.im.postbox.service.OfflinePushService;
 import com.cheeseocean.im.postbox.state.PushStateStore;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -27,11 +28,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -63,7 +66,11 @@ public class OfflinePushServiceImpl implements OfflinePushService {
     private final Executor offlinePushExecutor;
     private final int submissionBatchSize;
     private final long submissionBatchTimeoutMillis;
+    private final int maxConcurrencyPerVendor;
+    private final long vendorPermitAcquireTimeoutMillis;
+    private final ConcurrentHashMap<String, Semaphore> vendorBulkheads = new ConcurrentHashMap<>();
 
+    @Autowired
     public OfflinePushServiceImpl(
             List<PushProvider> pushProviders,
             DeviceTokenServiceImpl deviceTokenService,
@@ -71,7 +78,9 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             PushStateStore pushStateStore,
             @Qualifier("offlinePushExecutor") Executor offlinePushExecutor,
             @Value("${cheeseim.push.executor.batch-size:500}") int submissionBatchSize,
-            @Value("${cheeseim.push.executor.batch-timeout-ms:30000}") long submissionBatchTimeoutMillis) {
+            @Value("${cheeseim.push.executor.batch-timeout-ms:30000}") long submissionBatchTimeoutMillis,
+            @Value("${cheeseim.push.executor.max-concurrency-per-vendor:16}") int maxConcurrencyPerVendor,
+            @Value("${cheeseim.push.executor.vendor-permit-acquire-timeout-ms:200}") long vendorPermitAcquireTimeoutMillis) {
         this.pushProviders = pushProviders;
         this.deviceTokenService = deviceTokenService;
         this.redisTemplate = redisTemplate;
@@ -79,6 +88,20 @@ public class OfflinePushServiceImpl implements OfflinePushService {
         this.offlinePushExecutor = offlinePushExecutor;
         this.submissionBatchSize = Math.max(1, submissionBatchSize);
         this.submissionBatchTimeoutMillis = Math.max(100L, submissionBatchTimeoutMillis);
+        this.maxConcurrencyPerVendor = Math.max(1, maxConcurrencyPerVendor);
+        this.vendorPermitAcquireTimeoutMillis = Math.max(1L, vendorPermitAcquireTimeoutMillis);
+    }
+
+    public OfflinePushServiceImpl(
+            List<PushProvider> pushProviders,
+            DeviceTokenServiceImpl deviceTokenService,
+            StringRedisTemplate redisTemplate,
+            PushStateStore pushStateStore,
+            Executor offlinePushExecutor,
+            int submissionBatchSize,
+            long submissionBatchTimeoutMillis) {
+        this(pushProviders, deviceTokenService, redisTemplate, pushStateStore,
+                offlinePushExecutor, submissionBatchSize, submissionBatchTimeoutMillis, 16, 200L);
     }
 
     @Override
@@ -170,7 +193,8 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                 StringBuilder userErrorBuilder = new StringBuilder();
                                 try {
                                     for (PushMessage pushMessage : pushMessages) {
-                                        PushProvider provider = selectPushProvider(pushMessage.getPlatformType());
+                                        PushProvider provider = selectPushProvider(
+                                                pushMessage.getPlatformType(), pushMessage.getVendor());
                                         if (provider == null) {
                                             ImMetrics.offlinePushOutcome("none", "no_provider");
                                             userErrorBuilder.append("平台")
@@ -179,8 +203,30 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                             continue;
                                         }
 
+                                        // 按厂商独立信号量做舱壁隔离，避免单个慢厂商拖垮其他厂商吞吐。
+                                        Semaphore bulkhead = vendorBulkhead(provider.getProviderName());
+                                        boolean acquired;
+                                        try {
+                                            acquired = bulkhead.tryAcquire(
+                                                    vendorPermitAcquireTimeoutMillis, TimeUnit.MILLISECONDS);
+                                        } catch (InterruptedException interrupted) {
+                                            Thread.currentThread().interrupt();
+                                            anyRetryable = true;
+                                            userErrorBuilder.append(provider.getProviderName()).append(": 等待舱壁中断; ");
+                                            break;
+                                        }
+                                        if (!acquired) {
+                                            ImMetrics.offlinePushOutcome(provider.getProviderName(), "bulkhead_rejected");
+                                            anyRetryable = true;
+                                            userProviderResults.put(
+                                                    userID + "_" + provider.getProviderName(), "厂商并发舱壁饱和");
+                                            userErrorBuilder.append(provider.getProviderName()).append(": 厂商并发舱壁饱和; ");
+                                            continue;
+                                        }
+
                                         // 仅在尚未超时中止时进入厂商调用，避免队列积压超时后仍发往厂商。
                                         if (!enterVendorDispatch(taskPhase)) {
+                                            bulkhead.release();
                                             abortedBeforeVendor = true;
                                             break;
                                         }
@@ -195,6 +241,8 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                         } catch (RuntimeException exception) {
                                             ImMetrics.offlinePush(provider.getProviderName(), "error", providerStarted);
                                             throw exception;
+                                        } finally {
+                                            bulkhead.release();
                                         }
 
                                         if (pushResult == null) {
@@ -453,9 +501,26 @@ public class OfflinePushServiceImpl implements OfflinePushService {
         }
     }
 
-    private PushProvider selectPushProvider(PlatformType platformType) {
+    private Semaphore vendorBulkhead(String providerName) {
+        String key = providerName == null || providerName.isBlank()
+                ? "default"
+                : providerName.trim().toLowerCase(Locale.ROOT);
+        return vendorBulkheads.computeIfAbsent(key, ignored -> new Semaphore(maxConcurrencyPerVendor));
+    }
+
+    private PushProvider selectPushProvider(PlatformType platformType, String vendor) {
         if (pushProviders == null || pushProviders.isEmpty()) {
             return null;
+        }
+        if (vendor != null && !vendor.isBlank()) {
+            String targetVendor = vendor.trim();
+            for (PushProvider provider : pushProviders) {
+                if (provider.supportsPlatform(platformType)
+                        && provider.isAvailable()
+                        && targetVendor.equalsIgnoreCase(provider.getProviderName())) {
+                    return provider;
+                }
+            }
         }
         for (PushProvider provider : pushProviders) {
             if (provider.supportsPlatform(platformType) && provider.isAvailable()) {
@@ -535,6 +600,19 @@ public class OfflinePushServiceImpl implements OfflinePushService {
 
     private List<PushMessage> createPushMessagesForUser(String userID, String title, String content, Message originalMessage) {
         List<PushMessage> pushMessages = new ArrayList<>();
+        List<DeviceTokenServiceImpl.DeviceTokenEntry> entries = deviceTokenService.getUserDeviceTokenEntries(userID);
+        if (entries != null && !entries.isEmpty()) {
+            for (DeviceTokenServiceImpl.DeviceTokenEntry entry : entries) {
+                PushMessage pushMessage = createPushMessageForPlatform(
+                        userID, entry.platformId(), title, content, originalMessage);
+                if (pushMessage != null) {
+                    pushMessage.setDeviceToken(entry.deviceToken());
+                    pushMessage.setVendor(entry.vendor());
+                    pushMessages.add(pushMessage);
+                }
+            }
+            return pushMessages;
+        }
         Map<Integer, String> tokens = deviceTokenService.getUserDeviceTokens(userID);
         if (tokens == null || tokens.isEmpty()) {
             return pushMessages;

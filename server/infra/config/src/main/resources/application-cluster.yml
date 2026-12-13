@@ -87,6 +87,7 @@ cheeseim:
       port: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_PORT:5149}
       advertise-host: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ADVERTISE_HOST:}
       auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
+      require-auth-token: ${CHEESEIM_DIRECT_PUSH_REQUIRE_AUTH_TOKEN:true}
   direct-push:
     client:
       enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}
@@ -102,14 +103,17 @@ cheeseim:
       secret: ${CHEESEIM_TOKEN_SECRET:}
       previous-secret: ${CHEESEIM_TOKEN_PREVIOUS_SECRET:}
       issuer: ${CHEESEIM_TOKEN_ISSUER:cheeseim}
-      ttl-seconds: ${CHEESEIM_TOKEN_TTL_SECONDS:604800}
+      default-ttl-seconds: ${CHEESEIM_TOKEN_DEFAULT_TTL_SECONDS:43200}
+      max-ttl-seconds: ${CHEESEIM_TOKEN_MAX_TTL_SECONDS:604800}
+      revocation-ttl-seconds: ${CHEESEIM_TOKEN_REVOCATION_TTL_SECONDS:604800}
   server-api:
     secret: ${CHEESEIM_SERVER_API_SECRET:}
     previous-secret: ${CHEESEIM_SERVER_API_PREVIOUS_SECRET:}
     allowed-ips: ${CHEESEIM_SERVER_API_ALLOWED_IPS:}
   api:
     rate-limit:
-      authenticated-ip-requests-per-window: ${CHEESEIM_API_RATE_LIMIT_AUTH_IP_REQUESTS_PER_WINDOW:1200}
+      trusted-proxy-hops: ${CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS:1}
+      authenticated-ip-requests-per-window: ${CHEESEIM_API_RATE_LIMIT_AUTH_IP_REQUESTS_PER_WINDOW:60000}
       user-requests-per-window: ${CHEESEIM_API_RATE_LIMIT_USER_REQUESTS_PER_WINDOW:120}
 
 spring:

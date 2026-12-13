@@ -5,14 +5,14 @@ import com.cheeseocean.im.common.core.store.auth.TokenRevocationStore;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 基于 Redis 单 key HASH + Lua 的无状态 IM Token 撤销状态存储。
  *
  * <p>单用户所有撤销维度（封禁、全端时间水位、设备时间水位、单条 jti 黑名单）收拢到
- * {@code cheese_im:auth:rev:{<tag>}} 同一槽内，单次 {@code HGETALL} 完成全量校验；
+ * {@code cheese_im:auth:rev:{<tag>}} 同一槽内，校验时通过 {@code HMGET} 仅拉取固定 2–4 个字段；
  * 封禁状态使用 {@code PERSIST} 永不过期，普通登出/踢线随最大 Token TTL 自动回收。</p>
  *
  * @author xxxcrel
@@ -79,21 +79,42 @@ public class RedisTokenRevocationStore implements TokenRevocationStore {
         if (userId == null || userId.isBlank()) {
             return RevocationStatus.NONE;
         }
-        Map<Object, Object> entries = redisTemplate.opsForHash().entries(RedisKeys.tokenRevocation(userId));
-        if (entries == null || entries.isEmpty()) {
+        boolean hasDevice = deviceId != null && !deviceId.isBlank();
+        boolean hasJti = jti != null && !jti.isBlank();
+        List<Object> fields = new ArrayList<>(4);
+        fields.add(FIELD_BANNED);
+        fields.add(FIELD_ALL_BEFORE);
+        int deviceIdx = -1;
+        if (hasDevice) {
+            deviceIdx = fields.size();
+            fields.add(FIELD_DEV_PREFIX + deviceId);
+        }
+        int jtiIdx = -1;
+        if (hasJti) {
+            jtiIdx = fields.size();
+            fields.add(FIELD_JTI_PREFIX + jti);
+        }
+
+        List<Object> values = redisTemplate.opsForHash().multiGet(RedisKeys.tokenRevocation(userId), fields);
+        if (values == null || values.isEmpty()) {
             return RevocationStatus.NONE;
         }
-        boolean banned = "1".equals(stringValue(entries.get(FIELD_BANNED)));
-        long allBefore = longValue(entries.get(FIELD_ALL_BEFORE));
-        long devBefore = (deviceId == null || deviceId.isBlank())
-                ? 0L
-                : longValue(entries.get(FIELD_DEV_PREFIX + deviceId));
+        boolean banned = "1".equals(stringValue(valueAt(values, 0)));
+        long allBefore = longValue(valueAt(values, 1));
+        long devBefore = deviceIdx >= 0 ? longValue(valueAt(values, deviceIdx)) : 0L;
         boolean jtiRevoked = false;
-        if (jti != null && !jti.isBlank()) {
-            long jtiExpireAtMs = longValue(entries.get(FIELD_JTI_PREFIX + jti));
+        if (jtiIdx >= 0) {
+            long jtiExpireAtMs = longValue(valueAt(values, jtiIdx));
             jtiRevoked = jtiExpireAtMs > System.currentTimeMillis();
         }
+        if (!banned && allBefore == 0L && devBefore == 0L && !jtiRevoked) {
+            return RevocationStatus.NONE;
+        }
         return new RevocationStatus(banned, allBefore, devBefore, jtiRevoked);
+    }
+
+    private static Object valueAt(List<Object> values, int index) {
+        return index >= 0 && index < values.size() ? values.get(index) : null;
     }
 
     @Override

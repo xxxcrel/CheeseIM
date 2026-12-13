@@ -37,7 +37,7 @@ public class ImTokenAuthAutoConfiguration {
     public TokenRevocationStore redisTokenRevocationStore(
             StringRedisTemplate redisTemplate,
             ImTokenProperties properties) {
-        return new RedisTokenRevocationStore(redisTemplate, properties.getRevocationTtlSeconds());
+        return new RedisTokenRevocationStore(redisTemplate, properties.getEffectiveRevocationTtlSeconds());
     }
 
     @Bean

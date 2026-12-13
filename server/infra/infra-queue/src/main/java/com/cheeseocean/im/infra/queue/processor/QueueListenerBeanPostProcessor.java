@@ -1,5 +1,6 @@
 package com.cheeseocean.im.infra.queue.processor;
 
+import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueMessageHandler;
@@ -123,11 +124,33 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
                         return;
                     }
                     Map<String, List<Object>> grouped = new LinkedHashMap<>();
-                    for (KeyedMessage<?> message : messages) {
-                        grouped.computeIfAbsent(message.key(), ignored -> new java.util.ArrayList<>())
+                    Map<String, List<Integer>> groupedIndices = new LinkedHashMap<>();
+                    for (int i = 0; i < messages.size(); i++) {
+                        KeyedMessage<?> message = messages.get(i);
+                        grouped.computeIfAbsent(message.key(), ignored -> new ArrayList<>())
                                 .add(message.payload());
+                        groupedIndices.computeIfAbsent(message.key(), ignored -> new ArrayList<>())
+                                .add(i);
                     }
-                    grouped.values().forEach(list -> ReflectionUtils.invokeMethod(method, bean, list));
+                    for (Map.Entry<String, List<Object>> entry : grouped.entrySet()) {
+                        List<Integer> originalIndices = groupedIndices.get(entry.getKey());
+                        try {
+                            ReflectionUtils.invokeMethod(method, bean, entry.getValue());
+                        } catch (RuntimeException exception) {
+                            BatchMessageProcessingException inner = BatchMessageProcessingException.unwrap(exception);
+                            if (inner != null) {
+                                int localIdx = inner.getFailedIndex();
+                                int mappedIdx = (localIdx >= 0 && localIdx < originalIndices.size())
+                                        ? originalIndices.get(localIdx)
+                                        : originalIndices.get(0);
+                                throw new BatchMessageProcessingException(mappedIdx, inner.getMessage(), inner);
+                            }
+                            throw new BatchMessageProcessingException(
+                                    originalIndices.get(0),
+                                    "Batch group listener failed for key=" + entry.getKey(),
+                                    exception);
+                        }
+                    }
                 }
         ));
     }

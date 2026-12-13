@@ -56,6 +56,15 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
     @Override
     public void channelActive(ChannelHandlerContext ctx) throws Exception {
         logger.debug("Channel active: {}", ctx.channel().remoteAddress());
+        try {
+            if (!registerPendingChannel(ctx, null)) {
+                return;
+            }
+        } catch (Exception e) {
+            logger.error("Failed to register pending WebSocket connection on channelActive", e);
+            ctx.close();
+            return;
+        }
         super.channelActive(ctx);
     }
 
@@ -116,37 +125,51 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
             ChannelHandlerContext ctx,
             WebSocketServerProtocolHandler.HandshakeComplete evt) {
         try {
-            String connectionID = IdGenerator.generateUUID();
-            String clientIP = getClientIP(ctx);
-
-            UserConnection connection = new UserConnection();
-            connection.setConnectionID(connectionID);
-            connection.setChannel(ctx.channel());
-            connection.setClientIP(clientIP);
-            connection.setUserAgent(evt.requestHeaders().get("User-Agent"));
-            connection.setProtocol("WebSocket");
-            connection.setStatus(UserConnection.STATUS_CONNECTED);
-            ConnectionContext connectionContext = new ConnectionContext();
-            connectionContext.setConnId(connectionID);
-            connectionContext.setConnectedAt(connection.getConnectTime());
-            connectionContext.setLastHeartbeatAt(connection.getLastActiveTime());
-            connectionContext.setRemoteIp(clientIP);
-            connectionContext.setState(ConnectionState.PENDING);
-            connection.setContext(connectionContext);
-
-            if (!connectionManager.registerPendingConnection(connection)) {
-                logger.warn("Failed to register pending connection: connectionID={}, remoteAddress={}",
-                        connectionID, ctx.channel().remoteAddress());
-                ctx.close();
+            String userAgent = evt.requestHeaders().get("User-Agent");
+            UserConnection existing = connectionManager.getConnectionByChannel(ctx.channel());
+            if (existing != null) {
+                existing.setUserAgent(userAgent);
+                existing.updateLastActiveTime();
+                logger.debug("WebSocket handshake complete: connectionID={}, clientIP={}, userAgent={}",
+                        existing.getConnectionID(), existing.getClientIP(), userAgent);
                 return;
             }
-
-            scheduleAuthTimeoutCheck(ctx, connection);
-            logger.debug("WebSocket handshake complete: connectionID={}, clientIP={}, userAgent={}",
-                    connectionID, clientIP, connection.getUserAgent());
+            registerPendingChannel(ctx, userAgent);
         } catch (Exception e) {
             logger.error("Failed to handle handshake complete", e);
             ctx.close();
         }
+    }
+
+    private boolean registerPendingChannel(ChannelHandlerContext ctx, String userAgent) {
+        String connectionID = IdGenerator.generateUUID();
+        String clientIP = getClientIP(ctx);
+
+        UserConnection connection = new UserConnection();
+        connection.setConnectionID(connectionID);
+        connection.setChannel(ctx.channel());
+        connection.setClientIP(clientIP);
+        connection.setUserAgent(userAgent);
+        connection.setProtocol("WebSocket");
+        connection.setStatus(UserConnection.STATUS_CONNECTED);
+        ConnectionContext connectionContext = new ConnectionContext();
+        connectionContext.setConnId(connectionID);
+        connectionContext.setConnectedAt(connection.getConnectTime());
+        connectionContext.setLastHeartbeatAt(connection.getLastActiveTime());
+        connectionContext.setRemoteIp(clientIP);
+        connectionContext.setState(ConnectionState.PENDING);
+        connection.setContext(connectionContext);
+
+        if (!connectionManager.registerPendingConnection(connection)) {
+            logger.warn("Failed to register pending connection: connectionID={}, remoteAddress={}",
+                    connectionID, ctx.channel().remoteAddress());
+            ctx.close();
+            return false;
+        }
+
+        scheduleAuthTimeoutCheck(ctx, connection);
+        logger.debug("WebSocket pending connection registered: connectionID={}, clientIP={}, userAgent={}",
+                connectionID, clientIP, userAgent);
+        return true;
     }
 }

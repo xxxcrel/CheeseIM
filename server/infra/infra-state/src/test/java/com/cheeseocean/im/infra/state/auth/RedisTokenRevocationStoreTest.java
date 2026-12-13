@@ -7,8 +7,8 @@ import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
+import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -28,20 +28,17 @@ class RedisTokenRevocationStoreTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void checkShouldParseBannedWatermarksAndActiveJtiFromSingleHash() {
+    void checkShouldParseBannedWatermarksAndActiveJtiViaTargetedHmget() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
         when(redisTemplate.opsForHash()).thenReturn(hashOps);
 
         String key = RedisKeys.tokenRevocation("u100");
         long futureExpire = System.currentTimeMillis() + 60_000L;
-        when(hashOps.entries(key)).thenReturn(Map.of(
-                "banned", "1",
-                "all_before", "1700000000000",
-                "dev:ios-1", "1700000005000",
-                "jti:jti-active", String.valueOf(futureExpire),
-                "jti:jti-expired", "1000"
-        ));
+        when(hashOps.multiGet(eq(key), eq(List.of("banned", "all_before", "dev:ios-1", "jti:jti-active"))))
+                .thenReturn(Arrays.asList("1", "1700000000000", "1700000005000", String.valueOf(futureExpire)));
+        when(hashOps.multiGet(eq(key), eq(List.of("banned", "all_before", "dev:android-2", "jti:jti-expired"))))
+                .thenReturn(Arrays.asList("1", "1700000000000", null, "1000"));
 
         RedisTokenRevocationStore store = new RedisTokenRevocationStore(redisTemplate, 86_400L);
         TokenRevocationStore.RevocationStatus active = store.check("u100", "ios-1", "jti-active");

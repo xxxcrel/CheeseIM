@@ -19,8 +19,12 @@ public class GatewayPushServerProperties {
     private String advertiseHost = "";
     private int port = 5149;
     private String authToken = "";
+    /** 集群模式强制校验非空直连推流鉴权令牌，防止内网 :5149 端口无鉴权暴露。 */
+    private boolean requireAuthToken = false;
     private int maxFrameBytes = 4 * 1024 * 1024;
     private int workerThreads = Math.max(4, Runtime.getRuntime().availableProcessors());
+    /** 控制指令（跨节点踢线）并发工作线程数。 */
+    private int controlWorkerThreads = Math.max(4, Runtime.getRuntime().availableProcessors());
     private int workerQueueCapacity = 65536;
     private long endpointTtlSeconds = 60L;
     private long heartbeatIntervalMs = 20_000L;
@@ -31,6 +35,10 @@ public class GatewayPushServerProperties {
 
     public int getWorkerThreads() {
         return Math.max(2, workerThreads);
+    }
+
+    public int getControlWorkerThreads() {
+        return Math.max(2, controlWorkerThreads);
     }
 
     public int getWorkerQueueCapacity() {

@@ -31,6 +31,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -52,6 +53,10 @@ public class DeliveryEventListener {
     private static final long BACKPRESSURE_RETRY_MAX_WAIT_MS = 1_200L;
     private static final long BACKPRESSURE_DEFAULT_WAIT_MS = 200L;
     private static final long CIRCUIT_OPEN_SAFETY_MARGIN_MS = 50L;
+    private static final String ATTR_DELIVERY_RETRY_COUNT = "_cheeseim_delivery_retry_count";
+    private static final int DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS = 3;
+    private static final long PARTIAL_REQUEUE_BASE_BACKOFF_MS = 50L;
+    private static final long PARTIAL_REQUEUE_MAX_BACKOFF_MS = 400L;
 
     private final OnlineRouteQueryService onlineRouteQueryService;
     private final DirectRedisOnlineRouteReader directRedisOnlineRouteReader;
@@ -442,10 +447,32 @@ public class DeliveryEventListener {
     private boolean requeuePartialFailures(List<PendingReceiverDelivery> failedDeliveries) {
         try {
             List<KeyedMessage<byte[]>> retryPayloads = new ArrayList<>(failedDeliveries.size());
+            List<KeyedMessage<OfflinePushEvent>> exhaustedOfflineEvents = new ArrayList<>();
+            int maxNextAttempt = 0;
             for (PendingReceiverDelivery failed : failedDeliveries) {
-                byte[] bytes = ProtoMessageMapper.toProto(failed.message()).toByteArray();
+                int currentAttempt = parseRetryCount(failed.message());
+                if (currentAttempt >= DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS) {
+                    log.warn("投递局部失败重投次数已达上限，转为离线兜底并停止重投，userId={}, serverMsgId={}, attempts={}",
+                            failed.userId(), failed.message().getServerMsgId(), currentAttempt);
+                    collectOfflinePushIfNeeded(
+                            exhaustedOfflineEvents,
+                            failed.userId(),
+                            failed.message(),
+                            OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
+                    continue;
+                }
+                int nextAttempt = currentAttempt + 1;
+                maxNextAttempt = Math.max(maxNextAttempt, nextAttempt);
+                Message retryCopy = withRetryCount(failed.message(), nextAttempt);
+                byte[] bytes = ProtoMessageMapper.toProto(retryCopy).toByteArray();
                 retryPayloads.add(new KeyedMessage<>(failed.userId(), bytes));
             }
+            emitOfflineEvents(exhaustedOfflineEvents);
+            if (retryPayloads.isEmpty()) {
+                return true;
+            }
+            long backoffMs = computePartialRequeueBackoffMillis(maxNextAttempt);
+            sleepBackpressure(backoffMs);
             if (retryPayloads.size() == 1) {
                 KeyedMessage<byte[]> single = retryPayloads.get(0);
                 queueAdapter.send(TopicNames.DELIVERY, single.key(), single.payload());
@@ -457,6 +484,35 @@ public class DeliveryEventListener {
             log.warn("定向重投局部失败投递事件失败，回退整批队列重试，count={}", failedDeliveries.size(), exception);
             return false;
         }
+    }
+
+    static int parseRetryCount(Message message) {
+        if (message == null || message.getAttributes() == null) {
+            return 0;
+        }
+        String raw = message.getAttributes().get(ATTR_DELIVERY_RETRY_COUNT);
+        if (raw == null || raw.isBlank()) {
+            return 0;
+        }
+        try {
+            return Math.max(0, Integer.parseInt(raw.trim()));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    static long computePartialRequeueBackoffMillis(int nextAttempt) {
+        int shift = Math.min(Math.max(0, nextAttempt - 1), 4);
+        return Math.min(PARTIAL_REQUEUE_BASE_BACKOFF_MS << shift, PARTIAL_REQUEUE_MAX_BACKOFF_MS);
+    }
+
+    private static Message withRetryCount(Message source, int nextAttempt) {
+        Map<String, String> updatedAttributes = source.getAttributes() == null
+                ? new HashMap<>(2)
+                : new HashMap<>(source.getAttributes());
+        updatedAttributes.put(ATTR_DELIVERY_RETRY_COUNT, String.valueOf(nextAttempt));
+        source.setAttributes(updatedAttributes);
+        return source;
     }
 
     private record PendingNodeRequest(

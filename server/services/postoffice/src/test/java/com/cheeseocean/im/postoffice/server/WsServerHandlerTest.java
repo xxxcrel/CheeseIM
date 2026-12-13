@@ -57,6 +57,23 @@ class WsServerHandlerTest {
         verify(handler).handle(any(UserConnection.class), any(ClientEnvelope.class));
     }
 
+    @Test
+    void channelActiveShouldRegisterPendingConnectionAndCloseWhenRejected() throws Exception {
+        ConnectionManager manager = mock(ConnectionManager.class);
+        MessageHandlerFactory factory = mock(MessageHandlerFactory.class);
+        ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
+        Channel channel = mock(Channel.class);
+        when(ctx.channel()).thenReturn(channel);
+        when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5147));
+        when(manager.registerPendingConnection(any(UserConnection.class))).thenReturn(false);
+
+        WsServerHandler serverHandler = new WsServerHandler(manager, factory, immediateExecutor());
+        serverHandler.channelActive(ctx);
+
+        verify(manager).registerPendingConnection(any(UserConnection.class));
+        verify(ctx).close();
+    }
+
     private static UserConnection connection() {
         UserConnection connection = new UserConnection();
         connection.setConnectionID("ws-conn");

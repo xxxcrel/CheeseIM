@@ -21,6 +21,8 @@ public class PushMessage implements Serializable {
     private String deviceToken;
     /** 终端平台编码，对应 {@link PlatformType}（1:iOS 2:Android 3:Windows 4:OSX 5:Web 6:MiniWeb 7:Linux 8:CLI）。 */
     private Integer platformID;
+    /** 可选推送厂商通道标识（如 APNs / FCM / Huawei / Xiaomi / JPush），用于 Android OEM 精准路由。 */
+    private String vendor;
     private String title;
     private String content;
     private String senderID;

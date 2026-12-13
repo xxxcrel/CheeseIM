@@ -16,6 +16,7 @@ import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
+import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
@@ -884,15 +885,17 @@ public class IngressEventListener {
     private Map<String, Message> uniqueMessages(List<Message> messages) {
         Map<String, Message> unique = new LinkedHashMap<>();
         Map<String, String> fingerprints = new LinkedHashMap<>();
-        for (Message message : messages) {
+        for (int i = 0; i < messages.size(); i++) {
+            Message message = messages.get(i);
             if (message.getServerMsgId() == null || message.getServerMsgId().isBlank()) {
-                throw new IllegalArgumentException("Ingress message requires serverMsgId");
+                throw new BatchMessageProcessingException(i, "Ingress message requires serverMsgId");
             }
             String key = inboxKey(message);
             String fingerprint = IngressMessageFingerprint.payload(message);
             String previous = fingerprints.putIfAbsent(key, fingerprint);
             if (previous != null && !previous.equals(fingerprint)) {
-                throw new IllegalStateException("Duplicate serverMsgId carries conflicting ingress payload");
+                throw new BatchMessageProcessingException(
+                        i, "Duplicate serverMsgId carries conflicting ingress payload");
             }
             unique.putIfAbsent(key, message);
         }
@@ -901,21 +904,23 @@ public class IngressEventListener {
 
     private Map<String, GroupMessageSendPermissionResult> validateGroupSendPermissions(
             List<Message> messages) {
-        Map<String, List<String>> sendersByGroup = new LinkedHashMap<>();
-        for (Message message : messages) {
+        Map<String, Map<String, Integer>> senderFirstIndexByGroup = new LinkedHashMap<>();
+        for (int i = 0; i < messages.size(); i++) {
+            Message message = messages.get(i);
             if (message.getChatType() != ChatType.GROUP) {
                 continue;
             }
             if (message.getGroupId() == null || message.getGroupId().isBlank()
                     || message.getSenderId() == null || message.getSenderId().isBlank()) {
-                throw new IllegalArgumentException("Group ingress requires groupId and senderId");
+                throw new BatchMessageProcessingException(i, "Group ingress requires groupId and senderId");
             }
-            sendersByGroup.computeIfAbsent(message.getGroupId(), ignored -> new ArrayList<>())
-                    .add(message.getSenderId());
+            senderFirstIndexByGroup
+                    .computeIfAbsent(message.getGroupId(), ignored -> new LinkedHashMap<>())
+                    .putIfAbsent(message.getSenderId(), i);
         }
         Map<String, GroupMessageSendPermissionResult> results = new LinkedHashMap<>();
-        sendersByGroup.forEach((groupId, senderIds) -> {
-            List<String> uniqueSenderIds = senderIds.stream().distinct().toList();
+        senderFirstIndexByGroup.forEach((groupId, senderIndices) -> {
+            List<String> uniqueSenderIds = new ArrayList<>(senderIndices.keySet());
             GroupMessageSendPermissionResult result =
                     groupMembershipFacade.checkSendPermissions(groupId, uniqueSenderIds);
             if (result == null || result.getGroupType() == null) {
@@ -924,9 +929,12 @@ public class IngressEventListener {
             for (String senderId : uniqueSenderIds) {
                 GroupMessageSendPermissionDecision decision = result.decisionFor(senderId);
                 if (decision == null || !decision.isAllowed()) {
-                    throw new IllegalStateException("Group ingress sender is not allowed: groupId="
-                            + groupId + ", senderId=" + senderId + ", permission="
-                            + (decision == null ? "MISSING" : decision.permission().name()));
+                    int failedIndex = senderIndices.getOrDefault(senderId, 0);
+                    throw new BatchMessageProcessingException(
+                            failedIndex,
+                            "Group ingress sender is not allowed: groupId="
+                                    + groupId + ", senderId=" + senderId + ", permission="
+                                    + (decision == null ? "MISSING" : decision.permission().name()));
                 }
             }
             results.put(groupId, result);

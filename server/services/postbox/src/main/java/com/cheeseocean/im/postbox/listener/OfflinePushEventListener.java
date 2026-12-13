@@ -7,6 +7,7 @@ import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postbox.service.impl.MessagePushServiceImpl;
@@ -48,7 +49,7 @@ public class OfflinePushEventListener {
     public OfflinePushEventListener(
             MessagePushServiceImpl messagePushService,
             ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
-            @Qualifier("offlinePushExecutor") ObjectProvider<Executor> offlinePushExecutorProvider) {
+            @Qualifier("offlinePushBatchExecutor") ObjectProvider<Executor> offlinePushExecutorProvider) {
         this.messagePushService = messagePushService;
         this.onlineRouteService = onlineRouteServiceProvider.getIfAvailable();
         this.offlinePushExecutor = offlinePushExecutorProvider.getIfAvailable();
@@ -84,11 +85,12 @@ public class OfflinePushEventListener {
             return;
         }
         List<OfflinePushEvent> events = new ArrayList<>(payloads.size());
-        for (byte[] payload : payloads) {
+        for (int i = 0; i < payloads.size(); i++) {
             try {
-                events.add(ProtoOfflinePushEventMapper.parse(payload));
+                events.add(ProtoOfflinePushEventMapper.parse(payloads.get(i)));
             } catch (IOException exception) {
-                throw new IllegalArgumentException("Malformed offline push protobuf payload", exception);
+                throw new BatchMessageProcessingException(
+                        i, "Malformed offline push protobuf payload at index=" + i, exception);
             }
         }
         handleBatch(events);
@@ -117,8 +119,9 @@ public class OfflinePushEventListener {
         }
         Map<String, List<RouteSnapshot>> batchRoutes = findUsersRoutes(recheckUserIds);
 
-        List<OfflinePushEvent> toPush = new ArrayList<>(events.size());
-        for (OfflinePushEvent event : events) {
+        List<IndexedPushEvent> toPush = new ArrayList<>(events.size());
+        for (int i = 0; i < events.size(); i++) {
+            OfflinePushEvent event = events.get(i);
             if (event == null) {
                 continue;
             }
@@ -133,22 +136,26 @@ public class OfflinePushEventListener {
             }
             // 触发原因只服务于内部消费决策，不下发给厂商或客户端。
             event.setTriggerReason(null);
-            toPush.add(event);
+            toPush.add(new IndexedPushEvent(i, event));
         }
         if (toPush.isEmpty()) {
             return;
         }
         if (offlinePushExecutor == null || toPush.size() == 1) {
-            for (OfflinePushEvent event : toPush) {
-                dispatchPush(event);
+            for (IndexedPushEvent item : toPush) {
+                try {
+                    dispatchPush(item.event());
+                } catch (RuntimeException exception) {
+                    throw new BatchMessageProcessingException(item.batchIndex(), exception.getMessage(), exception);
+                }
             }
             return;
         }
         List<CompletableFuture<RuntimeException>> futures = new ArrayList<>(toPush.size());
-        for (OfflinePushEvent event : toPush) {
+        for (IndexedPushEvent item : toPush) {
             futures.add(CompletableFuture.supplyAsync(() -> {
                 try {
-                    dispatchPush(event);
+                    dispatchPush(item.event());
                     return null;
                 } catch (RuntimeException exception) {
                     return exception;
@@ -156,11 +163,15 @@ public class OfflinePushEventListener {
             }, offlinePushExecutor));
         }
         RuntimeException firstFailure = null;
-        for (CompletableFuture<RuntimeException> future : futures) {
+        int firstFailureIndex = -1;
+        for (int i = 0; i < futures.size(); i++) {
+            CompletableFuture<RuntimeException> future = futures.get(i);
+            int batchIndex = toPush.get(i).batchIndex();
             try {
                 RuntimeException failure = future.join();
                 if (failure != null && firstFailure == null) {
                     firstFailure = failure;
+                    firstFailureIndex = batchIndex;
                 }
             } catch (CompletionException exception) {
                 RuntimeException unwrapped = exception.getCause() instanceof RuntimeException runtime
@@ -168,12 +179,16 @@ public class OfflinePushEventListener {
                         : new IllegalStateException("Offline push batch task failed", exception.getCause());
                 if (firstFailure == null) {
                     firstFailure = unwrapped;
+                    firstFailureIndex = batchIndex;
                 }
             }
         }
         if (firstFailure != null) {
-            throw firstFailure;
+            throw new BatchMessageProcessingException(firstFailureIndex, firstFailure.getMessage(), firstFailure);
         }
+    }
+
+    private record IndexedPushEvent(int batchIndex, OfflinePushEvent event) {
     }
 
     void handle(OfflinePushEvent event) {

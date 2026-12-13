@@ -128,6 +128,131 @@ class OfflinePushServiceImplTest {
                 .tags("provider", "FCM", "result", "retryable").counter().count());
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void vendorRoutingShouldMatchTaggedAndroidOemProviderOverDefault() {
+        DeviceTokenServiceImpl tokenService = mock(DeviceTokenServiceImpl.class);
+        when(tokenService.getUserDeviceTokenEntries("user-hw"))
+                .thenReturn(List.of(new DeviceTokenServiceImpl.DeviceTokenEntry(
+                        PlatformType.ANDROID.getCode(), "hw-tok", "Huawei")));
+
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+        when(redisTemplate.opsForHash()).thenReturn(hashOps);
+        when(hashOps.entries(anyString())).thenReturn(Map.of(
+                "userID", "user-hw",
+                "enabled", "true",
+                "maxDailyCount", "100",
+                "allowDuringQuietTime", "true"));
+
+        PushStateStore pushStateStore = mock(PushStateStore.class);
+        when(pushStateStore.claimDailyQuota(anyString(), anyInt())).thenReturn(true);
+
+        PushProvider fcmProvider = mock(PushProvider.class);
+        when(fcmProvider.isAvailable()).thenReturn(true);
+        when(fcmProvider.getProviderName()).thenReturn("FCM");
+        when(fcmProvider.supportsPlatform(PlatformType.ANDROID)).thenReturn(true);
+
+        PushProvider huaweiProvider = mock(PushProvider.class);
+        when(huaweiProvider.isAvailable()).thenReturn(true);
+        when(huaweiProvider.getProviderName()).thenReturn("Huawei");
+        when(huaweiProvider.supportsPlatform(PlatformType.ANDROID)).thenReturn(true);
+        when(huaweiProvider.sendPush(any(PushMessage.class)))
+                .thenReturn(PushProvider.PushResult.success("hw-msg-1", "HUAWEI"));
+
+        OfflinePushServiceImpl service = new OfflinePushServiceImpl(
+                List.of(fcmProvider, huaweiProvider),
+                tokenService,
+                redisTemplate,
+                pushStateStore,
+                Runnable::run,
+                10,
+                1000L,
+                4,
+                50L);
+
+        OfflinePushResult result = service.pushMessageToUsers(message(), List.of("user-hw"));
+
+        assertEquals(List.of("user-hw"), result.getSuccessUsers());
+        assertEquals(1.0, registry.get("cheeseim.offline.push")
+                .tags("provider", "Huawei", "result", "success").counter().count());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void vendorBulkheadShouldRejectSaturatedVendorWithoutBlockingHealthyVendor() throws Exception {
+        DeviceTokenServiceImpl tokenService = mock(DeviceTokenServiceImpl.class);
+        when(tokenService.getUserDeviceTokenEntries("u-slow-1"))
+                .thenReturn(List.of(new DeviceTokenServiceImpl.DeviceTokenEntry(
+                        PlatformType.ANDROID.getCode(), "tok-1", "SlowVendor")));
+        when(tokenService.getUserDeviceTokenEntries("u-slow-2"))
+                .thenReturn(List.of(new DeviceTokenServiceImpl.DeviceTokenEntry(
+                        PlatformType.ANDROID.getCode(), "tok-2", "SlowVendor")));
+        when(tokenService.getUserDeviceTokenEntries("u-fast"))
+                .thenReturn(List.of(new DeviceTokenServiceImpl.DeviceTokenEntry(
+                        PlatformType.IOS.getCode(), "tok-3", "APNs")));
+
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+        when(redisTemplate.opsForHash()).thenReturn(hashOps);
+        when(hashOps.entries(anyString())).thenReturn(Map.of(
+                "userID", "u",
+                "enabled", "true",
+                "maxDailyCount", "100",
+                "allowDuringQuietTime", "true"));
+
+        PushStateStore pushStateStore = mock(PushStateStore.class);
+        when(pushStateStore.claimDailyQuota(anyString(), anyInt())).thenReturn(true);
+
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        PushProvider slowProvider = mock(PushProvider.class);
+        when(slowProvider.isAvailable()).thenReturn(true);
+        when(slowProvider.getProviderName()).thenReturn("SlowVendor");
+        when(slowProvider.supportsPlatform(PlatformType.ANDROID)).thenReturn(true);
+        when(slowProvider.sendPush(any(PushMessage.class))).thenAnswer(inv -> {
+            entered.countDown();
+            release.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            return PushProvider.PushResult.success("slow-ok", "SLOW");
+        });
+
+        PushProvider apnsProvider = mock(PushProvider.class);
+        when(apnsProvider.isAvailable()).thenReturn(true);
+        when(apnsProvider.getProviderName()).thenReturn("APNs");
+        when(apnsProvider.supportsPlatform(PlatformType.IOS)).thenReturn(true);
+        when(apnsProvider.sendPush(any(PushMessage.class)))
+                .thenReturn(PushProvider.PushResult.success("apns-ok", "APNS"));
+
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        try {
+            OfflinePushServiceImpl service = new OfflinePushServiceImpl(
+                    List.of(slowProvider, apnsProvider),
+                    tokenService,
+                    redisTemplate,
+                    pushStateStore,
+                    pool,
+                    10,
+                    3000L,
+                    1,
+                    30L);
+
+            java.util.concurrent.Future<OfflinePushResult> firstSlow =
+                    pool.submit(() -> service.pushMessageToUser(message(), "u-slow-1"));
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+
+            // 慢厂商并发舱壁为 1 时，第二个请求快速被拒，健康厂商 APNs 不受阻塞。
+            OfflinePushResult secondSlow = service.pushMessageToUser(message(), "u-slow-2");
+            OfflinePushResult fastResult = service.pushMessageToUser(message(), "u-fast");
+            release.countDown();
+
+            assertEquals(List.of("u-slow-2"), secondSlow.getFailedUsers());
+            assertEquals(List.of("u-fast"), fastResult.getSuccessUsers());
+            assertEquals(List.of("u-slow-1"), firstSlow.get(2, java.util.concurrent.TimeUnit.SECONDS).getSuccessUsers());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     private OfflinePushServiceImpl service(Executor executor, long timeoutMillis) {
         return new OfflinePushServiceImpl(
                 List.of(),
