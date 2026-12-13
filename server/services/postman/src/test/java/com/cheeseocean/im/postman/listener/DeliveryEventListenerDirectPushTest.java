@@ -151,8 +151,8 @@ class DeliveryEventListenerDirectPushTest {
     @Test
     void batchDeliveryShouldBatchLookupRoutesAndPublishOfflineFallbacksInBatch() {
         OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
-        com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader routeReader =
-                mock(com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader.class);
+        com.cheeseocean.im.common.core.store.route.OnlineRouteService routeReader =
+                mock(com.cheeseocean.im.common.core.store.route.OnlineRouteService.class);
         com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport directPush =
                 mock(com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport.class);
         OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
@@ -189,8 +189,8 @@ class DeliveryEventListenerDirectPushTest {
     @Test
     void partialFailureRequeueShouldStopAfterMaxAttemptsAndFallbackToOfflinePush() {
         OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
-        com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader routeReader =
-                mock(com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader.class);
+        com.cheeseocean.im.common.core.store.route.OnlineRouteService routeReader =
+                mock(com.cheeseocean.im.common.core.store.route.OnlineRouteService.class);
         com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport directPush =
                 mock(com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport.class);
         OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);

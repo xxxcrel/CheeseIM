@@ -22,7 +22,7 @@ import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
-import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
@@ -59,7 +59,7 @@ public class DeliveryEventListener {
     private static final long PARTIAL_REQUEUE_MAX_BACKOFF_MS = 400L;
 
     private final OnlineRouteQueryService onlineRouteQueryService;
-    private final DirectRedisOnlineRouteReader directRedisOnlineRouteReader;
+    private final OnlineRouteService onlineRouteService;
     private final OnlineDispatcher onlineDispatcher;
     private final OfflinePushEventProducer offlinePushProducer;
     private final GatewayPushTransport gatewayPushTransport;
@@ -69,14 +69,14 @@ public class DeliveryEventListener {
     @Autowired
     public DeliveryEventListener(
             OnlineRouteQueryService onlineRouteQueryService,
-            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
+            ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
             OnlineDispatcher onlineDispatcher,
             OfflinePushEventProducer offlinePushProducer,
             ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider,
             OfflinePushEventFactory offlinePushEventFactory,
             ObjectProvider<QueueAdapter> queueAdapterProvider) {
         this.onlineRouteQueryService = onlineRouteQueryService;
-        this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
+        this.onlineRouteService = onlineRouteServiceProvider == null ? null : onlineRouteServiceProvider.getIfAvailable();
         this.onlineDispatcher = onlineDispatcher;
         this.offlinePushProducer = offlinePushProducer;
         this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
@@ -86,12 +86,12 @@ public class DeliveryEventListener {
 
     public DeliveryEventListener(
             OnlineRouteQueryService onlineRouteQueryService,
-            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
+            ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
             OnlineDispatcher onlineDispatcher,
             OfflinePushEventProducer offlinePushProducer,
             ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider,
             OfflinePushEventFactory offlinePushEventFactory) {
-        this(onlineRouteQueryService, directRouteReaderProvider, onlineDispatcher,
+        this(onlineRouteQueryService, onlineRouteServiceProvider, onlineDispatcher,
                 offlinePushProducer, gatewayPushTransportProvider, offlinePushEventFactory, null);
     }
 
@@ -103,7 +103,7 @@ public class DeliveryEventListener {
             OnlineDispatcher onlineDispatcher,
             OfflinePushEventProducer offlinePushProducer) {
         this.onlineRouteQueryService = onlineRouteQueryService;
-        this.directRedisOnlineRouteReader = null;
+        this.onlineRouteService = null;
         this.onlineDispatcher = onlineDispatcher;
         this.offlinePushProducer = offlinePushProducer;
         this.gatewayPushTransport = null;
@@ -565,7 +565,7 @@ public class DeliveryEventListener {
                 && (senderOnlyUsers == null || senderOnlyUsers.isEmpty())) {
             return Map.of();
         }
-        if (directRedisOnlineRouteReader != null) {
+        if (onlineRouteService != null) {
             Set<String> allUsers = new LinkedHashSet<>();
             if (receiverUsers != null) {
                 allUsers.addAll(receiverUsers);
@@ -575,10 +575,10 @@ public class DeliveryEventListener {
             }
             if (allUsers.size() == 1) {
                 String single = allUsers.iterator().next();
-                List<RouteSnapshot> routes = directRedisOnlineRouteReader.findByUser(single);
+                List<RouteSnapshot> routes = onlineRouteService.findByUser(single);
                 return Map.of(single, routes == null ? List.of() : routes);
             }
-            Map<String, List<RouteSnapshot>> batch = directRedisOnlineRouteReader.findByUsers(allUsers);
+            Map<String, List<RouteSnapshot>> batch = onlineRouteService.findByUsers(allUsers);
             return batch == null ? Map.of() : batch;
         }
         Map<String, List<RouteSnapshot>> result = new LinkedHashMap<>();

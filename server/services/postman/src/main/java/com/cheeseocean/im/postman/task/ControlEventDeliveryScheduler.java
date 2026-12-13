@@ -7,8 +7,9 @@ import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
+import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
-import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
@@ -60,7 +61,7 @@ public class ControlEventDeliveryScheduler {
     private final ControlNotificationDispatcher controlNotificationDispatcher;
     private final ObjectMapper objectMapper;
     private final StringRedisTemplate redisTemplate;
-    private final DirectRedisOnlineRouteReader directRouteReader;
+    private final OnlineRouteService onlineRouteService;
     private final int batchSize;
     private final long claimLeaseMillis;
     private final int maxAttempts;
@@ -76,7 +77,7 @@ public class ControlEventDeliveryScheduler {
             ControlNotificationDispatcher controlNotificationDispatcher,
             ObjectMapper objectMapper,
             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
-            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
+            ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
             @Value("${cheeseim.control-event.delivery.batch-size:100}") int batchSize,
             @Value("${cheeseim.control-event.delivery.claim-lease-ms:30000}") long claimLeaseMillis,
             @Value("${cheeseim.control-event.delivery.max-attempts:3}") int maxAttempts,
@@ -84,7 +85,7 @@ public class ControlEventDeliveryScheduler {
             @Value("${cheeseim.control-event.delivery.poll-buckets:8}") int pollBuckets) {
         this(controlEventRepository, controlNotificationDispatcher, objectMapper,
                 redisTemplateProvider == null ? null : redisTemplateProvider.getIfAvailable(),
-                directRouteReaderProvider == null ? null : directRouteReaderProvider.getIfAvailable(),
+                onlineRouteServiceProvider == null ? null : onlineRouteServiceProvider.getIfAvailable(),
                 batchSize, claimLeaseMillis, maxAttempts, pollLockMillis, pollBuckets);
     }
 
@@ -93,7 +94,7 @@ public class ControlEventDeliveryScheduler {
             ControlNotificationDispatcher controlNotificationDispatcher,
             ObjectMapper objectMapper,
             StringRedisTemplate redisTemplate,
-            DirectRedisOnlineRouteReader directRouteReader,
+            OnlineRouteService onlineRouteService,
             int batchSize,
             long claimLeaseMillis,
             int maxAttempts,
@@ -103,7 +104,7 @@ public class ControlEventDeliveryScheduler {
         this.controlNotificationDispatcher = controlNotificationDispatcher;
         this.objectMapper = objectMapper;
         this.redisTemplate = redisTemplate;
-        this.directRouteReader = directRouteReader;
+        this.onlineRouteService = onlineRouteService;
         this.batchSize = Math.max(1, batchSize);
         this.claimLeaseMillis = Math.max(1_000L, claimLeaseMillis);
         this.maxAttempts = Math.max(1, maxAttempts);
@@ -115,14 +116,9 @@ public class ControlEventDeliveryScheduler {
         this.consecutiveEmptyPolls = new int[this.bucketCount];
         this.idleSkipsRemaining = new int[this.bucketCount];
         if (this.bucketCount > 1) {
-            AtomicInteger idx = new AtomicInteger();
             this.bucketExecutor = Executors.newFixedThreadPool(
                     Math.min(this.bucketCount, Math.max(2, Runtime.getRuntime().availableProcessors())),
-                    runnable -> {
-                        Thread thread = new Thread(runnable, "control-event-poll-" + idx.incrementAndGet());
-                        thread.setDaemon(true);
-                        return thread;
-                    });
+                    new DaemonThreadFactory("control-event-poll-"));
         } else {
             this.bucketExecutor = null;
         }
@@ -136,7 +132,7 @@ public class ControlEventDeliveryScheduler {
             long claimLeaseMillis,
             int maxAttempts) {
         this(controlEventRepository, controlNotificationDispatcher, objectMapper,
-                (StringRedisTemplate) null, (DirectRedisOnlineRouteReader) null,
+                (StringRedisTemplate) null, (OnlineRouteService) null,
                 batchSize, claimLeaseMillis, maxAttempts, 5_000L, 1);
     }
 
@@ -341,7 +337,7 @@ public class ControlEventDeliveryScheduler {
     }
 
     private Map<String, List<RouteSnapshot>> resolveOnlineRoutes(List<ConversationControlEvent> claimedEvents) {
-        if (directRouteReader == null) {
+        if (onlineRouteService == null) {
             return null;
         }
         Set<String> allUserIds = new LinkedHashSet<>();
@@ -359,7 +355,7 @@ public class ControlEventDeliveryScheduler {
             return Map.of();
         }
         try {
-            return directRouteReader.findByUsers(allUserIds);
+            return onlineRouteService.findByUsers(allUserIds);
         } catch (RuntimeException exception) {
             log.debug("批量读取控制事件目标在线路由失败，回退常规派发路径: users={}", allUserIds.size(), exception);
             return null;

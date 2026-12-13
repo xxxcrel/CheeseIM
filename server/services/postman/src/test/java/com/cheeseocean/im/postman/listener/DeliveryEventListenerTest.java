@@ -19,7 +19,7 @@ import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
-import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -148,25 +148,18 @@ class DeliveryEventListenerTest {
         OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
         GatewayPushTransport directPush = mock(GatewayPushTransport.class);
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
-        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
-        when(redisTemplate.opsForHash()).thenReturn(hashOps);
-
-        ObjectMapper mapper = new ObjectMapper();
+        OnlineRouteService directReader = mock(OnlineRouteService.class);
         RouteSnapshot active = route("userB", "ios-1");
         active.setGatewayNode("node-a");
         active.setConnectionId("conn-1");
         active.setHeartbeatAt(System.currentTimeMillis());
-        Map<Object, Object> entries = new LinkedHashMap<>();
-        entries.put("route:ios-1", mapper.writeValueAsString(active));
-        entries.put("heartbeat:ios-1", Long.toString(System.currentTimeMillis()));
-        when(hashOps.entries(RedisKeys.onlineUser("userB"))).thenReturn(entries);
+        when(directReader.findByUser("userB")).thenReturn(List.of(active));
+        when(directReader.findByUsers(any())).thenReturn(Map.of("userB", List.of(active)));
         when(directPush.isAvailable()).thenReturn(true);
         when(directPush.pushDelivery(eq("node-a"), any(DispatchMessageReq.class)))
                 .thenReturn(GatewayPushResult.delivered());
 
-        DirectRedisOnlineRouteReader directReader = new DirectRedisOnlineRouteReader(redisTemplate, mapper, 1800L);
-        ObjectProvider<DirectRedisOnlineRouteReader> readerProvider = mock(ObjectProvider.class);
+        ObjectProvider<OnlineRouteService> readerProvider = mock(ObjectProvider.class);
         when(readerProvider.getIfAvailable()).thenReturn(directReader);
         ObjectProvider<GatewayPushTransport> pushProvider = mock(ObjectProvider.class);
         when(pushProvider.getIfAvailable()).thenReturn(directPush);
@@ -260,7 +253,7 @@ class DeliveryEventListenerTest {
         OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
         AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
-        ObjectProvider<DirectRedisOnlineRouteReader> readerProvider = mock(ObjectProvider.class);
+        ObjectProvider<OnlineRouteService> readerProvider = mock(ObjectProvider.class);
         ObjectProvider<GatewayPushTransport> pushProvider = mock(ObjectProvider.class);
         when(pushProvider.getIfAvailable()).thenReturn(directPush);
 

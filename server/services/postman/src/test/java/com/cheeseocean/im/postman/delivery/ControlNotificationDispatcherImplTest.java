@@ -76,8 +76,8 @@ class ControlNotificationDispatcherImplTest {
     @Test
     @SuppressWarnings("unchecked")
     void dispatchBatchShouldBatchLookupRoutesAndCoalesceDirectPushFramesPerNode() {
-        com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader routeReader =
-                mock(com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader.class);
+        com.cheeseocean.im.common.core.store.route.OnlineRouteService routeReader =
+                mock(com.cheeseocean.im.common.core.store.route.OnlineRouteService.class);
         com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport directPush =
                 mock(com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport.class);
         when(routeReader.findByUsers(any())).thenReturn(java.util.Map.of(
@@ -90,7 +90,7 @@ class ControlNotificationDispatcherImplTest {
                 .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(
                         List.of(GatewayPushResult.delivered(), GatewayPushResult.delivered())));
 
-        ObjectProvider<com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader> routeProvider =
+        ObjectProvider<com.cheeseocean.im.common.core.store.route.OnlineRouteService> routeProvider =
                 mock(ObjectProvider.class);
         when(routeProvider.getIfAvailable()).thenReturn(routeReader);
         ObjectProvider<GatewayPushTransport> pushProvider = mock(ObjectProvider.class);

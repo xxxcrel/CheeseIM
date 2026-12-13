@@ -474,6 +474,17 @@ class IngressCanonicalBatchTest {
                 publications++;
                 return null;
             }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());
+            doAnswer(call -> {
+                List<KeyedMessage<byte[]>> batch = call.getArgument(1);
+                for (KeyedMessage<byte[]> entry : batch) {
+                    GroupFanoutEvent event = mapper.readValue(entry.payload(), GroupFanoutEvent.class);
+                    assertEquals("g:crew", entry.key());
+                    failIfRequested(TopicNames.GROUP_FANOUT, event.getConversationId());
+                    fanouts.add(event);
+                }
+                publications++;
+                return null;
+            }).when(queue).sendBatch(eq(TopicNames.GROUP_FANOUT), anyList());
             listener = new IngressEventListener(new MessageProducer(queue), new HistoryEventProducer(queue), membership,
                     seqs, new DefaultMessagePolicyEngine(), planner, state, writer, inbox);
             ReflectionTestUtils.setField(listener, "conversationService", conversations);

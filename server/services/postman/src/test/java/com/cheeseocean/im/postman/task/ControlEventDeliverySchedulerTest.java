@@ -7,7 +7,7 @@ import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.util.ObjectMapperFactory;
-import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -106,7 +106,7 @@ class ControlEventDeliverySchedulerTest {
     void confirmedOfflineTargetsShouldFastSkipRetriesAndMarkDeliveredOnFirstAttempt() {
         ConversationControlEventRepository repository = mock(ConversationControlEventRepository.class);
         ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
-        DirectRedisOnlineRouteReader routeReader = mock(DirectRedisOnlineRouteReader.class);
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
         ConversationControlEvent event = event();
         when(repository.findClaimable(100)).thenReturn(List.of(event));
         when(repository.claim("event-shard-7", 30_000L)).thenReturn(Optional.of(event));
@@ -128,7 +128,7 @@ class ControlEventDeliverySchedulerTest {
     void bucketEventsWithMixedOnlineAndOfflineTargetsShouldBatchOnlineDispatchAndConvergeImmediately() {
         ConversationControlEventRepository repository = mock(ConversationControlEventRepository.class);
         ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
-        DirectRedisOnlineRouteReader routeReader = mock(DirectRedisOnlineRouteReader.class);
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
         ConversationControlEvent first = event("event-1", List.of("u1", "u2"), "claim-1");
         ConversationControlEvent second = event("event-2", List.of("u3"), "claim-2");
         RouteSnapshot onlineRoute = new RouteSnapshot();

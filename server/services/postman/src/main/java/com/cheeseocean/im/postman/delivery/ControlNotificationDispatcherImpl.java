@@ -12,7 +12,7 @@ import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
-import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.ObjectProvider;
@@ -44,19 +44,19 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
     @DubboReference(check = false, retries = 0)
     private OnlineDispatcher onlineDispatcher;
 
-    private final DirectRedisOnlineRouteReader directRedisOnlineRouteReader;
+    private final OnlineRouteService onlineRouteService;
     private final GatewayPushTransport gatewayPushTransport;
 
     @Autowired
     public ControlNotificationDispatcherImpl(
-            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
+            ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
             ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider) {
-        this.directRedisOnlineRouteReader = directRouteReaderProvider.getIfAvailable();
+        this.onlineRouteService = onlineRouteServiceProvider == null ? null : onlineRouteServiceProvider.getIfAvailable();
         this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
     }
 
     ControlNotificationDispatcherImpl(ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider) {
-        this.directRedisOnlineRouteReader = null;
+        this.onlineRouteService = null;
         this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
     }
 
@@ -66,8 +66,8 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
                 || isBlank(request.getDeliveryId())) {
             return false;
         }
-        List<RouteSnapshot> routes = directRedisOnlineRouteReader != null
-                ? directRedisOnlineRouteReader.findByUser(request.getUserId())
+        List<RouteSnapshot> routes = onlineRouteService != null
+                ? onlineRouteService.findByUser(request.getUserId())
                 : onlineRouteQueryService.findByUser(request.getUserId());
         if (routes == null || routes.isEmpty()) {
             return false;
@@ -108,8 +108,8 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
             return Collections.nCopies(requests.size(), Boolean.FALSE);
         }
         Map<String, List<RouteSnapshot>> routesByUser;
-        if (directRedisOnlineRouteReader != null) {
-            Map<String, List<RouteSnapshot>> fetched = directRedisOnlineRouteReader.findByUsers(userIds);
+        if (onlineRouteService != null) {
+            Map<String, List<RouteSnapshot>> fetched = onlineRouteService.findByUsers(userIds);
             routesByUser = fetched == null ? Map.of() : fetched;
         } else {
             routesByUser = new LinkedHashMap<>(userIds.size());
