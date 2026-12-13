@@ -15,17 +15,15 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
 /**
  * MySQL 业务存储自动装配。
  *
- * <p>仅当业务存储引擎解析为 {@link StorageEngineType#MYSQL} 时激活，默认 Mongo 模式下零副作用。</p>
+ * <p>仅当当前进程启用 {@link StorageDomain#BUSINESS} 且全局存储引擎为 {@link StorageEngineType#MYSQL} 时激活。</p>
  *
  * @author xxxcrel
  */
@@ -58,20 +56,25 @@ public class BusinessMysqlAutoConfiguration {
     @ConditionalOnMissingBean(BusinessJdbcContext.class)
     public BusinessJdbcContext businessMysqlJdbcContext(
             @Qualifier(DATA_SOURCE_BEAN) DataSource dataSource,
-            @Qualifier(TRANSACTION_MANAGER_BEAN) PlatformTransactionManager transactionManager) {
+            @Qualifier(TRANSACTION_MANAGER_BEAN) PlatformTransactionManager transactionManager,
+            StorageMysqlProperties properties) {
         return new BusinessJdbcContext(
                 dataSource,
-                new JdbcTemplate(dataSource),
-                new TransactionTemplate(transactionManager),
-                MysqlSqlDialect.INSTANCE);
+                StorageJdbcDataSourceFactory.createJdbcTemplate(dataSource, properties.getQueryTimeoutSeconds()),
+                transactionManager,
+                MysqlSqlDialect.INSTANCE,
+                properties.getTransactionTimeoutSeconds());
     }
 
     @Bean(name = "mysqlBusinessStorageHealthProbe")
     @ConditionalOnMissingBean(name = "mysqlBusinessStorageHealthProbe")
-    public StorageHealthProbe mysqlBusinessStorageHealthProbe(BusinessJdbcContext context) {
+    public StorageHealthProbe mysqlBusinessStorageHealthProbe(
+            BusinessJdbcContext context,
+            StorageMysqlProperties properties) {
         return new JdbcStorageHealthProbe(
                 "business:mysql",
                 StorageEngineType.MYSQL,
-                context.jdbcTemplate());
+                context.dataSource(),
+                JdbcStorageHealthProbe.clampTimeout(properties.getHealthCheckTimeoutSeconds()));
     }
 }

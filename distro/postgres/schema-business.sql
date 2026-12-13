@@ -15,9 +15,6 @@ CREATE TABLE IF NOT EXISTS im_user (
 CREATE INDEX IF NOT EXISTS idx_im_user_level_create
     ON im_user (app_manager_level, create_time DESC);
 
-CREATE INDEX IF NOT EXISTS idx_im_user_nickname
-    ON im_user (nickname);
-
 CREATE TABLE IF NOT EXISTS im_user_security_state (
     user_id           VARCHAR(128) NOT NULL,
     token_version     BIGINT       NOT NULL DEFAULT 1,
@@ -98,9 +95,6 @@ CREATE TABLE IF NOT EXISTS im_group (
 CREATE INDEX IF NOT EXISTS idx_im_group_status_create
     ON im_group (status, create_time DESC);
 
-CREATE INDEX IF NOT EXISTS idx_im_group_name
-    ON im_group (group_name);
-
 CREATE TABLE IF NOT EXISTS im_group_request (
     user_id         VARCHAR(128) NOT NULL,
     group_id        VARCHAR(128) NOT NULL,
@@ -178,6 +172,9 @@ CREATE INDEX IF NOT EXISTS idx_im_group_member_group_role_join
 CREATE INDEX IF NOT EXISTS idx_im_group_member_user_role_join
     ON im_group_member (user_id, role_level DESC, join_time ASC);
 
+CREATE INDEX IF NOT EXISTS idx_im_group_member_user_group
+    ON im_group_member (user_id, group_id);
+
 CREATE TABLE IF NOT EXISTS im_group_member_epoch (
     epoch_id               VARCHAR(256) NOT NULL,
     group_id               VARCHAR(128) NOT NULL,
@@ -191,7 +188,7 @@ CREATE TABLE IF NOT EXISTS im_group_member_epoch (
 CREATE INDEX IF NOT EXISTS idx_im_group_epoch_snapshot
     ON im_group_member_epoch (group_id, joined_version ASC, user_id ASC, epoch_id ASC, left_version_exclusive);
 
-CREATE INDEX IF NOT EXISTS idx_im_group_epoch_active
+CREATE UNIQUE INDEX IF NOT EXISTS uk_im_group_epoch_active
     ON im_group_member_epoch (group_id, user_id, left_version_exclusive);
 
 CREATE TABLE IF NOT EXISTS im_user_conversation (
@@ -220,6 +217,9 @@ CREATE INDEX IF NOT EXISTS idx_im_user_conv_owner_pinned_updated
 
 CREATE INDEX IF NOT EXISTS idx_im_user_conv_conv_owner
     ON im_user_conversation (conversation_id, owner_user_id);
+
+CREATE INDEX IF NOT EXISTS idx_im_user_conv_owner_opt_updated
+    ON im_user_conversation (owner_user_id, receive_opt, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS im_conversation_delivery_preference (
     conversation_id VARCHAR(128) NOT NULL,
@@ -267,8 +267,8 @@ CREATE TABLE IF NOT EXISTS im_group_fanout_job (
 CREATE INDEX IF NOT EXISTS idx_im_fanout_job_status_lease
     ON im_group_fanout_job (status, lease_until);
 
-CREATE INDEX IF NOT EXISTS idx_im_fanout_job_expire
-    ON im_group_fanout_job (expire_at);
+CREATE INDEX IF NOT EXISTS idx_im_fanout_job_status_expire
+    ON im_group_fanout_job (status, expire_at);
 
 CREATE TABLE IF NOT EXISTS im_conversation_version_cursor (
     owner_user_id VARCHAR(128) NOT NULL,
@@ -291,7 +291,7 @@ CREATE TABLE IF NOT EXISTS im_conversation_version_log (
     CONSTRAINT uk_im_conv_ver_log_idem UNIQUE (owner_user_id, idempotency_key)
 );
 
-CREATE INDEX IF NOT EXISTS idx_im_conv_ver_log_owner_vid_ver
+CREATE UNIQUE INDEX IF NOT EXISTS uk_im_conv_ver_log_owner_vid_ver
     ON im_conversation_version_log (owner_user_id, version_id, version ASC);
 
 CREATE INDEX IF NOT EXISTS idx_im_conv_ver_log_created
@@ -323,6 +323,9 @@ CREATE TABLE IF NOT EXISTS im_control_event (
 CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_pending_shard
     ON im_control_event (cursor_shard, delivery_state_code, cursor_val ASC, expires_at);
 
+CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_state_shard_cursor
+    ON im_control_event (delivery_state_code, cursor_shard, cursor_val ASC, expires_at);
+
 CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_claim_exp_shard
     ON im_control_event (cursor_shard, delivery_state_code, claim_expires_at, cursor_val ASC);
 
@@ -337,7 +340,7 @@ CREATE TABLE IF NOT EXISTS im_control_event_target (
 );
 
 CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_target_cursor
-    ON im_control_event_target (target_user_id, cursor_val ASC);
+    ON im_control_event_target (target_user_id, cursor_val ASC, event_id);
 
 CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_target_event
     ON im_control_event_target (event_id);

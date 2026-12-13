@@ -1,15 +1,14 @@
 package com.cheeseocean.im.storage.postgres;
 
 import com.cheeseocean.im.storage.jdbc.business.AbstractBusinessP2ContractTest;
+import com.cheeseocean.im.storage.jdbc.config.StorageJdbcDataSourceFactory;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.UUID;
@@ -35,8 +34,8 @@ class PostgresBusinessP2ContractTest extends AbstractBusinessP2ContractTest {
         config.setPassword("");
         config.setMaximumPoolSize(16);
         dataSource = new HikariDataSource(config);
-        new ResourceDatabasePopulator(new ClassPathResource(PostgresSqlDialect.INSTANCE.businessSchemaLocation()))
-                .execute(dataSource);
+        StorageJdbcDataSourceFactory.initializeSchema(
+                dataSource, PostgresSqlDialect.INSTANCE.businessSchemaLocation());
         jdbcTemplate = new JdbcTemplate(dataSource);
         transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
     }
@@ -60,6 +59,6 @@ class PostgresBusinessP2ContractTest extends AbstractBusinessP2ContractTest {
 
     @Override
     protected SqlDialect dialect() {
-        return PostgresSqlDialect.INSTANCE;
+        return H2PostgresTestDialect.INSTANCE;
     }
 }

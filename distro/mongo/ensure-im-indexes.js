@@ -24,6 +24,7 @@
     ensureIndex("conversation", {ownerUserId: 1, conversationId: 1}, {name: "uniq_owner_conversation", unique: true});
     ensureIndex("conversation", {ownerUserId: 1, updatedAt: -1}, {name: "owner_updated"});
     ensureIndex("conversation", {ownerUserId: 1, pinned: -1, updatedAt: -1}, {name: "owner_pinned_updated"});
+    ensureIndex("conversation", {conversationId: 1, ownerUserId: 1}, {name: "idx_conversation_owner"});
     ensureIndex("conversation_delivery_preference", {conversationId: 1, ownerUserId: 1}, {name: "uk_conversation_owner_preference", unique: true});
     ensureIndex("conversation_delivery_preference", {conversationId: 1, receiveOption: 1, ownerUserId: 1}, {name: "idx_conversation_option_owner"});
     ensureIndex("user_conversation_sync_point", {userId: 1, conversationId: 1}, {name: "idx_user_conv", unique: true});
@@ -35,7 +36,12 @@
     ensureIndex("conversation_control_event", {expiresAt: 1}, {name: "ttl_control_event_expires_at", expireAfterSeconds: 0});
     ensureIndex("conversation_version_log", {ownerUserId: "hashed"}, {name: "shard_conversation_version_log_owner"});
     ensureIndex("conversation_version_log", {ownerUserId: 1, version: -1}, {name: "owner_version"});
-    ensureIndex("conversation_version_log", {ownerUserId: 1, versionId: 1, version: 1}, {name: "owner_version_id_version"});
+    ensureIndex("conversation_version_log", {ownerUserId: 1, versionId: 1, version: 1}, {name: "owner_version_id_version", unique: true});
+    ensureIndex("conversation_version_log", {ownerUserId: 1, idempotencyKey: 1}, {
+        name: "owner_idempotency_key",
+        unique: true,
+        partialFilterExpression: {idempotencyKey: {$exists: true}}
+    });
     ensureIndex("conversation_version_log", {createdAt: 1}, {name: "ttl_version_log_created_at", expireAfterSeconds: 15552000});
 
     // 群组与异步扇出
@@ -51,9 +57,12 @@
     ensureIndex("group_request", {userId: 1, groupId: 1}, {name: "uk_group_request", unique: true});
     ensureIndex("group_request", {groupId: 1, handleResult: 1, reqTime: -1}, {name: "idx_group_pending"});
 
-    // 社交关系与 DLT 审计
+    // 用户、群组、社交关系与 DLT 审计
+    ensureIndex("users", {appManagerLevel: 1, createTime: -1}, {name: "idx_user_level_create"});
+    ensureIndex("groups", {status: 1, createTime: -1}, {name: "idx_group_status_create"});
     ensureIndex("friendships", {ownerUserId: 1, friendUserId: 1}, {name: "uk_friendship_pair", unique: true});
     ensureIndex("friendships", {ownerUserId: 1, isPinned: -1, createdAt: -1}, {name: "idx_friendship_owner_pinned_created"});
+    ensureIndex("friendships", {friendUserId: 1}, {name: "idx_friendship_friend"});
     ensureIndex("friend_requests", {fromUserId: 1, toUserId: 1}, {name: "uk_friend_request_pair", unique: true});
     ensureIndex("friend_requests", {toUserId: 1, handleResult: 1, updatedAt: -1}, {name: "idx_friend_request_incoming"});
     ensureIndex("friend_requests", {fromUserId: 1, handleResult: 1, updatedAt: -1}, {name: "idx_friend_request_outgoing"});

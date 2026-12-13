@@ -10,6 +10,20 @@ dependencies {
 
     testImplementation testFixtures(project(':storage-jdbc'))
     testImplementation 'com.h2database:h2'
+    testImplementation 'io.micrometer:micrometer-core'
+}
+
+def distroPostgresDir = rootProject.projectDir.parentFile.toPath().resolve('distro/postgres').toFile()
+
+tasks.named('processResources') {
+    from(distroPostgresDir) {
+        include 'schema-business.sql'
+        rename 'schema-business.sql', 'schema-business-postgres.sql'
+    }
+    from(distroPostgresDir) {
+        include 'schema-history.sql'
+        rename 'schema-history.sql', 'schema-history-postgres.sql'
+    }
 }
 
 bootJar {

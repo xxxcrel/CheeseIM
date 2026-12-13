@@ -10,8 +10,7 @@ CREATE TABLE IF NOT EXISTS im_user (
     receive_opt       INT          NOT NULL DEFAULT 0,
     create_time       BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id),
-    KEY idx_im_user_level_create (app_manager_level, create_time),
-    KEY idx_im_user_nickname (nickname)
+    KEY idx_im_user_level_create (app_manager_level, create_time DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS im_user_security_state (
@@ -43,7 +42,7 @@ CREATE TABLE IF NOT EXISTS im_friendship (
     ex               TEXT,
     created_at       BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (owner_user_id, friend_user_id),
-    KEY idx_im_friendship_owner_pinned_created (owner_user_id, is_pinned, created_at),
+    KEY idx_im_friendship_owner_pinned_created (owner_user_id, is_pinned DESC, created_at DESC),
     KEY idx_im_friendship_friend (friend_user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
@@ -59,8 +58,8 @@ CREATE TABLE IF NOT EXISTS im_friend_request (
     create_time     BIGINT       NOT NULL DEFAULT 0,
     updated_at      BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (from_user_id, to_user_id),
-    KEY idx_im_friend_request_incoming (to_user_id, handle_result, updated_at),
-    KEY idx_im_friend_request_outgoing (from_user_id, handle_result, updated_at)
+    KEY idx_im_friend_request_incoming (to_user_id, handle_result, updated_at DESC),
+    KEY idx_im_friend_request_outgoing (from_user_id, handle_result, updated_at DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS im_group (
@@ -81,8 +80,7 @@ CREATE TABLE IF NOT EXISTS im_group (
     membership_version       BIGINT       NOT NULL DEFAULT 0,
     create_time              BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (group_id),
-    KEY idx_im_group_status_create (status, create_time),
-    KEY idx_im_group_name (group_name)
+    KEY idx_im_group_status_create (status, create_time DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS im_group_request (
@@ -98,8 +96,8 @@ CREATE TABLE IF NOT EXISTS im_group_request (
     ex              TEXT,
     req_time        BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, group_id),
-    KEY idx_im_group_request_group_pending (group_id, handle_result, req_time),
-    KEY idx_im_group_request_user_req (user_id, req_time)
+    KEY idx_im_group_request_group_pending (group_id, handle_result, req_time DESC),
+    KEY idx_im_group_request_user_req (user_id, req_time DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS im_conversation_sequence (
@@ -146,8 +144,9 @@ CREATE TABLE IF NOT EXISTS im_group_member (
     ex               TEXT,
     join_time        BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (group_id, user_id),
-    KEY idx_im_group_member_group_role_join (group_id, role_level, join_time),
-    KEY idx_im_group_member_user_role_join (user_id, role_level, join_time)
+    KEY idx_im_group_member_group_role_join (group_id, role_level DESC, join_time ASC),
+    KEY idx_im_group_member_user_role_join (user_id, role_level DESC, join_time ASC),
+    KEY idx_im_group_member_user_group (user_id, group_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS im_group_member_epoch (
@@ -158,8 +157,8 @@ CREATE TABLE IF NOT EXISTS im_group_member_epoch (
     left_version_exclusive BIGINT       NOT NULL,
     PRIMARY KEY (epoch_id),
     UNIQUE KEY uk_im_group_epoch_joined (group_id, user_id, joined_version),
-    KEY idx_im_group_epoch_snapshot (group_id, joined_version, user_id, epoch_id, left_version_exclusive),
-    KEY idx_im_group_epoch_active (group_id, user_id, left_version_exclusive)
+    UNIQUE KEY uk_im_group_epoch_active (group_id, user_id, left_version_exclusive),
+    KEY idx_im_group_epoch_snapshot (group_id, joined_version, user_id, epoch_id, left_version_exclusive)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS im_user_conversation (
@@ -178,9 +177,10 @@ CREATE TABLE IF NOT EXISTS im_user_conversation (
     created_at          BIGINT       NOT NULL DEFAULT 0,
     updated_at          BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (owner_user_id, conversation_id),
-    KEY idx_im_user_conv_owner_updated (owner_user_id, updated_at),
-    KEY idx_im_user_conv_owner_pinned_updated (owner_user_id, pinned, updated_at),
-    KEY idx_im_user_conv_conv_owner (conversation_id, owner_user_id)
+    KEY idx_im_user_conv_owner_updated (owner_user_id, updated_at DESC),
+    KEY idx_im_user_conv_owner_pinned_updated (owner_user_id, pinned DESC, updated_at DESC),
+    KEY idx_im_user_conv_conv_owner (conversation_id, owner_user_id),
+    KEY idx_im_user_conv_owner_opt_updated (owner_user_id, receive_opt, updated_at DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS im_conversation_delivery_preference (
@@ -223,7 +223,7 @@ CREATE TABLE IF NOT EXISTS im_group_fanout_job (
     expire_at          BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (job_id),
     KEY idx_im_fanout_job_status_lease (status, lease_until),
-    KEY idx_im_fanout_job_expire (expire_at)
+    KEY idx_im_fanout_job_status_expire (status, expire_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS im_conversation_version_cursor (
@@ -245,7 +245,7 @@ CREATE TABLE IF NOT EXISTS im_conversation_version_log (
     created_at      BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (log_id),
     UNIQUE KEY uk_im_conv_ver_log_idem (owner_user_id, idempotency_key),
-    KEY idx_im_conv_ver_log_owner_vid_ver (owner_user_id, version_id, version),
+    UNIQUE KEY uk_im_conv_ver_log_owner_vid_ver (owner_user_id, version_id, version),
     KEY idx_im_conv_ver_log_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
@@ -271,6 +271,7 @@ CREATE TABLE IF NOT EXISTS im_control_event (
     delivered_at        BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (event_id),
     KEY idx_im_ctrl_evt_pending_shard (cursor_shard, delivery_state_code, cursor_val, expires_at),
+    KEY idx_im_ctrl_evt_state_shard_cursor (delivery_state_code, cursor_shard, cursor_val, expires_at),
     KEY idx_im_ctrl_evt_claim_exp_shard (cursor_shard, delivery_state_code, claim_expires_at, cursor_val),
     KEY idx_im_ctrl_evt_expires (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -280,6 +281,6 @@ CREATE TABLE IF NOT EXISTS im_control_event_target (
     cursor_val     BIGINT       NOT NULL,
     event_id       VARCHAR(256) NOT NULL,
     PRIMARY KEY (target_user_id, event_id),
-    KEY idx_im_ctrl_evt_target_cursor (target_user_id, cursor_val),
+    KEY idx_im_ctrl_evt_target_cursor (target_user_id, cursor_val, event_id),
     KEY idx_im_ctrl_evt_target_event (event_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

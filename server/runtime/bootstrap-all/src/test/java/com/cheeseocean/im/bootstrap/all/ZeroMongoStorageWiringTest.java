@@ -86,7 +86,41 @@ class ZeroMongoStorageWiringTest {
                             StorageHealthAutoConfiguration.HEALTH_INDICATOR_BEAN, HealthIndicator.class);
                     Health health = indicator.health();
                     assertThat(health.getStatus()).isEqualTo(Status.UP);
-                    assertThat(health.getDetails()).containsKeys("business:postgres", "history:postgres");
+                    // 同池复用时历史域不再重复注册探针，仅保留单一 business:postgres 探活。
+                    assertThat(health.getDetails()).containsOnlyKeys("business:postgres");
+                });
+    }
+
+    @Test
+    void purePostgresWithDedicatedHistoryUrlShouldExposeBothStorageProbes() {
+        String bizDb = "zero_mongo_pg_biz_" + UUID.randomUUID().toString().replace("-", "");
+        String histDb = "zero_mongo_pg_hist_" + UUID.randomUUID().toString().replace("-", "");
+        new ApplicationContextRunner()
+                .withUserConfiguration(StorageAutoConfigApp.class)
+                .withBean(ObjectMapper.class, ObjectMapper::new)
+                .withPropertyValues(
+                        "spring.autoconfigure.exclude=" + UNRELATED_EXCLUDES,
+                        "management.endpoint.health.probes.enabled=true",
+                        "management.endpoint.health.group.readiness.include=readinessState,storage",
+                        "cheeseim.runtime.mode=cluster",
+                        "cheeseim.storage.type=postgres",
+                        "cheeseim.storage.enabled-domains=business,history",
+                        "cheeseim.storage.postgres.url=jdbc:h2:mem:" + bizDb
+                                + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
+                        "cheeseim.storage.postgres.history.url=jdbc:h2:mem:" + histDb
+                                + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
+                        "cheeseim.storage.postgres.driver-class-name=org.h2.Driver",
+                        "cheeseim.storage.postgres.username=sa",
+                        "cheeseim.storage.postgres.password=",
+                        "cheeseim.storage.postgres.schema-init-enabled=true")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertZeroMongoBeans(context);
+                    HealthIndicator indicator = context.getBean(
+                            StorageHealthAutoConfiguration.HEALTH_INDICATOR_BEAN, HealthIndicator.class);
+                    Health health = indicator.health();
+                    assertThat(health.getStatus()).isEqualTo(Status.UP);
+                    assertThat(health.getDetails()).containsOnlyKeys("business:postgres", "history:postgres");
                 });
     }
 
@@ -117,7 +151,7 @@ class ZeroMongoStorageWiringTest {
                             StorageHealthAutoConfiguration.HEALTH_INDICATOR_BEAN, HealthIndicator.class);
                     Health health = indicator.health();
                     assertThat(health.getStatus()).isEqualTo(Status.UP);
-                    assertThat(health.getDetails()).containsKeys("business:mysql", "history:mysql");
+                    assertThat(health.getDetails()).containsOnlyKeys("business:mysql");
                 });
     }
 

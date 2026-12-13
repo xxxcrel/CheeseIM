@@ -35,17 +35,17 @@ class HistoryMysqlAutoConfigurationTest {
     }
 
     @Test
-    void shouldActivateViaDomainOverrideAndInitializeSchema() {
+    void shouldActivateForGlobalMysqlAndSupportDedicatedHistoryProperties() {
         String dbName = "mysql_auto_" + UUID.randomUUID().toString().replace("-", "");
         contextRunner
                 .withPropertyValues(
-                        "cheeseim.storage.type=mongo",
-                        "cheeseim.storage.history.type=mysql",
-                        "cheeseim.storage.mysql.url=jdbc:h2:mem:" + dbName
+                        "cheeseim.storage.type=mysql",
+                        "cheeseim.storage.enabled-domains=history",
+                        "cheeseim.storage.mysql.history.url=jdbc:h2:mem:" + dbName
                                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
                         "cheeseim.storage.mysql.driver-class-name=org.h2.Driver",
-                        "cheeseim.storage.mysql.username=sa",
-                        "cheeseim.storage.mysql.password=",
+                        "cheeseim.storage.mysql.history.username=sa",
+                        "cheeseim.storage.mysql.history.password=",
                         "cheeseim.storage.mysql.schema-init-enabled=true")
                 .run(context -> {
                     assertThat(context).hasSingleBean(MessageHistoryRepository.class);
@@ -54,6 +54,15 @@ class HistoryMysqlAutoConfigurationTest {
                     assertThat(context.getBean(MessageHistoryRepository.class)
                             .findRecentMessages("s:u1:u2", 10)).isEmpty();
                 });
+    }
+
+    @Test
+    void shouldFailFastOnHeterogeneousEngineConfiguration() {
+        contextRunner
+                .withPropertyValues(
+                        "cheeseim.storage.type=mongo",
+                        "cheeseim.storage.history.type=mysql")
+                .run(context -> assertThat(context).hasFailed());
     }
 
     @Test

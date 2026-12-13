@@ -133,9 +133,31 @@ class BusinessPostgresAutoConfigurationTest {
     }
 
     @Test
+    void shouldSkipHistoryPoolWhenProcessOnlyEnablesBusinessDomain() {
+        String bizDb = "pg_biz_only_" + UUID.randomUUID().toString().replace("-", "");
+        contextRunner
+                .withPropertyValues(
+                        "cheeseim.storage.type=postgres",
+                        "cheeseim.storage.enabled-domains=business",
+                        "cheeseim.storage.postgres.url=jdbc:h2:mem:" + bizDb
+                                + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
+                        "cheeseim.storage.postgres.history.url=jdbc:postgresql://unreachable-host:5432/unused",
+                        "cheeseim.storage.postgres.driver-class-name=org.h2.Driver",
+                        "cheeseim.storage.postgres.username=sa",
+                        "cheeseim.storage.postgres.password=",
+                        "cheeseim.storage.postgres.schema-init-enabled=true")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(UserRepository.class);
+                    assertThat(context).doesNotHaveBean(MessageHistoryRepository.class);
+                    assertThat(context).doesNotHaveBean(HistoryPostgresAutoConfiguration.RUNTIME_BEAN);
+                });
+    }
+
+    @Test
     void shouldFailFastWhenBusinessPostgresUrlIsMissing() {
         contextRunner
-                .withPropertyValues("cheeseim.storage.business.type=postgres")
+                .withPropertyValues("cheeseim.storage.type=postgres")
                 .run(context -> assertThat(context).hasFailed());
     }
 }

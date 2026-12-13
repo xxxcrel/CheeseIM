@@ -133,9 +133,31 @@ class BusinessMysqlAutoConfigurationTest {
     }
 
     @Test
+    void shouldSkipHistoryPoolWhenProcessOnlyEnablesBusinessDomain() {
+        String bizDb = "mysql_biz_only_" + UUID.randomUUID().toString().replace("-", "");
+        contextRunner
+                .withPropertyValues(
+                        "cheeseim.storage.type=mysql",
+                        "cheeseim.storage.enabled-domains=business",
+                        "cheeseim.storage.mysql.url=jdbc:h2:mem:" + bizDb
+                                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
+                        "cheeseim.storage.mysql.history.url=jdbc:mysql://unreachable-host:3306/unused",
+                        "cheeseim.storage.mysql.driver-class-name=org.h2.Driver",
+                        "cheeseim.storage.mysql.username=sa",
+                        "cheeseim.storage.mysql.password=",
+                        "cheeseim.storage.mysql.schema-init-enabled=true")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(UserRepository.class);
+                    assertThat(context).doesNotHaveBean(MessageHistoryRepository.class);
+                    assertThat(context).doesNotHaveBean(HistoryMysqlAutoConfiguration.RUNTIME_BEAN);
+                });
+    }
+
+    @Test
     void shouldFailFastWhenBusinessMysqlUrlIsMissing() {
         contextRunner
-                .withPropertyValues("cheeseim.storage.business.type=mysql")
+                .withPropertyValues("cheeseim.storage.type=mysql")
                 .run(context -> assertThat(context).hasFailed());
     }
 }

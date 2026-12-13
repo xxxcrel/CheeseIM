@@ -1,6 +1,7 @@
 package com.cheeseocean.im.storage.postgres;
 
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.storage.jdbc.config.StorageJdbcDataSourceFactory;
 import com.cheeseocean.im.storage.jdbc.history.AbstractMessageHistoryRepositoryContractTest;
 import com.cheeseocean.im.storage.jdbc.history.JdbcMessageHistoryRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -8,10 +9,8 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.UUID;
@@ -35,8 +34,8 @@ class PostgresMessageHistoryContractTest extends AbstractMessageHistoryRepositor
         config.setUsername("sa");
         config.setPassword("");
         dataSource = new HikariDataSource(config);
-        new ResourceDatabasePopulator(new ClassPathResource(PostgresSqlDialect.INSTANCE.historySchemaLocation()))
-                .execute(dataSource);
+        StorageJdbcDataSourceFactory.initializeSchema(
+                dataSource, PostgresSqlDialect.INSTANCE.historySchemaLocation());
         JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
         TransactionTemplate transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         repository = new JdbcMessageHistoryRepository(

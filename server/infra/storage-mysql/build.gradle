@@ -12,6 +12,19 @@ dependencies {
     testImplementation 'com.h2database:h2'
 }
 
+def distroMysqlDir = rootProject.projectDir.parentFile.toPath().resolve('distro/mysql').toFile()
+
+tasks.named('processResources') {
+    from(distroMysqlDir) {
+        include 'schema-business.sql'
+        rename 'schema-business.sql', 'schema-business-mysql.sql'
+    }
+    from(distroMysqlDir) {
+        include 'schema-history.sql'
+        rename 'schema-history.sql', 'schema-history-mysql.sql'
+    }
+}
+
 bootJar {
     enabled = false
 }

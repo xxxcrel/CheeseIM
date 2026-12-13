@@ -1,6 +1,6 @@
--- CheeseIM 消息历史 PostgreSQL 建表与索引脚本（幂等可执行）。
+-- CheeseIM 消息历史 PostgreSQL 建表与索引脚本（幂等可执行，单一权威源）。
 -- 用法：psql "$POSTGRES_URI" -f distro/postgres/schema-history.sql
--- 超大规模场景可将 im_message_history 按 conversation_id 做 HASH 分区或接入 Citus 分片。
+-- 超大规模场景可将 im_message_history 按时间范围或 conversation_id 做分区，并配合冷归档层沉降历史分区。
 
 CREATE TABLE IF NOT EXISTS im_message_history (
     conversation_id   VARCHAR(128) NOT NULL,
@@ -23,21 +23,22 @@ CREATE TABLE IF NOT EXISTS im_message_history (
     need_unread_count BOOLEAN      NOT NULL DEFAULT TRUE,
     options_json      TEXT,
     attributes_json   TEXT,
-    created_at        TIMESTAMP WITH TIME ZONE  NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at        BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (conversation_id, seq)
 );
 
+CREATE INDEX IF NOT EXISTS idx_im_msg_history_created
+    ON im_message_history (created_at);
+
 CREATE TABLE IF NOT EXISTS im_message_id_mapping (
-    mapping_id      VARCHAR(384) NOT NULL,
     conversation_id VARCHAR(128) NOT NULL,
     sender_id       VARCHAR(128) NOT NULL,
     client_msg_id   VARCHAR(128) NOT NULL,
     server_msg_id   VARCHAR(128) NOT NULL,
     seq             BIGINT       NOT NULL,
     send_time       BIGINT,
-    created_at      TIMESTAMP WITH TIME ZONE  NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (mapping_id),
-    CONSTRAINT uk_im_msg_mapping_conv_sender_client UNIQUE (conversation_id, sender_id, client_msg_id)
+    created_at      BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (conversation_id, sender_id, client_msg_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_im_msg_mapping_server_msg_id
@@ -55,7 +56,7 @@ CREATE TABLE IF NOT EXISTS im_attachment_metadata (
     sender_id       VARCHAR(128),
     content_type    INTEGER,
     send_time       BIGINT,
-    created_at      TIMESTAMP WITH TIME ZONE  NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at      BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (attachment_id)
 );
 
@@ -70,9 +71,12 @@ CREATE TABLE IF NOT EXISTS im_message_mutation (
     target_sender_name VARCHAR(256),
     reason             VARCHAR(512),
     mutation_version   BIGINT,
-    created_at         TIMESTAMP WITH TIME ZONE  NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at         BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (mutation_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_im_msg_mutation_conv_created
     ON im_message_mutation (conversation_id, created_at, mutation_id);
+
+CREATE INDEX IF NOT EXISTS idx_im_msg_mutation_server_type
+    ON im_message_mutation (server_msg_id, mutation_type);

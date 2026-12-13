@@ -5,181 +5,22 @@ import com.cheeseocean.im.storage.jdbc.config.StorageJdbcProperties;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
 import com.zaxxer.hikari.HikariConfig;
 
+import java.util.Collections;
+import java.util.List;
+import java.util.stream.Collectors;
+
 /**
  * MySQL 8.0+ SQL 方言实现。
+ *
+ * <p>基于 {@code ON DUPLICATE KEY UPDATE} 提供单语句原子 upsert 与单调推进，避免 {@code INSERT IGNORE}
+ * 掩盖非空/截断错误，并关闭服务端预编译（{@code useServerPrepStmts=false}）以防动态 {@code IN} 打爆
+ * {@code max_prepared_stmt_count}。</p>
  *
  * @author xxxcrel
  */
 public final class MysqlSqlDialect implements SqlDialect {
 
     public static final MysqlSqlDialect INSTANCE = new MysqlSqlDialect();
-
-    private static final String INSERT_HISTORY_IGNORE = """
-            INSERT IGNORE INTO im_message_history (
-                conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_name,
-                receiver_id, group_id, session_type, content_type, content, send_time, create_time,
-                status, platform_type, unique_id, source, need_unread_count, options_json, attributes_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_ATTACHMENT_IGNORE = """
-            INSERT IGNORE INTO im_attachment_metadata (
-                attachment_id, conversation_id, server_msg_id, client_msg_id,
-                seq, sender_id, content_type, send_time, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_MAPPING_IGNORE = """
-            INSERT IGNORE INTO im_message_id_mapping (
-                mapping_id, conversation_id, sender_id, client_msg_id,
-                server_msg_id, seq, send_time, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_MUTATION_IGNORE = """
-            INSERT IGNORE INTO im_message_mutation (
-                mutation_id, server_msg_id, conversation_id, mutation_type,
-                operator_user_id, operator_name, target_sender_id, target_sender_name,
-                reason, mutation_version, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_USER_IGNORE = """
-            INSERT IGNORE INTO im_user (
-                user_id, nickname, avatar_url, ex, app_manager_level, receive_opt, create_time
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_USER_SECURITY_STATE_IGNORE = """
-            INSERT IGNORE INTO im_user_security_state (
-                user_id, token_version, banned, revoked_before_ms, updated_at
-            ) VALUES (?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_BLACKLIST_IGNORE = """
-            INSERT IGNORE INTO im_blacklist (
-                owner_user_id, block_user_id, add_source, operator_user_id, ex, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_FRIENDSHIP_IGNORE = """
-            INSERT IGNORE INTO im_friendship (
-                owner_user_id, friend_user_id, remark, add_source, operator_user_id, is_pinned, ex, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_FRIEND_REQUEST_IGNORE = """
-            INSERT IGNORE INTO im_friend_request (
-                from_user_id, to_user_id, handle_result, req_msg, handler_user_id,
-                handle_msg, handle_time, ex, create_time, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_GROUP_IGNORE = """
-            INSERT IGNORE INTO im_group (
-                group_id, group_name, notification, introduction, avatar_url, ex, status,
-                creator_user_id, group_type, need_verification, look_member_info, apply_member_friend,
-                notification_update_time, notification_user_id, membership_version, create_time
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_GROUP_REQUEST_IGNORE = """
-            INSERT IGNORE INTO im_group_request (
-                user_id, group_id, handle_result, req_msg, handled_msg, handle_user_id,
-                handled_time, join_source, inviter_user_id, ex, req_time
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_CONVERSATION_SEQUENCE_IGNORE = """
-            INSERT IGNORE INTO im_conversation_sequence (conversation_id, max_seq, min_seq)
-            VALUES (?, ?, ?)
-            """;
-
-    private static final String INSERT_DLT_AUDIT_IGNORE = """
-            INSERT IGNORE INTO im_dlt_redrive_audit (
-                operation_id, source_topic, dlt_topic, partition_id, dlt_offset,
-                checksum, operator_id, reason, status, owner_token, generation,
-                lease_until, created_at, completed_at, failed_at, error
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_GROUP_MEMBER_IGNORE = """
-            INSERT IGNORE INTO im_group_member (
-                group_id, user_id, nickname, avatar_url, role_level, join_source,
-                inviter_user_id, operator_user_id, mute_end_time, ex, join_time
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_GROUP_MEMBER_EPOCH_IGNORE = """
-            INSERT IGNORE INTO im_group_member_epoch (
-                epoch_id, group_id, user_id, joined_version, left_version_exclusive
-            ) VALUES (?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_USER_CONVERSATION_IGNORE = """
-            INSERT IGNORE INTO im_user_conversation (
-                owner_user_id, conversation_id, conversation_type, target_id, receive_opt,
-                unread_count, pinned, attached_info, group_at_type, auto_cleanup,
-                auto_cleanup_cycle, latest_cleanup_time, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_DELIVERY_PREFERENCE_IGNORE = """
-            INSERT IGNORE INTO im_conversation_delivery_preference (
-                conversation_id, owner_user_id, receive_option, updated_at
-            ) VALUES (?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_SYNC_POINT_IGNORE = """
-            INSERT IGNORE INTO im_user_conversation_sync_point (
-                user_id, conversation_id, read_seq, max_seq, min_seq
-            ) VALUES (?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_DEVICE_DELIVERY_IGNORE = """
-            INSERT IGNORE INTO im_device_conversation_delivery (
-                user_id, device_id, conversation_id, delivered_seq
-            ) VALUES (?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_GROUP_FANOUT_JOB_IGNORE = """
-            INSERT IGNORE INTO im_group_fanout_job (
-                job_id, status, owner_token, generation, lease_until,
-                membership_version, joined_version, cursor_user_id, cursor_epoch_id,
-                completed_at, expire_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_VERSION_CURSOR_IGNORE = """
-            INSERT IGNORE INTO im_conversation_version_cursor (
-                owner_user_id, version_id, version, updated_at
-            ) VALUES (?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_VERSION_LOG_IGNORE = """
-            INSERT IGNORE INTO im_conversation_version_log (
-                log_id, owner_user_id, version_id, version, conversation_id,
-                operation, idempotency_key, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_CONTROL_EVENT_CURSOR_IGNORE = """
-            INSERT IGNORE INTO im_control_event_cursor (cursor_id, cursor_val)
-            VALUES (?, ?)
-            """;
-
-    private static final String INSERT_CONTROL_EVENT_IGNORE = """
-            INSERT IGNORE INTO im_control_event (
-                event_id, cursor_val, cursor_shard, conversation_id, type_code,
-                payload, delivery_state_code, delivery_attempt, claim_token,
-                created_at, expires_at, claim_expires_at, delivered_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """;
-
-    private static final String INSERT_CONTROL_EVENT_TARGET_IGNORE = """
-            INSERT IGNORE INTO im_control_event_target (target_user_id, cursor_val, event_id)
-            VALUES (?, ?, ?)
-            """;
 
     private MysqlSqlDialect() {
     }
@@ -205,138 +46,75 @@ public final class MysqlSqlDialect implements SqlDialect {
     }
 
     @Override
-    public String insertHistoryIgnoreSql() {
-        return INSERT_HISTORY_IGNORE;
+    public String insertIgnore(String table, List<String> columns, List<String> conflictColumns) {
+        String anchor = (conflictColumns != null && !conflictColumns.isEmpty())
+                ? conflictColumns.get(0)
+                : columns.get(0);
+        return insertPrefix(table, columns) + " ON DUPLICATE KEY UPDATE " + anchor + " = " + anchor;
     }
 
     @Override
-    public String insertAttachmentIgnoreSql() {
-        return INSERT_ATTACHMENT_IGNORE;
+    public String upsert(
+            String table,
+            List<String> columns,
+            List<String> conflictColumns,
+            List<String> updateColumns) {
+        if (updateColumns == null || updateColumns.isEmpty()) {
+            return insertIgnore(table, columns, conflictColumns);
+        }
+        String assignments = updateColumns.stream()
+                .map(col -> col + " = VALUES(" + col + ")")
+                .collect(Collectors.joining(", "));
+        return insertPrefix(table, columns) + " ON DUPLICATE KEY UPDATE " + assignments;
     }
 
     @Override
-    public String insertMappingIgnoreSql() {
-        return INSERT_MAPPING_IGNORE;
+    public String upsertMonotonicMax(
+            String table,
+            List<String> columns,
+            List<String> conflictColumns,
+            String maxColumn) {
+        return insertPrefix(table, columns)
+                + " ON DUPLICATE KEY UPDATE " + maxColumn + " = GREATEST(" + maxColumn + ", VALUES(" + maxColumn + "))";
     }
 
     @Override
-    public String insertMutationIgnoreSql() {
-        return INSERT_MUTATION_IGNORE;
-    }
-
-    @Override
-    public String insertUserIgnoreSql() {
-        return INSERT_USER_IGNORE;
-    }
-
-    @Override
-    public String insertUserSecurityStateIgnoreSql() {
-        return INSERT_USER_SECURITY_STATE_IGNORE;
-    }
-
-    @Override
-    public String insertBlacklistIgnoreSql() {
-        return INSERT_BLACKLIST_IGNORE;
-    }
-
-    @Override
-    public String insertFriendshipIgnoreSql() {
-        return INSERT_FRIENDSHIP_IGNORE;
-    }
-
-    @Override
-    public String insertFriendRequestIgnoreSql() {
-        return INSERT_FRIEND_REQUEST_IGNORE;
-    }
-
-    @Override
-    public String insertGroupIgnoreSql() {
-        return INSERT_GROUP_IGNORE;
-    }
-
-    @Override
-    public String insertGroupRequestIgnoreSql() {
-        return INSERT_GROUP_REQUEST_IGNORE;
-    }
-
-    @Override
-    public String insertConversationSequenceIgnoreSql() {
-        return INSERT_CONVERSATION_SEQUENCE_IGNORE;
-    }
-
-    @Override
-    public String insertDltAuditIgnoreSql() {
-        return INSERT_DLT_AUDIT_IGNORE;
-    }
-
-    @Override
-    public String insertGroupMemberIgnoreSql() {
-        return INSERT_GROUP_MEMBER_IGNORE;
-    }
-
-    @Override
-    public String insertGroupMemberEpochIgnoreSql() {
-        return INSERT_GROUP_MEMBER_EPOCH_IGNORE;
-    }
-
-    @Override
-    public String insertUserConversationIgnoreSql() {
-        return INSERT_USER_CONVERSATION_IGNORE;
-    }
-
-    @Override
-    public String insertDeliveryPreferenceIgnoreSql() {
-        return INSERT_DELIVERY_PREFERENCE_IGNORE;
-    }
-
-    @Override
-    public String insertSyncPointIgnoreSql() {
-        return INSERT_SYNC_POINT_IGNORE;
-    }
-
-    @Override
-    public String insertDeviceDeliveryIgnoreSql() {
-        return INSERT_DEVICE_DELIVERY_IGNORE;
-    }
-
-    @Override
-    public String insertGroupFanoutJobIgnoreSql() {
-        return INSERT_GROUP_FANOUT_JOB_IGNORE;
-    }
-
-    @Override
-    public String insertVersionCursorIgnoreSql() {
-        return INSERT_VERSION_CURSOR_IGNORE;
-    }
-
-    @Override
-    public String insertVersionLogIgnoreSql() {
-        return INSERT_VERSION_LOG_IGNORE;
-    }
-
-    @Override
-    public String insertControlEventCursorIgnoreSql() {
-        return INSERT_CONTROL_EVENT_CURSOR_IGNORE;
-    }
-
-    @Override
-    public String insertControlEventIgnoreSql() {
-        return INSERT_CONTROL_EVENT_IGNORE;
-    }
-
-    @Override
-    public String insertControlEventTargetIgnoreSql() {
-        return INSERT_CONTROL_EVENT_TARGET_IGNORE;
+    public String upsertAdd(
+            String table,
+            List<String> columns,
+            List<String> conflictColumns,
+            String addColumn) {
+        return insertPrefix(table, columns)
+                + " ON DUPLICATE KEY UPDATE " + addColumn + " = " + addColumn + " + VALUES(" + addColumn + ")";
     }
 
     @Override
     public void configureDataSource(HikariConfig config, StorageJdbcProperties properties) {
+        String url = config.getJdbcUrl();
+        if (url != null && url.startsWith("jdbc:h2:")) {
+            return;
+        }
+        config.addDataSourceProperty("useServerPrepStmts", "false");
         config.addDataSourceProperty("cachePrepStmts", "true");
         config.addDataSourceProperty("prepStmtCacheSize", "250");
         config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
-        config.addDataSourceProperty("useServerPrepStmts", "true");
+        config.addDataSourceProperty("connectionTimeZone", "UTC");
+        config.addDataSourceProperty("forceConnectionTimeZoneToSession", "true");
+        config.addDataSourceProperty("connectTimeout", String.valueOf(Math.max(1_000L, properties.getConnectionTimeoutMs())));
+        if (properties.getSocketTimeoutSeconds() > 0) {
+            config.addDataSourceProperty("socketTimeout", String.valueOf(properties.getSocketTimeoutSeconds() * 1_000L));
+        }
+        if (properties.getLockTimeoutMs() > 0L) {
+            long lockSeconds = Math.max(1L, (long) Math.ceil(properties.getLockTimeoutMs() / 1_000.0d));
+            config.addDataSourceProperty("sessionVariables", "innodb_lock_wait_timeout=" + lockSeconds);
+        }
         if (properties.isRewriteBatchedInserts()) {
             config.addDataSourceProperty("rewriteBatchedStatements", "true");
         }
+    }
+
+    private static String insertPrefix(String table, List<String> columns) {
+        String placeholders = String.join(", ", Collections.nCopies(columns.size(), "?"));
+        return "INSERT INTO " + table + " (" + String.join(", ", columns) + ") VALUES (" + placeholders + ")";
     }
 }
