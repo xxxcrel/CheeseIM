@@ -23,7 +23,9 @@ import org.jspecify.annotations.Nullable;
  */
 @AutoConfiguration(afterName = {
         "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration",
-        "com.cheeseocean.im.storage.business.mongo.config.CommonMongoPersistenceConfiguration"
+        "com.cheeseocean.im.storage.mongo.business.config.BusinessMongoAutoConfiguration",
+        "com.cheeseocean.im.storage.postgres.BusinessPostgresAutoConfiguration",
+        "com.cheeseocean.im.storage.mysql.BusinessMysqlAutoConfiguration"
 })
 @ConditionalOnProperty(prefix = "cheeseim.state", name = "auto-config-enabled",
         havingValue = "true", matchIfMissing = true)

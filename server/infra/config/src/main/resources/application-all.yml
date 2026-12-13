@@ -22,6 +22,8 @@ management:
     port: 19079
 
 cheeseim:
+  storage:
+    enabled-domains: business,history
   auth:
     token:
       secret: ${CHEESEIM_TOKEN_SECRET:cheeseim-dev-token-secret-change-in-production-32bytes}

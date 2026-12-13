@@ -21,6 +21,9 @@ public class OnStorageEngineCondition implements Condition {
         }
         StorageDomain domain = (StorageDomain) attrs.get("domain");
         StorageEngineType expected = (StorageEngineType) attrs.get("engine");
+        if (!StorageDomain.isEnabled(context.getEnvironment(), domain)) {
+            return false;
+        }
         StorageEngineType active = StorageEngineType.resolve(context.getEnvironment(), domain);
         return active == expected;
     }

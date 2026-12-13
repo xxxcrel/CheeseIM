@@ -27,37 +27,32 @@ class StorageRuntimeDecouplingTest {
                 "com.cheeseocean.im.storage.postgres.BusinessPostgresAutoConfiguration"
         };
 
-        // 默认 mongo 模式：全部放行。
+        // 默认 mongo 模式且启用存储域：全部放行。
         assertThat(runFilter(new MockEnvironment(), candidates))
                 .containsExactly(true, true, true, true, true);
 
+        // 无存储域进程（如 api-server / postoffice）：即使默认 mongo 也过滤全部 Mongo 自动装配。
+        MockEnvironment statelessService = new MockEnvironment()
+                .withProperty(StorageDomain.ENABLED_DOMAINS_PROPERTY, "none");
+        assertThat(StorageEngineType.isAnyDomainUsing(statelessService, StorageEngineType.MONGO)).isFalse();
+        assertThat(runFilter(statelessService, candidates))
+                .containsExactly(false, false, false, false, true);
+
         // 纯 PostgreSQL 模式：过滤全部 Mongo 自动配置，保留非 Mongo 配置。
-        MockEnvironment purePg = new MockEnvironment().withProperty("cheeseim.storage.type", "postgres");
+        MockEnvironment purePg = new MockEnvironment()
+                .withProperty(StorageDomain.ENABLED_DOMAINS_PROPERTY, "business,history")
+                .withProperty("cheeseim.storage.type", "postgres");
         assertThat(StorageEngineType.isAnyDomainUsing(purePg, StorageEngineType.MONGO)).isFalse();
         assertThat(runFilter(purePg, candidates))
                 .containsExactly(false, false, false, false, true);
 
         // 纯 MySQL 模式：过滤全部 Mongo 自动配置。
-        MockEnvironment pureMysql = new MockEnvironment().withProperty("cheeseim.storage.type", "mysql");
+        MockEnvironment pureMysql = new MockEnvironment()
+                .withProperty(StorageDomain.ENABLED_DOMAINS_PROPERTY, "business")
+                .withProperty("cheeseim.storage.type", "mysql");
         assertThat(StorageEngineType.isAnyDomainUsing(pureMysql, StorageEngineType.MONGO)).isFalse();
         assertThat(runFilter(pureMysql, candidates))
                 .containsExactly(false, false, false, false, true);
-
-        // 混合模式（业务 Mongo + 历史 PG）：仍需保留 Mongo 自动配置。
-        MockEnvironment hybridMongoBiz = new MockEnvironment()
-                .withProperty("cheeseim.storage.type", "mongo")
-                .withProperty("cheeseim.storage.history.type", "postgres");
-        assertThat(StorageEngineType.isAnyDomainUsing(hybridMongoBiz, StorageEngineType.MONGO)).isTrue();
-        assertThat(runFilter(hybridMongoBiz, candidates))
-                .containsExactly(true, true, true, true, true);
-
-        // 混合模式（业务 PG + 历史 Mongo）：仍需保留 Mongo 自动配置。
-        MockEnvironment hybridMongoHistory = new MockEnvironment()
-                .withProperty("cheeseim.storage.type", "postgres")
-                .withProperty("cheeseim.storage.history.type", "mongo");
-        assertThat(StorageEngineType.isAnyDomainUsing(hybridMongoHistory, StorageEngineType.MONGO)).isTrue();
-        assertThat(runFilter(hybridMongoHistory, candidates))
-                .containsExactly(true, true, true, true, true);
     }
 
     @Test

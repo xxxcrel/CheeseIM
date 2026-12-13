@@ -17,6 +17,8 @@ spring:
       enable-auto-commit: false
 
 cheeseim:
+  storage:
+    enabled-domains: business
   runtime:
     mode: cluster
   queue:

@@ -3,9 +3,10 @@ package com.cheeseocean.im.common.core.storage;
 import org.springframework.core.env.Environment;
 
 /**
- * 支持的持久化存储引擎枚举。
+ * 支持的在线持久化存储引擎枚举。
  *
- * <p>解析优先级：{@code cheeseim.storage.<domain>.type} &gt; {@code cheeseim.storage.type} &gt; {@code mongo}。</p>
+ * <p>在线存储遵循整站同构原则，统一由 {@code cheeseim.storage.type} 决定（默认 {@code mongo}）；
+ * 若遗留域级属性与全局或另一域冲突则启动期 fail-fast，拒绝跨内核运行期混搭。</p>
  *
  * @author xxxcrel
  */
@@ -47,35 +48,61 @@ public enum StorageEngineType {
     }
 
     /**
-     * 解析指定存储平面的生效引擎；域级配置优先于全局 {@code cheeseim.storage.type}，均未配置时默认 {@link #MONGO}。
+     * 解析当前环境全局生效的单一在线存储引擎；检测到跨内核异构配置时立即抛异常。
      */
-    public static StorageEngineType resolve(Environment environment, StorageDomain domain) {
-        if (environment == null || domain == null) {
+    public static StorageEngineType resolve(Environment environment) {
+        if (environment == null) {
             return MONGO;
         }
-        String domainValue = environment.getProperty(domain.propertyKey());
-        if (domainValue != null && !domainValue.isBlank()) {
-            return fromCode(domainValue);
+        String globalRaw = environment.getProperty(GLOBAL_TYPE_PROPERTY);
+        StorageEngineType global = (globalRaw != null && !globalRaw.isBlank()) ? fromCode(globalRaw) : null;
+
+        StorageEngineType explicitDomainEngine = null;
+        StorageDomain explicitDomain = null;
+        for (StorageDomain candidate : StorageDomain.values()) {
+            String raw = environment.getProperty(candidate.propertyKey());
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            StorageEngineType parsed = fromCode(raw);
+            if (global != null && parsed != global) {
+                throw new IllegalStateException(
+                        "Heterogeneous online storage engines are not supported: "
+                                + GLOBAL_TYPE_PROPERTY + "=" + global.code + ", "
+                                + candidate.propertyKey() + "=" + parsed.code);
+            }
+            if (explicitDomainEngine != null && parsed != explicitDomainEngine) {
+                throw new IllegalStateException(
+                        "Heterogeneous online storage engines are not supported: "
+                                + explicitDomain.propertyKey() + "=" + explicitDomainEngine.code + ", "
+                                + candidate.propertyKey() + "=" + parsed.code);
+            }
+            explicitDomainEngine = parsed;
+            explicitDomain = candidate;
         }
-        String globalValue = environment.getProperty(GLOBAL_TYPE_PROPERTY);
-        if (globalValue != null && !globalValue.isBlank()) {
-            return fromCode(globalValue);
+        if (global != null) {
+            return global;
+        }
+        if (explicitDomainEngine != null) {
+            return explicitDomainEngine;
         }
         return MONGO;
     }
 
     /**
-     * 判断当前环境中是否存在任意存储平面（业务域或历史域）启用了指定存储引擎。
+     * 解析指定存储平面的生效引擎（与全局同构引擎一致，保留方法签名供条件判定与调用方复用）。
+     */
+    public static StorageEngineType resolve(Environment environment, StorageDomain domain) {
+        return resolve(environment);
+    }
+
+    /**
+     * 判断当前进程是否至少启用了一个存储域且全局在线存储引擎为指定类型。
      */
     public static boolean isAnyDomainUsing(Environment environment, StorageEngineType engine) {
-        if (engine == null) {
+        if (engine == null || !StorageDomain.hasAnyEnabled(environment)) {
             return false;
         }
-        for (StorageDomain domain : StorageDomain.values()) {
-            if (resolve(environment, domain) == engine) {
-                return true;
-            }
-        }
-        return false;
+        return resolve(environment) == engine;
     }
 }

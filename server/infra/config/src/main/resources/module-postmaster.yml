@@ -20,6 +20,8 @@ management:
           include: readinessState,storage,redis
 
 cheeseim:
+  storage:
+    enabled-domains: business,history
   queue:
     listeners:
       postmaster-ingress:

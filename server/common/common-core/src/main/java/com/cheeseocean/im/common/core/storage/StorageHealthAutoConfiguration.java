@@ -21,8 +21,8 @@ import java.util.Map;
  * @author xxxcrel
  */
 @AutoConfiguration(afterName = {
-        "com.cheeseocean.im.storage.business.mongo.config.CommonMongoPersistenceConfiguration",
-        "com.cheeseocean.im.storage.history.mongo.HistoryMongoAutoConfiguration",
+        "com.cheeseocean.im.storage.mongo.business.config.BusinessMongoAutoConfiguration",
+        "com.cheeseocean.im.storage.mongo.history.HistoryMongoAutoConfiguration",
         "com.cheeseocean.im.storage.postgres.BusinessPostgresAutoConfiguration",
         "com.cheeseocean.im.storage.postgres.HistoryPostgresAutoConfiguration",
         "com.cheeseocean.im.storage.mysql.BusinessMysqlAutoConfiguration",
@@ -58,7 +58,7 @@ public class StorageHealthAutoConfiguration {
                         probe.getClass().getSimpleName(),
                         null,
                         false,
-                        ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+                        "Storage probe failed (" + ex.getClass().getSimpleName() + ")");
             }
             if (status == null) {
                 continue;

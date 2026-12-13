@@ -18,6 +18,8 @@ management:
           include: readinessState,storage,redis
 
 cheeseim:
+  storage:
+    enabled-domains: business
   direct-push:
     client:
       enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}

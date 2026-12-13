@@ -3,10 +3,13 @@ cheeseim:
     mode: standalone
   storage:
     type: ${CHEESEIM_STORAGE_TYPE:mongo}
-    business:
-      type: ${CHEESEIM_BUSINESS_STORAGE_TYPE:${cheeseim.storage.type}}
-    history:
-      type: ${CHEESEIM_HISTORY_STORAGE_TYPE:${cheeseim.storage.type}}
+    enabled-domains: ${CHEESEIM_STORAGE_ENABLED_DOMAINS:none}
+    retention:
+      enabled: ${CHEESEIM_STORAGE_RETENTION_ENABLED:true}
+      interval-ms: ${CHEESEIM_STORAGE_RETENTION_INTERVAL_MS:60000}
+      batch-size: ${CHEESEIM_STORAGE_RETENTION_BATCH_SIZE:500}
+      max-duration-ms: ${CHEESEIM_STORAGE_RETENTION_MAX_DURATION_MS:5000}
+      version-log-days: ${CHEESEIM_STORAGE_RETENTION_VERSION_LOG_DAYS:180}
     postgres:
       url: ${CHEESEIM_POSTGRES_URL:}
       history-url: ${CHEESEIM_HISTORY_POSTGRES_URL:}
@@ -14,7 +17,17 @@ cheeseim:
       password: ${CHEESEIM_POSTGRES_PASSWORD:}
       maximum-pool-size: ${CHEESEIM_POSTGRES_MAX_POOL_SIZE:32}
       minimum-idle: ${CHEESEIM_POSTGRES_MIN_IDLE:4}
+      query-timeout-seconds: ${CHEESEIM_POSTGRES_QUERY_TIMEOUT_SECONDS:10}
+      transaction-timeout-seconds: ${CHEESEIM_POSTGRES_TX_TIMEOUT_SECONDS:15}
+      lock-timeout-ms: ${CHEESEIM_POSTGRES_LOCK_TIMEOUT_MS:5000}
+      socket-timeout-seconds: ${CHEESEIM_POSTGRES_SOCKET_TIMEOUT_SECONDS:30}
       schema-init-enabled: ${CHEESEIM_POSTGRES_SCHEMA_INIT_ENABLED:false}
+      history:
+        url: ${CHEESEIM_HISTORY_POSTGRES_URL:}
+        username: ${CHEESEIM_HISTORY_POSTGRES_USERNAME:}
+        password: ${CHEESEIM_HISTORY_POSTGRES_PASSWORD:}
+        maximum-pool-size: ${CHEESEIM_HISTORY_POSTGRES_MAX_POOL_SIZE:}
+        minimum-idle: ${CHEESEIM_HISTORY_POSTGRES_MIN_IDLE:}
     mysql:
       url: ${CHEESEIM_MYSQL_URL:}
       history-url: ${CHEESEIM_HISTORY_MYSQL_URL:}
@@ -22,7 +35,17 @@ cheeseim:
       password: ${CHEESEIM_MYSQL_PASSWORD:}
       maximum-pool-size: ${CHEESEIM_MYSQL_MAX_POOL_SIZE:32}
       minimum-idle: ${CHEESEIM_MYSQL_MIN_IDLE:4}
+      query-timeout-seconds: ${CHEESEIM_MYSQL_QUERY_TIMEOUT_SECONDS:10}
+      transaction-timeout-seconds: ${CHEESEIM_MYSQL_TX_TIMEOUT_SECONDS:15}
+      lock-timeout-ms: ${CHEESEIM_MYSQL_LOCK_TIMEOUT_MS:5000}
+      socket-timeout-seconds: ${CHEESEIM_MYSQL_SOCKET_TIMEOUT_SECONDS:30}
       schema-init-enabled: ${CHEESEIM_MYSQL_SCHEMA_INIT_ENABLED:false}
+      history:
+        url: ${CHEESEIM_HISTORY_MYSQL_URL:}
+        username: ${CHEESEIM_HISTORY_MYSQL_USERNAME:}
+        password: ${CHEESEIM_HISTORY_MYSQL_PASSWORD:}
+        maximum-pool-size: ${CHEESEIM_HISTORY_MYSQL_MAX_POOL_SIZE:}
+        minimum-idle: ${CHEESEIM_HISTORY_MYSQL_MIN_IDLE:}
   mongo:
     transactions-enabled: ${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:false}
   message-send-inbox:
