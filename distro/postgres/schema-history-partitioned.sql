@@ -52,6 +52,9 @@ CREATE INDEX IF NOT EXISTS idx_im_msg_mapping_server_msg_id
 CREATE INDEX IF NOT EXISTS idx_im_msg_mapping_conv_seq
     ON im_message_id_mapping (conversation_id, seq);
 
+CREATE INDEX IF NOT EXISTS idx_im_msg_mapping_created
+    ON im_message_id_mapping (created_at);
+
 DO $$
 DECLARE
     i INT;

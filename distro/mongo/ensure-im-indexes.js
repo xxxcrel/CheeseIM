@@ -17,6 +17,7 @@
     ensureIndex("message_id_mapping", {serverMsgId: 1}, {name: "idx_message_mapping_server_msg_id"});
     ensureIndex("message_id_mapping", {conversationId: 1, seq: 1}, {name: "idx_message_mapping_conversation_seq"});
     ensureIndex("message_id_mapping", {conversationId: 1, senderId: 1, clientMsgId: 1}, {name: "idx_message_mapping_conv_sender_client"});
+    ensureIndex("message_id_mapping", {createdAt: 1}, {name: "ttl_message_mapping_created_at", expireAfterSeconds: 7776000});
     ensureIndex("message_mutation", {conversationId: "hashed"}, {name: "shard_message_mutation_conversation"});
     ensureIndex("message_mutation", {conversationId: 1, createdAt: 1, _id: 1}, {name: "conversation_created_mutation_idx"});
 
@@ -29,12 +30,11 @@
     ensureIndex("conversation_delivery_preference", {conversationId: 1, receiveOption: 1, ownerUserId: 1}, {name: "idx_conversation_option_owner"});
     ensureIndex("user_conversation_sync_point", {userId: 1, conversationId: 1}, {name: "idx_user_conv", unique: true});
     ensureIndex("device_conversation_delivery", {userId: 1, deviceId: 1, conversationId: 1}, {name: "user_device_conversation", unique: true});
-    ensureIndex("conversation_control_event", {_id: "hashed"}, {name: "shard_control_event_id"});
+    ensureIndex("conversation_control_event", {cursorShard: 1, _id: 1}, {name: "shard_control_event_shard_id"});
     ensureIndex("conversation_control_event", {targetUserIds: 1, cursor: 1}, {name: "target_cursor"});
     ensureIndex("conversation_control_event", {cursorShard: 1, deliveryStateCode: 1, cursor: 1, expiresAt: 1}, {name: "pending_by_shard"});
     ensureIndex("conversation_control_event", {cursorShard: 1, deliveryStateCode: 1, claimExpiresAt: 1, cursor: 1}, {name: "expired_claim_by_shard"});
     ensureIndex("conversation_control_event", {expiresAt: 1}, {name: "ttl_control_event_expires_at", expireAfterSeconds: 0});
-    ensureIndex("conversation_version_log", {ownerUserId: "hashed"}, {name: "shard_conversation_version_log_owner"});
     ensureIndex("conversation_version_log", {ownerUserId: 1, version: -1}, {name: "owner_version"});
     ensureIndex("conversation_version_log", {ownerUserId: 1, versionId: 1, version: 1}, {name: "owner_version_id_version", unique: true});
     ensureIndex("conversation_version_log", {ownerUserId: 1, idempotencyKey: 1}, {
@@ -42,7 +42,7 @@
         unique: true,
         partialFilterExpression: {idempotencyKey: {$exists: true}}
     });
-    ensureIndex("conversation_version_log", {createdAt: 1}, {name: "ttl_version_log_created_at", expireAfterSeconds: 15552000});
+    ensureIndex("conversation_version_log", {createdAt: 1}, {name: "ttl_version_log_created_at", expireAfterSeconds: 2592000});
 
     // 群组与异步扇出
     ensureIndex("group_member", {groupId: 1, userId: 1}, {name: "uk_group_member", unique: true});
@@ -57,9 +57,9 @@
     ensureIndex("group_request", {userId: 1, groupId: 1}, {name: "uk_group_request", unique: true});
     ensureIndex("group_request", {groupId: 1, handleResult: 1, reqTime: -1}, {name: "idx_group_pending"});
 
-    // 用户、群组、社交关系与 DLT 审计
-    ensureIndex("users", {appManagerLevel: 1, createTime: -1}, {name: "idx_user_level_create"});
-    ensureIndex("groups", {status: 1, createTime: -1}, {name: "idx_group_status_create"});
+    // 用户、群组、社交关系与 DLT 审计（与 @Document("user") / @Document("group") 集合名严格一致）
+    ensureIndex("user", {appManagerLevel: 1, createTime: -1}, {name: "idx_user_level_create"});
+    ensureIndex("group", {status: 1, createTime: -1}, {name: "idx_group_status_create"});
     ensureIndex("friendships", {ownerUserId: 1, friendUserId: 1}, {name: "uk_friendship_pair", unique: true});
     ensureIndex("friendships", {ownerUserId: 1, isPinned: -1, createdAt: -1}, {name: "idx_friendship_owner_pinned_created"});
     ensureIndex("friendships", {friendUserId: 1}, {name: "idx_friendship_friend"});

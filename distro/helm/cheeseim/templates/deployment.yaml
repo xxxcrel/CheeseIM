@@ -84,6 +84,10 @@ spec:
             - secretRef:
                 name: {{ required (printf "services.%s.secretName is required" $serviceName) $service.secretName }}
           env:
+            {{- if $.Values.global.jvmOpts }}
+            - name: JAVA_TOOL_OPTIONS
+              value: {{ $.Values.global.jvmOpts | quote }}
+            {{- end }}
             - name: POD_NAME
               valueFrom:
                 fieldRef:

@@ -1,0 +1,93 @@
+# CheeseIM 百万 DAU 生产集群 Helm 覆盖配置。
+# 用法：helm upgrade --install cheeseim distro/helm/cheeseim -f distro/helm/cheeseim/values-million-dau.yaml
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true
+
+services:
+  api-server:
+    replicas: 6
+    resources:
+      requests: {cpu: "1", memory: 1536Mi}
+      limits: {cpu: "4", memory: 3Gi}
+    hpa:
+      enabled: true
+      minReplicas: 6
+      maxReplicas: 16
+      targetCPUUtilizationPercentage: 65
+    pdb:
+      enabled: true
+      minAvailable: 4
+
+  postoffice:
+    replicas: 8
+    resources:
+      requests: {cpu: "4", memory: 8Gi}
+      limits: {cpu: "8", memory: 14Gi}
+    hpa:
+      enabled: true
+      minReplicas: 6
+      maxReplicas: 24
+      targetCPUUtilizationPercentage: 65
+    pdb:
+      enabled: true
+      minAvailable: 6
+
+  postmaster:
+    replicas: 8
+    resources:
+      requests: {cpu: "2", memory: 3Gi}
+      limits: {cpu: "4", memory: 6Gi}
+    hpa:
+      enabled: true
+      minReplicas: 6
+      maxReplicas: 16
+      targetCPUUtilizationPercentage: 65
+    pdb:
+      enabled: true
+      minAvailable: 6
+
+  postman:
+    replicas: 12
+    resources:
+      requests: {cpu: "2", memory: 3Gi}
+      limits: {cpu: "4", memory: 6Gi}
+    hpa:
+      enabled: true
+      minReplicas: 8
+      maxReplicas: 24
+      targetCPUUtilizationPercentage: 65
+    pdb:
+      enabled: true
+      minAvailable: 8
+
+  postbox:
+    replicas: 6
+    resources:
+      requests: {cpu: "1", memory: 1536Mi}
+      limits: {cpu: "2", memory: 3Gi}
+    hpa:
+      enabled: true
+      minReplicas: 4
+      maxReplicas: 16
+      targetCPUUtilizationPercentage: 65
+    pdb:
+      enabled: true
+      minAvailable: 4
+
+  business:
+    replicas: 8
+    resources:
+      requests: {cpu: "2", memory: 3Gi}
+      limits: {cpu: "4", memory: 6Gi}
+    hpa:
+      enabled: true
+      minReplicas: 6
+      maxReplicas: 16
+      targetCPUUtilizationPercentage: 65
+    pdb:
+      enabled: true
+      minAvailable: 6

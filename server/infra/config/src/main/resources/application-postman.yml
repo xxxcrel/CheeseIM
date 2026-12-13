@@ -22,3 +22,11 @@ dubbo:
     injvm: false
   consumer:
     injvm: false
+
+---
+spring:
+  config:
+    activate:
+      on-profile: cluster
+  mongodb:
+    uri: ${POSTMAN_MONGODB_URI:${BUSINESS_MONGODB_URI:${MONGODB_URI:}}}

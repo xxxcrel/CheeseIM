@@ -69,7 +69,19 @@ cheeseim:
   delivery:
     dedup:
       ttl-seconds: ${CHEESEIM_DELIVERY_DEDUP_TTL_SECONDS:120}
+  delivery-state:
+    redis-ttl-seconds: ${CHEESEIM_DELIVERY_STATE_REDIS_TTL_SECONDS:604800}
+  storage:
+    postgres:
+      rewrite-batched-inserts: ${POSTGRES_REWRITE_BATCHED_INSERTS:true}
+    mysql:
+      rewrite-batched-inserts: ${MYSQL_REWRITE_BATCHED_INSERTS:true}
+    retention:
+      batch-size: ${CHEESEIM_STORAGE_RETENTION_BATCH_SIZE:1000}
+      max-duration-ms: ${CHEESEIM_STORAGE_RETENTION_MAX_DURATION_MS:15000}
   postoffice:
+    route:
+      ttl-seconds: ${CHEESEIM_POSTOFFICE_ROUTE_TTL_SECONDS:180}
     connection:
       auth-rate-limit-per-second: ${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_PER_SECOND:5000}
       auth-rate-limit-burst: ${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_BURST:5000}
@@ -134,9 +146,9 @@ spring:
       timeout: ${REDIS_TIMEOUT:3000ms}
       lettuce:
         pool:
-          max-active: ${REDIS_POOL_MAX_ACTIVE:128}
-          max-idle: ${REDIS_POOL_MAX_IDLE:64}
-          min-idle: ${REDIS_POOL_MIN_IDLE:16}
+          max-active: ${REDIS_POOL_MAX_ACTIVE:32}
+          max-idle: ${REDIS_POOL_MAX_IDLE:16}
+          min-idle: ${REDIS_POOL_MIN_IDLE:4}
           max-wait: ${REDIS_POOL_MAX_WAIT:3000ms}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
@@ -148,7 +160,7 @@ spring:
       buffer-memory: ${KAFKA_PRODUCER_BUFFER_MEMORY:67108864}
       compression-type: ${KAFKA_PRODUCER_COMPRESSION_TYPE:lz4}
     consumer:
-      auto-offset-reset: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:latest}
+      auto-offset-reset: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:earliest}
       enable-auto-commit: ${KAFKA_CONSUMER_ENABLE_AUTO_COMMIT:false}
   task:
     scheduling:

@@ -18,7 +18,7 @@ global:
     sentinelMaster: ""
     sentinelNodes: ""
   shutdownTimeout: "30s"
-  jvmOpts: "-XX:+UseZGC -XX:+ZGenerational -XX:MaxRAMPercentage=70.0"
+  jvmOpts: "-XX:+UseZGC -XX:MaxRAMPercentage=70.0 -XX:+ExitOnOutOfMemoryError"
   podAnnotations: {}
   podLabels: {}
 

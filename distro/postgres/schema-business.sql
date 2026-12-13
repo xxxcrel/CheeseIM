@@ -360,3 +360,15 @@ ALTER TABLE im_device_conversation_delivery
 
 ALTER TABLE im_control_event_cursor
     SET (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02);
+
+ALTER TABLE im_conversation_version_cursor
+    SET (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.01);
+
+ALTER TABLE im_conversation_version_log
+    SET (autovacuum_vacuum_scale_factor = 0.01);
+
+ALTER TABLE im_control_event
+    SET (fillfactor = 75, autovacuum_vacuum_scale_factor = 0.01);
+
+ALTER TABLE im_control_event_target
+    SET (autovacuum_vacuum_scale_factor = 0.01);
