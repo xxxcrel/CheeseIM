@@ -197,7 +197,8 @@ public class ConversationFacade {
     }
 
     public List<ConversationMaxSeqResponse> getConversationMaxSeqs(SessionPrincipal session, List<String> conversationIds) {
-        return conversationSyncService.getConversationMaxSeqs(session.getUserId(), conversationIds).entrySet().stream()
+        List<String> boundedIds = conversationIds == null ? List.of() : conversationIds.stream().limit(200).toList();
+        return conversationSyncService.getConversationMaxSeqs(session.getUserId(), boundedIds).entrySet().stream()
                 .map(entry -> {
                     ConversationMaxSeqResponse response = new ConversationMaxSeqResponse();
                     response.setConversationId(entry.getKey());
@@ -213,7 +214,7 @@ public class ConversationFacade {
         List<SeqRangeRequest> ranges = request.getRanges() == null
                 ? List.of()
                 : request.getRanges().stream()
-                .limit(100)
+                .limit(50)
                 .map(this::toSeqRangeRequest)
                 .toList();
         int requestedLimit = request.getLimitPerConversation();
@@ -243,7 +244,8 @@ public class ConversationFacade {
     public List<ConversationReadSnapshotResponse> getConversationReadSnapshots(
             SessionPrincipal session,
             List<String> conversationIds) {
-        return conversationSyncService.getConversationReadSnapshots(session.getUserId(), conversationIds)
+        List<String> boundedIds = conversationIds == null ? List.of() : conversationIds.stream().limit(200).toList();
+        return conversationSyncService.getConversationReadSnapshots(session.getUserId(), boundedIds)
                 .values()
                 .stream()
                 .map(this::toConversationReadSnapshotResponse)
@@ -267,7 +269,8 @@ public class ConversationFacade {
     }
 
     public List<HistoryMessageResponse> getConversationMessages(SessionPrincipal session, ListConversationMessagesRequest request) {
-        return messageHistoryQueryService.getConversationMessages(session, request.getConversationId(), request.getLimit()).stream()
+        int boundedLimit = request.getLimit() <= 0 ? 50 : Math.min(request.getLimit(), 200);
+        return messageHistoryQueryService.getConversationMessages(session, request.getConversationId(), boundedLimit).stream()
                 .map(message -> {
                     HistoryMessageResponse response = new HistoryMessageResponse();
                     response.setSequence(message.getSequence());
@@ -293,8 +296,9 @@ public class ConversationFacade {
             long afterCreatedAt,
             String afterMutationId,
             int limit) {
+        int boundedLimit = limit <= 0 ? 100 : Math.min(limit, 200);
         MessageMutationSyncResult result = messageMutationService.sync(
-                session.getUserId(), conversationId, afterCreatedAt, afterMutationId, limit);
+                session.getUserId(), conversationId, afterCreatedAt, afterMutationId, boundedLimit);
         if (result == null || !result.isSuccess()) {
             throw new IllegalStateException(result == null ? "mutation 同步失败" : result.getErrorMessage());
         }

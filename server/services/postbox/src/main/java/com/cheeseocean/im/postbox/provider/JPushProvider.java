@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import java.util.Map;
 
 /**
@@ -66,6 +67,9 @@ public class JPushProvider implements PushProvider {
             ClientConfig clientConfig = ClientConfig.getInstance();
             clientConfig.setTimeToLive(timeToLive);
             clientConfig.setApnsProduction(production);
+            clientConfig.setConnectionTimeout(3_000);
+            clientConfig.setReadTimeout(5_000);
+            clientConfig.setMaxRetryTimes(0);
 
             jpushClient = new JPushClient(masterSecret, appKey, null, clientConfig);
 
@@ -102,7 +106,7 @@ public class JPushProvider implements PushProvider {
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
 
-                logger.info("极光推送成功: userID={}, deviceToken={}, msgId={}, responseTime={}ms",
+                logger.debug("极光推送成功: userID={}, deviceToken={}, msgId={}, responseTime={}ms",
                         pushMessage.getUserID(),
                         maskToken(deviceToken),
                         result.msg_id,
@@ -110,15 +114,16 @@ public class JPushProvider implements PushProvider {
 
                 return pushResult;
             } else {
+                String errorMsg = result.error != null ? result.error.getMessage() : "未知错误";
                 PushResult pushResult = PushResult.terminalFailure(
-                        "极光推送失败: " + result.error.getMessage(), getProviderName());
+                        "极光推送失败: " + errorMsg, getProviderName());
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
 
                 logger.warn("极光推送失败: userID={}, deviceToken={}, error={}, responseTime={}ms",
                         pushMessage.getUserID(),
                         maskToken(deviceToken),
-                        result.error.getMessage(),
+                        errorMsg,
                         responseTime);
 
                 return pushResult;
@@ -166,8 +171,16 @@ public class JPushProvider implements PushProvider {
         if (platformType == PlatformType.IOS) {
             IosNotification.Builder iosBuilder = IosNotification.newBuilder();
 
-            if (pushMessage.getTitle() != null && !pushMessage.getTitle().trim().isEmpty()) {
-                iosBuilder.setAlert(pushMessage.getTitle());
+            String iosTitle = pushMessage.getTitle() != null ? pushMessage.getTitle().trim() : "";
+            String iosBody = pushMessage.getContent() != null ? pushMessage.getContent().trim() : "";
+            if (!iosTitle.isEmpty() && !iosBody.isEmpty()) {
+                iosBuilder.setAlert(cn.jpush.api.push.model.notification.IosAlert.newBuilder()
+                        .setTitleAndBody(iosTitle, null, iosBody)
+                        .build());
+            } else if (!iosTitle.isEmpty()) {
+                iosBuilder.setAlert(iosTitle);
+            } else if (!iosBody.isEmpty()) {
+                iosBuilder.setAlert(iosBody);
             }
 
             if (pushMessage.getBadge() != null && pushMessage.getBadge() > 0) {
@@ -264,6 +277,17 @@ public class JPushProvider implements PushProvider {
     @Override
     public boolean isAvailable() {
         return enabled && jpushClient != null;
+    }
+
+    @PreDestroy
+    public void destroy() {
+        if (jpushClient != null) {
+            try {
+                jpushClient.close();
+            } catch (Exception e) {
+                logger.warn("关闭极光推送客户端失败", e);
+            }
+        }
     }
 
     private String maskToken(String token) {

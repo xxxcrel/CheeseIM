@@ -49,6 +49,7 @@ public class ReadStateServiceImpl implements ReadStateService {
     private final ConversationVersionLogRepository versionLogRepository;
     private final ConversationControlEventRepository controlEventRepository;
     private final ControlEventDeliveredBatchWriter deliveredBatchWriter;
+    private final ReadStateAsyncEventWriter readStateAsyncEventWriter;
     private final ObjectMapper objectMapper;
 
     @DubboReference(check = false, retries = 0)
@@ -67,10 +68,12 @@ public class ReadStateServiceImpl implements ReadStateService {
             ConversationVersionLogRepository versionLogRepository,
             ConversationControlEventRepository controlEventRepository,
             ObjectProvider<ControlEventDeliveredBatchWriter> deliveredBatchWriterProvider,
+            ObjectProvider<ReadStateAsyncEventWriter> readStateAsyncEventWriterProvider,
             ObjectMapper objectMapper) {
         this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
                 readSeqPersistenceWriter, versionLogRepository, controlEventRepository,
                 deliveredBatchWriterProvider == null ? null : deliveredBatchWriterProvider.getIfAvailable(),
+                readStateAsyncEventWriterProvider == null ? null : readStateAsyncEventWriterProvider.getIfAvailable(),
                 objectMapper, null, null);
     }
 
@@ -114,6 +117,23 @@ public class ReadStateServiceImpl implements ReadStateService {
             ObjectMapper objectMapper,
             ControlNotificationDispatcher controlNotificationDispatcher,
             MessageHistoryQueryService messageHistoryQueryService) {
+        this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
+                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, deliveredBatchWriter,
+                null, objectMapper, controlNotificationDispatcher, messageHistoryQueryService);
+    }
+
+    private ReadStateServiceImpl(ConversationService conversationService,
+            ConversationSequenceRepository conversationSequenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore conversationStateStore,
+            ReadSeqPersistenceWriter readSeqPersistenceWriter,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ControlEventDeliveredBatchWriter deliveredBatchWriter,
+            ReadStateAsyncEventWriter readStateAsyncEventWriter,
+            ObjectMapper objectMapper,
+            ControlNotificationDispatcher controlNotificationDispatcher,
+            MessageHistoryQueryService messageHistoryQueryService) {
         this.conversationService = conversationService;
         this.conversationSequenceRepository = conversationSequenceRepository;
         this.syncPointRepository = syncPointRepository;
@@ -122,6 +142,7 @@ public class ReadStateServiceImpl implements ReadStateService {
         this.versionLogRepository = versionLogRepository;
         this.controlEventRepository = controlEventRepository;
         this.deliveredBatchWriter = deliveredBatchWriter;
+        this.readStateAsyncEventWriter = readStateAsyncEventWriter;
         this.objectMapper = objectMapper;
         this.controlNotificationDispatcher = controlNotificationDispatcher;
         this.messageHistoryQueryService = messageHistoryQueryService;
@@ -178,10 +199,14 @@ public class ReadStateServiceImpl implements ReadStateService {
         }
 
         String readEventId = buildReadEventId(userId, conversationId, state.readSeq());
-        versionLogRepository.appendIdempotent(
-                userId, conversationId, ConversationVersionOperation.READ_STATE_UPDATED, readEventId);
         List<String> targets = notificationTargets(conversation, userId);
-        dispatchReadNotification(userId, conversationId, state.readSeq(), readEventId, targets);
+        if (readStateAsyncEventWriter != null) {
+            readStateAsyncEventWriter.enqueue(userId, conversationId, state.readSeq(), readEventId, targets);
+        } else {
+            versionLogRepository.appendIdempotent(
+                    userId, conversationId, ConversationVersionOperation.READ_STATE_UPDATED, readEventId);
+            dispatchReadNotification(userId, conversationId, state.readSeq(), readEventId, targets);
+        }
 
         if (!state.changed()) {
             ImMetrics.readAdvance("unchanged");

@@ -128,7 +128,11 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         if (!groupRepository.exists(groupId)) {
             throw new BusinessException(ErrorCode.GROUP_NOT_FOUND);
         }
-        groupRepository.updateStatus(groupId, GroupStatusEnum.DISBANDED.getCode());
+        transactionExecutor.execute(() -> {
+            groupRepository.updateStatus(groupId, GroupStatusEnum.DISBANDED.getCode());
+            // 同步递增成员版本，确保旧版本 sender 权限缓存键自然失效。
+            groupRepository.incrementMembershipVersion(groupId);
+        });
         permissionMetadataCache.evict(groupId);
     }
 

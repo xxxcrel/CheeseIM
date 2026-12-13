@@ -30,6 +30,8 @@ import java.util.stream.Collectors;
 final class ConversationVersionSyncCoordinator {
 
     private static final int VERSION_SYNC_LIMIT = 200;
+    /** 允许客户端按页连续增量追赶的最大版本跨度，超出时才回退全量同步，避免高频已读诱发全量风暴。 */
+    private static final long MAX_PAGINATED_INCREMENTAL_GAP = 2_000L;
 
     private final UserConversationRepository stateRepository;
     private final ConversationVersionLogRepository versionLogRepository;
@@ -113,7 +115,7 @@ final class ConversationVersionSyncCoordinator {
 
         List<ConversationVersionLog> logs = versionLogRepository.findAfter(
                 ownerUserId, anchor.versionId(), version, VERSION_SYNC_LIMIT);
-        if (logs.size() >= VERSION_SYNC_LIMIT) {
+        if (logs.size() >= VERSION_SYNC_LIMIT && anchor.version() - version > MAX_PAGINATED_INCREMENTAL_GAP) {
             result.setVersion(resolveFullSyncSafeVersion(ownerUserId, anchor, now));
             fillFullSync(ownerUserId, result);
             return result;
@@ -134,6 +136,12 @@ final class ConversationVersionSyncCoordinator {
             expected++;
         }
         long contiguousVersion = expected - 1L;
+
+        if (logs.size() >= VERSION_SYNC_LIMIT && gapLog == null && contiguousVersion > version) {
+            result.setVersion(contiguousVersion);
+            fillIncrementalSync(ownerUserId, contiguous, result);
+            return result;
+        }
 
         if (gapLog != null) {
             if (isWithinLateCommitGrace(gapLog.getCreatedAt(), now)) {

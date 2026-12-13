@@ -124,15 +124,26 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
 
     private String resolveClientAddress(HttpServletRequest request) {
         if (trustedProxyHops > 0) {
-            String forwardedFor = request.getHeader("X-Forwarded-For");
-            if (forwardedFor != null && !forwardedFor.isBlank()) {
-                String[] chain = forwardedFor.split(",");
-                int clientIndex = chain.length - trustedProxyHops;
-                if (clientIndex >= 0 && clientIndex < chain.length) {
-                    String candidate = chain[clientIndex].trim();
-                    if (!candidate.isEmpty()) {
-                        return candidate;
+            java.util.Enumeration<String> headerValues = request.getHeaders("X-Forwarded-For");
+            java.util.List<String> chain = new java.util.ArrayList<>();
+            if (headerValues != null) {
+                while (headerValues.hasMoreElements()) {
+                    String value = headerValues.nextElement();
+                    if (value == null || value.isBlank()) {
+                        continue;
                     }
+                    for (String part : value.split(",")) {
+                        String trimmed = part.trim();
+                        if (!trimmed.isEmpty()) {
+                            chain.add(trimmed);
+                        }
+                    }
+                }
+            }
+            if (!chain.isEmpty()) {
+                int clientIndex = chain.size() - trustedProxyHops;
+                if (clientIndex >= 0 && clientIndex < chain.size()) {
+                    return chain.get(clientIndex);
                 }
             }
         }

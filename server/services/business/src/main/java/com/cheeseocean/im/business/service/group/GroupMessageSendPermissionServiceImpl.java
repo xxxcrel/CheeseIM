@@ -55,7 +55,7 @@ public class GroupMessageSendPermissionServiceImpl implements GroupMessageSendPe
         this.permissionCache = cacheStore.region(
                 "group:send-permission:v2:",
                 GroupSenderPermissionSnapshot.class,
-                Duration.ofSeconds(2));
+                Duration.ofSeconds(30));
     }
 
     @Override
@@ -70,10 +70,23 @@ public class GroupMessageSendPermissionServiceImpl implements GroupMessageSendPe
         }
         GroupPermissionMetadataSnapshot metadata = metadataCache.getOrLoad(
                 groupId, () -> loadMetadata(groupId));
+        // 先校验群存在性与状态，防止解散/封禁群命中旧 membershipVersion 的 sender 缓存而放行。
+        if (!metadata.isExists()) {
+            result.setDecisions(decisions(senderIds, GroupSendPermissionCode.GROUP_NOT_FOUND, 0L));
+            return result;
+        }
+        GroupSendPermissionCode groupDenial = groupDenial(GroupStatusEnum.fromCode(metadata.getStatusCode()));
+        if (groupDenial != null) {
+            result.setGroupType(metadata.getGroupType());
+            result.setMembershipVersion(metadata.getMembershipVersion());
+            result.setDecisions(decisions(senderIds, groupDenial, 0L));
+            return result;
+        }
 
-        Map<String, String> cacheKeys = new LinkedHashMap<>();
+        String groupTag = groupHashTag(groupId);
+        Map<String, String> cacheKeys = new LinkedHashMap<>(senderIds.size());
         senderIds.forEach(senderId -> cacheKeys.put(
-                senderId, permissionCacheKey(groupId, metadata.getMembershipVersion(), senderId)));
+                senderId, permissionCacheKeyWithTag(groupTag, metadata.getMembershipVersion(), senderId)));
         Map<String, GroupSenderPermissionSnapshot> cachedByKey =
                 permissionCache.getAll(cacheKeys.values());
         Map<String, GroupSenderPermissionSnapshot> snapshots = new LinkedHashMap<>();
@@ -167,6 +180,11 @@ public class GroupMessageSendPermissionServiceImpl implements GroupMessageSendPe
             return GroupMessageSendPermissionDecision.of(
                     senderId, GroupSendPermissionCode.INVALID_REQUEST, 0L);
         }
+        if (GroupSendPermissionCode.fromCode(snapshot.getPermissionCode()) == GroupSendPermissionCode.MEMBER_MUTED
+                && snapshot.getMuteEndTime() > 0L
+                && snapshot.getMuteEndTime() <= System.currentTimeMillis()) {
+            return GroupMessageSendPermissionDecision.of(senderId, GroupSendPermissionCode.ALLOWED, 0L);
+        }
         return GroupMessageSendPermissionDecision.of(
                 senderId,
                 GroupSendPermissionCode.fromCode(snapshot.getPermissionCode()),
@@ -229,13 +247,23 @@ public class GroupMessageSendPermissionServiceImpl implements GroupMessageSendPe
         return snapshot;
     }
 
+    private static String groupHashTag(String groupId) {
+        return "{group-send:" + sha256(groupId) + "}";
+    }
+
+    private static String permissionCacheKeyWithTag(
+            String groupTag,
+            long membershipVersion,
+            String senderId) {
+        // 同群发送者使用共同 hash tag，使 batch MGET/pipeline 在 Redis Cluster 中保持同槽。
+        return groupTag + ":" + membershipVersion + ":" + sha256(senderId);
+    }
+
     private static String permissionCacheKey(
             String groupId,
             long membershipVersion,
             String senderId) {
-        // 同群发送者使用共同 hash tag，使 batch MGET/pipeline 在 Redis Cluster 中保持同槽。
-        return "{group-send:" + sha256(groupId) + "}:"
-                + membershipVersion + ":" + sha256(senderId);
+        return permissionCacheKeyWithTag(groupHashTag(groupId), membershipVersion, senderId);
     }
 
     private static String sha256(String value) {

@@ -61,6 +61,8 @@ public class FriendRelationServiceImpl implements FriendRelationService {
     private final long blacklistLocalCacheTtlMs;
     private final int blacklistLocalCacheMaxSize;
     private final ConcurrentHashMap<String, LocalBooleanEntry> blacklistLocalCache = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicBoolean blacklistEvicting =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     @Autowired
     public FriendRelationServiceImpl(
@@ -185,12 +187,14 @@ public class FriendRelationServiceImpl implements FriendRelationService {
             request.setCreateTime(now);
             request.setUpdatedAt(now);
             friendRequestRepository.update(request);
+            // 先失效缓存再下发实时通知，防止客户端收到推送后立刻回查命中旧缓存。
+            evictRequestCaches(userId, friendUserId);
             friendRealtimeNotifier.friendRequestCreated(userId, friendUserId, requestMessage);
             result = request;
         } else {
+            evictRequestCaches(userId, friendUserId);
             result = existing;
         }
-        evictRequestCaches(userId, friendUserId);
         return copyRequest(result);
     }
 
@@ -219,13 +223,13 @@ public class FriendRelationServiceImpl implements FriendRelationService {
             friendshipRepository.saveAll(friendships);
         });
 
-        // 通知和缓存失效只允许发生在数据库事务提交之后，避免回滚时暴露未生效关系。
-        friendRealtimeNotifier.friendRequestAccepted(userId, friendUserId);
+        // 事务提交后先失效缓存再发实时通知，避免回滚暴露未生效关系，也避免客户端响应推送时读到旧缓存。
         Set<String> userIds = new LinkedHashSet<>();
         userIds.add(userId);
         userIds.add(friendUserId);
         evictFriendshipCaches(userIds, friendships);
         evictRequestCaches(userId, friendUserId);
+        friendRealtimeNotifier.friendRequestAccepted(userId, friendUserId);
         return copyFriendship(left);
     }
 
@@ -242,8 +246,8 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         friendRequestRepository.updateFields(friendUserId, userId, fields);
         incoming.setHandleResult(HandleResultEnum.REJECTED);
         incoming.setUpdatedAt(now);
-        friendRealtimeNotifier.friendRequestRejected(userId, friendUserId);
         evictRequestCaches(userId, friendUserId);
+        friendRealtimeNotifier.friendRequestRejected(userId, friendUserId);
         return copyRequest(incoming);
     }
 
@@ -260,8 +264,8 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         friendRequestRepository.updateFields(userId, friendUserId, fields);
         outgoing.setHandleResult(HandleResultEnum.REJECTED);
         outgoing.setUpdatedAt(now);
-        friendRealtimeNotifier.friendRequestCancelled(userId, friendUserId);
         evictRequestCaches(userId, friendUserId);
+        friendRealtimeNotifier.friendRequestCancelled(userId, friendUserId);
         return copyRequest(outgoing);
     }
 
@@ -293,17 +297,22 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         boolean result = Boolean.TRUE.equals(blocked);
         if (blacklistLocalCacheTtlMs > 0L) {
             long now = System.currentTimeMillis();
-            if (blacklistLocalCache.size() >= blacklistLocalCacheMaxSize) {
-                blacklistLocalCache.entrySet().removeIf(entry -> entry.getValue().expiresAtMs() <= now);
-                if (blacklistLocalCache.size() >= blacklistLocalCacheMaxSize) {
-                    int targetRemove = Math.max(1, blacklistLocalCacheMaxSize / 5);
-                    java.util.Iterator<String> iterator = blacklistLocalCache.keySet().iterator();
-                    int removed = 0;
-                    while (iterator.hasNext() && removed < targetRemove) {
-                        iterator.next();
-                        iterator.remove();
-                        removed++;
+            if (blacklistLocalCache.size() >= blacklistLocalCacheMaxSize
+                    && blacklistEvicting.compareAndSet(false, true)) {
+                try {
+                    blacklistLocalCache.entrySet().removeIf(entry -> entry.getValue().expiresAtMs() <= now);
+                    if (blacklistLocalCache.size() >= blacklistLocalCacheMaxSize) {
+                        int targetRemove = Math.max(1, blacklistLocalCacheMaxSize / 5);
+                        java.util.Iterator<String> iterator = blacklistLocalCache.keySet().iterator();
+                        int removed = 0;
+                        while (iterator.hasNext() && removed < targetRemove) {
+                            iterator.next();
+                            iterator.remove();
+                            removed++;
+                        }
                     }
+                } finally {
+                    blacklistEvicting.set(false);
                 }
             }
             long jitter = blacklistLocalCacheTtlMs > 10L

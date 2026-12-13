@@ -89,6 +89,9 @@ public class OfflinePushEventListener {
             try {
                 events.add(ProtoOfflinePushEventMapper.parse(payloads.get(i)));
             } catch (IOException exception) {
+                if (!events.isEmpty()) {
+                    handleBatch(events);
+                }
                 throw new BatchMessageProcessingException(
                         i, "Malformed offline push protobuf payload at index=" + i, exception);
             }
@@ -206,6 +209,7 @@ public class OfflinePushEventListener {
         if (result == null || result.isSuccess() || result.isSuppressed()) {
             return;
         }
+        // TERMINAL_FAILED 实现 NonRetryableQueueFailure，由队列适配器跳过退避重试并直接转入 DLT。
         throw new OfflinePushDeliveryException(
                 result.getOutcome(),
                 "Offline push did not succeed: outcome=" + result.getOutcome().getCode()

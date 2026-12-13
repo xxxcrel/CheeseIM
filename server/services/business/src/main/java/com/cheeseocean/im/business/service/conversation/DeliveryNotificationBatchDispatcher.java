@@ -199,8 +199,11 @@ public class DeliveryNotificationBatchDispatcher {
                     if (batchResults != null && batchResults.size() == requests.size()) {
                         results = batchResults;
                     }
-                } catch (RuntimeException ignored) {
-                    results = null;
+                } catch (RuntimeException exception) {
+                    // 批量 RPC 异常时快速放弃本批在线直推（保留 PENDING 由补偿调度器收口），绝不退化为 200 次串行 RPC 挂起工作线程。
+                    log.warn("批量派发送达控制通知失败，保留 PENDING 交由补偿调度器收口，batchSize={}",
+                            requests.size(), exception);
+                    continue;
                 }
             }
             for (int i = 0; i < groupItems.size(); i++) {
@@ -216,14 +219,14 @@ public class DeliveryNotificationBatchDispatcher {
                 }
                 PendingDispatchItem item = groupItems.get(i);
                 if (accepted && item.markDelivered()) {
-                    if (deliveredBatchWriter != null) {
-                        deliveredBatchWriter.enqueue(item.eventId());
-                    } else if (controlEventRepository != null) {
-                        try {
+                    try {
+                        if (deliveredBatchWriter != null) {
+                            deliveredBatchWriter.enqueue(item.eventId());
+                        } else if (controlEventRepository != null) {
                             controlEventRepository.markDeliveredDirectly(item.eventId());
-                        } catch (RuntimeException ignored) {
-                            // 标记失败保留 PENDING，由补偿调度器去重收口。
                         }
+                    } catch (RuntimeException ignored) {
+                        // 标记失败保留 PENDING，由补偿调度器去重收口，不因回写池满触发整批重复推送。
                     }
                 }
             }

@@ -68,14 +68,14 @@ public class FCMPushProvider implements PushProvider {
             }
 
             if (!appExists) {
-                FileInputStream serviceAccount = new FileInputStream(serviceAccountKeyPath);
+                try (FileInputStream serviceAccount = new FileInputStream(serviceAccountKeyPath)) {
+                    FirebaseOptions options = FirebaseOptions.builder()
+                            .setCredentials(GoogleCredentials.fromStream(serviceAccount))
+                            .setProjectId(projectId)
+                            .build();
 
-                FirebaseOptions options = FirebaseOptions.builder()
-                        .setCredentials(GoogleCredentials.fromStream(serviceAccount))
-                        .setProjectId(projectId)
-                        .build();
-
-                FirebaseApp.initializeApp(options, appName);
+                    FirebaseApp.initializeApp(options, appName);
+                }
             }
 
             firebaseMessaging = FirebaseMessaging.getInstance(FirebaseApp.getInstance(appName));
@@ -176,7 +176,7 @@ public class FCMPushProvider implements PushProvider {
             result.setResponseTime(responseTime);
             result.setMessageID(pushMessage.getMessageID());
 
-            logger.info("FCM推送成功: userID={}, deviceToken={}, response={}, responseTime={}ms",
+            logger.debug("FCM推送成功: userID={}, deviceToken={}, response={}, responseTime={}ms",
                     pushMessage.getUserID(),
                     maskToken(deviceToken),
                     response,

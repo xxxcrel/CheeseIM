@@ -53,6 +53,9 @@ public class APNsPushProvider implements PushProvider {
     @Value("${cheeseim.push.apns.production:true}")
     private boolean production;
 
+    @Value("${cheeseim.push.apns.concurrent-connections:16}")
+    private int concurrentConnections = 16;
+
     private ApnsClient apnsClient;
 
     @PostConstruct
@@ -84,7 +87,7 @@ public class APNsPushProvider implements PushProvider {
                             ApnsClientBuilder.PRODUCTION_APNS_HOST :
                             ApnsClientBuilder.DEVELOPMENT_APNS_HOST)
                     .setSigningKey(signingKey)
-                    .setConcurrentConnections(4);
+                    .setConcurrentConnections(Math.max(4, concurrentConnections));
 
             apnsClient = clientBuilder.build();
 
@@ -118,7 +121,7 @@ public class APNsPushProvider implements PushProvider {
                 pushNotification = new SimpleApnsPushNotification(
                         deviceToken, bundleId, payload,
                         Instant.ofEpochMilli(pushMessage.getExpireTime()),
-                        (DeliveryPriority) null, (PushType) null);
+                        DeliveryPriority.IMMEDIATE, PushType.ALERT);
             }
 
             long startTime = System.currentTimeMillis();
@@ -133,7 +136,7 @@ public class APNsPushProvider implements PushProvider {
                 result.setResponseTime(responseTime);
                 result.setMessageID(pushMessage.getMessageID());
 
-                logger.info("APNs推送成功: userID={}, deviceToken={}, apnsId={}, responseTime={}ms",
+                logger.debug("APNs推送成功: userID={}, deviceToken={}, apnsId={}, responseTime={}ms",
                         pushMessage.getUserID(),
                         maskToken(deviceToken),
                         response.getApnsId(),

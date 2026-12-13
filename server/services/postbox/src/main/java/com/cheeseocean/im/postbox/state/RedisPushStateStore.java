@@ -276,6 +276,7 @@ public class RedisPushStateStore implements PushStateStore {
         if (isBlank(serverMsgId) || isBlank(userId) || isBlank(ownerToken) || targetState == null) {
             return new CompletionResult(false, null);
         }
+        long ambiguousCooldownUntil = clock.millis() + leaseMillis;
         List<?> result = redisTemplate.execute(completeAttemptScript, Collections.singletonList(stateKey(serverMsgId)),
                 ATTEMPT_FIELD_PREFIX + userId,
                 STATE_FIELD_PREFIX + userId,
@@ -287,7 +288,8 @@ public class RedisPushStateStore implements PushStateStore {
                 Integer.toString(maxAttempts),
                 DeliveryState.ONLINE_CONFIRMED.name(),
                 DeliveryState.READ.name(),
-                DeliveryState.FAILED_FINAL.name());
+                DeliveryState.FAILED_FINAL.name(),
+                Long.toString(ambiguousCooldownUntil));
         if (result == null || result.size() < 2) {
             return new CompletionResult(false, null);
         }
@@ -482,7 +484,7 @@ public class RedisPushStateStore implements PushStateStore {
                     finalState = 'TERMINAL_FAILED'
                     finalDeliveryState = ARGV[11]
                 end
-                local nextLeaseUntil = (finalState == 'AMBIGUOUS') and leaseUntilStr or '0'
+                local nextLeaseUntil = (finalState == 'AMBIGUOUS') and ARGV[12] or '0'
                 redis.call('HSET', KEYS[1], ARGV[1], 'v2|' .. createdAt .. '|' .. finalState .. '|' .. tostring(count) .. '|' .. nextLeaseUntil .. '|' .. owner .. '|' .. ARGV[6])
                 if finalDeliveryState ~= '' then
                     local currentDeliveryState = redis.call('HGET', KEYS[1], ARGV[2])

@@ -124,7 +124,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
 
             long startTime = System.currentTimeMillis();
 
-            logger.info("开始离线推送: messageID={}, targetUsers={}",
+            logger.debug("开始离线推送: messageID={}, targetUsers={}",
                     message.getServerMsgId(), targetUsers.size());
 
             Map<String, UserPushOutcome> outcomes = new ConcurrentHashMap<>();
@@ -176,14 +176,18 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                     return;
                                 }
 
-                                // 先原子预占配额，避免多个 postbox 副本同时越过每日上限。
+                                // 仅在显式配置每日配额上限（>0）时原子预占配额；默认 0 表示不限，节省 1~2 次 Redis Lua 往返。
                                 int maxDailyCount = config.getMaxDailyCount() == null ? 0 : config.getMaxDailyCount();
-                                if (!pushStateStore.claimDailyQuota(userID, maxDailyCount)) {
-                                    ImMetrics.offlinePushOutcome("none", "suppressed");
-                                    recordOutcome(outcomes, userID,
-                                            UserPushOutcome.of(PushOutcomeType.SUPPRESSED, "已达到每日推送上限", userProviderResults),
-                                            lateSettlementCallback);
-                                    return;
+                                boolean quotaClaimed = false;
+                                if (maxDailyCount > 0) {
+                                    if (!pushStateStore.claimDailyQuota(userID, maxDailyCount)) {
+                                        ImMetrics.offlinePushOutcome("none", "suppressed");
+                                        recordOutcome(outcomes, userID,
+                                                UserPushOutcome.of(PushOutcomeType.SUPPRESSED, "已达到每日推送上限", userProviderResults),
+                                                lateSettlementCallback);
+                                        return;
+                                    }
+                                    quotaClaimed = true;
                                 }
 
                                 boolean userPushSuccess = false;
@@ -263,6 +267,9 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                             anyAmbiguous = true;
                                         } else if (pushResult.isRetryable()) {
                                             anyRetryable = true;
+                                        } else if (isInvalidTokenRejection(pushResult.getErrorMessage())) {
+                                            // 厂商明确回报失效/卸载 Token 时立即摘除，避免后续持续无效投递。
+                                            evictInvalidTokenSafely(userID, pushMessage.getPlatformID());
                                         }
                                         userErrorBuilder.append(provider.getProviderName())
                                                 .append(": ").append(pushResult.getErrorMessage()).append("; ");
@@ -284,7 +291,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                                                 lateSettlementCallback);
                                     }
                                 } finally {
-                                    if (!userPushSuccess) {
+                                    if (quotaClaimed && !userPushSuccess) {
                                         pushStateStore.releaseDailyQuota(userID);
                                     }
                                 }
@@ -342,7 +349,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             result.setProviderResults(providerResults);
             result.setTotalResponseTime(totalResponseTime);
 
-            logger.info("离线推送完成: messageID={}, targetUsers={}, successCount={}, failedCount={}, totalTime={}ms",
+            logger.debug("离线推送完成: messageID={}, targetUsers={}, successCount={}, failedCount={}, totalTime={}ms",
                     message.getServerMsgId(), targetUsers.size(),
                     successUsers.size(), failedUsers.size(), totalResponseTime);
 
@@ -481,23 +488,36 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             Map<Object, Object> configMap = redisTemplate.opsForHash().entries(configKey);
 
             if (configMap != null && !configMap.isEmpty()) {
-                OfflinePushConfig config = mapToOfflinePushConfig(configMap);
-                config.setCurrentDailyCount(pushStateStore.getDailyPushCount(userID));
-                return config;
+                return mapToOfflinePushConfig(configMap);
             }
-
-            OfflinePushConfig config = new OfflinePushConfig(userID);
-            config.setCurrentDailyCount(pushStateStore.getDailyPushCount(userID));
-
-            Map<String, String> configData = offlinePushConfigToMap(config);
-            redisTemplate.opsForHash().putAll(configKey, configData);
-            redisTemplate.expire(configKey, Duration.ofHours(CACHE_EXPIRE_HOURS));
-
-            return config;
+            // 未显式定制配置的用户直接返回默认对象，不再把海量默认配置写回 Redis 引发写风暴与内存膨胀。
+            return new OfflinePushConfig(userID);
 
         } catch (Exception e) {
             logger.error("获取用户离线推送配置失败: userID={}", userID, e);
             return new OfflinePushConfig(userID);
+        }
+    }
+
+    private static boolean isInvalidTokenRejection(String errorMessage) {
+        if (errorMessage == null || errorMessage.isBlank()) {
+            return false;
+        }
+        return errorMessage.contains("BadDeviceToken")
+                || errorMessage.contains("Unregistered")
+                || errorMessage.contains("UNREGISTERED")
+                || errorMessage.contains("DeviceTokenNotForTopic")
+                || errorMessage.contains("80300007");
+    }
+
+    private void evictInvalidTokenSafely(String userID, Integer platformID) {
+        if (platformID == null || platformID <= 0) {
+            return;
+        }
+        try {
+            deviceTokenService.removeDeviceToken(userID, platformID);
+        } catch (RuntimeException ignored) {
+            // 清理失效 Token 失败不影响本次主结果结算。
         }
     }
 

@@ -77,6 +77,16 @@ public class DeviceTokenServiceImpl {
             String activeTimeKey = TOKEN_ACTIVE_TIME_KEY_PREFIX + deviceToken;
             long currentTime = System.currentTimeMillis();
 
+            // 同设备换号登录时解绑旧账号的映射，防止旧账号离线推送泄露到新登录用户的设备。
+            Object previousUserObj = redisTemplate.opsForHash().get(tokenKey, "userID");
+            Object previousPlatformObj = redisTemplate.opsForHash().get(tokenKey, "platformID");
+            if (previousUserObj != null && !userID.equals(previousUserObj.toString())) {
+                String oldUserKey = USER_DEVICE_TOKEN_KEY_PREFIX + previousUserObj;
+                String oldPlatformField = previousPlatformObj != null
+                        ? previousPlatformObj.toString() : platformID.toString();
+                redisTemplate.opsForHash().delete(oldUserKey, oldPlatformField, VENDOR_FIELD_PREFIX + oldPlatformField);
+            }
+
             Map<String, String> tokenInfo = new HashMap<>();
             tokenInfo.put("userID", userID);
             tokenInfo.put("platformID", platformID.toString());
@@ -186,6 +196,7 @@ public class DeviceTokenServiceImpl {
             }
         } catch (Exception e) {
             logger.error("获取用户设备Token列表失败: userID={}", userID, e);
+            throw new IllegalStateException("Device token store unavailable for userID=" + userID, e);
         }
         return entries;
     }

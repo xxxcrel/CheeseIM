@@ -93,7 +93,7 @@ public class XiaomiPushProvider implements PushProvider {
             long responseTime = System.currentTimeMillis() - startTime;
 
             Map<String, Object> responseMap = objectMapper.readValue(response, MAP_TYPE);
-            String result = responseMap.get("result").toString();
+            String result = responseMap.get("result") == null ? "" : responseMap.get("result").toString();
 
             if ("ok".equals(result)) {
                 String messageId = responseMap.get("id") != null ?
@@ -103,7 +103,7 @@ public class XiaomiPushProvider implements PushProvider {
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
 
-                logger.info("小米推送成功: userID={}, deviceToken={}, messageId={}, responseTime={}ms",
+                logger.debug("小米推送成功: userID={}, deviceToken={}, messageId={}, responseTime={}ms",
                         pushMessage.getUserID(),
                         maskToken(deviceToken),
                         messageId,
@@ -155,18 +155,11 @@ public class XiaomiPushProvider implements PushProvider {
         message.put("notify_type", 1);
         message.put("restricted_package_name", packageName);
 
-        if (pushMessage.getPriority() != null) {
-            switch (pushMessage.getPriority()) {
-                case 0:
-                    message.put("notify_id", 0);
-                    break;
-                case 2:
-                    message.put("notify_id", 2);
-                    break;
-                default:
-                    message.put("notify_id", 1);
-                    break;
-            }
+        // 使用基于消息 ID 的独立 notify_id 避免小米通知栏槽位 0/1/2 互相覆盖。
+        if (pushMessage.getMessageID() != null && !pushMessage.getMessageID().isBlank()) {
+            message.put("notify_id", Math.floorMod(pushMessage.getMessageID().hashCode(), 100_000));
+        } else if (pushMessage.getPriority() != null) {
+            message.put("notify_id", Math.max(0, pushMessage.getPriority()));
         }
 
         if (pushMessage.getExpireTime() != null) {
@@ -192,12 +185,17 @@ public class XiaomiPushProvider implements PushProvider {
             if (entry.getKey() == null || entry.getValue() == null) {
                 continue;
             }
-            if (formData.length() > 0) {
-                formData.append("&");
+            if ("extra".equals(entry.getKey()) && entry.getValue() instanceof Map<?, ?> extraMap) {
+                // 小米 Push API 要求扩展字段以 extra.<key>=<value> 表单键展平传递。
+                for (Map.Entry<?, ?> extraEntry : extraMap.entrySet()) {
+                    if (extraEntry.getKey() == null || extraEntry.getValue() == null) {
+                        continue;
+                    }
+                    appendFormField(formData, "extra." + extraEntry.getKey(), String.valueOf(extraEntry.getValue()));
+                }
+                continue;
             }
-            formData.append(URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8))
-                    .append("=")
-                    .append(URLEncoder.encode(String.valueOf(entry.getValue()), StandardCharsets.UTF_8));
+            appendFormField(formData, entry.getKey(), String.valueOf(entry.getValue()));
         }
 
         ResponseEntity<String> response = restClient.post()
@@ -213,6 +211,15 @@ public class XiaomiPushProvider implements PushProvider {
         } else {
             throw new RuntimeException("小米推送请求失败: " + response.getStatusCode());
         }
+    }
+
+    private static void appendFormField(StringBuilder formData, String key, String value) {
+        if (formData.length() > 0) {
+            formData.append("&");
+        }
+        formData.append(URLEncoder.encode(key, StandardCharsets.UTF_8))
+                .append("=")
+                .append(URLEncoder.encode(value, StandardCharsets.UTF_8));
     }
 
     @Override

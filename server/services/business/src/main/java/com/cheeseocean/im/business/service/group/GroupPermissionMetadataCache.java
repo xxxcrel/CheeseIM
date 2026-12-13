@@ -13,6 +13,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -36,6 +37,7 @@ public class GroupPermissionMetadataCache {
     private final ConcurrentHashMap<String, LocalEntry> localCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CompletableFuture<GroupPermissionMetadataSnapshot>> inFlight =
             new ConcurrentHashMap<>();
+    private final AtomicBoolean evicting = new AtomicBoolean(false);
 
     @Autowired
     public GroupPermissionMetadataCache(CacheStore cacheStore, PostCommitCacheInvalidator cacheInvalidator) {
@@ -96,17 +98,21 @@ public class GroupPermissionMetadataCache {
     }
 
     private void putLocal(String groupId, GroupPermissionMetadataSnapshot snapshot, long now) {
-        if (localCache.size() >= L1_MAX_ENTRIES) {
-            localCache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
-            if (localCache.size() >= L1_MAX_ENTRIES) {
-                int toRemove = Math.max(1, L1_MAX_ENTRIES / 4);
-                Iterator<String> iterator = localCache.keySet().iterator();
-                int removed = 0;
-                while (iterator.hasNext() && removed < toRemove) {
-                    iterator.next();
-                    iterator.remove();
-                    removed++;
+        if (localCache.size() >= L1_MAX_ENTRIES && evicting.compareAndSet(false, true)) {
+            try {
+                localCache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
+                if (localCache.size() >= L1_MAX_ENTRIES) {
+                    int toRemove = Math.max(1, L1_MAX_ENTRIES / 4);
+                    Iterator<String> iterator = localCache.keySet().iterator();
+                    int removed = 0;
+                    while (iterator.hasNext() && removed < toRemove) {
+                        iterator.next();
+                        iterator.remove();
+                        removed++;
+                    }
                 }
+            } finally {
+                evicting.set(false);
             }
         }
         long jitterMs = ThreadLocalRandom.current().nextLong(L1_TTL_MS / 5L + 1L);

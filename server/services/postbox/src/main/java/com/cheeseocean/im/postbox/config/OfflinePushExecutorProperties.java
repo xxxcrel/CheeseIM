@@ -15,19 +15,19 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "cheeseim.push.executor")
 public class OfflinePushExecutorProperties {
     /** 厂商派发池核心线程数。 */
-    private int corePoolSize = 16;
+    private int corePoolSize = 64;
     /** 厂商派发池最大线程数。 */
-    private int maxPoolSize = 64;
+    private int maxPoolSize = 128;
     /** 厂商派发池有界队列容量。 */
-    private int queueCapacity = 4_000;
+    private int queueCapacity = 512;
     /** 批量消费编排池核心线程数。 */
-    private int batchCorePoolSize = 16;
+    private int batchCorePoolSize = 32;
     /** 批量消费编排池最大线程数。 */
-    private int batchMaxPoolSize = 32;
+    private int batchMaxPoolSize = 64;
     /** 批量消费编排池有界队列容量。 */
-    private int batchQueueCapacity = 2_000;
+    private int batchQueueCapacity = 1_024;
     /** 单厂商最大并发在途调用数（舱壁隔离阈值）。 */
-    private int maxConcurrencyPerVendor = 16;
+    private int maxConcurrencyPerVendor = 128;
     /** 获取单厂商舱壁许可的最大等待时间（毫秒）。 */
     private long vendorPermitAcquireTimeoutMs = 200L;
 }

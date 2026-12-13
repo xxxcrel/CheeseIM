@@ -82,7 +82,7 @@ class RedisPushStateStoreTest {
                 Clock.fixed(FIXED_TIME, ZoneOffset.UTC), () -> "owner-1");
 
         when(redisTemplate.execute(any(RedisScript.class), anyList(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(List.of(1L, "AMBIGUOUS"))
                 .thenReturn(List.of(0L, "OWNER_MISMATCH"))
                 .thenReturn(List.of(1L, "TERMINAL_FAILED"));
@@ -96,7 +96,8 @@ class RedisPushStateStoreTest {
         verify(redisTemplate).execute(scriptCaptor.capture(), eq(List.of("cheese_im:push_state:msg-1")),
                 eq("attempt:user-1"), eq("state:user-1"), eq("owner-1"),
                 eq("AMBIGUOUS"), eq("FAILED_RECOVERABLE"), eq("timeout_raw"),
-                eq("86400"), eq("3"), eq("ONLINE_CONFIRMED"), eq("READ"), eq("FAILED_FINAL"));
+                eq("86400"), eq("3"), eq("ONLINE_CONFIRMED"), eq("READ"), eq("FAILED_FINAL"),
+                eq(Long.toString(FIXED_TIME.toEpochMilli() + 30_000L)));
 
         String lua = scriptCaptor.getValue().getScriptAsString();
         assertFalse(lua.contains("HDEL"), "模糊结果或失败提交不得无条件删除去重记录");

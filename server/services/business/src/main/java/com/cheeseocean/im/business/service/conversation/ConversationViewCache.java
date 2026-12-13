@@ -170,7 +170,7 @@ final class ConversationViewCache {
         }
         List<String> notReceiveUserIds = conversationNotReceiveUserIdsCache.getOrLoad(
                 conversationId,
-                () -> deliveryPreferenceRepository.findBlockedOwnerUserIds(conversationId));
+                () -> deliveryPreferenceRepository.findOfflinePushSuppressedOwnerUserIds(conversationId));
         if (notReceiveUserIds == null) {
             notReceiveUserIds = new ArrayList<>();
         } else {

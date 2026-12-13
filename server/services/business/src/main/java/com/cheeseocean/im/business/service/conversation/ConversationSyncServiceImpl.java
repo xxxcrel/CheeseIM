@@ -113,8 +113,10 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         Map<String, Long> maxSeqByConv = visibleList.isEmpty()
                 ? Map.of()
                 : resolveUserMaxSeqBatch(userId, visibleList);
-        int processedConversations = 0;
-        int totalPulledMessages = 0;
+        Map<String, Long> minSeqByConv = resolveUserMinSeqBatch(userId, visibleList);
+        List<SeqRangeRequest> effectiveRanges = new ArrayList<>();
+        Map<String, SeqRangeRequest> effectiveByConv = new LinkedHashMap<>();
+        int plannedConversations = 0;
         for (SeqRangeRequest range : ranges) {
             if (range == null || isBlank(range.getConversationId())) {
                 continue;
@@ -126,29 +128,75 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                 response.getCompletedByConversation().put(conversationId, Boolean.TRUE);
                 continue;
             }
-            if (processedConversations >= MAX_PULL_CONVERSATIONS_PER_CALL
-                    || totalPulledMessages >= MAX_TOTAL_PULLED_MESSAGES) {
+            if (plannedConversations >= MAX_PULL_CONVERSATIONS_PER_CALL) {
                 response.getMessagesByConversation().put(conversationId, new ArrayList<>());
                 response.getEndSeqByConversation().put(conversationId, Math.max(0L, range.getBeginSeq() - 1L));
                 response.getCompletedByConversation().put(conversationId, Boolean.FALSE);
                 continue;
             }
-            processedConversations++;
-            int remainingMessageBudget = Math.max(1, MAX_TOTAL_PULLED_MESSAGES - totalPulledMessages);
-            int perConvLimit = Math.min(effectiveLimit, remainingMessageBudget);
+            plannedConversations++;
+            long minVisibleSeq = minSeqByConv.getOrDefault(conversationId, 0L);
+            long effectiveBeginSeq = minVisibleSeq > 0L
+                    ? Math.max(range.getBeginSeq(), minVisibleSeq + 1L)
+                    : range.getBeginSeq();
             long maxVisibleSeq = maxSeqByConv.getOrDefault(conversationId, 0L);
             long effectiveEndSeq = Math.min(range.getEndSeq(), maxVisibleSeq);
-            if (effectiveEndSeq < range.getBeginSeq()) {
+            if (effectiveEndSeq < effectiveBeginSeq) {
                 response.getMessagesByConversation().put(conversationId, new ArrayList<>());
-                response.getEndSeqByConversation().put(conversationId, Math.max(0L, range.getBeginSeq() - 1L));
+                response.getEndSeqByConversation().put(conversationId, Math.max(0L, effectiveBeginSeq - 1L));
                 response.getCompletedByConversation().put(conversationId, Boolean.TRUE);
                 continue;
             }
+            SeqRangeRequest effective = new SeqRangeRequest();
+            effective.setConversationId(conversationId);
+            effective.setBeginSeq(effectiveBeginSeq);
+            effective.setEndSeq(effectiveEndSeq);
+            effectiveRanges.add(effective);
+            effectiveByConv.put(conversationId, effective);
+        }
 
+        if (effectiveRanges.isEmpty()) {
+            return response;
+        }
+
+        // 多会话优先合并为单次批量 Dubbo RPC，消除 50 路串行网络往返。
+        Map<String, SeqRangePage> batchPages = effectiveRanges.size() > 1
+                ? messageHistoryQueryService.pullMessagesPagesBatch(
+                        effectiveRanges, effectiveLimit, MAX_TOTAL_PULLED_MESSAGES)
+                : null;
+        if (batchPages != null) {
+            for (SeqRangeRequest effective : effectiveRanges) {
+                String conversationId = effective.getConversationId();
+                SeqRangePage page = batchPages.get(conversationId);
+                if (page != null) {
+                    List<Message> messages = page.getMessages() == null ? new ArrayList<>() : page.getMessages();
+                    response.getMessagesByConversation().put(conversationId, messages);
+                    response.getEndSeqByConversation().put(conversationId, page.getCoveredEndSeq());
+                    response.getCompletedByConversation().put(conversationId, page.isCompleted());
+                } else {
+                    response.getMessagesByConversation().put(conversationId, new ArrayList<>());
+                    response.getEndSeqByConversation().put(conversationId, Math.max(0L, effective.getBeginSeq() - 1L));
+                    response.getCompletedByConversation().put(conversationId, Boolean.FALSE);
+                }
+            }
+            return response;
+        }
+
+        int totalPulledMessages = 0;
+        for (SeqRangeRequest effective : effectiveRanges) {
+            String conversationId = effective.getConversationId();
+            if (totalPulledMessages >= MAX_TOTAL_PULLED_MESSAGES) {
+                response.getMessagesByConversation().put(conversationId, new ArrayList<>());
+                response.getEndSeqByConversation().put(conversationId, Math.max(0L, effective.getBeginSeq() - 1L));
+                response.getCompletedByConversation().put(conversationId, Boolean.FALSE);
+                continue;
+            }
+            int remainingMessageBudget = Math.max(1, MAX_TOTAL_PULLED_MESSAGES - totalPulledMessages);
+            int perConvLimit = Math.min(effectiveLimit, remainingMessageBudget);
             SeqRangePage page = messageHistoryQueryService.pullMessagesPageBySeqRange(
                     conversationId,
-                    range.getBeginSeq(),
-                    effectiveEndSeq,
+                    effective.getBeginSeq(),
+                    effective.getEndSeq(),
                     perConvLimit
             );
             List<Message> messages;
@@ -161,17 +209,17 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             } else {
                 messages = messageHistoryQueryService.pullMessagesBySeqRange(
                         conversationId,
-                        range.getBeginSeq(),
-                        effectiveEndSeq,
+                        effective.getBeginSeq(),
+                        effective.getEndSeq(),
                         perConvLimit
                 );
                 if (messages == null) {
                     messages = new ArrayList<>();
                 }
                 returnedEndSeq = messages.isEmpty()
-                        ? Math.max(0L, range.getBeginSeq() - 1L)
+                        ? Math.max(0L, effective.getBeginSeq() - 1L)
                         : messages.get(messages.size() - 1).getSeq();
-                completed = returnedEndSeq >= effectiveEndSeq || messages.size() < perConvLimit;
+                completed = returnedEndSeq >= effective.getEndSeq() || messages.size() < perConvLimit;
             }
 
             totalPulledMessages += messages.size();
@@ -417,6 +465,23 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     private long resolveReadSeq(String userId, String conversationId) {
         return ConversationSeqResolver.resolveReadSeq(
                 conversationStateStore, syncPointRepository, userId, conversationId);
+    }
+
+    private Map<String, Long> resolveUserMinSeqBatch(String userId, List<String> conversationIds) {
+        if (syncPointRepository == null || conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        List<UserConversationSyncPoint> syncPoints = syncPointRepository.findByIds(userId, conversationIds);
+        if (syncPoints == null || syncPoints.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> minSeqByConv = new LinkedHashMap<>(syncPoints.size());
+        for (UserConversationSyncPoint sp : syncPoints) {
+            if (sp != null && sp.getConversationId() != null && sp.getMinSeq() > 0L) {
+                minSeqByConv.put(sp.getConversationId(), sp.getMinSeq());
+            }
+        }
+        return minSeqByConv;
     }
 
     private boolean isBlank(String value) {

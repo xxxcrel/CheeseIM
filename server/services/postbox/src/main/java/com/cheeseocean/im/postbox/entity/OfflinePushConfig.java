@@ -29,11 +29,12 @@ public class OfflinePushConfig implements Serializable {
 
     public OfflinePushConfig() {
         this.enabled = true;
-        this.maxDailyCount = 100;
+        // 默认不限制每日推送配额（<=0 表示不限）且默认不开启服务端时区免打扰，均由用户显式开启。
+        this.maxDailyCount = 0;
         this.currentDailyCount = 0;
         this.quietStartTime = "22:00";
         this.quietEndTime = "08:00";
-        this.allowDuringQuietTime = false;
+        this.allowDuringQuietTime = true;
         this.lastUpdateTime = System.currentTimeMillis();
     }
 

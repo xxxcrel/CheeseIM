@@ -79,4 +79,27 @@ class ApiRateLimitFilterTest {
         assertEquals(200, s2sResp.getStatus());
         verify(redisTemplate, times(0)).execute(any(RedisScript.class), anyList(), any());
     }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void resolvesClientIpAcrossMultipleXForwardedForHeaders() throws Exception {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        Clock clock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
+        ApiRateLimitFilter filter = new ApiRateLimitFilter(redisTemplate, clock, true, 10L, 10L, 60L, 1, 1_000L);
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any())).thenReturn(1L);
+
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/conversations");
+        req.setRemoteAddr("10.0.0.1");
+        req.addHeader("X-Forwarded-For", "1.1.1.1");
+        req.addHeader("X-Forwarded-For", "203.0.113.9");
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        filter.doFilter(req, resp, new MockFilterChain());
+
+        assertEquals(200, resp.getStatus());
+        org.mockito.ArgumentCaptor<java.util.List<String>> keysCaptor = org.mockito.ArgumentCaptor.forClass(java.util.List.class);
+        verify(redisTemplate).execute(any(RedisScript.class), keysCaptor.capture(), any());
+        String expectedKey = com.cheeseocean.im.common.core.constants.RedisKeys.apiRateLimit(
+                RedisFixedWindowRateLimiter.sha256Hex("203.0.113.9"), 2L);
+        assertEquals(expectedKey, keysCaptor.getValue().get(0));
+    }
 }

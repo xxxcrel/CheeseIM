@@ -14,6 +14,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -106,7 +108,7 @@ public class HuaweiPushProvider implements PushProvider {
             long responseTime = System.currentTimeMillis() - startTime;
 
             Map<String, Object> responseMap = objectMapper.readValue(response, MAP_TYPE);
-            String code = responseMap.get("code").toString();
+            String code = responseMap.get("code") == null ? "" : responseMap.get("code").toString();
 
             if ("80000000".equals(code)) {
                 String requestId = responseMap.get("requestId") != null ?
@@ -116,7 +118,7 @@ public class HuaweiPushProvider implements PushProvider {
                 result.setResponseTime(responseTime);
                 result.setMessageID(pushMessage.getMessageID());
 
-                logger.info("华为推送成功: userID={}, deviceToken={}, requestId={}, responseTime={}ms",
+                logger.debug("华为推送成功: userID={}, deviceToken={}, requestId={}, responseTime={}ms",
                         pushMessage.getUserID(),
                         maskToken(deviceToken),
                         requestId,
@@ -124,6 +126,11 @@ public class HuaweiPushProvider implements PushProvider {
 
                 return result;
             } else {
+                if ("80200003".equals(code)) {
+                    // OAuth 令牌失效立即清缓存，避免后续长达 55 分钟持续 80200003 失败。
+                    this.accessToken = null;
+                    this.tokenExpireTime = 0L;
+                }
                 String msg = responseMap.get("msg") != null ? responseMap.get("msg").toString() : "未知错误";
                 PushResult result = isRetryableHuaweiCode(code)
                         ? PushResult.retryableFailure("华为推送失败: " + code + " - " + msg, getProviderName())
@@ -227,9 +234,9 @@ public class HuaweiPushProvider implements PushProvider {
             if (!needRefreshToken()) {
                 return;
             }
-            String body = "grant_type=client_credentials" +
-                    "&client_id=" + appId +
-                    "&client_secret=" + appSecret;
+            String body = "grant_type=client_credentials"
+                    + "&client_id=" + URLEncoder.encode(appId, StandardCharsets.UTF_8)
+                    + "&client_secret=" + URLEncoder.encode(appSecret, StandardCharsets.UTF_8);
 
             ResponseEntity<String> response = restClient.post()
                     .uri(authUrl)
