@@ -54,6 +54,7 @@ public class HistoryPostgresAutoConfiguration {
                 "cheeseim-history-postgres");
         return StorageJdbcRuntime.owned(
                 dedicated,
+                PostgresSqlDialect.INSTANCE,
                 properties.getQueryTimeoutSeconds(),
                 properties.getTransactionTimeoutSeconds());
     }
@@ -64,10 +65,9 @@ public class HistoryPostgresAutoConfiguration {
             @Qualifier(RUNTIME_BEAN) StorageJdbcRuntime runtime,
             ObjectMapper objectMapper) {
         return new JdbcMessageHistoryRepository(
-                runtime.jdbcTemplate(),
+                runtime.dsl(),
                 runtime.transactionTemplate(),
-                objectMapper,
-                PostgresSqlDialect.INSTANCE);
+                objectMapper);
     }
 
     @Bean(name = "postgresHistoryStorageHealthProbe")

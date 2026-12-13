@@ -9,51 +9,30 @@ import com.cheeseocean.im.storage.jdbc.config.StorageJdbcDataSourceFactory;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.jooq.DSLContext;
+import org.jooq.SQLDialect;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.UUID;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImControlEvent.IM_CONTROL_EVENT;
+import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImControlEventTarget.IM_CONTROL_EVENT_TARGET;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 验证 PostgreSQL 方言 SQL 原语、连接池超时参数及过期清理调度器行为。
+ * 验证 PostgreSQL 方言配置、连接池超时参数及过期清理调度器行为。
  *
  * @author xxxcrel
  */
 class PostgresSqlDialectTest {
 
     @Test
-    void dialectPrimitivesShouldEmitNativePostgresUpsertAndDriverTimeouts() {
-        String upsert = PostgresSqlDialect.INSTANCE.upsert(
-                "im_user",
-                List.of("user_id", "nickname"),
-                List.of("user_id"),
-                List.of("nickname"));
-        assertThat(upsert)
-                .isEqualTo("INSERT INTO im_user (user_id, nickname) VALUES (?, ?) "
-                        + "ON CONFLICT (user_id) DO UPDATE SET nickname = EXCLUDED.nickname");
-
-        String monotonic = PostgresSqlDialect.INSTANCE.upsertMonotonicMax(
-                "im_user_conversation_sync_point",
-                List.of("user_id", "conversation_id", "read_seq", "max_seq", "min_seq"),
-                List.of("user_id", "conversation_id"),
-                "read_seq");
-        assertThat(monotonic)
-                .contains("ON CONFLICT (user_id, conversation_id) DO UPDATE SET "
-                        + "read_seq = GREATEST(im_user_conversation_sync_point.read_seq, EXCLUDED.read_seq)");
-
-        String add = PostgresSqlDialect.INSTANCE.upsertAdd(
-                "im_conversation_sequence",
-                List.of("conversation_id", "max_seq", "min_seq"),
-                List.of("conversation_id"),
-                "max_seq");
-        assertThat(add)
-                .contains("ON CONFLICT (conversation_id) DO UPDATE SET "
-                        + "max_seq = im_conversation_sequence.max_seq + EXCLUDED.max_seq");
+    void dialectShouldBindPostgresJooqDialectAndDriverTimeouts() {
+        assertThat(PostgresSqlDialect.INSTANCE.jooqDialect()).isEqualTo(SQLDialect.POSTGRES);
+        assertThat(PostgresSqlDialect.INSTANCE.defaultDriverClassName()).isEqualTo("org.postgresql.Driver");
 
         StoragePostgresProperties properties = new StoragePostgresProperties();
         properties.setRewriteBatchedInserts(true);
@@ -78,10 +57,10 @@ class PostgresSqlDialectTest {
         config.setPassword("");
         try (HikariDataSource ds = new HikariDataSource(config)) {
             StorageJdbcDataSourceFactory.initializeSchema(ds, PostgresSqlDialect.INSTANCE.businessSchemaLocation());
-            JdbcTemplate jdbc = new JdbcTemplate(ds);
+            DSLContext dsl = StorageJdbcDataSourceFactory.createDslContext(ds, PostgresSqlDialect.INSTANCE, 10);
             TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
             JdbcConversationControlEventRepository eventRepo =
-                    new JdbcConversationControlEventRepository(jdbc, tx, H2PostgresTestDialect.INSTANCE);
+                    new JdbcConversationControlEventRepository(dsl, tx);
 
             long expiresAt = System.currentTimeMillis() + 60_000L;
             for (int i = 0; i < 5; i++) {
@@ -95,7 +74,9 @@ class PostgresSqlDialectTest {
                 eventRepo.append(event);
             }
             // 将过期时间推进至过去，验证分批上限为 2 时单轮循环清空全部 5 条。
-            jdbc.update("UPDATE im_control_event SET expires_at = ?", System.currentTimeMillis() - 1_000L);
+            dsl.update(IM_CONTROL_EVENT)
+                    .set(IM_CONTROL_EVENT.EXPIRES_AT, System.currentTimeMillis() - 1_000L)
+                    .execute();
 
             JdbcStorageRetentionCleaner cleaner = new JdbcStorageRetentionCleaner(null, null, eventRepo);
             SimpleMeterRegistry registry = new SimpleMeterRegistry();
@@ -106,8 +87,8 @@ class PostgresSqlDialectTest {
             assertThat(summary.deletedControlEvents()).isEqualTo(5);
             assertThat(registry.counter("cheeseim_storage_retention_deleted_total", "table", "im_control_event")
                     .count()).isEqualTo(5.0d);
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM im_control_event", Integer.class)).isZero();
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM im_control_event_target", Integer.class)).isZero();
+            assertThat(dsl.fetchCount(IM_CONTROL_EVENT)).isZero();
+            assertThat(dsl.fetchCount(IM_CONTROL_EVENT_TARGET)).isZero();
         }
     }
 }

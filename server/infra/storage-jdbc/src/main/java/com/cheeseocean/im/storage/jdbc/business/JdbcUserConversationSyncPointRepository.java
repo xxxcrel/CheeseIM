@@ -2,14 +2,13 @@ package com.cheeseocean.im.storage.jdbc.business;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import com.cheeseocean.im.storage.jdbc.table.Column;
-import com.cheeseocean.im.storage.jdbc.table.TableSpec;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImUserConversationSyncPointRecord;
+import org.jooq.BatchBindStep;
+import org.jooq.DSLContext;
+import org.jooq.Query;
+import org.jooq.impl.DSL;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -18,53 +17,60 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_USER_CONVERSATION_SYNC_POINT;
+
 /**
- * {@link UserConversationSyncPointRepository} 的关系型共享 JDBC 实现。
+ * {@link UserConversationSyncPointRepository} 的 jOOQ 关系型共享实现。
  *
- * <p>{@code maxSeq}/{@code readSeq} 批量更新先按主键排序合并最大水位，再基于方言单语句 {@code GREATEST}
- * 原子 upsert 分块批写，保证单调不回退且无 InnoDB 间隙锁死锁。</p>
+ * <p>{@code maxSeq}/{@code readSeq} 批量更新先按主键排序合并最大水位，再基于单语句 {@code GREATEST}
+ * 参数化批量 upsert 分块提交，保证单调不回退、兼容 {@code reWriteBatchedInserts} 且无 InnoDB 间隙锁死锁。</p>
  *
  * @author xxxcrel
  */
 public class JdbcUserConversationSyncPointRepository implements UserConversationSyncPointRepository {
 
-    private static final Column<UserConversationSyncPoint, String> COL_USER_ID =
-            Column.string("user_id", UserConversationSyncPoint::getUserId);
-    private static final Column<UserConversationSyncPoint, String> COL_CONVERSATION_ID =
-            Column.string("conversation_id", UserConversationSyncPoint::getConversationId);
-    private static final Column<UserConversationSyncPoint, Long> COL_READ_SEQ =
-            Column.int64("read_seq", UserConversationSyncPoint::getReadSeq);
-    private static final Column<UserConversationSyncPoint, Long> COL_MAX_SEQ =
-            Column.int64("max_seq", UserConversationSyncPoint::getMaxSeq);
-    private static final Column<UserConversationSyncPoint, Long> COL_MIN_SEQ =
-            Column.int64("min_seq", UserConversationSyncPoint::getMinSeq);
-
-    private static final TableSpec<UserConversationSyncPoint> TABLE =
-            TableSpec.<UserConversationSyncPoint>builder("im_user_conversation_sync_point")
-                    .pk(COL_USER_ID)
-                    .pk(COL_CONVERSATION_ID)
-                    .column(COL_READ_SEQ)
-                    .column(COL_MAX_SEQ)
-                    .column(COL_MIN_SEQ)
-                    .rowMapper(JdbcUserConversationSyncPointRepository::mapRow)
-                    .build();
-
-    private final JdbcTemplate jdbcTemplate;
+    private final DSLContext dsl;
     private final TransactionTemplate transactionTemplate;
-    private final String upsertReadSeqSql;
-    private final String upsertMaxSeqSql;
-    private final String upsertMinSeqSql;
+    private final Query upsertReadSeqTemplate;
+    private final Query upsertMaxSeqTemplate;
 
-    public JdbcUserConversationSyncPointRepository(
-            JdbcTemplate jdbcTemplate,
-            TransactionTemplate transactionTemplate,
-            SqlDialect dialect) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
+    public JdbcUserConversationSyncPointRepository(DSLContext dsl, TransactionTemplate transactionTemplate) {
+        this.dsl = Objects.requireNonNull(dsl, "dsl");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
-        Objects.requireNonNull(dialect, "dialect");
-        this.upsertReadSeqSql = dialect.upsertMonotonicMax(TABLE, COL_READ_SEQ);
-        this.upsertMaxSeqSql = dialect.upsertMonotonicMax(TABLE, COL_MAX_SEQ);
-        this.upsertMinSeqSql = dialect.upsert(TABLE, List.of(COL_MIN_SEQ));
+        this.upsertReadSeqTemplate = dsl.insertInto(
+                        IM_USER_CONVERSATION_SYNC_POINT,
+                        IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ)
+                .values((String) null, null, null, null, null)
+                .onConflict(
+                        IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID)
+                .doUpdate()
+                .set(
+                        IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
+                        DSL.greatest(
+                                IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
+                                DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ)));
+        this.upsertMaxSeqTemplate = dsl.insertInto(
+                        IM_USER_CONVERSATION_SYNC_POINT,
+                        IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ)
+                .values((String) null, null, null, null, null)
+                .onConflict(
+                        IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID)
+                .doUpdate()
+                .set(
+                        IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
+                        DSL.greatest(
+                                IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
+                                DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ)));
     }
 
     @Override
@@ -91,8 +97,7 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
         if (compacted.isEmpty()) {
             return;
         }
-        List<UserConversationSyncPoint> sorted = sortedRows(compacted, true);
-        executeChunkedMonotonicUpsert(upsertReadSeqSql, sorted);
+        executeChunkedMonotonicUpsert(upsertReadSeqTemplate, sortedEntries(compacted), true);
     }
 
     @Override
@@ -124,15 +129,24 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
         if (compacted.isEmpty()) {
             return;
         }
-        List<UserConversationSyncPoint> sorted = sortedRows(compacted, false);
-        executeChunkedMonotonicUpsert(upsertMaxSeqSql, sorted);
+        executeChunkedMonotonicUpsert(upsertMaxSeqTemplate, sortedEntries(compacted), false);
     }
 
-    private void executeChunkedMonotonicUpsert(String sql, List<UserConversationSyncPoint> sorted) {
-        for (List<UserConversationSyncPoint> chunk : JdbcSqlSupport.chunked(sorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+    private void executeChunkedMonotonicUpsert(Query template, List<SeqEntry> sorted, boolean isReadSeq) {
+        for (List<SeqEntry> chunk : JdbcSqlSupport.chunked(sorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
             JdbcSqlSupport.executeWithUpsertRetry(() ->
-                    transactionTemplate.executeWithoutResult(status ->
-                            jdbcTemplate.batchUpdate(sql, TABLE.batchSetter(chunk))));
+                    transactionTemplate.executeWithoutResult(status -> {
+                        BatchBindStep batch = dsl.batch(template);
+                        for (SeqEntry entry : chunk) {
+                            batch.bind(
+                                    entry.userId(),
+                                    entry.conversationId(),
+                                    isReadSeq ? entry.seq() : 0L,
+                                    isReadSeq ? 0L : entry.seq(),
+                                    0L);
+                        }
+                        batch.execute();
+                    }));
         }
     }
 
@@ -149,7 +163,22 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
         if (minSeq < 0L) {
             throw new IllegalArgumentException("minSeq must not be negative: " + minSeq);
         }
-        jdbcTemplate.update(upsertMinSeqSql, TABLE.setter(syncPointRow(userId, conversationId, 0L, 0L, minSeq)));
+        dsl.insertInto(
+                        IM_USER_CONVERSATION_SYNC_POINT,
+                        IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ)
+                .values(userId, conversationId, 0L, 0L, minSeq)
+                .onConflict(
+                        IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID)
+                .doUpdate()
+                .set(
+                        IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ,
+                        DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ))
+                .execute();
     }
 
     @Override
@@ -168,14 +197,16 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
             result.put(conversationId, 0L);
         }
         for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
-            String sql = "SELECT conversation_id, read_seq FROM im_user_conversation_sync_point "
-                    + "WHERE user_id = ? AND conversation_id IN (" + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(chunk.size() + 1);
-            params.add(userId);
-            params.addAll(chunk);
-            jdbcTemplate.query(sql, rs -> {
-                result.put(rs.getString("conversation_id"), rs.getLong("read_seq"));
-            }, params.toArray());
+            dsl.select(
+                            IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID,
+                            IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ)
+                    .from(IM_USER_CONVERSATION_SYNC_POINT)
+                    .where(IM_USER_CONVERSATION_SYNC_POINT.USER_ID.eq(userId))
+                    .and(IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID.in(chunk))
+                    .fetch()
+                    .forEach(r -> result.put(
+                            r.get(IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID),
+                            JooqSupport.longOrZero(r.get(IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ))));
         }
         return result;
     }
@@ -185,12 +216,11 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
         if (JdbcSqlSupport.isBlank(userId) || JdbcSqlSupport.isBlank(conversationId)) {
             return Optional.empty();
         }
-        List<UserConversationSyncPoint> rows = jdbcTemplate.query(
-                TABLE.selectByPkSql(),
-                TABLE.rowMapper(),
-                userId,
-                conversationId);
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+        ImUserConversationSyncPointRecord rec = dsl.selectFrom(IM_USER_CONVERSATION_SYNC_POINT)
+                .where(IM_USER_CONVERSATION_SYNC_POINT.USER_ID.eq(userId))
+                .and(IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID.eq(conversationId))
+                .fetchOne();
+        return rec == null ? Optional.empty() : Optional.of(toDomain(rec));
     }
 
     @Override
@@ -201,13 +231,11 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
         }
         Map<String, UserConversationSyncPoint> byConv = new LinkedHashMap<>(validIds.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
-            String sql = TABLE.selectFromSql() + "WHERE user_id = ? AND conversation_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(chunk.size() + 1);
-            params.add(userId);
-            params.addAll(chunk);
-            for (UserConversationSyncPoint point : jdbcTemplate.query(sql, TABLE.rowMapper(), params.toArray())) {
-                byConv.putIfAbsent(point.getConversationId(), point);
+            for (ImUserConversationSyncPointRecord rec : dsl.selectFrom(IM_USER_CONVERSATION_SYNC_POINT)
+                    .where(IM_USER_CONVERSATION_SYNC_POINT.USER_ID.eq(userId))
+                    .and(IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID.in(chunk))
+                    .fetch()) {
+                byConv.putIfAbsent(rec.getConversationId(), toDomain(rec));
             }
         }
         List<UserConversationSyncPoint> ordered = new ArrayList<>(byConv.size());
@@ -225,50 +253,34 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
         if (JdbcSqlSupport.isBlank(userId)) {
             return new ArrayList<>();
         }
-        return new ArrayList<>(jdbcTemplate.query(TABLE.selectFromSql() + "WHERE user_id = ?", TABLE.rowMapper(), userId));
+        return new ArrayList<>(dsl.selectFrom(IM_USER_CONVERSATION_SYNC_POINT)
+                .where(IM_USER_CONVERSATION_SYNC_POINT.USER_ID.eq(userId))
+                .fetch(JdbcUserConversationSyncPointRepository::toDomain));
     }
 
-    private static UserConversationSyncPoint syncPointRow(
-            String userId,
-            String conversationId,
-            long readSeq,
-            long maxSeq,
-            long minSeq) {
+    private static UserConversationSyncPoint toDomain(ImUserConversationSyncPointRecord rec) {
         UserConversationSyncPoint point = new UserConversationSyncPoint();
-        point.setId(userId + ":" + conversationId);
-        point.setUserId(userId);
-        point.setConversationId(conversationId);
-        point.setReadSeq(readSeq);
-        point.setMaxSeq(maxSeq);
-        point.setMinSeq(minSeq);
+        point.setId(rec.getUserId() + ":" + rec.getConversationId());
+        point.setUserId(rec.getUserId());
+        point.setConversationId(rec.getConversationId());
+        point.setReadSeq(JooqSupport.longOrZero(rec.getReadSeq()));
+        point.setMaxSeq(JooqSupport.longOrZero(rec.getMaxSeq()));
+        point.setMinSeq(JooqSupport.longOrZero(rec.getMinSeq()));
         return point;
     }
 
-    private static UserConversationSyncPoint mapRow(ResultSet rs, int rowNum) throws SQLException {
-        return syncPointRow(
-                COL_USER_ID.read(rs),
-                COL_CONVERSATION_ID.read(rs),
-                COL_READ_SEQ.read(rs),
-                COL_MAX_SEQ.read(rs),
-                COL_MIN_SEQ.read(rs));
-    }
-
-    private static List<UserConversationSyncPoint> sortedRows(Map<SyncKey, Long> compacted, boolean isReadSeq) {
-        List<UserConversationSyncPoint> list = new ArrayList<>(compacted.size());
+    private static List<SeqEntry> sortedEntries(Map<SyncKey, Long> compacted) {
+        List<SeqEntry> list = new ArrayList<>(compacted.size());
         for (Map.Entry<SyncKey, Long> entry : compacted.entrySet()) {
-            long seq = entry.getValue();
-            list.add(syncPointRow(
-                    entry.getKey().userId(),
-                    entry.getKey().conversationId(),
-                    isReadSeq ? seq : 0L,
-                    isReadSeq ? 0L : seq,
-                    0L));
+            list.add(new SeqEntry(entry.getKey().userId(), entry.getKey().conversationId(), entry.getValue()));
         }
-        list.sort(Comparator.comparing(UserConversationSyncPoint::getUserId)
-                .thenComparing(UserConversationSyncPoint::getConversationId));
+        list.sort(Comparator.comparing(SeqEntry::userId).thenComparing(SeqEntry::conversationId));
         return list;
     }
 
     private record SyncKey(String userId, String conversationId) {
+    }
+
+    private record SeqEntry(String userId, String conversationId, long seq) {
     }
 }

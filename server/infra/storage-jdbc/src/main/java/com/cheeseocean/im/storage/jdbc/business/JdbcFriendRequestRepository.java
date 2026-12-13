@@ -3,81 +3,45 @@ package com.cheeseocean.im.storage.jdbc.business;
 import com.cheeseocean.im.common.api.business.domain.FriendRequest;
 import com.cheeseocean.im.common.api.enums.HandleResultEnum;
 import com.cheeseocean.im.common.core.business.repository.FriendRequestRepository;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import com.cheeseocean.im.storage.jdbc.table.Column;
-import com.cheeseocean.im.storage.jdbc.table.TableSpec;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImFriendRequestRecord;
+import org.jooq.Condition;
+import org.jooq.DSLContext;
+import org.jooq.Field;
+import org.jooq.Query;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_FRIEND_REQUEST;
+
 /**
- * {@link FriendRequestRepository} 的关系型共享 JDBC 实现。
+ * {@link FriendRequestRepository} 的 jOOQ 关系型共享实现。
  *
  * @author xxxcrel
  */
 public class JdbcFriendRequestRepository implements FriendRequestRepository {
 
-    private static final Column<FriendRequest, String> COL_FROM_USER_ID =
-            Column.string("from_user_id", FriendRequest::getFromUserId);
-    private static final Column<FriendRequest, String> COL_TO_USER_ID =
-            Column.string("to_user_id", FriendRequest::getToUserId);
-    private static final Column<FriendRequest, Integer> COL_HANDLE_RESULT =
-            Column.int32("handle_result", r -> r.getHandleResult() != null ? r.getHandleResult().getCode() : 0);
-    private static final Column<FriendRequest, String> COL_REQ_MSG =
-            Column.string("req_msg", FriendRequest::getReqMsg);
-    private static final Column<FriendRequest, String> COL_HANDLER_USER_ID =
-            Column.string("handler_user_id", FriendRequest::getHandlerUserId);
-    private static final Column<FriendRequest, String> COL_HANDLE_MSG =
-            Column.string("handle_msg", FriendRequest::getHandleMsg);
-    private static final Column<FriendRequest, Long> COL_HANDLE_TIME =
-            Column.int64("handle_time", FriendRequest::getHandleTime);
-    private static final Column<FriendRequest, String> COL_EX = Column.string("ex", FriendRequest::getEx);
-    private static final Column<FriendRequest, Long> COL_CREATE_TIME =
-            Column.int64("create_time", FriendRequest::getCreateTime);
-    private static final Column<FriendRequest, Long> COL_UPDATED_AT =
-            Column.int64("updated_at", FriendRequest::getUpdatedAt);
-
-    private static final TableSpec<FriendRequest> TABLE = TableSpec.<FriendRequest>builder("im_friend_request")
-            .pk(COL_FROM_USER_ID)
-            .pk(COL_TO_USER_ID)
-            .column(COL_HANDLE_RESULT)
-            .column(COL_REQ_MSG)
-            .column(COL_HANDLER_USER_ID)
-            .column(COL_HANDLE_MSG)
-            .column(COL_HANDLE_TIME)
-            .column(COL_EX)
-            .column(COL_CREATE_TIME)
-            .column(COL_UPDATED_AT)
-            .rowMapper(JdbcFriendRequestRepository::mapRow)
-            .build();
-
-    private static final Map<String, String> ALLOWED_COLUMNS = Map.of(
-            "handleResult", COL_HANDLE_RESULT.name(),
-            "reqMsg", COL_REQ_MSG.name(),
-            "handlerUserId", COL_HANDLER_USER_ID.name(),
-            "handleMsg", COL_HANDLE_MSG.name(),
-            "handleTime", COL_HANDLE_TIME.name(),
-            "ex", COL_EX.name(),
-            "createTime", COL_CREATE_TIME.name(),
-            "updatedAt", COL_UPDATED_AT.name()
+    private static final Map<String, Field<?>> ALLOWED_FIELDS = Map.of(
+            "handleResult", IM_FRIEND_REQUEST.HANDLE_RESULT,
+            "reqMsg", IM_FRIEND_REQUEST.REQ_MSG,
+            "handlerUserId", IM_FRIEND_REQUEST.HANDLER_USER_ID,
+            "handleMsg", IM_FRIEND_REQUEST.HANDLE_MSG,
+            "handleTime", IM_FRIEND_REQUEST.HANDLE_TIME,
+            "ex", IM_FRIEND_REQUEST.EX,
+            "createTime", IM_FRIEND_REQUEST.CREATE_TIME,
+            "updatedAt", IM_FRIEND_REQUEST.UPDATED_AT
     );
 
-    private final JdbcTemplate jdbcTemplate;
-    private final String upsertSql;
+    private final DSLContext dsl;
+    private final Query upsertTemplate;
 
-    public JdbcFriendRequestRepository(JdbcTemplate jdbcTemplate, SqlDialect dialect) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
-        Objects.requireNonNull(dialect, "dialect");
-        this.upsertSql = dialect.upsert(
-                TABLE,
-                List.of(COL_HANDLE_RESULT, COL_REQ_MSG, COL_HANDLER_USER_ID,
-                        COL_HANDLE_MSG, COL_HANDLE_TIME, COL_EX, COL_UPDATED_AT));
+    public JdbcFriendRequestRepository(DSLContext dsl) {
+        this.dsl = Objects.requireNonNull(dsl, "dsl");
+        this.upsertTemplate = JooqCrudSupport.buildUpsertTemplate(
+                dsl, IM_FRIEND_REQUEST, IM_FRIEND_REQUEST.CREATE_TIME);
     }
 
     @Override
@@ -95,9 +59,8 @@ public class JdbcFriendRequestRepository implements FriendRequestRepository {
         }
         valid.sort(Comparator.comparing(FriendRequest::getFromUserId)
                 .thenComparing(FriendRequest::getToUserId));
-        for (List<FriendRequest> chunk : JdbcSqlSupport.chunked(valid, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-            jdbcTemplate.batchUpdate(upsertSql, TABLE.batchSetter(chunk));
-        }
+        JooqCrudSupport.upsertBatch(
+                dsl, upsertTemplate, valid.stream().map(JdbcFriendRequestRepository::toRecord).toList());
     }
 
     @Override
@@ -106,16 +69,15 @@ public class JdbcFriendRequestRepository implements FriendRequestRepository {
                 || fields == null || fields.isEmpty()) {
             return;
         }
-        JdbcSqlSupport.DynamicSetClause setClause = JdbcSqlSupport.buildDynamicSet(fields, ALLOWED_COLUMNS);
-        if (setClause.sql().isEmpty()) {
+        Map<Field<?>, Object> updates = JdbcSqlSupport.buildJooqUpdateMap(fields, ALLOWED_FIELDS);
+        if (updates.isEmpty()) {
             return;
         }
-        List<Object> params = new ArrayList<>(setClause.params());
-        params.add(fromUserId);
-        params.add(toUserId);
-        jdbcTemplate.update(
-                "UPDATE im_friend_request SET " + setClause.sql() + " WHERE from_user_id = ? AND to_user_id = ?",
-                params.toArray());
+        dsl.update(IM_FRIEND_REQUEST)
+                .set(updates)
+                .where(IM_FRIEND_REQUEST.FROM_USER_ID.eq(fromUserId))
+                .and(IM_FRIEND_REQUEST.TO_USER_ID.eq(toUserId))
+                .execute();
     }
 
     @Override
@@ -132,7 +94,10 @@ public class JdbcFriendRequestRepository implements FriendRequestRepository {
         if (JdbcSqlSupport.isBlank(fromUserId) || JdbcSqlSupport.isBlank(toUserId)) {
             return;
         }
-        jdbcTemplate.update(TABLE.deleteByPkSql(), fromUserId, toUserId);
+        dsl.deleteFrom(IM_FRIEND_REQUEST)
+                .where(IM_FRIEND_REQUEST.FROM_USER_ID.eq(fromUserId))
+                .and(IM_FRIEND_REQUEST.TO_USER_ID.eq(toUserId))
+                .execute();
     }
 
     @Override
@@ -140,12 +105,11 @@ public class JdbcFriendRequestRepository implements FriendRequestRepository {
         if (JdbcSqlSupport.isBlank(fromUserId) || JdbcSqlSupport.isBlank(toUserId)) {
             return null;
         }
-        List<FriendRequest> rows = jdbcTemplate.query(
-                TABLE.selectByPkSql(),
-                TABLE.rowMapper(),
-                fromUserId,
-                toUserId);
-        return rows.isEmpty() ? null : rows.get(0);
+        ImFriendRequestRecord rec = dsl.selectFrom(IM_FRIEND_REQUEST)
+                .where(IM_FRIEND_REQUEST.FROM_USER_ID.eq(fromUserId))
+                .and(IM_FRIEND_REQUEST.TO_USER_ID.eq(toUserId))
+                .fetchOne();
+        return rec == null ? null : toDomain(rec);
     }
 
     @Override
@@ -153,20 +117,22 @@ public class JdbcFriendRequestRepository implements FriendRequestRepository {
         if (JdbcSqlSupport.isBlank(userA) || JdbcSqlSupport.isBlank(userB)) {
             return new ArrayList<>();
         }
-        String sql = TABLE.selectFromSql()
-                + "WHERE (from_user_id = ? AND to_user_id = ?) OR (from_user_id = ? AND to_user_id = ?) "
-                + "ORDER BY updated_at DESC";
-        return new ArrayList<>(jdbcTemplate.query(sql, TABLE.rowMapper(), userA, userB, userB, userA));
+        Condition ab = IM_FRIEND_REQUEST.FROM_USER_ID.eq(userA).and(IM_FRIEND_REQUEST.TO_USER_ID.eq(userB));
+        Condition ba = IM_FRIEND_REQUEST.FROM_USER_ID.eq(userB).and(IM_FRIEND_REQUEST.TO_USER_ID.eq(userA));
+        return new ArrayList<>(dsl.selectFrom(IM_FRIEND_REQUEST)
+                .where(ab.or(ba))
+                .orderBy(IM_FRIEND_REQUEST.UPDATED_AT.desc())
+                .fetch(JdbcFriendRequestRepository::toDomain));
     }
 
     @Override
     public List<FriendRequest> findIncoming(String toUserId, List<Integer> handleResults, int limit, int offset) {
-        return findByDirection("to_user_id", toUserId, handleResults, limit, offset);
+        return findByDirection(IM_FRIEND_REQUEST.TO_USER_ID, toUserId, handleResults, limit, offset);
     }
 
     @Override
     public List<FriendRequest> findOutgoing(String fromUserId, List<Integer> handleResults, int limit, int offset) {
-        return findByDirection("from_user_id", fromUserId, handleResults, limit, offset);
+        return findByDirection(IM_FRIEND_REQUEST.FROM_USER_ID, fromUserId, handleResults, limit, offset);
     }
 
     @Override
@@ -174,17 +140,17 @@ public class JdbcFriendRequestRepository implements FriendRequestRepository {
         if (JdbcSqlSupport.isBlank(toUserId)) {
             return 0L;
         }
-        Long count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM im_friend_request WHERE to_user_id = ? AND handle_result = ? AND updated_at > ?",
-                Long.class,
-                toUserId,
-                HandleResultEnum.PENDING.getCode(),
-                afterTs);
+        Long count = dsl.selectCount()
+                .from(IM_FRIEND_REQUEST)
+                .where(IM_FRIEND_REQUEST.TO_USER_ID.eq(toUserId))
+                .and(IM_FRIEND_REQUEST.HANDLE_RESULT.eq(HandleResultEnum.PENDING.getCode()))
+                .and(IM_FRIEND_REQUEST.UPDATED_AT.gt(afterTs))
+                .fetchOne(0, Long.class);
         return count == null ? 0L : count;
     }
 
     private List<FriendRequest> findByDirection(
-            String directionColumn,
+            Field<String> directionField,
             String userId,
             List<Integer> handleResults,
             int limit,
@@ -192,37 +158,46 @@ public class JdbcFriendRequestRepository implements FriendRequestRepository {
         if (JdbcSqlSupport.isBlank(userId)) {
             return new ArrayList<>();
         }
-        StringBuilder sql = new StringBuilder(TABLE.selectFromSql())
-                .append("WHERE ").append(directionColumn).append(" = ? ");
-        List<Object> params = new ArrayList<>();
-        params.add(userId);
+        Condition filter = directionField.eq(userId);
         if (handleResults != null && !handleResults.isEmpty()) {
-            sql.append("AND handle_result IN (")
-                    .append(JdbcSqlSupport.placeholders(handleResults.size()))
-                    .append(") ");
-            params.addAll(handleResults);
+            filter = filter.and(IM_FRIEND_REQUEST.HANDLE_RESULT.in(handleResults));
         }
-        sql.append("ORDER BY updated_at DESC LIMIT ? OFFSET ?");
-        params.add(limit > 0 ? limit : Integer.MAX_VALUE);
-        params.add(Math.max(0, offset));
-        return new ArrayList<>(jdbcTemplate.query(sql.toString(), TABLE.rowMapper(), params.toArray()));
+        return new ArrayList<>(dsl.selectFrom(IM_FRIEND_REQUEST)
+                .where(filter)
+                .orderBy(IM_FRIEND_REQUEST.UPDATED_AT.desc())
+                .limit(limit > 0 ? limit : Integer.MAX_VALUE)
+                .offset(Math.max(0, offset))
+                .fetch(JdbcFriendRequestRepository::toDomain));
     }
 
-    private static FriendRequest mapRow(ResultSet rs, int rowNum) throws SQLException {
-        String fromUserId = COL_FROM_USER_ID.read(rs);
-        String toUserId = COL_TO_USER_ID.read(rs);
+    private static ImFriendRequestRecord toRecord(FriendRequest request) {
+        ImFriendRequestRecord rec = new ImFriendRequestRecord();
+        rec.setFromUserId(request.getFromUserId());
+        rec.setToUserId(request.getToUserId());
+        rec.setHandleResult(request.getHandleResult() != null ? request.getHandleResult().getCode() : 0);
+        rec.setReqMsg(request.getReqMsg());
+        rec.setHandlerUserId(request.getHandlerUserId());
+        rec.setHandleMsg(request.getHandleMsg());
+        rec.setHandleTime(request.getHandleTime());
+        rec.setEx(request.getEx());
+        rec.setCreateTime(request.getCreateTime());
+        rec.setUpdatedAt(request.getUpdatedAt());
+        return rec;
+    }
+
+    private static FriendRequest toDomain(ImFriendRequestRecord rec) {
         FriendRequest request = new FriendRequest();
-        request.setId(fromUserId + ":" + toUserId);
-        request.setFromUserId(fromUserId);
-        request.setToUserId(toUserId);
-        request.setHandleResult(HandleResultEnum.fromCode(COL_HANDLE_RESULT.read(rs)));
-        request.setReqMsg(COL_REQ_MSG.read(rs));
-        request.setHandlerUserId(COL_HANDLER_USER_ID.read(rs));
-        request.setHandleMsg(COL_HANDLE_MSG.read(rs));
-        request.setHandleTime(COL_HANDLE_TIME.read(rs));
-        request.setEx(COL_EX.read(rs));
-        request.setCreateTime(COL_CREATE_TIME.read(rs));
-        request.setUpdatedAt(COL_UPDATED_AT.read(rs));
+        request.setId(rec.getFromUserId() + ":" + rec.getToUserId());
+        request.setFromUserId(rec.getFromUserId());
+        request.setToUserId(rec.getToUserId());
+        request.setHandleResult(HandleResultEnum.fromCode(JooqSupport.intOrZero(rec.getHandleResult())));
+        request.setReqMsg(rec.getReqMsg());
+        request.setHandlerUserId(rec.getHandlerUserId());
+        request.setHandleMsg(rec.getHandleMsg());
+        request.setHandleTime(JooqSupport.longOrZero(rec.getHandleTime()));
+        request.setEx(rec.getEx());
+        request.setCreateTime(JooqSupport.longOrZero(rec.getCreateTime()));
+        request.setUpdatedAt(JooqSupport.longOrZero(rec.getUpdatedAt()));
         return request;
     }
 }

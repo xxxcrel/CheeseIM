@@ -2,6 +2,10 @@ plugins {
     id 'java-test-fixtures'
 }
 
+configurations {
+    jooqGenerator
+}
+
 dependencies {
     implementation project(':common-api')
     implementation project(':common-core')
@@ -10,6 +14,10 @@ dependencies {
     implementation 'com.zaxxer:HikariCP'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
     implementation 'io.micrometer:micrometer-core'
+    implementation 'org.jooq:jooq'
+
+    jooqGenerator 'org.jooq:jooq-codegen'
+    jooqGenerator 'org.jooq:jooq-meta-extensions'
 
     testFixturesImplementation project(':common-api')
     testFixturesImplementation project(':common-core')
@@ -17,6 +25,99 @@ dependencies {
     testFixturesImplementation 'org.assertj:assertj-core'
     testFixturesImplementation 'org.springframework:spring-jdbc'
     testFixturesImplementation 'com.fasterxml.jackson.core:jackson-databind'
+    testFixturesImplementation 'org.jooq:jooq'
+}
+
+def jooqBuildDir = layout.buildDirectory.dir('generated-src/jooq')
+def jooqDdlFile = layout.buildDirectory.file('generated-src/jooq/ddl/schema-all.sql')
+def jooqConfigFile = layout.buildDirectory.file('generated-src/jooq/jooq-config.xml')
+def jooqOutputDir = layout.buildDirectory.dir('generated-src/jooq/main')
+def distroPgBusinessDdl = file("${rootDir}/../distro/postgres/schema-business.sql")
+def distroPgHistoryDdl = file("${rootDir}/../distro/postgres/schema-history.sql")
+
+tasks.register('prepareJooqInputs') {
+    group = 'build'
+    description = '从 distro/postgres/schema-*.sql 汇总并生成 jOOQ DDLDatabase 输入与配置文件。'
+    inputs.files(distroPgBusinessDdl, distroPgHistoryDdl)
+    outputs.files(jooqDdlFile, jooqConfigFile)
+    doLast {
+        def ddlOut = jooqDdlFile.get().asFile
+        ddlOut.parentFile.mkdirs()
+        def combined = distroPgBusinessDdl.getText('UTF-8') + '\n' + distroPgHistoryDdl.getText('UTF-8')
+        // 剥离 PostgreSQL 专属表存储参数（fillfactor），保留全部表、列、主键、类型与索引定义。
+        def sanitized = combined.replaceAll(/(?is)ALTER\s+TABLE\s+[\w.]+\s+SET\s*\([^;]+\)\s*;/, '')
+        ddlOut.setText(sanitized, 'UTF-8')
+
+        def outDirPath = jooqOutputDir.get().asFile.absolutePath.replace('\\', '/')
+        def ddlPath = ddlOut.absolutePath.replace('\\', '/')
+        def configOut = jooqConfigFile.get().asFile
+        configOut.parentFile.mkdirs()
+        configOut.setText("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<configuration xmlns="http://www.jooq.org/xsd/jooq-codegen-3.19.0.xsd">
+    <generator>
+        <name>org.jooq.codegen.JavaGenerator</name>
+        <database>
+            <name>org.jooq.meta.extensions.ddl.DDLDatabase</name>
+            <properties>
+                <property>
+                    <key>scripts</key>
+                    <value>${ddlPath}</value>
+                </property>
+                <property>
+                    <key>defaultNameCase</key>
+                    <value>lower</value>
+                </property>
+            </properties>
+            <forcedTypes>
+                <forcedType>
+                    <name>VARBINARY</name>
+                    <includeTypes>(?i:BLOB|BINARY\\s+LARGE\\s+OBJECT|BYTEA)</includeTypes>
+                </forcedType>
+                <forcedType>
+                    <name>VARCHAR</name>
+                    <includeTypes>(?i:CLOB|CHARACTER\\s+LARGE\\s+OBJECT)</includeTypes>
+                </forcedType>
+            </forcedTypes>
+        </database>
+        <generate>
+            <records>true</records>
+            <pojos>false</pojos>
+            <daos>false</daos>
+            <deprecated>false</deprecated>
+            <javaTimeTypes>true</javaTimeTypes>
+            <globalObjectReferences>true</globalObjectReferences>
+        </generate>
+        <target>
+            <packageName>com.cheeseocean.im.storage.jdbc.jooq</packageName>
+            <directory>${outDirPath}</directory>
+        </target>
+    </generator>
+</configuration>
+""", 'UTF-8')
+    }
+}
+
+tasks.register('generateJooq', JavaExec) {
+    group = 'build'
+    description = '基于 distro/postgres DDL 生成强类型 jOOQ 表与 Record。'
+    dependsOn tasks.named('prepareJooqInputs')
+    inputs.files(jooqDdlFile, jooqConfigFile)
+    outputs.dir(jooqOutputDir)
+    classpath = configurations.jooqGenerator
+    mainClass = 'org.jooq.codegen.GenerationTool'
+    args(jooqConfigFile.get().asFile.absolutePath)
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir(jooqOutputDir)
+        }
+    }
+}
+
+tasks.named('compileJava') {
+    dependsOn tasks.named('generateJooq')
 }
 
 bootJar {

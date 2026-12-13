@@ -2,72 +2,43 @@ package com.cheeseocean.im.storage.jdbc.business;
 
 import com.cheeseocean.im.common.api.business.domain.Friendship;
 import com.cheeseocean.im.common.core.business.repository.FriendshipRepository;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import com.cheeseocean.im.storage.jdbc.table.Column;
-import com.cheeseocean.im.storage.jdbc.table.TableSpec;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImFriendshipRecord;
+import org.jooq.DSLContext;
+import org.jooq.Field;
+import org.jooq.Query;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_FRIENDSHIP;
+
 /**
- * {@link FriendshipRepository} 的关系型共享 JDBC 实现。
+ * {@link FriendshipRepository} 的 jOOQ 关系型共享实现。
  *
  * @author xxxcrel
  */
 public class JdbcFriendshipRepository implements FriendshipRepository {
 
-    private static final Column<Friendship, String> COL_OWNER_USER_ID =
-            Column.string("owner_user_id", Friendship::getUserId);
-    private static final Column<Friendship, String> COL_FRIEND_USER_ID =
-            Column.string("friend_user_id", Friendship::getFriendId);
-    private static final Column<Friendship, String> COL_REMARK = Column.string("remark", Friendship::getRemark);
-    private static final Column<Friendship, Integer> COL_ADD_SOURCE =
-            Column.int32("add_source", Friendship::getAddSource);
-    private static final Column<Friendship, String> COL_OPERATOR_USER_ID =
-            Column.string("operator_user_id", Friendship::getOperatorId);
-    private static final Column<Friendship, Boolean> COL_IS_PINNED =
-            Column.bool("is_pinned", Friendship::isPinned);
-    private static final Column<Friendship, String> COL_EX = Column.string("ex", Friendship::getEx);
-    private static final Column<Friendship, Long> COL_CREATED_AT = Column.int64("created_at", Friendship::getCreatedAt);
-
-    private static final TableSpec<Friendship> TABLE = TableSpec.<Friendship>builder("im_friendship")
-            .pk(COL_OWNER_USER_ID)
-            .pk(COL_FRIEND_USER_ID)
-            .column(COL_REMARK)
-            .column(COL_ADD_SOURCE)
-            .column(COL_OPERATOR_USER_ID)
-            .column(COL_IS_PINNED)
-            .column(COL_EX)
-            .column(COL_CREATED_AT)
-            .rowMapper(JdbcFriendshipRepository::mapRow)
-            .build();
-
-    private static final Map<String, String> ALLOWED_COLUMNS = Map.of(
-            "remark", COL_REMARK.name(),
-            "addSource", COL_ADD_SOURCE.name(),
-            "operatorUserId", COL_OPERATOR_USER_ID.name(),
-            "operatorId", COL_OPERATOR_USER_ID.name(),
-            "isPinned", COL_IS_PINNED.name(),
-            "pinned", COL_IS_PINNED.name(),
-            "ex", COL_EX.name(),
-            "createdAt", COL_CREATED_AT.name()
+    private static final Map<String, Field<?>> ALLOWED_FIELDS = Map.of(
+            "remark", IM_FRIENDSHIP.REMARK,
+            "addSource", IM_FRIENDSHIP.ADD_SOURCE,
+            "operatorUserId", IM_FRIENDSHIP.OPERATOR_USER_ID,
+            "operatorId", IM_FRIENDSHIP.OPERATOR_USER_ID,
+            "isPinned", IM_FRIENDSHIP.IS_PINNED,
+            "pinned", IM_FRIENDSHIP.IS_PINNED,
+            "ex", IM_FRIENDSHIP.EX,
+            "createdAt", IM_FRIENDSHIP.CREATED_AT
     );
 
-    private final JdbcTemplate jdbcTemplate;
-    private final String upsertSql;
+    private final DSLContext dsl;
+    private final Query upsertTemplate;
 
-    public JdbcFriendshipRepository(JdbcTemplate jdbcTemplate, SqlDialect dialect) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
-        Objects.requireNonNull(dialect, "dialect");
-        this.upsertSql = dialect.upsert(
-                TABLE,
-                List.of(COL_REMARK, COL_ADD_SOURCE, COL_OPERATOR_USER_ID, COL_IS_PINNED, COL_EX));
+    public JdbcFriendshipRepository(DSLContext dsl) {
+        this.dsl = Objects.requireNonNull(dsl, "dsl");
+        this.upsertTemplate = JooqCrudSupport.buildUpsertTemplate(dsl, IM_FRIENDSHIP, IM_FRIENDSHIP.CREATED_AT);
     }
 
     @Override
@@ -84,9 +55,8 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
             return;
         }
         valid.sort(Comparator.comparing(Friendship::getUserId).thenComparing(Friendship::getFriendId));
-        for (List<Friendship> chunk : JdbcSqlSupport.chunked(valid, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-            jdbcTemplate.batchUpdate(upsertSql, TABLE.batchSetter(chunk));
-        }
+        JooqCrudSupport.upsertBatch(
+                dsl, upsertTemplate, valid.stream().map(JdbcFriendshipRepository::toRecord).toList());
     }
 
     @Override
@@ -96,12 +66,10 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
             return;
         }
         for (List<String> chunk : JdbcSqlSupport.chunked(validFriends)) {
-            String sql = "DELETE FROM im_friendship WHERE owner_user_id = ? AND friend_user_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(chunk.size() + 1);
-            params.add(ownerUserId);
-            params.addAll(chunk);
-            jdbcTemplate.update(sql, params.toArray());
+            dsl.deleteFrom(IM_FRIENDSHIP)
+                    .where(IM_FRIENDSHIP.OWNER_USER_ID.eq(ownerUserId))
+                    .and(IM_FRIENDSHIP.FRIEND_USER_ID.in(chunk))
+                    .execute();
         }
     }
 
@@ -111,16 +79,15 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
                 || fields == null || fields.isEmpty()) {
             return;
         }
-        JdbcSqlSupport.DynamicSetClause setClause = JdbcSqlSupport.buildDynamicSet(fields, ALLOWED_COLUMNS);
-        if (setClause.sql().isEmpty()) {
+        Map<Field<?>, Object> updates = JdbcSqlSupport.buildJooqUpdateMap(fields, ALLOWED_FIELDS);
+        if (updates.isEmpty()) {
             return;
         }
-        List<Object> params = new ArrayList<>(setClause.params());
-        params.add(ownerUserId);
-        params.add(friendUserId);
-        jdbcTemplate.update(
-                "UPDATE im_friendship SET " + setClause.sql() + " WHERE owner_user_id = ? AND friend_user_id = ?",
-                params.toArray());
+        dsl.update(IM_FRIENDSHIP)
+                .set(updates)
+                .where(IM_FRIENDSHIP.OWNER_USER_ID.eq(ownerUserId))
+                .and(IM_FRIENDSHIP.FRIEND_USER_ID.eq(friendUserId))
+                .execute();
     }
 
     @Override
@@ -129,19 +96,16 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
         if (JdbcSqlSupport.isBlank(ownerUserId) || validFriends.isEmpty() || fields == null || fields.isEmpty()) {
             return;
         }
-        JdbcSqlSupport.DynamicSetClause setClause = JdbcSqlSupport.buildDynamicSet(fields, ALLOWED_COLUMNS);
-        if (setClause.sql().isEmpty()) {
+        Map<Field<?>, Object> updates = JdbcSqlSupport.buildJooqUpdateMap(fields, ALLOWED_FIELDS);
+        if (updates.isEmpty()) {
             return;
         }
         for (List<String> chunk : JdbcSqlSupport.chunked(validFriends)) {
-            String sql = "UPDATE im_friendship SET " + setClause.sql()
-                    + " WHERE owner_user_id = ? AND friend_user_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(setClause.params().size() + chunk.size() + 1);
-            params.addAll(setClause.params());
-            params.add(ownerUserId);
-            params.addAll(chunk);
-            jdbcTemplate.update(sql, params.toArray());
+            dsl.update(IM_FRIENDSHIP)
+                    .set(updates)
+                    .where(IM_FRIENDSHIP.OWNER_USER_ID.eq(ownerUserId))
+                    .and(IM_FRIENDSHIP.FRIEND_USER_ID.in(chunk))
+                    .execute();
         }
     }
 
@@ -150,12 +114,11 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
         if (JdbcSqlSupport.isBlank(ownerUserId) || JdbcSqlSupport.isBlank(friendUserId)) {
             return null;
         }
-        List<Friendship> rows = jdbcTemplate.query(
-                TABLE.selectByPkSql(),
-                TABLE.rowMapper(),
-                ownerUserId,
-                friendUserId);
-        return rows.isEmpty() ? null : rows.get(0);
+        ImFriendshipRecord rec = dsl.selectFrom(IM_FRIENDSHIP)
+                .where(IM_FRIENDSHIP.OWNER_USER_ID.eq(ownerUserId))
+                .and(IM_FRIENDSHIP.FRIEND_USER_ID.eq(friendUserId))
+                .fetchOne();
+        return rec == null ? null : toDomain(rec);
     }
 
     @Override
@@ -166,12 +129,10 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
         }
         List<Friendship> results = new ArrayList<>(validFriends.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validFriends)) {
-            String sql = TABLE.selectFromSql() + "WHERE owner_user_id = ? AND friend_user_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(chunk.size() + 1);
-            params.add(ownerUserId);
-            params.addAll(chunk);
-            results.addAll(jdbcTemplate.query(sql, TABLE.rowMapper(), params.toArray()));
+            results.addAll(dsl.selectFrom(IM_FRIENDSHIP)
+                    .where(IM_FRIENDSHIP.OWNER_USER_ID.eq(ownerUserId))
+                    .and(IM_FRIENDSHIP.FRIEND_USER_ID.in(chunk))
+                    .fetch(JdbcFriendshipRepository::toDomain));
         }
         return results;
     }
@@ -184,12 +145,10 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
         }
         List<Friendship> results = new ArrayList<>(validOwners.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validOwners)) {
-            String sql = TABLE.selectFromSql() + "WHERE friend_user_id = ? AND owner_user_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(chunk.size() + 1);
-            params.add(friendUserId);
-            params.addAll(chunk);
-            results.addAll(jdbcTemplate.query(sql, TABLE.rowMapper(), params.toArray()));
+            results.addAll(dsl.selectFrom(IM_FRIENDSHIP)
+                    .where(IM_FRIENDSHIP.FRIEND_USER_ID.eq(friendUserId))
+                    .and(IM_FRIENDSHIP.OWNER_USER_ID.in(chunk))
+                    .fetch(JdbcFriendshipRepository::toDomain));
         }
         return results;
     }
@@ -200,9 +159,12 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
             return List.of();
         }
         int safeOffset = Math.max(0, offset);
-        String sql = TABLE.selectFromSql()
-                + "WHERE owner_user_id = ? ORDER BY is_pinned DESC, created_at DESC LIMIT ? OFFSET ?";
-        return jdbcTemplate.query(sql, TABLE.rowMapper(), ownerUserId, limit > 0 ? limit : Integer.MAX_VALUE, safeOffset);
+        return dsl.selectFrom(IM_FRIENDSHIP)
+                .where(IM_FRIENDSHIP.OWNER_USER_ID.eq(ownerUserId))
+                .orderBy(IM_FRIENDSHIP.IS_PINNED.desc(), IM_FRIENDSHIP.CREATED_AT.desc())
+                .limit(limit > 0 ? limit : Integer.MAX_VALUE)
+                .offset(safeOffset)
+                .fetch(JdbcFriendshipRepository::toDomain);
     }
 
     @Override
@@ -210,17 +172,14 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
         if (JdbcSqlSupport.isBlank(ownerUserId)) {
             return List.of();
         }
+        var query = dsl.select(IM_FRIENDSHIP.FRIEND_USER_ID)
+                .from(IM_FRIENDSHIP)
+                .where(IM_FRIENDSHIP.OWNER_USER_ID.eq(ownerUserId))
+                .orderBy(IM_FRIENDSHIP.IS_PINNED.desc(), IM_FRIENDSHIP.CREATED_AT.desc());
         if (limit > 0) {
-            return jdbcTemplate.query(
-                    "SELECT friend_user_id FROM im_friendship WHERE owner_user_id = ? ORDER BY is_pinned DESC, created_at DESC LIMIT ?",
-                    (rs, rowNum) -> rs.getString(1),
-                    ownerUserId,
-                    limit);
+            return query.limit(limit).fetch(IM_FRIENDSHIP.FRIEND_USER_ID);
         }
-        return jdbcTemplate.query(
-                "SELECT friend_user_id FROM im_friendship WHERE owner_user_id = ? ORDER BY is_pinned DESC, created_at DESC",
-                (rs, rowNum) -> rs.getString(1),
-                ownerUserId);
+        return query.fetch(IM_FRIENDSHIP.FRIEND_USER_ID);
     }
 
     @Override
@@ -228,25 +187,36 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
         if (JdbcSqlSupport.isBlank(friendUserId)) {
             return List.of();
         }
-        return jdbcTemplate.query(
-                "SELECT owner_user_id FROM im_friendship WHERE friend_user_id = ?",
-                (rs, rowNum) -> rs.getString(1),
-                friendUserId);
+        return dsl.select(IM_FRIENDSHIP.OWNER_USER_ID)
+                .from(IM_FRIENDSHIP)
+                .where(IM_FRIENDSHIP.FRIEND_USER_ID.eq(friendUserId))
+                .fetch(IM_FRIENDSHIP.OWNER_USER_ID);
     }
 
-    private static Friendship mapRow(ResultSet rs, int rowNum) throws SQLException {
-        String ownerUserId = COL_OWNER_USER_ID.read(rs);
-        String friendUserId = COL_FRIEND_USER_ID.read(rs);
+    private static ImFriendshipRecord toRecord(Friendship friendship) {
+        ImFriendshipRecord rec = new ImFriendshipRecord();
+        rec.setOwnerUserId(friendship.getUserId());
+        rec.setFriendUserId(friendship.getFriendId());
+        rec.setRemark(friendship.getRemark());
+        rec.setAddSource(friendship.getAddSource());
+        rec.setOperatorUserId(friendship.getOperatorId());
+        rec.setIsPinned(friendship.isPinned());
+        rec.setEx(friendship.getEx());
+        rec.setCreatedAt(friendship.getCreatedAt());
+        return rec;
+    }
+
+    private static Friendship toDomain(ImFriendshipRecord rec) {
         Friendship friendship = new Friendship();
-        friendship.setId(ownerUserId + ":" + friendUserId);
-        friendship.setUserId(ownerUserId);
-        friendship.setFriendId(friendUserId);
-        friendship.setRemark(COL_REMARK.read(rs));
-        friendship.setAddSource(COL_ADD_SOURCE.read(rs));
-        friendship.setOperatorId(COL_OPERATOR_USER_ID.read(rs));
-        friendship.setPinned(Boolean.TRUE.equals(COL_IS_PINNED.read(rs)));
-        friendship.setEx(COL_EX.read(rs));
-        friendship.setCreatedAt(COL_CREATED_AT.read(rs));
+        friendship.setId(rec.getOwnerUserId() + ":" + rec.getFriendUserId());
+        friendship.setUserId(rec.getOwnerUserId());
+        friendship.setFriendId(rec.getFriendUserId());
+        friendship.setRemark(rec.getRemark());
+        friendship.setAddSource(JooqSupport.intOrZero(rec.getAddSource()));
+        friendship.setOperatorId(rec.getOperatorUserId());
+        friendship.setPinned(JooqSupport.boolOrFalse(rec.getIsPinned()));
+        friendship.setEx(rec.getEx());
+        friendship.setCreatedAt(JooqSupport.longOrZero(rec.getCreatedAt()));
         return friendship;
     }
 }

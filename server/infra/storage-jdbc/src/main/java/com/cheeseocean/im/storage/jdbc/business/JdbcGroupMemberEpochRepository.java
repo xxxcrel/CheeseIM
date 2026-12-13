@@ -2,53 +2,42 @@ package com.cheeseocean.im.storage.jdbc.business;
 
 import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import com.cheeseocean.im.storage.jdbc.table.Column;
-import com.cheeseocean.im.storage.jdbc.table.TableSpec;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImGroupMemberEpochRecord;
+import org.jooq.BatchBindStep;
+import org.jooq.DSLContext;
+import org.jooq.Query;
+import org.jooq.impl.DSL;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_GROUP_MEMBER_EPOCH;
+
 /**
- * {@link GroupMemberEpochRepository} 的关系型共享 JDBC 实现。
+ * {@link GroupMemberEpochRepository} 的 jOOQ 关系型共享实现。
  *
  * @author xxxcrel
  */
 public class JdbcGroupMemberEpochRepository implements GroupMemberEpochRepository {
 
-    private static final Column<GroupMemberEpoch, String> COL_EPOCH_ID =
-            Column.string("epoch_id", GroupMemberEpoch::getEpochId);
-    private static final Column<GroupMemberEpoch, String> COL_GROUP_ID =
-            Column.string("group_id", GroupMemberEpoch::getGroupId);
-    private static final Column<GroupMemberEpoch, String> COL_USER_ID =
-            Column.string("user_id", GroupMemberEpoch::getUserId);
-    private static final Column<GroupMemberEpoch, Long> COL_JOINED_VERSION =
-            Column.int64("joined_version", GroupMemberEpoch::getJoinedVersion);
-    private static final Column<GroupMemberEpoch, Long> COL_LEFT_VERSION_EXCLUSIVE =
-            Column.int64("left_version_exclusive", GroupMemberEpoch::getLeftVersionExclusive);
+    private final DSLContext dsl;
+    private final Query insertIgnoreTemplate;
 
-    private static final TableSpec<GroupMemberEpoch> TABLE =
-            TableSpec.<GroupMemberEpoch>builder("im_group_member_epoch")
-                    .pk(COL_EPOCH_ID)
-                    .column(COL_GROUP_ID)
-                    .column(COL_USER_ID)
-                    .column(COL_JOINED_VERSION)
-                    .column(COL_LEFT_VERSION_EXCLUSIVE)
-                    .rowMapper(JdbcGroupMemberEpochRepository::mapRow)
-                    .build();
-
-    private final JdbcTemplate jdbcTemplate;
-    private final String insertIgnoreSql;
-
-    public JdbcGroupMemberEpochRepository(JdbcTemplate jdbcTemplate, SqlDialect dialect) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
-        Objects.requireNonNull(dialect, "dialect");
-        this.insertIgnoreSql = dialect.insertIgnore(TABLE);
+    public JdbcGroupMemberEpochRepository(DSLContext dsl) {
+        this.dsl = Objects.requireNonNull(dsl, "dsl");
+        this.insertIgnoreTemplate = JooqSupport.insertIgnore(
+                dsl,
+                dsl.insertInto(
+                                IM_GROUP_MEMBER_EPOCH,
+                                IM_GROUP_MEMBER_EPOCH.EPOCH_ID,
+                                IM_GROUP_MEMBER_EPOCH.GROUP_ID,
+                                IM_GROUP_MEMBER_EPOCH.USER_ID,
+                                IM_GROUP_MEMBER_EPOCH.JOINED_VERSION,
+                                IM_GROUP_MEMBER_EPOCH.LEFT_VERSION_EXCLUSIVE)
+                        .values((String) null, null, null, null, null),
+                IM_GROUP_MEMBER_EPOCH.EPOCH_ID);
     }
 
     @Override
@@ -73,7 +62,16 @@ public class JdbcGroupMemberEpochRepository implements GroupMemberEpochRepositor
         }
         valid.sort(Comparator.comparing(GroupMemberEpoch::getEpochId));
         for (List<GroupMemberEpoch> chunk : JdbcSqlSupport.chunked(valid, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-            jdbcTemplate.batchUpdate(insertIgnoreSql, TABLE.batchSetter(chunk));
+            BatchBindStep batch = dsl.batch(insertIgnoreTemplate);
+            for (GroupMemberEpoch e : chunk) {
+                batch.bind(
+                        e.getEpochId(),
+                        e.getGroupId(),
+                        e.getUserId(),
+                        e.getJoinedVersion(),
+                        e.getLeftVersionExclusive());
+            }
+            batch.execute();
         }
     }
 
@@ -85,15 +83,12 @@ public class JdbcGroupMemberEpochRepository implements GroupMemberEpochRepositor
         }
         validUsers.sort(String::compareTo);
         for (List<String> chunk : JdbcSqlSupport.chunked(validUsers)) {
-            String sql = "UPDATE im_group_member_epoch SET left_version_exclusive = ? "
-                    + "WHERE group_id = ? AND user_id IN (" + JdbcSqlSupport.placeholders(chunk.size())
-                    + ") AND left_version_exclusive = ?";
-            List<Object> params = new ArrayList<>(chunk.size() + 3);
-            params.add(leftVersionExclusive);
-            params.add(groupId);
-            params.addAll(chunk);
-            params.add(Long.MAX_VALUE);
-            jdbcTemplate.update(sql, params.toArray());
+            dsl.update(IM_GROUP_MEMBER_EPOCH)
+                    .set(IM_GROUP_MEMBER_EPOCH.LEFT_VERSION_EXCLUSIVE, leftVersionExclusive)
+                    .where(IM_GROUP_MEMBER_EPOCH.GROUP_ID.eq(groupId))
+                    .and(IM_GROUP_MEMBER_EPOCH.USER_ID.in(chunk))
+                    .and(IM_GROUP_MEMBER_EPOCH.LEFT_VERSION_EXCLUSIVE.eq(Long.MAX_VALUE))
+                    .execute();
         }
     }
 
@@ -112,34 +107,30 @@ public class JdbcGroupMemberEpochRepository implements GroupMemberEpochRepositor
         String userCursor = afterUserId == null ? "" : afterUserId;
         String epochCursor = afterEpochId == null ? "" : afterEpochId;
         // 元组游标比较直接命中 idx_im_group_epoch_snapshot 复合 B-Tree range seek。
-        String sql = TABLE.selectFromSql()
-                + """
-                WHERE group_id = ?
-                  AND joined_version <= ?
-                  AND left_version_exclusive > ?
-                  AND (joined_version, user_id, epoch_id) > (?, ?, ?)
-                ORDER BY joined_version ASC, user_id ASC, epoch_id ASC
-                LIMIT ?
-                """;
-        return jdbcTemplate.query(
-                sql,
-                TABLE.rowMapper(),
-                groupId,
-                snapshotVersion,
-                snapshotVersion,
-                afterJoinedVersion,
-                userCursor,
-                epochCursor,
-                pageLimit + 1);
+        return dsl.selectFrom(IM_GROUP_MEMBER_EPOCH)
+                .where(IM_GROUP_MEMBER_EPOCH.GROUP_ID.eq(groupId))
+                .and(IM_GROUP_MEMBER_EPOCH.JOINED_VERSION.le(snapshotVersion))
+                .and(IM_GROUP_MEMBER_EPOCH.LEFT_VERSION_EXCLUSIVE.gt(snapshotVersion))
+                .and(DSL.row(
+                                IM_GROUP_MEMBER_EPOCH.JOINED_VERSION,
+                                IM_GROUP_MEMBER_EPOCH.USER_ID,
+                                IM_GROUP_MEMBER_EPOCH.EPOCH_ID)
+                        .gt(afterJoinedVersion, userCursor, epochCursor))
+                .orderBy(
+                        IM_GROUP_MEMBER_EPOCH.JOINED_VERSION.asc(),
+                        IM_GROUP_MEMBER_EPOCH.USER_ID.asc(),
+                        IM_GROUP_MEMBER_EPOCH.EPOCH_ID.asc())
+                .limit(pageLimit + 1)
+                .fetch(JdbcGroupMemberEpochRepository::toDomain);
     }
 
-    private static GroupMemberEpoch mapRow(ResultSet rs, int rowNum) throws SQLException {
+    private static GroupMemberEpoch toDomain(ImGroupMemberEpochRecord rec) {
         GroupMemberEpoch epoch = new GroupMemberEpoch();
-        epoch.setEpochId(COL_EPOCH_ID.read(rs));
-        epoch.setGroupId(COL_GROUP_ID.read(rs));
-        epoch.setUserId(COL_USER_ID.read(rs));
-        epoch.setJoinedVersion(COL_JOINED_VERSION.read(rs));
-        epoch.setLeftVersionExclusive(COL_LEFT_VERSION_EXCLUSIVE.read(rs));
+        epoch.setEpochId(rec.getEpochId());
+        epoch.setGroupId(rec.getGroupId());
+        epoch.setUserId(rec.getUserId());
+        epoch.setJoinedVersion(JooqSupport.longOrZero(rec.getJoinedVersion()));
+        epoch.setLeftVersionExclusive(JooqSupport.longOrZero(rec.getLeftVersionExclusive()));
         return epoch;
     }
 }

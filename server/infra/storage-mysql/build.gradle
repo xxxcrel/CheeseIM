@@ -6,6 +6,7 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-autoconfigure'
     implementation 'com.zaxxer:HikariCP'
     implementation 'com.mysql:mysql-connector-j'
+    implementation 'org.jooq:jooq'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
 
     testImplementation testFixtures(project(':storage-jdbc'))

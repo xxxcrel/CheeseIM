@@ -7,16 +7,16 @@ import com.cheeseocean.im.storage.jdbc.history.JdbcMessageHistoryRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.UUID;
 
 /**
- * PostgreSQL 方言历史存储契约测试（基于 H2 PostgreSQL 兼容模式执行真实 DDL 与 SQL）。
+ * PostgreSQL 方言历史存储契约测试（基于 H2 PostgreSQL 兼容模式执行真实 DDL 与 jOOQ DSL）。
  *
  * @author xxxcrel
  */
@@ -36,13 +36,9 @@ class PostgresMessageHistoryContractTest extends AbstractMessageHistoryRepositor
         dataSource = new HikariDataSource(config);
         StorageJdbcDataSourceFactory.initializeSchema(
                 dataSource, PostgresSqlDialect.INSTANCE.historySchemaLocation());
-        JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
+        DSLContext dsl = StorageJdbcDataSourceFactory.createDslContext(dataSource, PostgresSqlDialect.INSTANCE, 10);
         TransactionTemplate transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
-        repository = new JdbcMessageHistoryRepository(
-                jdbcTemplate,
-                transactionTemplate,
-                new ObjectMapper(),
-                PostgresSqlDialect.INSTANCE);
+        repository = new JdbcMessageHistoryRepository(dsl, transactionTemplate, new ObjectMapper());
     }
 
     @AfterEach

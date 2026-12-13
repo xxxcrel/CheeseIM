@@ -6,7 +6,7 @@ import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.HandleResultEnum;
 import com.cheeseocean.im.common.api.enums.NeedVerificationEnum;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
-
+import org.jooq.Field;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -15,6 +15,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -106,24 +107,24 @@ public final class JdbcSqlSupport {
     }
 
     /**
-     * 按白名单映射构造参数化 {@code SET col1 = ?, col2 = ?} 片段，拒绝未知字段防止 SQL 注入。
+     * 按白名单映射构造 jOOQ 类型安全更新字段映射，拒绝未知字段防止注入或列漂移。
      */
-    public static DynamicSetClause buildDynamicSet(Map<String, Object> fields, Map<String, String> allowedColumns) {
-        List<String> assignments = new ArrayList<>();
-        List<Object> params = new ArrayList<>();
+    public static Map<Field<?>, Object> buildJooqUpdateMap(
+            Map<String, Object> fields,
+            Map<String, Field<?>> allowedFields) {
+        Map<Field<?>, Object> updates = new LinkedHashMap<>();
         for (Map.Entry<String, Object> entry : fields.entrySet()) {
             String key = entry.getKey();
             if (key == null) {
                 continue;
             }
-            String column = allowedColumns.get(key);
-            if (column == null) {
+            Field<?> field = allowedFields.get(key);
+            if (field == null) {
                 throw new IllegalArgumentException("Unsupported update field: " + key);
             }
-            assignments.add(column + " = ?");
-            params.add(normalizeFieldValue(entry.getValue()));
+            updates.put(field, normalizeFieldValue(entry.getValue()));
         }
-        return new DynamicSetClause(String.join(", ", assignments), params);
+        return updates;
     }
 
     /**
@@ -135,7 +136,7 @@ public final class JdbcSqlSupport {
         while (true) {
             try {
                 return action.get();
-            } catch (DataAccessException ex) {
+            } catch (RuntimeException ex) {
                 attempt++;
                 if (attempt >= MAX_DEADLOCK_RETRIES
                         || TransactionSynchronizationManager.isActualTransactionActive()
@@ -163,7 +164,7 @@ public final class JdbcSqlSupport {
         while (true) {
             try {
                 return action.get();
-            } catch (DataAccessException ex) {
+            } catch (RuntimeException ex) {
                 attempt++;
                 if (attempt >= MAX_UPSERT_RETRIES
                         || TransactionSynchronizationManager.isActualTransactionActive()
@@ -223,8 +224,5 @@ public final class JdbcSqlSupport {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
-    }
-
-    public record DynamicSetClause(String sql, List<Object> params) {
     }
 }

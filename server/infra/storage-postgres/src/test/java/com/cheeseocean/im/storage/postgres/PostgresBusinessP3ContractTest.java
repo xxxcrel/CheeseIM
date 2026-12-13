@@ -2,12 +2,11 @@ package com.cheeseocean.im.storage.postgres;
 
 import com.cheeseocean.im.storage.jdbc.business.AbstractBusinessP3ContractTest;
 import com.cheeseocean.im.storage.jdbc.config.StorageJdbcDataSourceFactory;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -21,7 +20,7 @@ import java.util.UUID;
 class PostgresBusinessP3ContractTest extends AbstractBusinessP3ContractTest {
 
     private HikariDataSource dataSource;
-    private JdbcTemplate jdbcTemplate;
+    private DSLContext dsl;
     private TransactionTemplate transactionTemplate;
 
     @BeforeEach
@@ -36,7 +35,7 @@ class PostgresBusinessP3ContractTest extends AbstractBusinessP3ContractTest {
         dataSource = new HikariDataSource(config);
         StorageJdbcDataSourceFactory.initializeSchema(
                 dataSource, PostgresSqlDialect.INSTANCE.businessSchemaLocation());
-        jdbcTemplate = new JdbcTemplate(dataSource);
+        dsl = StorageJdbcDataSourceFactory.createDslContext(dataSource, PostgresSqlDialect.INSTANCE, 10);
         transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
     }
 
@@ -48,17 +47,12 @@ class PostgresBusinessP3ContractTest extends AbstractBusinessP3ContractTest {
     }
 
     @Override
-    protected JdbcTemplate jdbcTemplate() {
-        return jdbcTemplate;
+    protected DSLContext dsl() {
+        return dsl;
     }
 
     @Override
     protected TransactionTemplate transactionTemplate() {
         return transactionTemplate;
-    }
-
-    @Override
-    protected SqlDialect dialect() {
-        return H2PostgresTestDialect.INSTANCE;
     }
 }

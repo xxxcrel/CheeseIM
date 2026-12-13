@@ -1,6 +1,8 @@
 package com.cheeseocean.im.storage.jdbc.config;
 
+import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
 import com.zaxxer.hikari.HikariDataSource;
+import org.jooq.DSLContext;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -22,6 +24,7 @@ public final class StorageJdbcRuntime implements DisposableBean {
 
     private final DataSource dataSource;
     private final JdbcTemplate jdbcTemplate;
+    private final DSLContext dsl;
     private final PlatformTransactionManager transactionManager;
     private final int transactionTimeoutSeconds;
     private final boolean owned;
@@ -29,27 +32,31 @@ public final class StorageJdbcRuntime implements DisposableBean {
     private StorageJdbcRuntime(
             DataSource dataSource,
             JdbcTemplate jdbcTemplate,
+            DSLContext dsl,
             PlatformTransactionManager transactionManager,
             int transactionTimeoutSeconds,
             boolean owned) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
+        this.dsl = dsl;
         this.transactionManager = Objects.requireNonNull(transactionManager, "transactionManager");
         this.transactionTimeoutSeconds = transactionTimeoutSeconds;
         this.owned = owned;
     }
 
-    public static StorageJdbcRuntime owned(HikariDataSource dataSource) {
-        return owned(dataSource, 10, 15);
+    public static StorageJdbcRuntime owned(HikariDataSource dataSource, SqlDialect dialect) {
+        return owned(dataSource, dialect, 10, 15);
     }
 
     public static StorageJdbcRuntime owned(
             HikariDataSource dataSource,
+            SqlDialect dialect,
             int queryTimeoutSeconds,
             int transactionTimeoutSeconds) {
         JdbcTemplate jdbcTemplate = StorageJdbcDataSourceFactory.createJdbcTemplate(dataSource, queryTimeoutSeconds);
+        DSLContext dsl = StorageJdbcDataSourceFactory.createDslContext(dataSource, dialect, queryTimeoutSeconds);
         PlatformTransactionManager txManager = new DataSourceTransactionManager(dataSource);
-        return new StorageJdbcRuntime(dataSource, jdbcTemplate, txManager, transactionTimeoutSeconds, true);
+        return new StorageJdbcRuntime(dataSource, jdbcTemplate, dsl, txManager, transactionTimeoutSeconds, true);
     }
 
     public static StorageJdbcRuntime borrowed(BusinessJdbcContext businessContext) {
@@ -57,15 +64,17 @@ public final class StorageJdbcRuntime implements DisposableBean {
         return new StorageJdbcRuntime(
                 businessContext.dataSource(),
                 businessContext.jdbcTemplate(),
+                businessContext.dsl(),
                 businessContext.transactionManager(),
                 businessContext.transactionTimeoutSeconds(),
                 false);
     }
 
-    public static StorageJdbcRuntime borrowed(DataSource dataSource) {
+    public static StorageJdbcRuntime borrowed(DataSource dataSource, SqlDialect dialect) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
+        DSLContext dsl = StorageJdbcDataSourceFactory.createDslContext(dataSource, dialect, 10);
         PlatformTransactionManager txManager = new DataSourceTransactionManager(dataSource);
-        return new StorageJdbcRuntime(dataSource, jdbcTemplate, txManager, 15, false);
+        return new StorageJdbcRuntime(dataSource, jdbcTemplate, dsl, txManager, 15, false);
     }
 
     public DataSource dataSource() {
@@ -74,6 +83,10 @@ public final class StorageJdbcRuntime implements DisposableBean {
 
     public JdbcTemplate jdbcTemplate() {
         return jdbcTemplate;
+    }
+
+    public DSLContext dsl() {
+        return Objects.requireNonNull(dsl, "dsl");
     }
 
     public PlatformTransactionManager transactionManager() {

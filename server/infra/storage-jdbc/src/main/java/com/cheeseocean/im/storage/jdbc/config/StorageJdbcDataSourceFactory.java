@@ -3,9 +3,19 @@ package com.cheeseocean.im.storage.jdbc.config;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import org.jooq.DSLContext;
+import org.jooq.SQLDialect;
+import org.jooq.conf.RenderNameCase;
+import org.jooq.conf.RenderQuotedNames;
+import org.jooq.conf.Settings;
+import org.jooq.impl.DSL;
+import org.jooq.impl.DataSourceConnectionProvider;
+import org.jooq.impl.DefaultConfiguration;
+import org.jooq.impl.DefaultExecuteListenerProvider;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -24,6 +34,11 @@ import java.util.regex.Pattern;
  * @author xxxcrel
  */
 public final class StorageJdbcDataSourceFactory {
+
+    static {
+        System.setProperty("org.jooq.no-logo", "true");
+        System.setProperty("org.jooq.no-tips", "true");
+    }
 
     private StorageJdbcDataSourceFactory() {
     }
@@ -143,6 +158,48 @@ public final class StorageJdbcDataSourceFactory {
             template.setQueryTimeout(queryTimeoutSeconds);
         }
         return template;
+    }
+
+    /**
+     * 构造绑定 Spring 事务上下文与异常翻译器的 jOOQ {@link DSLContext}。
+     *
+     * <p>真实 PostgreSQL/MySQL 使用对应原生方言；H2 内存单测自动切换为 {@link SQLDialect#H2}
+     * 以支持标准 {@code MERGE INTO} 原子 upsert，不污染生产 SQL 渲染。</p>
+     */
+    public static DSLContext createDslContext(
+            DataSource dataSource,
+            SqlDialect dialect,
+            int queryTimeoutSeconds) {
+        SQLDialect effectiveDialect = isH2DataSource(dataSource) ? SQLDialect.H2 : dialect.jooqDialect();
+        return createDslContext(dataSource, effectiveDialect, queryTimeoutSeconds);
+    }
+
+    public static DSLContext createDslContext(
+            DataSource dataSource,
+            SQLDialect sqlDialect,
+            int queryTimeoutSeconds) {
+        DataSource txAware = dataSource instanceof TransactionAwareDataSourceProxy
+                ? dataSource
+                : new TransactionAwareDataSourceProxy(dataSource);
+        Settings settings = createJooqSettings(queryTimeoutSeconds);
+        DefaultConfiguration configuration = new DefaultConfiguration();
+        configuration.set(new DataSourceConnectionProvider(txAware));
+        configuration.set(sqlDialect);
+        configuration.set(settings);
+        configuration.set(new DefaultExecuteListenerProvider(new SpringJooqExceptionTranslator(dataSource)));
+        return DSL.using(configuration);
+    }
+
+    public static Settings createJooqSettings(int queryTimeoutSeconds) {
+        Settings settings = new Settings()
+                .withRenderSchema(false)
+                .withRenderQuotedNames(RenderQuotedNames.NEVER)
+                .withRenderNameCase(RenderNameCase.LOWER)
+                .withExecuteLogging(false);
+        if (queryTimeoutSeconds > 0) {
+            settings.setQueryTimeout(queryTimeoutSeconds);
+        }
+        return settings;
     }
 
     public static TransactionTemplate createTransactionTemplate(

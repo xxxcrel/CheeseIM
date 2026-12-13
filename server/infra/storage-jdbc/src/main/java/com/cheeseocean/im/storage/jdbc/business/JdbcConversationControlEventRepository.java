@@ -4,20 +4,19 @@ import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
 import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import com.cheeseocean.im.storage.jdbc.table.Column;
-import com.cheeseocean.im.storage.jdbc.table.TableSpec;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImControlEventRecord;
+import org.jooq.BatchBindStep;
+import org.jooq.DSLContext;
+import org.jooq.Query;
+import org.jooq.impl.DSL;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -28,11 +27,15 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONTROL_EVENT;
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONTROL_EVENT_CURSOR;
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONTROL_EVENT_TARGET;
+
 /**
- * {@link ConversationControlEventRepository} 的关系型共享 JDBC outbox 实现。
+ * {@link ConversationControlEventRepository} 的 jOOQ 关系型共享 outbox 实现。
  *
  * <p>主事件存 {@code im_control_event}，接收目标拆至 {@code im_control_event_target(target_user_id, cursor_val, event_id)}
- * 走普通 B-Tree 范围索引；64 分片游标沿用本地号段预留机制以压缩数据库写往返。</p>
+ * 走普通 B-Tree 范围索引；64 分片游标在独立 {@code REQUIRES_NEW} 事务内预留本地号段以压缩写往返。</p>
  *
  * @author xxxcrel
  */
@@ -44,94 +47,57 @@ public class JdbcConversationControlEventRepository implements ConversationContr
     static final int MAX_TARGETS_PER_EVENT = 200;
     static final int DEFAULT_CURSOR_RESERVE_BATCH = 256;
 
-    private static final Column<CursorRow, String> CURSOR_ID = Column.string("cursor_id", CursorRow::cursorId);
-    private static final Column<CursorRow, Long> CURSOR_VAL = Column.int64("cursor_val", CursorRow::cursorVal);
-
-    private static final TableSpec<CursorRow> CURSOR_TABLE = TableSpec.<CursorRow>builder("im_control_event_cursor")
-            .pk(CURSOR_ID)
-            .column(CURSOR_VAL)
-            .build();
-
-    private static final Column<EventRow, String> EV_ID = Column.string("event_id", EventRow::eventId);
-    private static final Column<EventRow, Long> EV_CURSOR = Column.int64("cursor_val", EventRow::cursorVal);
-    private static final Column<EventRow, Integer> EV_SHARD = Column.int32("cursor_shard", EventRow::cursorShard);
-    private static final Column<EventRow, String> EV_CONVERSATION_ID =
-            Column.string("conversation_id", EventRow::conversationId);
-    private static final Column<EventRow, Integer> EV_TYPE_CODE = Column.int32("type_code", EventRow::typeCode);
-    private static final Column<EventRow, String> EV_PAYLOAD = Column.string("payload", EventRow::payload);
-    private static final Column<EventRow, Integer> EV_STATE_CODE =
-            Column.int32("delivery_state_code", EventRow::deliveryStateCode);
-    private static final Column<EventRow, Integer> EV_ATTEMPT =
-            Column.int32("delivery_attempt", EventRow::deliveryAttempt);
-    private static final Column<EventRow, String> EV_CLAIM_TOKEN = Column.string("claim_token", EventRow::claimToken);
-    private static final Column<EventRow, Long> EV_CREATED_AT = Column.int64("created_at", EventRow::createdAt);
-    private static final Column<EventRow, Long> EV_EXPIRES_AT = Column.int64("expires_at", EventRow::expiresAt);
-    private static final Column<EventRow, Long> EV_CLAIM_EXPIRES_AT =
-            Column.int64("claim_expires_at", EventRow::claimExpiresAt);
-    private static final Column<EventRow, Long> EV_DELIVERED_AT = Column.int64("delivered_at", EventRow::deliveredAt);
-
-    private static final TableSpec<EventRow> EVENT_TABLE = TableSpec.<EventRow>builder("im_control_event")
-            .pk(EV_ID)
-            .column(EV_CURSOR)
-            .column(EV_SHARD)
-            .column(EV_CONVERSATION_ID)
-            .column(EV_TYPE_CODE)
-            .column(EV_PAYLOAD)
-            .column(EV_STATE_CODE)
-            .column(EV_ATTEMPT)
-            .column(EV_CLAIM_TOKEN)
-            .column(EV_CREATED_AT)
-            .column(EV_EXPIRES_AT)
-            .column(EV_CLAIM_EXPIRES_AT)
-            .column(EV_DELIVERED_AT)
-            .build();
-
-    private static final Column<TargetRow, String> TGT_USER_ID =
-            Column.string("target_user_id", TargetRow::targetUserId);
-    private static final Column<TargetRow, Long> TGT_CURSOR = Column.int64("cursor_val", TargetRow::cursor);
-    private static final Column<TargetRow, String> TGT_EVENT_ID = Column.string("event_id", TargetRow::eventId);
-
-    private static final TableSpec<TargetRow> TARGET_TABLE = TableSpec.<TargetRow>builder("im_control_event_target")
-            .pk(TGT_USER_ID)
-            .column(TGT_CURSOR)
-            .pk(TGT_EVENT_ID)
-            .build();
-
-    private final JdbcTemplate jdbcTemplate;
+    private final DSLContext dsl;
     private final TransactionTemplate transactionTemplate;
     private final TransactionTemplate cursorTransactionTemplate;
-    private final SqlDialect dialect;
-    private final String upsertAddCursorSql;
-    private final String insertEventIgnoreSql;
-    private final String insertTargetIgnoreSql;
+    private final Query insertEventIgnoreTemplate;
+    private final Query insertTargetIgnoreTemplate;
     private final int cursorReserveBatch;
     private final ShardCursorRange[] shardCursorRanges = new ShardCursorRange[CURSOR_SHARD_COUNT];
-    private final RowMapper<ConversationControlEvent> eventRowMapper;
 
-    public JdbcConversationControlEventRepository(
-            JdbcTemplate jdbcTemplate,
-            TransactionTemplate transactionTemplate,
-            SqlDialect dialect) {
-        this(jdbcTemplate, transactionTemplate, dialect, DEFAULT_CURSOR_RESERVE_BATCH);
+    public JdbcConversationControlEventRepository(DSLContext dsl, TransactionTemplate transactionTemplate) {
+        this(dsl, transactionTemplate, DEFAULT_CURSOR_RESERVE_BATCH);
     }
 
     public JdbcConversationControlEventRepository(
-            JdbcTemplate jdbcTemplate,
+            DSLContext dsl,
             TransactionTemplate transactionTemplate,
-            SqlDialect dialect,
             int cursorReserveBatch) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
+        this.dsl = Objects.requireNonNull(dsl, "dsl");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
-        this.dialect = Objects.requireNonNull(dialect, "dialect");
         this.cursorTransactionTemplate = buildRequiresNewTemplate(transactionTemplate);
-        this.upsertAddCursorSql = dialect.upsertAdd(CURSOR_TABLE, CURSOR_VAL);
-        this.insertEventIgnoreSql = dialect.insertIgnore(EVENT_TABLE);
-        this.insertTargetIgnoreSql = dialect.insertIgnore(TARGET_TABLE);
+        this.insertEventIgnoreTemplate = JooqSupport.insertIgnore(
+                dsl,
+                dsl.insertInto(
+                                IM_CONTROL_EVENT,
+                                IM_CONTROL_EVENT.EVENT_ID,
+                                IM_CONTROL_EVENT.CURSOR_VAL,
+                                IM_CONTROL_EVENT.CURSOR_SHARD,
+                                IM_CONTROL_EVENT.CONVERSATION_ID,
+                                IM_CONTROL_EVENT.TYPE_CODE,
+                                IM_CONTROL_EVENT.PAYLOAD,
+                                IM_CONTROL_EVENT.DELIVERY_STATE_CODE,
+                                IM_CONTROL_EVENT.DELIVERY_ATTEMPT,
+                                IM_CONTROL_EVENT.CLAIM_TOKEN,
+                                IM_CONTROL_EVENT.CREATED_AT,
+                                IM_CONTROL_EVENT.EXPIRES_AT,
+                                IM_CONTROL_EVENT.CLAIM_EXPIRES_AT,
+                                IM_CONTROL_EVENT.DELIVERED_AT)
+                        .values((String) null, null, null, null, null, null, null, null, null, null, null, null, null),
+                IM_CONTROL_EVENT.EVENT_ID);
+        this.insertTargetIgnoreTemplate = JooqSupport.insertIgnore(
+                dsl,
+                dsl.insertInto(
+                                IM_CONTROL_EVENT_TARGET,
+                                IM_CONTROL_EVENT_TARGET.TARGET_USER_ID,
+                                IM_CONTROL_EVENT_TARGET.CURSOR_VAL,
+                                IM_CONTROL_EVENT_TARGET.EVENT_ID)
+                        .values((String) null, null, null),
+                IM_CONTROL_EVENT_TARGET.TARGET_USER_ID);
         this.cursorReserveBatch = Math.max(1, cursorReserveBatch);
         for (int i = 0; i < CURSOR_SHARD_COUNT; i++) {
             shardCursorRanges[i] = new ShardCursorRange();
         }
-        this.eventRowMapper = JdbcConversationControlEventRepository::mapEvent;
     }
 
     private static TransactionTemplate buildRequiresNewTemplate(TransactionTemplate base) {
@@ -160,23 +126,41 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         int shard = cursorShard(targets.get(0));
         long cursor = nextCursor(shard);
 
-        EventRow row = new EventRow(
-                eventId,
-                cursor,
-                shard,
-                event.getConversationId(),
-                event.getType().getCode(),
-                event.getPayload(),
-                ControlEventDeliveryStateEnum.PENDING.getCode(),
-                0,
-                null,
-                now,
-                event.getExpiresAt(),
-                0L,
-                0L);
         return JdbcSqlSupport.executeWithDeadlockRetry(() ->
                 transactionTemplate.execute(status -> {
-                    jdbcTemplate.update(insertEventIgnoreSql, EVENT_TABLE.setter(row));
+                    JooqSupport.insertIgnore(
+                                    dsl,
+                                    dsl.insertInto(
+                                                    IM_CONTROL_EVENT,
+                                                    IM_CONTROL_EVENT.EVENT_ID,
+                                                    IM_CONTROL_EVENT.CURSOR_VAL,
+                                                    IM_CONTROL_EVENT.CURSOR_SHARD,
+                                                    IM_CONTROL_EVENT.CONVERSATION_ID,
+                                                    IM_CONTROL_EVENT.TYPE_CODE,
+                                                    IM_CONTROL_EVENT.PAYLOAD,
+                                                    IM_CONTROL_EVENT.DELIVERY_STATE_CODE,
+                                                    IM_CONTROL_EVENT.DELIVERY_ATTEMPT,
+                                                    IM_CONTROL_EVENT.CLAIM_TOKEN,
+                                                    IM_CONTROL_EVENT.CREATED_AT,
+                                                    IM_CONTROL_EVENT.EXPIRES_AT,
+                                                    IM_CONTROL_EVENT.CLAIM_EXPIRES_AT,
+                                                    IM_CONTROL_EVENT.DELIVERED_AT)
+                                            .values(
+                                                    eventId,
+                                                    cursor,
+                                                    shard,
+                                                    event.getConversationId(),
+                                                    event.getType().getCode(),
+                                                    event.getPayload(),
+                                                    ControlEventDeliveryStateEnum.PENDING.getCode(),
+                                                    0,
+                                                    null,
+                                                    now,
+                                                    event.getExpiresAt(),
+                                                    0L,
+                                                    0L),
+                                    IM_CONTROL_EVENT.EVENT_ID)
+                            .execute();
                     ConversationControlEvent persisted = findByIdCurrentRead(eventId);
                     if (persisted == null) {
                         throw new IllegalStateException("Control event duplicate key but row is missing: " + eventId);
@@ -246,31 +230,29 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         }
         prepared.sort(Comparator.comparing(item -> item.event().getEventId()));
 
-        List<EventRow> eventRows = prepared.stream()
-                .map(item -> {
-                    ConversationControlEvent ev = item.event();
-                    return new EventRow(
-                            ev.getEventId(),
-                            item.cursor(),
-                            item.shard(),
-                            ev.getConversationId(),
-                            ev.getType().getCode(),
-                            ev.getPayload(),
-                            ControlEventDeliveryStateEnum.PENDING.getCode(),
-                            0,
-                            null,
-                            now,
-                            ev.getExpiresAt(),
-                            0L,
-                            0L);
-                })
-                .toList();
-
         Map<String, ConversationControlEvent> persistedById = JdbcSqlSupport.executeWithDeadlockRetry(() ->
                 transactionTemplate.execute(status -> {
-                    for (List<EventRow> chunk : JdbcSqlSupport.chunked(
-                            eventRows, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-                        jdbcTemplate.batchUpdate(insertEventIgnoreSql, EVENT_TABLE.batchSetter(chunk));
+                    for (List<PreparedControlEvent> chunk : JdbcSqlSupport.chunked(
+                            prepared, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+                        BatchBindStep batch = dsl.batch(insertEventIgnoreTemplate);
+                        for (PreparedControlEvent item : chunk) {
+                            ConversationControlEvent ev = item.event();
+                            batch.bind(
+                                    ev.getEventId(),
+                                    item.cursor(),
+                                    item.shard(),
+                                    ev.getConversationId(),
+                                    ev.getType().getCode(),
+                                    ev.getPayload(),
+                                    ControlEventDeliveryStateEnum.PENDING.getCode(),
+                                    0,
+                                    null,
+                                    now,
+                                    ev.getExpiresAt(),
+                                    0L,
+                                    0L);
+                        }
+                        batch.execute();
                     }
 
                     // 通过全局唯一游标值精确判定真实胜出插入行，彻底免疫 rewriteBatchedInserts 返回 -2。
@@ -298,7 +280,11 @@ public class JdbcConversationControlEventRepository implements ConversationContr
                                 .thenComparing(TargetRow::eventId));
                         for (List<TargetRow> chunk : JdbcSqlSupport.chunked(
                                 targetRows, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-                            jdbcTemplate.batchUpdate(insertTargetIgnoreSql, TARGET_TABLE.batchSetter(chunk));
+                            BatchBindStep batch = dsl.batch(insertTargetIgnoreTemplate);
+                            for (TargetRow row : chunk) {
+                                batch.bind(row.targetUserId(), row.cursor(), row.eventId());
+                            }
+                            batch.execute();
                         }
                     }
                     if (!existingToPopulate.isEmpty()) {
@@ -320,11 +306,11 @@ public class JdbcConversationControlEventRepository implements ConversationContr
     }
 
     private void insertTargets(String eventId, long cursor, List<String> targets) {
-        List<TargetRow> rows = new ArrayList<>(targets.size());
+        BatchBindStep batch = dsl.batch(insertTargetIgnoreTemplate);
         for (String target : targets) {
-            rows.add(new TargetRow(target, cursor, eventId));
+            batch.bind(target, cursor, eventId);
         }
-        jdbcTemplate.batchUpdate(insertTargetIgnoreSql, TARGET_TABLE.batchSetter(rows));
+        batch.execute();
     }
 
     @Override
@@ -334,25 +320,17 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         }
         int effectiveLimit = limit <= 0 ? DEFAULT_QUERY_LIMIT : Math.min(limit, MAX_QUERY_LIMIT);
         long now = System.currentTimeMillis();
-        String sql = """
-                SELECT e.event_id, e.cursor_val, e.cursor_shard, e.conversation_id, e.type_code,
-                       e.payload, e.delivery_state_code, e.delivery_attempt, e.claim_token,
-                       e.created_at, e.expires_at, e.claim_expires_at, e.delivered_at
-                FROM im_control_event_target t
-                JOIN im_control_event e ON e.event_id = t.event_id
-                WHERE t.target_user_id = ?
-                  AND t.cursor_val > ?
-                  AND e.expires_at > ?
-                ORDER BY t.cursor_val ASC
-                LIMIT ?
-                """;
-        List<ConversationControlEvent> events = jdbcTemplate.query(
-                sql,
-                eventRowMapper,
-                targetUserId,
-                Math.max(cursor, 0L),
-                now,
-                effectiveLimit);
+        List<ConversationControlEvent> events = dsl.select(IM_CONTROL_EVENT.fields())
+                .from(IM_CONTROL_EVENT_TARGET)
+                .join(IM_CONTROL_EVENT)
+                .on(IM_CONTROL_EVENT.EVENT_ID.eq(IM_CONTROL_EVENT_TARGET.EVENT_ID))
+                .where(IM_CONTROL_EVENT_TARGET.TARGET_USER_ID.eq(targetUserId))
+                .and(IM_CONTROL_EVENT_TARGET.CURSOR_VAL.gt(Math.max(cursor, 0L)))
+                .and(IM_CONTROL_EVENT.EXPIRES_AT.gt(now))
+                .orderBy(IM_CONTROL_EVENT_TARGET.CURSOR_VAL.asc())
+                .limit(effectiveLimit)
+                .fetchInto(IM_CONTROL_EVENT)
+                .map(JdbcConversationControlEventRepository::toDomain);
         populateTargets(events);
         return new ArrayList<>(events);
     }
@@ -376,30 +354,24 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         int endInclusive = end - 1;
         long now = System.currentTimeMillis();
         List<ConversationControlEvent> candidates = new ArrayList<>(effectiveLimit);
-        // 用分片区间单查询替代按 64 分片逐片串行轮询（128 -> 最多 2 次 DB 往返）。
-        candidates.addAll(jdbcTemplate.query(
-                EVENT_TABLE.selectFromSql()
-                        + "WHERE cursor_shard >= ? AND cursor_shard <= ? AND delivery_state_code = ? AND expires_at > ? "
-                        + "ORDER BY cursor_val ASC LIMIT ?",
-                eventRowMapper,
-                start,
-                endInclusive,
-                ControlEventDeliveryStateEnum.PENDING.getCode(),
-                now,
-                effectiveLimit));
+        candidates.addAll(dsl.selectFrom(IM_CONTROL_EVENT)
+                .where(IM_CONTROL_EVENT.CURSOR_SHARD.ge(start))
+                .and(IM_CONTROL_EVENT.CURSOR_SHARD.le(endInclusive))
+                .and(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.PENDING.getCode()))
+                .and(IM_CONTROL_EVENT.EXPIRES_AT.gt(now))
+                .orderBy(IM_CONTROL_EVENT.CURSOR_VAL.asc())
+                .limit(effectiveLimit)
+                .fetch(JdbcConversationControlEventRepository::toDomain));
         if (candidates.size() < effectiveLimit) {
-            candidates.addAll(jdbcTemplate.query(
-                    EVENT_TABLE.selectFromSql()
-                            + "WHERE cursor_shard >= ? AND cursor_shard <= ? AND delivery_state_code = ? "
-                            + "AND expires_at > ? AND claim_expires_at <= ? "
-                            + "ORDER BY cursor_val ASC LIMIT ?",
-                    eventRowMapper,
-                    start,
-                    endInclusive,
-                    ControlEventDeliveryStateEnum.CLAIMED.getCode(),
-                    now,
-                    now,
-                    effectiveLimit - candidates.size()));
+            candidates.addAll(dsl.selectFrom(IM_CONTROL_EVENT)
+                    .where(IM_CONTROL_EVENT.CURSOR_SHARD.ge(start))
+                    .and(IM_CONTROL_EVENT.CURSOR_SHARD.le(endInclusive))
+                    .and(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.CLAIMED.getCode()))
+                    .and(IM_CONTROL_EVENT.EXPIRES_AT.gt(now))
+                    .and(IM_CONTROL_EVENT.CLAIM_EXPIRES_AT.le(now))
+                    .orderBy(IM_CONTROL_EVENT.CURSOR_VAL.asc())
+                    .limit(effectiveLimit - candidates.size())
+                    .fetch(JdbcConversationControlEventRepository::toDomain));
         }
         candidates.sort(Comparator.comparingLong(ConversationControlEvent::getCursor));
         List<ConversationControlEvent> page = candidates.size() > effectiveLimit
@@ -424,14 +396,14 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         long claimExpiresAt = now + claimLeaseMillis;
         ConversationControlEvent claimed = JdbcSqlSupport.executeWithDeadlockRetry(() ->
                 transactionTemplate.execute(status -> {
-                    List<ConversationControlEvent> rows = jdbcTemplate.query(
-                            EVENT_TABLE.selectByPkSql() + " FOR UPDATE",
-                            eventRowMapper,
-                            eventId);
-                    if (rows.isEmpty()) {
+                    ImControlEventRecord rec = dsl.selectFrom(IM_CONTROL_EVENT)
+                            .where(IM_CONTROL_EVENT.EVENT_ID.eq(eventId))
+                            .forUpdate()
+                            .fetchOne();
+                    if (rec == null) {
                         return null;
                     }
-                    ConversationControlEvent current = rows.get(0);
+                    ConversationControlEvent current = toDomain(rec);
                     if (current.getExpiresAt() <= now) {
                         return null;
                     }
@@ -442,17 +414,13 @@ public class JdbcConversationControlEventRepository implements ConversationContr
                         return null;
                     }
                     int nextAttempt = current.getDeliveryAttempt() + 1;
-                    jdbcTemplate.update(
-                            """
-                            UPDATE im_control_event
-                            SET delivery_state_code = ?, claim_token = ?, claim_expires_at = ?, delivery_attempt = ?
-                            WHERE event_id = ?
-                            """,
-                            ControlEventDeliveryStateEnum.CLAIMED.getCode(),
-                            claimToken,
-                            claimExpiresAt,
-                            nextAttempt,
-                            eventId);
+                    dsl.update(IM_CONTROL_EVENT)
+                            .set(IM_CONTROL_EVENT.DELIVERY_STATE_CODE, ControlEventDeliveryStateEnum.CLAIMED.getCode())
+                            .set(IM_CONTROL_EVENT.CLAIM_TOKEN, claimToken)
+                            .set(IM_CONTROL_EVENT.CLAIM_EXPIRES_AT, claimExpiresAt)
+                            .set(IM_CONTROL_EVENT.DELIVERY_ATTEMPT, nextAttempt)
+                            .where(IM_CONTROL_EVENT.EVENT_ID.eq(eventId))
+                            .execute();
                     current.setDeliveryState(ControlEventDeliveryStateEnum.CLAIMED);
                     current.setClaimToken(claimToken);
                     current.setClaimExpiresAt(claimExpiresAt);
@@ -468,17 +436,15 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         if (JdbcSqlSupport.isBlank(eventId) || JdbcSqlSupport.isBlank(claimToken)) {
             return false;
         }
-        return jdbcTemplate.update(
-                """
-                UPDATE im_control_event
-                SET delivery_state_code = ?, delivered_at = ?, claim_token = NULL, claim_expires_at = 0
-                WHERE event_id = ? AND delivery_state_code = ? AND claim_token = ?
-                """,
-                ControlEventDeliveryStateEnum.DELIVERED.getCode(),
-                System.currentTimeMillis(),
-                eventId,
-                ControlEventDeliveryStateEnum.CLAIMED.getCode(),
-                claimToken) == 1;
+        return dsl.update(IM_CONTROL_EVENT)
+                .set(IM_CONTROL_EVENT.DELIVERY_STATE_CODE, ControlEventDeliveryStateEnum.DELIVERED.getCode())
+                .set(IM_CONTROL_EVENT.DELIVERED_AT, System.currentTimeMillis())
+                .set(IM_CONTROL_EVENT.CLAIM_TOKEN, (String) null)
+                .set(IM_CONTROL_EVENT.CLAIM_EXPIRES_AT, 0L)
+                .where(IM_CONTROL_EVENT.EVENT_ID.eq(eventId))
+                .and(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.CLAIMED.getCode()))
+                .and(IM_CONTROL_EVENT.CLAIM_TOKEN.eq(claimToken))
+                .execute() == 1;
     }
 
     @Override
@@ -486,16 +452,13 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         if (JdbcSqlSupport.isBlank(eventId)) {
             return false;
         }
-        return jdbcTemplate.update(
-                """
-                UPDATE im_control_event
-                SET delivery_state_code = ?, delivered_at = ?, delivery_attempt = delivery_attempt + 1
-                WHERE event_id = ? AND delivery_state_code = ?
-                """,
-                ControlEventDeliveryStateEnum.DELIVERED.getCode(),
-                System.currentTimeMillis(),
-                eventId,
-                ControlEventDeliveryStateEnum.PENDING.getCode()) == 1;
+        return dsl.update(IM_CONTROL_EVENT)
+                .set(IM_CONTROL_EVENT.DELIVERY_STATE_CODE, ControlEventDeliveryStateEnum.DELIVERED.getCode())
+                .set(IM_CONTROL_EVENT.DELIVERED_AT, System.currentTimeMillis())
+                .set(IM_CONTROL_EVENT.DELIVERY_ATTEMPT, IM_CONTROL_EVENT.DELIVERY_ATTEMPT.plus(1))
+                .where(IM_CONTROL_EVENT.EVENT_ID.eq(eventId))
+                .and(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.PENDING.getCode()))
+                .execute() == 1;
     }
 
     @Override
@@ -508,15 +471,13 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         long now = System.currentTimeMillis();
         long total = 0L;
         for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
-            String sql = "UPDATE im_control_event SET delivery_state_code = ?, delivered_at = ?, "
-                    + "delivery_attempt = delivery_attempt + 1 WHERE delivery_state_code = ? AND event_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(chunk.size() + 3);
-            params.add(ControlEventDeliveryStateEnum.DELIVERED.getCode());
-            params.add(now);
-            params.add(ControlEventDeliveryStateEnum.PENDING.getCode());
-            params.addAll(chunk);
-            total += jdbcTemplate.update(sql, params.toArray());
+            total += dsl.update(IM_CONTROL_EVENT)
+                    .set(IM_CONTROL_EVENT.DELIVERY_STATE_CODE, ControlEventDeliveryStateEnum.DELIVERED.getCode())
+                    .set(IM_CONTROL_EVENT.DELIVERED_AT, now)
+                    .set(IM_CONTROL_EVENT.DELIVERY_ATTEMPT, IM_CONTROL_EVENT.DELIVERY_ATTEMPT.plus(1))
+                    .where(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.PENDING.getCode()))
+                    .and(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
+                    .execute();
         }
         return total;
     }
@@ -527,20 +488,26 @@ public class JdbcConversationControlEventRepository implements ConversationContr
     public int deleteExpired(long nowMillis, int batchLimit) {
         int limit = Math.max(1, batchLimit);
         Integer deleted = transactionTemplate.execute(status -> {
-            List<String> expiredIds = jdbcTemplate.query(
-                    "SELECT event_id FROM im_control_event WHERE expires_at > 0 AND expires_at <= ? "
-                            + "ORDER BY event_id ASC LIMIT ? " + dialect.forUpdateSkipLocked(),
-                    (rs, rowNum) -> rs.getString(1),
-                    nowMillis,
-                    limit);
+            List<String> expiredIds = dsl.select(IM_CONTROL_EVENT.EVENT_ID)
+                    .from(IM_CONTROL_EVENT)
+                    .where(IM_CONTROL_EVENT.EXPIRES_AT.gt(0L))
+                    .and(IM_CONTROL_EVENT.EXPIRES_AT.le(nowMillis))
+                    .orderBy(IM_CONTROL_EVENT.EVENT_ID.asc())
+                    .limit(limit)
+                    .forUpdate()
+                    .skipLocked()
+                    .fetch(IM_CONTROL_EVENT.EVENT_ID);
             if (expiredIds.isEmpty()) {
                 return 0;
             }
             int removedEvents = 0;
             for (List<String> chunk : JdbcSqlSupport.chunked(expiredIds)) {
-                String ph = JdbcSqlSupport.placeholders(chunk.size());
-                jdbcTemplate.update("DELETE FROM im_control_event_target WHERE event_id IN (" + ph + ")", chunk.toArray());
-                removedEvents += jdbcTemplate.update("DELETE FROM im_control_event WHERE event_id IN (" + ph + ")", chunk.toArray());
+                dsl.deleteFrom(IM_CONTROL_EVENT_TARGET)
+                        .where(IM_CONTROL_EVENT_TARGET.EVENT_ID.in(chunk))
+                        .execute();
+                removedEvents += dsl.deleteFrom(IM_CONTROL_EVENT)
+                        .where(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
+                        .execute();
             }
             return removedEvents;
         });
@@ -548,22 +515,23 @@ public class JdbcConversationControlEventRepository implements ConversationContr
     }
 
     private ConversationControlEvent findByIdCurrentRead(String eventId) {
-        List<ConversationControlEvent> rows = jdbcTemplate.query(
-                EVENT_TABLE.selectByPkSql() + " FOR UPDATE",
-                eventRowMapper,
-                eventId);
-        return rows.isEmpty() ? null : rows.get(0);
+        ImControlEventRecord rec = dsl.selectFrom(IM_CONTROL_EVENT)
+                .where(IM_CONTROL_EVENT.EVENT_ID.eq(eventId))
+                .forUpdate()
+                .fetchOne();
+        return rec == null ? null : toDomain(rec);
     }
 
-    private Map<String, ConversationControlEvent> findByIdsCurrentRead(java.util.Collection<String> eventIds) {
+    private Map<String, ConversationControlEvent> findByIdsCurrentRead(Collection<String> eventIds) {
         Map<String, ConversationControlEvent> result = new LinkedHashMap<>(eventIds.size());
         List<String> sorted = new ArrayList<>(eventIds);
         sorted.sort(String::compareTo);
         for (List<String> chunk : JdbcSqlSupport.chunked(sorted)) {
-            String sql = EVENT_TABLE.selectFromSql() + "WHERE event_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ") FOR UPDATE";
-            for (ConversationControlEvent row : jdbcTemplate.query(sql, eventRowMapper, chunk.toArray())) {
-                result.putIfAbsent(row.getEventId(), row);
+            for (ImControlEventRecord rec : dsl.selectFrom(IM_CONTROL_EVENT)
+                    .where(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
+                    .forUpdate()
+                    .fetch()) {
+                result.putIfAbsent(rec.getEventId(), toDomain(rec));
             }
         }
         return result;
@@ -583,14 +551,17 @@ public class JdbcConversationControlEventRepository implements ConversationContr
             return;
         }
         for (List<String> chunk : JdbcSqlSupport.chunked(targetsByEvent.keySet())) {
-            String sql = "SELECT event_id, target_user_id FROM im_control_event_target WHERE event_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ") ORDER BY target_user_id ASC";
-            jdbcTemplate.query(sql, rs -> {
-                List<String> list = targetsByEvent.get(rs.getString("event_id"));
-                if (list != null) {
-                    list.add(rs.getString("target_user_id"));
-                }
-            }, chunk.toArray());
+            dsl.select(IM_CONTROL_EVENT_TARGET.EVENT_ID, IM_CONTROL_EVENT_TARGET.TARGET_USER_ID)
+                    .from(IM_CONTROL_EVENT_TARGET)
+                    .where(IM_CONTROL_EVENT_TARGET.EVENT_ID.in(chunk))
+                    .orderBy(IM_CONTROL_EVENT_TARGET.TARGET_USER_ID.asc())
+                    .fetch()
+                    .forEach(r -> {
+                        List<String> list = targetsByEvent.get(r.get(IM_CONTROL_EVENT_TARGET.EVENT_ID));
+                        if (list != null) {
+                            list.add(r.get(IM_CONTROL_EVENT_TARGET.TARGET_USER_ID));
+                        }
+                    });
         }
         for (ConversationControlEvent event : events) {
             List<String> targets = targetsByEvent.get(event.getEventId());
@@ -606,21 +577,31 @@ public class JdbcConversationControlEventRepository implements ConversationContr
             }
             String cursorId = "control_event_cursor:" + shardId;
             // 号段预留必须运行在独立 REQUIRES_NEW 事务，避免外层回滚导致内存游标与 DB 脱节撞号。
-            Long endInclusive = JdbcSqlSupport.executeWithDeadlockRetry(() ->
+            Long endInclusive = JdbcSqlSupport.executeWithUpsertRetry(() ->
                     cursorTransactionTemplate.execute(status -> {
-                        int updated = jdbcTemplate.update(
-                                "UPDATE im_control_event_cursor SET cursor_val = cursor_val + ? WHERE cursor_id = ?",
-                                cursorReserveBatch,
-                                cursorId);
+                        int updated = dsl.update(IM_CONTROL_EVENT_CURSOR)
+                                .set(IM_CONTROL_EVENT_CURSOR.CURSOR_VAL,
+                                        IM_CONTROL_EVENT_CURSOR.CURSOR_VAL.plus((long) cursorReserveBatch))
+                                .where(IM_CONTROL_EVENT_CURSOR.CURSOR_ID.eq(cursorId))
+                                .execute();
                         if (updated == 0) {
-                            jdbcTemplate.update(
-                                    upsertAddCursorSql,
-                                    CURSOR_TABLE.setter(new CursorRow(cursorId, cursorReserveBatch)));
+                            dsl.insertInto(
+                                            IM_CONTROL_EVENT_CURSOR,
+                                            IM_CONTROL_EVENT_CURSOR.CURSOR_ID,
+                                            IM_CONTROL_EVENT_CURSOR.CURSOR_VAL)
+                                    .values(cursorId, (long) cursorReserveBatch)
+                                    .onConflict(IM_CONTROL_EVENT_CURSOR.CURSOR_ID)
+                                    .doUpdate()
+                                    .set(
+                                            IM_CONTROL_EVENT_CURSOR.CURSOR_VAL,
+                                            IM_CONTROL_EVENT_CURSOR.CURSOR_VAL.plus(
+                                                    DSL.excluded(IM_CONTROL_EVENT_CURSOR.CURSOR_VAL)))
+                                    .execute();
                         }
-                        return jdbcTemplate.queryForObject(
-                                "SELECT cursor_val FROM im_control_event_cursor WHERE cursor_id = ?",
-                                Long.class,
-                                cursorId);
+                        return dsl.select(IM_CONTROL_EVENT_CURSOR.CURSOR_VAL)
+                                .from(IM_CONTROL_EVENT_CURSOR)
+                                .where(IM_CONTROL_EVENT_CURSOR.CURSOR_ID.eq(cursorId))
+                                .fetchOne(IM_CONTROL_EVENT_CURSOR.CURSOR_VAL);
                     }));
             long end = endInclusive == null ? cursorReserveBatch : endInclusive;
             long startInclusive = end - cursorReserveBatch + 1L;
@@ -630,20 +611,21 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         }
     }
 
-    private static ConversationControlEvent mapEvent(ResultSet rs, int rowNum) throws SQLException {
+    private static ConversationControlEvent toDomain(ImControlEventRecord rec) {
         ConversationControlEvent event = new ConversationControlEvent();
-        event.setEventId(EV_ID.read(rs));
-        event.setCursor(EV_CURSOR.read(rs));
-        event.setConversationId(EV_CONVERSATION_ID.read(rs));
-        event.setType(ControlEventTypeEnum.fromCode(EV_TYPE_CODE.read(rs)));
-        event.setPayload(EV_PAYLOAD.read(rs));
-        event.setDeliveryState(ControlEventDeliveryStateEnum.fromCode(EV_STATE_CODE.read(rs)));
-        event.setDeliveryAttempt(EV_ATTEMPT.read(rs));
-        event.setClaimToken(EV_CLAIM_TOKEN.read(rs));
-        event.setCreatedAt(EV_CREATED_AT.read(rs));
-        event.setExpiresAt(EV_EXPIRES_AT.read(rs));
-        event.setClaimExpiresAt(EV_CLAIM_EXPIRES_AT.read(rs));
-        event.setDeliveredAt(EV_DELIVERED_AT.read(rs));
+        event.setEventId(rec.getEventId());
+        event.setCursor(JooqSupport.longOrZero(rec.getCursorVal()));
+        event.setConversationId(rec.getConversationId());
+        event.setType(ControlEventTypeEnum.fromCode(JooqSupport.intOrZero(rec.getTypeCode())));
+        event.setPayload(rec.getPayload());
+        event.setDeliveryState(ControlEventDeliveryStateEnum.fromCode(
+                JooqSupport.intOrZero(rec.getDeliveryStateCode())));
+        event.setDeliveryAttempt(JooqSupport.intOrZero(rec.getDeliveryAttempt()));
+        event.setClaimToken(rec.getClaimToken());
+        event.setCreatedAt(JooqSupport.longOrZero(rec.getCreatedAt()));
+        event.setExpiresAt(JooqSupport.longOrZero(rec.getExpiresAt()));
+        event.setClaimExpiresAt(JooqSupport.longOrZero(rec.getClaimExpiresAt()));
+        event.setDeliveredAt(JooqSupport.longOrZero(rec.getDeliveredAt()));
         return event;
     }
 
@@ -720,25 +702,6 @@ public class JdbcConversationControlEventRepository implements ConversationContr
     private static final class ShardCursorRange {
         private long next = 1L;
         private long limit = 0L;
-    }
-
-    private record CursorRow(String cursorId, long cursorVal) {
-    }
-
-    private record EventRow(
-            String eventId,
-            long cursorVal,
-            int cursorShard,
-            String conversationId,
-            int typeCode,
-            String payload,
-            int deliveryStateCode,
-            int deliveryAttempt,
-            String claimToken,
-            long createdAt,
-            long expiresAt,
-            long claimExpiresAt,
-            long deliveredAt) {
     }
 
     private record PreparedControlEvent(

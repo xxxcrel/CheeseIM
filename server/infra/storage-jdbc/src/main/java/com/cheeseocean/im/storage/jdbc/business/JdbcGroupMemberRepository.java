@@ -3,13 +3,12 @@ package com.cheeseocean.im.storage.jdbc.business;
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.enums.GroupMemberRoleEnum;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import com.cheeseocean.im.storage.jdbc.table.Column;
-import com.cheeseocean.im.storage.jdbc.table.TableSpec;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImGroupMemberRecord;
+import org.jooq.Condition;
+import org.jooq.DSLContext;
+import org.jooq.Field;
+import org.jooq.Query;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -17,72 +16,34 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_GROUP_MEMBER;
+
 /**
- * {@link GroupMemberRepository} 的关系型共享 JDBC 实现。
+ * {@link GroupMemberRepository} 的 jOOQ 关系型共享实现。
  *
  * @author xxxcrel
  */
 public class JdbcGroupMemberRepository implements GroupMemberRepository {
 
-    private static final Column<GroupMember, String> COL_GROUP_ID =
-            Column.string("group_id", GroupMember::getGroupId);
-    private static final Column<GroupMember, String> COL_USER_ID = Column.string("user_id", GroupMember::getUserId);
-    private static final Column<GroupMember, String> COL_NICKNAME =
-            Column.string("nickname", GroupMember::getNickname);
-    private static final Column<GroupMember, String> COL_AVATAR_URL =
-            Column.string("avatar_url", GroupMember::getAvatarUrl);
-    private static final Column<GroupMember, Integer> COL_ROLE_LEVEL = Column.int32(
-            "role_level",
-            m -> m.getRoleLevel() != null ? m.getRoleLevel().getCode() : GroupMemberRoleEnum.MEMBER.getCode());
-    private static final Column<GroupMember, Integer> COL_JOIN_SOURCE =
-            Column.int32("join_source", GroupMember::getJoinSource);
-    private static final Column<GroupMember, String> COL_INVITER_USER_ID =
-            Column.string("inviter_user_id", GroupMember::getInviterUserId);
-    private static final Column<GroupMember, String> COL_OPERATOR_USER_ID =
-            Column.string("operator_user_id", GroupMember::getOperatorUserId);
-    private static final Column<GroupMember, Long> COL_MUTE_END_TIME =
-            Column.int64("mute_end_time", GroupMember::getMuteEndTime);
-    private static final Column<GroupMember, String> COL_EX = Column.string("ex", GroupMember::getEx);
-    private static final Column<GroupMember, Long> COL_JOIN_TIME = Column.int64("join_time", GroupMember::getJoinTime);
-
-    private static final TableSpec<GroupMember> TABLE = TableSpec.<GroupMember>builder("im_group_member")
-            .pk(COL_GROUP_ID)
-            .pk(COL_USER_ID)
-            .column(COL_NICKNAME)
-            .column(COL_AVATAR_URL)
-            .column(COL_ROLE_LEVEL)
-            .column(COL_JOIN_SOURCE)
-            .column(COL_INVITER_USER_ID)
-            .column(COL_OPERATOR_USER_ID)
-            .column(COL_MUTE_END_TIME)
-            .column(COL_EX)
-            .column(COL_JOIN_TIME)
-            .rowMapper(JdbcGroupMemberRepository::mapRow)
-            .build();
-
-    private static final Map<String, String> ALLOWED_COLUMNS = Map.ofEntries(
-            Map.entry("nickname", COL_NICKNAME.name()),
-            Map.entry("avatarUrl", COL_AVATAR_URL.name()),
-            Map.entry("faceUrl", COL_AVATAR_URL.name()),
-            Map.entry("roleLevel", COL_ROLE_LEVEL.name()),
-            Map.entry("joinSource", COL_JOIN_SOURCE.name()),
-            Map.entry("inviterUserId", COL_INVITER_USER_ID.name()),
-            Map.entry("operatorUserId", COL_OPERATOR_USER_ID.name()),
-            Map.entry("muteEndTime", COL_MUTE_END_TIME.name()),
-            Map.entry("ex", COL_EX.name()),
-            Map.entry("joinTime", COL_JOIN_TIME.name())
+    private static final Map<String, Field<?>> ALLOWED_FIELDS = Map.ofEntries(
+            Map.entry("nickname", IM_GROUP_MEMBER.NICKNAME),
+            Map.entry("avatarUrl", IM_GROUP_MEMBER.AVATAR_URL),
+            Map.entry("faceUrl", IM_GROUP_MEMBER.AVATAR_URL),
+            Map.entry("roleLevel", IM_GROUP_MEMBER.ROLE_LEVEL),
+            Map.entry("joinSource", IM_GROUP_MEMBER.JOIN_SOURCE),
+            Map.entry("inviterUserId", IM_GROUP_MEMBER.INVITER_USER_ID),
+            Map.entry("operatorUserId", IM_GROUP_MEMBER.OPERATOR_USER_ID),
+            Map.entry("muteEndTime", IM_GROUP_MEMBER.MUTE_END_TIME),
+            Map.entry("ex", IM_GROUP_MEMBER.EX),
+            Map.entry("joinTime", IM_GROUP_MEMBER.JOIN_TIME)
     );
 
-    private final JdbcTemplate jdbcTemplate;
-    private final String upsertSql;
+    private final DSLContext dsl;
+    private final Query upsertTemplate;
 
-    public JdbcGroupMemberRepository(JdbcTemplate jdbcTemplate, SqlDialect dialect) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
-        Objects.requireNonNull(dialect, "dialect");
-        this.upsertSql = dialect.upsert(
-                TABLE,
-                List.of(COL_NICKNAME, COL_AVATAR_URL, COL_ROLE_LEVEL, COL_JOIN_SOURCE,
-                        COL_INVITER_USER_ID, COL_OPERATOR_USER_ID, COL_MUTE_END_TIME, COL_EX));
+    public JdbcGroupMemberRepository(DSLContext dsl) {
+        this.dsl = Objects.requireNonNull(dsl, "dsl");
+        this.upsertTemplate = JooqCrudSupport.buildUpsertTemplate(dsl, IM_GROUP_MEMBER, IM_GROUP_MEMBER.JOIN_TIME);
     }
 
     @Override
@@ -90,12 +51,11 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(groupId) || JdbcSqlSupport.isBlank(userId)) {
             return Optional.empty();
         }
-        List<GroupMember> rows = jdbcTemplate.query(
-                TABLE.selectByPkSql(),
-                TABLE.rowMapper(),
-                groupId,
-                userId);
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+        ImGroupMemberRecord rec = dsl.selectFrom(IM_GROUP_MEMBER)
+                .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                .and(IM_GROUP_MEMBER.USER_ID.eq(userId))
+                .fetchOne();
+        return rec == null ? Optional.empty() : Optional.of(toDomain(rec));
     }
 
     @Override
@@ -103,12 +63,12 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(groupId)) {
             return Optional.empty();
         }
-        List<GroupMember> rows = jdbcTemplate.query(
-                TABLE.selectFromSql() + "WHERE group_id = ? AND role_level = ? LIMIT 1",
-                TABLE.rowMapper(),
-                groupId,
-                GroupMemberRoleEnum.OWNER.getCode());
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+        ImGroupMemberRecord rec = dsl.selectFrom(IM_GROUP_MEMBER)
+                .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                .and(IM_GROUP_MEMBER.ROLE_LEVEL.eq(GroupMemberRoleEnum.OWNER.getCode()))
+                .limit(1)
+                .fetchOne();
+        return rec == null ? Optional.empty() : Optional.of(toDomain(rec));
     }
 
     @Override
@@ -116,10 +76,10 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(groupId)) {
             return List.of();
         }
-        return jdbcTemplate.query(
-                TABLE.selectFromSql() + "WHERE group_id = ? ORDER BY role_level DESC, join_time ASC",
-                TABLE.rowMapper(),
-                groupId);
+        return dsl.selectFrom(IM_GROUP_MEMBER)
+                .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                .orderBy(IM_GROUP_MEMBER.ROLE_LEVEL.desc(), IM_GROUP_MEMBER.JOIN_TIME.asc())
+                .fetch(JdbcGroupMemberRepository::toDomain);
     }
 
     @Override
@@ -129,17 +89,16 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         }
         List<String> validUsers = JdbcSqlSupport.distinctNonBlank(userIds);
         if (validUsers.isEmpty()) {
-            return new ArrayList<>(jdbcTemplate.query(
-                    TABLE.selectFromSql() + "WHERE group_id = ?", TABLE.rowMapper(), groupId));
+            return new ArrayList<>(dsl.selectFrom(IM_GROUP_MEMBER)
+                    .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                    .fetch(JdbcGroupMemberRepository::toDomain));
         }
         List<GroupMember> results = new ArrayList<>(validUsers.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validUsers)) {
-            String sql = TABLE.selectFromSql() + "WHERE group_id = ? AND user_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(chunk.size() + 1);
-            params.add(groupId);
-            params.addAll(chunk);
-            results.addAll(jdbcTemplate.query(sql, TABLE.rowMapper(), params.toArray()));
+            results.addAll(dsl.selectFrom(IM_GROUP_MEMBER)
+                    .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                    .and(IM_GROUP_MEMBER.USER_ID.in(chunk))
+                    .fetch(JdbcGroupMemberRepository::toDomain));
         }
         return results;
     }
@@ -151,17 +110,16 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         }
         List<String> validGroups = JdbcSqlSupport.distinctNonBlank(groupIds);
         if (validGroups.isEmpty()) {
-            return new ArrayList<>(jdbcTemplate.query(
-                    TABLE.selectFromSql() + "WHERE user_id = ?", TABLE.rowMapper(), userId));
+            return new ArrayList<>(dsl.selectFrom(IM_GROUP_MEMBER)
+                    .where(IM_GROUP_MEMBER.USER_ID.eq(userId))
+                    .fetch(JdbcGroupMemberRepository::toDomain));
         }
         List<GroupMember> results = new ArrayList<>(validGroups.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validGroups)) {
-            String sql = TABLE.selectFromSql() + "WHERE user_id = ? AND group_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(chunk.size() + 1);
-            params.add(userId);
-            params.addAll(chunk);
-            results.addAll(jdbcTemplate.query(sql, TABLE.rowMapper(), params.toArray()));
+            results.addAll(dsl.selectFrom(IM_GROUP_MEMBER)
+                    .where(IM_GROUP_MEMBER.USER_ID.eq(userId))
+                    .and(IM_GROUP_MEMBER.GROUP_ID.in(chunk))
+                    .fetch(JdbcGroupMemberRepository::toDomain));
         }
         return results;
     }
@@ -171,10 +129,11 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(userId)) {
             return new ArrayList<>();
         }
-        return new ArrayList<>(jdbcTemplate.query(
-                "SELECT group_id FROM im_group_member WHERE user_id = ? ORDER BY role_level DESC, join_time ASC",
-                (rs, rowNum) -> rs.getString(1),
-                userId));
+        return new ArrayList<>(dsl.select(IM_GROUP_MEMBER.GROUP_ID)
+                .from(IM_GROUP_MEMBER)
+                .where(IM_GROUP_MEMBER.USER_ID.eq(userId))
+                .orderBy(IM_GROUP_MEMBER.ROLE_LEVEL.desc(), IM_GROUP_MEMBER.JOIN_TIME.asc())
+                .fetch(IM_GROUP_MEMBER.GROUP_ID));
     }
 
     @Override
@@ -182,12 +141,13 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(userId)) {
             return new ArrayList<>();
         }
-        return new ArrayList<>(jdbcTemplate.query(
-                "SELECT group_id FROM im_group_member WHERE user_id = ? AND role_level IN (?, ?)",
-                (rs, rowNum) -> rs.getString(1),
-                userId,
-                GroupMemberRoleEnum.OWNER.getCode(),
-                GroupMemberRoleEnum.ADMIN.getCode()));
+        return new ArrayList<>(dsl.select(IM_GROUP_MEMBER.GROUP_ID)
+                .from(IM_GROUP_MEMBER)
+                .where(IM_GROUP_MEMBER.USER_ID.eq(userId))
+                .and(IM_GROUP_MEMBER.ROLE_LEVEL.in(
+                        GroupMemberRoleEnum.OWNER.getCode(),
+                        GroupMemberRoleEnum.ADMIN.getCode()))
+                .fetch(IM_GROUP_MEMBER.GROUP_ID));
     }
 
     @Override
@@ -195,11 +155,10 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(groupId)) {
             return new ArrayList<>();
         }
-        return new ArrayList<>(jdbcTemplate.query(
-                TABLE.selectFromSql() + "WHERE group_id = ? AND role_level = ?",
-                TABLE.rowMapper(),
-                groupId,
-                roleLevel));
+        return new ArrayList<>(dsl.selectFrom(IM_GROUP_MEMBER)
+                .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                .and(IM_GROUP_MEMBER.ROLE_LEVEL.eq(roleLevel))
+                .fetch(JdbcGroupMemberRepository::toDomain));
     }
 
     @Override
@@ -207,11 +166,11 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(groupId)) {
             return new ArrayList<>();
         }
-        return new ArrayList<>(jdbcTemplate.query(
-                "SELECT user_id FROM im_group_member WHERE group_id = ? AND role_level = ?",
-                (rs, rowNum) -> rs.getString(1),
-                groupId,
-                roleLevel));
+        return new ArrayList<>(dsl.select(IM_GROUP_MEMBER.USER_ID)
+                .from(IM_GROUP_MEMBER)
+                .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                .and(IM_GROUP_MEMBER.ROLE_LEVEL.eq(roleLevel))
+                .fetch(IM_GROUP_MEMBER.USER_ID));
     }
 
     @Override
@@ -219,10 +178,11 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(groupId)) {
             return new ArrayList<>();
         }
-        return new ArrayList<>(jdbcTemplate.query(
-                "SELECT user_id FROM im_group_member WHERE group_id = ? ORDER BY role_level DESC, join_time ASC",
-                (rs, rowNum) -> rs.getString(1),
-                groupId));
+        return new ArrayList<>(dsl.select(IM_GROUP_MEMBER.USER_ID)
+                .from(IM_GROUP_MEMBER)
+                .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                .orderBy(IM_GROUP_MEMBER.ROLE_LEVEL.desc(), IM_GROUP_MEMBER.JOIN_TIME.asc())
+                .fetch(IM_GROUP_MEMBER.USER_ID));
     }
 
     @Override
@@ -232,21 +192,16 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         }
         int pageSize = Math.max(1, limit <= 0 ? 50 : limit);
         int safeOffset = Math.max(0, offset);
-        if (JdbcSqlSupport.isBlank(keyword)) {
-            String sql = TABLE.selectFromSql()
-                    + "WHERE group_id = ? ORDER BY role_level DESC, join_time ASC LIMIT ? OFFSET ?";
-            return new ArrayList<>(jdbcTemplate.query(sql, TABLE.rowMapper(), groupId, pageSize, safeOffset));
+        Condition filter = IM_GROUP_MEMBER.GROUP_ID.eq(groupId);
+        if (!JdbcSqlSupport.isBlank(keyword)) {
+            filter = filter.and(JooqSupport.lowerContains(IM_GROUP_MEMBER.NICKNAME, keyword));
         }
-        String sql = TABLE.selectFromSql()
-                + "WHERE group_id = ? AND LOWER(nickname) LIKE ? ESCAPE '\\' "
-                + "ORDER BY role_level DESC, join_time ASC LIMIT ? OFFSET ?";
-        return new ArrayList<>(jdbcTemplate.query(
-                sql,
-                TABLE.rowMapper(),
-                groupId,
-                JdbcSqlSupport.containsLikePattern(keyword),
-                pageSize,
-                safeOffset));
+        return new ArrayList<>(dsl.selectFrom(IM_GROUP_MEMBER)
+                .where(filter)
+                .orderBy(IM_GROUP_MEMBER.ROLE_LEVEL.desc(), IM_GROUP_MEMBER.JOIN_TIME.asc())
+                .limit(pageSize)
+                .offset(safeOffset)
+                .fetch(JdbcGroupMemberRepository::toDomain));
     }
 
     @Override
@@ -254,12 +209,10 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(groupId) || JdbcSqlSupport.isBlank(userId)) {
             return false;
         }
-        Integer found = jdbcTemplate.query(
-                "SELECT 1 FROM im_group_member WHERE group_id = ? AND user_id = ? LIMIT 1",
-                rs -> rs.next() ? 1 : null,
-                groupId,
-                userId);
-        return found != null;
+        return dsl.fetchExists(dsl.selectOne()
+                .from(IM_GROUP_MEMBER)
+                .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                .and(IM_GROUP_MEMBER.USER_ID.eq(userId)));
     }
 
     @Override
@@ -267,10 +220,10 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(groupId)) {
             return 0L;
         }
-        Long count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM im_group_member WHERE group_id = ?",
-                Long.class,
-                groupId);
+        Long count = dsl.selectCount()
+                .from(IM_GROUP_MEMBER)
+                .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                .fetchOne(0, Long.class);
         return count == null ? 0L : count;
     }
 
@@ -288,9 +241,8 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
             return;
         }
         valid.sort(Comparator.comparing(GroupMember::getGroupId).thenComparing(GroupMember::getUserId));
-        for (List<GroupMember> chunk : JdbcSqlSupport.chunked(valid, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-            jdbcTemplate.batchUpdate(upsertSql, TABLE.batchSetter(chunk));
-        }
+        JooqCrudSupport.upsertBatch(
+                dsl, upsertTemplate, valid.stream().map(JdbcGroupMemberRepository::toRecord).toList());
     }
 
     @Override
@@ -299,16 +251,15 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
                 || fields == null || fields.isEmpty()) {
             return;
         }
-        JdbcSqlSupport.DynamicSetClause setClause = JdbcSqlSupport.buildDynamicSet(fields, ALLOWED_COLUMNS);
-        if (setClause.sql().isEmpty()) {
+        Map<Field<?>, Object> updates = JdbcSqlSupport.buildJooqUpdateMap(fields, ALLOWED_FIELDS);
+        if (updates.isEmpty()) {
             return;
         }
-        List<Object> params = new ArrayList<>(setClause.params());
-        params.add(groupId);
-        params.add(userId);
-        jdbcTemplate.update(
-                "UPDATE im_group_member SET " + setClause.sql() + " WHERE group_id = ? AND user_id = ?",
-                params.toArray());
+        dsl.update(IM_GROUP_MEMBER)
+                .set(updates)
+                .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                .and(IM_GROUP_MEMBER.USER_ID.eq(userId))
+                .execute();
     }
 
     @Override
@@ -316,11 +267,11 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(groupId) || JdbcSqlSupport.isBlank(userId)) {
             return;
         }
-        jdbcTemplate.update(
-                "UPDATE im_group_member SET role_level = ? WHERE group_id = ? AND user_id = ?",
-                roleLevel,
-                groupId,
-                userId);
+        dsl.update(IM_GROUP_MEMBER)
+                .set(IM_GROUP_MEMBER.ROLE_LEVEL, roleLevel)
+                .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                .and(IM_GROUP_MEMBER.USER_ID.eq(userId))
+                .execute();
     }
 
     @Override
@@ -328,7 +279,10 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         if (JdbcSqlSupport.isBlank(groupId) || JdbcSqlSupport.isBlank(userId)) {
             return;
         }
-        jdbcTemplate.update(TABLE.deleteByPkSql(), groupId, userId);
+        dsl.deleteFrom(IM_GROUP_MEMBER)
+                .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                .and(IM_GROUP_MEMBER.USER_ID.eq(userId))
+                .execute();
     }
 
     @Override
@@ -338,35 +292,51 @@ public class JdbcGroupMemberRepository implements GroupMemberRepository {
         }
         List<String> validUsers = JdbcSqlSupport.distinctNonBlank(userIds);
         if (validUsers.isEmpty()) {
-            jdbcTemplate.update("DELETE FROM im_group_member WHERE group_id = ?", groupId);
+            dsl.deleteFrom(IM_GROUP_MEMBER)
+                    .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                    .execute();
             return;
         }
         for (List<String> chunk : JdbcSqlSupport.chunked(validUsers)) {
-            String sql = "DELETE FROM im_group_member WHERE group_id = ? AND user_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(chunk.size() + 1);
-            params.add(groupId);
-            params.addAll(chunk);
-            jdbcTemplate.update(sql, params.toArray());
+            dsl.deleteFrom(IM_GROUP_MEMBER)
+                    .where(IM_GROUP_MEMBER.GROUP_ID.eq(groupId))
+                    .and(IM_GROUP_MEMBER.USER_ID.in(chunk))
+                    .execute();
         }
     }
 
-    private static GroupMember mapRow(ResultSet rs, int rowNum) throws SQLException {
-        String groupId = COL_GROUP_ID.read(rs);
-        String userId = COL_USER_ID.read(rs);
+    private static ImGroupMemberRecord toRecord(GroupMember member) {
+        ImGroupMemberRecord rec = new ImGroupMemberRecord();
+        rec.setGroupId(member.getGroupId());
+        rec.setUserId(member.getUserId());
+        rec.setNickname(member.getNickname());
+        rec.setAvatarUrl(member.getAvatarUrl());
+        rec.setRoleLevel(member.getRoleLevel() != null
+                ? member.getRoleLevel().getCode()
+                : GroupMemberRoleEnum.MEMBER.getCode());
+        rec.setJoinSource(member.getJoinSource());
+        rec.setInviterUserId(member.getInviterUserId());
+        rec.setOperatorUserId(member.getOperatorUserId());
+        rec.setMuteEndTime(member.getMuteEndTime());
+        rec.setEx(member.getEx());
+        rec.setJoinTime(member.getJoinTime());
+        return rec;
+    }
+
+    private static GroupMember toDomain(ImGroupMemberRecord rec) {
         GroupMember member = new GroupMember();
-        member.setId(groupId + ":" + userId);
-        member.setGroupId(groupId);
-        member.setUserId(userId);
-        member.setNickname(COL_NICKNAME.read(rs));
-        member.setAvatarUrl(COL_AVATAR_URL.read(rs));
-        member.setRoleLevel(GroupMemberRoleEnum.fromCode(COL_ROLE_LEVEL.read(rs)));
-        member.setJoinSource(COL_JOIN_SOURCE.read(rs));
-        member.setInviterUserId(COL_INVITER_USER_ID.read(rs));
-        member.setOperatorUserId(COL_OPERATOR_USER_ID.read(rs));
-        member.setMuteEndTime(COL_MUTE_END_TIME.read(rs));
-        member.setEx(COL_EX.read(rs));
-        member.setJoinTime(COL_JOIN_TIME.read(rs));
+        member.setId(rec.getGroupId() + ":" + rec.getUserId());
+        member.setGroupId(rec.getGroupId());
+        member.setUserId(rec.getUserId());
+        member.setNickname(rec.getNickname());
+        member.setAvatarUrl(rec.getAvatarUrl());
+        member.setRoleLevel(GroupMemberRoleEnum.fromCode(JooqSupport.intOrZero(rec.getRoleLevel())));
+        member.setJoinSource(JooqSupport.intOrZero(rec.getJoinSource()));
+        member.setInviterUserId(rec.getInviterUserId());
+        member.setOperatorUserId(rec.getOperatorUserId());
+        member.setMuteEndTime(JooqSupport.longOrZero(rec.getMuteEndTime()));
+        member.setEx(rec.getEx());
+        member.setJoinTime(JooqSupport.longOrZero(rec.getJoinTime()));
         return member;
     }
 }

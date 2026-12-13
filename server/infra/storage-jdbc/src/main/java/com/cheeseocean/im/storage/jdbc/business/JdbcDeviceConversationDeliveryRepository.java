@@ -1,10 +1,10 @@
 package com.cheeseocean.im.storage.jdbc.business;
 
 import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import com.cheeseocean.im.storage.jdbc.table.Column;
-import com.cheeseocean.im.storage.jdbc.table.TableSpec;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.jooq.BatchBindStep;
+import org.jooq.DSLContext;
+import org.jooq.Query;
+import org.jooq.impl.DSL;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
@@ -14,44 +14,41 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_DEVICE_CONVERSATION_DELIVERY;
+
 /**
- * {@link DeviceConversationDeliveryRepository} 的关系型共享 JDBC 实现。
+ * {@link DeviceConversationDeliveryRepository} 的 jOOQ 关系型共享实现。
  *
- * <p>基于方言单语句 {@code GREATEST} 原子 upsert 分块批写设备送达水位，消除 3 步写放大与 InnoDB 间隙锁死锁。</p>
+ * <p>基于单语句 {@code GREATEST} 参数化批量 upsert 分块提交设备送达水位，消除 3 步写放大与 InnoDB 间隙锁死锁。</p>
  *
  * @author xxxcrel
  */
 public class JdbcDeviceConversationDeliveryRepository implements DeviceConversationDeliveryRepository {
 
-    private static final Column<DeliveredSeqUpdate, String> COL_USER_ID =
-            Column.string("user_id", DeliveredSeqUpdate::userId);
-    private static final Column<DeliveredSeqUpdate, String> COL_DEVICE_ID =
-            Column.string("device_id", DeliveredSeqUpdate::deviceId);
-    private static final Column<DeliveredSeqUpdate, String> COL_CONVERSATION_ID =
-            Column.string("conversation_id", DeliveredSeqUpdate::conversationId);
-    private static final Column<DeliveredSeqUpdate, Long> COL_DELIVERED_SEQ =
-            Column.int64("delivered_seq", DeliveredSeqUpdate::deliveredSeq);
-
-    private static final TableSpec<DeliveredSeqUpdate> TABLE =
-            TableSpec.<DeliveredSeqUpdate>builder("im_device_conversation_delivery")
-                    .pk(COL_USER_ID)
-                    .pk(COL_DEVICE_ID)
-                    .pk(COL_CONVERSATION_ID)
-                    .column(COL_DELIVERED_SEQ)
-                    .build();
-
-    private final JdbcTemplate jdbcTemplate;
+    private final DSLContext dsl;
     private final TransactionTemplate transactionTemplate;
-    private final String upsertDeliveredSeqSql;
+    private final Query upsertDeliveredSeqTemplate;
 
-    public JdbcDeviceConversationDeliveryRepository(
-            JdbcTemplate jdbcTemplate,
-            TransactionTemplate transactionTemplate,
-            SqlDialect dialect) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
+    public JdbcDeviceConversationDeliveryRepository(DSLContext dsl, TransactionTemplate transactionTemplate) {
+        this.dsl = Objects.requireNonNull(dsl, "dsl");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
-        Objects.requireNonNull(dialect, "dialect");
-        this.upsertDeliveredSeqSql = dialect.upsertMonotonicMax(TABLE, COL_DELIVERED_SEQ);
+        this.upsertDeliveredSeqTemplate = dsl.insertInto(
+                        IM_DEVICE_CONVERSATION_DELIVERY,
+                        IM_DEVICE_CONVERSATION_DELIVERY.USER_ID,
+                        IM_DEVICE_CONVERSATION_DELIVERY.DEVICE_ID,
+                        IM_DEVICE_CONVERSATION_DELIVERY.CONVERSATION_ID,
+                        IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ)
+                .values((String) null, null, null, null)
+                .onConflict(
+                        IM_DEVICE_CONVERSATION_DELIVERY.USER_ID,
+                        IM_DEVICE_CONVERSATION_DELIVERY.DEVICE_ID,
+                        IM_DEVICE_CONVERSATION_DELIVERY.CONVERSATION_ID)
+                .doUpdate()
+                .set(
+                        IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ,
+                        DSL.greatest(
+                                IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ,
+                                DSL.excluded(IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ)));
     }
 
     @Override
@@ -94,8 +91,13 @@ public class JdbcDeviceConversationDeliveryRepository implements DeviceConversat
 
         for (List<DeliveredSeqUpdate> chunk : JdbcSqlSupport.chunked(sorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
             JdbcSqlSupport.executeWithUpsertRetry(() ->
-                    transactionTemplate.executeWithoutResult(status ->
-                            jdbcTemplate.batchUpdate(upsertDeliveredSeqSql, TABLE.batchSetter(chunk))));
+                    transactionTemplate.executeWithoutResult(status -> {
+                        BatchBindStep batch = dsl.batch(upsertDeliveredSeqTemplate);
+                        for (DeliveredSeqUpdate item : chunk) {
+                            batch.bind(item.userId(), item.deviceId(), item.conversationId(), item.deliveredSeq());
+                        }
+                        batch.execute();
+                    }));
         }
     }
 

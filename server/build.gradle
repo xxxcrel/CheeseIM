@@ -53,11 +53,11 @@ tasks.register('verifyHistoryArchitectureBoundary') {
             def path = source.path.replace('\\', '/')
             def text = source.text
             if (path.contains('/common-api/src/main/java/')
-                    && text =~ /(?m)^\s*import\s+org\.springframework\.data\./) {
-                violations << "common-api depends on Spring Data: ${source}"
+                    && text =~ /(?m)^\s*import\s+(org\.springframework\.data|org\.jooq)\./) {
+                violations << "common-api depends on persistence framework: ${source}"
             }
             if (path.contains('/common-core/src/main/java/com/cheeseocean/im/common/core/history/model/')
-                    && (text =~ /(?m)^\s*import\s+(org\.springframework\.data|org\.bson)\./)) {
+                    && (text =~ /(?m)^\s*import\s+(org\.springframework\.data|org\.bson|org\.jooq)\./)) {
                 violations << "history model depends on persistence technology: ${source}"
             }
             if ((path.contains('/api-server/src/main/java/')
@@ -67,7 +67,7 @@ tasks.register('verifyHistoryArchitectureBoundary') {
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
                     || path.contains('/ops-cli/src/main/java/'))
-                    && (text =~ /(?m)^\s*import\s+.*(storage\.mongo\.history\.document|storage\.(mongo|jdbc|postgres|mysql)\.|common\.core\.history\.document|org\.bson\.|org\.springframework\.jdbc\.)/)) {
+                    && (text =~ /(?m)^\s*import\s+.*(storage\.mongo\.history\.document|storage\.(mongo|jdbc|postgres|mysql)\.|common\.core\.history\.document|org\.bson\.|org\.springframework\.jdbc\.|org\.jooq\.)/)) {
                 violations << "feature leaks history persistence type: ${source}"
             }
             if (path.contains('/common-core/src/main/java/')
@@ -156,7 +156,7 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
             def path = source.path.replace('\\', '/')
             def text = source.text
             if (path.contains('/common-core/src/')
-                    && text =~ /(?m)^\s*import\s+(org\.springframework\.data\.mongodb|org\.springframework\.jdbc|com\.mongodb|java\.sql|javax\.sql|com\.zaxxer\.hikari|org\.postgresql|com\.mysql)\./) {
+                    && text =~ /(?m)^\s*import\s+(org\.springframework\.data\.mongodb|org\.springframework\.jdbc|org\.jooq|com\.mongodb|java\.sql|javax\.sql|com\.zaxxer\.hikari|org\.postgresql|com\.mysql)\./) {
                 violations << "common-core depends on storage implementation or driver: ${source}"
             }
             if ((path.contains('/api-server/src/main/java/')
@@ -166,7 +166,7 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
                     || path.contains('/postman/src/main/java/')
                     || path.contains('/postbox/src/main/java/')
                     || path.contains('/ops-cli/src/main/java/'))
-                    && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.storage\.(mongo|jdbc|postgres|mysql)|com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl)|org\.springframework\.jdbc|com\.zaxxer\.hikari|org\.postgresql|com\.mysql)\./) {
+                    && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.storage\.(mongo|jdbc|postgres|mysql)|com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl)|org\.springframework\.jdbc|org\.jooq|com\.zaxxer\.hikari|org\.postgresql|com\.mysql)\./) {
                 violations << "feature imports business persistence type: ${source}"
             }
             if ((path.contains('/api-server/src/main/java/')

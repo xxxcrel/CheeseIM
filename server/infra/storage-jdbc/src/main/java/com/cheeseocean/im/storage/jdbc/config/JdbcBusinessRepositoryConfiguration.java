@@ -66,110 +66,92 @@ public class JdbcBusinessRepositoryConfiguration {
     @Bean
     @ConditionalOnMissingBean(UserRepository.class)
     public UserRepository jdbcUserRepository(BusinessJdbcContext context) {
-        return new JdbcUserRepository(context.jdbcTemplate(), context.dialect());
+        return new JdbcUserRepository(context.dsl());
     }
 
     @Bean
     @ConditionalOnMissingBean(UserSecurityStateRepository.class)
     public UserSecurityStateRepository jdbcUserSecurityStateRepository(BusinessJdbcContext context) {
-        return new JdbcUserSecurityStateRepository(
-                context.jdbcTemplate(),
-                context.transactionTemplate(),
-                context.dialect());
+        return new JdbcUserSecurityStateRepository(context.dsl(), context.transactionTemplate());
     }
 
     @Bean
     @ConditionalOnMissingBean(BlacklistRepository.class)
     public BlacklistRepository jdbcBlacklistRepository(BusinessJdbcContext context) {
-        return new JdbcBlacklistRepository(context.jdbcTemplate(), context.dialect());
+        return new JdbcBlacklistRepository(context.dsl());
     }
 
     @Bean
     @ConditionalOnMissingBean(FriendshipRepository.class)
     public FriendshipRepository jdbcFriendshipRepository(BusinessJdbcContext context) {
-        return new JdbcFriendshipRepository(context.jdbcTemplate(), context.dialect());
+        return new JdbcFriendshipRepository(context.dsl());
     }
 
     @Bean
     @ConditionalOnMissingBean(FriendRequestRepository.class)
     public FriendRequestRepository jdbcFriendRequestRepository(BusinessJdbcContext context) {
-        return new JdbcFriendRequestRepository(context.jdbcTemplate(), context.dialect());
+        return new JdbcFriendRequestRepository(context.dsl());
     }
 
     @Bean
     @ConditionalOnMissingBean(GroupRepository.class)
     public GroupRepository jdbcGroupRepository(BusinessJdbcContext context) {
-        return new JdbcGroupRepository(
-                context.jdbcTemplate(),
-                context.transactionTemplate(),
-                context.dialect());
+        return new JdbcGroupRepository(context.dsl(), context.transactionTemplate());
     }
 
     @Bean
     @ConditionalOnMissingBean(GroupRequestRepository.class)
     public GroupRequestRepository jdbcGroupRequestRepository(BusinessJdbcContext context) {
-        return new JdbcGroupRequestRepository(context.jdbcTemplate(), context.dialect());
+        return new JdbcGroupRequestRepository(context.dsl());
     }
 
     @Bean
     @ConditionalOnMissingBean(ConversationSequenceRepository.class)
     public ConversationSequenceRepository jdbcConversationSequenceRepository(BusinessJdbcContext context) {
-        return new JdbcConversationSequenceRepository(
-                context.jdbcTemplate(),
-                context.transactionTemplate(),
-                context.dialect());
+        return new JdbcConversationSequenceRepository(context.dsl(), context.transactionTemplate());
     }
 
     @Bean
     @ConditionalOnMissingBean(DltRedriveAuditStore.class)
     public DltRedriveAuditStore jdbcDltRedriveAuditStore(BusinessJdbcContext context) {
-        return new JdbcDltRedriveAuditStore(
-                context.jdbcTemplate(),
-                context.transactionTemplate(),
-                context.dialect());
+        return new JdbcDltRedriveAuditStore(context.dsl(), context.transactionTemplate());
     }
 
     @Bean
     @ConditionalOnMissingBean(GroupMemberRepository.class)
     public GroupMemberRepository jdbcGroupMemberRepository(BusinessJdbcContext context) {
-        return new JdbcGroupMemberRepository(context.jdbcTemplate(), context.dialect());
+        return new JdbcGroupMemberRepository(context.dsl());
     }
 
     @Bean
     @ConditionalOnMissingBean(GroupMemberEpochRepository.class)
     public GroupMemberEpochRepository jdbcGroupMemberEpochRepository(BusinessJdbcContext context) {
-        return new JdbcGroupMemberEpochRepository(context.jdbcTemplate(), context.dialect());
+        return new JdbcGroupMemberEpochRepository(context.dsl());
     }
 
     @Bean
     @ConditionalOnMissingBean(UserConversationRepository.class)
     public UserConversationRepository jdbcUserConversationRepository(BusinessJdbcContext context) {
-        return new JdbcUserConversationRepository(context.jdbcTemplate(), context.dialect());
+        return new JdbcUserConversationRepository(context.dsl());
     }
 
     @Bean
     @ConditionalOnMissingBean(ConversationDeliveryPreferenceRepository.class)
     public ConversationDeliveryPreferenceRepository jdbcConversationDeliveryPreferenceRepository(
             BusinessJdbcContext context) {
-        return new JdbcConversationDeliveryPreferenceRepository(context.jdbcTemplate(), context.dialect());
+        return new JdbcConversationDeliveryPreferenceRepository(context.dsl());
     }
 
     @Bean
     @ConditionalOnMissingBean(UserConversationSyncPointRepository.class)
     public UserConversationSyncPointRepository jdbcUserConversationSyncPointRepository(BusinessJdbcContext context) {
-        return new JdbcUserConversationSyncPointRepository(
-                context.jdbcTemplate(),
-                context.transactionTemplate(),
-                context.dialect());
+        return new JdbcUserConversationSyncPointRepository(context.dsl(), context.transactionTemplate());
     }
 
     @Bean
     @ConditionalOnMissingBean(DeviceConversationDeliveryRepository.class)
     public DeviceConversationDeliveryRepository jdbcDeviceConversationDeliveryRepository(BusinessJdbcContext context) {
-        return new JdbcDeviceConversationDeliveryRepository(
-                context.jdbcTemplate(),
-                context.transactionTemplate(),
-                context.dialect());
+        return new JdbcDeviceConversationDeliveryRepository(context.dsl(), context.transactionTemplate());
     }
 
     @Bean
@@ -181,29 +163,19 @@ public class JdbcBusinessRepositoryConfiguration {
                 "cheeseim.delivery.group-fanout.completed-retention-seconds",
                 Long.class,
                 DEFAULT_COMPLETED_RETENTION_SECONDS);
-        return new JdbcGroupFanoutJobStore(
-                context.jdbcTemplate(),
-                context.transactionTemplate(),
-                context.dialect(),
-                retentionSeconds);
+        return new JdbcGroupFanoutJobStore(context.dsl(), context.transactionTemplate(), retentionSeconds);
     }
 
     @Bean
     @ConditionalOnMissingBean(ConversationVersionLogRepository.class)
     public JdbcConversationVersionLogRepository jdbcConversationVersionLogRepository(BusinessJdbcContext context) {
-        return new JdbcConversationVersionLogRepository(
-                context.jdbcTemplate(),
-                context.transactionTemplate(),
-                context.dialect());
+        return new JdbcConversationVersionLogRepository(context.dsl(), context.transactionTemplate());
     }
 
     @Bean
     @ConditionalOnMissingBean(ConversationControlEventRepository.class)
     public JdbcConversationControlEventRepository jdbcConversationControlEventRepository(BusinessJdbcContext context) {
-        return new JdbcConversationControlEventRepository(
-                context.jdbcTemplate(),
-                context.transactionTemplate(),
-                context.dialect());
+        return new JdbcConversationControlEventRepository(context.dsl(), context.transactionTemplate());
     }
 
     @Bean

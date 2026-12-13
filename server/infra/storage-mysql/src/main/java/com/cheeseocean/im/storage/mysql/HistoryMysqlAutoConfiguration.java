@@ -54,6 +54,7 @@ public class HistoryMysqlAutoConfiguration {
                 "cheeseim-history-mysql");
         return StorageJdbcRuntime.owned(
                 dedicated,
+                MysqlSqlDialect.INSTANCE,
                 properties.getQueryTimeoutSeconds(),
                 properties.getTransactionTimeoutSeconds());
     }
@@ -64,10 +65,9 @@ public class HistoryMysqlAutoConfiguration {
             @Qualifier(RUNTIME_BEAN) StorageJdbcRuntime runtime,
             ObjectMapper objectMapper) {
         return new JdbcMessageHistoryRepository(
-                runtime.jdbcTemplate(),
+                runtime.dsl(),
                 runtime.transactionTemplate(),
-                objectMapper,
-                MysqlSqlDialect.INSTANCE);
+                objectMapper);
     }
 
     @Bean(name = "mysqlHistoryStorageHealthProbe")

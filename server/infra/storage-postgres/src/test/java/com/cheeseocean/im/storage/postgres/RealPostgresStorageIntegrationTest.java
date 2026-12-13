@@ -15,7 +15,6 @@ import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
-import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.storage.jdbc.business.JdbcConversationControlEventRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcConversationSequenceRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcConversationVersionLogRepository;
@@ -28,10 +27,10 @@ import com.cheeseocean.im.storage.jdbc.config.StorageJdbcDataSourceFactory;
 import com.cheeseocean.im.storage.jdbc.history.JdbcMessageHistoryRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariDataSource;
+import org.jooq.DSLContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -46,14 +45,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImControlEvent.IM_CONTROL_EVENT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 真实 PostgreSQL 集成回归测试（仅当显式注入 {@code CHEESEIM_REAL_POSTGRES_URL} 时执行，CI 默认跳过）。
  *
- * <p>重点验证 {@code reWriteBatchedInserts=true}、真实 {@code ON CONFLICT} 原语、
- * {@code REQUIRES_NEW} 游标回滚隔离与 16 线程并发无死锁。</p>
+ * <p>重点验证 jOOQ DSL 在真实 PG 下 {@code reWriteBatchedInserts=true}、{@code BYTEA} 空值绑定、
+ * {@code ON CONFLICT} 原语、{@code REQUIRES_NEW} 游标回滚隔离与 16 线程并发无死锁。</p>
  *
  * @author xxxcrel
  */
@@ -73,26 +73,28 @@ class RealPostgresStorageIntegrationTest {
         try (HikariDataSource ds = StorageJdbcDataSourceFactory.createBusinessDataSource(
                 PostgresSqlDialect.INSTANCE, properties, "real-pg-verify")) {
             StorageJdbcDataSourceFactory.initializeSchema(ds, PostgresSqlDialect.INSTANCE.historySchemaLocation());
-            JdbcTemplate jdbc = StorageJdbcDataSourceFactory.createJdbcTemplate(ds, 10);
+            DSLContext dsl = StorageJdbcDataSourceFactory.createDslContext(ds, PostgresSqlDialect.INSTANCE, 10);
             DataSourceTransactionManager txManager = new DataSourceTransactionManager(ds);
             TransactionTemplate tx = StorageJdbcDataSourceFactory.createRequiredTransactionTemplate(txManager, 15);
 
             String tag = "it_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
 
-            // 1. History persistBatch under reWriteBatchedInserts=true: idempotent + seq conflict rollback
+            // 1. History persistBatch under reWriteBatchedInserts=true: idempotent + null BYTEA + seq conflict rollback
             JdbcMessageHistoryRepository historyRepo = new JdbcMessageHistoryRepository(
-                    jdbc, tx, new ObjectMapper(), PostgresSqlDialect.INSTANCE);
+                    dsl, tx, new ObjectMapper());
             String convId = "g:" + tag;
-            Message m1 = buildMessage("u1", "c1", "srv-" + tag + "-1", 1L);
-            Message m2 = buildMessage("u2", "c2", "srv-" + tag + "-2", 2L);
+            Message m1 = buildMessage("u1", "c1", "srv-" + tag + "-1", 1L, "hello".getBytes(StandardCharsets.UTF_8));
+            Message m2 = buildMessage("u2", "c2", "srv-" + tag + "-2", 2L, null);
             HistoryEvent ev = new HistoryEvent();
             ev.setConversationId(convId);
             ev.setMessages(List.of(m1, m2));
             historyRepo.persistBatch(List.of(ev));
             historyRepo.persistBatch(List.of(ev));
             assertThat(historyRepo.findRecentMessages(convId, 10)).hasSize(2);
+            assertThat(historyRepo.findSlot(convId, 2L).getContent()).isNull();
 
-            Message seqConflict = buildMessage("u3", "c3", "srv-" + tag + "-conflict", 1L);
+            Message seqConflict = buildMessage("u3", "c3", "srv-" + tag + "-conflict", 1L,
+                    "overwrite".getBytes(StandardCharsets.UTF_8));
             HistoryEvent conflictEv = new HistoryEvent();
             conflictEv.setConversationId(convId);
             conflictEv.setMessages(List.of(seqConflict));
@@ -102,7 +104,7 @@ class RealPostgresStorageIntegrationTest {
 
             // 2. ControlEvent appendBatch under reWriteBatchedInserts=true + REQUIRES_NEW cursor isolation
             JdbcConversationControlEventRepository controlRepo =
-                    new JdbcConversationControlEventRepository(jdbc, tx, PostgresSqlDialect.INSTANCE, 4);
+                    new JdbcConversationControlEventRepository(dsl, tx, 4);
             long expiresAt = System.currentTimeMillis() + 60_000L;
             ConversationControlEvent e1 = controlEvent("evt-" + tag + "-1", convId, "u1", expiresAt);
             ConversationControlEvent e2 = controlEvent("evt-" + tag + "-2", convId, "u1", expiresAt);
@@ -131,15 +133,15 @@ class RealPostgresStorageIntegrationTest {
 
             // 3. 16-thread concurrent stress across sequence, syncPoint, deviceDelivery, fanout, versionLog
             JdbcConversationSequenceRepository seqRepo =
-                    new JdbcConversationSequenceRepository(jdbc, tx, PostgresSqlDialect.INSTANCE);
+                    new JdbcConversationSequenceRepository(dsl, tx);
             JdbcUserConversationSyncPointRepository syncRepo =
-                    new JdbcUserConversationSyncPointRepository(jdbc, tx, PostgresSqlDialect.INSTANCE);
+                    new JdbcUserConversationSyncPointRepository(dsl, tx);
             JdbcDeviceConversationDeliveryRepository deliveryRepo =
-                    new JdbcDeviceConversationDeliveryRepository(jdbc, tx, PostgresSqlDialect.INSTANCE);
+                    new JdbcDeviceConversationDeliveryRepository(dsl, tx);
             JdbcGroupFanoutJobStore fanoutStore =
-                    new JdbcGroupFanoutJobStore(jdbc, tx, PostgresSqlDialect.INSTANCE, 604_800L);
+                    new JdbcGroupFanoutJobStore(dsl, tx, 604_800L);
             JdbcConversationVersionLogRepository versionRepo =
-                    new JdbcConversationVersionLogRepository(jdbc, tx, PostgresSqlDialect.INSTANCE);
+                    new JdbcConversationVersionLogRepository(dsl, tx);
 
             ExecutorService pool = Executors.newFixedThreadPool(16);
             try {
@@ -188,8 +190,10 @@ class RealPostgresStorageIntegrationTest {
             }
 
             // 4. Retention scheduler cleanup on real Postgres
-            jdbc.update("UPDATE im_control_event SET expires_at = ? WHERE conversation_id = ?",
-                    System.currentTimeMillis() - 1_000L, convId);
+            dsl.update(IM_CONTROL_EVENT)
+                    .set(IM_CONTROL_EVENT.EXPIRES_AT, System.currentTimeMillis() - 1_000L)
+                    .where(IM_CONTROL_EVENT.CONVERSATION_ID.eq(convId))
+                    .execute();
             JdbcStorageRetentionCleaner cleaner = new JdbcStorageRetentionCleaner(fanoutStore, versionRepo, controlRepo);
             JdbcStorageRetentionScheduler scheduler = new JdbcStorageRetentionScheduler(
                     cleaner, null, false, 60_000L, 2, 5_000L, 86_400_000L);
@@ -198,7 +202,12 @@ class RealPostgresStorageIntegrationTest {
         }
     }
 
-    private static Message buildMessage(String senderId, String clientMsgId, String serverMsgId, long seq) {
+    private static Message buildMessage(
+            String senderId,
+            String clientMsgId,
+            String serverMsgId,
+            long seq,
+            byte[] content) {
         Message message = new Message();
         message.setSenderId(senderId);
         message.setSenderNickName(senderId);
@@ -207,7 +216,7 @@ class RealPostgresStorageIntegrationTest {
         message.setSeq(seq);
         message.setChatType(ChatType.GROUP);
         message.setContentType(ContentType.TEXT);
-        message.setContent("hello".getBytes(StandardCharsets.UTF_8));
+        message.setContent(content);
         message.setSendTime(1_000L + seq);
         message.setCreateTime(1_000L + seq);
         message.setStatus(MessageStatus.ACCEPTED);

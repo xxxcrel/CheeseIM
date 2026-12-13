@@ -2,46 +2,28 @@ package com.cheeseocean.im.storage.jdbc.business;
 
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import com.cheeseocean.im.storage.jdbc.table.Column;
-import com.cheeseocean.im.storage.jdbc.table.TableSpec;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImConversationDeliveryPreferenceRecord;
+import org.jooq.DSLContext;
+import org.jooq.Query;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONVERSATION_DELIVERY_PREFERENCE;
+
 /**
- * {@link ConversationDeliveryPreferenceRepository} 的关系型共享 JDBC 实现。
+ * {@link ConversationDeliveryPreferenceRepository} 的 jOOQ 关系型共享实现。
  *
  * @author xxxcrel
  */
 public class JdbcConversationDeliveryPreferenceRepository implements ConversationDeliveryPreferenceRepository {
 
-    private static final Column<PreferenceRow, String> COL_CONVERSATION_ID =
-            Column.string("conversation_id", PreferenceRow::conversationId);
-    private static final Column<PreferenceRow, String> COL_OWNER_USER_ID =
-            Column.string("owner_user_id", PreferenceRow::ownerUserId);
-    private static final Column<PreferenceRow, Integer> COL_RECEIVE_OPTION =
-            Column.int32("receive_option", PreferenceRow::receiveOption);
-    private static final Column<PreferenceRow, Long> COL_UPDATED_AT =
-            Column.int64("updated_at", PreferenceRow::updatedAt);
+    private final DSLContext dsl;
+    private final Query upsertTemplate;
 
-    private static final TableSpec<PreferenceRow> TABLE =
-            TableSpec.<PreferenceRow>builder("im_conversation_delivery_preference")
-                    .pk(COL_CONVERSATION_ID)
-                    .pk(COL_OWNER_USER_ID)
-                    .column(COL_RECEIVE_OPTION)
-                    .column(COL_UPDATED_AT)
-                    .build();
-
-    private final JdbcTemplate jdbcTemplate;
-    private final String upsertSql;
-
-    public JdbcConversationDeliveryPreferenceRepository(JdbcTemplate jdbcTemplate, SqlDialect dialect) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
-        Objects.requireNonNull(dialect, "dialect");
-        this.upsertSql = dialect.upsert(TABLE);
+    public JdbcConversationDeliveryPreferenceRepository(DSLContext dsl) {
+        this.dsl = Objects.requireNonNull(dsl, "dsl");
+        this.upsertTemplate = JooqCrudSupport.buildUpsertTemplate(dsl, IM_CONVERSATION_DELIVERY_PREFERENCE);
     }
 
     @Override
@@ -54,22 +36,25 @@ public class JdbcConversationDeliveryPreferenceRepository implements Conversatio
         normalized.sort(String::compareTo);
         if (option == ReceiveOption.RECEIVE) {
             for (List<String> chunk : JdbcSqlSupport.chunked(normalized)) {
-                String sql = "DELETE FROM im_conversation_delivery_preference WHERE conversation_id = ? AND owner_user_id IN ("
-                        + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-                List<Object> params = new ArrayList<>(chunk.size() + 1);
-                params.add(conversationId);
-                params.addAll(chunk);
-                jdbcTemplate.update(sql, params.toArray());
+                dsl.deleteFrom(IM_CONVERSATION_DELIVERY_PREFERENCE)
+                        .where(IM_CONVERSATION_DELIVERY_PREFERENCE.CONVERSATION_ID.eq(conversationId))
+                        .and(IM_CONVERSATION_DELIVERY_PREFERENCE.OWNER_USER_ID.in(chunk))
+                        .execute();
             }
             return;
         }
         long now = System.currentTimeMillis();
-        List<PreferenceRow> rows = normalized.stream()
-                .map(ownerUserId -> new PreferenceRow(conversationId, ownerUserId, receiveOption, now))
+        List<ImConversationDeliveryPreferenceRecord> records = normalized.stream()
+                .map(ownerUserId -> {
+                    ImConversationDeliveryPreferenceRecord rec = new ImConversationDeliveryPreferenceRecord();
+                    rec.setConversationId(conversationId);
+                    rec.setOwnerUserId(ownerUserId);
+                    rec.setReceiveOption(receiveOption);
+                    rec.setUpdatedAt(now);
+                    return rec;
+                })
                 .toList();
-        for (List<PreferenceRow> chunk : JdbcSqlSupport.chunked(rows, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-            jdbcTemplate.batchUpdate(upsertSql, TABLE.batchSetter(chunk));
-        }
+        JooqCrudSupport.upsertBatch(dsl, upsertTemplate, records);
     }
 
     @Override
@@ -77,7 +62,10 @@ public class JdbcConversationDeliveryPreferenceRepository implements Conversatio
         if (JdbcSqlSupport.isBlank(ownerUserId) || JdbcSqlSupport.isBlank(conversationId)) {
             return;
         }
-        jdbcTemplate.update(TABLE.deleteByPkSql(), conversationId, ownerUserId);
+        dsl.deleteFrom(IM_CONVERSATION_DELIVERY_PREFERENCE)
+                .where(IM_CONVERSATION_DELIVERY_PREFERENCE.CONVERSATION_ID.eq(conversationId))
+                .and(IM_CONVERSATION_DELIVERY_PREFERENCE.OWNER_USER_ID.eq(ownerUserId))
+                .execute();
     }
 
     @Override
@@ -85,13 +73,10 @@ public class JdbcConversationDeliveryPreferenceRepository implements Conversatio
         if (JdbcSqlSupport.isBlank(conversationId)) {
             return List.of();
         }
-        return jdbcTemplate.query(
-                "SELECT owner_user_id FROM im_conversation_delivery_preference WHERE conversation_id = ? AND receive_option = ?",
-                (rs, rowNum) -> rs.getString(1),
-                conversationId,
-                ReceiveOption.BLOCK.getCode());
-    }
-
-    private record PreferenceRow(String conversationId, String ownerUserId, int receiveOption, long updatedAt) {
+        return dsl.select(IM_CONVERSATION_DELIVERY_PREFERENCE.OWNER_USER_ID)
+                .from(IM_CONVERSATION_DELIVERY_PREFERENCE)
+                .where(IM_CONVERSATION_DELIVERY_PREFERENCE.CONVERSATION_ID.eq(conversationId))
+                .and(IM_CONVERSATION_DELIVERY_PREFERENCE.RECEIVE_OPTION.eq(ReceiveOption.BLOCK.getCode()))
+                .fetch(IM_CONVERSATION_DELIVERY_PREFERENCE.OWNER_USER_ID);
     }
 }

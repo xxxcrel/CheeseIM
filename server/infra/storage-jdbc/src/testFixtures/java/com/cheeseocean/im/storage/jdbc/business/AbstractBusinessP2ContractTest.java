@@ -22,9 +22,8 @@ import com.cheeseocean.im.common.core.business.repository.UserRepository;
 import com.cheeseocean.im.common.core.business.repository.UserSecurityStateRepository;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveCommand;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
+import org.jooq.DSLContext;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
@@ -47,15 +46,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public abstract class AbstractBusinessP2ContractTest {
 
-    protected abstract JdbcTemplate jdbcTemplate();
+    protected abstract DSLContext dsl();
 
     protected abstract TransactionTemplate transactionTemplate();
 
-    protected abstract SqlDialect dialect();
-
     @Test
     void userRepositoryShouldSupportUpsertSearchPaginationAndFieldWhitelist() {
-        UserRepository repo = new JdbcUserRepository(jdbcTemplate(), dialect());
+        UserRepository repo = new JdbcUserRepository(dsl());
         User alice = user("u1", "Alice", 0, 1, 1_000L);
         User bob = user("u2", "Bob_Smith", 0, 0, 2_000L);
         User notifier = user("sys1", "SystemNotify", 2, 0, 3_000L);
@@ -98,7 +95,7 @@ public abstract class AbstractBusinessP2ContractTest {
     @Test
     void userSecurityStateShouldAdvanceMonotonically() {
         UserSecurityStateRepository repo =
-                new JdbcUserSecurityStateRepository(jdbcTemplate(), transactionTemplate(), dialect());
+                new JdbcUserSecurityStateRepository(dsl(), transactionTemplate());
         assertThat(repo.findByUserId("u1")).isEmpty();
 
         UserSecurityState bumped = repo.bumpTokenVersion("u1");
@@ -125,7 +122,7 @@ public abstract class AbstractBusinessP2ContractTest {
 
     @Test
     void blacklistShouldRespectDirectionalCheckAndIdempotency() {
-        BlacklistRepository repo = new JdbcBlacklistRepository(jdbcTemplate(), dialect());
+        BlacklistRepository repo = new JdbcBlacklistRepository(dsl());
         repo.blockUser("u2", "u1");
         repo.blockUser("u2", "u1");
 
@@ -144,7 +141,7 @@ public abstract class AbstractBusinessP2ContractTest {
 
     @Test
     void friendshipAndFriendRequestRepositoriesShouldSupportSortFilterAndUpdates() {
-        FriendshipRepository friendships = new JdbcFriendshipRepository(jdbcTemplate(), dialect());
+        FriendshipRepository friendships = new JdbcFriendshipRepository(dsl());
         Friendship f1 = friendship("u1", "u2", false, 1_000L);
         Friendship f2 = friendship("u1", "u3", true, 500L);
         Friendship f3 = friendship("u2", "u1", false, 1_000L);
@@ -170,7 +167,7 @@ public abstract class AbstractBusinessP2ContractTest {
         friendships.delete("u1", List.of("u3"));
         assertThat(friendships.find("u1", "u3")).isNull();
 
-        FriendRequestRepository requests = new JdbcFriendRequestRepository(jdbcTemplate(), dialect());
+        FriendRequestRepository requests = new JdbcFriendRequestRepository(dsl());
         FriendRequest r1 = friendRequest("u1", "u2", HandleResultEnum.PENDING, 1_000L, 1_500L);
         FriendRequest r2 = friendRequest("u2", "u1", HandleResultEnum.ACCEPTED, 2_000L, 2_500L);
         requests.saveAll(List.of(r1, r2));
@@ -191,7 +188,7 @@ public abstract class AbstractBusinessP2ContractTest {
 
     @Test
     void groupAndGroupRequestRepositoriesShouldSupportVersionTransitionsAndSearch() {
-        GroupRepository groups = new JdbcGroupRepository(jdbcTemplate(), transactionTemplate(), dialect());
+        GroupRepository groups = new JdbcGroupRepository(dsl(), transactionTemplate());
         Group g1 = group("g1", "Alpha", GroupStatusEnum.NORMAL, 0L, 1_000L);
         Group g2 = group("g2", "Beta", GroupStatusEnum.NORMAL, 1L, 2_000L);
         Group g3 = group("g3", "AlphaOld", GroupStatusEnum.DISBANDED, 1L, 3_000L);
@@ -212,7 +209,7 @@ public abstract class AbstractBusinessP2ContractTest {
         groups.updateStatus("g2", GroupStatusEnum.DISBANDED.getCode());
         assertThat(groups.findJoinSortedGroupIds(List.of("g2", "g1"))).containsExactly("g1");
 
-        GroupRequestRepository groupRequests = new JdbcGroupRequestRepository(jdbcTemplate(), dialect());
+        GroupRequestRepository groupRequests = new JdbcGroupRequestRepository(dsl());
         GroupRequest req1 = groupRequest("u1", "g1", HandleResultEnum.PENDING, 1_000L);
         GroupRequest req2 = groupRequest("u2", "g1", HandleResultEnum.ACCEPTED, 2_000L);
         groupRequests.saveAll(List.of(req1, req2));
@@ -233,7 +230,7 @@ public abstract class AbstractBusinessP2ContractTest {
     @Test
     void conversationSequenceShouldAllocateDisjointSegmentsUnderConcurrency() throws Exception {
         ConversationSequenceRepository repo =
-                new JdbcConversationSequenceRepository(jdbcTemplate(), transactionTemplate(), dialect());
+                new JdbcConversationSequenceRepository(dsl(), transactionTemplate());
 
         assertThat(repo.allocate("s:u1:u2", 50L)).isEqualTo(0L);
         assertThat(repo.allocate("s:u1:u2", 50L)).isEqualTo(50L);
@@ -277,7 +274,7 @@ public abstract class AbstractBusinessP2ContractTest {
     @Test
     void dltRedriveAuditStoreShouldEnforceLeaseFencingIdentityAndTerminalCompletion() {
         DltRedriveAuditStore store =
-                new JdbcDltRedriveAuditStore(jdbcTemplate(), transactionTemplate(), dialect());
+                new JdbcDltRedriveAuditStore(dsl(), transactionTemplate());
         DltRedriveCommand cmd = new DltRedriveCommand("op-1", "ingress", 2, 100L, "sha-1", "admin", "replay");
 
         DltRedriveAuditStore.Claim first = store.claim(cmd, "sha-1", "owner-A", 10_000L, 5_000L);

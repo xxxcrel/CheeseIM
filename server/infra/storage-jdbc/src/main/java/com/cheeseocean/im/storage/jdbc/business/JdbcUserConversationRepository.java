@@ -3,15 +3,13 @@ package com.cheeseocean.im.storage.jdbc.business;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import com.cheeseocean.im.storage.jdbc.table.Column;
-import com.cheeseocean.im.storage.jdbc.table.TableSpec;
-import org.springframework.jdbc.core.BatchPreparedStatementSetter;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImUserConversationRecord;
+import org.jooq.BatchBindStep;
+import org.jooq.DSLContext;
+import org.jooq.Field;
+import org.jooq.Query;
+import org.jooq.impl.DSL;
 
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -19,90 +17,73 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_USER_CONVERSATION;
+
 /**
- * {@link UserConversationRepository} 的关系型共享 JDBC 实现。
+ * {@link UserConversationRepository} 的 jOOQ 关系型共享实现。
  *
  * @author xxxcrel
  */
 public class JdbcUserConversationRepository implements UserConversationRepository {
 
-    private static final Column<ConversationRow, String> COL_OWNER_USER_ID =
-            Column.string("owner_user_id", ConversationRow::ownerUserId);
-    private static final Column<ConversationRow, String> COL_CONVERSATION_ID =
-            Column.string("conversation_id", ConversationRow::conversationId);
-    private static final Column<ConversationRow, Integer> COL_CONVERSATION_TYPE =
-            Column.int32("conversation_type", ConversationRow::conversationType);
-    private static final Column<ConversationRow, String> COL_TARGET_ID =
-            Column.string("target_id", ConversationRow::targetId);
-    private static final Column<ConversationRow, Integer> COL_RECEIVE_OPT =
-            Column.int32("receive_opt", ConversationRow::receiveOpt);
-    private static final Column<ConversationRow, Integer> COL_UNREAD_COUNT =
-            Column.int32("unread_count", ConversationRow::unreadCount);
-    private static final Column<ConversationRow, Boolean> COL_PINNED =
-            Column.bool("pinned", ConversationRow::pinned);
-    private static final Column<ConversationRow, String> COL_ATTACHED_INFO =
-            Column.string("attached_info", ConversationRow::attachedInfo);
-    private static final Column<ConversationRow, Integer> COL_GROUP_AT_TYPE =
-            Column.int32("group_at_type", ConversationRow::groupAtType);
-    private static final Column<ConversationRow, Boolean> COL_AUTO_CLEANUP =
-            Column.bool("auto_cleanup", ConversationRow::autoCleanup);
-    private static final Column<ConversationRow, Long> COL_AUTO_CLEANUP_CYCLE =
-            Column.int64("auto_cleanup_cycle", ConversationRow::autoCleanupCycle);
-    private static final Column<ConversationRow, Long> COL_LATEST_CLEANUP_TIME =
-            Column.int64("latest_cleanup_time", ConversationRow::latestCleanupTime);
-    private static final Column<ConversationRow, Long> COL_CREATED_AT =
-            Column.int64("created_at", ConversationRow::createdAt);
-    private static final Column<ConversationRow, Long> COL_UPDATED_AT =
-            Column.int64("updated_at", ConversationRow::updatedAt);
-
-    private static final TableSpec<ConversationRow> TABLE =
-            TableSpec.<ConversationRow>builder("im_user_conversation")
-                    .pk(COL_OWNER_USER_ID)
-                    .pk(COL_CONVERSATION_ID)
-                    .column(COL_CONVERSATION_TYPE)
-                    .column(COL_TARGET_ID)
-                    .column(COL_RECEIVE_OPT)
-                    .column(COL_UNREAD_COUNT)
-                    .column(COL_PINNED)
-                    .column(COL_ATTACHED_INFO)
-                    .column(COL_GROUP_AT_TYPE)
-                    .column(COL_AUTO_CLEANUP)
-                    .column(COL_AUTO_CLEANUP_CYCLE)
-                    .column(COL_LATEST_CLEANUP_TIME)
-                    .column(COL_CREATED_AT)
-                    .column(COL_UPDATED_AT)
-                    .build();
-
-    private static final Map<String, String> ALLOWED_COLUMNS = Map.ofEntries(
-            Map.entry("conversationType", COL_CONVERSATION_TYPE.name()),
-            Map.entry("chatType", COL_CONVERSATION_TYPE.name()),
-            Map.entry("targetId", COL_TARGET_ID.name()),
-            Map.entry("receiveOpt", COL_RECEIVE_OPT.name()),
-            Map.entry("unreadCount", COL_UNREAD_COUNT.name()),
-            Map.entry("pinned", COL_PINNED.name()),
-            Map.entry("attachedInfo", COL_ATTACHED_INFO.name()),
-            Map.entry("groupAtType", COL_GROUP_AT_TYPE.name()),
-            Map.entry("autoCleanup", COL_AUTO_CLEANUP.name()),
-            Map.entry("autoCleanupCycle", COL_AUTO_CLEANUP_CYCLE.name()),
-            Map.entry("cleanupCycle", COL_AUTO_CLEANUP_CYCLE.name()),
-            Map.entry("latestCleanupTime", COL_LATEST_CLEANUP_TIME.name()),
-            Map.entry("createdAt", COL_CREATED_AT.name()),
-            Map.entry("updatedAt", COL_UPDATED_AT.name())
+    private static final Map<String, Field<?>> ALLOWED_FIELDS = Map.ofEntries(
+            Map.entry("conversationType", IM_USER_CONVERSATION.CONVERSATION_TYPE),
+            Map.entry("chatType", IM_USER_CONVERSATION.CONVERSATION_TYPE),
+            Map.entry("targetId", IM_USER_CONVERSATION.TARGET_ID),
+            Map.entry("receiveOpt", IM_USER_CONVERSATION.RECEIVE_OPT),
+            Map.entry("unreadCount", IM_USER_CONVERSATION.UNREAD_COUNT),
+            Map.entry("pinned", IM_USER_CONVERSATION.PINNED),
+            Map.entry("attachedInfo", IM_USER_CONVERSATION.ATTACHED_INFO),
+            Map.entry("groupAtType", IM_USER_CONVERSATION.GROUP_AT_TYPE),
+            Map.entry("autoCleanup", IM_USER_CONVERSATION.AUTO_CLEANUP),
+            Map.entry("autoCleanupCycle", IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE),
+            Map.entry("cleanupCycle", IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE),
+            Map.entry("latestCleanupTime", IM_USER_CONVERSATION.LATEST_CLEANUP_TIME),
+            Map.entry("createdAt", IM_USER_CONVERSATION.CREATED_AT),
+            Map.entry("updatedAt", IM_USER_CONVERSATION.UPDATED_AT)
     );
 
-    private final JdbcTemplate jdbcTemplate;
-    private final String insertIgnoreSql;
-    private final String upsertSql;
+    private final DSLContext dsl;
+    private final Query upsertTemplate;
+    private final Query resetUnreadTemplate;
 
-    public JdbcUserConversationRepository(JdbcTemplate jdbcTemplate, SqlDialect dialect) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
-        Objects.requireNonNull(dialect, "dialect");
-        this.insertIgnoreSql = dialect.insertIgnore(TABLE);
-        this.upsertSql = dialect.upsert(
-                TABLE,
-                List.of(COL_CONVERSATION_TYPE, COL_TARGET_ID, COL_RECEIVE_OPT, COL_UNREAD_COUNT, COL_PINNED,
-                        COL_ATTACHED_INFO, COL_GROUP_AT_TYPE, COL_AUTO_CLEANUP, COL_AUTO_CLEANUP_CYCLE,
-                        COL_LATEST_CLEANUP_TIME, COL_UPDATED_AT));
+    public JdbcUserConversationRepository(DSLContext dsl) {
+        this.dsl = Objects.requireNonNull(dsl, "dsl");
+        this.upsertTemplate = dsl.insertInto(
+                        IM_USER_CONVERSATION,
+                        IM_USER_CONVERSATION.OWNER_USER_ID,
+                        IM_USER_CONVERSATION.CONVERSATION_ID,
+                        IM_USER_CONVERSATION.CONVERSATION_TYPE,
+                        IM_USER_CONVERSATION.TARGET_ID,
+                        IM_USER_CONVERSATION.RECEIVE_OPT,
+                        IM_USER_CONVERSATION.UNREAD_COUNT,
+                        IM_USER_CONVERSATION.PINNED,
+                        IM_USER_CONVERSATION.ATTACHED_INFO,
+                        IM_USER_CONVERSATION.GROUP_AT_TYPE,
+                        IM_USER_CONVERSATION.AUTO_CLEANUP,
+                        IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE,
+                        IM_USER_CONVERSATION.LATEST_CLEANUP_TIME,
+                        IM_USER_CONVERSATION.CREATED_AT,
+                        IM_USER_CONVERSATION.UPDATED_AT)
+                .values((String) null, null, null, null, null, null, null, null, null, null, null, null, null, null)
+                .onConflict(IM_USER_CONVERSATION.OWNER_USER_ID, IM_USER_CONVERSATION.CONVERSATION_ID)
+                .doUpdate()
+                .set(IM_USER_CONVERSATION.CONVERSATION_TYPE, DSL.excluded(IM_USER_CONVERSATION.CONVERSATION_TYPE))
+                .set(IM_USER_CONVERSATION.TARGET_ID, DSL.excluded(IM_USER_CONVERSATION.TARGET_ID))
+                .set(IM_USER_CONVERSATION.RECEIVE_OPT, DSL.excluded(IM_USER_CONVERSATION.RECEIVE_OPT))
+                .set(IM_USER_CONVERSATION.UNREAD_COUNT, DSL.excluded(IM_USER_CONVERSATION.UNREAD_COUNT))
+                .set(IM_USER_CONVERSATION.PINNED, DSL.excluded(IM_USER_CONVERSATION.PINNED))
+                .set(IM_USER_CONVERSATION.ATTACHED_INFO, DSL.excluded(IM_USER_CONVERSATION.ATTACHED_INFO))
+                .set(IM_USER_CONVERSATION.GROUP_AT_TYPE, DSL.excluded(IM_USER_CONVERSATION.GROUP_AT_TYPE))
+                .set(IM_USER_CONVERSATION.AUTO_CLEANUP, DSL.excluded(IM_USER_CONVERSATION.AUTO_CLEANUP))
+                .set(IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE, DSL.excluded(IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE))
+                .set(IM_USER_CONVERSATION.LATEST_CLEANUP_TIME, DSL.excluded(IM_USER_CONVERSATION.LATEST_CLEANUP_TIME))
+                .set(IM_USER_CONVERSATION.UPDATED_AT, DSL.excluded(IM_USER_CONVERSATION.UPDATED_AT));
+        this.resetUnreadTemplate = dsl.update(IM_USER_CONVERSATION)
+                .set(IM_USER_CONVERSATION.UNREAD_COUNT, 0)
+                .set(IM_USER_CONVERSATION.UPDATED_AT, (Long) null)
+                .where(IM_USER_CONVERSATION.OWNER_USER_ID.eq((String) null))
+                .and(IM_USER_CONVERSATION.CONVERSATION_ID.eq((String) null));
     }
 
     @Override
@@ -113,7 +94,43 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
             return;
         }
         long now = effectiveTimestamp(conversation.getCreatedAt(), conversation.getUpdatedAt());
-        jdbcTemplate.update(insertIgnoreSql, TABLE.setter(toRow(conversation, now)));
+        long createdAt = conversation.getCreatedAt() > 0L ? conversation.getCreatedAt() : now;
+        long updatedAt = conversation.getUpdatedAt() > 0L ? conversation.getUpdatedAt() : now;
+        JooqSupport.insertIgnore(
+                        dsl,
+                        dsl.insertInto(
+                                        IM_USER_CONVERSATION,
+                                        IM_USER_CONVERSATION.OWNER_USER_ID,
+                                        IM_USER_CONVERSATION.CONVERSATION_ID,
+                                        IM_USER_CONVERSATION.CONVERSATION_TYPE,
+                                        IM_USER_CONVERSATION.TARGET_ID,
+                                        IM_USER_CONVERSATION.RECEIVE_OPT,
+                                        IM_USER_CONVERSATION.UNREAD_COUNT,
+                                        IM_USER_CONVERSATION.PINNED,
+                                        IM_USER_CONVERSATION.ATTACHED_INFO,
+                                        IM_USER_CONVERSATION.GROUP_AT_TYPE,
+                                        IM_USER_CONVERSATION.AUTO_CLEANUP,
+                                        IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE,
+                                        IM_USER_CONVERSATION.LATEST_CLEANUP_TIME,
+                                        IM_USER_CONVERSATION.CREATED_AT,
+                                        IM_USER_CONVERSATION.UPDATED_AT)
+                                .values(
+                                        conversation.getOwnerUserId(),
+                                        conversation.getConversationId(),
+                                        conversation.getChatType(),
+                                        conversation.getTargetId(),
+                                        conversation.getReceiveOpt(),
+                                        conversation.getUnreadCount(),
+                                        conversation.isPinned(),
+                                        conversation.getAttachedInfo(),
+                                        conversation.getGroupAtType(),
+                                        conversation.isAutoCleanup(),
+                                        conversation.getCleanupCycle(),
+                                        conversation.getLatestCleanupTime(),
+                                        createdAt,
+                                        updatedAt),
+                        IM_USER_CONVERSATION.OWNER_USER_ID)
+                .execute();
     }
 
     @Override
@@ -121,20 +138,37 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         if (conversations == null || conversations.isEmpty()) {
             return;
         }
-        long now = System.currentTimeMillis();
-        List<ConversationRow> valid = new ArrayList<>(conversations.stream()
+        List<UserConversation> valid = new ArrayList<>(conversations.stream()
                 .filter(c -> c != null
                         && !JdbcSqlSupport.isBlank(c.getOwnerUserId())
                         && !JdbcSqlSupport.isBlank(c.getConversationId()))
-                .map(c -> toRow(c, now))
                 .toList());
         if (valid.isEmpty()) {
             return;
         }
-        valid.sort(Comparator.comparing(ConversationRow::ownerUserId)
-                .thenComparing(ConversationRow::conversationId));
-        for (List<ConversationRow> chunk : JdbcSqlSupport.chunked(valid, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-            jdbcTemplate.batchUpdate(upsertSql, TABLE.batchSetter(chunk));
+        valid.sort(Comparator.comparing(UserConversation::getOwnerUserId)
+                .thenComparing(UserConversation::getConversationId));
+        long now = System.currentTimeMillis();
+        for (List<UserConversation> chunk : JdbcSqlSupport.chunked(valid, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            BatchBindStep batch = dsl.batch(upsertTemplate);
+            for (UserConversation c : chunk) {
+                batch.bind(
+                        c.getOwnerUserId(),
+                        c.getConversationId(),
+                        c.getChatType(),
+                        c.getTargetId(),
+                        c.getReceiveOpt(),
+                        c.getUnreadCount(),
+                        c.isPinned(),
+                        c.getAttachedInfo(),
+                        c.getGroupAtType(),
+                        c.isAutoCleanup(),
+                        c.getCleanupCycle(),
+                        c.getLatestCleanupTime(),
+                        c.getCreatedAt() > 0L ? c.getCreatedAt() : now,
+                        c.getUpdatedAt() > 0L ? c.getUpdatedAt() : now);
+            }
+            batch.execute();
         }
     }
 
@@ -144,20 +178,17 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
                 || fields == null || fields.isEmpty()) {
             return;
         }
-        JdbcSqlSupport.DynamicSetClause validated = JdbcSqlSupport.buildDynamicSet(fields, ALLOWED_COLUMNS);
-        if (validated.sql().isEmpty()) {
+        Map<Field<?>, Object> validated = JdbcSqlSupport.buildJooqUpdateMap(fields, ALLOWED_FIELDS);
+        if (validated.isEmpty()) {
             return;
         }
-        Map<String, Object> merged = new LinkedHashMap<>(fields);
-        merged.put("updatedAt", System.currentTimeMillis());
-        JdbcSqlSupport.DynamicSetClause setClause = JdbcSqlSupport.buildDynamicSet(merged, ALLOWED_COLUMNS);
-        List<Object> params = new ArrayList<>(setClause.params());
-        params.add(ownerUserId);
-        params.add(conversationId);
-        jdbcTemplate.update(
-                "UPDATE im_user_conversation SET " + setClause.sql()
-                        + " WHERE owner_user_id = ? AND conversation_id = ?",
-                params.toArray());
+        Map<Field<?>, Object> merged = new LinkedHashMap<>(validated);
+        merged.put(IM_USER_CONVERSATION.UPDATED_AT, System.currentTimeMillis());
+        dsl.update(IM_USER_CONVERSATION)
+                .set(merged)
+                .where(IM_USER_CONVERSATION.OWNER_USER_ID.eq(ownerUserId))
+                .and(IM_USER_CONVERSATION.CONVERSATION_ID.eq(conversationId))
+                .execute();
     }
 
     @Override
@@ -166,23 +197,19 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         if (validOwners.isEmpty() || JdbcSqlSupport.isBlank(conversationId) || fields == null || fields.isEmpty()) {
             return;
         }
-        JdbcSqlSupport.DynamicSetClause validated = JdbcSqlSupport.buildDynamicSet(fields, ALLOWED_COLUMNS);
-        if (validated.sql().isEmpty()) {
+        Map<Field<?>, Object> validated = JdbcSqlSupport.buildJooqUpdateMap(fields, ALLOWED_FIELDS);
+        if (validated.isEmpty()) {
             return;
         }
         validOwners.sort(String::compareTo);
-        Map<String, Object> merged = new LinkedHashMap<>(fields);
-        merged.put("updatedAt", System.currentTimeMillis());
-        JdbcSqlSupport.DynamicSetClause setClause = JdbcSqlSupport.buildDynamicSet(merged, ALLOWED_COLUMNS);
+        Map<Field<?>, Object> merged = new LinkedHashMap<>(validated);
+        merged.put(IM_USER_CONVERSATION.UPDATED_AT, System.currentTimeMillis());
         for (List<String> chunk : JdbcSqlSupport.chunked(validOwners)) {
-            String sql = "UPDATE im_user_conversation SET " + setClause.sql()
-                    + " WHERE conversation_id = ? AND owner_user_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(setClause.params().size() + chunk.size() + 1);
-            params.addAll(setClause.params());
-            params.add(conversationId);
-            params.addAll(chunk);
-            jdbcTemplate.update(sql, params.toArray());
+            dsl.update(IM_USER_CONVERSATION)
+                    .set(merged)
+                    .where(IM_USER_CONVERSATION.CONVERSATION_ID.eq(conversationId))
+                    .and(IM_USER_CONVERSATION.OWNER_USER_ID.in(chunk))
+                    .execute();
         }
     }
 
@@ -203,22 +230,11 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
                 .thenComparing(ConversationKey::conversationId));
         long now = System.currentTimeMillis();
         for (List<ConversationKey> chunk : JdbcSqlSupport.chunked(valid, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-            jdbcTemplate.batchUpdate(
-                    "UPDATE im_user_conversation SET unread_count = 0, updated_at = ? WHERE owner_user_id = ? AND conversation_id = ?",
-                    new BatchPreparedStatementSetter() {
-                        @Override
-                        public void setValues(PreparedStatement ps, int i) throws SQLException {
-                            ConversationKey key = chunk.get(i);
-                            ps.setLong(1, now);
-                            ps.setString(2, key.ownerUserId());
-                            ps.setString(3, key.conversationId());
-                        }
-
-                        @Override
-                        public int getBatchSize() {
-                            return chunk.size();
-                        }
-                    });
+            BatchBindStep batch = dsl.batch(resetUnreadTemplate);
+            for (ConversationKey key : chunk) {
+                batch.bind(0, now, key.ownerUserId(), key.conversationId());
+            }
+            batch.execute();
         }
     }
 
@@ -227,7 +243,10 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         if (JdbcSqlSupport.isBlank(ownerUserId) || JdbcSqlSupport.isBlank(conversationId)) {
             return;
         }
-        jdbcTemplate.update(TABLE.deleteByPkSql(), ownerUserId, conversationId);
+        dsl.deleteFrom(IM_USER_CONVERSATION)
+                .where(IM_USER_CONVERSATION.OWNER_USER_ID.eq(ownerUserId))
+                .and(IM_USER_CONVERSATION.CONVERSATION_ID.eq(conversationId))
+                .execute();
     }
 
     @Override
@@ -235,12 +254,11 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         if (JdbcSqlSupport.isBlank(ownerUserId) || JdbcSqlSupport.isBlank(conversationId)) {
             return null;
         }
-        List<UserConversation> rows = jdbcTemplate.query(
-                TABLE.selectByPkSql(),
-                JdbcUserConversationRepository::mapRow,
-                ownerUserId,
-                conversationId);
-        return rows.isEmpty() ? null : rows.get(0);
+        ImUserConversationRecord rec = dsl.selectFrom(IM_USER_CONVERSATION)
+                .where(IM_USER_CONVERSATION.OWNER_USER_ID.eq(ownerUserId))
+                .and(IM_USER_CONVERSATION.CONVERSATION_ID.eq(conversationId))
+                .fetchOne();
+        return rec == null ? null : toDomain(rec);
     }
 
     @Override
@@ -248,10 +266,10 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         if (JdbcSqlSupport.isBlank(ownerUserId)) {
             return new ArrayList<>();
         }
-        return new ArrayList<>(jdbcTemplate.query(
-                TABLE.selectFromSql() + "WHERE owner_user_id = ? ORDER BY updated_at DESC",
-                JdbcUserConversationRepository::mapRow,
-                ownerUserId));
+        return new ArrayList<>(dsl.selectFrom(IM_USER_CONVERSATION)
+                .where(IM_USER_CONVERSATION.OWNER_USER_ID.eq(ownerUserId))
+                .orderBy(IM_USER_CONVERSATION.UPDATED_AT.desc())
+                .fetch(JdbcUserConversationRepository::toDomain));
     }
 
     @Override
@@ -262,12 +280,10 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         }
         List<UserConversation> results = new ArrayList<>(validIds.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
-            String sql = TABLE.selectFromSql() + "WHERE owner_user_id = ? AND conversation_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(chunk.size() + 1);
-            params.add(ownerUserId);
-            params.addAll(chunk);
-            results.addAll(jdbcTemplate.query(sql, JdbcUserConversationRepository::mapRow, params.toArray()));
+            results.addAll(dsl.selectFrom(IM_USER_CONVERSATION)
+                    .where(IM_USER_CONVERSATION.OWNER_USER_ID.eq(ownerUserId))
+                    .and(IM_USER_CONVERSATION.CONVERSATION_ID.in(chunk))
+                    .fetch(JdbcUserConversationRepository::toDomain));
         }
         return results;
     }
@@ -277,10 +293,10 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         if (JdbcSqlSupport.isBlank(ownerUserId)) {
             return new ArrayList<>();
         }
-        return new ArrayList<>(jdbcTemplate.query(
-                "SELECT conversation_id FROM im_user_conversation WHERE owner_user_id = ?",
-                (rs, rowNum) -> rs.getString(1),
-                ownerUserId));
+        return new ArrayList<>(dsl.select(IM_USER_CONVERSATION.CONVERSATION_ID)
+                .from(IM_USER_CONVERSATION)
+                .where(IM_USER_CONVERSATION.OWNER_USER_ID.eq(ownerUserId))
+                .fetch(IM_USER_CONVERSATION.CONVERSATION_ID));
     }
 
     @Override
@@ -291,12 +307,11 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         }
         List<String> results = new ArrayList<>(validOwners.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validOwners)) {
-            String sql = "SELECT owner_user_id FROM im_user_conversation WHERE conversation_id = ? AND owner_user_id IN ("
-                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            List<Object> params = new ArrayList<>(chunk.size() + 1);
-            params.add(conversationId);
-            params.addAll(chunk);
-            results.addAll(jdbcTemplate.query(sql, (rs, rowNum) -> rs.getString(1), params.toArray()));
+            results.addAll(dsl.select(IM_USER_CONVERSATION.OWNER_USER_ID)
+                    .from(IM_USER_CONVERSATION)
+                    .where(IM_USER_CONVERSATION.CONVERSATION_ID.eq(conversationId))
+                    .and(IM_USER_CONVERSATION.OWNER_USER_ID.in(chunk))
+                    .fetch(IM_USER_CONVERSATION.OWNER_USER_ID));
         }
         return results;
     }
@@ -306,11 +321,12 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         if (JdbcSqlSupport.isBlank(ownerUserId)) {
             return new ArrayList<>();
         }
-        return new ArrayList<>(jdbcTemplate.query(
-                "SELECT conversation_id FROM im_user_conversation WHERE owner_user_id = ? AND receive_opt = ? ORDER BY updated_at DESC",
-                (rs, rowNum) -> rs.getString(1),
-                ownerUserId,
-                ReceiveOption.DO_NOT_DISTURB.getCode()));
+        return new ArrayList<>(dsl.select(IM_USER_CONVERSATION.CONVERSATION_ID)
+                .from(IM_USER_CONVERSATION)
+                .where(IM_USER_CONVERSATION.OWNER_USER_ID.eq(ownerUserId))
+                .and(IM_USER_CONVERSATION.RECEIVE_OPT.eq(ReceiveOption.DO_NOT_DISTURB.getCode()))
+                .orderBy(IM_USER_CONVERSATION.UPDATED_AT.desc())
+                .fetch(IM_USER_CONVERSATION.CONVERSATION_ID));
     }
 
     @Override
@@ -318,46 +334,30 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         if (JdbcSqlSupport.isBlank(ownerUserId)) {
             return new ArrayList<>();
         }
-        return new ArrayList<>(jdbcTemplate.query(
-                "SELECT conversation_id FROM im_user_conversation WHERE owner_user_id = ? AND pinned = TRUE ORDER BY updated_at DESC",
-                (rs, rowNum) -> rs.getString(1),
-                ownerUserId));
+        return new ArrayList<>(dsl.select(IM_USER_CONVERSATION.CONVERSATION_ID)
+                .from(IM_USER_CONVERSATION)
+                .where(IM_USER_CONVERSATION.OWNER_USER_ID.eq(ownerUserId))
+                .and(IM_USER_CONVERSATION.PINNED.isTrue())
+                .orderBy(IM_USER_CONVERSATION.UPDATED_AT.desc())
+                .fetch(IM_USER_CONVERSATION.CONVERSATION_ID));
     }
 
-    private static ConversationRow toRow(UserConversation c, long now) {
-        return new ConversationRow(
-                c.getOwnerUserId(),
-                c.getConversationId(),
-                c.getChatType(),
-                c.getTargetId(),
-                c.getReceiveOpt(),
-                c.getUnreadCount(),
-                c.isPinned(),
-                c.getAttachedInfo(),
-                c.getGroupAtType(),
-                c.isAutoCleanup(),
-                c.getCleanupCycle(),
-                c.getLatestCleanupTime(),
-                c.getCreatedAt() > 0L ? c.getCreatedAt() : now,
-                c.getUpdatedAt() > 0L ? c.getUpdatedAt() : now);
-    }
-
-    private static UserConversation mapRow(ResultSet rs, int rowNum) throws SQLException {
+    private static UserConversation toDomain(ImUserConversationRecord rec) {
         UserConversation conversation = new UserConversation();
-        conversation.setOwnerUserId(COL_OWNER_USER_ID.read(rs));
-        conversation.setConversationId(COL_CONVERSATION_ID.read(rs));
-        conversation.setChatType(COL_CONVERSATION_TYPE.read(rs));
-        conversation.setTargetId(COL_TARGET_ID.read(rs));
-        conversation.setReceiveOpt(COL_RECEIVE_OPT.read(rs));
-        conversation.setUnreadCount(COL_UNREAD_COUNT.read(rs));
-        conversation.setPinned(Boolean.TRUE.equals(COL_PINNED.read(rs)));
-        conversation.setAttachedInfo(COL_ATTACHED_INFO.read(rs));
-        conversation.setGroupAtType(COL_GROUP_AT_TYPE.read(rs));
-        conversation.setAutoCleanup(Boolean.TRUE.equals(COL_AUTO_CLEANUP.read(rs)));
-        conversation.setCleanupCycle(COL_AUTO_CLEANUP_CYCLE.read(rs));
-        conversation.setLatestCleanupTime(COL_LATEST_CLEANUP_TIME.read(rs));
-        conversation.setCreatedAt(COL_CREATED_AT.read(rs));
-        conversation.setUpdatedAt(COL_UPDATED_AT.read(rs));
+        conversation.setOwnerUserId(rec.getOwnerUserId());
+        conversation.setConversationId(rec.getConversationId());
+        conversation.setChatType(JooqSupport.intOrZero(rec.getConversationType()));
+        conversation.setTargetId(rec.getTargetId());
+        conversation.setReceiveOpt(JooqSupport.intOrZero(rec.getReceiveOpt()));
+        conversation.setUnreadCount(JooqSupport.intOrZero(rec.getUnreadCount()));
+        conversation.setPinned(JooqSupport.boolOrFalse(rec.getPinned()));
+        conversation.setAttachedInfo(rec.getAttachedInfo());
+        conversation.setGroupAtType(JooqSupport.intOrZero(rec.getGroupAtType()));
+        conversation.setAutoCleanup(JooqSupport.boolOrFalse(rec.getAutoCleanup()));
+        conversation.setCleanupCycle(JooqSupport.longOrZero(rec.getAutoCleanupCycle()));
+        conversation.setLatestCleanupTime(JooqSupport.longOrZero(rec.getLatestCleanupTime()));
+        conversation.setCreatedAt(JooqSupport.longOrZero(rec.getCreatedAt()));
+        conversation.setUpdatedAt(JooqSupport.longOrZero(rec.getUpdatedAt()));
         return conversation;
     }
 
@@ -366,22 +366,5 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
             return updatedAt;
         }
         return createdAt > 0L ? createdAt : System.currentTimeMillis();
-    }
-
-    private record ConversationRow(
-            String ownerUserId,
-            String conversationId,
-            int conversationType,
-            String targetId,
-            int receiveOpt,
-            int unreadCount,
-            boolean pinned,
-            String attachedInfo,
-            int groupAtType,
-            boolean autoCleanup,
-            long autoCleanupCycle,
-            long latestCleanupTime,
-            long createdAt,
-            long updatedAt) {
     }
 }

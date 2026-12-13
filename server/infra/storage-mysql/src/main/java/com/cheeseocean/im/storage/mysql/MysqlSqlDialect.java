@@ -4,17 +4,13 @@ import com.cheeseocean.im.common.core.storage.StorageEngineType;
 import com.cheeseocean.im.storage.jdbc.config.StorageJdbcProperties;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
 import com.zaxxer.hikari.HikariConfig;
-
-import java.util.Collections;
-import java.util.List;
-import java.util.stream.Collectors;
+import org.jooq.SQLDialect;
 
 /**
- * MySQL 8.0+ SQL 方言实现。
+ * MySQL 8.0+ 方言实现，绑定 {@link SQLDialect#MYSQL} 并配置驱动批写、UTC 会话时区与超时参数。
  *
- * <p>基于 {@code ON DUPLICATE KEY UPDATE} 提供单语句原子 upsert 与单调推进，避免 {@code INSERT IGNORE}
- * 掩盖非空/截断错误，并关闭服务端预编译（{@code useServerPrepStmts=false}）以防动态 {@code IN} 打爆
- * {@code max_prepared_stmt_count}。</p>
+ * <p>显式关闭服务端预编译（{@code useServerPrepStmts=false}），避免动态 {@code IN} 语句触发
+ * {@code max_prepared_stmt_count} 上限。</p>
  *
  * @author xxxcrel
  */
@@ -31,6 +27,11 @@ public final class MysqlSqlDialect implements SqlDialect {
     }
 
     @Override
+    public SQLDialect jooqDialect() {
+        return SQLDialect.MYSQL;
+    }
+
+    @Override
     public String defaultDriverClassName() {
         return "com.mysql.cj.jdbc.Driver";
     }
@@ -43,49 +44,6 @@ public final class MysqlSqlDialect implements SqlDialect {
     @Override
     public String businessSchemaLocation() {
         return "schema-business-mysql.sql";
-    }
-
-    @Override
-    public String insertIgnore(String table, List<String> columns, List<String> conflictColumns) {
-        String anchor = (conflictColumns != null && !conflictColumns.isEmpty())
-                ? conflictColumns.get(0)
-                : columns.get(0);
-        return insertPrefix(table, columns) + " ON DUPLICATE KEY UPDATE " + anchor + " = " + anchor;
-    }
-
-    @Override
-    public String upsert(
-            String table,
-            List<String> columns,
-            List<String> conflictColumns,
-            List<String> updateColumns) {
-        if (updateColumns == null || updateColumns.isEmpty()) {
-            return insertIgnore(table, columns, conflictColumns);
-        }
-        String assignments = updateColumns.stream()
-                .map(col -> col + " = VALUES(" + col + ")")
-                .collect(Collectors.joining(", "));
-        return insertPrefix(table, columns) + " ON DUPLICATE KEY UPDATE " + assignments;
-    }
-
-    @Override
-    public String upsertMonotonicMax(
-            String table,
-            List<String> columns,
-            List<String> conflictColumns,
-            String maxColumn) {
-        return insertPrefix(table, columns)
-                + " ON DUPLICATE KEY UPDATE " + maxColumn + " = GREATEST(" + maxColumn + ", VALUES(" + maxColumn + "))";
-    }
-
-    @Override
-    public String upsertAdd(
-            String table,
-            List<String> columns,
-            List<String> conflictColumns,
-            String addColumn) {
-        return insertPrefix(table, columns)
-                + " ON DUPLICATE KEY UPDATE " + addColumn + " = " + addColumn + " + VALUES(" + addColumn + ")";
     }
 
     @Override
@@ -111,10 +69,5 @@ public final class MysqlSqlDialect implements SqlDialect {
         if (properties.isRewriteBatchedInserts()) {
             config.addDataSourceProperty("rewriteBatchedStatements", "true");
         }
-    }
-
-    private static String insertPrefix(String table, List<String> columns) {
-        String placeholders = String.join(", ", Collections.nCopies(columns.size(), "?"));
-        return "INSERT INTO " + table + " (" + String.join(", ", columns) + ") VALUES (" + placeholders + ")";
     }
 }

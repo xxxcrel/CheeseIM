@@ -3,20 +3,17 @@ package com.cheeseocean.im.storage.jdbc.business;
 import com.cheeseocean.im.common.api.enums.DltRedriveStatus;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveCommand;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import com.cheeseocean.im.storage.jdbc.table.Column;
-import com.cheeseocean.im.storage.jdbc.table.TableSpec;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImDltRedriveAuditRecord;
+import org.jooq.DSLContext;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.util.List;
 import java.util.Objects;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_DLT_REDRIVE_AUDIT;
+
 /**
- * {@link DltRedriveAuditStore} 的关系型共享 JDBC 实现。
+ * {@link DltRedriveAuditStore} 的 jOOQ 关系型共享实现。
  *
  * <p>采用先直接 INSERT、主键冲突后再对已存在行加 {@code FOR UPDATE} 校验身份与接管租约，
  * 避免间隙锁死锁；并对 {@code reason} 统一按列宽归一化，防止重试身份比对漂移。</p>
@@ -27,56 +24,12 @@ public class JdbcDltRedriveAuditStore implements DltRedriveAuditStore {
 
     private static final int MAX_TEXT_LENGTH = 512;
 
-    private static final Column<AuditRow, String> COL_OPERATION_ID =
-            Column.string("operation_id", AuditRow::operationId);
-    private static final Column<AuditRow, String> COL_SOURCE_TOPIC =
-            Column.string("source_topic", AuditRow::sourceTopic);
-    private static final Column<AuditRow, String> COL_DLT_TOPIC = Column.string("dlt_topic", AuditRow::dltTopic);
-    private static final Column<AuditRow, Integer> COL_PARTITION_ID =
-            Column.int32("partition_id", AuditRow::partition);
-    private static final Column<AuditRow, Long> COL_DLT_OFFSET = Column.int64("dlt_offset", AuditRow::dltOffset);
-    private static final Column<AuditRow, String> COL_CHECKSUM = Column.string("checksum", AuditRow::checksum);
-    private static final Column<AuditRow, String> COL_OPERATOR_ID = Column.string("operator_id", AuditRow::operatorId);
-    private static final Column<AuditRow, String> COL_REASON = Column.string("reason", AuditRow::reason);
-    private static final Column<AuditRow, Integer> COL_STATUS = Column.int32("status", AuditRow::status);
-    private static final Column<AuditRow, String> COL_OWNER_TOKEN = Column.string("owner_token", AuditRow::ownerToken);
-    private static final Column<AuditRow, Long> COL_GENERATION = Column.int64("generation", AuditRow::generation);
-    private static final Column<AuditRow, Long> COL_LEASE_UNTIL = Column.int64("lease_until", AuditRow::leaseUntil);
-    private static final Column<AuditRow, Long> COL_CREATED_AT = Column.int64("created_at", AuditRow::createdAt);
-    private static final Column<AuditRow, Long> COL_COMPLETED_AT = Column.int64("completed_at", AuditRow::completedAt);
-    private static final Column<AuditRow, Long> COL_FAILED_AT = Column.int64("failed_at", AuditRow::failedAt);
-    private static final Column<AuditRow, String> COL_ERROR = Column.string("error", AuditRow::error);
-
-    private static final TableSpec<AuditRow> TABLE = TableSpec.<AuditRow>builder("im_dlt_redrive_audit")
-            .pk(COL_OPERATION_ID)
-            .column(COL_SOURCE_TOPIC)
-            .column(COL_DLT_TOPIC)
-            .column(COL_PARTITION_ID)
-            .column(COL_DLT_OFFSET)
-            .column(COL_CHECKSUM)
-            .column(COL_OPERATOR_ID)
-            .column(COL_REASON)
-            .column(COL_STATUS)
-            .column(COL_OWNER_TOKEN)
-            .column(COL_GENERATION)
-            .column(COL_LEASE_UNTIL)
-            .column(COL_CREATED_AT)
-            .column(COL_COMPLETED_AT)
-            .column(COL_FAILED_AT)
-            .column(COL_ERROR)
-            .rowMapper(JdbcDltRedriveAuditStore::mapRow)
-            .build();
-
-    private final JdbcTemplate jdbcTemplate;
+    private final DSLContext dsl;
     private final TransactionTemplate transactionTemplate;
 
-    public JdbcDltRedriveAuditStore(
-            JdbcTemplate jdbcTemplate,
-            TransactionTemplate transactionTemplate,
-            SqlDialect dialect) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
+    public JdbcDltRedriveAuditStore(DSLContext dsl, TransactionTemplate transactionTemplate) {
+        this.dsl = Objects.requireNonNull(dsl, "dsl");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
-        Objects.requireNonNull(dialect, "dialect");
     }
 
     @Override
@@ -100,24 +53,42 @@ public class JdbcDltRedriveAuditStore implements DltRedriveAuditStore {
         String normalizedReason = truncate(command.reason(), MAX_TEXT_LENGTH);
         long leaseUntil = nowMillis + leaseMillis;
         try {
-            AuditRow initial = new AuditRow(
-                    command.operationId(),
-                    command.sourceTopic(),
-                    command.sourceTopic() + ".DLT",
-                    command.partition(),
-                    command.offset(),
-                    checksum,
-                    command.operatorId(),
-                    normalizedReason,
-                    DltRedriveStatus.PROCESSING.getCode(),
-                    ownerToken,
-                    1L,
-                    leaseUntil,
-                    nowMillis,
-                    0L,
-                    0L,
-                    "");
-            jdbcTemplate.update(TABLE.insertSql(), TABLE.setter(initial));
+            dsl.insertInto(
+                            IM_DLT_REDRIVE_AUDIT,
+                            IM_DLT_REDRIVE_AUDIT.OPERATION_ID,
+                            IM_DLT_REDRIVE_AUDIT.SOURCE_TOPIC,
+                            IM_DLT_REDRIVE_AUDIT.DLT_TOPIC,
+                            IM_DLT_REDRIVE_AUDIT.PARTITION_ID,
+                            IM_DLT_REDRIVE_AUDIT.DLT_OFFSET,
+                            IM_DLT_REDRIVE_AUDIT.CHECKSUM,
+                            IM_DLT_REDRIVE_AUDIT.OPERATOR_ID,
+                            IM_DLT_REDRIVE_AUDIT.REASON,
+                            IM_DLT_REDRIVE_AUDIT.STATUS,
+                            IM_DLT_REDRIVE_AUDIT.OWNER_TOKEN,
+                            IM_DLT_REDRIVE_AUDIT.GENERATION,
+                            IM_DLT_REDRIVE_AUDIT.LEASE_UNTIL,
+                            IM_DLT_REDRIVE_AUDIT.CREATED_AT,
+                            IM_DLT_REDRIVE_AUDIT.COMPLETED_AT,
+                            IM_DLT_REDRIVE_AUDIT.FAILED_AT,
+                            IM_DLT_REDRIVE_AUDIT.ERROR)
+                    .values(
+                            command.operationId(),
+                            command.sourceTopic(),
+                            command.sourceTopic() + ".DLT",
+                            command.partition(),
+                            command.offset(),
+                            checksum,
+                            command.operatorId(),
+                            normalizedReason,
+                            DltRedriveStatus.PROCESSING.getCode(),
+                            ownerToken,
+                            1L,
+                            leaseUntil,
+                            nowMillis,
+                            0L,
+                            0L,
+                            "")
+                    .execute();
             return new Claim(ClaimStatus.ACQUIRED, 1L, leaseUntil);
         } catch (DuplicateKeyException ignored) {
             // 已存在记录：转入行锁接管路径。
@@ -125,135 +96,88 @@ public class JdbcDltRedriveAuditStore implements DltRedriveAuditStore {
 
         return JdbcSqlSupport.executeWithDeadlockRetry(() ->
                 transactionTemplate.execute(status -> {
-                    AuditRow existing = lockRow(command.operationId());
+                    ImDltRedriveAuditRecord existing = dsl.selectFrom(IM_DLT_REDRIVE_AUDIT)
+                            .where(IM_DLT_REDRIVE_AUDIT.OPERATION_ID.eq(command.operationId()))
+                            .forUpdate()
+                            .fetchOne();
                     if (existing == null) {
                         throw new IllegalStateException("DLT redrive claim returned no state: " + command.operationId());
                     }
                     validateIdentity(existing, command, checksum, normalizedReason);
-                    if (existing.status() == DltRedriveStatus.COMPLETED.getCode()) {
-                        return new Claim(ClaimStatus.COMPLETED, existing.generation(), 0L);
+                    if (JooqSupport.intOrZero(existing.getStatus()) == DltRedriveStatus.COMPLETED.getCode()) {
+                        return new Claim(ClaimStatus.COMPLETED, JooqSupport.longOrZero(existing.getGeneration()), 0L);
                     }
-                    if (existing.leaseUntil() > nowMillis) {
-                        return new Claim(ClaimStatus.BUSY, existing.generation(), existing.leaseUntil());
+                    long existingLeaseUntil = JooqSupport.longOrZero(existing.getLeaseUntil());
+                    if (existingLeaseUntil > nowMillis) {
+                        return new Claim(
+                                ClaimStatus.BUSY,
+                                JooqSupport.longOrZero(existing.getGeneration()),
+                                existingLeaseUntil);
                     }
 
-                    long nextGeneration = existing.generation() + 1L;
+                    long nextGeneration = JooqSupport.longOrZero(existing.getGeneration()) + 1L;
                     long nextLeaseUntil = nowMillis + leaseMillis;
-                    jdbcTemplate.update(
-                            """
-                            UPDATE im_dlt_redrive_audit
-                            SET status = ?, owner_token = ?, lease_until = ?, generation = ?, error = ''
-                            WHERE operation_id = ?
-                            """,
-                            DltRedriveStatus.PROCESSING.getCode(),
-                            ownerToken,
-                            nextLeaseUntil,
-                            nextGeneration,
-                            command.operationId());
+                    dsl.update(IM_DLT_REDRIVE_AUDIT)
+                            .set(IM_DLT_REDRIVE_AUDIT.STATUS, DltRedriveStatus.PROCESSING.getCode())
+                            .set(IM_DLT_REDRIVE_AUDIT.OWNER_TOKEN, ownerToken)
+                            .set(IM_DLT_REDRIVE_AUDIT.LEASE_UNTIL, nextLeaseUntil)
+                            .set(IM_DLT_REDRIVE_AUDIT.GENERATION, nextGeneration)
+                            .set(IM_DLT_REDRIVE_AUDIT.ERROR, "")
+                            .where(IM_DLT_REDRIVE_AUDIT.OPERATION_ID.eq(command.operationId()))
+                            .execute();
                     return new Claim(ClaimStatus.ACQUIRED, nextGeneration, nextLeaseUntil);
                 }));
     }
 
     @Override
     public boolean complete(String operationId, String ownerToken, long generation, long completedAt) {
-        return jdbcTemplate.update(
-                """
-                UPDATE im_dlt_redrive_audit
-                SET status = ?, owner_token = '', lease_until = 0, completed_at = ?
-                WHERE operation_id = ? AND status = ? AND owner_token = ? AND generation = ?
-                """,
-                DltRedriveStatus.COMPLETED.getCode(),
-                completedAt,
-                operationId,
-                DltRedriveStatus.PROCESSING.getCode(),
-                ownerToken,
-                generation) == 1;
+        return dsl.update(IM_DLT_REDRIVE_AUDIT)
+                .set(IM_DLT_REDRIVE_AUDIT.STATUS, DltRedriveStatus.COMPLETED.getCode())
+                .set(IM_DLT_REDRIVE_AUDIT.OWNER_TOKEN, "")
+                .set(IM_DLT_REDRIVE_AUDIT.LEASE_UNTIL, 0L)
+                .set(IM_DLT_REDRIVE_AUDIT.COMPLETED_AT, completedAt)
+                .where(IM_DLT_REDRIVE_AUDIT.OPERATION_ID.eq(operationId))
+                .and(IM_DLT_REDRIVE_AUDIT.STATUS.eq(DltRedriveStatus.PROCESSING.getCode()))
+                .and(IM_DLT_REDRIVE_AUDIT.OWNER_TOKEN.eq(ownerToken))
+                .and(IM_DLT_REDRIVE_AUDIT.GENERATION.eq(generation))
+                .execute() == 1;
     }
 
     @Override
     public void fail(String operationId, String ownerToken, long generation, long failedAt, String error) {
-        jdbcTemplate.update(
-                """
-                UPDATE im_dlt_redrive_audit
-                SET status = ?, owner_token = '', lease_until = 0, failed_at = ?, error = ?
-                WHERE operation_id = ? AND status = ? AND owner_token = ? AND generation = ?
-                """,
-                DltRedriveStatus.FAILED.getCode(),
-                failedAt,
-                truncate(error, MAX_TEXT_LENGTH),
-                operationId,
-                DltRedriveStatus.PROCESSING.getCode(),
-                ownerToken,
-                generation);
+        dsl.update(IM_DLT_REDRIVE_AUDIT)
+                .set(IM_DLT_REDRIVE_AUDIT.STATUS, DltRedriveStatus.FAILED.getCode())
+                .set(IM_DLT_REDRIVE_AUDIT.OWNER_TOKEN, "")
+                .set(IM_DLT_REDRIVE_AUDIT.LEASE_UNTIL, 0L)
+                .set(IM_DLT_REDRIVE_AUDIT.FAILED_AT, failedAt)
+                .set(IM_DLT_REDRIVE_AUDIT.ERROR, truncate(error, MAX_TEXT_LENGTH))
+                .where(IM_DLT_REDRIVE_AUDIT.OPERATION_ID.eq(operationId))
+                .and(IM_DLT_REDRIVE_AUDIT.STATUS.eq(DltRedriveStatus.PROCESSING.getCode()))
+                .and(IM_DLT_REDRIVE_AUDIT.OWNER_TOKEN.eq(ownerToken))
+                .and(IM_DLT_REDRIVE_AUDIT.GENERATION.eq(generation))
+                .execute();
     }
 
-    private AuditRow lockRow(String operationId) {
-        List<AuditRow> rows = jdbcTemplate.query(
-                TABLE.selectByPkSql() + " FOR UPDATE",
-                TABLE.rowMapper(),
-                operationId);
-        return rows.isEmpty() ? null : rows.get(0);
-    }
-
-    private void validateIdentity(
-            AuditRow existing,
+    private static void validateIdentity(
+            ImDltRedriveAuditRecord existing,
             DltRedriveCommand command,
             String checksum,
             String normalizedReason) {
-        boolean same = Objects.equals(existing.sourceTopic(), command.sourceTopic())
-                && existing.partition() == command.partition()
-                && existing.dltOffset() == command.offset()
-                && Objects.equals(existing.checksum(), checksum)
-                && Objects.equals(existing.operatorId(), command.operatorId())
-                && Objects.equals(existing.reason(), normalizedReason);
+        boolean same = Objects.equals(existing.getSourceTopic(), command.sourceTopic())
+                && JooqSupport.intOrZero(existing.getPartitionId()) == command.partition()
+                && JooqSupport.longOrZero(existing.getDltOffset()) == command.offset()
+                && Objects.equals(existing.getChecksum(), checksum)
+                && Objects.equals(existing.getOperatorId(), command.operatorId())
+                && Objects.equals(existing.getReason(), normalizedReason);
         if (!same) {
             throw new IllegalArgumentException("operationId is already bound to another DLT record");
         }
     }
 
-    private String truncate(String value, int maxLength) {
+    private static String truncate(String value, int maxLength) {
         if (value == null || value.length() <= maxLength) {
             return value;
         }
         return value.substring(0, maxLength);
-    }
-
-    private static AuditRow mapRow(ResultSet rs, int rowNum) throws SQLException {
-        return new AuditRow(
-                COL_OPERATION_ID.read(rs),
-                COL_SOURCE_TOPIC.read(rs),
-                COL_DLT_TOPIC.read(rs),
-                COL_PARTITION_ID.read(rs),
-                COL_DLT_OFFSET.read(rs),
-                COL_CHECKSUM.read(rs),
-                COL_OPERATOR_ID.read(rs),
-                COL_REASON.read(rs),
-                COL_STATUS.read(rs),
-                COL_OWNER_TOKEN.read(rs),
-                COL_GENERATION.read(rs),
-                COL_LEASE_UNTIL.read(rs),
-                COL_CREATED_AT.read(rs),
-                COL_COMPLETED_AT.read(rs),
-                COL_FAILED_AT.read(rs),
-                COL_ERROR.read(rs));
-    }
-
-    private record AuditRow(
-            String operationId,
-            String sourceTopic,
-            String dltTopic,
-            int partition,
-            long dltOffset,
-            String checksum,
-            String operatorId,
-            String reason,
-            int status,
-            String ownerToken,
-            long generation,
-            long leaseUntil,
-            long createdAt,
-            long completedAt,
-            long failedAt,
-            String error) {
     }
 }

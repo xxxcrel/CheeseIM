@@ -1,6 +1,7 @@
 package com.cheeseocean.im.storage.jdbc.config;
 
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
+import org.jooq.DSLContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -19,6 +20,7 @@ import java.util.Objects;
 public record BusinessJdbcContext(
         DataSource dataSource,
         JdbcTemplate jdbcTemplate,
+        DSLContext dsl,
         PlatformTransactionManager transactionManager,
         SqlDialect dialect,
         int transactionTimeoutSeconds
@@ -26,8 +28,25 @@ public record BusinessJdbcContext(
     public BusinessJdbcContext {
         Objects.requireNonNull(dataSource, "dataSource");
         Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
+        Objects.requireNonNull(dsl, "dsl");
         Objects.requireNonNull(transactionManager, "transactionManager");
         Objects.requireNonNull(dialect, "dialect");
+    }
+
+    public BusinessJdbcContext(
+            DataSource dataSource,
+            JdbcTemplate jdbcTemplate,
+            PlatformTransactionManager transactionManager,
+            SqlDialect dialect,
+            int transactionTimeoutSeconds) {
+        this(
+                dataSource,
+                jdbcTemplate,
+                StorageJdbcDataSourceFactory.createDslContext(
+                        dataSource, dialect, Math.max(0, jdbcTemplate.getQueryTimeout())),
+                transactionManager,
+                dialect,
+                transactionTimeoutSeconds);
     }
 
     public TransactionTemplate transactionTemplate() {

@@ -3,22 +3,22 @@ package com.cheeseocean.im.storage.jdbc.business;
 import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import com.cheeseocean.im.storage.jdbc.table.Column;
-import com.cheeseocean.im.storage.jdbc.table.TableSpec;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImConversationVersionCursorRecord;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImConversationVersionLogRecord;
+import org.jooq.DSLContext;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONVERSATION_VERSION_CURSOR;
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONVERSATION_VERSION_LOG;
+
 /**
- * {@link ConversationVersionLogRepository} 的关系型共享 JDBC 实现。
+ * {@link ConversationVersionLogRepository} 的 jOOQ 关系型共享实现。
  *
  * <p>版本游标通过直接 {@code UPDATE} 加排他行锁避免 S→X 死锁；幂等检查在锁定游标后以
  * {@code FOR UPDATE} 当前读执行，消除 MySQL {@code REPEATABLE READ} 脏快照导致的版本空洞与幽灵返回。</p>
@@ -29,62 +29,12 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
 
     private static final int DEFAULT_DELETE_BATCH = 500;
 
-    private static final Column<CursorRow, String> CURSOR_OWNER_USER_ID =
-            Column.string("owner_user_id", CursorRow::ownerUserId);
-    private static final Column<CursorRow, String> CURSOR_VERSION_ID =
-            Column.string("version_id", CursorRow::versionId);
-    private static final Column<CursorRow, Long> CURSOR_VERSION =
-            Column.int64("version", CursorRow::version);
-    private static final Column<CursorRow, Long> CURSOR_UPDATED_AT =
-            Column.int64("updated_at", CursorRow::updatedAt);
-
-    private static final TableSpec<CursorRow> CURSOR_TABLE = TableSpec.<CursorRow>builder("im_conversation_version_cursor")
-            .pk(CURSOR_OWNER_USER_ID)
-            .column(CURSOR_VERSION_ID)
-            .column(CURSOR_VERSION)
-            .column(CURSOR_UPDATED_AT)
-            .rowMapper((rs, rowNum) -> new CursorRow(
-                    CURSOR_OWNER_USER_ID.read(rs),
-                    CURSOR_VERSION_ID.read(rs),
-                    CURSOR_VERSION.read(rs),
-                    CURSOR_UPDATED_AT.read(rs)))
-            .build();
-
-    private static final Column<LogRow, String> LOG_ID = Column.string("log_id", LogRow::logId);
-    private static final Column<LogRow, String> LOG_OWNER_USER_ID = Column.string("owner_user_id", LogRow::ownerUserId);
-    private static final Column<LogRow, String> LOG_VERSION_ID = Column.string("version_id", LogRow::versionId);
-    private static final Column<LogRow, Long> LOG_VERSION = Column.int64("version", LogRow::version);
-    private static final Column<LogRow, String> LOG_CONVERSATION_ID = Column.string("conversation_id", LogRow::conversationId);
-    private static final Column<LogRow, String> LOG_OPERATION = Column.string("operation", LogRow::operation);
-    private static final Column<LogRow, String> LOG_IDEMPOTENCY_KEY = Column.string("idempotency_key", LogRow::idempotencyKey);
-    private static final Column<LogRow, Long> LOG_CREATED_AT = Column.int64("created_at", LogRow::createdAt);
-
-    private static final TableSpec<LogRow> LOG_TABLE = TableSpec.<LogRow>builder("im_conversation_version_log")
-            .pk(LOG_ID)
-            .column(LOG_OWNER_USER_ID)
-            .column(LOG_VERSION_ID)
-            .column(LOG_VERSION)
-            .column(LOG_CONVERSATION_ID)
-            .column(LOG_OPERATION)
-            .column(LOG_IDEMPOTENCY_KEY)
-            .column(LOG_CREATED_AT)
-            .build();
-
-    private final JdbcTemplate jdbcTemplate;
+    private final DSLContext dsl;
     private final TransactionTemplate transactionTemplate;
-    private final SqlDialect dialect;
-    private final String insertCursorIgnoreSql;
-    private final String insertLogIgnoreSql;
 
-    public JdbcConversationVersionLogRepository(
-            JdbcTemplate jdbcTemplate,
-            TransactionTemplate transactionTemplate,
-            SqlDialect dialect) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
+    public JdbcConversationVersionLogRepository(DSLContext dsl, TransactionTemplate transactionTemplate) {
+        this.dsl = Objects.requireNonNull(dsl, "dsl");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
-        this.dialect = Objects.requireNonNull(dialect, "dialect");
-        this.insertCursorIgnoreSql = dialect.insertIgnore(CURSOR_TABLE);
-        this.insertLogIgnoreSql = dialect.insertIgnore(LOG_TABLE, List.of(LOG_OWNER_USER_ID, LOG_IDEMPOTENCY_KEY));
     }
 
     @Override
@@ -108,7 +58,7 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
         return JdbcSqlSupport.executeWithDeadlockRetry(() ->
                 transactionTemplate.execute(status -> {
                     long now = System.currentTimeMillis();
-                    CursorRow cursor = lockOrInitializeCursor(ownerUserId, now);
+                    ImConversationVersionCursorRecord cursor = lockOrInitializeCursor(ownerUserId, now);
                     if (normalizedKey != null) {
                         // 锁定游标后以当前读（FOR UPDATE）检查幂等键，规避 MySQL REPEATABLE READ 旧快照。
                         Optional<ConversationVersionLog> existing =
@@ -117,24 +67,37 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                             return existing.get();
                         }
                     }
-                    long nextVersion = cursor.version() + 1L;
-                    jdbcTemplate.update(
-                            "UPDATE im_conversation_version_cursor SET version = ?, updated_at = ? WHERE owner_user_id = ?",
-                            nextVersion,
-                            now,
-                            ownerUserId);
+                    long nextVersion = JooqSupport.longOrZero(cursor.getVersion()) + 1L;
+                    dsl.update(IM_CONVERSATION_VERSION_CURSOR)
+                            .set(IM_CONVERSATION_VERSION_CURSOR.VERSION, nextVersion)
+                            .set(IM_CONVERSATION_VERSION_CURSOR.UPDATED_AT, now)
+                            .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.eq(ownerUserId))
+                            .execute();
 
-                    String logId = ownerUserId + ":" + cursor.versionId() + ":" + nextVersion;
-                    LogRow logRow = new LogRow(
-                            logId,
-                            ownerUserId,
-                            cursor.versionId(),
-                            nextVersion,
-                            conversationId,
-                            operation.name(),
-                            normalizedKey,
-                            now);
-                    int inserted = jdbcTemplate.update(insertLogIgnoreSql, LOG_TABLE.setter(logRow));
+                    String logId = ownerUserId + ":" + cursor.getVersionId() + ":" + nextVersion;
+                    int inserted = JooqSupport.insertIgnore(
+                                    dsl,
+                                    dsl.insertInto(
+                                                    IM_CONVERSATION_VERSION_LOG,
+                                                    IM_CONVERSATION_VERSION_LOG.LOG_ID,
+                                                    IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID,
+                                                    IM_CONVERSATION_VERSION_LOG.VERSION_ID,
+                                                    IM_CONVERSATION_VERSION_LOG.VERSION,
+                                                    IM_CONVERSATION_VERSION_LOG.CONVERSATION_ID,
+                                                    IM_CONVERSATION_VERSION_LOG.OPERATION,
+                                                    IM_CONVERSATION_VERSION_LOG.IDEMPOTENCY_KEY,
+                                                    IM_CONVERSATION_VERSION_LOG.CREATED_AT)
+                                            .values(
+                                                    logId,
+                                                    ownerUserId,
+                                                    cursor.getVersionId(),
+                                                    nextVersion,
+                                                    conversationId,
+                                                    operation.name(),
+                                                    normalizedKey,
+                                                    now),
+                                    IM_CONVERSATION_VERSION_LOG.LOG_ID)
+                            .execute();
                     if (inserted == 0 && normalizedKey != null) {
                         Optional<ConversationVersionLog> winner =
                                 findByIdempotencyKeyCurrentRead(ownerUserId, normalizedKey);
@@ -145,7 +108,7 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                     ConversationVersionLog log = new ConversationVersionLog();
                     log.setId(logId);
                     log.setOwnerUserId(ownerUserId);
-                    log.setVersionId(cursor.versionId());
+                    log.setVersionId(cursor.getVersionId());
                     log.setVersion(nextVersion);
                     log.setConversationId(conversationId);
                     log.setOperation(operation);
@@ -154,28 +117,35 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                 }));
     }
 
-    private CursorRow lockOrInitializeCursor(String ownerUserId, long now) {
-        int updated = jdbcTemplate.update(
-                "UPDATE im_conversation_version_cursor SET updated_at = ? WHERE owner_user_id = ?",
-                now,
-                ownerUserId);
+    private ImConversationVersionCursorRecord lockOrInitializeCursor(String ownerUserId, long now) {
+        int updated = dsl.update(IM_CONVERSATION_VERSION_CURSOR)
+                .set(IM_CONVERSATION_VERSION_CURSOR.UPDATED_AT, now)
+                .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.eq(ownerUserId))
+                .execute();
         if (updated == 0) {
-            jdbcTemplate.update(
-                    insertCursorIgnoreSql,
-                    CURSOR_TABLE.setter(new CursorRow(ownerUserId, UUID.randomUUID().toString(), 0L, now)));
-            jdbcTemplate.update(
-                    "UPDATE im_conversation_version_cursor SET updated_at = ? WHERE owner_user_id = ?",
-                    now,
-                    ownerUserId);
+            JooqSupport.insertIgnore(
+                            dsl,
+                            dsl.insertInto(
+                                            IM_CONVERSATION_VERSION_CURSOR,
+                                            IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID,
+                                            IM_CONVERSATION_VERSION_CURSOR.VERSION_ID,
+                                            IM_CONVERSATION_VERSION_CURSOR.VERSION,
+                                            IM_CONVERSATION_VERSION_CURSOR.UPDATED_AT)
+                                    .values(ownerUserId, UUID.randomUUID().toString(), 0L, now),
+                            IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID)
+                    .execute();
+            dsl.update(IM_CONVERSATION_VERSION_CURSOR)
+                    .set(IM_CONVERSATION_VERSION_CURSOR.UPDATED_AT, now)
+                    .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.eq(ownerUserId))
+                    .execute();
         }
-        List<CursorRow> rows = jdbcTemplate.query(
-                CURSOR_TABLE.selectByPkSql(),
-                CURSOR_TABLE.rowMapper(),
-                ownerUserId);
-        if (rows.isEmpty()) {
+        ImConversationVersionCursorRecord rec = dsl.selectFrom(IM_CONVERSATION_VERSION_CURSOR)
+                .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.eq(ownerUserId))
+                .fetchOne();
+        if (rec == null) {
             throw new IllegalStateException("Conversation version cursor allocation failed: " + ownerUserId);
         }
-        return rows.get(0);
+        return rec;
     }
 
     @Override
@@ -183,19 +153,17 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
         if (JdbcSqlSupport.isBlank(ownerUserId)) {
             return Optional.empty();
         }
-        List<CursorRow> rows = jdbcTemplate.query(
-                CURSOR_TABLE.selectByPkSql(),
-                CURSOR_TABLE.rowMapper(),
-                ownerUserId);
-        if (rows.isEmpty()) {
+        ImConversationVersionCursorRecord rec = dsl.selectFrom(IM_CONVERSATION_VERSION_CURSOR)
+                .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.eq(ownerUserId))
+                .fetchOne();
+        if (rec == null) {
             return Optional.empty();
         }
-        CursorRow row = rows.get(0);
         return Optional.of(new ConversationVersionAnchor(
-                row.ownerUserId(),
-                row.versionId(),
-                row.version(),
-                row.updatedAt()));
+                rec.getOwnerUserId(),
+                rec.getVersionId(),
+                JooqSupport.longOrZero(rec.getVersion()),
+                JooqSupport.longOrZero(rec.getUpdatedAt())));
     }
 
     @Override
@@ -204,20 +172,19 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
             return Optional.empty();
         }
         Optional<ConversationVersionAnchor> anchor = findAnchor(ownerUserId);
-        if (anchor.isPresent()) {
-            List<ConversationVersionLog> rows = jdbcTemplate.query(
-                    LOG_TABLE.selectFromSql()
-                            + "WHERE owner_user_id = ? AND version_id = ? ORDER BY version DESC LIMIT 1",
-                    JdbcConversationVersionLogRepository::mapLog,
-                    ownerUserId,
-                    anchor.get().versionId());
-            return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
-        }
-        List<ConversationVersionLog> rows = jdbcTemplate.query(
-                LOG_TABLE.selectFromSql() + "WHERE owner_user_id = ? ORDER BY version DESC LIMIT 1",
-                JdbcConversationVersionLogRepository::mapLog,
-                ownerUserId);
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+        ImConversationVersionLogRecord rec = anchor.isPresent()
+                ? dsl.selectFrom(IM_CONVERSATION_VERSION_LOG)
+                        .where(IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID.eq(ownerUserId))
+                        .and(IM_CONVERSATION_VERSION_LOG.VERSION_ID.eq(anchor.get().versionId()))
+                        .orderBy(IM_CONVERSATION_VERSION_LOG.VERSION.desc())
+                        .limit(1)
+                        .fetchOne()
+                : dsl.selectFrom(IM_CONVERSATION_VERSION_LOG)
+                        .where(IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID.eq(ownerUserId))
+                        .orderBy(IM_CONVERSATION_VERSION_LOG.VERSION.desc())
+                        .limit(1)
+                        .fetchOne();
+        return rec == null ? Optional.empty() : Optional.of(toDomain(rec));
     }
 
     @Override
@@ -225,13 +192,13 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
         if (JdbcSqlSupport.isBlank(ownerUserId) || JdbcSqlSupport.isBlank(versionId)) {
             return Optional.empty();
         }
-        List<ConversationVersionLog> rows = jdbcTemplate.query(
-                LOG_TABLE.selectFromSql()
-                        + "WHERE owner_user_id = ? AND version_id = ? ORDER BY version ASC LIMIT 1",
-                JdbcConversationVersionLogRepository::mapLog,
-                ownerUserId,
-                versionId);
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+        ImConversationVersionLogRecord rec = dsl.selectFrom(IM_CONVERSATION_VERSION_LOG)
+                .where(IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID.eq(ownerUserId))
+                .and(IM_CONVERSATION_VERSION_LOG.VERSION_ID.eq(versionId))
+                .orderBy(IM_CONVERSATION_VERSION_LOG.VERSION.asc())
+                .limit(1)
+                .fetchOne();
+        return rec == null ? Optional.empty() : Optional.of(toDomain(rec));
     }
 
     @Override
@@ -240,14 +207,13 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
             return new ArrayList<>();
         }
         int effectiveLimit = limit <= 0 ? 200 : Math.min(limit, 2_000);
-        return new ArrayList<>(jdbcTemplate.query(
-                LOG_TABLE.selectFromSql()
-                        + "WHERE owner_user_id = ? AND version_id = ? AND version > ? ORDER BY version ASC LIMIT ?",
-                JdbcConversationVersionLogRepository::mapLog,
-                ownerUserId,
-                versionId,
-                version,
-                effectiveLimit));
+        return new ArrayList<>(dsl.selectFrom(IM_CONVERSATION_VERSION_LOG)
+                .where(IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID.eq(ownerUserId))
+                .and(IM_CONVERSATION_VERSION_LOG.VERSION_ID.eq(versionId))
+                .and(IM_CONVERSATION_VERSION_LOG.VERSION.gt(version))
+                .orderBy(IM_CONVERSATION_VERSION_LOG.VERSION.asc())
+                .limit(effectiveLimit)
+                .fetch(JdbcConversationVersionLogRepository::toDomain));
     }
 
     /**
@@ -260,21 +226,23 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
     public int deleteLogsCreatedBefore(long cutoffEpochMillis, int batchLimit) {
         int limit = Math.max(1, batchLimit);
         Integer deleted = transactionTemplate.execute(status -> {
-            List<String> logIds = jdbcTemplate.query(
-                    "SELECT log_id FROM im_conversation_version_log "
-                            + "WHERE created_at > 0 AND created_at < ? "
-                            + "ORDER BY log_id ASC LIMIT ? " + dialect.forUpdateSkipLocked(),
-                    (rs, rowNum) -> rs.getString(1),
-                    cutoffEpochMillis,
-                    limit);
+            List<String> logIds = dsl.select(IM_CONVERSATION_VERSION_LOG.LOG_ID)
+                    .from(IM_CONVERSATION_VERSION_LOG)
+                    .where(IM_CONVERSATION_VERSION_LOG.CREATED_AT.gt(0L))
+                    .and(IM_CONVERSATION_VERSION_LOG.CREATED_AT.lt(cutoffEpochMillis))
+                    .orderBy(IM_CONVERSATION_VERSION_LOG.LOG_ID.asc())
+                    .limit(limit)
+                    .forUpdate()
+                    .skipLocked()
+                    .fetch(IM_CONVERSATION_VERSION_LOG.LOG_ID);
             if (logIds.isEmpty()) {
                 return 0;
             }
             int removed = 0;
             for (List<String> chunk : JdbcSqlSupport.chunked(logIds)) {
-                String sql = "DELETE FROM im_conversation_version_log WHERE log_id IN ("
-                        + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-                removed += jdbcTemplate.update(sql, chunk.toArray());
+                removed += dsl.deleteFrom(IM_CONVERSATION_VERSION_LOG)
+                        .where(IM_CONVERSATION_VERSION_LOG.LOG_ID.in(chunk))
+                        .execute();
             }
             return removed;
         });
@@ -284,37 +252,24 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
     private Optional<ConversationVersionLog> findByIdempotencyKeyCurrentRead(
             String ownerUserId,
             String idempotencyKey) {
-        List<ConversationVersionLog> rows = jdbcTemplate.query(
-                LOG_TABLE.selectFromSql() + "WHERE owner_user_id = ? AND idempotency_key = ? LIMIT 1 FOR UPDATE",
-                JdbcConversationVersionLogRepository::mapLog,
-                ownerUserId,
-                idempotencyKey);
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+        ImConversationVersionLogRecord rec = dsl.selectFrom(IM_CONVERSATION_VERSION_LOG)
+                .where(IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID.eq(ownerUserId))
+                .and(IM_CONVERSATION_VERSION_LOG.IDEMPOTENCY_KEY.eq(idempotencyKey))
+                .limit(1)
+                .forUpdate()
+                .fetchOne();
+        return rec == null ? Optional.empty() : Optional.of(toDomain(rec));
     }
 
-    private static ConversationVersionLog mapLog(ResultSet rs, int rowNum) throws SQLException {
+    private static ConversationVersionLog toDomain(ImConversationVersionLogRecord rec) {
         ConversationVersionLog log = new ConversationVersionLog();
-        log.setId(LOG_ID.read(rs));
-        log.setOwnerUserId(LOG_OWNER_USER_ID.read(rs));
-        log.setVersionId(LOG_VERSION_ID.read(rs));
-        log.setVersion(LOG_VERSION.read(rs));
-        log.setConversationId(LOG_CONVERSATION_ID.read(rs));
-        log.setOperation(ConversationVersionOperation.valueOf(LOG_OPERATION.read(rs)));
-        log.setCreatedAt(LOG_CREATED_AT.read(rs));
+        log.setId(rec.getLogId());
+        log.setOwnerUserId(rec.getOwnerUserId());
+        log.setVersionId(rec.getVersionId());
+        log.setVersion(JooqSupport.longOrZero(rec.getVersion()));
+        log.setConversationId(rec.getConversationId());
+        log.setOperation(ConversationVersionOperation.valueOf(rec.getOperation()));
+        log.setCreatedAt(JooqSupport.longOrZero(rec.getCreatedAt()));
         return log;
-    }
-
-    private record CursorRow(String ownerUserId, String versionId, long version, long updatedAt) {
-    }
-
-    private record LogRow(
-            String logId,
-            String ownerUserId,
-            String versionId,
-            long version,
-            String conversationId,
-            String operation,
-            String idempotencyKey,
-            long createdAt) {
     }
 }

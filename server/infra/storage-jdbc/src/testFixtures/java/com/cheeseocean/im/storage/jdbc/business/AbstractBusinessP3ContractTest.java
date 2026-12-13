@@ -20,10 +20,9 @@ import com.cheeseocean.im.common.core.business.repository.UserConversationReposi
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
-import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
 import com.cheeseocean.im.storage.jdbc.transaction.JdbcPersistenceTransactionExecutor;
+import org.jooq.DSLContext;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
@@ -37,6 +36,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
+import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImDeviceConversationDelivery.IM_DEVICE_CONVERSATION_DELIVERY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -47,16 +47,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public abstract class AbstractBusinessP3ContractTest {
 
-    protected abstract JdbcTemplate jdbcTemplate();
+    protected abstract DSLContext dsl();
 
     protected abstract TransactionTemplate transactionTemplate();
 
-    protected abstract SqlDialect dialect();
-
     @Test
     void groupMemberAndEpochRepositoriesShouldParticipateInAtomicTransactions() {
-        GroupMemberRepository memberRepo = new JdbcGroupMemberRepository(jdbcTemplate(), dialect());
-        GroupMemberEpochRepository epochRepo = new JdbcGroupMemberEpochRepository(jdbcTemplate(), dialect());
+        GroupMemberRepository memberRepo = new JdbcGroupMemberRepository(dsl());
+        GroupMemberEpochRepository epochRepo = new JdbcGroupMemberEpochRepository(dsl());
         PersistenceTransactionExecutor tx = new JdbcPersistenceTransactionExecutor(transactionTemplate());
 
         assertThat(tx.isTransactionsEnabled()).isTrue();
@@ -139,9 +137,9 @@ public abstract class AbstractBusinessP3ContractTest {
 
     @Test
     void userConversationAndDeliveryPreferenceRepositoriesShouldSupportLifecycleAndPreferences() {
-        UserConversationRepository convRepo = new JdbcUserConversationRepository(jdbcTemplate(), dialect());
+        UserConversationRepository convRepo = new JdbcUserConversationRepository(dsl());
         ConversationDeliveryPreferenceRepository prefRepo =
-                new JdbcConversationDeliveryPreferenceRepository(jdbcTemplate(), dialect());
+                new JdbcConversationDeliveryPreferenceRepository(dsl());
 
         UserConversation c1 = conversation("u1", "s:u1:u2", 1, "u2", ReceiveOption.RECEIVE.getCode(), 1_000L);
         UserConversation c2 = conversation("u1", "g:g1", 2, "g1", ReceiveOption.DO_NOT_DISTURB.getCode(), 2_000L);
@@ -187,9 +185,9 @@ public abstract class AbstractBusinessP3ContractTest {
     @Test
     void syncPointAndDeviceDeliveryShouldEnforceMonotonicMaxUnderConcurrency() throws Exception {
         UserConversationSyncPointRepository syncRepo =
-                new JdbcUserConversationSyncPointRepository(jdbcTemplate(), transactionTemplate(), dialect());
+                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
         DeviceConversationDeliveryRepository deviceRepo =
-                new JdbcDeviceConversationDeliveryRepository(jdbcTemplate(), transactionTemplate(), dialect());
+                new JdbcDeviceConversationDeliveryRepository(dsl(), transactionTemplate());
 
         // 乱序批写应保留每条主键最大值且永不回退。
         syncRepo.updateMaxSeqBatch(List.of(
@@ -246,20 +244,19 @@ public abstract class AbstractBusinessP3ContractTest {
 
         assertThat(syncRepo.getMaxSeq("u_race", "s:race")).isEqualTo(415L);
         assertThat(syncRepo.getReadSeq("u_race", "s:race")).isEqualTo(405L);
-        Long deliveredSeq = jdbcTemplate().queryForObject(
-                "SELECT delivered_seq FROM im_device_conversation_delivery "
-                        + "WHERE user_id = ? AND device_id = ? AND conversation_id = ?",
-                Long.class,
-                "u_race",
-                "dev-1",
-                "s:race");
+        Long deliveredSeq = dsl().select(IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ)
+                .from(IM_DEVICE_CONVERSATION_DELIVERY)
+                .where(IM_DEVICE_CONVERSATION_DELIVERY.USER_ID.eq("u_race"))
+                .and(IM_DEVICE_CONVERSATION_DELIVERY.DEVICE_ID.eq("dev-1"))
+                .and(IM_DEVICE_CONVERSATION_DELIVERY.CONVERSATION_ID.eq("s:race"))
+                .fetchOne(IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ);
         assertThat(deliveredSeq).isEqualTo(415L);
     }
 
     @Test
     void groupFanoutJobStoreShouldEnforceLeaseGenerationFencingAndCleanup() {
         JdbcGroupFanoutJobStore store = new JdbcGroupFanoutJobStore(
-                jdbcTemplate(), transactionTemplate(), dialect(), 604_800L);
+                dsl(), transactionTemplate(), 604_800L);
 
         // 首次领取成功，generation = 1。
         GroupFanoutJobStore.Claim c1 = store.claim("job-1", 10L, "owner-A", 1_000L, 5_000L);
@@ -304,7 +301,7 @@ public abstract class AbstractBusinessP3ContractTest {
     @Test
     void conversationVersionLogShouldSupportIdempotentAppendAnchorAndRetentionCleanup() {
         JdbcConversationVersionLogRepository repo =
-                new JdbcConversationVersionLogRepository(jdbcTemplate(), transactionTemplate(), dialect());
+                new JdbcConversationVersionLogRepository(dsl(), transactionTemplate());
 
         ConversationVersionLog v1 = repo.append("u1", "s:u1:u2", ConversationVersionOperation.INSERT);
         ConversationVersionLog v2 = repo.appendIdempotent(
@@ -345,11 +342,11 @@ public abstract class AbstractBusinessP3ContractTest {
     @Test
     void conversationControlEventShouldSupportPartitioningShardClaimDeliveryAndCleaner() {
         JdbcConversationControlEventRepository repo =
-                new JdbcConversationControlEventRepository(jdbcTemplate(), transactionTemplate(), dialect(), 4);
+                new JdbcConversationControlEventRepository(dsl(), transactionTemplate(), 4);
         JdbcGroupFanoutJobStore fanoutStore =
-                new JdbcGroupFanoutJobStore(jdbcTemplate(), transactionTemplate(), dialect(), 604_800L);
+                new JdbcGroupFanoutJobStore(dsl(), transactionTemplate(), 604_800L);
         JdbcConversationVersionLogRepository versionRepo =
-                new JdbcConversationVersionLogRepository(jdbcTemplate(), transactionTemplate(), dialect());
+                new JdbcConversationVersionLogRepository(dsl(), transactionTemplate());
         JdbcStorageRetentionCleaner cleaner =
                 new JdbcStorageRetentionCleaner(fanoutStore, versionRepo, repo);
 
