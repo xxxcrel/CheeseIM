@@ -80,4 +80,19 @@ class ConversationSeqAllocatorTest {
         assertEquals(18L, maxSeq);
         verify(cacheStore).install("s:u100:u300", "owner-4", 18L, 18L, 100L);
     }
+
+    @Test
+    void allocateShouldReleaseLockImmediatelyWhenPersistenceExpandFails() {
+        ConversationSeqCacheStore cacheStore = mock(ConversationSeqCacheStore.class);
+        ConversationSequenceRepository rangeRepository = mock(ConversationSequenceRepository.class);
+        when(cacheStore.allocate("s:u1:u2", 1, 100L))
+                .thenReturn(new ConversationSeqCacheResult(ConversationSeqRangeState.MISS, 0L, 0L, "owner-err", 100L));
+        when(rangeRepository.allocate("s:u1:u2", 51L)).thenThrow(new IllegalStateException("db timeout"));
+
+        ConversationSeqAllocator allocator = new ConversationSeqAllocator(cacheStore, rangeRepository, 50, 100, 10);
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> allocator.allocate("s:u1:u2", 1, 100L));
+        verify(cacheStore).releaseLock("s:u1:u2", "owner-err");
+    }
 }

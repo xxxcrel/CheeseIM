@@ -17,8 +17,11 @@ import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
+import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -49,15 +52,28 @@ public class HistoryQueryService implements MessageHistoryQueryService {
 
     private final MessageHistoryRepository messageHistoryRepository;
     private final MessagePreviewResolver messagePreviewResolver;
+    private final ConversationStateStore conversationStateStore;
 
     @DubboReference(check = false)
     private ConversationPermissionService conversationPermissionService;
+
+    @Autowired
+    public HistoryQueryService(
+            MessageHistoryRepository messageHistoryRepository,
+            MessagePreviewResolver messagePreviewResolver,
+            ObjectProvider<ConversationStateStore> conversationStateStoreProvider) {
+        this.messageHistoryRepository = messageHistoryRepository;
+        this.messagePreviewResolver = messagePreviewResolver;
+        this.conversationStateStore = conversationStateStoreProvider == null
+                ? null : conversationStateStoreProvider.getIfAvailable();
+    }
 
     public HistoryQueryService(
             MessageHistoryRepository messageHistoryRepository,
             MessagePreviewResolver messagePreviewResolver) {
         this.messageHistoryRepository = messageHistoryRepository;
         this.messagePreviewResolver = messagePreviewResolver;
+        this.conversationStateStore = null;
     }
 
     /**
@@ -112,9 +128,23 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             return page;
         }
 
+        // 若异步历史写入滞后于 Redis maxSeq，钳制本次查询上界至 durableSeq 并标记未完成，防止客户端跳过尚未落库的消息。
+        Long durableSeq = resolveDurableSeq(conversationId);
+        boolean clampedByDurableSeq = durableSeq != null && durableSeq > 0L && endSeq > durableSeq;
+        long queryEndSeq = clampedByDurableSeq ? durableSeq : endSeq;
+        if (queryEndSeq < beginSeq) {
+            long covered = Math.max(0L, beginSeq - 1L);
+            page.setMessages(new ArrayList<>());
+            page.setCoveredEndSeq(covered);
+            page.setNextBeginSeq(beginSeq);
+            page.setCompleted(false);
+            page.setScannedBlocks(0);
+            return page;
+        }
+
         int effectiveLimit = effectivePullLimit(limit);
         MessageHistoryRepository.MessageRangeSlice slice =
-                messageHistoryRepository.findMessagesBySeqRange(conversationId, beginSeq, endSeq, effectiveLimit);
+                messageHistoryRepository.findMessagesBySeqRange(conversationId, beginSeq, queryEndSeq, effectiveLimit);
         List<MessageSlot> slots = slice == null || slice.messages() == null ? List.of() : slice.messages();
         List<Message> messages = new ArrayList<>(Math.min(slots.size(), effectiveLimit));
         boolean truncatedByLimit = false;
@@ -123,7 +153,7 @@ public class HistoryQueryService implements MessageHistoryQueryService {
                 continue;
             }
             long seq = slot.getSeq();
-            if (seq < beginSeq || seq > endSeq) {
+            if (seq < beginSeq || seq > queryEndSeq) {
                 continue;
             }
             if (messages.size() >= effectiveLimit) {
@@ -137,13 +167,13 @@ public class HistoryQueryService implements MessageHistoryQueryService {
         boolean completed;
         if (truncatedByLimit && !messages.isEmpty()) {
             coveredEndSeq = messages.get(messages.size() - 1).getSeq();
-            completed = coveredEndSeq >= endSeq;
+            completed = !clampedByDurableSeq && coveredEndSeq >= endSeq;
         } else if (slice == null) {
-            coveredEndSeq = endSeq;
-            completed = true;
+            coveredEndSeq = queryEndSeq;
+            completed = !clampedByDurableSeq;
         } else {
-            coveredEndSeq = Math.min(endSeq, Math.max(beginSeq - 1L, slice.coveredEndSeq()));
-            completed = slice.completed() || coveredEndSeq >= endSeq;
+            coveredEndSeq = Math.min(queryEndSeq, Math.max(beginSeq - 1L, slice.coveredEndSeq()));
+            completed = !clampedByDurableSeq && (slice.completed() || coveredEndSeq >= endSeq);
         }
         applyMutations(messages);
         page.setMessages(messages);
@@ -152,6 +182,17 @@ public class HistoryQueryService implements MessageHistoryQueryService {
         page.setCompleted(completed);
         page.setScannedBlocks(slice == null ? 0 : Math.max(0, slice.scannedUnits()));
         return page;
+    }
+
+    private Long resolveDurableSeq(String conversationId) {
+        if (conversationStateStore == null) {
+            return null;
+        }
+        try {
+            return conversationStateStore.getConversationDurableSeq(conversationId);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     @Override

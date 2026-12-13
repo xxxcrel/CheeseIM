@@ -45,6 +45,7 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
 
     private final DSLContext dsl;
     private final Query upsertTemplate;
+    private final Query insertIgnoreTemplate;
     private final Query resetUnreadTemplate;
 
     public JdbcUserConversationRepository(DSLContext dsl) {
@@ -79,6 +80,26 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
                 .set(IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE, DSL.excluded(IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE))
                 .set(IM_USER_CONVERSATION.LATEST_CLEANUP_TIME, DSL.excluded(IM_USER_CONVERSATION.LATEST_CLEANUP_TIME))
                 .set(IM_USER_CONVERSATION.UPDATED_AT, DSL.excluded(IM_USER_CONVERSATION.UPDATED_AT));
+        this.insertIgnoreTemplate = JooqSupport.insertIgnore(
+                dsl,
+                dsl.insertInto(
+                                IM_USER_CONVERSATION,
+                                IM_USER_CONVERSATION.OWNER_USER_ID,
+                                IM_USER_CONVERSATION.CONVERSATION_ID,
+                                IM_USER_CONVERSATION.CONVERSATION_TYPE,
+                                IM_USER_CONVERSATION.TARGET_ID,
+                                IM_USER_CONVERSATION.RECEIVE_OPT,
+                                IM_USER_CONVERSATION.UNREAD_COUNT,
+                                IM_USER_CONVERSATION.PINNED,
+                                IM_USER_CONVERSATION.ATTACHED_INFO,
+                                IM_USER_CONVERSATION.GROUP_AT_TYPE,
+                                IM_USER_CONVERSATION.AUTO_CLEANUP,
+                                IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE,
+                                IM_USER_CONVERSATION.LATEST_CLEANUP_TIME,
+                                IM_USER_CONVERSATION.CREATED_AT,
+                                IM_USER_CONVERSATION.UPDATED_AT)
+                        .values((String) null, null, null, null, null, null, null, null, null, null, null, null, null, null),
+                IM_USER_CONVERSATION.OWNER_USER_ID);
         this.resetUnreadTemplate = dsl.update(IM_USER_CONVERSATION)
                 .set(IM_USER_CONVERSATION.UNREAD_COUNT, 0)
                 .set(IM_USER_CONVERSATION.UPDATED_AT, (Long) null)
@@ -131,6 +152,45 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
                                         updatedAt),
                         IM_USER_CONVERSATION.OWNER_USER_ID)
                 .execute();
+    }
+
+    @Override
+    public void createIfAbsentBatch(List<UserConversation> conversations) {
+        if (conversations == null || conversations.isEmpty()) {
+            return;
+        }
+        List<UserConversation> valid = new ArrayList<>(conversations.stream()
+                .filter(c -> c != null
+                        && !JdbcSqlSupport.isBlank(c.getOwnerUserId())
+                        && !JdbcSqlSupport.isBlank(c.getConversationId()))
+                .toList());
+        if (valid.isEmpty()) {
+            return;
+        }
+        valid.sort(Comparator.comparing(UserConversation::getOwnerUserId)
+                .thenComparing(UserConversation::getConversationId));
+        BatchBindStep batch = dsl.batch(insertIgnoreTemplate);
+        for (UserConversation conversation : valid) {
+            long now = effectiveTimestamp(conversation.getCreatedAt(), conversation.getUpdatedAt());
+            long createdAt = conversation.getCreatedAt() > 0L ? conversation.getCreatedAt() : now;
+            long updatedAt = conversation.getUpdatedAt() > 0L ? conversation.getUpdatedAt() : now;
+            batch.bind(
+                    conversation.getOwnerUserId(),
+                    conversation.getConversationId(),
+                    conversation.getChatType(),
+                    conversation.getTargetId(),
+                    conversation.getReceiveOpt(),
+                    conversation.getUnreadCount(),
+                    conversation.isPinned(),
+                    conversation.getAttachedInfo(),
+                    conversation.getGroupAtType(),
+                    conversation.isAutoCleanup(),
+                    conversation.getCleanupCycle(),
+                    conversation.getLatestCleanupTime(),
+                    createdAt,
+                    updatedAt);
+        }
+        batch.execute();
     }
 
     @Override

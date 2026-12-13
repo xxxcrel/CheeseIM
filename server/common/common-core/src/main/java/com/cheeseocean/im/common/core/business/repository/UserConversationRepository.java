@@ -21,6 +21,20 @@ public interface UserConversationRepository {
      */
     void createIfAbsent(UserConversation conversation);
 
+    /**
+     * 批量幂等插入缺失的会话记录，已存在时忽略（不覆盖用户个性化配置）。
+     */
+    default void createIfAbsentBatch(List<UserConversation> conversations) {
+        if (conversations == null || conversations.isEmpty()) {
+            return;
+        }
+        for (UserConversation conversation : conversations) {
+            if (conversation != null) {
+                createIfAbsent(conversation);
+            }
+        }
+    }
+
     /** 批量保存会话业务状态。 */
     void saveAll(List<UserConversation> conversations);
 

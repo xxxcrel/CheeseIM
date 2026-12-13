@@ -50,6 +50,7 @@ public class PostCommitCacheInvalidator implements AutoCloseable {
     private final LongSupplier clockMillis;
     private final ConcurrentHashMap<TaskKey, PendingEviction> pendingTasks = new ConcurrentHashMap<>();
     private final AtomicLong generationCounter = new AtomicLong();
+    private final AtomicLong oldestQueuedAtMillis = new AtomicLong(0L);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final ScheduledExecutorService scheduler;
 
@@ -263,10 +264,14 @@ public class PostCommitCacheInvalidator implements AutoCloseable {
                         now + baseDelayMillis,
                         0,
                         generationCounter.incrementAndGet()));
+            } else {
+                oldestQueuedAtMillis.accumulateAndGet(now, (cur, incoming) ->
+                        cur == 0L ? incoming : Math.min(cur, incoming));
             }
             ImMetrics.cacheInvalidation(regionName, "retry_scheduled");
         }
-        publishBacklogMetrics();
+        // 请求线程只执行 O(1) 指标上报，避免在 Redis 故障高峰遍历整张待重试表导致 O(N²) 放大。
+        ImMetrics.cacheInvalidationBacklog(pendingTasks.size(), oldestQueuedAtMillis.get());
     }
 
     private long computeBackoff(int attempt) {
@@ -289,6 +294,7 @@ public class PostCommitCacheInvalidator implements AutoCloseable {
                 oldest = minQueued;
             }
         }
+        oldestQueuedAtMillis.set(oldest);
         ImMetrics.cacheInvalidationBacklog(depth, oldest);
     }
 

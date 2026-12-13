@@ -131,7 +131,9 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
         // 只在群维度内按群昵称搜索，不回退到全局用户昵称。
         Criteria criteria = Criteria.where("groupId").is(groupId);
         if (StringUtils.hasText(keyword)) {
-            criteria = new Criteria().andOperator(criteria, Criteria.where("nickname").regex(keyword, "i"));
+            criteria = new Criteria().andOperator(
+                    criteria,
+                    Criteria.where("nickname").regex(java.util.regex.Pattern.quote(keyword), "i"));
         }
         Query query = Query.query(criteria)
                 .with(PageRequest.of(Math.max(0, offset) / pageSize(limit), pageSize(limit),

@@ -152,10 +152,15 @@ public class ConversationSeqAllocator {
                     // size=0 时 currentSeq 表示缓存层当前可见的 maxSeq。
                     return result.currentSeq();
                 case MISS:
-                    // 读路径遇到缓存 miss，不扩段，只同步 Mongo 当前值。
-                    long maxSeq = conversationSequenceRepository.getMaxSeq(conversationId);
-                    cacheStore.install(conversationId, result.ownerToken(), maxSeq, maxSeq, nowMillis);
-                    return maxSeq;
+                    // 读路径遇到缓存 miss，不扩段，只同步 Mongo 当前值；异常时主动释放扩段锁。
+                    try {
+                        long maxSeq = conversationSequenceRepository.getMaxSeq(conversationId);
+                        cacheStore.install(conversationId, result.ownerToken(), maxSeq, maxSeq, nowMillis);
+                        return maxSeq;
+                    } catch (RuntimeException exception) {
+                        releaseLockSafely(conversationId, result.ownerToken());
+                        throw exception;
+                    }
                 case LOCKED:
                     waitBriefly(i);
                     break;
@@ -171,30 +176,50 @@ public class ConversationSeqAllocator {
             int size,
             long nowMillis,
             ConversationSeqCacheResult result) {
-        // ConversationSequenceRepository.allocate 返回分配前的 maxSeq。
-        long reserveSize = getReserveSize(conversationId, size);
-        long previousMaxSeq = conversationSequenceRepository.allocate(conversationId, reserveSize);
-        long startInclusive = previousMaxSeq + 1L;
-        long endInclusive = previousMaxSeq + size;
-        // currentSeq 安装为“本次已经实际消费完成的末尾”，
-        // lastSeq 安装为“整个缓存段的上界”。
-        cacheStore.install(
-                conversationId,
-                result.ownerToken(),
-                endInclusive,
-                previousMaxSeq + reserveSize,
-                nowMillis
-        );
-        return new SequenceRange(startInclusive, endInclusive);
+        try {
+            // ConversationSequenceRepository.allocate 返回分配前的 maxSeq。
+            long reserveSize = getReserveSize(conversationId, size);
+            long previousMaxSeq = conversationSequenceRepository.allocate(conversationId, reserveSize);
+            long startInclusive = previousMaxSeq + 1L;
+            long endInclusive = previousMaxSeq + size;
+            // currentSeq 安装为“本次已经实际消费完成的末尾”，
+            // lastSeq 安装为“整个缓存段的上界”。
+            cacheStore.install(
+                    conversationId,
+                    result.ownerToken(),
+                    endInclusive,
+                    previousMaxSeq + reserveSize,
+                    nowMillis
+            );
+            return new SequenceRange(startInclusive, endInclusive);
+        } catch (RuntimeException exception) {
+            releaseLockSafely(conversationId, result.ownerToken());
+            throw exception;
+        }
     }
 
     private SequenceRange expandFromMongo(String conversationId, int size, ConversationSeqCacheResult result) {
-        long reserveSize = getReserveSize(conversationId, size);
-        long previousMaxSeq = conversationSequenceRepository.allocate(conversationId, reserveSize);
-        if (previousMaxSeq == result.lastSeq()) {
-            // 正常路径：Mongo 的旧 maxSeq 与缓存 LAST 对齐，可从缓存 currentSeq 后续继续分配。
-            long startInclusive = result.currentSeq() + 1L;
-            long endInclusive = result.currentSeq() + size;
+        try {
+            long reserveSize = getReserveSize(conversationId, size);
+            long previousMaxSeq = conversationSequenceRepository.allocate(conversationId, reserveSize);
+            if (previousMaxSeq == result.lastSeq()) {
+                // 正常路径：Mongo 的旧 maxSeq 与缓存 LAST 对齐，可从缓存 currentSeq 后续继续分配。
+                long startInclusive = result.currentSeq() + 1L;
+                long endInclusive = result.currentSeq() + size;
+                cacheStore.install(
+                        conversationId,
+                        result.ownerToken(),
+                        endInclusive,
+                        previousMaxSeq + reserveSize,
+                        result.timestampMillis()
+                );
+                return new SequenceRange(startInclusive, endInclusive);
+            }
+
+            // 修正路径：缓存 LAST 与 Mongo 不一致，以 Mongo 真相源为准重写缓存。
+            // 这样会产生空洞，但不会产生重复。
+            long startInclusive = previousMaxSeq + 1L;
+            long endInclusive = previousMaxSeq + size;
             cacheStore.install(
                     conversationId,
                     result.ownerToken(),
@@ -203,20 +228,21 @@ public class ConversationSeqAllocator {
                     result.timestampMillis()
             );
             return new SequenceRange(startInclusive, endInclusive);
+        } catch (RuntimeException exception) {
+            releaseLockSafely(conversationId, result.ownerToken());
+            throw exception;
         }
+    }
 
-        // 修正路径：缓存 LAST 与 Mongo 不一致，以 Mongo 真相源为准重写缓存。
-        // 这样会产生空洞，但不会产生重复。
-        long startInclusive = previousMaxSeq + 1L;
-        long endInclusive = previousMaxSeq + size;
-        cacheStore.install(
-                conversationId,
-                result.ownerToken(),
-                endInclusive,
-                previousMaxSeq + reserveSize,
-                result.timestampMillis()
-        );
-        return new SequenceRange(startInclusive, endInclusive);
+    private void releaseLockSafely(String conversationId, String ownerToken) {
+        if (ownerToken == null || ownerToken.isBlank()) {
+            return;
+        }
+        try {
+            cacheStore.releaseLock(conversationId, ownerToken);
+        } catch (RuntimeException ignored) {
+            // 锁依赖 lockTtlSeconds 自动过期兜底，释放失败不掩盖原始扩段异常。
+        }
     }
 
     private long getReserveSize(String conversationId, int requestedSize) {

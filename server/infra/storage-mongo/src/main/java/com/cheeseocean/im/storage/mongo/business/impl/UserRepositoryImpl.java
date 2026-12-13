@@ -99,7 +99,7 @@ public class UserRepositoryImpl implements UserRepository {
         if (!StringUtils.hasText(nickname)) {
             return new ArrayList<>();
         }
-        Query query = Query.query(Criteria.where("nickname").regex(nickname, "i"));
+        Query query = Query.query(Criteria.where("nickname").regex(java.util.regex.Pattern.quote(nickname), "i"));
         return mongoTemplate.find(query, UserDoc.class).stream()
                 .map(this::toDomain)
                 .collect(Collectors.toCollection(ArrayList::new));
@@ -176,7 +176,7 @@ public class UserRepositoryImpl implements UserRepository {
                     criteria,
                     new Criteria().orOperator(
                             Criteria.where("_id").is(keyword),
-                            Criteria.where("nickname").regex(keyword, "i")
+                            Criteria.where("nickname").regex(java.util.regex.Pattern.quote(keyword), "i")
                     )
             );
         }
@@ -226,7 +226,7 @@ public class UserRepositoryImpl implements UserRepository {
         }
         Criteria search = new Criteria().orOperator(
                 Criteria.where("_id").is(keyword),
-                Criteria.where("nickname").regex(keyword, "i")
+                Criteria.where("nickname").regex(java.util.regex.Pattern.quote(keyword), "i")
         );
         return Query.query(new Criteria().andOperator(base, search));
     }

@@ -121,8 +121,12 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                     .setOnInsert("startSeq", start)
                     .setOnInsert("endSeq", start + BlockIndexUtil.BLOCK_SIZE - 1)
                     .set("updatedAt", now);
-            entry.getValue().forEach(message -> update.set(
-                    "messages." + BlockIndexUtil.index(message.getSeq()), slot(message)));
+            // 批内同 seq 重放去重后再组装 Update.set，避免 Spring Data Update 对同槽位重复 set 抛异常进入 DLT。
+            Map<Integer, Message> dedupedBySlot = new LinkedHashMap<>(entry.getValue().size());
+            for (Message message : entry.getValue()) {
+                dedupedBySlot.putIfAbsent(BlockIndexUtil.index(message.getSeq()), message);
+            }
+            dedupedBySlot.forEach((slotIndex, message) -> update.set("messages." + slotIndex, slot(message)));
             blocks.upsert(Query.query(Criteria.where("_id")
                     .is(conversationId + ":" + blockNo)
                     .and("conversationId").is(conversationId)), update);

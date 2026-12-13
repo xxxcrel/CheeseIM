@@ -87,14 +87,26 @@ final class ConversationSettingsMutationService {
         transactionExecutor.execute(() -> {
             List<String> existingUserIds = stateRepository.findExistingOwnerUserIds(dedupedUserIds, conversationId);
             Set<String> existingUserIdSet = new HashSet<>(existingUserIds);
+            List<UserConversation> toCreate = new ArrayList<>();
             for (String userId : dedupedUserIds) {
-                if (existingUserIdSet.contains(userId)) {
-                    continue;
+                if (!existingUserIdSet.contains(userId)) {
+                    toCreate.add(buildExplicitState(userId, conversationId, ChatType.GROUP.getCode(), groupId));
                 }
-                createParticipantConversation(
-                        buildExplicitState(userId, conversationId, ChatType.GROUP.getCode(), groupId),
-                        plan);
             }
+            if (toCreate.isEmpty()) {
+                return;
+            }
+            // 单次批量幂等插入所有缺失会话，消除按成员循环 findOne + createIfAbsent 的 O(N) 往返。
+            stateRepository.createIfAbsentBatch(toCreate);
+            for (UserConversation conversation : toCreate) {
+                versionLogRepository.append(
+                        conversation.getOwnerUserId(),
+                        conversation.getConversationId(),
+                        ConversationVersionOperation.INSERT);
+                plan.addDetail(conversation.getOwnerUserId(), conversation.getConversationId());
+                plan.addConversationIdsUser(conversation.getOwnerUserId());
+            }
+            plan.addNotReceiveConversation(conversationId);
         });
         viewCache.evictAfterCommit(plan);
     }

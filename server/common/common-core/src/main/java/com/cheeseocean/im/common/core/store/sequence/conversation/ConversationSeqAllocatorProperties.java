@@ -17,7 +17,8 @@ public class ConversationSeqAllocatorProperties {
     private ConversationSeqDeploymentMode deploymentMode = ConversationSeqDeploymentMode.STANDALONE;
     private int singleReserveSize = 50;
     private int groupReserveSize = 100;
-    private int maxRetries = 10;
+    private int maxRetries = 25;
     private long lockTtlSeconds = 3L;
-    private long dataTtlSeconds = 31_536_000L;
+    /** 活跃会话号段缓存默认保留 30 天，冷会话缓存过期后由 DB 扩段重建。 */
+    private long dataTtlSeconds = 2_592_000L;
 }

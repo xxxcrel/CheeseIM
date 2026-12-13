@@ -51,6 +51,19 @@ public interface ConversationStateStore {
     Long getConversationMaxSeq(String conversationId);
 
     /**
+     * 单调推进多个会话的已持久化历史 seq 水位（仅当新 seq 大于当前值时推进）。
+     */
+    default void advanceConversationDurableSeqBatch(Map<String, Long> durableSeqByConversation) {
+    }
+
+    /**
+     * 查询会话当前已持久化落库的最大 seq；未记录时返回 null。
+     */
+    default Long getConversationDurableSeq(String conversationId) {
+        return null;
+    }
+
+    /**
      * 批量查询多个会话的最大序号；默认逐条回退，Redis 实现走集群安全跨槽并发批量读。
      */
     default Map<String, Long> getConversationMaxSeqBatch(List<String> conversationIds) {

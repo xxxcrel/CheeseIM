@@ -55,6 +55,12 @@ public interface ConversationSeqCacheStore {
     void install(String conversationId, String ownerToken, long currentSeq, long lastSeq, long timestampMillis);
 
     /**
+     * 当回源持久化扩段失败时按 ownerToken 围栏主动释放扩段锁，避免等待锁 TTL 阻塞其他调用方。
+     */
+    default void releaseLock(String conversationId, String ownerToken) {
+    }
+
+    /**
      * 查询缓存中的当前 maxSeq，不存在时返回 0。
      *
      * <p>该方法仅访问缓存层，不负责回源 Mongo。

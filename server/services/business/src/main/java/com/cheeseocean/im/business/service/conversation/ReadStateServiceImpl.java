@@ -52,7 +52,7 @@ public class ReadStateServiceImpl implements ReadStateService {
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher controlNotificationDispatcher;
 
-    @DubboReference(check = false)
+    @DubboReference(check = false, retries = 0)
     private MessageHistoryQueryService messageHistoryQueryService;
 
     @Autowired
@@ -234,6 +234,7 @@ public class ReadStateServiceImpl implements ReadStateService {
                 "readerId", readerUserId,
                 "readSeq", readSeq,
                 "updatedAt", now);
+        // 在线已读控制事件仅保留 7 天用于短时在线补偿；长离线设备重连通过 read-snapshots / version-log 补齐。
         ConversationControlEventPublisher.publish(
                 controlEventRepository,
                 objectMapper,
@@ -244,7 +245,7 @@ public class ReadStateServiceImpl implements ReadStateService {
                 CommandType.CHAT_READ,
                 targetUserIds,
                 body,
-                now + 180L * 24 * 60 * 60 * 1000,
+                now + 7L * 24 * 60 * 60 * 1000,
                 true);
     }
 

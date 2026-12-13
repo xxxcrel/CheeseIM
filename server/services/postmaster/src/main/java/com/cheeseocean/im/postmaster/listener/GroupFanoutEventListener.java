@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
@@ -19,8 +20,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Value;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 普通群写扩散 worker，隔离成员枚举与 O(成员数) 投递对 ingress consumer 的阻塞。
@@ -29,6 +32,9 @@ import java.util.UUID;
  */
 @Component
 public class GroupFanoutEventListener {
+
+    private static final long MEMBER_PAGE_CACHE_TTL_MS = 30_000L;
+    private static final int MEMBER_PAGE_CACHE_MAX_ENTRIES = 10_000;
 
     private final ObjectMapper objectMapper;
     private final GroupMembershipFacade groupMembershipFacade;
@@ -39,6 +45,8 @@ public class GroupFanoutEventListener {
     private final GroupFanoutJobStore fanoutJobStore;
     private final int memberPageSize;
     private final long jobLeaseMillis;
+    // (groupId, membershipVersion, cursor, pageSize) 对应不可变成员快照，进程内短 TTL 缓存无脏读风险。
+    private final ConcurrentHashMap<String, CachedMemberPage> memberPageCache = new ConcurrentHashMap<>();
 
     @DubboReference(check = false, retries = 0)
     private ConversationService conversationService;
@@ -77,8 +85,14 @@ public class GroupFanoutEventListener {
         if (payloads == null || payloads.isEmpty()) {
             return;
         }
-        for (byte[] payload : payloads) {
-            onMessage(payload);
+        for (int i = 0; i < payloads.size(); i++) {
+            try {
+                onMessage(payloads.get(i));
+            } catch (BatchMessageProcessingException exception) {
+                throw exception;
+            } catch (RuntimeException exception) {
+                throw new BatchMessageProcessingException(i, exception.getMessage(), exception);
+            }
         }
     }
 
@@ -104,7 +118,7 @@ public class GroupFanoutEventListener {
             throw new IllegalStateException(
                     "Group membership version is required: jobId=" + event.getJobId());
         }
-        GroupMemberPage firstPage = groupMembershipFacade.loadGroupMembersPage(
+        GroupMemberPage firstPage = loadMemberPageCached(
                 event.getGroupId(),
                 event.getMembershipVersion(),
                 Long.MIN_VALUE,
@@ -143,7 +157,7 @@ public class GroupFanoutEventListener {
                 GroupMemberPage page = prefetchedPage;
                 prefetchedPage = null;
                 if (page == null) {
-                    page = groupMembershipFacade.loadGroupMembersPage(
+                    page = loadMemberPageCached(
                             event.getGroupId(),
                             claim.membershipVersion(),
                             afterJoinedVersion,
@@ -293,6 +307,44 @@ public class GroupFanoutEventListener {
             return userComparison > 0;
         }
         return nullSafe(nextEpochId).compareTo(nullSafe(previousEpochId)) > 0;
+    }
+
+    private GroupMemberPage loadMemberPageCached(
+            String groupId,
+            long membershipVersion,
+            long afterJoinedVersion,
+            String afterUserId,
+            String afterEpochId,
+            int pageSize) {
+        String key = groupId + "|" + membershipVersion + "|" + afterJoinedVersion + "|"
+                + nullSafe(afterUserId) + "|" + nullSafe(afterEpochId) + "|" + pageSize;
+        long now = System.currentTimeMillis();
+        CachedMemberPage cached = memberPageCache.get(key);
+        if (cached != null && now < cached.expiresAtMillis()) {
+            return cached.page();
+        }
+        GroupMemberPage loaded = groupMembershipFacade.loadGroupMembersPage(
+                groupId, membershipVersion, afterJoinedVersion, afterUserId, afterEpochId, pageSize);
+        if (loaded != null) {
+            if (memberPageCache.size() >= MEMBER_PAGE_CACHE_MAX_ENTRIES) {
+                memberPageCache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
+                if (memberPageCache.size() >= MEMBER_PAGE_CACHE_MAX_ENTRIES) {
+                    int targetRemove = Math.max(1, MEMBER_PAGE_CACHE_MAX_ENTRIES / 4);
+                    Iterator<String> iterator = memberPageCache.keySet().iterator();
+                    int removed = 0;
+                    while (iterator.hasNext() && removed < targetRemove) {
+                        iterator.next();
+                        iterator.remove();
+                        removed++;
+                    }
+                }
+            }
+            memberPageCache.put(key, new CachedMemberPage(loaded, now + MEMBER_PAGE_CACHE_TTL_MS));
+        }
+        return loaded;
+    }
+
+    private record CachedMemberPage(GroupMemberPage page, long expiresAtMillis) {
     }
 
     private String nullSafe(String value) {

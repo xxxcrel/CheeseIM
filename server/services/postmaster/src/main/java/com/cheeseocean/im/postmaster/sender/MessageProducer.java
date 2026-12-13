@@ -112,9 +112,11 @@ public class MessageProducer implements QueueProducer<Message> {
         queueAdapter.sendBatch(TopicNames.DELIVERY, payloads);
     }
 
+    private static final int MAX_FANOUT_SEND_BATCH = 1_000;
+
     /**
      * 批量完成普通群写扩散。
-     * 每条消息仅转换一次基础 Protobuf 模板，再按成员切片重写 {@code receiverId} 并批量提交队列。
+     * 每条消息仅转换一次基础 Protobuf 模板，合并跨消息成员切片按有界批次提交队列，避免逐条阻塞 broker 确认。
      */
     public void publishForTargets(List<Message> templates, List<KeyedMessage<String>> targets) {
         if (templates == null || templates.isEmpty() || targets == null || targets.isEmpty()) {
@@ -124,8 +126,12 @@ public class MessageProducer implements QueueProducer<Message> {
                 .filter(java.util.Objects::nonNull)
                 .map(ProtoMessageMapper::toProto)
                 .toList();
+        if (protoTemplates.isEmpty()) {
+            return;
+        }
+        int initialCapacity = Math.min(MAX_FANOUT_SEND_BATCH, protoTemplates.size() * targets.size());
+        List<KeyedMessage<byte[]>> payloads = new ArrayList<>(initialCapacity);
         for (ProtoMessage template : protoTemplates) {
-            List<KeyedMessage<byte[]>> payloads = new ArrayList<>(targets.size());
             for (KeyedMessage<String> target : targets) {
                 if (target == null) {
                     continue;
@@ -134,7 +140,13 @@ public class MessageProducer implements QueueProducer<Message> {
                         .setReceiverId(target.payload() == null ? "" : target.payload())
                         .build();
                 payloads.add(new KeyedMessage<>(target.key(), copy.toByteArray()));
+                if (payloads.size() >= MAX_FANOUT_SEND_BATCH) {
+                    queueAdapter.sendBatch(TopicNames.DELIVERY, payloads);
+                    payloads.clear();
+                }
             }
+        }
+        if (!payloads.isEmpty()) {
             queueAdapter.sendBatch(TopicNames.DELIVERY, payloads);
         }
     }

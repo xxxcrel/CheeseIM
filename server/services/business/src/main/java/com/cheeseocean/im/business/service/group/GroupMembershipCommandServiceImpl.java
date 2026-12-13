@@ -15,6 +15,8 @@ import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -43,6 +45,25 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
     private final GroupMembershipSnapshotInitializer snapshotInitializer;
     private final PersistenceTransactionExecutor transactionExecutor;
     private final GroupPermissionMetadataCache permissionMetadataCache;
+    private final int normalGroupMaxMembers;
+
+    @Autowired
+    public GroupMembershipCommandServiceImpl(
+            GroupRepository groupRepository,
+            GroupMemberRepository groupMemberRepository,
+            GroupMemberEpochRepository groupMemberEpochRepository,
+            GroupMembershipSnapshotInitializer snapshotInitializer,
+            PersistenceTransactionExecutor transactionExecutor,
+            GroupPermissionMetadataCache permissionMetadataCache,
+            @Value("${cheeseim.business.group.normal-max-members:500}") int normalGroupMaxMembers) {
+        this.groupRepository = groupRepository;
+        this.groupMemberRepository = groupMemberRepository;
+        this.groupMemberEpochRepository = groupMemberEpochRepository;
+        this.snapshotInitializer = snapshotInitializer;
+        this.transactionExecutor = transactionExecutor;
+        this.permissionMetadataCache = permissionMetadataCache;
+        this.normalGroupMaxMembers = Math.max(10, normalGroupMaxMembers);
+    }
 
     public GroupMembershipCommandServiceImpl(
             GroupRepository groupRepository,
@@ -51,12 +72,8 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
             GroupMembershipSnapshotInitializer snapshotInitializer,
             PersistenceTransactionExecutor transactionExecutor,
             GroupPermissionMetadataCache permissionMetadataCache) {
-        this.groupRepository = groupRepository;
-        this.groupMemberRepository = groupMemberRepository;
-        this.groupMemberEpochRepository = groupMemberEpochRepository;
-        this.snapshotInitializer = snapshotInitializer;
-        this.transactionExecutor = transactionExecutor;
-        this.permissionMetadataCache = permissionMetadataCache;
+        this(groupRepository, groupMemberRepository, groupMemberEpochRepository,
+                snapshotInitializer, transactionExecutor, permissionMetadataCache, 500);
     }
 
     @Override
@@ -87,6 +104,10 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         group.setMembershipVersion(1L);
         Map<String, GroupMember> normalizedMembers = normalizeMembers(groupId, initialMembers);
         List<GroupMember> memberList = normalizedMembers.values().stream().toList();
+        // 普通群成员数超过写扩散阈值时自动升级为读扩散超级群，防止单分区 fanout 打满。
+        if (group.getGroupType() == GroupTypeEnum.NORMAL_GROUP && memberList.size() > normalGroupMaxMembers) {
+            group.setGroupType(GroupTypeEnum.SUPER_GROUP);
+        }
         transactionExecutor.execute(() -> {
             groupRepository.saveAll(List.of(group));
             if (!memberList.isEmpty()) {
@@ -138,6 +159,10 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
                     .toList();
             groupMemberEpochRepository.openAll(epochs);
             groupMemberRepository.saveAll(additions);
+            if (group.getGroupType() == GroupTypeEnum.NORMAL_GROUP
+                    && groupMemberRepository.countByGroupId(groupId) > normalGroupMaxMembers) {
+                groupRepository.updateFields(groupId, Map.of("groupType", GroupTypeEnum.SUPER_GROUP.getCode()));
+            }
             changed.set(additions);
             version.set(nextVersion);
         });

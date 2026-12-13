@@ -96,6 +96,19 @@ public class RedisConversationStateStore implements ConversationStateStore {
             end
             return requested
             """, Long.class);
+    private static final DefaultRedisScript<Long> ADVANCE_DURABLE_SEQ_SCRIPT = new DefaultRedisScript<>("""
+            local current = tonumber(redis.call('GET', KEYS[1])) or 0
+            local requested = tonumber(ARGV[1]) or 0
+            local ttlSeconds = tonumber(ARGV[2]) or 0
+            if requested > current then
+                redis.call('SET', KEYS[1], requested)
+                current = requested
+            end
+            if ttlSeconds > 0 then
+                redis.call('EXPIRE', KEYS[1], ttlSeconds)
+            end
+            return current
+            """, Long.class);
     private static final DefaultRedisScript<Long> WARM_UNREAD_STATE_SCRIPT = new DefaultRedisScript<>("""
             local readKey = KEYS[1]
             local maxKey = KEYS[2]
@@ -176,6 +189,41 @@ public class RedisConversationStateStore implements ConversationStateStore {
     @Override
     public Map<String, Long> getConversationMaxSeqBatch(List<String> conversationIds) {
         return batchGetLongs(conversationIds, RedisKeys::convMaxSeq);
+    }
+
+    @Override
+    public void advanceConversationDurableSeqBatch(Map<String, Long> durableSeqByConversation) {
+        if (durableSeqByConversation == null || durableSeqByConversation.isEmpty()) {
+            return;
+        }
+        String ttlArg = String.valueOf(Math.max(0L, ttlSeconds));
+        List<LuaInvocation> invocations = new ArrayList<>(durableSeqByConversation.size());
+        for (Map.Entry<String, Long> entry : durableSeqByConversation.entrySet()) {
+            if (entry.getKey() != null && !entry.getKey().isBlank()
+                    && entry.getValue() != null && entry.getValue() > 0L) {
+                invocations.add(new LuaInvocation(
+                        List.of(RedisKeys.convDurableSeq(entry.getKey())),
+                        List.of(String.valueOf(entry.getValue()), ttlArg)));
+            }
+        }
+        if (invocations.isEmpty()) {
+            return;
+        }
+        if (invocations.size() == 1) {
+            LuaInvocation single = invocations.get(0);
+            redisTemplate.execute(ADVANCE_DURABLE_SEQ_SCRIPT, single.keys(), single.args().toArray(Object[]::new));
+            return;
+        }
+        RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, ADVANCE_DURABLE_SEQ_SCRIPT, ReturnType.INTEGER, invocations);
+    }
+
+    @Override
+    public Long getConversationDurableSeq(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return null;
+        }
+        return parseLong(redisTemplate.opsForValue().get(RedisKeys.convDurableSeq(conversationId)));
     }
 
     @Override

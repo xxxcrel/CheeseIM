@@ -33,5 +33,7 @@ public class MessageIdMappingDoc {
     private Long seq;
     private String senderId;
     private Long sendTime;
+    /** 90 天 TTL 回收历史去重映射，防止集合无限膨胀。 */
+    @Indexed(expireAfter = "90d")
     private Instant createdAt;
 }

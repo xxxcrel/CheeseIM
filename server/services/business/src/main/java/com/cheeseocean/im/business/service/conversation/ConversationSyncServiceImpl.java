@@ -42,6 +42,10 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
 
     private static final int DEFAULT_PULL_LIMIT = 100;
     private static final int MAX_PULL_LIMIT = 200;
+    /** 单次多会话同步拉取允许的最大会话数，避免单请求触发过量串行 RPC 与超过 Dubbo 帧上限。 */
+    private static final int MAX_PULL_CONVERSATIONS_PER_CALL = 50;
+    /** 单次多会话同步拉取总消息条数硬上限，超限时剩余会话标记 completed=false 交由客户端续拉。 */
+    private static final int MAX_TOTAL_PULLED_MESSAGES = 1_000;
     /** 单次读快照允许冷回源扫描历史块精确重算未读的会话上限，防止重连风暴击穿 postmaster 与 Mongo。 */
     private static final int MAX_COLD_UNREAD_RECOUNTS_PER_CALL = 20;
 
@@ -51,7 +55,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     private final ConversationStateStore conversationStateStore;
     private final ReadStateService readStateService;
 
-    @DubboReference(check = false)
+    @DubboReference(check = false, retries = 0)
     private MessageHistoryQueryService messageHistoryQueryService;
 
     @Autowired
@@ -109,6 +113,8 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         Map<String, Long> maxSeqByConv = visibleList.isEmpty()
                 ? Map.of()
                 : resolveUserMaxSeqBatch(userId, visibleList);
+        int processedConversations = 0;
+        int totalPulledMessages = 0;
         for (SeqRangeRequest range : ranges) {
             if (range == null || isBlank(range.getConversationId())) {
                 continue;
@@ -120,6 +126,16 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                 response.getCompletedByConversation().put(conversationId, Boolean.TRUE);
                 continue;
             }
+            if (processedConversations >= MAX_PULL_CONVERSATIONS_PER_CALL
+                    || totalPulledMessages >= MAX_TOTAL_PULLED_MESSAGES) {
+                response.getMessagesByConversation().put(conversationId, new ArrayList<>());
+                response.getEndSeqByConversation().put(conversationId, Math.max(0L, range.getBeginSeq() - 1L));
+                response.getCompletedByConversation().put(conversationId, Boolean.FALSE);
+                continue;
+            }
+            processedConversations++;
+            int remainingMessageBudget = Math.max(1, MAX_TOTAL_PULLED_MESSAGES - totalPulledMessages);
+            int perConvLimit = Math.min(effectiveLimit, remainingMessageBudget);
             long maxVisibleSeq = maxSeqByConv.getOrDefault(conversationId, 0L);
             long effectiveEndSeq = Math.min(range.getEndSeq(), maxVisibleSeq);
             if (effectiveEndSeq < range.getBeginSeq()) {
@@ -133,7 +149,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                     conversationId,
                     range.getBeginSeq(),
                     effectiveEndSeq,
-                    effectiveLimit
+                    perConvLimit
             );
             List<Message> messages;
             long returnedEndSeq;
@@ -147,7 +163,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                         conversationId,
                         range.getBeginSeq(),
                         effectiveEndSeq,
-                        effectiveLimit
+                        perConvLimit
                 );
                 if (messages == null) {
                     messages = new ArrayList<>();
@@ -155,9 +171,10 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                 returnedEndSeq = messages.isEmpty()
                         ? Math.max(0L, range.getBeginSeq() - 1L)
                         : messages.get(messages.size() - 1).getSeq();
-                completed = returnedEndSeq >= effectiveEndSeq || messages.size() < effectiveLimit;
+                completed = returnedEndSeq >= effectiveEndSeq || messages.size() < perConvLimit;
             }
 
+            totalPulledMessages += messages.size();
             response.getMessagesByConversation().put(conversationId, messages);
             response.getEndSeqByConversation().put(conversationId, returnedEndSeq);
             response.getCompletedByConversation().put(conversationId, completed);

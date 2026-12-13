@@ -58,12 +58,59 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
     }
 
     @Override
+    public void createIfAbsentBatch(List<UserConversation> conversations) {
+        if (conversations == null || conversations.isEmpty()) {
+            return;
+        }
+        BulkOperations bulkOps = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, UserConversationDoc.class);
+        int accepted = 0;
+        for (UserConversation conversation : conversations) {
+            if (conversation == null
+                    || isBlank(conversation.getOwnerUserId())
+                    || isBlank(conversation.getConversationId())) {
+                continue;
+            }
+            String id = docId(conversation.getOwnerUserId(), conversation.getConversationId());
+            Instant now = now(conversation.getCreatedAt(), conversation.getUpdatedAt());
+            Update update = new Update()
+                    .setOnInsert("_id", id)
+                    .setOnInsert("ownerUserId", conversation.getOwnerUserId())
+                    .setOnInsert("conversationId", conversation.getConversationId())
+                    .setOnInsert("conversationType", conversation.getChatType())
+                    .setOnInsert("targetId", conversation.getTargetId())
+                    .setOnInsert("receiveOpt", conversation.getReceiveOpt())
+                    .setOnInsert("unreadCount", conversation.getUnreadCount())
+                    .setOnInsert("pinned", conversation.isPinned())
+                    .setOnInsert("attachedInfo", conversation.getAttachedInfo())
+                    .setOnInsert("groupAtType", conversation.getGroupAtType())
+                    .setOnInsert("autoCleanup", conversation.isAutoCleanup())
+                    .setOnInsert("autoCleanupCycle", conversation.getCleanupCycle())
+                    .setOnInsert("latestCleanupTime", conversation.getLatestCleanupTime())
+                    .setOnInsert("createdAt", now)
+                    .setOnInsert("updatedAt", now);
+            bulkOps.upsert(identity(conversation.getOwnerUserId(), conversation.getConversationId()), update);
+            accepted++;
+        }
+        if (accepted == 0) {
+            return;
+        }
+        try {
+            bulkOps.execute();
+        } catch (BulkOperationException ex) {
+            if (!isAllDuplicateKeyErrors(ex)) {
+                throw ex;
+            }
+        }
+    }
+
+    @Override
     public void saveAll(List<UserConversation> conversations) {
         if (conversations == null || conversations.isEmpty()) {
             return;
         }
-        // 用无序批量 upsert 保持批量写入的幂等性，单条冲突不会阻塞整批。
+        // 用无序批量 upsert 保持批量写入的幂等性，仅忽略重复键冲突（11000），非冲突异常向上抛出。
         BulkOperations bulkOps = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, UserConversationDoc.class);
+        int accepted = 0;
         for (UserConversation conversation : conversations) {
             if (conversation == null
                     || isBlank(conversation.getOwnerUserId())
@@ -74,11 +121,24 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
                     identity(conversation.getOwnerUserId(), conversation.getConversationId()),
                     toUpsert(conversation)
             );
+            accepted++;
+        }
+        if (accepted == 0) {
+            return;
         }
         try {
             bulkOps.execute();
-        } catch (BulkOperationException ignored) {
+        } catch (BulkOperationException ex) {
+            if (!isAllDuplicateKeyErrors(ex)) {
+                throw ex;
+            }
         }
+    }
+
+    private static boolean isAllDuplicateKeyErrors(BulkOperationException ex) {
+        return ex.getErrors() != null
+                && !ex.getErrors().isEmpty()
+                && ex.getErrors().stream().allMatch(err -> err != null && err.getCode() == 11000);
     }
 
     @Override
@@ -279,6 +339,7 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
         conversation.setChatType(doc.getChatType());
         conversation.setTargetId(doc.getTargetId());
         conversation.setReceiveOpt(doc.getReceiveOpt());
+        conversation.setUnreadCount(doc.getUnreadCount());
         conversation.setPinned(doc.isPinned());
         conversation.setAttachedInfo(doc.getAttachedInfo());
         conversation.setGroupAtType(doc.getGroupAtType());

@@ -30,7 +30,7 @@ cheeseim:
       postmaster-ingress:
         concurrency: ${KAFKA_INGRESS_CONCURRENCY:8}
         batch-size: ${KAFKA_INGRESS_BATCH_SIZE:500}
-        batch-interval-millis: ${KAFKA_INGRESS_BATCH_INTERVAL_MS:2}
+        batch-interval-millis: ${KAFKA_INGRESS_BATCH_INTERVAL_MS:10}
       postmaster-history:
         concurrency: ${KAFKA_HISTORY_CONCURRENCY:8}
         batch-size: ${KAFKA_HISTORY_BATCH_SIZE:200}
@@ -38,11 +38,11 @@ cheeseim:
       postmaster-group-fanout:
         concurrency: ${KAFKA_GROUP_FANOUT_CONCURRENCY:8}
         batch-size: ${KAFKA_GROUP_FANOUT_BATCH_SIZE:32}
-        batch-interval-millis: ${KAFKA_GROUP_FANOUT_BATCH_INTERVAL_MS:5}
+        batch-interval-millis: ${KAFKA_GROUP_FANOUT_BATCH_INTERVAL_MS:10}
       push-delivery:
         concurrency: ${KAFKA_DELIVERY_CONCURRENCY:8}
         batch-size: ${KAFKA_DELIVERY_BATCH_SIZE:200}
-        batch-interval-millis: ${KAFKA_DELIVERY_BATCH_INTERVAL_MS:2}
+        batch-interval-millis: ${KAFKA_DELIVERY_BATCH_INTERVAL_MS:10}
       push-offline:
         concurrency: ${KAFKA_OFFLINE_PUSH_CONCURRENCY:8}
         batch-size: ${KAFKA_OFFLINE_PUSH_BATCH_SIZE:100}
@@ -137,7 +137,7 @@ spring:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
     producer:
       acks: ${KAFKA_PRODUCER_ACKS:all}
-      retries: ${KAFKA_PRODUCER_RETRIES:3}
+      retries: ${KAFKA_PRODUCER_RETRIES:2147483647}
       batch-size: ${KAFKA_PRODUCER_BATCH_SIZE:131072}
       linger-ms: ${KAFKA_PRODUCER_LINGER_MS:5}
       buffer-memory: ${KAFKA_PRODUCER_BUFFER_MEMORY:67108864}

@@ -292,10 +292,24 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         );
         boolean result = Boolean.TRUE.equals(blocked);
         if (blacklistLocalCacheTtlMs > 0L) {
+            long now = System.currentTimeMillis();
             if (blacklistLocalCache.size() >= blacklistLocalCacheMaxSize) {
-                blacklistLocalCache.clear();
+                blacklistLocalCache.entrySet().removeIf(entry -> entry.getValue().expiresAtMs() <= now);
+                if (blacklistLocalCache.size() >= blacklistLocalCacheMaxSize) {
+                    int targetRemove = Math.max(1, blacklistLocalCacheMaxSize / 5);
+                    java.util.Iterator<String> iterator = blacklistLocalCache.keySet().iterator();
+                    int removed = 0;
+                    while (iterator.hasNext() && removed < targetRemove) {
+                        iterator.next();
+                        iterator.remove();
+                        removed++;
+                    }
+                }
             }
-            blacklistLocalCache.put(key, new LocalBooleanEntry(result, System.currentTimeMillis() + blacklistLocalCacheTtlMs));
+            long jitter = blacklistLocalCacheTtlMs > 10L
+                    ? java.util.concurrent.ThreadLocalRandom.current().nextLong(blacklistLocalCacheTtlMs / 5L + 1L)
+                    : 0L;
+            blacklistLocalCache.put(key, new LocalBooleanEntry(result, now + blacklistLocalCacheTtlMs + jitter));
         }
         return result;
     }

@@ -36,6 +36,7 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
     private final long dataTtlSeconds;
     private final DefaultRedisScript<List<?>> allocateScript;
     private final DefaultRedisScript<Long> installScript;
+    private final DefaultRedisScript<Long> releaseLockScript;
 
     public RedisConversationSeqCacheStore(StringRedisTemplate redisTemplate, long lockTtlSeconds, long dataTtlSeconds) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
@@ -43,6 +44,7 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
         this.dataTtlSeconds = dataTtlSeconds;
         this.allocateScript = RedisClusterSafeBatchExecutor.listScript(allocateLua());
         this.installScript = new DefaultRedisScript<>(installLua(), Long.class);
+        this.releaseLockScript = new DefaultRedisScript<>(releaseLockLua(), Long.class);
     }
 
     @Override
@@ -164,6 +166,17 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
     }
 
     @Override
+    public void releaseLock(String conversationId, String ownerToken) {
+        if (conversationId == null || conversationId.isBlank() || ownerToken == null || ownerToken.isBlank()) {
+            return;
+        }
+        redisTemplate.execute(
+                releaseLockScript,
+                Collections.singletonList(key(conversationId)),
+                ownerToken);
+    }
+
+    @Override
     public long getCachedMaxSeq(String conversationId) {
         Object value = redisTemplate.opsForHash().get(key(conversationId), "CURR");
         return value == null ? 0L : parseLong(value);
@@ -176,6 +189,16 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
 
     private String key(String conversationId) {
         return "im:seq:conv:" + conversationId;
+    }
+
+    private static String releaseLockLua() {
+        return """
+                if redis.call('HGET', KEYS[1], 'LOCK') == ARGV[1] then
+                    redis.call('HDEL', KEYS[1], 'LOCK')
+                    return 1
+                end
+                return 0
+                """;
     }
 
     private long parseLong(Object value) {

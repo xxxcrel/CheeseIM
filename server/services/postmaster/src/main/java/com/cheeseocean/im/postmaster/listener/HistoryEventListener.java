@@ -3,6 +3,7 @@ package com.cheeseocean.im.postmaster.listener;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.postmaster.history.BlockHistoryPersistenceService;
 import org.springframework.stereotype.Component;
@@ -37,11 +38,16 @@ public class HistoryEventListener {
             return;
         }
         List<HistoryEvent> events = new ArrayList<>(payloads.size());
-        for (byte[] payload : payloads) {
+        for (int i = 0; i < payloads.size(); i++) {
+            byte[] payload = payloads.get(i);
             if (payload == null || payload.length == 0) {
                 continue;
             }
-            events.add(parseEvent(payload));
+            try {
+                events.add(parseEvent(payload));
+            } catch (RuntimeException exception) {
+                throw new BatchMessageProcessingException(i, exception.getMessage(), exception);
+            }
         }
         if (!events.isEmpty()) {
             persistenceService.persistBatch(events);

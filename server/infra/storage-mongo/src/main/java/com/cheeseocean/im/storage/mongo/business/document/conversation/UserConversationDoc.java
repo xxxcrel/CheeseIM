@@ -50,6 +50,10 @@ public class UserConversationDoc {
      */
     private int receiveOpt;
     /**
+     * 会话未读消息数快照。
+     */
+    private int unreadCount;
+    /**
      * 是否置顶该会话。
      */
     private boolean pinned;

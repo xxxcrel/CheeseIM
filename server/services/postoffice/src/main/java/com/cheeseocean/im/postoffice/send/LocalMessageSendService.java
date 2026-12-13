@@ -3,6 +3,9 @@ package com.cheeseocean.im.postoffice.send;
 import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
 import com.cheeseocean.im.common.api.dto.message.SendMessageResp;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
+import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
+import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionRequest;
+import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionService;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionRequest;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
@@ -19,12 +22,18 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -95,12 +104,14 @@ public class LocalMessageSendService {
             boolean ownsPools,
             ServerProperties.SendPermissionCacheConfig permissionCacheConfig) {
         MessageSendPermissionService cachedPermissionProxy = createPermissionProxy(permissionCacheConfig);
+        GroupMessageSendPermissionService cachedGroupPermissionProxy =
+                createGroupPermissionProxy(permissionCacheConfig);
         this.pipeline = new MessageSendPipeline(
                 ingressMessagePublisher,
                 messageSendInboxStore,
                 messageHistoryRepository,
                 () -> cachedPermissionProxy,
-                () -> this.groupMessageSendPermissionService);
+                () -> cachedGroupPermissionProxy);
         this.prepareExecutor = prepareExecutor;
         this.completionExecutor = completionExecutor != null ? completionExecutor : Runnable::run;
         this.ownedPreparePool = ownsPools && prepareExecutor instanceof ExecutorService pool ? pool : null;
@@ -138,6 +149,20 @@ public class LocalMessageSendService {
         }
         return new ShortTtlSingleChatPermissionProxy(
                 () -> this.messageSendPermissionService,
+                config.getTtlMs(),
+                config.getMaxEntries());
+    }
+
+    private GroupMessageSendPermissionService createGroupPermissionProxy(
+            ServerProperties.SendPermissionCacheConfig config) {
+        if (config == null || !config.isEnabled() || config.getTtlMs() <= 0L || config.getMaxEntries() <= 0) {
+            return request -> {
+                GroupMessageSendPermissionService delegate = this.groupMessageSendPermissionService;
+                return delegate == null ? null : delegate.check(request);
+            };
+        }
+        return new ShortTtlGroupChatPermissionProxy(
+                () -> this.groupMessageSendPermissionService,
                 config.getTtlMs(),
                 config.getMaxEntries());
     }
@@ -214,7 +239,7 @@ public class LocalMessageSendService {
                 if (cache.size() >= maxEntries) {
                     evictExpiredOrTrim(now);
                 }
-                cache.put(key, new CachedPermission(fresh, now + ttlMs));
+                cache.put(key, new CachedPermission(fresh, now + jitteredTtl(ttlMs)));
             } else {
                 cache.remove(key);
             }
@@ -232,13 +257,157 @@ public class LocalMessageSendService {
 
         private void evictExpiredOrTrim(long now) {
             cache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
+            int targetRemove = Math.max(1, maxEntries / 4);
             if (cache.size() >= maxEntries) {
-                cache.clear();
+                Iterator<String> iterator = cache.keySet().iterator();
+                int removed = 0;
+                while (iterator.hasNext() && removed < targetRemove) {
+                    iterator.next();
+                    iterator.remove();
+                    removed++;
+                }
             }
         }
 
         private record CachedPermission(MessageSendPermissionResult result, long expiresAtMillis) {
         }
+    }
+
+    /**
+     * 有界短 TTL 群聊发送权限 L1 缓存代理：仅缓存允许发送的决策，拒绝与异常始终透传远端 fail-closed。
+     */
+    private static final class ShortTtlGroupChatPermissionProxy implements GroupMessageSendPermissionService {
+
+        private final java.util.function.Supplier<GroupMessageSendPermissionService> delegateSupplier;
+        private final long ttlMs;
+        private final int maxEntries;
+        private final ConcurrentHashMap<String, CachedGroupPermission> cache = new ConcurrentHashMap<>();
+
+        private ShortTtlGroupChatPermissionProxy(
+                java.util.function.Supplier<GroupMessageSendPermissionService> delegateSupplier,
+                long ttlMs,
+                int maxEntries) {
+            this.delegateSupplier = delegateSupplier;
+            this.ttlMs = ttlMs;
+            this.maxEntries = maxEntries;
+        }
+
+        @Override
+        public GroupMessageSendPermissionResult check(GroupMessageSendPermissionRequest request) {
+            GroupMessageSendPermissionService delegate = delegateSupplier.get();
+            if (delegate == null) {
+                return null;
+            }
+            if (request == null || request.getGroupId() == null || request.getGroupId().isBlank()
+                    || request.getSenderIds() == null || request.getSenderIds().isEmpty()) {
+                return delegate.check(request);
+            }
+            String groupId = request.getGroupId();
+            List<String> senderIds = request.getSenderIds();
+            long now = System.currentTimeMillis();
+            Map<String, GroupMessageSendPermissionDecision> resolved = new LinkedHashMap<>(senderIds.size());
+            List<String> missedSenders = new ArrayList<>();
+            com.cheeseocean.im.common.api.enums.GroupTypeEnum cachedGroupType = null;
+            long cachedMembershipVersion = 0L;
+
+            for (String senderId : senderIds) {
+                if (senderId == null || senderId.isBlank()) {
+                    continue;
+                }
+                CachedGroupPermission entry = cache.get(cacheKey(groupId, senderId));
+                if (entry != null && now < entry.expiresAtMillis()) {
+                    resolved.put(senderId, entry.decision());
+                    cachedGroupType = entry.groupType();
+                    cachedMembershipVersion = Math.max(cachedMembershipVersion, entry.membershipVersion());
+                } else {
+                    missedSenders.add(senderId);
+                }
+            }
+
+            if (missedSenders.isEmpty() && cachedGroupType != null) {
+                return buildResult(groupId, cachedGroupType, cachedMembershipVersion, resolved);
+            }
+
+            List<String> querySenders = missedSenders.isEmpty() ? senderIds : missedSenders;
+            GroupMessageSendPermissionRequest downstreamRequest = new GroupMessageSendPermissionRequest();
+            downstreamRequest.setGroupId(groupId);
+            downstreamRequest.setSenderIds(querySenders);
+            GroupMessageSendPermissionResult fresh = delegate.check(downstreamRequest);
+            if (fresh == null) {
+                return null;
+            }
+            if (fresh.getGroupType() != null) {
+                long expiresAt = now + jitteredTtl(ttlMs);
+                for (String senderId : querySenders) {
+                    GroupMessageSendPermissionDecision decision = fresh.decisionFor(senderId);
+                    String key = cacheKey(groupId, senderId);
+                    if (decision != null && decision.isAllowed()) {
+                        if (cache.size() >= maxEntries) {
+                            evictExpiredOrTrim(now);
+                        }
+                        cache.put(key, new CachedGroupPermission(
+                                fresh.getGroupType(), fresh.getMembershipVersion(), decision, expiresAt));
+                    } else {
+                        cache.remove(key);
+                    }
+                    if (decision != null) {
+                        resolved.put(senderId, decision);
+                    }
+                }
+                return buildResult(
+                        fresh.getGroupId(),
+                        fresh.getGroupType(),
+                        fresh.getMembershipVersion(),
+                        resolved);
+            }
+            return fresh;
+        }
+
+        private static GroupMessageSendPermissionResult buildResult(
+                String groupId,
+                com.cheeseocean.im.common.api.enums.GroupTypeEnum groupType,
+                long membershipVersion,
+                Map<String, GroupMessageSendPermissionDecision> decisions) {
+            GroupMessageSendPermissionResult result = new GroupMessageSendPermissionResult();
+            result.setGroupId(groupId);
+            result.setGroupType(groupType);
+            result.setMembershipVersion(membershipVersion);
+            result.setDecisions(new ArrayList<>(decisions.values()));
+            return result;
+        }
+
+        private void evictExpiredOrTrim(long now) {
+            cache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
+            int targetRemove = Math.max(1, maxEntries / 4);
+            if (cache.size() >= maxEntries) {
+                Iterator<String> iterator = cache.keySet().iterator();
+                int removed = 0;
+                while (iterator.hasNext() && removed < targetRemove) {
+                    iterator.next();
+                    iterator.remove();
+                    removed++;
+                }
+            }
+        }
+
+        private static String cacheKey(String groupId, String senderId) {
+            return groupId + "|" + senderId;
+        }
+
+        private record CachedGroupPermission(
+                com.cheeseocean.im.common.api.enums.GroupTypeEnum groupType,
+                long membershipVersion,
+                GroupMessageSendPermissionDecision decision,
+                long expiresAtMillis) {
+        }
+    }
+
+    private static long jitteredTtl(long baseTtlMs) {
+        if (baseTtlMs <= 5L) {
+            return baseTtlMs;
+        }
+        long jitterBound = Math.max(1L, baseTtlMs / 5L);
+        return baseTtlMs + ThreadLocalRandom.current().nextLong(jitterBound + 1L);
     }
 
     private static final class NamedThreadFactory implements ThreadFactory {

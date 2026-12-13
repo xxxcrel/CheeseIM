@@ -172,7 +172,7 @@ public class GroupRepositoryImpl implements GroupRepository {
         if (StringUtils.hasText(keyword)) {
             criteria = new Criteria().andOperator(
                     criteria,
-                    Criteria.where("groupName").regex(keyword, "i")
+                    Criteria.where("groupName").regex(java.util.regex.Pattern.quote(keyword), "i")
             );
         }
         return Query.query(criteria);
