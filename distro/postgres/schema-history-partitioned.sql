@@ -1,0 +1,103 @@
+-- CheeseIM 百万 DAU PostgreSQL 声明式分区建表脚本（PostgreSQL 16/17）。
+-- 用法：psql "$POSTGRES_URI" -f distro/postgres/schema-history-partitioned.sql
+--
+-- 分区策略说明：
+-- 1. im_message_history / im_message_id_mapping 按 conversation_id 声明 32 路 HASH 分区：
+--    完整保留既定主键 (conversation_id, seq) 与 (conversation_id, sender_id, client_msg_id)，
+--    完全兼容 jOOQ ON CONFLICT 幂等写；所有单会话热读/写精准剪枝至 1/32 子表，压降单 B-Tree 高度与 VACUUM 争用。
+-- 2. 超大规模（>10 亿行/月）需配合 Citus 或应用层按 hash(conversation_id) 物理拆库，并经冷归档层沉降历史数据。
+
+CREATE TABLE IF NOT EXISTS im_message_history (
+    conversation_id   VARCHAR(128) NOT NULL,
+    seq               BIGINT       NOT NULL,
+    client_msg_id     VARCHAR(128),
+    server_msg_id     VARCHAR(128) NOT NULL,
+    sender_id         VARCHAR(128) NOT NULL,
+    sender_name       VARCHAR(256),
+    receiver_id       VARCHAR(128),
+    group_id          VARCHAR(128),
+    session_type      INTEGER,
+    content_type      INTEGER,
+    content           BYTEA,
+    send_time         BIGINT,
+    create_time       BIGINT,
+    status            INTEGER,
+    platform_type     INTEGER,
+    unique_id         VARCHAR(128),
+    source            INTEGER,
+    need_unread_count BOOLEAN      NOT NULL DEFAULT TRUE,
+    options_json      TEXT,
+    attributes_json   TEXT,
+    created_at        BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (conversation_id, seq)
+) PARTITION BY HASH (conversation_id);
+
+CREATE INDEX IF NOT EXISTS idx_im_msg_history_created
+    ON im_message_history (created_at);
+
+CREATE TABLE IF NOT EXISTS im_message_id_mapping (
+    conversation_id VARCHAR(128) NOT NULL,
+    sender_id       VARCHAR(128) NOT NULL,
+    client_msg_id   VARCHAR(128) NOT NULL,
+    server_msg_id   VARCHAR(128) NOT NULL,
+    seq             BIGINT       NOT NULL,
+    send_time       BIGINT,
+    created_at      BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (conversation_id, sender_id, client_msg_id)
+) PARTITION BY HASH (conversation_id);
+
+CREATE INDEX IF NOT EXISTS idx_im_msg_mapping_server_msg_id
+    ON im_message_id_mapping (server_msg_id);
+
+CREATE INDEX IF NOT EXISTS idx_im_msg_mapping_conv_seq
+    ON im_message_id_mapping (conversation_id, seq);
+
+DO $$
+DECLARE
+    i INT;
+BEGIN
+    FOR i IN 0..31 LOOP
+        EXECUTE format(
+            'CREATE TABLE IF NOT EXISTS im_message_history_p%s PARTITION OF im_message_history FOR VALUES WITH (MODULUS 32, REMAINDER %s)',
+            lpad(i::text, 2, '0'), i
+        );
+        EXECUTE format(
+            'CREATE TABLE IF NOT EXISTS im_message_id_mapping_p%s PARTITION OF im_message_id_mapping FOR VALUES WITH (MODULUS 32, REMAINDER %s)',
+            lpad(i::text, 2, '0'), i
+        );
+    END LOOP;
+END $$;
+
+CREATE TABLE IF NOT EXISTS im_attachment_metadata (
+    attachment_id   VARCHAR(128) NOT NULL,
+    conversation_id VARCHAR(128) NOT NULL,
+    server_msg_id   VARCHAR(128) NOT NULL,
+    client_msg_id   VARCHAR(128),
+    seq             BIGINT,
+    sender_id       VARCHAR(128),
+    content_type    INTEGER,
+    send_time       BIGINT,
+    created_at      BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (attachment_id)
+);
+
+CREATE TABLE IF NOT EXISTS im_message_mutation (
+    mutation_id        VARCHAR(160) NOT NULL,
+    server_msg_id      VARCHAR(128) NOT NULL,
+    conversation_id    VARCHAR(128) NOT NULL,
+    mutation_type      INTEGER      NOT NULL,
+    operator_user_id   VARCHAR(128),
+    operator_name      VARCHAR(256),
+    target_sender_id   VARCHAR(128),
+    target_sender_name VARCHAR(256),
+    reason             VARCHAR(512),
+    mutation_version   BIGINT,
+    created_at         BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (mutation_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_im_msg_mutation_conv_created
+    ON im_message_mutation (conversation_id, created_at, mutation_id);
+
+CREATE INDEX IF NOT EXISTS idx_im_msg_mutation_server_type
+    ON im_message_mutation (server_msg_id, mutation_type);

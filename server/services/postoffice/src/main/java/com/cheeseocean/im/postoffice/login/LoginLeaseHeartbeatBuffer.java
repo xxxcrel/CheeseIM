@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public class LoginLeaseHeartbeatBuffer {
 
     private static final Logger log = CommonLoggers.POSTOFFICE;
+    private static final int MAX_REDIS_CHUNK_SIZE = 500;
 
     private final LoginLeaseStore store;
     private final ConnectionManager connectionManager;
@@ -67,17 +68,23 @@ public class LoginLeaseHeartbeatBuffer {
                 connection.getUserID(),
                 connection.getConnectionID(),
                 connection.getLoginLeaseGeneration());
+        long jitterWindow = Math.max(1_000L, renewIntervalMs * 15L / 100L);
+        long jitterOffset = Math.floorMod(mixHash(connection.getConnectionID().hashCode()), jitterWindow);
+        long firstRenewDelay = Math.max(1_000L, renewIntervalMs - jitterOffset);
         pending.compute(connection.getConnectionID(), (ignored, current) -> new PendingRenewal(
                 renewal,
-                current == null ? System.currentTimeMillis() + renewIntervalMs : current.renewAt()));
+                current == null ? System.currentTimeMillis() + firstRenewDelay : current.renewAt()));
     }
 
     @Scheduled(fixedDelayString = "${cheeseim.postoffice.login-lease.flush-interval-ms:1000}")
     public void renewDue() {
+        renewDueAt(System.currentTimeMillis());
+    }
+
+    void renewDueAt(long now) {
         if (!enforce) {
             return;
         }
-        long now = System.currentTimeMillis();
         stageFullRenewalIfDue(now);
         if (pending.isEmpty()) {
             return;
@@ -94,29 +101,33 @@ public class LoginLeaseHeartbeatBuffer {
         if (due.isEmpty()) {
             return;
         }
-        try {
-            Set<String> fenced = store.renewBatch(due.stream().map(PendingRenewal::renewal).toList());
-            for (PendingRenewal item : due) {
-                pending.remove(item.renewal().connectionId(), item);
-            }
-            for (String connectionId : fenced) {
-                UserConnection connection = connectionManager.getConnection(connectionId);
-                if (connection != null) {
-                    connectionManager.kickConnectionById(
-                            connectionId,
-                            connection.getLoginLeaseGeneration(),
-                            "登录租约已被新连接替换");
+        for (int start = 0; start < due.size(); start += MAX_REDIS_CHUNK_SIZE) {
+            int end = Math.min(due.size(), start + MAX_REDIS_CHUNK_SIZE);
+            List<PendingRenewal> chunk = due.subList(start, end);
+            try {
+                Set<String> fenced = store.renewBatch(chunk.stream().map(PendingRenewal::renewal).toList());
+                for (PendingRenewal item : chunk) {
+                    pending.remove(item.renewal().connectionId(), item);
                 }
+                for (String connectionId : fenced) {
+                    UserConnection connection = connectionManager.getConnection(connectionId);
+                    if (connection != null) {
+                        connectionManager.kickConnectionById(
+                                connectionId,
+                                connection.getLoginLeaseGeneration(),
+                                "登录租约已被新连接替换");
+                    }
+                }
+            } catch (RuntimeException exception) {
+                long retryAt = System.currentTimeMillis() + 5_000L;
+                for (PendingRenewal item : chunk) {
+                    pending.computeIfPresent(item.renewal().connectionId(),
+                            (ignored, current) -> current == item
+                                    ? new PendingRenewal(current.renewal(), retryAt)
+                                    : current);
+                }
+                log.warn("批量续租登录 lease 分片失败，保留待刷项重试: chunkSize={}", chunk.size(), exception);
             }
-        } catch (RuntimeException exception) {
-            long retryAt = System.currentTimeMillis() + 5_000L;
-            for (PendingRenewal item : due) {
-                pending.computeIfPresent(item.renewal().connectionId(),
-                        (ignored, current) -> current == item
-                                ? new PendingRenewal(current.renewal(), retryAt)
-                                : current);
-            }
-            log.warn("批量续租登录 lease 失败，保留待刷项重试: count={}", due.size(), exception);
         }
     }
 

@@ -59,11 +59,14 @@ cheeseim:
   control-event:
     delivery:
       poll-buckets: ${CHEESEIM_CONTROL_EVENT_POLL_BUCKETS:8}
-  # 集群高吞吐默认缩短 Redis 幂等长尾 TTL 至 15 分钟，远期唯一性由 Mongo 唯一索引兜底。
+  # 集群高吞吐默认缩短 Redis 幂等与投递去重 TTL，远期唯一性由存储层唯一索引兜底。
   message-send-inbox:
     ttl-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_TTL_SECONDS:900}
   ingress-inbox:
     ttl-seconds: ${CHEESEIM_INGRESS_INBOX_TTL_SECONDS:900}
+  delivery:
+    dedup:
+      ttl-seconds: ${CHEESEIM_DELIVERY_DEDUP_TTL_SECONDS:120}
   postoffice:
     connection:
       auth-rate-limit-per-second: ${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_PER_SECOND:5000}
@@ -145,6 +148,10 @@ spring:
     consumer:
       auto-offset-reset: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:latest}
       enable-auto-commit: ${KAFKA_CONSUMER_ENABLE_AUTO_COMMIT:false}
+  task:
+    scheduling:
+      pool:
+        size: ${SPRING_SCHEDULING_POOL_SIZE:4}
 
 dubbo:
   registry:
@@ -163,7 +170,7 @@ dubbo:
       group: ${CONSUL_GROUP:cheeseim}
   protocol:
     name: dubbo
-    threads: ${DUBBO_PROTOCOL_THREADS:500}
+    threads: ${DUBBO_PROTOCOL_THREADS:200}
     injvm: false
   consumer:
     injvm: false

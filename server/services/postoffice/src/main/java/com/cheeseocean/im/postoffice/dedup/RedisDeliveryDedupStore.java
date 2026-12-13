@@ -15,11 +15,13 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Redis 原子 claim/commit/abort 投递去重状态机。
@@ -31,6 +33,8 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
     private static final String CLAIM_PREFIX = "claim:";
+    private static final int LOCAL_DELIVERED_MAX_ENTRIES = 100_000;
+    private static final long LOCAL_DELIVERED_MAX_TTL_MS = 60_000L;
 
     private static final DefaultRedisScript<Long> CLAIM_SCRIPT = new DefaultRedisScript<>("""
             local current = redis.call('GET', KEYS[1])
@@ -58,6 +62,9 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
     private final StringRedisTemplate redisTemplate;
     private final long deliveredTtlSeconds;
     private final long claimTtlSeconds;
+    private final long localDeliveredTtlMs;
+    /** 本节点已确认 DELIVERED 终态的短 TTL 有界缓存，重放消息短路直返 DELIVERED 降低 Redis 写/读开销。 */
+    private final ConcurrentHashMap<String, Long> localDeliveredCache = new ConcurrentHashMap<>();
 
     public RedisDeliveryDedupStore(
             StringRedisTemplate redisTemplate,
@@ -66,6 +73,7 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
         this.deliveredTtlSeconds = Math.max(1L, deliveredTtlSeconds);
         this.claimTtlSeconds = Math.max(1L, claimTtlSeconds);
+        this.localDeliveredTtlMs = Math.min(this.deliveredTtlSeconds * 1_000L, LOCAL_DELIVERED_MAX_TTL_MS);
     }
 
     @Override
@@ -75,6 +83,10 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
             return Claim.status(ClaimStatus.UNAVAILABLE);
         }
         String key = RedisKeys.deliveryIdem(deliveryId, userId, deviceId == null ? "*" : deviceId);
+        if (isLocallyDelivered(key)) {
+            ImMetrics.dedup("delivered");
+            return Claim.status(ClaimStatus.DELIVERED);
+        }
         String token = UUID.randomUUID().toString();
         try {
             Long result = redisTemplate.execute(CLAIM_SCRIPT, List.of(key),
@@ -85,7 +97,10 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
             }
             Claim claim = switch (result.intValue()) {
                 case 1 -> Claim.acquired(key, token);
-                case 2 -> Claim.status(ClaimStatus.DELIVERED);
+                case 2 -> {
+                    markLocallyDelivered(key);
+                    yield Claim.status(ClaimStatus.DELIVERED);
+                }
                 case 3 -> Claim.status(ClaimStatus.IN_PROGRESS);
                 default -> Claim.status(ClaimStatus.UNAVAILABLE);
             };
@@ -100,7 +115,11 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
 
     @Override
     public boolean commit(Claim claim) {
-        return transition(COMMIT_SCRIPT, claim, Long.toString(deliveredTtlSeconds), "commit");
+        boolean committed = transition(COMMIT_SCRIPT, claim, Long.toString(deliveredTtlSeconds), "commit");
+        if (committed && claim != null && claim.key() != null) {
+            markLocallyDelivered(claim.key());
+        }
+        return committed;
     }
 
     @Override
@@ -115,6 +134,10 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
             return CompletableFuture.completedFuture(Claim.status(ClaimStatus.UNAVAILABLE));
         }
         String key = RedisKeys.deliveryIdem(deliveryId, userId, deviceId == null ? "*" : deviceId);
+        if (isLocallyDelivered(key)) {
+            ImMetrics.dedup("delivered");
+            return CompletableFuture.completedFuture(Claim.status(ClaimStatus.DELIVERED));
+        }
         String token = UUID.randomUUID().toString();
         CompletableFuture<Object> evalFuture = tryAsyncEvalLong(
                 CLAIM_SCRIPT, key, CLAIM_PREFIX + token, Long.toString(claimTtlSeconds));
@@ -134,7 +157,10 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
             }
             Claim claim = switch (result.intValue()) {
                 case 1 -> Claim.acquired(key, token);
-                case 2 -> Claim.status(ClaimStatus.DELIVERED);
+                case 2 -> {
+                    markLocallyDelivered(key);
+                    yield Claim.status(ClaimStatus.DELIVERED);
+                }
                 case 3 -> Claim.status(ClaimStatus.IN_PROGRESS);
                 default -> Claim.status(ClaimStatus.UNAVAILABLE);
             };
@@ -145,7 +171,42 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
 
     @Override
     public CompletableFuture<Boolean> commitAsync(Claim claim) {
-        return transitionAsync(COMMIT_SCRIPT, claim, Long.toString(deliveredTtlSeconds), "commit");
+        return transitionAsync(COMMIT_SCRIPT, claim, Long.toString(deliveredTtlSeconds), "commit")
+                .whenComplete((committed, throwable) -> {
+                    if (throwable == null && Boolean.TRUE.equals(committed) && claim != null && claim.key() != null) {
+                        markLocallyDelivered(claim.key());
+                    }
+                });
+    }
+
+    private boolean isLocallyDelivered(String key) {
+        Long expiresAt = localDeliveredCache.get(key);
+        if (expiresAt == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() < expiresAt) {
+            return true;
+        }
+        localDeliveredCache.remove(key, expiresAt);
+        return false;
+    }
+
+    private void markLocallyDelivered(String key) {
+        long now = System.currentTimeMillis();
+        if (localDeliveredCache.size() >= LOCAL_DELIVERED_MAX_ENTRIES) {
+            localDeliveredCache.entrySet().removeIf(entry -> entry.getValue() <= now);
+            if (localDeliveredCache.size() >= LOCAL_DELIVERED_MAX_ENTRIES) {
+                int targetRemove = Math.max(1, LOCAL_DELIVERED_MAX_ENTRIES / 5);
+                Iterator<String> iterator = localDeliveredCache.keySet().iterator();
+                int removed = 0;
+                while (iterator.hasNext() && removed < targetRemove) {
+                    iterator.next();
+                    iterator.remove();
+                    removed++;
+                }
+            }
+        }
+        localDeliveredCache.put(key, now + localDeliveredTtlMs);
     }
 
     @Override

@@ -19,8 +19,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 节点本地路由心跳合并缓冲。
  *
- * <p>客户端心跳只覆盖同一 connection 的最新时间；到达持久化间隔后批量写 Redis。
- * 写失败保留待刷项，下次调度重试。</p>
+ * <p>客户端心跳按 {@code connectionId} 确定性抖动分散至 {@code [persistInterval, persistInterval * 1.2)}
+ * 窗口，到期后按 500 条分片批量写 Redis，避免重连风暴后的同步续期尖峰与单次超大 Lua 阻塞。</p>
  *
  * @author xxxcrel
  */
@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class RouteHeartbeatBuffer {
 
     private static final Logger log = CommonLoggers.POSTOFFICE;
+    private static final int MAX_REDIS_CHUNK_SIZE = 500;
 
     private final OnlineRouteHeartbeatWriter writer;
     private final long persistIntervalMillis;
@@ -49,6 +50,8 @@ public class RouteHeartbeatBuffer {
             return;
         }
         String identity = connection.getConnectionID();
+        long jitterWindow = Math.max(1_000L, persistIntervalMillis / 5L);
+        long jitterMs = Math.floorMod(mixHash(identity.hashCode()), jitterWindow);
         pending.compute(identity, (ignored, current) -> new PendingHeartbeat(
                 new RouteHeartbeat(
                         connection.getUserID(),
@@ -57,7 +60,7 @@ public class RouteHeartbeatBuffer {
                         connection.getConnectionID(),
                         connection.getLastActiveTime()),
                 current == null
-                        ? System.currentTimeMillis() + persistIntervalMillis
+                        ? System.currentTimeMillis() + persistIntervalMillis + jitterMs
                         : current.flushAt()));
     }
 
@@ -76,22 +79,35 @@ public class RouteHeartbeatBuffer {
         if (due.isEmpty()) {
             return;
         }
-        try {
-            writer.refreshBatch(due.stream().map(PendingHeartbeat::heartbeat).toList());
-            for (PendingHeartbeat heartbeat : due) {
-                pending.remove(heartbeat.heartbeat().connectionId(), heartbeat);
+        for (int start = 0; start < due.size(); start += MAX_REDIS_CHUNK_SIZE) {
+            int end = Math.min(due.size(), start + MAX_REDIS_CHUNK_SIZE);
+            List<PendingHeartbeat> chunk = due.subList(start, end);
+            try {
+                writer.refreshBatch(chunk.stream().map(PendingHeartbeat::heartbeat).toList());
+                for (PendingHeartbeat heartbeat : chunk) {
+                    pending.remove(heartbeat.heartbeat().connectionId(), heartbeat);
+                }
+            } catch (RuntimeException exception) {
+                long retryAt = System.currentTimeMillis() + 5_000L;
+                for (PendingHeartbeat heartbeat : chunk) {
+                    pending.computeIfPresent(
+                            heartbeat.heartbeat().connectionId(),
+                            (ignored, current) -> current == heartbeat
+                                    ? new PendingHeartbeat(current.heartbeat(), retryAt)
+                                    : current);
+                }
+                log.warn("批量刷新在线路由心跳分片失败，将保留待刷项重试: chunkSize={}", chunk.size(), exception);
             }
-        } catch (RuntimeException exception) {
-            long retryAt = System.currentTimeMillis() + 5_000L;
-            for (PendingHeartbeat heartbeat : due) {
-                pending.computeIfPresent(
-                        heartbeat.heartbeat().connectionId(),
-                        (ignored, current) -> current == heartbeat
-                                ? new PendingHeartbeat(current.heartbeat(), retryAt)
-                                : current);
-            }
-            log.warn("批量刷新在线路由心跳失败，将保留本地待刷项重试: count={}", due.size(), exception);
         }
+    }
+
+    private static int mixHash(int hash) {
+        hash ^= (hash >>> 16);
+        hash *= 0x85ebca6b;
+        hash ^= (hash >>> 13);
+        hash *= 0xc2b2ae35;
+        hash ^= (hash >>> 16);
+        return hash;
     }
 
     private record PendingHeartbeat(RouteHeartbeat heartbeat, long flushAt) {

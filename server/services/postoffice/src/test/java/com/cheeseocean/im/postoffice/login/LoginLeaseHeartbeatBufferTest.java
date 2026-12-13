@@ -65,4 +65,43 @@ class LoginLeaseHeartbeatBufferTest {
                 "半窗口内应均匀分布: dueAtQuarter=" + dueAtQuarter);
         assertEquals(1_000, dueAtEnd, "全部连接必须在 renewInterval/2 窗口内排期完成");
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void renewDueShouldChunkLargeBatchesAt500Items() {
+        LoginLeaseStore store = mock(LoginLeaseStore.class);
+        when(store.renewBatch(org.mockito.ArgumentMatchers.anyList())).thenReturn(java.util.Set.of());
+        ConnectionManager connectionManager = mock(ConnectionManager.class);
+        ObjectProvider<LoginLeaseStore> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(store);
+
+        ServerProperties properties = new ServerProperties();
+        properties.getLoginLease().setEnforce(true);
+        properties.getLoginLease().setRenewIntervalMs(10_000L);
+        properties.getLoginLease().setTtlMs(30_000L);
+        properties.getLoginLease().setRenewBatchSize(2_000);
+
+        List<UserConnection> connections = new ArrayList<>(1_200);
+        for (int i = 0; i < 1_200; i++) {
+            UserConnection conn = new UserConnection();
+            conn.setConnectionID("conn-chunk-" + i);
+            conn.setUserID("u-" + i);
+            conn.setTenantId("default");
+            conn.setLoginLeaseGeneration(1L);
+            conn.setContext(new ConnectionContext());
+            conn.setAuthenticated("ticket");
+            connections.add(conn);
+        }
+        when(connectionManager.snapshotConnections()).thenReturn(connections);
+
+        LoginLeaseHeartbeatBuffer buffer = new LoginLeaseHeartbeatBuffer(provider, connectionManager, properties);
+        // 触发全量排期并在半周期窗口结束后刷新，验证 1200 条到期项按 500 分片分 3 次提交。
+        long triggerTime = System.currentTimeMillis() + 15_000L;
+        buffer.stageFullRenewalIfDue(triggerTime);
+        buffer.renewDueAt(triggerTime + 10_000L);
+
+        org.mockito.Mockito.verify(store, org.mockito.Mockito.times(3))
+                .renewBatch(org.mockito.ArgumentMatchers.argThat(list -> list != null && list.size() <= 500));
+        assertEquals(0, buffer.pendingCount());
+    }
 }

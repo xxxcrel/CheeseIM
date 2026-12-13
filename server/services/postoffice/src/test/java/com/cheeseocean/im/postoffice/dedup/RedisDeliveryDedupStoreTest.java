@@ -134,4 +134,23 @@ class RedisDeliveryDedupStoreTest {
         assertThat(claim.status()).isEqualTo(DeliveryDedupStore.ClaimStatus.ACQUIRED);
         assertThat(store.commitAsync(claim).join()).isTrue();
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void committedDeliveryShouldShortCircuitLocallyWithoutExtraRedisCall() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.execute(any(RedisScript.class), any(List.class), any(Object[].class)))
+                .thenReturn(1L, 1L);
+
+        RedisDeliveryDedupStore store = new RedisDeliveryDedupStore(redis, 120, 30);
+        DeliveryDedupStore.Claim first = store.claim("m-local", "u1", "c1");
+        assertThat(first.status()).isEqualTo(DeliveryDedupStore.ClaimStatus.ACQUIRED);
+        assertThat(store.commit(first)).isTrue();
+
+        // 重放投递在本地 L1 短路直接返回 DELIVERED，不再触发 Redis 往返。
+        DeliveryDedupStore.Claim replay = store.claim("m-local", "u1", "c1");
+        assertThat(replay.status()).isEqualTo(DeliveryDedupStore.ClaimStatus.DELIVERED);
+        org.mockito.Mockito.verify(redis, org.mockito.Mockito.times(2))
+                .execute(any(RedisScript.class), any(List.class), any(Object[].class));
+    }
 }
