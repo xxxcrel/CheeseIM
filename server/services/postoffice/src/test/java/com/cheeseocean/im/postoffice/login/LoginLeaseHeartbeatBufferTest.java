@@ -100,8 +100,16 @@ class LoginLeaseHeartbeatBufferTest {
         buffer.stageFullRenewalIfDue(triggerTime);
         buffer.renewDueAt(triggerTime + 10_000L);
 
-        org.mockito.Mockito.verify(store, org.mockito.Mockito.times(3))
-                .renewBatch(org.mockito.ArgumentMatchers.argThat(list -> list != null && list.size() <= 500));
+        // 4 分片并行批刷时，每片均按 <=500 切分且总计续租全部 1200 条到期项。
+        org.mockito.ArgumentCaptor<List<com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal>> captor =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        org.mockito.Mockito.verify(store, org.mockito.Mockito.atLeast(3)).renewBatch(captor.capture());
+        int totalRenewed = 0;
+        for (List<com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal> chunk : captor.getAllValues()) {
+            assertTrue(chunk != null && !chunk.isEmpty() && chunk.size() <= 500);
+            totalRenewed += chunk.size();
+        }
+        assertEquals(1_200, totalRenewed);
         assertEquals(0, buffer.pendingCount());
     }
 }

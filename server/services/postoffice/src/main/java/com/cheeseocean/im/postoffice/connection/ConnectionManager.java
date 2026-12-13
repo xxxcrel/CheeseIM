@@ -336,11 +336,13 @@ public class ConnectionManager {
                 logger.warn("Connection closed or state changed during auth promotion: {}", connectionID);
                 return false;
             }
-            bindIdentityLocked(connection, session);
             if (claimedGeneration != null) {
+                bindIdentityLocked(connection, session);
                 connection.setLoginLeaseGeneration(claimedGeneration);
             } else if (!loginLeaseEnforced) {
                 List<UserConnection> existingConnections = getUserConnections(userID);
+                PlatformType pendingPlatform = PlatformType.fromName(session.getPlatform());
+                connection.setPlatformType(pendingPlatform);
                 List<UserConnection> kickCandidates = multiLoginStrategy.getConnectionsToKick(
                         connection, existingConnections);
                 connectionsToKick = kickCandidates;
@@ -348,11 +350,15 @@ public class ConnectionManager {
                         .filter(existing -> !kickCandidates.contains(existing))
                         .count();
                 if (remainingConnections >= maxConnectionsPerUser) {
+                    connection.setPlatformType(null);
                     rejectedConnectionCount.incrementAndGet();
                     logger.warn("Per-user connection limit reached: userID={}, maxConnectionsPerUser={}",
                             userID, maxConnectionsPerUser);
                     return false;
                 }
+                bindIdentityLocked(connection, session);
+            } else {
+                bindIdentityLocked(connection, session);
             }
 
             connectionMap.put(connectionID, connection);
@@ -398,11 +404,20 @@ public class ConnectionManager {
             removeConnection(connectionID);
             return false;
         }
-        if (loginLeaseEnforced && !dispatchEvictedConnections(globallyEvicted)) {
-            removeConnection(connectionID);
-            logger.error("Global login victim dispatch failed; rejecting new connection: userID={}, connectionID={}",
-                    connection.getUserID(), connectionID);
-            return false;
+        if (loginLeaseEnforced && globallyEvicted != null && !globallyEvicted.isEmpty()) {
+            // Redis claimLua 已按 generation 隔离旧租约；跨节点踢线异步派发，防止死节点阻断 10 万重连用户。
+            List<LoginLease> evictedSnapshot = List.copyOf(globallyEvicted);
+            try {
+                connectionCleanupExecutor.execute(() -> {
+                    if (!dispatchEvictedConnections(evictedSnapshot)) {
+                        logger.warn("Global login victim async dispatch had failures; fenced by lease generation: userID={}, connectionID={}",
+                                connection.getUserID(), connectionID);
+                    }
+                });
+            } catch (RuntimeException rejected) {
+                logger.warn("Failed to enqueue async login victim dispatch; fenced by lease generation: userID={}, connectionID={}",
+                        connection.getUserID(), connectionID, rejected);
+            }
         }
         for (UserConnection connToKick : connectionsToKick) {
             kickConnection(connToKick, "新设备登录，当前连接被踢下线");
@@ -920,10 +935,14 @@ public class ConnectionManager {
                     .map(this::toRenewal)
                     .filter(Objects::nonNull)
                     .toList();
-            try {
-                loginLeaseStore.releaseBatch(renewals);
-            } catch (RuntimeException exception) {
-                logger.warn("Failed to release login leases during shutdown; leases will expire by TTL", exception);
+            int chunkSize = 500;
+            for (int start = 0; start < renewals.size(); start += chunkSize) {
+                List<LoginLeaseRenewal> slice = renewals.subList(start, Math.min(start + chunkSize, renewals.size()));
+                try {
+                    loginLeaseStore.releaseBatch(slice);
+                } catch (RuntimeException exception) {
+                    logger.warn("Failed to release login lease chunk during shutdown; leases will expire by TTL", exception);
+                }
             }
         }
         scheduler.shutdown();

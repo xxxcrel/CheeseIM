@@ -1,12 +1,12 @@
 package com.cheeseocean.im.postoffice.login;
 
-import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
-import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
-
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -16,13 +16,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 合并客户端心跳产生的全局登录 lease 续租。
  *
- * <p>续租返回 FENCED/MISSING 时立即精确关闭本地旧连接，使 Redis 逻辑 fencing 收敛到物理 channel。</p>
+ * <p>按连接 ID 哈希拆分为多分片并行批刷，避免 10 万连接单机场景下全表串行扫描与 Redis 抖动引发续租滞后；
+ * 续租返回 FENCED/MISSING 时立即精确关闭本地旧连接，使 Redis 逻辑 fencing 收敛到物理 channel。</p>
  *
  * @author xxxcrel
  */
@@ -31,13 +36,15 @@ public class LoginLeaseHeartbeatBuffer {
 
     private static final Logger log = CommonLoggers.POSTOFFICE;
     private static final int MAX_REDIS_CHUNK_SIZE = 500;
+    private static final int SHARD_COUNT = 4;
 
     private final LoginLeaseStore store;
     private final ConnectionManager connectionManager;
     private final boolean enforce;
     private final long renewIntervalMs;
     private final int batchSize;
-    private final ConcurrentHashMap<String, PendingRenewal> pending = new ConcurrentHashMap<>();
+    private final List<ConcurrentHashMap<String, PendingRenewal>> shards;
+    private final ExecutorService renewExecutor;
     private final AtomicLong nextFullRenewAt;
 
     public LoginLeaseHeartbeatBuffer(
@@ -49,6 +56,16 @@ public class LoginLeaseHeartbeatBuffer {
         this.enforce = properties.getLoginLease().isEnforce();
         this.renewIntervalMs = Math.max(10_000L, properties.getLoginLease().getRenewIntervalMs());
         this.batchSize = Math.max(100, properties.getLoginLease().getRenewBatchSize());
+        this.shards = new ArrayList<>(SHARD_COUNT);
+        for (int i = 0; i < SHARD_COUNT; i++) {
+            this.shards.add(new ConcurrentHashMap<>());
+        }
+        AtomicInteger threadIndex = new AtomicInteger(1);
+        this.renewExecutor = Executors.newFixedThreadPool(SHARD_COUNT, r -> {
+            Thread t = new Thread(r, "login-lease-renew-" + threadIndex.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        });
         this.nextFullRenewAt = new AtomicLong(System.currentTimeMillis() + renewIntervalMs);
         if (enforce && store == null) {
             throw new IllegalStateException("login lease enforce requires Redis LoginLeaseStore");
@@ -71,7 +88,7 @@ public class LoginLeaseHeartbeatBuffer {
         long jitterWindow = Math.max(1_000L, renewIntervalMs * 15L / 100L);
         long jitterOffset = Math.floorMod(mixHash(connection.getConnectionID().hashCode()), jitterWindow);
         long firstRenewDelay = Math.max(1_000L, renewIntervalMs - jitterOffset);
-        pending.compute(connection.getConnectionID(), (ignored, current) -> new PendingRenewal(
+        shardFor(connection.getConnectionID()).compute(connection.getConnectionID(), (ignored, current) -> new PendingRenewal(
                 renewal,
                 current == null ? System.currentTimeMillis() + firstRenewDelay : current.renewAt()));
     }
@@ -86,14 +103,25 @@ public class LoginLeaseHeartbeatBuffer {
             return;
         }
         stageFullRenewalIfDue(now);
-        if (pending.isEmpty()) {
-            return;
+        int perShardLimit = Math.max(1, (batchSize + SHARD_COUNT - 1) / SHARD_COUNT);
+        List<CompletableFuture<Void>> futures = new ArrayList<>(SHARD_COUNT);
+        for (ConcurrentHashMap<String, PendingRenewal> shard : shards) {
+            if (shard.isEmpty()) {
+                continue;
+            }
+            futures.add(CompletableFuture.runAsync(() -> renewShard(shard, now, perShardLimit), renewExecutor));
         }
-        List<PendingRenewal> due = new ArrayList<>(Math.min(batchSize, pending.size()));
-        for (PendingRenewal item : pending.values()) {
+        if (!futures.isEmpty()) {
+            CompletableFuture.allOf(futures.toArray(new CompletableFuture<?>[0])).join();
+        }
+    }
+
+    private void renewShard(ConcurrentHashMap<String, PendingRenewal> shard, long now, int shardLimit) {
+        List<PendingRenewal> due = new ArrayList<>(Math.min(shardLimit, shard.size()));
+        for (PendingRenewal item : shard.values()) {
             if (item.renewAt() <= now) {
                 due.add(item);
-                if (due.size() >= batchSize) {
+                if (due.size() >= shardLimit) {
                     break;
                 }
             }
@@ -107,7 +135,7 @@ public class LoginLeaseHeartbeatBuffer {
             try {
                 Set<String> fenced = store.renewBatch(chunk.stream().map(PendingRenewal::renewal).toList());
                 for (PendingRenewal item : chunk) {
-                    pending.remove(item.renewal().connectionId(), item);
+                    shard.remove(item.renewal().connectionId(), item);
                 }
                 for (String connectionId : fenced) {
                     UserConnection connection = connectionManager.getConnection(connectionId);
@@ -121,7 +149,7 @@ public class LoginLeaseHeartbeatBuffer {
             } catch (RuntimeException exception) {
                 long retryAt = System.currentTimeMillis() + 5_000L;
                 for (PendingRenewal item : chunk) {
-                    pending.computeIfPresent(item.renewal().connectionId(),
+                    shard.computeIfPresent(item.renewal().connectionId(),
                             (ignored, current) -> current == item
                                     ? new PendingRenewal(current.renewal(), retryAt)
                                     : current);
@@ -152,12 +180,17 @@ public class LoginLeaseHeartbeatBuffer {
                         connection.getLoginLeaseGeneration());
                 long jitterMs = Math.floorMod(mixHash(connection.getConnectionID().hashCode()), spreadWindowMs);
                 long targetRenewAt = now + jitterMs;
-                pending.compute(connection.getConnectionID(), (ignored, current) ->
+                shardFor(connection.getConnectionID()).compute(connection.getConnectionID(), (ignored, current) ->
                         current == null
                                 ? new PendingRenewal(renewal, targetRenewAt)
                                 : new PendingRenewal(renewal, Math.min(current.renewAt(), targetRenewAt)));
             }
         }
+    }
+
+    private ConcurrentHashMap<String, PendingRenewal> shardFor(String connectionId) {
+        int idx = Math.floorMod(mixHash(connectionId.hashCode()), SHARD_COUNT);
+        return shards.get(idx);
     }
 
     /** Murmur3 fmix32 哈希雪崩混合，防止顺序或同前缀 connectionId 在抖动窗口内扎堆。 */
@@ -171,17 +204,28 @@ public class LoginLeaseHeartbeatBuffer {
     }
 
     int pendingCount() {
-        return pending.size();
+        int total = 0;
+        for (ConcurrentHashMap<String, PendingRenewal> shard : shards) {
+            total += shard.size();
+        }
+        return total;
     }
 
     int countDueAt(long timestampMs) {
         int count = 0;
-        for (PendingRenewal item : pending.values()) {
-            if (item.renewAt() <= timestampMs) {
-                count++;
+        for (ConcurrentHashMap<String, PendingRenewal> shard : shards) {
+            for (PendingRenewal item : shard.values()) {
+                if (item.renewAt() <= timestampMs) {
+                    count++;
+                }
             }
         }
         return count;
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        renewExecutor.shutdown();
     }
 
     private record PendingRenewal(LoginLeaseRenewal renewal, long renewAt) {

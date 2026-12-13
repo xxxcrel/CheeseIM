@@ -208,6 +208,7 @@ public class LocalMessageSendService {
         private final long ttlMs;
         private final int maxEntries;
         private final ConcurrentHashMap<String, CachedPermission> cache = new ConcurrentHashMap<>();
+        private final java.util.concurrent.atomic.AtomicBoolean evicting = new java.util.concurrent.atomic.AtomicBoolean(false);
 
         private ShortTtlSingleChatPermissionProxy(
                 java.util.function.Supplier<MessageSendPermissionService> delegateSupplier,
@@ -256,16 +257,23 @@ public class LocalMessageSendService {
         }
 
         private void evictExpiredOrTrim(long now) {
-            cache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
-            int targetRemove = Math.max(1, maxEntries / 4);
-            if (cache.size() >= maxEntries) {
-                Iterator<String> iterator = cache.keySet().iterator();
-                int removed = 0;
-                while (iterator.hasNext() && removed < targetRemove) {
-                    iterator.next();
-                    iterator.remove();
-                    removed++;
+            if (!evicting.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                cache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
+                int targetRemove = Math.max(1, maxEntries / 4);
+                if (cache.size() >= maxEntries) {
+                    Iterator<String> iterator = cache.keySet().iterator();
+                    int removed = 0;
+                    while (iterator.hasNext() && removed < targetRemove) {
+                        iterator.next();
+                        iterator.remove();
+                        removed++;
+                    }
                 }
+            } finally {
+                evicting.set(false);
             }
         }
 
@@ -282,6 +290,7 @@ public class LocalMessageSendService {
         private final long ttlMs;
         private final int maxEntries;
         private final ConcurrentHashMap<String, CachedGroupPermission> cache = new ConcurrentHashMap<>();
+        private final java.util.concurrent.atomic.AtomicBoolean evicting = new java.util.concurrent.atomic.AtomicBoolean(false);
 
         private ShortTtlGroupChatPermissionProxy(
                 java.util.function.Supplier<GroupMessageSendPermissionService> delegateSupplier,
@@ -377,16 +386,23 @@ public class LocalMessageSendService {
         }
 
         private void evictExpiredOrTrim(long now) {
-            cache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
-            int targetRemove = Math.max(1, maxEntries / 4);
-            if (cache.size() >= maxEntries) {
-                Iterator<String> iterator = cache.keySet().iterator();
-                int removed = 0;
-                while (iterator.hasNext() && removed < targetRemove) {
-                    iterator.next();
-                    iterator.remove();
-                    removed++;
+            if (!evicting.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                cache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
+                int targetRemove = Math.max(1, maxEntries / 4);
+                if (cache.size() >= maxEntries) {
+                    Iterator<String> iterator = cache.keySet().iterator();
+                    int removed = 0;
+                    while (iterator.hasNext() && removed < targetRemove) {
+                        iterator.next();
+                        iterator.remove();
+                        removed++;
+                    }
                 }
+            } finally {
+                evicting.set(false);
             }
         }
 

@@ -65,6 +65,7 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
     private final long localDeliveredTtlMs;
     /** 本节点已确认 DELIVERED 终态的短 TTL 有界缓存，重放消息短路直返 DELIVERED 降低 Redis 写/读开销。 */
     private final ConcurrentHashMap<String, Long> localDeliveredCache = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicBoolean localEvicting = new java.util.concurrent.atomic.AtomicBoolean(false);
 
     public RedisDeliveryDedupStore(
             StringRedisTemplate redisTemplate,
@@ -193,17 +194,22 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
 
     private void markLocallyDelivered(String key) {
         long now = System.currentTimeMillis();
-        if (localDeliveredCache.size() >= LOCAL_DELIVERED_MAX_ENTRIES) {
-            localDeliveredCache.entrySet().removeIf(entry -> entry.getValue() <= now);
-            if (localDeliveredCache.size() >= LOCAL_DELIVERED_MAX_ENTRIES) {
-                int targetRemove = Math.max(1, LOCAL_DELIVERED_MAX_ENTRIES / 5);
-                Iterator<String> iterator = localDeliveredCache.keySet().iterator();
-                int removed = 0;
-                while (iterator.hasNext() && removed < targetRemove) {
-                    iterator.next();
-                    iterator.remove();
-                    removed++;
+        if (localDeliveredCache.size() >= LOCAL_DELIVERED_MAX_ENTRIES
+                && localEvicting.compareAndSet(false, true)) {
+            try {
+                localDeliveredCache.entrySet().removeIf(entry -> entry.getValue() <= now);
+                if (localDeliveredCache.size() >= LOCAL_DELIVERED_MAX_ENTRIES) {
+                    int targetRemove = Math.max(1, LOCAL_DELIVERED_MAX_ENTRIES / 5);
+                    Iterator<String> iterator = localDeliveredCache.keySet().iterator();
+                    int removed = 0;
+                    while (iterator.hasNext() && removed < targetRemove) {
+                        iterator.next();
+                        iterator.remove();
+                        removed++;
+                    }
                 }
+            } finally {
+                localEvicting.set(false);
             }
         }
         localDeliveredCache.put(key, now + localDeliveredTtlMs);
@@ -263,8 +269,9 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
                         return CompletableFuture.completedFuture(value);
                     }
                     if (isNoScript(throwable)) {
-                        return async.eval(script.getScriptAsString(), ScriptOutputType.INTEGER, keyBytes, argBytes)
-                                .toCompletableFuture();
+                        // 不复用可能已归还连接池的旧 nativeConn，切离 Lettuce I/O 线程后重新借用有效连接执行 EVAL。
+                        return CompletableFuture.supplyAsync(() -> evalOnFreshConnection(script, key, keyBytes, argBytes, args))
+                                .thenCompose(stage -> stage);
                     }
                     return CompletableFuture.<Object>failedFuture(unwrap(throwable));
                 }).thenCompose(stage -> stage);
@@ -272,6 +279,29 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
         } catch (RuntimeException exception) {
             return CompletableFuture.failedFuture(exception);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private CompletableFuture<Object> evalOnFreshConnection(
+            DefaultRedisScript<Long> script,
+            String key,
+            byte[][] keyBytes,
+            byte[][] argBytes,
+            String... args) {
+        CompletableFuture<Object> asyncEval = redisTemplate.execute((RedisCallback<CompletableFuture<Object>>) conn -> {
+            Object nativeConn = conn.getNativeConnection();
+            if (!(nativeConn instanceof RedisClusterAsyncCommands<?, ?> rawAsync)) {
+                return null;
+            }
+            RedisClusterAsyncCommands<byte[], byte[]> async =
+                    (RedisClusterAsyncCommands<byte[], byte[]>) rawAsync;
+            return async.eval(script.getScriptAsString(), ScriptOutputType.INTEGER, keyBytes, argBytes)
+                    .toCompletableFuture();
+        });
+        if (asyncEval != null) {
+            return asyncEval;
+        }
+        return CompletableFuture.completedFuture(redisTemplate.execute(script, List.of(key), (Object[]) args));
     }
 
     private static Long toLong(Object raw) {

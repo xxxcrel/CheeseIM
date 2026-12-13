@@ -44,6 +44,9 @@ public class ChatDeliveryMessageHandler implements MessageHandler {
                     "conversationId", update.getConversationId(), "recipientId", update.getRecipientUserId(),
                     "deviceId", update.getDeviceId(), "deliveredSeq", update.getDeliveredSeq(),
                     "updatedAt", System.currentTimeMillis())));
+        } catch (IllegalStateException exception) {
+            return HandleResult.failureAndClose(exception.getMessage(),
+                    ServerEnvelope.error(requestId, 401, exception.getMessage()));
         } catch (Exception exception) {
             return HandleResult.failure("送达处理失败", ServerEnvelope.error(requestId, 400, "送达处理失败"));
         }

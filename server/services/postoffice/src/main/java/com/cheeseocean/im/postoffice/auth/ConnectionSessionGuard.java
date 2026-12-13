@@ -79,7 +79,7 @@ public class ConnectionSessionGuard {
             return false;
         }
         long validatedAt = context.getSessionValidatedAt();
-        return validatedAt > 0L && (now - validatedAt) < validationIntervalMillis;
+        return validatedAt > 0L && (now - validatedAt) < effectiveIntervalMillis(connection);
     }
 
     /** 校验连接绑定的 IM Token 未过期且未被撤销/封禁。 */
@@ -91,7 +91,8 @@ public class ConnectionSessionGuard {
         if (expiresAt > 0L && now >= expiresAt) {
             throw new IllegalStateException("token expired");
         }
-        if (now - context.getSessionValidatedAt() < validationIntervalMillis) {
+        long intervalMillis = effectiveIntervalMillis(connection);
+        if (now - context.getSessionValidatedAt() < intervalMillis) {
             return;
         }
 
@@ -101,7 +102,7 @@ public class ConnectionSessionGuard {
             if (expiresAt > 0L && now >= expiresAt) {
                 throw new IllegalStateException("token expired");
             }
-            if (now - context.getSessionValidatedAt() < validationIntervalMillis) {
+            if (now - context.getSessionValidatedAt() < intervalMillis) {
                 return;
             }
             if (imTokenAuthenticator != null) {
@@ -126,5 +127,18 @@ public class ConnectionSessionGuard {
             }
             context.setSessionValidatedAt(now);
         }
+    }
+
+    /**
+     * 按连接 ID 施加确定性 [-8%, 0%] 向下校验周期抖动，在不突破撤销 SLA 上界的前提下打散重连风暴后的固定周期回波。
+     */
+    private long effectiveIntervalMillis(UserConnection connection) {
+        String connId = connection == null ? null : connection.getConnectionID();
+        if (connId == null || connId.isBlank() || validationIntervalMillis <= 5_000L) {
+            return validationIntervalMillis;
+        }
+        long jitterRange = Math.max(1L, validationIntervalMillis * 8L / 100L);
+        long jitter = Math.floorMod(connId.hashCode(), jitterRange);
+        return validationIntervalMillis - jitter;
     }
 }
