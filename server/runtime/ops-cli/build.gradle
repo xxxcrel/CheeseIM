@@ -2,7 +2,7 @@ dependencies {
     implementation project(':common-api')
     implementation project(':common-core')
     runtimeOnly project(':infra-queue')
-    runtimeOnly project(':storage-business')
+    runtimeOnly project(':storage-mongo')
     runtimeOnly project(':storage-postgres')
     runtimeOnly project(':storage-mysql')
     implementation project(':config')

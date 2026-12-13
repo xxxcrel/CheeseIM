@@ -1,0 +1,2 @@
+com.cheeseocean.im.storage.mongo.business.config.BusinessMongoAutoConfiguration
+com.cheeseocean.im.storage.mongo.history.HistoryMongoAutoConfiguration
