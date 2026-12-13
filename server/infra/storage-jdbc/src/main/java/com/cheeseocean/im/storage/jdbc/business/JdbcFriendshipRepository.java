@@ -3,14 +3,14 @@ package com.cheeseocean.im.storage.jdbc.business;
 import com.cheeseocean.im.common.api.business.domain.Friendship;
 import com.cheeseocean.im.common.core.business.repository.FriendshipRepository;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import org.springframework.jdbc.core.BatchPreparedStatementSetter;
+import com.cheeseocean.im.storage.jdbc.table.Column;
+import com.cheeseocean.im.storage.jdbc.table.TableSpec;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -22,30 +22,52 @@ import java.util.Objects;
  */
 public class JdbcFriendshipRepository implements FriendshipRepository {
 
-    private static final String SELECT_COLUMNS = """
-            SELECT owner_user_id, friend_user_id, remark, add_source, operator_user_id, is_pinned, ex, created_at
-            FROM im_friendship
-            """;
+    private static final Column<Friendship, String> COL_OWNER_USER_ID =
+            Column.string("owner_user_id", Friendship::getUserId);
+    private static final Column<Friendship, String> COL_FRIEND_USER_ID =
+            Column.string("friend_user_id", Friendship::getFriendId);
+    private static final Column<Friendship, String> COL_REMARK = Column.string("remark", Friendship::getRemark);
+    private static final Column<Friendship, Integer> COL_ADD_SOURCE =
+            Column.int32("add_source", Friendship::getAddSource);
+    private static final Column<Friendship, String> COL_OPERATOR_USER_ID =
+            Column.string("operator_user_id", Friendship::getOperatorId);
+    private static final Column<Friendship, Boolean> COL_IS_PINNED =
+            Column.bool("is_pinned", Friendship::isPinned);
+    private static final Column<Friendship, String> COL_EX = Column.string("ex", Friendship::getEx);
+    private static final Column<Friendship, Long> COL_CREATED_AT = Column.int64("created_at", Friendship::getCreatedAt);
+
+    private static final TableSpec<Friendship> TABLE = TableSpec.<Friendship>builder("im_friendship")
+            .pk(COL_OWNER_USER_ID)
+            .pk(COL_FRIEND_USER_ID)
+            .column(COL_REMARK)
+            .column(COL_ADD_SOURCE)
+            .column(COL_OPERATOR_USER_ID)
+            .column(COL_IS_PINNED)
+            .column(COL_EX)
+            .column(COL_CREATED_AT)
+            .rowMapper(JdbcFriendshipRepository::mapRow)
+            .build();
 
     private static final Map<String, String> ALLOWED_COLUMNS = Map.of(
-            "remark", "remark",
-            "addSource", "add_source",
-            "operatorUserId", "operator_user_id",
-            "operatorId", "operator_user_id",
-            "isPinned", "is_pinned",
-            "pinned", "is_pinned",
-            "ex", "ex",
-            "createdAt", "created_at"
+            "remark", COL_REMARK.name(),
+            "addSource", COL_ADD_SOURCE.name(),
+            "operatorUserId", COL_OPERATOR_USER_ID.name(),
+            "operatorId", COL_OPERATOR_USER_ID.name(),
+            "isPinned", COL_IS_PINNED.name(),
+            "pinned", COL_IS_PINNED.name(),
+            "ex", COL_EX.name(),
+            "createdAt", COL_CREATED_AT.name()
     );
 
     private final JdbcTemplate jdbcTemplate;
-    private final SqlDialect dialect;
-    private final RowMapper<Friendship> rowMapper;
+    private final String upsertSql;
 
     public JdbcFriendshipRepository(JdbcTemplate jdbcTemplate, SqlDialect dialect) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
-        this.dialect = Objects.requireNonNull(dialect, "dialect");
-        this.rowMapper = this::mapRow;
+        Objects.requireNonNull(dialect, "dialect");
+        this.upsertSql = dialect.upsert(
+                TABLE,
+                List.of(COL_REMARK, COL_ADD_SOURCE, COL_OPERATOR_USER_ID, COL_IS_PINNED, COL_EX));
     }
 
     @Override
@@ -53,59 +75,17 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
         if (friendships == null || friendships.isEmpty()) {
             return;
         }
-        List<Friendship> valid = friendships.stream()
+        List<Friendship> valid = new ArrayList<>(friendships.stream()
                 .filter(f -> f != null
                         && !JdbcSqlSupport.isBlank(f.getUserId())
                         && !JdbcSqlSupport.isBlank(f.getFriendId()))
-                .toList();
+                .toList());
         if (valid.isEmpty()) {
             return;
         }
-        int[] counts = jdbcTemplate.batchUpdate(dialect.insertFriendshipIgnoreSql(), new BatchPreparedStatementSetter() {
-            @Override
-            public void setValues(PreparedStatement ps, int i) throws SQLException {
-                Friendship f = valid.get(i);
-                ps.setString(1, f.getUserId());
-                ps.setString(2, f.getFriendId());
-                ps.setString(3, f.getRemark());
-                ps.setInt(4, f.getAddSource());
-                ps.setString(5, f.getOperatorId());
-                ps.setBoolean(6, f.isPinned());
-                ps.setString(7, f.getEx());
-                ps.setLong(8, f.getCreatedAt());
-            }
-
-            @Override
-            public int getBatchSize() {
-                return valid.size();
-            }
-        });
-        List<Friendship> toUpdate = JdbcSqlSupport.filterNotInserted(valid, counts);
-        if (!toUpdate.isEmpty()) {
-            jdbcTemplate.batchUpdate(
-                    """
-                    UPDATE im_friendship
-                    SET remark = ?, add_source = ?, operator_user_id = ?, is_pinned = ?, ex = ?
-                    WHERE owner_user_id = ? AND friend_user_id = ?
-                    """,
-                    new BatchPreparedStatementSetter() {
-                        @Override
-                        public void setValues(PreparedStatement ps, int i) throws SQLException {
-                            Friendship f = toUpdate.get(i);
-                            ps.setString(1, f.getRemark());
-                            ps.setInt(2, f.getAddSource());
-                            ps.setString(3, f.getOperatorId());
-                            ps.setBoolean(4, f.isPinned());
-                            ps.setString(5, f.getEx());
-                            ps.setString(6, f.getUserId());
-                            ps.setString(7, f.getFriendId());
-                        }
-
-                        @Override
-                        public int getBatchSize() {
-                            return toUpdate.size();
-                        }
-                    });
+        valid.sort(Comparator.comparing(Friendship::getUserId).thenComparing(Friendship::getFriendId));
+        for (List<Friendship> chunk : JdbcSqlSupport.chunked(valid, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            jdbcTemplate.batchUpdate(upsertSql, TABLE.batchSetter(chunk));
         }
     }
 
@@ -171,8 +151,8 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
             return null;
         }
         List<Friendship> rows = jdbcTemplate.query(
-                SELECT_COLUMNS + "WHERE owner_user_id = ? AND friend_user_id = ?",
-                rowMapper,
+                TABLE.selectByPkSql(),
+                TABLE.rowMapper(),
                 ownerUserId,
                 friendUserId);
         return rows.isEmpty() ? null : rows.get(0);
@@ -186,12 +166,12 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
         }
         List<Friendship> results = new ArrayList<>(validFriends.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validFriends)) {
-            String sql = SELECT_COLUMNS + "WHERE owner_user_id = ? AND friend_user_id IN ("
+            String sql = TABLE.selectFromSql() + "WHERE owner_user_id = ? AND friend_user_id IN ("
                     + JdbcSqlSupport.placeholders(chunk.size()) + ")";
             List<Object> params = new ArrayList<>(chunk.size() + 1);
             params.add(ownerUserId);
             params.addAll(chunk);
-            results.addAll(jdbcTemplate.query(sql, rowMapper, params.toArray()));
+            results.addAll(jdbcTemplate.query(sql, TABLE.rowMapper(), params.toArray()));
         }
         return results;
     }
@@ -204,12 +184,12 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
         }
         List<Friendship> results = new ArrayList<>(validOwners.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validOwners)) {
-            String sql = SELECT_COLUMNS + "WHERE friend_user_id = ? AND owner_user_id IN ("
+            String sql = TABLE.selectFromSql() + "WHERE friend_user_id = ? AND owner_user_id IN ("
                     + JdbcSqlSupport.placeholders(chunk.size()) + ")";
             List<Object> params = new ArrayList<>(chunk.size() + 1);
             params.add(friendUserId);
             params.addAll(chunk);
-            results.addAll(jdbcTemplate.query(sql, rowMapper, params.toArray()));
+            results.addAll(jdbcTemplate.query(sql, TABLE.rowMapper(), params.toArray()));
         }
         return results;
     }
@@ -220,14 +200,9 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
             return List.of();
         }
         int safeOffset = Math.max(0, offset);
-        if (limit > 0) {
-            String sql = SELECT_COLUMNS
-                    + "WHERE owner_user_id = ? ORDER BY is_pinned DESC, created_at DESC LIMIT ? OFFSET ?";
-            return jdbcTemplate.query(sql, rowMapper, ownerUserId, limit, safeOffset);
-        }
-        String sql = SELECT_COLUMNS
+        String sql = TABLE.selectFromSql()
                 + "WHERE owner_user_id = ? ORDER BY is_pinned DESC, created_at DESC LIMIT ? OFFSET ?";
-        return jdbcTemplate.query(sql, rowMapper, ownerUserId, Integer.MAX_VALUE, safeOffset);
+        return jdbcTemplate.query(sql, TABLE.rowMapper(), ownerUserId, limit > 0 ? limit : Integer.MAX_VALUE, safeOffset);
     }
 
     @Override
@@ -259,19 +234,19 @@ public class JdbcFriendshipRepository implements FriendshipRepository {
                 friendUserId);
     }
 
-    private Friendship mapRow(ResultSet rs, int rowNum) throws SQLException {
-        String ownerUserId = rs.getString("owner_user_id");
-        String friendUserId = rs.getString("friend_user_id");
+    private static Friendship mapRow(ResultSet rs, int rowNum) throws SQLException {
+        String ownerUserId = COL_OWNER_USER_ID.read(rs);
+        String friendUserId = COL_FRIEND_USER_ID.read(rs);
         Friendship friendship = new Friendship();
         friendship.setId(ownerUserId + ":" + friendUserId);
         friendship.setUserId(ownerUserId);
         friendship.setFriendId(friendUserId);
-        friendship.setRemark(rs.getString("remark"));
-        friendship.setAddSource(rs.getInt("add_source"));
-        friendship.setOperatorId(rs.getString("operator_user_id"));
-        friendship.setPinned(rs.getBoolean("is_pinned"));
-        friendship.setEx(rs.getString("ex"));
-        friendship.setCreatedAt(rs.getLong("created_at"));
+        friendship.setRemark(COL_REMARK.read(rs));
+        friendship.setAddSource(COL_ADD_SOURCE.read(rs));
+        friendship.setOperatorId(COL_OPERATOR_USER_ID.read(rs));
+        friendship.setPinned(Boolean.TRUE.equals(COL_IS_PINNED.read(rs)));
+        friendship.setEx(COL_EX.read(rs));
+        friendship.setCreatedAt(COL_CREATED_AT.read(rs));
         return friendship;
     }
 }

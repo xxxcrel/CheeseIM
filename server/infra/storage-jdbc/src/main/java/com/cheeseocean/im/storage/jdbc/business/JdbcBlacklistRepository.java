@@ -3,8 +3,9 @@ package com.cheeseocean.im.storage.jdbc.business;
 import com.cheeseocean.im.common.api.business.domain.Blacklist;
 import com.cheeseocean.im.common.core.business.repository.BlacklistRepository;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
+import com.cheeseocean.im.storage.jdbc.table.Column;
+import com.cheeseocean.im.storage.jdbc.table.TableSpec;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -19,14 +20,34 @@ import java.util.Objects;
  */
 public class JdbcBlacklistRepository implements BlacklistRepository {
 
+    private static final Column<Blacklist, String> COL_OWNER_USER_ID =
+            Column.string("owner_user_id", Blacklist::getOwnerUserId);
+    private static final Column<Blacklist, String> COL_BLOCK_USER_ID =
+            Column.string("block_user_id", Blacklist::getBlockUserId);
+    private static final Column<Blacklist, Integer> COL_ADD_SOURCE =
+            Column.int32("add_source", Blacklist::getAddSource);
+    private static final Column<Blacklist, String> COL_OPERATOR_USER_ID =
+            Column.string("operator_user_id", Blacklist::getOperatorUserId);
+    private static final Column<Blacklist, String> COL_EX = Column.string("ex", Blacklist::getEx);
+    private static final Column<Blacklist, Long> COL_CREATED_AT = Column.int64("created_at", Blacklist::getCreatedAt);
+
+    private static final TableSpec<Blacklist> TABLE = TableSpec.<Blacklist>builder("im_blacklist")
+            .pk(COL_OWNER_USER_ID)
+            .pk(COL_BLOCK_USER_ID)
+            .column(COL_ADD_SOURCE)
+            .column(COL_OPERATOR_USER_ID)
+            .column(COL_EX)
+            .column(COL_CREATED_AT)
+            .rowMapper(JdbcBlacklistRepository::mapRow)
+            .build();
+
     private final JdbcTemplate jdbcTemplate;
-    private final SqlDialect dialect;
-    private final RowMapper<Blacklist> rowMapper;
+    private final String insertIgnoreSql;
 
     public JdbcBlacklistRepository(JdbcTemplate jdbcTemplate, SqlDialect dialect) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
-        this.dialect = Objects.requireNonNull(dialect, "dialect");
-        this.rowMapper = this::mapRow;
+        Objects.requireNonNull(dialect, "dialect");
+        this.insertIgnoreSql = dialect.insertIgnore(TABLE);
     }
 
     @Override
@@ -48,14 +69,12 @@ public class JdbcBlacklistRepository implements BlacklistRepository {
         if (JdbcSqlSupport.isBlank(userId) || JdbcSqlSupport.isBlank(targetUserId)) {
             return;
         }
-        jdbcTemplate.update(
-                dialect.insertBlacklistIgnoreSql(),
-                userId,
-                targetUserId,
-                0,
-                null,
-                null,
-                System.currentTimeMillis());
+        Blacklist blacklist = new Blacklist();
+        blacklist.setOwnerUserId(userId);
+        blacklist.setBlockUserId(targetUserId);
+        blacklist.setAddSource(0);
+        blacklist.setCreatedAt(System.currentTimeMillis());
+        jdbcTemplate.update(insertIgnoreSql, TABLE.setter(blacklist));
     }
 
     @Override
@@ -63,10 +82,7 @@ public class JdbcBlacklistRepository implements BlacklistRepository {
         if (JdbcSqlSupport.isBlank(userId) || JdbcSqlSupport.isBlank(targetUserId)) {
             return;
         }
-        jdbcTemplate.update(
-                "DELETE FROM im_blacklist WHERE owner_user_id = ? AND block_user_id = ?",
-                userId,
-                targetUserId);
+        jdbcTemplate.update(TABLE.deleteByPkSql(), userId, targetUserId);
     }
 
     @Override
@@ -85,25 +101,23 @@ public class JdbcBlacklistRepository implements BlacklistRepository {
         if (JdbcSqlSupport.isBlank(userId)) {
             return new ArrayList<>();
         }
-        String sql = """
-                SELECT owner_user_id, block_user_id, add_source, operator_user_id, ex, created_at
-                FROM im_blacklist
-                WHERE owner_user_id = ?
-                """;
-        return new ArrayList<>(jdbcTemplate.query(sql, rowMapper, userId));
+        return new ArrayList<>(jdbcTemplate.query(
+                TABLE.selectFromSql() + "WHERE owner_user_id = ?",
+                TABLE.rowMapper(),
+                userId));
     }
 
-    private Blacklist mapRow(ResultSet rs, int rowNum) throws SQLException {
-        String ownerUserId = rs.getString("owner_user_id");
-        String blockUserId = rs.getString("block_user_id");
+    private static Blacklist mapRow(ResultSet rs, int rowNum) throws SQLException {
+        String ownerUserId = COL_OWNER_USER_ID.read(rs);
+        String blockUserId = COL_BLOCK_USER_ID.read(rs);
         Blacklist blacklist = new Blacklist();
         blacklist.setId(ownerUserId + ":" + blockUserId);
         blacklist.setOwnerUserId(ownerUserId);
         blacklist.setBlockUserId(blockUserId);
-        blacklist.setAddSource(rs.getInt("add_source"));
-        blacklist.setOperatorUserId(rs.getString("operator_user_id"));
-        blacklist.setEx(rs.getString("ex"));
-        blacklist.setCreatedAt(rs.getLong("created_at"));
+        blacklist.setAddSource(COL_ADD_SOURCE.read(rs));
+        blacklist.setOperatorUserId(COL_OPERATOR_USER_ID.read(rs));
+        blacklist.setEx(COL_EX.read(rs));
+        blacklist.setCreatedAt(COL_CREATED_AT.read(rs));
         return blacklist;
     }
 }

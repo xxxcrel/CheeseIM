@@ -1,9 +1,10 @@
 package com.cheeseocean.im.storage.jdbc.config;
 
 /**
- * 关系型存储数据源与连接池公共配置基类。
+ * 关系型存储数据源、超时与连接池公共配置基类。
  *
- * <p>{@code url} 为引擎共享地址；当历史库需要与业务库物理拆库时，可通过 {@code historyUrl} 单独覆写。</p>
+ * <p>{@code url} 为引擎共享地址；当历史库需要与业务库同构物理拆库时，可通过嵌套 {@code history.*}
+ *（或兼容字段 {@code historyUrl}）单独指定地址、凭据与连接池规格。</p>
  *
  * @author xxxcrel
  */
@@ -19,24 +20,77 @@ public class StorageJdbcProperties {
     private long connectionTimeoutMs = 5_000L;
     private long idleTimeoutMs = 300_000L;
     private long maxLifetimeMs = 1_800_000L;
+    private int queryTimeoutSeconds = 10;
+    private int transactionTimeoutSeconds = 15;
+    private long lockTimeoutMs = 5_000L;
+    private int socketTimeoutSeconds = 30;
+    private int healthCheckTimeoutSeconds = 2;
     private boolean rewriteBatchedInserts = false;
     private boolean schemaInitEnabled = false;
+    private History history = new History();
+
+    public String effectiveBusinessUrl() {
+        return trimToNull(url);
+    }
 
     public String effectiveHistoryUrl() {
-        if (historyUrl != null && !historyUrl.isBlank()) {
-            return historyUrl;
+        String nested = history != null ? trimToNull(history.getUrl()) : null;
+        if (nested != null) {
+            return nested;
         }
-        return url;
+        String legacy = trimToNull(historyUrl);
+        if (legacy != null) {
+            return legacy;
+        }
+        return trimToNull(url);
     }
 
     /**
      * 是否显式指定了独立于业务库的历史库连接地址。
      */
     public boolean hasDedicatedHistoryUrl() {
-        if (historyUrl == null || historyUrl.isBlank()) {
+        String candidate = history != null ? trimToNull(history.getUrl()) : null;
+        if (candidate == null) {
+            candidate = trimToNull(historyUrl);
+        }
+        if (candidate == null) {
             return false;
         }
-        return !historyUrl.equals(url);
+        return !candidate.equals(trimToNull(url));
+    }
+
+    public String effectiveHistoryUsername() {
+        String nested = history != null ? trimToNull(history.getUsername()) : null;
+        return nested != null ? nested : username;
+    }
+
+    public String effectiveHistoryPassword() {
+        if (history != null && history.getPassword() != null && !history.getPassword().isEmpty()) {
+            return history.getPassword();
+        }
+        return password;
+    }
+
+    public int effectiveHistoryMaximumPoolSize() {
+        if (history != null && history.getMaximumPoolSize() != null && history.getMaximumPoolSize() > 0) {
+            return history.getMaximumPoolSize();
+        }
+        return maximumPoolSize;
+    }
+
+    public int effectiveHistoryMinimumIdle() {
+        if (history != null && history.getMinimumIdle() != null && history.getMinimumIdle() >= 0) {
+            return history.getMinimumIdle();
+        }
+        return minimumIdle;
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     public String getUrl() {
@@ -119,6 +173,46 @@ public class StorageJdbcProperties {
         this.maxLifetimeMs = maxLifetimeMs;
     }
 
+    public int getQueryTimeoutSeconds() {
+        return queryTimeoutSeconds;
+    }
+
+    public void setQueryTimeoutSeconds(int queryTimeoutSeconds) {
+        this.queryTimeoutSeconds = queryTimeoutSeconds;
+    }
+
+    public int getTransactionTimeoutSeconds() {
+        return transactionTimeoutSeconds;
+    }
+
+    public void setTransactionTimeoutSeconds(int transactionTimeoutSeconds) {
+        this.transactionTimeoutSeconds = transactionTimeoutSeconds;
+    }
+
+    public long getLockTimeoutMs() {
+        return lockTimeoutMs;
+    }
+
+    public void setLockTimeoutMs(long lockTimeoutMs) {
+        this.lockTimeoutMs = lockTimeoutMs;
+    }
+
+    public int getSocketTimeoutSeconds() {
+        return socketTimeoutSeconds;
+    }
+
+    public void setSocketTimeoutSeconds(int socketTimeoutSeconds) {
+        this.socketTimeoutSeconds = socketTimeoutSeconds;
+    }
+
+    public int getHealthCheckTimeoutSeconds() {
+        return healthCheckTimeoutSeconds;
+    }
+
+    public void setHealthCheckTimeoutSeconds(int healthCheckTimeoutSeconds) {
+        this.healthCheckTimeoutSeconds = healthCheckTimeoutSeconds;
+    }
+
     public boolean isRewriteBatchedInserts() {
         return rewriteBatchedInserts;
     }
@@ -133,5 +227,65 @@ public class StorageJdbcProperties {
 
     public void setSchemaInitEnabled(boolean schemaInitEnabled) {
         this.schemaInitEnabled = schemaInitEnabled;
+    }
+
+    public History getHistory() {
+        return history;
+    }
+
+    public void setHistory(History history) {
+        this.history = history == null ? new History() : history;
+    }
+
+    /**
+     * 同构物理拆库时的独立历史库连接与池规格覆写配置。
+     */
+    public static class History {
+
+        private String url;
+        private String username;
+        private String password;
+        private Integer maximumPoolSize;
+        private Integer minimumIdle;
+
+        public String getUrl() {
+            return url;
+        }
+
+        public void setUrl(String url) {
+            this.url = url;
+        }
+
+        public String getUsername() {
+            return username;
+        }
+
+        public void setUsername(String username) {
+            this.username = username;
+        }
+
+        public String getPassword() {
+            return password;
+        }
+
+        public void setPassword(String password) {
+            this.password = password;
+        }
+
+        public Integer getMaximumPoolSize() {
+            return maximumPoolSize;
+        }
+
+        public void setMaximumPoolSize(Integer maximumPoolSize) {
+            this.maximumPoolSize = maximumPoolSize;
+        }
+
+        public Integer getMinimumIdle() {
+            return minimumIdle;
+        }
+
+        public void setMinimumIdle(Integer minimumIdle) {
+            this.minimumIdle = minimumIdle;
+        }
     }
 }

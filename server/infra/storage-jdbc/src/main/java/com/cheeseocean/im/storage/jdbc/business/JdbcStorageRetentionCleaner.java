@@ -1,15 +1,16 @@
 package com.cheeseocean.im.storage.jdbc.business;
 
-import java.util.Objects;
-
 /**
- * 关系型业务域过期数据清理入口，替代 Mongo TTL 索引清理已完成扇出任务、旧版本日志与过期控制事件。
+ * 关系型业务域过期数据清理入口，替代 Mongo TTL 索引按有界批次清理已完成扇出任务、旧版本日志与过期控制事件。
+ *
+ * <p>各仓储依赖均允许为空，替换单个仓储实现不会连带禁用其余表的过期清理。</p>
  *
  * @author xxxcrel
  */
 public class JdbcStorageRetentionCleaner {
 
-    private static final int DEFAULT_CONTROL_EVENT_CLEANUP_BATCH = 500;
+    public static final int DEFAULT_BATCH_SIZE = 500;
+    public static final long DEFAULT_MAX_DURATION_MILLIS = 5_000L;
 
     private final JdbcGroupFanoutJobStore groupFanoutJobStore;
     private final JdbcConversationVersionLogRepository versionLogRepository;
@@ -19,20 +20,70 @@ public class JdbcStorageRetentionCleaner {
             JdbcGroupFanoutJobStore groupFanoutJobStore,
             JdbcConversationVersionLogRepository versionLogRepository,
             JdbcConversationControlEventRepository controlEventRepository) {
-        this.groupFanoutJobStore = Objects.requireNonNull(groupFanoutJobStore, "groupFanoutJobStore");
-        this.versionLogRepository = Objects.requireNonNull(versionLogRepository, "versionLogRepository");
-        this.controlEventRepository = Objects.requireNonNull(controlEventRepository, "controlEventRepository");
+        this.groupFanoutJobStore = groupFanoutJobStore;
+        this.versionLogRepository = versionLogRepository;
+        this.controlEventRepository = controlEventRepository;
     }
 
     /**
-     * 执行一次过期数据批量清理并返回各表删除行数。
+     * 执行单批过期数据清理并返回各表删除行数。
      */
     public CleanupSummary cleanOnce(long nowMillis, long versionLogRetentionMillis) {
-        int deletedFanoutJobs = groupFanoutJobStore.deleteExpiredCompleted(nowMillis);
+        return cleanOnce(nowMillis, versionLogRetentionMillis, DEFAULT_BATCH_SIZE);
+    }
+
+    public CleanupSummary cleanOnce(long nowMillis, long versionLogRetentionMillis, int batchSize) {
+        int limit = Math.max(1, batchSize);
+        int deletedFanoutJobs = groupFanoutJobStore == null
+                ? 0
+                : groupFanoutJobStore.deleteExpiredCompleted(nowMillis, limit);
         long versionCutoff = nowMillis - Math.max(0L, versionLogRetentionMillis);
-        int deletedVersionLogs = versionLogRepository.deleteLogsCreatedBefore(versionCutoff);
-        int deletedControlEvents = controlEventRepository.deleteExpired(nowMillis, DEFAULT_CONTROL_EVENT_CLEANUP_BATCH);
+        int deletedVersionLogs = versionLogRepository == null
+                ? 0
+                : versionLogRepository.deleteLogsCreatedBefore(versionCutoff, limit);
+        int deletedControlEvents = controlEventRepository == null
+                ? 0
+                : controlEventRepository.deleteExpired(nowMillis, limit);
         return new CleanupSummary(deletedFanoutJobs, deletedVersionLogs, deletedControlEvents);
+    }
+
+    /**
+     * 在给定时间预算内按有界批次循环清理积压过期数据，直到各表清空或达到时间上限。
+     */
+    public CleanupSummary cleanWithinBudget(
+            long nowMillis,
+            long versionLogRetentionMillis,
+            int batchSize,
+            long maxDurationMillis) {
+        int limit = Math.max(1, batchSize);
+        long deadlineNanos = System.nanoTime() + Math.max(100L, maxDurationMillis) * 1_000_000L;
+        long versionCutoff = nowMillis - Math.max(0L, versionLogRetentionMillis);
+
+        int totalFanout = drainTable(
+                () -> groupFanoutJobStore == null ? 0 : groupFanoutJobStore.deleteExpiredCompleted(nowMillis, limit),
+                limit,
+                deadlineNanos);
+        int totalVersionLogs = drainTable(
+                () -> versionLogRepository == null ? 0 : versionLogRepository.deleteLogsCreatedBefore(versionCutoff, limit),
+                limit,
+                deadlineNanos);
+        int totalControlEvents = drainTable(
+                () -> controlEventRepository == null ? 0 : controlEventRepository.deleteExpired(nowMillis, limit),
+                limit,
+                deadlineNanos);
+        return new CleanupSummary(totalFanout, totalVersionLogs, totalControlEvents);
+    }
+
+    private static int drainTable(java.util.function.IntSupplier batchDeleter, int batchSize, long deadlineNanos) {
+        int total = 0;
+        while (System.nanoTime() < deadlineNanos) {
+            int deleted = batchDeleter.getAsInt();
+            total += deleted;
+            if (deleted < batchSize) {
+                break;
+            }
+        }
+        return total;
     }
 
     public record CleanupSummary(
@@ -40,5 +91,8 @@ public class JdbcStorageRetentionCleaner {
             int deletedVersionLogs,
             int deletedControlEvents
     ) {
+        public int totalDeleted() {
+            return deletedFanoutJobs + deletedVersionLogs + deletedControlEvents;
+        }
     }
 }

@@ -7,7 +7,11 @@ import com.cheeseocean.im.common.api.enums.HandleResultEnum;
 import com.cheeseocean.im.common.api.enums.NeedVerificationEnum;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 
-import java.sql.Statement;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -15,28 +19,33 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Supplier;
 
 /**
- * 业务 JDBC 仓储公共 SQL 辅助工具（占位符、分片、安全动态 SET 白名单与 LIKE 转义）。
+ * 业务 JDBC 仓储公共 SQL 辅助工具（占位符、分片、安全动态 SET 白名单、LIKE 转义与死锁有界重试）。
  *
  * @author xxxcrel
  */
-final class JdbcSqlSupport {
+public final class JdbcSqlSupport {
 
-    static final int IN_CLAUSE_CHUNK_SIZE = 500;
+    public static final int IN_CLAUSE_CHUNK_SIZE = 500;
+    public static final int BATCH_WRITE_CHUNK_SIZE = 200;
+    private static final int MAX_DEADLOCK_RETRIES = 3;
+    private static final int MAX_UPSERT_RETRIES = 6;
 
     private JdbcSqlSupport() {
     }
 
-    static boolean isBlank(String value) {
+    public static boolean isBlank(String value) {
         return value == null || value.isBlank();
     }
 
-    static String placeholders(int count) {
+    public static String placeholders(int count) {
         return String.join(",", Collections.nCopies(count, "?"));
     }
 
-    static List<String> distinctNonBlank(Collection<String> values) {
+    public static List<String> distinctNonBlank(Collection<String> values) {
         if (values == null || values.isEmpty()) {
             return List.of();
         }
@@ -49,16 +58,24 @@ final class JdbcSqlSupport {
         return new ArrayList<>(set);
     }
 
-    static <T> List<List<T>> chunked(Collection<T> items) {
-        List<T> list = new ArrayList<>(items);
-        List<List<T>> chunks = new ArrayList<>();
-        for (int i = 0; i < list.size(); i += IN_CLAUSE_CHUNK_SIZE) {
-            chunks.add(list.subList(i, Math.min(list.size(), i + IN_CLAUSE_CHUNK_SIZE)));
+    public static <T> List<List<T>> chunked(Collection<T> items) {
+        return chunked(items, IN_CLAUSE_CHUNK_SIZE);
+    }
+
+    public static <T> List<List<T>> chunked(Collection<T> items, int chunkSize) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        int size = Math.max(1, chunkSize);
+        List<T> list = items instanceof List<T> l ? l : new ArrayList<>(items);
+        List<List<T>> chunks = new ArrayList<>((list.size() + size - 1) / size);
+        for (int i = 0; i < list.size(); i += size) {
+            chunks.add(list.subList(i, Math.min(list.size(), i + size)));
         }
         return chunks;
     }
 
-    static String containsLikePattern(String keyword) {
+    public static String containsLikePattern(String keyword) {
         String escaped = keyword
                 .replace("\\", "\\\\")
                 .replace("%", "\\%")
@@ -66,7 +83,7 @@ final class JdbcSqlSupport {
         return "%" + escaped.toLowerCase() + "%";
     }
 
-    static Object normalizeFieldValue(Object value) {
+    public static Object normalizeFieldValue(Object value) {
         if (value instanceof GroupMemberRoleEnum v) {
             return v.getCode();
         }
@@ -91,7 +108,7 @@ final class JdbcSqlSupport {
     /**
      * 按白名单映射构造参数化 {@code SET col1 = ?, col2 = ?} 片段，拒绝未知字段防止 SQL 注入。
      */
-    static DynamicSetClause buildDynamicSet(Map<String, Object> fields, Map<String, String> allowedColumns) {
+    public static DynamicSetClause buildDynamicSet(Map<String, Object> fields, Map<String, String> allowedColumns) {
         List<String> assignments = new ArrayList<>();
         List<Object> params = new ArrayList<>();
         for (Map.Entry<String, Object> entry : fields.entrySet()) {
@@ -110,20 +127,104 @@ final class JdbcSqlSupport {
     }
 
     /**
-     * 筛选批量 {@code INSERT IGNORE / ON CONFLICT DO NOTHING} 中未插入（已存在或驱动返回 {@code SUCCESS_NO_INFO}）的记录，
-     * 供后续执行条件 {@code UPDATE} 完成跨方言 upsert。
+     * 针对独立短事务的死锁/序列化冲突（SQLState 40001 / 40P01）执行最多 3 次带抖动的有界重试；
+     * 若当前已处于外层活跃事务内，则不吞异常而交由外层统一回滚。
      */
-    static <T> List<T> filterNotInserted(List<T> items, int[] counts) {
-        List<T> existing = new ArrayList<>();
-        for (int i = 0; i < items.size(); i++) {
-            int updated = i < counts.length ? counts[i] : 0;
-            if (updated == 0 || updated == Statement.SUCCESS_NO_INFO) {
-                existing.add(items.get(i));
+    public static <T> T executeWithDeadlockRetry(Supplier<T> action) {
+        int attempt = 0;
+        while (true) {
+            try {
+                return action.get();
+            } catch (DataAccessException ex) {
+                attempt++;
+                if (attempt >= MAX_DEADLOCK_RETRIES
+                        || TransactionSynchronizationManager.isActualTransactionActive()
+                        || !isRetryableDeadlock(ex)) {
+                    throw ex;
+                }
+                sleepBackoffMillis(attempt);
             }
         }
-        return existing;
     }
 
-    record DynamicSetClause(String sql, List<Object> params) {
+    public static void executeWithDeadlockRetry(Runnable action) {
+        executeWithDeadlockRetry(() -> {
+            action.run();
+            return null;
+        });
+    }
+
+    /**
+     * 针对独立短事务内的幂等 upsert（单调水位 / 首次累加插入）执行有界重试，
+     * 除死锁外亦覆盖非推测插入引擎（如 H2 MERGE）在首次并发插入时的主键冲突（SQLState 23505）。
+     */
+    public static <T> T executeWithUpsertRetry(Supplier<T> action) {
+        int attempt = 0;
+        while (true) {
+            try {
+                return action.get();
+            } catch (DataAccessException ex) {
+                attempt++;
+                if (attempt >= MAX_UPSERT_RETRIES
+                        || TransactionSynchronizationManager.isActualTransactionActive()
+                        || (!isRetryableDeadlock(ex) && !isDuplicateKey(ex))) {
+                    throw ex;
+                }
+                sleepBackoffMillis(attempt);
+            }
+        }
+    }
+
+    public static void executeWithUpsertRetry(Runnable action) {
+        executeWithUpsertRetry(() -> {
+            action.run();
+            return null;
+        });
+    }
+
+    public static boolean isDuplicateKey(Throwable ex) {
+        Throwable cursor = ex;
+        int depth = 0;
+        while (cursor != null && depth++ < 8) {
+            if (cursor instanceof DuplicateKeyException) {
+                return true;
+            }
+            if (cursor instanceof SQLException sqlEx && "23505".equals(sqlEx.getSQLState())) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
+    public static boolean isRetryableDeadlock(Throwable ex) {
+        Throwable cursor = ex;
+        int depth = 0;
+        while (cursor != null && depth++ < 8) {
+            if (cursor instanceof SQLException sqlEx) {
+                String state = sqlEx.getSQLState();
+                if ("40001".equals(state) || "40P01".equals(state)) {
+                    return true;
+                }
+                int errorCode = sqlEx.getErrorCode();
+                if (errorCode == 1213 || errorCode == 1205) {
+                    return true;
+                }
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
+    private static void sleepBackoffMillis(int attempt) {
+        long sleepMs = ThreadLocalRandom.current().nextLong(5L * attempt, 15L * attempt + 1L);
+        try {
+            Thread.sleep(sleepMs);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    public record DynamicSetClause(String sql, List<Object> params) {
     }
 }

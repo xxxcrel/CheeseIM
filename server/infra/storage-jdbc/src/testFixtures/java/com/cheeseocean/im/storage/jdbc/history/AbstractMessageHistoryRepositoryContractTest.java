@@ -100,6 +100,14 @@ public abstract class AbstractMessageHistoryRepositoryContractTest {
                 .isInstanceOf(DataIntegrityViolationException.class);
         assertThat(repository().findSlot("g:crew", 2L)).isNull();
         assertThat(repository().findSlot("g:crew", 3L)).isNull();
+
+        // 同 (conversationId, seq) 携带不同 serverMsgId 与不同 clientMsgId 也必须拒绝裂脑并回滚映射。
+        Message seqConflict = message("u2", null, "crew", "c-seq-conflict", "srv-seq-conflict", 1L,
+                ChatType.GROUP, ContentType.TEXT, "overwrite".getBytes(StandardCharsets.UTF_8), true, MessageStatus.ACCEPTED);
+        assertThatThrownBy(() -> repository().persist(historyEvent("g:crew", List.of(seqConflict))))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(repository().findMappingByClientMessageId("g:crew", "u2", "c-seq-conflict")).isNull();
+        assertThat(repository().findSlot("g:crew", 1L).getServerMsgId()).isEqualTo("srv-1");
     }
 
     @Test

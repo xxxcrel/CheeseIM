@@ -9,6 +9,7 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-autoconfigure'
     implementation 'com.zaxxer:HikariCP'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
+    implementation 'io.micrometer:micrometer-core'
 
     testFixturesImplementation project(':common-api')
     testFixturesImplementation project(':common-core')

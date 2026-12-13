@@ -6,15 +6,15 @@ import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.NeedVerificationEnum;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import org.springframework.jdbc.core.BatchPreparedStatementSetter;
+import com.cheeseocean.im.storage.jdbc.table.Column;
+import com.cheeseocean.im.storage.jdbc.table.TableSpec;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -27,36 +27,76 @@ import java.util.Optional;
  */
 public class JdbcGroupRepository implements GroupRepository {
 
-    private static final String SELECT_COLUMNS = """
-            SELECT group_id, group_name, notification, introduction, avatar_url, ex, status,
-                   creator_user_id, group_type, need_verification, look_member_info, apply_member_friend,
-                   notification_update_time, notification_user_id, membership_version, create_time
-            FROM im_group
-            """;
+    private static final Column<Group, String> COL_GROUP_ID = Column.string("group_id", Group::getGroupId);
+    private static final Column<Group, String> COL_GROUP_NAME = Column.string("group_name", Group::getGroupName);
+    private static final Column<Group, String> COL_NOTIFICATION = Column.string("notification", Group::getNotification);
+    private static final Column<Group, String> COL_INTRODUCTION = Column.string("introduction", Group::getIntroduction);
+    private static final Column<Group, String> COL_AVATAR_URL = Column.string("avatar_url", Group::getAvatarUrl);
+    private static final Column<Group, String> COL_EX = Column.string("ex", Group::getEx);
+    private static final Column<Group, Integer> COL_STATUS = Column.int32(
+            "status", g -> g.getStatus() != null ? g.getStatus().getCode() : GroupStatusEnum.NORMAL.getCode());
+    private static final Column<Group, String> COL_CREATOR_USER_ID =
+            Column.string("creator_user_id", Group::getCreatorUserId);
+    private static final Column<Group, Integer> COL_GROUP_TYPE = Column.int32(
+            "group_type",
+            g -> g.getGroupType() != null ? g.getGroupType().getCode() : GroupTypeEnum.NORMAL_GROUP.getCode());
+    private static final Column<Group, Integer> COL_NEED_VERIFICATION = Column.int32(
+            "need_verification",
+            g -> g.getNeedVerification() != null ? g.getNeedVerification().getCode() : 0);
+    private static final Column<Group, Integer> COL_LOOK_MEMBER_INFO =
+            Column.int32("look_member_info", Group::getLookMemberInfo);
+    private static final Column<Group, Integer> COL_APPLY_MEMBER_FRIEND =
+            Column.int32("apply_member_friend", Group::getApplyMemberFriend);
+    private static final Column<Group, Long> COL_NOTIFICATION_UPDATE_TIME =
+            Column.int64("notification_update_time", Group::getNotificationUpdateTime);
+    private static final Column<Group, String> COL_NOTIFICATION_USER_ID =
+            Column.string("notification_user_id", Group::getNotificationUserId);
+    private static final Column<Group, Long> COL_MEMBERSHIP_VERSION =
+            Column.int64("membership_version", Group::getMembershipVersion);
+    private static final Column<Group, Long> COL_CREATE_TIME = Column.int64("create_time", Group::getCreateTime);
+
+    private static final TableSpec<Group> TABLE = TableSpec.<Group>builder("im_group")
+            .pk(COL_GROUP_ID)
+            .column(COL_GROUP_NAME)
+            .column(COL_NOTIFICATION)
+            .column(COL_INTRODUCTION)
+            .column(COL_AVATAR_URL)
+            .column(COL_EX)
+            .column(COL_STATUS)
+            .column(COL_CREATOR_USER_ID)
+            .column(COL_GROUP_TYPE)
+            .column(COL_NEED_VERIFICATION)
+            .column(COL_LOOK_MEMBER_INFO)
+            .column(COL_APPLY_MEMBER_FRIEND)
+            .column(COL_NOTIFICATION_UPDATE_TIME)
+            .column(COL_NOTIFICATION_USER_ID)
+            .column(COL_MEMBERSHIP_VERSION)
+            .column(COL_CREATE_TIME)
+            .rowMapper(JdbcGroupRepository::mapRow)
+            .build();
 
     private static final Map<String, String> ALLOWED_COLUMNS = Map.ofEntries(
-            Map.entry("groupName", "group_name"),
-            Map.entry("notification", "notification"),
-            Map.entry("introduction", "introduction"),
-            Map.entry("avatarUrl", "avatar_url"),
-            Map.entry("faceUrl", "avatar_url"),
-            Map.entry("ex", "ex"),
-            Map.entry("status", "status"),
-            Map.entry("creatorUserId", "creator_user_id"),
-            Map.entry("groupType", "group_type"),
-            Map.entry("needVerification", "need_verification"),
-            Map.entry("lookMemberInfo", "look_member_info"),
-            Map.entry("applyMemberFriend", "apply_member_friend"),
-            Map.entry("notificationUpdateTime", "notification_update_time"),
-            Map.entry("notificationUserId", "notification_user_id"),
-            Map.entry("membershipVersion", "membership_version"),
-            Map.entry("createTime", "create_time")
+            Map.entry("groupName", COL_GROUP_NAME.name()),
+            Map.entry("notification", COL_NOTIFICATION.name()),
+            Map.entry("introduction", COL_INTRODUCTION.name()),
+            Map.entry("avatarUrl", COL_AVATAR_URL.name()),
+            Map.entry("faceUrl", COL_AVATAR_URL.name()),
+            Map.entry("ex", COL_EX.name()),
+            Map.entry("status", COL_STATUS.name()),
+            Map.entry("creatorUserId", COL_CREATOR_USER_ID.name()),
+            Map.entry("groupType", COL_GROUP_TYPE.name()),
+            Map.entry("needVerification", COL_NEED_VERIFICATION.name()),
+            Map.entry("lookMemberInfo", COL_LOOK_MEMBER_INFO.name()),
+            Map.entry("applyMemberFriend", COL_APPLY_MEMBER_FRIEND.name()),
+            Map.entry("notificationUpdateTime", COL_NOTIFICATION_UPDATE_TIME.name()),
+            Map.entry("notificationUserId", COL_NOTIFICATION_USER_ID.name()),
+            Map.entry("membershipVersion", COL_MEMBERSHIP_VERSION.name()),
+            Map.entry("createTime", COL_CREATE_TIME.name())
     );
 
     private final JdbcTemplate jdbcTemplate;
     private final TransactionTemplate transactionTemplate;
-    private final SqlDialect dialect;
-    private final RowMapper<Group> rowMapper;
+    private final String upsertSql;
 
     public JdbcGroupRepository(
             JdbcTemplate jdbcTemplate,
@@ -64,8 +104,12 @@ public class JdbcGroupRepository implements GroupRepository {
             SqlDialect dialect) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
-        this.dialect = Objects.requireNonNull(dialect, "dialect");
-        this.rowMapper = this::mapRow;
+        Objects.requireNonNull(dialect, "dialect");
+        this.upsertSql = dialect.upsert(
+                TABLE,
+                List.of(COL_GROUP_NAME, COL_NOTIFICATION, COL_INTRODUCTION, COL_AVATAR_URL, COL_EX, COL_STATUS,
+                        COL_CREATOR_USER_ID, COL_GROUP_TYPE, COL_NEED_VERIFICATION, COL_LOOK_MEMBER_INFO,
+                        COL_APPLY_MEMBER_FRIEND, COL_NOTIFICATION_UPDATE_TIME, COL_NOTIFICATION_USER_ID));
     }
 
     @Override
@@ -73,7 +117,7 @@ public class JdbcGroupRepository implements GroupRepository {
         if (JdbcSqlSupport.isBlank(groupId)) {
             return Optional.empty();
         }
-        List<Group> rows = jdbcTemplate.query(SELECT_COLUMNS + "WHERE group_id = ?", rowMapper, groupId);
+        List<Group> rows = jdbcTemplate.query(TABLE.selectByPkSql(), TABLE.rowMapper(), groupId);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
@@ -85,8 +129,8 @@ public class JdbcGroupRepository implements GroupRepository {
         }
         List<Group> results = new ArrayList<>(validIds.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
-            String sql = SELECT_COLUMNS + "WHERE group_id IN (" + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            results.addAll(jdbcTemplate.query(sql, rowMapper, chunk.toArray()));
+            String sql = TABLE.selectFromSql() + "WHERE group_id IN (" + JdbcSqlSupport.placeholders(chunk.size()) + ")";
+            results.addAll(jdbcTemplate.query(sql, TABLE.rowMapper(), chunk.toArray()));
         }
         return results;
     }
@@ -96,75 +140,15 @@ public class JdbcGroupRepository implements GroupRepository {
         if (groups == null || groups.isEmpty()) {
             return;
         }
-        List<Group> valid = groups.stream()
+        List<Group> valid = new ArrayList<>(groups.stream()
                 .filter(g -> g != null && !JdbcSqlSupport.isBlank(g.getGroupId()))
-                .toList();
+                .toList());
         if (valid.isEmpty()) {
             return;
         }
-        int[] counts = jdbcTemplate.batchUpdate(dialect.insertGroupIgnoreSql(), new BatchPreparedStatementSetter() {
-            @Override
-            public void setValues(PreparedStatement ps, int i) throws SQLException {
-                Group g = valid.get(i);
-                ps.setString(1, g.getGroupId());
-                ps.setString(2, g.getGroupName());
-                ps.setString(3, g.getNotification());
-                ps.setString(4, g.getIntroduction());
-                ps.setString(5, g.getAvatarUrl());
-                ps.setString(6, g.getEx());
-                ps.setInt(7, g.getStatus() != null ? g.getStatus().getCode() : GroupStatusEnum.NORMAL.getCode());
-                ps.setString(8, g.getCreatorUserId());
-                ps.setInt(9, g.getGroupType() != null ? g.getGroupType().getCode() : GroupTypeEnum.NORMAL_GROUP.getCode());
-                ps.setInt(10, g.getNeedVerification() != null ? g.getNeedVerification().getCode() : 0);
-                ps.setInt(11, g.getLookMemberInfo());
-                ps.setInt(12, g.getApplyMemberFriend());
-                ps.setLong(13, g.getNotificationUpdateTime());
-                ps.setString(14, g.getNotificationUserId());
-                ps.setLong(15, g.getMembershipVersion());
-                ps.setLong(16, g.getCreateTime());
-            }
-
-            @Override
-            public int getBatchSize() {
-                return valid.size();
-            }
-        });
-        List<Group> toUpdate = JdbcSqlSupport.filterNotInserted(valid, counts);
-        if (!toUpdate.isEmpty()) {
-            jdbcTemplate.batchUpdate(
-                    """
-                    UPDATE im_group
-                    SET group_name = ?, notification = ?, introduction = ?, avatar_url = ?, ex = ?,
-                        status = ?, creator_user_id = ?, group_type = ?, need_verification = ?,
-                        look_member_info = ?, apply_member_friend = ?, notification_update_time = ?,
-                        notification_user_id = ?
-                    WHERE group_id = ?
-                    """,
-                    new BatchPreparedStatementSetter() {
-                        @Override
-                        public void setValues(PreparedStatement ps, int i) throws SQLException {
-                            Group g = toUpdate.get(i);
-                            ps.setString(1, g.getGroupName());
-                            ps.setString(2, g.getNotification());
-                            ps.setString(3, g.getIntroduction());
-                            ps.setString(4, g.getAvatarUrl());
-                            ps.setString(5, g.getEx());
-                            ps.setInt(6, g.getStatus() != null ? g.getStatus().getCode() : GroupStatusEnum.NORMAL.getCode());
-                            ps.setString(7, g.getCreatorUserId());
-                            ps.setInt(8, g.getGroupType() != null ? g.getGroupType().getCode() : GroupTypeEnum.NORMAL_GROUP.getCode());
-                            ps.setInt(9, g.getNeedVerification() != null ? g.getNeedVerification().getCode() : 0);
-                            ps.setInt(10, g.getLookMemberInfo());
-                            ps.setInt(11, g.getApplyMemberFriend());
-                            ps.setLong(12, g.getNotificationUpdateTime());
-                            ps.setString(13, g.getNotificationUserId());
-                            ps.setString(14, g.getGroupId());
-                        }
-
-                        @Override
-                        public int getBatchSize() {
-                            return toUpdate.size();
-                        }
-                    });
+        valid.sort(Comparator.comparing(Group::getGroupId));
+        for (List<Group> chunk : JdbcSqlSupport.chunked(valid, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            jdbcTemplate.batchUpdate(upsertSql, TABLE.batchSetter(chunk));
         }
     }
 
@@ -217,26 +201,22 @@ public class JdbcGroupRepository implements GroupRepository {
         if (JdbcSqlSupport.isBlank(groupId)) {
             return 0L;
         }
-        Long version = transactionTemplate.execute(status -> {
-            List<Long> rows = jdbcTemplate.query(
-                    "SELECT membership_version FROM im_group WHERE group_id = ? FOR UPDATE",
-                    (rs, rowNum) -> rs.getLong(1),
-                    groupId);
-            if (rows.isEmpty()) {
-                return 0L;
-            }
-            long current = rows.get(0);
-            if (current <= 0L) {
-                return 0L;
-            }
-            long next = current + 1L;
-            jdbcTemplate.update(
-                    "UPDATE im_group SET membership_version = ? WHERE group_id = ?",
-                    next,
-                    groupId);
-            return next;
+        return JdbcSqlSupport.executeWithDeadlockRetry(() -> {
+            Long version = transactionTemplate.execute(status -> {
+                int updated = jdbcTemplate.update(
+                        "UPDATE im_group SET membership_version = membership_version + 1 WHERE group_id = ? AND membership_version > 0",
+                        groupId);
+                if (updated == 0) {
+                    return 0L;
+                }
+                Long current = jdbcTemplate.queryForObject(
+                        "SELECT membership_version FROM im_group WHERE group_id = ?",
+                        Long.class,
+                        groupId);
+                return current == null ? 0L : current;
+            });
+            return version == null ? 0L : version;
         });
-        return version == null ? 0L : version;
     }
 
     @Override
@@ -244,14 +224,14 @@ public class JdbcGroupRepository implements GroupRepository {
         int pageSize = pageSize(limit);
         int safeOffset = Math.max(0, offset);
         if (JdbcSqlSupport.isBlank(keyword)) {
-            String sql = SELECT_COLUMNS + "WHERE status <> ? ORDER BY create_time DESC LIMIT ? OFFSET ?";
-            return jdbcTemplate.query(sql, rowMapper, GroupStatusEnum.DISBANDED.getCode(), pageSize, safeOffset);
+            String sql = TABLE.selectFromSql() + "WHERE status <> ? ORDER BY create_time DESC LIMIT ? OFFSET ?";
+            return jdbcTemplate.query(sql, TABLE.rowMapper(), GroupStatusEnum.DISBANDED.getCode(), pageSize, safeOffset);
         }
-        String sql = SELECT_COLUMNS
+        String sql = TABLE.selectFromSql()
                 + "WHERE status <> ? AND LOWER(group_name) LIKE ? ESCAPE '\\' ORDER BY create_time DESC LIMIT ? OFFSET ?";
         return jdbcTemplate.query(
                 sql,
-                rowMapper,
+                TABLE.rowMapper(),
                 GroupStatusEnum.DISBANDED.getCode(),
                 JdbcSqlSupport.containsLikePattern(keyword),
                 pageSize,
@@ -281,13 +261,27 @@ public class JdbcGroupRepository implements GroupRepository {
         if (validIds.isEmpty()) {
             return new ArrayList<>();
         }
-        String sql = "SELECT group_id FROM im_group WHERE status <> ? AND group_id IN ("
-                + JdbcSqlSupport.placeholders(validIds.size())
-                + ") ORDER BY group_name ASC, create_time ASC";
-        List<Object> params = new ArrayList<>(validIds.size() + 1);
-        params.add(GroupStatusEnum.DISBANDED.getCode());
-        params.addAll(validIds);
-        return jdbcTemplate.query(sql, (rs, rowNum) -> rs.getString(1), params.toArray());
+        if (validIds.size() <= JdbcSqlSupport.IN_CLAUSE_CHUNK_SIZE) {
+            String sql = "SELECT group_id FROM im_group WHERE status <> ? AND group_id IN ("
+                    + JdbcSqlSupport.placeholders(validIds.size())
+                    + ") ORDER BY group_name ASC, create_time ASC";
+            List<Object> params = new ArrayList<>(validIds.size() + 1);
+            params.add(GroupStatusEnum.DISBANDED.getCode());
+            params.addAll(validIds);
+            return jdbcTemplate.query(sql, (rs, rowNum) -> rs.getString(1), params.toArray());
+        }
+        List<Group> loaded = new ArrayList<>(validIds.size());
+        for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
+            String sql = TABLE.selectFromSql() + "WHERE status <> ? AND group_id IN ("
+                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
+            List<Object> params = new ArrayList<>(chunk.size() + 1);
+            params.add(GroupStatusEnum.DISBANDED.getCode());
+            params.addAll(chunk);
+            loaded.addAll(jdbcTemplate.query(sql, TABLE.rowMapper(), params.toArray()));
+        }
+        loaded.sort(Comparator.comparing(Group::getGroupName, Comparator.nullsFirst(String::compareTo))
+                .thenComparingLong(Group::getCreateTime));
+        return loaded.stream().map(Group::getGroupId).toList();
     }
 
     @Override
@@ -298,41 +292,64 @@ public class JdbcGroupRepository implements GroupRepository {
         }
         int pageSize = pageSize(limit);
         int safeOffset = Math.max(0, offset);
-        StringBuilder sql = new StringBuilder(SELECT_COLUMNS)
-                .append("WHERE status <> ? AND group_id IN (")
-                .append(JdbcSqlSupport.placeholders(validIds.size()))
-                .append(") ");
-        List<Object> params = new ArrayList<>(validIds.size() + 4);
-        params.add(GroupStatusEnum.DISBANDED.getCode());
-        params.addAll(validIds);
-        if (!JdbcSqlSupport.isBlank(keyword)) {
-            sql.append("AND LOWER(group_name) LIKE ? ESCAPE '\\' ");
-            params.add(JdbcSqlSupport.containsLikePattern(keyword));
+        if (validIds.size() <= JdbcSqlSupport.IN_CLAUSE_CHUNK_SIZE) {
+            StringBuilder sql = new StringBuilder(TABLE.selectFromSql())
+                    .append("WHERE status <> ? AND group_id IN (")
+                    .append(JdbcSqlSupport.placeholders(validIds.size()))
+                    .append(") ");
+            List<Object> params = new ArrayList<>(validIds.size() + 4);
+            params.add(GroupStatusEnum.DISBANDED.getCode());
+            params.addAll(validIds);
+            if (!JdbcSqlSupport.isBlank(keyword)) {
+                sql.append("AND LOWER(group_name) LIKE ? ESCAPE '\\' ");
+                params.add(JdbcSqlSupport.containsLikePattern(keyword));
+            }
+            sql.append("ORDER BY group_name ASC, create_time ASC LIMIT ? OFFSET ?");
+            params.add(pageSize);
+            params.add(safeOffset);
+            return jdbcTemplate.query(sql.toString(), TABLE.rowMapper(), params.toArray());
         }
-        sql.append("ORDER BY group_name ASC, create_time ASC LIMIT ? OFFSET ?");
-        params.add(pageSize);
-        params.add(safeOffset);
-        return jdbcTemplate.query(sql.toString(), rowMapper, params.toArray());
+        List<Group> loaded = new ArrayList<>();
+        for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
+            StringBuilder sql = new StringBuilder(TABLE.selectFromSql())
+                    .append("WHERE status <> ? AND group_id IN (")
+                    .append(JdbcSqlSupport.placeholders(chunk.size()))
+                    .append(") ");
+            List<Object> params = new ArrayList<>(chunk.size() + 2);
+            params.add(GroupStatusEnum.DISBANDED.getCode());
+            params.addAll(chunk);
+            if (!JdbcSqlSupport.isBlank(keyword)) {
+                sql.append("AND LOWER(group_name) LIKE ? ESCAPE '\\' ");
+                params.add(JdbcSqlSupport.containsLikePattern(keyword));
+            }
+            loaded.addAll(jdbcTemplate.query(sql.toString(), TABLE.rowMapper(), params.toArray()));
+        }
+        loaded.sort(Comparator.comparing(Group::getGroupName, Comparator.nullsFirst(String::compareTo))
+                .thenComparingLong(Group::getCreateTime));
+        if (safeOffset >= loaded.size()) {
+            return new ArrayList<>();
+        }
+        return new ArrayList<>(loaded.subList(safeOffset, Math.min(loaded.size(), safeOffset + pageSize)));
     }
 
-    private Group mapRow(ResultSet rs, int rowNum) throws SQLException {
+    private static Group mapRow(ResultSet rs, int rowNum) throws SQLException {
         Group group = new Group();
-        group.setGroupId(rs.getString("group_id"));
-        group.setGroupName(rs.getString("group_name"));
-        group.setNotification(rs.getString("notification"));
-        group.setIntroduction(rs.getString("introduction"));
-        group.setAvatarUrl(rs.getString("avatar_url"));
-        group.setEx(rs.getString("ex"));
-        group.setStatus(GroupStatusEnum.fromCode(rs.getInt("status")));
-        group.setCreatorUserId(rs.getString("creator_user_id"));
-        group.setGroupType(GroupTypeEnum.fromCode(rs.getInt("group_type")));
-        group.setNeedVerification(NeedVerificationEnum.fromCode(rs.getInt("need_verification")));
-        group.setLookMemberInfo(rs.getInt("look_member_info"));
-        group.setApplyMemberFriend(rs.getInt("apply_member_friend"));
-        group.setNotificationUpdateTime(rs.getLong("notification_update_time"));
-        group.setNotificationUserId(rs.getString("notification_user_id"));
-        group.setMembershipVersion(rs.getLong("membership_version"));
-        group.setCreateTime(rs.getLong("create_time"));
+        group.setGroupId(COL_GROUP_ID.read(rs));
+        group.setGroupName(COL_GROUP_NAME.read(rs));
+        group.setNotification(COL_NOTIFICATION.read(rs));
+        group.setIntroduction(COL_INTRODUCTION.read(rs));
+        group.setAvatarUrl(COL_AVATAR_URL.read(rs));
+        group.setEx(COL_EX.read(rs));
+        group.setStatus(GroupStatusEnum.fromCode(COL_STATUS.read(rs)));
+        group.setCreatorUserId(COL_CREATOR_USER_ID.read(rs));
+        group.setGroupType(GroupTypeEnum.fromCode(COL_GROUP_TYPE.read(rs)));
+        group.setNeedVerification(NeedVerificationEnum.fromCode(COL_NEED_VERIFICATION.read(rs)));
+        group.setLookMemberInfo(COL_LOOK_MEMBER_INFO.read(rs));
+        group.setApplyMemberFriend(COL_APPLY_MEMBER_FRIEND.read(rs));
+        group.setNotificationUpdateTime(COL_NOTIFICATION_UPDATE_TIME.read(rs));
+        group.setNotificationUserId(COL_NOTIFICATION_USER_ID.read(rs));
+        group.setMembershipVersion(COL_MEMBERSHIP_VERSION.read(rs));
+        group.setCreateTime(COL_CREATE_TIME.read(rs));
         return group;
     }
 

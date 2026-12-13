@@ -2,6 +2,7 @@ package com.cheeseocean.im.storage.jdbc.history;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
+import com.cheeseocean.im.common.api.enums.MessageMutationTypeEnum;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
@@ -9,25 +10,24 @@ import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.storage.jdbc.business.JdbcSqlSupport;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
+import com.cheeseocean.im.storage.jdbc.table.Column;
+import com.cheeseocean.im.storage.jdbc.table.TableSpec;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.sql.Timestamp;
-import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -41,45 +41,171 @@ import java.util.Set;
 /**
  * 关系型消息历史共享 JDBC 实现（PostgreSQL / MySQL 共用，通过 {@link SqlDialect} 适配方言差异）。
  *
- * <p>消息采用一行一条的 {@code (conversation_id, seq)} 主键布局；批量持久化在单一本地事务内按
- * {@code (conversation_id, seq)} 稳定排序依次写入历史、附件与映射，并在映射冲突时严格校验已落盘
- * {@code (serverMsgId, seq)} 一致性，不一致则整批回滚。</p>
+ * <p>设计要点：
+ * <ul>
+ *   <li>JSON 序列化在开启数据库事务前完成，空选项/空属性存 {@code NULL}，避免持锁期间序列化与读路径多余反序列化；</li>
+ *   <li>历史表、附件表与映射表各自按主键升序排列并分块批写，消除跨表锁序反转与大包超限；</li>
+ *   <li>同时校验 {@code (conversation_id, seq)} 与 {@code (conversation_id, sender_id, client_msg_id)} 冲突，
+ *       任一冲突不匹配均回滚整批，彻底消除静默裂脑；</li>
+ *   <li>{@code created_at} 统一采用 UTC 毫秒 {@code BIGINT}，规避 MySQL {@code TIMESTAMP(6)} 2038 与时区偏移问题。</li>
+ * </ul></p>
  *
  * @author xxxcrel
  */
 public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
 
-    private static final int IN_CLAUSE_CHUNK_SIZE = 500;
+    public static final int MAX_PAGE_LIMIT = 500;
+    private static final int HISTORY_WRITE_CHUNK_SIZE = 100;
     private static final String REVOKED_SUFFIX = ":REVOKED";
     private static final TypeReference<Map<String, String>> STRING_MAP_TYPE = new TypeReference<>() {
     };
 
-    private static final String SQL_SELECT_HISTORY_COLUMNS = """
-            SELECT seq, client_msg_id, server_msg_id, sender_id, sender_name,
-                   receiver_id, group_id, session_type, content_type, content,
-                   send_time, create_time, status, platform_type, unique_id,
-                   source, options_json, attributes_json
-            FROM im_message_history
-            """;
+    private static final Column<HistoryRow, String> HIST_CONVERSATION_ID =
+            Column.string("conversation_id", HistoryRow::conversationId);
+    private static final Column<HistoryRow, Long> HIST_SEQ = Column.int64("seq", HistoryRow::seq);
+    private static final Column<HistoryRow, String> HIST_CLIENT_MSG_ID =
+            Column.string("client_msg_id", HistoryRow::clientMsgId);
+    private static final Column<HistoryRow, String> HIST_SERVER_MSG_ID =
+            Column.string("server_msg_id", HistoryRow::serverMsgId);
+    private static final Column<HistoryRow, String> HIST_SENDER_ID = Column.string("sender_id", HistoryRow::senderId);
+    private static final Column<HistoryRow, String> HIST_SENDER_NAME =
+            Column.string("sender_name", HistoryRow::senderName);
+    private static final Column<HistoryRow, String> HIST_RECEIVER_ID =
+            Column.string("receiver_id", HistoryRow::receiverId);
+    private static final Column<HistoryRow, String> HIST_GROUP_ID = Column.string("group_id", HistoryRow::groupId);
+    private static final Column<HistoryRow, Integer> HIST_SESSION_TYPE =
+            Column.int32("session_type", HistoryRow::sessionType);
+    private static final Column<HistoryRow, Integer> HIST_CONTENT_TYPE =
+            Column.int32("content_type", HistoryRow::contentType);
+    private static final Column<HistoryRow, byte[]> HIST_CONTENT = Column.bytes("content", HistoryRow::content);
+    private static final Column<HistoryRow, Long> HIST_SEND_TIME = Column.int64("send_time", HistoryRow::sendTime);
+    private static final Column<HistoryRow, Long> HIST_CREATE_TIME =
+            Column.int64("create_time", HistoryRow::createTime);
+    private static final Column<HistoryRow, Integer> HIST_STATUS = Column.int32("status", HistoryRow::status);
+    private static final Column<HistoryRow, Integer> HIST_PLATFORM_TYPE =
+            Column.int32("platform_type", HistoryRow::platformType);
+    private static final Column<HistoryRow, String> HIST_UNIQUE_ID = Column.string("unique_id", HistoryRow::uniqueId);
+    private static final Column<HistoryRow, Integer> HIST_SOURCE = Column.int32("source", HistoryRow::source);
+    private static final Column<HistoryRow, Boolean> HIST_NEED_UNREAD_COUNT =
+            Column.bool("need_unread_count", HistoryRow::needUnreadCount);
+    private static final Column<HistoryRow, String> HIST_OPTIONS_JSON =
+            Column.string("options_json", HistoryRow::optionsJson);
+    private static final Column<HistoryRow, String> HIST_ATTRIBUTES_JSON =
+            Column.string("attributes_json", HistoryRow::attributesJson);
+    private static final Column<HistoryRow, Long> HIST_CREATED_AT = Column.int64("created_at", HistoryRow::createdAt);
 
-    private static final String SQL_SELECT_MAPPING_COLUMNS = """
-            SELECT mapping_id, conversation_id, client_msg_id, server_msg_id,
-                   seq, sender_id, send_time, created_at
-            FROM im_message_id_mapping
-            """;
+    private static final TableSpec<HistoryRow> HISTORY_TABLE = TableSpec.<HistoryRow>builder("im_message_history")
+            .pk(HIST_CONVERSATION_ID)
+            .pk(HIST_SEQ)
+            .column(HIST_CLIENT_MSG_ID)
+            .column(HIST_SERVER_MSG_ID)
+            .column(HIST_SENDER_ID)
+            .column(HIST_SENDER_NAME)
+            .column(HIST_RECEIVER_ID)
+            .column(HIST_GROUP_ID)
+            .column(HIST_SESSION_TYPE)
+            .column(HIST_CONTENT_TYPE)
+            .column(HIST_CONTENT)
+            .column(HIST_SEND_TIME)
+            .column(HIST_CREATE_TIME)
+            .column(HIST_STATUS)
+            .column(HIST_PLATFORM_TYPE)
+            .column(HIST_UNIQUE_ID)
+            .column(HIST_SOURCE)
+            .column(HIST_NEED_UNREAD_COUNT)
+            .column(HIST_OPTIONS_JSON)
+            .column(HIST_ATTRIBUTES_JSON)
+            .column(HIST_CREATED_AT)
+            .build();
 
-    private static final String SQL_SELECT_MUTATION_COLUMNS = """
-            SELECT mutation_id, server_msg_id, conversation_id, mutation_type,
-                   operator_user_id, operator_name, target_sender_id, target_sender_name,
-                   reason, mutation_version, created_at
-            FROM im_message_mutation
-            """;
+    private static final Column<AttachmentRow, String> ATT_ID = Column.string("attachment_id", AttachmentRow::attachmentId);
+    private static final Column<AttachmentRow, String> ATT_CONVERSATION_ID =
+            Column.string("conversation_id", AttachmentRow::conversationId);
+    private static final Column<AttachmentRow, String> ATT_SERVER_MSG_ID =
+            Column.string("server_msg_id", AttachmentRow::serverMsgId);
+    private static final Column<AttachmentRow, String> ATT_CLIENT_MSG_ID =
+            Column.string("client_msg_id", AttachmentRow::clientMsgId);
+    private static final Column<AttachmentRow, Long> ATT_SEQ = Column.int64("seq", AttachmentRow::seq);
+    private static final Column<AttachmentRow, String> ATT_SENDER_ID = Column.string("sender_id", AttachmentRow::senderId);
+    private static final Column<AttachmentRow, Integer> ATT_CONTENT_TYPE =
+            Column.int32("content_type", AttachmentRow::contentType);
+    private static final Column<AttachmentRow, Long> ATT_SEND_TIME = Column.int64("send_time", AttachmentRow::sendTime);
+    private static final Column<AttachmentRow, Long> ATT_CREATED_AT = Column.int64("created_at", AttachmentRow::createdAt);
+
+    private static final TableSpec<AttachmentRow> ATTACHMENT_TABLE =
+            TableSpec.<AttachmentRow>builder("im_attachment_metadata")
+                    .pk(ATT_ID)
+                    .column(ATT_CONVERSATION_ID)
+                    .column(ATT_SERVER_MSG_ID)
+                    .column(ATT_CLIENT_MSG_ID)
+                    .column(ATT_SEQ)
+                    .column(ATT_SENDER_ID)
+                    .column(ATT_CONTENT_TYPE)
+                    .column(ATT_SEND_TIME)
+                    .column(ATT_CREATED_AT)
+                    .build();
+
+    private static final Column<MappingRow, String> MAP_CONVERSATION_ID =
+            Column.string("conversation_id", MappingRow::conversationId);
+    private static final Column<MappingRow, String> MAP_SENDER_ID = Column.string("sender_id", MappingRow::senderId);
+    private static final Column<MappingRow, String> MAP_CLIENT_MSG_ID =
+            Column.string("client_msg_id", MappingRow::clientMsgId);
+    private static final Column<MappingRow, String> MAP_SERVER_MSG_ID =
+            Column.string("server_msg_id", MappingRow::serverMsgId);
+    private static final Column<MappingRow, Long> MAP_SEQ = Column.int64("seq", MappingRow::seq);
+    private static final Column<MappingRow, Long> MAP_SEND_TIME = Column.int64("send_time", MappingRow::sendTime);
+    private static final Column<MappingRow, Long> MAP_CREATED_AT = Column.int64("created_at", MappingRow::createdAt);
+
+    private static final TableSpec<MappingRow> MAPPING_TABLE = TableSpec.<MappingRow>builder("im_message_id_mapping")
+            .pk(MAP_CONVERSATION_ID)
+            .pk(MAP_SENDER_ID)
+            .pk(MAP_CLIENT_MSG_ID)
+            .column(MAP_SERVER_MSG_ID)
+            .column(MAP_SEQ)
+            .column(MAP_SEND_TIME)
+            .column(MAP_CREATED_AT)
+            .build();
+
+    private static final Column<MutationRow, String> MUT_ID = Column.string("mutation_id", MutationRow::mutationId);
+    private static final Column<MutationRow, String> MUT_SERVER_MSG_ID =
+            Column.string("server_msg_id", MutationRow::serverMsgId);
+    private static final Column<MutationRow, String> MUT_CONVERSATION_ID =
+            Column.string("conversation_id", MutationRow::conversationId);
+    private static final Column<MutationRow, Integer> MUT_TYPE =
+            Column.int32("mutation_type", MutationRow::mutationType);
+    private static final Column<MutationRow, String> MUT_OPERATOR_USER_ID =
+            Column.string("operator_user_id", MutationRow::operatorUserId);
+    private static final Column<MutationRow, String> MUT_OPERATOR_NAME =
+            Column.string("operator_name", MutationRow::operatorName);
+    private static final Column<MutationRow, String> MUT_TARGET_SENDER_ID =
+            Column.string("target_sender_id", MutationRow::targetSenderId);
+    private static final Column<MutationRow, String> MUT_TARGET_SENDER_NAME =
+            Column.string("target_sender_name", MutationRow::targetSenderName);
+    private static final Column<MutationRow, String> MUT_REASON = Column.string("reason", MutationRow::reason);
+    private static final Column<MutationRow, Long> MUT_VERSION =
+            Column.int64("mutation_version", MutationRow::mutationVersion);
+    private static final Column<MutationRow, Long> MUT_CREATED_AT = Column.int64("created_at", MutationRow::createdAt);
+
+    private static final TableSpec<MutationRow> MUTATION_TABLE = TableSpec.<MutationRow>builder("im_message_mutation")
+            .pk(MUT_ID)
+            .column(MUT_SERVER_MSG_ID)
+            .column(MUT_CONVERSATION_ID)
+            .column(MUT_TYPE)
+            .column(MUT_OPERATOR_USER_ID)
+            .column(MUT_OPERATOR_NAME)
+            .column(MUT_TARGET_SENDER_ID)
+            .column(MUT_TARGET_SENDER_NAME)
+            .column(MUT_REASON)
+            .column(MUT_VERSION)
+            .column(MUT_CREATED_AT)
+            .build();
 
     private static final String SQL_COUNT_UNREAD = """
             SELECT COUNT(*)
             FROM im_message_history m
             LEFT JOIN im_message_mutation mu
-                   ON mu.mutation_id = CONCAT(m.server_msg_id, ':REVOKED')
+                   ON mu.server_msg_id = m.server_msg_id
+                  AND mu.mutation_type = ?
             WHERE m.conversation_id = ?
               AND m.seq > ?
               AND m.seq <= ?
@@ -92,7 +218,10 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     private final JdbcTemplate jdbcTemplate;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
-    private final SqlDialect dialect;
+    private final String insertHistoryIgnoreSql;
+    private final String insertAttachmentIgnoreSql;
+    private final String insertMappingIgnoreSql;
+    private final String insertMutationIgnoreSql;
     private final RowMapper<MessageSlot> slotRowMapper;
     private final RowMapper<MessageIdMapping> mappingRowMapper;
     private final RowMapper<AttachmentMetadata> attachmentRowMapper;
@@ -106,11 +235,15 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
-        this.dialect = Objects.requireNonNull(dialect, "dialect");
+        Objects.requireNonNull(dialect, "dialect");
+        this.insertHistoryIgnoreSql = dialect.insertIgnore(HISTORY_TABLE);
+        this.insertAttachmentIgnoreSql = dialect.insertIgnore(ATTACHMENT_TABLE);
+        this.insertMappingIgnoreSql = dialect.insertIgnore(MAPPING_TABLE);
+        this.insertMutationIgnoreSql = dialect.insertIgnore(MUTATION_TABLE);
         this.slotRowMapper = this::mapSlot;
-        this.mappingRowMapper = this::mapMapping;
-        this.attachmentRowMapper = this::mapAttachment;
-        this.mutationRowMapper = this::mapMutation;
+        this.mappingRowMapper = JdbcMessageHistoryRepository::mapMapping;
+        this.attachmentRowMapper = JdbcMessageHistoryRepository::mapAttachment;
+        this.mutationRowMapper = JdbcMessageHistoryRepository::mapMutation;
     }
 
     @Override
@@ -136,185 +269,233 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                 continue;
             }
             String conversationId = event.getConversationId();
-            if (conversationId == null || conversationId.isBlank()) {
+            if (JdbcSqlSupport.isBlank(conversationId)) {
                 throw new IllegalArgumentException("HistoryEvent requires conversationId");
             }
             for (Message message : messages) {
                 if (message == null) {
                     continue;
                 }
+                if (message.getSeq() == null || message.getSeq() <= 0L) {
+                    throw new IllegalArgumentException("Message requires positive seq: conversationId=" + conversationId);
+                }
+                if (JdbcSqlSupport.isBlank(message.getServerMsgId())) {
+                    throw new IllegalArgumentException("Message requires non-blank serverMsgId: conversationId=" + conversationId);
+                }
+                // 校验三元组非空并提前在事务外完成 JSON 序列化，缩短数据库锁持有时间。
                 String mappingId = mappingId(conversationId, message.getSenderId(), message.getClientMsgId());
                 String attachmentId = (message.getContentType() != null && message.getContentType().hasAttachment())
-                        ? extractAttachmentId(message.getContent())
+                        ? extractAttachmentId(conversationId, message.getSeq(), message.getContent())
                         : null;
-                pending.add(new PendingMessage(conversationId, mappingId, attachmentId, message));
+                String optionsJson = serializeOptions(message.getOptions());
+                String attributesJson = serializeAttributes(message.getAttributes());
+                pending.add(new PendingMessage(
+                        conversationId,
+                        mappingId,
+                        attachmentId,
+                        optionsJson,
+                        attributesJson,
+                        message));
             }
         }
         if (pending.isEmpty()) {
             return;
         }
 
-        // 按主键顺序稳定排序，降低 B+Tree 页分裂并避免并发批写死锁。
-        pending.sort(Comparator.comparing(PendingMessage::conversationId)
-                .thenComparingLong(entry -> entry.message().getSeq() == null ? 0L : entry.message().getSeq()));
+        List<PendingMessage> historySorted = new ArrayList<>(pending);
+        historySorted.sort(Comparator.comparing(PendingMessage::conversationId)
+                .thenComparingLong(entry -> entry.message().getSeq()));
 
-        List<PendingMessage> attachments = pending.stream()
+        List<PendingMessage> attachmentsSorted = pending.stream()
                 .filter(entry -> entry.attachmentId() != null)
+                .sorted(Comparator.comparing(PendingMessage::attachmentId))
                 .toList();
-        Timestamp now = Timestamp.from(Instant.now());
 
-        transactionTemplate.executeWithoutResult(status -> {
-            insertHistoryBatch(pending, now);
-            if (!attachments.isEmpty()) {
-                insertAttachmentBatch(attachments, now);
-            }
-            int[] mappingCounts = insertMappingBatch(pending, now);
-            verifyMappingConflicts(pending, mappingCounts);
-        });
+        List<PendingMessage> mappingsSorted = new ArrayList<>(pending);
+        mappingsSorted.sort(Comparator.comparing(PendingMessage::conversationId)
+                .thenComparing(entry -> entry.message().getSenderId())
+                .thenComparing(entry -> entry.message().getClientMsgId()));
+
+        long nowMillis = System.currentTimeMillis();
+
+        JdbcSqlSupport.executeWithDeadlockRetry(() ->
+                transactionTemplate.executeWithoutResult(status -> {
+                    for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(historySorted, HISTORY_WRITE_CHUNK_SIZE)) {
+                        int[] historyCounts = insertHistoryBatch(chunk, nowMillis);
+                        verifyHistoryConflicts(chunk, historyCounts);
+                    }
+                    if (!attachmentsSorted.isEmpty()) {
+                        for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(
+                                attachmentsSorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+                            insertAttachmentBatch(chunk, nowMillis);
+                        }
+                    }
+                    for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(
+                            mappingsSorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+                        int[] mappingCounts = insertMappingBatch(chunk, nowMillis);
+                        verifyMappingConflicts(chunk, mappingCounts);
+                    }
+                }));
     }
 
-    private void insertHistoryBatch(List<PendingMessage> pending, Timestamp now) {
-        jdbcTemplate.batchUpdate(dialect.insertHistoryIgnoreSql(), new BatchPreparedStatementSetter() {
-            @Override
-            public void setValues(PreparedStatement ps, int i) throws SQLException {
-                PendingMessage entry = pending.get(i);
-                Message message = entry.message();
-                ps.setString(1, entry.conversationId());
-                setNullableLong(ps, 2, message.getSeq());
-                ps.setString(3, message.getClientMsgId());
-                ps.setString(4, message.getServerMsgId());
-                ps.setString(5, message.getSenderId());
-                ps.setString(6, message.getSenderNickName());
-                ps.setString(7, message.getReceiverId());
-                ps.setString(8, message.getGroupId());
-                setNullableInt(ps, 9, message.getChatType() == null ? null : message.getChatType().getCode());
-                setNullableInt(ps, 10, message.getContentType() == null ? null : message.getContentType().getCode());
-                if (message.getContent() == null) {
-                    ps.setNull(11, Types.BINARY);
-                } else {
-                    ps.setBytes(11, message.getContent());
-                }
-                setNullableLong(ps, 12, message.getSendTime());
-                setNullableLong(ps, 13, message.getCreateTime());
-                setNullableInt(ps, 14, message.getStatus() == null ? null : message.getStatus().getCode());
-                setNullableInt(ps, 15, message.getPlatformType() == null ? null : message.getPlatformType().getCode());
-                ps.setString(16, message.getUniqueId());
-                setNullableInt(ps, 17, message.getSource() == null ? null : message.getSource().getCode());
-                boolean needUnread = message.getOptions() == null
-                        || !Boolean.FALSE.equals(message.getOptions().getNeedUnreadCount());
-                ps.setBoolean(18, needUnread);
-                ps.setString(19, writeJson(message.getOptions()));
-                ps.setString(20, writeJson(message.getAttributes()));
-                ps.setTimestamp(21, now);
-            }
-
-            @Override
-            public int getBatchSize() {
-                return pending.size();
-            }
-        });
+    private int[] insertHistoryBatch(List<PendingMessage> pending, long nowMillis) {
+        List<HistoryRow> rows = new ArrayList<>(pending.size());
+        for (PendingMessage entry : pending) {
+            Message message = entry.message();
+            boolean needUnread = message.getOptions() == null
+                    || !Boolean.FALSE.equals(message.getOptions().getNeedUnreadCount());
+            rows.add(new HistoryRow(
+                    entry.conversationId(),
+                    message.getSeq(),
+                    message.getClientMsgId(),
+                    message.getServerMsgId(),
+                    message.getSenderId(),
+                    message.getSenderNickName(),
+                    message.getReceiverId(),
+                    message.getGroupId(),
+                    message.getChatType() == null ? null : message.getChatType().getCode(),
+                    message.getContentType() == null ? null : message.getContentType().getCode(),
+                    message.getContent(),
+                    message.getSendTime(),
+                    message.getCreateTime(),
+                    message.getStatus() == null ? null : message.getStatus().getCode(),
+                    message.getPlatformType() == null ? null : message.getPlatformType().getCode(),
+                    message.getUniqueId(),
+                    message.getSource() == null ? null : message.getSource().getCode(),
+                    needUnread,
+                    entry.optionsJson(),
+                    entry.attributesJson(),
+                    nowMillis));
+        }
+        return jdbcTemplate.batchUpdate(insertHistoryIgnoreSql, HISTORY_TABLE.batchSetter(rows));
     }
 
-    private void insertAttachmentBatch(List<PendingMessage> attachments, Timestamp now) {
-        jdbcTemplate.batchUpdate(dialect.insertAttachmentIgnoreSql(), new BatchPreparedStatementSetter() {
-            @Override
-            public void setValues(PreparedStatement ps, int i) throws SQLException {
-                PendingMessage entry = attachments.get(i);
-                Message message = entry.message();
-                ps.setString(1, entry.attachmentId());
-                ps.setString(2, entry.conversationId());
-                ps.setString(3, message.getServerMsgId());
-                ps.setString(4, message.getClientMsgId());
-                setNullableLong(ps, 5, message.getSeq());
-                ps.setString(6, message.getSenderId());
-                setNullableInt(ps, 7, message.getContentType() == null ? null : message.getContentType().getCode());
-                setNullableLong(ps, 8, message.getSendTime());
-                ps.setTimestamp(9, now);
-            }
-
-            @Override
-            public int getBatchSize() {
-                return attachments.size();
-            }
-        });
-    }
-
-    private int[] insertMappingBatch(List<PendingMessage> pending, Timestamp now) {
-        return jdbcTemplate.batchUpdate(dialect.insertMappingIgnoreSql(), new BatchPreparedStatementSetter() {
-            @Override
-            public void setValues(PreparedStatement ps, int i) throws SQLException {
-                PendingMessage entry = pending.get(i);
-                Message message = entry.message();
-                ps.setString(1, entry.mappingId());
-                ps.setString(2, entry.conversationId());
-                ps.setString(3, message.getSenderId());
-                ps.setString(4, message.getClientMsgId());
-                ps.setString(5, message.getServerMsgId());
-                setNullableLong(ps, 6, message.getSeq());
-                setNullableLong(ps, 7, message.getSendTime());
-                ps.setTimestamp(8, now);
-            }
-
-            @Override
-            public int getBatchSize() {
-                return pending.size();
-            }
-        });
-    }
-
-    private void verifyMappingConflicts(List<PendingMessage> pending, int[] counts) {
-        List<PendingMessage> suspects = new ArrayList<>();
+    private void verifyHistoryConflicts(List<PendingMessage> pending, int[] counts) {
+        Map<String, List<PendingMessage>> suspectsByConv = new LinkedHashMap<>();
         for (int i = 0; i < pending.size(); i++) {
             int updated = i < counts.length ? counts[i] : 0;
             if (updated == 0 || updated == Statement.SUCCESS_NO_INFO) {
-                suspects.add(pending.get(i));
+                PendingMessage entry = pending.get(i);
+                suspectsByConv.computeIfAbsent(entry.conversationId(), ignored -> new ArrayList<>()).add(entry);
             }
         }
-        if (suspects.isEmpty()) {
+        if (suspectsByConv.isEmpty()) {
             return;
         }
-        Set<String> suspectIds = new LinkedHashSet<>();
-        for (PendingMessage entry : suspects) {
-            suspectIds.add(entry.mappingId());
-        }
-        Map<String, MessageIdMapping> storedById = findMappingsByIds(suspectIds);
-        for (PendingMessage entry : suspects) {
-            Message incoming = entry.message();
-            MessageIdMapping stored = storedById.get(entry.mappingId());
-            if (stored == null) {
-                stored = findMappingByClientMessageId(
-                        entry.conversationId(), incoming.getSenderId(), incoming.getClientMsgId());
+        for (Map.Entry<String, List<PendingMessage>> convEntry : suspectsByConv.entrySet()) {
+            String conversationId = convEntry.getKey();
+            List<PendingMessage> suspects = convEntry.getValue();
+            Set<Long> seqs = new LinkedHashSet<>(suspects.size());
+            for (PendingMessage entry : suspects) {
+                seqs.add(entry.message().getSeq());
             }
-            if (stored == null
-                    || !Objects.equals(stored.getServerMsgId(), incoming.getServerMsgId())
-                    || !Objects.equals(stored.getSeq(), incoming.getSeq())) {
-                throw new DataIntegrityViolationException(
-                        "Conflicting message_id_mapping identity for mappingId=" + entry.mappingId());
+            Map<Long, String> storedServerMsgIds = new HashMap<>(seqs.size());
+            for (List<Long> chunk : JdbcSqlSupport.chunked(seqs)) {
+                String sql = "SELECT seq, server_msg_id FROM im_message_history WHERE conversation_id = ? AND seq IN ("
+                        + JdbcSqlSupport.placeholders(chunk.size()) + ")";
+                List<Object> params = new ArrayList<>(chunk.size() + 1);
+                params.add(conversationId);
+                params.addAll(chunk);
+                jdbcTemplate.query(sql, rs -> {
+                    storedServerMsgIds.put(rs.getLong("seq"), rs.getString("server_msg_id"));
+                }, params.toArray());
             }
-        }
-    }
-
-    private Map<String, MessageIdMapping> findMappingsByIds(Set<String> mappingIds) {
-        if (mappingIds.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, MessageIdMapping> result = new LinkedHashMap<>();
-        for (List<String> chunk : chunked(mappingIds)) {
-            String sql = SQL_SELECT_MAPPING_COLUMNS + "WHERE mapping_id IN (" + placeholders(chunk.size()) + ")";
-            List<MessageIdMapping> rows = jdbcTemplate.query(sql, mappingRowMapper, chunk.toArray());
-            for (MessageIdMapping row : rows) {
-                if (row != null && row.getId() != null) {
-                    result.putIfAbsent(row.getId(), row);
+            for (PendingMessage entry : suspects) {
+                long seq = entry.message().getSeq();
+                String storedServerMsgId = storedServerMsgIds.get(seq);
+                if (!Objects.equals(storedServerMsgId, entry.message().getServerMsgId())) {
+                    throw new DataIntegrityViolationException(
+                            "Conflicting im_message_history identity for conversationId=" + conversationId
+                                    + ", seq=" + seq);
                 }
             }
         }
-        return result;
+    }
+
+    private void insertAttachmentBatch(List<PendingMessage> attachments, long nowMillis) {
+        List<AttachmentRow> rows = new ArrayList<>(attachments.size());
+        for (PendingMessage entry : attachments) {
+            Message message = entry.message();
+            rows.add(new AttachmentRow(
+                    entry.attachmentId(),
+                    entry.conversationId(),
+                    message.getServerMsgId(),
+                    message.getClientMsgId(),
+                    message.getSeq(),
+                    message.getSenderId(),
+                    message.getContentType() == null ? null : message.getContentType().getCode(),
+                    message.getSendTime(),
+                    nowMillis));
+        }
+        jdbcTemplate.batchUpdate(insertAttachmentIgnoreSql, ATTACHMENT_TABLE.batchSetter(rows));
+    }
+
+    private int[] insertMappingBatch(List<PendingMessage> pending, long nowMillis) {
+        List<MappingRow> rows = new ArrayList<>(pending.size());
+        for (PendingMessage entry : pending) {
+            Message message = entry.message();
+            rows.add(new MappingRow(
+                    entry.conversationId(),
+                    message.getSenderId(),
+                    message.getClientMsgId(),
+                    message.getServerMsgId(),
+                    message.getSeq(),
+                    message.getSendTime(),
+                    nowMillis));
+        }
+        return jdbcTemplate.batchUpdate(insertMappingIgnoreSql, MAPPING_TABLE.batchSetter(rows));
+    }
+
+    private void verifyMappingConflicts(List<PendingMessage> pending, int[] counts) {
+        Map<String, List<PendingMessage>> suspectsByConv = new LinkedHashMap<>();
+        for (int i = 0; i < pending.size(); i++) {
+            int updated = i < counts.length ? counts[i] : 0;
+            if (updated == 0 || updated == Statement.SUCCESS_NO_INFO) {
+                PendingMessage entry = pending.get(i);
+                suspectsByConv.computeIfAbsent(entry.conversationId(), ignored -> new ArrayList<>()).add(entry);
+            }
+        }
+        if (suspectsByConv.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, List<PendingMessage>> convEntry : suspectsByConv.entrySet()) {
+            String conversationId = convEntry.getKey();
+            List<PendingMessage> suspects = convEntry.getValue();
+            Set<String> clientMsgIds = new LinkedHashSet<>(suspects.size());
+            for (PendingMessage entry : suspects) {
+                clientMsgIds.add(entry.message().getClientMsgId());
+            }
+            Map<String, MessageIdMapping> storedById = new HashMap<>(suspects.size());
+            for (List<String> chunk : JdbcSqlSupport.chunked(clientMsgIds)) {
+                String sql = MAPPING_TABLE.selectFromSql()
+                        + "WHERE conversation_id = ? AND client_msg_id IN ("
+                        + JdbcSqlSupport.placeholders(chunk.size()) + ")";
+                List<Object> params = new ArrayList<>(chunk.size() + 1);
+                params.add(conversationId);
+                params.addAll(chunk);
+                for (MessageIdMapping row : jdbcTemplate.query(sql, mappingRowMapper, params.toArray())) {
+                    if (row != null && row.getId() != null) {
+                        storedById.putIfAbsent(row.getId(), row);
+                    }
+                }
+            }
+            for (PendingMessage entry : suspects) {
+                Message incoming = entry.message();
+                MessageIdMapping stored = storedById.get(entry.mappingId());
+                if (stored == null
+                        || !Objects.equals(stored.getServerMsgId(), incoming.getServerMsgId())
+                        || !Objects.equals(stored.getSeq(), incoming.getSeq())) {
+                    throw new DataIntegrityViolationException(
+                            "Conflicting message_id_mapping identity for mappingId=" + entry.mappingId());
+                }
+            }
+        }
     }
 
     public static String mappingId(String conversationId, String senderId, String clientMsgId) {
-        if (conversationId == null || conversationId.isBlank()
-                || senderId == null || senderId.isBlank()
-                || clientMsgId == null || clientMsgId.isBlank()) {
+        if (JdbcSqlSupport.isBlank(conversationId)
+                || JdbcSqlSupport.isBlank(senderId)
+                || JdbcSqlSupport.isBlank(clientMsgId)) {
             throw new IllegalArgumentException(
                     "MessageIdMapping requires non-blank conversationId, senderId, and clientMsgId");
         }
@@ -328,12 +509,13 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
 
     @Override
     public List<MessageSlot> findRecentMessages(String conversationId, int limit) {
-        if (conversationId == null || conversationId.isBlank() || limit <= 0) {
+        if (JdbcSqlSupport.isBlank(conversationId) || limit <= 0) {
             return List.of();
         }
-        String sql = SQL_SELECT_HISTORY_COLUMNS
+        int effectiveLimit = Math.min(limit, MAX_PAGE_LIMIT);
+        String sql = HISTORY_TABLE.selectFromSql()
                 + "WHERE conversation_id = ? ORDER BY seq DESC LIMIT ?";
-        return jdbcTemplate.query(sql, slotRowMapper, conversationId, limit);
+        return jdbcTemplate.query(sql, slotRowMapper, conversationId, effectiveLimit);
     }
 
     @Override
@@ -342,16 +524,17 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
             long beginSeq,
             long endSeq,
             int limit) {
-        if (conversationId == null || conversationId.isBlank()
+        if (JdbcSqlSupport.isBlank(conversationId)
                 || beginSeq <= 0L || endSeq <= 0L || endSeq < beginSeq || limit <= 0) {
             return new MessageRangeSlice(List.of(), Math.max(0L, beginSeq - 1L), true, 0);
         }
-        int probeLimit = limit == Integer.MAX_VALUE ? Integer.MAX_VALUE : limit + 1;
-        String sql = SQL_SELECT_HISTORY_COLUMNS
+        int effectiveLimit = Math.min(limit, MAX_PAGE_LIMIT);
+        int probeLimit = effectiveLimit + 1;
+        String sql = HISTORY_TABLE.selectFromSql()
                 + "WHERE conversation_id = ? AND seq >= ? AND seq <= ? ORDER BY seq ASC LIMIT ?";
         List<MessageSlot> rows = jdbcTemplate.query(sql, slotRowMapper, conversationId, beginSeq, endSeq, probeLimit);
-        if (rows.size() > limit) {
-            List<MessageSlot> page = new ArrayList<>(rows.subList(0, limit));
+        if (rows.size() > effectiveLimit) {
+            List<MessageSlot> page = new ArrayList<>(rows.subList(0, effectiveLimit));
             long coveredEndSeq = page.get(page.size() - 1).getSeq();
             return new MessageRangeSlice(page, coveredEndSeq, false, 1);
         }
@@ -360,26 +543,20 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
 
     @Override
     public MessageSlot findSlot(String conversationId, long seq) {
-        if (conversationId == null || conversationId.isBlank() || seq <= 0L) {
+        if (JdbcSqlSupport.isBlank(conversationId) || seq <= 0L) {
             return null;
         }
-        String sql = SQL_SELECT_HISTORY_COLUMNS + "WHERE conversation_id = ? AND seq = ?";
-        List<MessageSlot> rows = jdbcTemplate.query(sql, slotRowMapper, conversationId, seq);
+        List<MessageSlot> rows = jdbcTemplate.query(HISTORY_TABLE.selectByPkSql(), slotRowMapper, conversationId, seq);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
     @Override
     public AttachmentMetadata findAttachmentMetadata(String attachmentId) {
-        if (attachmentId == null || attachmentId.isBlank()) {
+        if (JdbcSqlSupport.isBlank(attachmentId)) {
             return null;
         }
-        String sql = """
-                SELECT attachment_id, conversation_id, server_msg_id, client_msg_id,
-                       seq, sender_id, content_type, send_time, created_at
-                FROM im_attachment_metadata
-                WHERE attachment_id = ?
-                """;
-        List<AttachmentMetadata> rows = jdbcTemplate.query(sql, attachmentRowMapper, attachmentId);
+        List<AttachmentMetadata> rows = jdbcTemplate.query(
+                ATTACHMENT_TABLE.selectByPkSql(), attachmentRowMapper, attachmentId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -390,7 +567,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         }
         Set<String> mutationIds = new LinkedHashSet<>();
         for (String id : serverMsgIds) {
-            if (id != null && !id.isBlank()) {
+            if (!JdbcSqlSupport.isBlank(id)) {
                 mutationIds.add(id + REVOKED_SUFFIX);
             }
         }
@@ -398,9 +575,9 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
             return List.of();
         }
         List<MessageMutation> results = new ArrayList<>(mutationIds.size());
-        for (List<String> chunk : chunked(mutationIds)) {
-            String sql = SQL_SELECT_MUTATION_COLUMNS
-                    + "WHERE mutation_id IN (" + placeholders(chunk.size()) + ")";
+        for (List<String> chunk : JdbcSqlSupport.chunked(mutationIds)) {
+            String sql = MUTATION_TABLE.selectFromSql()
+                    + "WHERE mutation_id IN (" + JdbcSqlSupport.placeholders(chunk.size()) + ")";
             results.addAll(jdbcTemplate.query(sql, mutationRowMapper, chunk.toArray()));
         }
         return results;
@@ -408,10 +585,10 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
 
     @Override
     public MessageIdMapping findMappingByServerMessageId(String serverMsgId) {
-        if (serverMsgId == null || serverMsgId.isBlank()) {
+        if (JdbcSqlSupport.isBlank(serverMsgId)) {
             return null;
         }
-        String sql = SQL_SELECT_MAPPING_COLUMNS + "WHERE server_msg_id = ? LIMIT 1";
+        String sql = MAPPING_TABLE.selectFromSql() + "WHERE server_msg_id = ? LIMIT 1";
         List<MessageIdMapping> rows = jdbcTemplate.query(sql, mappingRowMapper, serverMsgId);
         return rows.isEmpty() ? null : rows.get(0);
     }
@@ -421,22 +598,14 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
             String conversationId,
             String senderId,
             String clientMsgId) {
-        if (conversationId == null || conversationId.isBlank()
-                || senderId == null || senderId.isBlank()
-                || clientMsgId == null || clientMsgId.isBlank()) {
+        if (JdbcSqlSupport.isBlank(conversationId)
+                || JdbcSqlSupport.isBlank(senderId)
+                || JdbcSqlSupport.isBlank(clientMsgId)) {
             return null;
         }
-        String id = mappingId(conversationId, senderId, clientMsgId);
-        String byIdSql = SQL_SELECT_MAPPING_COLUMNS + "WHERE mapping_id = ? AND conversation_id = ?";
-        List<MessageIdMapping> byId = jdbcTemplate.query(byIdSql, mappingRowMapper, id, conversationId);
-        if (!byId.isEmpty()) {
-            return byId.get(0);
-        }
-        String byTupleSql = SQL_SELECT_MAPPING_COLUMNS
-                + "WHERE conversation_id = ? AND sender_id = ? AND client_msg_id = ? LIMIT 1";
-        List<MessageIdMapping> byTuple = jdbcTemplate.query(
-                byTupleSql, mappingRowMapper, conversationId, senderId, clientMsgId);
-        return byTuple.isEmpty() ? null : byTuple.get(0);
+        List<MessageIdMapping> rows = jdbcTemplate.query(
+                MAPPING_TABLE.selectByPkSql(), mappingRowMapper, conversationId, senderId, clientMsgId);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     @Override
@@ -444,19 +613,14 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         if (serverMsgIds == null || serverMsgIds.isEmpty()) {
             return Map.of();
         }
-        Set<String> ids = new LinkedHashSet<>();
-        for (String serverMsgId : serverMsgIds) {
-            if (serverMsgId != null && !serverMsgId.isBlank()) {
-                ids.add(serverMsgId);
-            }
-        }
+        List<String> ids = JdbcSqlSupport.distinctNonBlank(serverMsgIds);
         if (ids.isEmpty()) {
             return Map.of();
         }
         Map<String, MessageIdMapping> mappings = new LinkedHashMap<>();
-        for (List<String> chunk : chunked(ids)) {
-            String sql = SQL_SELECT_MAPPING_COLUMNS
-                    + "WHERE server_msg_id IN (" + placeholders(chunk.size()) + ")";
+        for (List<String> chunk : JdbcSqlSupport.chunked(ids)) {
+            String sql = MAPPING_TABLE.selectFromSql()
+                    + "WHERE server_msg_id IN (" + JdbcSqlSupport.placeholders(chunk.size()) + ")";
             List<MessageIdMapping> rows = jdbcTemplate.query(sql, mappingRowMapper, chunk.toArray());
             for (MessageIdMapping row : rows) {
                 if (row != null && row.getServerMsgId() != null) {
@@ -469,7 +633,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
 
     @Override
     public Set<Long> findExistingSeqs(String conversationId, Collection<Long> seqs) {
-        if (conversationId == null || conversationId.isBlank() || seqs == null || seqs.isEmpty()) {
+        if (JdbcSqlSupport.isBlank(conversationId) || seqs == null || seqs.isEmpty()) {
             return Set.of();
         }
         Set<Long> targetSeqs = new LinkedHashSet<>();
@@ -482,30 +646,30 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
             return Set.of();
         }
         Set<Long> present = new HashSet<>();
-        for (List<Long> chunk : chunked(targetSeqs)) {
+        for (List<Long> chunk : JdbcSqlSupport.chunked(targetSeqs)) {
             String sql = "SELECT seq FROM im_message_history WHERE conversation_id = ? AND seq IN ("
-                    + placeholders(chunk.size()) + ")";
+                    + JdbcSqlSupport.placeholders(chunk.size()) + ")";
             Object[] args = new Object[chunk.size() + 1];
             args[0] = conversationId;
             for (int i = 0; i < chunk.size(); i++) {
                 args[i + 1] = chunk.get(i);
             }
-            List<Long> found = jdbcTemplate.query(sql, (rs, rowNum) -> rs.getLong(1), args);
-            present.addAll(found);
+            present.addAll(jdbcTemplate.query(sql, (rs, rowNum) -> rs.getLong(1), args));
         }
         return present;
     }
 
     @Override
     public long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
-        if (conversationId == null || conversationId.isBlank()
-                || readerUserId == null || readerUserId.isBlank()
+        if (JdbcSqlSupport.isBlank(conversationId)
+                || JdbcSqlSupport.isBlank(readerUserId)
                 || upToSeq <= afterSeq) {
             return 0L;
         }
         Long count = jdbcTemplate.queryForObject(
                 SQL_COUNT_UNREAD,
                 Long.class,
+                MessageMutationTypeEnum.REVOKED.getCode(),
                 conversationId,
                 afterSeq,
                 upToSeq,
@@ -516,23 +680,25 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
 
     @Override
     public MessageMutation findMutationById(String mutationId) {
-        if (mutationId == null || mutationId.isBlank()) {
+        if (JdbcSqlSupport.isBlank(mutationId)) {
             return null;
         }
-        String sql = SQL_SELECT_MUTATION_COLUMNS + "WHERE mutation_id = ?";
-        List<MessageMutation> rows = jdbcTemplate.query(sql, mutationRowMapper, mutationId);
+        List<MessageMutation> rows = jdbcTemplate.query(MUTATION_TABLE.selectByPkSql(), mutationRowMapper, mutationId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
     @Override
     public MessageMutation upsertMutation(MessageMutation mutation) {
-        if (mutation == null || mutation.getId() == null || mutation.getId().isBlank()) {
+        if (mutation == null || JdbcSqlSupport.isBlank(mutation.getId())) {
             throw new IllegalArgumentException("MessageMutation requires non-blank id");
         }
-        Timestamp createdAt = Timestamp.from(
-                mutation.getCreatedAt() == null ? Instant.now() : mutation.getCreatedAt());
-        jdbcTemplate.update(
-                dialect.insertMutationIgnoreSql(),
+        if (mutation.getMutationType() == null) {
+            throw new IllegalArgumentException("MessageMutation requires mutationType");
+        }
+        long createdAtMillis = mutation.getCreatedAt() == null
+                ? System.currentTimeMillis()
+                : mutation.getCreatedAt().toEpochMilli();
+        MutationRow row = new MutationRow(
                 mutation.getId(),
                 mutation.getServerMsgId(),
                 mutation.getConversationId(),
@@ -543,7 +709,8 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                 mutation.getTargetSenderName(),
                 mutation.getReason(),
                 mutation.getMutationVersion(),
-                createdAt);
+                createdAtMillis);
+        jdbcTemplate.update(insertMutationIgnoreSql, MUTATION_TABLE.setter(row));
         return findMutationById(mutation.getId());
     }
 
@@ -553,173 +720,235 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
             Instant afterCreatedAt,
             String afterMutationId,
             int limit) {
-        if (conversationId == null || conversationId.isBlank() || afterCreatedAt == null || limit <= 0) {
+        if (JdbcSqlSupport.isBlank(conversationId) || afterCreatedAt == null || limit <= 0) {
             return List.of();
         }
-        Timestamp cursorTime = Timestamp.from(afterCreatedAt);
+        int effectiveLimit = Math.min(limit, MAX_PAGE_LIMIT);
+        long cursorMillis = afterCreatedAt.toEpochMilli();
         String cursorId = afterMutationId == null ? "" : afterMutationId;
-        String sql = SQL_SELECT_MUTATION_COLUMNS
-                + "WHERE conversation_id = ? AND (created_at > ? OR (created_at = ? AND mutation_id > ?)) "
+        // 元组比较直接命中 idx_im_msg_mutation_conv_created (conversation_id, created_at, mutation_id)。
+        String sql = MUTATION_TABLE.selectFromSql()
+                + "WHERE conversation_id = ? AND (created_at, mutation_id) > (?, ?) "
                 + "ORDER BY created_at ASC, mutation_id ASC LIMIT ?";
-        return jdbcTemplate.query(sql, mutationRowMapper, conversationId, cursorTime, cursorTime, cursorId, limit);
+        return jdbcTemplate.query(sql, mutationRowMapper, conversationId, cursorMillis, cursorId, effectiveLimit);
     }
 
     private MessageSlot mapSlot(ResultSet rs, int rowNum) throws SQLException {
+        Long seq = HIST_SEQ.read(rs);
+        String serverMsgId = HIST_SERVER_MSG_ID.read(rs);
         MessageSlot slot = new MessageSlot();
-        slot.setSeq(getNullableLong(rs, "seq"));
-        slot.setClientMsgId(rs.getString("client_msg_id"));
-        slot.setServerMsgId(rs.getString("server_msg_id"));
-        slot.setSenderId(rs.getString("sender_id"));
-        slot.setSenderName(rs.getString("sender_name"));
-        slot.setReceiverId(rs.getString("receiver_id"));
-        slot.setGroupId(rs.getString("group_id"));
-        slot.setSessionType(getNullableInt(rs, "session_type"));
-        slot.setContentType(getNullableInt(rs, "content_type"));
-        slot.setContent(rs.getBytes("content"));
-        slot.setSendTime(getNullableLong(rs, "send_time"));
-        slot.setCreateTime(getNullableLong(rs, "create_time"));
-        slot.setStatus(getNullableInt(rs, "status"));
-        slot.setPlatformType(getNullableInt(rs, "platform_type"));
-        slot.setUniqueId(rs.getString("unique_id"));
-        slot.setSource(getNullableInt(rs, "source"));
-        slot.setOptions(readOptions(rs.getString("options_json")));
-        slot.setAttributes(readAttributes(rs.getString("attributes_json")));
+        slot.setSeq(seq);
+        slot.setClientMsgId(HIST_CLIENT_MSG_ID.read(rs));
+        slot.setServerMsgId(serverMsgId);
+        slot.setSenderId(HIST_SENDER_ID.read(rs));
+        slot.setSenderName(HIST_SENDER_NAME.read(rs));
+        slot.setReceiverId(HIST_RECEIVER_ID.read(rs));
+        slot.setGroupId(HIST_GROUP_ID.read(rs));
+        slot.setSessionType(HIST_SESSION_TYPE.read(rs));
+        slot.setContentType(HIST_CONTENT_TYPE.read(rs));
+        slot.setContent(HIST_CONTENT.read(rs));
+        slot.setSendTime(HIST_SEND_TIME.read(rs));
+        slot.setCreateTime(HIST_CREATE_TIME.read(rs));
+        slot.setStatus(HIST_STATUS.read(rs));
+        slot.setPlatformType(HIST_PLATFORM_TYPE.read(rs));
+        slot.setUniqueId(HIST_UNIQUE_ID.read(rs));
+        slot.setSource(HIST_SOURCE.read(rs));
+        slot.setOptions(readOptions(HIST_OPTIONS_JSON.read(rs), serverMsgId, seq));
+        slot.setAttributes(readAttributes(HIST_ATTRIBUTES_JSON.read(rs), serverMsgId, seq));
         return slot;
     }
 
-    private MessageIdMapping mapMapping(ResultSet rs, int rowNum) throws SQLException {
+    private static MessageIdMapping mapMapping(ResultSet rs, int rowNum) throws SQLException {
+        String conversationId = MAP_CONVERSATION_ID.read(rs);
+        String senderId = MAP_SENDER_ID.read(rs);
+        String clientMsgId = MAP_CLIENT_MSG_ID.read(rs);
         MessageIdMapping mapping = new MessageIdMapping();
-        mapping.setId(rs.getString("mapping_id"));
-        mapping.setConversationId(rs.getString("conversation_id"));
-        mapping.setClientMsgId(rs.getString("client_msg_id"));
-        mapping.setServerMsgId(rs.getString("server_msg_id"));
-        mapping.setSeq(getNullableLong(rs, "seq"));
-        mapping.setSenderId(rs.getString("sender_id"));
-        mapping.setSendTime(getNullableLong(rs, "send_time"));
-        Timestamp createdAt = rs.getTimestamp("created_at");
-        mapping.setCreatedAt(createdAt == null ? null : createdAt.toInstant());
+        mapping.setId(mappingId(conversationId, senderId, clientMsgId));
+        mapping.setConversationId(conversationId);
+        mapping.setClientMsgId(clientMsgId);
+        mapping.setServerMsgId(MAP_SERVER_MSG_ID.read(rs));
+        mapping.setSeq(MAP_SEQ.read(rs));
+        mapping.setSenderId(senderId);
+        mapping.setSendTime(MAP_SEND_TIME.read(rs));
+        Long createdAtMillis = MAP_CREATED_AT.read(rs);
+        mapping.setCreatedAt(createdAtMillis == null ? null : Instant.ofEpochMilli(createdAtMillis));
         return mapping;
     }
 
-    private AttachmentMetadata mapAttachment(ResultSet rs, int rowNum) throws SQLException {
+    private static AttachmentMetadata mapAttachment(ResultSet rs, int rowNum) throws SQLException {
         AttachmentMetadata metadata = new AttachmentMetadata();
-        metadata.setId(rs.getString("attachment_id"));
-        metadata.setConversationId(rs.getString("conversation_id"));
-        metadata.setServerMsgId(rs.getString("server_msg_id"));
-        metadata.setClientMsgId(rs.getString("client_msg_id"));
-        metadata.setSeq(getNullableLong(rs, "seq"));
-        metadata.setSenderId(rs.getString("sender_id"));
-        metadata.setContentType(getNullableInt(rs, "content_type"));
-        metadata.setSendTime(getNullableLong(rs, "send_time"));
-        Timestamp createdAt = rs.getTimestamp("created_at");
-        metadata.setCreatedAt(createdAt == null ? null : createdAt.toInstant());
+        metadata.setId(ATT_ID.read(rs));
+        metadata.setConversationId(ATT_CONVERSATION_ID.read(rs));
+        metadata.setServerMsgId(ATT_SERVER_MSG_ID.read(rs));
+        metadata.setClientMsgId(ATT_CLIENT_MSG_ID.read(rs));
+        metadata.setSeq(ATT_SEQ.read(rs));
+        metadata.setSenderId(ATT_SENDER_ID.read(rs));
+        metadata.setContentType(ATT_CONTENT_TYPE.read(rs));
+        metadata.setSendTime(ATT_SEND_TIME.read(rs));
+        Long createdAtMillis = ATT_CREATED_AT.read(rs);
+        metadata.setCreatedAt(createdAtMillis == null ? null : Instant.ofEpochMilli(createdAtMillis));
         return metadata;
     }
 
-    private MessageMutation mapMutation(ResultSet rs, int rowNum) throws SQLException {
+    private static MessageMutation mapMutation(ResultSet rs, int rowNum) throws SQLException {
         MessageMutation mutation = new MessageMutation();
-        mutation.setId(rs.getString("mutation_id"));
-        mutation.setServerMsgId(rs.getString("server_msg_id"));
-        mutation.setConversationId(rs.getString("conversation_id"));
-        mutation.setMutationType(getNullableInt(rs, "mutation_type"));
-        mutation.setOperatorUserId(rs.getString("operator_user_id"));
-        mutation.setOperatorName(rs.getString("operator_name"));
-        mutation.setTargetSenderId(rs.getString("target_sender_id"));
-        mutation.setTargetSenderName(rs.getString("target_sender_name"));
-        mutation.setReason(rs.getString("reason"));
-        mutation.setMutationVersion(getNullableLong(rs, "mutation_version"));
-        Timestamp createdAt = rs.getTimestamp("created_at");
-        mutation.setCreatedAt(createdAt == null ? null : createdAt.toInstant());
+        mutation.setId(MUT_ID.read(rs));
+        mutation.setServerMsgId(MUT_SERVER_MSG_ID.read(rs));
+        mutation.setConversationId(MUT_CONVERSATION_ID.read(rs));
+        mutation.setMutationType(MUT_TYPE.read(rs));
+        mutation.setOperatorUserId(MUT_OPERATOR_USER_ID.read(rs));
+        mutation.setOperatorName(MUT_OPERATOR_NAME.read(rs));
+        mutation.setTargetSenderId(MUT_TARGET_SENDER_ID.read(rs));
+        mutation.setTargetSenderName(MUT_TARGET_SENDER_NAME.read(rs));
+        mutation.setReason(MUT_REASON.read(rs));
+        mutation.setMutationVersion(MUT_VERSION.read(rs));
+        Long createdAtMillis = MUT_CREATED_AT.read(rs);
+        mutation.setCreatedAt(createdAtMillis == null ? null : Instant.ofEpochMilli(createdAtMillis));
         return mutation;
     }
 
-    private String extractAttachmentId(byte[] content) {
-        try {
-            String id = content == null ? null : objectMapper.readTree(content).path("attachmentId").asText(null);
-            return id == null || id.isBlank() ? null : id;
-        } catch (Exception ignored) {
+    private String extractAttachmentId(String conversationId, long seq, byte[] content) {
+        if (content == null || content.length == 0) {
             return null;
         }
+        try {
+            String id = objectMapper.readTree(content).path("attachmentId").asText(null);
+            return id == null || id.isBlank() ? null : id;
+        } catch (Exception ex) {
+            CommonLoggers.POSTMASTER.warn(
+                    "Failed to extract attachmentId from message content: conversationId={}, seq={}",
+                    conversationId, seq, ex);
+            return null;
+        }
+    }
+
+    private String serializeOptions(MessageOptions options) {
+        if (options == null || isEmptyOptions(options)) {
+            return null;
+        }
+        return writeJson(options);
+    }
+
+    private String serializeAttributes(Map<String, String> attributes) {
+        if (attributes == null || attributes.isEmpty()) {
+            return null;
+        }
+        return writeJson(attributes);
+    }
+
+    private static boolean isEmptyOptions(MessageOptions options) {
+        return options.getNeedHistory() == null
+                && options.getNeedConversation() == null
+                && options.getNeedUnreadCount() == null
+                && options.getNeedOnlinePush() == null
+                && options.getNeedOfflinePush() == null
+                && options.getSenderSync() == null
+                && options.getNotification() == null
+                && options.getNeedLastMessage() == null;
     }
 
     private String writeJson(Object value) {
-        if (value == null) {
-            return null;
-        }
         try {
             return objectMapper.writeValueAsString(value);
-        } catch (Exception e) {
-            throw new IllegalArgumentException("Failed to serialize history JSON field", e);
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("Failed to serialize history JSON field", ex);
         }
     }
 
-    private MessageOptions readOptions(String json) {
+    private MessageOptions readOptions(String json, String serverMsgId, Long seq) {
         if (json == null || json.isBlank()) {
             return new MessageOptions();
         }
         try {
             MessageOptions options = objectMapper.readValue(json, MessageOptions.class);
             return options == null ? new MessageOptions() : options;
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            CommonLoggers.POSTMASTER.warn(
+                    "Failed to parse history options_json: serverMsgId={}, seq={}", serverMsgId, seq, ex);
             return new MessageOptions();
         }
     }
 
-    private Map<String, String> readAttributes(String json) {
+    private Map<String, String> readAttributes(String json, String serverMsgId, Long seq) {
         if (json == null || json.isBlank()) {
             return new HashMap<>();
         }
         try {
             Map<String, String> attrs = objectMapper.readValue(json, STRING_MAP_TYPE);
             return attrs == null ? new HashMap<>() : new HashMap<>(attrs);
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            CommonLoggers.POSTMASTER.warn(
+                    "Failed to parse history attributes_json: serverMsgId={}, seq={}", serverMsgId, seq, ex);
             return new HashMap<>();
         }
     }
 
-    private static void setNullableInt(PreparedStatement ps, int index, Integer value) throws SQLException {
-        if (value == null) {
-            ps.setNull(index, Types.INTEGER);
-        } else {
-            ps.setInt(index, value);
-        }
+    private record HistoryRow(
+            String conversationId,
+            long seq,
+            String clientMsgId,
+            String serverMsgId,
+            String senderId,
+            String senderName,
+            String receiverId,
+            String groupId,
+            Integer sessionType,
+            Integer contentType,
+            byte[] content,
+            Long sendTime,
+            Long createTime,
+            Integer status,
+            Integer platformType,
+            String uniqueId,
+            Integer source,
+            boolean needUnreadCount,
+            String optionsJson,
+            String attributesJson,
+            long createdAt) {
     }
 
-    private static void setNullableLong(PreparedStatement ps, int index, Long value) throws SQLException {
-        if (value == null) {
-            ps.setNull(index, Types.BIGINT);
-        } else {
-            ps.setLong(index, value);
-        }
+    private record AttachmentRow(
+            String attachmentId,
+            String conversationId,
+            String serverMsgId,
+            String clientMsgId,
+            long seq,
+            String senderId,
+            Integer contentType,
+            Long sendTime,
+            long createdAt) {
     }
 
-    private static Integer getNullableInt(ResultSet rs, String column) throws SQLException {
-        int value = rs.getInt(column);
-        return rs.wasNull() ? null : value;
+    private record MappingRow(
+            String conversationId,
+            String senderId,
+            String clientMsgId,
+            String serverMsgId,
+            long seq,
+            Long sendTime,
+            long createdAt) {
     }
 
-    private static Long getNullableLong(ResultSet rs, String column) throws SQLException {
-        long value = rs.getLong(column);
-        return rs.wasNull() ? null : value;
-    }
-
-    private static String placeholders(int count) {
-        return String.join(",", Collections.nCopies(count, "?"));
-    }
-
-    private static <T> List<List<T>> chunked(Collection<T> items) {
-        List<T> list = new ArrayList<>(items);
-        List<List<T>> chunks = new ArrayList<>();
-        for (int i = 0; i < list.size(); i += IN_CLAUSE_CHUNK_SIZE) {
-            chunks.add(list.subList(i, Math.min(list.size(), i + IN_CLAUSE_CHUNK_SIZE)));
-        }
-        return chunks;
+    private record MutationRow(
+            String mutationId,
+            String serverMsgId,
+            String conversationId,
+            Integer mutationType,
+            String operatorUserId,
+            String operatorName,
+            String targetSenderId,
+            String targetSenderName,
+            String reason,
+            Long mutationVersion,
+            long createdAt) {
     }
 
     private record PendingMessage(
             String conversationId,
             String mappingId,
             String attachmentId,
+            String optionsJson,
+            String attributesJson,
             Message message) {
     }
 }

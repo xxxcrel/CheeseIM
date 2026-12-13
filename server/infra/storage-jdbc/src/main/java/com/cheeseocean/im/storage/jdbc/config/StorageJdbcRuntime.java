@@ -13,7 +13,7 @@ import java.util.Objects;
 /**
  * JDBC 运行时句柄，区分独占连接池与复用共享连接池的关闭生命周期。
  *
- * <p>当历史域与业务域同引擎且未配置独立 {@code history-url} 时，历史域借用业务连接池，
+ * <p>当历史域与业务域同库且未配置独立 {@code history.url} 时，历史域直接复用业务域连接池与事务管理器，
  * 销毁时仅由独占方关闭连接池。</p>
  *
  * @author xxxcrel
@@ -23,23 +23,49 @@ public final class StorageJdbcRuntime implements DisposableBean {
     private final DataSource dataSource;
     private final JdbcTemplate jdbcTemplate;
     private final PlatformTransactionManager transactionManager;
-    private final TransactionTemplate transactionTemplate;
+    private final int transactionTimeoutSeconds;
     private final boolean owned;
 
-    private StorageJdbcRuntime(DataSource dataSource, boolean owned) {
+    private StorageJdbcRuntime(
+            DataSource dataSource,
+            JdbcTemplate jdbcTemplate,
+            PlatformTransactionManager transactionManager,
+            int transactionTimeoutSeconds,
+            boolean owned) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
-        this.jdbcTemplate = new JdbcTemplate(dataSource);
-        this.transactionManager = new DataSourceTransactionManager(dataSource);
-        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
+        this.transactionManager = Objects.requireNonNull(transactionManager, "transactionManager");
+        this.transactionTimeoutSeconds = transactionTimeoutSeconds;
         this.owned = owned;
     }
 
     public static StorageJdbcRuntime owned(HikariDataSource dataSource) {
-        return new StorageJdbcRuntime(dataSource, true);
+        return owned(dataSource, 10, 15);
+    }
+
+    public static StorageJdbcRuntime owned(
+            HikariDataSource dataSource,
+            int queryTimeoutSeconds,
+            int transactionTimeoutSeconds) {
+        JdbcTemplate jdbcTemplate = StorageJdbcDataSourceFactory.createJdbcTemplate(dataSource, queryTimeoutSeconds);
+        PlatformTransactionManager txManager = new DataSourceTransactionManager(dataSource);
+        return new StorageJdbcRuntime(dataSource, jdbcTemplate, txManager, transactionTimeoutSeconds, true);
+    }
+
+    public static StorageJdbcRuntime borrowed(BusinessJdbcContext businessContext) {
+        Objects.requireNonNull(businessContext, "businessContext");
+        return new StorageJdbcRuntime(
+                businessContext.dataSource(),
+                businessContext.jdbcTemplate(),
+                businessContext.transactionManager(),
+                businessContext.transactionTimeoutSeconds(),
+                false);
     }
 
     public static StorageJdbcRuntime borrowed(DataSource dataSource) {
-        return new StorageJdbcRuntime(dataSource, false);
+        JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
+        PlatformTransactionManager txManager = new DataSourceTransactionManager(dataSource);
+        return new StorageJdbcRuntime(dataSource, jdbcTemplate, txManager, 15, false);
     }
 
     public DataSource dataSource() {
@@ -55,7 +81,8 @@ public final class StorageJdbcRuntime implements DisposableBean {
     }
 
     public TransactionTemplate transactionTemplate() {
-        return transactionTemplate;
+        return StorageJdbcDataSourceFactory.createRequiredTransactionTemplate(
+                transactionManager, transactionTimeoutSeconds);
     }
 
     public boolean isOwned() {

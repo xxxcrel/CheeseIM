@@ -3,14 +3,14 @@ package com.cheeseocean.im.storage.jdbc.business;
 import com.cheeseocean.im.common.api.business.domain.User;
 import com.cheeseocean.im.common.core.business.repository.UserRepository;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import org.springframework.jdbc.core.BatchPreparedStatementSetter;
+import com.cheeseocean.im.storage.jdbc.table.Column;
+import com.cheeseocean.im.storage.jdbc.table.TableSpec;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -25,29 +25,45 @@ public class JdbcUserRepository implements UserRepository {
 
     private static final int NOTIFICATION_ACCOUNT_MIN_LEVEL = 2;
 
-    private static final String SELECT_COLUMNS = """
-            SELECT user_id, nickname, avatar_url, ex, app_manager_level, receive_opt, create_time
-            FROM im_user
-            """;
+    private static final Column<User, String> COL_USER_ID = Column.string("user_id", User::getUserId);
+    private static final Column<User, String> COL_NICKNAME = Column.string("nickname", User::getNickname);
+    private static final Column<User, String> COL_AVATAR_URL = Column.string("avatar_url", User::getAvatarUrl);
+    private static final Column<User, String> COL_EX = Column.string("ex", User::getEx);
+    private static final Column<User, Integer> COL_APP_MANAGER_LEVEL =
+            Column.int32("app_manager_level", User::getAppManagerLevel);
+    private static final Column<User, Integer> COL_RECEIVE_OPT = Column.int32("receive_opt", User::getReceiveOpt);
+    private static final Column<User, Long> COL_CREATE_TIME = Column.int64("create_time", User::getCreateTime);
+
+    private static final TableSpec<User> TABLE = TableSpec.<User>builder("im_user")
+            .pk(COL_USER_ID)
+            .column(COL_NICKNAME)
+            .column(COL_AVATAR_URL)
+            .column(COL_EX)
+            .column(COL_APP_MANAGER_LEVEL)
+            .column(COL_RECEIVE_OPT)
+            .column(COL_CREATE_TIME)
+            .rowMapper(JdbcUserRepository::mapRow)
+            .build();
 
     private static final Map<String, String> ALLOWED_COLUMNS = Map.of(
-            "nickname", "nickname",
-            "avatarUrl", "avatar_url",
-            "faceUrl", "avatar_url",
-            "ex", "ex",
-            "appManagerLevel", "app_manager_level",
-            "receiveOpt", "receive_opt",
-            "createTime", "create_time"
+            "nickname", COL_NICKNAME.name(),
+            "avatarUrl", COL_AVATAR_URL.name(),
+            "faceUrl", COL_AVATAR_URL.name(),
+            "ex", COL_EX.name(),
+            "appManagerLevel", COL_APP_MANAGER_LEVEL.name(),
+            "receiveOpt", COL_RECEIVE_OPT.name(),
+            "createTime", COL_CREATE_TIME.name()
     );
 
     private final JdbcTemplate jdbcTemplate;
-    private final SqlDialect dialect;
-    private final RowMapper<User> rowMapper;
+    private final String upsertSql;
 
     public JdbcUserRepository(JdbcTemplate jdbcTemplate, SqlDialect dialect) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
-        this.dialect = Objects.requireNonNull(dialect, "dialect");
-        this.rowMapper = this::mapRow;
+        Objects.requireNonNull(dialect, "dialect");
+        this.upsertSql = dialect.upsert(
+                TABLE,
+                List.of(COL_NICKNAME, COL_AVATAR_URL, COL_EX, COL_APP_MANAGER_LEVEL, COL_RECEIVE_OPT));
     }
 
     @Override
@@ -55,7 +71,7 @@ public class JdbcUserRepository implements UserRepository {
         if (JdbcSqlSupport.isBlank(userId)) {
             return Optional.empty();
         }
-        List<User> rows = jdbcTemplate.query(SELECT_COLUMNS + "WHERE user_id = ?", rowMapper, userId);
+        List<User> rows = jdbcTemplate.query(TABLE.selectByPkSql(), TABLE.rowMapper(), userId);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
@@ -67,8 +83,8 @@ public class JdbcUserRepository implements UserRepository {
         }
         List<User> results = new ArrayList<>(validIds.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
-            String sql = SELECT_COLUMNS + "WHERE user_id IN (" + JdbcSqlSupport.placeholders(chunk.size()) + ")";
-            results.addAll(jdbcTemplate.query(sql, rowMapper, chunk.toArray()));
+            String sql = TABLE.selectFromSql() + "WHERE user_id IN (" + JdbcSqlSupport.placeholders(chunk.size()) + ")";
+            results.addAll(jdbcTemplate.query(sql, TABLE.rowMapper(), chunk.toArray()));
         }
         return results;
     }
@@ -78,55 +94,15 @@ public class JdbcUserRepository implements UserRepository {
         if (users == null || users.isEmpty()) {
             return;
         }
-        List<User> valid = users.stream()
+        List<User> valid = new ArrayList<>(users.stream()
                 .filter(u -> u != null && !JdbcSqlSupport.isBlank(u.getUserId()))
-                .toList();
+                .toList());
         if (valid.isEmpty()) {
             return;
         }
-        int[] counts = jdbcTemplate.batchUpdate(dialect.insertUserIgnoreSql(), new BatchPreparedStatementSetter() {
-            @Override
-            public void setValues(PreparedStatement ps, int i) throws SQLException {
-                User user = valid.get(i);
-                ps.setString(1, user.getUserId());
-                ps.setString(2, user.getNickname());
-                ps.setString(3, user.getAvatarUrl());
-                ps.setString(4, user.getEx());
-                ps.setInt(5, user.getAppManagerLevel());
-                ps.setInt(6, user.getReceiveOpt());
-                ps.setLong(7, user.getCreateTime());
-            }
-
-            @Override
-            public int getBatchSize() {
-                return valid.size();
-            }
-        });
-        List<User> toUpdate = JdbcSqlSupport.filterNotInserted(valid, counts);
-        if (!toUpdate.isEmpty()) {
-            jdbcTemplate.batchUpdate(
-                    """
-                    UPDATE im_user
-                    SET nickname = ?, avatar_url = ?, ex = ?, app_manager_level = ?, receive_opt = ?
-                    WHERE user_id = ?
-                    """,
-                    new BatchPreparedStatementSetter() {
-                        @Override
-                        public void setValues(PreparedStatement ps, int i) throws SQLException {
-                            User user = toUpdate.get(i);
-                            ps.setString(1, user.getNickname());
-                            ps.setString(2, user.getAvatarUrl());
-                            ps.setString(3, user.getEx());
-                            ps.setInt(4, user.getAppManagerLevel());
-                            ps.setInt(5, user.getReceiveOpt());
-                            ps.setString(6, user.getUserId());
-                        }
-
-                        @Override
-                        public int getBatchSize() {
-                            return toUpdate.size();
-                        }
-                    });
+        valid.sort(Comparator.comparing(User::getUserId));
+        for (List<User> chunk : JdbcSqlSupport.chunked(valid, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            jdbcTemplate.batchUpdate(upsertSql, TABLE.batchSetter(chunk));
         }
     }
 
@@ -161,23 +137,24 @@ public class JdbcUserRepository implements UserRepository {
         if (JdbcSqlSupport.isBlank(nickname)) {
             return new ArrayList<>();
         }
-        String sql = SELECT_COLUMNS + "WHERE LOWER(nickname) LIKE ? ESCAPE '\\'";
-        return new ArrayList<>(jdbcTemplate.query(sql, rowMapper, JdbcSqlSupport.containsLikePattern(nickname)));
+        String sql = TABLE.selectFromSql() + "WHERE LOWER(nickname) LIKE ? ESCAPE '\\'";
+        return new ArrayList<>(jdbcTemplate.query(sql, TABLE.rowMapper(), JdbcSqlSupport.containsLikePattern(nickname)));
     }
 
     @Override
     public List<User> findByAppManagerLevelGte(int level) {
-        String sql = SELECT_COLUMNS + "WHERE app_manager_level >= ?";
-        return new ArrayList<>(jdbcTemplate.query(sql, rowMapper, level));
+        String sql = TABLE.selectFromSql() + "WHERE app_manager_level >= ?";
+        return new ArrayList<>(jdbcTemplate.query(sql, TABLE.rowMapper(), level));
     }
 
     @Override
     public List<User> pageAll(int limit, int offset) {
         int pageSize = Math.max(1, limit);
         int safeOffset = Math.max(0, offset);
-        String sql = SELECT_COLUMNS
+        String sql = TABLE.selectFromSql()
                 + "WHERE app_manager_level < ? ORDER BY create_time DESC LIMIT ? OFFSET ?";
-        return new ArrayList<>(jdbcTemplate.query(sql, rowMapper, NOTIFICATION_ACCOUNT_MIN_LEVEL, pageSize, safeOffset));
+        return new ArrayList<>(jdbcTemplate.query(
+                sql, TABLE.rowMapper(), NOTIFICATION_ACCOUNT_MIN_LEVEL, pageSize, safeOffset));
     }
 
     @Override
@@ -196,12 +173,12 @@ public class JdbcUserRepository implements UserRepository {
         if (JdbcSqlSupport.isBlank(keyword)) {
             return pageAll(pageSize, safeOffset);
         }
-        String sql = SELECT_COLUMNS
+        String sql = TABLE.selectFromSql()
                 + "WHERE app_manager_level < ? AND (user_id = ? OR LOWER(nickname) LIKE ? ESCAPE '\\') "
                 + "ORDER BY create_time DESC LIMIT ? OFFSET ?";
         return jdbcTemplate.query(
                 sql,
-                rowMapper,
+                TABLE.rowMapper(),
                 NOTIFICATION_ACCOUNT_MIN_LEVEL,
                 keyword,
                 JdbcSqlSupport.containsLikePattern(keyword),
@@ -254,15 +231,15 @@ public class JdbcUserRepository implements UserRepository {
         int pageSize = Math.max(1, limit);
         int safeOffset = Math.max(0, offset);
         if (JdbcSqlSupport.isBlank(keyword)) {
-            String sql = SELECT_COLUMNS + "WHERE app_manager_level >= ? ORDER BY create_time DESC LIMIT ? OFFSET ?";
-            return new ArrayList<>(jdbcTemplate.query(sql, rowMapper, minLevel, pageSize, safeOffset));
+            String sql = TABLE.selectFromSql() + "WHERE app_manager_level >= ? ORDER BY create_time DESC LIMIT ? OFFSET ?";
+            return new ArrayList<>(jdbcTemplate.query(sql, TABLE.rowMapper(), minLevel, pageSize, safeOffset));
         }
-        String sql = SELECT_COLUMNS
+        String sql = TABLE.selectFromSql()
                 + "WHERE app_manager_level >= ? AND (user_id = ? OR LOWER(nickname) LIKE ? ESCAPE '\\') "
                 + "ORDER BY create_time DESC LIMIT ? OFFSET ?";
         return new ArrayList<>(jdbcTemplate.query(
                 sql,
-                rowMapper,
+                TABLE.rowMapper(),
                 minLevel,
                 keyword,
                 JdbcSqlSupport.containsLikePattern(keyword),
@@ -275,15 +252,15 @@ public class JdbcUserRepository implements UserRepository {
         return findById(userId).map(User::getReceiveOpt).orElse(0);
     }
 
-    private User mapRow(ResultSet rs, int rowNum) throws SQLException {
+    private static User mapRow(ResultSet rs, int rowNum) throws SQLException {
         User user = new User();
-        user.setUserId(rs.getString("user_id"));
-        user.setNickname(rs.getString("nickname"));
-        user.setAvatarUrl(rs.getString("avatar_url"));
-        user.setEx(rs.getString("ex"));
-        user.setAppManagerLevel(rs.getInt("app_manager_level"));
-        user.setReceiveOpt(rs.getInt("receive_opt"));
-        user.setCreateTime(rs.getLong("create_time"));
+        user.setUserId(COL_USER_ID.read(rs));
+        user.setNickname(COL_NICKNAME.read(rs));
+        user.setAvatarUrl(COL_AVATAR_URL.read(rs));
+        user.setEx(COL_EX.read(rs));
+        user.setAppManagerLevel(COL_APP_MANAGER_LEVEL.read(rs));
+        user.setReceiveOpt(COL_RECEIVE_OPT.read(rs));
+        user.setCreateTime(COL_CREATE_TIME.read(rs));
         return user;
     }
 }

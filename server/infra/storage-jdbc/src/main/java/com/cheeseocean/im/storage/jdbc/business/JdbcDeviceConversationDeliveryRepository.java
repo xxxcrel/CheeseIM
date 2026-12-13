@@ -2,12 +2,11 @@ package com.cheeseocean.im.storage.jdbc.business;
 
 import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import org.springframework.jdbc.core.BatchPreparedStatementSetter;
+import com.cheeseocean.im.storage.jdbc.table.Column;
+import com.cheeseocean.im.storage.jdbc.table.TableSpec;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.sql.PreparedStatement;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -16,21 +15,34 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * {@link DeviceConversationDeliveryRepository} 的关系型共享 JDBC 实现，单调推进设备送达水位。
+ * {@link DeviceConversationDeliveryRepository} 的关系型共享 JDBC 实现。
+ *
+ * <p>基于方言单语句 {@code GREATEST} 原子 upsert 分块批写设备送达水位，消除 3 步写放大与 InnoDB 间隙锁死锁。</p>
  *
  * @author xxxcrel
  */
 public class JdbcDeviceConversationDeliveryRepository implements DeviceConversationDeliveryRepository {
 
-    private static final String UPDATE_MAX_SQL = """
-            UPDATE im_device_conversation_delivery
-            SET delivered_seq = CASE WHEN delivered_seq < ? THEN ? ELSE delivered_seq END
-            WHERE user_id = ? AND device_id = ? AND conversation_id = ?
-            """;
+    private static final Column<DeliveredSeqUpdate, String> COL_USER_ID =
+            Column.string("user_id", DeliveredSeqUpdate::userId);
+    private static final Column<DeliveredSeqUpdate, String> COL_DEVICE_ID =
+            Column.string("device_id", DeliveredSeqUpdate::deviceId);
+    private static final Column<DeliveredSeqUpdate, String> COL_CONVERSATION_ID =
+            Column.string("conversation_id", DeliveredSeqUpdate::conversationId);
+    private static final Column<DeliveredSeqUpdate, Long> COL_DELIVERED_SEQ =
+            Column.int64("delivered_seq", DeliveredSeqUpdate::deliveredSeq);
+
+    private static final TableSpec<DeliveredSeqUpdate> TABLE =
+            TableSpec.<DeliveredSeqUpdate>builder("im_device_conversation_delivery")
+                    .pk(COL_USER_ID)
+                    .pk(COL_DEVICE_ID)
+                    .pk(COL_CONVERSATION_ID)
+                    .column(COL_DELIVERED_SEQ)
+                    .build();
 
     private final JdbcTemplate jdbcTemplate;
     private final TransactionTemplate transactionTemplate;
-    private final SqlDialect dialect;
+    private final String upsertDeliveredSeqSql;
 
     public JdbcDeviceConversationDeliveryRepository(
             JdbcTemplate jdbcTemplate,
@@ -38,7 +50,8 @@ public class JdbcDeviceConversationDeliveryRepository implements DeviceConversat
             SqlDialect dialect) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
-        this.dialect = Objects.requireNonNull(dialect, "dialect");
+        Objects.requireNonNull(dialect, "dialect");
+        this.upsertDeliveredSeqSql = dialect.upsertMonotonicMax(TABLE, COL_DELIVERED_SEQ);
     }
 
     @Override
@@ -59,6 +72,9 @@ public class JdbcDeviceConversationDeliveryRepository implements DeviceConversat
                     || JdbcSqlSupport.isBlank(update.conversationId())) {
                 continue;
             }
+            if (update.deliveredSeq() < 0L) {
+                throw new IllegalArgumentException("deliveredSeq must not be negative: " + update.deliveredSeq());
+            }
             compacted.merge(
                     new DeliveryKey(update.userId(), update.deviceId(), update.conversationId()),
                     update.deliveredSeq(),
@@ -76,53 +92,11 @@ public class JdbcDeviceConversationDeliveryRepository implements DeviceConversat
                 .thenComparing(DeliveredSeqUpdate::deviceId)
                 .thenComparing(DeliveredSeqUpdate::conversationId));
 
-        transactionTemplate.executeWithoutResult(status -> {
-            int[] updated = executeMonotonicUpdate(sorted);
-            List<DeliveredSeqUpdate> missing = JdbcSqlSupport.filterNotInserted(sorted, updated);
-            if (missing.isEmpty()) {
-                return;
-            }
-            int[] inserted = jdbcTemplate.batchUpdate(
-                    dialect.insertDeviceDeliveryIgnoreSql(),
-                    new BatchPreparedStatementSetter() {
-                        @Override
-                        public void setValues(PreparedStatement ps, int i) throws SQLException {
-                            DeliveredSeqUpdate item = missing.get(i);
-                            ps.setString(1, item.userId());
-                            ps.setString(2, item.deviceId());
-                            ps.setString(3, item.conversationId());
-                            ps.setLong(4, item.deliveredSeq());
-                        }
-
-                        @Override
-                        public int getBatchSize() {
-                            return missing.size();
-                        }
-                    });
-            List<DeliveredSeqUpdate> raced = JdbcSqlSupport.filterNotInserted(missing, inserted);
-            if (!raced.isEmpty()) {
-                executeMonotonicUpdate(raced);
-            }
-        });
-    }
-
-    private int[] executeMonotonicUpdate(List<DeliveredSeqUpdate> entries) {
-        return jdbcTemplate.batchUpdate(UPDATE_MAX_SQL, new BatchPreparedStatementSetter() {
-            @Override
-            public void setValues(PreparedStatement ps, int i) throws SQLException {
-                DeliveredSeqUpdate item = entries.get(i);
-                ps.setLong(1, item.deliveredSeq());
-                ps.setLong(2, item.deliveredSeq());
-                ps.setString(3, item.userId());
-                ps.setString(4, item.deviceId());
-                ps.setString(5, item.conversationId());
-            }
-
-            @Override
-            public int getBatchSize() {
-                return entries.size();
-            }
-        });
+        for (List<DeliveredSeqUpdate> chunk : JdbcSqlSupport.chunked(sorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            JdbcSqlSupport.executeWithUpsertRetry(() ->
+                    transactionTemplate.executeWithoutResult(status ->
+                            jdbcTemplate.batchUpdate(upsertDeliveredSeqSql, TABLE.batchSetter(chunk))));
+        }
     }
 
     private record DeliveryKey(String userId, String deviceId, String conversationId) {

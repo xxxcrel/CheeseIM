@@ -34,12 +34,14 @@ import com.cheeseocean.im.storage.jdbc.business.JdbcGroupMemberRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcGroupRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcGroupRequestRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcStorageRetentionCleaner;
+import com.cheeseocean.im.storage.jdbc.business.JdbcStorageRetentionScheduler;
 import com.cheeseocean.im.storage.jdbc.business.JdbcUserConversationRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcUserConversationSyncPointRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcUserRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcUserSecurityStateRepository;
 import com.cheeseocean.im.storage.jdbc.transaction.JdbcPersistenceTransactionExecutor;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -205,19 +207,43 @@ public class JdbcBusinessRepositoryConfiguration {
     }
 
     @Bean
-    @ConditionalOnBean({
-            JdbcGroupFanoutJobStore.class,
-            JdbcConversationVersionLogRepository.class,
-            JdbcConversationControlEventRepository.class
-    })
     @ConditionalOnMissingBean(JdbcStorageRetentionCleaner.class)
     public JdbcStorageRetentionCleaner jdbcStorageRetentionCleaner(
-            JdbcGroupFanoutJobStore groupFanoutJobStore,
-            JdbcConversationVersionLogRepository versionLogRepository,
-            JdbcConversationControlEventRepository controlEventRepository) {
+            ObjectProvider<JdbcGroupFanoutJobStore> groupFanoutJobStore,
+            ObjectProvider<JdbcConversationVersionLogRepository> versionLogRepository,
+            ObjectProvider<JdbcConversationControlEventRepository> controlEventRepository) {
         return new JdbcStorageRetentionCleaner(
-                groupFanoutJobStore,
-                versionLogRepository,
-                controlEventRepository);
+                groupFanoutJobStore.getIfAvailable(),
+                versionLogRepository.getIfAvailable(),
+                controlEventRepository.getIfAvailable());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(JdbcStorageRetentionScheduler.class)
+    public JdbcStorageRetentionScheduler jdbcStorageRetentionScheduler(
+            JdbcStorageRetentionCleaner cleaner,
+            ObjectProvider<MeterRegistry> meterRegistry,
+            Environment environment) {
+        boolean enabled = environment.getProperty(
+                "cheeseim.storage.retention.enabled", Boolean.class, Boolean.TRUE);
+        long intervalMs = environment.getProperty(
+                "cheeseim.storage.retention.interval-ms", Long.class, 60_000L);
+        int batchSize = environment.getProperty(
+                "cheeseim.storage.retention.batch-size", Integer.class, JdbcStorageRetentionCleaner.DEFAULT_BATCH_SIZE);
+        long maxDurationMs = environment.getProperty(
+                "cheeseim.storage.retention.max-duration-ms",
+                Long.class,
+                JdbcStorageRetentionCleaner.DEFAULT_MAX_DURATION_MILLIS);
+        long versionLogDays = environment.getProperty(
+                "cheeseim.storage.retention.version-log-days", Long.class, 180L);
+        long versionLogRetentionMillis = Math.max(1L, versionLogDays) * 86_400_000L;
+        return new JdbcStorageRetentionScheduler(
+                cleaner,
+                meterRegistry.getIfAvailable(),
+                enabled,
+                intervalMs,
+                batchSize,
+                maxDurationMs,
+                versionLogRetentionMillis);
     }
 }

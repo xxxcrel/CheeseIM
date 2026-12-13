@@ -3,13 +3,23 @@ package com.cheeseocean.im.storage.jdbc.config;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.regex.Pattern;
 
 /**
- * 关系型历史/业务存储 HikariDataSource 统一工厂。
+ * 关系型历史/业务存储 HikariDataSource、JdbcTemplate 与 TransactionTemplate 统一工厂。
  *
  * @author xxxcrel
  */
@@ -22,16 +32,24 @@ public final class StorageJdbcDataSourceFactory {
             SqlDialect dialect,
             StorageJdbcProperties properties,
             String poolName) {
-        String jdbcUrl = properties.getUrl();
-        if (jdbcUrl == null || jdbcUrl.isBlank()) {
+        String jdbcUrl = properties.effectiveBusinessUrl();
+        if (jdbcUrl == null) {
             throw new IllegalStateException(
                     "cheeseim.storage." + dialect.engineType().getCode()
                             + ".url must be configured when business storage is "
                             + dialect.engineType().getCode());
         }
-        HikariDataSource dataSource = buildDataSource(dialect, properties, jdbcUrl, poolName);
+        HikariDataSource dataSource = buildDataSource(
+                dialect,
+                properties,
+                jdbcUrl,
+                properties.getUsername(),
+                properties.getPassword(),
+                properties.getMaximumPoolSize(),
+                properties.getMinimumIdle(),
+                poolName);
         if (properties.isSchemaInitEnabled()) {
-            initializeSchema(dataSource, dialect.businessSchemaLocation());
+            initializeSchemaOrClose(dataSource, dialect.businessSchemaLocation());
         }
         return dataSource;
     }
@@ -41,32 +59,126 @@ public final class StorageJdbcDataSourceFactory {
             StorageJdbcProperties properties,
             String poolName) {
         String jdbcUrl = properties.effectiveHistoryUrl();
-        if (jdbcUrl == null || jdbcUrl.isBlank()) {
+        if (jdbcUrl == null) {
             throw new IllegalStateException(
                     "cheeseim.storage." + dialect.engineType().getCode()
-                            + ".url (or history-url) must be configured when history storage is "
+                            + ".url (or history.url) must be configured when history storage is "
                             + dialect.engineType().getCode());
         }
-        HikariDataSource dataSource = buildDataSource(dialect, properties, jdbcUrl, poolName);
+        HikariDataSource dataSource = buildDataSource(
+                dialect,
+                properties,
+                jdbcUrl,
+                properties.effectiveHistoryUsername(),
+                properties.effectiveHistoryPassword(),
+                properties.effectiveHistoryMaximumPoolSize(),
+                properties.effectiveHistoryMinimumIdle(),
+                poolName);
         if (properties.isSchemaInitEnabled()) {
-            initializeSchema(dataSource, dialect.historySchemaLocation());
+            initializeSchemaOrClose(dataSource, dialect.historySchemaLocation());
         }
         return dataSource;
     }
 
     /**
-     * 在给定数据源上执行幂等建表脚本。
+     * 在给定数据源上执行幂等建表脚本；若建表失败则立即关闭独占连接池防止泄漏。
+     */
+    private static void initializeSchemaOrClose(HikariDataSource dataSource, String schemaLocation) {
+        try {
+            initializeSchema(dataSource, schemaLocation);
+        } catch (RuntimeException ex) {
+            try {
+                dataSource.close();
+            } catch (RuntimeException suppressed) {
+                ex.addSuppressed(suppressed);
+            }
+            throw ex;
+        }
+    }
+
+    private static final Pattern PG_STORAGE_PARAM_ALTER = Pattern.compile(
+            "(?is)ALTER\\s+TABLE\\s+[\\w.]+\\s+SET\\s*\\([^;]+\\)\\s*;");
+    private static final Pattern MYSQL_TABLE_ENGINE_CLAUSE = Pattern.compile(
+            "(?i)\\)\\s*ENGINE\\s*=\\s*InnoDB[^;]*;");
+
+    /**
+     * 在给定数据源上执行幂等建表脚本；真实 PostgreSQL/MySQL 原样执行权威 {@code distro/} DDL，
+     * 仅 H2 内存单测场景剥离 H2 不支持的引擎/HOT 存储参数子句。
      */
     public static void initializeSchema(DataSource dataSource, String schemaLocation) {
-        ResourceDatabasePopulator populator =
-                new ResourceDatabasePopulator(new ClassPathResource(schemaLocation));
-        populator.execute(dataSource);
+        ClassPathResource source = new ClassPathResource(schemaLocation);
+        if (!isH2DataSource(dataSource)) {
+            new ResourceDatabasePopulator(source).execute(dataSource);
+            return;
+        }
+        try {
+            String rawSql = new String(source.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            String adapted = PG_STORAGE_PARAM_ALTER.matcher(rawSql).replaceAll("");
+            adapted = MYSQL_TABLE_ENGINE_CLAUSE.matcher(adapted).replaceAll(");");
+            new ResourceDatabasePopulator(new ByteArrayResource(adapted.getBytes(StandardCharsets.UTF_8)))
+                    .execute(dataSource);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to read schema resource: " + schemaLocation, ex);
+        }
+    }
+
+    private static boolean isH2DataSource(DataSource dataSource) {
+        if (dataSource instanceof HikariDataSource hikari) {
+            String url = hikari.getJdbcUrl();
+            if (url != null) {
+                return url.startsWith("jdbc:h2:");
+            }
+        }
+        try (Connection conn = dataSource.getConnection()) {
+            String product = conn.getMetaData().getDatabaseProductName();
+            return product != null && product.equalsIgnoreCase("H2");
+        } catch (SQLException ex) {
+            return false;
+        }
+    }
+
+    public static JdbcTemplate createJdbcTemplate(DataSource dataSource, int queryTimeoutSeconds) {
+        JdbcTemplate template = new JdbcTemplate(dataSource);
+        if (queryTimeoutSeconds > 0) {
+            template.setQueryTimeout(queryTimeoutSeconds);
+        }
+        return template;
+    }
+
+    public static TransactionTemplate createTransactionTemplate(
+            PlatformTransactionManager transactionManager,
+            int timeoutSeconds,
+            int propagationBehavior) {
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setPropagationBehavior(propagationBehavior);
+        if (timeoutSeconds > 0) {
+            template.setTimeout(timeoutSeconds);
+        }
+        return template;
+    }
+
+    public static TransactionTemplate createRequiredTransactionTemplate(
+            PlatformTransactionManager transactionManager,
+            int timeoutSeconds) {
+        return createTransactionTemplate(
+                transactionManager, timeoutSeconds, TransactionDefinition.PROPAGATION_REQUIRED);
+    }
+
+    public static TransactionTemplate createRequiresNewTransactionTemplate(
+            PlatformTransactionManager transactionManager,
+            int timeoutSeconds) {
+        return createTransactionTemplate(
+                transactionManager, timeoutSeconds, TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     private static HikariDataSource buildDataSource(
             SqlDialect dialect,
             StorageJdbcProperties properties,
             String jdbcUrl,
+            String username,
+            String password,
+            int configuredMaxPool,
+            int configuredMinIdle,
             String poolName) {
         HikariConfig config = new HikariConfig();
         config.setPoolName(poolName);
@@ -74,15 +186,15 @@ public final class StorageJdbcDataSourceFactory {
         String driver = properties.getDriverClassName();
         config.setDriverClassName(
                 (driver == null || driver.isBlank()) ? dialect.defaultDriverClassName() : driver);
-        if (properties.getUsername() != null) {
-            config.setUsername(properties.getUsername());
+        if (username != null) {
+            config.setUsername(username);
         }
-        if (properties.getPassword() != null) {
-            config.setPassword(properties.getPassword());
+        if (password != null) {
+            config.setPassword(password);
         }
-        int maxPool = Math.max(1, properties.getMaximumPoolSize());
+        int maxPool = Math.max(1, configuredMaxPool);
         config.setMaximumPoolSize(maxPool);
-        config.setMinimumIdle(Math.max(0, Math.min(properties.getMinimumIdle(), maxPool)));
+        config.setMinimumIdle(Math.max(0, Math.min(configuredMinIdle, maxPool)));
         config.setConnectionTimeout(Math.max(1_000L, properties.getConnectionTimeoutMs()));
         config.setIdleTimeout(Math.max(10_000L, properties.getIdleTimeoutMs()));
         config.setMaxLifetime(Math.max(30_000L, properties.getMaxLifetimeMs()));

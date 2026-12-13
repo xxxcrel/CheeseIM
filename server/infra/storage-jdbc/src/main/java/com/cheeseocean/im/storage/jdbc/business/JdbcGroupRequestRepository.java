@@ -4,14 +4,14 @@ import com.cheeseocean.im.common.api.business.domain.GroupRequest;
 import com.cheeseocean.im.common.api.enums.HandleResultEnum;
 import com.cheeseocean.im.common.core.business.repository.GroupRequestRepository;
 import com.cheeseocean.im.storage.jdbc.dialect.SqlDialect;
-import org.springframework.jdbc.core.BatchPreparedStatementSetter;
+import com.cheeseocean.im.storage.jdbc.table.Column;
+import com.cheeseocean.im.storage.jdbc.table.TableSpec;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -24,32 +24,63 @@ import java.util.Optional;
  */
 public class JdbcGroupRequestRepository implements GroupRequestRepository {
 
-    private static final String SELECT_COLUMNS = """
-            SELECT user_id, group_id, handle_result, req_msg, handled_msg, handle_user_id,
-                   handled_time, join_source, inviter_user_id, ex, req_time
-            FROM im_group_request
-            """;
+    private static final Column<GroupRequest, String> COL_USER_ID = Column.string("user_id", GroupRequest::getUserId);
+    private static final Column<GroupRequest, String> COL_GROUP_ID =
+            Column.string("group_id", GroupRequest::getGroupId);
+    private static final Column<GroupRequest, Integer> COL_HANDLE_RESULT = Column.int32(
+            "handle_result",
+            r -> r.getHandleResult() != null ? r.getHandleResult().getCode() : HandleResultEnum.PENDING.getCode());
+    private static final Column<GroupRequest, String> COL_REQ_MSG = Column.string("req_msg", GroupRequest::getReqMsg);
+    private static final Column<GroupRequest, String> COL_HANDLED_MSG =
+            Column.string("handled_msg", GroupRequest::getHandledMsg);
+    private static final Column<GroupRequest, String> COL_HANDLE_USER_ID =
+            Column.string("handle_user_id", GroupRequest::getHandleUserId);
+    private static final Column<GroupRequest, Long> COL_HANDLED_TIME =
+            Column.int64("handled_time", GroupRequest::getHandledTime);
+    private static final Column<GroupRequest, Integer> COL_JOIN_SOURCE =
+            Column.int32("join_source", GroupRequest::getJoinSource);
+    private static final Column<GroupRequest, String> COL_INVITER_USER_ID =
+            Column.string("inviter_user_id", GroupRequest::getInviterUserId);
+    private static final Column<GroupRequest, String> COL_EX = Column.string("ex", GroupRequest::getEx);
+    private static final Column<GroupRequest, Long> COL_REQ_TIME = Column.int64("req_time", GroupRequest::getReqTime);
+
+    private static final TableSpec<GroupRequest> TABLE = TableSpec.<GroupRequest>builder("im_group_request")
+            .pk(COL_USER_ID)
+            .pk(COL_GROUP_ID)
+            .column(COL_HANDLE_RESULT)
+            .column(COL_REQ_MSG)
+            .column(COL_HANDLED_MSG)
+            .column(COL_HANDLE_USER_ID)
+            .column(COL_HANDLED_TIME)
+            .column(COL_JOIN_SOURCE)
+            .column(COL_INVITER_USER_ID)
+            .column(COL_EX)
+            .column(COL_REQ_TIME)
+            .rowMapper(JdbcGroupRequestRepository::mapRow)
+            .build();
 
     private static final Map<String, String> ALLOWED_COLUMNS = Map.of(
-            "handleResult", "handle_result",
-            "reqMsg", "req_msg",
-            "handledMsg", "handled_msg",
-            "handleUserId", "handle_user_id",
-            "handledTime", "handled_time",
-            "joinSource", "join_source",
-            "inviterUserId", "inviter_user_id",
-            "ex", "ex",
-            "reqTime", "req_time"
+            "handleResult", COL_HANDLE_RESULT.name(),
+            "reqMsg", COL_REQ_MSG.name(),
+            "handledMsg", COL_HANDLED_MSG.name(),
+            "handleUserId", COL_HANDLE_USER_ID.name(),
+            "handledTime", COL_HANDLED_TIME.name(),
+            "joinSource", COL_JOIN_SOURCE.name(),
+            "inviterUserId", COL_INVITER_USER_ID.name(),
+            "ex", COL_EX.name(),
+            "reqTime", COL_REQ_TIME.name()
     );
 
     private final JdbcTemplate jdbcTemplate;
-    private final SqlDialect dialect;
-    private final RowMapper<GroupRequest> rowMapper;
+    private final String upsertSql;
 
     public JdbcGroupRequestRepository(JdbcTemplate jdbcTemplate, SqlDialect dialect) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate");
-        this.dialect = Objects.requireNonNull(dialect, "dialect");
-        this.rowMapper = this::mapRow;
+        Objects.requireNonNull(dialect, "dialect");
+        this.upsertSql = dialect.upsert(
+                TABLE,
+                List.of(COL_HANDLE_RESULT, COL_REQ_MSG, COL_HANDLED_MSG, COL_HANDLE_USER_ID,
+                        COL_HANDLED_TIME, COL_JOIN_SOURCE, COL_INVITER_USER_ID, COL_EX));
     }
 
     @Override
@@ -58,8 +89,8 @@ public class JdbcGroupRequestRepository implements GroupRequestRepository {
             return Optional.empty();
         }
         List<GroupRequest> rows = jdbcTemplate.query(
-                SELECT_COLUMNS + "WHERE user_id = ? AND group_id = ?",
-                rowMapper,
+                TABLE.selectByPkSql(),
+                TABLE.rowMapper(),
                 userId,
                 groupId);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
@@ -72,16 +103,16 @@ public class JdbcGroupRequestRepository implements GroupRequestRepository {
         }
         List<String> validUsers = JdbcSqlSupport.distinctNonBlank(userIds);
         if (validUsers.isEmpty()) {
-            return jdbcTemplate.query(SELECT_COLUMNS + "WHERE group_id = ?", rowMapper, groupId);
+            return jdbcTemplate.query(TABLE.selectFromSql() + "WHERE group_id = ?", TABLE.rowMapper(), groupId);
         }
         List<GroupRequest> results = new ArrayList<>(validUsers.size());
         for (List<String> chunk : JdbcSqlSupport.chunked(validUsers)) {
-            String sql = SELECT_COLUMNS + "WHERE group_id = ? AND user_id IN ("
+            String sql = TABLE.selectFromSql() + "WHERE group_id = ? AND user_id IN ("
                     + JdbcSqlSupport.placeholders(chunk.size()) + ")";
             List<Object> params = new ArrayList<>(chunk.size() + 1);
             params.add(groupId);
             params.addAll(chunk);
-            results.addAll(jdbcTemplate.query(sql, rowMapper, params.toArray()));
+            results.addAll(jdbcTemplate.query(sql, TABLE.rowMapper(), params.toArray()));
         }
         return results;
     }
@@ -91,68 +122,17 @@ public class JdbcGroupRequestRepository implements GroupRequestRepository {
         if (requests == null || requests.isEmpty()) {
             return;
         }
-        List<GroupRequest> valid = requests.stream()
+        List<GroupRequest> valid = new ArrayList<>(requests.stream()
                 .filter(r -> r != null
                         && !JdbcSqlSupport.isBlank(r.getUserId())
                         && !JdbcSqlSupport.isBlank(r.getGroupId()))
-                .toList();
+                .toList());
         if (valid.isEmpty()) {
             return;
         }
-        int[] counts = jdbcTemplate.batchUpdate(dialect.insertGroupRequestIgnoreSql(), new BatchPreparedStatementSetter() {
-            @Override
-            public void setValues(PreparedStatement ps, int i) throws SQLException {
-                GroupRequest r = valid.get(i);
-                ps.setString(1, r.getUserId());
-                ps.setString(2, r.getGroupId());
-                ps.setInt(3, r.getHandleResult() != null
-                        ? r.getHandleResult().getCode() : HandleResultEnum.PENDING.getCode());
-                ps.setString(4, r.getReqMsg());
-                ps.setString(5, r.getHandledMsg());
-                ps.setString(6, r.getHandleUserId());
-                ps.setLong(7, r.getHandledTime());
-                ps.setInt(8, r.getJoinSource());
-                ps.setString(9, r.getInviterUserId());
-                ps.setString(10, r.getEx());
-                ps.setLong(11, r.getReqTime());
-            }
-
-            @Override
-            public int getBatchSize() {
-                return valid.size();
-            }
-        });
-        List<GroupRequest> toUpdate = JdbcSqlSupport.filterNotInserted(valid, counts);
-        if (!toUpdate.isEmpty()) {
-            jdbcTemplate.batchUpdate(
-                    """
-                    UPDATE im_group_request
-                    SET handle_result = ?, req_msg = ?, handled_msg = ?, handle_user_id = ?,
-                        handled_time = ?, join_source = ?, inviter_user_id = ?, ex = ?
-                    WHERE user_id = ? AND group_id = ?
-                    """,
-                    new BatchPreparedStatementSetter() {
-                        @Override
-                        public void setValues(PreparedStatement ps, int i) throws SQLException {
-                            GroupRequest r = toUpdate.get(i);
-                            ps.setInt(1, r.getHandleResult() != null
-                                    ? r.getHandleResult().getCode() : HandleResultEnum.PENDING.getCode());
-                            ps.setString(2, r.getReqMsg());
-                            ps.setString(3, r.getHandledMsg());
-                            ps.setString(4, r.getHandleUserId());
-                            ps.setLong(5, r.getHandledTime());
-                            ps.setInt(6, r.getJoinSource());
-                            ps.setString(7, r.getInviterUserId());
-                            ps.setString(8, r.getEx());
-                            ps.setString(9, r.getUserId());
-                            ps.setString(10, r.getGroupId());
-                        }
-
-                        @Override
-                        public int getBatchSize() {
-                            return toUpdate.size();
-                        }
-                    });
+        valid.sort(Comparator.comparing(GroupRequest::getUserId).thenComparing(GroupRequest::getGroupId));
+        for (List<GroupRequest> chunk : JdbcSqlSupport.chunked(valid, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            jdbcTemplate.batchUpdate(upsertSql, TABLE.batchSetter(chunk));
         }
     }
 
@@ -161,10 +141,7 @@ public class JdbcGroupRequestRepository implements GroupRequestRepository {
         if (JdbcSqlSupport.isBlank(userId) || JdbcSqlSupport.isBlank(groupId)) {
             return;
         }
-        jdbcTemplate.update(
-                "DELETE FROM im_group_request WHERE user_id = ? AND group_id = ?",
-                userId,
-                groupId);
+        jdbcTemplate.update(TABLE.deleteByPkSql(), userId, groupId);
     }
 
     @Override
@@ -195,24 +172,50 @@ public class JdbcGroupRequestRepository implements GroupRequestRepository {
         if (JdbcSqlSupport.isBlank(userId)) {
             return new ArrayList<>();
         }
-        StringBuilder sql = new StringBuilder(SELECT_COLUMNS).append("WHERE user_id = ? ");
-        List<Object> params = new ArrayList<>();
-        params.add(userId);
+        int pageSize = pageSize(limit);
+        int safeOffset = Math.max(0, offset);
         List<String> validGroups = JdbcSqlSupport.distinctNonBlank(groupIds);
-        if (!validGroups.isEmpty()) {
-            sql.append("AND group_id IN (").append(JdbcSqlSupport.placeholders(validGroups.size())).append(") ");
-            params.addAll(validGroups);
+        if (validGroups.size() <= JdbcSqlSupport.IN_CLAUSE_CHUNK_SIZE) {
+            StringBuilder sql = new StringBuilder(TABLE.selectFromSql()).append("WHERE user_id = ? ");
+            List<Object> params = new ArrayList<>();
+            params.add(userId);
+            if (!validGroups.isEmpty()) {
+                sql.append("AND group_id IN (").append(JdbcSqlSupport.placeholders(validGroups.size())).append(") ");
+                params.addAll(validGroups);
+            }
+            if (handleResults != null && !handleResults.isEmpty()) {
+                sql.append("AND handle_result IN (")
+                        .append(JdbcSqlSupport.placeholders(handleResults.size()))
+                        .append(") ");
+                params.addAll(handleResults);
+            }
+            sql.append("ORDER BY req_time DESC LIMIT ? OFFSET ?");
+            params.add(pageSize);
+            params.add(safeOffset);
+            return jdbcTemplate.query(sql.toString(), TABLE.rowMapper(), params.toArray());
         }
-        if (handleResults != null && !handleResults.isEmpty()) {
-            sql.append("AND handle_result IN (")
-                    .append(JdbcSqlSupport.placeholders(handleResults.size()))
+        List<GroupRequest> loaded = new ArrayList<>();
+        for (List<String> chunk : JdbcSqlSupport.chunked(validGroups)) {
+            StringBuilder sql = new StringBuilder(TABLE.selectFromSql())
+                    .append("WHERE user_id = ? AND group_id IN (")
+                    .append(JdbcSqlSupport.placeholders(chunk.size()))
                     .append(") ");
-            params.addAll(handleResults);
+            List<Object> params = new ArrayList<>();
+            params.add(userId);
+            params.addAll(chunk);
+            if (handleResults != null && !handleResults.isEmpty()) {
+                sql.append("AND handle_result IN (")
+                        .append(JdbcSqlSupport.placeholders(handleResults.size()))
+                        .append(") ");
+                params.addAll(handleResults);
+            }
+            loaded.addAll(jdbcTemplate.query(sql.toString(), TABLE.rowMapper(), params.toArray()));
         }
-        sql.append("ORDER BY req_time DESC LIMIT ? OFFSET ?");
-        params.add(pageSize(limit));
-        params.add(Math.max(0, offset));
-        return jdbcTemplate.query(sql.toString(), rowMapper, params.toArray());
+        loaded.sort(Comparator.comparingLong(GroupRequest::getReqTime).reversed());
+        if (safeOffset >= loaded.size()) {
+            return new ArrayList<>();
+        }
+        return new ArrayList<>(loaded.subList(safeOffset, Math.min(loaded.size(), safeOffset + pageSize)));
     }
 
     @Override
@@ -225,21 +228,45 @@ public class JdbcGroupRequestRepository implements GroupRequestRepository {
         if (validGroups.isEmpty()) {
             return new ArrayList<>();
         }
-        StringBuilder sql = new StringBuilder(SELECT_COLUMNS)
-                .append("WHERE group_id IN (")
-                .append(JdbcSqlSupport.placeholders(validGroups.size()))
-                .append(") ");
-        List<Object> params = new ArrayList<>(validGroups);
-        if (handleResults != null && !handleResults.isEmpty()) {
-            sql.append("AND handle_result IN (")
-                    .append(JdbcSqlSupport.placeholders(handleResults.size()))
+        int pageSize = pageSize(limit);
+        int safeOffset = Math.max(0, offset);
+        if (validGroups.size() <= JdbcSqlSupport.IN_CLAUSE_CHUNK_SIZE) {
+            StringBuilder sql = new StringBuilder(TABLE.selectFromSql())
+                    .append("WHERE group_id IN (")
+                    .append(JdbcSqlSupport.placeholders(validGroups.size()))
                     .append(") ");
-            params.addAll(handleResults);
+            List<Object> params = new ArrayList<>(validGroups);
+            if (handleResults != null && !handleResults.isEmpty()) {
+                sql.append("AND handle_result IN (")
+                        .append(JdbcSqlSupport.placeholders(handleResults.size()))
+                        .append(") ");
+                params.addAll(handleResults);
+            }
+            sql.append("ORDER BY req_time DESC LIMIT ? OFFSET ?");
+            params.add(pageSize);
+            params.add(safeOffset);
+            return jdbcTemplate.query(sql.toString(), TABLE.rowMapper(), params.toArray());
         }
-        sql.append("ORDER BY req_time DESC LIMIT ? OFFSET ?");
-        params.add(pageSize(limit));
-        params.add(Math.max(0, offset));
-        return jdbcTemplate.query(sql.toString(), rowMapper, params.toArray());
+        List<GroupRequest> loaded = new ArrayList<>();
+        for (List<String> chunk : JdbcSqlSupport.chunked(validGroups)) {
+            StringBuilder sql = new StringBuilder(TABLE.selectFromSql())
+                    .append("WHERE group_id IN (")
+                    .append(JdbcSqlSupport.placeholders(chunk.size()))
+                    .append(") ");
+            List<Object> params = new ArrayList<>(chunk);
+            if (handleResults != null && !handleResults.isEmpty()) {
+                sql.append("AND handle_result IN (")
+                        .append(JdbcSqlSupport.placeholders(handleResults.size()))
+                        .append(") ");
+                params.addAll(handleResults);
+            }
+            loaded.addAll(jdbcTemplate.query(sql.toString(), TABLE.rowMapper(), params.toArray()));
+        }
+        loaded.sort(Comparator.comparingLong(GroupRequest::getReqTime).reversed());
+        if (safeOffset >= loaded.size()) {
+            return new ArrayList<>();
+        }
+        return new ArrayList<>(loaded.subList(safeOffset, Math.min(loaded.size(), safeOffset + pageSize)));
     }
 
     @Override
@@ -268,22 +295,22 @@ public class JdbcGroupRequestRepository implements GroupRequestRepository {
         return total;
     }
 
-    private GroupRequest mapRow(ResultSet rs, int rowNum) throws SQLException {
-        String userId = rs.getString("user_id");
-        String groupId = rs.getString("group_id");
+    private static GroupRequest mapRow(ResultSet rs, int rowNum) throws SQLException {
+        String userId = COL_USER_ID.read(rs);
+        String groupId = COL_GROUP_ID.read(rs);
         GroupRequest request = new GroupRequest();
         request.setId(userId + ":" + groupId);
         request.setUserId(userId);
         request.setGroupId(groupId);
-        request.setHandleResult(HandleResultEnum.fromCode(rs.getInt("handle_result")));
-        request.setReqMsg(rs.getString("req_msg"));
-        request.setHandledMsg(rs.getString("handled_msg"));
-        request.setHandleUserId(rs.getString("handle_user_id"));
-        request.setHandledTime(rs.getLong("handled_time"));
-        request.setJoinSource(rs.getInt("join_source"));
-        request.setInviterUserId(rs.getString("inviter_user_id"));
-        request.setEx(rs.getString("ex"));
-        request.setReqTime(rs.getLong("req_time"));
+        request.setHandleResult(HandleResultEnum.fromCode(COL_HANDLE_RESULT.read(rs)));
+        request.setReqMsg(COL_REQ_MSG.read(rs));
+        request.setHandledMsg(COL_HANDLED_MSG.read(rs));
+        request.setHandleUserId(COL_HANDLE_USER_ID.read(rs));
+        request.setHandledTime(COL_HANDLED_TIME.read(rs));
+        request.setJoinSource(COL_JOIN_SOURCE.read(rs));
+        request.setInviterUserId(COL_INVITER_USER_ID.read(rs));
+        request.setEx(COL_EX.read(rs));
+        request.setReqTime(COL_REQ_TIME.read(rs));
         return request;
     }
 
