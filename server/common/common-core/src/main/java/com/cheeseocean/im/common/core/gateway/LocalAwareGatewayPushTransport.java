@@ -79,7 +79,8 @@ public class LocalAwareGatewayPushTransport implements AsyncGatewayPushTransport
         if (local != null) {
             List<CompletableFuture<GatewayPushResult>> futures = new ArrayList<>(requests.size());
             for (DispatchMessageReq req : requests) {
-                futures.add(local.dispatchLocalAsync(req));
+                futures.add(local.dispatchLocalAsync(req)
+                        .exceptionally(ex -> GatewayPushResult.fallback(ex.getClass().getSimpleName())));
             }
             return CompletableFuture.allOf(futures.toArray(new CompletableFuture<?>[0]))
                     .thenApply(ignored -> {

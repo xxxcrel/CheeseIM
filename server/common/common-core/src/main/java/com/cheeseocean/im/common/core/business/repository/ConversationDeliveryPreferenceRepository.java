@@ -22,7 +22,14 @@ public interface ConversationDeliveryPreferenceRepository {
     void remove(String ownerUserId, String conversationId);
 
     /**
-     * 查询屏蔽该会话的用户 ID。
+     * 查询屏蔽该会话的用户 ID（仅 {@code BLOCK}）。
      */
     List<String> findBlockedOwnerUserIds(String conversationId);
+
+    /**
+     * 查询抑制离线推送的用户 ID（包含 {@code BLOCK} 与 {@code DO_NOT_DISTURB}）。
+     */
+    default List<String> findOfflinePushSuppressedOwnerUserIds(String conversationId) {
+        return findBlockedOwnerUserIds(conversationId);
+    }
 }

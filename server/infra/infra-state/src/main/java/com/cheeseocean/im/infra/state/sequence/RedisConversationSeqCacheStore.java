@@ -229,9 +229,13 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
                     redis.call('EXPIRE', key, lockSeconds)
                     return {1, owner, nowMillis}
                 end
-                if redis.call('HEXISTS', key, 'LOCK') == 1 then
-                    -- 已被其他节点锁定，当前调用方等待重试
-                    return {2}
+                local lockOwner = redis.call('HGET', key, 'LOCK')
+                if lockOwner then
+                    local lockUntil = tonumber(redis.call('HGET', key, 'LOCK_UNTIL')) or 0
+                    if lockUntil == 0 or nowMillis < lockUntil then
+                        -- 已被其他节点锁定且租约未过期，当前调用方等待重试
+                        return {2}
+                    end
                 end
                 local currSeq = tonumber(redis.call('HGET', key, 'CURR'))
                 local lastSeq = tonumber(redis.call('HGET', key, 'LAST'))
@@ -244,11 +248,10 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
                 end
                 local nextSeq = currSeq + size
                 if nextSeq > lastSeq then
-                    -- 当前缓存段已耗尽，当前调用方持锁回源 Mongo 扩段
-                    redis.call('HSET', key, 'LOCK', owner)
-                    redis.call('HSET', key, 'CURR', lastSeq)
+                    -- 当前缓存段已耗尽，仅写入带过期时间戳的锁字段，不将整条 seq Hash 的 TTL 缩短为 3s。
+                    redis.call('HSET', key, 'LOCK', owner, 'LOCK_UNTIL', nowMillis + lockSeconds * 1000)
                     redis.call('HSET', key, 'TIME', nowMillis)
-                    redis.call('EXPIRE', key, lockSeconds)
+                    redis.call('EXPIRE', key, dataSeconds)
                     return {3, currSeq, lastSeq, owner, nowMillis}
                 end
                 redis.call('HSET', key, 'CURR', nextSeq)
@@ -277,7 +280,7 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
                     -- 只允许锁拥有者安装新段，避免并发扩段互相覆盖
                     return 2
                 end
-                redis.call('HDEL', key, 'LOCK')
+                redis.call('HDEL', key, 'LOCK', 'LOCK_UNTIL')
                 redis.call('HSET', key, 'CURR', currSeq, 'LAST', lastSeq, 'TIME', nowMillis)
                 redis.call('EXPIRE', key, dataSeconds)
                 return 0

@@ -30,6 +30,9 @@ import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
+import io.netty.handler.timeout.IdleState;
+import io.netty.handler.timeout.IdleStateEvent;
+import io.netty.handler.timeout.IdleStateHandler;
 import io.netty.util.HashedWheelTimer;
 import io.netty.util.Timeout;
 import jakarta.annotation.PreDestroy;
@@ -169,15 +172,26 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
 
         GatewayPushResult[] assembled = new GatewayPushResult[requests.size()];
         int maxChunk = properties.getMaxBatchFrameItems();
+        int maxChunkBytes = Math.max(64 * 1024, properties.getMaxFrameBytes() / 2);
         List<CompletableFuture<Void>> chunkFutures = new ArrayList<>();
         for (Map.Entry<Integer, List<IndexedReq>> entry : bySlot.entrySet()) {
             ChannelSlot slot = session.slots[entry.getKey()];
             List<IndexedReq> slotItems = entry.getValue();
-            for (int start = 0; start < slotItems.size(); start += maxChunk) {
-                List<IndexedReq> chunk = slotItems.subList(start, Math.min(start + maxChunk, slotItems.size()));
-                List<DispatchMessageReq> chunkReqs = new ArrayList<>(chunk.size());
-                for (IndexedReq item : chunk) {
+            int start = 0;
+            while (start < slotItems.size()) {
+                List<IndexedReq> chunk = new ArrayList<>(Math.min(maxChunk, slotItems.size() - start));
+                List<DispatchMessageReq> chunkReqs = new ArrayList<>(Math.min(maxChunk, slotItems.size() - start));
+                int estimatedBytes = 0;
+                while (start < slotItems.size() && chunk.size() < maxChunk) {
+                    IndexedReq item = slotItems.get(start);
+                    int itemBytes = estimateDispatchBytes(item.req());
+                    if (!chunk.isEmpty() && estimatedBytes + itemBytes > maxChunkBytes) {
+                        break;
+                    }
+                    chunk.add(item);
                     chunkReqs.add(item.req());
+                    estimatedBytes += itemBytes;
+                    start++;
                 }
                 long requestId = requestIdGenerator.getAndIncrement();
                 GatewayPushFrame batchFrame = GatewayPushFrame.deliveryBatchRequest(
@@ -242,6 +256,11 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
         long now = System.currentTimeMillis();
         CircuitPermit permit = session.tryAcquireCircuitPermit(now);
         if (permit == CircuitPermit.REJECTED) {
+            // 断路器打开期间若服务发现已摘除死亡节点，立即返回终态 endpoint_missing 转离线推送。
+            if (resolveEndpoint(gatewayNode, now) == null) {
+                return CompletableFuture.completedFuture(
+                        FrameOutcome.fallback(GatewayPushResult.DETAIL_ENDPOINT_MISSING));
+            }
             return CompletableFuture.completedFuture(FrameOutcome.fallback("circuit_open"));
         }
         boolean halfOpenProbe = permit == CircuitPermit.HALF_OPEN_PROBE;
@@ -270,14 +289,21 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
             GatewayPushFrame request,
             boolean halfOpenProbe,
             Channel channel) {
-        if (channel == null || !channel.isActive() || !channel.isWritable()) {
+        if (channel == null || !channel.isActive()) {
             session.recordTransportFailure(properties, halfOpenProbe);
             endpointCache.remove(gatewayNode);
             return CompletableFuture.completedFuture(FrameOutcome.fallback("channel_unavailable"));
         }
+        if (!channel.isWritable()) {
+            // 写缓冲短时背压属于流量控制而非断链故障，不计入断路器也不清空节点地址缓存。
+            if (halfOpenProbe) {
+                session.releaseHalfOpenProbeWithoutOutcome();
+            }
+            return CompletableFuture.completedFuture(FrameOutcome.fallback("inflight_limit"));
+        }
 
         CompletableFuture<GatewayPushFrame> future = new CompletableFuture<>();
-        slot.inFlight.put(request.getRequestId(), future);
+        slot.inFlight.put(request.getRequestId(), new PendingFrame(channel, future));
         session.inFlightCount.incrementAndGet();
         try {
             byte[] payload = ProtoGatewayPushFrameMapper.toBytes(request);
@@ -371,11 +397,12 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
     }
 
     private CompletableFuture<GatewayPushFrame> removePending(NodeSession session, ChannelSlot slot, long requestId) {
-        CompletableFuture<GatewayPushFrame> removed = slot.inFlight.remove(requestId);
+        PendingFrame removed = slot.inFlight.remove(requestId);
         if (removed != null) {
             session.inFlightCount.decrementAndGet();
+            return removed.future();
         }
-        return removed;
+        return null;
     }
 
     private GatewayPushResult toResult(GatewayPushFrame response) {
@@ -419,9 +446,9 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
      * 无锁异步建连与并发合并：多个调用方复用同一在途建连 Future，消除 {@code synchronized(slot)} 持锁等待 500ms 阻塞。
      */
     private CompletableFuture<Channel> ensureChannelAsync(NodeSession session, ChannelSlot slot, String endpoint) {
-        Channel existing = slot.channel;
-        if (existing != null && existing.isActive() && endpoint.equals(slot.connectedEndpoint)) {
-            return CompletableFuture.completedFuture(existing);
+        ActiveChannel active = slot.activeChannel.get();
+        if (active != null && active.channel().isActive() && endpoint.equals(active.endpoint())) {
+            return CompletableFuture.completedFuture(active.channel());
         }
         while (true) {
             PendingConnect current = slot.connecting.get();
@@ -434,15 +461,14 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
                 continue;
             }
             // 二次检查避免与刚完成建连的线程竞态。
-            Channel refreshed = slot.channel;
-            if (refreshed != null && refreshed.isActive() && endpoint.equals(slot.connectedEndpoint)) {
+            ActiveChannel refreshed = slot.activeChannel.get();
+            if (refreshed != null && refreshed.channel().isActive() && endpoint.equals(refreshed.endpoint())) {
                 slot.connecting.compareAndSet(created, null);
-                connectResult.complete(refreshed);
+                connectResult.complete(refreshed.channel());
                 return connectResult;
             }
-            if (refreshed != null) {
-                refreshed.close();
-                slot.channel = null;
+            if (refreshed != null && slot.activeChannel.compareAndSet(refreshed, null)) {
+                refreshed.channel().close();
             }
             HostPort hostPort = HostPort.parse(endpoint);
             if (hostPort == null) {
@@ -461,6 +487,7 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
                         .handler(new ChannelInitializer<SocketChannel>() {
                             @Override
                             protected void initChannel(SocketChannel ch) {
+                                ch.pipeline().addLast("idle-state", new IdleStateHandler(45, 15, 0));
                                 ch.pipeline().addLast(
                                         "frame-decoder",
                                         new LengthFieldBasedFrameDecoder(properties.getMaxFrameBytes(), 0, 4, 0, 4));
@@ -469,27 +496,44 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
                             }
                         });
                 ChannelFuture connectFuture = bootstrap.connect(hostPort.host, hostPort.port);
+                AtomicBoolean connectSettled = new AtomicBoolean(false);
                 Timeout connectTimeout = timeoutWheel.newTimeout(timeout -> {
-                    if (connectResult.complete(null)) {
+                    if (connectSettled.compareAndSet(false, true)) {
                         slot.connecting.compareAndSet(created, null);
+                        connectResult.complete(null);
                         connectFuture.cancel(false);
                     }
                 }, properties.getConnectTimeoutMs(), TimeUnit.MILLISECONDS);
                 connectFuture.addListener((ChannelFuture future) -> {
                     connectTimeout.cancel();
-                    if (future.isSuccess() && !closed && !connectResult.isDone()) {
+                    if (future.isSuccess() && !closed && connectSettled.compareAndSet(false, true)) {
                         Channel channel = future.channel();
-                        slot.channel = channel;
-                        slot.connectedEndpoint = endpoint;
+                        ActiveChannel newActive = new ActiveChannel(channel, endpoint);
+                        ActiveChannel previous = slot.activeChannel.getAndSet(newActive);
                         slot.connecting.compareAndSet(created, null);
+                        if (closed) {
+                            if (slot.activeChannel.compareAndSet(newActive, null)) {
+                                channel.close();
+                            }
+                            connectResult.complete(null);
+                            if (previous != null && previous.channel() != channel) {
+                                previous.channel().close();
+                            }
+                            return;
+                        }
                         connectResult.complete(channel);
+                        if (previous != null && previous.channel() != channel) {
+                            previous.channel().close();
+                        }
                         return;
                     }
                     if (future.isSuccess() && future.channel() != null) {
                         future.channel().close();
                     }
-                    slot.connecting.compareAndSet(created, null);
-                    connectResult.complete(null);
+                    if (connectSettled.compareAndSet(false, true)) {
+                        slot.connecting.compareAndSet(created, null);
+                        connectResult.complete(null);
+                    }
                 });
                 return connectResult;
             } catch (Exception exception) {
@@ -510,11 +554,11 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
                 if (pending != null) {
                     pending.future().complete(null);
                 }
-                Channel ch = slot.channel;
-                if (ch != null) {
-                    ch.close();
+                ActiveChannel active = slot.activeChannel.getAndSet(null);
+                if (active != null) {
+                    active.channel().close();
                 }
-                failSlotInFlight(session, slot, new IllegalStateException("transport shutdown"));
+                failSlotInFlight(session, slot, null, new IllegalStateException("transport shutdown"));
             }
         }
         nodeSessions.clear();
@@ -523,13 +567,29 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
         eventLoopGroup.shutdownGracefully(0, 2, TimeUnit.SECONDS).syncUninterruptibly();
     }
 
-    private void failSlotInFlight(NodeSession session, ChannelSlot slot, Throwable cause) {
-        for (Map.Entry<Long, CompletableFuture<GatewayPushFrame>> entry : slot.inFlight.entrySet()) {
+    private void failSlotInFlight(NodeSession session, ChannelSlot slot, Channel targetChannel, Throwable cause) {
+        for (Map.Entry<Long, PendingFrame> entry : slot.inFlight.entrySet()) {
+            PendingFrame pending = entry.getValue();
+            if (targetChannel != null && pending.channel() != targetChannel) {
+                // 仅清理属于当前失活 Channel 的在途请求，避免旧连接关闭误杀已建立的新健康连接请求。
+                continue;
+            }
             CompletableFuture<GatewayPushFrame> removed = removePending(session, slot, entry.getKey());
             if (removed != null) {
                 removed.completeExceptionally(cause);
             }
         }
+    }
+
+    private static int estimateDispatchBytes(DispatchMessageReq req) {
+        if (req == null || req.getPayload() == null) {
+            return 256;
+        }
+        int contentLen = 0;
+        if (req.getPayload().getMsg() != null && req.getPayload().getMsg().getContent() != null) {
+            contentLen = req.getPayload().getMsg().getContent().length;
+        }
+        return 512 + contentLen;
     }
 
     private final class ClientResponseHandler extends SimpleChannelInboundHandler<ByteBuf> {
@@ -556,18 +616,41 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
         }
 
         @Override
+        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+            if (evt instanceof IdleStateEvent idle) {
+                if (idle.state() == IdleState.WRITER_IDLE) {
+                    GatewayPushFrame ping = GatewayPushFrame.ping(
+                            requestIdGenerator.getAndIncrement(), properties.getAuthToken());
+                    ctx.writeAndFlush(Unpooled.wrappedBuffer(ProtoGatewayPushFrameMapper.toBytes(ping)));
+                    return;
+                }
+                if (idle.state() == IdleState.READER_IDLE) {
+                    ctx.close();
+                    return;
+                }
+            }
+            super.userEventTriggered(ctx, evt);
+        }
+
+        @Override
         public void channelInactive(ChannelHandlerContext ctx) {
-            failSlotInFlight(session, slot, new IllegalStateException("channel closed"));
+            failSlotInFlight(session, slot, ctx.channel(), new IllegalStateException("channel closed"));
         }
 
         @Override
         public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-            failSlotInFlight(session, slot, cause);
+            failSlotInFlight(session, slot, ctx.channel(), cause);
             ctx.close();
         }
     }
 
     private record CachedEndpoint(String endpoint, long expiresAtMillis) {
+    }
+
+    private record ActiveChannel(Channel channel, String endpoint) {
+    }
+
+    private record PendingFrame(Channel channel, CompletableFuture<GatewayPushFrame> future) {
     }
 
     private record HostPort(String host, int port) {
@@ -592,10 +675,9 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
     }
 
     private static final class ChannelSlot {
-        private final ConcurrentHashMap<Long, CompletableFuture<GatewayPushFrame>> inFlight = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<Long, PendingFrame> inFlight = new ConcurrentHashMap<>();
         private final AtomicReference<PendingConnect> connecting = new AtomicReference<>();
-        private volatile Channel channel;
-        private volatile String connectedEndpoint;
+        private final AtomicReference<ActiveChannel> activeChannel = new AtomicReference<>();
     }
 
     /** 单节点断路器请求许可状态（本地生命周期枚举，不进入持久化或 wire）。 */

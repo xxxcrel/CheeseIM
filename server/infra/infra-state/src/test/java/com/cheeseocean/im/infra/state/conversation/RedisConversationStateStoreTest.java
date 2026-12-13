@@ -83,7 +83,7 @@ class RedisConversationStateStoreTest {
         withTtl.setUnread("u1", "g:crew", 2);
         withTtl.incrementUnread("u1", "g:crew");
 
-        verify(valueOps).set(RedisKeys.convMaxSeq("g:crew"), "42", Duration.ofSeconds(604_800L));
+        verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.convMaxSeq("g:crew"))), eq("42"), eq("604800"));
         verify(valueOps).set(RedisKeys.userMaxSeq("u1", "g:crew"), "42", Duration.ofSeconds(604_800L));
         verify(valueOps).set(RedisKeys.userReadSeq("u1", "g:crew"), "40", Duration.ofSeconds(604_800L));
         verify(valueOps).set(RedisKeys.userUnread("u1", "g:crew"), "2", Duration.ofSeconds(604_800L));
@@ -91,7 +91,7 @@ class RedisConversationStateStoreTest {
 
         RedisConversationStateStore noTtl = new RedisConversationStateStore(redisTemplate, 0L);
         noTtl.setConversationMaxSeq("g:crew", 43L);
-        verify(valueOps).set(RedisKeys.convMaxSeq("g:crew"), "43");
+        verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.convMaxSeq("g:crew"))), eq("43"), eq("0"));
     }
 
     @Test

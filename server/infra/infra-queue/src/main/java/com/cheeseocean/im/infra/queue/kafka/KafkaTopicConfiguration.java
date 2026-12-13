@@ -98,7 +98,7 @@ public class KafkaTopicConfiguration {
             int expectedPartitions = properties.partitionsFor(name);
             if (description == null || description.partitions().size() != expectedPartitions
                     || description.partitions().stream().anyMatch(partition ->
-                    partition.replicas().size() != properties.getReplicationFactor())) {
+                    partition.replicas().size() < properties.getReplicationFactor())) {
                 throw new IllegalStateException("Kafka topic 分区或副本不符合契约: " + name);
             }
         }
@@ -107,12 +107,23 @@ public class KafkaTopicConfiguration {
         Map<ConfigResource, Config> configs = admin.describeConfigs(resources).all().get();
         for (ConfigResource resource : resources) {
             Config config = configs.get(resource);
-            String minIsr = configValue(config, TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG);
-            String retention = configValue(config, TopicConfig.RETENTION_MS_CONFIG);
-            if (!Integer.toString(properties.getMinInSyncReplicas()).equals(minIsr)
-                    || !Long.toString(properties.getRetentionMs()).equals(retention)) {
+            long minIsr = parseLongOrDefault(configValue(config, TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG), -1L);
+            long retention = parseLongOrDefault(configValue(config, TopicConfig.RETENTION_MS_CONFIG), -1L);
+            if (minIsr < properties.getMinInSyncReplicas()
+                    || retention < properties.getRetentionMs()) {
                 throw new IllegalStateException("Kafka topic minISR/retention 不符合契约: " + resource.name());
             }
+        }
+    }
+
+    private static long parseLongOrDefault(String raw, long defaultValue) {
+        if (raw == null || raw.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
         }
     }
 

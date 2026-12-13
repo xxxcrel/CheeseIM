@@ -187,39 +187,66 @@ public class PostCommitCacheInvalidator implements AutoCloseable {
         }
         long now = clockMillis.getAsLong();
         int succeeded = 0;
+        // 按 region 聚合就绪重试 key 批量失效，避免 10k 积压逐条同步删键耗费数小时。
+        Map<CacheRegion<?>, java.util.List<Map.Entry<TaskKey, PendingEviction>>> dueByRegion =
+                new java.util.LinkedHashMap<>();
         for (Map.Entry<TaskKey, PendingEviction> entry : pendingTasks.entrySet()) {
-            TaskKey taskKey = entry.getKey();
             PendingEviction task = entry.getValue();
-            if (task == null) {
+            if (task == null || (!forceAll && now < task.nextRetryAtMillis)) {
                 continue;
             }
-            if (!forceAll && now < task.nextRetryAtMillis) {
-                continue;
-            }
-            try {
-                task.region.evict(taskKey.cacheKey);
-                if (pendingTasks.remove(taskKey, task)) {
-                    ImMetrics.cacheInvalidation(taskKey.regionName, "retry_succeeded");
-                    succeeded++;
+            dueByRegion.computeIfAbsent(task.region, ignored -> new java.util.ArrayList<>()).add(entry);
+        }
+        for (Map.Entry<CacheRegion<?>, java.util.List<Map.Entry<TaskKey, PendingEviction>>> regionGroup
+                : dueByRegion.entrySet()) {
+            CacheRegion<?> region = regionGroup.getKey();
+            java.util.List<Map.Entry<TaskKey, PendingEviction>> entries = regionGroup.getValue();
+            if (entries.size() > 1) {
+                java.util.List<String> keys = new java.util.ArrayList<>(entries.size());
+                for (Map.Entry<TaskKey, PendingEviction> item : entries) {
+                    keys.add(item.getKey().cacheKey);
                 }
-            } catch (RuntimeException ex) {
-                int nextAttempts = task.attempts + 1;
-                if (nextAttempts >= maxRetries) {
-                    if (pendingTasks.remove(taskKey, task)) {
-                        ImMetrics.cacheInvalidation(taskKey.regionName, "exhausted");
-                        log.error("Post-commit cache invalidation retries exhausted: region={}, key={}, attempts={}, err={}",
-                                taskKey.regionName, taskKey.cacheKey, nextAttempts, ex.getMessage());
+                try {
+                    region.evictAll(keys);
+                    for (Map.Entry<TaskKey, PendingEviction> item : entries) {
+                        if (pendingTasks.remove(item.getKey(), item.getValue())) {
+                            ImMetrics.cacheInvalidation(item.getKey().regionName, "retry_succeeded");
+                            succeeded++;
+                        }
                     }
-                } else {
-                    long backoff = computeBackoff(nextAttempts);
-                    PendingEviction updated = new PendingEviction(
-                            task.region,
-                            task.queuedAtMillis,
-                            clockMillis.getAsLong() + backoff,
-                            nextAttempts,
-                            task.generation);
-                    if (pendingTasks.replace(taskKey, task, updated)) {
-                        ImMetrics.cacheInvalidation(taskKey.regionName, "retry_failed");
+                    continue;
+                } catch (RuntimeException ignored) {
+                    // 批量失败后按单条更新各自重试退避状态。
+                }
+            }
+            for (Map.Entry<TaskKey, PendingEviction> entry : entries) {
+                TaskKey taskKey = entry.getKey();
+                PendingEviction task = entry.getValue();
+                try {
+                    task.region.evict(taskKey.cacheKey);
+                    if (pendingTasks.remove(taskKey, task)) {
+                        ImMetrics.cacheInvalidation(taskKey.regionName, "retry_succeeded");
+                        succeeded++;
+                    }
+                } catch (RuntimeException ex) {
+                    int nextAttempts = task.attempts + 1;
+                    if (nextAttempts >= maxRetries) {
+                        if (pendingTasks.remove(taskKey, task)) {
+                            ImMetrics.cacheInvalidation(taskKey.regionName, "exhausted");
+                            log.error("Post-commit cache invalidation retries exhausted: region={}, key={}, attempts={}, err={}",
+                                    taskKey.regionName, taskKey.cacheKey, nextAttempts, ex.getMessage());
+                        }
+                    } else {
+                        long backoff = computeBackoff(nextAttempts);
+                        PendingEviction updated = new PendingEviction(
+                                task.region,
+                                task.queuedAtMillis,
+                                clockMillis.getAsLong() + backoff,
+                                nextAttempts,
+                                task.generation);
+                        if (pendingTasks.replace(taskKey, task, updated)) {
+                            ImMetrics.cacheInvalidation(taskKey.regionName, "retry_failed");
+                        }
                     }
                 }
             }

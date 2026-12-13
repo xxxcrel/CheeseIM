@@ -2,6 +2,7 @@ package com.cheeseocean.im.infra.queue.kafka;
 
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
+import com.cheeseocean.im.common.core.queue.NonRetryableQueueFailure;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueMessageHandler;
 import com.cheeseocean.im.common.core.queue.Subscription;
@@ -39,6 +40,7 @@ import java.util.concurrent.ExecutionException;
  */
 public class KafkaQueueAdapter implements QueueAdapter {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(KafkaQueueAdapter.class);
     private final KafkaTemplate<String, byte[]> kafkaTemplate;
     private final ObjectMapper objectMapper;
     private final KafkaProperties kafkaProperties;
@@ -195,15 +197,19 @@ public class KafkaQueueAdapter implements QueueAdapter {
         properties.setSyncCommits(true);
         properties.setMessageListener((BatchMessageListener<String, byte[]>) records -> {
             List<KeyedMessage<T>> batch = new java.util.ArrayList<>(records.size());
+            List<Integer> originalIndices = new java.util.ArrayList<>(records.size());
             for (int i = 0; i < records.size(); i++) {
                 ConsumerRecord<String, byte[]> record = records.get(i);
                 try {
                     batch.add(new KeyedMessage<>(record.key(), deserialize(record.value(), payloadType)));
+                    originalIndices.add(i);
                 } catch (Exception e) {
-                    // 单条反序列化失败精准标记记录下标，避免连坐同批健康消息进入 DLT。
-                    throw new BatchListenerFailedException(
-                            "Failed to deserialize Kafka queue batch record at index=" + i, e, i);
+                    // 单条反序列化失败直接旁路发送至 .DLT，避免在 handler 未执行前抛 BatchListenerFailedException 误提交前序记录。
+                    publishMalformedRecordToDlt(record, e);
                 }
+            }
+            if (batch.isEmpty()) {
+                return;
             }
             try {
                 handler.handle(batch);
@@ -212,8 +218,11 @@ public class KafkaQueueAdapter implements QueueAdapter {
             } catch (Exception e) {
                 BatchMessageProcessingException indexed = BatchMessageProcessingException.unwrap(e);
                 if (indexed != null) {
-                    int boundedIndex = Math.min(Math.max(0, indexed.getFailedIndex()), Math.max(0, records.size() - 1));
-                    throw new BatchListenerFailedException(indexed.getMessage(), indexed, boundedIndex);
+                    int localIndex = indexed.getFailedIndex();
+                    int mappedIndex = (localIndex >= 0 && localIndex < originalIndices.size())
+                            ? originalIndices.get(localIndex)
+                            : Math.min(Math.max(0, localIndex), Math.max(0, records.size() - 1));
+                    throw new BatchListenerFailedException(indexed.getMessage(), indexed, mappedIndex);
                 }
                 throw new IllegalStateException("Failed to process Kafka queue batch", e);
             }
@@ -253,6 +262,29 @@ public class KafkaQueueAdapter implements QueueAdapter {
                     com.cheeseocean.im.common.api.protocol.proto.ProtoOfflinePushEvent.parseFrom(payload));
         }
         return objectMapper.readValue(payload, payloadType);
+    }
+
+    private void publishMalformedRecordToDlt(ConsumerRecord<String, byte[]> record, Exception cause) {
+        TopicPartition dltDest = dltDestination(record, cause);
+        org.apache.kafka.clients.producer.ProducerRecord<String, byte[]> dltRecord =
+                new org.apache.kafka.clients.producer.ProducerRecord<>(
+                        dltDest.topic(),
+                        dltDest.partition() >= 0 ? dltDest.partition() : null,
+                        record.key(),
+                        record.value());
+        try {
+            kafkaTemplate.send(dltRecord).get(10, java.util.concurrent.TimeUnit.SECONDS);
+            log.warn("Routed malformed batch record directly to DLT: topic={}, partition={}, offset={}",
+                    record.topic(), record.partition(), record.offset(), cause);
+        } catch (Exception dltException) {
+            if (dltException instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException(
+                    "Failed to publish malformed Kafka record to DLT: topic=" + record.topic()
+                            + ", offset=" + record.offset(),
+                    dltException);
+        }
     }
 
     private static final int LOW_LATENCY_FETCH_MIN_BYTES = 4 * 1024;
@@ -320,9 +352,22 @@ public class KafkaQueueAdapter implements QueueAdapter {
         recoverer.setFailIfSendResultIsError(true);
         DefaultErrorHandler errorHandler = new DefaultErrorHandler(
                 recoverer, backOff);
+        errorHandler.setBackOffFunction((record, exception) ->
+                isNonRetryableFailure(exception) ? new FixedBackOff(0L, 0L) : null);
         errorHandler.setAckAfterHandle(true);
         errorHandler.setCommitRecovered(true);
         return errorHandler;
+    }
+
+    private static boolean isNonRetryableFailure(Throwable throwable) {
+        Throwable cursor = throwable;
+        while (cursor != null) {
+            if (cursor instanceof NonRetryableQueueFailure failure && failure.isNonRetryable()) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
     }
 
     TopicPartition dltDestination(ConsumerRecord<?, ?> record, Exception exception) {

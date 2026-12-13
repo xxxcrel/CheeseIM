@@ -373,6 +373,38 @@ class KafkaQueueAdapterTest {
         verify(consumer).seek(partition, 12L);
     }
 
+    @Test
+    void shouldRouteNonRetryableFailureToDltImmediatelyWithoutBackoff() {
+        KafkaTemplate<String, byte[]> template = mock();
+        SendResult<String, byte[]> sendResult = mock();
+        when(template.send(org.mockito.ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
+                .thenReturn(CompletableFuture.completedFuture(sendResult));
+        DefaultErrorHandler handler = adapter(template)
+                .createErrorHandler(new FixedBackOff(60_000L, 5L));
+        ConsumerRecord<String, byte[]> record =
+                new ConsumerRecord<>("offline-push", 0, 7L, "u1", new byte[]{5});
+
+        final class TerminalFailure extends RuntimeException
+                implements com.cheeseocean.im.common.core.queue.NonRetryableQueueFailure {
+            TerminalFailure() {
+                super("terminal bad token");
+            }
+
+            @Override
+            public boolean isNonRetryable() {
+                return true;
+            }
+        }
+
+        boolean recovered = handler.handleOne(new TerminalFailure(), record,
+                mock(Consumer.class), mock(MessageListenerContainer.class));
+
+        assertThat(recovered).isTrue();
+        ArgumentCaptor<ProducerRecord<String, byte[]>> captor = ArgumentCaptor.captor();
+        verify(template, times(1)).send(captor.capture());
+        assertThat(captor.getValue().topic()).isEqualTo("offline-push.DLT");
+    }
+
     private KafkaQueueAdapter adapter(KafkaTemplate<String, byte[]> template) {
         doAnswer(invocation -> {
             KafkaOperations.OperationsCallback<String, byte[], Object> callback =

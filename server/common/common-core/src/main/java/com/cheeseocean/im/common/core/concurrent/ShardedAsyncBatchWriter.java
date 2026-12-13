@@ -36,7 +36,8 @@ public final class ShardedAsyncBatchWriter<K, V> {
 
     private static final long POLL_TIMEOUT_MS = 1_000L;
     private static final long DEFAULT_BATCH_LINGER_MS = 15L;
-    private static final int MAX_RETRY_ATTEMPTS = 3;
+    // 退避上限 500ms 下 120 次约覆盖 60 秒短暂故障窗口，既容忍主从切换又避免永久毒记录无限循环。
+    private static final int MAX_RETRY_ATTEMPTS = 120;
     private static final long RETRY_BACKOFF_BASE_MS = 25L;
     private static final long RETRY_BACKOFF_MAX_MS = 500L;
     private static final long SHUTDOWN_JOIN_TIMEOUT_MS = 30_000L;
@@ -49,6 +50,7 @@ public final class ShardedAsyncBatchWriter<K, V> {
 
     private final String metricName;
     private final int batchSize;
+    private final int maxLocalRetryPerWorker;
     private final long batchLingerMs;
     private final Logger log;
     private final Function<V, K> coalesceKeyExtractor;
@@ -113,6 +115,7 @@ public final class ShardedAsyncBatchWriter<K, V> {
         this.metricName = Objects.requireNonNull(metricName, "metricName");
         this.log = Objects.requireNonNull(log, "log");
         this.batchSize = batchSize;
+        this.maxLocalRetryPerWorker = Math.max(1_000, queueCapacityPerWorker);
         this.batchLingerMs = Math.max(0L, batchLingerMs);
         this.coalesceKeyExtractor = Objects.requireNonNull(coalesceKeyExtractor, "coalesceKeyExtractor");
         this.valueMerger = Objects.requireNonNull(valueMerger, "valueMerger");
@@ -216,11 +219,15 @@ public final class ShardedAsyncBatchWriter<K, V> {
             fallbackQueues.get(i).drainTo(remaining);
         }
         if (!remaining.isEmpty()) {
-            beginInFlight(remaining);
-            try {
-                persistBatch(remaining, null, null, null);
-            } finally {
-                endInFlight(remaining.size());
+            // 按 batchSize 切片落盘，避免停机时将数十万条缓冲一次性打入单次 Bulk/RPC 触发 16MB/8MB 超限静默丢弃。
+            for (int start = 0; start < remaining.size(); start += batchSize) {
+                List<Envelope<K, V>> chunk = remaining.subList(start, Math.min(start + batchSize, remaining.size()));
+                beginInFlight(chunk);
+                try {
+                    persistBatch(chunk, null, null, null);
+                } finally {
+                    endInFlight(chunk.size());
+                }
             }
         }
         observeBacklog(true);
@@ -361,41 +368,46 @@ public final class ShardedAsyncBatchWriter<K, V> {
             return;
         }
         int nextAttempts = entry.attempts() + 1;
+        if (nextAttempts > MAX_RETRY_ATTEMPTS) {
+            exhaustedFailures.incrementAndGet();
+            ImMetrics.writer(metricName, "retry_dropped");
+            log.error("{} 超过最大重试次数，放弃重试防止死循环：key={} attempts={}",
+                    metricName, entry.coalesceKey(), entry.attempts(), exception);
+            return;
+        }
         Envelope<K, V> retryEntry = new Envelope<>(
                 entry.coalesceKey(),
                 entry.value(),
-                nextAttempts < MAX_RETRY_ATTEMPTS ? nextAttempts : 0,
+                nextAttempts,
                 entry.queuedAtMillis());
-        if (entry.attempts() < MAX_RETRY_ATTEMPTS && targetFallback.offer(retryEntry)) {
+        if (targetFallback.offer(retryEntry)) {
             retryScheduled.incrementAndGet();
             ImMetrics.writer(metricName, "retry");
             log.warn("{} 持久化失败，已进入回退队列：key={} attempt={}",
                     metricName, entry.coalesceKey(), nextAttempts, exception);
             return;
         }
-        if (targetFallback.offer(retryEntry)) {
-            ImMetrics.writer(metricName, "retry_exhausted_backpressure");
-            return;
-        }
-        // 回退队列已满时合并进 worker 本地聚合缓冲，绝不在消费者线程阻塞 put 导致自死锁。
+        // 回退队列已满时有界合并进 worker 本地聚合缓冲，既防消费者阻塞自死锁，也防异常期间无界增长 OOM。
         if (localRetry != null) {
             synchronized (localRetry) {
                 boolean existed = localRetry.containsKey(retryEntry.coalesceKey());
-                localRetry.merge(retryEntry.coalesceKey(), retryEntry, (existing, incoming) -> new Envelope<>(
-                        existing.coalesceKey(),
-                        valueMerger.apply(existing.value(), incoming.value()),
-                        Math.min(existing.attempts(), incoming.attempts()),
-                        Math.min(existing.queuedAtMillis(), incoming.queuedAtMillis())));
-                if (!existed) {
-                    localRetryTotal.incrementAndGet();
+                if (existed || localRetry.size() < maxLocalRetryPerWorker) {
+                    localRetry.merge(retryEntry.coalesceKey(), retryEntry, (existing, incoming) -> new Envelope<>(
+                            existing.coalesceKey(),
+                            valueMerger.apply(existing.value(), incoming.value()),
+                            Math.min(existing.attempts(), incoming.attempts()),
+                            Math.min(existing.queuedAtMillis(), incoming.queuedAtMillis())));
+                    if (!existed) {
+                        localRetryTotal.incrementAndGet();
+                    }
+                    ImMetrics.writer(metricName, "retry_exhausted_backpressure");
+                    return;
                 }
             }
-            ImMetrics.writer(metricName, "retry_exhausted_backpressure");
-            return;
         }
         exhaustedFailures.incrementAndGet();
         ImMetrics.writer(metricName, "retry_dropped");
-        log.error("{} 回退队列已满且无本地重试缓冲，放弃重试：key={}", metricName, entry.coalesceKey(), exception);
+        log.error("{} 回退队列与本地重试缓冲均已满，放弃重试：key={}", metricName, entry.coalesceKey(), exception);
     }
 
     private void sleepBackoff(int consecutiveFailures) throws InterruptedException {

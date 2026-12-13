@@ -100,7 +100,7 @@ public class ImTokenService {
         String expectedIssuer = properties.getIssuer();
         if (expectedIssuer != null && !expectedIssuer.isBlank()) {
             String tokenIssuer = claims.getIssuer();
-            if (tokenIssuer != null && !tokenIssuer.isBlank() && !expectedIssuer.trim().equals(tokenIssuer)) {
+            if (tokenIssuer == null || tokenIssuer.isBlank() || !expectedIssuer.trim().equals(tokenIssuer)) {
                 throw new BusinessException(ErrorCode.TOKEN_INVALID);
             }
         }
@@ -137,16 +137,18 @@ public class ImTokenService {
         );
     }
 
+    private volatile io.jsonwebtoken.JwtParser currentParser;
+    private volatile io.jsonwebtoken.JwtParser previousParser;
+
     private Jws<Claims> parseWithKeyFallback(String token) {
-        long skewSeconds = Math.max(0L, properties.getAllowedClockSkewSeconds());
         try {
-            return parseWithKey(token, currentKey, skewSeconds);
+            return getOrCreateCurrentParser().parseSignedClaims(token);
         } catch (SignatureException firstFailure) {
             if (previousKey == null) {
                 throw new BusinessException(ErrorCode.TOKEN_INVALID);
             }
             try {
-                return parseWithKey(token, previousKey, skewSeconds);
+                return getOrCreatePreviousParser().parseSignedClaims(token);
             } catch (JwtException | IllegalArgumentException secondFailure) {
                 throw new BusinessException(ErrorCode.TOKEN_INVALID);
             }
@@ -155,12 +157,29 @@ public class ImTokenService {
         }
     }
 
-    private Jws<Claims> parseWithKey(String token, SecretKey key, long skewSeconds) {
+    private io.jsonwebtoken.JwtParser getOrCreateCurrentParser() {
+        io.jsonwebtoken.JwtParser parser = currentParser;
+        if (parser == null) {
+            parser = buildParser(currentKey);
+            currentParser = parser;
+        }
+        return parser;
+    }
+
+    private io.jsonwebtoken.JwtParser getOrCreatePreviousParser() {
+        io.jsonwebtoken.JwtParser parser = previousParser;
+        if (parser == null) {
+            parser = buildParser(previousKey);
+            previousParser = parser;
+        }
+        return parser;
+    }
+
+    private io.jsonwebtoken.JwtParser buildParser(SecretKey key) {
         return Jwts.parser()
                 .verifyWith(key)
-                .clockSkewSeconds(skewSeconds)
-                .build()
-                .parseSignedClaims(token);
+                .clockSkewSeconds(Math.max(0L, properties.getAllowedClockSkewSeconds()))
+                .build();
     }
 
     private static SecretKey buildKey(String secret, boolean optional) {

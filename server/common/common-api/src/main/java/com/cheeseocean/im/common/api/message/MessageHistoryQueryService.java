@@ -37,6 +37,17 @@ public interface MessageHistoryQueryService {
     }
 
     /**
+     * 批量按会话序列区间拉取多会话消息页，将重连同步时的多次串行 RPC 合并为单次调用；
+     * 返回 {@code null} 表示实现未覆写批量接口，由调用方回退至单会话查询。
+     */
+    default Map<String, SeqRangePage> pullMessagesPagesBatch(
+            List<SeqRangeRequest> ranges,
+            int limitPerConversation,
+            int maxTotalMessages) {
+        return null;
+    }
+
+    /**
      * 统计指定读者在 {@code (afterSeq, upToSeq]} 区间内真实未读收件消息数
      *（排除自身发送、明确不计未读与已撤回消息，且不计 seq 空洞）；返回负数表示当前实现不支持。
      */

@@ -104,4 +104,22 @@ class ImTokenServiceTest {
         BusinessException jtiEx = assertThrows(BusinessException.class, () -> authenticator.authenticate(issued.token()));
         assertEquals(ErrorCode.AUTHENTICATION_FAILED, jtiEx.getErrorCode());
     }
+
+    @Test
+    void shouldRejectTokenMissingIssuerWhenExpectedIssuerIsConfigured() {
+        ImTokenProperties noIssuerProps = new ImTokenProperties();
+        noIssuerProps.setSecret(NEW_SECRET);
+        noIssuerProps.setIssuer("");
+        ImTokenService unsignedIssuerService = new ImTokenService(noIssuerProps);
+        ImTokenService.IssuedToken issuedWithoutIss = unsignedIssuerService.issue("u100", "dev-1", 1, 3600);
+
+        ImTokenProperties strictProps = new ImTokenProperties();
+        strictProps.setSecret(NEW_SECRET);
+        strictProps.setIssuer("cheeseim");
+        ImTokenService strictVerifier = new ImTokenService(strictProps);
+
+        BusinessException ex = assertThrows(
+                BusinessException.class, () -> strictVerifier.parseAndVerify(issuedWithoutIss.token()));
+        assertEquals(ErrorCode.TOKEN_INVALID, ex.getErrorCode());
+    }
 }

@@ -86,7 +86,9 @@ public enum ContentType implements IEnum {
     /** 系统通知。 */
     SYSTEM_NOTIFY(7001, "系统通知"),
     /** 强制下线通知。 */
-    FORCE_LOGOUT(7002, "强制下线");
+    FORCE_LOGOUT(7002, "强制下线"),
+    /** 超级大群会话水位变更轻量提示。 */
+    SEQ_NUDGE(7003, "会话水位变更提示");
 
     private final int code;
     private final String desc;

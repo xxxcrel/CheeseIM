@@ -57,8 +57,12 @@ public class StateStoreAutoConfigurer {
     @ConditionalOnMissingBean({OnlineRouteService.class, OnlineRouteHeartbeatWriter.class})
     public RedisOnlineRouteService redisOnlineRouteService(
             StringRedisTemplate redisTemplate,
-            ObjectMapper objectMapper) {
-        return new RedisOnlineRouteService(redisTemplate, objectMapper);
+            ObjectMapper objectMapper,
+            @Value("${cheeseim.postoffice.route.ttl-seconds:180}") long routeTtlSeconds) {
+        return new RedisOnlineRouteService(
+                redisTemplate,
+                objectMapper,
+                java.time.Duration.ofSeconds(Math.max(30L, routeTtlSeconds)));
     }
 
     @Bean

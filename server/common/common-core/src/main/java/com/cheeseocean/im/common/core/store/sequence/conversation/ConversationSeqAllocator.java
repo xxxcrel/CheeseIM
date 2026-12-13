@@ -115,23 +115,40 @@ public class ConversationSeqAllocator {
         }
         Map<String, ConversationSeqCacheResult> cacheResults = cacheStore.allocateBatch(sizeByConversation, nowMillis);
         Map<String, SequenceRange> ranges = new LinkedHashMap<>(sizeByConversation.size());
-        for (Map.Entry<String, Integer> entry : sizeByConversation.entrySet()) {
-            String conversationId = entry.getKey();
-            int size = entry.getValue();
-            ConversationSeqCacheResult result = cacheResults == null ? null : cacheResults.get(conversationId);
-            if (result == null) {
-                ranges.put(conversationId, allocate(conversationId, size, nowMillis));
-                continue;
+        Map<String, String> pendingLocks = new LinkedHashMap<>();
+        if (cacheResults != null) {
+            for (Map.Entry<String, ConversationSeqCacheResult> entry : cacheResults.entrySet()) {
+                ConversationSeqCacheResult r = entry.getValue();
+                if (r != null && (r.state() == ConversationSeqRangeState.MISS
+                        || r.state() == ConversationSeqRangeState.EXHAUSTED)
+                        && r.ownerToken() != null) {
+                    pendingLocks.put(entry.getKey(), r.ownerToken());
+                }
             }
-            SequenceRange range = switch (result.state()) {
-                case ALLOCATED -> new SequenceRange(result.currentSeq() + 1L, result.currentSeq() + size);
-                case MISS -> initializeFromMongo(conversationId, size, nowMillis, result);
-                case EXHAUSTED -> expandFromMongo(conversationId, size, result);
-                case LOCKED -> allocate(conversationId, size, nowMillis);
-            };
-            ranges.put(conversationId, range);
         }
-        return ranges;
+        try {
+            for (Map.Entry<String, Integer> entry : sizeByConversation.entrySet()) {
+                String conversationId = entry.getKey();
+                int size = entry.getValue();
+                ConversationSeqCacheResult result = cacheResults == null ? null : cacheResults.get(conversationId);
+                if (result == null) {
+                    ranges.put(conversationId, allocate(conversationId, size, nowMillis));
+                    continue;
+                }
+                pendingLocks.remove(conversationId);
+                SequenceRange range = switch (result.state()) {
+                    case ALLOCATED -> new SequenceRange(result.currentSeq() + 1L, result.currentSeq() + size);
+                    case MISS -> initializeFromMongo(conversationId, size, nowMillis, result);
+                    case EXHAUSTED -> expandFromMongo(conversationId, size, result);
+                    case LOCKED -> allocate(conversationId, size, nowMillis);
+                };
+                ranges.put(conversationId, range);
+            }
+            return ranges;
+        } finally {
+            // 若批内前序会话扩段异常，立即释放其余已抢到但尚未处理的会话锁，避免 3s 锁泄漏。
+            pendingLocks.forEach(this::releaseLockSafely);
+        }
     }
 
     public long getMaxSeq(String conversationId) {
@@ -255,9 +272,8 @@ public class ConversationSeqAllocator {
 
     private void waitBriefly(int attempt) {
         try {
-            // 带随机抖动的指数退避（5ms -> 10ms -> 20ms -> 40ms -> 50ms 上限），
-            // 既缩短短锁竞争恢复延迟，又打散多节点同时撞锁的惊群重试。
-            long baseDelayMs = Math.min(50L, 5L << Math.min(attempt, 4));
+            // 指数退避（10ms -> 20ms -> 40ms -> 80ms -> 150ms 上限），25 次总窗口 ~3.8s 大于 3s 锁租约。
+            long baseDelayMs = Math.min(150L, 10L << Math.min(attempt, 4));
             long jitterMs = baseDelayMs > 1L
                     ? ThreadLocalRandom.current().nextLong(baseDelayMs / 2L + 1L)
                     : 0L;

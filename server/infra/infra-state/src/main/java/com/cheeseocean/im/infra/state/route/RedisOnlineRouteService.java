@@ -40,7 +40,7 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
-    private static final Duration DEFAULT_ROUTE_TTL = Duration.ofMinutes(30);
+    private static final Duration DEFAULT_ROUTE_TTL = Duration.ofSeconds(180);
     private static final String ROUTE_PREFIX = "route:";
     private static final String HEARTBEAT_PREFIX = "heartbeat:";
     private static final String CONNECTION_PREFIX = "connection:";

@@ -156,7 +156,15 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     @Override
     public void setConversationMaxSeq(String conversationId, long seq) {
-        setWithOptionalTtl(RedisKeys.convMaxSeq(conversationId), String.valueOf(seq));
+        if (conversationId == null || conversationId.isBlank() || seq <= 0L) {
+            return;
+        }
+        // 使用单调递增 Lua 推进会话最大水位，防止 DLT 重放或延迟乱序覆盖回退 conv:maxSeq。
+        redisTemplate.execute(
+                ADVANCE_DURABLE_SEQ_SCRIPT,
+                List.of(RedisKeys.convMaxSeq(conversationId)),
+                String.valueOf(seq),
+                String.valueOf(Math.max(0L, ttlSeconds)));
     }
 
     @Override
@@ -171,14 +179,19 @@ public class RedisConversationStateStore implements ConversationStateStore {
             }
             return;
         }
-        Map<String, String> entries = new LinkedHashMap<>(maxSeqByConversation.size());
+        String ttlArg = String.valueOf(Math.max(0L, ttlSeconds));
+        List<LuaInvocation> invocations = new ArrayList<>(maxSeqByConversation.size());
         for (Map.Entry<String, Long> entry : maxSeqByConversation.entrySet()) {
-            if (entry.getKey() != null && entry.getValue() != null) {
-                entries.put(RedisKeys.convMaxSeq(entry.getKey()), String.valueOf(entry.getValue()));
+            if (entry.getKey() != null && !entry.getKey().isBlank() && entry.getValue() != null && entry.getValue() > 0L) {
+                invocations.add(new LuaInvocation(
+                        List.of(RedisKeys.convMaxSeq(entry.getKey())),
+                        List.of(String.valueOf(entry.getValue()), ttlArg)));
             }
         }
-        Duration ttl = ttlSeconds > 0L ? Duration.ofSeconds(ttlSeconds) : null;
-        RedisClusterSafeBatchExecutor.executeSets(redisTemplate, entries, ttl);
+        if (!invocations.isEmpty()) {
+            RedisClusterSafeBatchExecutor.executeLuaBatch(
+                    redisTemplate, ADVANCE_DURABLE_SEQ_SCRIPT, ReturnType.INTEGER, invocations);
+        }
     }
 
     @Override
@@ -478,7 +491,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
             redisTemplate.delete(keys.get(0));
             return;
         }
-        redisTemplate.delete(keys);
+        RedisClusterSafeBatchExecutor.executeDeletes(redisTemplate, keys);
     }
 
     @Override

@@ -10,11 +10,11 @@ import com.cheeseocean.im.infra.queue.config.QueueProperties;
 import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationContextAware;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.core.MethodIntrospector;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.util.ReflectionUtils;
@@ -29,17 +29,26 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 扫描并注册 {@code QueueListener} 消费者的后置处理器。
+ * 扫描并注册 {@code QueueListener} 消费者的处理器。
+ *
+ * <p>在 Bean 初始化阶段仅收集监听定义，通过 {@link SmartLifecycle} 延后至全部 Bean、主题校验与
+ * RPC 订阅就绪后统一启动，并在优雅停机时最先停止消费（早于 DB/Redis/Kafka Producer 关闭）。</p>
  *
  * @author xxxcrel
  */
-public class QueueListenerBeanPostProcessor implements BeanPostProcessor, ApplicationContextAware, DisposableBean {
+public class QueueListenerBeanPostProcessor implements BeanPostProcessor, ApplicationContextAware, SmartLifecycle {
 
     private static final Logger logger = LoggerFactory.getLogger(QueueListenerBeanPostProcessor.class);
+    private static final int LIFECYCLE_PHASE = Integer.MAX_VALUE - 100;
 
     private ApplicationContext applicationContext;
+    private final List<ListenerBinding> pendingBindings = new ArrayList<>();
     private final List<Subscription> subscriptions = new ArrayList<>();
+    private volatile boolean running;
     private boolean destroyed;
+
+    private record ListenerBinding(Object bean, Method method, QueueListener listener) {
+    }
 
     @Override
     public void setApplicationContext(@NonNull ApplicationContext applicationContext) {
@@ -58,9 +67,76 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
             return bean;
         }
 
-        QueueAdapter queueAdapter = applicationContext.getBean(QueueAdapter.class);
-        listenerMethods.forEach((method, listener) -> registerListener(bean, method, listener, queueAdapter));
+        synchronized (this) {
+            if (running) {
+                QueueAdapter queueAdapter = applicationContext.getBean(QueueAdapter.class);
+                listenerMethods.forEach((method, listener) -> registerListener(bean, method, listener, queueAdapter));
+            } else {
+                listenerMethods.forEach((method, listener) -> pendingBindings.add(new ListenerBinding(bean, method, listener)));
+            }
+        }
         return bean;
+    }
+
+    @Override
+    public synchronized void start() {
+        if (running || destroyed) {
+            return;
+        }
+        if (!pendingBindings.isEmpty()) {
+            QueueAdapter queueAdapter = applicationContext.getBean(QueueAdapter.class);
+            List<ListenerBinding> toStart = new ArrayList<>(pendingBindings);
+            pendingBindings.clear();
+            for (ListenerBinding binding : toStart) {
+                registerListener(binding.bean(), binding.method(), binding.listener(), queueAdapter);
+            }
+        }
+        running = true;
+    }
+
+    @Override
+    public void stop() {
+        List<Subscription> active;
+        synchronized (this) {
+            if (destroyed) {
+                return;
+            }
+            destroyed = true;
+            running = false;
+            pendingBindings.clear();
+            active = new ArrayList<>(subscriptions);
+            subscriptions.clear();
+        }
+        Collections.reverse(active);
+        for (Subscription subscription : active) {
+            try {
+                subscription.unsubscribe();
+            } catch (RuntimeException exception) {
+                logger.warn("Failed to stop queue subscription during context shutdown", exception);
+            }
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public boolean isAutoStartup() {
+        return true;
+    }
+
+    @Override
+    public int getPhase() {
+        return LIFECYCLE_PHASE;
+    }
+
+    /**
+     * 兼容历史直接调用 {@code destroy()} 的单测与手工生命周期管理。
+     */
+    public void destroy() {
+        stop();
     }
 
     private void registerListener(Object bean, Method method, QueueListener listener, QueueAdapter queueAdapter) {
@@ -132,27 +208,46 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
                         groupedIndices.computeIfAbsent(message.key(), ignored -> new ArrayList<>())
                                 .add(i);
                     }
+                    boolean[] processed = new boolean[messages.size()];
                     for (Map.Entry<String, List<Object>> entry : grouped.entrySet()) {
                         List<Integer> originalIndices = groupedIndices.get(entry.getKey());
                         try {
                             ReflectionUtils.invokeMethod(method, bean, entry.getValue());
+                            for (int idx : originalIndices) {
+                                processed[idx] = true;
+                            }
                         } catch (RuntimeException exception) {
                             BatchMessageProcessingException inner = BatchMessageProcessingException.unwrap(exception);
+                            int candidateIdx;
                             if (inner != null) {
                                 int localIdx = inner.getFailedIndex();
-                                int mappedIdx = (localIdx >= 0 && localIdx < originalIndices.size())
+                                candidateIdx = (localIdx >= 0 && localIdx < originalIndices.size())
                                         ? originalIndices.get(localIdx)
                                         : originalIndices.get(0);
-                                throw new BatchMessageProcessingException(mappedIdx, inner.getMessage(), inner);
+                            } else {
+                                candidateIdx = originalIndices.get(0);
                             }
-                            throw new BatchMessageProcessingException(
-                                    originalIndices.get(0),
-                                    "Batch group listener failed for key=" + entry.getKey(),
-                                    exception);
+                            // 仅当 candidateIdx 之前的全部原始下标都已完成时，才允许向 Spring Kafka 上报精准失败下标。
+                            if (allPriorProcessed(processed, candidateIdx)) {
+                                throw new BatchMessageProcessingException(
+                                        candidateIdx,
+                                        inner != null ? inner.getMessage() : "Batch group listener failed for key=" + entry.getKey(),
+                                        inner != null ? inner : exception);
+                            }
+                            throw exception;
                         }
                     }
                 }
         ));
+    }
+
+    private static boolean allPriorProcessed(boolean[] processed, int failedIndex) {
+        for (int i = 0; i < failedIndex && i < processed.length; i++) {
+            if (!processed[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private synchronized void track(Subscription subscription) {
@@ -161,30 +256,6 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
             throw new IllegalStateException("Queue listener runtime is already stopping");
         }
         subscriptions.add(subscription);
-    }
-
-    /**
-     * Spring 关闭上下文时逆序停止全部订阅，确保 Kafka container/Chronicle poller 不残留后台线程。
-     */
-    @Override
-    public void destroy() {
-        List<Subscription> active;
-        synchronized (this) {
-            if (destroyed) {
-                return;
-            }
-            destroyed = true;
-            active = new ArrayList<>(subscriptions);
-            subscriptions.clear();
-        }
-        Collections.reverse(active);
-        for (Subscription subscription : active) {
-            try {
-                subscription.unsubscribe();
-            } catch (RuntimeException exception) {
-                logger.warn("Failed to stop queue subscription during context shutdown", exception);
-            }
-        }
     }
 
     private <T> QueueMessageHandler<T> createHandler(Object bean, Method method) {
