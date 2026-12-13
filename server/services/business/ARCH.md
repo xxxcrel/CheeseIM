@@ -52,7 +52,10 @@
   已读 ACK 在热水位推进或同水位重试（`requestedReadSeq >= readSeq`）时，以稳定幂等键 `read:{user}:{conv}:{seq}` 补齐 `ConversationVersionLog` 与控制事件 outbox；outbox 已 `DELIVERED` 时跳过在线通知，在线投递失败保持 `PENDING` 由补偿调度器与 `/control-events` 游标恢复。
 - **发送权限聚合**：`MessageSendPermissionServiceImpl` 聚合 `FriendRelationService` / `UserInfoService` / `ConversationService` 本地调用，供 `postoffice` 本地发送管线与 `postmaster` S2S 发送一次性校验；黑名单先短路，避免无谓的接收选项查询。
 - **群发送权限聚合**：`GroupMessageSendPermissionServiceImpl` 一次群点查 + 一次 sender 批量成员查询，返回群状态、成员/禁言结论与 groupType；`postoffice` 单 sender 与 `postmaster` 同群批 sender 共用该契约。
-- 群发送权限使用 2 秒 Redis 快照缓存，并缓存不存在群/非成员拒绝结果；发送者 key 含 `membershipVersion`，同群 key 使用共同 hash tag。成员 mutation 精确失效群元数据，旧版本 sender key 自然隔离。
+- 群发送权限使用 L1（3s + ±20% 抖动）+ single-flight 合并回源 + 30 秒 Redis L2 快照缓存，并缓存不存在群/非成员拒绝结果；发送者 key 含 `membershipVersion`，同群 key 使用共同 hash tag。成员 mutation 精确失效 L1 与 L2 群元数据，旧版本 sender key 自然隔离。
+- `GroupMembershipCommandServiceImpl` 强制普通群（`NORMAL_GROUP`）写扩散成员上限（默认 `500`，`cheeseim.business.group.normal-max-members`），建群或加人超限时在同事务内自动升级为读扩散 `SUPER_GROUP`。
+- `ConversationSettingsMutationService.createGroupChatConversations` 经 `UserConversationRepository.createIfAbsentBatch` 单次批量幂等插入缺失会话，消除按成员循环 `findOne + createIfAbsent` 往返。
+- `ConversationSyncServiceImpl.pullMessagesBySeqRanges` 强制单次上限 50 会话 / 1000 条消息且关闭 `MessageHistoryQueryService` 自动重试（`retries=0`），防止重连风暴与 8MB Dubbo 帧超限；`ReadStateServiceImpl` 的在线已读控制事件保留期收敛为 7 天。
 - 会话当前态按 owner 存在 `conversation`；conversation 维度的非默认投递偏好单独写入 `conversation_delivery_preference`，离线推送禁止回退扫描 owner 当前态集合。
 - `ConversationPermissionServiceImpl` 在 `business` 导出：`s:` 必须是规范参与者，`n:` 只归收件人，`g:`/`ng:` 要求当前群成员；不缓存正授权，群仓储失败拒绝。当前契约不定义入群前历史窗口。
 - `setConversations` 只更新已有且当前授权的视图，任何副作用前整体预检 owner/type/target/receiveOpt，不创建视图。详情、列表/IDs/置顶/免打扰、hash 和全量/增量 sync 均实时过滤；返回副本按 canonical ID 还原 type/target 字段。消息 sync 仅在已授权后回退全局水位，不在授权前以此推导可见性。

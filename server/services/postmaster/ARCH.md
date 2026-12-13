@@ -57,7 +57,7 @@ Mongo 使用 `$max`，多副本与 fallback 乱序不会回退水位。writer �
 - 每条消息块内字段：`messages.{seq-offset}`
 - 单独 `MessageIdMappingDoc` 保存 `serverMsgId ⇄ {convId, seq, blockNo, offset}` 映射
 
-**跨会话块先于映射批量写**：`HistoryEventListener.onBatch` 按微批（默认 `batchSize=200, batchIntervalMs=5`）解码整批 `HistoryEvent` 并调用 `BlockHistoryPersistenceService.persistBatch`。底层 `MongoMessageHistoryRepository.persistBatch` 跨会话按 `(conversationId, blockNo)` 分桶合并为单次 `message_block` unordered `BulkOperations`，再写附件元数据，最后执行 `message_id_mapping` unordered `BulkOperations`（`_id` 按发送者作用域隔离，全部不可变字段仅用 `$setOnInsert`，并发 `E11000` 校验已存储 `(serverMsgId, seq)` 一致后收敛）。块写失败不会留下阻断重试的幽灵 mapping。
+**跨会话块先于映射批量写与 `durableSeq` 一致性**：`HistoryEventListener.onBatch` 按微批（默认 `batchSize=200, batchIntervalMs=5`）解码整批 `HistoryEvent`（单条解析失败携带索引抛 `BatchMessageProcessingException`）并调用 `BlockHistoryPersistenceService.persistBatch`。底层 `MongoMessageHistoryRepository.persistBatch` 先按槽位去重同 seq 重放，跨会话按 `(conversationId, blockNo)` 分桶合并为单次 `message_block` unordered `BulkOperations`，再写附件元数据，最后执行 `message_id_mapping` unordered `BulkOperations`（`_id` 按发送者作用域隔离，90 天 TTL 自动回收）。落库提交后 `BlockHistoryPersistenceService` 单调推进会话 Redis `conv:durableSeq:{conversationId}`；`HistoryQueryService.pullMessagesPageBySeqRange` 检测到 `endSeq > durableSeq` 时将本次查询钳制至 `durableSeq` 并返回 `completed=false`，防止异步写滞后导致客户端静默跳过消息。
 
 **附件元数据**：`ContentType.hasAttachment()`（IMAGE/VOICE/VIDEO/FILE）的消息，从 content JSON 提取 `attachmentId` 后批量 upsert `attachment_metadata`（`_id = attachmentId`，含 conversationId/serverMsgId/seq/senderId/contentType/sendTime）；content 非 JSON 或缺 `attachmentId` 静默跳过。本模块 `HistoryQueryService` 按 `_id` 点查并校验会话权限。
 
@@ -70,9 +70,7 @@ postmaster 的历史持久化、查询与 mutation 服务只依赖 `MessageHisto
 - `GroupFanoutPlanner.deliveryKey(groupId, memberId)` 产出 `g:{groupId}:{memberId}` 形式 partition key，保证同成员在同一群内消息落同一 Kafka 分区、按序投递
 - `IngressEventListener` 对 NORMAL_GROUP 发布 `GroupFanoutEvent`，不再查询成员或执行 O(N) 水位更新
 - 普通群/群通知分别发布同质的 `g:`/`ng:` 任务，history、seq allocator、fanout worker 会话创建和成员水位均使用对应 canonical 身份；fanout topic/key/JSON shape 与下游 Protobuf 不变
-- `GroupFanoutEventListener` 按事件携带的 `membershipVersion` 从 `group_member_epoch` 做
-  `(joinedVersion,userId,epochId)` keyset 分页 → 切片 → 每成员重写 `receiverId` 后批量投递；
-  不再用 joinTime/消息时间近似快照
+- `GroupFanoutEventListener` 按事件携带的 `membershipVersion` 从 `group_member_epoch` 做 `(joinedVersion,userId,epochId)` keyset 分页，并对 `(groupId, membershipVersion, cursor, pageSize)` 不可变成员页快照提供进程内短 TTL 缓存；`MessageProducer.publishForTargets` 跨消息合并成员切片按 1000 条有界批次提交 `DELIVERY` 队列，减少 broker 阻塞次数。
 - SUPER_GROUP 不发布 fanout job，仅持久化
 - `GroupFanoutPlanner.fanoutKey(groupId)` 保证同群任务有序；worker concurrency 可独立配置
 - `MessageProducer.publishForTargets` 通过 protobuf builder 替换 `receiverId`，按成员切片批量发送，避免 Java 侧深拷贝 `Message`
