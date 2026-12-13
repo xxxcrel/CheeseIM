@@ -113,8 +113,8 @@ class ConnectionBindServiceTest {
     void pendingMustStillExistAsSameInstanceWhenPromotionAcquiresRealLock() throws Exception {
         setup(true);
         UserConnection stale = pending("reused-id");
-        ReentrantLock[] locks = (ReentrantLock[]) ReflectionTestUtils.getField(manager, "connectionLocks");
-        ReentrantLock lock = locks[Math.floorMod(stale.getConnectionID().hashCode(), locks.length)];
+        LocalConnectionRegistry registry = (LocalConnectionRegistry) ReflectionTestUtils.getField(manager, "registry");
+        ReentrantLock lock = registry.connectionLock(stale.getConnectionID());
         CountDownLatch started = new CountDownLatch(1);
         lock.lock();
         java.util.concurrent.Future<Boolean> binding;

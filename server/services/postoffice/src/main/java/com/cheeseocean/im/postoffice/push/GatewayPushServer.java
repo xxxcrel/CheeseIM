@@ -6,7 +6,6 @@ import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.server.NettyTransportSupport;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
@@ -57,7 +56,6 @@ public class GatewayPushServer {
     private final ConnectionManager connectionManager;
     private final NodeIdentityProvider nodeIdentityProvider;
     private final StringRedisTemplate redisTemplate;
-    private final ObjectMapper objectMapper;
 
     private ExecutorService controlExecutor;
     private ExecutorService[] deliveryShards;
@@ -73,15 +71,13 @@ public class GatewayPushServer {
             OnlineDispatcher onlineDispatcher,
             ConnectionManager connectionManager,
             NodeIdentityProvider nodeIdentityProvider,
-            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
-            ObjectMapper objectMapper) {
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
         this.properties = properties;
         this.transportSupport = transportSupport;
         this.onlineDispatcher = onlineDispatcher;
         this.connectionManager = connectionManager;
         this.nodeIdentityProvider = nodeIdentityProvider;
         this.redisTemplate = redisTemplateProvider.getIfAvailable();
-        this.objectMapper = objectMapper;
     }
 
     @PostConstruct
@@ -103,7 +99,6 @@ public class GatewayPushServer {
         GatewayPushServerHandler handler = new GatewayPushServerHandler(
                 onlineDispatcher,
                 connectionManager,
-                objectMapper,
                 controlExecutor,
                 deliveryShards,
                 properties.getAuthToken());

@@ -6,7 +6,6 @@ import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.LocalAwareGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.LocalGatewayDeliveryHandler;
 import com.cheeseocean.im.common.core.gateway.NettyGatewayPushTransport;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -30,15 +29,13 @@ public class PostmanGatewayPushConfiguration {
     public GatewayPushTransport postmanGatewayPushTransport(
             GatewayPushClientProperties properties,
             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
-            ObjectProvider<LocalGatewayDeliveryHandler> localHandlerProvider,
-            ObjectMapper objectMapper) {
+            ObjectProvider<LocalGatewayDeliveryHandler> localHandlerProvider) {
         StringRedisTemplate redisTemplate = redisTemplateProvider.getIfAvailable();
         NettyGatewayPushTransport remote = new NettyGatewayPushTransport(
                 properties,
                 redisTemplate == null
                         ? ignored -> null
-                        : nodeId -> redisTemplate.opsForValue().get(RedisKeys.gatewayPushEndpoint(nodeId)),
-                objectMapper);
+                        : nodeId -> redisTemplate.opsForValue().get(RedisKeys.gatewayPushEndpoint(nodeId)));
         return new LocalAwareGatewayPushTransport(remote, localHandlerProvider::getIfAvailable);
     }
 }

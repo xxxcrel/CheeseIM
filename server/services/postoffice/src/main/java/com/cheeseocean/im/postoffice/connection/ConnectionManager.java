@@ -1,41 +1,40 @@
 package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
+import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.api.enums.ConnectionState;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.protocol.ProtoEnvelopeMapper;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
-import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.dedup.DeliveryDedupStore;
-import com.cheeseocean.im.postoffice.kickoff.NodeCommandPublisher;
+import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.store.login.LoginLease;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseClaim;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
+import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
+import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.dedup.DeliveryDedupStore;
+import com.cheeseocean.im.postoffice.kickoff.NodeCommandPublisher;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
-import com.cheeseocean.im.common.core.logging.CommonLoggers;
-import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
-import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -43,10 +42,10 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.stream.Collectors;
 
 /**
- * 网关连接管理器：维护本地连接索引、多端登录冲突处理与在线下行写入。
+ * 网关连接管理器：编排连接生命周期、全局登录租约与多端踢线、在线路由同步及下行写入。
+ * 本地连接索引与分片锁委托给 {@link LocalConnectionRegistry}。
  *
  * @author xxxcrel
  */
@@ -55,11 +54,8 @@ public class ConnectionManager {
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
-    /** 用户维度分片锁数量，避免重连风暴下同分片锁争用。 */
-    static final int USER_LOCK_SHARDS = 1024;
-
-    /** 未认证连接按 connectionId 分片加锁，保护 pending 索引。 */
-    static final int CONNECTION_LOCK_SHARDS = 1024;
+    static final int USER_LOCK_SHARDS = LocalConnectionRegistry.USER_LOCK_SHARDS;
+    static final int CONNECTION_LOCK_SHARDS = LocalConnectionRegistry.CONNECTION_LOCK_SHARDS;
 
     private final OnlineRouteService onlineRouteService;
 
@@ -76,42 +72,20 @@ public class ConnectionManager {
     private final boolean loginLeaseEnforced;
     private final LoginLeaseStore loginLeaseStore;
     private final NodeCommandPublisher nodeCommandPublisher;
+    private final LocalConnectionRegistry registry;
 
-    /** connectionId -> 连接元数据。 */
-    private final Map<String, UserConnection> connectionMap = new ConcurrentHashMap<>();
-
-    /** userId -> 活跃连接 ID 集合。 */
-    private final Map<String, Set<String>> userConnectionMap = new ConcurrentHashMap<>();
-
-    /** sessionId -> 已认证活跃连接 ID 集合。 */
-    private final Map<String, Set<String>> sessionConnectionMap = new ConcurrentHashMap<>();
-
-    /** userId:deviceId -> 已认证活跃连接 ID 集合。 */
-    private final Map<String, Set<String>> deviceConnectionMap = new ConcurrentHashMap<>();
-
-    /** Netty Channel -> connectionId。 */
-    private final Map<Channel, String> channelConnectionMap = new ConcurrentHashMap<>();
-
-    /** 当前在线去重用户数。 */
-    private final AtomicLong onlineUserCount = new AtomicLong(0);
-
-    /** 当前活跃连接总数。 */
-    private final AtomicLong totalConnectionCount = new AtomicLong(0);
     private final AtomicLong rejectedConnectionCount = new AtomicLong(0);
     private final AtomicLong unwritableWriteCount = new AtomicLong(0);
 
-    private final ReentrantLock[] userLocks = createLocks(USER_LOCK_SHARDS);
-
-    private final ReentrantLock[] connectionLocks = createLocks(CONNECTION_LOCK_SHARDS);
-
     /** 当前生效的多端登录冲突策略。 */
-    private MultiLoginStrategy multiLoginStrategy = MultiLoginStrategy.SAME_TERMINAL_KICK;
+    private final MultiLoginStrategy multiLoginStrategy;
 
     /** 连接空闲超时时间（毫秒）。 */
-    private long connectionTimeoutMs = 5 * 60 * 1000;
+    private final long connectionTimeoutMs;
 
     /** 定时超时清理与连接指标上报调度器。 */
-    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
+    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(
+            2, new DaemonThreadFactory("postoffice-connection-scheduler-"));
 
     /** 连接关闭清理可能访问 Redis，必须与 Netty EventLoop 隔离；支持按核数扩容以承接重连风暴。 */
     private final ThreadPoolExecutor connectionCleanupExecutor;
@@ -131,6 +105,7 @@ public class ConnectionManager {
         this.connectionTimeoutMs = Math.max(1_000L, config.getTimeoutMs());
         this.maxConnections = Math.max(1, config.getMaxConnections());
         this.maxConnectionsPerUser = Math.max(1, config.getMaxConnectionsPerUser());
+        this.registry = new LocalConnectionRegistry(this.maxConnections);
         int cleanupThreads = config.getActualCleanupThreads();
         int cleanupQueueCapacity = Math.max(1, config.getCleanupQueueCapacity());
         this.connectionCleanupExecutor = new ThreadPoolExecutor(
@@ -139,15 +114,7 @@ public class ConnectionManager {
                 0L,
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(cleanupQueueCapacity),
-                new java.util.concurrent.ThreadFactory() {
-                    private final java.util.concurrent.atomic.AtomicInteger seq = new java.util.concurrent.atomic.AtomicInteger();
-                    @Override
-                    public Thread newThread(Runnable runnable) {
-                        Thread thread = new Thread(runnable, "postoffice-connection-cleanup-" + seq.incrementAndGet());
-                        thread.setDaemon(true);
-                        return thread;
-                    }
-                },
+                new DaemonThreadFactory("postoffice-connection-cleanup-"),
                 new ThreadPoolExecutor.AbortPolicy());
         this.loginLeaseEnforced = serverProperties.getLoginLease().isEnforce();
         this.loginLeaseStore = loginLeaseStoreProvider.getIfAvailable();
@@ -170,48 +137,38 @@ public class ConnectionManager {
      * 注册未认证连接，仅建立 connectionId 和 channel 的索引。
      */
     public boolean registerPendingConnection(UserConnection connection) {
-        ReentrantLock lock = connectionLock(connection == null ? null : connection.getConnectionID());
-        lock.lock();
-        try {
-            String connectionID = connection.getConnectionID();
-            if (connectionID == null || connection.getChannel() == null) {
-                logger.warn("Pending connection is missing required fields: connectionID={}, channel={}",
-                        connectionID, connection.getChannel());
-                return false;
-            }
-
-            UserConnection existing = connectionMap.get(connectionID);
-            if (existing != null && existing != connection) {
-                logger.warn("Pending connection already exists: {}", connectionID);
-                return false;
-            }
-            if (existing == connection) {
-                return true;
-            }
-            if (!tryAcquireConnectionSlot()) {
-                rejectedConnectionCount.incrementAndGet();
-                logger.warn("Node connection limit reached: maxConnections={}, remoteAddress={}",
-                        maxConnections, connection.getChannel().remoteAddress());
-                return false;
-            }
-
-            try {
-                connectionMap.put(connectionID, connection);
-                channelConnectionMap.put(connection.getChannel(), connectionID);
-            } catch (RuntimeException exception) {
-                totalConnectionCount.decrementAndGet();
-                throw exception;
-            }
-
-            logger.debug("Pending connection registered: connectionID={}, remoteAddress={}",
-                    connectionID, connection.getChannel().remoteAddress());
-            return true;
-        } catch (Exception e) {
-            logger.error("Failed to register pending connection: {}",
-                    connection == null ? null : connection.getConnectionID(), e);
+        if (connection == null || connection.getConnectionID() == null || connection.getChannel() == null) {
+            logger.warn("Pending connection is missing required fields: connectionID={}, channel={}",
+                    connection == null ? null : connection.getConnectionID(),
+                    connection == null ? null : connection.getChannel());
             return false;
-        } finally {
-            lock.unlock();
+        }
+        try {
+            LocalConnectionRegistry.PendingRegisterResult result = registry.registerPending(connection);
+            switch (result) {
+                case REGISTERED -> {
+                    logger.debug("Pending connection registered: connectionID={}, remoteAddress={}",
+                            connection.getConnectionID(), connection.getChannel().remoteAddress());
+                    return true;
+                }
+                case ALREADY_REGISTERED -> {
+                    return true;
+                }
+                case DUPLICATE_ID -> {
+                    logger.warn("Pending connection already exists: {}", connection.getConnectionID());
+                    return false;
+                }
+                case LIMIT_REACHED -> {
+                    rejectedConnectionCount.incrementAndGet();
+                    logger.warn("Node connection limit reached: maxConnections={}, remoteAddress={}",
+                            maxConnections, connection.getChannel().remoteAddress());
+                    return false;
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            logger.error("Failed to register pending connection: {}", connection.getConnectionID(), e);
+            return false;
         }
     }
 
@@ -229,8 +186,8 @@ public class ConnectionManager {
         }
         String connectionID = connection.getConnectionID();
         String userID = session.getUserId();
-        ReentrantLock connectionLock = connectionLock(connectionID);
-        ReentrantLock userLock = userLock(userID);
+        ReentrantLock connectionLock = registry.connectionLock(connectionID);
+        ReentrantLock userLock = registry.userLock(userID);
 
         // 阶段 1：锁内纯内存检查同身份重认证与可提升前置条件。
         boolean needRefreshRoute = false;
@@ -240,7 +197,7 @@ public class ConnectionManager {
         connectionLock.lock();
         userLock.lock();
         try {
-            UserConnection existingConnection = connectionMap.get(connectionID);
+            UserConnection existingConnection = registry.getConnection(connectionID);
             if (existingConnection != connection || !connection.isActive()
                     || connection.getStatus() == UserConnection.STATUS_DISCONNECTED) {
                 logger.warn("Connection no longer promotable: {}", connectionID);
@@ -257,11 +214,7 @@ public class ConnectionManager {
                     String oldSessionId = connection.getSessionId();
                     String newSessionId = session.getSessionId();
                     if (!Objects.equals(oldSessionId, newSessionId)) {
-                        if (oldSessionId != null && !oldSessionId.isBlank()) {
-                            removeIndex(sessionConnectionMap, oldSessionId, connectionID);
-                        }
-                        sessionConnectionMap.computeIfAbsent(newSessionId, k -> ConcurrentHashMap.newKeySet())
-                                .add(connectionID);
+                        registry.rebindSessionLocked(connectionID, oldSessionId, newSessionId);
                         connection.setSessionId(newSessionId);
                         context.setSessionId(newSessionId);
                         needRefreshRoute = true;
@@ -327,7 +280,7 @@ public class ConnectionManager {
         connectionLock.lock();
         userLock.lock();
         try {
-            UserConnection existingConnection = connectionMap.get(connectionID);
+            UserConnection existingConnection = registry.getConnection(connectionID);
             ConnectionContext context = connection.getContext();
             if (existingConnection != connection || !connection.isActive()
                     || connection.getStatus() == UserConnection.STATUS_DISCONNECTED
@@ -340,7 +293,7 @@ public class ConnectionManager {
                 bindIdentityLocked(connection, session);
                 connection.setLoginLeaseGeneration(claimedGeneration);
             } else if (!loginLeaseEnforced) {
-                List<UserConnection> existingConnections = getUserConnections(userID);
+                List<UserConnection> existingConnections = registry.getUserConnections(userID);
                 PlatformType pendingPlatform = PlatformType.fromName(session.getPlatform());
                 connection.setPlatformType(pendingPlatform);
                 List<UserConnection> kickCandidates = multiLoginStrategy.getConnectionsToKick(
@@ -361,30 +314,15 @@ public class ConnectionManager {
                 bindIdentityLocked(connection, session);
             }
 
-            connectionMap.put(connectionID, connection);
-            channelConnectionMap.put(connection.getChannel(), connectionID);
-            userConnectionMap.computeIfAbsent(userID, k -> ConcurrentHashMap.newKeySet())
-                    .add(connectionID);
-            if (connection.getSessionId() != null && !connection.getSessionId().isBlank()) {
-                sessionConnectionMap.computeIfAbsent(connection.getSessionId(), k -> ConcurrentHashMap.newKeySet())
-                        .add(connectionID);
-            }
-            String deviceKey = buildDeviceKey(connection.getUserID(), connection.getDeviceId());
-            if (deviceKey != null) {
-                deviceConnectionMap.computeIfAbsent(deviceKey, k -> ConcurrentHashMap.newKeySet())
-                        .add(connectionID);
-            }
-            if (getUserConnections(userID).size() == 1) {
-                onlineUserCount.incrementAndGet();
-            }
+            registry.bindAuthenticatedIndexesLocked(connection);
             connection.setAuthenticated("im-token");
             added = true;
             logger.debug("Connection added: userID={}, connectionID={}, platform={}, total={}",
-                    userID, connectionID, connection.getPlatformName(), totalConnectionCount.get());
+                    userID, connectionID, connection.getPlatformName(), registry.getTotalConnectionCount());
         } catch (Exception e) {
             logger.error("Failed to add connection: {}", connectionID, e);
-            if (connectionMap.get(connectionID) == connection) {
-                removeConnectionLocalLocked(connectionID);
+            if (registry.getConnection(connectionID) == connection) {
+                registry.detachLocalLocked(connectionID);
             }
             return false;
         } finally {
@@ -446,13 +384,13 @@ public class ConnectionManager {
 
     private boolean registerOnlineRouteSafely(UserConnection connection) {
         try {
-            if (connectionMap.get(connection.getConnectionID()) != connection
+            if (registry.getConnection(connection.getConnectionID()) != connection
                     || !connection.isActive()
                     || connection.getStatus() == UserConnection.STATUS_DISCONNECTED) {
                 return false;
             }
             registerOnlineRoute(connection);
-            if (connectionMap.get(connection.getConnectionID()) != connection
+            if (registry.getConnection(connection.getConnectionID()) != connection
                     || !connection.isActive()
                     || connection.getStatus() == UserConnection.STATUS_DISCONNECTED) {
                 unregisterOnlineRoute(connection);
@@ -492,69 +430,18 @@ public class ConnectionManager {
     }
 
     private UserConnection removeConnectionLocal(String connectionID) {
-        ReentrantLock connectionLock = connectionLock(connectionID);
-        connectionLock.lock();
         try {
-            UserConnection current = connectionMap.get(connectionID);
-            if (current == null) {
-                return null;
+            UserConnection removed = registry.detachLocal(connectionID);
+            if (removed != null) {
+                logger.debug("Connection removed: userID={}, connectionID={}, platform={}, total={}",
+                        removed.getUserID(), connectionID, removed.getPlatformName(),
+                        registry.getTotalConnectionCount());
             }
-            ReentrantLock userLock = current.getUserID() == null ? null : userLock(current.getUserID());
-            if (userLock != null) {
-                userLock.lock();
-            }
-            try {
-                return removeConnectionLocalLocked(connectionID);
-            } finally {
-                if (userLock != null) {
-                    userLock.unlock();
-                }
-            }
+            return removed;
         } catch (Exception e) {
             logger.error("Failed to remove connection: {}", connectionID, e);
             return null;
-        } finally {
-            connectionLock.unlock();
         }
-    }
-
-    private UserConnection removeConnectionLocalLocked(String connectionID) {
-        UserConnection connection = connectionMap.remove(connectionID);
-        if (connection == null) {
-            return null;
-        }
-
-        String userID = connection.getUserID();
-        connection.markClosed();
-
-        channelConnectionMap.remove(connection.getChannel());
-
-        if (userID != null) {
-            Set<String> userConnections = userConnectionMap.get(userID);
-            if (userConnections != null) {
-                userConnections.remove(connectionID);
-                if (userConnections.isEmpty()) {
-                    userConnectionMap.remove(userID);
-                    onlineUserCount.decrementAndGet();
-                }
-            }
-        }
-
-        if (connection.getSessionId() != null) {
-            removeIndex(sessionConnectionMap, connection.getSessionId(), connectionID);
-        }
-
-        String deviceKey = buildDeviceKey(connection.getUserID(), connection.getDeviceId());
-        if (deviceKey != null) {
-            removeIndex(deviceConnectionMap, deviceKey, connectionID);
-        }
-
-        totalConnectionCount.decrementAndGet();
-
-        logger.debug("Connection removed: userID={}, connectionID={}, platform={}, total={}",
-                userID, connectionID, connection.getPlatformName(), totalConnectionCount.get());
-
-        return connection;
     }
 
     private void cleanupRemoteState(UserConnection connection) {
@@ -575,7 +462,7 @@ public class ConnectionManager {
     }
 
     public boolean removeConnectionByChannel(Channel channel) {
-        String connectionID = channelConnectionMap.get(channel);
+        String connectionID = registry.getConnectionIdByChannel(channel);
         if (connectionID != null) {
             return removeConnection(connectionID);
         }
@@ -587,17 +474,26 @@ public class ConnectionManager {
      * 并将 Redis 路由注销与登录租约释放提交到有界清理池；锁竞争时整段回退异步执行，绝不阻塞 EventLoop。
      */
     public void removeConnectionByChannelAsync(Channel channel) {
-        String connectionID = channelConnectionMap.get(channel);
+        String connectionID = registry.getConnectionIdByChannel(channel);
         if (connectionID == null) {
             return;
         }
-        LocalDetachResult detach = tryRemoveConnectionLocalNonBlocking(connectionID);
-        if (detach.status() == LocalDetachStatus.NOT_FOUND) {
-            channelConnectionMap.remove(channel, connectionID);
+        LocalConnectionRegistry.LocalDetachResult detach;
+        try {
+            detach = registry.tryDetachLocalNonBlocking(connectionID);
+        } catch (Exception e) {
+            logger.error("Failed to detach connection locally: {}", connectionID, e);
+            detach = new LocalConnectionRegistry.LocalDetachResult(
+                    LocalConnectionRegistry.LocalDetachStatus.LOCK_BUSY, null);
+        }
+        if (detach.status() == LocalConnectionRegistry.LocalDetachStatus.NOT_FOUND) {
+            registry.removeChannelMapping(channel, connectionID);
             return;
         }
-        if (detach.status() == LocalDetachStatus.REMOVED) {
+        if (detach.status() == LocalConnectionRegistry.LocalDetachStatus.REMOVED) {
             UserConnection removed = detach.connection();
+            logger.debug("Connection removed: userID={}, connectionID={}, platform={}, total={}",
+                    removed.getUserID(), connectionID, removed.getPlatformName(), registry.getTotalConnectionCount());
             if (removed.getUserID() == null && removed.getLoginLeaseGeneration() == null) {
                 return;
             }
@@ -615,8 +511,8 @@ public class ConnectionManager {
         } catch (RejectedExecutionException exception) {
             // 锁竞争且清理池满时绝不在 EventLoop 阻塞等锁，仅无锁标记关闭并摘除 channel 索引。
             ImMetrics.gatewayEvent("cleanup_overflow");
-            channelConnectionMap.remove(channel, connectionID);
-            UserConnection current = connectionMap.get(connectionID);
+            registry.removeChannelMapping(channel, connectionID);
+            UserConnection current = registry.getConnection(connectionID);
             if (current != null) {
                 current.markClosed();
             }
@@ -625,75 +521,24 @@ public class ConnectionManager {
         }
     }
 
-    private LocalDetachResult tryRemoveConnectionLocalNonBlocking(String connectionID) {
-        ReentrantLock connectionLock = connectionLock(connectionID);
-        if (!connectionLock.tryLock()) {
-            return new LocalDetachResult(LocalDetachStatus.LOCK_BUSY, null);
-        }
-        try {
-            UserConnection current = connectionMap.get(connectionID);
-            if (current == null) {
-                return new LocalDetachResult(LocalDetachStatus.NOT_FOUND, null);
-            }
-            ReentrantLock userLock = current.getUserID() == null ? null : userLock(current.getUserID());
-            if (userLock != null && !userLock.tryLock()) {
-                return new LocalDetachResult(LocalDetachStatus.LOCK_BUSY, null);
-            }
-            try {
-                UserConnection removed = removeConnectionLocalLocked(connectionID);
-                return removed == null
-                        ? new LocalDetachResult(LocalDetachStatus.NOT_FOUND, null)
-                        : new LocalDetachResult(LocalDetachStatus.REMOVED, removed);
-            } finally {
-                if (userLock != null) {
-                    userLock.unlock();
-                }
-            }
-        } catch (Exception e) {
-            logger.error("Failed to detach connection locally: {}", connectionID, e);
-            return new LocalDetachResult(LocalDetachStatus.LOCK_BUSY, null);
-        } finally {
-            connectionLock.unlock();
-        }
-    }
-
-    private enum LocalDetachStatus {
-        REMOVED,
-        NOT_FOUND,
-        LOCK_BUSY
-    }
-
-    private record LocalDetachResult(LocalDetachStatus status, UserConnection connection) {
-    }
-
     public UserConnection getConnection(String connectionID) {
-        return connectionMap.get(connectionID);
+        return registry.getConnection(connectionID);
     }
 
     public UserConnection getConnectionByChannel(Channel channel) {
-        String connectionID = channelConnectionMap.get(channel);
-        return connectionID != null ? connectionMap.get(connectionID) : null;
+        return registry.getConnectionByChannel(channel);
     }
 
     public List<UserConnection> getUserConnections(String userID) {
-        Set<String> connectionIDs = userConnectionMap.get(userID);
-        if (connectionIDs == null || connectionIDs.isEmpty()) {
-            return new ArrayList<>();
-        }
-
-        return connectionIDs.stream()
-                .map(connectionMap::get)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toList());
+        return registry.getUserConnections(userID);
     }
 
     public List<UserConnection> getSessionConnections(String sessionID) {
-        return getIndexedConnections(sessionConnectionMap.get(sessionID));
+        return registry.getSessionConnections(sessionID);
     }
 
     public List<UserConnection> getDeviceConnections(String userID, String deviceID) {
-        String deviceKey = buildDeviceKey(userID, deviceID);
-        return deviceKey == null ? new ArrayList<>() : getIndexedConnections(deviceConnectionMap.get(deviceKey));
+        return registry.getDeviceConnections(userID, deviceID);
     }
 
     public void kickUserConnections(String userID, String reason) {
@@ -740,25 +585,25 @@ public class ConnectionManager {
         return deliveryDedupStore == null || deliveryDedupStore.abort(claim);
     }
 
-    public java.util.concurrent.CompletableFuture<DeliveryDedupStore.Claim> claimDeliveryAsync(
+    public CompletableFuture<DeliveryDedupStore.Claim> claimDeliveryAsync(
             String deliveryId, String userId, String deviceId) {
         if (deliveryDedupStore == null) {
-            return java.util.concurrent.CompletableFuture.completedFuture(
+            return CompletableFuture.completedFuture(
                     DeliveryDedupStore.Claim.acquired("noop", UUID.randomUUID().toString()));
         }
         return deliveryDedupStore.claimAsync(deliveryId, userId, deviceId);
     }
 
-    public java.util.concurrent.CompletableFuture<Boolean> commitDeliveryAsync(DeliveryDedupStore.Claim claim) {
+    public CompletableFuture<Boolean> commitDeliveryAsync(DeliveryDedupStore.Claim claim) {
         if (deliveryDedupStore == null) {
-            return java.util.concurrent.CompletableFuture.completedFuture(true);
+            return CompletableFuture.completedFuture(true);
         }
         return deliveryDedupStore.commitAsync(claim);
     }
 
-    public java.util.concurrent.CompletableFuture<Boolean> abortDeliveryAsync(DeliveryDedupStore.Claim claim) {
+    public CompletableFuture<Boolean> abortDeliveryAsync(DeliveryDedupStore.Claim claim) {
         if (deliveryDedupStore == null) {
-            return java.util.concurrent.CompletableFuture.completedFuture(true);
+            return CompletableFuture.completedFuture(true);
         }
         return deliveryDedupStore.abortAsync(claim);
     }
@@ -767,7 +612,7 @@ public class ConnectionManager {
      * 返回当前连接快照，供节点级 lease 续租等批处理使用；调用方不得修改内部索引。
      */
     public List<UserConnection> snapshotConnections() {
-        return List.copyOf(connectionMap.values());
+        return registry.snapshotConnections();
     }
 
     /**
@@ -839,7 +684,7 @@ public class ConnectionManager {
     private void cleanupTimeoutConnections() {
         try {
             List<UserConnection> timeoutConnections = new ArrayList<>();
-            for (UserConnection conn : connectionMap.values()) {
+            for (UserConnection conn : registry.values()) {
                 if (conn != null && conn.isTimeout(connectionTimeoutMs)) {
                     timeoutConnections.add(conn);
                 }
@@ -877,8 +722,8 @@ public class ConnectionManager {
 
     private void updateStatistics() {
         try {
-            long total = totalConnectionCount.get();
-            long onlineUsers = onlineUserCount.get();
+            long total = registry.getTotalConnectionCount();
+            long onlineUsers = registry.getOnlineUserCount();
             ImMetrics.gatewayConnections("total", total);
             ImMetrics.gatewayConnections("online_users", onlineUsers);
             logger.debug("Connection statistics: totalConnections={}, onlineUsers={}, rejectedConnections={}, unwritableWrites={}",
@@ -921,17 +766,17 @@ public class ConnectionManager {
     }
 
     public long getOnlineUserCount() {
-        return onlineUserCount.get();
+        return registry.getOnlineUserCount();
     }
 
     public long getTotalConnectionCount() {
-        return totalConnectionCount.get();
+        return registry.getTotalConnectionCount();
     }
 
     @PreDestroy
     public void destroy() {
         if (loginLeaseEnforced && loginLeaseStore != null) {
-            List<LoginLeaseRenewal> renewals = connectionMap.values().stream()
+            List<LoginLeaseRenewal> renewals = registry.values().stream()
                     .map(this::toRenewal)
                     .filter(Objects::nonNull)
                     .toList();
@@ -947,23 +792,8 @@ public class ConnectionManager {
         }
         scheduler.shutdown();
         connectionCleanupExecutor.shutdown();
-        connectionMap.clear();
-        userConnectionMap.clear();
-        sessionConnectionMap.clear();
-        deviceConnectionMap.clear();
-        channelConnectionMap.clear();
+        registry.clear();
         logger.info("ConnectionManager destroyed");
-    }
-
-    private boolean tryAcquireConnectionSlot() {
-        long current;
-        do {
-            current = totalConnectionCount.get();
-            if (current >= maxConnections) {
-                return false;
-            }
-        } while (!totalConnectionCount.compareAndSet(current, current + 1));
-        return true;
     }
 
     private void bindIdentityLocked(UserConnection connection, SessionPrincipal session) {
@@ -1007,21 +837,6 @@ public class ConnectionManager {
         }
     }
 
-    private LoginLease toLoginLease(UserConnection connection) {
-        PlatformType platformType = connection.getPlatformType();
-        return new LoginLease(
-                Objects.toString(connection.getTenantId(), "default"),
-                connection.getUserID(),
-                connection.getConnectionID(),
-                0L,
-                nodeIdentityProvider.getNodeId(),
-                routeDeviceId(connection),
-                platformType == null ? PlatformType.UNKNOWN.getCode() : platformType.getCode(),
-                platformClass(platformType),
-                connection.getSessionId(),
-                0L);
-    }
-
     private String platformClass(PlatformType platformType) {
         if (platformType == null) {
             return "UNKNOWN";
@@ -1060,12 +875,12 @@ public class ConnectionManager {
             LoginLease victim = remoteVictims.get(0);
             return nodeCommandPublisher.publishKickoff(victim.gatewayNode(), buildKickoffCommand(victim));
         }
-        List<java.util.concurrent.CompletableFuture<Boolean>> futures = new ArrayList<>(remoteVictims.size());
+        List<CompletableFuture<Boolean>> futures = new ArrayList<>(remoteVictims.size());
         for (LoginLease victim : remoteVictims) {
             futures.add(nodeCommandPublisher.publishKickoffAsync(victim.gatewayNode(), buildKickoffCommand(victim)));
         }
         boolean allDelivered = true;
-        for (java.util.concurrent.CompletableFuture<Boolean> future : futures) {
+        for (CompletableFuture<Boolean> future : futures) {
             try {
                 if (!Boolean.TRUE.equals(future.get(2_000L, TimeUnit.MILLISECONDS))) {
                     allDelivered = false;
@@ -1078,9 +893,8 @@ public class ConnectionManager {
         return allDelivered;
     }
 
-    private static com.cheeseocean.im.common.api.dto.user.KickoffCommand buildKickoffCommand(LoginLease victim) {
-        com.cheeseocean.im.common.api.dto.user.KickoffCommand command =
-                new com.cheeseocean.im.common.api.dto.user.KickoffCommand();
+    private static KickoffCommand buildKickoffCommand(LoginLease victim) {
+        KickoffCommand command = new KickoffCommand();
         command.setUserId(victim.userId());
         command.setSessionId(victim.sessionId());
         command.setDeviceId(victim.deviceId());
@@ -1115,34 +929,6 @@ public class ConnectionManager {
                 connection.getLoginLeaseGeneration());
     }
 
-    private List<UserConnection> getIndexedConnections(Set<String> connectionIDs) {
-        if (connectionIDs == null || connectionIDs.isEmpty()) {
-            return new ArrayList<>();
-        }
-        return connectionIDs.stream()
-                .map(connectionMap::get)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toList());
-    }
-
-    private void removeIndex(Map<String, Set<String>> indexMap, String key, String connectionID) {
-        Set<String> ids = indexMap.get(key);
-        if (ids == null) {
-            return;
-        }
-        ids.remove(connectionID);
-        if (ids.isEmpty()) {
-            indexMap.remove(key);
-        }
-    }
-
-    private String buildDeviceKey(String userID, String deviceID) {
-        if (userID == null || userID.isBlank() || deviceID == null || deviceID.isBlank()) {
-            return null;
-        }
-        return userID + ":" + deviceID;
-    }
-
     public static String routeDeviceId(UserConnection connection) {
         if (connection == null) {
             return null;
@@ -1154,26 +940,5 @@ public class ConnectionManager {
             return null;
         }
         return connection.getPlatformName().toLowerCase() + "-" + connection.getPlatformType();
-    }
-
-    private static ReentrantLock[] createLocks(int shardCount) {
-        ReentrantLock[] locks = new ReentrantLock[shardCount];
-        for (int i = 0; i < shardCount; i++) {
-            locks[i] = new ReentrantLock();
-        }
-        return locks;
-    }
-
-    private ReentrantLock userLock(String userID) {
-        return lockFor(userLocks, userID);
-    }
-
-    private ReentrantLock connectionLock(String connectionID) {
-        return lockFor(connectionLocks, connectionID);
-    }
-
-    private ReentrantLock lockFor(ReentrantLock[] locks, String key) {
-        int hash = key == null ? 0 : key.hashCode();
-        return locks[Math.floorMod(hash, locks.length)];
     }
 }

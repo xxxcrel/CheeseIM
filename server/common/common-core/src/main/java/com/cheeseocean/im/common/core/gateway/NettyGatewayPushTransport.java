@@ -6,7 +6,6 @@ import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.api.enums.GatewayPushFrameType;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
 import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -106,16 +105,6 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
             this.eventLoopGroup = new MultiThreadIoEventLoopGroup(properties.getIoThreads(), NioIoHandler.newFactory());
             this.channelClass = NioSocketChannel.class;
         }
-    }
-
-    /**
-     * 兼容历史构造签名；通道编解码已全面切换为二进制 Protobuf，不再依赖 Jackson。
-     */
-    public NettyGatewayPushTransport(
-            GatewayPushClientProperties properties,
-            Function<String, String> endpointResolver,
-            ObjectMapper ignoredObjectMapper) {
-        this(properties, endpointResolver);
     }
 
     @Override

@@ -46,14 +46,7 @@ class OnlineDispatcherImplTest {
         activeConnection.setAuthenticated("token");
         activeConnection.setProtocol("WebSocket");
 
-        @SuppressWarnings("unchecked")
-        Map<String, UserConnection> connectionMap =
-                (Map<String, UserConnection>) ReflectionTestUtils.getField(connectionManager, "connectionMap");
-        @SuppressWarnings("unchecked")
-        Map<String, Set<String>> userConnectionMap =
-                (Map<String, Set<String>>) ReflectionTestUtils.getField(connectionManager, "userConnectionMap");
-        connectionMap.put("conn-1", activeConnection);
-        userConnectionMap.put("userB", Set.of("conn-1"));
+        seedActiveConnection(connectionManager, activeConnection);
 
         OnlineDispatcherImpl service = dispatcher(connectionManager);
 
@@ -84,14 +77,7 @@ class OnlineDispatcherImplTest {
         activeConnection.setAuthenticated("token");
         activeConnection.setProtocol("TCP");
 
-        @SuppressWarnings("unchecked")
-        Map<String, UserConnection> connectionMap =
-                (Map<String, UserConnection>) ReflectionTestUtils.getField(connectionManager, "connectionMap");
-        @SuppressWarnings("unchecked")
-        Map<String, Set<String>> userConnectionMap =
-                (Map<String, Set<String>>) ReflectionTestUtils.getField(connectionManager, "userConnectionMap");
-        connectionMap.put("conn-2", activeConnection);
-        userConnectionMap.put("userB", Set.of("conn-2"));
+        seedActiveConnection(connectionManager, activeConnection);
 
         OnlineDispatcherImpl service = dispatcher(connectionManager);
 
@@ -140,14 +126,7 @@ class OnlineDispatcherImplTest {
         activeConnection.setAuthenticated("token");
         activeConnection.setProtocol("WebSocket");
 
-        @SuppressWarnings("unchecked")
-        Map<String, UserConnection> connectionMap =
-                (Map<String, UserConnection>) ReflectionTestUtils.getField(connectionManager, "connectionMap");
-        @SuppressWarnings("unchecked")
-        Map<String, Set<String>> userConnectionMap =
-                (Map<String, Set<String>>) ReflectionTestUtils.getField(connectionManager, "userConnectionMap");
-        connectionMap.put("conn-3", activeConnection);
-        userConnectionMap.put("userB", Set.of("conn-3"));
+        seedActiveConnection(connectionManager, activeConnection);
 
         OnlineDispatcherImpl service = dispatcher(connectionManager);
 
@@ -273,6 +252,17 @@ class OnlineDispatcherImplTest {
                 return null;
             }
         };
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void seedActiveConnection(ConnectionManager connectionManager, UserConnection connection) {
+        Object registry = ReflectionTestUtils.getField(connectionManager, "registry");
+        Map<String, UserConnection> connectionMap =
+                (Map<String, UserConnection>) ReflectionTestUtils.getField(registry, "connectionMap");
+        Map<String, Set<String>> userConnectionMap =
+                (Map<String, Set<String>>) ReflectionTestUtils.getField(registry, "userConnectionMap");
+        connectionMap.put(connection.getConnectionID(), connection);
+        userConnectionMap.put(connection.getUserID(), Set.of(connection.getConnectionID()));
     }
 
     private static DispatchPayload payload(String serverMsgId, String content) {

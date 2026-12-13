@@ -14,7 +14,6 @@ import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.server.NettyTransportSupport;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -102,10 +101,9 @@ class GatewayPushServerTest {
         ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redisProvider = mock(ObjectProvider.class);
         when(redisProvider.getIfAvailable()).thenReturn(null);
 
-        ObjectMapper objectMapper = new ObjectMapper();
         server = new GatewayPushServer(
                 properties, transportSupport, onlineDispatcher, connectionManager,
-                nodeIdentityProvider, redisProvider, objectMapper);
+                nodeIdentityProvider, redisProvider);
         server.start();
 
         BlockingQueue<GatewayPushFrame> responses = new LinkedBlockingQueue<>();
@@ -195,7 +193,7 @@ class GatewayPushServerTest {
         ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redisProvider = mock(ObjectProvider.class);
         GatewayPushServer unauthServer = new GatewayPushServer(
                 properties, transportSupport, mock(OnlineDispatcher.class), mock(ConnectionManager.class),
-                mock(NodeIdentityProvider.class), redisProvider, new ObjectMapper());
+                mock(NodeIdentityProvider.class), redisProvider);
 
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, unauthServer::start);
     }

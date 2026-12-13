@@ -13,7 +13,6 @@ import com.cheeseocean.im.common.core.gateway.LocalGatewayDeliveryHandler;
 import com.cheeseocean.im.common.core.gateway.NettyGatewayPushTransport;
 import com.cheeseocean.im.postoffice.api.AsyncOnlineDispatcher;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -72,15 +71,13 @@ public class PostOfficeGatewayPushConfiguration {
     public GatewayPushTransport postOfficeGatewayPushTransport(
             GatewayPushClientProperties properties,
             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
-            ObjectProvider<LocalGatewayDeliveryHandler> localHandlerProvider,
-            ObjectMapper objectMapper) {
+            ObjectProvider<LocalGatewayDeliveryHandler> localHandlerProvider) {
         StringRedisTemplate redisTemplate = redisTemplateProvider.getIfAvailable();
         NettyGatewayPushTransport remote = new NettyGatewayPushTransport(
                 properties,
                 redisTemplate == null
                         ? ignored -> null
-                        : nodeId -> redisTemplate.opsForValue().get(RedisKeys.gatewayPushEndpoint(nodeId)),
-                objectMapper);
+                        : nodeId -> redisTemplate.opsForValue().get(RedisKeys.gatewayPushEndpoint(nodeId)));
         return new LocalAwareGatewayPushTransport(remote, localHandlerProvider::getIfAvailable);
     }
 

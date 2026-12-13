@@ -23,7 +23,6 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -54,7 +53,6 @@ public class OfflinePushServiceImpl implements OfflinePushService {
 
     private static final String OFFLINE_PUSH_CONFIG_KEY_PREFIX = "cheese_im:offline_push_config:";
     private static final String INTERNAL_ATTRIBUTE_PREFIX = "_cheeseim_";
-    private static final long CACHE_EXPIRE_HOURS = 24;
     private static final int PHASE_PENDING = 0;
     private static final int PHASE_DISPATCHED = 1;
     private static final int PHASE_ABORTED = 2;
@@ -136,176 +134,9 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                 for (String userID : targetUsers.subList(batchStart, batchEnd)) {
                     AtomicInteger taskPhase = new AtomicInteger(PHASE_PENDING);
                     try {
-                        CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-                            Map<String, String> userProviderResults = new HashMap<>();
-                            try {
-                                if (taskPhase.get() == PHASE_ABORTED) {
-                                    return;
-                                }
-                                OfflinePushConfig config = getUserOfflinePushConfig(userID);
-                                if (!config.isEnabled()) {
-                                    ImMetrics.offlinePushOutcome("none", "suppressed");
-                                    recordOutcome(outcomes, userID,
-                                            UserPushOutcome.of(PushOutcomeType.SUPPRESSED, "用户已禁用离线推送", userProviderResults),
-                                            lateSettlementCallback);
-                                    return;
-                                }
-
-                                if (config.isInQuietTime() && !config.isAllowDuringQuietTime()) {
-                                    ImMetrics.offlinePushOutcome("none", "suppressed");
-                                    recordOutcome(outcomes, userID,
-                                            UserPushOutcome.of(PushOutcomeType.SUPPRESSED, "当前在免打扰时间", userProviderResults),
-                                            lateSettlementCallback);
-                                    return;
-                                }
-
-                                String title = generatePushTitle(message);
-                                String content = generatePushContent(message);
-                                List<PushMessage> pushMessages = createPushMessagesForUser(
-                                        userID, title, content, message);
-
-                                if (pushMessages.isEmpty()) {
-                                    ImMetrics.offlinePushOutcome("none", "suppressed");
-                                    recordOutcome(outcomes, userID,
-                                            UserPushOutcome.of(PushOutcomeType.SUPPRESSED, "无可用的推送消息", userProviderResults),
-                                            lateSettlementCallback);
-                                    return;
-                                }
-
-                                if (taskPhase.get() == PHASE_ABORTED) {
-                                    return;
-                                }
-
-                                // 仅在显式配置每日配额上限（>0）时原子预占配额；默认 0 表示不限，节省 1~2 次 Redis Lua 往返。
-                                int maxDailyCount = config.getMaxDailyCount() == null ? 0 : config.getMaxDailyCount();
-                                boolean quotaClaimed = false;
-                                if (maxDailyCount > 0) {
-                                    if (!pushStateStore.claimDailyQuota(userID, maxDailyCount)) {
-                                        ImMetrics.offlinePushOutcome("none", "suppressed");
-                                        recordOutcome(outcomes, userID,
-                                                UserPushOutcome.of(PushOutcomeType.SUPPRESSED, "已达到每日推送上限", userProviderResults),
-                                                lateSettlementCallback);
-                                        return;
-                                    }
-                                    quotaClaimed = true;
-                                }
-
-                                boolean userPushSuccess = false;
-                                boolean anyAmbiguous = false;
-                                boolean anyRetryable = false;
-                                boolean abortedBeforeVendor = false;
-                                StringBuilder userErrorBuilder = new StringBuilder();
-                                try {
-                                    for (PushMessage pushMessage : pushMessages) {
-                                        PushProvider provider = selectPushProvider(
-                                                pushMessage.getPlatformType(), pushMessage.getVendor());
-                                        if (provider == null) {
-                                            ImMetrics.offlinePushOutcome("none", "no_provider");
-                                            userErrorBuilder.append("平台")
-                                                    .append(pushMessage.getPlatformType().getDisplayName())
-                                                    .append("无可用推送提供商; ");
-                                            continue;
-                                        }
-
-                                        // 按厂商独立信号量做舱壁隔离，避免单个慢厂商拖垮其他厂商吞吐。
-                                        Semaphore bulkhead = vendorBulkhead(provider.getProviderName());
-                                        boolean acquired;
-                                        try {
-                                            acquired = bulkhead.tryAcquire(
-                                                    vendorPermitAcquireTimeoutMillis, TimeUnit.MILLISECONDS);
-                                        } catch (InterruptedException interrupted) {
-                                            Thread.currentThread().interrupt();
-                                            anyRetryable = true;
-                                            userErrorBuilder.append(provider.getProviderName()).append(": 等待舱壁中断; ");
-                                            break;
-                                        }
-                                        if (!acquired) {
-                                            ImMetrics.offlinePushOutcome(provider.getProviderName(), "bulkhead_rejected");
-                                            anyRetryable = true;
-                                            userProviderResults.put(
-                                                    userID + "_" + provider.getProviderName(), "厂商并发舱壁饱和");
-                                            userErrorBuilder.append(provider.getProviderName()).append(": 厂商并发舱壁饱和; ");
-                                            continue;
-                                        }
-
-                                        // 仅在尚未超时中止时进入厂商调用，避免队列积压超时后仍发往厂商。
-                                        if (!enterVendorDispatch(taskPhase)) {
-                                            bulkhead.release();
-                                            abortedBeforeVendor = true;
-                                            break;
-                                        }
-
-                                        long providerStarted = ImMetrics.startTimer();
-                                        PushProvider.PushResult pushResult;
-                                        try {
-                                            pushResult = provider.sendPush(pushMessage);
-                                            ImMetrics.offlinePush(provider.getProviderName(),
-                                                    classifyVendorMetricResult(pushResult),
-                                                    providerStarted);
-                                        } catch (RuntimeException exception) {
-                                            ImMetrics.offlinePush(provider.getProviderName(), "error", providerStarted);
-                                            throw exception;
-                                        } finally {
-                                            bulkhead.release();
-                                        }
-
-                                        if (pushResult == null) {
-                                            anyAmbiguous = true;
-                                            userProviderResults.put(userID + "_" + provider.getProviderName(), "空响应");
-                                            userErrorBuilder.append(provider.getProviderName()).append(": 空响应; ");
-                                            continue;
-                                        }
-
-                                        userProviderResults.put(userID + "_" + provider.getProviderName(),
-                                                pushResult.isSuccess() ? "成功" : pushResult.getErrorMessage());
-
-                                        if (pushResult.isSuccess()) {
-                                            userPushSuccess = true;
-                                            break;
-                                        }
-                                        if (pushResult.isAmbiguous()) {
-                                            anyAmbiguous = true;
-                                        } else if (pushResult.isRetryable()) {
-                                            anyRetryable = true;
-                                        } else if (isInvalidTokenRejection(pushResult.getErrorMessage())) {
-                                            // 厂商明确回报失效/卸载 Token 时立即摘除，避免后续持续无效投递。
-                                            evictInvalidTokenSafely(userID, pushMessage.getPlatformID());
-                                        }
-                                        userErrorBuilder.append(provider.getProviderName())
-                                                .append(": ").append(pushResult.getErrorMessage()).append("; ");
-                                    }
-
-                                    if (abortedBeforeVendor) {
-                                        return;
-                                    }
-                                    if (userPushSuccess) {
-                                        recordOutcome(outcomes, userID,
-                                                UserPushOutcome.success(userProviderResults),
-                                                lateSettlementCallback);
-                                    } else {
-                                        PushOutcomeType failureType = anyAmbiguous
-                                                ? PushOutcomeType.AMBIGUOUS
-                                                : (anyRetryable ? PushOutcomeType.RETRYABLE_FAILED : PushOutcomeType.TERMINAL_FAILED);
-                                        recordOutcome(outcomes, userID,
-                                                UserPushOutcome.of(failureType, userErrorBuilder.toString(), userProviderResults),
-                                                lateSettlementCallback);
-                                    }
-                                } finally {
-                                    if (quotaClaimed && !userPushSuccess) {
-                                        pushStateStore.releaseDailyQuota(userID);
-                                    }
-                                }
-
-                            } catch (Exception e) {
-                                logger.error("用户离线推送异常: userID={}", userID, e);
-                                PushOutcomeType outcomeType = taskPhase.get() == PHASE_DISPATCHED
-                                        ? PushOutcomeType.AMBIGUOUS
-                                        : PushOutcomeType.RETRYABLE_FAILED;
-                                recordOutcome(outcomes, userID,
-                                        UserPushOutcome.of(outcomeType, "推送异常: " + e.getMessage(), userProviderResults),
-                                        lateSettlementCallback);
-                            }
-                        }, offlinePushExecutor);
+                        CompletableFuture<Void> future = CompletableFuture.runAsync(
+                                () -> dispatchUserOfflinePush(message, userID, taskPhase, outcomes, lateSettlementCallback),
+                                offlinePushExecutor);
                         futures.put(future, new SubmittedTask(userID, taskPhase));
                     } catch (RejectedExecutionException exception) {
                         ImMetrics.offlinePushOutcome("none", "rejected");
@@ -361,6 +192,163 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                     targetUsers == null ? 0 : targetUsers.size(), e);
             return OfflinePushResult.failure("离线推送异常: " + e.getMessage());
         }
+    }
+
+    private void dispatchUserOfflinePush(
+            Message message,
+            String userID,
+            AtomicInteger taskPhase,
+            Map<String, UserPushOutcome> outcomes,
+            LateSettlementCallback lateSettlementCallback) {
+        Map<String, String> userProviderResults = new HashMap<>();
+        try {
+            if (taskPhase.get() == PHASE_ABORTED) {
+                return;
+            }
+            OfflinePushConfig config = getUserOfflinePushConfig(userID);
+            if (!config.isEnabled()) {
+                recordSuppressed(outcomes, userID, "用户已禁用离线推送", userProviderResults, lateSettlementCallback);
+                return;
+            }
+            if (config.isInQuietTime() && !config.isAllowDuringQuietTime()) {
+                recordSuppressed(outcomes, userID, "当前在免打扰时间", userProviderResults, lateSettlementCallback);
+                return;
+            }
+            List<PushMessage> pushMessages = createPushMessagesForUser(
+                    userID, generatePushTitle(message), generatePushContent(message), message);
+            if (pushMessages.isEmpty()) {
+                recordSuppressed(outcomes, userID, "无可用的推送消息", userProviderResults, lateSettlementCallback);
+                return;
+            }
+            if (taskPhase.get() == PHASE_ABORTED) {
+                return;
+            }
+            // 仅在显式配置每日配额上限（>0）时原子预占配额；默认 0 表示不限，节省 1~2 次 Redis Lua 往返。
+            int maxDailyCount = config.getMaxDailyCount() == null ? 0 : config.getMaxDailyCount();
+            boolean quotaClaimed = false;
+            if (maxDailyCount > 0) {
+                if (!pushStateStore.claimDailyQuota(userID, maxDailyCount)) {
+                    recordSuppressed(outcomes, userID, "已达到每日推送上限", userProviderResults, lateSettlementCallback);
+                    return;
+                }
+                quotaClaimed = true;
+            }
+            boolean userPushSuccess = false;
+            try {
+                UserPushOutcome finalOutcome = dispatchAcrossProviders(
+                        userID, pushMessages, taskPhase, userProviderResults);
+                if (finalOutcome == null) {
+                    return;
+                }
+                userPushSuccess = finalOutcome.success();
+                recordOutcome(outcomes, userID, finalOutcome, lateSettlementCallback);
+            } finally {
+                if (quotaClaimed && !userPushSuccess) {
+                    pushStateStore.releaseDailyQuota(userID);
+                }
+            }
+        } catch (Exception e) {
+            logger.error("用户离线推送异常: userID={}", userID, e);
+            PushOutcomeType outcomeType = taskPhase.get() == PHASE_DISPATCHED
+                    ? PushOutcomeType.AMBIGUOUS
+                    : PushOutcomeType.RETRYABLE_FAILED;
+            recordOutcome(outcomes, userID,
+                    UserPushOutcome.of(outcomeType, "推送异常: " + e.getMessage(), userProviderResults),
+                    lateSettlementCallback);
+        }
+    }
+
+    private UserPushOutcome dispatchAcrossProviders(
+            String userID,
+            List<PushMessage> pushMessages,
+            AtomicInteger taskPhase,
+            Map<String, String> userProviderResults) {
+        boolean anyAmbiguous = false;
+        boolean anyRetryable = false;
+        StringBuilder userErrorBuilder = new StringBuilder();
+        for (PushMessage pushMessage : pushMessages) {
+            PushProvider provider = selectPushProvider(pushMessage.getPlatformType(), pushMessage.getVendor());
+            if (provider == null) {
+                ImMetrics.offlinePushOutcome("none", "no_provider");
+                userErrorBuilder.append("平台")
+                        .append(pushMessage.getPlatformType().getDisplayName())
+                        .append("无可用推送提供商; ");
+                continue;
+            }
+            // 按厂商独立信号量做舱壁隔离，避免单个慢厂商拖垮其他厂商吞吐。
+            Semaphore bulkhead = vendorBulkhead(provider.getProviderName());
+            boolean acquired;
+            try {
+                acquired = bulkhead.tryAcquire(vendorPermitAcquireTimeoutMillis, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                anyRetryable = true;
+                userErrorBuilder.append(provider.getProviderName()).append(": 等待舱壁中断; ");
+                break;
+            }
+            if (!acquired) {
+                ImMetrics.offlinePushOutcome(provider.getProviderName(), "bulkhead_rejected");
+                anyRetryable = true;
+                userProviderResults.put(userID + "_" + provider.getProviderName(), "厂商并发舱壁饱和");
+                userErrorBuilder.append(provider.getProviderName()).append(": 厂商并发舱壁饱和; ");
+                continue;
+            }
+            // 仅在尚未超时中止时进入厂商调用，避免队列积压超时后仍发往厂商。
+            if (!enterVendorDispatch(taskPhase)) {
+                bulkhead.release();
+                return null;
+            }
+            long providerStarted = ImMetrics.startTimer();
+            PushProvider.PushResult pushResult;
+            try {
+                pushResult = provider.sendPush(pushMessage);
+                ImMetrics.offlinePush(provider.getProviderName(),
+                        classifyVendorMetricResult(pushResult),
+                        providerStarted);
+            } catch (RuntimeException exception) {
+                ImMetrics.offlinePush(provider.getProviderName(), "error", providerStarted);
+                throw exception;
+            } finally {
+                bulkhead.release();
+            }
+            if (pushResult == null) {
+                anyAmbiguous = true;
+                userProviderResults.put(userID + "_" + provider.getProviderName(), "空响应");
+                userErrorBuilder.append(provider.getProviderName()).append(": 空响应; ");
+                continue;
+            }
+            userProviderResults.put(userID + "_" + provider.getProviderName(),
+                    pushResult.isSuccess() ? "成功" : pushResult.getErrorMessage());
+            if (pushResult.isSuccess()) {
+                return UserPushOutcome.success(userProviderResults);
+            }
+            if (pushResult.isAmbiguous()) {
+                anyAmbiguous = true;
+            } else if (pushResult.isRetryable()) {
+                anyRetryable = true;
+            } else if (isInvalidTokenRejection(pushResult.getErrorMessage())) {
+                // 厂商明确回报失效/卸载 Token 时立即摘除，避免后续持续无效投递。
+                evictInvalidTokenSafely(userID, pushMessage.getPlatformID());
+            }
+            userErrorBuilder.append(provider.getProviderName())
+                    .append(": ").append(pushResult.getErrorMessage()).append("; ");
+        }
+        PushOutcomeType failureType = anyAmbiguous
+                ? PushOutcomeType.AMBIGUOUS
+                : (anyRetryable ? PushOutcomeType.RETRYABLE_FAILED : PushOutcomeType.TERMINAL_FAILED);
+        return UserPushOutcome.of(failureType, userErrorBuilder.toString(), userProviderResults);
+    }
+
+    private void recordSuppressed(
+            Map<String, UserPushOutcome> outcomes,
+            String userID,
+            String reason,
+            Map<String, String> userProviderResults,
+            LateSettlementCallback lateSettlementCallback) {
+        ImMetrics.offlinePushOutcome("none", "suppressed");
+        recordOutcome(outcomes, userID,
+                UserPushOutcome.of(PushOutcomeType.SUPPRESSED, reason, userProviderResults),
+                lateSettlementCallback);
     }
 
     private void recordOutcome(
@@ -746,17 +734,5 @@ public class OfflinePushServiceImpl implements OfflinePushService {
         }
 
         return config;
-    }
-
-    private Map<String, String> offlinePushConfigToMap(OfflinePushConfig config) {
-        Map<String, String> map = new HashMap<>();
-        map.put("userID", config.getUserID());
-        map.put("enabled", String.valueOf(config.isEnabled()));
-        map.put("maxDailyCount", String.valueOf(config.getMaxDailyCount()));
-        map.put("quietStartTime", config.getQuietStartTime());
-        map.put("quietEndTime", config.getQuietEndTime());
-        map.put("allowDuringQuietTime", String.valueOf(config.isAllowDuringQuietTime()));
-        map.put("lastUpdateTime", String.valueOf(config.getLastUpdateTime()));
-        return map;
     }
 }

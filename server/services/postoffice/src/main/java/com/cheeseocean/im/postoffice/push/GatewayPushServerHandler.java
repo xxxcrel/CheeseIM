@@ -14,7 +14,6 @@ import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.api.AsyncOnlineDispatcher;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.kickoff.LocalKickoffExecutor;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
@@ -63,19 +62,6 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
         this.expectedTokenBytes = authToken == null || authToken.isBlank()
                 ? null
                 : authToken.getBytes(StandardCharsets.UTF_8);
-    }
-
-    /**
-     * 兼容历史构造签名；通道帧编解码已统一采用二进制 Protobuf。
-     */
-    public GatewayPushServerHandler(
-            OnlineDispatcher onlineDispatcher,
-            ConnectionManager connectionManager,
-            ObjectMapper ignoredObjectMapper,
-            ExecutorService controlExecutor,
-            ExecutorService[] deliveryShards,
-            String authToken) {
-        this(onlineDispatcher, connectionManager, controlExecutor, deliveryShards, authToken);
     }
 
     @Override
