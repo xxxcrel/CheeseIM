@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 776" role="img" aria-labelledby="architecture-title architecture-desc">
   <title id="architecture-title">CheeseIM Architecture</title>
-  <desc id="architecture-desc">Logical architecture of CheeseIM's six core services and shared infrastructure: HTTP control plane (api-server, business), realtime pipeline (postoffice, postmaster, postman, postbox), multiplexed Netty direct push, async queues, Redis state and revocation, MongoDB history blocks, and offline push providers.</desc>
+  <desc id="architecture-desc">Logical architecture of CheeseIM's six core services and shared infrastructure: HTTP control plane (api-server, business), realtime pipeline (postoffice, postmaster, postman, postbox), multiplexed Netty direct push, async queues, Redis state and revocation, pluggable homogeneous online storage (MongoDB / PostgreSQL / MySQL), and offline push providers.</desc>
   <defs>
     <marker id="rpc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10Z" fill="#1e3a5f"/>
@@ -40,11 +40,10 @@
       <circle cx="16.8" cy="16.5" r="2.2" fill="#ffffff" stroke="#1c1917" stroke-width="2"/>
     </symbol>
 
-    <symbol id="logo-mongo" viewBox="0 0 24 24">
-      <path d="M12 2.2C9.1 5.6 6.8 9.2 6.8 13.1c0 3.3 2.1 5.9 4.7 6.9l.5-17.8z" fill="#13aa52"/>
-      <path d="M12 2.2c2.9 3.4 5.2 7 5.2 10.9 0 3.3-2.1 5.9-4.7 6.9l-.5-17.8z" fill="#00684a"/>
-      <line x1="12" y1="4.5" x2="12" y2="19.4" stroke="#6ee7b7" stroke-width="0.9" stroke-opacity="0.75"/>
-      <line x1="12" y1="18.6" x2="12" y2="21.8" stroke="#78716c" stroke-width="1.6" stroke-linecap="round"/>
+    <symbol id="logo-storage" viewBox="0 0 24 24">
+      <path d="M4.5 6.5v11c0 1.9 3.4 3.5 7.5 3.5s7.5-1.6 7.5-3.5v-11" fill="#ecfdf5" stroke="#0f766e" stroke-width="1.7" stroke-linejoin="round"/>
+      <ellipse cx="12" cy="6.5" rx="7.5" ry="3.2" fill="#ccfbf1" stroke="#0f766e" stroke-width="1.7"/>
+      <path d="M4.5 12c0 1.9 3.4 3.4 7.5 3.4s7.5-1.5 7.5-3.4" fill="none" stroke="#0f766e" stroke-width="1.6"/>
     </symbol>
 
     <symbol id="logo-push" viewBox="0 0 24 24">
@@ -252,9 +251,10 @@
   <g>
     <rect class="resource" x="520" y="496" width="206" height="70" rx="10"/>
     <rect class="logo-tile" x="532" y="513" width="36" height="36" rx="8"/>
-    <use href="#logo-mongo" x="538" y="519" width="24" height="24"/>
-    <text class="name" x="578" y="526">History Blocks</text>
-    <text class="detail" x="578" y="547">MongoDB</text>
+    <use href="#logo-storage" x="538" y="519" width="24" height="24"/>
+    <text class="name" x="578" y="520">Message History</text>
+    <text class="detail" x="578" y="539">MongoDB · PG · MySQL</text>
+    <text class="small" x="578" y="555">Single engine · optional split</text>
   </g>
   <g>
     <rect class="callout" x="754" y="496" width="206" height="70" rx="10"/>
@@ -271,7 +271,7 @@
     <text class="small" x="1046" y="555">Xiaomi · JPush</text>
   </g>
 
-  <!-- Shared Infrastructure (with Redis / Kafka / MongoDB Vector Logos) -->
+  <!-- Shared Infrastructure (with Redis / Kafka / Pluggable Storage Vector Logos) -->
   <g>
     <rect class="resource" x="286" y="632" width="290" height="76" rx="10"/>
     <rect class="logo-tile" x="298" y="650" width="40" height="40" rx="9"/>
@@ -290,9 +290,10 @@
   <g>
     <rect class="resource" x="904" y="632" width="290" height="76" rx="10"/>
     <rect class="logo-tile" x="916" y="650" width="40" height="40" rx="9"/>
-    <use href="#logo-mongo" x="923" y="657" width="26" height="26"/>
-    <text class="name" x="966" y="662">MongoDB</text>
-    <text class="small" x="966" y="684">Domain · history blocks · seq segments</text>
+    <use href="#logo-storage" x="923" y="657" width="26" height="26"/>
+    <text class="name" x="966" y="656">MongoDB / PG / MySQL</text>
+    <text class="detail" x="966" y="676">Domain · History · Seq segments</text>
+    <text class="small" x="966" y="694">Single engine · enabled-domains</text>
   </g>
 
   <!-- Boundary Gate Strip -->

@@ -6,7 +6,8 @@
 
 `storage-jdbc` 是 PostgreSQL / MySQL 共享的 JDBC 存储内核，不绑定具体数据库驱动，只拥有：
 
-- `SqlDialect` SPI：收口不同关系型数据库在幂等写入、驱动参数与建表脚本上的差异；
+- `table/`（`TableSpec<R>`、`Column<R, V>`）：零反射类型安全持久化表描述符，统一列名、主键、参数绑定与结果集映射，不侵入 `common-api` 领域模型；
+- `SqlDialect` SPI：基于 `TableSpec` / `Column` 原语收口 PostgreSQL / MySQL 在原子 upsert、单调高水位、原子累加、冲突忽略与驱动超时参数上的差异；
 - `StorageJdbcProperties`、`StorageJdbcDataSourceFactory`、`StorageJdbcRuntime`、`BusinessJdbcContext`、`JdbcStorageHealthProbe`：统一 HikariDataSource、连接池参数、可选建表初始化、同引擎同库连接池复用，以及基于 `SELECT 1` 的统一 `storage` 就绪探针；
 - `JdbcMessageHistoryRepository`：面向 `(conversation_id, seq)` 按行布局的历史消息、附件元数据、消息映射与撤回变更统一实现；
 - `JdbcPersistenceTransactionExecutor`：基于 `TransactionTemplate` 的关系型事务执行器（`isTransactionsEnabled() == true`）；
@@ -24,7 +25,7 @@
 business / postmaster / postman / postbox / ops-cli
     │
     ├──> common-core: Business/History Repository + PersistenceTransactionExecutor + @ConditionalOnStorageEngine
-    ├──> storage-business / storage-history: Mongo adapter（默认）
+    ├──> storage-mongo: Mongo adapter（默认）
     ├──> storage-postgres ──> storage-jdbc（PostgresSqlDialect + pgjdbc）
     └──> storage-mysql    ──> storage-jdbc（MysqlSqlDialect + mysql-connector-j）
 ```
@@ -37,6 +38,6 @@ business / postmaster / postman / postbox / ops-cli
 
 - 历史消息：`persistBatch` 在单一本地事务内按 `(conversation_id, seq)` 排序后依次批插 `im_message_history` → `im_attachment_metadata` → `im_message_id_mapping`；映射冲突时回查 `(server_msg_id, seq)`，一致则幂等收敛，不一致抛 `DataIntegrityViolationException` 触发整批回滚；
 - 历史查询：`findMessagesBySeqRange` 采用 `LIMIT (limit + 1)` 单次范围扫；`countUnreadMessages` 通过单条标准 SQL（`CONCAT` + `LEFT JOIN im_message_mutation`）排除自身发送、`need_unread_count = FALSE`、槽位 `REVOKED` 与撤回 overlay；
-- 热点水位：`JdbcUserConversationSyncPointRepository` 与 `JdbcDeviceConversationDeliveryRepository` 均先按主键排序合并批次并执行 `UPDATE ... CASE WHEN col < ? THEN ? ELSE col END`，仅对未命中行执行 `insertIgnore` + 竞态重试，保证单调递增与死锁免疫；
+- 热点水位：`JdbcUserConversationSyncPointRepository` 与 `JdbcDeviceConversationDeliveryRepository` 均先按主键排序合并批次并基于 `SqlDialect.upsertMonotonicMax` 单语句 `GREATEST` 原子推进，保证单调递增与死锁免疫；
 - 序列与租约：`JdbcConversationSequenceRepository`、`JdbcGroupFanoutJobStore`、`JdbcConversationVersionLogRepository` 通过 `FOR UPDATE` 行锁与代次（`generation`）/幂等键保障并发互斥；
 - 控制事件 outbox：`JdbcConversationControlEventRepository` 主表存 `im_control_event`、目标用户拆至 `im_control_event_target(target_user_id, cursor_val, event_id)`，64 分片游标通过本地号段预留压缩数据库写往返。

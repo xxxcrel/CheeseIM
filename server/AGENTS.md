@@ -19,11 +19,10 @@ server/
 ├── infra/
 │   ├── infra-queue       队列运行时：Kafka/Chronicle adapter + listener 装配 + DLT 实现
 │   ├── infra-state       状态运行时：Redis adapter + Cache/State/seq 装配
-│   ├── storage-history   消息历史 Mongo adapter（默认）：Document + bulk/query + port 转换
-│   ├── storage-jdbc      关系型存储共享内核：`SqlDialect` SPI + 通用 JDBC 实现 + 共享 TCK
+│   ├── storage-mongo     MongoDB 双域适配器（默认）：业务仓储 + 分块消息历史 + Document + 事务装配
+│   ├── storage-jdbc      关系型存储共享内核：`TableSpec` 表模型 + `SqlDialect` SPI + 通用 JDBC 实现 + 共享 TCK
 │   ├── storage-postgres  PostgreSQL 薄方言模块：PostgresSqlDialect + pgjdbc + 自动装配
 │   ├── storage-mysql     MySQL 薄方言模块：MysqlSqlDialect + mysql-connector-j + 自动装配
-│   ├── storage-business  用户/群/会话等业务 Mongo adapter + Document + transaction
 │   └── config            application-*.yml 配置集合
 ├── services/
 │   ├── api-server        HTTP 出入口（C 端 REST + `/api/server/**` S2S 管理面 + Facade 编排）
@@ -53,11 +52,10 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 | `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 序列/会话状态机 + 无状态发送管线 + `OfflinePushEventFactory` + 网关直连推流客户端 | 不依赖 Mongo/Kafka/Chronicle adapter 实现 |
 | `infra-queue` | Kafka/Chronicle adapter、listener runtime、topic 校验与 Kafka DLT 实现 | 不放业务 listener；不被 feature 源码直接 import |
 | `infra-state` | Redis 状态、typed cache、幂等 inbox、seq cache 与自动装配 | 不放业务编排；不引入本地嵌入式状态回退 |
-| `storage-history` | `MessageHistoryRepository` 的 Mongo 实现（默认 `cheeseim.storage.history.type=mongo`）、历史 Document 与转换 | 不放历史业务规则；不向 feature 暴露 Document/BSON |
-| `storage-jdbc` | 关系型共享内核（`SqlDialect` SPI、历史与全量 18 业务仓储 JDBC 实现、事务执行器、数据源复用与 TCK） | 不引入具体驱动；不引入 `spring-boot-starter-jdbc` |
-| `storage-postgres` | PostgreSQL 方言、历史/业务 DDL、驱动与 `@ConditionalOnStorageEngine(POSTGRES)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
-| `storage-mysql` | MySQL 8.0+ 方言、历史/业务 DDL、驱动与 `@ConditionalOnStorageEngine(MYSQL)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
-| `storage-business` | 业务 Repository/store 的 Mongo 实现（默认 `cheeseim.storage.business.type=mongo`）、Document 与事务装配 | 不放领域服务；不向 feature 暴露 Document/MongoTemplate |
+| `storage-mongo` | MongoDB 业务与消息历史双域适配器（`BusinessMongoAutoConfiguration` / `HistoryMongoAutoConfiguration`，受 `enabled-domains` 门控）、Document 与事务装配 | 不放领域服务或历史业务规则；不向 feature 暴露 Document/BSON/MongoTemplate |
+| `storage-jdbc` | 关系型共享内核（`TableSpec` 表描述符、`SqlDialect` SPI、历史与全量 18 业务仓储 JDBC 实现、保留期清理调度、事务执行器、数据源复用与 TCK） | 不引入具体驱动；不引入 `spring-boot-starter-jdbc` |
+| `storage-postgres` | PostgreSQL 方言、历史/业务 DDL（来自 `distro/postgres/`）、驱动与 `@ConditionalOnStorageEngine(POSTGRES)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
+| `storage-mysql` | MySQL 8.0+ 方言、历史/业务 DDL（来自 `distro/mysql/`）、驱动与 `@ConditionalOnStorageEngine(MYSQL)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
 | `config` | `application-*.yml` + `module-*.yml` + `common.yml` | 不写 Java 代码 |
 | `bootstrap-all` | 单 JVM 拉起全部模块，Dubbo injvm + Chronicle | 不与 kafka/远程 Dubbo 混用 |
 | `ops-cli` | Kafka DLT 摘要查询、受控单条 redrive 与 Mongo 审计 | 不开放业务 HTTP/Dubbo；不输出 payload；不做无界批量重放 |
@@ -69,21 +67,20 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 
 ```
 bootstrap-all → common-api, common-core, api-server, business, postoffice, postbox, postmaster, postman（基础设施经传递 runtimeOnly 装配）
-ops-cli       → compile: common-api, common-core | runtimeOnly: infra-queue, storage-business, storage-postgres, storage-mysql
+ops-cli       → compile: common-api, common-core | runtimeOnly: infra-queue, storage-mongo, storage-postgres, storage-mysql
 api-server    → compile: common-api, common-core | runtimeOnly: infra-state（IdempotencyStore + ImTokenAuthAutoConfiguration）
 postoffice    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state
-postbox       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business, storage-postgres, storage-mysql
-postmaster    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-history, storage-postgres, storage-mysql, storage-business
-postman       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business, storage-postgres, storage-mysql
-business      → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-business, storage-postgres, storage-mysql
+postbox       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-mongo, storage-postgres, storage-mysql
+postmaster    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-mongo, storage-postgres, storage-mysql
+postman       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-mongo, storage-postgres, storage-mysql
+business      → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-mongo, storage-postgres, storage-mysql
 infra-queue   → common-api, common-core
 infra-state   → common-api, common-core
 common-core   → common-api
-storage-history  → common-api, common-core
+storage-mongo    → common-api, common-core
 storage-jdbc     → common-api, common-core
 storage-postgres → common-api, common-core, storage-jdbc
 storage-mysql    → common-api, common-core, storage-jdbc
-storage-business → common-api, common-core
 common-api    → 无其它 Java 业务模块
 ```
 
@@ -124,14 +121,14 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
                                                           │
                                                           └──> common-core Repository 接口
                                                                    │
-                                                                   ├──> storage-business 业务 Repository Impl（Mongo）
-                                                                   ├──> storage-history 历史 Repository Impl（Mongo）
+                                                                   ├──> storage-mongo 业务 / 历史 Repository Impl（Mongo）
+                                                                   ├──> storage-postgres / storage-mysql ──> storage-jdbc（关系型）
                                                                    ├──> infra-state Redis adapter
                                                                    └──> common-core Cache / Queue / StateStore port
 ```
 
 - **领域对象**（`common-api/business/domain/`）不得 `import org.springframework.data.*`。
-- **Document** 只在所属 Mongo adapter 内出现：历史归 `storage-history`，业务域归 `storage-business`。
+- **Document** 只在 `storage-mongo` 内出现（`business/document` 与 `history/document`）。
   feature 模块禁止 import Document/BSON/MongoTemplate。
 - 转换集中在 `Converter`，禁止 Service 层内联 `toDomain`/`toDocument`。
 - HTTP Request/Response 只许在 `api-server/.../controller/` 出现；下层返回领域对象或基础结果。

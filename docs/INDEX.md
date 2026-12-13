@@ -27,6 +27,7 @@
 | `server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md` | `postbox` 离线推送独立化重塑与百万并发热路径加固改造方案（Phase 1–5，含 Phase 1–4 实测结果） |
 | `server/docs/architecture/NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md` | Phase 6 瓶颈优化设计方案（`postmaster-ingress` 整批流水线、接入去阻塞、直推多连接批帧与多节点压测） |
 | `server/docs/architecture/PERFORMANCE_OPTIMIZATION_EVOLUTION.md` | 服务端四轮性能瓶颈优化演进记录、根因剖析与 1w TCP 同口径实测对比 |
+| `server/docs/architecture/STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md` | 存储架构同构收敛、同构物理拆库、JDBC 并发/DDL 加固与历史冷热分层设计方案 |
 | `docs/review-remediation-plan-2026-09-30.md` | 源码审查修复任务（R01–R25 / V / M）验收标准与执行状态 |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
@@ -46,11 +47,10 @@
 | `common-core` | `server/common/common-core/ARCH.md` | 共享 port/model、序列状态机与核心不变量 |
 | `infra-queue` | `server/infra/infra-queue/ARCH.md` | Kafka / Chronicle 队列运行时与 DLT 实现 |
 | `infra-state` | `server/infra/infra-state/ARCH.md` | Redis 状态、缓存、seq 与撤销态运行时 |
-| `storage-history` | `server/infra/storage-history/ARCH.md` | 消息历史、映射、附件与撤回 Mongo adapter（默认） |
-| `storage-jdbc` | `server/infra/storage-jdbc/ARCH.md` | 关系型存储共享内核（`SqlDialect` SPI、JDBC 历史与全量业务实现、事务执行器与共享 TCK） |
+| `storage-mongo` | `server/infra/storage-mongo/ARCH.md` | MongoDB 业务与消息历史双域存储适配器（默认引擎，按 `enabled-domains` 条件装配） |
+| `storage-jdbc` | `server/infra/storage-jdbc/ARCH.md` | 关系型存储共享内核（`TableSpec` 表模型、`SqlDialect` SPI、JDBC 历史与全量业务实现、保留期调度、事务执行器与共享 TCK） |
 | `storage-postgres` | `server/infra/storage-postgres/ARCH.md` | PostgreSQL 存储方言、历史/业务建表脚本与条件自动装配 |
 | `storage-mysql` | `server/infra/storage-mysql/ARCH.md` | MySQL 8.0+ 存储方言、历史/业务建表脚本与条件自动装配 |
-| `storage-business` | `server/infra/storage-business/ARCH.md` | 用户、群、会话与同步点业务 Mongo adapter |
 | `bootstrap-all` | `server/runtime/bootstrap-all/ARCH.md` | 单 JVM 开发联调装配（Chronicle + injvm） |
 | `ops-cli` | `server/runtime/ops-cli/ARCH.md` | 独立 Kafka DLT 查询与受控单条 redrive 工具 |
 

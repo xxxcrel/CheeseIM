@@ -21,16 +21,16 @@ Distributed Messaging Server · Go Client SDK · CheeseWeb / CheeseDesk / Cheese
 
 CheeseIM separates real-time messaging along a clear **post-office domain model**:
 - `postoffice` handles persistent TCP/WS connections, local async message ingress, and node-local dispatch.
-- `postmaster` orchestrates ordering, block history reads/writes, S2S `MessageSender`, and group fanout.
+- `postmaster` orchestrates ordering, history reads/writes, S2S `MessageSender`, and group fanout.
 - `postman` runs inside the private intranet for batched online route lookup, multiplexed direct push, and control-event compensation.
 - `postbox` runs as an isolated offline-push mailbox service integrating APNs, FCM, Huawei, Xiaomi, and JPush.
-- `bootstrap-all` provides single-JVM local development, alongside independent microservices over Kafka, Redis Cluster, and MongoDB in cluster mode.
+- `bootstrap-all` provides single-JVM local development (with zero-loopback in-process online delivery and zero-MongoDB runtime support), alongside independent microservices over Kafka, Redis Cluster, and MongoDB / PostgreSQL / MySQL 8.0+ in cluster mode.
 
 ```text
 Client ──TCP/WS (Protobuf)──> postoffice ──INGRESS (async)──> postmaster ──DELIVERY──> postman ──> postoffice ──> Client
                                                                   │                       │
-                                                                  ├─ ConversationSeqAllocator (Lua + Mongo $inc)
-                                                                  ├─ HISTORY (batch) ──> Mongo 100-msg block storage
+                                                                  ├─ ConversationSeqAllocator (Lua + Storage atomic increment)
+                                                                  ├─ HISTORY (batch) ──> Pluggable Storage (MongoDB / PostgreSQL / MySQL)
                                                                   ├─ GROUP_FANOUT ──> keyset paginated fanout
                                                                   └─ OFFLINE_PUSH ──> postbox ──> APNs/FCM/Huawei/Xiaomi/JPush
 ```
@@ -89,19 +89,20 @@ CheeseWeb (React 19), CheeseDesk (Go Core + Wails v3 sharing the `@cheeseim/ui` 
 | Area | Design Constraint | Implementation |
 | --- | --- | --- |
 | **Single Wire Contract** | TCP and WebSocket share typed `message_protocol.proto` binary frames with zero JSON command fallbacks; the gateway overwrites authoritative `sender/source/platform` fields and enforces payload byte limits. | [`message_protocol.proto`](server/common/common-api/src/main/proto/message_protocol.proto) · [`ChatMessageHandler`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/handler/ChatMessageHandler.java) |
-| **Monotonic Ordering & Idempotency** | Conversation `seq` is allocated exclusively through range-buffered `ConversationSeqAllocator` (Redis Lua + Mongo `$inc`); `readSeq` and `deliveredSeq` advance via `_id`-only unordered Mongo `$max` bulk writes, preventing regressions and E11000 retry loops. | [`ConversationSeqAllocator`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) · [`UserConversationSyncPointRepositoryImpl`](server/infra/storage-business/src/main/java/com/cheeseocean/im/storage/business/mongo/impl/UserConversationSyncPointRepositoryImpl.java) |
-| **Hot-Path Isolation** | Native Netty Epoll + `SO_REUSEPORT` on Linux (KQueue on macOS, NIO fallback) with shared EventLoops; in-lease heartbeats reply directly on the EventLoop; disconnect remote Redis cleanup runs outside shard locks; online delivery and cross-node `KICKOFF` flow over a persistent multiplexed Netty direct-push channel. | [`NettyTransportSupport`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/NettyTransportSupport.java) · [`GatewayPushServer`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/push/GatewayPushServer.java) |
-| **Redis Cluster Safety & Bounded Memory** | Cross-slot batches execute via Lettuce async fanout + `EVALSHA` (per-shard `NOSCRIPT` fallback); `uc:*` and `conv:maxSeq:*` hot cursors carry a configurable 7-day TTL backed by MongoDB; cluster `idem:*` keys use a 15-minute TTL. | [`RedisClusterSafeBatchExecutor`](server/infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/redis/RedisClusterSafeBatchExecutor.java) · [`NettyGatewayPushTransport`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/NettyGatewayPushTransport.java) |
+| **Monotonic Ordering & Idempotency** | Conversation `seq` is allocated exclusively through range-buffered `ConversationSeqAllocator` (Redis Lua + atomic storage increment); `readSeq` and `deliveredSeq` advance monotonically in batches (`_id`-only unordered `$max` bulk writes on MongoDB; dialect atomic `GREATEST` upsert on PostgreSQL / MySQL), preventing regressions and conflict retry loops. | [`ConversationSeqAllocator`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) · [`UserConversationSyncPointRepositoryImpl`](server/infra/storage-mongo/src/main/java/com/cheeseocean/im/storage/mongo/business/impl/UserConversationSyncPointRepositoryImpl.java) |
+| **Pluggable Storage Engines** | Both `business` and `history` domains switch independently among `mongo`, `postgres`, and `mysql` via `cheeseim.storage.*`; `StorageMongoAutoConfigurationFilter` excludes all Spring Boot Mongo auto-configurations when MongoDB is unused, enabling true zero-Mongo runtime with unified Actuator `storage` readiness probing. | [`StorageEngineType`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/storage/StorageEngineType.java) · [`StorageMongoAutoConfigurationFilter`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/storage/StorageMongoAutoConfigurationFilter.java) · [`SqlDialect`](server/infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/dialect/SqlDialect.java) |
+| **Hot-Path Isolation & Direct-Push Resilience** | Native Netty Epoll + `SO_REUSEPORT` on Linux (KQueue on macOS, NIO fallback) with shared EventLoops; in-lease heartbeats reply directly on the EventLoop; disconnect remote Redis cleanup runs outside shard locks; `LocalAwareGatewayPushTransport` handles zero-loopback in-process delivery in single-JVM mode, while `NettyGatewayPushTransport` multiplexes cross-node pushes with separate fast-trip link failures, timeout AIMD concurrency shedding, and CAS single-probe `HALF_OPEN` recovery. | [`NettyTransportSupport`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/NettyTransportSupport.java) · [`LocalAwareGatewayPushTransport`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/LocalAwareGatewayPushTransport.java) · [`NettyGatewayPushTransport`](server/common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/NettyGatewayPushTransport.java) |
+| **Redis Cluster Safety & Bounded Memory** | Cross-slot batches execute via Lettuce async fanout + `EVALSHA` (per-shard `NOSCRIPT` fallback); `uc:*` and `conv:maxSeq:*` hot cursors carry a configurable 7-day TTL backed by persistent storage; cluster `idem:*` keys use a 15-minute TTL. | [`RedisClusterSafeBatchExecutor`](server/infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/redis/RedisClusterSafeBatchExecutor.java) · [`GatewayPushServer`](server/services/postoffice/src/main/java/com/cheeseocean/im/postoffice/push/GatewayPushServer.java) |
 | **Fail-Closed Authorization** | Conversation access is validated from canonical IDs (`s:/n:`) and real-time group membership (`findInGroups` batch query for multi-group lists) with zero positive authorization caching. | [`ConversationPermissionServiceImpl`](server/services/business/src/main/java/com/cheeseocean/im/business/service/permission/ConversationPermissionServiceImpl.java) |
-| **Build-Time Boundary Gates** | `./gradlew check` enforces 4 architecture boundary gates (History / Queue / BusinessStorage / State) plus code convention checks, blocking direct storage/driver imports from feature modules. | [`server/build.gradle`](server/build.gradle) |
+| **Build-Time Boundary Gates** | `./gradlew check` enforces 6 architecture boundary gates (History / Queue / BusinessStorage / State / ModuleDependencyGraph / PackageOwnership) plus code convention checks, blocking direct storage/driver imports from feature modules. | [`server/build.gradle`](server/build.gradle) |
 
 ### Service Overview
 
 ![CheeseIM Service Overview](docs/assets/cheeseim-architecture.en.svg)
 
 - **Control Plane**: `api-server` fronts HTTP traffic with stateless HS256 IM Token verification (`ImTokenAuthenticator` + Redis `TokenRevocationStore`), exposes the `/api/server/**` S2S admin plane, and delegates to `business` (social / ACL / sync); history queries, revoke, and S2S message send route to `postmaster`.
-- **Messaging Backbone**: `postoffice → INGRESS → postmaster → DELIVERY → postman`; `postoffice` embeds the stateless `MessageSendPipeline` for local async enqueue without an extra gateway-to-ingress Dubbo hop, while `postmaster` runs full-batch inbox claims, monotonic `seq` allocation, batched block history writes, and normal-group fanout.
-- **Delivery & Offline Isolation**: `postman` stays purely inside the intranet, batch-reading Redis online routes and pushing concurrently over multiplexed Netty channels (`NettyGatewayPushTransport` → `GatewayPushServer:5149`); offline or unreachable deliveries emit batched `OFFLINE_PUSH` events consumed by the independent `postbox` service for 5-vendor push.
+- **Messaging Backbone**: `postoffice → INGRESS → postmaster → DELIVERY → postman`; `postoffice` embeds the stateless `MessageSendPipeline` for local async enqueue without an extra gateway-to-ingress Dubbo hop, while `postmaster` runs full-batch inbox claims, monotonic `seq` allocation, batched history writes, and normal-group fanout.
+- **Delivery & Offline Isolation**: `postman` stays purely inside the intranet, batch-reading Redis online routes; single-JVM mode delivers directly in-process via `LocalAwareGatewayPushTransport`, while cluster mode pushes concurrently over multiplexed Netty channels (`NettyGatewayPushTransport` → `GatewayPushServer:5149`). Offline or unreachable deliveries emit batched `OFFLINE_PUSH` events consumed by the independent `postbox` service for 5-vendor push.
 
 ### Delivery & Receipt Semantics
 
@@ -123,7 +124,7 @@ sequenceDiagram
     participant P as postman
     participant B as postbox
     participant R as Redis
-    participant DB as MongoDB
+    participant DB as Storage (Mongo / PG / MySQL)
     participant Recv as Recipient
 
     Note over S,G: Stateless HS256 IM Token authentication completed
@@ -147,14 +148,14 @@ sequenceDiagram
                 P->>Q: Publish batch OFFLINE_PUSH
                 Q-->>B: Consume OFFLINE_PUSH -> 5 vendor SDKs
             end
-        and Block history persistence
+        and Batch history persistence
             Q-->>M: Consume HISTORY (batch)
-            M->>DB: Cross-conversation Unordered BulkWrite (blocks + mappings)
+            M->>DB: Cross-conversation batch write (history + mappings)
         end
     end
 ```
 
-The `HISTORY` consumer resides in `postmaster`; broker ACK, block persistence, and online delivery execute asynchronously. Queue semantics are documented in [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md).
+The `HISTORY` consumer resides in `postmaster`; broker ACK, batch history persistence, and online delivery execute asynchronously. Queue semantics are documented in [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md).
 
 </details>
 
@@ -162,15 +163,15 @@ The `HISTORY` consumer resides in `postmaster`; broker ACK, block persistence, a
 
 ## High-Concurrency Hot-Path Design
 
-Full architecture specification in [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md):
+Full architecture specification and 10k-connection PostgreSQL vs MongoDB benchmark findings in [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) and [PERFORMANCE_OPTIMIZATION_EVOLUTION.md](server/docs/architecture/PERFORMANCE_OPTIMIZATION_EVOLUTION.md):
 
 | Area | Design |
 | --- | --- |
 | **Redis Cluster Batching** | `RedisClusterSafeBatchExecutor` replaces cross-slot `executePipelined`; batched route `HGETALL` (`findByUsers`), login leases, caches, and ingress inbox execute via `EVALSHA` + per-shard `NOSCRIPT` fallback |
-| **Storage & Login Path** | Batched `HistoryEventListener` (`batchSize=200`) merges cross-conversation `BulkOperations`; `IngressEventListener` prefetches persisted mappings once per batch; `updateReadSeq` uses `_id`-only `$max` unordered bulk writes; sharded multi-worker `ReadSeq`/`DeliverySeq` bulk writers; single `findInGroups` permission batching |
+| **Storage & Login Path** | Batched `HistoryEventListener` (`batchSize=200`) merges cross-conversation writes (unordered `BulkOperations` on MongoDB / JDBC batch upserts on PostgreSQL & MySQL); PostgreSQL production DDL sets `fillfactor=70` and tuned `autovacuum` for HOT sync-cursor updates; `IngressEventListener` prefetches persisted mappings once per batch; sharded multi-worker `ReadSeq`/`DeliverySeq` monotonic bulk writers; single `findInGroups` permission batching |
 | **Gateway Transport** | Native Epoll/KQueue + shared EventLoop; local async send (`sendAsync` + bounded completion pool + per-connection `max-inflight-sends-per-conn=16` 429 backpressure); OS autotuned socket buffers, `backlog=16384`, WS zlib off by default, 15s pre-auth timeout, `@Sharable` reuse; `120000` disconnect cleanup queue; EventLoop heartbeat fast-path; Murmur3 jittered lease renewal |
-| **Kafka Throughput Model** | Per-topic partitions (cluster defaults: 32 for `ingress`/`delivery`/`history`, 16 for `group-fanout`/`offlinepush`, `.DLT` inherits); non-2PC idempotent publishing + `AckMode.BATCH` by default; `groupByKey=false` batched consumers on `ingress`, `history`, and `delivery` |
-| **Online Delivery & Offline Isolation** | Persistent multiplexed Netty direct push (`GatewayPushServer :5149` + `NettyGatewayPushTransport.pushDeliveryAsync`); intranet-only `postman` batch-reads Redis routes and emits batched `OFFLINE_PUSH` events to isolated `postbox` for 5-vendor push |
+| **Kafka & Chronicle Throughput** | Kafka per-topic partitions (cluster defaults: 32 for `ingress`/`delivery`/`history`, 16 for `group-fanout`/`offlinepush`, `.DLT` inherits), non-2PC idempotent publishing + `AckMode.BATCH`, `groupByKey=false` batched consumers; Chronicle consumer retries use progressive backoff (`max-attempts=5`, total retry window exceeding direct-push circuit-open duration) |
+| **Online Delivery & Direct-Push Resilience** | Zero-loopback in-process delivery in single-JVM mode via `LocalAwareGatewayPushTransport`; cross-node persistent multiplexed Netty direct push (`GatewayPushServer :5149` + `NettyGatewayPushTransport.pushDeliveryAsync`) separating fast-trip transport failures from timeout AIMD concurrency shedding, paired with `DeliveryEventListener` single in-place batch backoff retry; offline deliveries emit batched `OFFLINE_PUSH` events to isolated `postbox` |
 | **Hot-State Governance & Metrics** | 7-day TTL on `uc:*` / `conv:maxSeq:*`, exponential idle backoff in `ControlEventDeliveryScheduler`, jittered exponential backoff in `ConversationSeqAllocator`, low-cardinality gateway & delivery batch metrics |
 
 ---
@@ -192,9 +193,9 @@ This script starts a single-node MongoDB replica set and Redis, configures local
 
 ### 2. Run the Server and Multi-Platform Clients (CheeseBox / CheeseWeb / CheeseDesk)
 
-Start an initialized MongoDB **replica set** and Redis (conversation creation uses MongoDB transactions, so a non-replica-set standalone MongoDB is insufficient):
+The server defaults to MongoDB (**replica set** required when Mongo transactions are enabled) + Redis, and also runs purely on PostgreSQL or MySQL 8.0+ with zero MongoDB runtime (`CHEESEIM_STORAGE_TYPE=postgres` / `mysql`):
 
-**Terminal 1 — Start the all-in-one server:**
+**Terminal 1 — Start the all-in-one server (default MongoDB):**
 
 ```bash
 export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
@@ -203,6 +204,31 @@ export MONGODB_URI='mongodb://127.0.0.1:27017/cheese_im?replicaSet=rs0'
 
 cd server && ./gradlew :bootstrap-all:bootRun
 ```
+
+<details>
+<summary><strong>Expand: Start <code>bootstrap-all</code> with PostgreSQL (Zero MongoDB)</strong></summary>
+
+Initialize the business and history schemas (MySQL 8.0+ DDL lives under `distro/mysql/`):
+
+```bash
+psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-business.sql
+psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-history.sql
+```
+
+Launch `bootstrap-all` without a running MongoDB instance (or mix engines per domain via `CHEESEIM_BUSINESS_STORAGE_TYPE` / `CHEESEIM_HISTORY_STORAGE_TYPE`):
+
+```bash
+export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
+export CHEESEIM_SERVER_API_SECRET='cheeseim-dev-server-secret-change-in-production-32bytes'
+export CHEESEIM_STORAGE_TYPE=postgres
+export CHEESEIM_POSTGRES_URL='jdbc:postgresql://127.0.0.1:5432/cheese_im'
+export CHEESEIM_POSTGRES_USERNAME=postgres
+export CHEESEIM_POSTGRES_PASSWORD=postgres
+
+cd server && ./gradlew :bootstrap-all:bootRun
+```
+
+</details>
 
 **Terminal 2 — Launch CheeseBox TUI:**
 
@@ -252,7 +278,8 @@ See [docs/client-runbook.md](docs/client-runbook.md) for replica-set setup and t
 | Domain | Architecture & Features |
 | --- | --- |
 | **Auth & Connections** | Stateless HS256 IM Token (dual-key rotation) + Redis single-key revocation, `/api/server/**` S2S admin plane, unified TCP/WS Protobuf, EventLoop heartbeat fast-path, direct Netty kickoff |
-| **Messaging & Groups** | Private chat, normal-group async keyset fanout, super-group read-on-pull, stable `serverMsgId`, range-allocated `seq`, 100-msg block history, node-targeted direct push |
+| **Messaging & Groups** | Private chat, normal-group async keyset fanout, super-group read-on-pull, stable `serverMsgId`, range-allocated `seq`, pluggable history storage (Mongo 100-msg blocks or PostgreSQL / MySQL relational tables), single-JVM zero-loopback fast-path & cross-node direct push |
+| **Pluggable Storage** | Independent `business` / `history` domain switching across `MongoDB`, `PostgreSQL`, and `MySQL 8.0+`, automatic zero-MongoDB runtime filtering, unified `storage` readiness probe, and dual-domain DDL scripts |
 | **Sync & Control Events** | Conversation list/settings, seq-range pull, read snapshots, delivery/read/revoke/typing notifications, control-event cursor catch-up |
 | **Social** | Friend requests/approvals, friend lists, blacklist enforcement, group membership & real-time permission queries |
 | **Offline Push** | Adapters for APNs, FCM, Huawei, Xiaomi, JPush (disabled by default), Lua daily quota reservation |
@@ -265,9 +292,9 @@ See [docs/client-runbook.md](docs/client-runbook.md) for replica-set setup and t
 
 ```text
 CheeseIM/
-├── server/          Java 25 · Spring Boot 4 · Dubbo 3 · Gradle (15 submodules in 4 layers)
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3 · Gradle (17 submodules in 4 layers)
 │   ├── common/      common-api · common-core
-│   ├── infra/       infra-queue · infra-state · storage-history · storage-business · config
+│   ├── infra/       infra-queue · infra-state · storage-mongo · storage-jdbc · storage-postgres · storage-mysql · config
 │   ├── services/    api-server · business · postoffice · postbox · postmaster · postman
 │   └── runtime/     bootstrap-all · ops-cli
 ├── sdks/go/         General-purpose Go Client SDK (zero Java dependencies)
@@ -275,7 +302,7 @@ CheeseIM/
 ├── apps/CheeseDesk/ Cross-platform lightweight desktop client (Go Core + Wails v3 + `@cheeseim/ui`)
 ├── apps/CheeseWeb/  Web client (React 19 + WebSocket Binary Protobuf + `@cheeseim/ui`)
 ├── apps/shared/     Shared cross-platform UI design system and components (`@cheeseim/ui`)
-├── distro/          Docker Compose · Helm Chart · Mongo migrations · E2E scripts
+├── distro/          Docker Compose · Helm Chart · Mongo / PostgreSQL / MySQL scripts · E2E scripts
 └── docs/            Protocol specs · deployment · runbooks · architecture & audits
 ```
 
@@ -287,23 +314,25 @@ CheeseIM/
 | `business` | Users, friends, blacklists, groups, conversations, real-time permissions, sync cursors, control outbox | [`ARCH.md`](server/services/business/ARCH.md) |
 | `postoffice` | Netty TCP/WS gateway, local async send ingress, connection lifecycle, online routes, login leases, direct-push receiver | [`ARCH.md`](server/services/postoffice/ARCH.md) |
 | `postbox` | Isolated offline-push mailbox service: `OFFLINE_PUSH` consumer, push lease state machine, daily quotas, 5-vendor SDKs | [`ARCH.md`](server/services/postbox/ARCH.md) |
-| `postmaster` | Full-batch `INGRESS` orchestration, monotonic `seq`, batched `HISTORY` block writer, history queries, S2S `MessageSender`, normal-group fanout | [`ARCH.md`](server/services/postmaster/ARCH.md) |
-| `postman` | Intranet-only online delivery: batched Redis route lookup, multiplexed Netty direct push, control compensation, batched `OFFLINE_PUSH` producer | [`ARCH.md`](server/services/postman/ARCH.md) |
+| `postmaster` | Full-batch `INGRESS` orchestration, monotonic `seq`, batched `HISTORY` writer, history queries, S2S `MessageSender`, normal-group fanout | [`ARCH.md`](server/services/postmaster/ARCH.md) |
+| `postman` | Intranet-only online delivery: batched Redis route lookup, in-process fast-path / multiplexed Netty direct push, control compensation, batched `OFFLINE_PUSH` producer | [`ARCH.md`](server/services/postman/ARCH.md) |
 
 <details>
-<summary><strong>Expand: 9 Shared Libraries, Infrastructure Adapters & Entrypoints</strong></summary>
+<summary><strong>Expand: 11 Shared Libraries, Infrastructure Adapters & Entrypoints</strong></summary>
 
 | Module | Role |
 | --- | --- |
 | `common/common-api` | Shared RPC / domain / event / enum contracts and the single Protobuf source |
-| `common/common-core` | Repository / Queue / Cache / State ports, stateless send pipeline (`MessageSendPipeline`), `OfflinePushEventFactory`, `AsyncGatewayPushTransport`, stateless IM Token codec, and `ConversationSeqAllocator` |
-| `infra/infra-queue` | Kafka / Chronicle Queue runtime adapters, partition contract validation, DLT handling |
+| `common/common-core` | Repository / Queue / Cache / State ports, storage engine SPI & zero-Mongo auto-config filter, stateless send pipeline (`MessageSendPipeline`), `LocalAwareGatewayPushTransport` / `NettyGatewayPushTransport`, stateless IM Token codec, and `ConversationSeqAllocator` |
+| `infra/infra-queue` | Kafka / Chronicle Queue runtime adapters, partition contract validation, progressive retry backoff, DLT handling |
 | `infra/infra-state` | Redis runtime adapters, `RedisClusterSafeBatchExecutor`, and revocation/seq Lua scripts |
-| `infra/storage-history` | MongoDB block history (`message_block`) and ID mapping (`message_id_mapping`) persistence |
-| `infra/storage-business` | MongoDB persistence for users, friends, groups, conversations, sync points, control events |
-| `infra/config` | Module and profile (`all-in-one` / `cluster` / `redis-cluster`) YAML configuration |
-| `runtime/bootstrap-all` | Single-JVM local development runner (Chronicle + Dubbo injvm; requires Mongo & Redis) |
-| `runtime/ops-cli` | Standalone CLI for inspecting and selectively redriving DLT records |
+| `infra/storage-mongo` | MongoDB business and block-history storage adapter (`message_block`, business repositories & transactions, gated by `enabled-domains`) |
+| `infra/storage-jdbc` | Driver-agnostic JDBC storage core (`TableSpec`, `SqlDialect` SPI, Hikari pool lifecycle, full business + history repositories, and contract TCK) |
+| `infra/storage-postgres` | PostgreSQL dialect adapter, dual-domain auto-configuration (shared pool or dedicated history DB), and HOT-tuned production DDL |
+| `infra/storage-mysql` | MySQL 8.0+ dialect adapter, dual-domain auto-configuration, and dual-domain DDL |
+| `infra/config` | Module and profile (`all-in-one` / `cluster` / `redis-cluster`) YAML configuration and `cheeseim.storage.*` wiring |
+| `runtime/bootstrap-all` | Single-JVM local runner (Chronicle + Dubbo injvm + in-process direct push; supports MongoDB / PostgreSQL / MySQL + Redis) |
+| `runtime/ops-cli` | Standalone CLI for inspecting and selectively redriving DLT records across all storage engines |
 
 </details>
 
@@ -311,9 +340,9 @@ CheeseIM/
 
 | Mode | Queue & RPC | Intended Use |
 | --- | --- | --- |
-| `all-in-one` | Chronicle Queue + Dubbo injvm + local Redis/Mongo | Fast local development and two-client E2E debugging |
+| `all-in-one` | Chronicle Queue + Dubbo injvm + local Redis + Mongo / PostgreSQL / MySQL | Fast local development, two-client E2E debugging, and single-node 10k benchmarks |
 | `standalone` | Configurable queue + Consul + Dubbo | Running split services locally to verify service boundaries |
-| `cluster` | Kafka + Consul + Dubbo + Redis Cluster/Sentinel + Mongo replica/sharded | Multi-replica deployment, capacity testing, and failover drills |
+| `cluster` | Kafka + Consul + Dubbo + Redis Cluster/Sentinel + Mongo / PostgreSQL / MySQL | Multi-replica deployment, capacity testing, and failover drills |
 
 ---
 
@@ -343,12 +372,12 @@ cd apps/CheeseWeb && npm test && npm run build
 | Topic | Entrypoint |
 | --- | --- |
 | Full documentation map & status | [docs/INDEX.md](docs/INDEX.md) |
-| Architecture assessment & optimization plans | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) · [POSTBOX_RESHAPE_AND_HARDENING_PLAN.md](server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md) · [NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md](server/docs/architecture/NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md) |
+| Architecture assessment & optimization plans | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [MILLION_SCALE_REDESIGN.md](server/docs/architecture/MILLION_SCALE_REDESIGN.md) · [PERFORMANCE_OPTIMIZATION_EVOLUTION.md](server/docs/architecture/PERFORMANCE_OPTIMIZATION_EVOLUTION.md) · [POSTBOX_RESHAPE_AND_HARDENING_PLAN.md](server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md) · [NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md](server/docs/architecture/NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md) |
 | Review & remediation ledger | [review-remediation-plan-2026-09-30.md](docs/review-remediation-plan-2026-09-30.md) |
 | Wire protocol & TCP/WS framing | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
 | Client debugging & E2E runbook | [docs/client-runbook.md](docs/client-runbook.md) |
 | Deployment modes & Helm chart | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) · [Helm README](distro/helm/cheeseim/README.md) |
-| Observability, DLT, DR & performance | [observability.md](docs/observability.md) · [dlt-runbook.md](docs/dlt-runbook.md) · [disaster-recovery.md](docs/disaster-recovery.md) · [perf README](server/perf/README.md) |
+| Observability, DLT, DR & performance | [observability.md](docs/observability.md) · [dlt-runbook.md](docs/dlt-runbook.md) · [disaster-recovery.md](docs/disaster-recovery.md) · [perf README](server/perf/README.md) · [10k TCP Benchmark Guide](server/perf/tcp-1w/README.md) |
 | Architecture diagrams (ZH / EN / HTML) | [cheeseim-architecture.svg](docs/assets/cheeseim-architecture.svg) · [cheeseim-architecture.en.svg](docs/assets/cheeseim-architecture.en.svg) · [cheeseim-architecture.html](docs/assets/cheeseim-architecture.html) |
 | AI coding agent guidelines | [AGENTS.md](AGENTS.md) |
 
