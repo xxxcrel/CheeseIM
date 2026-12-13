@@ -49,6 +49,8 @@ public class JdbcStorageRetentionCleaner {
 
     /**
      * 在给定时间预算内按有界批次循环清理积压过期数据，直到各表清空或达到时间上限。
+     *
+     * <p>时间预算在三张表之间按剩余表数均分并结转未使用配额，防止单表积压饿死其余表的过期清理。</p>
      */
     public CleanupSummary cleanWithinBudget(
             long nowMillis,
@@ -56,22 +58,36 @@ public class JdbcStorageRetentionCleaner {
             int batchSize,
             long maxDurationMillis) {
         int limit = Math.max(1, batchSize);
-        long deadlineNanos = System.nanoTime() + Math.max(100L, maxDurationMillis) * 1_000_000L;
+        long nowNanos = System.nanoTime();
+        long overallDeadlineNanos = nowNanos + Math.max(100L, maxDurationMillis) * 1_000_000L;
         long versionCutoff = nowMillis - Math.max(0L, versionLogRetentionMillis);
 
+        long fanoutDeadline = tableDeadlineNanos(overallDeadlineNanos, 3);
         int totalFanout = drainTable(
                 () -> groupFanoutJobStore == null ? 0 : groupFanoutJobStore.deleteExpiredCompleted(nowMillis, limit),
                 limit,
-                deadlineNanos);
+                fanoutDeadline);
+
+        long versionDeadline = tableDeadlineNanos(overallDeadlineNanos, 2);
         int totalVersionLogs = drainTable(
                 () -> versionLogRepository == null ? 0 : versionLogRepository.deleteLogsCreatedBefore(versionCutoff, limit),
                 limit,
-                deadlineNanos);
+                versionDeadline);
+
         int totalControlEvents = drainTable(
                 () -> controlEventRepository == null ? 0 : controlEventRepository.deleteExpired(nowMillis, limit),
                 limit,
-                deadlineNanos);
+                overallDeadlineNanos);
         return new CleanupSummary(totalFanout, totalVersionLogs, totalControlEvents);
+    }
+
+    private static long tableDeadlineNanos(long overallDeadlineNanos, int remainingTables) {
+        long nowNanos = System.nanoTime();
+        long remainingNanos = overallDeadlineNanos - nowNanos;
+        if (remainingNanos <= 0L) {
+            return nowNanos;
+        }
+        return nowNanos + Math.max(1L, remainingNanos / Math.max(1, remainingTables));
     }
 
     private static int drainTable(java.util.function.IntSupplier batchDeleter, int batchSize, long deadlineNanos) {

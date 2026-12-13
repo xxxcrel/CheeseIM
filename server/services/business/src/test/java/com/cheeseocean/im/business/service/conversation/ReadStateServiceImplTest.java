@@ -331,6 +331,35 @@ class ReadStateServiceImplTest {
         assertEquals(1, outbox.byId.size());
     }
 
+    @Test
+    void acknowledgeShouldOffloadDeliveredMarkerToBatchWriterWhenAvailable() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
+        InMemoryIdempotentVersionLogRepo versionLogRepo = new InMemoryIdempotentVersionLogRepo();
+        InMemoryControlEventOutbox outbox = new InMemoryControlEventOutbox();
+        ControlEventDeliveredBatchWriter deliveredBatchWriter = mock(ControlEventDeliveredBatchWriter.class);
+        ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
+        when(dispatcher.dispatch(any(ControlNotificationReq.class))).thenReturn(true);
+
+        UserConversation conversation = privateConversation("s:u1:u2", "u2");
+        when(conversationService.getConversation("u1", "s:u1:u2")).thenReturn(conversation);
+        when(stateStore.getUserMaxSeq("u1", "s:u1:u2")).thenReturn(10L);
+        when(stateStore.getUserReadSeq("u1", "s:u1:u2")).thenReturn(3L);
+        when(stateStore.advanceReadState("u1", "s:u1:u2", 10L, 3L, 10L))
+                .thenReturn(new ConversationStateStore.ReadState(10L, 0, true));
+
+        ReadStateServiceImpl service = new ReadStateServiceImpl(
+                conversationService, mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class), stateStore, writer,
+                versionLogRepo, outbox, deliveredBatchWriter, new ObjectMapper(), dispatcher, null);
+
+        service.acknowledge("u1", "s:u1:u2", 10L);
+
+        verify(deliveredBatchWriter).enqueue("read:u1:s:u1:u2:10");
+        assertEquals(ControlEventDeliveryStateEnum.PENDING, outbox.byId.get("read:u1:s:u1:u2:10").getDeliveryState());
+    }
+
     private static UserConversation privateConversation(String conversationId, String targetId) {
         UserConversation conversation = new UserConversation();
         conversation.setConversationId(conversationId);

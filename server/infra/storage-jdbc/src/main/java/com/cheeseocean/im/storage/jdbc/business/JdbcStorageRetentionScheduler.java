@@ -1,14 +1,17 @@
 package com.cheeseocean.im.storage.jdbc.business;
 
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.store.lock.DistributedLeaseLock;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.InitializingBean;
 
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -24,9 +27,11 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
 
     private static final String METRIC_DELETED = "cheeseim_storage_retention_deleted_total";
     private static final String METRIC_DURATION = "cheeseim_storage_retention_duration_seconds";
+    private static final String RETENTION_LOCK_KEY = "cheese_im:lock:jdbc_storage_retention";
 
     private final JdbcStorageRetentionCleaner cleaner;
     private final MeterRegistry meterRegistry;
+    private final DistributedLeaseLock leaseLock;
     private final boolean enabled;
     private final long intervalMillis;
     private final int batchSize;
@@ -43,8 +48,21 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
             int batchSize,
             long maxDurationMillis,
             long versionLogRetentionMillis) {
+        this(cleaner, meterRegistry, null, enabled, intervalMillis, batchSize, maxDurationMillis, versionLogRetentionMillis);
+    }
+
+    public JdbcStorageRetentionScheduler(
+            JdbcStorageRetentionCleaner cleaner,
+            MeterRegistry meterRegistry,
+            DistributedLeaseLock leaseLock,
+            boolean enabled,
+            long intervalMillis,
+            int batchSize,
+            long maxDurationMillis,
+            long versionLogRetentionMillis) {
         this.cleaner = Objects.requireNonNull(cleaner, "cleaner");
         this.meterRegistry = meterRegistry;
+        this.leaseLock = leaseLock;
         this.enabled = enabled;
         this.intervalMillis = Math.max(5_000L, intervalMillis);
         this.batchSize = Math.max(1, batchSize);
@@ -63,9 +81,13 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
             return thread;
         });
         this.executor = scheduler;
+        // 多副本同时启动时错开首次清理触发时间，降低数据库瞬时锁竞争。
+        long initialDelayMillis = ThreadLocalRandom.current().nextLong(
+                Math.max(1L, intervalMillis / 2L),
+                intervalMillis + 1L);
         scheduler.scheduleWithFixedDelay(
                 this::runCycleSafely,
-                intervalMillis,
+                initialDelayMillis,
                 intervalMillis,
                 TimeUnit.MILLISECONDS);
     }
@@ -76,6 +98,16 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
     public JdbcStorageRetentionCleaner.CleanupSummary runCycleSafely() {
         if (!running.compareAndSet(false, true)) {
             return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0, 0);
+        }
+        String lockOwner = null;
+        if (leaseLock != null) {
+            long leaseMillis = Math.max(15_000L, maxDurationMillis * 2L);
+            Optional<String> acquired = leaseLock.tryAcquire(RETENTION_LOCK_KEY, leaseMillis);
+            if (acquired.isEmpty()) {
+                running.set(false);
+                return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0, 0);
+            }
+            lockOwner = acquired.get();
         }
         long startNanos = System.nanoTime();
         try {
@@ -97,6 +129,9 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
             CommonLoggers.POSTMASTER.warn("JDBC retention cleanup failed", ex);
             return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0, 0);
         } finally {
+            if (leaseLock != null && lockOwner != null) {
+                leaseLock.release(RETENTION_LOCK_KEY, lockOwner);
+            }
             running.set(false);
         }
     }

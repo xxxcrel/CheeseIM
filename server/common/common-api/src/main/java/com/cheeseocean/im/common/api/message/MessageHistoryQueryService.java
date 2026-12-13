@@ -1,11 +1,14 @@
 package com.cheeseocean.im.common.api.message;
 
+import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.HistoryMessage;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 消息历史查询契约。
@@ -39,5 +42,25 @@ public interface MessageHistoryQueryService {
      */
     default long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
         return -1L;
+    }
+
+    /**
+     * 批量统计指定读者在多个会话 {@code (beginSeq, endSeq]} 区间内的真实未读收件消息数，
+     * 用于重连读快照冷回源时将多次串行 RPC 合并为单次批量调用。
+     */
+    default Map<String, Long> countUnreadMessagesBatch(String readerUserId, List<SeqRangeRequest> ranges) {
+        if (readerUserId == null || readerUserId.isBlank() || ranges == null || ranges.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> results = new LinkedHashMap<>(ranges.size());
+        for (SeqRangeRequest range : ranges) {
+            if (range == null || range.getConversationId() == null || range.getConversationId().isBlank()) {
+                continue;
+            }
+            results.put(
+                    range.getConversationId(),
+                    countUnreadMessages(range.getConversationId(), readerUserId, range.getBeginSeq(), range.getEndSeq()));
+        }
+        return results;
     }
 }

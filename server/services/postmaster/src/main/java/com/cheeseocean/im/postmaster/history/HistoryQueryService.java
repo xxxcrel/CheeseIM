@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postmaster.history;
 
+import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.HistoryMessage;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
@@ -49,6 +50,7 @@ public class HistoryQueryService implements MessageHistoryQueryService {
     private static final int MAX_HISTORY_LIMIT = 200;
     static final int DEFAULT_PULL_LIMIT = 100;
     static final int MAX_PULL_LIMIT = 200;
+    private static final int MAX_BATCH_UNREAD_RANGES = 50;
 
     private final MessageHistoryRepository messageHistoryRepository;
     private final MessagePreviewResolver messagePreviewResolver;
@@ -204,6 +206,25 @@ public class HistoryQueryService implements MessageHistoryQueryService {
         }
         return Math.max(0L, messageHistoryRepository.countUnreadMessages(
                 conversationId, readerUserId, afterSeq, upToSeq));
+    }
+
+    @Override
+    public Map<String, Long> countUnreadMessagesBatch(String readerUserId, List<SeqRangeRequest> ranges) {
+        if (readerUserId == null || readerUserId.isBlank() || ranges == null || ranges.isEmpty()) {
+            return Map.of();
+        }
+        int limit = Math.min(ranges.size(), MAX_BATCH_UNREAD_RANGES);
+        Map<String, Long> results = new LinkedHashMap<>(limit);
+        for (int i = 0; i < limit; i++) {
+            SeqRangeRequest range = ranges.get(i);
+            if (range == null || range.getConversationId() == null || range.getConversationId().isBlank()) {
+                continue;
+            }
+            results.put(
+                    range.getConversationId(),
+                    countUnreadMessages(range.getConversationId(), readerUserId, range.getBeginSeq(), range.getEndSeq()));
+        }
+        return results;
     }
 
     private int effectiveHistoryLimit(int limit) {

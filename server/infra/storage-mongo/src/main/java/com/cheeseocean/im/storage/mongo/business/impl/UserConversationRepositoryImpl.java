@@ -227,10 +227,14 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
         return doc == null ? null : toDomain(doc);
     }
 
+    /** 全量拉取安全上限，避免极端账号（如客服/机器人）无界装载会话导致内存放大。 */
+    static final int MAX_FIND_ALL_LIMIT = 5_000;
+
     @Override
     public List<UserConversation> findAll(String ownerUserId) {
         Query query = Query.query(Criteria.where("ownerUserId").is(ownerUserId))
-                .with(Sort.by(Sort.Direction.DESC, "updatedAt"));
+                .with(Sort.by(Sort.Direction.DESC, "updatedAt"))
+                .limit(MAX_FIND_ALL_LIMIT);
         return mongoTemplate.find(query, UserConversationDoc.class).stream()
                 .map(this::toDomain)
                 .collect(Collectors.toCollection(ArrayList::new));

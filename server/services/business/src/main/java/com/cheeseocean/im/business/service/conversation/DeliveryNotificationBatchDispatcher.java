@@ -18,6 +18,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -143,11 +144,14 @@ public class DeliveryNotificationBatchDispatcher {
             }
         }
         if (persisted == null || persisted.isEmpty()) {
+            List<PendingDispatchItem> fallbackItems = new ArrayList<>(dispatchByEventId.size());
             for (Map.Entry<String, DispatchEntry> entry : dispatchByEventId.entrySet()) {
-                dispatchOnline(entry.getValue().item(), entry.getKey(), entry.getValue().body());
+                fallbackItems.add(new PendingDispatchItem(entry.getKey(), entry.getValue().item(), entry.getValue().body(), false));
             }
+            dispatchOnlineBatch(fallbackItems);
             return;
         }
+        List<PendingDispatchItem> pendingDispatches = new ArrayList<>(persisted.size());
         for (ConversationControlEvent event : persisted) {
             if (event.getDeliveryState() == ControlEventDeliveryStateEnum.DELIVERED) {
                 continue;
@@ -156,39 +160,81 @@ public class DeliveryNotificationBatchDispatcher {
             if (entry == null) {
                 continue;
             }
-            boolean accepted = dispatchOnline(entry.item(), event.getEventId(), entry.body());
-            if (accepted) {
-                if (deliveredBatchWriter != null) {
-                    deliveredBatchWriter.enqueue(event.getEventId());
-                } else if (controlEventRepository != null) {
-                    try {
-                        controlEventRepository.markDeliveredDirectly(event.getEventId());
-                    } catch (RuntimeException ignored) {
-                        // 标记失败保留 PENDING，由补偿调度器去重收口。
-                    }
-                }
-            }
+            pendingDispatches.add(new PendingDispatchItem(event.getEventId(), entry.item(), entry.body(), true));
         }
+        dispatchOnlineBatch(pendingDispatches);
     }
 
     private void processSingle(PendingNotification item) {
         processBatch(List.of(item));
     }
 
-    private boolean dispatchOnline(PendingNotification item, String deliveryId, Map<String, Object> body) {
-        ControlNotificationDispatcher dispatcher = item.dispatcher();
-        if (dispatcher == null) {
-            return false;
+    private void dispatchOnlineBatch(List<PendingDispatchItem> items) {
+        if (items.isEmpty()) {
+            return;
         }
-        ControlNotificationReq request = new ControlNotificationReq();
-        request.setUserId(item.senderUserId());
-        request.setDeliveryId(deliveryId);
-        request.setEnvelope(ServerEnvelope.of(CommandType.CHAT_DELIVERY, deliveryId, body));
-        try {
-            return dispatcher.dispatch(request);
-        } catch (RuntimeException ignored) {
-            return false;
+        Map<ControlNotificationDispatcher, List<PendingDispatchItem>> grouped = new IdentityHashMap<>();
+        for (PendingDispatchItem item : items) {
+            ControlNotificationDispatcher dispatcher = item.notification().dispatcher();
+            if (dispatcher == null) {
+                continue;
+            }
+            grouped.computeIfAbsent(dispatcher, ignored -> new ArrayList<>()).add(item);
         }
+        for (Map.Entry<ControlNotificationDispatcher, List<PendingDispatchItem>> group : grouped.entrySet()) {
+            ControlNotificationDispatcher dispatcher = group.getKey();
+            List<PendingDispatchItem> groupItems = group.getValue();
+            List<ControlNotificationReq> requests = new ArrayList<>(groupItems.size());
+            for (PendingDispatchItem item : groupItems) {
+                ControlNotificationReq request = new ControlNotificationReq();
+                request.setUserId(item.notification().senderUserId());
+                request.setDeliveryId(item.eventId());
+                request.setEnvelope(ServerEnvelope.of(CommandType.CHAT_DELIVERY, item.eventId(), item.body()));
+                requests.add(request);
+            }
+            List<Boolean> results = null;
+            if (requests.size() > 1) {
+                try {
+                    List<Boolean> batchResults = dispatcher.dispatchBatch(requests);
+                    if (batchResults != null && batchResults.size() == requests.size()) {
+                        results = batchResults;
+                    }
+                } catch (RuntimeException ignored) {
+                    results = null;
+                }
+            }
+            for (int i = 0; i < groupItems.size(); i++) {
+                boolean accepted;
+                if (results != null) {
+                    accepted = Boolean.TRUE.equals(results.get(i));
+                } else {
+                    try {
+                        accepted = dispatcher.dispatch(requests.get(i));
+                    } catch (RuntimeException ignored) {
+                        accepted = false;
+                    }
+                }
+                PendingDispatchItem item = groupItems.get(i);
+                if (accepted && item.markDelivered()) {
+                    if (deliveredBatchWriter != null) {
+                        deliveredBatchWriter.enqueue(item.eventId());
+                    } else if (controlEventRepository != null) {
+                        try {
+                            controlEventRepository.markDeliveredDirectly(item.eventId());
+                        } catch (RuntimeException ignored) {
+                            // 标记失败保留 PENDING，由补偿调度器去重收口。
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private record PendingDispatchItem(
+            String eventId,
+            PendingNotification notification,
+            Map<String, Object> body,
+            boolean markDelivered) {
     }
 
     private static Map<String, Object> buildBody(PendingNotification item) {

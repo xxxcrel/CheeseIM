@@ -199,6 +199,27 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         } else {
             hotUnreadByConv = conversationStateStore.getUnreadOrNullBatch(userId, visibleConversationIds);
         }
+        // 先收集需要冷回源精确统计的会话（最多 MAX_COLD_UNREAD_RECOUNTS_PER_CALL 条），多会话合并为单次批量 Dubbo RPC。
+        List<SeqRangeRequest> coldRanges = new ArrayList<>();
+        for (String conversationId : visibleConversationIds) {
+            if (coldRanges.size() >= MAX_COLD_UNREAD_RECOUNTS_PER_CALL) {
+                break;
+            }
+            if (hotUnreadByConv.get(conversationId) != null) {
+                continue;
+            }
+            long readSeq = readSeqByConv.getOrDefault(conversationId, 0L);
+            long maxSeq = maxSeqByConv.getOrDefault(conversationId, 0L);
+            if (maxSeq > readSeq) {
+                SeqRangeRequest range = new SeqRangeRequest();
+                range.setConversationId(conversationId);
+                range.setBeginSeq(readSeq);
+                range.setEndSeq(maxSeq);
+                coldRanges.add(range);
+            }
+        }
+        Map<String, Long> batchColdUnread = resolveColdUnreadBatch(userId, coldRanges);
+
         int coldRecounts = 0;
         for (String conversationId : visibleConversationIds) {
             long readSeq = readSeqByConv.getOrDefault(conversationId, 0L);
@@ -212,7 +233,18 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                 unread = 0L;
             } else if (coldRecounts < MAX_COLD_UNREAD_RECOUNTS_PER_CALL) {
                 coldRecounts++;
-                unread = resolveColdUnread(userId, conversationId, readSeq, maxSeq);
+                Long exactFromBatch = batchColdUnread.get(conversationId);
+                if (exactFromBatch != null) {
+                    if (exactFromBatch >= 0L) {
+                        int clamped = (int) Math.min(Integer.MAX_VALUE, exactFromBatch);
+                        conversationStateStore.warmUnreadState(userId, conversationId, maxSeq, readSeq, clamped);
+                        unread = exactFromBatch;
+                    } else {
+                        unread = Math.max(0L, conversationStateStore.getUnread(userId, conversationId));
+                    }
+                } else {
+                    unread = resolveColdUnread(userId, conversationId, readSeq, maxSeq);
+                }
             } else {
                 // 超出单次冷回源预算时返回差值上界且不污染热缓存，避免重连风暴扫爆历史块。
                 unread = Math.max(0L, maxSeq - readSeq);
@@ -226,6 +258,14 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             snapshots.put(conversationId, snapshot);
         }
         return snapshots;
+    }
+
+    private Map<String, Long> resolveColdUnreadBatch(String userId, List<SeqRangeRequest> coldRanges) {
+        if (messageHistoryQueryService == null || coldRanges.size() <= 1) {
+            return Map.of();
+        }
+        Map<String, Long> result = messageHistoryQueryService.countUnreadMessagesBatch(userId, coldRanges);
+        return result == null ? Map.of() : result;
     }
 
     private long resolveColdUnread(String userId, String conversationId, long readSeq, long maxSeq) {

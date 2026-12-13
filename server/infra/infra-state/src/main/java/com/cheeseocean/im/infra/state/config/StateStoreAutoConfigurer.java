@@ -10,11 +10,13 @@ import com.cheeseocean.im.infra.state.idempotency.ingress.RedisIngressMessageInb
 import com.cheeseocean.im.infra.state.idempotency.message.MessageSendInboxProperties;
 import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import com.cheeseocean.im.infra.state.idempotency.message.RedisMessageSendInboxStore;
+import com.cheeseocean.im.common.core.store.lock.DistributedLeaseLock;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteHeartbeatWriter;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.common.core.store.typing.TypingStateStore;
 import com.cheeseocean.im.infra.state.typing.RedisTypingStateStore;
+import com.cheeseocean.im.infra.state.lock.RedisDistributedLeaseLock;
 import com.cheeseocean.im.infra.state.login.RedisLoginLeaseStore;
 import com.cheeseocean.im.infra.state.route.RedisOnlineRouteService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -42,6 +44,13 @@ import org.springframework.data.redis.core.StringRedisTemplate;
         IngressMessageInboxProperties.class
 })
 public class StateStoreAutoConfigurer {
+
+    @Bean
+    @ConditionalOnBean(StringRedisTemplate.class)
+    @ConditionalOnMissingBean(DistributedLeaseLock.class)
+    public DistributedLeaseLock redisDistributedLeaseLock(StringRedisTemplate redisTemplate) {
+        return new RedisDistributedLeaseLock(redisTemplate);
+    }
 
     @Bean
     @ConditionalOnBean(StringRedisTemplate.class)

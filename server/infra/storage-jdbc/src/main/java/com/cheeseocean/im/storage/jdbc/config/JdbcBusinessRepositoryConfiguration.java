@@ -19,6 +19,7 @@ import com.cheeseocean.im.common.core.business.repository.UserSecurityStateRepos
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
+import com.cheeseocean.im.common.core.store.lock.DistributedLeaseLock;
 import com.cheeseocean.im.storage.jdbc.business.JdbcBlacklistRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcConversationControlEventRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcConversationDeliveryPreferenceRepository;
@@ -195,6 +196,7 @@ public class JdbcBusinessRepositoryConfiguration {
     public JdbcStorageRetentionScheduler jdbcStorageRetentionScheduler(
             JdbcStorageRetentionCleaner cleaner,
             ObjectProvider<MeterRegistry> meterRegistry,
+            ObjectProvider<DistributedLeaseLock> leaseLock,
             Environment environment) {
         boolean enabled = environment.getProperty(
                 "cheeseim.storage.retention.enabled", Boolean.class, Boolean.TRUE);
@@ -207,11 +209,12 @@ public class JdbcBusinessRepositoryConfiguration {
                 Long.class,
                 JdbcStorageRetentionCleaner.DEFAULT_MAX_DURATION_MILLIS);
         long versionLogDays = environment.getProperty(
-                "cheeseim.storage.retention.version-log-days", Long.class, 180L);
+                "cheeseim.storage.retention.version-log-days", Long.class, 30L);
         long versionLogRetentionMillis = Math.max(1L, versionLogDays) * 86_400_000L;
         return new JdbcStorageRetentionScheduler(
                 cleaner,
                 meterRegistry.getIfAvailable(),
+                leaseLock.getIfAvailable(),
                 enabled,
                 intervalMs,
                 batchSize,

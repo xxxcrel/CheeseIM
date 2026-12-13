@@ -283,6 +283,43 @@ class ConversationSyncServiceImplTest {
     }
 
     @Test
+    void getConversationReadSnapshotsShouldBatchColdUnreadRecountsIntoSingleRpc() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+        UserConversation c1 = new UserConversation();
+        c1.setConversationId("s:u100:u200");
+        UserConversation c2 = new UserConversation();
+        c2.setConversationId("s:u100:u300");
+        List<String> convIds = List.of("s:u100:u200", "s:u100:u300");
+        when(conversationService.getConversations("u100", convIds)).thenReturn(List.of(c1, c2));
+        when(stateStore.getUserReadSeqBatch("u100", convIds))
+                .thenReturn(Map.of("s:u100:u200", 2L, "s:u100:u300", 5L));
+        when(stateStore.getUserMaxSeqBatch("u100", convIds))
+                .thenReturn(Map.of("s:u100:u200", 10L, "s:u100:u300", 9L));
+        when(stateStore.getUnreadOrNullBatch("u100", convIds)).thenReturn(Map.of());
+        when(historyQueryService.countUnreadMessagesBatch(org.mockito.ArgumentMatchers.eq("u100"),
+                org.mockito.ArgumentMatchers.anyList()))
+                .thenReturn(Map.of("s:u100:u200", 4L, "s:u100:u300", 2L));
+
+        ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
+                conversationService, mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class), stateStore,
+                historyQueryService, mock(ReadStateService.class));
+
+        var snapshots = service.getConversationReadSnapshots("u100", convIds);
+
+        assertEquals(4L, snapshots.get("s:u100:u200").getUnreadCount());
+        assertEquals(2L, snapshots.get("s:u100:u300").getUnreadCount());
+        org.mockito.Mockito.verify(historyQueryService, org.mockito.Mockito.times(1))
+                .countUnreadMessagesBatch(org.mockito.ArgumentMatchers.eq("u100"),
+                        org.mockito.ArgumentMatchers.argThat(list -> list.size() == 2));
+        org.mockito.Mockito.verify(historyQueryService, org.mockito.Mockito.never())
+                .countUnreadMessages(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
     void pullMessagesBySeqRangesShouldPreserveBoundedPageCursorAndIncompleteFlagOnSparseGaps() {
         ConversationService conversationService = mock(ConversationService.class);
         ConversationStateStore stateStore = mock(ConversationStateStore.class);

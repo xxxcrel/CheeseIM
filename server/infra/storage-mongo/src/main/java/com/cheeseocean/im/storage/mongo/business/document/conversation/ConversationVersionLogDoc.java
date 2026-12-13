@@ -25,9 +25,9 @@ import java.time.Instant;
 @Data
 public class ConversationVersionLogDoc {
 
-    /** 版本日志只服务增量同步窗口，长期历史由会话与消息主表承载。 */
-    public static final int VERSION_LOG_TTL_SECONDS = 180 * 24 * 60 * 60;
-    public static final String VERSION_LOG_TTL_EXPRESSION = "180d";
+    /** 版本日志只服务增量同步窗口（30 天），超期客户端回退全量快照同步。 */
+    public static final int VERSION_LOG_TTL_SECONDS = 30 * 24 * 60 * 60;
+    public static final String VERSION_LOG_TTL_EXPRESSION = "30d";
 
     @Id
     private String id;

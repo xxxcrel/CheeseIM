@@ -2,11 +2,13 @@ package com.cheeseocean.im.postman.task;
 
 import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
 import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
+import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
@@ -23,6 +25,7 @@ import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,6 +60,7 @@ public class ControlEventDeliveryScheduler {
     private final ControlNotificationDispatcher controlNotificationDispatcher;
     private final ObjectMapper objectMapper;
     private final StringRedisTemplate redisTemplate;
+    private final DirectRedisOnlineRouteReader directRouteReader;
     private final int batchSize;
     private final long claimLeaseMillis;
     private final int maxAttempts;
@@ -72,15 +76,34 @@ public class ControlEventDeliveryScheduler {
             ControlNotificationDispatcher controlNotificationDispatcher,
             ObjectMapper objectMapper,
             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectProvider<DirectRedisOnlineRouteReader> directRouteReaderProvider,
             @Value("${cheeseim.control-event.delivery.batch-size:100}") int batchSize,
             @Value("${cheeseim.control-event.delivery.claim-lease-ms:30000}") long claimLeaseMillis,
             @Value("${cheeseim.control-event.delivery.max-attempts:3}") int maxAttempts,
             @Value("${cheeseim.control-event.delivery.poll-lock-ms:5000}") long pollLockMillis,
             @Value("${cheeseim.control-event.delivery.poll-buckets:8}") int pollBuckets) {
+        this(controlEventRepository, controlNotificationDispatcher, objectMapper,
+                redisTemplateProvider == null ? null : redisTemplateProvider.getIfAvailable(),
+                directRouteReaderProvider == null ? null : directRouteReaderProvider.getIfAvailable(),
+                batchSize, claimLeaseMillis, maxAttempts, pollLockMillis, pollBuckets);
+    }
+
+    ControlEventDeliveryScheduler(
+            ConversationControlEventRepository controlEventRepository,
+            ControlNotificationDispatcher controlNotificationDispatcher,
+            ObjectMapper objectMapper,
+            StringRedisTemplate redisTemplate,
+            DirectRedisOnlineRouteReader directRouteReader,
+            int batchSize,
+            long claimLeaseMillis,
+            int maxAttempts,
+            long pollLockMillis,
+            int pollBuckets) {
         this.controlEventRepository = controlEventRepository;
         this.controlNotificationDispatcher = controlNotificationDispatcher;
         this.objectMapper = objectMapper;
-        this.redisTemplate = redisTemplateProvider == null ? null : redisTemplateProvider.getIfAvailable();
+        this.redisTemplate = redisTemplate;
+        this.directRouteReader = directRouteReader;
         this.batchSize = Math.max(1, batchSize);
         this.claimLeaseMillis = Math.max(1_000L, claimLeaseMillis);
         this.maxAttempts = Math.max(1, maxAttempts);
@@ -112,7 +135,8 @@ public class ControlEventDeliveryScheduler {
             int batchSize,
             long claimLeaseMillis,
             int maxAttempts) {
-        this(controlEventRepository, controlNotificationDispatcher, objectMapper, null,
+        this(controlEventRepository, controlNotificationDispatcher, objectMapper,
+                (StringRedisTemplate) null, (DirectRedisOnlineRouteReader) null,
                 batchSize, claimLeaseMillis, maxAttempts, 5_000L, 1);
     }
 
@@ -160,14 +184,16 @@ public class ControlEventDeliveryScheduler {
             consecutiveEmptyPolls[bucketIndex] = 0;
             idleSkipsRemaining[bucketIndex] = 0;
             Set<String> claimedEventIds = new HashSet<>();
+            List<ConversationControlEvent> claimedEvents = new ArrayList<>(candidates.size());
             for (ConversationControlEvent candidate : candidates) {
                 if (candidate == null || candidate.getEventId() == null
                         || !claimedEventIds.add(candidate.getEventId())) {
                     continue;
                 }
                 controlEventRepository.claim(candidate.getEventId(), claimLeaseMillis)
-                        .ifPresent(this::deliverClaimedEvent);
+                        .ifPresent(claimedEvents::add);
             }
+            deliverClaimedEvents(claimedEvents);
         } finally {
             releasePollLock(lockKey, lockOwner);
         }
@@ -209,43 +235,132 @@ public class ControlEventDeliveryScheduler {
         }
     }
 
-    private void deliverClaimedEvent(ConversationControlEvent event) {
-        try {
-            ServerEnvelope envelope = toEnvelope(event);
+    private void deliverClaimedEvents(List<ConversationControlEvent> claimedEvents) {
+        if (claimedEvents == null || claimedEvents.isEmpty()) {
+            return;
+        }
+        Map<String, List<RouteSnapshot>> routesByUser = resolveOnlineRoutes(claimedEvents);
+
+        List<PreparedEvent> preparedEvents = new ArrayList<>(claimedEvents.size());
+        List<ControlNotificationReq> allRequests = new ArrayList<>(claimedEvents.size());
+        for (ConversationControlEvent event : claimedEvents) {
             List<String> targetUserIds = event.getTargetUserIds();
-            List<ControlNotificationReq> requests = new ArrayList<>(targetUserIds.size());
-            for (String targetUserId : targetUserIds) {
-                ControlNotificationReq request = new ControlNotificationReq();
-                request.setUserId(targetUserId);
-                // 首次直推与 outbox 补偿必须复用同一个幂等键；连接侧的去重键会再包含目标用户/设备，
-                // 因此同一控制事件投递给多个目标不会互相抑制。
-                request.setDeliveryId(event.getEventId());
-                request.setEnvelope(envelope);
-                requests.add(request);
+            if (targetUserIds == null || targetUserIds.isEmpty()) {
+                markDeliveredSafely(event, true);
+                continue;
             }
-            boolean allAccepted = true;
-            if (requests.size() > 1) {
-                List<Boolean> batchResults = controlNotificationDispatcher.dispatchBatch(requests);
-                if (batchResults != null && batchResults.size() == requests.size()) {
-                    for (Boolean accepted : batchResults) {
-                        allAccepted &= Boolean.TRUE.equals(accepted);
+            List<String> effectiveTargets;
+            if (routesByUser != null) {
+                effectiveTargets = new ArrayList<>(targetUserIds.size());
+                for (String targetUserId : targetUserIds) {
+                    if (targetUserId == null || targetUserId.isBlank()) {
+                        continue;
                     }
-                } else {
-                    for (ControlNotificationReq request : requests) {
-                        allAccepted &= controlNotificationDispatcher.dispatch(request);
+                    List<RouteSnapshot> routes = routesByUser.get(targetUserId);
+                    if (routes != null && !routes.isEmpty()) {
+                        effectiveTargets.add(targetUserId);
                     }
                 }
-            } else if (requests.size() == 1) {
-                allAccepted = controlNotificationDispatcher.dispatch(requests.get(0));
+                // 目标全部确认离线时直接收敛为 DELIVERED，避免 3 轮 90s 无效重试；离线端上线后经控制事件游标补齐。
+                if (effectiveTargets.isEmpty()) {
+                    markDeliveredSafely(event, false);
+                    continue;
+                }
+            } else {
+                effectiveTargets = targetUserIds;
             }
-            if ((allAccepted || event.getDeliveryAttempt() >= maxAttempts)
-                    && controlEventRepository.markDelivered(event.getEventId(), event.getClaimToken())) {
-                log.debug("控制事件结束在线投递: eventId={}, cursor={}, onlineAccepted={}",
-                        event.getEventId(), event.getCursor(), allAccepted);
+            try {
+                ServerEnvelope envelope = toEnvelope(event);
+                int startIndex = allRequests.size();
+                for (String targetUserId : effectiveTargets) {
+                    if (targetUserId == null || targetUserId.isBlank()) {
+                        continue;
+                    }
+                    ControlNotificationReq request = new ControlNotificationReq();
+                    request.setUserId(targetUserId);
+                    // 首次直推与 outbox 补偿必须复用同一个幂等键；连接侧的去重键会再包含目标用户/设备，
+                    // 因此同一控制事件投递给多个目标不会互相抑制。
+                    request.setDeliveryId(event.getEventId());
+                    request.setEnvelope(envelope);
+                    allRequests.add(request);
+                }
+                preparedEvents.add(new PreparedEvent(event, startIndex, allRequests.size()));
+            } catch (Exception exception) {
+                log.warn("控制事件投递失败，将在租约到期后重试: eventId={}", event.getEventId(), exception);
             }
-        } catch (Exception exception) {
-            log.warn("控制事件投递失败，将在租约到期后重试: eventId={}", event.getEventId(), exception);
         }
+
+        if (preparedEvents.isEmpty()) {
+            return;
+        }
+
+        List<Boolean> batchResults = null;
+        if (allRequests.size() > 1) {
+            try {
+                List<Boolean> results = controlNotificationDispatcher.dispatchBatch(allRequests);
+                if (results != null && results.size() == allRequests.size()) {
+                    batchResults = results;
+                }
+            } catch (RuntimeException exception) {
+                log.warn("控制事件批量在线投递失败，将在租约到期后重试: count={}", allRequests.size(), exception);
+                return;
+            }
+        }
+
+        for (PreparedEvent prepared : preparedEvents) {
+            ConversationControlEvent event = prepared.event();
+            try {
+                boolean allAccepted = true;
+                for (int idx = prepared.startIndex(); idx < prepared.endIndex(); idx++) {
+                    if (batchResults != null) {
+                        allAccepted &= Boolean.TRUE.equals(batchResults.get(idx));
+                    } else {
+                        allAccepted &= controlNotificationDispatcher.dispatch(allRequests.get(idx));
+                    }
+                }
+                if (allAccepted || event.getDeliveryAttempt() >= maxAttempts) {
+                    markDeliveredSafely(event, allAccepted);
+                }
+            } catch (Exception exception) {
+                log.warn("控制事件投递失败，将在租约到期后重试: eventId={}", event.getEventId(), exception);
+            }
+        }
+    }
+
+    private Map<String, List<RouteSnapshot>> resolveOnlineRoutes(List<ConversationControlEvent> claimedEvents) {
+        if (directRouteReader == null) {
+            return null;
+        }
+        Set<String> allUserIds = new LinkedHashSet<>();
+        for (ConversationControlEvent event : claimedEvents) {
+            if (event.getTargetUserIds() == null) {
+                continue;
+            }
+            for (String userId : event.getTargetUserIds()) {
+                if (userId != null && !userId.isBlank()) {
+                    allUserIds.add(userId);
+                }
+            }
+        }
+        if (allUserIds.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return directRouteReader.findByUsers(allUserIds);
+        } catch (RuntimeException exception) {
+            log.debug("批量读取控制事件目标在线路由失败，回退常规派发路径: users={}", allUserIds.size(), exception);
+            return null;
+        }
+    }
+
+    private void markDeliveredSafely(ConversationControlEvent event, boolean onlineAccepted) {
+        if (controlEventRepository.markDelivered(event.getEventId(), event.getClaimToken())) {
+            log.debug("控制事件结束在线投递: eventId={}, cursor={}, onlineAccepted={}",
+                    event.getEventId(), event.getCursor(), onlineAccepted);
+        }
+    }
+
+    private record PreparedEvent(ConversationControlEvent event, int startIndex, int endIndex) {
     }
 
     private ServerEnvelope toEnvelope(ConversationControlEvent event) throws Exception {

@@ -19,6 +19,7 @@ import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -47,6 +48,7 @@ public class ReadStateServiceImpl implements ReadStateService {
     private final ReadSeqPersistenceWriter readSeqPersistenceWriter;
     private final ConversationVersionLogRepository versionLogRepository;
     private final ConversationControlEventRepository controlEventRepository;
+    private final ControlEventDeliveredBatchWriter deliveredBatchWriter;
     private final ObjectMapper objectMapper;
 
     @DubboReference(check = false, retries = 0)
@@ -64,9 +66,12 @@ public class ReadStateServiceImpl implements ReadStateService {
             ReadSeqPersistenceWriter readSeqPersistenceWriter,
             ConversationVersionLogRepository versionLogRepository,
             ConversationControlEventRepository controlEventRepository,
+            ObjectProvider<ControlEventDeliveredBatchWriter> deliveredBatchWriterProvider,
             ObjectMapper objectMapper) {
         this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, objectMapper, null, null);
+                readSeqPersistenceWriter, versionLogRepository, controlEventRepository,
+                deliveredBatchWriterProvider == null ? null : deliveredBatchWriterProvider.getIfAvailable(),
+                objectMapper, null, null);
     }
 
     ReadStateServiceImpl(ConversationService conversationService,
@@ -79,7 +84,7 @@ public class ReadStateServiceImpl implements ReadStateService {
             ObjectMapper objectMapper,
             ControlNotificationDispatcher controlNotificationDispatcher) {
         this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, objectMapper,
+                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, null, objectMapper,
                 controlNotificationDispatcher, null);
     }
 
@@ -93,6 +98,22 @@ public class ReadStateServiceImpl implements ReadStateService {
             ObjectMapper objectMapper,
             ControlNotificationDispatcher controlNotificationDispatcher,
             MessageHistoryQueryService messageHistoryQueryService) {
+        this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
+                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, null, objectMapper,
+                controlNotificationDispatcher, messageHistoryQueryService);
+    }
+
+    ReadStateServiceImpl(ConversationService conversationService,
+            ConversationSequenceRepository conversationSequenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore conversationStateStore,
+            ReadSeqPersistenceWriter readSeqPersistenceWriter,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ControlEventDeliveredBatchWriter deliveredBatchWriter,
+            ObjectMapper objectMapper,
+            ControlNotificationDispatcher controlNotificationDispatcher,
+            MessageHistoryQueryService messageHistoryQueryService) {
         this.conversationService = conversationService;
         this.conversationSequenceRepository = conversationSequenceRepository;
         this.syncPointRepository = syncPointRepository;
@@ -100,6 +121,7 @@ public class ReadStateServiceImpl implements ReadStateService {
         this.readSeqPersistenceWriter = readSeqPersistenceWriter;
         this.versionLogRepository = versionLogRepository;
         this.controlEventRepository = controlEventRepository;
+        this.deliveredBatchWriter = deliveredBatchWriter;
         this.objectMapper = objectMapper;
         this.controlNotificationDispatcher = controlNotificationDispatcher;
         this.messageHistoryQueryService = messageHistoryQueryService;
@@ -112,7 +134,7 @@ public class ReadStateServiceImpl implements ReadStateService {
             ReadSeqPersistenceWriter readSeqPersistenceWriter,
             ConversationVersionLogRepository versionLogRepository) {
         this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readSeqPersistenceWriter, versionLogRepository, null, null, null, null);
+                readSeqPersistenceWriter, versionLogRepository, null, null, null, null, null);
     }
 
     @Override
@@ -246,7 +268,8 @@ public class ReadStateServiceImpl implements ReadStateService {
                 targetUserIds,
                 body,
                 now + 7L * 24 * 60 * 60 * 1000,
-                true);
+                true,
+                deliveredBatchWriter != null ? deliveredBatchWriter::enqueue : null);
     }
 
     static String buildReadEventId(String readerUserId, String conversationId, long readSeq) {

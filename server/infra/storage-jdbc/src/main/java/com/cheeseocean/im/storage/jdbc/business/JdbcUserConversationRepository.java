@@ -321,6 +321,9 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         return rec == null ? null : toDomain(rec);
     }
 
+    /** 全量拉取安全上限，避免极端账号（如客服/机器人）无界装载会话导致内存放大。 */
+    static final int MAX_FIND_ALL_LIMIT = 5_000;
+
     @Override
     public List<UserConversation> findAll(String ownerUserId) {
         if (JdbcSqlSupport.isBlank(ownerUserId)) {
@@ -329,6 +332,7 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
         return new ArrayList<>(dsl.selectFrom(IM_USER_CONVERSATION)
                 .where(IM_USER_CONVERSATION.OWNER_USER_ID.eq(ownerUserId))
                 .orderBy(IM_USER_CONVERSATION.UPDATED_AT.desc())
+                .limit(MAX_FIND_ALL_LIMIT)
                 .fetch(JdbcUserConversationRepository::toDomain));
     }
 
