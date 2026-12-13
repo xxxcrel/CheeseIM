@@ -15,6 +15,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -48,7 +49,9 @@ public class ControlEventDeliveryScheduler {
 
     private static final int MAX_IDLE_SKIP_TICKS = 7;
     private static final String POLL_LOCK_KEY_PREFIX = "cheese_im:lock:control_event_delivery_poll:";
-    private static final int DEFAULT_POLL_BUCKETS = 8;
+    private static final DefaultRedisScript<Long> RELEASE_LOCK_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
+            Long.class);
 
     private final ConversationControlEventRepository controlEventRepository;
     private final ControlNotificationDispatcher controlNotificationDispatcher;
@@ -200,10 +203,7 @@ public class ControlEventDeliveryScheduler {
             return;
         }
         try {
-            String current = redisTemplate.opsForValue().get(lockKey);
-            if (owner.equals(current)) {
-                redisTemplate.delete(lockKey);
-            }
+            redisTemplate.execute(RELEASE_LOCK_SCRIPT, List.of(lockKey), owner);
         } catch (RuntimeException exception) {
             log.debug("释放控制事件轮询租约失败，将随 TTL 自动过期，lockKey={}", lockKey, exception);
         }
@@ -212,15 +212,31 @@ public class ControlEventDeliveryScheduler {
     private void deliverClaimedEvent(ConversationControlEvent event) {
         try {
             ServerEnvelope envelope = toEnvelope(event);
-            boolean allAccepted = true;
-            for (String targetUserId : event.getTargetUserIds()) {
+            List<String> targetUserIds = event.getTargetUserIds();
+            List<ControlNotificationReq> requests = new ArrayList<>(targetUserIds.size());
+            for (String targetUserId : targetUserIds) {
                 ControlNotificationReq request = new ControlNotificationReq();
                 request.setUserId(targetUserId);
                 // 首次直推与 outbox 补偿必须复用同一个幂等键；连接侧的去重键会再包含目标用户/设备，
                 // 因此同一控制事件投递给多个目标不会互相抑制。
                 request.setDeliveryId(event.getEventId());
                 request.setEnvelope(envelope);
-                allAccepted &= controlNotificationDispatcher.dispatch(request);
+                requests.add(request);
+            }
+            boolean allAccepted = true;
+            if (requests.size() > 1) {
+                List<Boolean> batchResults = controlNotificationDispatcher.dispatchBatch(requests);
+                if (batchResults != null && batchResults.size() == requests.size()) {
+                    for (Boolean accepted : batchResults) {
+                        allAccepted &= Boolean.TRUE.equals(accepted);
+                    }
+                } else {
+                    for (ControlNotificationReq request : requests) {
+                        allAccepted &= controlNotificationDispatcher.dispatch(request);
+                    }
+                }
+            } else if (requests.size() == 1) {
+                allAccepted = controlNotificationDispatcher.dispatch(requests.get(0));
             }
             if ((allAccepted || event.getDeliveryAttempt() >= maxAttempts)
                     && controlEventRepository.markDelivered(event.getEventId(), event.getClaimToken())) {

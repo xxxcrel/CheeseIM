@@ -226,18 +226,19 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
     public int deleteLogsCreatedBefore(long cutoffEpochMillis, int batchLimit) {
         int limit = Math.max(1, batchLimit);
         Integer deleted = transactionTemplate.execute(status -> {
-            List<String> logIds = dsl.select(IM_CONVERSATION_VERSION_LOG.LOG_ID)
+            List<String> logIds = new ArrayList<>(dsl.select(IM_CONVERSATION_VERSION_LOG.LOG_ID)
                     .from(IM_CONVERSATION_VERSION_LOG)
                     .where(IM_CONVERSATION_VERSION_LOG.CREATED_AT.gt(0L))
                     .and(IM_CONVERSATION_VERSION_LOG.CREATED_AT.lt(cutoffEpochMillis))
-                    .orderBy(IM_CONVERSATION_VERSION_LOG.LOG_ID.asc())
+                    .orderBy(IM_CONVERSATION_VERSION_LOG.CREATED_AT.asc())
                     .limit(limit)
                     .forUpdate()
                     .skipLocked()
-                    .fetch(IM_CONVERSATION_VERSION_LOG.LOG_ID);
+                    .fetch(IM_CONVERSATION_VERSION_LOG.LOG_ID));
             if (logIds.isEmpty()) {
                 return 0;
             }
+            logIds.sort(String::compareTo);
             int removed = 0;
             for (List<String> chunk : JdbcSqlSupport.chunked(logIds)) {
                 removed += dsl.deleteFrom(IM_CONVERSATION_VERSION_LOG)

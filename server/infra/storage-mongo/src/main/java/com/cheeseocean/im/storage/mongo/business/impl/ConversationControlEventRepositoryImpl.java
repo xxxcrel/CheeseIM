@@ -115,16 +115,14 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
         }
         String logicalEventId = isBlank(event.getEventId()) ? UUID.randomUUID().toString() : event.getEventId();
         event.setEventId(logicalEventId);
-        List<ConversationControlEvent> appended = new ArrayList<>();
-        for (List<String> targets : partitionTargets(event.getTargetUserIds())) {
+        List<List<String>> targetPartitions = partitionTargets(event.getTargetUserIds());
+        List<ConversationControlEvent> partitions = new ArrayList<>(targetPartitions.size());
+        for (List<String> targets : targetPartitions) {
             ConversationControlEvent partition = copyWithTargets(event, targets);
             partition.setEventId(partitionEventId(logicalEventId, targets));
-            ConversationControlEvent saved = append(partition);
-            if (saved != null) {
-                appended.add(saved);
-            }
+            partitions.add(partition);
         }
-        return appended;
+        return appendBatch(partitions);
     }
 
     @Override
@@ -147,15 +145,25 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
             ConversationControlEvent saved = appendIdempotently(appendable.get(0));
             return saved == null ? List.of() : List.of(saved);
         }
+        BulkOperations bulkOps = mongoTemplate.bulkOps(
+                BulkOperations.BulkMode.UNORDERED, ConversationControlEventDoc.class);
+        if (bulkOps == null) {
+            List<ConversationControlEvent> fallback = new ArrayList<>(appendable.size());
+            for (ConversationControlEvent event : appendable) {
+                ConversationControlEvent saved = appendIdempotently(event);
+                if (saved != null) {
+                    fallback.add(saved);
+                }
+            }
+            return fallback;
+        }
         Instant now = Instant.now();
         List<ConversationControlEventDoc> docs = new ArrayList<>(appendable.size());
         for (ConversationControlEvent event : appendable) {
             docs.add(buildDoc(event, now));
         }
         try {
-            mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, ConversationControlEventDoc.class)
-                    .insert(docs)
-                    .execute();
+            bulkOps.insert(docs).execute();
             List<ConversationControlEvent> result = new ArrayList<>(docs.size());
             for (ConversationControlEventDoc doc : docs) {
                 result.add(toDomain(doc));

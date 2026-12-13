@@ -184,16 +184,14 @@ public class JdbcConversationControlEventRepository implements ConversationContr
                 ? UUID.randomUUID().toString()
                 : event.getEventId();
         event.setEventId(logicalEventId);
-        List<ConversationControlEvent> appended = new ArrayList<>();
-        for (List<String> targets : partitionTargets(event.getTargetUserIds())) {
+        List<List<String>> targetPartitions = partitionTargets(event.getTargetUserIds());
+        List<ConversationControlEvent> partitions = new ArrayList<>(targetPartitions.size());
+        for (List<String> targets : targetPartitions) {
             ConversationControlEvent partition = copyWithTargets(event, targets);
             partition.setEventId(partitionEventId(logicalEventId, targets));
-            ConversationControlEvent saved = append(partition);
-            if (saved != null) {
-                appended.add(saved);
-            }
+            partitions.add(partition);
         }
-        return appended;
+        return appendBatch(partitions);
     }
 
     @Override
@@ -488,18 +486,19 @@ public class JdbcConversationControlEventRepository implements ConversationContr
     public int deleteExpired(long nowMillis, int batchLimit) {
         int limit = Math.max(1, batchLimit);
         Integer deleted = transactionTemplate.execute(status -> {
-            List<String> expiredIds = dsl.select(IM_CONTROL_EVENT.EVENT_ID)
+            List<String> expiredIds = new ArrayList<>(dsl.select(IM_CONTROL_EVENT.EVENT_ID)
                     .from(IM_CONTROL_EVENT)
                     .where(IM_CONTROL_EVENT.EXPIRES_AT.gt(0L))
                     .and(IM_CONTROL_EVENT.EXPIRES_AT.le(nowMillis))
-                    .orderBy(IM_CONTROL_EVENT.EVENT_ID.asc())
+                    .orderBy(IM_CONTROL_EVENT.EXPIRES_AT.asc())
                     .limit(limit)
                     .forUpdate()
                     .skipLocked()
-                    .fetch(IM_CONTROL_EVENT.EVENT_ID);
+                    .fetch(IM_CONTROL_EVENT.EVENT_ID));
             if (expiredIds.isEmpty()) {
                 return 0;
             }
+            expiredIds.sort(String::compareTo);
             int removedEvents = 0;
             for (List<String> chunk : JdbcSqlSupport.chunked(expiredIds)) {
                 dsl.deleteFrom(IM_CONTROL_EVENT_TARGET)

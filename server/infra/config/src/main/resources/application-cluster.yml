@@ -58,7 +58,9 @@ cheeseim:
     group-reserve-size: ${CHEESEIM_CONVERSATION_SEQ_GROUP_RESERVE_SIZE:500}
   control-event:
     delivery:
-      poll-buckets: ${CHEESEIM_CONTROL_EVENT_POLL_BUCKETS:8}
+      poll-buckets: ${CHEESEIM_CONTROL_EVENT_POLL_BUCKETS:16}
+      batch-size: ${CHEESEIM_CONTROL_EVENT_BATCH_SIZE:200}
+      poll-interval-ms: ${CHEESEIM_CONTROL_EVENT_POLL_INTERVAL_MS:500}
   # 集群高吞吐默认缩短 Redis 幂等与投递去重 TTL，远期唯一性由存储层唯一索引兜底。
   message-send-inbox:
     ttl-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_TTL_SECONDS:900}

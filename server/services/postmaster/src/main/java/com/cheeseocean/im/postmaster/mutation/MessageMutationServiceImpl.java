@@ -20,6 +20,7 @@ import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
+import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +32,12 @@ import java.util.List;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 撤回 mutation 的服务端真相实现。
@@ -45,6 +52,8 @@ public class MessageMutationServiceImpl implements MessageMutationService {
 
     private static final int DEFAULT_SYNC_LIMIT = 100;
     private static final int MAX_SYNC_LIMIT = 200;
+    private static final int ASYNC_NOTIFY_TARGET_THRESHOLD = 16;
+    private static final long REVOKE_CONTROL_EVENT_TTL_MS = 7L * 24 * 60 * 60 * 1000;
     private static final String REVOKED_SUFFIX = ":REVOKED";
 
     private final MessageHistoryRepository messageHistoryRepository;
@@ -53,6 +62,7 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     private final ConversationControlEventRepository controlEventRepository;
     private final ObjectMapper objectMapper;
     private final ConversationStateStore conversationStateStore;
+    private final ExecutorService asyncNotifyExecutor;
 
     @DubboReference(check = false)
     private ConversationPermissionService conversationPermissionService;
@@ -74,6 +84,24 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         this.controlEventRepository = controlEventRepository;
         this.objectMapper = objectMapper;
         this.conversationStateStore = conversationStateStore;
+        AtomicInteger threadIdx = new AtomicInteger();
+        this.asyncNotifyExecutor = new ThreadPoolExecutor(
+                2,
+                8,
+                60L,
+                TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(2_000),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "revoke-notify-" + threadIdx.incrementAndGet());
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        asyncNotifyExecutor.shutdown();
     }
 
     public MessageMutationServiceImpl(
@@ -207,9 +235,11 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         if (controlNotificationDispatcher == null) {
             return result;
         }
-        if (events.isEmpty()) {
-            dispatchPartition(targets, "revoke:" + result.getMutationId(), body);
-        } else {
+        Runnable dispatchTask = () -> {
+            if (events.isEmpty()) {
+                dispatchPartition(targets, "revoke:" + result.getMutationId(), body);
+                return;
+            }
             for (ConversationControlEvent event : events) {
                 boolean allAccepted = dispatchPartition(event.getTargetUserIds(), event.getEventId(), body);
                 if (allAccepted && controlEventRepository != null) {
@@ -220,6 +250,16 @@ public class MessageMutationServiceImpl implements MessageMutationService {
                     }
                 }
             }
+        };
+        // 大群撤回将在线投递卸载至有界异步池，避免数百成员在线通知阻塞撤回 RPC；池满时保留 outbox PENDING 由调度器补偿。
+        if (targets.size() > ASYNC_NOTIFY_TARGET_THRESHOLD) {
+            try {
+                asyncNotifyExecutor.execute(dispatchTask);
+            } catch (RejectedExecutionException ignored) {
+                // outbox 已持久化，异步派发队列满载时由 ControlEventDeliveryScheduler 异步补偿。
+            }
+        } else {
+            dispatchTask.run();
         }
         return result;
     }
@@ -231,36 +271,67 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         if (conversationStateStore == null || isBlank(conversationId) || targets == null || targets.isEmpty()) {
             return;
         }
+        List<String> recipients = new ArrayList<>(targets.size());
         for (String target : targets) {
             if (!isBlank(target) && !target.equals(senderId)) {
-                try {
-                    conversationStateStore.invalidateUnread(target, conversationId);
-                } catch (RuntimeException ignored) {
-                    // 失效失败不影响撤回主流程，下次冷恢复/已读 ACK 仍按持久化历史收敛。
-                }
+                recipients.add(target);
             }
+        }
+        if (recipients.isEmpty()) {
+            return;
+        }
+        try {
+            if (recipients.size() == 1) {
+                conversationStateStore.invalidateUnread(recipients.get(0), conversationId);
+            } else {
+                conversationStateStore.invalidateUnreadBatch(recipients, conversationId);
+            }
+        } catch (RuntimeException ignored) {
+            // 失效失败不影响撤回主流程，下次冷恢复/已读 ACK 仍按持久化历史收敛。
         }
     }
 
     private boolean dispatchPartition(List<String> targets, String deliveryId, Map<String, Object> body) {
+        if (targets == null || targets.isEmpty()) {
+            return false;
+        }
         ServerEnvelope envelope = ServerEnvelope.of(CommandType.CHAT_REVOKE, deliveryId, body);
-        boolean allAccepted = true;
-        boolean hasTarget = false;
+        List<ControlNotificationReq> requests = new ArrayList<>(targets.size());
         for (String userId : targets) {
             if (userId != null && !userId.isBlank()) {
-                hasTarget = true;
                 ControlNotificationReq request = new ControlNotificationReq();
                 request.setUserId(userId);
                 request.setEnvelope(envelope);
                 request.setDeliveryId(deliveryId);
-                try {
-                    allAccepted &= controlNotificationDispatcher.dispatch(request);
-                } catch (RuntimeException ignored) {
-                    allAccepted = false;
-                }
+                requests.add(request);
             }
         }
-        return hasTarget && allAccepted;
+        if (requests.isEmpty()) {
+            return false;
+        }
+        if (requests.size() > 1) {
+            try {
+                List<Boolean> batchResults = controlNotificationDispatcher.dispatchBatch(requests);
+                if (batchResults != null && batchResults.size() == requests.size()) {
+                    boolean allAccepted = true;
+                    for (Boolean accepted : batchResults) {
+                        allAccepted &= Boolean.TRUE.equals(accepted);
+                    }
+                    return allAccepted;
+                }
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+        }
+        boolean allAccepted = true;
+        for (ControlNotificationReq request : requests) {
+            try {
+                allAccepted &= controlNotificationDispatcher.dispatch(request);
+            } catch (RuntimeException ignored) {
+                allAccepted = false;
+            }
+        }
+        return allAccepted;
     }
 
     private List<ConversationControlEvent> appendControlEvents(MessageMutationResult result,
@@ -276,7 +347,8 @@ public class MessageMutationServiceImpl implements MessageMutationService {
             event.setType(ControlEventTypeEnum.MESSAGE_REVOKED);
             event.setTargetUserIds(targets);
             event.setPayload(objectMapper.writeValueAsString(body));
-            event.setExpiresAt(System.currentTimeMillis() + 180L * 24 * 60 * 60 * 1000);
+            // 在线撤回控制事件保留 7 天用于短时在线补偿；长离线客户端经 MessageMutationService.sync 游标恢复。
+            event.setExpiresAt(System.currentTimeMillis() + REVOKE_CONTROL_EVENT_TTL_MS);
             List<ConversationControlEvent> events = controlEventRepository.appendPartitioned(event);
             return events == null ? List.of() : events;
         } catch (Exception ignored) {

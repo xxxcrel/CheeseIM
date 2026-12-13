@@ -461,6 +461,27 @@ public class RedisConversationStateStore implements ConversationStateStore {
     }
 
     @Override
+    public void invalidateUnreadBatch(java.util.Collection<String> userIds, String conversationId) {
+        if (userIds == null || userIds.isEmpty() || conversationId == null || conversationId.isBlank()) {
+            return;
+        }
+        List<String> keys = new ArrayList<>(userIds.size());
+        for (String userId : userIds) {
+            if (userId != null && !userId.isBlank()) {
+                keys.add(RedisKeys.userUnread(userId, conversationId));
+            }
+        }
+        if (keys.isEmpty()) {
+            return;
+        }
+        if (keys.size() == 1) {
+            redisTemplate.delete(keys.get(0));
+            return;
+        }
+        redisTemplate.delete(keys);
+    }
+
+    @Override
     public void setUnread(String userId, String conversationId, int unreadCount) {
         setWithOptionalTtl(
                 RedisKeys.userUnread(userId, conversationId),

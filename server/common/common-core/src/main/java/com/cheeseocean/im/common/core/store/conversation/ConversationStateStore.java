@@ -249,5 +249,17 @@ public interface ConversationStateStore {
     default void invalidateUnread(String userId, String conversationId) {
     }
 
+    /** 批量失效同一会话下多个用户的热未读缓存键，减少大群撤回场景的逐键 Redis 往返。 */
+    default void invalidateUnreadBatch(java.util.Collection<String> userIds, String conversationId) {
+        if (userIds == null || userIds.isEmpty() || conversationId == null || conversationId.isBlank()) {
+            return;
+        }
+        for (String userId : userIds) {
+            if (userId != null && !userId.isBlank()) {
+                invalidateUnread(userId, conversationId);
+            }
+        }
+    }
+
     void setUnread(String userId, String conversationId, int unreadCount);
 }

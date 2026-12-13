@@ -140,22 +140,41 @@ final class ConversationControlEventPublisher {
             return false;
         }
         ServerEnvelope envelope = ServerEnvelope.of(commandType, deliveryId, body);
-        boolean allAccepted = true;
-        boolean hasTarget = false;
+        List<ControlNotificationReq> requests = new java.util.ArrayList<>(targetUserIds.size());
         for (String userId : targetUserIds) {
             if (userId != null && !userId.isBlank()) {
-                hasTarget = true;
                 ControlNotificationReq request = new ControlNotificationReq();
                 request.setUserId(userId);
                 request.setEnvelope(envelope);
                 request.setDeliveryId(deliveryId);
-                try {
-                    allAccepted &= dispatcher.dispatch(request);
-                } catch (RuntimeException ignored) {
-                    allAccepted = false;
-                }
+                requests.add(request);
             }
         }
-        return hasTarget && allAccepted;
+        if (requests.isEmpty()) {
+            return false;
+        }
+        if (requests.size() > 1) {
+            try {
+                List<Boolean> batchResults = dispatcher.dispatchBatch(requests);
+                if (batchResults != null && batchResults.size() == requests.size()) {
+                    boolean allAccepted = true;
+                    for (Boolean accepted : batchResults) {
+                        allAccepted &= Boolean.TRUE.equals(accepted);
+                    }
+                    return allAccepted;
+                }
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+        }
+        boolean allAccepted = true;
+        for (ControlNotificationReq request : requests) {
+            try {
+                allAccepted &= dispatcher.dispatch(request);
+            } catch (RuntimeException ignored) {
+                allAccepted = false;
+            }
+        }
+        return allAccepted;
     }
 }

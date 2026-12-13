@@ -7,6 +7,7 @@ import org.jooq.DSLContext;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -188,19 +189,20 @@ public class JdbcGroupFanoutJobStore implements GroupFanoutJobStore {
     public int deleteExpiredCompleted(long nowMillis, int batchLimit) {
         int limit = Math.max(1, batchLimit);
         Integer deleted = transactionTemplate.execute(status -> {
-            List<String> jobIds = dsl.select(IM_GROUP_FANOUT_JOB.JOB_ID)
+            List<String> jobIds = new ArrayList<>(dsl.select(IM_GROUP_FANOUT_JOB.JOB_ID)
                     .from(IM_GROUP_FANOUT_JOB)
                     .where(IM_GROUP_FANOUT_JOB.STATUS.eq(GroupFanoutJobStatus.COMPLETED.getCode()))
                     .and(IM_GROUP_FANOUT_JOB.EXPIRE_AT.gt(0L))
                     .and(IM_GROUP_FANOUT_JOB.EXPIRE_AT.le(nowMillis))
-                    .orderBy(IM_GROUP_FANOUT_JOB.JOB_ID.asc())
+                    .orderBy(IM_GROUP_FANOUT_JOB.EXPIRE_AT.asc())
                     .limit(limit)
                     .forUpdate()
                     .skipLocked()
-                    .fetch(IM_GROUP_FANOUT_JOB.JOB_ID);
+                    .fetch(IM_GROUP_FANOUT_JOB.JOB_ID));
             if (jobIds.isEmpty()) {
                 return 0;
             }
+            jobIds.sort(String::compareTo);
             int removed = 0;
             for (List<String> chunk : JdbcSqlSupport.chunked(jobIds)) {
                 removed += dsl.deleteFrom(IM_GROUP_FANOUT_JOB)

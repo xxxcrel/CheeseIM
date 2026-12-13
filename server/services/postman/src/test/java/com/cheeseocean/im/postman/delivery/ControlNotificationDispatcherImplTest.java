@@ -73,6 +73,45 @@ class ControlNotificationDispatcherImplTest {
         verify(onlineDispatcher, never()).dispatchMessage(any());
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void dispatchBatchShouldBatchLookupRoutesAndCoalesceDirectPushFramesPerNode() {
+        com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader routeReader =
+                mock(com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader.class);
+        com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport directPush =
+                mock(com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport.class);
+        when(routeReader.findByUsers(any())).thenReturn(java.util.Map.of(
+                "user-1", List.of(route("node-a", "conn-1")),
+                "user-2", List.of(route("node-a", "conn-2")),
+                "user-offline", List.of()));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true);
+        when(directPush.pushDeliveryBatchAsync(eq("node-a"), any()))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(
+                        List.of(GatewayPushResult.delivered(), GatewayPushResult.delivered())));
+
+        ObjectProvider<com.cheeseocean.im.postman.route.DirectRedisOnlineRouteReader> routeProvider =
+                mock(ObjectProvider.class);
+        when(routeProvider.getIfAvailable()).thenReturn(routeReader);
+        ObjectProvider<GatewayPushTransport> pushProvider = mock(ObjectProvider.class);
+        when(pushProvider.getIfAvailable()).thenReturn(directPush);
+        ControlNotificationDispatcherImpl dispatcher = new ControlNotificationDispatcherImpl(routeProvider, pushProvider);
+
+        ControlNotificationReq r1 = request();
+        r1.setUserId("user-1");
+        ControlNotificationReq r2 = request();
+        r2.setUserId("user-2");
+        ControlNotificationReq r3 = request();
+        r3.setUserId("user-offline");
+
+        List<Boolean> results = dispatcher.dispatchBatch(List.of(r1, r2, r3));
+
+        org.junit.jupiter.api.Assertions.assertEquals(List.of(true, true, false), results);
+        verify(routeReader).findByUsers(any());
+        verify(directPush).pushDeliveryBatchAsync(eq("node-a"),
+                org.mockito.ArgumentMatchers.argThat(list -> list != null && list.size() == 2));
+    }
+
     private static ControlNotificationDispatcherImpl dispatcher(
             OnlineRouteQueryService routeQuery,
             OnlineDispatcher onlineDispatcher,
