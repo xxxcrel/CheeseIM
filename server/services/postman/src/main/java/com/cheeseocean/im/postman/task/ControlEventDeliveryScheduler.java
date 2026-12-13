@@ -286,7 +286,12 @@ public class ControlEventDeliveryScheduler {
                 }
                 preparedEvents.add(new PreparedEvent(event, startIndex, allRequests.size()));
             } catch (Exception exception) {
-                log.warn("控制事件投递失败，将在租约到期后重试: eventId={}", event.getEventId(), exception);
+                if (event.getDeliveryAttempt() >= maxAttempts) {
+                    // 毒丸事件达到最大尝试次数后强制收敛，防止永久卡死分片头部。
+                    markDeliveredSafely(event, false);
+                }
+                log.warn("控制事件投递失败，将在租约到期后重试: eventId={}, attempt={}",
+                        event.getEventId(), event.getDeliveryAttempt(), exception);
             }
         }
 
@@ -302,6 +307,11 @@ public class ControlEventDeliveryScheduler {
                     batchResults = results;
                 }
             } catch (RuntimeException exception) {
+                for (PreparedEvent prepared : preparedEvents) {
+                    if (prepared.event().getDeliveryAttempt() >= maxAttempts) {
+                        markDeliveredSafely(prepared.event(), false);
+                    }
+                }
                 log.warn("控制事件批量在线投递失败，将在租约到期后重试: count={}", allRequests.size(), exception);
                 return;
             }
@@ -322,6 +332,9 @@ public class ControlEventDeliveryScheduler {
                     markDeliveredSafely(event, allAccepted);
                 }
             } catch (Exception exception) {
+                if (event.getDeliveryAttempt() >= maxAttempts) {
+                    markDeliveredSafely(event, false);
+                }
                 log.warn("控制事件投递失败，将在租约到期后重试: eventId={}", event.getEventId(), exception);
             }
         }

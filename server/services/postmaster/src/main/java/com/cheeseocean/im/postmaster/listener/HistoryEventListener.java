@@ -46,6 +46,10 @@ public class HistoryEventListener {
             try {
                 events.add(parseEvent(payload));
             } catch (RuntimeException exception) {
+                // 先将已成功解码的前序事件落盘，再抛精准索引异常，防止 Spring Kafka 提交尚未持久化的前序 offset。
+                if (!events.isEmpty()) {
+                    persistenceService.persistBatch(events);
+                }
                 throw new BatchMessageProcessingException(i, exception.getMessage(), exception);
             }
         }

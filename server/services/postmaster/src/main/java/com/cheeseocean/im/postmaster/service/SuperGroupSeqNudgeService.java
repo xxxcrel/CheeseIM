@@ -1,0 +1,226 @@
+package com.cheeseocean.im.postmaster.service;
+
+import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
+import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
+import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.dto.message.MessageOptions;
+import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.group.GroupMemberPage;
+import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
+import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import jakarta.annotation.PreDestroy;
+import org.apache.dubbo.config.annotation.DubboReference;
+import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * 超级大群（{@code SUPER_GROUP}）读扩散轻量水位提示服务。
+ *
+ * <p>按群粒度时间窗节流（默认 2000ms）并限制单次最多扫描页数，构造标准 {@link DispatchPayload} 封装的
+ * {@link ContentType#SEQ_NUDGE} 消息经 {@link ControlNotificationDispatcher#dispatchBatch} 仅向在线成员推送，
+ * 不写历史、不写成员未读、不进入 {@code DELIVERY} 队列且不触发离线推送。</p>
+ */
+@Component
+public class SuperGroupSeqNudgeService {
+
+    private static final Logger log = CommonLoggers.POSTMASTER;
+    private static final int MAX_TRACKED_GROUPS = 50_000;
+    private static final int MEMBER_PAGE_SIZE = 200;
+
+    private final GroupMembershipFacade groupMembershipFacade;
+    private final boolean enabled;
+    private final long nudgeIntervalMillis;
+    private final int maxPagesPerNudge;
+    private final ConcurrentHashMap<String, Long> lastNudgeAtByGroup = new ConcurrentHashMap<>();
+    private final AtomicBoolean evicting = new AtomicBoolean(false);
+    private final Executor executor;
+    private final ExecutorService ownedExecutor;
+
+    @DubboReference(check = false, retries = 0)
+    private ControlNotificationDispatcher controlNotificationDispatcher;
+
+    @Autowired
+    public SuperGroupSeqNudgeService(
+            GroupMembershipFacade groupMembershipFacade,
+            @Value("${cheeseim.delivery.super-group.nudge-enabled:true}") boolean enabled,
+            @Value("${cheeseim.delivery.super-group.nudge-interval-ms:2000}") long nudgeIntervalMillis,
+            @Value("${cheeseim.delivery.super-group.nudge-max-pages:10}") int maxPagesPerNudge,
+            @Value("${cheeseim.delivery.super-group.nudge-threads:4}") int threads,
+            @Value("${cheeseim.delivery.super-group.nudge-queue-capacity:1024}") int queueCapacity) {
+        this.groupMembershipFacade = groupMembershipFacade;
+        this.enabled = enabled;
+        this.nudgeIntervalMillis = Math.max(100L, nudgeIntervalMillis);
+        this.maxPagesPerNudge = Math.max(1, maxPagesPerNudge);
+        int poolSize = Math.max(1, threads);
+        AtomicInteger threadIndex = new AtomicInteger(1);
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                poolSize,
+                poolSize,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(Math.max(64, queueCapacity)),
+                r -> {
+                    Thread t = new Thread(r, "super-group-nudge-" + threadIndex.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.DiscardOldestPolicy());
+        this.executor = pool;
+        this.ownedExecutor = pool;
+    }
+
+    SuperGroupSeqNudgeService(
+            GroupMembershipFacade groupMembershipFacade,
+            ControlNotificationDispatcher controlNotificationDispatcher,
+            boolean enabled,
+            long nudgeIntervalMillis,
+            int maxPagesPerNudge,
+            Executor executor) {
+        this.groupMembershipFacade = groupMembershipFacade;
+        this.controlNotificationDispatcher = controlNotificationDispatcher;
+        this.enabled = enabled;
+        this.nudgeIntervalMillis = Math.max(100L, nudgeIntervalMillis);
+        this.maxPagesPerNudge = Math.max(1, maxPagesPerNudge);
+        this.executor = executor;
+        this.ownedExecutor = null;
+    }
+
+    /**
+     * 若当前超级大群超过节流窗口，则异步向在线成员发送一次轻量 {@code SEQ_NUDGE} 水位提示。
+     */
+    public void nudgeIfDue(String groupId, String conversationId, long maxSeq, long membershipVersion) {
+        if (!enabled || groupId == null || groupId.isBlank()
+                || conversationId == null || conversationId.isBlank()
+                || maxSeq <= 0L || membershipVersion <= 0L
+                || controlNotificationDispatcher == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        AtomicBoolean due = new AtomicBoolean(false);
+        lastNudgeAtByGroup.compute(groupId, (key, lastAt) -> {
+            if (lastAt == null || now - lastAt >= nudgeIntervalMillis) {
+                due.set(true);
+                return now;
+            }
+            return lastAt;
+        });
+        if (!due.get()) {
+            return;
+        }
+        evictIfNeeded(now);
+        executor.execute(() -> dispatchNudgePages(groupId, conversationId, maxSeq, membershipVersion));
+    }
+
+    private void dispatchNudgePages(String groupId, String conversationId, long maxSeq, long membershipVersion) {
+        try {
+            long afterJoinedVersion = Long.MIN_VALUE;
+            String afterUserId = "";
+            String afterEpochId = "";
+            String nudgeId = "nudge:" + conversationId + ":" + maxSeq;
+            ServerEnvelope envelope = buildNudgeEnvelope(groupId, conversationId, maxSeq, nudgeId);
+            for (int pageIndex = 0; pageIndex < maxPagesPerNudge; pageIndex++) {
+                GroupMemberPage page = groupMembershipFacade.loadGroupMembersPage(
+                        groupId, membershipVersion, afterJoinedVersion, afterUserId, afterEpochId, MEMBER_PAGE_SIZE);
+                if (page == null || page.getUserIds() == null || page.getUserIds().isEmpty()) {
+                    return;
+                }
+                List<ControlNotificationReq> batch = new ArrayList<>(page.getUserIds().size());
+                for (String memberId : page.getUserIds()) {
+                    if (memberId == null || memberId.isBlank()) {
+                        continue;
+                    }
+                    ControlNotificationReq req = new ControlNotificationReq();
+                    req.setUserId(memberId);
+                    req.setDeliveryId(nudgeId + ":" + memberId);
+                    req.setEnvelope(envelope);
+                    batch.add(req);
+                }
+                if (!batch.isEmpty()) {
+                    controlNotificationDispatcher.dispatchBatch(batch);
+                }
+                if (!page.isHasMore()) {
+                    return;
+                }
+                afterJoinedVersion = page.getNextJoinedVersion();
+                afterUserId = page.getNextUserId() == null ? "" : page.getNextUserId();
+                afterEpochId = page.getNextEpochId() == null ? "" : page.getNextEpochId();
+            }
+        } catch (RuntimeException exception) {
+            log.debug("超级大群轻量水位提示派发失败，忽略以免影响主链路: groupId={}, maxSeq={}",
+                    groupId, maxSeq, exception);
+        }
+    }
+
+    static ServerEnvelope buildNudgeEnvelope(String groupId, String conversationId, long maxSeq, String nudgeId) {
+        Message nudgeMsg = new Message();
+        nudgeMsg.setServerMsgId(nudgeId);
+        nudgeMsg.setClientMsgId(nudgeId);
+        nudgeMsg.setChatType(ChatType.GROUP);
+        nudgeMsg.setGroupId(groupId);
+        nudgeMsg.setSeq(maxSeq);
+        nudgeMsg.setContentType(ContentType.SEQ_NUDGE);
+        String json = "{\"conversationId\":\"" + conversationId + "\",\"maxSeq\":" + maxSeq + "}";
+        nudgeMsg.setContent(json.getBytes(StandardCharsets.UTF_8));
+        long now = System.currentTimeMillis();
+        nudgeMsg.setSendTime(now);
+        nudgeMsg.setCreateTime(now);
+        MessageOptions options = new MessageOptions();
+        options.setNeedHistory(false);
+        options.setNeedUnreadCount(false);
+        options.setNeedOfflinePush(false);
+        options.setNotification(true);
+        nudgeMsg.setOptions(options);
+
+        DispatchPayload payload = new DispatchPayload();
+        payload.setMsg(nudgeMsg);
+        payload.setDeliveryId(nudgeId);
+        return ServerEnvelope.of(CommandType.CHAT_RECV, nudgeId, payload);
+    }
+
+    private void evictIfNeeded(long now) {
+        if (lastNudgeAtByGroup.size() < MAX_TRACKED_GROUPS || !evicting.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            long expireBefore = now - nudgeIntervalMillis * 10L;
+            lastNudgeAtByGroup.entrySet().removeIf(entry -> entry.getValue() < expireBefore);
+            if (lastNudgeAtByGroup.size() >= MAX_TRACKED_GROUPS) {
+                int targetRemove = MAX_TRACKED_GROUPS / 4;
+                Iterator<String> it = lastNudgeAtByGroup.keySet().iterator();
+                int removed = 0;
+                while (it.hasNext() && removed < targetRemove) {
+                    it.next();
+                    it.remove();
+                    removed++;
+                }
+            }
+        } finally {
+            evicting.set(false);
+        }
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        if (ownedExecutor != null) {
+            ownedExecutor.shutdown();
+        }
+    }
+}

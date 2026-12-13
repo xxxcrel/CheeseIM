@@ -86,15 +86,36 @@ public class TypingStateServiceImpl implements TypingStateService {
     }
 
     private void notifyOnline(TypingSignal signal, List<String> targetUserIds, String eventId) {
-        if (controlNotificationDispatcher == null) {
+        if (controlNotificationDispatcher == null || targetUserIds == null || targetUserIds.isEmpty()) {
             return;
         }
         ServerEnvelope envelope = ServerEnvelope.of(CommandType.CHAT_TYPING, eventId, bodyOf(signal));
+        List<ControlNotificationReq> requests = new java.util.ArrayList<>(targetUserIds.size());
         for (String targetUserId : targetUserIds) {
+            if (targetUserId == null || targetUserId.isBlank()) {
+                continue;
+            }
             ControlNotificationReq request = new ControlNotificationReq();
             request.setUserId(targetUserId);
             request.setEnvelope(envelope);
             request.setDeliveryId(eventId);
+            requests.add(request);
+        }
+        if (requests.isEmpty()) {
+            return;
+        }
+        if (requests.size() > 1) {
+            try {
+                List<Boolean> batchResults = controlNotificationDispatcher.dispatchBatch(requests);
+                if (batchResults != null && batchResults.size() == requests.size()) {
+                    return;
+                }
+            } catch (RuntimeException ignored) {
+                // 瞬时状态不做离线补偿，客户端由 expiresAt 收敛。
+                return;
+            }
+        }
+        for (ControlNotificationReq request : requests) {
             try {
                 controlNotificationDispatcher.dispatch(request);
             } catch (RuntimeException ignored) {

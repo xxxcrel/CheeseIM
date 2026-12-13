@@ -119,6 +119,40 @@ public class HistoryQueryService implements MessageHistoryQueryService {
     }
 
     @Override
+    public Map<String, SeqRangePage> pullMessagesPagesBatch(
+            List<SeqRangeRequest> ranges,
+            int limitPerConversation,
+            int maxTotalMessages) {
+        if (ranges == null || ranges.isEmpty()) {
+            return Map.of();
+        }
+        int totalBudget = maxTotalMessages <= 0 ? 1_000 : maxTotalMessages;
+        int totalPulled = 0;
+        Map<String, SeqRangePage> results = new LinkedHashMap<>(ranges.size());
+        for (SeqRangeRequest range : ranges) {
+            if (range == null || range.getConversationId() == null || range.getConversationId().isBlank()) {
+                continue;
+            }
+            if (totalPulled >= totalBudget) {
+                SeqRangePage deferred = new SeqRangePage();
+                deferred.setMessages(new ArrayList<>());
+                deferred.setCoveredEndSeq(Math.max(0L, range.getBeginSeq() - 1L));
+                deferred.setNextBeginSeq(Math.max(1L, range.getBeginSeq()));
+                deferred.setCompleted(false);
+                results.put(range.getConversationId(), deferred);
+                continue;
+            }
+            int remaining = Math.max(1, totalBudget - totalPulled);
+            int perConvLimit = Math.min(effectivePullLimit(limitPerConversation), remaining);
+            SeqRangePage page = pullMessagesPageBySeqRange(
+                    range.getConversationId(), range.getBeginSeq(), range.getEndSeq(), perConvLimit);
+            totalPulled += page.getMessages() == null ? 0 : page.getMessages().size();
+            results.put(range.getConversationId(), page);
+        }
+        return results;
+    }
+
+    @Override
     public SeqRangePage pullMessagesPageBySeqRange(String conversationId, long beginSeq, long endSeq, int limit) {
         SeqRangePage page = new SeqRangePage();
         if (conversationId == null || conversationId.isBlank()
@@ -165,6 +199,18 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             messages.add(toMessage(slot));
         }
 
+        // 冷启动/新会话场景 durableSeq 尚未写入时，若 Redis maxSeq 已有消息但历史存储查得空页，
+        // 拒绝返回 completed=true，避免客户端在异步历史落盘窗口内永久跳过首段消息。
+        if (durableSeq == null && messages.isEmpty() && hasPendingUndurableMaxSeq(conversationId, beginSeq)) {
+            long covered = Math.max(0L, beginSeq - 1L);
+            page.setMessages(messages);
+            page.setCoveredEndSeq(covered);
+            page.setNextBeginSeq(beginSeq);
+            page.setCompleted(false);
+            page.setScannedBlocks(slice == null ? 0 : Math.max(0, slice.scannedUnits()));
+            return page;
+        }
+
         long coveredEndSeq;
         boolean completed;
         if (truncatedByLimit && !messages.isEmpty()) {
@@ -194,6 +240,18 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             return conversationStateStore.getConversationDurableSeq(conversationId);
         } catch (RuntimeException ignored) {
             return null;
+        }
+    }
+
+    private boolean hasPendingUndurableMaxSeq(String conversationId, long beginSeq) {
+        if (conversationStateStore == null) {
+            return false;
+        }
+        try {
+            Long maxSeq = conversationStateStore.getConversationMaxSeq(conversationId);
+            return maxSeq != null && maxSeq >= beginSeq;
+        } catch (RuntimeException ignored) {
+            return false;
         }
     }
 

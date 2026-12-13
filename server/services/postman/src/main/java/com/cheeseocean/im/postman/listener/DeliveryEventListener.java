@@ -276,12 +276,12 @@ public class DeliveryEventListener {
 
         // 5. 批量发布本批触发的离线推送事件。
         emitOfflineEvents(offlineEvents);
-        // 6. 局部瞬态失败优先定向重投失败子集，避免整批 200 条全部重试放大；
-        //    全批遇到熔断/超时/在途限流等背压时先做一次有界退避就地重试，仍失败再抛回队列容器重试/DLT。
+        // 6. 瞬态失败（局部或整批）优先按有界重试计数定向重投，超限自动转 OFFLINE_PUSH 兜底，
+        //    避免网关 Pod 崩溃期间整批直进 delivery.DLT 导致离线推送丢失；
+        //    无队列重投能力时做一次有界退避就地重试，仍失败再抛回队列容器。
         if (!retryableDeliveries.isEmpty()) {
-            if (queueAdapter != null && retryableDeliveries.size() < validMessages.size()
-                    && requeuePartialFailures(retryableDeliveries)) {
-                log.warn("批量投递出现局部瞬态失败，已定向重投失败子集，failed={}, batchSize={}, detail={}",
+            if (queueAdapter != null && requeuePartialFailures(retryableDeliveries, retryFailureDetail)) {
+                log.warn("批量投递出现瞬态失败，已按有界重试策略重投或转离线兜底，failed={}, batchSize={}, detail={}",
                         retryableDeliveries.size(), validMessages.size(), retryFailureDetail);
                 return;
             }
@@ -444,14 +444,17 @@ public class DeliveryEventListener {
         }
     }
 
-    private boolean requeuePartialFailures(List<PendingReceiverDelivery> failedDeliveries) {
+    private boolean requeuePartialFailures(
+            List<PendingReceiverDelivery> failedDeliveries,
+            String failureDetail) {
         try {
             List<KeyedMessage<byte[]>> retryPayloads = new ArrayList<>(failedDeliveries.size());
             List<KeyedMessage<OfflinePushEvent>> exhaustedOfflineEvents = new ArrayList<>();
-            int maxNextAttempt = 0;
+            // 节点断路器打开或通道不可用时最多重投 1 次即转离线兜底，避免 Consul 摘除窗口内 4x 放大。
+            int maxAttempts = isNodeUnreachableDetail(failureDetail) ? 1 : DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS;
             for (PendingReceiverDelivery failed : failedDeliveries) {
                 int currentAttempt = parseRetryCount(failed.message());
-                if (currentAttempt >= DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS) {
+                if (currentAttempt >= maxAttempts) {
                     log.warn("投递局部失败重投次数已达上限，转为离线兜底并停止重投，userId={}, serverMsgId={}, attempts={}",
                             failed.userId(), failed.message().getServerMsgId(), currentAttempt);
                     collectOfflinePushIfNeeded(
@@ -462,7 +465,6 @@ public class DeliveryEventListener {
                     continue;
                 }
                 int nextAttempt = currentAttempt + 1;
-                maxNextAttempt = Math.max(maxNextAttempt, nextAttempt);
                 Message retryCopy = withRetryCount(failed.message(), nextAttempt);
                 byte[] bytes = ProtoMessageMapper.toProto(retryCopy).toByteArray();
                 retryPayloads.add(new KeyedMessage<>(failed.userId(), bytes));
@@ -471,8 +473,7 @@ public class DeliveryEventListener {
             if (retryPayloads.isEmpty()) {
                 return true;
             }
-            long backoffMs = computePartialRequeueBackoffMillis(maxNextAttempt);
-            sleepBackpressure(backoffMs);
+            // 不在 Kafka 消费热线程内 Thread.sleep 阻塞同分区健康节点用户，利用队列重投自然间隔退避。
             if (retryPayloads.size() == 1) {
                 KeyedMessage<byte[]> single = retryPayloads.get(0);
                 queueAdapter.send(TopicNames.DELIVERY, single.key(), single.payload());
@@ -484,6 +485,16 @@ public class DeliveryEventListener {
             log.warn("定向重投局部失败投递事件失败，回退整批队列重试，count={}", failedDeliveries.size(), exception);
             return false;
         }
+    }
+
+    private static boolean isNodeUnreachableDetail(String detail) {
+        if (detail == null || detail.isBlank()) {
+            return false;
+        }
+        return detail.endsWith(":circuit_open")
+                || detail.endsWith(":channel_unavailable")
+                || "circuit_open".equals(detail)
+                || "channel_unavailable".equals(detail);
     }
 
     static int parseRetryCount(Message message) {

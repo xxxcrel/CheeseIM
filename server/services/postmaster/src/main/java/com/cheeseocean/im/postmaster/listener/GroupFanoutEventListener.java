@@ -47,6 +47,8 @@ public class GroupFanoutEventListener {
     private final long jobLeaseMillis;
     // (groupId, membershipVersion, cursor, pageSize) 对应不可变成员快照，进程内短 TTL 缓存无脏读风险。
     private final ConcurrentHashMap<String, CachedMemberPage> memberPageCache = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicBoolean memberPageEvicting =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     @DubboReference(check = false, retries = 0)
     private ConversationService conversationService;
@@ -235,7 +237,8 @@ public class GroupFanoutEventListener {
             String jobId,
             long membershipVersion,
             String ownerToken) {
-        long waitDeadline = System.currentTimeMillis() + jobLeaseMillis;
+        // 单次消费线程内等待租约上限收敛至 3s，避免批量内多条 BUSY 任务串联阻塞超过 max.poll.interval.ms。
+        long waitDeadline = System.currentTimeMillis() + Math.min(jobLeaseMillis, 3_000L);
         while (true) {
             long now = System.currentTimeMillis();
             GroupFanoutJobStore.Claim claim =
@@ -326,17 +329,22 @@ public class GroupFanoutEventListener {
         GroupMemberPage loaded = groupMembershipFacade.loadGroupMembersPage(
                 groupId, membershipVersion, afterJoinedVersion, afterUserId, afterEpochId, pageSize);
         if (loaded != null) {
-            if (memberPageCache.size() >= MEMBER_PAGE_CACHE_MAX_ENTRIES) {
-                memberPageCache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
-                if (memberPageCache.size() >= MEMBER_PAGE_CACHE_MAX_ENTRIES) {
-                    int targetRemove = Math.max(1, MEMBER_PAGE_CACHE_MAX_ENTRIES / 4);
-                    Iterator<String> iterator = memberPageCache.keySet().iterator();
-                    int removed = 0;
-                    while (iterator.hasNext() && removed < targetRemove) {
-                        iterator.next();
-                        iterator.remove();
-                        removed++;
+            if (memberPageCache.size() >= MEMBER_PAGE_CACHE_MAX_ENTRIES
+                    && memberPageEvicting.compareAndSet(false, true)) {
+                try {
+                    memberPageCache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
+                    if (memberPageCache.size() >= MEMBER_PAGE_CACHE_MAX_ENTRIES) {
+                        int targetRemove = Math.max(1, MEMBER_PAGE_CACHE_MAX_ENTRIES / 4);
+                        Iterator<String> iterator = memberPageCache.keySet().iterator();
+                        int removed = 0;
+                        while (iterator.hasNext() && removed < targetRemove) {
+                            iterator.next();
+                            iterator.remove();
+                            removed++;
+                        }
                     }
+                } finally {
+                    memberPageEvicting.set(false);
                 }
             }
             memberPageCache.put(key, new CachedMemberPage(loaded, now + MEMBER_PAGE_CACHE_TTL_MS));

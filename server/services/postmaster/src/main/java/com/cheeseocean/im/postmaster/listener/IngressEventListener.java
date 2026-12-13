@@ -29,9 +29,11 @@ import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.MessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.MessageRouteDecision;
+import com.cheeseocean.im.postmaster.service.SuperGroupSeqNudgeService;
 import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -54,6 +56,7 @@ public class IngressEventListener {
     private static final Logger log = CommonLoggers.POSTMASTER;
     private static final long DEFAULT_MONGO_MAPPING_SKIP_WINDOW_MS = 300_000L;
     private static final long FUTURE_CLOCK_SKEW_TOLERANCE_MS = 60_000L;
+    private static final long MAX_INBOX_LEASE_WAIT_MS = 5_000L;
 
     private final MessageProducer messageProducer;
     private final HistoryEventProducer historyEventProducer;
@@ -65,6 +68,7 @@ public class IngressEventListener {
     private final UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter;
     private final IngressMessageInboxStore ingressMessageInboxStore;
     private final MessageHistoryRepository messageHistoryRepository;
+    private final SuperGroupSeqNudgeService superGroupSeqNudgeService;
     private final boolean crossConversationBatchEnabled;
     private final long mongoMappingSkipWindowMs;
     @DubboReference(check = false, retries = 0)
@@ -82,9 +86,50 @@ public class IngressEventListener {
             UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
             IngressMessageInboxStore ingressMessageInboxStore,
             MessageHistoryRepository messageHistoryRepository,
+            ObjectProvider<SuperGroupSeqNudgeService> superGroupSeqNudgeServiceProvider,
             @Value("${cheeseim.postmaster.ingress.cross-conversation-batch-enabled:true}")
             boolean crossConversationBatchEnabled,
             @Value("${cheeseim.postmaster.ingress.mongo-mapping-skip-window-ms:300000}")
+            long mongoMappingSkipWindowMs) {
+        this(messageProducer, historyEventProducer, groupMembershipFacade, conversationSeqService,
+                messagePolicyEngine, groupFanoutPlanner, conversationStateStore, userMaxSeqPersistenceWriter,
+                ingressMessageInboxStore, messageHistoryRepository,
+                superGroupSeqNudgeServiceProvider == null ? null : superGroupSeqNudgeServiceProvider.getIfAvailable(),
+                crossConversationBatchEnabled, mongoMappingSkipWindowMs);
+    }
+
+    public IngressEventListener(
+            MessageProducer messageProducer,
+            HistoryEventProducer historyEventProducer,
+            GroupMembershipFacade groupMembershipFacade,
+            ConversationSeqService conversationSeqService,
+            MessagePolicyEngine messagePolicyEngine,
+            GroupFanoutPlanner groupFanoutPlanner,
+            ConversationStateStore conversationStateStore,
+            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
+            IngressMessageInboxStore ingressMessageInboxStore,
+            MessageHistoryRepository messageHistoryRepository,
+            boolean crossConversationBatchEnabled,
+            long mongoMappingSkipWindowMs) {
+        this(messageProducer, historyEventProducer, groupMembershipFacade, conversationSeqService,
+                messagePolicyEngine, groupFanoutPlanner, conversationStateStore, userMaxSeqPersistenceWriter,
+                ingressMessageInboxStore, messageHistoryRepository, (SuperGroupSeqNudgeService) null,
+                crossConversationBatchEnabled, mongoMappingSkipWindowMs);
+    }
+
+    private IngressEventListener(
+            MessageProducer messageProducer,
+            HistoryEventProducer historyEventProducer,
+            GroupMembershipFacade groupMembershipFacade,
+            ConversationSeqService conversationSeqService,
+            MessagePolicyEngine messagePolicyEngine,
+            GroupFanoutPlanner groupFanoutPlanner,
+            ConversationStateStore conversationStateStore,
+            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
+            IngressMessageInboxStore ingressMessageInboxStore,
+            MessageHistoryRepository messageHistoryRepository,
+            SuperGroupSeqNudgeService superGroupSeqNudgeService,
+            boolean crossConversationBatchEnabled,
             long mongoMappingSkipWindowMs) {
         this.messageProducer = messageProducer;
         this.historyEventProducer = historyEventProducer;
@@ -96,6 +141,7 @@ public class IngressEventListener {
         this.userMaxSeqPersistenceWriter = userMaxSeqPersistenceWriter;
         this.ingressMessageInboxStore = ingressMessageInboxStore;
         this.messageHistoryRepository = messageHistoryRepository;
+        this.superGroupSeqNudgeService = superGroupSeqNudgeService;
         this.crossConversationBatchEnabled = crossConversationBatchEnabled;
         this.mongoMappingSkipWindowMs = Math.max(0L, mongoMappingSkipWindowMs);
     }
@@ -167,9 +213,15 @@ public class IngressEventListener {
         if (msgs == null || msgs.isEmpty()) return;
 
         // 普通消息 READ_RECEIPT 已废弃；已读只能走 typed CHAT_READ。
-        List<Message> acceptedMessages = msgs.stream()
-                .filter(msg -> msg != null && msg.getContentType() != ContentType.READ_RECEIPT)
-                .toList();
+        java.util.IdentityHashMap<Message, Integer> originalIndexByMessage = new java.util.IdentityHashMap<>(msgs.size());
+        List<Message> acceptedMessages = new ArrayList<>(msgs.size());
+        for (int i = 0; i < msgs.size(); i++) {
+            Message msg = msgs.get(i);
+            if (msg != null && msg.getContentType() != ContentType.READ_RECEIPT) {
+                originalIndexByMessage.put(msg, i);
+                acceptedMessages.add(msg);
+            }
+        }
         if (acceptedMessages.size() != msgs.size()) {
             log.warn("Discarded legacy READ_RECEIPT ingress messages, discarded={}",
                     msgs.size() - acceptedMessages.size());
@@ -178,7 +230,17 @@ public class IngressEventListener {
             return;
         }
 
-        Map<String, Message> uniqueMessages = uniqueMessages(acceptedMessages);
+        Map<String, Message> uniqueMessages;
+        try {
+            uniqueMessages = uniqueMessages(acceptedMessages, originalIndexByMessage);
+        } catch (BatchMessageProcessingException invalidRecord) {
+            int failedOrigIdx = invalidRecord.getFailedIndex();
+            if (failedOrigIdx > 0) {
+                // 先将前序健康记录处理完毕，再抛精准索引异常，防止 Spring Kafka 误提交未处理的前序 offset。
+                handle(msgs.subList(0, failedOrigIdx));
+            }
+            throw invalidRecord;
+        }
         String ownerToken = IdGenerator.generateUUID();
         List<IngressMessageInboxStore.Claim> claims = acquireClaims(uniqueMessages, ownerToken);
         Map<String, IngressMessageInboxStore.Claim> claimByKey = claims.stream()
@@ -200,8 +262,20 @@ public class IngressEventListener {
                 .toList());
         try {
             Map<String, GroupMessageSendPermissionResult> groupPermissions =
-                    validateGroupSendPermissions(processingMessages);
+                    validateGroupSendPermissions(processingMessages, originalIndexByMessage);
             handleClaimed(processingMessages, claimByKey, groupPermissions, ownerToken, pendingKeys);
+        } catch (BatchMessageProcessingException deniedRecord) {
+            try {
+                ingressMessageInboxStore.releaseBatch(pendingKeys, ownerToken);
+            } catch (RuntimeException releaseFailure) {
+                deniedRecord.addSuppressed(releaseFailure);
+            }
+            int failedOrigIdx = deniedRecord.getFailedIndex();
+            if (failedOrigIdx > 0) {
+                // 权限拒绝位于批次中部时，先完整处理前序健康消息再向容器上报精准失败下标。
+                handle(msgs.subList(0, failedOrigIdx));
+            }
+            throw deniedRecord;
         } catch (RuntimeException exception) {
             try {
                 ingressMessageInboxStore.releaseBatch(pendingKeys, ownerToken);
@@ -543,6 +617,7 @@ public class IngressEventListener {
         if (groupType == GroupTypeEnum.SUPER_GROUP) {
             log.debug("Group messages sent in read-fanout mode (SUPER_GROUP): groupId={}, messages={}",
                     groupId, groupMessages.size());
+            triggerSuperGroupNudge(groupId, conversationId, groupMessages, membershipVersion);
             return;
         }
         if (membershipVersion <= 0L) {
@@ -553,6 +628,25 @@ public class IngressEventListener {
         for (List<Message> jobMessages : groupFanoutPlanner.partitionMessages(groupMessages)) {
             target.add(new KeyedMessage<>(fanoutKey, buildGroupFanoutEvent(
                     groupId, conversationId, jobMessages, membershipVersion, createConversation)));
+        }
+    }
+
+    private void triggerSuperGroupNudge(
+            String groupId,
+            String conversationId,
+            List<Message> groupMessages,
+            long membershipVersion) {
+        if (superGroupSeqNudgeService == null || groupMessages == null || groupMessages.isEmpty()) {
+            return;
+        }
+        long maxSeq = 0L;
+        for (Message message : groupMessages) {
+            if (message != null && message.getSeq() != null && message.getSeq() > maxSeq) {
+                maxSeq = message.getSeq();
+            }
+        }
+        if (maxSeq > 0L) {
+            superGroupSeqNudgeService.nudgeIfDue(groupId, conversationId, maxSeq, membershipVersion);
         }
     }
 
@@ -666,9 +760,10 @@ public class IngressEventListener {
             return;
         }
         if (groupType == GroupTypeEnum.SUPER_GROUP) {
-            // 读扩散：仅持久化，客户端按 seq 拉取。无投递事件 publish。
+            // 读扩散：仅持久化并触发节流轻量水位提示，不进入 DELIVERY 写扩散队列。
             log.debug("Group messages sent in read-fanout mode (SUPER_GROUP): groupId={}, messages={}",
                     groupId, groupMessages.size());
+            triggerSuperGroupNudge(groupId, conversationId, groupMessages, membershipVersion);
             return;
         }
         if (membershipVersion <= 0L) {
@@ -882,20 +977,23 @@ public class IngressEventListener {
         return found == null ? Map.of() : found;
     }
 
-    private Map<String, Message> uniqueMessages(List<Message> messages) {
+    private Map<String, Message> uniqueMessages(
+            List<Message> messages,
+            java.util.IdentityHashMap<Message, Integer> originalIndexByMessage) {
         Map<String, Message> unique = new LinkedHashMap<>();
         Map<String, String> fingerprints = new LinkedHashMap<>();
         for (int i = 0; i < messages.size(); i++) {
             Message message = messages.get(i);
+            int origIdx = originalIndexByMessage.getOrDefault(message, i);
             if (message.getServerMsgId() == null || message.getServerMsgId().isBlank()) {
-                throw new BatchMessageProcessingException(i, "Ingress message requires serverMsgId");
+                throw new BatchMessageProcessingException(origIdx, "Ingress message requires serverMsgId");
             }
             String key = inboxKey(message);
             String fingerprint = IngressMessageFingerprint.payload(message);
             String previous = fingerprints.putIfAbsent(key, fingerprint);
             if (previous != null && !previous.equals(fingerprint)) {
                 throw new BatchMessageProcessingException(
-                        i, "Duplicate serverMsgId carries conflicting ingress payload");
+                        origIdx, "Duplicate serverMsgId carries conflicting ingress payload");
             }
             unique.putIfAbsent(key, message);
         }
@@ -903,23 +1001,29 @@ public class IngressEventListener {
     }
 
     private Map<String, GroupMessageSendPermissionResult> validateGroupSendPermissions(
-            List<Message> messages) {
+            List<Message> messages,
+            java.util.IdentityHashMap<Message, Integer> originalIndexByMessage) {
         Map<String, Map<String, Integer>> senderFirstIndexByGroup = new LinkedHashMap<>();
         for (int i = 0; i < messages.size(); i++) {
             Message message = messages.get(i);
             if (message.getChatType() != ChatType.GROUP) {
                 continue;
             }
+            int origIdx = originalIndexByMessage.getOrDefault(message, i);
             if (message.getGroupId() == null || message.getGroupId().isBlank()
                     || message.getSenderId() == null || message.getSenderId().isBlank()) {
-                throw new BatchMessageProcessingException(i, "Group ingress requires groupId and senderId");
+                throw new BatchMessageProcessingException(origIdx, "Group ingress requires groupId and senderId");
             }
             senderFirstIndexByGroup
                     .computeIfAbsent(message.getGroupId(), ignored -> new LinkedHashMap<>())
-                    .putIfAbsent(message.getSenderId(), i);
+                    .putIfAbsent(message.getSenderId(), origIdx);
         }
         Map<String, GroupMessageSendPermissionResult> results = new LinkedHashMap<>();
-        senderFirstIndexByGroup.forEach((groupId, senderIndices) -> {
+        int earliestDeniedIdx = Integer.MAX_VALUE;
+        String earliestDeniedReason = null;
+        for (Map.Entry<String, Map<String, Integer>> groupEntry : senderFirstIndexByGroup.entrySet()) {
+            String groupId = groupEntry.getKey();
+            Map<String, Integer> senderIndices = groupEntry.getValue();
             List<String> uniqueSenderIds = new ArrayList<>(senderIndices.keySet());
             GroupMessageSendPermissionResult result =
                     groupMembershipFacade.checkSendPermissions(groupId, uniqueSenderIds);
@@ -930,15 +1034,19 @@ public class IngressEventListener {
                 GroupMessageSendPermissionDecision decision = result.decisionFor(senderId);
                 if (decision == null || !decision.isAllowed()) {
                     int failedIndex = senderIndices.getOrDefault(senderId, 0);
-                    throw new BatchMessageProcessingException(
-                            failedIndex,
-                            "Group ingress sender is not allowed: groupId="
-                                    + groupId + ", senderId=" + senderId + ", permission="
-                                    + (decision == null ? "MISSING" : decision.permission().name()));
+                    if (failedIndex < earliestDeniedIdx) {
+                        earliestDeniedIdx = failedIndex;
+                        earliestDeniedReason = "Group ingress sender is not allowed: groupId="
+                                + groupId + ", senderId=" + senderId + ", permission="
+                                + (decision == null ? "MISSING" : decision.permission().name());
+                    }
                 }
             }
             results.put(groupId, result);
-        });
+        }
+        if (earliestDeniedReason != null) {
+            throw new BatchMessageProcessingException(earliestDeniedIdx, earliestDeniedReason);
+        }
         return results;
     }
 
@@ -951,6 +1059,7 @@ public class IngressEventListener {
                         IngressMessageFingerprint.payload(entry.getValue())))
                 .toList();
         List<String> requestedKeys = new ArrayList<>(messages.keySet());
+        long deadlineMillis = System.currentTimeMillis() + MAX_INBOX_LEASE_WAIT_MS;
         try {
             while (true) {
                 long now = System.currentTimeMillis();
@@ -982,7 +1091,11 @@ public class IngressEventListener {
                         .map(IngressMessageInboxStore.Claim::key)
                         .toList();
                 ingressMessageInboxStore.releaseBatch(acquiredKeys, ownerToken);
-                waitForLease(earliestLease - now);
+                long remainingBudget = deadlineMillis - System.currentTimeMillis();
+                if (remainingBudget <= 0L) {
+                    throw new IllegalStateException("Timed out waiting for ingress inbox lease");
+                }
+                waitForLease(Math.min(earliestLease - now, remainingBudget));
             }
         } catch (RuntimeException exception) {
             // claimBatch 可能部分取得租约后才失败/发现冲突；release 仅作用于当前 owner。
