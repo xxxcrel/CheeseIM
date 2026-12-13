@@ -10,6 +10,8 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionServic
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionRequest;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
+import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
+import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.IngressMessagePublisher;
@@ -179,7 +181,7 @@ public class LocalMessageSendService {
                 0L,
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(capacity),
-                new NamedThreadFactory("postoffice-send-prepare-"),
+                new DaemonThreadFactory("postoffice-send-prepare-"),
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
@@ -195,7 +197,7 @@ public class LocalMessageSendService {
                 0L,
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(capacity),
-                new NamedThreadFactory("postoffice-send-completion-"),
+                new DaemonThreadFactory("postoffice-send-completion-"),
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
@@ -206,9 +208,7 @@ public class LocalMessageSendService {
 
         private final java.util.function.Supplier<MessageSendPermissionService> delegateSupplier;
         private final long ttlMs;
-        private final int maxEntries;
-        private final ConcurrentHashMap<String, CachedPermission> cache = new ConcurrentHashMap<>();
-        private final java.util.concurrent.atomic.AtomicBoolean evicting = new java.util.concurrent.atomic.AtomicBoolean(false);
+        private final BoundedLocalCache<String, MessageSendPermissionResult> cache;
 
         private ShortTtlSingleChatPermissionProxy(
                 java.util.function.Supplier<MessageSendPermissionService> delegateSupplier,
@@ -216,7 +216,7 @@ public class LocalMessageSendService {
                 int maxEntries) {
             this.delegateSupplier = delegateSupplier;
             this.ttlMs = ttlMs;
-            this.maxEntries = maxEntries;
+            this.cache = new BoundedLocalCache<>(maxEntries);
         }
 
         @Override
@@ -231,18 +231,15 @@ public class LocalMessageSendService {
             String key = request.getSenderId() + "|" + request.getReceiverId() + "|"
                     + (request.getConversationId() == null ? "" : request.getConversationId());
             long now = System.currentTimeMillis();
-            CachedPermission cached = cache.get(key);
-            if (cached != null && now < cached.expiresAtMillis()) {
-                return cached.result();
+            MessageSendPermissionResult cached = cache.getIfPresent(key, now);
+            if (cached != null) {
+                return cached;
             }
             MessageSendPermissionResult fresh = delegate.check(request);
             if (isCacheableAllowedResult(fresh)) {
-                if (cache.size() >= maxEntries) {
-                    evictExpiredOrTrim(now);
-                }
-                cache.put(key, new CachedPermission(fresh, now + jitteredTtl(ttlMs)));
+                cache.put(key, fresh, jitteredTtl(ttlMs), now);
             } else {
-                cache.remove(key);
+                cache.invalidate(key);
             }
             return fresh;
         }
@@ -255,30 +252,6 @@ public class LocalMessageSendService {
             ReceiveOption convOpt = ReceiveOption.fromCode(result.getConversationReceiveOption());
             return globalOpt != ReceiveOption.BLOCK && convOpt != ReceiveOption.BLOCK;
         }
-
-        private void evictExpiredOrTrim(long now) {
-            if (!evicting.compareAndSet(false, true)) {
-                return;
-            }
-            try {
-                cache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
-                int targetRemove = Math.max(1, maxEntries / 4);
-                if (cache.size() >= maxEntries) {
-                    Iterator<String> iterator = cache.keySet().iterator();
-                    int removed = 0;
-                    while (iterator.hasNext() && removed < targetRemove) {
-                        iterator.next();
-                        iterator.remove();
-                        removed++;
-                    }
-                }
-            } finally {
-                evicting.set(false);
-            }
-        }
-
-        private record CachedPermission(MessageSendPermissionResult result, long expiresAtMillis) {
-        }
     }
 
     /**
@@ -288,9 +261,7 @@ public class LocalMessageSendService {
 
         private final java.util.function.Supplier<GroupMessageSendPermissionService> delegateSupplier;
         private final long ttlMs;
-        private final int maxEntries;
-        private final ConcurrentHashMap<String, CachedGroupPermission> cache = new ConcurrentHashMap<>();
-        private final java.util.concurrent.atomic.AtomicBoolean evicting = new java.util.concurrent.atomic.AtomicBoolean(false);
+        private final BoundedLocalCache<String, CachedGroupPermission> cache;
 
         private ShortTtlGroupChatPermissionProxy(
                 java.util.function.Supplier<GroupMessageSendPermissionService> delegateSupplier,
@@ -298,7 +269,7 @@ public class LocalMessageSendService {
                 int maxEntries) {
             this.delegateSupplier = delegateSupplier;
             this.ttlMs = ttlMs;
-            this.maxEntries = maxEntries;
+            this.cache = new BoundedLocalCache<>(maxEntries);
         }
 
         @Override
@@ -323,8 +294,8 @@ public class LocalMessageSendService {
                 if (senderId == null || senderId.isBlank()) {
                     continue;
                 }
-                CachedGroupPermission entry = cache.get(cacheKey(groupId, senderId));
-                if (entry != null && now < entry.expiresAtMillis()) {
+                CachedGroupPermission entry = cache.getIfPresent(cacheKey(groupId, senderId), now);
+                if (entry != null) {
                     resolved.put(senderId, entry.decision());
                     cachedGroupType = entry.groupType();
                     cachedMembershipVersion = Math.max(cachedMembershipVersion, entry.membershipVersion());
@@ -346,18 +317,15 @@ public class LocalMessageSendService {
                 return null;
             }
             if (fresh.getGroupType() != null) {
-                long expiresAt = now + jitteredTtl(ttlMs);
+                long ttl = jitteredTtl(ttlMs);
                 for (String senderId : querySenders) {
                     GroupMessageSendPermissionDecision decision = fresh.decisionFor(senderId);
                     String key = cacheKey(groupId, senderId);
                     if (decision != null && decision.isAllowed()) {
-                        if (cache.size() >= maxEntries) {
-                            evictExpiredOrTrim(now);
-                        }
                         cache.put(key, new CachedGroupPermission(
-                                fresh.getGroupType(), fresh.getMembershipVersion(), decision, expiresAt));
+                                fresh.getGroupType(), fresh.getMembershipVersion(), decision), ttl, now);
                     } else {
-                        cache.remove(key);
+                        cache.invalidate(key);
                     }
                     if (decision != null) {
                         resolved.put(senderId, decision);
@@ -385,27 +353,6 @@ public class LocalMessageSendService {
             return result;
         }
 
-        private void evictExpiredOrTrim(long now) {
-            if (!evicting.compareAndSet(false, true)) {
-                return;
-            }
-            try {
-                cache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
-                int targetRemove = Math.max(1, maxEntries / 4);
-                if (cache.size() >= maxEntries) {
-                    Iterator<String> iterator = cache.keySet().iterator();
-                    int removed = 0;
-                    while (iterator.hasNext() && removed < targetRemove) {
-                        iterator.next();
-                        iterator.remove();
-                        removed++;
-                    }
-                }
-            } finally {
-                evicting.set(false);
-            }
-        }
-
         private static String cacheKey(String groupId, String senderId) {
             return groupId + "|" + senderId;
         }
@@ -413,8 +360,7 @@ public class LocalMessageSendService {
         private record CachedGroupPermission(
                 com.cheeseocean.im.common.api.enums.GroupTypeEnum groupType,
                 long membershipVersion,
-                GroupMessageSendPermissionDecision decision,
-                long expiresAtMillis) {
+                GroupMessageSendPermissionDecision decision) {
         }
     }
 
@@ -424,22 +370,5 @@ public class LocalMessageSendService {
         }
         long jitterBound = Math.max(1L, baseTtlMs / 5L);
         return baseTtlMs + ThreadLocalRandom.current().nextLong(jitterBound + 1L);
-    }
-
-    private static final class NamedThreadFactory implements ThreadFactory {
-
-        private final String prefix;
-        private final AtomicInteger sequence = new AtomicInteger();
-
-        private NamedThreadFactory(String prefix) {
-            this.prefix = prefix;
-        }
-
-        @Override
-        public Thread newThread(Runnable runnable) {
-            Thread thread = new Thread(runnable, prefix + sequence.incrementAndGet());
-            thread.setDaemon(true);
-            return thread;
-        }
     }
 }

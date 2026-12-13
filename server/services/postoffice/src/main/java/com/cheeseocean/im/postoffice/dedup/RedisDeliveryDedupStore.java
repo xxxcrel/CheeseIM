@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postoffice.dedup;
 
+import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
@@ -64,8 +65,8 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
     private final long claimTtlSeconds;
     private final long localDeliveredTtlMs;
     /** 本节点已确认 DELIVERED 终态的短 TTL 有界缓存，重放消息短路直返 DELIVERED 降低 Redis 写/读开销。 */
-    private final ConcurrentHashMap<String, Long> localDeliveredCache = new ConcurrentHashMap<>();
-    private final java.util.concurrent.atomic.AtomicBoolean localEvicting = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final BoundedLocalCache<String, Boolean> localDeliveredCache =
+            new BoundedLocalCache<>(LOCAL_DELIVERED_MAX_ENTRIES, 5);
 
     public RedisDeliveryDedupStore(
             StringRedisTemplate redisTemplate,
@@ -181,38 +182,11 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
     }
 
     private boolean isLocallyDelivered(String key) {
-        Long expiresAt = localDeliveredCache.get(key);
-        if (expiresAt == null) {
-            return false;
-        }
-        if (System.currentTimeMillis() < expiresAt) {
-            return true;
-        }
-        localDeliveredCache.remove(key, expiresAt);
-        return false;
+        return Boolean.TRUE.equals(localDeliveredCache.getIfPresent(key, System.currentTimeMillis()));
     }
 
     private void markLocallyDelivered(String key) {
-        long now = System.currentTimeMillis();
-        if (localDeliveredCache.size() >= LOCAL_DELIVERED_MAX_ENTRIES
-                && localEvicting.compareAndSet(false, true)) {
-            try {
-                localDeliveredCache.entrySet().removeIf(entry -> entry.getValue() <= now);
-                if (localDeliveredCache.size() >= LOCAL_DELIVERED_MAX_ENTRIES) {
-                    int targetRemove = Math.max(1, LOCAL_DELIVERED_MAX_ENTRIES / 5);
-                    Iterator<String> iterator = localDeliveredCache.keySet().iterator();
-                    int removed = 0;
-                    while (iterator.hasNext() && removed < targetRemove) {
-                        iterator.next();
-                        iterator.remove();
-                        removed++;
-                    }
-                }
-            } finally {
-                localEvicting.set(false);
-            }
-        }
-        localDeliveredCache.put(key, now + localDeliveredTtlMs);
+        localDeliveredCache.put(key, Boolean.TRUE, localDeliveredTtlMs, System.currentTimeMillis());
     }
 
     @Override

@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
+import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
@@ -46,9 +47,8 @@ public class GroupFanoutEventListener {
     private final int memberPageSize;
     private final long jobLeaseMillis;
     // (groupId, membershipVersion, cursor, pageSize) 对应不可变成员快照，进程内短 TTL 缓存无脏读风险。
-    private final ConcurrentHashMap<String, CachedMemberPage> memberPageCache = new ConcurrentHashMap<>();
-    private final java.util.concurrent.atomic.AtomicBoolean memberPageEvicting =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final BoundedLocalCache<String, GroupMemberPage> memberPageCache =
+            new BoundedLocalCache<>(MEMBER_PAGE_CACHE_MAX_ENTRIES);
 
     @DubboReference(check = false, retries = 0)
     private ConversationService conversationService;
@@ -322,37 +322,16 @@ public class GroupFanoutEventListener {
         String key = groupId + "|" + membershipVersion + "|" + afterJoinedVersion + "|"
                 + nullSafe(afterUserId) + "|" + nullSafe(afterEpochId) + "|" + pageSize;
         long now = System.currentTimeMillis();
-        CachedMemberPage cached = memberPageCache.get(key);
-        if (cached != null && now < cached.expiresAtMillis()) {
-            return cached.page();
+        GroupMemberPage cached = memberPageCache.getIfPresent(key, now);
+        if (cached != null) {
+            return cached;
         }
         GroupMemberPage loaded = groupMembershipFacade.loadGroupMembersPage(
                 groupId, membershipVersion, afterJoinedVersion, afterUserId, afterEpochId, pageSize);
         if (loaded != null) {
-            if (memberPageCache.size() >= MEMBER_PAGE_CACHE_MAX_ENTRIES
-                    && memberPageEvicting.compareAndSet(false, true)) {
-                try {
-                    memberPageCache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
-                    if (memberPageCache.size() >= MEMBER_PAGE_CACHE_MAX_ENTRIES) {
-                        int targetRemove = Math.max(1, MEMBER_PAGE_CACHE_MAX_ENTRIES / 4);
-                        Iterator<String> iterator = memberPageCache.keySet().iterator();
-                        int removed = 0;
-                        while (iterator.hasNext() && removed < targetRemove) {
-                            iterator.next();
-                            iterator.remove();
-                            removed++;
-                        }
-                    }
-                } finally {
-                    memberPageEvicting.set(false);
-                }
-            }
-            memberPageCache.put(key, new CachedMemberPage(loaded, now + MEMBER_PAGE_CACHE_TTL_MS));
+            memberPageCache.put(key, loaded, MEMBER_PAGE_CACHE_TTL_MS, now);
         }
         return loaded;
-    }
-
-    private record CachedMemberPage(GroupMemberPage page, long expiresAtMillis) {
     }
 
     private String nullSafe(String value) {

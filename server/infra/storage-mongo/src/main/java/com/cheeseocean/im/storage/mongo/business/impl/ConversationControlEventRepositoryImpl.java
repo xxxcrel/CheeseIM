@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationControlEventCursorDoc;
 import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationControlEventDoc;
+import com.cheeseocean.im.common.core.business.repository.ControlEventCursorCodec;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
@@ -45,9 +46,9 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
 
     private static final int DEFAULT_QUERY_LIMIT = 200;
     private static final int MAX_QUERY_LIMIT = 500;
-    static final int CURSOR_SHARD_COUNT = 64;
-    static final int MAX_TARGETS_PER_EVENT = 200;
-    static final int DEFAULT_CURSOR_RESERVE_BATCH = 256;
+    static final int CURSOR_SHARD_COUNT = ControlEventCursorCodec.CURSOR_SHARD_COUNT;
+    static final int MAX_TARGETS_PER_EVENT = ControlEventCursorCodec.MAX_TARGETS_PER_EVENT;
+    static final int DEFAULT_CURSOR_RESERVE_BATCH = ControlEventCursorCodec.DEFAULT_CURSOR_RESERVE_BATCH;
 
     private final MongoTemplate mongoTemplate;
     private final int cursorReserveBatch;
@@ -429,29 +430,15 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
     }
 
     static int cursorShard(String targetUserId) {
-        return Math.floorMod(targetUserId.hashCode(), CURSOR_SHARD_COUNT);
+        return ControlEventCursorCodec.cursorShard(targetUserId);
     }
 
     static long encodeCursor(long localCursor, int shardId) {
-        if (localCursor > (Long.MAX_VALUE - shardId) / CURSOR_SHARD_COUNT) {
-            throw new IllegalStateException("Conversation control event cursor exhausted");
-        }
-        return localCursor * CURSOR_SHARD_COUNT + shardId;
+        return ControlEventCursorCodec.encodeCursor(localCursor, shardId);
     }
 
     static List<List<String>> partitionTargets(List<String> targetUserIds) {
-        Map<Integer, List<String>> byShard = new LinkedHashMap<>();
-        targetUserIds.stream().distinct().forEach(target ->
-                byShard.computeIfAbsent(cursorShard(target), ignored -> new ArrayList<>()).add(target));
-        List<List<String>> partitions = new ArrayList<>();
-        for (List<String> shardTargets : byShard.values()) {
-            shardTargets.sort(String::compareTo);
-            for (int offset = 0; offset < shardTargets.size(); offset += MAX_TARGETS_PER_EVENT) {
-                partitions.add(new ArrayList<>(shardTargets.subList(
-                        offset, Math.min(offset + MAX_TARGETS_PER_EVENT, shardTargets.size()))));
-            }
-        }
-        return partitions;
+        return ControlEventCursorCodec.partitionTargets(targetUserIds);
     }
 
     private static ConversationControlEvent copyWithTargets(ConversationControlEvent source, List<String> targets) {

@@ -2,6 +2,7 @@ package com.cheeseocean.im.storage.mongo.business.impl;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.storage.mongo.business.document.conversation.UserConversationDoc;
+import com.cheeseocean.im.common.core.business.repository.RepositoryLimits;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.BulkOperationException;
@@ -228,7 +229,7 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
     }
 
     /** 全量拉取安全上限，避免极端账号（如客服/机器人）无界装载会话导致内存放大。 */
-    static final int MAX_FIND_ALL_LIMIT = 5_000;
+    static final int MAX_FIND_ALL_LIMIT = RepositoryLimits.MAX_CONVERSATIONS_PER_USER;
 
     @Override
     public List<UserConversation> findAll(String ownerUserId) {

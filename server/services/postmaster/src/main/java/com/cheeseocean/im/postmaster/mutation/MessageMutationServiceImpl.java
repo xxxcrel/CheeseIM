@@ -13,6 +13,7 @@ import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
+import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
@@ -84,18 +85,13 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         this.controlEventRepository = controlEventRepository;
         this.objectMapper = objectMapper;
         this.conversationStateStore = conversationStateStore;
-        AtomicInteger threadIdx = new AtomicInteger();
         this.asyncNotifyExecutor = new ThreadPoolExecutor(
                 2,
                 8,
                 60L,
                 TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(2_000),
-                runnable -> {
-                    Thread thread = new Thread(runnable, "revoke-notify-" + threadIdx.incrementAndGet());
-                    thread.setDaemon(true);
-                    return thread;
-                },
+                new DaemonThreadFactory("revoke-notify-"),
                 new ThreadPoolExecutor.AbortPolicy());
     }
 

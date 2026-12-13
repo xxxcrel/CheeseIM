@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.api.business.domain.FriendRequest;
 import com.cheeseocean.im.common.api.business.domain.Friendship;
 import com.cheeseocean.im.common.api.enums.HandleResultEnum;
 import com.cheeseocean.im.common.api.friend.FriendRelationService;
+import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
@@ -59,10 +60,7 @@ public class FriendRelationServiceImpl implements FriendRelationService {
     private final CacheRegion<List<FriendRequest>> outgoingRequestCache;
     private final CacheRegion<Boolean> blacklistCache;
     private final long blacklistLocalCacheTtlMs;
-    private final int blacklistLocalCacheMaxSize;
-    private final ConcurrentHashMap<String, LocalBooleanEntry> blacklistLocalCache = new ConcurrentHashMap<>();
-    private final java.util.concurrent.atomic.AtomicBoolean blacklistEvicting =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final BoundedLocalCache<String, Boolean> blacklistLocalCache;
 
     @Autowired
     public FriendRelationServiceImpl(
@@ -87,7 +85,7 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         this.outgoingRequestCache = cacheStore.listRegion("business:friend:outgoing:", FriendRequest.class, FRIEND_CACHE_TTL);
         this.blacklistCache = cacheStore.region("business:friend:blocked:", Boolean.class, BLACKLIST_CACHE_TTL);
         this.blacklistLocalCacheTtlMs = Math.max(0L, blacklistLocalCacheTtlMs);
-        this.blacklistLocalCacheMaxSize = Math.max(1_000, blacklistLocalCacheMaxSize);
+        this.blacklistLocalCache = new BoundedLocalCache<>(Math.max(1_000, blacklistLocalCacheMaxSize), 5);
     }
 
     public FriendRelationServiceImpl(
@@ -284,10 +282,9 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         }
         String key = blockedKey(targetUserId, userId);
         if (blacklistLocalCacheTtlMs > 0L) {
-            long now = System.currentTimeMillis();
-            LocalBooleanEntry local = blacklistLocalCache.get(key);
-            if (local != null && now < local.expiresAtMs()) {
-                return local.value();
+            Boolean local = blacklistLocalCache.getIfPresent(key, System.currentTimeMillis());
+            if (local != null) {
+                return local;
             }
         }
         Boolean blocked = blacklistCache.getOrLoad(
@@ -297,28 +294,10 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         boolean result = Boolean.TRUE.equals(blocked);
         if (blacklistLocalCacheTtlMs > 0L) {
             long now = System.currentTimeMillis();
-            if (blacklistLocalCache.size() >= blacklistLocalCacheMaxSize
-                    && blacklistEvicting.compareAndSet(false, true)) {
-                try {
-                    blacklistLocalCache.entrySet().removeIf(entry -> entry.getValue().expiresAtMs() <= now);
-                    if (blacklistLocalCache.size() >= blacklistLocalCacheMaxSize) {
-                        int targetRemove = Math.max(1, blacklistLocalCacheMaxSize / 5);
-                        java.util.Iterator<String> iterator = blacklistLocalCache.keySet().iterator();
-                        int removed = 0;
-                        while (iterator.hasNext() && removed < targetRemove) {
-                            iterator.next();
-                            iterator.remove();
-                            removed++;
-                        }
-                    }
-                } finally {
-                    blacklistEvicting.set(false);
-                }
-            }
             long jitter = blacklistLocalCacheTtlMs > 10L
                     ? java.util.concurrent.ThreadLocalRandom.current().nextLong(blacklistLocalCacheTtlMs / 5L + 1L)
                     : 0L;
-            blacklistLocalCache.put(key, new LocalBooleanEntry(result, now + blacklistLocalCacheTtlMs + jitter));
+            blacklistLocalCache.put(key, result, blacklistLocalCacheTtlMs + jitter, now);
         }
         return result;
     }
@@ -348,11 +327,8 @@ public class FriendRelationServiceImpl implements FriendRelationService {
 
     private void evictBlacklistCache(String blockerUserId, String blockedUserId) {
         String key = blockedKey(blockerUserId, blockedUserId);
-        blacklistLocalCache.remove(key);
+        blacklistLocalCache.invalidate(key);
         cacheInvalidator.evict(blacklistCache, key);
-    }
-
-    private record LocalBooleanEntry(boolean value, long expiresAtMs) {
     }
 
     @Override

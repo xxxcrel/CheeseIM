@@ -66,15 +66,11 @@ public final class RedisClusterSafeBatchExecutor {
         if (keys == null || keys.isEmpty()) {
             return List.of();
         }
-        List<String> result = redisTemplate.execute((RedisCallback<List<String>>) connection -> {
-            if (connection.getNativeConnection() instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
-                return executeAsyncGets(rawAsync, keys);
-            }
-            if (connection instanceof RedisClusterConnection clusterConnection) {
-                return executeClusterSyncGets(clusterConnection, keys);
-            }
-            return executeStandaloneGets(connection, keys);
-        });
+        List<String> result = executeByMode(
+                redisTemplate,
+                async -> executeAsyncGets(async, keys),
+                cluster -> executeClusterSyncGets(cluster, keys),
+                standalone -> executeStandaloneGets(standalone, keys));
         return result == null ? Collections.nCopies(keys.size(), null) : result;
     }
 
@@ -90,15 +86,11 @@ public final class RedisClusterSafeBatchExecutor {
         if (keys == null || keys.isEmpty()) {
             return List.of();
         }
-        List<Map<String, String>> result = redisTemplate.execute((RedisCallback<List<Map<String, String>>>) connection -> {
-            if (connection.getNativeConnection() instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
-                return executeAsyncHashGetAlls(rawAsync, keys);
-            }
-            if (connection instanceof RedisClusterConnection clusterConnection) {
-                return executeClusterSyncHashGetAlls(clusterConnection, keys);
-            }
-            return executeStandaloneHashGetAlls(connection, keys);
-        });
+        List<Map<String, String>> result = executeByMode(
+                redisTemplate,
+                async -> executeAsyncHashGetAlls(async, keys),
+                cluster -> executeClusterSyncHashGetAlls(cluster, keys),
+                standalone -> executeStandaloneHashGetAlls(standalone, keys));
         return result == null ? Collections.nCopies(keys.size(), Map.of()) : result;
     }
 
@@ -114,16 +106,11 @@ public final class RedisClusterSafeBatchExecutor {
             return;
         }
         long ttlMillis = (ttl != null && !ttl.isZero() && !ttl.isNegative()) ? ttl.toMillis() : 0L;
-        redisTemplate.execute((RedisCallback<Void>) connection -> {
-            if (connection.getNativeConnection() instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
-                executeAsyncSets(rawAsync, entries, ttlMillis);
-            } else if (connection instanceof RedisClusterConnection clusterConnection) {
-                executeClusterSyncSets(clusterConnection, entries, ttlMillis);
-            } else {
-                executeStandaloneSets(connection, entries, ttlMillis);
-            }
-            return null;
-        });
+        executeByMode(
+                redisTemplate,
+                async -> { executeAsyncSets(async, entries, ttlMillis); return null; },
+                cluster -> { executeClusterSyncSets(cluster, entries, ttlMillis); return null; },
+                standalone -> { executeStandaloneSets(standalone, entries, ttlMillis); return null; });
     }
 
     /**
@@ -134,16 +121,11 @@ public final class RedisClusterSafeBatchExecutor {
         if (keys == null || keys.isEmpty()) {
             return;
         }
-        redisTemplate.execute((RedisCallback<Void>) connection -> {
-            if (connection.getNativeConnection() instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
-                executeAsyncDeletes(rawAsync, keys);
-            } else if (connection instanceof RedisClusterConnection clusterConnection) {
-                executeClusterSyncDeletes(clusterConnection, keys);
-            } else {
-                executeStandaloneDeletes(connection, keys);
-            }
-            return null;
-        });
+        executeByMode(
+                redisTemplate,
+                async -> { executeAsyncDeletes(async, keys); return null; },
+                cluster -> { executeClusterSyncDeletes(cluster, keys); return null; },
+                standalone -> { executeStandaloneDeletes(standalone, keys); return null; });
     }
 
     /**
@@ -160,16 +142,28 @@ public final class RedisClusterSafeBatchExecutor {
         if (invocations == null || invocations.isEmpty()) {
             return List.of();
         }
-        List<Object> results = redisTemplate.execute((RedisCallback<List<Object>>) connection -> {
+        List<Object> results = executeByMode(
+                redisTemplate,
+                async -> executeAsyncLuaBatch(async, script, returnType, invocations),
+                cluster -> executeClusterSyncLuaBatch(cluster, script, returnType, invocations),
+                standalone -> executeStandaloneLuaBatch(standalone, script, returnType, invocations));
+        return results == null ? List.of() : results;
+    }
+
+    private static <R> R executeByMode(
+            StringRedisTemplate redisTemplate,
+            java.util.function.Function<RedisClusterAsyncCommands<?, ?>, R> asyncFn,
+            java.util.function.Function<RedisClusterConnection, R> clusterSyncFn,
+            java.util.function.Function<RedisConnection, R> standaloneFn) {
+        return redisTemplate.execute((RedisCallback<R>) connection -> {
             if (connection.getNativeConnection() instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
-                return executeAsyncLuaBatch(rawAsync, script, returnType, invocations);
+                return asyncFn.apply(rawAsync);
             }
             if (connection instanceof RedisClusterConnection clusterConnection) {
-                return executeClusterSyncLuaBatch(clusterConnection, script, returnType, invocations);
+                return clusterSyncFn.apply(clusterConnection);
             }
-            return executeStandaloneLuaBatch(connection, script, returnType, invocations);
+            return standaloneFn.apply(connection);
         });
-        return results == null ? List.of() : results;
     }
 
     @SuppressWarnings("unchecked")

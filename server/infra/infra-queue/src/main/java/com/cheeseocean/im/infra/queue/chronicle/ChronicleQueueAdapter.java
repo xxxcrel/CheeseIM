@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
+import com.cheeseocean.im.common.core.concurrent.HashMix;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
@@ -205,19 +206,7 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         if (key == null || key.isEmpty()) {
             return Math.floorMod(roundRobinPartition.getAndIncrement(), partitions);
         }
-        return Math.floorMod(mixHash(key.hashCode()), partitions);
-    }
-
-    /**
-     * 对 String.hashCode 做 Murmur3 32-bit finalizer 混洗，避免对称/递增会话 key 对 2^k 分片数产生低位共振。
-     */
-    private static int mixHash(int h) {
-        h ^= (h >>> 16);
-        h *= 0x85ebca6b;
-        h ^= (h >>> 13);
-        h *= 0xc2b2ae35;
-        h ^= (h >>> 16);
-        return h;
+        return HashMix.shardIndex(key, partitions);
     }
 
     private ChronicleQueue queue(TopicPartition tp) {

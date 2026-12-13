@@ -2,6 +2,7 @@ package com.cheeseocean.im.storage.jdbc.business;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
+import com.cheeseocean.im.common.core.business.repository.RepositoryLimits;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImUserConversationRecord;
 import org.jooq.BatchBindStep;
@@ -322,7 +323,7 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
     }
 
     /** 全量拉取安全上限，避免极端账号（如客服/机器人）无界装载会话导致内存放大。 */
-    static final int MAX_FIND_ALL_LIMIT = 5_000;
+    static final int MAX_FIND_ALL_LIMIT = RepositoryLimits.MAX_CONVERSATIONS_PER_USER;
 
     @Override
     public List<UserConversation> findAll(String ownerUserId) {

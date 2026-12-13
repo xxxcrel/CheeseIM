@@ -1,5 +1,6 @@
 package com.cheeseocean.im.business.service.group;
 
+import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
@@ -34,10 +35,10 @@ public class GroupPermissionMetadataCache {
 
     private final CacheRegion<GroupPermissionMetadataSnapshot> region;
     private final PostCommitCacheInvalidator cacheInvalidator;
-    private final ConcurrentHashMap<String, LocalEntry> localCache = new ConcurrentHashMap<>();
+    private final BoundedLocalCache<String, GroupPermissionMetadataSnapshot> localCache =
+            new BoundedLocalCache<>(L1_MAX_ENTRIES);
     private final ConcurrentHashMap<String, CompletableFuture<GroupPermissionMetadataSnapshot>> inFlight =
             new ConcurrentHashMap<>();
-    private final AtomicBoolean evicting = new AtomicBoolean(false);
 
     @Autowired
     public GroupPermissionMetadataCache(CacheStore cacheStore, PostCommitCacheInvalidator cacheInvalidator) {
@@ -59,9 +60,9 @@ public class GroupPermissionMetadataCache {
             return region.getOrLoad(groupId, loader);
         }
         long now = System.currentTimeMillis();
-        LocalEntry cached = localCache.get(groupId);
-        if (cached != null && now < cached.expiresAtMillis()) {
-            return cached.snapshot();
+        GroupPermissionMetadataSnapshot cached = localCache.getIfPresent(groupId, now);
+        if (cached != null) {
+            return cached;
         }
         CompletableFuture<GroupPermissionMetadataSnapshot> created = new CompletableFuture<>();
         CompletableFuture<GroupPermissionMetadataSnapshot> existing = inFlight.putIfAbsent(groupId, created);
@@ -91,34 +92,12 @@ public class GroupPermissionMetadataCache {
     }
 
     public void evict(String groupId) {
-        if (groupId != null) {
-            localCache.remove(groupId);
-        }
+        localCache.invalidate(groupId);
         cacheInvalidator.evict(region, groupId);
     }
 
     private void putLocal(String groupId, GroupPermissionMetadataSnapshot snapshot, long now) {
-        if (localCache.size() >= L1_MAX_ENTRIES && evicting.compareAndSet(false, true)) {
-            try {
-                localCache.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
-                if (localCache.size() >= L1_MAX_ENTRIES) {
-                    int toRemove = Math.max(1, L1_MAX_ENTRIES / 4);
-                    Iterator<String> iterator = localCache.keySet().iterator();
-                    int removed = 0;
-                    while (iterator.hasNext() && removed < toRemove) {
-                        iterator.next();
-                        iterator.remove();
-                        removed++;
-                    }
-                }
-            } finally {
-                evicting.set(false);
-            }
-        }
         long jitterMs = ThreadLocalRandom.current().nextLong(L1_TTL_MS / 5L + 1L);
-        localCache.put(groupId, new LocalEntry(snapshot, now + L1_TTL_MS + jitterMs));
-    }
-
-    private record LocalEntry(GroupPermissionMetadataSnapshot snapshot, long expiresAtMillis) {
+        localCache.put(groupId, snapshot, L1_TTL_MS + jitterMs, now);
     }
 }

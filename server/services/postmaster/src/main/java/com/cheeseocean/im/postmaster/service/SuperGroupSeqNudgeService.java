@@ -10,6 +10,8 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
+import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
+import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
@@ -49,8 +51,8 @@ public class SuperGroupSeqNudgeService {
     private final boolean enabled;
     private final long nudgeIntervalMillis;
     private final int maxPagesPerNudge;
-    private final ConcurrentHashMap<String, Long> lastNudgeAtByGroup = new ConcurrentHashMap<>();
-    private final AtomicBoolean evicting = new AtomicBoolean(false);
+    private final BoundedLocalCache<String, Boolean> nudgeThrottleCache =
+            new BoundedLocalCache<>(MAX_TRACKED_GROUPS);
     private final Executor executor;
     private final ExecutorService ownedExecutor;
 
@@ -70,18 +72,13 @@ public class SuperGroupSeqNudgeService {
         this.nudgeIntervalMillis = Math.max(100L, nudgeIntervalMillis);
         this.maxPagesPerNudge = Math.max(1, maxPagesPerNudge);
         int poolSize = Math.max(1, threads);
-        AtomicInteger threadIndex = new AtomicInteger(1);
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
                 poolSize,
                 poolSize,
                 0L,
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(Math.max(64, queueCapacity)),
-                r -> {
-                    Thread t = new Thread(r, "super-group-nudge-" + threadIndex.getAndIncrement());
-                    t.setDaemon(true);
-                    return t;
-                },
+                new DaemonThreadFactory("super-group-nudge-"),
                 new ThreadPoolExecutor.DiscardOldestPolicy());
         this.executor = pool;
         this.ownedExecutor = pool;
@@ -114,18 +111,10 @@ public class SuperGroupSeqNudgeService {
             return;
         }
         long now = System.currentTimeMillis();
-        AtomicBoolean due = new AtomicBoolean(false);
-        lastNudgeAtByGroup.compute(groupId, (key, lastAt) -> {
-            if (lastAt == null || now - lastAt >= nudgeIntervalMillis) {
-                due.set(true);
-                return now;
-            }
-            return lastAt;
-        });
-        if (!due.get()) {
+        if (Boolean.TRUE.equals(nudgeThrottleCache.getIfPresent(groupId, now))) {
             return;
         }
-        evictIfNeeded(now);
+        nudgeThrottleCache.put(groupId, Boolean.TRUE, nudgeIntervalMillis, now);
         executor.execute(() -> dispatchNudgePages(groupId, conversationId, maxSeq, membershipVersion));
     }
 
@@ -193,28 +182,6 @@ public class SuperGroupSeqNudgeService {
         payload.setMsg(nudgeMsg);
         payload.setDeliveryId(nudgeId);
         return ServerEnvelope.of(CommandType.CHAT_RECV, nudgeId, payload);
-    }
-
-    private void evictIfNeeded(long now) {
-        if (lastNudgeAtByGroup.size() < MAX_TRACKED_GROUPS || !evicting.compareAndSet(false, true)) {
-            return;
-        }
-        try {
-            long expireBefore = now - nudgeIntervalMillis * 10L;
-            lastNudgeAtByGroup.entrySet().removeIf(entry -> entry.getValue() < expireBefore);
-            if (lastNudgeAtByGroup.size() >= MAX_TRACKED_GROUPS) {
-                int targetRemove = MAX_TRACKED_GROUPS / 4;
-                Iterator<String> it = lastNudgeAtByGroup.keySet().iterator();
-                int removed = 0;
-                while (it.hasNext() && removed < targetRemove) {
-                    it.next();
-                    it.remove();
-                    removed++;
-                }
-            }
-        } finally {
-            evicting.set(false);
-        }
     }
 
     @PreDestroy
