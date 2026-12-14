@@ -102,7 +102,9 @@ public class DeliveryNotificationBatchDispatcher {
             long updatedAt,
             long expiresAt,
             ControlNotificationDispatcher dispatcher) {
-        writer.enqueue(senderUserId, new PendingNotification(
+        // 按 senderUserId|conversationId 分片，兼顾同会话合并与打散大 V/系统号发件人单队列热点。
+        String shardKey = senderUserId + "|" + conversationId;
+        writer.enqueue(shardKey, new PendingNotification(
                 conversationId, recipientUserId, deviceId, senderUserId,
                 deliveredSeq, updatedAt, expiresAt, dispatcher));
     }
@@ -137,18 +139,18 @@ public class DeliveryNotificationBatchDispatcher {
         }
         List<ConversationControlEvent> persisted = List.of();
         if (controlEventRepository != null && !toInsert.isEmpty()) {
-            try {
-                persisted = controlEventRepository.appendBatch(toInsert);
-            } catch (RuntimeException exception) {
-                log.warn("批量写入送达控制事件失败，降级直推在线端，batchSize={}", toInsert.size(), exception);
-            }
+            // 写 outbox 失败必须抛出由 ShardedAsyncBatchWriter 退避重试，避免吞错导致离线发件人永久丢失送达回执。
+            persisted = controlEventRepository.appendBatch(toInsert);
         }
-        if (persisted == null || persisted.isEmpty()) {
+        if (controlEventRepository == null) {
             List<PendingDispatchItem> fallbackItems = new ArrayList<>(dispatchByEventId.size());
             for (Map.Entry<String, DispatchEntry> entry : dispatchByEventId.entrySet()) {
                 fallbackItems.add(new PendingDispatchItem(entry.getKey(), entry.getValue().item(), entry.getValue().body(), false));
             }
             dispatchOnlineBatch(fallbackItems);
+            return;
+        }
+        if (persisted == null || persisted.isEmpty()) {
             return;
         }
         List<PendingDispatchItem> pendingDispatches = new ArrayList<>(persisted.size());

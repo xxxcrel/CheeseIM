@@ -436,15 +436,13 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         if (isBlank(userId)) {
             return new ArrayList<>();
         }
-        List<String> candidates = requestedConversationIds;
-        if (candidates == null || candidates.isEmpty()) {
-            candidates = conversationService.getConversationIds(userId);
+        List<UserConversation> conversations;
+        if (requestedConversationIds == null || requestedConversationIds.isEmpty()) {
+            // 直接获取全量已授权会话，避免先 getConversationIds 再 getConversations 触发两次 findInGroups。
+            conversations = conversationService.getAllConversations(userId);
+        } else {
+            conversations = conversationService.getConversations(userId, requestedConversationIds);
         }
-        if (candidates == null || candidates.isEmpty()) {
-            return new ArrayList<>();
-        }
-        // ConversationService.getConversations 已按实时权限与群成员事实过滤可见集合，此处不再重复查询。
-        List<UserConversation> conversations = conversationService.getConversations(userId, candidates);
         if (conversations == null || conversations.isEmpty()) {
             return new ArrayList<>();
         }

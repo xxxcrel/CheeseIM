@@ -96,16 +96,15 @@ final class ConversationSettingsMutationService {
             if (toCreate.isEmpty()) {
                 return;
             }
-            // 单次批量幂等插入所有缺失会话，消除按成员循环 findOne + createIfAbsent 的 O(N) 往返。
+            // 单次批量幂等插入所有缺失会话，并批量写入版本日志，消除 500 人建群时的 O(N) 串行事务往返。
             stateRepository.createIfAbsentBatch(toCreate);
+            List<String> createdOwnerIds = new ArrayList<>(toCreate.size());
             for (UserConversation conversation : toCreate) {
-                versionLogRepository.append(
-                        conversation.getOwnerUserId(),
-                        conversation.getConversationId(),
-                        ConversationVersionOperation.INSERT);
+                createdOwnerIds.add(conversation.getOwnerUserId());
                 plan.addDetail(conversation.getOwnerUserId(), conversation.getConversationId());
                 plan.addConversationIdsUser(conversation.getOwnerUserId());
             }
+            versionLogRepository.appendBatch(createdOwnerIds, conversationId, ConversationVersionOperation.INSERT);
             plan.addNotReceiveConversation(conversationId);
         });
         viewCache.evictAfterCommit(plan);

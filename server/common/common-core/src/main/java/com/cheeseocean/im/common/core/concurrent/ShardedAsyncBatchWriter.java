@@ -40,7 +40,8 @@ public final class ShardedAsyncBatchWriter<K, V> {
     private static final int MAX_RETRY_ATTEMPTS = 120;
     private static final long RETRY_BACKOFF_BASE_MS = 25L;
     private static final long RETRY_BACKOFF_MAX_MS = 500L;
-    private static final long SHUTDOWN_JOIN_TIMEOUT_MS = 30_000L;
+    // 多实例 writer 顺序停机时每个 writer 上限 5s，避免 5 个 writer 串行超过 K8s/Spring 30s 优雅停机窗口被强杀。
+    private static final long SHUTDOWN_JOIN_TIMEOUT_MS = 5_000L;
 
     public record Stats(long accepted, long overflowFallbacks, long retryScheduled, long exhaustedFailures) {
     }

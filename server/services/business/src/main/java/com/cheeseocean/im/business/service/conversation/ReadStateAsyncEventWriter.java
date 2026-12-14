@@ -37,6 +37,7 @@ public class ReadStateAsyncEventWriter {
 
     private static final Logger log = CommonLoggers.POSTMASTER;
     private static final long CONTROL_EVENT_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000;
+    private static final int MAX_PARTIAL_REQUEUE_ATTEMPTS = 3;
 
     private final ConversationVersionLogRepository versionLogRepository;
     private final ConversationControlEventRepository controlEventRepository;
@@ -89,7 +90,7 @@ public class ReadStateAsyncEventWriter {
         }
         writer.enqueue(
                 readerUserId,
-                new ReadEventTask(readerUserId, conversationId, readSeq, readEventId, targetUserIds));
+                new ReadEventTask(readerUserId, conversationId, readSeq, readEventId, targetUserIds, 0));
     }
 
     private void flushBatch(List<ReadEventTask> tasks) {
@@ -99,6 +100,7 @@ public class ReadStateAsyncEventWriter {
         long now = System.currentTimeMillis();
         List<PendingBatchEvent> pendingDispatches = new ArrayList<>(tasks.size());
         List<ControlNotificationReq> allRequests = new ArrayList<>(tasks.size() * 2);
+        List<ReadEventTask> failedTasks = new ArrayList<>();
         RuntimeException lastDbFailure = null;
         int succeededCount = 0;
 
@@ -138,8 +140,9 @@ public class ReadStateAsyncEventWriter {
                 }
             } catch (RuntimeException ex) {
                 lastDbFailure = ex;
-                log.warn("异步已读事件落库失败，单条隔离不阻塞同批其余用户: userId={}, conversationId={}, readSeq={}",
-                        task.readerUserId(), task.conversationId(), task.readSeq(), ex);
+                failedTasks.add(task);
+                log.warn("异步已读事件落库失败，单条隔离不阻塞同批其余用户: userId={}, conversationId={}, readSeq={}, attempt={}",
+                        task.readerUserId(), task.conversationId(), task.readSeq(), task.retryAttempt(), ex);
             }
         }
 
@@ -164,9 +167,22 @@ public class ReadStateAsyncEventWriter {
             }
         }
 
-        // 仅当整批全部 DB 写失败时抛出触发 writer 退避重试，避免部分成功时重放已处理任务。
+        // 整批失败抛出触发 writer 退避重试；部分失败时仅重投失败子集，避免静默丢失版本日志或控制事件。
         if (succeededCount == 0 && lastDbFailure != null) {
             throw lastDbFailure;
+        }
+        for (ReadEventTask failed : failedTasks) {
+            if (failed.retryAttempt() < MAX_PARTIAL_REQUEUE_ATTEMPTS) {
+                writer.enqueue(
+                        failed.readerUserId(),
+                        new ReadEventTask(
+                                failed.readerUserId(),
+                                failed.conversationId(),
+                                failed.readSeq(),
+                                failed.readEventId(),
+                                failed.targetUserIds(),
+                                failed.retryAttempt() + 1));
+            }
         }
     }
 
@@ -244,6 +260,7 @@ public class ReadStateAsyncEventWriter {
             String conversationId,
             long readSeq,
             String readEventId,
-            List<String> targetUserIds) {
+            List<String> targetUserIds,
+            int retryAttempt) {
     }
 }

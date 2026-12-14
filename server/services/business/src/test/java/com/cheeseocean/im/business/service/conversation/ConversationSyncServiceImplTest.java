@@ -39,10 +39,9 @@ class ConversationSyncServiceImplTest {
         MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
         ReadStateService readStateService = mock(ReadStateService.class);
 
-        when(conversationService.getConversationIds("u100")).thenReturn(List.of("s:u100:u200"));
         UserConversation conversation = new UserConversation();
         conversation.setConversationId("s:u100:u200");
-        when(conversationService.getConversations("u100", List.of("s:u100:u200")))
+        when(conversationService.getAllConversations("u100"))
                 .thenReturn(List.of(conversation));
         when(stateStore.getUserMaxSeq("u100", "s:u100:u200")).thenReturn(12L);
 

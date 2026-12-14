@@ -8,6 +8,9 @@ import java.time.Duration;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 
 /**
@@ -21,6 +24,7 @@ final class RedisCacheRegion<T> implements CacheRegion<T> {
     private final String keyPrefix;
     private final JavaType valueType;
     private final Duration ttl;
+    private final ConcurrentHashMap<String, CompletableFuture<T>> inFlightLoads = new ConcurrentHashMap<>();
 
     RedisCacheRegion(RedisCacheStore store, String keyPrefix, JavaType valueType, Duration ttl) {
         this.store = Objects.requireNonNull(store, "store");
@@ -46,16 +50,30 @@ final class RedisCacheRegion<T> implements CacheRegion<T> {
         if (cached != null) {
             return cached;
         }
-        T loaded = loader.get();
-        if (loaded != null) {
-            put(key, loaded);
+        String flightKey = fullKey(key);
+        CompletableFuture<T> created = new CompletableFuture<>();
+        CompletableFuture<T> existing = inFlightLoads.putIfAbsent(flightKey, created);
+        if (existing != null) {
+            return existing.join();
         }
-        return loaded;
+        try {
+            T loaded = loader.get();
+            if (loaded != null) {
+                put(key, loaded);
+            }
+            created.complete(loaded);
+            return loaded;
+        } catch (Throwable throwable) {
+            created.completeExceptionally(throwable);
+            throw throwable;
+        } finally {
+            inFlightLoads.remove(flightKey, created);
+        }
     }
 
     @Override
     public void put(String key, T value) {
-        put(key, value, ttl);
+        put(key, value, applyJitter(ttl));
     }
 
     @Override
@@ -69,7 +87,17 @@ final class RedisCacheRegion<T> implements CacheRegion<T> {
 
     @Override
     public void putAll(Map<String, T> values) {
-        store.putAll(values, this::fullKey, ttl);
+        store.putAll(values, this::fullKey, applyJitter(ttl));
+    }
+
+    private static Duration applyJitter(Duration baseTtl) {
+        long millis = baseTtl.toMillis();
+        if (millis < 10_000L) {
+            return baseTtl;
+        }
+        long spread = Math.max(1L, millis / 10L);
+        long jitter = ThreadLocalRandom.current().nextLong(-spread, spread + 1L);
+        return Duration.ofMillis(Math.max(1_000L, millis + jitter));
     }
 
     @Override

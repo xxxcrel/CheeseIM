@@ -173,7 +173,7 @@ public class ReadStateServiceImpl implements ReadStateService {
         long knownReadSeq = resolveReadSeq(userId, conversationId);
         long knownMaxSeq = resolveMaxSeq(userId, conversationId);
         Integer exactUnreadAfterRead = resolveExactUnreadAfterPartialRead(
-                userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq);
+                conversation, userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq);
         ConversationStateStore.ReadState state = exactUnreadAfterRead == null
                 ? conversationStateStore.advanceReadState(
                         userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq)
@@ -217,11 +217,16 @@ public class ReadStateServiceImpl implements ReadStateService {
     }
 
     private Integer resolveExactUnreadAfterPartialRead(
+            UserConversation conversation,
             String userId,
             String conversationId,
             long requestedReadSeq,
             long knownReadSeq,
             long knownMaxSeq) {
+        // 活跃群聊成员频繁上报部分已读，跳过同步扫描历史块，交由 maxSeq - readSeq 估算与按需快照回算，防止打穿 postmaster/DB。
+        if (conversation != null && conversation.getChatType() == ChatType.GROUP.getCode()) {
+            return null;
+        }
         long clampedTarget = Math.min(requestedReadSeq, knownMaxSeq);
         if (clampedTarget <= knownReadSeq || clampedTarget >= knownMaxSeq || messageHistoryQueryService == null) {
             return null;

@@ -199,6 +199,10 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         if (bounded <= 0) return null;
         DeliveryStateStore.AdvanceResult state = deliveryStateStore.advance(userId, deviceId, conversationId, bounded);
         DeliverySeqUpdate update = result(userId, deviceId, conversationId, state);
+        // 明显过时的乱序旧 ACK 直接短路，避免重复触发持久化和发件人通知放大；同水位重试仍补齐半提交。
+        if (!state.changed() && bounded < state.deliveredSeq()) {
+            return update;
+        }
         // 重复 ACK 也补写，修复“Redis 已推进但首次 writer 入队失败”的半提交。
         persistenceWriter.enqueue(userId, deviceId, conversationId, state.deliveredSeq());
         submitPrivateSenderNotification(conversation, update, opId);
