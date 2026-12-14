@@ -72,6 +72,8 @@ public class FCMPushProvider implements PushProvider {
                     FirebaseOptions options = FirebaseOptions.builder()
                             .setCredentials(GoogleCredentials.fromStream(serviceAccount))
                             .setProjectId(projectId)
+                            .setConnectTimeout(5_000)
+                            .setReadTimeout(8_000)
                             .build();
 
                     FirebaseApp.initializeApp(options, appName);

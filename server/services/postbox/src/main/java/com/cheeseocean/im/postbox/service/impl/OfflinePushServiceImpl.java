@@ -608,6 +608,23 @@ public class OfflinePushServiceImpl implements OfflinePushService {
 
     private List<PushMessage> createPushMessagesForUser(String userID, String title, String content, Message originalMessage) {
         List<PushMessage> pushMessages = new ArrayList<>();
+        java.util.Optional<List<DeviceTokenServiceImpl.DeviceTokenEntry>> optionalEntries =
+                deviceTokenService.findUserDeviceTokenEntries(userID);
+        if (optionalEntries != null && optionalEntries.isPresent()) {
+            List<DeviceTokenServiceImpl.DeviceTokenEntry> entries = optionalEntries.get();
+            if (entries != null && !entries.isEmpty()) {
+                for (DeviceTokenServiceImpl.DeviceTokenEntry entry : entries) {
+                    PushMessage pushMessage = createPushMessageForPlatform(
+                            userID, entry.platformId(), title, content, originalMessage);
+                    if (pushMessage != null) {
+                        pushMessage.setDeviceToken(entry.deviceToken());
+                        pushMessage.setVendor(entry.vendor());
+                        pushMessages.add(pushMessage);
+                    }
+                }
+            }
+            return pushMessages;
+        }
         List<DeviceTokenServiceImpl.DeviceTokenEntry> entries = deviceTokenService.getUserDeviceTokenEntries(userID);
         if (entries != null && !entries.isEmpty()) {
             for (DeviceTokenServiceImpl.DeviceTokenEntry entry : entries) {

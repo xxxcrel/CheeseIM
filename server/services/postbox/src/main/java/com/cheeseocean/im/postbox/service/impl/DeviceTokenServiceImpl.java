@@ -9,6 +9,7 @@ import org.springframework.data.redis.core.Cursor;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -17,6 +18,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -35,6 +37,10 @@ public class DeviceTokenServiceImpl {
     private static final String VENDOR_FIELD_PREFIX = "vendor:";
     private static final String CLEANUP_LOCK_KEY = "cheese_im:lock:device_token_cleanup";
     private static final Duration CLEANUP_LOCK_TTL = Duration.ofMinutes(5);
+    private static final int CLEANUP_GRACE_DAYS = 7;
+    private static final DefaultRedisScript<Long> RELEASE_LOCK_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+            Long.class);
     private static final int CLEANUP_SCAN_COUNT = 200;
     private static final int MAX_CLEANUP_KEYS_PER_RUN = 50_000;
 
@@ -98,8 +104,10 @@ public class DeviceTokenServiceImpl {
             tokenInfo.put("lastActiveTime", String.valueOf(currentTime));
 
             Duration expireDuration = Duration.ofDays(cacheExpireDays);
+            // tokenKey 与 activeTimeKey 多保留 7 天宽限期，确保定时清理任务能扫描到超期活跃时间并摘除 userTokenKey 死字段。
+            Duration cleanupGraceDuration = Duration.ofDays(cacheExpireDays + CLEANUP_GRACE_DAYS);
             redisTemplate.opsForHash().putAll(tokenKey, tokenInfo);
-            redisTemplate.expire(tokenKey, expireDuration);
+            redisTemplate.expire(tokenKey, cleanupGraceDuration);
 
             redisTemplate.opsForHash().put(userTokenKey, platformID.toString(), deviceToken);
             String vendorField = VENDOR_FIELD_PREFIX + platformID;
@@ -110,7 +118,7 @@ public class DeviceTokenServiceImpl {
             }
             redisTemplate.expire(userTokenKey, expireDuration);
 
-            redisTemplate.opsForValue().set(activeTimeKey, String.valueOf(currentTime), expireDuration);
+            redisTemplate.opsForValue().set(activeTimeKey, String.valueOf(currentTime), cleanupGraceDuration);
 
             logger.debug("设备Token已保存: userID={}, platformID={}, vendor={}, deviceToken={}",
                     userID, platformID, normalizedVendor, maskToken(deviceToken));
@@ -169,6 +177,14 @@ public class DeviceTokenServiceImpl {
     /**
      * 获取用户所有设备 Token 及其可选推送厂商通道标识。
      */
+    /**
+     * 读取用户设备 Token 列表，以 {@link Optional} 区分“真实查到空列表”与未配置场景，
+     * 避免调用方在用户无设备 Token 时退回二次 {@code HGETALL}。
+     */
+    public Optional<List<DeviceTokenEntry>> findUserDeviceTokenEntries(String userID) {
+        return Optional.of(getUserDeviceTokenEntries(userID));
+    }
+
     public List<DeviceTokenEntry> getUserDeviceTokenEntries(String userID) {
         List<DeviceTokenEntry> entries = new ArrayList<>();
         try {
@@ -284,10 +300,7 @@ public class DeviceTokenServiceImpl {
         } catch (Exception e) {
             logger.error("清理过期设备Token失败", e);
         } finally {
-            String currentOwner = redisTemplate.opsForValue().get(CLEANUP_LOCK_KEY);
-            if (lockOwner.equals(currentOwner)) {
-                redisTemplate.delete(CLEANUP_LOCK_KEY);
-            }
+            redisTemplate.execute(RELEASE_LOCK_SCRIPT, List.of(CLEANUP_LOCK_KEY), lockOwner);
         }
         return cleanedCount;
     }

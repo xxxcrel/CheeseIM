@@ -16,23 +16,30 @@ management:
     health:
       group:
         readiness:
-          include: readinessState,storage,redis
+          include: readinessState,redis
 
 cheeseim:
   storage:
-    enabled-domains: business
+    enabled-domains: none
   queue:
+    consumer:
+      # 与 push-state 15s AMBIGUOUS 租约对齐：5 次重试跨度 20s > 15s，避免超时消息在冷却期未到前误入 DLT。
+      max-attempts: ${CHEESEIM_POSTBOX_MAX_ATTEMPTS:6}
+      retry-interval-millis: ${CHEESEIM_POSTBOX_RETRY_INTERVAL_MS:4000}
     listeners:
       push-offline:
         concurrency: ${CHEESEIM_QUEUE_PUSH_OFFLINE_CONCURRENCY:3}
   push:
     executor:
+      batch-core-pool-size: ${CHEESEIM_PUSH_BATCH_CORE_POOL_SIZE:64}
+      batch-max-pool-size: ${CHEESEIM_PUSH_BATCH_MAX_POOL_SIZE:128}
       core-pool-size: ${CHEESEIM_PUSH_EXECUTOR_CORE_POOL_SIZE:64}
       max-pool-size: ${CHEESEIM_PUSH_EXECUTOR_MAX_POOL_SIZE:128}
       queue-capacity: ${CHEESEIM_PUSH_EXECUTOR_QUEUE_CAPACITY:512}
       batch-size: ${CHEESEIM_PUSH_EXECUTOR_BATCH_SIZE:500}
       batch-timeout-ms: ${CHEESEIM_PUSH_EXECUTOR_BATCH_TIMEOUT_MS:30000}
-      max-concurrency-per-vendor: ${CHEESEIM_PUSH_MAX_CONCURRENCY_PER_VENDOR:128}
+      # 单厂商最大并发显著小于共享池上限（24 << 128），确保单厂商慢抖不会饿死其他 4 个厂商。
+      max-concurrency-per-vendor: ${CHEESEIM_PUSH_MAX_CONCURRENCY_PER_VENDOR:24}
     apns:
       enabled: ${CHEESEIM_PUSH_APNS_ENABLED:false}
       key-path: ${CHEESEIM_PUSH_APNS_KEY_PATH:}
@@ -65,6 +72,7 @@ cheeseim:
       enabled: true
   push-state:
     ttl-seconds: ${CHEESEIM_PUSH_STATE_TTL_SECONDS:3600}
+    lease-ms: ${CHEESEIM_PUSH_STATE_LEASE_MS:15000}
 
 info:
   app:
