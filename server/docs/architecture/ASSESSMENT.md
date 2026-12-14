@@ -1,48 +1,83 @@
-# CheeseIM 服务端架构评估与演进路线
+# CheeseIM 服务端架构全景与容量评估
 
-> 评估对象：`server/` 全模块（17 个子模块，Java 25 + Spring Boot 4.2 + Dubbo 3 + Gradle 9 + MongoDB / PostgreSQL / MySQL 8.0+ + Redis + Kafka + Consul）
-> 事实基准：2026-12 完成存储同构收敛、百万 DAU 全链路加固、四批代码减法及 `bootstrap-all` + PostgreSQL 17 1w TCP 实测后的当前实现；**不含独立多机 1M 连接生产集群压测证据**。
-> 维护原则：与代码冲突时以代码为准；各模块契约见对应 `server/*/*/ARCH.md`，缺陷修复账本见 `docs/review-remediation-plan-2026-09-30.md`，近期优化脉络与基准实测见 [OPTIMIZATION_PATH_AND_BENCHMARKS.md](OPTIMIZATION_PATH_AND_BENCHMARKS.md)、[STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md](STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md)、[MILLION_DAU_TRANSFORMATION_DESIGN.md](MILLION_DAU_TRANSFORMATION_DESIGN.md) 与 [CODE_SIMPLIFICATION_DESIGN.md](CODE_SIMPLIFICATION_DESIGN.md)。
-
----
-
-## 一、综合判定
-
-CheeseIM 的**分层骨架、邮局六服务边界与可插拔存储平面均已收敛成熟**（`postoffice` / `postbox` / `postmaster` / `postman` / `business` / `api-server` + `infra-*` / `storage-*`），核心链路闭环完备（无状态 HS256 IM Token + S2S 管理面、TCP/WS 统一二进制 Protobuf、分段会话 seq 分配、Mongo 块状 / 关系型 jOOQ 双域存储、普通群异步写扩散 / 超级群读扩散与节流提示、多端全局登录租约、已读/撤回/送达控制流、五厂商离线推送舱壁隔离与 OCI/Helm/HPA 基线）。
-
-**当前稳态特征**：
-- **存储平面**：单一全局在线引擎（`cheeseim.storage.type=mongo|postgres|mysql`）+ 按进程域门控（`enabled-domains`）+ 同构物理双库拆库；`storage-mongo` 统一承接 Mongo 业务与分块历史，`storage-jdbc` 基于 `distro/` 单一权威 DDL 驱动 jOOQ 类型安全 DSL 并与 `storage-postgres` / `storage-mysql` 薄方言解耦；非 Mongo 运行时自动排除全部 Mongo 自动配置，Actuator `readiness` 统一探活 `storage`。
-- **网关与直推平面**：`LocalConnectionRegistry` 隔离纯内存连接索引、配额与 1024 分片锁，`ConnectionManager` 将全部远端 Redis 操作移出锁外并异步并发驱逐跨节点旧连接；`AuthAdmissionLimiter` 令牌桶限流 + `statusExecutor` 隔离防队头阻塞；`ShardedPeriodicBatchBuffer` 统一承载心跳与租约续期分片批刷；在线投递与踢线收敛为无 Jackson 依赖的纯二进制 Protobuf 直连推流（`GatewayPushServer:5149` + `NettyGatewayPushTransport` 64 条合帧、4 连接池、断链快断 + 超时 AIMD + 单探针 `HALF_OPEN`，`all-in-one` 经 `LocalAwareGatewayPushTransport` 零回环直派）。
-- **编排与投递平面**：`IngressEventListener` 收敛为单一 `handleRuns` 批处理管线，配合 `durableSeq` 一致性守卫、`SuperGroupSeqNudgeService` 节流提示、`GroupFanoutEventListener` 不可变页缓存与 1000 条合批投递；`DeliveryEventListener` 与控制事件调度器直注 `OnlineRouteService` 消除重复路由包装，不可达节点快退批量 `OFFLINE_PUSH`，全离线控制事件首轮直接收敛；`postbox` 批编排池与厂商派发池物理隔离并按厂商 `Semaphore` 舱壁限流。
-- **公共原语与边界门禁**：全仓 7 处 L1 驱逐缓存统一为 `BoundedLocalCache`，Mongo/JDBC 共享 `ControlEventCursorCodec` 与 `RepositoryLimits`，`ConversationDisplayEnricher` 剥离 HTTP 展示拼装；Gradle 7 项构建门禁（含 `verifyCodeConventions`）持续守护依赖图、包所有权与端口隔离。
-
-**剩余实测与产品边界**：
-1. **多机 1M 容量压测**：已完成单机全栈分布式集群 + 4 项 Chaos 演练（`server/perf/M05_CLUSTER_VERIFICATION_REPORT.md`）以及 `bootstrap-all` + PostgreSQL 17 10,000 TCP 连接全链路 `T0/T2/T3` 压测（100% 建连与落库守恒、0 Full GC、Broker ACK P99 100ms，详见 [OPTIMIZATION_PATH_AND_BENCHMARKS.md](OPTIMIZATION_PATH_AND_BENCHMARKS.md)）；独立多机 Linux Epoll 1M 连接长压与跨机房灾备待生产级硬件执行。
-2. **二期产品能力**：群管理员撤回（超 2 分钟窗口）、已读隐私开关、群消息 read count、消息编辑与富媒体上传凭证。
+> 范围：`server/` 全模块（17 个子模块，Java 25 + Spring Boot 4.2 + Dubbo 3 + Gradle 9 + MongoDB / PostgreSQL / MySQL 8.0+ + Redis + Kafka + Consul）
+> 专题入口：存储与分片运维见 [STORAGE.md](STORAGE.md)，实测压测基线见 [BENCHMARKS.md](BENCHMARKS.md)，各模块边界见对应 `ARCH.md`，核心机制深度设计见各模块 `docs/DESIGN.md`。
 
 ---
 
-## 二、当前已落地核心骨架
+## 一、六服务拓扑与职责边界
 
-| 能力 | 当前实现 | 关键位置 |
-| --- | --- | --- |
-| 分段会话 seq 分配 | Redis Lua 状态机 + 存储层原子递增段预分配（Mongo `findAndModify $inc` / PG & MySQL 原子 upsert）+ cluster Redis 守卫 | `common-core/.../ConversationSeqAllocator`、`infra-state`、`storage-*` |
-| 可插拔历史存储与 `durableSeq` | Mongo 100 条/块 `message_block` 或 PG/MySQL jOOQ 行存；`HistoryEventListener` 微批（`batchSize=200`）跨会话 `persistBatch` 先消息后 mapping 写入并单调推进 `conv:durableSeq`；90 天 mapping 保留期清理（Mongo TTL / JDBC 租约调度）；`HistoryQueryService` 有界 gap repair + `durableSeq` 钳制防异步读空洞 | `storage-mongo`、`storage-jdbc`、`postmaster` |
-| 群扩散分层与大群治理 | `NORMAL_GROUP`（上限 500，超限事务内自动升 `SUPER_GROUP`）经 `GROUP_FANOUT` 按 `group_member_epoch` keyset 分页 + 不可变页缓存 + 1000 条合批写扩散；`SUPER_GROUP` 读扩散 + `SuperGroupSeqNudgeService` 节流在线提示 | `business`、`postmaster` |
-| 统一二进制协议与连接平面 | TCP/WS 共享 `message_protocol.proto` 与 `AbstractGatewayChannelHandler`；`LocalConnectionRegistry` 管纯内存索引/分片锁，`ConnectionManager` 锁外执行远端 I/O；`ShardedPeriodicBatchBuffer` 统一心跳与租约续期；`AuthAdmissionLimiter` + `statusExecutor` 隔离 | `postoffice`、`common-api` |
-| 鉴权、限流与安全隔离 | 无状态 HS256 IM Token（双密钥轮换）+ Redis 单 key `TokenRevocationStore`（零认证 RPC）；S2S 管理面 `/api/server/**` 由 `ServerApiAuthInterceptor` 独立隔离；IP + 用户两级 `RedisFixedWindowRateLimiter`（支持 CGNAT 与严格 XFF）；`ConversationPermissionServiceImpl` 实时零正授权缓存 | `common-core`、`api-server`、`postoffice`、`business`、`infra-state` |
-| 会话同步、精确未读与事务补偿 | `ConversationVersionCursor` 锚点 + 连续窗口校验；`ConversationSyncServiceImpl` 批量冷未读回算（≤20 会话）与拉取防放大上限（50 会话 / 1000 条 / `retries=0`）；`ReadSeq`/`DeliverySeq`/`UserMaxSeq` 统一 `ShardedAsyncBatchWriter`；`PersistenceTransactionExecutor` 屏蔽底储事务差异；`PostCommitCacheInvalidator` 区域隔离与退避补偿 | `business`、`common-core`、`infra-state`、`storage-*` |
-| 在线直推与离线信箱隔离 | `postman` 纯内网运行，直注 `OnlineRouteService` 批查路由，`NettyGatewayPushTransport`（纯 Protobuf，无 Jackson）合帧直推 + 不可达快退；`ControlEventDeliveryScheduler` 16 桶并发 + 离线首轮快速收敛；`postbox` 独立双线程池 + 按厂商 `Semaphore` 舱壁 + Android OEM 路由 + 失效 Token 自动摘除 | `postman`、`postbox`、`common-core/gateway` |
-| 队列、ID 与构建期门禁 | Kafka 集群分区 `64/128` + 不可重试异常直达 `.DLT` + `BatchMessageProcessingException` 按索引隔离 + `SmartLifecycle` 排空；`IdGenerator` 混入 Pod 熵；Gradle 7 项边界与代码规范门禁 | `infra-queue`、`common-core`、`server/build.gradle` |
+```mermaid
+flowchart LR
+    Client["Client (TCP/WS/HTTP)"] -->|HTTP JSON| API["api-server\nHTTP 入口 / 鉴权 / 限流"]
+    Client -->|TCP:5148 / WS:5147\nBinary Protobuf| PO["postoffice\n长连接网关 / 路由 / 本地发送"]
+    PO -->|INGRESS| K1[("Kafka / Chronicle")]
+    K1 --> PM["postmaster\nseq / 历史 / 群扇出"]
+    PM -->|HISTORY| DB[("MongoDB / PostgreSQL / MySQL")]
+    PM -->|DELIVERY / GROUP_FANOUT| K2[("Kafka / Chronicle")]
+    K2 --> PMN["postman\n纯内网在线投递 / 控制事件补偿"]
+    PMN -->|DirectPush:5149\nBinary Protobuf| PO
+    PMN -->|OFFLINE_PUSH| K3[("Kafka / Chronicle")]
+    K3 --> PB["postbox\n离线推送 / 五厂商舱壁"]
+    API -.Dubbo.-> BIZ["business\n用户 / 好友 / 群 / 会话 / 状态"]
+    PM -.Dubbo.-> BIZ
+    PO -.Dubbo.-> BIZ
+    BIZ --> DB
+    PO <--> R[("Redis Cluster")]
+    PM <--> R
+    PMN <--> R
+    PB <--> R
+    BIZ <--> R
+```
 
----
-
-## 三、演进阶段状态汇总
-
-| 阶段 | 核心交付 | 状态 | 详细文档 |
+| 模块 | 定位 | 持久化域 | 深度设计 |
 | --- | --- | --- | --- |
-| **存储同构收敛与 jOOQ 内核** | 单一在线引擎 + `enabled-domains` 门控、`storage-mongo` 合并、`storage-jdbc` DDL 驱动 jOOQ + PG/MySQL 薄方言、32 路分区/HOT/Citus/PgBouncer 脚本 | 已落地并验证 | [STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md](STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md) |
-| **百万 DAU 全链路加固** | 12 项 P0 + 7 项 P1 改造及多轮对抗审查修复（双池/舱壁/分片缓冲/批处理/`durableSeq`/超级群提示/Pod 熵/DLT 快路径/HPA） | 已落地并验证 | [MILLION_DAU_TRANSFORMATION_DESIGN.md](MILLION_DAU_TRANSFORMATION_DESIGN.md) |
-| **非破坏性代码减法** | 6 共享原语沉淀、双轨消除、`LocalConnectionRegistry` 与 `ConversationDisplayEnricher` 拆分、废弃兼容构造器清理 | 已落地并验证 | [CODE_SIMPLIFICATION_DESIGN.md](CODE_SIMPLIFICATION_DESIGN.md) |
-| **1w TCP PostgreSQL 17 实测** | `bootstrap-all` + PG17 `T0/T2/T3` 100% 建连与 180,019 条全表守恒、0 Full GC、Broker ACK P99 100ms | 已实测通过 | [OPTIMIZATION_PATH_AND_BENCHMARKS.md](OPTIMIZATION_PATH_AND_BENCHMARKS.md) |
-| **生产多机 1M 长压 & 千万 DAU 扩展** | 独立 Linux Epoll 集群 1M 连接验证；按需启用网关本地群订阅广播、Redis 三域拆分、Citus 扩片与 `DELIVERY_RETRY` 延迟主题 | 预留扩展点 | [OPTIMIZATION_PATH_AND_BENCHMARKS.md](OPTIMIZATION_PATH_AND_BENCHMARKS.md#六从百万-dau-演进至千万-dau-的增量路径) |
+| `api-server` | C 端 HTTP REST + `/api/server/**` S2S 管理面、本地 HS256 验签、两级限流与展示聚合 | 无（Redis + Dubbo） | [api-server/docs/DESIGN.md](../../services/api-server/docs/DESIGN.md) |
+| `postoffice` | TCP/WS 长连接网关、本地发送接入、在线路由、登录租约、直连推流接收端（`:5149`） | 无（Redis + Queue） | [postoffice/docs/DESIGN.md](../../services/postoffice/docs/DESIGN.md) |
+| `postmaster` | 分段 `seq` 分配、`INGRESS` 五段批处理、历史持久化与查询、群写/读扩散分级、撤回叠加层 | `business,history` | [postmaster/docs/DESIGN.md](../../services/postmaster/docs/DESIGN.md) |
+| `postman` | 纯内网在线投递、多通道合帧直连推流、控制事件分片批补偿、`OFFLINE_PUSH` 生产 | `business` | [postman/docs/DESIGN.md](../../services/postman/docs/DESIGN.md) |
+| `postbox` | 独立离线推送服务、纯 Redis 租约状态机、五厂商并发舱壁与设备 Token 治理 | 无（Redis + Queue） | [postbox/docs/DESIGN.md](../../services/postbox/docs/DESIGN.md) |
+| `business` | 用户、好友、黑名单、群、会话同步、送达/已读高水位与访问/发送权限 | `business` | [business/docs/DESIGN.md](../../services/business/docs/DESIGN.md) |
+| `infra-state` | Redis Cluster 状态运行时、零 `CROSSSLOT` 批处理、类型化缓存与集群启动守卫 | — | [infra-state/docs/DESIGN.md](../../infra/infra-state/docs/DESIGN.md) |
+| `infra-queue` | Kafka / Chronicle 双队列适配、单条毒消息隔离、`.DLT` 快路径与 `SmartLifecycle` 排空 | — | [infra-queue/docs/DESIGN.md](../../infra/infra-queue/docs/DESIGN.md) |
+
+---
+
+## 二、已落地核心能力矩阵
+
+| 能力域 | 核心实现与不变量 |
+| --- | --- |
+| **分段会话 `seq`** | `ConversationSeqAllocator`（Redis Lua 状态机 `ALLOCATED/MISS/EXHAUSTED/LOCKED` + 存储层原子递增长段，集群默认单聊 100 / 群聊 500）；允许空洞，禁止重复与回退 |
+| **可插拔同构存储与 `durableSeq`** | `cheeseim.storage.type=mongo\|postgres\|mysql` 全局同构 + `enabled-domains` 进程门控 + 关系型同构物理拆库；落盘单调推进 `conv:durableSeq`，`HistoryQueryService` 按 `durableSeq` 钳制防止异步落盘读跳消息 |
+| **群扩散分层与超大群通知** | `NORMAL_GROUP` 上限 500（超限事务内自动升 `SUPER_GROUP`），走 `GROUP_FANOUT` + `group_member_epoch` 不可变页缓存与 1,000 条合批写扩散；`SUPER_GROUP` 走读扩散 + `SuperGroupSeqNudgeService` 节流与游标轮转提示 |
+| **统一二进制协议与连接隔离** | TCP/WS 共享 `message_protocol.proto`；`LocalConnectionRegistry` 1024 分片锁 + 锁外远端 I/O；`BusinessMessageExecutor` 三池隔离（独立 `authExecutor` 隔离重连风暴、`statusExecutor` 隔离状态命令、按连接分片有序池保序 `CHAT_SEND`）；在线路由 TTL 600s + `RouteHeartbeatBuffer` 分片抖动批刷 |
+| **无状态鉴权、限流与权限分离** | HS256 IM Token（双密钥轮换）+ Redis `HMGET` 单 RTT 撤销校验；`ApiRateLimitFilter` 验签后才放宽共享出口 IP 限额；`api-server` 全部 Dubbo 引用禁自动重试并对只读热查询设 `actives=100`；`ConversationPermissionServiceImpl` 保持实时 fail-closed 零正授权缓存，`GroupMessageSendPermissionServiceImpl` 与 `IngressEventListener` 提供短 TTL 发送权限 L1/L2 缓存 |
+| **会话同步、高水位与控制流** | `ConversationVersionCursor` + `appendBatch` 批量版本日志；`ReadSeq`/`DeliverySeq`/`UserMaxSeq` 走 Redis Lua + `ShardedAsyncBatchWriter` 微批合写（单 writer 停机上限 5s 匹配 30s 优雅停机）；活跃群部分已读免扫历史库；`ControlEventDeliveryScheduler` 16 桶并发批量 `claimBatch`/`markDeliveredBatch` 并复用预加载路由 |
+| **直连推流与离线信箱舱壁** | `NettyGatewayPushTransport`（4 连接池、无锁 CAS 建连、64 条二进制合帧、断链与超时 AIMD 分离熔断）；`DeliveryEventListener` 失败按原会话/群分区键异步指数退避重投；`postbox` 独立双池 + 单厂商 `Semaphore(24)` 舱壁 + `AMBIGUOUS` 15s 租约与 Kafka 4s×5 重试对齐 + 失效 Token 自动摘除 |
+| **队列与构建门禁** | Kafka 集群 `64/128` 分区、`CooperativeStickyAssignor`、`BatchMessageProcessingException(index)` 单条入 `.DLT`、`IdGenerator` 混入 Pod 熵；Gradle 依赖图、包所有权与边界门禁 |
+
+---
+
+## 三、百万 DAU 容量模型与生产拓扑基线
+
+| 维度 | 百万 DAU 目标 | 集群基线配置 |
+| --- | --- | --- |
+| 日活 / 峰值在线 | 100 万 DAU / 20–30 万 PCU（26–39 万长连接） | `postoffice` `StatefulSet` 12 副本起步（HPA 10–24，单节点 10 万连接上限） |
+| 消息上行 / 投递 | 2k–5k msg/s 上行 / 1w–5w delivery/s | `postmaster` 8 副本（`ingress`/`history`/`group-fanout` 64 分区，`concurrency=8`）；`postman` 12–16 副本（`delivery` 128 分区，`concurrency=8`） |
+| 离线推送 | 3k–15k push/s（~30% 离线） | `postbox` 6–8 副本（`offlinepush` 64 分区，`concurrency=8`，单厂商并发上限 24） |
+| 控制面与业务 | 5w/s 重连风暴 / 1w–3w 控制事件/s | `api-server` 6–16 副本；`business` 8–16 副本；`ControlEventDeliveryScheduler` 16 桶并发批处理 |
+| Redis Cluster | 28–38 GB 活跃内存（`uc:*` ~18 GB + 送达/路由/去重） | 建议 64–96 GB 级 Redis Cluster（6–8 主分片 × 16 GB，全仓零 `CROSSSLOT`） |
+| 数据库与代理 | 日增 5,000 万条消息 / 月增 15 亿行 | PG 需前置 PgBouncer Transaction Pooling（见 [STORAGE.md](STORAGE.md)）+ 32 路分区或 Citus；Mongo 需执行 `ensure-im-indexes.js` + `enable-im-sharding.js` |
+
+**实测边界**：当前已完成单机 10,000 TCP（PostgreSQL 17 `bootstrap-all` 与 6 微服务 MongoDB）及单机分布式集群 4 项 Chaos 演练（详见 [BENCHMARKS.md](BENCHMARKS.md)）；独立多机 Linux Epoll 10w–30w/1M 混合长压待生产硬件环境验收。
+
+---
+
+## 四、面向千万 DAU 的增量扩展路径
+
+以下扩展点均预留在既有接口边界内，升级无需推翻六服务拓扑或线协议：
+
+1. **万人超级群 O(网关数) 广播**：在 `LocalConnectionRegistry` 新增 `groupId -> Set<connectionId>` 本地订阅索引，`SuperGroupSeqNudgeService` 切换为向在线网关节点广播单帧 `GROUP_NUDGE`，将通知复杂度从 `O(成员数)` 降至 `O(网关数)`。
+2. **Redis 三域物理隔离与键压缩**：按 Route/Lease、Seq/Inbox、ConversationState 拆分为三套独立 Redis Cluster；将单用户单会话 3 个独立 `uc:*` key 合并为单 Hash 降低约 60% 键元数据开销。
+3. **读写分离与冷历史对象存储归档**：在 `StorageJdbcDataSourceFactory` 接入只读副本 `RoutingDataSource` 承接重连全量同步与历史回溯；按 `conversation_id` 横向扩 Citus/Mongo 分片，并经离线归档任务将超期不可变历史沉降对象存储（Parquet/S3）。
+4. **独立延迟重试主题**：Kafka 分区扩至 128/256 并新增独立 `DELIVERY_RETRY` 延迟主题，进一步隔离异常网关恢复期对主 `DELIVERY` 队列尾延迟的影响。

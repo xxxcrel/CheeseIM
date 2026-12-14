@@ -163,7 +163,7 @@ sequenceDiagram
 
 ## 高并发热路径设计
 
-详细演进路径、瓶颈消除明细与 1w 连接 PostgreSQL 17 实测基准见 [OPTIMIZATION_PATH_AND_BENCHMARKS.md](server/docs/architecture/OPTIMIZATION_PATH_AND_BENCHMARKS.md)、[MILLION_DAU_TRANSFORMATION_DESIGN.md](server/docs/architecture/MILLION_DAU_TRANSFORMATION_DESIGN.md) 与 [CODE_SIMPLIFICATION_DESIGN.md](server/docs/architecture/CODE_SIMPLIFICATION_DESIGN.md)：
+架构全景、存储运维与 1w TCP 实测基准见 [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md)、[STORAGE.md](server/docs/architecture/STORAGE.md) 与 [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md)，各模块核心设计见对应 `docs/DESIGN.md`：
 
 | 模块 | 设计 |
 | --- | --- |
@@ -372,7 +372,7 @@ cd apps/CheeseWeb && npm test && npm run build
 | 主题 | 文档入口 |
 | --- | --- |
 | 全仓文档总索引与状态 | [docs/INDEX.md](docs/INDEX.md) |
-| 架构评估、优化路径与压测报告 | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [OPTIMIZATION_PATH_AND_BENCHMARKS.md](server/docs/architecture/OPTIMIZATION_PATH_AND_BENCHMARKS.md) · [STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md](server/docs/architecture/STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md) · [MILLION_DAU_TRANSFORMATION_DESIGN.md](server/docs/architecture/MILLION_DAU_TRANSFORMATION_DESIGN.md) · [CODE_SIMPLIFICATION_DESIGN.md](server/docs/architecture/CODE_SIMPLIFICATION_DESIGN.md) |
+| 架构全景、存储规范与压测基线 | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [STORAGE.md](server/docs/architecture/STORAGE.md) · [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md) |
 | 缺陷审查与修复验收账本 | [review-remediation-plan-2026-09-30.md](docs/review-remediation-plan-2026-09-30.md) |
 | 协议与 TCP/WS 帧规范 | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
 | 客户端联调与 E2E 手册 | [docs/client-runbook.md](docs/client-runbook.md) |

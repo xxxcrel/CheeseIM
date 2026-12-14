@@ -161,7 +161,6 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
   - 允许 seq 空洞，禁止 seq 重复/回退。
 - **禁止**用通用自增器 / `INCRBY` 替代会话 seq。
 - 会话 seq 只有这一条分配路径；禁止新增通用或本地序列分配器。
-- 同一模式可复用做消息 id、通知 id、批次 id（参考 P0 演进项）。
 
 ## 8. 队列与缓存
 
@@ -169,7 +168,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 
 - 后端切换：`cheeseim.queue.type=chronicle`（默认，单机文件）→ `=kafka`（集群）。
 - **Chronicle 仅 dev/单机**，禁止生产使用。
-- Kafka 路径 P0-6 已修复；集群部署用 `application-cluster.yml` 通过环境变量启用 `cheeseim.queue.type=kafka` 与 `spring.kafka.bootstrap-servers`，默认 all-in-one 仍保持 Chronicle。
+- 集群部署用 `application-cluster.yml` 通过环境变量启用 `cheeseim.queue.type=kafka` 与 `spring.kafka.bootstrap-servers`，默认 all-in-one 仍保持 Chronicle。
 - Kafka 主 topic（`ingress` / `history` / `delivery` / `group-fanout` / `offlinepush`）及各自 `.DLT`（共 10 个 topic）
   由统一 topic 契约声明；cluster 强制校验，生产默认不授予应用 DDL 权限，由 migration 预创建。
   全局默认 12 分区，`application-cluster.yml` 默认按主题覆盖为 `ingress`/`history`/`group-fanout`/`offlinepush` 64 分区、`delivery` 128 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
@@ -213,7 +212,7 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
   operatorId 和 reason，并长期写入 `dlt_redrive_audit`。详见 `docs/dlt-runbook.md`。
 - 六个独立生产进程显式拥有 Actuator/Prometheus，管理端口固定为 19079–19083 与 19085，可由
   `CHEESEIM_*_MANAGEMENT_PORT` 覆盖。只暴露 health/info/prometheus；liveness 不包含中间件，
-  readiness 包含该模块的 `storage`（按生效存储引擎自动聚合 Mongo / PostgreSQL / MySQL 就绪探针）与 `redis`。管理端口必须只对 kubelet/Prometheus/运维网开放。
+  readiness 包含 `redis` 及有状态模块的 `storage`（`business`/`postmaster`/`postman` 按生效引擎聚合 Mongo / PostgreSQL / MySQL 就绪探针；`api-server`/`postoffice`/`postbox` 无 DB 依赖不含 `storage` 探针）。管理端口必须只对 kubelet/Prometheus/运维网开放。
 - 所有 `application-{module}.yml` 必须显式 import 带 `on-profile: cluster` 的
   `application-cluster.yml`；仅设置 `spring.profiles.active=cluster` 不会绕过自定义
   `spring.config.name` 自动找到该文件。

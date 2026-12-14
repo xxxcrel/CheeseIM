@@ -163,7 +163,7 @@ The `HISTORY` consumer resides in `postmaster`; broker ACK, batch history persis
 
 ## High-Concurrency Hot-Path Design
 
-Full optimization trajectory, bottleneck eliminations, and 10k-connection PostgreSQL 17 empirical benchmarks in [OPTIMIZATION_PATH_AND_BENCHMARKS.md](server/docs/architecture/OPTIMIZATION_PATH_AND_BENCHMARKS.md), [MILLION_DAU_TRANSFORMATION_DESIGN.md](server/docs/architecture/MILLION_DAU_TRANSFORMATION_DESIGN.md), and [CODE_SIMPLIFICATION_DESIGN.md](server/docs/architecture/CODE_SIMPLIFICATION_DESIGN.md):
+See [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md), [STORAGE.md](server/docs/architecture/STORAGE.md), and [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md) for the full architecture overview, storage/sharding spec, and 10k-connection empirical benchmarks (with per-module deep dives in each module's `docs/DESIGN.md`):
 
 | Area | Design |
 | --- | --- |
@@ -372,7 +372,7 @@ cd apps/CheeseWeb && npm test && npm run build
 | Topic | Entrypoint |
 | --- | --- |
 | Full documentation map & status | [docs/INDEX.md](docs/INDEX.md) |
-| Architecture, optimization path & benchmarks | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [OPTIMIZATION_PATH_AND_BENCHMARKS.md](server/docs/architecture/OPTIMIZATION_PATH_AND_BENCHMARKS.md) · [STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md](server/docs/architecture/STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md) · [MILLION_DAU_TRANSFORMATION_DESIGN.md](server/docs/architecture/MILLION_DAU_TRANSFORMATION_DESIGN.md) · [CODE_SIMPLIFICATION_DESIGN.md](server/docs/architecture/CODE_SIMPLIFICATION_DESIGN.md) |
+| Architecture, storage spec & benchmarks | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [STORAGE.md](server/docs/architecture/STORAGE.md) · [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md) |
 | Review & remediation ledger | [review-remediation-plan-2026-09-30.md](docs/review-remediation-plan-2026-09-30.md) |
 | Wire protocol & TCP/WS framing | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
 | Client debugging & E2E runbook | [docs/client-runbook.md](docs/client-runbook.md) |

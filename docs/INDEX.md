@@ -18,44 +18,38 @@
 | `docs/assets/cheeseim-architecture.en.svg` | README 服务总览英文自包含矢量图源，与中文版同步维护 |
 | `docs/assets/demo/` | README 多端客户端演示截图（CheeseDesk / CheeseWeb / CheeseBox） |
 
-## 二、架构评估、协议与修复账本
+## 二、架构评估、存储、压测与协议
 
 | 路径 | 说明 |
 | --- | --- |
-| `server/docs/architecture/ASSESSMENT.md` | 服务端架构评估、百万级连接瓶颈分析与演进路线 |
-| `server/docs/architecture/MILLION_SCALE_REDESIGN.md` | （已归档/已落地）百万级连接重设计架构文档、分层验收标准与实现 Review |
-| `server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md` | （已归档/已落地）`postbox` 离线推送独立化重塑与百万并发热路径加固改造方案（Phase 1–5，含 Phase 1–4 实测结果） |
-| `server/docs/architecture/NEXT_STAGE_BOTTLENECK_OPTIMIZATION_PLAN.md` | （已归档/已落地）Phase 6 瓶颈优化设计方案（`postmaster-ingress` 整批流水线、接入去阻塞、直推多连接批帧与多节点压测） |
-| `server/docs/architecture/PERFORMANCE_OPTIMIZATION_EVOLUTION.md` | （已归档/已落地）服务端四轮性能瓶颈优化演进记录、根因剖析与 1w TCP 同口径实测对比 |
-| `server/docs/architecture/STORAGE_ARCHITECTURE_AND_HARDENING_DESIGN.md` | 存储架构同构收敛、同构物理拆库、JDBC 并发/DDL 加固与历史冷热分层设计方案 |
-| `server/docs/architecture/MILLION_DAU_TRANSFORMATION_DESIGN.md` | 百万 DAU 架构改造详细设计（12 项 P0 / 7 项 P1 瓶颈与 Phase 1–3 分阶段改造及进度账本） |
-| `server/docs/architecture/CODE_SIMPLIFICATION_DESIGN.md` | 服务端架构精简与减法设计方案（保留百万并发护城河、消除双轨与重复原语、面向千万 DAU 扩展路径） |
-| `server/docs/architecture/OPTIMIZATION_PATH_AND_BENCHMARKS.md` | 服务端近期优化演进路径（存储收敛、百万 DAU 全链路加固、代码减法）与 1w TCP + PostgreSQL 17 实测报告 |
+| `server/docs/architecture/ASSESSMENT.md` | 服务端架构全景、六服务边界、百万 DAU 容量模型与千万级增量演进路径 |
+| `server/docs/architecture/STORAGE.md` | 存储架构同构规范、Mongo 分片键约束、PG/MySQL 分区与 Citus、PgBouncer 及保留期治理 |
+| `server/docs/architecture/BENCHMARKS.md` | 1w TCP PostgreSQL 17、6 微服务 MongoDB 与分布式集群 Chaos 实测压测基线 |
 | `docs/review-remediation-plan-2026-09-30.md` | 源码审查修复任务（R01–R25 / V / M）验收标准与执行状态 |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
 | `server/common/common-api/src/main/proto/message_protocol.proto` | 客户端长连接与控制面唯一 Protobuf 源 |
 
-## 三、Java 服务端模块事实快照（`server/*/*/ARCH.md`）
+## 三、Java 服务端模块事实快照与核心设计（`ARCH.md` / `docs/DESIGN.md`）
 
-| 模块 | 文档 | 职责 |
-| --- | --- | --- |
-| `api-server` | `server/services/api-server/ARCH.md` | 独立 HTTP 入口、Controller/Facade、无状态 IM Token 鉴权、S2S 管理面与显式 Dubbo consumer |
-| `business` | `server/services/business/ARCH.md` | 用户、好友、黑名单、群、会话、访问权限与同步模型 |
-| `postoffice` | `server/services/postoffice/ARCH.md` | TCP/WS 网关、连接生命周期、在线路由、本地异步发送接入与本地投递 |
-| `postbox` | `server/services/postbox/ARCH.md` | 独立离线推送服务（5 厂商 SDK 适配、推送状态机、设备 Token 与失败补偿） |
-| `postmaster` | `server/services/postmaster/ARCH.md` | seq 分配、ingress 编排、历史块持久化与查询、S2S `MessageSender`、群 fanout 与撤回 |
-| `postman` | `server/services/postman/ARCH.md` | 纯内网在线投递调度、批量直推、离线事件转发与控制事件补偿 |
-| `common-api` | `server/common/common-api/ARCH.md` | 跨模块领域模型、RPC 契约、事件、枚举与 Protobuf 源 |
-| `common-core` | `server/common/common-core/ARCH.md` | 共享 port/model、序列状态机与核心不变量 |
-| `infra-queue` | `server/infra/infra-queue/ARCH.md` | Kafka / Chronicle 队列运行时与 DLT 实现 |
-| `infra-state` | `server/infra/infra-state/ARCH.md` | Redis 状态、缓存、seq 与撤销态运行时 |
-| `storage-mongo` | `server/infra/storage-mongo/ARCH.md` | MongoDB 业务与消息历史双域存储适配器（默认引擎，按 `enabled-domains` 条件装配） |
-| `storage-jdbc` | `server/infra/storage-jdbc/ARCH.md` | 关系型存储共享内核（jOOQ DDL 代码生成与 DSL、`SqlDialect` SPI、JDBC 历史与全量业务实现、保留期调度、事务执行器与共享 TCK） |
-| `storage-postgres` | `server/infra/storage-postgres/ARCH.md` | PostgreSQL 存储方言、历史/业务建表脚本与条件自动装配 |
-| `storage-mysql` | `server/infra/storage-mysql/ARCH.md` | MySQL 8.0+ 存储方言、历史/业务建表脚本与条件自动装配 |
-| `bootstrap-all` | `server/runtime/bootstrap-all/ARCH.md` | 单 JVM 开发联调装配（Chronicle + injvm） |
-| `ops-cli` | `server/runtime/ops-cli/ARCH.md` | 独立 Kafka DLT 查询与受控单条 redrive 工具 |
+| 模块 | 快照文档 | 核心设计文档 | 职责 |
+| --- | --- | --- | --- |
+| `api-server` | `server/services/api-server/ARCH.md` | `server/services/api-server/docs/DESIGN.md` | 独立 HTTP 入口、验签后两级限流、展示分片聚合与全量禁重试 Dubbo consumer |
+| `business` | `server/services/business/ARCH.md` | `server/services/business/docs/DESIGN.md` | 用户、好友、黑名单、群、会话增量同步、送达/已读高水位与权限分离模型 |
+| `postoffice` | `server/services/postoffice/ARCH.md` | `server/services/postoffice/docs/DESIGN.md` | TCP/WS 网关、三池隔离（独立 `authExecutor`）、在线路由（600s TTL）与本地异步发送 |
+| `postbox` | `server/services/postbox/ARCH.md` | `server/services/postbox/docs/DESIGN.md` | 独立离线推送服务（零 DB 依赖、纯 Redis 状态机、单厂商 24 并发舱壁与 OEM 路由） |
+| `postmaster` | `server/services/postmaster/ARCH.md` | `server/services/postmaster/docs/DESIGN.md` | 分段 `seq`、`INGRESS` 五段批处理、`durableSeq`、普通群写扩散与超级群游标轮转提示 |
+| `postman` | `server/services/postman/ARCH.md` | `server/services/postman/docs/DESIGN.md` | 纯内网多通道合帧直推、AIMD 分离熔断、控制事件分片批补偿与退避保序重投 |
+| `common-api` | `server/common/common-api/ARCH.md` | — | 跨模块领域模型、RPC 契约、事件、枚举与 Protobuf 源 |
+| `common-core` | `server/common/common-core/ARCH.md` | — | 共享 port/model、序列状态机与核心不变量 |
+| `infra-queue` | `server/infra/infra-queue/ARCH.md` | `server/infra/infra-queue/docs/DESIGN.md` | Kafka（`CooperativeStickyAssignor`）/ Chronicle 队列运行时、单条毒消息隔离与 `.DLT` |
+| `infra-state` | `server/infra/infra-state/ARCH.md` | `server/infra/infra-state/docs/DESIGN.md` | Redis Cluster 零 `CROSSSLOT` 批执行、键空间容量模型、single-flight 缓存与集群守卫 |
+| `storage-mongo` | `server/infra/storage-mongo/ARCH.md` | 见 `STORAGE.md` | MongoDB 业务与分块历史双域适配器（默认引擎，按 `enabled-domains` 条件装配） |
+| `storage-jdbc` | `server/infra/storage-jdbc/ARCH.md` | 见 `STORAGE.md` | 关系型存储共享内核（jOOQ DDL 代码生成、`SqlDialect` SPI、保留期调度与共享 TCK） |
+| `storage-postgres` | `server/infra/storage-postgres/ARCH.md` | 见 `STORAGE.md` | PostgreSQL 存储方言、历史/业务建表与分区脚本及条件自动装配 |
+| `storage-mysql` | `server/infra/storage-mysql/ARCH.md` | 见 `STORAGE.md` | MySQL 8.0+ 存储方言、历史/业务建表与分区脚本及条件自动装配 |
+| `bootstrap-all` | `server/runtime/bootstrap-all/ARCH.md` | — | 单 JVM 开发联调装配（Chronicle + injvm） |
+| `ops-cli` | `server/runtime/ops-cli/ARCH.md` | — | 独立 Kafka DLT 查询与受控单条 redrive 工具 |
 
 ## 四、客户端与联调
 
@@ -93,7 +87,6 @@
 | `distro/mysql/schema-business.sql` | 业务存储 MySQL 8.0+ 全量 21 张表与索引脚本 |
 | `server/perf/README.md` | k6 长连接容量压测与多节点 chaos 验证手册 |
 | `server/perf/tcp-1w/README.md` | WSL 1w TCP 双模式（`bootstrap-all` vs 微服务）压测手册与 Go 压测器入口 |
-| `server/perf/M05_CLUSTER_VERIFICATION_REPORT.md` | M05 单机全栈分布式集群压测、分片验证与 4 项 Chaos 实测报告 |
 
 ## 维护规则
 
