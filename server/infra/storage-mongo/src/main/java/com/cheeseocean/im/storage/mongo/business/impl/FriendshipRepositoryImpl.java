@@ -40,7 +40,9 @@ public class FriendshipRepositoryImpl implements FriendshipRepository {
                 continue;
             }
             bulkOperations.upsert(
-                    Query.query(Criteria.where("_id").is(docId(friendship.getUserId(), friendship.getFriendId()))),
+                    Query.query(Criteria.where("_id").is(docId(friendship.getUserId(), friendship.getFriendId()))
+                            .and("ownerUserId").is(friendship.getUserId())
+                            .and("friendUserId").is(friendship.getFriendId())),
                     toUpsert(friendship)
             );
             operations++;
@@ -66,7 +68,9 @@ public class FriendshipRepositoryImpl implements FriendshipRepository {
         if (isBlank(ownerUserId) || isBlank(friendUserId) || fields == null || fields.isEmpty()) {
             return;
         }
-        Query query = Query.query(Criteria.where("_id").is(docId(ownerUserId, friendUserId)));
+        Query query = Query.query(Criteria.where("_id").is(docId(ownerUserId, friendUserId))
+                .and("ownerUserId").is(ownerUserId)
+                .and("friendUserId").is(friendUserId));
         Update update = new Update();
         fields.forEach((key, value) -> {
             if (key != null) {
@@ -95,7 +99,9 @@ public class FriendshipRepositoryImpl implements FriendshipRepository {
 
     @Override
     public Friendship find(String ownerUserId, String friendUserId) {
-        Query query = Query.query(Criteria.where("_id").is(docId(ownerUserId, friendUserId)));
+        Query query = Query.query(Criteria.where("_id").is(docId(ownerUserId, friendUserId))
+                .and("ownerUserId").is(ownerUserId)
+                .and("friendUserId").is(friendUserId));
         FriendshipDoc doc = mongoTemplate.findOne(query, FriendshipDoc.class);
         return doc == null ? null : toDomain(doc);
     }

@@ -36,6 +36,7 @@ import com.cheeseocean.im.storage.jdbc.business.JdbcGroupRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcGroupRequestRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcStorageRetentionCleaner;
 import com.cheeseocean.im.storage.jdbc.business.JdbcStorageRetentionScheduler;
+import com.cheeseocean.im.storage.jdbc.history.JdbcMessageHistoryRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcUserConversationRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcUserConversationSyncPointRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcUserRepository;
@@ -184,11 +185,13 @@ public class JdbcBusinessRepositoryConfiguration {
     public JdbcStorageRetentionCleaner jdbcStorageRetentionCleaner(
             ObjectProvider<JdbcGroupFanoutJobStore> groupFanoutJobStore,
             ObjectProvider<JdbcConversationVersionLogRepository> versionLogRepository,
-            ObjectProvider<JdbcConversationControlEventRepository> controlEventRepository) {
+            ObjectProvider<JdbcConversationControlEventRepository> controlEventRepository,
+            ObjectProvider<JdbcMessageHistoryRepository> messageHistoryRepository) {
         return new JdbcStorageRetentionCleaner(
                 groupFanoutJobStore.getIfAvailable(),
                 versionLogRepository.getIfAvailable(),
-                controlEventRepository.getIfAvailable());
+                controlEventRepository.getIfAvailable(),
+                messageHistoryRepository.getIfAvailable());
     }
 
     @Bean

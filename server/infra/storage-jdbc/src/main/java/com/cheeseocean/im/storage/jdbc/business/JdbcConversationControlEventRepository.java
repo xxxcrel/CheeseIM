@@ -431,6 +431,74 @@ public class JdbcConversationControlEventRepository implements ConversationContr
     }
 
     @Override
+    public List<ConversationControlEvent> claimBatch(
+            List<ConversationControlEvent> candidates,
+            long claimLeaseMillis) {
+        if (candidates == null || candidates.isEmpty() || claimLeaseMillis <= 0L) {
+            return List.of();
+        }
+        List<String> eventIds = candidates.stream()
+                .filter(event -> event != null && !JdbcSqlSupport.isBlank(event.getEventId()))
+                .map(ConversationControlEvent::getEventId)
+                .distinct()
+                .sorted()
+                .toList();
+        if (eventIds.isEmpty()) {
+            return List.of();
+        }
+        long now = System.currentTimeMillis();
+        String batchToken = UUID.randomUUID().toString();
+        long claimExpiresAt = now + claimLeaseMillis;
+        List<ConversationControlEvent> claimed = JdbcSqlSupport.executeWithDeadlockRetry(() ->
+                transactionTemplate.execute(status -> {
+                    List<ConversationControlEvent> eligible = new ArrayList<>(eventIds.size());
+                    List<String> eligibleIds = new ArrayList<>(eventIds.size());
+                    for (List<String> chunk : JdbcSqlSupport.chunked(eventIds)) {
+                        List<ImControlEventRecord> records = dsl.selectFrom(IM_CONTROL_EVENT)
+                                .where(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
+                                .orderBy(IM_CONTROL_EVENT.EVENT_ID.asc())
+                                .forUpdate()
+                                .skipLocked()
+                                .fetch();
+                        for (ImControlEventRecord rec : records) {
+                            ConversationControlEvent current = toDomain(rec);
+                            if (current.getExpiresAt() <= now) {
+                                continue;
+                            }
+                            boolean isPending = current.getDeliveryState() == ControlEventDeliveryStateEnum.PENDING;
+                            boolean isExpiredClaim = current.getDeliveryState() == ControlEventDeliveryStateEnum.CLAIMED
+                                    && current.getClaimExpiresAt() <= now;
+                            if (!isPending && !isExpiredClaim) {
+                                continue;
+                            }
+                            current.setDeliveryState(ControlEventDeliveryStateEnum.CLAIMED);
+                            current.setClaimToken(batchToken);
+                            current.setClaimExpiresAt(claimExpiresAt);
+                            current.setDeliveryAttempt(current.getDeliveryAttempt() + 1);
+                            eligible.add(current);
+                            eligibleIds.add(current.getEventId());
+                        }
+                    }
+                    if (eligibleIds.isEmpty()) {
+                        return List.of();
+                    }
+                    for (List<String> chunk : JdbcSqlSupport.chunked(eligibleIds)) {
+                        dsl.update(IM_CONTROL_EVENT)
+                                .set(IM_CONTROL_EVENT.DELIVERY_STATE_CODE, ControlEventDeliveryStateEnum.CLAIMED.getCode())
+                                .set(IM_CONTROL_EVENT.CLAIM_TOKEN, batchToken)
+                                .set(IM_CONTROL_EVENT.CLAIM_EXPIRES_AT, claimExpiresAt)
+                                .set(IM_CONTROL_EVENT.DELIVERY_ATTEMPT, IM_CONTROL_EVENT.DELIVERY_ATTEMPT.plus(1))
+                                .where(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
+                                .execute();
+                    }
+                    populateTargets(eligible);
+                    eligible.sort(Comparator.comparingLong(ConversationControlEvent::getCursor));
+                    return eligible;
+                }));
+        return claimed == null ? List.of() : claimed;
+    }
+
+    @Override
     public boolean markDelivered(String eventId, String claimToken) {
         if (JdbcSqlSupport.isBlank(eventId) || JdbcSqlSupport.isBlank(claimToken)) {
             return false;
@@ -444,6 +512,43 @@ public class JdbcConversationControlEventRepository implements ConversationContr
                 .and(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.CLAIMED.getCode()))
                 .and(IM_CONTROL_EVENT.CLAIM_TOKEN.eq(claimToken))
                 .execute() == 1;
+    }
+
+    @Override
+    public long markDeliveredBatch(List<ConversationControlEvent> claimedEvents) {
+        if (claimedEvents == null || claimedEvents.isEmpty()) {
+            return 0L;
+        }
+        Map<String, List<String>> idsByToken = new LinkedHashMap<>();
+        for (ConversationControlEvent event : claimedEvents) {
+            if (event == null || JdbcSqlSupport.isBlank(event.getEventId())
+                    || JdbcSqlSupport.isBlank(event.getClaimToken())) {
+                continue;
+            }
+            idsByToken.computeIfAbsent(event.getClaimToken(), ignored -> new ArrayList<>())
+                    .add(event.getEventId());
+        }
+        if (idsByToken.isEmpty()) {
+            return 0L;
+        }
+        long now = System.currentTimeMillis();
+        long total = 0L;
+        for (Map.Entry<String, List<String>> entry : idsByToken.entrySet()) {
+            List<String> validIds = JdbcSqlSupport.distinctNonBlank(entry.getValue());
+            validIds.sort(String::compareTo);
+            for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
+                total += dsl.update(IM_CONTROL_EVENT)
+                        .set(IM_CONTROL_EVENT.DELIVERY_STATE_CODE, ControlEventDeliveryStateEnum.DELIVERED.getCode())
+                        .set(IM_CONTROL_EVENT.DELIVERED_AT, now)
+                        .set(IM_CONTROL_EVENT.CLAIM_TOKEN, (String) null)
+                        .set(IM_CONTROL_EVENT.CLAIM_EXPIRES_AT, 0L)
+                        .where(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.CLAIMED.getCode()))
+                        .and(IM_CONTROL_EVENT.CLAIM_TOKEN.eq(entry.getKey()))
+                        .and(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
+                        .execute();
+            }
+        }
+        return total;
     }
 
     @Override

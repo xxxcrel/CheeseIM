@@ -146,8 +146,8 @@
     );
     ensureIndex(
         "conversation_control_event",
-        {_id: "hashed"},
-        {name: "shard_control_event_id"}
+        {cursorShard: 1, _id: 1},
+        {name: "shard_control_event_shard_id"}
     );
     ensureIndex(
         "conversation_version_log",
@@ -168,6 +168,11 @@
         "message_id_mapping",
         {conversationId: 1, senderId: 1, clientMsgId: 1},
         {name: "idx_message_mapping_conv_sender_client"}
+    );
+    ensureIndex(
+        "message_id_mapping",
+        {createdAt: 1},
+        {name: "ttl_message_mapping_created_at", expireAfterSeconds: 7776000}
     );
 
     ensureIndex(
@@ -291,12 +296,12 @@
     ensureIndex(
         "conversation_version_log",
         {ownerUserId: 1, versionId: 1, version: 1},
-        {name: "owner_version_id_version"}
+        {name: "owner_version_id_version", unique: true}
     );
     ensureIndex(
         "conversation_version_log",
         {createdAt: 1},
-        {name: "ttl_version_log_created_at", expireAfterSeconds: 15552000}
+        {name: "ttl_version_log_created_at", expireAfterSeconds: 2592000}
     );
     ensureIndex(
         "message_mutation",
@@ -307,6 +312,11 @@
         "group_member",
         {groupId: 1, userId: 1},
         {name: "uk_group_member", unique: true}
+    );
+    ensureIndex(
+        "group_member",
+        {userId: 1, groupId: 1},
+        {name: "idx_user_group"}
     );
     ensureIndex(
         "group_member",

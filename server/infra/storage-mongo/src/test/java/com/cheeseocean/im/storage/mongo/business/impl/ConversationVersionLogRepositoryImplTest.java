@@ -106,6 +106,9 @@ class ConversationVersionLogRepositoryImplTest {
                 eq(ConversationVersionCursorDoc.class)))
                 .thenAnswer(inv -> {
                     ConversationVersionCursorDoc doc = cursors.get("u1");
+                    if (doc == null) {
+                        return null;
+                    }
                     doc.setVersion(doc.getVersion() + 1L);
                     doc.setUpdatedAt(Instant.now());
                     return doc;

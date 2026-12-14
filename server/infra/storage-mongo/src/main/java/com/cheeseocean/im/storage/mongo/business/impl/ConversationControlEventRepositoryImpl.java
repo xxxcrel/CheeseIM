@@ -7,6 +7,7 @@ import com.cheeseocean.im.storage.mongo.business.document.conversation.Conversat
 import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationControlEventDoc;
 import com.cheeseocean.im.common.core.business.repository.ControlEventCursorCodec;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
+import com.mongodb.bulk.BulkWriteResult;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
@@ -206,7 +207,9 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
             return new ArrayList<>();
         }
         int effectiveLimit = limit <= 0 ? DEFAULT_QUERY_LIMIT : Math.min(limit, MAX_QUERY_LIMIT);
+        int shard = cursorShard(targetUserId);
         Query query = Query.query(new Criteria().andOperator(
+                        Criteria.where("cursorShard").is(shard),
                         Criteria.where("targetUserIds").is(targetUserId),
                         Criteria.where("cursor").gt(Math.max(cursor, 0L)),
                         Criteria.where("expiresAt").gt(Instant.now())
@@ -280,6 +283,7 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
         if (isBlank(eventId) || claimLeaseMillis <= 0) {
             return Optional.empty();
         }
+        Integer shard = resolveShardForEventId(eventId);
         Instant now = Instant.now();
         String claimToken = UUID.randomUUID().toString();
         Criteria claimable = new Criteria().orOperator(
@@ -289,11 +293,14 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
                         Criteria.where("claimExpiresAt").lte(now)
                 )
         );
-        Query query = Query.query(new Criteria().andOperator(
-                Criteria.where("_id").is(eventId),
-                Criteria.where("expiresAt").gt(now),
-                claimable
-        ));
+        List<Criteria> predicates = new ArrayList<>(4);
+        if (shard != null) {
+            predicates.add(Criteria.where("cursorShard").is(shard));
+        }
+        predicates.add(Criteria.where("_id").is(eventId));
+        predicates.add(Criteria.where("expiresAt").gt(now));
+        predicates.add(claimable);
+        Query query = Query.query(new Criteria().andOperator(predicates.toArray(new Criteria[0])));
         Update update = new Update()
                 .set("deliveryStateCode", ControlEventDeliveryStateEnum.CLAIMED.getCode())
                 .set("claimToken", claimToken)
@@ -305,15 +312,84 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
     }
 
     @Override
+    public List<ConversationControlEvent> claimBatch(
+            List<ConversationControlEvent> candidates,
+            long claimLeaseMillis) {
+        if (candidates == null || candidates.isEmpty() || claimLeaseMillis <= 0L) {
+            return List.of();
+        }
+        Map<String, Integer> shardByEventId = new LinkedHashMap<>(candidates.size());
+        for (ConversationControlEvent candidate : candidates) {
+            if (candidate == null || isBlank(candidate.getEventId())) {
+                continue;
+            }
+            Integer shard = resolveShardFromEvent(candidate);
+            if (shard == null) {
+                shard = resolveShardForEventId(candidate.getEventId());
+            }
+            if (shard != null) {
+                shardByEventId.putIfAbsent(candidate.getEventId(), shard);
+            }
+        }
+        if (shardByEventId.isEmpty()) {
+            return List.of();
+        }
+        Instant now = Instant.now();
+        Instant claimExpiresAt = now.plusMillis(claimLeaseMillis);
+        String batchToken = UUID.randomUUID().toString();
+        BulkOperations bulk = mongoTemplate.bulkOps(
+                BulkOperations.BulkMode.UNORDERED, ConversationControlEventDoc.class);
+        for (Map.Entry<String, Integer> entry : shardByEventId.entrySet()) {
+            Criteria claimable = new Criteria().orOperator(
+                    Criteria.where("deliveryStateCode").is(ControlEventDeliveryStateEnum.PENDING.getCode()),
+                    new Criteria().andOperator(
+                            Criteria.where("deliveryStateCode").is(ControlEventDeliveryStateEnum.CLAIMED.getCode()),
+                            Criteria.where("claimExpiresAt").lte(now)
+                    )
+            );
+            Query query = Query.query(new Criteria().andOperator(
+                    Criteria.where("cursorShard").is(entry.getValue()),
+                    Criteria.where("_id").is(entry.getKey()),
+                    Criteria.where("expiresAt").gt(now),
+                    claimable
+            ));
+            Update update = new Update()
+                    .set("deliveryStateCode", ControlEventDeliveryStateEnum.CLAIMED.getCode())
+                    .set("claimToken", batchToken)
+                    .set("claimExpiresAt", claimExpiresAt)
+                    .inc("deliveryAttempt", 1);
+            bulk.updateOne(query, update);
+        }
+        BulkWriteResult writeResult = bulk.execute();
+        if (writeResult.getModifiedCount() == 0) {
+            return List.of();
+        }
+        Set<Integer> shards = Set.copyOf(shardByEventId.values());
+        Query fetchQuery = Query.query(new Criteria().andOperator(
+                Criteria.where("cursorShard").in(shards),
+                Criteria.where("_id").in(shardByEventId.keySet()),
+                Criteria.where("deliveryStateCode").is(ControlEventDeliveryStateEnum.CLAIMED.getCode()),
+                Criteria.where("claimToken").is(batchToken)
+        )).with(Sort.by(Sort.Direction.ASC, "cursor"));
+        return mongoTemplate.find(fetchQuery, ConversationControlEventDoc.class).stream()
+                .map(this::toDomain)
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    @Override
     public boolean markDelivered(String eventId, String claimToken) {
         if (isBlank(eventId) || isBlank(claimToken)) {
             return false;
         }
-        Query query = Query.query(new Criteria().andOperator(
-                Criteria.where("_id").is(eventId),
-                Criteria.where("deliveryStateCode").is(ControlEventDeliveryStateEnum.CLAIMED.getCode()),
-                Criteria.where("claimToken").is(claimToken)
-        ));
+        Integer shard = resolveShardForEventId(eventId);
+        List<Criteria> predicates = new ArrayList<>(4);
+        if (shard != null) {
+            predicates.add(Criteria.where("cursorShard").is(shard));
+        }
+        predicates.add(Criteria.where("_id").is(eventId));
+        predicates.add(Criteria.where("deliveryStateCode").is(ControlEventDeliveryStateEnum.CLAIMED.getCode()));
+        predicates.add(Criteria.where("claimToken").is(claimToken));
+        Query query = Query.query(new Criteria().andOperator(predicates.toArray(new Criteria[0])));
         Update update = new Update()
                 .set("deliveryStateCode", ControlEventDeliveryStateEnum.DELIVERED.getCode())
                 .set("deliveredAt", Instant.now())
@@ -323,19 +399,102 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
     }
 
     @Override
+    public long markDeliveredBatch(List<ConversationControlEvent> claimedEvents) {
+        if (claimedEvents == null || claimedEvents.isEmpty()) {
+            return 0L;
+        }
+        Instant now = Instant.now();
+        BulkOperations bulk = mongoTemplate.bulkOps(
+                BulkOperations.BulkMode.UNORDERED, ConversationControlEventDoc.class);
+        int ops = 0;
+        for (ConversationControlEvent event : claimedEvents) {
+            if (event == null || isBlank(event.getEventId()) || isBlank(event.getClaimToken())) {
+                continue;
+            }
+            Integer shard = resolveShardFromEvent(event);
+            if (shard == null) {
+                shard = resolveShardForEventId(event.getEventId());
+            }
+            if (shard == null) {
+                continue;
+            }
+            Query query = Query.query(new Criteria().andOperator(
+                    Criteria.where("cursorShard").is(shard),
+                    Criteria.where("_id").is(event.getEventId()),
+                    Criteria.where("deliveryStateCode").is(ControlEventDeliveryStateEnum.CLAIMED.getCode()),
+                    Criteria.where("claimToken").is(event.getClaimToken())
+            ));
+            Update update = new Update()
+                    .set("deliveryStateCode", ControlEventDeliveryStateEnum.DELIVERED.getCode())
+                    .set("deliveredAt", now)
+                    .unset("claimToken")
+                    .unset("claimExpiresAt");
+            bulk.updateOne(query, update);
+            ops++;
+        }
+        if (ops == 0) {
+            return 0L;
+        }
+        return bulk.execute().getModifiedCount();
+    }
+
+    @Override
     public boolean markDeliveredDirectly(String eventId) {
         if (isBlank(eventId)) {
             return false;
         }
-        Query query = Query.query(new Criteria().andOperator(
-                Criteria.where("_id").is(eventId),
-                Criteria.where("deliveryStateCode").is(ControlEventDeliveryStateEnum.PENDING.getCode())
-        ));
+        Integer shard = resolveShardForEventId(eventId);
+        List<Criteria> predicates = new ArrayList<>(3);
+        if (shard != null) {
+            predicates.add(Criteria.where("cursorShard").is(shard));
+        }
+        predicates.add(Criteria.where("_id").is(eventId));
+        predicates.add(Criteria.where("deliveryStateCode").is(ControlEventDeliveryStateEnum.PENDING.getCode()));
+        Query query = Query.query(new Criteria().andOperator(predicates.toArray(new Criteria[0])));
         Update update = new Update()
                 .set("deliveryStateCode", ControlEventDeliveryStateEnum.DELIVERED.getCode())
                 .set("deliveredAt", Instant.now())
                 .inc("deliveryAttempt", 1);
         return mongoTemplate.updateFirst(query, update, ConversationControlEventDoc.class).getModifiedCount() == 1;
+    }
+
+    private Integer resolveShardFromEvent(ConversationControlEvent event) {
+        if (event.getCursor() > 0L) {
+            return ControlEventCursorCodec.decodeShard(event.getCursor());
+        }
+        if (event.getTargetUserIds() != null && !event.getTargetUserIds().isEmpty()
+                && !isBlank(event.getTargetUserIds().get(0))) {
+            return cursorShard(event.getTargetUserIds().get(0));
+        }
+        return null;
+    }
+
+    private Integer resolveShardForEventId(String eventId) {
+        Integer parsed = parsePartitionedEventShard(eventId);
+        if (parsed != null) {
+            return parsed;
+        }
+        Query lookup = Query.query(Criteria.where("_id").is(eventId));
+        lookup.fields().include("cursorShard");
+        ConversationControlEventDoc doc = mongoTemplate.findOne(lookup, ConversationControlEventDoc.class);
+        return doc == null ? null : doc.getCursorShard();
+    }
+
+    private static Integer parsePartitionedEventShard(String eventId) {
+        int marker = eventId.lastIndexOf(":p");
+        if (marker < 0 || marker + 2 >= eventId.length()) {
+            return null;
+        }
+        int end = eventId.indexOf(':', marker + 2);
+        if (end <= marker + 2) {
+            return null;
+        }
+        try {
+            int shard = Integer.parseInt(eventId.substring(marker + 2, end));
+            return shard >= 0 && shard < CURSOR_SHARD_COUNT ? shard : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     @Override

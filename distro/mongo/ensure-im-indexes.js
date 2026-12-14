@@ -33,7 +33,7 @@
     ensureIndex("conversation_control_event", {cursorShard: 1, _id: 1}, {name: "shard_control_event_shard_id"});
     ensureIndex("conversation_control_event", {targetUserIds: 1, cursor: 1}, {name: "target_cursor"});
     ensureIndex("conversation_control_event", {cursorShard: 1, deliveryStateCode: 1, cursor: 1, expiresAt: 1}, {name: "pending_by_shard"});
-    ensureIndex("conversation_control_event", {cursorShard: 1, deliveryStateCode: 1, claimExpiresAt: 1, cursor: 1}, {name: "expired_claim_by_shard"});
+    ensureIndex("conversation_control_event", {cursorShard: 1, deliveryStateCode: 1, claimExpiresAt: 1, cursor: 1, expiresAt: 1}, {name: "expired_claim_by_shard"});
     ensureIndex("conversation_control_event", {expiresAt: 1}, {name: "ttl_control_event_expires_at", expireAfterSeconds: 0});
     ensureIndex("conversation_version_log", {ownerUserId: 1, version: -1}, {name: "owner_version"});
     ensureIndex("conversation_version_log", {ownerUserId: 1, versionId: 1, version: 1}, {name: "owner_version_id_version", unique: true});
@@ -46,6 +46,7 @@
 
     // 群组与异步扇出
     ensureIndex("group_member", {groupId: 1, userId: 1}, {name: "uk_group_member", unique: true});
+    ensureIndex("group_member", {userId: 1, groupId: 1}, {name: "idx_user_group"});
     ensureIndex("group_member", {groupId: 1, roleLevel: -1, joinTime: 1}, {name: "idx_group_role_join"});
     ensureIndex("group_member", {userId: 1, roleLevel: -1, joinTime: 1}, {name: "idx_user_role_join"});
     ensureIndex("group_member", {groupId: 1, joinTime: 1, userId: 1}, {name: "idx_group_join_user"});

@@ -84,9 +84,52 @@ public interface ConversationControlEventRepository {
     Optional<ConversationControlEvent> claim(String eventId, long claimLeaseMillis);
 
     /**
+     * 批量原子领取候选待投递事件，降低高并发控制事件补偿时的逐条 DB 往返开销；
+     * 实现方应携带完整分片键（如 {@code cursorShard}）以兼容分片集群。
+     *
+     * @param candidates       待领取的候选事件（需包含 eventId 与 cursor）
+     * @param claimLeaseMillis 领取租约时长，必须大于零
+     * @return 成功领取后的事件列表（已填充最新 claimToken、claimExpiresAt 与 deliveryAttempt）
+     */
+    default List<ConversationControlEvent> claimBatch(
+            List<ConversationControlEvent> candidates,
+            long claimLeaseMillis) {
+        if (candidates == null || candidates.isEmpty() || claimLeaseMillis <= 0L) {
+            return List.of();
+        }
+        List<ConversationControlEvent> claimed = new java.util.ArrayList<>(candidates.size());
+        for (ConversationControlEvent candidate : candidates) {
+            if (candidate == null || candidate.getEventId() == null) {
+                continue;
+            }
+            claim(candidate.getEventId(), claimLeaseMillis).ifPresent(claimed::add);
+        }
+        return claimed;
+    }
+
+    /**
      * 使用 claim 返回的 token 原子确认投递完成，过期领取者不得确认新的领取。
      */
     boolean markDelivered(String eventId, String claimToken);
+
+    /**
+     * 批量使用 claimToken 原子确认已领取事件投递完成，并携带完整分片键以兼容分片集群。
+     */
+    default long markDeliveredBatch(List<ConversationControlEvent> claimedEvents) {
+        if (claimedEvents == null || claimedEvents.isEmpty()) {
+            return 0L;
+        }
+        long count = 0L;
+        for (ConversationControlEvent event : claimedEvents) {
+            if (event == null || event.getEventId() == null || event.getClaimToken() == null) {
+                continue;
+            }
+            if (markDelivered(event.getEventId(), event.getClaimToken())) {
+                count++;
+            }
+        }
+        return count;
+    }
 
     /**
      * 在线快路径全目标投递确认后将 PENDING 事件原子标记为 DELIVERED，避免补偿轮询重复投递。

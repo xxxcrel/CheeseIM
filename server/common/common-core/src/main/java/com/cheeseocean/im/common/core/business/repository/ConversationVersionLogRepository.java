@@ -19,6 +19,21 @@ public interface ConversationVersionLogRepository {
     ConversationVersionLog append(String ownerUserId, String conversationId, ConversationVersionOperation operation);
 
     /**
+     * 为多个用户批量追加同一会话的变更日志（如大群建会话），降低逐人串行写入放大。
+     */
+    default void appendBatch(
+            List<String> ownerUserIds,
+            String conversationId,
+            ConversationVersionOperation operation) {
+        if (ownerUserIds == null || ownerUserIds.isEmpty()) {
+            return;
+        }
+        for (String ownerUserId : ownerUserIds) {
+            append(ownerUserId, conversationId, operation);
+        }
+    }
+
+    /**
      * 按幂等键追加会话变更日志：已存在同 owner 幂等键时直接返回既有日志，不递增版本号。
      */
     default ConversationVersionLog appendIdempotent(String ownerUserId,

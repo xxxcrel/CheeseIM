@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS im_message_id_mapping (
     created_at      BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (conversation_id, sender_id, client_msg_id),
     KEY idx_im_msg_mapping_server_msg_id (server_msg_id),
-    KEY idx_im_msg_mapping_conv_seq (conversation_id, seq)
+    KEY idx_im_msg_mapping_conv_seq (conversation_id, seq),
+    KEY idx_im_msg_mapping_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS im_attachment_metadata (
@@ -65,7 +66,8 @@ CREATE TABLE IF NOT EXISTS im_message_mutation (
     reason             VARCHAR(512),
     mutation_version   BIGINT,
     created_at         BIGINT       NOT NULL DEFAULT 0,
-    PRIMARY KEY (mutation_id),
+    PRIMARY KEY (conversation_id, mutation_id),
+    KEY idx_im_msg_mutation_id (mutation_id),
     KEY idx_im_msg_mutation_conv_created (conversation_id, created_at, mutation_id),
     KEY idx_im_msg_mutation_server_type (server_msg_id, mutation_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

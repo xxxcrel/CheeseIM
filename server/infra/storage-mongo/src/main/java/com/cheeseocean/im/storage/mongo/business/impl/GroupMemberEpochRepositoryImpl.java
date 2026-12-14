@@ -48,7 +48,8 @@ public class GroupMemberEpochRepositoryImpl implements GroupMemberEpochRepositor
             }
             bulk.upsert(
                     Query.query(Criteria.where("_id").is(epoch.getEpochId())
-                            .and("groupId").is(epoch.getGroupId())),
+                            .and("groupId").is(epoch.getGroupId())
+                            .and("userId").is(epoch.getUserId())),
                     new Update()
                             .setOnInsert("epochId", epoch.getEpochId())
                             .setOnInsert("groupId", epoch.getGroupId())

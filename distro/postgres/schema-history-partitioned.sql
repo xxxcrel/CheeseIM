@@ -96,8 +96,11 @@ CREATE TABLE IF NOT EXISTS im_message_mutation (
     reason             VARCHAR(512),
     mutation_version   BIGINT,
     created_at         BIGINT       NOT NULL DEFAULT 0,
-    PRIMARY KEY (mutation_id)
+    PRIMARY KEY (conversation_id, mutation_id)
 );
+
+CREATE INDEX IF NOT EXISTS idx_im_msg_mutation_id
+    ON im_message_mutation (mutation_id);
 
 CREATE INDEX IF NOT EXISTS idx_im_msg_mutation_conv_created
     ON im_message_mutation (conversation_id, created_at, mutation_id);

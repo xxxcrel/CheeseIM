@@ -28,6 +28,13 @@ public final class ControlEventCursorCodec {
         return localCursor * CURSOR_SHARD_COUNT + shardId;
     }
 
+    /**
+     * 从稳定游标反解所属游标分片（0..63），供分片集群单分片路由使用。
+     */
+    public static int decodeShard(long cursor) {
+        return (int) Math.floorMod(cursor, CURSOR_SHARD_COUNT);
+    }
+
     public static List<List<String>> partitionTargets(List<String> targetUserIds) {
         Map<Integer, List<String>> byShard = new TreeMap<>();
         targetUserIds.stream().distinct().forEach(target ->

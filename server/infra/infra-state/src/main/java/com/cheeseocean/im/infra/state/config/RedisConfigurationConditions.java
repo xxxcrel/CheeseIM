@@ -17,11 +17,18 @@ public final class RedisConfigurationConditions {
     }
 
     public static boolean isRedisConfigured(Environment environment) {
+        return isClusterRedisEndpointConfigured(environment)
+                || hasText(environment, "spring.data.redis.port")
+                || hasText(environment, "spring.data.redis.database");
+    }
+
+    /**
+     * 集群模式强守卫仅认显式远端连接地址，避免默认 {@code spring.data.redis.database=0} 掩盖漏配。
+     */
+    public static boolean isClusterRedisEndpointConfigured(Environment environment) {
         return hasText(environment, "spring.redis.host")
                 || hasText(environment, "spring.data.redis.host")
-                || hasText(environment, "spring.data.redis.port")
                 || hasText(environment, "spring.data.redis.url")
-                || hasText(environment, "spring.data.redis.database")
                 || hasText(environment, "spring.data.redis.sentinel.nodes")
                 || hasText(environment, "spring.data.redis.cluster.nodes");
     }
@@ -38,7 +45,7 @@ public final class RedisConfigurationConditions {
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
             Environment environment = context.getEnvironment();
             return "cluster".equalsIgnoreCase(environment.getProperty("cheeseim.runtime.mode"))
-                    && !isRedisConfigured(environment);
+                    && !isClusterRedisEndpointConfigured(environment);
         }
     }
 

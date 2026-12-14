@@ -11,8 +11,8 @@ metadata:
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
-    kind: Deployment
-    name: {{ include "cheeseim.fullname" $ }}-{{ $serviceName }}
+    kind: {{ ternary "StatefulSet" "Deployment" (eq $serviceName "postoffice") }}
+    name: {{ include "cheeseim.serviceName" (dict "root" $ "service" $serviceName) }}
   minReplicas: {{ $service.hpa.minReplicas | default $service.replicas }}
   maxReplicas: {{ $service.hpa.maxReplicas | default 20 }}
   metrics:

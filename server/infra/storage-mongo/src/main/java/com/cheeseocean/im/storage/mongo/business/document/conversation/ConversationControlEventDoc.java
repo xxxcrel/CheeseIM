@@ -19,7 +19,7 @@ import java.util.List;
 @CompoundIndexes({
         @CompoundIndex(name = "target_cursor", def = "{'targetUserIds': 1, 'cursor': 1}"),
         @CompoundIndex(name = "pending_by_shard", def = "{'cursorShard': 1, 'deliveryStateCode': 1, 'cursor': 1, 'expiresAt': 1}"),
-        @CompoundIndex(name = "expired_claim_by_shard", def = "{'cursorShard': 1, 'deliveryStateCode': 1, 'claimExpiresAt': 1, 'cursor': 1}")
+        @CompoundIndex(name = "expired_claim_by_shard", def = "{'cursorShard': 1, 'deliveryStateCode': 1, 'claimExpiresAt': 1, 'cursor': 1, 'expiresAt': 1}")
 })
 @Data
 public class ConversationControlEventDoc {
