@@ -23,9 +23,8 @@
 | 路径 | 说明 |
 | --- | --- |
 | `server/docs/architecture/ASSESSMENT.md` | 服务端架构全景、六服务边界、百万 DAU 容量模型与千万级增量演进路径 |
-| `server/docs/architecture/STORAGE.md` | 存储架构同构规范、Mongo 分片键约束、PG/MySQL 分区与 Citus、PgBouncer 及保留期治理 |
+| `server/docs/architecture/STORAGE.md` | 存储扩展架构（SPI 与端口边界）、PostgreSQL 主实现（分区/Citus/PgBouncer）及 MySQL/Mongo 扩展 |
 | `server/docs/architecture/BENCHMARKS.md` | 1w TCP PostgreSQL 17、6 微服务 MongoDB 与分布式集群 Chaos 实测压测基线 |
-| `docs/review-remediation-plan-2026-09-30.md` | 源码审查修复任务（R01–R25 / V / M）验收标准与执行状态 |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
 | `server/common/common-api/src/main/proto/message_protocol.proto` | 客户端长连接与控制面唯一 Protobuf 源 |
@@ -44,10 +43,10 @@
 | `common-core` | `server/common/common-core/ARCH.md` | — | 共享 port/model、序列状态机与核心不变量 |
 | `infra-queue` | `server/infra/infra-queue/ARCH.md` | `server/infra/infra-queue/docs/DESIGN.md` | Kafka（`CooperativeStickyAssignor`）/ Chronicle 队列运行时、单条毒消息隔离与 `.DLT` |
 | `infra-state` | `server/infra/infra-state/ARCH.md` | `server/infra/infra-state/docs/DESIGN.md` | Redis Cluster 零 `CROSSSLOT` 批执行、键空间容量模型、single-flight 缓存与集群守卫 |
-| `storage-mongo` | `server/infra/storage-mongo/ARCH.md` | 见 `STORAGE.md` | MongoDB 业务与分块历史双域适配器（默认引擎，按 `enabled-domains` 条件装配） |
 | `storage-jdbc` | `server/infra/storage-jdbc/ARCH.md` | 见 `STORAGE.md` | 关系型存储共享内核（jOOQ DDL 代码生成、`SqlDialect` SPI、保留期调度与共享 TCK） |
-| `storage-postgres` | `server/infra/storage-postgres/ARCH.md` | 见 `STORAGE.md` | PostgreSQL 存储方言、历史/业务建表与分区脚本及条件自动装配 |
-| `storage-mysql` | `server/infra/storage-mysql/ARCH.md` | 见 `STORAGE.md` | MySQL 8.0+ 存储方言、历史/业务建表与分区脚本及条件自动装配 |
+| `storage-postgres` | `server/infra/storage-postgres/ARCH.md` | 见 `STORAGE.md` | **PostgreSQL 主实现**：方言、25 表 DDL、32 路分区/Citus 与自动装配 |
+| `storage-mysql` | `server/infra/storage-mysql/ARCH.md` | 见 `STORAGE.md` | MySQL 8.0+ 扩展方言适配器、DDL 与自动装配 |
+| `storage-mongo` | `server/infra/storage-mongo/ARCH.md` | 见 `STORAGE.md` | MongoDB 扩展双域适配器（业务与分块历史） |
 | `bootstrap-all` | `server/runtime/bootstrap-all/ARCH.md` | — | 单 JVM 开发联调装配（Chronicle + injvm） |
 | `ops-cli` | `server/runtime/ops-cli/ARCH.md` | — | 独立 Kafka DLT 查询与受控单条 redrive 工具 |
 
@@ -55,7 +54,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `docs/client-runbook.md` | Go SDK / CheeseBox 与服务端联调及双端 E2E 手册 |
+| `docs/CLIENT_RUNBOOK.md` | Go SDK / CheeseBox / CheeseDesk / CheeseWeb 联调与双端 E2E 手册 |
 | `apps/CheeseBox/README.md` | CheeseBox TUI 使用指南与命令说明 |
 | `apps/CheeseBox/arch.md` | CheeseBox TUI 架构与本地状态边界 |
 | `apps/CheeseDesk/README.md` | CheeseDesk 桌面端运行、环境变量与构建说明 |
@@ -73,18 +72,19 @@
 | 路径 | 说明 |
 | --- | --- |
 | `docs/DEPLOYMENT.md` | all-in-one / standalone / cluster 部署矩阵与端口说明 |
-| `docs/observability.md` | Micrometer `cheeseim_*` 指标目录与 Grafana 面板说明 |
-| `docs/dlt-runbook.md` | Kafka DLT 摘要查询、受控 redrive 与审计处置手册 |
-| `docs/disaster-recovery.md` | Mongo / Redis / Kafka / Consul 分级灾备与恢复边界 |
+| `docs/OBSERVABILITY.md` | Micrometer `cheeseim_*` 指标目录与 Grafana 面板说明 |
+| `docs/DLT_RUNBOOK.md` | Kafka DLT 摘要查询、受控 redrive 与审计处置手册 |
+| `docs/DISASTER_RECOVERY.md` | PostgreSQL（主存储）/ Redis / Kafka / Consul 分级灾备与恢复边界 |
 | `distro/helm/cheeseim/README.md` | 六服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
-| `distro/mongo/README.md` | Mongo 分片 migration（`enable-im-sharding.js`）执行与回滚约束 |
-| `distro/postgres/schema-history.sql` | 消息历史 PostgreSQL 建表与索引脚本 |
+| `distro/postgres/schema-business.sql` | PostgreSQL 业务存储全量 21 张表、索引与热点表 HOT 更新调优脚本 |
+| `distro/postgres/schema-history.sql` | PostgreSQL 消息历史建表与索引脚本 |
 | `distro/postgres/schema-history-partitioned.sql` | 百万 DAU PostgreSQL 声明式 32 路 HASH 分区消息历史脚本 |
+| `distro/postgres/citus-sharding.sql` | PostgreSQL Citus 水平分片共置分布脚本 |
 | `distro/postgres/pgbouncer.ini` | PostgreSQL 生产级 PgBouncer Transaction Pooling 配置模板 |
-| `distro/postgres/schema-business.sql` | 业务存储 PostgreSQL 全量 21 张表、索引与热点表 HOT 更新调优脚本 |
-| `distro/mysql/schema-history.sql` | 消息历史 MySQL 8.0+ 建表与索引脚本 |
-| `distro/mysql/schema-history-partitioned.sql` | 百万 DAU MySQL 8.0+ 声明式 32 路 KEY 分区消息历史脚本 |
-| `distro/mysql/schema-business.sql` | 业务存储 MySQL 8.0+ 全量 21 张表与索引脚本 |
+| `distro/mysql/schema-business.sql` | MySQL 8.0+ 扩展业务表与索引脚本 |
+| `distro/mysql/schema-history.sql` | MySQL 8.0+ 扩展消息历史与索引脚本 |
+| `distro/mysql/schema-history-partitioned.sql` | MySQL 8.0+ 声明式 32 路 KEY 分区消息历史脚本 |
+| `distro/mongo/README.md` | MongoDB 扩展分片迁移（`enable-im-sharding.js`）说明 |
 | `server/perf/README.md` | k6 长连接容量压测与多节点 chaos 验证手册 |
 | `server/perf/tcp-1w/README.md` | WSL 1w TCP 双模式（`bootstrap-all` vs 微服务）压测手册与 Go 压测器入口 |
 

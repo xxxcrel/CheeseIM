@@ -8,9 +8,9 @@
 
 | 模式 | 启动入口 | 队列与 Dubbo | 必需中间件 | 适用场景 |
 | --- | --- | --- | --- | --- |
-| `all-in-one` | `./gradlew :bootstrap-all:bootRun` | Chronicle + injvm | Redis、MongoDB | 本地联调 |
-| `standalone` | 各模块的 `main` 方法 | 本地默认值 + Consul/Dubbo 远程 | Mongo、Redis、Consul；Kafka 按队列配置 | 拆分模块本地联调 |
-| `cluster` | 独立模块加 `cluster` profile | Kafka + Dubbo 远程 | Mongo 副本集、Redis Sentinel/Cluster、Kafka、Consul | 集群部署 |
+| `all-in-one` | `./gradlew :bootstrap-all:bootRun` | Chronicle + injvm | Redis、PostgreSQL（或扩展引擎 MySQL / MongoDB） | 本地联调 |
+| `standalone` | 各模块的 `main` 方法 | 本地默认值 + Consul/Dubbo 远程 | PostgreSQL（或扩展引擎）、Redis、Consul；Kafka 按队列配置 | 拆分模块本地联调 |
+| `cluster` | 独立模块加 `cluster` profile | Kafka + Dubbo 远程 | PostgreSQL + PgBouncer（或扩展引擎集群）、Redis Sentinel/Cluster、Kafka、Consul | 集群部署 |
 
 `application-all.yml` 显式设置 `all-in-one`；`application-cluster.yml` 显式设置 `cluster`。不要新增 `app.runtime.*`、`app.modules.*` 或按配置导入顺序推断运行模式。
 
@@ -40,7 +40,9 @@ cluster profile 不提供任何中间件的 `localhost` 默认值，部署时必
 
 | 配置 | 用途 |
 | --- | --- |
-| `MONGODB_URI` | Mongo 副本集连接串 |
+| `CHEESEIM_STORAGE_TYPE` | 全局存储引擎：主实现为 `postgres`，可扩展切换 `mysql` / `mongo`（在线运行态严格单一引擎） |
+| `CHEESEIM_POSTGRES_URL` | PostgreSQL 业务库 JDBC URL（配套 `CHEESEIM_POSTGRES_USERNAME` / `CHEESEIM_POSTGRES_PASSWORD`）；可选 `CHEESEIM_HISTORY_POSTGRES_URL` 物理分离历史库；集群前置 [`distro/postgres/pgbouncer.ini`](../distro/postgres/pgbouncer.ini) |
+| `CHEESEIM_MYSQL_URL` / `MONGODB_URI` | 扩展存储引擎连接配置（仅当 `CHEESEIM_STORAGE_TYPE=mysql` 或 `mongo` 时必填） |
 | `KAFKA_BOOTSTRAP_SERVERS` | Kafka broker 列表 |
 | `KAFKA_TRANSACTION_ID_PREFIX` | 可选；Kafka 事务 producer 前缀，显式配置时必须包含 pod/节点唯一部分 |
 | `KAFKA_TOPICS_AUTO_CREATE_ENABLED` | 生产保持 false；topic 由 migration 预创建，应用启动仍强校验契约 |
@@ -62,19 +64,18 @@ profile 名自动加载另一个 base name 的 `application-cluster.yml`。
 ```bash
 ./distro/create-im-topics.sh \
   --bootstrap-server '<broker-list>' \
-  --partitions 32 \
   --replication-factor 3 \
   --min-in-sync-replicas 2 \
   --retention-ms 604800000
 ```
 
-脚本从 `TopicNames` 读取 5 个主 topic（`ingress` / `history` / `delivery` / `group-fanout` / `offlinepush`），并同时创建 10 个主/DLT topic（集群默认 `ingress`/`delivery`/`history` 为 32 分区，`group-fanout`/`offlinepush` 为 16 分区）。已有 topic 不会被静默改分区、
+脚本从 `TopicNames` 读取 5 个主 topic（`ingress` / `history` / `delivery` / `group-fanout` / `offlinepush`），并同时创建 10 个主/DLT topic。省略 `--partitions` 时按主题默认值创建：`ingress` / `history` / `group-fanout` / `offlinepush` 为 **64** 分区，`delivery` 为 **128** 分区（`.DLT` 自动继承，可用 `--partitions` 统一覆盖）。已有 topic 不会被静默改分区、
 副本或配置；若与契约不兼容，应用启动校验会失败，运维必须使用显式 partition expansion、
 replica reassignment 或 `kafka-configs` migration，不能由业务 Pod 自动修改。
 
 ## 4. 中间件 compose 边界
 
-`distro/docker/docker-compose.middleware.yml` 只启动 Consul、Kafka、Zookeeper 与 Kafka Console，用于本地拆分模块联调；它**不**包含 MongoDB 与 Redis。Mongo 和 Redis 必须由开发者或目标部署环境单独提供，不能把该 compose 误当成完整生产编排。
+`distro/docker/docker-compose.middleware.yml` 只启动 Consul、Kafka、Zookeeper 与 Kafka Console，用于本地拆分模块联调；它**不**包含 PostgreSQL 与 Redis，数据库和 Redis 须由本地或目标部署环境单独提供。
 
 该 compose 中 Kafka 为容器网络与宿主机分别暴露监听器：Console 使用 `kafka:9092`，宿主机启动的模块应使用 `localhost:9094`。生产环境必须以实际 broker 地址设置 `KAFKA_BOOTSTRAP_SERVERS`，不要沿用本地端口。
 
@@ -118,19 +119,16 @@ Spring Boot fat jar 在构建阶段拆成 dependency/loader/application 层，�
 
 独立模块的管理端口只暴露 `/actuator/health`、`/actuator/health/liveness`、
 `/actuator/health/readiness`、`/actuator/info` 和 `/actuator/prometheus`。liveness 只表示进程自身，
-不得因 Mongo/Redis 短暂故障触发重启风暴；readiness 包含模块所需的 Mongo/Redis。
+不得因主存储或 Redis 短暂故障触发重启风暴；readiness 按模块实际依赖收敛：`api-server` / `postoffice` / `postbox` 均无数据库依赖（`postbox` 显式配置 `enabled-domains: none`），探针仅包含 `readinessState,redis`；`business` / `postmaster` / `postman` 包含 `readinessState,storage,redis`。
 管理端口不得通过公网 Service/Ingress 暴露，必须由 NetworkPolicy/安全组只允许 kubelet、
 Prometheus 和运维网访问。Kafka readiness 仍需专用 AdminClient health indicator 后才能纳入探针。
 
-api-server 默认按 socket peer 做 120 请求/60 秒的应用层限流。只有 Ingress/LB 会覆盖而非透传客户端
-`X-Forwarded-For` 时，才可设置 `CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS`；否则保持 0，
-避免客户端伪造来源绕过限流。大规模生产仍需在边缘层配置连接数、带宽、请求体和 DDoS 防护，
-应用层 Redis 限流不能替代边缘保护。
+`api-server` 应用层限流采用两级策略：未携带或携带无效 Bearer Token 的请求按源 IP 限流（默认 `120` 次/60 秒）；仅在服务端完成 HS256 验签后才放宽该 IP 限流（本地默认 `1200`、集群默认 `60000` 次/60 秒以兼容运营商 NAT）并叠加单用户 `120` 次/60 秒限流，避免伪造 Authorization 头绕过 IP 保护。仅当 Ingress/LB 覆盖而非透传客户端 `X-Forwarded-For` 时才设置 `CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS`（本地默认 `0`，集群默认 `1`）。大规模生产仍需在边缘层配置连接数、带宽、请求体和 DDoS 防护，应用层 Redis 限流不能替代边缘保护。
 
 ## 7. Kubernetes / Helm
 
 [`distro/helm/cheeseim`](../distro/helm/cheeseim/README.md) 提供六服务 Chart。它只部署应用，
-不在同一 Chart 搭建 Mongo、Redis、Kafka 或 Consul，也不创建任何 Secret。
+不在同一 Chart 搭建 PostgreSQL、Redis、Kafka 或 Consul，也不创建任何 Secret。
 
 关键约束：
 
@@ -141,7 +139,7 @@ api-server 默认按 socket peer 做 120 请求/60 秒的应用层限流。只�
 - image 必须在生产 values 中改为不可变 digest；
 - 每个服务引用独立 Secret，`CHEESEIM_TOKEN_SECRET` 仅注入 `api-server` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `api-server`；
 - NetworkPolicy 默认只允许同 namespace Dubbo、ingress namespace 的外部入口和 monitoring namespace 的管理端口；
-- egress 暂不限制，待列全 DNS/Consul/Kafka/Mongo/Redis/厂商推送地址后再收紧。
+- egress 暂不限制，待列全 DNS/Consul/Kafka/PostgreSQL（或扩展存储）/Redis/厂商推送地址后再收紧。
 
 正式安装前必须执行 `helm lint`、`helm template` 和 `kubectl apply --dry-run=server`。
 
@@ -157,13 +155,13 @@ preStop 为 15 秒；writer 在收到停机后最多等待当前批次 30 秒，
 
 集群发布前按 [`server/perf/README.md`](../server/perf/README.md) 执行 k6 长连接 smoke 和目标容量阶梯测试。脚本覆盖 auth、heartbeat、chat-send、read 与 delivery ACK，并用 broker ACK、唯一接收数和 delivery ACK 数核对已接受消息的零丢失/零重复。
 
-多节点 chaos 只允许在隔离的预发布环境执行。至少覆盖 postoffice 重启、Redis 短断、Kafka broker 不可用和 Mongo primary stepdown；保存 k6 summary、Prometheus 快照、consumer lag 与副本集状态。未附这些证据时，不得把估算连接数描述为已验证容量。
+多节点 chaos 只允许在隔离的预发布环境执行。至少覆盖 postoffice 重启、Redis 短断、Kafka broker 不可用和主库主从切换（PostgreSQL primary failover 或扩展引擎主节点切换）；保存 k6 summary、Prometheus 快照、consumer lag 与存储集群状态。未附这些证据时，不得把估算连接数描述为已验证容量。
 
 ## 9. 灾备恢复
 
-区域恢复必须遵循 [`disaster-recovery.md`](disaster-recovery.md)。Mongo 是业务持久状态主真相源；
-Redis 恢复使用空集群或新 namespace，禁止整体回灌与 Mongo/Kafka 不同时间点的 RDB/AOF。
-特别是会话 seq 的 Mongo 预留上界与 Redis 号段内消费位置不能跨时间点拼接，否则可能重复发号。
+区域恢复必须遵循 [`DISASTER_RECOVERY.md`](DISASTER_RECOVERY.md)。PostgreSQL（或启用的扩展存储引擎）是业务持久状态主真相源；
+Redis 恢复使用空集群或新 namespace，禁止整体回灌与数据库/Kafka 不同时间点的 RDB/AOF。
+特别是会话 seq 的数据库预留上界与 Redis 号段内消费位置不能跨时间点拼接，否则可能重复发号。
 
 Kafka retention 只提供重放窗口，不等于备份；生产需保留 topic/consumer offset 时间线并按业务 RPO
 部署跨区域复制。每季度在隔离环境完成 PITR、空 Redis 重建、Kafka offset、六服务灰度恢复和 k6 smoke，

@@ -29,7 +29,7 @@
 | 字段 | 状态 | 执行方与语义 |
 | --- | --- | --- |
 | `needHistory` | 已执行 | `postmaster` 控制是否写入历史消息块 |
-| `needUnreadCount` | 已执行 | `postmaster` 热未读累加与 `storage-history` 冷重算均按该位计入未读 |
+| `needUnreadCount` | 已执行 | `postmaster` 热未读累加与历史存储层（`storage-jdbc` / 扩展适配器）冷重算均按该位计入未读 |
 | `needOnlinePush` | 已执行 | `postmaster` 控制是否发布在线投递事件 |
 | `needOfflinePush` | 已执行 | `common-core` 发送管线（`postoffice`/`postmaster`）免打扰策略覆盖、`postman` 离线事件门控与 `postbox` 离线推送读取该位 |
 | `notification` | 已执行 | `common-core` / `postoffice` / `postmaster` / `postman` 用于区分通知流（含 `n:`/`ng:` 路由与免打扰判断） |

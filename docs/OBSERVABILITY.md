@@ -43,7 +43,7 @@
 健康详情默认隐藏。
 
 - `/actuator/health/liveness`：只看 JVM/Spring 可用状态，中间件故障不能触发全副本重启；
-- `/actuator/health/readiness`：包含模块实际依赖的 Mongo/Redis，失败时停止接收新流量；
+- `/actuator/health/readiness`：按模块实际依赖收敛——`api-server`、`postoffice`、`postbox`（`enabled-domains: none`）仅检查 `readinessState,redis`；`business`、`postmaster`、`postman` 检查 `readinessState,storage,redis`，失败时停止接收新流量；
 - `/actuator/prometheus`：供内网 Prometheus 抓取，不得暴露公网。
 
 Kafka 客户端当前没有统一 Actuator health contributor；Kafka 可用性仍以 producer failure、
@@ -53,21 +53,21 @@ consumer lag、DLT 和 broker exporter 告警为主，后续补 AdminClient read
 ## write-behind RPO 告警
 
 `read_seq`、`user_max_seq`、`delivery_seq` 同时上报 queued 与 inflight。depth 用于判断积压规模，
-oldest age 才是灾备 RPO 的主要代理指标；只看队列长度会漏掉单个 Mongo 调用长时间卡住的情况。
+oldest age 才是灾备 RPO 的主要代理指标；只看队列长度会漏掉单次主存储写入长时间卡住的情况。
 建议先以以下 PromQL 建立预警，再用容量压测校准阈值：
 
 ```promql
 max by (writer) (cheeseim_writer_backlog_oldest_age_milliseconds) > 5000
 ```
 
-持续 5 分钟超过 5 秒先告警，不自动重启 Pod。Mongo 故障时重启会丢失进程内 write-behind，
-应先摘除写流量、确认 Mongo 状态与 writer oldest age，再决定 drain 或故障切换。
+持续 5 分钟超过 5 秒先告警，不自动重启 Pod。主存储（PostgreSQL 或扩展存储引擎）故障时重启会丢失进程内 write-behind，
+应先摘除写流量、确认主存储状态与 writer oldest age，再决定 drain 或故障切换。
 `cheeseim_writer_operation_total{result=~"shutdown_timeout|shutdown_interrupted|shutdown_drop|drop|sync_failed"}`
 任一增长都需要人工处置。
 
 business 与 postmaster Helm 默认给 120 秒 termination grace、15 秒 preStop，其中 writer 最多等待
 30 秒让已取出的批次完成，再 drain 队列。该值是保护基线，不是容量证明；演练需记录 shutdown 前
-depth/age、退出耗时与最终失败计数，再决定是否调整队列容量、Mongo timeout 或 grace period。
+depth/age、退出耗时与最终失败计数，再决定是否调整队列容量、存储 timeout 或 grace period。
 
 Helm Chart 可选生成 ServiceMonitor 与 PrometheusRule，默认关闭。只有集群已安装 Prometheus Operator
 CRD 时才启用，并用 `additionalLabels` 对齐目标 Prometheus 的 rule/serviceMonitor selector。

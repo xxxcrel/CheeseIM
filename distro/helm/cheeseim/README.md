@@ -1,6 +1,6 @@
 # CheeseIM Helm 基线
 
-该 Chart 部署六个独立服务，不部署 Mongo、Redis、Kafka、Consul，也不创建 Secret。
+该 Chart 部署六个独立服务，不部署 PostgreSQL（或扩展存储引擎）、Redis、Kafka、Consul，也不创建 Secret。
 中间件必须由生产级托管服务或独立集群提供。
 
 ## 发布前
@@ -13,18 +13,18 @@
 6. 在应用发布前运行 `distro/create-im-topics.sh` 或等价 IaC；Pod 默认无 Kafka topic DDL 权限，
    但启动会校验所有主 topic/DLT 的分区、副本、minISR 和 retention。
 
-最低 Secret 键：
+最低 Secret 键（以 PostgreSQL 为主实现；切换 MySQL / MongoDB 扩展时替换为对应存储连接环境变量）：
 
 | 服务 | 必需/按功能启用的键 |
 | --- | --- |
 | api-server | `REDIS_PASSWORD`、`CHEESEIM_TOKEN_SECRET`、`CHEESEIM_SERVER_API_SECRET`（轮换期可选 `*_PREVIOUS_SECRET`） |
-| business | `MONGODB_URI`、`REDIS_PASSWORD` |
+| business | `CHEESEIM_POSTGRES_URL`、`CHEESEIM_POSTGRES_USERNAME`、`CHEESEIM_POSTGRES_PASSWORD`、`REDIS_PASSWORD` |
 | postoffice | `REDIS_PASSWORD`、`CHEESEIM_TOKEN_SECRET`（轮换期可选 `CHEESEIM_TOKEN_PREVIOUS_SECRET`） |
-| postbox | `MONGODB_URI`、`REDIS_PASSWORD`、启用厂商所需 push secret |
-| postmaster | `MONGODB_URI`、`REDIS_PASSWORD` |
-| postman | `MONGODB_URI`、`REDIS_PASSWORD` |
+| postbox | `REDIS_PASSWORD`、启用厂商所需 push secret |
+| postmaster | `CHEESEIM_POSTGRES_URL`（可选 `CHEESEIM_HISTORY_POSTGRES_URL`）、`CHEESEIM_POSTGRES_USERNAME`、`CHEESEIM_POSTGRES_PASSWORD`、`REDIS_PASSWORD` |
+| postman | `CHEESEIM_POSTGRES_URL`、`CHEESEIM_POSTGRES_USERNAME`、`CHEESEIM_POSTGRES_PASSWORD`、`REDIS_PASSWORD` |
 
-`postoffice` 与 `api-server` 已不再依赖 Mongo adapter，无需注入 `MONGODB_URI`。
+`api-server`、`postoffice` 与 `postbox` 均无数据库依赖（`enabled-domains: none`），无需注入存储连接凭据。
 
 ## 渲染与安装
 
@@ -75,6 +75,6 @@ NetworkPolicy 默认启用：
 - ingress namespace 只访问 api-server HTTP 与 postoffice TCP/WS；
 - monitoring namespace 只访问 management；
 - `postman` 仅运行于内网无需公网 egress；仅 `postbox` 对接五厂商推送网关时需要公网 443 egress。
-- 默认不限制 egress，待列全 Consul/Kafka/Mongo/Redis/DNS 与厂商推送地址后再按服务分别收紧。
+- 默认不限制 egress，待列全 Consul/Kafka/PostgreSQL（或扩展存储）/Redis/DNS 与厂商推送地址后再按服务分别收紧。
 
 部署前必须按集群真实 namespace label 修改两个 selector。CNI 对 node→Pod 探针流量的处理也必须在预发布验证。
