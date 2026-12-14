@@ -135,15 +135,13 @@ class ControlEventDeliverySchedulerTest {
         onlineRoute.setGatewayNode("node-1");
         onlineRoute.setConnectionId("conn-1");
         when(repository.findClaimable(100)).thenReturn(List.of(first, second));
-        when(repository.claim("event-1", 30_000L)).thenReturn(Optional.of(first));
-        when(repository.claim("event-2", 30_000L)).thenReturn(Optional.of(second));
+        when(repository.claimBatch(List.of(first, second), 30_000L)).thenReturn(List.of(first, second));
         when(routeReader.findByUsers(anyCollection())).thenReturn(Map.of(
                 "u1", List.of(onlineRoute),
                 "u2", List.of(),
                 "u3", List.of(onlineRoute)));
         when(dispatcher.dispatchBatch(anyList())).thenReturn(List.of(Boolean.TRUE, Boolean.TRUE));
-        when(repository.markDelivered("event-1", "claim-1")).thenReturn(true);
-        when(repository.markDelivered("event-2", "claim-2")).thenReturn(true);
+        when(repository.markDeliveredBatch(List.of(first, second))).thenReturn(2L);
 
         ControlEventDeliveryScheduler scheduler = new ControlEventDeliveryScheduler(
                 repository, dispatcher, ObjectMapperFactory.createDefaultMapper(),
@@ -154,8 +152,8 @@ class ControlEventDeliverySchedulerTest {
         verify(dispatcher, times(1)).dispatchBatch(argThat(list -> list.size() == 2
                 && "u1".equals(list.get(0).getUserId())
                 && "u3".equals(list.get(1).getUserId())));
-        verify(repository).markDelivered("event-1", "claim-1");
-        verify(repository).markDelivered("event-2", "claim-2");
+        verify(repository, times(1)).claimBatch(List.of(first, second), 30_000L);
+        verify(repository, times(1)).markDeliveredBatch(List.of(first, second));
     }
 
     private ConversationControlEvent event() {

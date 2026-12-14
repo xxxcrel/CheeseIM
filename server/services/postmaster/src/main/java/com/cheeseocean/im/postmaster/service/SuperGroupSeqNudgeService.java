@@ -46,12 +46,15 @@ public class SuperGroupSeqNudgeService {
     private static final Logger log = CommonLoggers.POSTMASTER;
     private static final int MAX_TRACKED_GROUPS = 50_000;
     private static final int MEMBER_PAGE_SIZE = 200;
+    private static final long CURSOR_TTL_MILLIS = 300_000L;
 
     private final GroupMembershipFacade groupMembershipFacade;
     private final boolean enabled;
     private final long nudgeIntervalMillis;
     private final int maxPagesPerNudge;
     private final BoundedLocalCache<String, Boolean> nudgeThrottleCache =
+            new BoundedLocalCache<>(MAX_TRACKED_GROUPS);
+    private final BoundedLocalCache<String, NudgeCursor> nudgeCursorCache =
             new BoundedLocalCache<>(MAX_TRACKED_GROUPS);
     private final Executor executor;
     private final ExecutorService ownedExecutor;
@@ -64,9 +67,9 @@ public class SuperGroupSeqNudgeService {
             GroupMembershipFacade groupMembershipFacade,
             @Value("${cheeseim.delivery.super-group.nudge-enabled:true}") boolean enabled,
             @Value("${cheeseim.delivery.super-group.nudge-interval-ms:2000}") long nudgeIntervalMillis,
-            @Value("${cheeseim.delivery.super-group.nudge-max-pages:10}") int maxPagesPerNudge,
-            @Value("${cheeseim.delivery.super-group.nudge-threads:4}") int threads,
-            @Value("${cheeseim.delivery.super-group.nudge-queue-capacity:1024}") int queueCapacity) {
+            @Value("${cheeseim.delivery.super-group.nudge-max-pages:20}") int maxPagesPerNudge,
+            @Value("${cheeseim.delivery.super-group.nudge-threads:8}") int threads,
+            @Value("${cheeseim.delivery.super-group.nudge-queue-capacity:4096}") int queueCapacity) {
         this.groupMembershipFacade = groupMembershipFacade;
         this.enabled = enabled;
         this.nudgeIntervalMillis = Math.max(100L, nudgeIntervalMillis);
@@ -120,16 +123,26 @@ public class SuperGroupSeqNudgeService {
 
     private void dispatchNudgePages(String groupId, String conversationId, long maxSeq, long membershipVersion) {
         try {
+            long now = System.currentTimeMillis();
+            NudgeCursor saved = nudgeCursorCache.getIfPresent(groupId, now);
             long afterJoinedVersion = Long.MIN_VALUE;
             String afterUserId = "";
             String afterEpochId = "";
+            // 超过单轮最大页数的超大群通过游标轮转向后推进，避免第 2001+ 成员永久收不到水位提示。
+            if (saved != null && saved.membershipVersion() == membershipVersion) {
+                afterJoinedVersion = saved.afterJoinedVersion();
+                afterUserId = saved.afterUserId();
+                afterEpochId = saved.afterEpochId();
+            }
             String nudgeId = "nudge:" + conversationId + ":" + maxSeq;
             ServerEnvelope envelope = buildNudgeEnvelope(groupId, conversationId, maxSeq, nudgeId);
+            boolean reachedEnd = false;
             for (int pageIndex = 0; pageIndex < maxPagesPerNudge; pageIndex++) {
                 GroupMemberPage page = groupMembershipFacade.loadGroupMembersPage(
                         groupId, membershipVersion, afterJoinedVersion, afterUserId, afterEpochId, MEMBER_PAGE_SIZE);
                 if (page == null || page.getUserIds() == null || page.getUserIds().isEmpty()) {
-                    return;
+                    reachedEnd = true;
+                    break;
                 }
                 List<ControlNotificationReq> batch = new ArrayList<>(page.getUserIds().size());
                 for (String memberId : page.getUserIds()) {
@@ -146,16 +159,33 @@ public class SuperGroupSeqNudgeService {
                     controlNotificationDispatcher.dispatchBatch(batch);
                 }
                 if (!page.isHasMore()) {
-                    return;
+                    reachedEnd = true;
+                    break;
                 }
                 afterJoinedVersion = page.getNextJoinedVersion();
                 afterUserId = page.getNextUserId() == null ? "" : page.getNextUserId();
                 afterEpochId = page.getNextEpochId() == null ? "" : page.getNextEpochId();
             }
+            if (reachedEnd) {
+                nudgeCursorCache.invalidate(groupId);
+            } else {
+                nudgeCursorCache.put(
+                        groupId,
+                        new NudgeCursor(membershipVersion, afterJoinedVersion, afterUserId, afterEpochId),
+                        CURSOR_TTL_MILLIS,
+                        System.currentTimeMillis());
+            }
         } catch (RuntimeException exception) {
             log.debug("超级大群轻量水位提示派发失败，忽略以免影响主链路: groupId={}, maxSeq={}",
                     groupId, maxSeq, exception);
         }
+    }
+
+    private record NudgeCursor(
+            long membershipVersion,
+            long afterJoinedVersion,
+            String afterUserId,
+            String afterEpochId) {
     }
 
     static ServerEnvelope buildNudgeEnvelope(String groupId, String conversationId, long maxSeq, String nudgeId) {

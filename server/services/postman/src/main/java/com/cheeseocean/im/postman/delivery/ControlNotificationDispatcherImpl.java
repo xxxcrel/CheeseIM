@@ -92,10 +92,19 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
 
     @Override
     public List<Boolean> dispatchBatch(List<ControlNotificationReq> requests) {
+        return dispatchBatchWithPreloadedRoutes(requests, null);
+    }
+
+    /**
+     * 复用上游调度器已批量查出的在线路由，避免在控制事件补偿链路中重复触发 {@code findByUsers} Redis 扇出。
+     */
+    public List<Boolean> dispatchBatchWithPreloadedRoutes(
+            List<ControlNotificationReq> requests,
+            Map<String, List<RouteSnapshot>> preloadedRoutes) {
         if (requests == null || requests.isEmpty()) {
             return List.of();
         }
-        if (requests.size() == 1) {
+        if (requests.size() == 1 && preloadedRoutes == null) {
             return List.of(dispatch(requests.get(0)));
         }
         Set<String> userIds = new LinkedHashSet<>(requests.size());
@@ -108,7 +117,9 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
             return Collections.nCopies(requests.size(), Boolean.FALSE);
         }
         Map<String, List<RouteSnapshot>> routesByUser;
-        if (onlineRouteService != null) {
+        if (preloadedRoutes != null) {
+            routesByUser = preloadedRoutes;
+        } else if (onlineRouteService != null) {
             Map<String, List<RouteSnapshot>> fetched = onlineRouteService.findByUsers(userIds);
             routesByUser = fetched == null ? Map.of() : fetched;
         } else {

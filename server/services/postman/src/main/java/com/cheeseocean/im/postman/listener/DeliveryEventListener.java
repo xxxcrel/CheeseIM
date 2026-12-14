@@ -23,7 +23,9 @@ import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
+import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,6 +40,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
@@ -65,6 +70,7 @@ public class DeliveryEventListener {
     private final GatewayPushTransport gatewayPushTransport;
     private final OfflinePushEventFactory offlinePushEventFactory;
     private final QueueAdapter queueAdapter;
+    private final ScheduledExecutorService requeueBackoffScheduler;
 
     @Autowired
     public DeliveryEventListener(
@@ -82,6 +88,16 @@ public class DeliveryEventListener {
         this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
         this.offlinePushEventFactory = offlinePushEventFactory;
         this.queueAdapter = queueAdapterProvider == null ? null : queueAdapterProvider.getIfAvailable();
+        this.requeueBackoffScheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "delivery-requeue-backoff");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        shutdownScheduler();
     }
 
     public DeliveryEventListener(
@@ -109,6 +125,13 @@ public class DeliveryEventListener {
         this.gatewayPushTransport = null;
         this.offlinePushEventFactory = new OfflinePushEventFactory();
         this.queueAdapter = null;
+        this.requeueBackoffScheduler = null;
+    }
+
+    private void shutdownScheduler() {
+        if (requeueBackoffScheduler != null) {
+            requeueBackoffScheduler.shutdown();
+        }
     }
 
     @QueueListener(
@@ -264,14 +287,14 @@ public class DeliveryEventListener {
                     OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
         }
 
-        // 4. 收敛发件人在线同步结果（失败仅记日志，不阻塞主投递）。
+        // 4. 发件人在线同步改为异步回调收口，避免在 Kafka 消费热线程上阻塞等待最长 500ms。
         for (PendingSenderSync senderSync : senderSyncs) {
-            try {
-                senderSync.future().join();
-            } catch (RuntimeException exception) {
-                log.warn("单聊发件人在线同步失败，忽略以免影响主投递，serverMsgId={}, senderId={}",
-                        senderSync.serverMsgId(), senderSync.senderId(), exception);
-            }
+            senderSync.future().whenComplete((ignored, throwable) -> {
+                if (throwable != null) {
+                    log.warn("单聊发件人在线同步失败，忽略以免影响主投递，serverMsgId={}, senderId={}",
+                            senderSync.serverMsgId(), senderSync.senderId(), throwable);
+                }
+            });
         }
 
         // 5. 批量发布本批触发的离线推送事件。
@@ -452,6 +475,7 @@ public class DeliveryEventListener {
             List<KeyedMessage<OfflinePushEvent>> exhaustedOfflineEvents = new ArrayList<>();
             // 节点断路器打开或通道不可用时最多重投 1 次即转离线兜底，避免 Consul 摘除窗口内 4x 放大。
             int maxAttempts = isNodeUnreachableDetail(failureDetail) ? 1 : DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS;
+            int maxNextAttempt = 1;
             for (PendingReceiverDelivery failed : failedDeliveries) {
                 int currentAttempt = parseRetryCount(failed.message());
                 if (currentAttempt >= maxAttempts) {
@@ -465,26 +489,51 @@ public class DeliveryEventListener {
                     continue;
                 }
                 int nextAttempt = currentAttempt + 1;
+                maxNextAttempt = Math.max(maxNextAttempt, nextAttempt);
                 Message retryCopy = withRetryCount(failed.message(), nextAttempt);
                 byte[] bytes = ProtoMessageMapper.toProto(retryCopy).toByteArray();
-                retryPayloads.add(new KeyedMessage<>(failed.userId(), bytes));
+                // 保持原始 DELIVERY 分区键（群聊 g:{groupId}:{memberId}，单聊会话键），避免重投跨分区乱序。
+                String partitionKey = resolveDeliveryPartitionKey(failed.message(), failed.userId());
+                retryPayloads.add(new KeyedMessage<>(partitionKey, bytes));
             }
             emitOfflineEvents(exhaustedOfflineEvents);
             if (retryPayloads.isEmpty()) {
                 return true;
             }
-            // 不在 Kafka 消费热线程内 Thread.sleep 阻塞同分区健康节点用户，利用队列重投自然间隔退避。
-            if (retryPayloads.size() == 1) {
-                KeyedMessage<byte[]> single = retryPayloads.get(0);
-                queueAdapter.send(TopicNames.DELIVERY, single.key(), single.payload());
-            } else {
-                queueAdapter.sendBatch(TopicNames.DELIVERY, retryPayloads);
-            }
+            long backoffMs = computePartialRequeueBackoffMillis(maxNextAttempt);
+            // 经独立守护调度器异步退避重投，既不阻塞 Kafka 消费热线程，又消除瞬时超时零退避自激放大。
+            requeueBackoffScheduler.schedule(() -> {
+                try {
+                    if (retryPayloads.size() == 1) {
+                        KeyedMessage<byte[]> single = retryPayloads.get(0);
+                        queueAdapter.send(TopicNames.DELIVERY, single.key(), single.payload());
+                    } else {
+                        queueAdapter.sendBatch(TopicNames.DELIVERY, retryPayloads);
+                    }
+                } catch (RuntimeException ex) {
+                    log.warn("延迟定向重投失败，count={}", retryPayloads.size(), ex);
+                }
+            }, backoffMs, TimeUnit.MILLISECONDS);
             return true;
         } catch (RuntimeException exception) {
             log.warn("定向重投局部失败投递事件失败，回退整批队列重试，count={}", failedDeliveries.size(), exception);
             return false;
         }
+    }
+
+    private static String resolveDeliveryPartitionKey(Message message, String userId) {
+        if (message != null && message.getChatType() == ChatType.GROUP
+                && message.getGroupId() != null && !message.getGroupId().isBlank()) {
+            return "g:" + message.getGroupId() + ":" + userId;
+        }
+        if (message != null && message.getChatType() != null) {
+            String convKey = ConversationIdUtil.buildQueueKey(
+                    message.getChatType(), message.getSenderId(), message.getReceiverId(), message.getGroupId());
+            if (convKey != null && !convKey.isBlank()) {
+                return convKey;
+            }
+        }
+        return userId;
     }
 
     private static boolean isNodeUnreachableDetail(String detail) {

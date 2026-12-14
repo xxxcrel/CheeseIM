@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.core.business.repository.ConversationControlEve
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
+import com.cheeseocean.im.postman.delivery.ControlNotificationDispatcherImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
@@ -179,15 +180,23 @@ public class ControlEventDeliveryScheduler {
             }
             consecutiveEmptyPolls[bucketIndex] = 0;
             idleSkipsRemaining[bucketIndex] = 0;
-            Set<String> claimedEventIds = new HashSet<>();
-            List<ConversationControlEvent> claimedEvents = new ArrayList<>(candidates.size());
+            Set<String> seenEventIds = new HashSet<>();
+            List<ConversationControlEvent> uniqueCandidates = new ArrayList<>(candidates.size());
             for (ConversationControlEvent candidate : candidates) {
                 if (candidate == null || candidate.getEventId() == null
-                        || !claimedEventIds.add(candidate.getEventId())) {
+                        || !seenEventIds.add(candidate.getEventId())) {
                     continue;
                 }
-                controlEventRepository.claim(candidate.getEventId(), claimLeaseMillis)
-                        .ifPresent(claimedEvents::add);
+                uniqueCandidates.add(candidate);
+            }
+            List<ConversationControlEvent> claimedEvents;
+            if (uniqueCandidates.size() == 1) {
+                claimedEvents = controlEventRepository.claim(
+                        uniqueCandidates.get(0).getEventId(), claimLeaseMillis)
+                        .map(List::of)
+                        .orElseGet(List::of);
+            } else {
+                claimedEvents = controlEventRepository.claimBatch(uniqueCandidates, claimLeaseMillis);
             }
             deliverClaimedEvents(claimedEvents);
         } finally {
@@ -239,10 +248,11 @@ public class ControlEventDeliveryScheduler {
 
         List<PreparedEvent> preparedEvents = new ArrayList<>(claimedEvents.size());
         List<ControlNotificationReq> allRequests = new ArrayList<>(claimedEvents.size());
+        List<ConversationControlEvent> toMarkDelivered = new ArrayList<>(claimedEvents.size());
         for (ConversationControlEvent event : claimedEvents) {
             List<String> targetUserIds = event.getTargetUserIds();
             if (targetUserIds == null || targetUserIds.isEmpty()) {
-                markDeliveredSafely(event, true);
+                toMarkDelivered.add(event);
                 continue;
             }
             List<String> effectiveTargets;
@@ -259,7 +269,7 @@ public class ControlEventDeliveryScheduler {
                 }
                 // 目标全部确认离线时直接收敛为 DELIVERED，避免 3 轮 90s 无效重试；离线端上线后经控制事件游标补齐。
                 if (effectiveTargets.isEmpty()) {
-                    markDeliveredSafely(event, false);
+                    toMarkDelivered.add(event);
                     continue;
                 }
             } else {
@@ -284,7 +294,7 @@ public class ControlEventDeliveryScheduler {
             } catch (Exception exception) {
                 if (event.getDeliveryAttempt() >= maxAttempts) {
                     // 毒丸事件达到最大尝试次数后强制收敛，防止永久卡死分片头部。
-                    markDeliveredSafely(event, false);
+                    toMarkDelivered.add(event);
                 }
                 log.warn("控制事件投递失败，将在租约到期后重试: eventId={}, attempt={}",
                         event.getEventId(), event.getDeliveryAttempt(), exception);
@@ -292,22 +302,27 @@ public class ControlEventDeliveryScheduler {
         }
 
         if (preparedEvents.isEmpty()) {
+            flushDeliveredMarks(toMarkDelivered);
             return;
         }
 
         List<Boolean> batchResults = null;
         if (allRequests.size() > 1) {
             try {
-                List<Boolean> results = controlNotificationDispatcher.dispatchBatch(allRequests);
+                List<Boolean> results = (routesByUser != null
+                        && controlNotificationDispatcher instanceof ControlNotificationDispatcherImpl impl)
+                        ? impl.dispatchBatchWithPreloadedRoutes(allRequests, routesByUser)
+                        : controlNotificationDispatcher.dispatchBatch(allRequests);
                 if (results != null && results.size() == allRequests.size()) {
                     batchResults = results;
                 }
             } catch (RuntimeException exception) {
                 for (PreparedEvent prepared : preparedEvents) {
                     if (prepared.event().getDeliveryAttempt() >= maxAttempts) {
-                        markDeliveredSafely(prepared.event(), false);
+                        toMarkDelivered.add(prepared.event());
                     }
                 }
+                flushDeliveredMarks(toMarkDelivered);
                 log.warn("控制事件批量在线投递失败，将在租约到期后重试: count={}", allRequests.size(), exception);
                 return;
             }
@@ -325,15 +340,29 @@ public class ControlEventDeliveryScheduler {
                     }
                 }
                 if (allAccepted || event.getDeliveryAttempt() >= maxAttempts) {
-                    markDeliveredSafely(event, allAccepted);
+                    toMarkDelivered.add(event);
                 }
             } catch (Exception exception) {
                 if (event.getDeliveryAttempt() >= maxAttempts) {
-                    markDeliveredSafely(event, false);
+                    toMarkDelivered.add(event);
                 }
                 log.warn("控制事件投递失败，将在租约到期后重试: eventId={}", event.getEventId(), exception);
             }
         }
+        flushDeliveredMarks(toMarkDelivered);
+    }
+
+    private void flushDeliveredMarks(List<ConversationControlEvent> events) {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
+        if (events.size() == 1) {
+            ConversationControlEvent single = events.get(0);
+            markDeliveredSafely(single, true);
+            return;
+        }
+        long marked = controlEventRepository.markDeliveredBatch(events);
+        log.debug("批量收敛控制事件投递状态: requested={}, marked={}", events.size(), marked);
     }
 
     private Map<String, List<RouteSnapshot>> resolveOnlineRoutes(List<ConversationControlEvent> claimedEvents) {
