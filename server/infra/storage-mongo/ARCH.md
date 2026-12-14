@@ -1,6 +1,6 @@
 # storage-mongo/ARCH.md — MongoDB 存储适配器事实快照
 
-> 状态：权威。修改本模块前先读根 `AGENTS.md`、`server/AGENTS.md` 与本文件。
+> 状态：权威。跨引擎存储与分片运维规范见 [STORAGE.md](../../docs/architecture/STORAGE.md)。
 
 ## 1. 职责
 
@@ -9,7 +9,7 @@
 - **业务域（`com.cheeseocean.im.storage.mongo.business`）**：
   - `BusinessMongoAutoConfiguration`：`@ConditionalOnStorageEngine(domain = BUSINESS, engine = MONGO)`，受 `cheeseim.storage.enabled-domains` 门控；扫描 `business.impl` 注册全部 18 个业务仓储实现、提供统一 `PersistenceTransactionExecutor`（`cluster` 默认开启事务，`all-in-one`/`standalone` 默认关闭，不向容器无条件暴露 `MongoTransactionManager`）与 `mongoBusinessStorageHealthProbe`；
   - `document/{conversation,group,queue,user}/*Doc`：Mongo 集合文档模型与索引声明；
-  - `impl/*`：用户、安全状态、好友、黑名单、群、群成员 epoch、会话、同步点、送达水位、版本日志、控制事件 outbox、大群 fanout job、DLT 审计仓储实现；
+  - `impl/*`：用户、安全状态、好友、黑名单、群、群成员 epoch、会话、同步点、送达水位、版本日志（含 `appendBatch`）、控制事件 outbox（含 `claimBatch`/`markDeliveredBatch`）、大群 fanout job、DLT 审计仓储实现；全部分片集合写路径均携带完整 shard key；
   - `transaction/MongoPersistenceTransactionExecutor`：Mongo 多文档事务执行器。
 - **历史域（`com.cheeseocean.im.storage.mongo.history`）**：
   - `HistoryMongoAutoConfiguration`：`@ConditionalOnStorageEngine(domain = HISTORY, engine = MONGO)`，注册 `MongoMessageHistoryRepository`；同进程已存在 `mongoBusinessStorageHealthProbe` 时不再重复注册同连接健康探针；

@@ -1,7 +1,7 @@
 # postoffice/ARCH.md — 网关事实快照
 
 > TCP/WS 长连接网关 + 本地异步发送接入 + 在线路由 + 连接管理 + 心跳 + 踢下线。
-> 详细架构评估见 `server/docs/architecture/ASSESSMENT.md`。
+> 核心机制设计见 [docs/DESIGN.md](docs/DESIGN.md)，二进制协议见 [docs/TCP_PROTOCOL.md](docs/TCP_PROTOCOL.md)，全景架构见 [ASSESSMENT.md](../../docs/architecture/ASSESSMENT.md)。
 
 ## 1. 端口与协议
 

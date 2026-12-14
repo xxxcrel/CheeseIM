@@ -1,6 +1,6 @@
 # business/ARCH.md — 业务域事实快照
 
-> 用户 / 好友 / 黑名单 / 群 / 会话 / 同步点。缓存统一经 common-core `CacheStore`。
+> 用户 / 好友 / 黑名单 / 群 / 会话 / 同步点。缓存统一经 common-core `CacheStore`。核心机制设计见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 1. 子包
 
@@ -47,14 +47,14 @@
 - **会话元数据同步**：服务端维护 `ownerUserId` 维度的 `ConversationVersionCursor` 锚点与 `ConversationVersionLog`，客户端按 `(versionId, version, idHash)` 增量同步；单次增量超过 200 条、日志窗口截断或客户端版本超前/不合法时回退全量；未提交尾洞在宽限期（5s）内截断安全水位避免漏读，超宽限期回退全量。
 - **消息同步**：会话维度 seq/range/maxSeq，客户端按会话拉缺口消息；`pullMessagesBySeqRanges` 消费 `postmaster` 提供的 `MessageHistoryQueryService` `SeqRangePage`（`limitPerConversation` 上限 200），透传真实 `coveredEndSeq` 与 `completed` 标志避免稀疏空洞提前终止。`ConversationSeqResolver` 统一提供 4 层 `maxSeq`/`readSeq` 回退解析（Redis → syncPoint → 全局水位/历史）。
 - sync/pull 复用 `ConversationServiceImpl` 的实时归属与当前群成员过滤结果，避免重复查群成员表，历史脏视图不能获得消息权限。
-- **精确未读与已读（R08）**：`getConversationReadSnapshots` 优先读取热未读（含精确值 `0`）；热未读缺失且 `maxSeq > readSeq` 时将最多 20 个冷会话合并为单次 `MessageHistoryQueryService.countUnreadMessagesBatch` RPC 按历史精确回算，并经 CAS `warmUnreadState` 回填（并发水位前进时放弃回填），不再逐会话串行 RPC 或使用 `maxSeq - readSeq` 近似。`ReadStateServiceImpl.acknowledge` 在部分已读时按历史计算剩余精确未读写入热状态，在线已读通知成功后经 `ControlEventDeliveredBatchWriter` 异步合批标记 `DELIVERED`；`DeliveryNotificationBatchDispatcher` 按 dispatcher 合并整批送达通知走 `dispatchBatch`；历史查询短时不可用或并发 `maxSeq` 推进时主动失效热未读键而不阻塞 `readSeq` 单调推进；`ReadSeqPersistenceWriter` 仅在追平时清零 `UserConversation.unreadCount`。
-- **readSeq / deliveredSeq**：Redis 即写 + Mongo write-behind。`ReadSeqPersistenceWriter` 与 `DeliverySeqPersistenceWriter` 统一基于 `ShardedAsyncBatchWriter`（按 userId 分桶聚合最大水位、有界主/回退队列、指数退避重试、停机先等待当前批次最多 30 秒再 drain 剩余队列，并上报 queued/inflight depth 与动态 oldest age）。Mongo 是恢复水位，Redis 是即时热状态。
+- **精确未读与已读**：`getConversationReadSnapshots` 优先读取热未读（含精确值 `0`）；热未读缺失且 `maxSeq > readSeq` 时将最多 20 个冷会话合并为单次 `MessageHistoryQueryService.countUnreadMessagesBatch` RPC 按历史精确回算，并经 CAS `warmUnreadState` 回填。`ReadStateServiceImpl.acknowledge` 仅对单聊部分已读按历史精确回算未读，群聊部分已读跳过历史扫描防止活跃大群打穿历史库；在线已读通知成功后经 `ControlEventDeliveredBatchWriter` 异步合批标记 `DELIVERED`；`DeliveryNotificationBatchDispatcher` 按 `senderUserId|conversationId` 分片打散热点并合并走 `dispatchBatch`（outbox 写失败上抛由 writer 退避重试，不吞错）；`ReadSeqPersistenceWriter` 仅在追平时清零 `UserConversation.unreadCount`。
+- **readSeq / deliveredSeq**：Redis 即写 + 存储 write-behind。`ReadSeqPersistenceWriter` 与 `DeliverySeqPersistenceWriter` 统一基于 `ShardedAsyncBatchWriter`（按 userId 分桶聚合最大水位、有界主/回退队列、指数退避重试、单 writer 停机等待上限 5s 匹配 30s 优雅停机窗口）。DB 是恢复水位，Redis 是即时热状态。
   已读 ACK 在热水位推进或同水位重试（`requestedReadSeq >= readSeq`）时，以稳定幂等键 `read:{user}:{conv}:{seq}` 补齐 `ConversationVersionLog` 与控制事件 outbox；outbox 已 `DELIVERED` 时跳过在线通知，在线投递失败保持 `PENDING` 由补偿调度器与 `/control-events` 游标恢复。
 - **发送权限聚合**：`MessageSendPermissionServiceImpl` 聚合 `FriendRelationService` / `UserInfoService` / `ConversationService` 本地调用，供 `postoffice` 本地发送管线与 `postmaster` S2S 发送一次性校验；黑名单先短路，避免无谓的接收选项查询。
 - **群发送权限聚合**：`GroupMessageSendPermissionServiceImpl` 一次群点查 + 一次 sender 批量成员查询，返回群状态、成员/禁言结论与 groupType；`postoffice` 单 sender 与 `postmaster` 同群批 sender 共用该契约。
 - 群发送权限使用 L1（3s + ±20% 抖动）+ single-flight 合并回源 + 30 秒 Redis L2 快照缓存，并缓存不存在群/非成员拒绝结果；发送者 key 含 `membershipVersion`，同群 key 使用共同 hash tag。成员 mutation 精确失效 L1 与 L2 群元数据，旧版本 sender key 自然隔离。
 - `GroupMembershipCommandServiceImpl` 强制普通群（`NORMAL_GROUP`）写扩散成员上限（默认 `500`，`cheeseim.business.group.normal-max-members`），建群或加人超限时在同事务内自动升级为读扩散 `SUPER_GROUP`。
-- `ConversationSettingsMutationService.createGroupChatConversations` 经 `UserConversationRepository.createIfAbsentBatch` 单次批量幂等插入缺失会话，消除按成员循环 `findOne + createIfAbsent` 往返。
+- `ConversationSettingsMutationService.createGroupChatConversations` 经 `UserConversationRepository.createIfAbsentBatch` 批量建会话并调用 `ConversationVersionLogRepository.appendBatch` 批量推进版本日志，消除 500 人建群 O(N) 串行事务往返。
 - `ConversationSyncServiceImpl.pullMessagesBySeqRanges` 强制单次上限 50 会话 / 1000 条消息且关闭 `MessageHistoryQueryService` 自动重试（`retries=0`），防止重连风暴与 8MB Dubbo 帧超限；`ReadStateServiceImpl` 的在线已读控制事件保留期收敛为 7 天。
 - 会话当前态按 owner 存在 `conversation`；conversation 维度的非默认投递偏好单独写入 `conversation_delivery_preference`，离线推送禁止回退扫描 owner 当前态集合。
 - `ConversationPermissionServiceImpl` 在 `business` 导出：`s:` 必须是规范参与者，`n:` 只归收件人，`g:`/`ng:` 要求当前群成员；不缓存正授权，群仓储失败拒绝。当前契约不定义入群前历史窗口。
@@ -72,6 +72,7 @@
 
 - `UserConversationDoc`：`{ownerUserId:1, conversationId:1} unique`、`{ownerUserId:1, updatedAt:-1}`、`{ownerUserId:1, pinned:-1, updatedAt:-1}`（声明在 `@CompoundIndexes`）
 - `UserConversationSyncPointDoc`：`{userId:1, conversationId:1} unique`
+- `GroupMemberDoc`：`{groupId:1, userId:1} unique`、`{userId:1, groupId:1}`（支撑 `findInGroups` 覆盖查）
 - `FriendshipDoc`：`{ownerUserId:1, friendUserId:1} unique` + 单字段索引
 
 仓库已有 `distro/mongo/enable-im-sharding.js`，包含 `conversation` 与反向投递偏好等集合的分片迁移脚本（单机分片集已完成 `explain` 验证，生产集群部署前需显式执行）。
@@ -88,4 +89,4 @@
 - [ ] 改 conversationId 形态会破坏所有 Mongo 文档 _id，禁止
 - [ ] 改 sync point 字段需同步 sdks/go 拉取协议
 - [ ] 新增 cache 默认 `REMOTE`，验证写后清除时序
-- [ ] 改群成员/禁言/群状态写路径时同步失效 `group:send-permission`，在此之前不得放大 2 秒 TTL
+- [ ] 改群成员/禁言/群状态写路径时同步失效 `group:send-permission` L1/L2 缓存与递增 `membershipVersion`

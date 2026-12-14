@@ -1,0 +1,48 @@
+# infra-queue 核心逻辑设计
+
+> 模块概览与契约边界见 [../ARCH.md](../ARCH.md)。
+
+---
+
+## 一、双后端队列抽象与主题契约
+
+`QueueAdapter` 屏蔽底层传输差异，通过 `cheeseim.queue.type` 切换：
+- **`chronicle`（默认，仅单机 `all-in-one`）**：本地 8 分片文件队列，经 `HashMix.shardIndex` 按 key 路由 + `LockSupport` 唤醒，零外部依赖，禁止生产使用。
+- **`kafka`（集群生产）**：统一声明 5 个业务主主题与 5 个 `.DLT` 死信主题（共 10 个 topic），`application-cluster.yml` 强制 `auto-create-enabled=false` 并在启动期通过 `KafkaTopicConfiguration` 强校验实际分区与副本契约（`replication-factor=3, min.insync.replicas=2, retention=7d`）。
+
+| 主主题 | 集群默认分区 | 分区 Key 策略 | 载荷格式 | 消费组 / 批大小 / 集群并发 |
+| --- | ---: | --- | --- | --- |
+| `ingress` | 64 | 单聊 `min(u1,u2):max(u1,u2)`；群聊 `groupId` | Protobuf | `postmaster-ingress` / 500 / 8 |
+| `history` | 64 | `conversationId` | Protobuf | `postmaster-history` / 200 / 8 |
+| `group-fanout` | 64 | `g:{groupId}` | JSON（上限 768 KiB） | `postmaster-group-fanout` / 32 / 8 |
+| `delivery` | 128 | 单聊会话键；群聊 `g:{groupId}:{memberId}` | Protobuf | `push-delivery` / 200 / 8 |
+| `offlinepush` | 64 | `userId` | Protobuf | `push-offline` / 100 / 8 |
+
+- **副本与分区对齐**：单副本消费线程为 `concurrency=8`，因此 `postmaster`/`postbox` 在 64 分区下 HPA 上限对齐为 `8` Pod，`postman` 在 128 分区下对齐为 `16` Pod；进一步水平扩容前需先同步扩 Kafka 分区。
+- **`ops-cli` 对齐**：`application-ops.yml` 显式同步 `64/128` 主题分区覆盖，确保生产集群运行 DLT 查询/redrive 时通过启动契约校验。
+
+---
+
+## 二、Producer 吞吐调优与 Consumer 稳定性
+
+- **Producer 幂等非阻塞发送**：集群默认 `transactional-send=false` 关闭 2PC，保留 `acks=all` + `enable.idempotence=true` + `retries=Integer.MAX_VALUE`，由下游 Redis inbox 与存储唯一索引兜底精确幂等；透传 `batch.size=128KB`、`linger.ms=5`、`buffer.memory=64MB`、`compression.type=lz4`，支持网关 `sendAsync` 非阻塞接入。
+- **Consumer 无停顿重平衡**：`KafkaQueueAdapter.consumerFactory` 默认配置 `isolation.level=read_committed`、`enable.auto.commit=false`、`CooperativeStickyAssignor`（避免滚动发布 Stop-The-World rebalance）、`session.timeout.ms=30000`、`max.poll.interval.ms=300000`；并根据监听器的 `batchIntervalMs` 分档设置 `fetch.min.bytes`（低延迟 4KB / 历史 32KB）与 `fetch.max.wait.ms`。
+
+---
+
+## 三、批消费单条毒消息隔离与 `.DLT` 快路径
+
+```mermaid
+flowchart TD
+    Poll["Kafka 批量 Poll (N 条)"] --> Deser["逐条反序列化"]
+    Deser -->|单条坏字节| DirectDLT["同步直发 <topic>.DLT 同分区\n(failIfSendResultIsError=true)"]
+    Deser -->|健康记录| Biz["业务 Batch Listener 处理"]
+    Biz -->|单条业务异常| Ex["抛出 BatchMessageProcessingException(failedIndex)"]
+    Ex --> Map["KafkaQueueAdapter 转为\nBatchListenerFailedException(mappedIndex)"]
+    Map --> EH["DefaultErrorHandler"]
+    EH -->|NonRetryableQueueFailure| FastDLT["0 退避直达 <topic>.DLT\n提交前序健康 offset"]
+    EH -->|可重试异常| Retry["按配置 FixedBackOff 重试单条\n耗尽后转 <topic>.DLT"]
+```
+
+- **绝不连坐健康前缀**：无论反序列化坏包还是批内单条业务异常，均仅隔离对应索引的毒消息，前序健康记录正常提交 offset，不触发整批 499 条消息被拖入 `.DLT`。
+- **优雅启停排空**：`QueueListenerBeanPostProcessor` 实现 `SmartLifecycle`，在停机阶段先停止拉取新消息、等待在途批次处理与 `syncCommits=true` 同步提交完成后再退出，避免重复消费与半提交。

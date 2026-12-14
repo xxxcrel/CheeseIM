@@ -1,7 +1,7 @@
 # postbox/ARCH.md — 独立离线推送（信箱）服务事实快照
 
 > 离线推送（APNs / FCM / Huawei / Xiaomi / JPush）+ 推送租约状态机 + 日配额 + 设备 Token 清理。
-> 职责重塑说明见 `server/docs/architecture/POSTBOX_RESHAPE_AND_HARDENING_PLAN.md`。
+> 核心机制深度设计见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 1. 核心组件
 
@@ -27,5 +27,5 @@
 ## 3. 边界
 
 - `postbox` 专注离线信箱，与纯内网在线直推服务 `postman` 故障域和网络策略彻底隔离（仅 `postbox` 需要公网 443 Egress 访问厂商推送网关）；
-- 编译期仅依赖 `common-api` / `common-core`，运行时装配 `infra-queue` / `infra-state` / `storage-mongo` / `storage-postgres` / `storage-mysql`（仅开启 `business` 域）；不处理客户端长连接，不承担消息发送接入与历史查询（发送管线位于 `common-core/send/MessageSendPipeline`，由 `postoffice` 本地直调与 `postmaster` 导出 RPC；历史查询归口 `postmaster`）；
-- 队列消费组 `push-offline` 默认并发 `3`（cluster 默认 `4`），`offlinepush` 主题集群默认 `64` 分区，线程池与厂商开关统一由 `module-postbox.yml` 与 `CHEESEIM_PUSH_*` 环境变量配置。
+- 推送状态机与设备 Token 全走 Redis，`module-postbox.yml` 显式关闭存储域（`cheeseim.storage.enabled-domains: none`，readiness 仅含 `readinessState,redis`），DB 故障不影响离线推送；不处理客户端长连接，不承担消息发送接入与历史查询；
+- 队列消费组 `push-offline` 默认并发 `3`（cluster 默认 `8`），`offlinepush` 主题集群默认 `64` 分区；批编排池 `64–128`、厂商派发池 `64–128`、单厂商 `Semaphore` 舱壁默认 `24`；`AMBIGUOUS` 租约 `15s` 与 Kafka 重试 `4s × 5` 对齐；`FCMPushProvider` 显式配置 5s/8s HTTP 超时。

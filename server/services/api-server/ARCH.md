@@ -1,6 +1,6 @@
 # api-server/ARCH.md — HTTP 出入口事实快照
 
-> Controller + Facade + Auth Principal，不下沉 Response 模型。
+> Controller + Facade + Auth Principal，不下沉 Response 模型。核心机制设计见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 生产入口为 `ApiServerApplication`，加载 `application-api-server.yml`，HTTP 18079、management 19079。
 它只扫描 `com.cheeseocean.im.apiserver`，编译期仅通过 non-transitive `common-core` 依赖认证与幂等 port，`infra-state` 作为 `runtimeOnly` 经 `IdempotencyStoreAutoConfiguration` 与 `ImTokenAuthAutoConfiguration` 自动装配最小 Redis 幂等与撤销态 adapter，并设置 `cheeseim.state.auto-config-enabled=false`；禁止改回扫描
@@ -8,7 +8,7 @@
 
 `ApiServerConsumerConfiguration` 集中提供 common-api 契约的唯一 `ReferenceBean`（含 `UserSecurityService`、`GroupMembershipCommandService`、`MessageSender`、`KickoffCommandService` 等），
 Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `check=false`，
-含写操作的契约整体设置 `retries=0`，纯查询沿用全局 consumer timeout/retries。
+全部契约统一设置 `retries=0`（防止重连风暴下超时 3x 放大打满 Tomcat 线程），高扇出只读契约额外配置 `actives=100` 并发上限。
 引用标记 Primary，使 all-in-one 中 HTTP 入口也消费同一配置代理；injvm/远程选择由部署配置决定。
 `ApiServerConsumerContextTest` 启动真实 consumer-only Spring/Dubbo MVC context，
 检查依赖代理、引用唯一性、无 provider 和写重试配置；注册中心/预连接关闭，Redis IO 使用 mock。
@@ -42,7 +42,8 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 - `ApiUserRateLimitInterceptor`（order `-90`）：位于鉴权之后，复用 `SessionPrincipal` 按 `rate:api:user:{userId}:{bucket}` 执行固定窗口限流（默认 120 请求/60 秒）
 - `CurrentPrincipalArgumentResolver`：解析 `SessionPrincipal` 参数
 - `ApiExceptionHandler`：统一异常处理
-- `ApiRateLimitFilter`：`/api/**`（排除 `/api/server/**` S2S 管理面）边缘固定窗口限流，未认证请求默认每来源 120 请求/60 秒，携带 `Bearer` 请求单机默认 1200 请求/60 秒、集群默认 60000 请求/60 秒（`CHEESEIM_API_RATE_LIMIT_AUTH_IP_REQUESTS_PER_WINDOW`，避免 CGNAT 出口同 IP 互相误伤）；Redis 不可用时短熔断 fail-open。
+- `ApiRateLimitFilter`：`/api/**`（排除 `/api/server/**` S2S 管理面）边缘固定窗口限流，未认证及伪造 `Bearer` 请求按匿名 IP 限额（120 请求/60 秒）拦截，仅通过本地 HS256 验签的 `Bearer` 请求享受共享出口 IP 配额（单机默认 1,200、集群默认 60,000 请求/60 秒，避免 CGNAT 出口互相误伤）；Redis 不可用时短熔断 fail-open。
+- 展示聚合与入参防护：`ConversationDisplayEnricher`、`FriendFacade`、`GroupController` 批量回填用户/群资料按 200 条/片分片调用 RPC；`listConversations` 强制 `limit <= 500`，`/batch` 强制 `<= 200`，`ServerAdminController` 批量接口均设硬上限。
 - 限流来源默认只取 socket peer；只有受控代理会覆盖转发头时才设置
   `CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS`。
 - `ApiIdempotencyInterceptor`：携带 `Idempotency-Key` 的、声明 `SessionPrincipal` 的 POST/PUT/DELETE 以 `userId + method + path + key 指纹` 做跨副本 SETNX 占位，重复请求返回 409；若下游抛出未捕获异常或响应状态 `>= 500`，在 `afterCompletion` 主动释放占位 key 以允许客户端立即重试；默认 TTL 300 秒，可通过 `CHEESEIM_API_IDEMPOTENCY_ENABLED`、`CHEESEIM_API_IDEMPOTENCY_TTL_SECONDS` 覆盖。当前不缓存首次响应。

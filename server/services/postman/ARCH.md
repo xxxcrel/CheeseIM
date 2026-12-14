@@ -1,7 +1,7 @@
 # postman/ARCH.md — 纯内网在线投递服务事实快照
 
 > 纯内网在线投递执行（`DELIVERY` 批消费 → `GatewayPushServer` 并发直连推流）+ 在线控制通知补偿 + `OFFLINE_PUSH` 批量生产。
-> 五厂商离线推送由独立服务 `postbox` 承担（见 `server/services/postbox/ARCH.md`）。
+> 核心机制设计见 [docs/DESIGN.md](docs/DESIGN.md)；五厂商离线推送由独立服务 `postbox` 承担（见 [postbox/ARCH.md](../postbox/ARCH.md)）。
 
 ## 1. 核心组件
 
@@ -24,8 +24,8 @@
 3. 收敛每条消息的节点结果：
    - 任一目标节点返回 `DELIVERED` 即完成在线投递；
    - 全部节点确定性失联（无路由、`NO_CONN` / `UNWRITABLE` / `endpoint_missing`）且 `needOfflinePush=true` 时收集为离线事件，批末经 `OfflinePushEventProducer.publishBatch` 一次性发布 `TopicNames.OFFLINE_PUSH`；
-   - 若无节点送达且存在可重试瞬态故障：局部失败优先定向重投失败子集（`requeuePartialFailures`），携带内部属性 `_cheeseim_delivery_retry_count` 执行指数退避（50ms 起步、上限 400ms）与最多 3 次重投截断，超限后停止重投并回落离线推送兜底；全批遇到 `circuit_open` / `timeout` / `inflight_limit` 背压时，按剩余熔断时长做有界退避（上限 `1200ms`）并就地重试一次，仍失败才抛出 `IllegalStateException` 交由队列容器重试/DLT；
-4. 单聊发件人在线同步失败仅记告警日志，不阻断接收方主投递。
+   - 若无节点送达且存在可重试瞬态故障：局部失败经独立守护调度器执行非阻塞指数退避重投（`requeuePartialFailures`，50ms 起步、上限 400ms、保留原会话/群分区键防乱序，最多 3 次；节点不可达最多 1 次），超限后停止重投并回落离线推送兜底；全批遇到 `circuit_open` / `timeout` / `inflight_limit` 背压时，按剩余熔断时长做有界退避（上限 `1200ms`）并就地重试一次，仍失败才抛出 `IllegalStateException` 交由队列容器重试/DLT；
+4. 单聊发件人在线同步采用异步回调收口告警，不阻塞接收方主投递线程。
 
 ## 3. 群投递与去重边界
 

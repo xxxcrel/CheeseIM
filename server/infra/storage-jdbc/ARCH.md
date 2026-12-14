@@ -1,6 +1,6 @@
 # storage-jdbc/ARCH.md — 关系型存储共享内核
 
-> 状态：权威。修改本模块前先读根 `AGENTS.md`、`server/AGENTS.md` 与本文件。
+> 状态：权威。跨引擎存储与分片运维规范见 [STORAGE.md](../../docs/architecture/STORAGE.md)。
 
 ## 1. 职责
 
@@ -18,7 +18,7 @@
   - 基础与账号域：`JdbcUserRepository`、`JdbcUserSecurityStateRepository`、`JdbcBlacklistRepository`、`JdbcFriendshipRepository`、`JdbcFriendRequestRepository`、`JdbcGroupRepository`、`JdbcGroupRequestRepository`、`JdbcConversationSequenceRepository`、`JdbcDltRedriveAuditStore`；
   - 群成员与会话域：`JdbcGroupMemberRepository`、`JdbcGroupMemberEpochRepository`、`JdbcUserConversationRepository`、`JdbcConversationDeliveryPreferenceRepository`；
   - 热路径水位与控制面：`JdbcUserConversationSyncPointRepository`、`JdbcDeviceConversationDeliveryRepository`、`JdbcGroupFanoutJobStore`、`JdbcConversationVersionLogRepository`、`JdbcConversationControlEventRepository`；
-  - 过期清理：`JdbcStorageRetentionCleaner` 与 `JdbcStorageRetentionScheduler`（替代 Mongo TTL 索引按时间预算有界批删已完成扇出任务、旧版本日志与过期控制事件）；
+  - 过期清理：`JdbcStorageRetentionCleaner` 与 `JdbcStorageRetentionScheduler`（替代 Mongo TTL 索引按时间预算有界批删已完成扇出任务、旧版本日志、过期控制事件与 90 天过期 `im_message_id_mapping`）；
 - `JdbcBusinessRepositoryConfiguration`：非自动装配的共享 `@Configuration`，由各具体方言自动装配类通过 `@Import` 引入；
 - `testFixtures`：`AbstractMessageHistoryRepositoryContractTest`、`AbstractBusinessP2ContractTest`、`AbstractBusinessP3ContractTest` 共享契约测试基类，供各数据库方言模块继承验证行为等价。
 
@@ -43,4 +43,5 @@ business / postmaster / postman / postbox / ops-cli
 - 历史查询：`findMessagesBySeqRange` 采用 `LIMIT (limit + 1)` 单次范围扫；`countUnreadMessages` 通过 `LEFT JOIN im_message_mutation` 排除自身发送、`need_unread_count = FALSE`、槽位 `REVOKED` 与撤回 overlay；
 - 热点水位：`JdbcUserConversationSyncPointRepository` 与 `JdbcDeviceConversationDeliveryRepository` 先按主键排序合并批次并经 jOOQ 单语句 `GREATEST` upsert 原子推进，保证单调递增与死锁免疫；
 - 序列与租约：`JdbcConversationSequenceRepository`、`JdbcGroupFanoutJobStore`、`JdbcConversationVersionLogRepository` 通过 `FOR UPDATE` / `FOR SHARE` 行锁与代次（`generation`）/幂等键保障并发互斥，并对可重试死锁（SQLState `40001` / `40P01`）做有界退避重试；
-- 控制事件 outbox：`JdbcConversationControlEventRepository` 主表存 `im_control_event`、目标用户拆至 `im_control_event_target(target_user_id, cursor_val, event_id)`，64 分片游标经独立 `REQUIRES_NEW` 事务预留号段，并在提交成功后才推进内存游标段，防止外层事务回滚造成撞号。
+- 控制事件 outbox：`JdbcConversationControlEventRepository` 主表存 `im_control_event`、目标用户拆至 `im_control_event_target(target_user_id, cursor_val, event_id)`，64 分片游标经独立 `REQUIRES_NEW` 事务预留号段，并在提交成功后才推进内存游标段；支持 `claimBatch`（单事务 `FOR UPDATE SKIP LOCKED`）与 `markDeliveredBatch` 批处理。
+- 撤回表主键：`im_message_mutation` 主键为 `(conversation_id, mutation_id)`（辅以 `idx_im_msg_mutation_id`），原生兼容 Citus 按 `conversation_id` 共置分布。

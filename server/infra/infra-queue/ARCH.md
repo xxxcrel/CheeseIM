@@ -1,6 +1,6 @@
 # infra-queue/ARCH.md — 队列运行时基础设施事实快照
 
-> Kafka/Chronicle 驱动、监听器装配与 Kafka DLT 实现。队列业务契约仍归 `common-core` 所有。
+> Kafka/Chronicle 驱动、监听器装配与 Kafka DLT 实现。队列业务契约仍归 `common-core` 所有，核心机制设计见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 1. 模块边界
 
@@ -25,7 +25,7 @@
 - 消费确认必须发生在 handler 成功之后，失败按统一 consumer policy 重试并进入 DLT；
 - Kafka 与 Chronicle 使用相同 payload 语义：protobuf/byte[] 不经过对象 JSON 二次编码；
 - Kafka 发布模式由 `cheeseim.queue.kafka.transactional-send` 控制：默认构造器为 `true`（建立本地 producer 事务并等待提交），集群配置 `application-cluster.yml` 默认置 `false`（幂等 producer + `acks=all` 直发，支持 `sendAsync` 返回非阻塞 broker ACK `CompletableFuture`）；两种模式均不声明消费 offset 与下游写入原子提交；
-- 业务消费与 DLT 运维查询强制 `read_committed`，不可将未提交/已 abort 的事件当作有效输入；
+- 业务消费与 DLT 运维查询强制 `read_committed`，默认启用 `CooperativeStickyAssignor`（避免滚动扩缩容 Stop-The-World rebalance）与 `session.timeout.ms=30000` / `max.poll.interval.ms=300000`；不可将未提交/已 abort 的事件当作有效输入；
 - KafkaTemplate 仅保留字节级模板（`ByteArraySerializer`），业务不得绕过 `QueueAdapter` port；
 - batch listener 默认按 `groupByKey=true` 保留同 key 分组顺序；声明 `groupByKey=false` 的批监听器（`IngressEventListener`、`HistoryEventListener`、`DeliveryEventListener`）整批接收后在业务内部按需分桶保序；
 - Kafka 批消费支持按索引单条故障隔离：单条反序列化失败或业务侧抛出 `BatchMessageProcessingException(failedIndex)` 时，转换为 Spring Kafka `BatchListenerFailedException(failedIndex)`，仅重试/转储目标记录至 `.DLT` 而不连坐同批健康消息；

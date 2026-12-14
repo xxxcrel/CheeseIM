@@ -1,7 +1,7 @@
 # postmaster/ARCH.md — 消息编排核心事实快照
 
 > seq 分配 + 历史块持久化与只读查询 + S2S `MessageSender` 导出 + delivery/group-fanout 编排 + 策略引擎。
-> 详细演进与架构评估见 `server/docs/architecture/ASSESSMENT.md`。
+> 核心机制设计见 [docs/DESIGN.md](docs/DESIGN.md)，全景架构见 [ASSESSMENT.md](../../docs/architecture/ASSESSMENT.md)。
 > 独立进程由 `application-postmaster.yml` 启动，唯一导入 `module-postmaster.yml`，Dubbo application 名为 `cheese-im-postmaster`（20881）；稳定队列 group 为 `postmaster-ingress`、`postmaster-history` 与 `postmaster-group-fanout`。
 
 ## 1. 核心组件
@@ -45,7 +45,7 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 用户热状态推进采用 seq 感知原子更新（传入 `minBatchSeq` 与排除自身和 `needUnreadCount=false` 后的收件 `unreadSeqs`）：Redis Lua 仅统计 `seq > currentMaxSeq` 的新收件消息以抵御整批或部分批重放；冷缓存下仅在 `minBatchSeq == 1` 时初始化未读键，否则保持未读键缺失交由历史精确回算。撤回成功后主动失效非发送方目标的热未读缓存。`UserMaxSeqPersistenceWriter` 基于 `ShardedAsyncBatchWriter` 按用户分片聚合最大水位，再通过
 `UserConversationSyncPointRepository.updateMaxSeqBatch` 执行一次 Mongo unordered bulk upsert；
 Mongo 使用 `$max`，多副本与 fallback 乱序不会回退水位。writer 上报 queued/inflight depth 与
-动态 oldest age；停机先等待当前批次最多 30 秒，再 drain 剩余队列，超时/最终失败进入固定结果指标。
+动态 oldest age；单 writer 停机等待上限 5 秒（匹配 K8s 30 秒优雅停机窗口）再 drain 剩余队列，超时/最终失败进入固定结果指标。
 
 ## 3. seq 分配（生产级，委托 common-core）
 
