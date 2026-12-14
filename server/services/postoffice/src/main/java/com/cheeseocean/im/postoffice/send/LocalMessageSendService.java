@@ -209,6 +209,8 @@ public class LocalMessageSendService {
         private final java.util.function.Supplier<MessageSendPermissionService> delegateSupplier;
         private final long ttlMs;
         private final BoundedLocalCache<String, MessageSendPermissionResult> cache;
+        private final ConcurrentHashMap<String, CompletableFuture<MessageSendPermissionResult>> inFlight =
+                new ConcurrentHashMap<>();
 
         private ShortTtlSingleChatPermissionProxy(
                 java.util.function.Supplier<MessageSendPermissionService> delegateSupplier,
@@ -235,13 +237,26 @@ public class LocalMessageSendService {
             if (cached != null) {
                 return cached;
             }
-            MessageSendPermissionResult fresh = delegate.check(request);
-            if (isCacheableAllowedResult(fresh)) {
-                cache.put(key, fresh, jitteredTtl(ttlMs), now);
-            } else {
-                cache.invalidate(key);
+            CompletableFuture<MessageSendPermissionResult> created = new CompletableFuture<>();
+            CompletableFuture<MessageSendPermissionResult> existing = inFlight.putIfAbsent(key, created);
+            if (existing != null) {
+                return existing.join();
             }
-            return fresh;
+            try {
+                MessageSendPermissionResult fresh = delegate.check(request);
+                if (isCacheableAllowedResult(fresh)) {
+                    cache.put(key, fresh, jitteredTtl(ttlMs), System.currentTimeMillis());
+                } else {
+                    cache.invalidate(key);
+                }
+                created.complete(fresh);
+                return fresh;
+            } catch (Throwable throwable) {
+                created.completeExceptionally(throwable);
+                throw throwable;
+            } finally {
+                inFlight.remove(key, created);
+            }
         }
 
         private boolean isCacheableAllowedResult(MessageSendPermissionResult result) {

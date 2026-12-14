@@ -110,12 +110,17 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
             }
 
             // Dubbo/Redis 等阻塞业务离开 Netty EventLoop：
-            // 强序命令走同连接单线程分片；送达/已读/输入态等幂等单调状态命令走独立并发池，避免阻塞 CHAT_SEND。
+            // AUTH 走独立认证池隔离重连风暴；送达/已读/输入态走状态并发池；CHAT_SEND/CHAT_REVOKE 等强序命令走单连接分片池。
             final MessageHandler resolvedHandler = preloadedHandler;
             Runnable task = () -> handleMessage(ctx, connection, envelope, resolvedHandler);
-            boolean accepted = isAuxiliaryStatusCommand(envelope.getCommand())
-                    ? businessMessageExecutor.submitAuxiliary(ctx.channel(), task)
-                    : businessMessageExecutor.submit(ctx.channel(), task);
+            boolean accepted;
+            if (envelope.getCommand() == CommandType.AUTH) {
+                accepted = businessMessageExecutor.submitAuth(ctx.channel(), task);
+            } else if (isAuxiliaryStatusCommand(envelope.getCommand())) {
+                accepted = businessMessageExecutor.submitAuxiliary(ctx.channel(), task);
+            } else {
+                accepted = businessMessageExecutor.submit(ctx.channel(), task);
+            }
             if (!accepted) {
                 logger.warn("{} business queue is full: connectionID={}, command={}",
                         protocolName(), connection.getConnectionID(), envelope.getCommand());

@@ -81,7 +81,8 @@ cheeseim:
       max-duration-ms: ${CHEESEIM_STORAGE_RETENTION_MAX_DURATION_MS:15000}
   postoffice:
     route:
-      ttl-seconds: ${CHEESEIM_POSTOFFICE_ROUTE_TTL_SECONDS:180}
+      # 路由 TTL 必须显著大于长连接空闲超时（300s）与心跳批刷抖动窗口，避免在线连接假死误走离线推送。
+      ttl-seconds: ${CHEESEIM_POSTOFFICE_ROUTE_TTL_SECONDS:600}
     connection:
       auth-rate-limit-per-second: ${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_PER_SECOND:5000}
       auth-rate-limit-burst: ${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_BURST:5000}
@@ -95,7 +96,7 @@ cheeseim:
       completion-queue-capacity: ${CHEESEIM_POSTOFFICE_DELIVERY_COMPLETION_QUEUE_CAPACITY:50000}
     send-permission-cache:
       enabled: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_ENABLED:true}
-      ttl-ms: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_TTL_MS:5000}
+      ttl-ms: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_TTL_MS:15000}
       max-entries: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_MAX_ENTRIES:100000}
     message-limits:
       max-inflight-sends-per-conn: ${CHEESEIM_POSTOFFICE_MAX_INFLIGHT_SENDS_PER_CONN:16}

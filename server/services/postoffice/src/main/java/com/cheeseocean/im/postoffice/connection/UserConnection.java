@@ -100,7 +100,7 @@ public class UserConnection implements Serializable {
     }
 
     public boolean isTimeout(long timeoutMs) {
-        return System.currentTimeMillis() - lastActiveTime > timeoutMs;
+        return status == STATUS_DISCONNECTED || System.currentTimeMillis() - lastActiveTime > timeoutMs;
     }
 
     public void incrementHeartbeat() {

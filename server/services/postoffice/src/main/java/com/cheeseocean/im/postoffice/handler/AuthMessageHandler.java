@@ -101,7 +101,7 @@ public class AuthMessageHandler implements MessageHandler {
                 return HandleResult.failureAndClose("连接绑定失败", errorResp);
             }
 
-            logger.info("Authentication success: userID={}, sessionID={}, deviceID={}, connectionID={}",
+            logger.debug("Authentication success: userID={}, sessionID={}, deviceID={}, connectionID={}",
                     session.getUserId(), session.getSessionId(), session.getDeviceId(), connection.getConnectionID());
 
             ServerEnvelope successResp = ServerEnvelope.auth(operationID,

@@ -25,6 +25,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 
 /**
@@ -40,7 +46,7 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
-    private static final Duration DEFAULT_ROUTE_TTL = Duration.ofSeconds(180);
+    private static final Duration DEFAULT_ROUTE_TTL = Duration.ofSeconds(600);
     private static final String ROUTE_PREFIX = "route:";
     private static final String HEARTBEAT_PREFIX = "heartbeat:";
     private static final String CONNECTION_PREFIX = "connection:";
@@ -56,6 +62,7 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
     private final DefaultRedisScript<Long> refreshSessionGuardedScript;
     private final DefaultRedisScript<Long> unregisterScript;
     private final DefaultRedisScript<Long> unregisterSessionScript;
+    private final ExecutorService staleCleanupExecutor;
 
     public RedisOnlineRouteService(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
         this(redisTemplate, objectMapper, DEFAULT_ROUTE_TTL);
@@ -83,6 +90,19 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
         this.refreshSessionGuardedScript = new DefaultRedisScript<>(refreshSessionGuardedLua(), Long.class);
         this.unregisterScript = new DefaultRedisScript<>(unregisterLua(), Long.class);
         this.unregisterSessionScript = new DefaultRedisScript<>(unregisterSessionLua(), Long.class);
+        AtomicInteger cleanupSeq = new AtomicInteger();
+        this.staleCleanupExecutor = new ThreadPoolExecutor(
+                2,
+                4,
+                60L,
+                TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(4096),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "route-stale-cleanup-" + cleanupSeq.incrementAndGet());
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                new ThreadPoolExecutor.AbortPolicy());
     }
 
     @Override
@@ -196,7 +216,7 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
             return List.of();
         }
         Map<Object, Object> entries = redisTemplate.opsForHash().entries(RedisKeys.onlineUser(userId));
-        return parseUserRoutes(userId, entries);
+        return parseUserRoutes(userId, entries, false);
     }
 
     @Override
@@ -226,12 +246,12 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
         List<Map<String, String>> rawHashes = RedisClusterSafeBatchExecutor.executeHashGetAlls(redisTemplate, keys);
         for (int i = 0; i < uniqueUserIds.size(); i++) {
             Map<String, String> entries = i < rawHashes.size() ? rawHashes.get(i) : Map.of();
-            result.put(uniqueUserIds.get(i), parseUserRoutes(uniqueUserIds.get(i), entries));
+            result.put(uniqueUserIds.get(i), parseUserRoutes(uniqueUserIds.get(i), entries, true));
         }
         return result;
     }
 
-    private List<RouteSnapshot> parseUserRoutes(String userId, Map<?, ?> entries) {
+    private List<RouteSnapshot> parseUserRoutes(String userId, Map<?, ?> entries, boolean asyncCleanupStale) {
         if (entries == null || entries.isEmpty()) {
             ImMetrics.route("miss");
             return List.of();
@@ -252,7 +272,11 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
                 }
                 if (isStale(snapshot)) {
                     ImMetrics.route("stale");
-                    removeStaleUserRoute(userId, snapshot);
+                    if (asyncCleanupStale) {
+                        scheduleStaleUserRouteCleanup(userId, snapshot);
+                    } else {
+                        removeStaleUserRoute(userId, snapshot);
+                    }
                     continue;
                 }
                 snapshots.add(snapshot);
@@ -448,11 +472,32 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
                 || heartbeatAt < currentTimeMillis.getAsLong() - routeTtl.toMillis();
     }
 
+    private void scheduleStaleUserRouteCleanup(String userId, RouteSnapshot snapshot) {
+        if (userId == null || snapshot.getDeviceId() == null) {
+            return;
+        }
+        try {
+            staleCleanupExecutor.execute(() -> removeStaleUserRoute(userId, snapshot));
+        } catch (RejectedExecutionException ignored) {
+            // 清理队列满时放弃异步清理，由 Redis TTL 自动回收，绝不阻塞批量投递主线程。
+        }
+    }
+
     private void removeStaleUserRoute(String userId, RouteSnapshot snapshot) {
         if (userId == null || snapshot.getDeviceId() == null) {
             return;
         }
-        unregister(userId, snapshot.getDeviceId(), snapshot.getConnectionId());
+        // 已持有完整 snapshot，直接按已知 connectionId/sessionId 清理，避免多做 1 次多余的 HGET RTT。
+        String expectedConnectionId = Objects.toString(snapshot.getConnectionId(), "");
+        Long removed = redisTemplate.execute(
+                unregisterScript,
+                Collections.singletonList(RedisKeys.onlineUser(userId)),
+                snapshot.getDeviceId(),
+                String.valueOf(routeTtl.toSeconds()),
+                expectedConnectionId);
+        if (removed != null && removed > 0 && snapshot.getSessionId() != null && !snapshot.getSessionId().isBlank()) {
+            unregisterSessionIndex(snapshot, expectedConnectionId);
+        }
     }
 
     private static void sortByDevice(List<RouteSnapshot> snapshots) {

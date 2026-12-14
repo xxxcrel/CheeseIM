@@ -152,7 +152,7 @@ public class ServerProperties {
 
         public int getActualCleanupThreads() {
             return cleanupThreads <= 0
-                    ? Math.max(4, Runtime.getRuntime().availableProcessors())
+                    ? Math.max(8, Runtime.getRuntime().availableProcessors() * 2)
                     : cleanupThreads;
         }
 

@@ -30,6 +30,8 @@ public class BusinessMessageExecutor {
     private final int totalCapacity;
     private final ThreadPoolExecutor statusExecutor;
     private final int statusCapacity;
+    private final ThreadPoolExecutor authExecutor;
+    private final int authCapacity;
 
     public BusinessMessageExecutor(ServerProperties serverProperties) {
         ServerProperties.BusinessConfig businessConfig = serverProperties.getBusiness();
@@ -60,6 +62,18 @@ public class BusinessMessageExecutor {
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(this.statusCapacity),
                 new StatusThreadFactory(),
+                new ThreadPoolExecutor.AbortPolicy()
+        );
+        // AUTH 含同步 Token 撤销与路由/租约 Redis 往返，必须与有序分片池隔离，防止重连风暴阻塞 CHAT_SEND。
+        int authThreads = Math.max(4, statusThreads);
+        this.authCapacity = this.statusCapacity;
+        this.authExecutor = new ThreadPoolExecutor(
+                authThreads,
+                authThreads,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(this.authCapacity),
+                new AuthThreadFactory(),
                 new ThreadPoolExecutor.AbortPolicy()
         );
         ImMetrics.registerBusinessExecutorGauges(this::totalQueued, this::maxShardQueued, () -> totalCapacity);
@@ -131,12 +145,29 @@ public class BusinessMessageExecutor {
         }
     }
 
+    /**
+     * 提交长连接认证命令到独立并发池，隔离重连风暴对已在线用户 CHAT_SEND 分片的队头阻塞。
+     */
+    public boolean submitAuth(Channel channel, Runnable task) {
+        if (channel == null || task == null) {
+            return false;
+        }
+        try {
+            authExecutor.execute(task);
+            return true;
+        } catch (RejectedExecutionException exception) {
+            ImMetrics.gatewayEvent("auth_queue_full");
+            return false;
+        }
+    }
+
     @PreDestroy
     public void shutdown() {
         for (ThreadPoolExecutor executor : executors) {
             executor.shutdown();
         }
         statusExecutor.shutdown();
+        authExecutor.shutdown();
     }
 
     private int shardIndex(Channel channel) {
@@ -172,6 +203,19 @@ public class BusinessMessageExecutor {
         public Thread newThread(Runnable runnable) {
             Thread thread = new Thread(runnable,
                     "postoffice-status-" + sequence.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        }
+    }
+
+    private static final class AuthThreadFactory implements ThreadFactory {
+
+        private final AtomicInteger sequence = new AtomicInteger();
+
+        @Override
+        public Thread newThread(Runnable runnable) {
+            Thread thread = new Thread(runnable,
+                    "postoffice-auth-" + sequence.incrementAndGet());
             thread.setDaemon(true);
             return thread;
         }
