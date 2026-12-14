@@ -49,7 +49,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 
 ## 3. 路由表契约
 
-- 存储：Redis HASH key `online:user:v2:{userId}`（参见 `RedisKeys.onlineUser`），30min TTL
+- 存储：Redis HASH key `online:user:v2:{userId}`（参见 `RedisKeys.onlineUser`），默认 600s TTL（大于长连接 300s 空闲超时）
   - Field `route:{deviceId}` = `RouteSnapshot` 的 JSON（注册/重连时整体覆盖）
   - Field `heartbeat:{deviceId}` = 最近持久化心跳
   - Field `connection:{deviceId}` = 当前连接身份，保护批刷、注销和 stale cleanup 不覆盖新连接
@@ -72,7 +72,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 单用户节点内上限 10、`SAME_TERMINAL_KICK`、空闲超时 300 秒。总上限在 pending 注册前用 CAS 抢占，
 包含未认证连接；单用户上限在认证提升的 user 分片锁内执行。当前仍是**每节点**策略，跨节点超限不会触发。
 
-TCP/WS 各自设置默认 32/64 KiB Netty write-buffer watermark。在线投递经
+TCP/WS 代码默认 32/64 KiB、`module-postoffice.yml` 覆盖为 64/256 KiB Netty write-buffer watermark。在线投递经
 `ConnectionManager.writeMessageToConnection` 检查 `channel.isWritable()`；不可写时与命令响应采用
 统一策略：拒绝入队、使 write promise 失败并主动关闭慢连接，触发既有 claim abort/retry/补偿，
 由客户端重连补齐。
@@ -99,7 +99,7 @@ RENEW/RELEASE 必须携带 connectionId + generation。节点每 60 秒主动批
 
 `ConnectionState`：`PENDING → AUTHENTICATED → CLOSING → CLOSED`，本地内存维护，无持久化。
 
-已认证连接在 IM Token 验签通过时建立本地撤销复核租约（默认 60 秒，cluster 默认 300 秒）。租约内聊天、回执、控制命令和心跳仅校验本地上下文与 Token 过期时间；到期后同一连接单飞调用一次本地 `ImTokenAuthenticator.verifyNotRevoked` 查 Redis 撤销态。主动撤销仍以跨节点 kickoff 为主，周期复核只兜底丢通知，配置为 `cheeseim.postoffice.session-validation.interval-ms`。
+已认证连接在 IM Token 验签通过时建立本地撤销复核租约（默认 300 秒）。租约内聊天、回执、控制命令和心跳仅校验本地上下文与 Token 过期时间；到期后同一连接单飞调用一次本地 `ImTokenAuthenticator.verifyNotRevoked` 查 Redis 撤销态。主动撤销仍以跨节点 kickoff 为主，周期复核只兜底丢通知，配置为 `cheeseim.postoffice.session-validation.interval-ms`。
 
 `CHAT_SEND/CHAT_READ/CHAT_REVOKE/CHAT_TYPING/CHAT_DELIVERY` 与心跳统一调用
 `ConnectionSessionGuard.ensureSessionActive`。不发心跳但持续业务流量也会触发到期复核；invalid 或异常

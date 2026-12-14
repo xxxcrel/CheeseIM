@@ -15,6 +15,5 @@
 
 ## 2. 切换配置
 
-- 全局切换：`cheeseim.storage.type=postgres`（`CHEESEIM_STORAGE_TYPE=postgres`）
-- 按域独立切换：`cheeseim.storage.business.type=postgres` / `cheeseim.storage.history.type=postgres`
+- 全局切换：`cheeseim.storage.type=postgres`（`CHEESEIM_STORAGE_TYPE=postgres`）；同构双域需保持引擎一致（禁止在线跨引擎混搭），同引擎物理拆库可通过 `history-url` 独立指向历史库
 - 连接配置：`cheeseim.storage.postgres.url`（历史拆库可覆写 `history-url`）、`username`、`password`、`schema-init-enabled`（默认 `false`）

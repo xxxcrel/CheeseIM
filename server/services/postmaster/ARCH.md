@@ -17,7 +17,7 @@
 | `BlockHistoryPersistenceService` | `history/BlockHistoryPersistenceService.java` | 历史块 + 附件元数据 + ID 映射的批量 unordered bulk upsert（`persist` / `persistBatch`） |
 | `DefaultMessagePolicyEngine` | `service/DefaultMessagePolicyEngine.java` | 仅输出实际消费的 `persistHistory`/`notification`/`sendDelivery` |
 | `GroupFanoutPlanner` | `service/GroupFanoutPlanner.java` | 群扩散规划器：成员切片 + delivery key 生成（`g:{groupId}:{memberId}`） |
-| `SuperGroupSeqNudgeService` | `service/SuperGroupSeqNudgeService.java` | 超级群按群节流的轻量级在线 seq 提示服务（配合 `BoundedLocalCache` 控制窗口频次） |
+| `SuperGroupSeqNudgeService` | `service/SuperGroupSeqNudgeService.java` | 超级群按群节流的轻量级在线 seq 提示服务（配合 `BoundedLocalCache` 控制窗口频次，支持分页游标轮转覆盖超过单轮页上限的超大群成员） |
 | `UserMaxSeqPersistenceWriter` | `service/UserMaxSeqPersistenceWriter.java` | 用户 maxSeq 异步写 Mongo（按 userId 分桶多线程 drain + 单桶聚合最大水位，workerCount/queueCapacity 可配） |
 | `MessageMutationServiceImpl` | `mutation/MessageMutationServiceImpl.java` | 按 serverMsgId 点查原消息，校验发送者/会话/两分钟窗口，幂等 upsert `message_mutation(REVOKED)`；撤回控制事件保留 7 天并经 `appendPartitioned -> appendBatch` 单次批写、`invalidateUnreadBatch` 批删热未读与 `dispatchBatch` 合并在线通知（>16 人大群异步派发）；按 `createdAt + mutationId` 复合游标提供离线增量同步并校验会话成员权限 |
 
@@ -35,7 +35,7 @@
    - 群聊（`ChatType.GROUP`）根据权限聚合返回的 `GroupTypeEnum` 选择
      - `NORMAL_GROUP`：ingress 只发布按 groupId 分区的 `GROUP_FANOUT` 紧凑任务；独立 worker 查询成员、
        创建首会话、切片并调用 `MessageProducer.publishForTargets`（**写扩散**）
-     - `SUPER_GROUP`：不投递，仅持久化（**读扩散**），客户端按 seq 拉取
+     - `SUPER_GROUP`：不走 `DELIVERY` 写扩散，仅持久化（**读扩散**），辅以 `SuperGroupSeqNudgeService` 按群节流与游标轮转在线推送轻量 `SEQ_NUDGE`，客户端按 seq 拉取
      - 群不存在、权限拒绝或 Dubbo 异常：防御性权限检查失败，不放行
    - 非群聊（单聊/通知）聚合为 `MessageProducer.publishBatch`，同 key 顺序不变
 10. 每个执行段的 HISTORY/DELIVERY/GROUP_FANOUT 全部取得发布 ACK 后完成该段 inbox；瞬时/关闭投递的段按其实际副作用完成，遗留 READ_RECEIPT 在 claim 前过滤。后续段失败只释放尚未完成的全部 claimed inbox（包括尚未执行的段），已绑定 seq 保留；同段部分发布失败释放整段，允许下游幂等重放。claim 过程中冲突、部分返回或异常也按当前 owner 释放，不能泄漏已取得的兄弟消息租约；清理异常以 suppressed 保留，原发布失败继续上抛。
