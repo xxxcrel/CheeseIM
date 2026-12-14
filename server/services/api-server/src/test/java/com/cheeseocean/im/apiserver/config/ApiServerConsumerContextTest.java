@@ -111,7 +111,9 @@ class ApiServerConsumerContextTest {
                         if (WRITE_CONTRACTS.contains(contract)) {
                             assertThat(config.getRetries()).as(contract.getSimpleName()).isZero();
                         } else {
-                            assertThat(config.getRetries()).as(contract.getSimpleName()).isEqualTo(2);
+                            // 百万 DAU 重连风暴防护：热点只读契约同样禁自动重试并设置并发上限。
+                            assertThat(config.getRetries()).as(contract.getSimpleName()).isZero();
+                            assertThat(config.getActives()).as(contract.getSimpleName()).isEqualTo(100);
                         }
                         assertThat(config.getScopeModel().getConfigManager().getServices()).isEmpty();
                         for (var module : config.getScopeModel().getApplicationModel().getModuleModels()) {

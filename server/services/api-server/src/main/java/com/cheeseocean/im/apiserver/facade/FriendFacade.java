@@ -94,15 +94,19 @@ public class FriendFacade {
             return Map.of();
         }
         try {
-            List<User> users = userInfoService.getUsersInfo(new ArrayList<>(friendIds));
-            if (users == null || users.isEmpty()) {
-                return Map.of();
-            }
-            Map<String, String> nicknames = new HashMap<>(users.size());
-            for (User user : users) {
-                if (user != null && user.getUserId() != null
-                        && user.getNickname() != null && !user.getNickname().isBlank()) {
-                    nicknames.put(user.getUserId(), user.getNickname());
+            List<String> friendIdList = new ArrayList<>(friendIds);
+            Map<String, String> nicknames = new HashMap<>(friendIdList.size());
+            for (int offset = 0; offset < friendIdList.size(); offset += 200) {
+                List<String> chunk = friendIdList.subList(offset, Math.min(offset + 200, friendIdList.size()));
+                List<User> users = userInfoService.getUsersInfo(new ArrayList<>(chunk));
+                if (users == null || users.isEmpty()) {
+                    continue;
+                }
+                for (User user : users) {
+                    if (user != null && user.getUserId() != null
+                            && user.getNickname() != null && !user.getNickname().isBlank()) {
+                        nicknames.put(user.getUserId(), user.getNickname());
+                    }
                 }
             }
             return nicknames;

@@ -28,6 +28,8 @@ import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationIncrementalSyncResult;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
@@ -84,7 +86,7 @@ public class ConversationFacade {
     }
 
     public List<ConversationResponse> listConversations(SessionPrincipal session, ListConversationsRequest request) {
-        int effectiveLimit = Math.max(1, request.getLimit());
+        int effectiveLimit = Math.min(500, Math.max(1, request.getLimit()));
         List<UserConversation> selected = safeConversations(conversationService.getAllConversations(session.getUserId())).stream()
                 .filter(conversation -> conversation != null && conversation.getConversationId() != null)
                 .sorted(Comparator.comparingLong(ConversationFacade::sortTime).reversed())
@@ -105,9 +107,13 @@ public class ConversationFacade {
     }
 
     public List<ConversationResponse> getConversations(SessionPrincipal session, BatchGetConversationsRequest request) {
+        List<String> requestedIds = request.getConversationIds();
+        if (requestedIds != null && requestedIds.size() > 200) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
         return toConversationResponses(
                 session.getUserId(),
-                safeConversations(conversationService.getConversations(session.getUserId(), request.getConversationIds())));
+                safeConversations(conversationService.getConversations(session.getUserId(), requestedIds)));
     }
 
     public ConversationIdsResponse getConversationIds(SessionPrincipal session) {

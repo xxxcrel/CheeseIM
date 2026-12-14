@@ -102,4 +102,24 @@ class ApiRateLimitFilterTest {
                 RedisFixedWindowRateLimiter.sha256Hex("203.0.113.9"), 2L);
         assertEquals(expectedKey, keysCaptor.getValue().get(0));
     }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void forgedBearerTokenFallsBackToAnonymousIpLimit() throws Exception {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        com.cheeseocean.im.common.core.auth.ImTokenService tokenService =
+                mock(com.cheeseocean.im.common.core.auth.ImTokenService.class);
+        when(tokenService.parseAndVerify("forged")).thenThrow(new IllegalArgumentException("bad sig"));
+        Clock clock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
+        ApiRateLimitFilter filter = new ApiRateLimitFilter(
+                redisTemplate, clock, tokenService, true, 1L, 100L, 60L, 0, 1_000L);
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any())).thenReturn(2L);
+
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/conversations");
+        req.addHeader("Authorization", "Bearer forged");
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        filter.doFilter(req, resp, new MockFilterChain());
+
+        assertEquals(429, resp.getStatus());
+    }
 }

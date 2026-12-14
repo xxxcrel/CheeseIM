@@ -80,18 +80,18 @@ public class ApiServerConsumerConfiguration {
         return new ReferenceBean<>();
     }
 
-    /** 控制事件补拉沿用全局查询策略。 */
+    /** 控制事件补拉禁重试并限制并发，防止超时放大拖垮网关线程。 */
     @Bean
     @Primary
-    @DubboReference(check = false)
+    @DubboReference(check = false, retries = 0, actives = 100)
     public ReferenceBean<ConversationControlEventQueryService> conversationControlEventQueryService() {
         return new ReferenceBean<>();
     }
 
-    /** 历史查询经 common-api 公共契约消费 postmaster。 */
+    /** 历史查询经 common-api 公共契约消费 postmaster，禁自动重试防止重连风暴 3x 放大。 */
     @Bean
     @Primary
-    @DubboReference(check = false)
+    @DubboReference(check = false, retries = 0, actives = 100)
     public ReferenceBean<MessageHistoryQueryService> messageHistoryQueryService() {
         return new ReferenceBean<>();
     }
@@ -104,10 +104,10 @@ public class ApiServerConsumerConfiguration {
         return new ReferenceBean<>();
     }
 
-    /** 群资料与成员资格只通过查询契约获取。 */
+    /** 群资料与成员资格查询禁自动重试并限制并发。 */
     @Bean
     @Primary
-    @DubboReference(check = false)
+    @DubboReference(check = false, retries = 0, actives = 100)
     public ReferenceBean<GroupMembershipQueryService> groupMembershipQueryService() {
         return new ReferenceBean<>();
     }

@@ -249,15 +249,19 @@ final class ConversationDisplayEnricher {
             return Map.of();
         }
         try {
-            List<Group> groups = groupMembershipQueryService.queryMemberGroups(ownerUserId, new ArrayList<>(groupIds));
-            if (groups == null || groups.isEmpty()) {
-                return Map.of();
-            }
-            Map<String, String> names = new HashMap<>(groups.size());
-            for (Group group : groups) {
-                if (group != null && group.getGroupId() != null
-                        && group.getGroupName() != null && !group.getGroupName().isBlank()) {
-                    names.put(group.getGroupId(), group.getGroupName());
+            List<String> groupIdList = new ArrayList<>(groupIds);
+            Map<String, String> names = new HashMap<>(groupIdList.size());
+            for (int offset = 0; offset < groupIdList.size(); offset += 200) {
+                List<String> chunk = groupIdList.subList(offset, Math.min(offset + 200, groupIdList.size()));
+                List<Group> groups = groupMembershipQueryService.queryMemberGroups(ownerUserId, new ArrayList<>(chunk));
+                if (groups == null || groups.isEmpty()) {
+                    continue;
+                }
+                for (Group group : groups) {
+                    if (group != null && group.getGroupId() != null
+                            && group.getGroupName() != null && !group.getGroupName().isBlank()) {
+                        names.put(group.getGroupId(), group.getGroupName());
+                    }
                 }
             }
             return names;
@@ -272,15 +276,19 @@ final class ConversationDisplayEnricher {
             return Map.of();
         }
         try {
-            List<User> users = userInfoService.getUsersInfo(new ArrayList<>(userIds));
-            if (users == null || users.isEmpty()) {
-                return Map.of();
-            }
-            Map<String, String> nicknames = new HashMap<>(users.size());
-            for (User user : users) {
-                if (user != null && user.getUserId() != null
-                        && user.getNickname() != null && !user.getNickname().isBlank()) {
-                    nicknames.put(user.getUserId(), user.getNickname());
+            List<String> userIdList = new ArrayList<>(userIds);
+            Map<String, String> nicknames = new HashMap<>(userIdList.size());
+            for (int offset = 0; offset < userIdList.size(); offset += 200) {
+                List<String> chunk = userIdList.subList(offset, Math.min(offset + 200, userIdList.size()));
+                List<User> users = userInfoService.getUsersInfo(new ArrayList<>(chunk));
+                if (users == null || users.isEmpty()) {
+                    continue;
+                }
+                for (User user : users) {
+                    if (user != null && user.getUserId() != null
+                            && user.getNickname() != null && !user.getNickname().isBlank()) {
+                        nicknames.put(user.getUserId(), user.getNickname());
+                    }
                 }
             }
             return nicknames;

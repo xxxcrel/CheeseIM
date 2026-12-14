@@ -52,21 +52,25 @@ public class GroupController {
         if (groupIds.isEmpty()) {
             return List.of();
         }
-        List<Group> groups = groupMembershipQueryService.queryMemberGroups(
-                session.getUserId(), new ArrayList<>(groupIds));
-        if (groups == null || groups.isEmpty()) {
-            return List.of();
-        }
-        List<GroupSummaryResponse> responses = new ArrayList<>(groups.size());
-        for (Group group : groups) {
-            if (group == null) {
+        List<String> groupIdList = new ArrayList<>(groupIds);
+        List<GroupSummaryResponse> responses = new ArrayList<>(groupIdList.size());
+        for (int offset = 0; offset < groupIdList.size(); offset += 200) {
+            List<String> chunk = groupIdList.subList(offset, Math.min(offset + 200, groupIdList.size()));
+            List<Group> groups = groupMembershipQueryService.queryMemberGroups(
+                    session.getUserId(), new ArrayList<>(chunk));
+            if (groups == null || groups.isEmpty()) {
                 continue;
             }
-            GroupSummaryResponse response = new GroupSummaryResponse();
-            response.setGroupId(group.getGroupId());
-            response.setGroupName(group.getGroupName());
-            response.setAvatarUrl(group.getAvatarUrl());
-            responses.add(response);
+            for (Group group : groups) {
+                if (group == null) {
+                    continue;
+                }
+                GroupSummaryResponse response = new GroupSummaryResponse();
+                response.setGroupId(group.getGroupId());
+                response.setGroupName(group.getGroupName());
+                response.setAvatarUrl(group.getAvatarUrl());
+                responses.add(response);
+            }
         }
         return responses;
     }

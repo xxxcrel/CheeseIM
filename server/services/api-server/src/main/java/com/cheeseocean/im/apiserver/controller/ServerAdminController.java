@@ -12,9 +12,11 @@ import com.cheeseocean.im.common.api.dto.user.RegisterUserRequest;
 import com.cheeseocean.im.common.api.dto.user.UpdateUserInfoRequest;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.GroupMemberRoleEnum;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.PlatformType;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.group.GroupMembershipChangeResult;
 import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
 import com.cheeseocean.im.common.api.rpc.MessageSender;
@@ -128,6 +130,9 @@ public class ServerAdminController {
         if (users == null || users.isEmpty()) {
             return Map.of("synced", 0, "created", 0, "updated", 0);
         }
+        if (users.size() > 500) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
         List<String> requestedIds = new ArrayList<>();
         for (Map<String, Object> item : users) {
             String uid = requireText(item, "userId");
@@ -232,6 +237,9 @@ public class ServerAdminController {
         group.setGroupType(GroupTypeEnum.fromCode(groupTypeCode));
 
         List<String> memberUserIds = stringList(body.get("memberUserIds"));
+        if (memberUserIds.size() > 2000) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
         List<GroupMember> members = new ArrayList<>();
         long now = System.currentTimeMillis();
         for (String memberId : memberUserIds) {
@@ -264,6 +272,9 @@ public class ServerAdminController {
             @PathVariable String groupId,
             @RequestBody Map<String, Object> body) {
         List<String> userIds = stringList(body.get("userIds"));
+        if (userIds.size() > 500) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
         long now = System.currentTimeMillis();
         List<GroupMember> members = new ArrayList<>();
         for (String userId : userIds) {
@@ -290,6 +301,9 @@ public class ServerAdminController {
             @PathVariable String groupId,
             @RequestBody Map<String, Object> body) {
         List<String> userIds = stringList(body.get("userIds"));
+        if (userIds.size() > 500) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
         return groupMembershipCommandService.removeMembers(groupId, userIds);
     }
 

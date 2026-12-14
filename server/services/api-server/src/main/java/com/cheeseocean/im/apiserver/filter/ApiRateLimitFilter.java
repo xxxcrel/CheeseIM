@@ -1,11 +1,13 @@
 package com.cheeseocean.im.apiserver.filter;
 
+import com.cheeseocean.im.common.core.auth.ImTokenService;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.NonNull;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
@@ -33,6 +35,7 @@ import java.time.Clock;
 public class ApiRateLimitFilter extends OncePerRequestFilter {
 
     private final RedisFixedWindowRateLimiter rateLimiter;
+    private final ImTokenService tokenService;
     private final boolean enabled;
     private final long requestsPerWindow;
     private final long authenticatedIpRequestsPerWindow;
@@ -41,6 +44,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
     @Autowired
     public ApiRateLimitFilter(
             StringRedisTemplate redisTemplate,
+            ObjectProvider<ImTokenService> tokenServiceProvider,
             @Value("${cheeseim.api.rate-limit.enabled:true}") boolean enabled,
             @Value("${cheeseim.api.rate-limit.requests-per-window:120}") long requestsPerWindow,
             @Value("${cheeseim.api.rate-limit.authenticated-ip-requests-per-window:1200}") long authenticatedIpRequestsPerWindow,
@@ -49,6 +53,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             @Value("${cheeseim.api.rate-limit.fail-open-retry-millis:1000}") long failOpenRetryMillis) {
         this(redisTemplate,
                 Clock.systemUTC(),
+                tokenServiceProvider == null ? null : tokenServiceProvider.getIfAvailable(),
                 enabled,
                 requestsPerWindow,
                 authenticatedIpRequestsPerWindow,
@@ -65,7 +70,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             long windowSeconds,
             int trustedProxyHops,
             long failOpenRetryMillis) {
-        this(redisTemplate, clock, enabled, requestsPerWindow, requestsPerWindow,
+        this(redisTemplate, clock, null, enabled, requestsPerWindow, requestsPerWindow,
                 windowSeconds, trustedProxyHops, failOpenRetryMillis);
     }
 
@@ -78,8 +83,23 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             long windowSeconds,
             int trustedProxyHops,
             long failOpenRetryMillis) {
+        this(redisTemplate, clock, null, enabled, requestsPerWindow, authenticatedIpRequestsPerWindow,
+                windowSeconds, trustedProxyHops, failOpenRetryMillis);
+    }
+
+    ApiRateLimitFilter(
+            StringRedisTemplate redisTemplate,
+            Clock clock,
+            ImTokenService tokenService,
+            boolean enabled,
+            long requestsPerWindow,
+            long authenticatedIpRequestsPerWindow,
+            long windowSeconds,
+            int trustedProxyHops,
+            long failOpenRetryMillis) {
         this.rateLimiter = new RedisFixedWindowRateLimiter(
                 redisTemplate, clock, windowSeconds, failOpenRetryMillis, "");
+        this.tokenService = tokenService;
         this.enabled = enabled;
         this.requestsPerWindow = Math.min(1_000_000_000L, Math.max(1L, requestsPerWindow));
         this.authenticatedIpRequestsPerWindow = Math.min(
@@ -112,7 +132,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
                 RedisFixedWindowRateLimiter.sha256Hex(resolveClientAddress(request)),
                 rateLimiter.windowBucket(now));
         String authHeader = request.getHeader("Authorization");
-        long effectiveLimit = (authHeader != null && authHeader.startsWith("Bearer "))
+        long effectiveLimit = hasVerifiedBearerToken(authHeader)
                 ? authenticatedIpRequestsPerWindow
                 : requestsPerWindow;
         if (rateLimiter.allow(key, effectiveLimit, now)) {
@@ -120,6 +140,28 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             return;
         }
         rateLimiter.writeTooManyRequests(response, now);
+    }
+
+    /**
+     * 仅对通过本地 HS256 验签且未过期的 Bearer Token 放宽共享出口 IP 限额，
+     * 阻止伪造 {@code Authorization: Bearer xxx} 头绕过匿名限流。
+     */
+    private boolean hasVerifiedBearerToken(String authHeader) {
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            return false;
+        }
+        String rawToken = authHeader.substring("Bearer ".length()).trim();
+        if (rawToken.isEmpty()) {
+            return false;
+        }
+        if (tokenService == null) {
+            return true;
+        }
+        try {
+            return tokenService.parseAndVerify(rawToken) != null;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private String resolveClientAddress(HttpServletRequest request) {
