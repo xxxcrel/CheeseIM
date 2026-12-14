@@ -34,7 +34,7 @@ flowchart TD
 
 - **Redis 状态机**：单 HASH key `im:seq:conv:{conversationId}` 维护 `CURR`、`LAST`、`TIME`、`LOCK`、`LOCK_UNTIL`（数据 TTL 30 天，锁 TTL 3 秒）。
 - **Lua 原子扣减**：`allocateBatch` 优先批量通过 `EVALSHA` 扣减预留号段，返回四态之一：`ALLOCATED`（直接命中）、`MISS`（冷会话）、`EXHAUSTED`（号段耗尽）、`LOCKED`（同会话正在扩段）。
-- **存储原子扩段**：`MISS`/`EXHAUSTED` 时在 Redis 写入字段级 `LOCK_UNTIL`（不缩短 30 天数据 TTL），调用存储层原子递增（Mongo `findAndModify $inc` / PG & MySQL 单语句原子递增）一次性预留号段（集群默认单聊 `100`、群聊 `500`），写回 Redis 后在 `finally` 立即释放锁。
+- **存储原子扩段**：`MISS`/`EXHAUSTED` 时在 Redis 写入字段级 `LOCK_UNTIL`（不缩短 30 天数据 TTL），调用存储层原子递增（PostgreSQL 单语句原子递增，扩展适配器提供等价原子语义）一次性预留号段（集群默认单聊 `100`、群聊 `500`），写回 Redis 后在 `finally` 立即释放锁。
 - **不变量**：允许进程重启产生少量 `seq` 空洞，严格禁止 `seq` 重复或回退；集群模式由 `ConversationSeqAllocatorConfigurer` 强制校验 Redis 就绪。
 
 ---

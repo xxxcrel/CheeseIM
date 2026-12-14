@@ -1,6 +1,6 @@
 # CheeseIM 服务端架构全景与容量评估
 
-> 范围：`server/` 全模块（17 个子模块，Java 25 + Spring Boot 4.2 + Dubbo 3 + Gradle 9 + MongoDB / PostgreSQL / MySQL 8.0+ + Redis + Kafka + Consul）
+> 范围：`server/` 全模块（17 个子模块，Java 25 + Spring Boot 4.2 + Dubbo 3 + Gradle 9 + PostgreSQL 主存储（可扩展 MySQL / MongoDB）+ Redis + Kafka + Consul）
 > 专题入口：存储与分片运维见 [STORAGE.md](STORAGE.md)，实测压测基线见 [BENCHMARKS.md](BENCHMARKS.md)，各模块边界见对应 `ARCH.md`，核心机制深度设计见各模块 `docs/DESIGN.md`。
 
 ---
@@ -13,7 +13,7 @@ flowchart LR
     Client -->|TCP:5148 / WS:5147\nBinary Protobuf| PO["postoffice\n长连接网关 / 路由 / 本地发送"]
     PO -->|INGRESS| K1[("Kafka / Chronicle")]
     K1 --> PM["postmaster\nseq / 历史 / 群扇出"]
-    PM -->|HISTORY| DB[("MongoDB / PostgreSQL / MySQL")]
+    PM -->|HISTORY| DB[("PostgreSQL (Pluggable Storage)")]
     PM -->|DELIVERY / GROUP_FANOUT| K2[("Kafka / Chronicle")]
     K2 --> PMN["postman\n纯内网在线投递 / 控制事件补偿"]
     PMN -->|DirectPush:5149\nBinary Protobuf| PO
@@ -48,7 +48,7 @@ flowchart LR
 | 能力域 | 核心实现与不变量 |
 | --- | --- |
 | **分段会话 `seq`** | `ConversationSeqAllocator`（Redis Lua 状态机 `ALLOCATED/MISS/EXHAUSTED/LOCKED` + 存储层原子递增长段，集群默认单聊 100 / 群聊 500）；允许空洞，禁止重复与回退 |
-| **可插拔同构存储与 `durableSeq`** | `cheeseim.storage.type=mongo\|postgres\|mysql` 全局同构 + `enabled-domains` 进程门控 + 关系型同构物理拆库；落盘单调推进 `conv:durableSeq`，`HistoryQueryService` 按 `durableSeq` 钳制防止异步落盘读跳消息 |
+| **可扩展存储与 `durableSeq`** | 主实现为 PostgreSQL（`storage-jdbc` + `storage-postgres`），通过 `cheeseim.storage.type` + `enabled-domains` SPI 扩展支持 MySQL 8.0+ / MongoDB 与关系型物理拆库；落盘单调推进 `conv:durableSeq`，`HistoryQueryService` 按 `durableSeq` 钳制防止异步落盘读跳消息 |
 | **群扩散分层与超大群通知** | `NORMAL_GROUP` 上限 500（超限事务内自动升 `SUPER_GROUP`），走 `GROUP_FANOUT` + `group_member_epoch` 不可变页缓存与 1,000 条合批写扩散；`SUPER_GROUP` 走读扩散 + `SuperGroupSeqNudgeService` 节流与游标轮转提示 |
 | **统一二进制协议与连接隔离** | TCP/WS 共享 `message_protocol.proto`；`LocalConnectionRegistry` 1024 分片锁 + 锁外远端 I/O；`BusinessMessageExecutor` 三池隔离（独立 `authExecutor` 隔离重连风暴、`statusExecutor` 隔离状态命令、按连接分片有序池保序 `CHAT_SEND`）；在线路由 TTL 600s + `RouteHeartbeatBuffer` 分片抖动批刷 |
 | **无状态鉴权、限流与权限分离** | HS256 IM Token（双密钥轮换）+ Redis `HMGET` 单 RTT 撤销校验；`ApiRateLimitFilter` 验签后才放宽共享出口 IP 限额；`api-server` 全部 Dubbo 引用禁自动重试并对只读热查询设 `actives=100`；`ConversationPermissionServiceImpl` 保持实时 fail-closed 零正授权缓存，`GroupMessageSendPermissionServiceImpl` 与 `IngressEventListener` 提供短 TTL 发送权限 L1/L2 缓存 |
@@ -67,7 +67,7 @@ flowchart LR
 | 离线推送 | 3k–15k push/s（~30% 离线） | `postbox` 6–8 副本（`offlinepush` 64 分区，`concurrency=8`，单厂商并发上限 24） |
 | 控制面与业务 | 5w/s 重连风暴 / 1w–3w 控制事件/s | `api-server` 6–16 副本；`business` 8–16 副本；`ControlEventDeliveryScheduler` 16 桶并发批处理 |
 | Redis Cluster | 28–38 GB 活跃内存（`uc:*` ~18 GB + 送达/路由/去重） | 建议 64–96 GB 级 Redis Cluster（6–8 主分片 × 16 GB，全仓零 `CROSSSLOT`） |
-| 数据库与代理 | 日增 5,000 万条消息 / 月增 15 亿行 | PG 需前置 PgBouncer Transaction Pooling（见 [STORAGE.md](STORAGE.md)）+ 32 路分区或 Citus；Mongo 需执行 `ensure-im-indexes.js` + `enable-im-sharding.js` |
+| 数据库与代理 | 日增 5,000 万条消息 / 月增 15 亿行 | PostgreSQL 前置 PgBouncer Transaction Pooling + 32 路分区或 Citus（见 [STORAGE.md](STORAGE.md)）；扩展存储引擎按对应分片/分区基线部署 |
 
 **实测边界**：当前已完成单机 10,000 TCP（PostgreSQL 17 `bootstrap-all` 与 6 微服务 MongoDB）及单机分布式集群 4 项 Chaos 演练（详见 [BENCHMARKS.md](BENCHMARKS.md)）；独立多机 Linux Epoll 10w–30w/1M 混合长压待生产硬件环境验收。
 
@@ -79,5 +79,5 @@ flowchart LR
 
 1. **万人超级群 O(网关数) 广播**：在 `LocalConnectionRegistry` 新增 `groupId -> Set<connectionId>` 本地订阅索引，`SuperGroupSeqNudgeService` 切换为向在线网关节点广播单帧 `GROUP_NUDGE`，将通知复杂度从 `O(成员数)` 降至 `O(网关数)`。
 2. **Redis 三域物理隔离与键压缩**：按 Route/Lease、Seq/Inbox、ConversationState 拆分为三套独立 Redis Cluster；将单用户单会话 3 个独立 `uc:*` key 合并为单 Hash 降低约 60% 键元数据开销。
-3. **读写分离与冷历史对象存储归档**：在 `StorageJdbcDataSourceFactory` 接入只读副本 `RoutingDataSource` 承接重连全量同步与历史回溯；按 `conversation_id` 横向扩 Citus/Mongo 分片，并经离线归档任务将超期不可变历史沉降对象存储（Parquet/S3）。
+3. **读写分离与冷历史对象存储归档**：在 `StorageJdbcDataSourceFactory` 接入只读副本 `RoutingDataSource` 承接重连全量同步与历史回溯；按 `conversation_id` 横向扩 Citus 分片，并经离线归档任务将超期不可变历史沉降对象存储（Parquet/S3）。
 4. **独立延迟重试主题**：Kafka 分区扩至 128/256 并新增独立 `DELIVERY_RETRY` 延迟主题，进一步隔离异常网关恢复期对主 `DELIVERY` 队列尾延迟的影响。

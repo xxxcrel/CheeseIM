@@ -9,7 +9,7 @@
 - 装配：当前 `server/` 共 17 个子模块，`bootstrap-all` 通过构建依赖装配 6 个业务服务及全部可插拔基础设施；`ops-cli` 为独立运维入口
 - Dubbo：`injvm` 协议，`register:false` / `subscribe:false`，不连 Consul
 - 队列：`cheeseim.queue.type=chronicle`，本地 `data/queue`，默认 8 分片并发消费（`cheeseim.queue.chronicle.partitions: 8`）
-- 状态与持久化：状态与缓存统一基于 Redis（`infra-state`）；持久化默认 MongoDB（`storage-mongo`），可通过 `CHEESEIM_STORAGE_TYPE=postgres|mysql` 切换为关系型存储（`storage-jdbc` + `storage-postgres` / `storage-mysql`）零 MongoDB 运行
+- 状态与持久化：状态与缓存统一基于 Redis（`infra-state`）；持久化主实现为 PostgreSQL（`storage-jdbc` + `storage-postgres`，设置 `CHEESEIM_STORAGE_TYPE=postgres`），可通过 `CHEESEIM_STORAGE_TYPE=mysql|mongo` 切换扩展存储适配器
 - profile：`all-in-one`
 
 ## 2. 暴露端口
@@ -31,11 +31,14 @@
 ## 4. 启动
 
 ```bash
-cd server
-./gradlew :bootstrap-all:bootRun
+export CHEESEIM_STORAGE_TYPE=postgres
+export CHEESEIM_POSTGRES_URL='jdbc:postgresql://127.0.0.1:5432/cheese_im'
+export CHEESEIM_POSTGRES_USERNAME=postgres
+export CHEESEIM_POSTGRES_PASSWORD=postgres
+cd server && ./gradlew :bootstrap-all:bootRun
 ```
 
-前置中间件：Redis + 对应存储引擎（默认 MongoDB，或 `CHEESEIM_STORAGE_TYPE=postgres|mysql`）。本地开发在 `application-all.yml` 提供默认 `CHEESEIM_TOKEN_SECRET` 与 `CHEESEIM_SERVER_API_SECRET`（可通过环境变量覆盖）；单机非副本集 Mongo 可设置 `CHEESEIM_MONGO_TRANSACTIONS_ENABLED=false` 关闭多文档事务（统一由 `PersistenceTransactionExecutor` 控制）。
+前置中间件：Redis + PostgreSQL（先导入 `distro/postgres/schema-{business,history}.sql`；也可通过 `CHEESEIM_STORAGE_TYPE=mysql|mongo` 切换扩展存储）。本地开发在 `application-all.yml` 提供默认 `CHEESEIM_TOKEN_SECRET` 与 `CHEESEIM_SERVER_API_SECRET`（可通过环境变量覆盖）。
 
 ## 5. 改动评估 checklist
 

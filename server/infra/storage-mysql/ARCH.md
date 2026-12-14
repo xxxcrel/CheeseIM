@@ -1,12 +1,12 @@
-# storage-mysql/ARCH.md — MySQL 存储方言适配器
+# storage-mysql/ARCH.md — MySQL 存储扩展适配器
 
-> 状态：权威。修改本模块前先读根 `AGENTS.md`、`server/AGENTS.md` 与 `storage-jdbc/ARCH.md`。
+> 状态：权威。存储扩展模型见 [STORAGE.md](../../docs/architecture/STORAGE.md)，共享内核见 [../storage-jdbc/ARCH.md](../storage-jdbc/ARCH.md)。
 
 ## 1. 职责
 
-`storage-mysql` 是面向 MySQL 8.0+ / TiDB 的薄方言模块，只拥有：
+`storage-mysql` 是面向 MySQL 8.0+ / TiDB 的扩展方言模块，只拥有：
 
-- `MysqlSqlDialect`（`INSERT IGNORE`、`useServerPrepStmts` / `cachePrepStmts` / `rewriteBatchedStatements` 驱动参数）；
+- `MysqlSqlDialect`（`ON DUPLICATE KEY UPDATE pk = pk`、`useServerPrepStmts=false` / `rewriteBatchedStatements=true` 驱动参数）；
 - `StorageMysqlProperties`（`cheeseim.storage.mysql.*`）；
 - `BusinessMysqlAutoConfiguration`（`@ConditionalOnStorageEngine(domain = BUSINESS, engine = MYSQL)`，导入 `JdbcBusinessRepositoryConfiguration` 注册全量 18 个业务仓储、`JdbcPersistenceTransactionExecutor` 与 `JdbcStorageRetentionCleaner`）；
 - `HistoryMysqlAutoConfiguration`（`@ConditionalOnStorageEngine(domain = HISTORY, engine = MYSQL)`，同引擎且未显式指定独立 `history-url` 时直接复用 `businessMysqlDataSource`）；

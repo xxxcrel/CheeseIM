@@ -20,7 +20,7 @@
 ## 3. 正确性与性能不变量
 
 - Redis 多 key Lua 必须使用同一 hash tag；跨 slot 批量读写必须通过 `RedisClusterSafeBatchExecutor`（支持 `executeGets`/`executeHashGetAlls`/`executeSets`/`executeDeletes`/`executeLuaBatch`，Redis Cluster 走 Lettuce 异步命令、Standalone 走 pipeline，Lua 批执行默认 `EVALSHA` + `NOSCRIPT` 回退），禁止跨 slot 直接 `executePipelined` / `MGET` / 多 key `DEL`；
-- `uc:max` / `uc:read` / `uc:unread` / `conv:maxSeq` 热状态由 `cheeseim.state.conversation.ttl-seconds`（默认 7 天，`<=0` 关闭）控制 TTL，冷读回源 Mongo；
+- `uc:max` / `uc:read` / `uc:unread` / `conv:maxSeq` 热状态由 `cheeseim.state.conversation.ttl-seconds`（默认 7 天，`<=0` 关闭）控制 TTL，冷读回源主存储；
 - read/max/delivery 水位只允许单调推进，禁止 `$set`/read-modify-write 导致回退；
 - `TokenRevocationStore` 使用单 key Redis HASH（`HMGET`）维护封禁、全端/设备水位与单 `jti` 撤销记录；
 - `RedisCacheRegion` 内置进程内 single-flight 防并发击穿与 ±10% 随机 TTL 抖动防雪崩；

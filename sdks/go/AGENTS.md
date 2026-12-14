@@ -32,7 +32,7 @@
 ## 4. 边界
 
 - SDK 不做业务策略（谁允许给谁发消息等），业务策略在 server。
-- SDK 只缓存展示状态和同步游标；消息真相以 server Mongo 为准，重启后必须从 server 重新同步。
+- SDK 只缓存展示状态和同步游标；消息真相以服务端主存储为准，重启后必须从 server 重新同步。
 - TCP 与 WS 都使用 Binary Protobuf envelope；HTTP 控制面仍使用 JSON。**不得新增 JSON 长连接协议路径**。
 
 ## 5. 验证

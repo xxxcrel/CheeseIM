@@ -19,10 +19,10 @@ server/
 ├── infra/
 │   ├── infra-queue       队列运行时：Kafka/Chronicle adapter + listener 装配 + DLT 实现
 │   ├── infra-state       状态运行时：Redis adapter + Cache/State/seq 装配
-│   ├── storage-mongo     MongoDB 双域适配器（默认）：业务仓储 + 分块消息历史 + Document + 事务装配
 │   ├── storage-jdbc      关系型存储共享内核：jOOQ DDL 代码生成与 DSL + `SqlDialect` SPI + 通用 JDBC 实现 + 共享 TCK
-│   ├── storage-postgres  PostgreSQL 薄方言模块：PostgresSqlDialect + pgjdbc + 自动装配
-│   ├── storage-mysql     MySQL 薄方言模块：MysqlSqlDialect + mysql-connector-j + 自动装配
+│   ├── storage-postgres  PostgreSQL 主存储适配器：PostgresSqlDialect + pgjdbc + 自动装配
+│   ├── storage-mysql     MySQL 8.0+ 扩展方言适配器：MysqlSqlDialect + mysql-connector-j + 自动装配
+│   ├── storage-mongo     MongoDB 扩展双域适配器：业务仓储 + 分块消息历史 + 事务装配
 │   └── config            application-*.yml 配置集合
 ├── services/
 │   ├── api-server        HTTP 出入口（C 端 REST + `/api/server/**` S2S 管理面 + Facade 编排）
@@ -42,23 +42,23 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 
 | 模块 | 职责 | 不要做的事 |
 | --- | --- | --- |
-| `api-server` | 独立 HTTP 入口（C 端 `/api/im/**` + S2S `/api/server/**`）+ Controller + Facade + 本地 IM Token 认证 | Controller 不调 Mongo Repository；Response 模型不下沉；不扫描 common-core 全量实现 |
+| `api-server` | 独立 HTTP 入口（C 端 `/api/im/**` + S2S `/api/server/**`）+ Controller + Facade + 本地 IM Token 认证 | Controller 不调存储 Repository；Response 模型不下沉；不扫描 common-core 全量实现 |
 | `business` | 业务域（用户/安全状态/好友/黑名单/群/会话/同步点）；历史在 postmaster，连接在 postoffice | 不持有消息历史、不操作连接 |
-| `postoffice` | 网关接入 + 本地发送接入（`MessageSendPipeline`）+ 在线路由 + 连接管理 + 踢下线 | 不做消息存储、不做 seq 分配、不引入 Mongo 依赖 |
-| `postbox` | 独立离线推送（信箱）服务：`OFFLINE_PUSH` 消费 + 推送租约状态机 + 日配额 + 5 厂商 SDK | 不处理在线直推、不持有消息历史 |
-| `postmaster` | seq 分配（`ConversationSeqService`）+ history block 读写归口 + `MessageSender` 导出 + delivery/fanout 编排 | 不接客户端、不做最终在线投递 |
+| `postoffice` | 网关接入 + 本地发送接入（`MessageSendPipeline`）+ 在线路由 + 连接管理 + 踢下线 | 不做消息存储、不做 seq 分配、不引入 DB 依赖 |
+| `postbox` | 独立离线推送（信箱）服务：`OFFLINE_PUSH` 消费 + 推送租约状态机 + 日配额 + 5 厂商 SDK | 不处理在线直推、不持有消息历史、不引入 DB 依赖 |
+| `postmaster` | seq 分配（`ConversationSeqService`）+ 历史读写归口 + `MessageSender` 导出 + delivery/fanout 编排 | 不接客户端、不做最终在线投递 |
 | `postman` | 纯内网在线投递执行（`GatewayPushServer` 直连推流）+ 在线控制通知补偿 + `OFFLINE_PUSH` 发布 | 不分配 seq、不写历史、不直连外部厂商 SDK |
-| `common-api` | 领域模型（`domain/`）+ Protobuf（`proto/` + 生成 `protocol/`）+ 事件（`event/`）+ 枚举 + DTO | **不写业务逻辑**、**不依赖 Spring Data** |
-| `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 序列/会话状态机 + 无状态发送管线 + `OfflinePushEventFactory` + 网关直连推流客户端 | 不依赖 Mongo/Kafka/Chronicle adapter 实现 |
+| `common-api` | 领域模型（`domain/`）+ Protobuf（`proto/` + 生成 `protocol/`）+ 事件（`event/`）+ 枚举 + DTO | **不写业务逻辑**、**不依赖存储框架类型** |
+| `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 序列/会话状态机 + 无状态发送管线 + `OfflinePushEventFactory` + 网关直连推流客户端 | 不依赖任何具体存储/队列/状态驱动实现 |
 | `infra-queue` | Kafka/Chronicle adapter、listener runtime、topic 校验与 Kafka DLT 实现 | 不放业务 listener；不被 feature 源码直接 import |
 | `infra-state` | Redis 状态、typed cache、幂等 inbox、seq cache 与自动装配 | 不放业务编排；不引入本地嵌入式状态回退 |
-| `storage-mongo` | MongoDB 业务与消息历史双域适配器（`BusinessMongoAutoConfiguration` / `HistoryMongoAutoConfiguration`，受 `enabled-domains` 门控）、Document 与事务装配 | 不放领域服务或历史业务规则；不向 feature 暴露 Document/BSON/MongoTemplate |
 | `storage-jdbc` | 关系型共享内核（基于 `distro/postgres/` DDL 生成的 jOOQ 类型安全表模型、`SqlDialect` SPI、历史与全量 18 业务仓储实现、保留期清理调度、事务执行器、数据源复用与 TCK） | 不引入具体驱动；不引入 `spring-boot-starter-jdbc` / `spring-boot-starter-jooq`；不向业务层泄漏 `org.jooq.*` |
-| `storage-postgres` | PostgreSQL 方言、历史/业务 DDL（来自 `distro/postgres/`）、驱动与 `@ConditionalOnStorageEngine(POSTGRES)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
-| `storage-mysql` | MySQL 8.0+ 方言、历史/业务 DDL（来自 `distro/mysql/`）、驱动与 `@ConditionalOnStorageEngine(MYSQL)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
+| `storage-postgres` | **PostgreSQL 主实现**：方言、历史/业务 DDL（`distro/postgres/`）、驱动与 `@ConditionalOnStorageEngine(POSTGRES)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
+| `storage-mysql` | MySQL 8.0+ 扩展方言、DDL（`distro/mysql/`）、驱动与 `@ConditionalOnStorageEngine(MYSQL)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
+| `storage-mongo` | MongoDB 扩展双域适配器（`BusinessMongoAutoConfiguration` / `HistoryMongoAutoConfiguration`，受 `enabled-domains` 门控） | 不放领域服务或历史业务规则；不向 feature 暴露 Document/BSON/MongoTemplate |
 | `config` | `application-*.yml` + `module-*.yml` + `common.yml` | 不写 Java 代码 |
 | `bootstrap-all` | 单 JVM 拉起全部模块，Dubbo injvm + Chronicle | 不与 kafka/远程 Dubbo 混用 |
-| `ops-cli` | Kafka DLT 摘要查询、受控单条 redrive 与 Mongo 审计 | 不开放业务 HTTP/Dubbo；不输出 payload；不做无界批量重放 |
+| `ops-cli` | Kafka DLT 摘要查询、受控单条 redrive 与持久化审计 | 不开放业务 HTTP/Dubbo；不输出 payload；不做无界批量重放 |
 
 ### 1.2 依赖矩阵
 
@@ -96,7 +96,7 @@ all-in-one 将 provider 装配在同一 JVM，不能据此推导独立服务依�
 | --- | --- | --- |
 | Service 接口 | `UserService` | `UserDubboService` / `UserRpcService` |
 | Service 实现 | `UserServiceImpl`（`@DubboService` 或 `@Service`） | `UserDubboServiceImpl` |
-| Repository | `UserRepository`（接口）+ `UserRepositoryImpl`（Mongo 实现） | `UserDao` |
+| Repository | `UserRepository`（接口）+ `JdbcUserRepository` / 扩展实现 | `UserDao` |
 | DTO | `UserDTO` | `UserVO` 直接当 Service 返回 |
 | Request/Response | `CreateUserRequest` / `UserResponse` | `CreateUserReq` |
 | 枚举 | `UserStatusEnum`（含 `code`/`desc`/`fromCode`） | `UserStatus` 直接散值 |
@@ -111,7 +111,7 @@ all-in-one 将 provider 装配在同一 JVM，不能据此推导独立服务依�
 - 持久化、wire、跨进程及业务状态枚举的每个值含稳定 `code` + `desc`，并提供 `fromCode` 反查。
 - 仅用于 HTTP 展示或节点本地生命周期、且没有按 code 序列化消费方的枚举可只含 `desc`；必须在类注释明确“展示/本地枚举，不作为持久化或 wire code”，禁止后续调用 ordinal 充当编码。
 - ≥1B 使用频次的内/外部码统一用 `int code`（如 `ChatType.PRIVATE(1)`），便于 Protobuf `int32` 编码。
-- 枚举在 Mongo 持久化优先存 `code`，便于跨语言可读。
+- 枚举持久化优先存 `code`，便于跨语言可读。
 - 枚举定义集中在 `common-api/enums/`，禁止业务模块新增枚举到自己的包。
 
 ## 4. 分层与依赖方向
@@ -121,15 +121,15 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
                                                           │
                                                           └──> common-core Repository 接口
                                                                    │
-                                                                   ├──> storage-mongo 业务 / 历史 Repository Impl（Mongo）
-                                                                   ├──> storage-postgres / storage-mysql ──> storage-jdbc（关系型）
+                                                                   ├──> storage-postgres ──> storage-jdbc（PostgreSQL 主实现）
+                                                                   ├──> storage-mysql    ──> storage-jdbc（MySQL 扩展）
+                                                                   ├──> storage-mongo                    （MongoDB 扩展）
                                                                    ├──> infra-state Redis adapter
                                                                    └──> common-core Cache / Queue / StateStore port
 ```
 
-- **领域对象**（`common-api/business/domain/`）不得 `import org.springframework.data.*`。
-- **Document** 只在 `storage-mongo` 内出现（`business/document` 与 `history/document`）。
-  feature 模块禁止 import Document/BSON/MongoTemplate。
+- **领域对象**（`common-api/business/domain/`）不得依赖 `org.jooq.*` / `org.springframework.jdbc.*` / `org.springframework.data.*`。
+- **存储适配器隔离**：具体表/记录/文档类型与驱动 API 严禁跨出 `storage-*` 模块（由构建门禁强制校验）。
 - 转换集中在 `Converter`，禁止 Service 层内联 `toDomain`/`toDocument`。
 - HTTP Request/Response 只许在 `api-server/.../controller/` 出现；下层返回领域对象或基础结果。
 
@@ -142,21 +142,16 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 - common-api 是 Dubbo 契约唯一锚点；新增 Dubbo 接口需先评估对调用方的兼容影响。
 - all-in-one 走 injvm，不开放固定 Dubbo 端口；分模块部署端口见 `server/infra/config/src/main/resources/application-*.yml`。
 
-## 6. MongoDB 持久层规范
+## 6. 持久层扩展规范
 
-- 持久化对象统一后缀 `Doc`，标 `@Document("collection_name")` + `@CompoundIndexes`。
-- 复合 `_id` 用拼接字符串（如 `{ownerUserId}:{conversationId}`），shard-friendly。
-- 查询走 `MongoTemplate` 或 `MongoRepository`，禁止拼接 BSON 字符串。
-- 已分片或计划分片集合的 upsert 必须在 Query 中显式携带完整 shard key；不能只把字段写在 Update 中。
-- 批量写用 `bulkOps`（unordered 默认）；**不要**在循环里逐条 `save`。
-- 写热点文档（如 `conversation_sequence`）必须用 `findAndModify $inc` 原子化，禁止 read-modify-write。
-- 历史块 (`message_block`) 按 `blockNo = seq / blockSize` 分桶，避免单文档无限增长。
-- 索引在 `@CompoundIndexes` 中声明，DDL 变更需在 PR 描述中标注。
+- 业务服务只面向 `common-core` Repository Port 与 `PersistenceTransactionExecutor` 编程，不依赖任何存储引擎实现；完整存储扩展架构见 `server/docs/architecture/STORAGE.md`。
+- **PostgreSQL 主实现（`storage-jdbc` + `storage-postgres`）**：以 `distro/postgres/schema-{business,history}.sql` 为单一 DDL 真相源经 jOOQ `DDLDatabase` 生成表模型；普通实体表走 `JooqCrudSupport`，高频并发/水位/序列/控制事件走显式 jOOQ DSL（`GREATEST`、`FOR UPDATE SKIP LOCKED`、主键升序分块批写与 `40001/40P01` 有界重试）。
+- **新增存储扩展**：关系型方言实现 `SqlDialect` SPI 并通过 `storage-jdbc` 共享 TCK；非关系型引擎实现 `common-core` 全量仓储与事务/探针 port。
 
 ## 7. 序列与状态机（重点）
 
 - 会话 seq **必须**走 `ConversationSeqAllocator`（`common-core/.../store/sequence/conversation/`）：
-  - Redis Lua 状态机（ALLOCATED/MISS/EXHAUSTED/LOCKED）+ Mongo `findAndModify $inc` 段预分配。
+  - Redis Lua 状态机（ALLOCATED/MISS/EXHAUSTED/LOCKED）+ 主存储原子号段预分配。
   - 启动时 `ConversationSeqAllocatorConfigurer` 在 `CLUSTER` 模式强制 Redis 守卫。
   - 允许 seq 空洞，禁止 seq 重复/回退。
 - **禁止**用通用自增器 / `INCRBY` 替代会话 seq。
@@ -198,10 +193,10 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 | cluster overlay | `application-cluster.yml` | 与分模块 profile 叠加 | 沿用模块端口 | 沿用模块端口 |
 
 中间件事实：
-- `all-in-one`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖，启动前必须就绪。持久化默认 Mongo，可通过 `CHEESEIM_STORAGE_TYPE=postgres|mysql` 切换为纯 PostgreSQL / MySQL（零 MongoDB 运行）。
+- `all-in-one`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖。持久化以 PostgreSQL 为主实现（`CHEESEIM_STORAGE_TYPE=postgres`），可通过 `CHEESEIM_STORAGE_TYPE=mysql|mongo` 切换扩展存储适配器。
 - 分模块 standalone：Consul 注册 + 配置中心 + Dubbo 远程；保留既有 `localhost:8500` 便捷默认，仅用于本地单机拆模块联调。
 - 无状态 HS256 IM Token 密钥由 `CHEESEIM_TOKEN_SECRET`（至少 32 字节，支持 `CHEESEIM_TOKEN_PREVIOUS_SECRET` 平滑轮换）注入 `api-server` 与 `postoffice`；S2S 管理面密钥 `CHEESEIM_SERVER_API_SECRET` 仅注入 `api-server`。撤销态统一经 Redis `TokenRevocationStore`（`cheese_im:auth:rev:{<userId>}`）单次校验。
-- 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`application-cluster.yml` 不提供 `localhost` 默认值，必须通过对应存储凭据（Mongo 模式为 `MONGODB_URI`，PG/MySQL 模式为 `CHEESEIM_POSTGRES_URL` / `CHEESEIM_MYSQL_URL`）以及 `KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`、`cheeseim.conversation-seq.deployment-mode=cluster`。纯 PG/MySQL 模式下 `StorageMongoAutoConfigurationFilter` 自动过滤全部 Spring Boot Mongo 自动配置，不依赖 `MONGODB_URI` 或 MongoDB 进程。
+- 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`application-cluster.yml` 不提供 `localhost` 默认值，必须通过对应存储凭据（PostgreSQL 为 `CHEESEIM_STORAGE_TYPE=postgres` + `CHEESEIM_POSTGRES_URL`，扩展存储使用 `CHEESEIM_MYSQL_URL` 或 `MONGODB_URI`）以及 `KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`、`cheeseim.conversation-seq.deployment-mode=cluster`。非 Mongo 模式下 `StorageMongoAutoConfigurationFilter` 自动过滤全部 Spring Boot Mongo 自动配置。
 - Redis Cluster profile 强制使用 database 0；Cluster 不支持 SELECT，命名空间隔离必须依赖 key 前缀/ACL。
 - 全局多端策略通过 `CHEESEIM_POSTOFFICE_LOGIN_LEASE_ENFORCE` 启用。发布时必须先升级所有 postoffice
   并 drain 旧连接，再集中设为 true；混部期间禁止开启。
@@ -209,10 +204,10 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
   `CHEESEIM_DELIVERY_GROUP_FANOUT_COMPLETED_RETENTION_SECONDS` 必须始终大于实际 topic retention，
   Kafka 模式启动守卫会拒绝不满足该关系的配置。
 - DLT 查询/redrive 只允许通过 `ops-cli`；查询不提交 offset，redrive 必须提供 operationId、checksum、
-  operatorId 和 reason，并长期写入 `dlt_redrive_audit`。详见 `docs/dlt-runbook.md`。
+  operatorId 和 reason，并长期写入 `dlt_redrive_audit`。详见 `docs/DLT_RUNBOOK.md`。
 - 六个独立生产进程显式拥有 Actuator/Prometheus，管理端口固定为 19079–19083 与 19085，可由
   `CHEESEIM_*_MANAGEMENT_PORT` 覆盖。只暴露 health/info/prometheus；liveness 不包含中间件，
-  readiness 包含 `redis` 及有状态模块的 `storage`（`business`/`postmaster`/`postman` 按生效引擎聚合 Mongo / PostgreSQL / MySQL 就绪探针；`api-server`/`postoffice`/`postbox` 无 DB 依赖不含 `storage` 探针）。管理端口必须只对 kubelet/Prometheus/运维网开放。
+  readiness 包含 `redis` 及有状态模块的 `storage`（`business`/`postmaster`/`postman` 按生效引擎探活存储层；`api-server`/`postoffice`/`postbox` 无 DB 依赖不含 `storage` 探针）。管理端口必须只对 kubelet/Prometheus/运维网开放。
 - 所有 `application-{module}.yml` 必须显式 import 带 `on-profile: cluster` 的
   `application-cluster.yml`；仅设置 `spring.profiles.active=cluster` 不会绕过自定义
   `spring.config.name` 自动找到该文件。
@@ -229,8 +224,8 @@ api-server Controller  ──HTTP──> Facade ──Dubbo──> business / po
 ## 11. 测试
 
 - `./gradlew compileJava`：编译校验。
-- `./gradlew :{模块}:test`：单模块测试，禁止硬连真实 Mongo/Redis。
-- 嵌入式 Mongo（`de.bwaldvogel:mongo-java-server`）或 Mockito mock。
+- `./gradlew :{模块}:test`：单模块测试，禁止硬连真实数据库或 Redis。
+- 存储契约测试使用 H2（PostgreSQL/MySQL 模式）或 Mockito mock（Mongo 扩展模块使用嵌入式 `mongo-java-server`）。
 - 队列测试用 `ChronicleQueueAdapter` 的内存实现或 mock `QueueAdapter`。
 - 单测覆盖：seq 分配状态机、ConversationIdUtil、策略引擎、Converter；这些是纯逻辑无 IO 的重点。
 

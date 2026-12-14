@@ -1,10 +1,10 @@
-# storage-mongo/ARCH.md — MongoDB 存储适配器事实快照
+# storage-mongo/ARCH.md — MongoDB 存储扩展适配器
 
-> 状态：权威。跨引擎存储与分片运维规范见 [STORAGE.md](../../docs/architecture/STORAGE.md)。
+> 状态：权威。存储扩展模型见 [STORAGE.md](../../docs/architecture/STORAGE.md)。
 
 ## 1. 职责
 
-`storage-mongo` 是 CheeseIM 的 MongoDB 持久化适配器（默认在线存储引擎），按域分离自动装配，只拥有：
+`storage-mongo` 是 CheeseIM 的 MongoDB 可插拔存储扩展适配器，按域分离自动装配，只拥有：
 
 - **业务域（`com.cheeseocean.im.storage.mongo.business`）**：
   - `BusinessMongoAutoConfiguration`：`@ConditionalOnStorageEngine(domain = BUSINESS, engine = MONGO)`，受 `cheeseim.storage.enabled-domains` 门控；扫描 `business.impl` 注册全部 18 个业务仓储实现、提供统一 `PersistenceTransactionExecutor`（`cluster` 默认开启事务，`all-in-one`/`standalone` 默认关闭，不向容器无条件暴露 `MongoTransactionManager`）与 `mongoBusinessStorageHealthProbe`；
@@ -22,9 +22,9 @@
 business / postmaster / postman / postbox / ops-cli
     │
     ├──> common-core: Business/History Repository + PersistenceTransactionExecutor + @ConditionalOnStorageEngine
-    ├──> storage-mongo    （MongoDB 双域适配器，按 enabled-domains 激活）
-    ├──> storage-postgres ──> storage-jdbc
-    └──> storage-mysql    ──> storage-jdbc
+    ├──> storage-postgres ──> storage-jdbc（PostgreSQL 主实现）
+    ├──> storage-mysql    ──> storage-jdbc（MySQL 扩展）
+    └──> storage-mongo                    （MongoDB 扩展，按 enabled-domains 激活）
 ```
 
 - 仅依赖 `common-api` 与 `common-core`，不得依赖 `storage-jdbc` / `storage-postgres` / `storage-mysql` 或任何业务服务模块；

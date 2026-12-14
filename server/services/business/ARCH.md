@@ -17,27 +17,26 @@
 
 ### 2.1 会话三件套
 
-| 实体 | _id | 用途 |
+| 实体 | 业务主键 | 用途 |
 | --- | --- | --- |
-| `UserConversation` | `{ownerUserId}:{conversationId}` | 用户私有会话视图（置顶/免打扰/未读）|
-| `ConversationSequence` | `{conversationId}` | 全局会话 seq 锚点 |
-| `ConversationVersionLog` | `{owner}:{versionId}:{version}` | 用户会话列表变更日志，唯一索引 `(ownerUserId, versionId, version)`，可选 `idempotencyKey` 部分唯一索引 `(ownerUserId, idempotencyKey)` |
-| `ConversationVersionCursor` | `{ownerUserId}` | Mongo `$inc` 原子分配会话同步版本并保留 `(versionId, latestVersion, updatedAt)` 锚点，不随日志 TTL 清理 |
+| `UserConversation` | `(ownerUserId, conversationId)` | 用户私有会话视图（置顶/免打扰/未读）|
+| `ConversationSequence` | `conversationId` | 全局会话 seq 锚点 |
+| `ConversationVersionLog` | `(ownerUserId, versionId, version)` | 用户会话列表变更日志，可选 `idempotencyKey` 唯一约束 `(ownerUserId, idempotencyKey)` |
+| `ConversationVersionCursor` | `ownerUserId` | 原子分配会话同步版本并保留 `(versionId, latestVersion, updatedAt)` 锚点，不随日志过期清理 |
 
-`ConversationVersionLog.createdAt` 已声明 30 天 TTL（JDBC 清理默认保留 30 天）。版本由独立 cursor 文档原子分配；增量同步以 cursor 锚点（含 epoch/latestVersion）校验窗口，检查连续版本前缀、晚提交宽限期（5s）、客户端超前/负版本与最新态 `idHash`，不满足连续窗口或全部日志过期时回退全量。`UserConversationRepository.findAll` 强制上限 5000 条防止极端账号无界装载。
+`ConversationVersionLog` 默认保留 30 天（`cheeseim.storage.retention.version-log-days`）。版本由独立 cursor 记录原子分配；增量同步以 cursor 锚点（含 epoch/latestVersion）校验窗口，检查连续版本前缀、晚提交宽限期（5s）、客户端超前/负版本与最新态 `idHash`，不满足连续窗口或全部日志过期时回退全量。`UserConversationRepository.findAll` 强制上限 5000 条防止极端账号无界装载。
 
 ### 2.2 好友/黑名单
 
 - 好友关系**双向写扩散**：`acceptFriendRequest` 写 `left` 和 `right` 两条（`FriendRelationServiceImpl.java:179`）
-- 好友申请状态与双向好友关系在 cluster 模式下通过 `PersistenceTransactionExecutor` 原子提交；通知和缓存失效在提交后执行。all-in-one 单机 Mongo 默认关闭事务，由 `cheeseim.mongo.transactions-enabled` 统一控制（`common.yml`/`application-all.yml` 默认 `false`，`application-cluster.yml` 默认 `true`）。
-- 黑名单单向：`{ownerUserId}:{blockUserId}`
+- 好友申请状态与双向好友关系通过 `PersistenceTransactionExecutor` 原子提交；通知和缓存失效在提交后执行。
+- 黑名单单向：`(ownerUserId, blockUserId)`
 
 ### 2.3 群
 
 - `Group.groupType`：`NORMAL_GROUP(2)` 写扩散 / `SUPER_GROUP(3)` 读扩散
-- 群成员 `GroupMember._id = {groupId}:{userId}`，角色 owner/admin/member
-- 群成员关系写入统一走 `GroupMembershipCommandService`：cluster profile 在一个 Mongo 事务内更新
-  当前成员、`group_member_epoch` 与 `Group.membershipVersion`；存量群首次使用前建立版本 1 基线
+- 群成员主键 `(groupId, userId)`，角色 owner/admin/member
+- 群成员关系写入统一走 `GroupMembershipCommandService`：在单一持久化事务内更新当前成员、`group_member_epoch` 与 `Group.membershipVersion`；存量群首次使用前建立版本 1 基线
 - 禁言 `muteEndTime`，`isMuted()` 即时计算
 
 ## 3. 同步模型
@@ -62,31 +61,22 @@
 
 ## 4. 事务与缓存规范
 
-- 业务模块禁止使用 `@Transactional` 或依赖 `org.springframework.transaction.*`（由 `verifyBusinessStorageArchitectureBoundary` 门禁强制）；所有多集合原子写统一经 `PersistenceTransactionExecutor.execute(...)` 执行，单机关闭事务时不创建 `MongoTransactionManager` 或 Mongo session。
+- 业务模块禁止使用 `@Transactional` 或依赖 `org.springframework.transaction.*`（由 `verifyBusinessStorageArchitectureBoundary` 门禁强制）；所有多表/多实体原子写统一经 `PersistenceTransactionExecutor.execute(...)` 执行。
 - 业务服务只通过 common-core `CacheStore` 创建带固定 key 前缀、值类型和 TTL 的 `CacheRegion`；不得直接注入 Redis 客户端。
 - 缓存一律使用 Redis JSON，读取类型显式声明，不使用 Java 序列化或 DefaultTyping；群权限与好友热点短 TTL 本地缓存统一复用 `common-core` `BoundedLocalCache`。
 - 提交后缓存失效统一经 `PostCommitCacheInvalidator` 按区域隔离执行：单个区域失效异常不阻断其余区域，失败 key 按 `(region, key)` 合并入有界指数退避重试队列并上报 Micrometer 指标，不向上抛出异常也不回滚已提交业务。
 - 用户资料/接收选项 TTL 为 5 分钟，好友关系为 10 分钟，会话视图为 12 小时；缓存未命中可接受，不做旧 key 双写。
 
-## 5. 索引
+## 5. 索引与边界
 
-- `UserConversationDoc`：`{ownerUserId:1, conversationId:1} unique`、`{ownerUserId:1, updatedAt:-1}`、`{ownerUserId:1, pinned:-1, updatedAt:-1}`（声明在 `@CompoundIndexes`）
-- `UserConversationSyncPointDoc`：`{userId:1, conversationId:1} unique`
-- `GroupMemberDoc`：`{groupId:1, userId:1} unique`、`{userId:1, groupId:1}`（支撑 `findInGroups` 覆盖查）
-- `FriendshipDoc`：`{ownerUserId:1, friendUserId:1} unique` + 单字段索引
+- 权威表结构与索引定义见 `distro/postgres/schema-business.sql`（核心覆盖索引含 `(owner_user_id, conversation_id)`、`(owner_user_id, pinned DESC, updated_at DESC)`、`(user_id, group_id)` 批量权限查与 `(owner_user_id, friend_user_id)`）；存储扩展机制见 [STORAGE.md](../../docs/architecture/STORAGE.md)。
+- `business` **不持有消息历史**（归口 `postmaster`），**不操作连接**（归口 `postoffice`），不下沉 HTTP DTO（只在 `api-server`）。
+- 通过 Dubbo 被 `postoffice` / `api-server` / `postbox` / `postmaster` 调用。
 
-仓库已有 `distro/mongo/enable-im-sharding.js`，包含 `conversation` 与反向投递偏好等集合的分片迁移脚本（单机分片集已完成 `explain` 验证，生产集群部署前需显式执行）。
-
-## 6. 边界
-
-- business **不持有消息历史**（在 postmaster 落 Mongo），**不操作连接**（在 postoffice）
-- 通过 Dubbo 被 postoffice/api-server/postbox/postmaster 调用
-- 不下沉 HTTP DTO（DTO 只在 api-server）
-
-## 7. 改动评估 checklist
+## 6. 改动评估 checklist
 
 - [ ] 改 `UserConversation` 字段需同步 sync 协议与客户端缓存
-- [ ] 改 conversationId 形态会破坏所有 Mongo 文档 _id，禁止
+- [ ] 禁止修改 `conversationId` 规范前缀形态（`s:/g:/n:/ng:`）
 - [ ] 改 sync point 字段需同步 sdks/go 拉取协议
 - [ ] 新增 cache 默认 `REMOTE`，验证写后清除时序
 - [ ] 改群成员/禁言/群状态写路径时同步失效 `group:send-permission` L1/L2 缓存与递增 `membershipVersion`

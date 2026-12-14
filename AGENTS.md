@@ -36,7 +36,7 @@ apps/        CheeseBox（Go TUI）、CheeseDesk（Go Core + Wails v3 全平台�
 Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ──delivery──> postman ──> postoffice ──> Client
                                                       │                       │
                                                       ├──> seq allocate       └──OFFLINE_PUSH──> postbox ──> APNs/FCM/Huawei/Xiaomi/JPush
-                                                      └──> Mongo history
+                                                      └──> PostgreSQL (Pluggable Storage) history
 ```
 
 详细链路、模块边界、阻断性问题见 `server/docs/architecture/ASSESSMENT.md`。
@@ -45,14 +45,14 @@ Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ─
 
 1. **不要新增魔法值**：持久化、wire、跨进程或业务状态枚举需含稳定 `code`/`desc`/`fromCode`；仅用于 HTTP 展示或节点本地生命周期、且从不按 code 序列化的枚举可只含 `desc`，但必须在类注释说明边界。
 2. **中文注释优先**：公共类/接口/公共方法/枚举/重要字段使用中文注释，仅写简明的设计表述（职责、约束、边界、并发/幂等语义）。
-3. **领域与持久化分离**：领域对象（domain）不得依赖 Mongo `Document` / Spring Data MongoDB 反向：领域对象不得 import `org.springframework.data.*`。
+3. **领域与持久化分离**：领域对象（domain）不得依赖具体存储框架类型（`org.jooq.*` / `org.springframework.jdbc.*` / `org.springframework.data.*`）。
 4. **构造器注入**，禁止字段注入（`@Autowired` 字段注入）。
 5. **不要把 HTTP Request/Response 下沉**：HTTP DTO 只允许存在于 `api-server` Controller 层，下层 Service 返回领域对象或基础结果。
 6. **不要降级到 JSON 命令体**：TCP/WS 协议以 `message_protocol.proto` 为准；两者当前均使用 typed Protobuf envelope，WS 使用 Binary Frame。节点内部 Redis 队列 JSON 不属于客户端命令协议。
 7. **禁止 AI 式解释文字**：文档（README、HTML、架构图）与代码注释只陈述架构与设计本身，禁止自我解释、免责声明、读图教学、样板重复注释或用注释替代 commit message。
-8. **不要尝试单测里硬连真实 Mongo/Redis**：用嵌入式或 mock，CI 不可依赖外部中间件。
-9. **会话 seq 只走 `ConversationSeqAllocator`**（Lua + Mongo `$inc`）：禁止用普通 `INCRBY` 或新增第二条分配路径，见 `server/AGENTS.md`。
-10. **不要新增 `mongodb://localhost` 等单机配置到默认 profile**：默认本地 profile 为 `all-in-one`，集群 profile 为 `application-cluster.yml`，新中间件地址优先走环境变量。
+8. **不要尝试单测里硬连真实 DB/Redis**：用嵌入式（H2 / 嵌入式存储）或 mock，CI 不可依赖外部中间件。
+9. **会话 seq 只走 `ConversationSeqAllocator`**（Redis Lua + 存储层原子号段预留）：禁止用普通 `INCRBY` 或新增第二条分配路径，见 `server/AGENTS.md`。
+10. **不要新增 `localhost` 等单机存储地址到集群 profile**：本地联调为 `all-in-one`，集群 profile 为 `application-cluster.yml`，中间件地址统一走环境变量。
 
 ## 4. 跨语言约定
 
@@ -104,7 +104,7 @@ Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ─
 | 行为 | 原因 |
 | --- | --- |
 | 新增 `ConversationId` 前缀 | 仅允许 `s:/g:/n:/ng:`；不得新增其它前缀 |
-| 在 `api-server` Controller 调用 Mongo Repository | 违反分层 |
+| 在 `api-server` Controller 调用存储 Repository | 违反分层 |
 | 给新消息字段在 `message_protocol.proto` 用 `int32` 装复杂结构 | 用类型化 nested message |
 | 在 `MessageSendPipeline` / `MessageSender` 同步链路新增 Dubbo 调用 | 已有权限聚合单次调用，禁止再加同步 RPC |
 | 在 `DeliveryEventListener` 直连 `KafkaTemplate.send` | 必须经 `OfflinePushEventProducer` → `QueueAdapter.send` / `sendBatch` |
@@ -131,8 +131,8 @@ cd sdks/go && go test ./...
 cd apps/CheeseBox && go test ./... && go run ./cmd/cheesebox
 
 # 端到端联调
-# 1. 启动 MongoDB + Redis
-# 2. cd server && ./gradlew :bootstrap-all:bootRun
+# 1. 启动 PostgreSQL（导入 distro/postgres/schema-{business,history}.sql）+ Redis
+# 2. CHEESEIM_STORAGE_TYPE=postgres CHEESEIM_POSTGRES_URL=... cd server && ./gradlew :bootstrap-all:bootRun
 # 3. 两个 CheeseBox 客户端登录不同用户验证
 ```
 

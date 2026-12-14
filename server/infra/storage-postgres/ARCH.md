@@ -1,10 +1,10 @@
-# storage-postgres/ARCH.md — PostgreSQL 存储方言适配器
+# storage-postgres/ARCH.md — PostgreSQL 主存储适配器
 
-> 状态：权威。修改本模块前先读根 `AGENTS.md`、`server/AGENTS.md` 与 `storage-jdbc/ARCH.md`。
+> 状态：权威。存储扩展模型见 [STORAGE.md](../../docs/architecture/STORAGE.md)，共享内核见 [../storage-jdbc/ARCH.md](../storage-jdbc/ARCH.md)。
 
 ## 1. 职责
 
-`storage-postgres` 是面向 PostgreSQL 的薄方言模块，只拥有：
+`storage-postgres` 是 CheeseIM 的 PostgreSQL 主存储适配器，只拥有：
 
 - `PostgresSqlDialect`（`ON CONFLICT DO NOTHING`、`reWriteBatchedInserts` 驱动参数）；
 - `StoragePostgresProperties`（`cheeseim.storage.postgres.*`）；

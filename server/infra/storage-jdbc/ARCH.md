@@ -18,7 +18,7 @@
   - 基础与账号域：`JdbcUserRepository`、`JdbcUserSecurityStateRepository`、`JdbcBlacklistRepository`、`JdbcFriendshipRepository`、`JdbcFriendRequestRepository`、`JdbcGroupRepository`、`JdbcGroupRequestRepository`、`JdbcConversationSequenceRepository`、`JdbcDltRedriveAuditStore`；
   - 群成员与会话域：`JdbcGroupMemberRepository`、`JdbcGroupMemberEpochRepository`、`JdbcUserConversationRepository`、`JdbcConversationDeliveryPreferenceRepository`；
   - 热路径水位与控制面：`JdbcUserConversationSyncPointRepository`、`JdbcDeviceConversationDeliveryRepository`、`JdbcGroupFanoutJobStore`、`JdbcConversationVersionLogRepository`、`JdbcConversationControlEventRepository`；
-  - 过期清理：`JdbcStorageRetentionCleaner` 与 `JdbcStorageRetentionScheduler`（替代 Mongo TTL 索引按时间预算有界批删已完成扇出任务、旧版本日志、过期控制事件与 90 天过期 `im_message_id_mapping`）；
+  - 过期清理：`JdbcStorageRetentionCleaner` 与 `JdbcStorageRetentionScheduler`（按时间预算有界批删已完成扇出任务、旧版本日志、过期控制事件与 90 天过期 `im_message_id_mapping`）；
 - `JdbcBusinessRepositoryConfiguration`：非自动装配的共享 `@Configuration`，由各具体方言自动装配类通过 `@Import` 引入；
 - `testFixtures`：`AbstractMessageHistoryRepositoryContractTest`、`AbstractBusinessP2ContractTest`、`AbstractBusinessP3ContractTest` 共享契约测试基类，供各数据库方言模块继承验证行为等价。
 
@@ -28,12 +28,12 @@
 business / postmaster / postman / postbox / ops-cli
     │
     ├──> common-core: Business/History Repository + PersistenceTransactionExecutor + @ConditionalOnStorageEngine
-    ├──> storage-mongo: Mongo adapter（默认）
-    ├──> storage-postgres ──> storage-jdbc（PostgresSqlDialect + pgjdbc + jOOQ POSTGRES）
-    └──> storage-mysql    ──> storage-jdbc（MysqlSqlDialect + mysql-connector-j + jOOQ MYSQL）
+    ├──> storage-postgres ──> storage-jdbc（主实现：PostgresSqlDialect + pgjdbc + jOOQ POSTGRES）
+    ├──> storage-mysql    ──> storage-jdbc（扩展：MysqlSqlDialect + mysql-connector-j + jOOQ MYSQL）
+    └──> storage-mongo                    （扩展：MongoDB 双域适配器）
 ```
 
-- 不引入 `spring-boot-starter-jdbc` 或 `spring-boot-starter-jooq`，避免在默认 Mongo 模式下触发 Spring Boot 全局 `DataSourceAutoConfiguration` / `JooqAutoConfiguration`；
+- 不引入 `spring-boot-starter-jdbc` 或 `spring-boot-starter-jooq`，避免在无存储域进程或非 JDBC 扩展引擎下触发 Spring Boot 全局 `DataSourceAutoConfiguration` / `JooqAutoConfiguration`；
 - 不依赖具体 JDBC 驱动，由 `storage-postgres` / `storage-mysql` 各自引入；
 - `common-api`、`common-core`、`services/*` 与 `ops-cli` 严禁直接 import `com.cheeseocean.im.storage.(jdbc|postgres|mysql).*`、`org.springframework.jdbc.*` 或 `org.jooq.*`（由 `verifyHistoryArchitectureBoundary` 与 `verifyBusinessStorageArchitectureBoundary` 强制校验）。
 
