@@ -1,0 +1,33 @@
+.docMainColumn {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.docMainContainer {
+  display: flex;
+  flex: 1 0 auto;
+  width: 100%;
+}
+
+@media (min-width: 997px) {
+  .docMainColumn {
+    flex: 1 1 0%;
+    max-width: calc(100% - var(--doc-sidebar-width));
+  }
+
+  .docMainColumnEnhanced {
+    max-width: calc(100% - var(--doc-sidebar-hidden-width));
+  }
+
+  .docMainColumnNoSidebar {
+    max-width: 100%;
+  }
+
+  .docItemWrapperEnhanced {
+    max-width: calc(
+      var(--ifm-container-width) + var(--doc-sidebar-width)
+    ) !important;
+  }
+}
