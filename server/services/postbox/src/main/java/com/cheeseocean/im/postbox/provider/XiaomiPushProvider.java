@@ -114,9 +114,10 @@ public class XiaomiPushProvider implements PushProvider {
                 String description = responseMap.get("description") != null ?
                         responseMap.get("description").toString() : "未知错误";
                 String code = responseMap.get("code") != null ? responseMap.get("code").toString() : "";
+                String errorDetail = "小米推送失败: " + code + " - " + result + " - " + description;
                 PushResult pushResult = isRetryableXiaomiError(code)
-                        ? PushResult.retryableFailure("小米推送失败: " + result + " - " + description, getProviderName())
-                        : PushResult.terminalFailure("小米推送失败: " + result + " - " + description, getProviderName());
+                        ? PushResult.retryableFailure(errorDetail, getProviderName())
+                        : PushResult.terminalFailure(errorDetail, getProviderName());
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
 
@@ -136,7 +137,8 @@ public class XiaomiPushProvider implements PushProvider {
     }
 
     private boolean isRetryableXiaomiError(String code) {
-        return "20301".equals(code) || "20302".equals(code) || "66001".equals(code);
+        // 20301 表示无效/不存在的 regId，属于终态失效 Token 而非可重试错误。
+        return "20302".equals(code) || "66001".equals(code);
     }
 
     Map<String, Object> buildPushMessage(PushMessage pushMessage) {

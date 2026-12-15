@@ -114,7 +114,9 @@ public class JPushProvider implements PushProvider {
 
                 return pushResult;
             } else {
-                String errorMsg = result.error != null ? result.error.getMessage() : "未知错误";
+                String errorMsg = result.error != null
+                        ? result.error.getCode() + " - " + result.error.getMessage()
+                        : "未知错误";
                 PushResult pushResult = PushResult.terminalFailure(
                         "极光推送失败: " + errorMsg, getProviderName());
                 pushResult.setResponseTime(responseTime);

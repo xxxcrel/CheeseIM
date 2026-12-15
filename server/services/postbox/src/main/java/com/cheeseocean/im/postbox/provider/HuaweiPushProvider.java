@@ -20,6 +20,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 基于华为 Push Kit 的 Android 离线推送通道实现。
@@ -97,14 +98,12 @@ public class HuaweiPushProvider implements PushProvider {
                 return PushResult.terminalFailure("设备Token不能为空", getProviderName());
             }
 
-            if (needRefreshToken()) {
-                refreshAccessToken();
-            }
+            String bearerToken = resolveAccessToken();
 
             Map<String, Object> message = buildPushMessage(pushMessage);
 
             long startTime = System.currentTimeMillis();
-            String response = sendPushRequest(message);
+            String response = sendPushRequest(message, bearerToken);
             long responseTime = System.currentTimeMillis() - startTime;
 
             Map<String, Object> responseMap = objectMapper.readValue(response, MAP_TYPE);
@@ -127,9 +126,8 @@ public class HuaweiPushProvider implements PushProvider {
                 return result;
             } else {
                 if ("80200003".equals(code)) {
-                    // OAuth 令牌失效立即清缓存，避免后续长达 55 分钟持续 80200003 失败。
-                    this.accessToken = null;
-                    this.tokenExpireTime = 0L;
+                    // 仅当当前缓存仍为本次失败的旧令牌时才在锁内失效，防止并发覆盖刚刷新的有效令牌。
+                    invalidateAccessTokenIfMatches(bearerToken);
                 }
                 String msg = responseMap.get("msg") != null ? responseMap.get("msg").toString() : "未知错误";
                 PushResult result = isRetryableHuaweiCode(code)
@@ -207,7 +205,7 @@ public class HuaweiPushProvider implements PushProvider {
         return message;
     }
 
-    private String sendPushRequest(Map<String, Object> message) throws Exception {
+    private String sendPushRequest(Map<String, Object> message, String bearerToken) throws Exception {
         String url = pushUrl + "/" + appId + "/messages:send";
 
         Map<String, Object> requestBody = new HashMap<>();
@@ -217,7 +215,7 @@ public class HuaweiPushProvider implements PushProvider {
         ResponseEntity<String> response = restClient.post()
                 .uri(url)
                 .contentType(MediaType.APPLICATION_JSON)
-                .headers(headers -> headers.setBearerAuth(accessToken))
+                .headers(headers -> headers.setBearerAuth(bearerToken))
                 .body(requestBody)
                 .retrieve()
                 .toEntity(String.class);
@@ -229,10 +227,28 @@ public class HuaweiPushProvider implements PushProvider {
         }
     }
 
-    private void refreshAccessToken() throws Exception {
+    private String resolveAccessToken() throws Exception {
+        String current = this.accessToken;
+        if (current != null && System.currentTimeMillis() < this.tokenExpireTime) {
+            return current;
+        }
+        return refreshAccessToken();
+    }
+
+    private void invalidateAccessTokenIfMatches(String failedToken) {
         synchronized (tokenRefreshLock) {
-            if (!needRefreshToken()) {
-                return;
+            if (Objects.equals(this.accessToken, failedToken)) {
+                this.accessToken = null;
+                this.tokenExpireTime = 0L;
+            }
+        }
+    }
+
+    private String refreshAccessToken() throws Exception {
+        synchronized (tokenRefreshLock) {
+            String current = this.accessToken;
+            if (current != null && System.currentTimeMillis() < this.tokenExpireTime) {
+                return current;
             }
             String body = "grant_type=client_credentials"
                     + "&client_id=" + URLEncoder.encode(appId, StandardCharsets.UTF_8)
@@ -248,20 +264,18 @@ public class HuaweiPushProvider implements PushProvider {
             if (response.getStatusCode() == HttpStatus.OK) {
                 Map<String, Object> responseMap = objectMapper.readValue(response.getBody(), MAP_TYPE);
 
-                this.accessToken = responseMap.get("access_token").toString();
+                String refreshed = responseMap.get("access_token").toString();
+                this.accessToken = refreshed;
                 Integer expiresIn = Integer.parseInt(responseMap.get("expires_in").toString());
                 // 提前 5 分钟触发令牌刷新。
                 this.tokenExpireTime = System.currentTimeMillis() + (expiresIn - 300) * 1000L;
 
                 logger.info("华为推送访问令牌已刷新: expiresIn={}", expiresIn);
+                return refreshed;
             } else {
                 throw new RuntimeException("获取华为推送访问令牌失败: " + response.getStatusCode());
             }
         }
-    }
-
-    private boolean needRefreshToken() {
-        return accessToken == null || System.currentTimeMillis() >= tokenExpireTime;
     }
 
     @Override

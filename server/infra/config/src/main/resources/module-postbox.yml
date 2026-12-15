@@ -38,8 +38,8 @@ cheeseim:
       queue-capacity: ${CHEESEIM_PUSH_EXECUTOR_QUEUE_CAPACITY:512}
       batch-size: ${CHEESEIM_PUSH_EXECUTOR_BATCH_SIZE:500}
       batch-timeout-ms: ${CHEESEIM_PUSH_EXECUTOR_BATCH_TIMEOUT_MS:30000}
-      # 单厂商最大并发显著小于共享池上限（24 << 128），确保单厂商慢抖不会饿死其他 4 个厂商。
-      max-concurrency-per-vendor: ${CHEESEIM_PUSH_MAX_CONCURRENCY_PER_VENDOR:24}
+      # 单厂商最大并发小于共享池上限（64 < 128），兼顾头部厂商吞吐与慢抖舱壁隔离。
+      max-concurrency-per-vendor: ${CHEESEIM_PUSH_MAX_CONCURRENCY_PER_VENDOR:64}
     apns:
       enabled: ${CHEESEIM_PUSH_APNS_ENABLED:false}
       key-path: ${CHEESEIM_PUSH_APNS_KEY_PATH:}

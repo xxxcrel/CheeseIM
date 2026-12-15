@@ -238,8 +238,11 @@ public class APNsPushProvider implements PushProvider {
     public void destroy() {
         if (apnsClient != null) {
             try {
-                apnsClient.close();
+                apnsClient.close().get(5, TimeUnit.SECONDS);
                 logger.info("APNs客户端已关闭");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                logger.warn("等待关闭APNs客户端被中断", e);
             } catch (Exception e) {
                 logger.error("关闭APNs客户端失败", e);
             }

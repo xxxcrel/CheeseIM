@@ -28,6 +28,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -251,6 +253,60 @@ class OfflinePushServiceImplTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void multiDeviceUserShouldDispatchAllDevicesAndEvictInvalidSecondaryToken() {
+        DeviceTokenServiceImpl tokenService = mock(DeviceTokenServiceImpl.class);
+        when(tokenService.findUserDeviceTokenEntries("user-multi"))
+                .thenReturn(java.util.Optional.of(List.of(
+                        new DeviceTokenServiceImpl.DeviceTokenEntry(PlatformType.IOS.getCode(), "ios-tok", "APNs"),
+                        new DeviceTokenServiceImpl.DeviceTokenEntry(PlatformType.ANDROID.getCode(), "mi-dead-tok", "Xiaomi"))));
+
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+        when(redisTemplate.opsForHash()).thenReturn(hashOps);
+        when(hashOps.entries(anyString())).thenReturn(Map.of(
+                "userID", "user-multi",
+                "enabled", "true",
+                "maxDailyCount", "100",
+                "allowDuringQuietTime", "true"));
+
+        PushStateStore pushStateStore = mock(PushStateStore.class);
+        when(pushStateStore.claimDailyQuota(anyString(), anyInt())).thenReturn(true);
+
+        PushProvider apnsProvider = mock(PushProvider.class);
+        when(apnsProvider.isAvailable()).thenReturn(true);
+        when(apnsProvider.getProviderName()).thenReturn("APNs");
+        when(apnsProvider.supportsPlatform(PlatformType.IOS)).thenReturn(true);
+        when(apnsProvider.sendPush(any(PushMessage.class)))
+                .thenReturn(PushProvider.PushResult.success("apns-1", "APNs"));
+
+        PushProvider xiaomiProvider = mock(PushProvider.class);
+        when(xiaomiProvider.isAvailable()).thenReturn(true);
+        when(xiaomiProvider.getProviderName()).thenReturn("Xiaomi");
+        when(xiaomiProvider.supportsPlatform(PlatformType.ANDROID)).thenReturn(true);
+        when(xiaomiProvider.sendPush(any(PushMessage.class)))
+                .thenReturn(PushProvider.PushResult.terminalFailure("小米推送失败: 20301 - error - invalid regid", "Xiaomi"));
+
+        OfflinePushServiceImpl service = new OfflinePushServiceImpl(
+                List.of(apnsProvider, xiaomiProvider),
+                tokenService,
+                redisTemplate,
+                pushStateStore,
+                Runnable::run,
+                10,
+                1000L,
+                4,
+                50L);
+
+        OfflinePushResult result = service.pushMessageToUsers(message(), List.of("user-multi"));
+
+        assertEquals(List.of("user-multi"), result.getSuccessUsers());
+        verify(apnsProvider, times(1)).sendPush(any(PushMessage.class));
+        verify(xiaomiProvider, times(1)).sendPush(any(PushMessage.class));
+        verify(tokenService, times(1)).removeDeviceToken("user-multi", PlatformType.ANDROID.getCode());
     }
 
     private OfflinePushServiceImpl service(Executor executor, long timeoutMillis) {

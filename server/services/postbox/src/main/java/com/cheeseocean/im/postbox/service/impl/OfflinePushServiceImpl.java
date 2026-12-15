@@ -77,7 +77,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             @Qualifier("offlinePushExecutor") Executor offlinePushExecutor,
             @Value("${cheeseim.push.executor.batch-size:500}") int submissionBatchSize,
             @Value("${cheeseim.push.executor.batch-timeout-ms:30000}") long submissionBatchTimeoutMillis,
-            @Value("${cheeseim.push.executor.max-concurrency-per-vendor:16}") int maxConcurrencyPerVendor,
+            @Value("${cheeseim.push.executor.max-concurrency-per-vendor:64}") int maxConcurrencyPerVendor,
             @Value("${cheeseim.push.executor.vendor-permit-acquire-timeout-ms:200}") long vendorPermitAcquireTimeoutMillis) {
         this.pushProviders = pushProviders;
         this.deviceTokenService = deviceTokenService;
@@ -263,6 +263,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             List<PushMessage> pushMessages,
             AtomicInteger taskPhase,
             Map<String, String> userProviderResults) {
+        boolean anySuccess = false;
         boolean anyAmbiguous = false;
         boolean anyRetryable = false;
         StringBuilder userErrorBuilder = new StringBuilder();
@@ -289,14 +290,15 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             if (!acquired) {
                 ImMetrics.offlinePushOutcome(provider.getProviderName(), "bulkhead_rejected");
                 anyRetryable = true;
-                userProviderResults.put(userID + "_" + provider.getProviderName(), "厂商并发舱壁饱和");
+                putProviderResult(userProviderResults, userID, provider.getProviderName(),
+                        pushMessage.getPlatformID(), "厂商并发舱壁饱和");
                 userErrorBuilder.append(provider.getProviderName()).append(": 厂商并发舱壁饱和; ");
                 continue;
             }
             // 仅在尚未超时中止时进入厂商调用，避免队列积压超时后仍发往厂商。
             if (!enterVendorDispatch(taskPhase)) {
                 bulkhead.release();
-                return null;
+                return anySuccess ? UserPushOutcome.success(userProviderResults) : null;
             }
             long providerStarted = ImMetrics.startTimer();
             PushProvider.PushResult pushResult;
@@ -313,14 +315,18 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             }
             if (pushResult == null) {
                 anyAmbiguous = true;
-                userProviderResults.put(userID + "_" + provider.getProviderName(), "空响应");
+                putProviderResult(userProviderResults, userID, provider.getProviderName(),
+                        pushMessage.getPlatformID(), "空响应");
                 userErrorBuilder.append(provider.getProviderName()).append(": 空响应; ");
                 continue;
             }
-            userProviderResults.put(userID + "_" + provider.getProviderName(),
+            putProviderResult(userProviderResults, userID, provider.getProviderName(),
+                    pushMessage.getPlatformID(),
                     pushResult.isSuccess() ? "成功" : pushResult.getErrorMessage());
             if (pushResult.isSuccess()) {
-                return UserPushOutcome.success(userProviderResults);
+                // 多端设备均需完整派发，不能在首个设备成功后提前 return 丢弃其余在线端以外的离线设备。
+                anySuccess = true;
+                continue;
             }
             if (pushResult.isAmbiguous()) {
                 anyAmbiguous = true;
@@ -333,10 +339,26 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             userErrorBuilder.append(provider.getProviderName())
                     .append(": ").append(pushResult.getErrorMessage()).append("; ");
         }
+        if (anySuccess) {
+            return UserPushOutcome.success(userProviderResults);
+        }
         PushOutcomeType failureType = anyAmbiguous
                 ? PushOutcomeType.AMBIGUOUS
                 : (anyRetryable ? PushOutcomeType.RETRYABLE_FAILED : PushOutcomeType.TERMINAL_FAILED);
         return UserPushOutcome.of(failureType, userErrorBuilder.toString(), userProviderResults);
+    }
+
+    private static void putProviderResult(
+            Map<String, String> userProviderResults,
+            String userID,
+            String providerName,
+            Integer platformID,
+            String result) {
+        String key = userID + "_" + providerName;
+        if (userProviderResults.containsKey(key) && platformID != null) {
+            key = key + "_" + platformID;
+        }
+        userProviderResults.put(key, result);
     }
 
     private void recordSuppressed(
@@ -495,7 +517,9 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                 || errorMessage.contains("Unregistered")
                 || errorMessage.contains("UNREGISTERED")
                 || errorMessage.contains("DeviceTokenNotForTopic")
-                || errorMessage.contains("80300007");
+                || errorMessage.contains("80300007")
+                || errorMessage.contains("20301")
+                || errorMessage.contains("1011");
     }
 
     private void evictInvalidTokenSafely(String userID, Integer platformID) {

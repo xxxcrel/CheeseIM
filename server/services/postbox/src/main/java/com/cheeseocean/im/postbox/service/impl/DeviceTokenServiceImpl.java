@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postbox.service.impl;
 
+import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
@@ -42,10 +43,16 @@ public class DeviceTokenServiceImpl {
             "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
             Long.class);
     private static final int CLEANUP_SCAN_COUNT = 200;
+    private static final int CLEANUP_MGET_BATCH_SIZE = 200;
     private static final int MAX_CLEANUP_KEYS_PER_RUN = 50_000;
+    private static final long ACTIVE_TTL_TOUCH_INTERVAL_MS = Duration.ofHours(6).toMillis();
+    private static final int ACTIVE_TTL_TOUCH_CACHE_MAX_ENTRIES = 200_000;
 
     private final StringRedisTemplate redisTemplate;
     private final int cacheExpireDays;
+    // 节流活跃用户设备 Token 续期写操作，避免每次离线推送都触发重复 EXPIRE/HSET。
+    private final BoundedLocalCache<String, Boolean> activeTouchThrottleCache =
+            new BoundedLocalCache<>(ACTIVE_TTL_TOUCH_CACHE_MAX_ENTRIES);
 
     public DeviceTokenServiceImpl(
             StringRedisTemplate redisTemplate,
@@ -210,6 +217,9 @@ public class DeviceTokenServiceImpl {
                     logger.warn("解析平台ID失败: key={}", entry.getKey());
                 }
             }
+            if (!entries.isEmpty()) {
+                touchUserTokensIfDue(userID, userTokenKey, entries);
+            }
         } catch (Exception e) {
             logger.error("获取用户设备Token列表失败: userID={}", userID, e);
             throw new IllegalStateException("Device token store unavailable for userID=" + userID, e);
@@ -272,28 +282,37 @@ public class DeviceTokenServiceImpl {
                 .build();
         try {
             List<String> keys = scanActiveTimeKeys(options);
-            for (String activeTimeKey : keys) {
-                try {
-                    String activeTimeStr = redisTemplate.opsForValue().get(activeTimeKey);
+            for (int start = 0; start < keys.size(); start += CLEANUP_MGET_BATCH_SIZE) {
+                int end = Math.min(keys.size(), start + CLEANUP_MGET_BATCH_SIZE);
+                List<String> batchKeys = keys.subList(start, end);
+                List<String> values = redisTemplate.opsForValue().multiGet(batchKeys);
+                if (values == null) {
+                    continue;
+                }
+                for (int i = 0; i < batchKeys.size() && i < values.size(); i++) {
+                    String activeTimeKey = batchKeys.get(i);
+                    String activeTimeStr = values.get(i);
                     if (activeTimeStr == null) {
                         continue;
                     }
-                    long activeTime = Long.parseLong(activeTimeStr);
-                    if (activeTime >= expireTime) {
-                        continue;
-                    }
-                    String deviceToken = activeTimeKey.substring(TOKEN_ACTIVE_TIME_KEY_PREFIX.length());
-                    Map<Object, Object> tokenInfo = redisTemplate.opsForHash().entries(DEVICE_TOKEN_KEY_PREFIX + deviceToken);
-                    if (tokenInfo != null && !tokenInfo.isEmpty()) {
-                        String userID = (String) tokenInfo.get("userID");
-                        Object platformIDObj = tokenInfo.get("platformID");
-                        if (userID != null && platformIDObj != null
-                                && removeDeviceToken(userID, Integer.parseInt(platformIDObj.toString()))) {
-                            cleanedCount++;
+                    try {
+                        long activeTime = Long.parseLong(activeTimeStr);
+                        if (activeTime >= expireTime) {
+                            continue;
                         }
+                        String deviceToken = activeTimeKey.substring(TOKEN_ACTIVE_TIME_KEY_PREFIX.length());
+                        Map<Object, Object> tokenInfo = redisTemplate.opsForHash().entries(DEVICE_TOKEN_KEY_PREFIX + deviceToken);
+                        if (tokenInfo != null && !tokenInfo.isEmpty()) {
+                            String userID = (String) tokenInfo.get("userID");
+                            Object platformIDObj = tokenInfo.get("platformID");
+                            if (userID != null && platformIDObj != null
+                                    && removeDeviceToken(userID, Integer.parseInt(platformIDObj.toString()))) {
+                                cleanedCount++;
+                            }
+                        }
+                    } catch (Exception e) {
+                        logger.warn("清理过期Token异常: key={}", activeTimeKey, e);
                     }
-                } catch (Exception e) {
-                    logger.warn("清理过期Token异常: key={}", activeTimeKey, e);
                 }
             }
             logger.info("过期设备Token清理完成: cleanedCount={}", cleanedCount);
@@ -341,13 +360,34 @@ public class DeviceTokenServiceImpl {
         return (String) redisTemplate.opsForHash().get(USER_DEVICE_TOKEN_KEY_PREFIX + userID, platformID.toString());
     }
 
+    private void touchUserTokensIfDue(String userID, String userTokenKey, List<DeviceTokenEntry> entries) {
+        long now = System.currentTimeMillis();
+        if (Boolean.TRUE.equals(activeTouchThrottleCache.getIfPresent(userID, now))) {
+            return;
+        }
+        activeTouchThrottleCache.put(userID, Boolean.TRUE, ACTIVE_TTL_TOUCH_INTERVAL_MS, now);
+        try {
+            redisTemplate.expire(userTokenKey, Duration.ofDays(cacheExpireDays));
+            for (DeviceTokenEntry entry : entries) {
+                if (entry.deviceToken() != null && !entry.deviceToken().isBlank()) {
+                    touchTokenActiveTime(entry.deviceToken());
+                }
+            }
+        } catch (Exception e) {
+            logger.debug("续期活跃用户设备Token TTL失败，忽略以免影响主链路: userID={}", userID, e);
+        }
+    }
+
     private void touchTokenActiveTime(String deviceToken) {
         long currentTime = System.currentTimeMillis();
-        redisTemplate.opsForHash().put(DEVICE_TOKEN_KEY_PREFIX + deviceToken, "lastActiveTime", String.valueOf(currentTime));
+        Duration cleanupGraceDuration = Duration.ofDays(cacheExpireDays + CLEANUP_GRACE_DAYS);
+        String tokenKey = DEVICE_TOKEN_KEY_PREFIX + deviceToken;
+        redisTemplate.opsForHash().put(tokenKey, "lastActiveTime", String.valueOf(currentTime));
+        redisTemplate.expire(tokenKey, cleanupGraceDuration);
         redisTemplate.opsForValue().set(
                 TOKEN_ACTIVE_TIME_KEY_PREFIX + deviceToken,
                 String.valueOf(currentTime),
-                Duration.ofDays(cacheExpireDays)
+                cleanupGraceDuration
         );
     }
 
