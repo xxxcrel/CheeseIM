@@ -65,14 +65,7 @@ cd server
 ./gradlew :bootstrap-all:bootRun
 ```
 
-启动完成后，本地将暴露以下默认端口：
-
-| 端口 | 协议 / 用途 |
-| --- | --- |
-| `18079` | HTTP 控制面与 `/api/server/**` S2S 管理面 |
-| `5147` | WebSocket 长连接入口（路径 `/ws`，仅接受 Binary Frame） |
-| `5148` | TCP 长连接入口（Binary Protobuf） |
-| `5149` | 网关内网直推端口（`all-in-one` 单 JVM 下走进程内直投） |
+启动完成后，`bootstrap-all` 会同时拉起 HTTP 控制面（含 `/api/server/**` S2S 管理面）、WebSocket（路径 `/ws`，仅接受 Binary Frame）与 TCP 二进制 Protobuf 长连接入口（单 JVM 模式下内网直推直接走进程内投递）。监听端口均可在 `application-all.yml` 或环境变量中按需配置。
 
 ### 3. 启动两个客户端交互验证
 

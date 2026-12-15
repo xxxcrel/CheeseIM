@@ -6,7 +6,7 @@ description: Netty TCP/WS persistent-connection gateway with three-pool isolatio
 # postoffice <StatusBadge status="validated" />
 
 <Intro>
-`postoffice` is the client-facing persistent-connection gateway built on Netty (Linux Epoll / macOS KQueue), simultaneously exposing WebSocket (`:5147`) and TCP (`:5148`) binary Protobuf endpoints as well as an internal direct-push server (`:5149`).
+`postoffice` is the client-facing persistent-connection gateway built on Netty (Linux Epoll / macOS KQueue), simultaneously exposing WebSocket (`/ws`) and TCP binary Protobuf endpoints as well as an internal direct-push server.
 </Intro>
 
 ## Core Responsibilities
@@ -18,14 +18,14 @@ description: Netty TCP/WS persistent-connection gateway with three-pool isolatio
 3. **Online Routing & Keepalive**:
    - After successful authentication, writes an `online:user:v2:{userId}` route snapshot (containing the stable `gatewayNode` identifier, default TTL `600s`).
    - `RouteHeartbeatBuffer` combines event-driven renewal with periodic full scans of active connections, preventing quiet long-lived connections from expiring early and mistakenly falling back to offline push.
-4. **Internal Direct-Push Receiver (`:5149`)**: Accepts multi-channel coalesced downstream frames from `postman`, enforces channel writability watermarks (`32KB / 64KB`) and a 120s idle timeout, and delivers downstream messages to target device connections.
+4. **Internal Direct-Push Receiver**: Accepts multi-channel coalesced downstream frames from `postman`, enforces channel writability watermarks (`32KB / 64KB`) and a 120s idle timeout, and delivers downstream messages to target device connections.
 5. **Same-Platform Mutual Exclusion & Login Leases**: Cluster mode enables `login-lease.enforce=true` by default and supports control-plane-initiated single-device or all-device `FORCE_LOGOUT`.
 
 ## Deployment & Resource Characteristics
 
 - Deployed in Kubernetes as a **StatefulSet**, using the stable Pod ordinal as `CHEESEIM_POSTOFFICE_NODE_ID` so `postman` can route direct pushes by node name.
 - Production Helm manifests configure Guaranteed QoS and disable CPU-only scale-in to prevent gateway churn from triggering reconnect avalanches.
-- Port matrix: WS `5147` · TCP `5148` · DirectPush `5149` · management port `19080` (zero DB dependency; readiness checks only `readinessState,redis`).
+- Channels & probes: Separately exposes WebSocket, TCP, internal direct-push, and management probe listeners (all ports configurable); zero DB dependency, with readiness checking only `readinessState,redis`.
 
 ## Related Documentation
 

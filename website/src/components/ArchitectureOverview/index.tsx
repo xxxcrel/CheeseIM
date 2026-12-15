@@ -8,7 +8,7 @@ const SERVICES = [
   {
     name: 'api-server',
     descId: 'home.arch.service.api-server',
-    desc: 'HTTP 入口 (:18079)、无状态 HS256 验签、两级限流与 /api/server/** S2S 管理面',
+    desc: 'HTTP 控制面入口、无状态 HS256 验签、两级限流与 /api/server/** S2S 管理面',
     to: '/docs/server/api-server',
   },
   {
@@ -32,7 +32,7 @@ const SERVICES = [
   {
     name: 'postman',
     descId: 'home.arch.service.postman',
-    desc: '内网 :5149 多通道合帧直推、AIMD 熔断、控制事件补偿与离线事件投递',
+    desc: '内网多通道合帧直推、AIMD 熔断、控制事件补偿与离线事件投递',
     to: '/docs/server/postman',
   },
   {

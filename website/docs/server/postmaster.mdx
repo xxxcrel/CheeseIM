@@ -23,11 +23,11 @@ description: 消息定序、批量历史落库与群聊分级扩散中心。
    - **普通群（`NORMAL_GROUP`，上限 500 人）**：`member-page-size` 与 `batch-size` 默认配置为 `500`，全员命中单页内存直发快路径，免去作业表状态写入。
    - **超级群（`SUPER_GROUP`）**：走读扩散，通过 `SuperGroupSeqNudgeService` 按群节流窗口（默认 2000ms）+ 游标轮转 + 30s 不可变 `(groupId, membershipVersion, cursor)` 本地分页缓存向在线成员派发轻量 `SEQ_NUDGE`（16 线程异步池 + `cheeseim.supergroup.nudge` 指标）。
 
-## 依赖与端口
+## 依赖与探针
 
 - 存储域：`cheeseim.storage.enabled-domains: business,history`
 - 队列监听组：`postmaster-ingress`、`postmaster-history`、`postmaster-group-fanout`
-- Dubbo 端口：`20881`，管理端口：`19081`（`readiness` 检查 `readinessState,storage,redis`）
+- Dubbo 与管理探针端口均可配置，`readiness` 检查 `readinessState,storage,redis`
 
 ## 相关文档
 

@@ -27,7 +27,7 @@ const FEATURES: FeatureItem[] = [
     title: '二进制实时消息传输',
     descId: 'home.feature.realtime.desc',
     description:
-      'TCP (:5148) 与 WebSocket (:5147) 统一使用 message_protocol.proto 二进制帧，明确解耦 CHAT_SEND_ACK、CHAT_DELIVERY 与 CHAT_READ 三类语义。',
+      'TCP 与 WebSocket 统一使用 message_protocol.proto 二进制帧，明确解耦 CHAT_SEND_ACK、CHAT_DELIVERY 与 CHAT_READ 三类语义。',
     status: 'validated',
   },
   {

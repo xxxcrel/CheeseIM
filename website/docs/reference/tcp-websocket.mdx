@@ -1,18 +1,18 @@
 ---
 title: TCP / WebSocket 线协议
-description: TCP (:5148) 与 WebSocket (:5147 /ws) 二进制 Protobuf 帧契约、实时命令表与会话约束。
+description: TCP 与 WebSocket (/ws) 二进制 Protobuf 帧契约、实时命令表与会话约束。
 ---
 
 # TCP / WebSocket 线协议 <StatusBadge status="validated" />
 
 <Intro>
-CheeseIM 严禁降级为 JSON 命令体：TCP（`:5148`）与 WebSocket（`:5147/ws`）统一承载基于 `message_protocol.proto` 编码的二进制 `ProtoClientEnvelope` 与 `ProtoServerEnvelope`。
+CheeseIM 严禁降级为 JSON 命令体：TCP 与 WebSocket（`/ws`）统一承载基于 `message_protocol.proto` 编码的二进制 `ProtoClientEnvelope` 与 `ProtoServerEnvelope`。
 </Intro>
 
 ## 传输边界
 
-- **TCP（`:5148`）**：自定义二进制定界帧承载 Protobuf 载荷，遇到未知 `msgType` 或非法帧头立即丢弃缓冲区并关闭连接防解码 DoS。
-- **WebSocket（`:5147/ws`）**：仅接受 **Binary Frame**，Payload 直接为 `ProtoClientEnvelope` / `ProtoServerEnvelope` 原始字节流；文本帧将被拒绝。
+- **TCP**：自定义二进制定界帧承载 Protobuf 载荷，遇到未知 `msgType` 或非法帧头立即丢弃缓冲区并关闭连接防解码 DoS。
+- **WebSocket（`/ws`）**：仅接受 **Binary Frame**，Payload 直接为 `ProtoClientEnvelope` / `ProtoServerEnvelope` 原始字节流；文本帧将被拒绝。
 - **强制身份与策略保护**：客户端提交的 `senderId` 会被 `postoffice` 强制覆写为已验签会话的 `userId`；客户端提交的 `ProtoMessageOptions` 策略位在网关置空，仅服务端策略与内部通知生效。
 
 ## 核心实时命令映射

@@ -16,7 +16,7 @@ description: Architecture, interaction highlights, and verification commands for
 ```text
 CheeseBox TUI (internal/ui + AppStore pure presentation projection)
     ├──> sdks/go/engine (Single state machine / Coverage gap-fill / Delivery ACK / Paginated control events / Tombstone)
-    │       ├──> sdks/go/client (HTTP :18079 + TCP Binary Protobuf :5148)
+    │       ├──> sdks/go/client (HTTP + TCP Binary Protobuf)
     │       └──> internal/store (JSONEngineStore: per-user isolated atomic JSON v2 storage)
     └──> internal/devauth (Optional for local integration: local HS256 signing and S2S testing)
 ```

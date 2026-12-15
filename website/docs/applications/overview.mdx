@@ -13,9 +13,9 @@ CheeseIM 在 `apps/` 目录下提供了三套覆盖不同运行形态的官方�
 
 | 应用 / 包 | 技术栈 | 长连接协议 | 本地存储与搜索 | 定位 |
 | --- | --- | --- | --- | --- |
-| **[CheeseWeb](/docs/applications/cheese-web)** | React 19 + TypeScript + Vite + Zustand | WebSocket Binary Frame (`:5147/ws`) | IndexedDB（每会话上限 200 条） | 浏览器端现代聊天工作台 |
-| **[CheeseDesk](/docs/applications/cheese-desk)** | Go Core + Wails v3 + React + `@cheeseim/ui` | TCP Binary Protobuf (`:5148`) | SQLite WAL + FTS5 全文搜索 | macOS / Windows / Linux 轻内存跨平台桌面端 |
-| **[CheeseBox](/docs/applications/cheese-box)** | Go 1.26 + Bubble Tea + `sdks/go/engine` | TCP Binary Protobuf (`:5148`) | 按用户隔离原子 JSON v2 | 开发者向终端 TUI 客户端与 E2E 验证终端 |
+| **[CheeseWeb](/docs/applications/cheese-web)** | React 19 + TypeScript + Vite + Zustand | WebSocket Binary Frame (`/ws`) | IndexedDB（每会话上限 200 条） | 浏览器端现代聊天工作台 |
+| **[CheeseDesk](/docs/applications/cheese-desk)** | Go Core + Wails v3 + React + `@cheeseim/ui` | TCP Binary Protobuf | SQLite WAL + FTS5 全文搜索 | macOS / Windows / Linux 轻内存跨平台桌面端 |
+| **[CheeseBox](/docs/applications/cheese-box)** | Go 1.26 + Bubble Tea + `sdks/go/engine` | TCP Binary Protobuf | 按用户隔离原子 JSON v2 | 开发者向终端 TUI 客户端与 E2E 验证终端 |
 | **[`@cheeseim/ui`](/docs/applications/shared-ui)** | React + CSS Design Tokens + `@tanstack/react-virtual` | — | — | CheeseWeb 与 CheeseDesk 100% 复用的跨端 UI 令牌与视图组件包 |
 
 ## 架构复用关系

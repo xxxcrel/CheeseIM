@@ -65,14 +65,7 @@ cd server
 ./gradlew :bootstrap-all:bootRun
 ```
 
-Once started, the following default ports are exposed locally:
-
-| Port | Protocol / Purpose |
-| --- | --- |
-| `18079` | HTTP control plane and `/api/server/**` S2S management endpoints |
-| `5147` | WebSocket persistent connection entrypoint (path `/ws`, Binary Frame only) |
-| `5148` | TCP persistent connection entrypoint (Binary Protobuf) |
-| `5149` | Gateway intranet direct-push port (in-process direct delivery under `all-in-one` single JVM) |
+Once started, `bootstrap-all` exposes the HTTP control plane (including `/api/server/**` S2S admin APIs), WebSocket (`/ws`, Binary Frame only), and TCP binary Protobuf endpoints (with in-process direct delivery under `all-in-one` mode). All listener ports are configurable via `application-all.yml` or environment variables.
 
 ### 3. Launch Two Clients for Interactive Verification
 

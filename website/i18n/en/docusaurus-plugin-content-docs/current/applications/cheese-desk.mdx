@@ -22,7 +22,7 @@ Cross-Platform Desktop Shell (macOS / Windows / Linux)
 Shared Headless Core (Go; can also run standalone via cmd/cheesecore + internal/ipc over UDS IPC)
     -> internal/core (Runtime / Auth / Chat / Roster / Search / Settings / Events)
     -> sdks/go/engine (State machine / Gap repair / Delivery ACK / Paginated control events / Tombstone)
-        ├──> sdks/go/client (HTTP :18079 + TCP Binary Protobuf :5148)
+        ├──> sdks/go/client (HTTP + TCP Binary Protobuf)
         └──> internal/store (Per-user isolated SQLite WAL + FTS5)
 ```
 

@@ -35,11 +35,11 @@ description: 零数据库依赖的独立离线推送服务：纯 Redis 租约状
 | Xiaomi Push | `XiaomiPushProvider` | Android (OEM) | `20301` 归类终态触发摘除，`20302`/`66001` 重试 |
 | JPush | `JPushProvider` | iOS / Android | 读超时归类 `AMBIGUOUS`，`1011` 触发摘除 |
 
-## 依赖与端口
+## 依赖与探针
 
 - 存储域：`cheeseim.storage.enabled-domains: none`（零 DB）
 - 队列监听组：`push-offline`
-- Dubbo 端口：`20882`，管理端口：`19082`（`readiness` 仅查 `readinessState,redis`）
+- Dubbo 与管理探针端口均可配置，`readiness` 仅查 `readinessState,redis`
 
 ## 相关文档
 

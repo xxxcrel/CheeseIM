@@ -47,7 +47,7 @@ sequenceDiagram
         and Targeted Online Direct Push
             Q-->>P: Batch consume DELIVERY
             P->>R: Batch read online:user:v2:{uid}
-            P->>G: Intranet Netty multi-channel batched push (:5149)
+            P->>G: Intranet Netty multi-channel batched push
             G-->>Recv: CHAT_RECV (Binary Protobuf)
             Recv-->>G: CHAT_DELIVERY (device delivery high watermark)
             opt Recipient offline or gateway unreachable
@@ -79,7 +79,7 @@ sequenceDiagram
 
 ### 4. Batched Online Direct Push (`postman` → `postoffice`)
 
-- `postman` batch-queries online routing snapshots for target users, groups payloads by target `gatewayNode` into batched frames (up to 64 messages per frame), and pushes directly to the target `postoffice` over a pooled intranet connection (`:5149`).
+- `postman` batch-queries online routing snapshots for target users, groups payloads by target `gatewayNode` into batched frames (up to 64 messages per frame), and pushes directly to the target `postoffice` over a pooled intranet connection.
 - `postoffice` writes the `ProtoServerEnvelope` to the target device channel, with serialization and submission decoupled from Lettuce IO threads.
 
 ### 5. Offline Fallback (`postman` → `postbox`)

@@ -88,7 +88,7 @@ interface ArchEdge {
   };
 }
 
-/* 624x422 平面无交叉拓扑：左侧为实时消息主干与 :5149 回流轨，右侧为控制面、存储与离线推送 */
+/* 624x422 平面无交叉拓扑：左侧为实时消息主干与内网直推回流轨，右侧为控制面、存储与离线推送 */
 const NODES: ArchNode[] = [
   {
     id: 'clients',
@@ -122,7 +122,7 @@ const NODES: ArchNode[] = [
     id: 'control',
     title: 'api-server + business',
     descId: 'home.hero.pipeline.control',
-    desc: 'HTTP :18079 · 社交 · 群组 · 增量同步',
+    desc: 'HTTP 控制面 · 社交 · 群组 · 增量同步',
     tag: 'HTTP',
     tagWidth: 36,
     tone: 'control',
@@ -224,7 +224,7 @@ const EDGES: ArchEdge[] = [
     endPort: [492, 112],
     packetDash: '26 110',
     delay: '0.3s',
-    label: { text: 'HTTP :18079', x: 434, y: 89, w: 72 },
+    label: { text: 'HTTP / JSON', x: 434, y: 89, w: 72 },
   },
   {
     id: 'postoffice-postmaster',
@@ -284,7 +284,7 @@ const EDGES: ArchEdge[] = [
     endPort: [68, 145],
     packetDash: '11 110',
     delay: '1.35s',
-    label: { text: ':5149', x: 30, y: 259, w: 40 },
+    label: { text: 'DIRECT', x: 30, y: 259, w: 46 },
   },
   {
     id: 'postman-postbox',
@@ -423,7 +423,7 @@ export default function HeroArchitectureFlow(): React.JSX.Element {
           <span className={styles.liveDot} aria-hidden="true" />
           <Translate id="home.hero.pipeline.wire">message_protocol.proto · 二进制帧</Translate>
         </span>
-        <span className={styles.headerPorts}>TCP :5148 · WS :5147</span>
+        <span className={styles.headerPorts}>TCP · WS Binary</span>
       </div>
 
       <div className={styles.canvasWrap}>
@@ -571,7 +571,7 @@ export default function HeroArchitectureFlow(): React.JSX.Element {
                 'repeating-linear-gradient(90deg, #34d399 0 6px, transparent 6px 10px)',
             }}
           />
-          <Translate id="home.hero.flow.legend.direct">:5149 在线直推</Translate>
+          <Translate id="home.hero.flow.legend.direct">内网在线直推</Translate>
         </span>
         <span className={styles.legendItem}>
           <span

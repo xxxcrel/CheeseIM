@@ -33,7 +33,7 @@ Chart 路径：`distro/helm/cheeseim/`（配套 `values.yaml` 与 `values-millio
 ### 核心部署约束
 
 - **工作负载形态**：
-  - `postoffice` 使用 **StatefulSet**，以稳定 Pod 序数名作为 `CHEESEIM_POSTOFFICE_NODE_ID`，保障 `postman` 按节点直推 `:5149` 稳定可路由；配置 Guaranteed QoS，禁用仅按 CPU 触发的 HPA 缩容。
+  - `postoffice` 使用 **StatefulSet**，以稳定 Pod 序数名作为 `CHEESEIM_POSTOFFICE_NODE_ID`，保障 `postman` 按节点内网直推稳定可路由；配置 Guaranteed QoS，禁用仅按 CPU 触发的 HPA 缩容。
   - 其余 5 个服务使用 **Deployment**，配置 HPA（含 `600s` scaleDown 稳定窗口）且确保 `pdb.minAvailable < hpa.minReplicas` 避免滚动维护死锁。
 - **探针边界**：
   - Liveness 仅检查进程自身（`/actuator/health/liveness`）；
@@ -41,7 +41,7 @@ Chart 路径：`distro/helm/cheeseim/`（配套 `values.yaml` 与 `values-millio
 - **安全与网络隔离**：
   - 只读根文件系统、禁用提权、Drop All Capabilities、不挂载 ServiceAccount Token；
   - `CHEESEIM_TOKEN_SECRET` 仅注入 `api-server` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `api-server`；
-  - NetworkPolicy 限制管理端口仅允许 kubelet / Prometheus / 运维网段访问，`:5149` 仅允许 `postman` 访问 `postoffice`。
+  - NetworkPolicy 限制管理端口仅允许 kubelet / Prometheus / 运维网段访问，内网直推端口仅允许 `postman` 访问 `postoffice`。
 
 ## 相关文档
 

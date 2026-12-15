@@ -6,7 +6,7 @@ description: HTTP 控制面入口服务：无状态 HS256 验签、两级限流�
 # api-server <StatusBadge status="validated" />
 
 <Intro>
-`api-server` 是 CheeseIM 面向客户端与第三方业务后端的统一 HTTP 控制面网关（默认端口 `18079`），本身不连接数据库，只通过 Dubbo 消费下层服务能力。
+`api-server` 是 CheeseIM 面向客户端与第三方业务后端的统一 HTTP 控制面网关，本身不连接数据库，只通过 Dubbo 消费下层服务能力。
 </Intro>
 
 ## 核心职责
@@ -28,10 +28,10 @@ description: HTTP 控制面入口服务：无状态 HS256 验签、两级限流�
 | `UserController` | `/api/im/user` | 个人资料、批量资料查询与全局消息接收策略 |
 | `ServerAdminController` | `/api/server` | S2S 签发 IM Token、同步用户、封禁/踢线、群管理与服务端发消息 |
 
-## 端口与探针
+## 健康探针与隔离
 
-- 业务 HTTP 端口：`18079`
-- 管理端口：`19079`（`/actuator/health/readiness` 仅检查 `readinessState,redis`，零 DB 依赖）
+- 业务 HTTP 端口与管理端口均独立可配置，建议仅向运维与监控网段开放管理端点
+- `/actuator/health/readiness` 仅检查 `readinessState,redis`，零 DB 依赖
 
 ## 相关文档
 

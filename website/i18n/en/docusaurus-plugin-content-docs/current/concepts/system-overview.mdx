@@ -19,7 +19,7 @@ CheeseIM cleanly separates instant messaging into a **Control Plane (HTTP + RPC)
 
 | Dimension | Control Plane | Real-Time Data Plane |
 | --- | --- | --- |
-| Protocol | HTTP/JSON (`:18079`) + Dubbo RPC | TCP (`:5148`) / WebSocket (`:5147`) Binary Protobuf |
+| Protocol | HTTP/JSON + Dubbo RPC | TCP / WebSocket Binary Protobuf |
 | Entrypoint & Pipeline | `api-server` → `business` | `postoffice` → `postmaster` → `postman` → `postbox` |
 | Core Operations | Token issuance, user/friend/blocklist/group management, incremental conversation sync, history backfill, HTTP fallback for read & revoke | Real-time message send, Broker ACK, live push delivery, device delivery ACK, typing indicator, force logout |
 | Scaling Characteristics | Stateless horizontal scaling emphasizing cache hit rates and batched query aggregation | Stateful connections and partitioned parallel queues emphasizing backpressure, frame batching, and fault isolation |
@@ -36,15 +36,15 @@ flowchart LR
     end
 
     subgraph Control["Control Plane"]
-        API["api-server (:18079)"]
+        API["api-server (HTTP)"]
         BIZ["business (Dubbo)"]
     end
 
     subgraph Realtime["Real-Time Data Plane"]
-        PO["postoffice (TCP :5148 / WS :5147)"]
+        PO["postoffice (TCP / WS)"]
         Q["QueueAdapter (Kafka / Chronicle)"]
         PM["postmaster (Seq / History / Fanout)"]
-        PN["postman (Direct Push :5149)"]
+        PN["postman (Direct Push)"]
         PB["postbox (Offline Push)"]
     end
 
@@ -65,7 +65,7 @@ flowchart LR
     PM --> DB
     PM -->|DELIVERY| Q
     Q --> PN
-    PN -->|Direct Push :5149| PO
+    PN -->|Direct Push| PO
     PN -->|OFFLINE_PUSH| Q
     Q --> PB
 ```
@@ -76,7 +76,7 @@ CheeseIM switches its entire deployment topology via a single configuration key,
 
 1. **`all-in-one`**: Assembles all six services inside a single JVM via `:bootstrap-all:bootRun`, using Chronicle Queue and Dubbo `injvm` internally—ideal for local development and end-to-end regression testing.
 2. **`standalone`**: Starts each service module as an independent process using local configuration plus Consul/Dubbo remote RPC—useful for isolating and debugging individual services.
-3. **`cluster`**: Applies the `cluster` profile to switch to Kafka, Redis Cluster/Sentinel, PgBouncer + PostgreSQL (or extended storage clusters), and multi-channel batched intranet direct push on `:5149`.
+3. **`cluster`**: Applies the `cluster` profile to switch to Kafka, Redis Cluster/Sentinel, PgBouncer + PostgreSQL (or extended storage clusters), and multi-channel batched intranet direct push.
 
 <Recap>
 - Strict separation of the control plane and data plane prevents heavy history queries or social management traffic from interfering with real-time persistent messaging.

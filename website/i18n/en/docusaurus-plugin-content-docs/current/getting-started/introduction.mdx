@@ -38,7 +38,7 @@ CheeseIM provides a complete end-to-end reference implementation addressing all 
 
 - **Six decoupled postal-domain services**: Clean boundaries across ingress gateway (`postoffice`), sequencing/persistence/group fanout (`postmaster`), intranet direct push (`postman`), offline push (`postbox`), core social & conversation logic (`business`), and HTTP control plane (`api-server`).
 - **One codebase, two deployment modes**: `all-in-one` (`bootstrap-all` + Chronicle + Dubbo `injvm`) for local single-JVM development and integration, and `cluster` (6 standalone services + Kafka + remote Dubbo + Redis Cluster/Sentinel) for distributed production clusters.
-- **Unified binary Protobuf wire protocol**: Both TCP (`:5148`) and WebSocket (`:5147` Binary Frame) share the exact same `message_protocol.proto` definition.
+- **Unified binary Protobuf wire protocol**: Both TCP and WebSocket (Binary Frame) share the exact same `message_protocol.proto` definition.
 - **Primary PostgreSQL storage + pluggable SPI**: Built around `storage-jdbc` + `storage-postgres` (jOOQ type-safe DSL + 32-way partitioning / Citus), with MySQL 8.0+ and MongoDB extensions selectable via `cheeseim.storage.type`.
 
 <Recap>

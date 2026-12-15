@@ -6,7 +6,7 @@ description: Core business service managing users, friends, blacklist, groups, i
 # business <StatusBadge status="validated" />
 
 <Intro>
-`business` is CheeseIM's hub for business state and social relationships, acting as a Dubbo provider (default Dubbo port `20885`) for users, friends, blacklists, groups, conversation metadata, and the control-event outbox.
+`business` is CheeseIM's hub for business state and social relationships, acting as a Dubbo provider for users, friends, blacklists, groups, conversation metadata, and the control-event outbox.
 </Intro>
 
 ## Core Responsibilities
@@ -22,7 +22,7 @@ description: Core business service managing users, friends, blacklist, groups, i
 
 - `cheeseim.storage.enabled-domains: business` (connects only to the business database; never writes message history chunks directly)
 - History queries go through `HistoryQueryService` bounded by `durableSeq`, automatically preserving tail consistency under cold-Redis scenarios
-- Dubbo port: `20885`, internal HTTP port: `18085`, management port: `19085` (`readiness` checks `readinessState,storage,redis`)
+- Exposes Dubbo RPC and internal management probes (listener ports configurable; `readiness` checks `readinessState,storage,redis`)
 
 ## Related Documentation
 

@@ -13,7 +13,7 @@ description: Targeted online coalesced direct push, split AIMD circuit breaking,
 
 1. **Batch Route Lookup & Per-Node Frame Coalescing**:
    - Consumes `DELIVERY` in batches and fetches the `RouteSnapshot` (`online:user:v2:{uid}`) for all target users in a single pass;
-   - Reads `RouteSnapshot.gatewayNode`, groups and coalesces messages per target `postoffice` node (up to 64 messages per frame), and pushes them directly to the gateway over `NettyGatewayPushTransport`'s multi-channel persistent connection pool (default: 4 connections per node on port `5149`).
+   - Reads `RouteSnapshot.gatewayNode`, groups and coalesces messages per target `postoffice` node (up to 64 messages per frame), and pushes them directly to the gateway's internal direct-push listener over `NettyGatewayPushTransport`'s multi-channel persistent connection pool (default: 4 connections per node).
 2. **Split AIMD Circuit Breaking & Single-Probe Recovery**:
    - Separates fast disconnect trips from slow-timeout circuit breaking; once open, transitions through single-probe `HALF_OPEN` recovery so a recovering node is not immediately overwhelmed by full traffic.
    - Falls back to `OnlineDispatcher` only when direct push is unavailable—never bypasses routing to broadcast blindly.
@@ -24,11 +24,11 @@ description: Targeted online coalesced direct push, split AIMD circuit breaking,
 5. **Batched Offline Handoff**:
    - All offline or unreachable messages are routed uniformly through `OfflinePushEventProducer` → `QueueAdapter.sendBatch` to `OFFLINE_PUSH`; direct calls to `KafkaTemplate` are forbidden.
 
-## Dependencies & Ports
+## Dependencies & Probes
 
 - Storage domains: `cheeseim.storage.enabled-domains: business`
 - Queue consumer group: `push-delivery`
-- Dubbo port: `20883`, management port: `19083` (`readiness` checks `readinessState,storage,redis`)
+- Dubbo and management probe ports are configurable (`readiness` checks `readinessState,storage,redis`)
 
 ## Related Documentation
 

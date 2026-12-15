@@ -1,25 +1,25 @@
 ---
-title: Configuration, Environment Variables & Port Matrix
-description: Port matrix for all six services, core configuration file layering order, and quick reference of production cluster defaults.
+title: Configuration & Environment Variables
+description: Service listener channel separation, core configuration file layering order, and quick reference of production cluster defaults.
 ---
 
-# Configuration, Environment Variables & Port Matrix <StatusBadge status="validated" />
+# Configuration & Environment Variables <StatusBadge status="validated" />
 
 <Intro>
-All authoritative configuration files live in `server/infra/config/src/main/resources/` (`common.yml`, `application-all.yml`, `application-cluster.yml`, and per-service `module-*.yml`).
+All authoritative configuration files live in `server/infra/config/src/main/resources/` (`common.yml`, `application-all.yml`, `application-cluster.yml`, and per-service `module-*.yml`). All service listener, management probe, and Dubbo ports are freely configurable via Spring configuration files, Helm values, or environment variables.
 </Intro>
 
-## Service Port Matrix
+## Service Listener Channels
 
-| Module / Mode | Business Ports | Management Port (Internal Only) | Dubbo Port |
+| Module / Mode | Business / External Channels | Management Probe Channel (Internal Only) | RPC Role |
 | --- | --- | --- | --- |
-| `bootstrap-all` (`all-in-one`) | HTTP `18079` · WS `5147` · TCP `5148` · DirectPush `5149` | Local | `injvm` |
-| `api-server` | HTTP `18079` | `19079` | consumer only |
-| `business` | HTTP `18085` | `19085` | `20885` |
-| `postoffice` | WS `5147` · TCP `5148` · DirectPush `5149` | `19080` | `20880` |
-| `postmaster` | — | `19081` | `20881` |
-| `postbox` | — | `19082` | `20882` |
-| `postman` | — | `19083` | `20883` |
+| `bootstrap-all` (`all-in-one`) | HTTP Control Plane · WebSocket (`/ws`) · TCP Persistent Conn · In-Process Direct Push | Actuator endpoints | `injvm` |
+| `api-server` | HTTP Control Plane (client APIs & `/api/server/**` S2S admin) | Actuator endpoints | Dubbo consumer |
+| `business` | Internal HTTP endpoint | Actuator endpoints | Dubbo provider |
+| `postoffice` | WebSocket (`/ws`) · TCP Persistent Conn · Internal Direct-Push Receiver | Actuator endpoints | Dubbo provider |
+| `postmaster` | — (async queue consumer) | Actuator endpoints | Dubbo provider |
+| `postbox` | — (async queue consumer) | Actuator endpoints | Dubbo provider |
+| `postman` | — (async queue consumer + outbound internal direct push) | Actuator endpoints | Dubbo provider |
 
 ## High-Concurrency Cluster Configuration Defaults
 

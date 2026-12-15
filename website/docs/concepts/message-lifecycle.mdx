@@ -47,7 +47,7 @@ sequenceDiagram
         and 在线定向直推
             Q-->>P: 批量消费 DELIVERY
             P->>R: 批量读取 online:user:v2:{uid}
-            P->>G: 内网 Netty 多通道合帧直推 (:5149)
+            P->>G: 内网 Netty 多通道合帧直推
             G-->>Recv: CHAT_RECV (Binary Protobuf)
             Recv-->>G: CHAT_DELIVERY (设备送达高水位)
             opt 收件人离线或网关不可达
@@ -79,7 +79,7 @@ sequenceDiagram
 
 ### 4. 在线合帧直推（`postman` → `postoffice`）
 
-- `postman` 批量查询目标用户在线路由快照，按目标 `gatewayNode` 分组合帧（单帧上限 64 条），通过内网长连接池（`:5149`）直推至目标 `postoffice`。
+- `postman` 批量查询目标用户在线路由快照，按目标 `gatewayNode` 分组合帧（单帧上限 64 条），通过内网长连接池直推至目标 `postoffice`。
 - `postoffice` 将 `ProtoServerEnvelope` 写入目标设备连接，序列化与提交已与 Lettuce IO 线程解耦。
 
 ### 5. 离线兜底（`postman` → `postbox`）

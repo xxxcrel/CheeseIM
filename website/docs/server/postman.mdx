@@ -13,7 +13,7 @@ description: 在线定向合帧直推、AIMD 分离熔断、控制事件补偿�
 
 1. **批量路由查询与按节点合帧**：
    - 批量消费 `DELIVERY` 并一次性查出本批所有目标用户的 `RouteSnapshot`（`online:user:v2:{uid}`）；
-   - 读取 `RouteSnapshot.gatewayNode`，按目标 `postoffice` 节点分组合帧（单帧上限 64 条），通过 `NettyGatewayPushTransport` 多通道长连接池（默认每节点 4 连接、端口 `5149`）直推网关。
+   - 读取 `RouteSnapshot.gatewayNode`，按目标 `postoffice` 节点分组合帧（单帧上限 64 条），通过 `NettyGatewayPushTransport` 多通道长连接池（默认每节点 4 连接）直推网关内网直推接收端。
 2. **AIMD 分离熔断与单探针恢复**：
    - 将网络断链快断与慢超时熔断分离，打开熔断后使用单探针 `HALF_OPEN` 探测恢复，避免故障节点恢复瞬间被全量流量击穿。
    - 仅当直推不可用时才降级到 `OnlineDispatcher`，绝不跳过路由直接广播。
@@ -24,11 +24,11 @@ description: 在线定向合帧直推、AIMD 分离熔断、控制事件补偿�
 5. **批量离线转交**：
    - 离线或不可达消息统一经 `OfflinePushEventProducer` → `QueueAdapter.sendBatch` 发往 `OFFLINE_PUSH`，禁止直连 `KafkaTemplate`。
 
-## 依赖与端口
+## 依赖与探针
 
 - 存储域：`cheeseim.storage.enabled-domains: business`
 - 队列监听组：`push-delivery`
-- Dubbo 端口：`20883`，管理端口：`19083`（`readiness` 检查 `readinessState,storage,redis`）
+- Dubbo 与管理探针端口均可配置，`readiness` 检查 `readinessState,storage,redis`
 
 ## 相关文档
 

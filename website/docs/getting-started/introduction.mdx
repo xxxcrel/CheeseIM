@@ -38,7 +38,7 @@ CheeseIM 针对上述问题提供了完整的端到端参考实现。
 
 - **邮局域六服务解耦**：接入（`postoffice`）、定序落库与群扩散（`postmaster`）、内网直推（`postman`）、离线推送（`postbox`）、业务核心（`business`）与 HTTP 控制面（`api-server`）边界清晰。
 - **一套代码两种部署形态**：`all-in-one`（`bootstrap-all` + Chronicle + Dubbo `injvm`）适合本地单 JVM 联调，`cluster`（独立 6 服务 + Kafka + Dubbo 远程 + Redis Cluster/Sentinel）面向分布式集群部署。
-- **统一二进制 Protobuf 线协议**：TCP（`:5148`）与 WebSocket（`:5147` Binary Frame）共享同一份 `message_protocol.proto` 定义。
+- **统一二进制 Protobuf 线协议**：TCP 与 WebSocket（Binary Frame）共享同一份 `message_protocol.proto` 定义。
 - **PostgreSQL 主存储 + 可插拔 SPI**：主实现为 `storage-jdbc` + `storage-postgres`（jOOQ 类型安全 DSL + 32 路分区/Citus），并通过 `cheeseim.storage.type` 扩展支持 MySQL 8.0+ 与 MongoDB。
 
 <Recap>

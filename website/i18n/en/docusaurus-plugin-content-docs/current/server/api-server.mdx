@@ -6,7 +6,7 @@ description: HTTP control-plane gateway service providing stateless HS256 verifi
 # api-server <StatusBadge status="validated" />
 
 <Intro>
-`api-server` is CheeseIM's unified HTTP control-plane gateway for clients and third-party backend services (default port `18079`). It has no database connection of its own and consumes downstream capabilities strictly via Dubbo.
+`api-server` is CheeseIM's unified HTTP control-plane gateway for clients and third-party backend services. It has no database connection of its own and consumes downstream capabilities strictly via Dubbo.
 </Intro>
 
 ## Core Responsibilities
@@ -28,10 +28,10 @@ description: HTTP control-plane gateway service providing stateless HS256 verifi
 | `UserController` | `/api/im/user` | User profile, batch profile lookup, and global message reception policy |
 | `ServerAdminController` | `/api/server` | S2S IM token issuance, user sync, ban/kick, group management, and server-side message sending |
 
-## Ports & Probes
+## Health Probes & Isolation
 
-- Business HTTP port: `18079`
-- Management port: `19079` (`/actuator/health/readiness` checks only `readinessState,redis`; zero DB dependency)
+- Business HTTP and management ports are independently configurable; restrict management endpoints to ops and monitoring networks
+- `/actuator/health/readiness` checks only `readinessState,redis` (zero DB dependency)
 
 ## Related Documentation
 

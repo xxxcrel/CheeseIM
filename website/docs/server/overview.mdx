@@ -10,7 +10,7 @@ description: CheeseIM Java 25 服务端六大微服务、共享契约、基础�
 </Intro>
 
 <YouWillLearn>
-- 六大核心微服务的边界、端口与依赖关系
+- 六大核心微服务的边界、协议与依赖关系
 - 服务端构建、单模块测试与架构边界门禁命令
 - 如何按需进入每个服务的深度设计页面
 </YouWillLearn>
@@ -22,7 +22,7 @@ description: CheeseIM Java 25 服务端六大微服务、共享契约、基础�
     badge="API"
     status="validated"
     title="api-server"
-    description="独立 HTTP 控制面入口（:18079），承载 HS256 验签、两级限流、展示聚合与 /api/server/** S2S 管理面。"
+    description="独立 HTTP 控制面入口，承载 HS256 验签、两级限流、展示聚合与 /api/server/** S2S 管理面。"
     to="/docs/server/api-server"
   />
   <ProjectCard
@@ -36,7 +36,7 @@ description: CheeseIM Java 25 服务端六大微服务、共享契约、基础�
     badge="GW"
     status="validated"
     title="postoffice"
-    description="Netty TCP (:5148) / WS (:5147) 长连接网关、独立 authExecutor 三池隔离、路由维护与本地异步发送。"
+    description="Netty TCP / WebSocket 长连接网关、独立 authExecutor 三池隔离、路由维护与本地异步发送。"
     to="/docs/server/postoffice"
   />
 </div>
@@ -53,7 +53,7 @@ description: CheeseIM Java 25 服务端六大微服务、共享契约、基础�
     badge="DLV"
     status="validated"
     title="postman"
-    description="DELIVERY 批消费、:5149 内网多通道合帧直推、AIMD 熔断恢复、控制事件补偿与批量离线转交。"
+    description="DELIVERY 批消费、内网多通道合帧直推、AIMD 熔断恢复、控制事件补偿与批量离线转交。"
     to="/docs/server/postman"
   />
   <ProjectCard

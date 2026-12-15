@@ -6,7 +6,7 @@ description: 核心业务服务：用户、好友、黑名单、群组、会话�
 # business <StatusBadge status="validated" />
 
 <Intro>
-`business` 是 CheeseIM 的业务状态与社交关系中心，作为 Dubbo 服务提供方（默认 Dubbo 端口 `20885`）管理用户、好友、黑名单、群组、会话元数据与控制事件出箱。
+`business` 是 CheeseIM 的业务状态与社交关系中心，作为 Dubbo 服务提供方管理用户、好友、黑名单、群组、会话元数据与控制事件出箱。
 </Intro>
 
 ## 核心职责
@@ -22,7 +22,7 @@ description: 核心业务服务：用户、好友、黑名单、群组、会话�
 
 - `cheeseim.storage.enabled-domains: business`（仅连接业务库，不直接写入历史消息块）
 - 历史查询经 `HistoryQueryService` 按 `durableSeq` 上界校验，冷 Redis 场景自动保护尾部一致性
-- Dubbo 端口：`20885`，HTTP 内部端口：`18085`，管理端口：`19085`（`readiness` 检查 `readinessState,storage,redis`）
+- 暴露 Dubbo RPC 与内部管理探针（监听端口按配置指定，`readiness` 检查 `readinessState,storage,redis`）
 
 ## 相关文档
 

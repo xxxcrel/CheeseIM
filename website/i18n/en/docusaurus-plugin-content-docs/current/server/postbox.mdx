@@ -35,11 +35,11 @@ description: Zero-DB standalone offline push service with a pure Redis lease sta
 | Xiaomi Push | `XiaomiPushProvider` | Android (OEM) | `20301` classified as terminal to trigger pruning; `20302`/`66001` retried |
 | JPush | `JPushProvider` | iOS / Android | Read timeouts classified as `AMBIGUOUS`; `1011` triggers token pruning |
 
-## Dependencies & Ports
+## Dependencies & Probes
 
 - Storage domains: `cheeseim.storage.enabled-domains: none` (zero DB)
 - Queue consumer group: `push-offline`
-- Dubbo port: `20882`, management port: `19082` (`readiness` checks only `readinessState,redis`)
+- Dubbo and management probe ports are configurable (`readiness` checks only `readinessState,redis`)
 
 ## Related Documentation
 

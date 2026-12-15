@@ -1,25 +1,25 @@
 ---
-title: 配置项、环境变量与端口矩阵
-description: 六大服务端口矩阵、核心配置文件叠加顺序以及生产集群关键配置参数速查。
+title: 配置项与环境变量
+description: 核心配置文件叠加顺序、各服务监听通道划分以及生产集群关键配置参数速查。
 ---
 
-# 配置项、环境变量与端口矩阵 <StatusBadge status="validated" />
+# 配置项与环境变量 <StatusBadge status="validated" />
 
 <Intro>
-所有配置事实源位于 `server/infra/config/src/main/resources/`（`common.yml`、`application-all.yml`、`application-cluster.yml` 与各 `module-*.yml`）。
+所有配置事实源位于 `server/infra/config/src/main/resources/`（`common.yml`、`application-all.yml`、`application-cluster.yml` 与各 `module-*.yml`）。各服务的业务监听端口、管理探针端口与 Dubbo 端口均完全可配，部署时按实际网络规划通过配置文件、Helm values 或环境变量指定即可。
 </Intro>
 
-## 服务端口矩阵
+## 服务监听通道划分
 
-| 模块 / 模式 | 业务端口 | 管理端口（内网受限） | Dubbo 端口 |
+| 模块 / 模式 | 对外/业务通道 | 管理探针通道（内网受限） | RPC 角色 |
 | --- | --- | --- | --- |
-| `bootstrap-all` (`all-in-one`) | HTTP `18079` · WS `5147` · TCP `5148` · DirectPush `5149` | 本地 | `injvm` |
-| `api-server` | HTTP `18079` | `19079` | consumer only |
-| `business` | HTTP `18085` | `19085` | `20885` |
-| `postoffice` | WS `5147` · TCP `5148` · DirectPush `5149` | `19080` | `20880` |
-| `postmaster` | — | `19081` | `20881` |
-| `postbox` | — | `19082` | `20882` |
-| `postman` | — | `19083` | `20883` |
+| `bootstrap-all` (`all-in-one`) | HTTP 控制面 · WebSocket (`/ws`) · TCP 长连接 · 进程内直投 | Actuator 管理端点 | `injvm` |
+| `api-server` | HTTP 控制面（客户端 API 与 `/api/server/**` S2S 管理面） | Actuator 管理端点 | Dubbo consumer |
+| `business` | 内部 HTTP 端点 | Actuator 管理端点 | Dubbo provider |
+| `postoffice` | WebSocket (`/ws`) · TCP 长连接 · 内网直推接收端 | Actuator 管理端点 | Dubbo provider |
+| `postmaster` | —（纯异步队列消费） | Actuator 管理端点 | Dubbo provider |
+| `postbox` | —（纯异步队列消费） | Actuator 管理端点 | Dubbo provider |
+| `postman` | —（纯异步队列消费 + 内网直推出站） | Actuator 管理端点 | Dubbo provider |
 
 ## 集群高并发关键配置默认值
 

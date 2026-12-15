@@ -1,18 +1,18 @@
 ---
 title: TCP / WebSocket Wire Protocol
-description: Binary Protobuf framing contract for TCP (:5148) and WebSocket (:5147 /ws), real-time command table, and session constraints.
+description: Binary Protobuf framing contract for TCP and WebSocket (/ws), real-time command table, and session constraints.
 ---
 
 # TCP / WebSocket Wire Protocol <StatusBadge status="validated" />
 
 <Intro>
-CheeseIM strictly prohibits downgrading to JSON command bodies: both TCP (`:5148`) and WebSocket (`:5147/ws`) uniformly transport binary `ProtoClientEnvelope` and `ProtoServerEnvelope` frames encoded from `message_protocol.proto`.
+CheeseIM strictly prohibits downgrading to JSON command bodies: both TCP and WebSocket (`/ws`) uniformly transport binary `ProtoClientEnvelope` and `ProtoServerEnvelope` frames encoded from `message_protocol.proto`.
 </Intro>
 
 ## Transport Boundaries
 
-- **TCP (`:5148`)**: Custom binary length-delimited frames carrying Protobuf payloads; upon encountering an unknown `msgType` or malformed header, the buffer is immediately discarded and the connection is closed to prevent decode DoS.
-- **WebSocket (`:5147/ws`)**: Accepts **Binary Frames** only, whose payload is the raw `ProtoClientEnvelope` / `ProtoServerEnvelope` byte stream; text frames are rejected.
+- **TCP**: Custom binary length-delimited frames carrying Protobuf payloads; upon encountering an unknown `msgType` or malformed header, the buffer is immediately discarded and the connection is closed to prevent decode DoS.
+- **WebSocket (`/ws`)**: Accepts **Binary Frames** only, whose payload is the raw `ProtoClientEnvelope` / `ProtoServerEnvelope` byte stream; text frames are rejected.
 - **Enforced Identity & Policy Protection**: Client-supplied `senderId` is forcibly overwritten by `postoffice` with the verified session's `userId`; client-supplied `ProtoMessageOptions` policy flags are cleared at the gateway so only server-side policies and internal notifications take effect.
 
 ## Core Real-Time Command Mapping

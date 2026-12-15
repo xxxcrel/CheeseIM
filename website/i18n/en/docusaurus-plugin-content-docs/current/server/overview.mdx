@@ -10,7 +10,7 @@ description: Overview of the six CheeseIM Java 25 microservices, shared contract
 </Intro>
 
 <YouWillLearn>
-- Boundaries, ports, and dependencies of the six core microservices
+- Boundaries, protocols, and dependencies of the six core microservices
 - Build, per-module test, and architectural boundary gate commands
 - How to navigate to the deep-dive design page for each service
 </YouWillLearn>
@@ -22,7 +22,7 @@ description: Overview of the six CheeseIM Java 25 microservices, shared contract
     badge="API"
     status="validated"
     title="api-server"
-    description="Standalone HTTP control-plane gateway (:18079) handling HS256 verification, two-tier rate limiting, view aggregation, and /api/server/** S2S admin APIs."
+    description="Standalone HTTP control-plane gateway handling HS256 verification, two-tier rate limiting, view aggregation, and /api/server/** S2S admin APIs."
     to="/docs/server/api-server"
   />
   <ProjectCard
@@ -36,7 +36,7 @@ description: Overview of the six CheeseIM Java 25 microservices, shared contract
     badge="GW"
     status="validated"
     title="postoffice"
-    description="Netty TCP (:5148) / WS (:5147) persistent-connection gateway with three-pool isolation (including authExecutor), route maintenance, and local async dispatch."
+    description="Netty TCP / WebSocket persistent-connection gateway with three-pool isolation (including authExecutor), route maintenance, and local async dispatch."
     to="/docs/server/postoffice"
   />
 </div>
@@ -53,7 +53,7 @@ description: Overview of the six CheeseIM Java 25 microservices, shared contract
     badge="DLV"
     status="validated"
     title="postman"
-    description="DELIVERY batch consumption, :5149 internal multi-channel coalesced direct push, AIMD circuit breaking & recovery, control-event compensation, and batched offline handoff."
+    description="DELIVERY batch consumption, internal multi-channel coalesced direct push, AIMD circuit breaking & recovery, control-event compensation, and batched offline handoff."
     to="/docs/server/postman"
   />
   <ProjectCard

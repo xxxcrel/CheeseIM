@@ -16,7 +16,7 @@ description: 基于 Bubble Tea 与 sdks/go/engine 的终端即时通讯客户端
 ```text
 CheeseBox TUI (internal/ui + AppStore 纯展示投影)
     ├──> sdks/go/engine (唯一状态机 / 覆盖区间补洞 / Delivery ACK / 控制事件分页 / Tombstone)
-    │       ├──> sdks/go/client (HTTP :18079 + TCP Binary Protobuf :5148)
+    │       ├──> sdks/go/client (HTTP + TCP Binary Protobuf)
     │       └──> internal/store (JSONEngineStore：按 userId 隔离的原子 JSON v2 存储)
     └──> internal/devauth (联调态可选：本地 HS256 签发与 S2S 联调)
 ```

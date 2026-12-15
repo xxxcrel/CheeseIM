@@ -45,4 +45,4 @@ On startup, services strictly validate that actual topics match the contract and
 | `CHEESEIM_TOKEN_SECRET` | `api-server` / `postoffice` only | ≥32-byte HS256 master secret for IM tokens |
 | `CHEESEIM_SERVER_API_SECRET` | `api-server` only | ≥32-byte S2S secret for `/api/server/**` (fail-closed by default when unset) |
 | `CHEESEIM_POSTOFFICE_NODE_ID` | `postoffice` only | Stable node ID (use Pod name under StatefulSet; must not change across restarts) |
-| `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` | `postoffice` / `postman` | Auth token for the internal `:5149` direct-push channel |
+| `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` | `postoffice` / `postman` | Auth token for the internal direct-push channel |

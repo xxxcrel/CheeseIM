@@ -21,7 +21,7 @@ CheeseIM applies an intuitive "Postal" domain metaphor to split the real-time me
 | --- | --- | --- | --- |
 | **Post Office Counter** | `postoffice` | User-facing persistent connection gateway (TCP/WS): handles authentication, maintains online routing, accepts outbound mail (`CHAT_SEND`), and delivers inbound mail (`CHAT_RECV`) | Redis (no DB) |
 | **Sorting & Archives Office** | `postmaster` | Consumes `INGRESS`: performs idempotent deduplication, stamps each message with a monotonic `seq`, micro-batches writes to historical archives (`HISTORY`), and runs write-fanout for normal groups | PostgreSQL / Storage Layer + Redis |
-| **Intranet Postman** | `postman` | Consumes `DELIVERY`: batch-queries which post office hosts each recipient (`RouteSnapshot.gatewayNode`) and dispatches batched frames directly over intranet `:5149`; hands off to the mailbox when unreachable | Redis + Business Storage (control event compensation) |
+| **Intranet Postman** | `postman` | Consumes `DELIVERY`: batch-queries which post office hosts each recipient (`RouteSnapshot.gatewayNode`) and dispatches batched frames directly over the intranet; hands off to the mailbox when unreachable | Redis + Business Storage (control event compensation) |
 | **Offline Mailbox** | `postbox` | Consumes `OFFLINE_PUSH`: dispatches offline push notifications for offline users across registered devices and vendors (APNs / FCM / Huawei / Xiaomi / JPush) | Redis only (**zero DB dependency**) |
 
 ## Why Split It This Way?
@@ -32,7 +32,7 @@ flowchart LR
     PO1 -->|INGRESS| PM["postmaster\n(Sequencing + Archive + Group Fanout)"]
     PM -->|HISTORY| DB["History Storage"]
     PM -->|DELIVERY| PN["postman\n(Route Lookup + Direct Push)"]
-    PN -->|Online :5149| PO2["postoffice\n(Last-Mile Delivery)"]
+    PN -->|Online Direct Push| PO2["postoffice\n(Last-Mile Delivery)"]
     PO2 --> C2["Online Recipient"]
     PN -->|Offline OFFLINE_PUSH| PB["postbox\n(Vendor Push)"]
     PB --> C3["Offline Mobile Device"]

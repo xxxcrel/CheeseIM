@@ -22,7 +22,7 @@ description: 基于 Go Core + Wails v3 + SQLite FTS5 + @cheeseim/ui 的轻内存
 共享无头核心（Go，亦可经 cmd/cheesecore + internal/ipc 作为独立 UDS IPC 进程运行）
     -> internal/core (Runtime / Auth / Chat / Roster / Search / Settings / Events)
     -> sdks/go/engine (状态机 / 缺口修复 / Delivery ACK / 控制事件分页 / Tombstone)
-        ├──> sdks/go/client (HTTP :18079 + TCP Binary Protobuf :5148)
+        ├──> sdks/go/client (HTTP + TCP Binary Protobuf)
         └──> internal/store (按 userId 隔离 SQLite WAL + FTS5)
 ```
 
