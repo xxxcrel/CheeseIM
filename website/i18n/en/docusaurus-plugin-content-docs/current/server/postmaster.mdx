@@ -1,0 +1,35 @@
+---
+title: postmaster
+description: Message sequencing, batched history persistence, and tiered group fanout engine.
+---
+
+# postmaster <StatusBadge status="validated" />
+
+<Intro>
+`postmaster` is the core processing engine on CheeseIM's primary message path. It consumes the `INGRESS`, `HISTORY`, and `GROUP_FANOUT` queues to handle conversation sequencing, cross-conversation micro-batch persistence, normal-group write fanout, and super-group watermark nudges.
+</Intro>
+
+## Core Responsibilities
+
+1. **Five-Stage INGRESS Batch Pipeline**:
+   - Consumes message batches partitioned by `conversationId`;
+   - Batch-claims Redis Inbox idempotency leases (default 15s), isolating conflicting or already-processed items individually instead of dead-lettering the entire batch;
+   - Allocates strictly monotonic `seq` values for each new message through `ConversationSeqAllocator`;
+   - Produces `HISTORY` persistence batches alongside `DELIVERY` (single chat) or `GROUP_FANOUT` (normal group) delivery events in parallel.
+2. **Cross-Conversation Micro-Batch HISTORY Persistence**:
+   - Aggregates messages across conversations into single multi-row `INSERT ... ON CONFLICT DO NOTHING` statements for the history and ID-mapping tables, reducing database round trips and WAL amplification;
+   - Monotonically advances each conversation's `durableSeq` once persistence completes.
+3. **Tiered Group Fanout**:
+   - **Normal Groups (`NORMAL_GROUP`, up to 500 members)**: Both `member-page-size` and `batch-size` default to `500`, hitting the single-page in-memory direct-dispatch fast path for all members without writing job-table state.
+   - **Super Groups (`SUPER_GROUP`)**: Uses read fanout—`SuperGroupSeqNudgeService` dispatches lightweight `SEQ_NUDGE` notifications to online members via a per-group throttle window (default 2000ms), cursor rotation, and a 30s immutable local page cache keyed by `(groupId, membershipVersion, cursor)` (16-thread async pool + `cheeseim.supergroup.nudge` metrics).
+
+## Dependencies & Ports
+
+- Storage domains: `cheeseim.storage.enabled-domains: business,history`
+- Queue consumer groups: `postmaster-ingress`, `postmaster-history`, `postmaster-group-fanout`
+- Dubbo port: `20881`, management port: `19081` (`readiness` checks `readinessState,storage,redis`)
+
+## Related Documentation
+
+- Authoritative design sources: `server/services/postmaster/ARCH.md` and `server/services/postmaster/docs/DESIGN.md`
+- Sequencing design: [Message Sequence & Sync Model](/docs/concepts/message-sequence)

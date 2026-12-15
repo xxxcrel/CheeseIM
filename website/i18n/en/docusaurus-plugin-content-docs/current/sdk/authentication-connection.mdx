@@ -1,0 +1,64 @@
+---
+title: Authentication & Connection Management
+description: IM Token login, seamless in-place refresh, reconnection, active logout, and forced logout handling in the Go SDK.
+---
+
+# Authentication & Connection Management <StatusBadge status="validated" />
+
+<Intro>
+The Go SDK encapsulates authentication, persistent TCP connection setup, and initial conversation bootstrapping into concise methods, supporting in-place token renewal over an active connection and automatic session recovery via `TokenProvider` on reconnect.
+</Intro>
+
+## Login Methods
+
+### Option 1: Pass an IM Token Directly
+
+```go
+bootstrap, err := cli.LoginWithToken(ctx, imToken)
+if err != nil {
+    return err
+}
+```
+
+### Option 2: Fetch Automatically via `TokenProvider` (Recommended)
+
+After injecting `TokenProvider` into `client.Config`, both login and subsequent `Reconnect` calls automatically invoke your backend callback to fetch a fresh, unexpired IM Token:
+
+```go
+bootstrap, err := cli.LoginWithProvider(ctx)
+if err != nil {
+    return err
+}
+```
+
+Internally, `LoginWithToken` / `LoginWithProvider` executes the following sequence:
+1. Stops any previous real-time loop and event pump, clearing residual buffered events;
+2. Opens the TCP connection and sends an `AUTH` frame for stateless HS256 verification;
+3. Fetches initial conversations, friends, and groups, and initializes local sync cursors;
+4. Starts the background real-time receive loop and event dispatch pump.
+
+## Seamless In-Place Token Refresh
+
+When a short-lived IM Token is about to expire, call `RefreshToken` to renew it in place over the existing connection without disconnecting:
+
+```go
+if err := cli.RefreshToken(freshToken); err != nil {
+    // Fall back to Reconnect if token refresh fails
+}
+```
+
+## Reconnecting After Disconnect
+
+When a disconnect event is observed, call `Reconnect` (if `TokenProvider` is configured, it fetches a new token first):
+
+```go
+bootstrap, err := cli.Reconnect(ctx)
+if err != nil {
+    // Retry with backoff
+}
+```
+
+## Active Logout vs. Forced Logout
+
+- **Active logout**: Calling `cli.Logout(ctx)` first stops the real-time loop, closes the TCP connection, and drains the event buffer, then sends HTTP `POST /api/auth/logout` to revoke the current `jti`. This prevents server-initiated `FORCE_LOGOUT` frames during disconnect from polluting the next login.
+- **Forced logout**: Upon receiving a `types.ForceLogout` event (such as an account ban, an all-device kickoff from another session, or same-platform displacement), the application layer should immediately clear auth state and redirect to the login screen—**never** enter an automatic reconnect loop.

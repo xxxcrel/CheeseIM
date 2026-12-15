@@ -1,0 +1,41 @@
+---
+title: Troubleshooting, DLT Handling & Disaster Recovery
+description: Common startup and datapath troubleshooting, controlled Kafka DLT redrive procedures, and tiered DR boundaries for PostgreSQL, Redis, Kafka, and Consul.
+---
+
+# Troubleshooting, DLT Handling & Disaster Recovery <StatusBadge status="validated" />
+
+<Intro>
+This page provides a quick-reference checklist for diagnosing common production issues, the standard workflow for handling Kafka Dead Letter Topics (`.DLT`) with `ops-cli`, and tiered disaster recovery boundaries for each middleware component.
+</Intro>
+
+## Common Troubleshooting Checklist
+
+| Symptom | Primary Checks |
+| --- | --- |
+| `/api/server/**` returns `401 / 403` | Verify `CHEESEIM_SERVER_API_SECRET` is injected (fail-closed by default when unset) along with the `X-CheeseIM-Server-Secret` header and IP allowlist |
+| TCP / WS connection authentication fails | Confirm `api-server` and `postoffice` share the exact same `CHEESEIM_TOKEN_SECRET`; check the Redis revocation hash to see if the user was banned or kicked |
+| Cluster startup fails with Kafka Topic contract validation error | Run `distro/create-im-topics.sh` first to pre-create all 10 primary/DLT topics and verify partition counts and replication factors |
+| Online messages mistakenly fall back to offline push | Verify `postoffice`'s `CHEESEIM_POSTOFFICE_NODE_ID` is stable, NetworkPolicy allows `:5149`, and `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` matches on both sides |
+| `prepared statement already exists` under PgBouncer | Ensure the `cluster` profile is active and `POSTGRES_PREPARE_THRESHOLD=0` is in effect |
+
+## Handling Kafka `.DLT` Dead Letter Topics
+
+When a single poison message in a batch (malformed payload, business state conflict, or exhausted retries) lands in `<topic>.DLT`, handle it via the standalone `ops-cli`:
+
+1. **Read-only inspection summary**: Inspect the failure timestamp, error stack summary, and original `conversationId` / `serverMsgId`;
+2. **Identify and fix the root cause**: Confirm the downstream failure or corrupted data has been resolved;
+3. **Controlled single-message Redrive**: Acquire a 60s distributed operation lease via `ops-cli` and replay the specific message back into its primary topic—never blindly bulk-replay an entire DLT.
+
+## Tiered Disaster Recovery & Recovery Boundaries (Excerpted from `DISASTER_RECOVERY.md`)
+
+| Middleware | Failure Impact | Recovery Guarantees & Boundaries |
+| --- | --- | --- |
+| **PostgreSQL (Primary Storage)** | History writes, conversation sync, and sequence block reservation stalled | Primary-standby streaming replication + WAL archive Point-in-Time Recovery (PITR); after failover, `ConversationSeqAllocator` safely resumes above `durableMaxSeq` |
+| **Redis** | Online routing, rate-limiting, and dedup caches invalidated | Sentinel / Cluster automatic primary failover; even after a full cold flush of Redis, conversation `seq` never regresses thanks to storage-backed block reservation, and history queries are guarded by cold-Redis tail protection |
+| **Kafka** | Async message backlog builds up or ingress `BROKER_ACCEPTED` returns errors | `acks=all` + `replication-factor=3` + `min.insync.replicas=2`; ingress returns explicit errors with zero false positives during outages, and consumers catch up smoothly upon recovery |
+| **Consul** | New service discovery and metadata sync blocked | Multi-node Raft cluster; existing Dubbo consumers keep local service directory caches for short-term continuity |
+
+## Related Documentation
+
+- Authoritative runbooks: `docs/DLT_RUNBOOK.md`, `docs/DISASTER_RECOVERY.md`

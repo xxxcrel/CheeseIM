@@ -1,0 +1,70 @@
+---
+title: Message Sequence & Sync Model
+description: Understand CheeseIM's segmented monotonic conversation seq allocation, durableSeq persistence watermark, and client gap-filling sync strategy.
+---
+
+# Message Sequence & Sync Model <StatusBadge status="validated" />
+
+<Intro>
+The foundation of "no loss, no duplicates, strict ordering" in instant messaging is a strictly monotonically increasing sequence number `seq` per conversation. CheeseIM implements high-concurrency segmented allocation through a single path—`ConversationSeqAllocator`—tightly bound to atomic storage-layer range reservation.
+</Intro>
+
+<YouWillLearn>
+- Why plain Redis `INCRBY` is forbidden for allocating conversation `seq`
+- How `ConversationSeqAllocator` combines Redis Lua with storage-layer range reservation to prevent regressions
+- The distinctions among the four watermarks: `seq`, `durableSeq`, `deliveredSeq`, and `readSeq`
+</YouWillLearn>
+
+## Four Core Watermarks
+
+| Watermark | Scope | Meaning & Owner |
+| --- | --- | --- |
+| `seq` | Conversation | Logical message sequence number, allocated exclusively by `postmaster` via `ConversationSeqAllocator` |
+| `durableSeq` | Conversation | Contiguous visible watermark already persisted to history storage; monotonically advanced after `HISTORY` persistence so clients never pull transient gaps |
+| `deliveredSeq` | User + Device + Conversation | Highest delivery watermark confirmed as persisted on a specific device, reported by the client via `CHAT_DELIVERY` |
+| `readSeq` | User + Conversation | User's read high watermark, monotonically advanced and automatically synced across the user's other online devices |
+
+## Segmented Range Reservation
+
+```mermaid
+sequenceDiagram
+    participant PM as postmaster
+    participant Alloc as ConversationSeqAllocator
+    participant Redis as Redis Lua (Seq Cache)
+    participant DB as Storage (im_conversation_sequence)
+
+    PM->>Alloc: allocate(conversationId, count)
+    Alloc->>Redis: Lua attempts atomic increment within current reserved range
+    alt Cache hit within range (current + count <= maxReserved)
+        Redis-->>Alloc: Return [startSeq .. endSeq]
+    else Cache miss or range exhausted (MISS / EXHAUSTED)
+        Redis-->>Alloc: Grant short-lived lease lock (LOCK + LOCK_UNTIL)
+        Alloc->>DB: Atomically reserve next range (direct 100 / group 500)
+        DB-->>Alloc: Return [reservedFrom .. reservedTo]
+        Alloc->>Redis: installLua (verify lock still held, install range, and return)
+    end
+```
+
+### Lease-Lock Protection Against Concurrent Overwrites
+
+The Redis Lua scripts use the Redis server's `TIME` command to track the range-reservation lock and its `LOCK_UNTIL` expiration timestamp:
+
+- `installLua` installs the newly reserved range only if the lock still belongs to the caller and has not expired.
+- If a long GC pause or network stall allows another node to take over the lock, `installLua` reports lock loss and raises `ConversationSeqLockLostException`; the allocator safely retries, completely preventing concurrent overwrites that could issue duplicate `seq` values.
+
+<Pitfall title="Architectural Hard Constraint">
+Across the entire server codebase, conversation `seq` **must only** be allocated via `ConversationSeqAllocator`. No service may use plain Redis `INCRBY` or introduce a second sequence allocation path.
+</Pitfall>
+
+## Client Incremental Sync & Gap-Filling Strategy
+
+When a client reconnects or opens a conversation, it converges state in the following order:
+
+1. **Incremental conversation metadata sync**: Calls `GET /api/im/conversations/sync/incremental` with a cursor to fetch only changed conversations, avoiding full reloads on every login.
+2. **Control-event cursor catch-up**: Calls `GET /api/im/conversations/control-events` in pages to replay read, delivery, and revoke events missed while offline.
+3. **Range-based message gap fill**: Compares locally covered ranges against server `max-seqs` and calls `POST /api/im/conversations/sync/pull` for missing `[beginSeq, endSeq]` intervals (capped server-side by `MAX_TOTAL_PULLED_MESSAGES = 500` per request so reconnect storms never amplify database read load).
+
+<Recap>
+- Range reservation (100 for direct chats / 500 for group chats) cuts database write frequency by two orders of magnitude while guaranteeing `seq` never regresses across Redis cold starts or failovers.
+- `durableSeq` anchors the history query boundary under cold Redis conditions, preventing clients from pulling transient gaps while writes are still in flight.
+</Recap>

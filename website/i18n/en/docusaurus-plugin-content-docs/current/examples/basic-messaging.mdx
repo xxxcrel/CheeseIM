@@ -1,0 +1,91 @@
+---
+title: "Example: Basic 1:1 Messaging"
+description: End-to-end walkthrough of issuing IM tokens for two users, establishing TCP persistent connections, sending text messages, and receiving CHAT_RECV.
+---
+
+# Example: Basic 1:1 Messaging <StatusBadge status="validated" />
+
+<Intro>
+Built on the real `sdks/go/client` API and `api-server` S2S endpoints, this example demonstrates the minimal runnable code for two users (`alice` and `bob`) to exchange a 1:1 message and handle Broker ACK confirmations.
+</Intro>
+
+## Prerequisites
+
+1. Start local `bootstrap-all` (HTTP `18079` / TCP `5148`) by following [Quick Start](/docs/getting-started/quick-start).
+2. Issue IM tokens for both `alice` and `bob` via `POST /api/server/tokens`.
+
+## Core Code Example
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/cheeseim/cheeseim-go-sdk/client"
+	"github.com/cheeseim/cheeseim-go-sdk/types"
+)
+
+func loginUser(ctx context.Context, deviceID, token string) *client.Client {
+	cli := client.New(client.Config{
+		APIBaseURL: "http://127.0.0.1:18079",
+		TCPAddr:    "127.0.0.1:5148",
+		DeviceID:   deviceID,
+		Platform:   "desktop",
+		Timeout:    10 * time.Second,
+	})
+	if _, err := cli.LoginWithToken(ctx, token); err != nil {
+		log.Fatalf("login %s failed: %v", deviceID, err)
+	}
+	return cli
+}
+
+func main() {
+	ctx := context.Background()
+	alice := loginUser(ctx, "dev-alice-1", "<alice-im-token>")
+	defer alice.Close()
+
+	bob := loginUser(ctx, "dev-bob-1", "<bob-im-token>")
+	defer bob.Close()
+
+	// 1) Bob listens for incoming messages and replies with a device delivery ACK
+	go func() {
+		for ev := range bob.Events() {
+			if ev.Type == types.EventMessageReceived && ev.Message != nil {
+				fmt.Printf("[Bob] recv seq=%d msgId=%s text=%s\n",
+					ev.Message.Sequence, ev.Message.ServerMsgID, string(ev.Message.Content))
+				// Production clients should send delivery ACKs only after persisting locally
+				_ = bob.AckDelivered("s:alice:bob", ev.Message.Sequence)
+			}
+		}
+	}()
+
+	// 2) Alice listens for Broker ACKs and peer delivery notifications
+	go func() {
+		for ev := range alice.Events() {
+			switch ev.Type {
+			case types.EventSendAck:
+				fmt.Printf("[Alice] broker accepted serverMsgId=%s\n", ev.SendAck.ServerMsgID)
+			case types.EventDeliveryUpdated:
+				fmt.Printf("[Alice] delivered up to seq=%d by %s\n",
+					ev.Delivery.DeliveredSeq, ev.Delivery.RecipientID)
+			}
+		}
+	}()
+
+	// 3) Alice sends a 1:1 message
+	reqID := fmt.Sprintf("req-%d", time.Now().UnixNano())
+	if _, err := alice.SendText(reqID, "s:alice:bob", "Hello Bob!"); err != nil {
+		log.Fatalf("send failed: %v", err)
+	}
+
+	time.Sleep(2 * time.Second)
+}
+```
+
+## Automated E2E Verification Reference
+
+`sdks/go/integration/e2e_test.go` and `./distro/docker/run-cheesebox-e2e.sh` in the repository provide continuous regression testing for this datapath.

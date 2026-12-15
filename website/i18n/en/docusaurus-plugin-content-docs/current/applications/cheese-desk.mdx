@@ -1,0 +1,46 @@
+---
+title: CheeseDesk (Cross-Platform Desktop)
+description: Lightweight cross-platform desktop client architecture built on Go Core, Wails v3, SQLite FTS5, and @cheeseim/ui.
+---
+
+# CheeseDesk (Cross-Platform Desktop) <StatusBadge status="validated" />
+
+<Intro>
+`apps/CheeseDesk` is a low-memory desktop client for macOS, Windows, and Linux: a headless Go core engine handles persistent connections and SQLite storage, while the UI layer uses Wails v3 to render `@cheeseim/ui` inside the OS native WebView.
+</Intro>
+
+![CheeseDesk desktop chat view](/img/demo/cheesedesk-chat.jpg)
+
+## Layered Architecture
+
+```text
+Cross-Platform Desktop Shell (macOS / Windows / Linux)
+    React + TypeScript + @cheeseim/ui (WKWebView / WebView2 / WebKitGTK)
+    -> Wails v3 Service Bindings & 24ms Batched Events
+    -> internal/service (Auth / Chat / Roster / Search / Settings / Window)
+
+Shared Headless Core (Go; can also run standalone via cmd/cheesecore + internal/ipc over UDS IPC)
+    -> internal/core (Runtime / Auth / Chat / Roster / Search / Settings / Events)
+    -> sdks/go/engine (State machine / Gap repair / Delivery ACK / Paginated control events / Tombstone)
+        ├──> sdks/go/client (HTTP :18079 + TCP Binary Protobuf :5148)
+        └──> internal/store (Per-user isolated SQLite WAL + FTS5)
+```
+
+## Low-Memory & Reliability Design
+
+- **Zero bundled Chromium**: Reuses the operating system's native WebView directly, dramatically lowering resident memory footprint.
+- **Windowed frontend rendering**: Powered by `@tanstack/react-virtual`, Zustand retains only an active conversation sliding window capped at 200 messages and releases prior arrays on conversation switch.
+- **Tray residency mode**: Closing the main window can tear down the WebView process while keeping the Go Core alive to maintain the TCP connection, persist incoming messages, and emit device delivery ACKs; clicking the tray icon restores the UI from SQLite in under a second.
+- **Popout windows & streaming media**: Supports standalone conversation popout windows via `WindowService.OpenPopoutConversation` and disk-streaming middleware at `/local-media/*`.
+- **Transactional protocol invariants**:
+  - `SaveIncomingWithDeliveryAck` atomically writes both the message and `pending_delivery_acks` in a single SQLite transaction, invoking `AckDeliveredWithOperationID` only after commit;
+  - `ApplyControlEventPage` idempotently applies control events and advances `control_cursor` within a single transaction;
+  - `FORCE_LOGOUT` clears in-memory state and tokens and halts auto-reconnect, while preserving the local history database at `{dataDir}/users/{base64url(userId)}/im.db`.
+
+## Contacts View Preview
+
+![CheeseDesk desktop contacts view](/img/demo/cheesedesk-contacts.png)
+
+## Related Documentation
+
+- Repository authoritative sources: `apps/CheeseDesk/README.md`, `apps/CheeseDesk/arch.md`, `apps/CheeseDesk/protocol/ipc_v1.md`

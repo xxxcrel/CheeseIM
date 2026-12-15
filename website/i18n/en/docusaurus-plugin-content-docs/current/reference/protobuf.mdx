@@ -1,0 +1,38 @@
+---
+title: Protobuf Contract Specification
+description: Single source of truth in message_protocol.proto, cross-language code generation commands, and field evolution rules.
+---
+
+# Protobuf Contract Specification <StatusBadge status="validated" />
+
+<Intro>
+`server/common/common-api/src/main/proto/message_protocol.proto` is the single Protobuf source of truth across the entire CheeseIM repository for client persistent connections and shared cross-language models, driving the Java server, Go SDK, and Web protocol codecs.
+</Intro>
+
+## Included Core Message Families
+
+1. **Real-Time Envelopes**: `ProtoClientEnvelope`, `ProtoServerEnvelope`, `ProtoAuthRequest`, `ProtoAuthResponse`.
+2. **Messages & Receipts**: `ProtoMessage`, `ProtoMessageOptions`, `ProtoChatSendAck`, `ProtoChatDeliveryAckCommand` / `Notify`, `ProtoChatReadCommand` / `Notify`, `ProtoChatRevokeCommand` / `Notify`, `ProtoChatTypingCommand` / `Notify`, `ProtoForceLogoutNotify`.
+3. **Cross-Language Control-Plane Models**: `ProtoConversation`, `ProtoConversationSyncCursor`, `ProtoConversationSyncResult`, `ProtoFriend`, `ProtoFriendRequest`, `ProtoGroupSummary`.
+
+## Code Generation & Sync Workflow
+
+Before modifying `message_protocol.proto`, evaluate all consumers (Java server, Go SDK, CheeseWeb). After editing, regenerate both Java and Go code in sync:
+
+```bash
+# 1) Regenerate Java Protobuf sources
+cd server
+./gradlew :common-api:generateProto
+
+# 2) Regenerate and verify Go SDK Protobuf sources
+cd ../sdks/go
+go generate ./proto/...
+go test ./proto/...
+```
+
+## Field Evolution Hard Constraints
+
+- Never change existing field numbers or their semantics;
+- When removing deprecated fields, always use `reserved` to protect both field numbers and field names;
+- Never pack new complex structures into `int32` bitmasks or concatenated strings—always define typed nested messages;
+- Canonical conversation IDs may only use the four prefixes: `s:`, `g:`, `n:`, and `ng:`.

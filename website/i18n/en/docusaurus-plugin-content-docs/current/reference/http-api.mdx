@@ -1,0 +1,80 @@
+---
+title: HTTP API Reference
+description: Authoritative route catalog for all api-server user control-plane (/api/auth, /api/im/**) and S2S admin-plane (/api/server/**) endpoints.
+---
+
+# HTTP API Reference <StatusBadge status="validated" />
+
+<Intro>
+All routes below are verified directly against the source code under `server/services/api-server/src/main/java/com/cheeseocean/im/apiserver/controller/`. JSON field names follow the Protobuf lowerCamelCase convention.
+</Intro>
+
+## Authentication
+
+- **Client endpoints (`/api/auth/**`, `/api/im/**`)**: Pass `Authorization: Bearer <imToken>` in the request header.
+- **Server-to-server admin endpoints (`/api/server/**`)**: Pass `X-CheeseIM-Server-Secret: <serverApiSecret>` in the request header (restricted to backend business services).
+
+## 1. Authentication & Session Control (`/api/auth`)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/auth/logout` | Voluntarily log out and revoke the current token's `jti` |
+| `POST` | `/api/auth/devices/{deviceId}/kickoff` | Revoke and disconnect a specific device for the current user |
+| `POST` | `/api/auth/kickoff-all/{userId}` | Advance the user's global revocation watermark and kick all devices offline |
+
+## 2. Conversations, Message History & Control Events (`/api/im/conversations`)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/im/conversations` | List conversation cards |
+| `GET` | `/api/im/conversations/all` | Fetch metadata for all conversations of the current user |
+| `GET` | `/api/im/conversations/{conversationId}` | Fetch details for a single conversation |
+| `GET` | `/api/im/conversations/batch` | Batch-fetch details for specified conversations |
+| `GET` | `/api/im/conversations/ids` | Fetch all conversation IDs for the current user |
+| `GET` | `/api/im/conversations/ids/hash` | Fetch the digest hash of the conversation ID list |
+| `GET` | `/api/im/conversations/sync/incremental` | Incrementally sync conversation changes via a version cursor |
+| `GET` | `/api/im/conversations/control-events` | Paginate reliable control events (read/delivery/revoke) by user cursor |
+| `GET` | `/api/im/conversations/max-seqs` | Fetch the latest server `maxSeq` for each conversation |
+| `GET` | `/api/im/conversations/read-snapshots` | Fetch read seq, max seq, and unread count snapshots per conversation |
+| `GET` | `/api/im/conversations/not-notify` | List muted (do-not-disturb) conversation IDs |
+| `GET` | `/api/im/conversations/pinned` | List pinned conversation IDs |
+| `PUT` | `/api/im/conversations` | Update conversation settings such as pinning and notification preferences |
+| `DELETE` | `/api/im/conversations/{conversationId}` | Delete per-user conversation metadata (retaining message history) |
+| `POST` | `/api/im/conversations/sync/pull` | Batch-pull messages across multiple `[beginSeq, endSeq]` ranges (max 500 total per request) |
+| `PUT` | `/api/im/conversations/{conversationId}/read-seq` | Advance the read high-watermark for a conversation |
+| `POST` | `/api/im/conversations/{conversationId}/messages/revoke` | Revoke a specified message |
+| `GET` | `/api/im/conversations/{conversationId}/messages` | Query recent messages in a conversation |
+| `GET` | `/api/im/conversations/{conversationId}/mutations` | Query message mutation records in a conversation (e.g., revoke tombstones) |
+
+## 3. Users, Friends, Blacklist & Groups
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/im/user/profile` | Fetch the current user's profile |
+| `POST` | `/api/im/user/profiles` | Batch-fetch profiles for specified users |
+| `GET` / `PUT` | `/api/im/user/settings` | Get / update the user's global message receive preferences |
+| `GET` | `/api/im/friends` | List friends |
+| `GET` | `/api/im/friends/requests/incoming` | List incoming friend requests |
+| `GET` | `/api/im/friends/requests/outgoing` | List outgoing friend requests |
+| `POST` | `/api/im/friends/requests` | Send a friend request |
+| `POST` | `/api/im/friends/requests/accept` | Accept a friend request |
+| `POST` | `/api/im/friends/requests/reject` | Reject a friend request |
+| `POST` | `/api/im/friends/requests/cancel` | Cancel an outgoing friend request |
+| `GET` | `/api/im/groups` | List group summaries the current user belongs to |
+| `GET` / `POST` | `/api/im/blacklist` | List blocked users / block a user |
+| `DELETE` | `/api/im/blacklist/{targetUserId}` | Unblock a specified user |
+
+## 4. Server-to-Server (S2S) Admin Plane (`/api/server`)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/server/tokens` | Issue a stateless HS256 IM token for a business user |
+| `POST` | `/api/server/users/sync` | Sync business user profile to IM (supports create-only without overwriting existing nicknames) |
+| `POST` | `/api/server/users/{userId}/ban` | Ban a user, persist revocation, and kick all devices offline |
+| `POST` | `/api/server/users/{userId}/unban` | Unban a user |
+| `POST` | `/api/server/users/{userId}/kickoff` | Force-disconnect a user's devices |
+| `POST` | `/api/server/groups` | Create a group (supports both regular groups and supergroups) |
+| `POST` | `/api/server/groups/{groupId}/members` | Batch-add group members |
+| `POST` | `/api/server/groups/{groupId}/members/remove` | Batch-remove group members |
+| `POST` | `/api/server/groups/{groupId}/dismiss` | Dismiss (disband) a group |
+| `POST` | `/api/server/messages/send` | Send a message or system notification on behalf of a business server |

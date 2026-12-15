@@ -1,0 +1,49 @@
+---
+title: CheeseWeb (Web Client)
+description: Architecture and local run guide for the browser client built on React 19, TypeScript, WebSocket Binary Protobuf, and IndexedDB.
+---
+
+# CheeseWeb (Web Client) <StatusBadge status="validated" />
+
+<Intro>
+`apps/CheeseWeb` is a browser-based IM client built with React 19, TypeScript, and Vite. It sends and receives binary `message_protocol.proto` frames directly over WebSocket Binary Frames, interoperating in real time with TCP desktop and terminal clients.
+</Intro>
+
+![CheeseWeb real-time conversation view](/img/demo/cheeseweb-chat.jpg)
+
+## Layered Architecture
+
+```text
+apps/CheeseWeb/src/
+├── types/im.ts             # Domain models and protocol enums (aligned with server/common-api)
+├── protocol/
+│   ├── jwt.ts              # Secret-free client parsing of HS256 IM Token claims
+│   ├── protoCodec.ts       # Lightweight binary Protobuf wire encoder/decoder
+│   ├── httpClient.ts       # HTTP control-plane client
+│   └── wsClient.ts         # WebSocket Binary Frame gateway client (auth / 25s heartbeat / Full Jitter reconnect)
+├── engine/
+│   ├── storage.ts          # localStorage (settings) + bounded per-user IndexedDB cache
+│   └── syncEngine.ts       # Incremental sync, seq-based pull, control-event catch-up, and optimistic send state machine
+├── store/webStore.ts       # Zustand state bridge layer
+└── components/             # Reuses @cheeseim/ui and extends it with stage wallpaper and status island
+```
+
+## Key Protocol & Sync Implementation
+
+1. **Connection & authentication**: `CheeseWsClient` connects to `/ws` (`binaryType = "arraybuffer"`) and immediately sends `CommandType.AUTH (10)` in `onopen`; upon receiving `ProtoAuthResponse`, it starts a 25s heartbeat (`CommandType.HEARTBEAT (20)`) and triggers incremental sync.
+2. **Conversation & control-event catch-up**: Calls `GET /api/im/conversations/sync/incremental` first, merges `read-snapshots` and `max-seqs`, and catches up read, delivery, and revoke events via `GET /api/im/conversations/control-events`.
+3. **Message state machine**: Inserts an optimistic local message in `sending` state → sends `CHAT_SEND (30)` → advances to `broker_accepted` on `CHAT_SEND_ACK (31)` → automatically derives `delivered` / `read` from `CHAT_DELIVERY (37)` / `CHAT_READ (33)`.
+4. **Local caching**: Persists recent conversations and up to 200 messages per conversation to IndexedDB partitioned by `userId`; immediately clears the user's cache on active logout or `FORCE_LOGOUT`.
+
+## Local Development & Build
+
+```bash
+cd apps/CheeseWeb
+npm install
+npm run dev      # Start Vite dev server (with /api and /ws proxies)
+npm run build    # Production build
+```
+
+## Related Documentation
+
+- Repository authoritative sources: `apps/CheeseWeb/README.md`, `apps/CheeseWeb/arch.md`, `apps/CheeseWeb/DESIGN_SYSTEM.md`

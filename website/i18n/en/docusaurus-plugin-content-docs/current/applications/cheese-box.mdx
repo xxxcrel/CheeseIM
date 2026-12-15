@@ -1,0 +1,43 @@
+---
+title: CheeseBox (TUI Terminal Client)
+description: Architecture, interaction highlights, and verification commands for the Bubble Tea TUI client powered by sdks/go/engine.
+---
+
+# CheeseBox (TUI Terminal Client) <StatusBadge status="validated" />
+
+<Intro>
+`apps/CheeseBox` is a Bubble Tea TUI client built for developers and terminal users. It strictly owns terminal view state and interactive rendering, delegating all protocol transport, gap-fill sync, and delivery state-machine logic directly to `sdks/go/engine`.
+</Intro>
+
+![CheeseBox TUI terminal conversation](/img/demo/cheesebox-chat.jpg)
+
+## Architecture Boundaries
+
+```text
+CheeseBox TUI (internal/ui + AppStore pure presentation projection)
+    ├──> sdks/go/engine (Single state machine / Coverage gap-fill / Delivery ACK / Paginated control events / Tombstone)
+    │       ├──> sdks/go/client (HTTP :18079 + TCP Binary Protobuf :5148)
+    │       └──> internal/store (JSONEngineStore: per-user isolated atomic JSON v2 storage)
+    └──> internal/devauth (Optional for local integration: local HS256 signing and S2S testing)
+```
+
+## Interaction Highlights & Keyboard Shortcuts
+
+- **Three true-color themes**: `slate` (aligned with Obsidian Optics), `paper` (aligned with Warm Alabaster), and `mono` (high-contrast monochrome).
+- **Four top-level tabs**: `[1] Chats`, `[2] Contacts`, `[3] Settings`, `[4] Logs`.
+- **Global command palette (`Ctrl+K`)**: Real-time fuzzy search across conversations, friends, groups, local messages, and workspace actions.
+- **Slash command completion**: Typing `/` in the composer opens an interactive completion overlay (such as `/logout`), `Ctrl+O` / `i` toggles the right-hand conversation inspector drawer, and `R` triggers manual reconnect.
+
+![CheeseBox Ctrl+K global command palette](/img/demo/cheesebox-palette.jpg)
+
+## Running & Testing
+
+```bash
+cd apps/CheeseBox
+go test -race ./...
+go run ./cmd/cheesebox
+```
+
+## Related Documentation
+
+- Repository authoritative sources: `apps/CheeseBox/README.md`, `apps/CheeseBox/arch.md`, `apps/CheeseBox/AGENTS.md`

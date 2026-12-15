@@ -8,12 +8,14 @@ on:
     paths:
       - 'website/**'
       - 'docs/assets/**'
+      - 'apps/CheeseDesk/assets/icon/appicon.png'
       - '.github/workflows/deploy-docs.yml'
 
   pull_request:
     paths:
       - 'website/**'
       - 'docs/assets/**'
+      - 'apps/CheeseDesk/assets/icon/appicon.png'
       - '.github/workflows/deploy-docs.yml'
 
   workflow_dispatch:

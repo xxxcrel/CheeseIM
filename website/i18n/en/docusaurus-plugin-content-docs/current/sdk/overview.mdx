@@ -1,0 +1,49 @@
+---
+title: SDK Overview
+description: CheeseIM client integration architecture, secure onboarding flow, and capability boundaries of the official Go Client SDK.
+---
+
+# SDK Overview <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM officially provides the **Go Client SDK (`sdks/go`, Go 1.26)**, structured into two layers: a low-level protocol client (`client`) and a general-purpose multi-device sync state machine (`engine`). It serves as the sole underlying engine for `CheeseBox` and `CheeseDesk`, continuously validated in real applications.
+</Intro>
+
+<YouWillLearn>
+- The standard 7-step flow for integrating third-party business systems with CheeseIM
+- Layering and responsibilities of `sdks/go/client` vs. `sdks/go/engine`
+- Current integration options and status for Web and other platforms
+</YouWillLearn>
+
+## Standard Integration Flow
+
+```mermaid
+flowchart LR
+    A["1. App Backend Authenticates User"] --> B["2. S2S Request to /api/server/tokens"]
+    B --> C["3. Issue Short-Lived IM Token to Client"]
+    C --> D["4. Initialize Go SDK (client / engine)"]
+    D --> E["5. Establish TCP Connection & AUTH"]
+    E --> F["6. Send/Receive Messages & Delivery/Read ACKs"]
+    F --> G["7. Incremental Conversation & Gap-Fill Sync"]
+```
+
+<Pitfall title="Security Boundary">
+`CHEESEIM_SERVER_API_SECRET` and `CHEESEIM_TOKEN_SECRET` must only live on your application backend servers—**never** embed them in frontend, desktop, or mobile client bundles. Clients should always obtain short-lived IM Tokens from your backend.
+</Pitfall>
+
+## SDK Ecosystem Status
+
+| Language / Platform | Status | Notes |
+| --- | --- | --- |
+| **Go SDK (`sdks/go`)** | <StatusBadge status="validated" /> | Complete official implementation: `client` (HTTP + TCP Protobuf) + `engine` (local storage abstraction, delivery ACK retries, paginated control events, gap-fill sync) |
+| **Web TypeScript Protocol Layer** | <StatusBadge status="validated" /> | Shipped within `apps/CheeseWeb/src/protocol` + `src/engine` (WS Binary Frame + IndexedDB); not yet extracted as a standalone npm package |
+| **iOS / Android Native SDKs** | <StatusBadge status="planned" /> | Planned; currently you can integrate by generating bindings from `message_protocol.proto` and calling the standard HTTP control plane |
+
+## Choosing Between `client` and `engine`
+
+| Dimension | `sdks/go/client` | `sdks/go/engine` |
+| --- | --- | --- |
+| Best For | Bots, load generators, lightweight tools, or custom storage state machines | Production IM clients (such as `CheeseBox` and `CheeseDesk`) |
+| Core Capabilities | Token login/refresh, TCP send/receive, HTTP social/conversation/sync APIs, event channel | Wraps `client` with a local `Store` interface, transactional pending delivery ACK replay, automatic coverage gap-fill pulling, paginated control event catch-up, revoke tombstones, and in-memory typing throttling |
+
+Next step: read [Go SDK Initialization & Architecture](/docs/sdk/go-sdk).

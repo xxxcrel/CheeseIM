@@ -1,0 +1,48 @@
+---
+title: Docker & Kubernetes (Helm) Deployment
+description: Build production images for the six services with server/Dockerfile and deploy to Kubernetes via distro/helm/cheeseim.
+---
+
+# Docker & Kubernetes Deployment <StatusBadge status="implemented" />
+
+<Intro>
+CheeseIM provides a unified production image entrypoint (`server/Dockerfile`) for all six services alongside a complete Kubernetes Helm Chart (`distro/helm/cheeseim`), strictly adhering to non-root execution, read-only root filesystems, and least-privilege principles.
+</Intro>
+
+## Building Service Images
+
+`server/Dockerfile` uses the repository's `server/` directory as its build context and only permits packaging the six production services (`api-server`, `business`, `postoffice`, `postbox`, `postmaster`, `postman`), explicitly rejecting `bootstrap-all` and `ops-cli`:
+
+```bash
+docker build \
+  --build-arg MODULE=postmaster \
+  --build-arg VERSION=1.0.0 \
+  -t cheeseim/postmaster:1.0.0 \
+  server
+```
+
+Key image characteristics:
+- Activates the `cluster` profile by default and runs as non-root `UID/GID 10001`;
+- Uses Spring Boot layered JARs (`dependency` / `loader` / `application`) to optimize image layer caching;
+- Retains JDK 25 runtime flags, configuring `-XX:MaxRAMPercentage` and `-XX:MaxDirectMemorySize` against container memory limits.
+
+## Kubernetes Helm Chart
+
+Chart path: `distro/helm/cheeseim/` (bundled with `values.yaml` and the `values-million-dau.yaml` production template). This Chart **only deploys application workloads**; it does not provision databases/Redis/Kafka/Consul within the same Chart, nor does it auto-generate Secrets.
+
+### Core Deployment Constraints
+
+- **Workload Topology**:
+  - `postoffice` runs as a **StatefulSet**, using its stable Pod ordinal name as `CHEESEIM_POSTOFFICE_NODE_ID` so `postman` can reliably route direct pushes to `:5149`; configured with Guaranteed QoS and CPU-only HPA scale-down disabled.
+  - The remaining 5 services run as **Deployments**, with HPA configured (including a `600s` scaleDown stabilization window) and `pdb.minAvailable < hpa.minReplicas` enforced to avoid rolling-maintenance deadlocks.
+- **Probe Boundaries**:
+  - Liveness checks only the process itself (`/actuator/health/liveness`);
+  - Readiness is scoped to each service's dependencies: `api-server` / `postoffice` / `postbox` check only `readinessState,redis`; `business` / `postmaster` / `postman` check `readinessState,storage,redis`.
+- **Security & Network Isolation**:
+  - Read-only root filesystem, privilege escalation disabled, Drop All Capabilities, and no mounted ServiceAccount Token;
+  - `CHEESEIM_TOKEN_SECRET` is injected only into `api-server` and `postoffice`, and `CHEESEIM_SERVER_API_SECRET` is injected only into `api-server`;
+  - NetworkPolicy restricts management ports to kubelet / Prometheus / ops CIDRs, and allows only `postman` to reach `postoffice` on `:5149`.
+
+## Related Documentation
+
+- Authoritative deployment guides: `docs/DEPLOYMENT.md`, `distro/helm/cheeseim/README.md`

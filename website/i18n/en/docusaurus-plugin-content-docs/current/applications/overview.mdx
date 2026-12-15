@@ -1,0 +1,47 @@
+---
+title: Applications Overview
+description: Overview of the three official CheeseIM reference clients (CheeseWeb, CheeseDesk, CheeseBox) and the @cheeseim/ui cross-platform design system.
+---
+
+# Applications Overview (Apps) <StatusBadge status="validated" />
+
+<Intro>
+Under `apps/`, CheeseIM ships three official reference clients covering distinct runtime form factors alongside a shared cross-platform UI package. All clients speak the unified binary Protobuf protocol and HTTP control plane, interoperating seamlessly in real time.
+</Intro>
+
+## Reference Clients & Shared Package Matrix
+
+| App / Package | Tech Stack | Persistent Transport | Local Storage & Search | Role |
+| --- | --- | --- | --- | --- |
+| **[CheeseWeb](/docs/applications/cheese-web)** | React 19 + TypeScript + Vite + Zustand | WebSocket Binary Frame (`:5147/ws`) | IndexedDB (up to 200 messages per conversation) | Modern browser-based chat workspace |
+| **[CheeseDesk](/docs/applications/cheese-desk)** | Go Core + Wails v3 + React + `@cheeseim/ui` | TCP Binary Protobuf (`:5148`) | SQLite WAL + FTS5 full-text search | Low-memory cross-platform desktop client for macOS / Windows / Linux |
+| **[CheeseBox](/docs/applications/cheese-box)** | Go 1.26 + Bubble Tea + `sdks/go/engine` | TCP Binary Protobuf (`:5148`) | Per-user isolated atomic JSON v2 | Developer-focused terminal TUI client and E2E verification tool |
+| **[`@cheeseim/ui`](/docs/applications/shared-ui)** | React + CSS Design Tokens + `@tanstack/react-virtual` | — | — | Cross-platform UI tokens and view components 100% shared between CheeseWeb and CheeseDesk |
+
+## Architecture & Reuse
+
+```mermaid
+flowchart TB
+    subgraph GoSide["Go Client Stack"]
+        Engine["sdks/go/engine + sdks/go/client"]
+        Box["CheeseBox (Bubble Tea TUI)"]
+        DeskCore["CheeseDesk Go Core (SQLite FTS5 / Wails / UDS IPC)"]
+    end
+
+    subgraph WebSide["React Cross-Platform UI Stack"]
+        UI["@cheeseim/ui (Warm Alabaster / Obsidian Optics)"]
+        Web["CheeseWeb (WS Binary Protobuf + IndexedDB)"]
+        DeskUI["CheeseDesk Frontend (OS Native WebView)"]
+    end
+
+    Engine --> Box
+    Engine --> DeskCore
+    UI --> Web
+    UI --> DeskUI
+    DeskUI <-->|Wails v3 Bindings| DeskCore
+```
+
+## Cross-Client Interop & E2E Testing
+
+- After starting `bootstrap-all` locally, you can launch CheeseWeb, CheeseDesk, and CheeseBox simultaneously, sign in with different accounts, and verify live messaging, delivery/read states, revocation, and multi-device sync.
+- See [Local Development & Integration Guide](/docs/guides/local-development) and the repository runbook `docs/CLIENT_RUNBOOK.md` for full setup commands.

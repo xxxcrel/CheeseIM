@@ -1,0 +1,38 @@
+---
+title: Configuration, Environment Variables & Port Matrix
+description: Port matrix for all six services, core configuration file layering order, and quick reference of production cluster defaults.
+---
+
+# Configuration, Environment Variables & Port Matrix <StatusBadge status="validated" />
+
+<Intro>
+All authoritative configuration files live in `server/infra/config/src/main/resources/` (`common.yml`, `application-all.yml`, `application-cluster.yml`, and per-service `module-*.yml`).
+</Intro>
+
+## Service Port Matrix
+
+| Module / Mode | Business Ports | Management Port (Internal Only) | Dubbo Port |
+| --- | --- | --- | --- |
+| `bootstrap-all` (`all-in-one`) | HTTP `18079` · WS `5147` · TCP `5148` · DirectPush `5149` | Local | `injvm` |
+| `api-server` | HTTP `18079` | `19079` | consumer only |
+| `business` | HTTP `18085` | `19085` | `20885` |
+| `postoffice` | WS `5147` · TCP `5148` · DirectPush `5149` | `19080` | `20880` |
+| `postmaster` | — | `19081` | `20881` |
+| `postbox` | — | `19082` | `20882` |
+| `postman` | — | `19083` | `20883` |
+
+## High-Concurrency Cluster Configuration Defaults
+
+| Config Key | Cluster Default | Description |
+| --- | --- | --- |
+| `dubbo.consumer.retries` | `0` | Disables all retries globally to prevent reconnect-storm amplification |
+| `dubbo.consumer.timeout` | `6000` | RPC invocation timeout (ms) |
+| `cheeseim.postoffice.route.ttl-seconds` | `600` | Online route TTL (well above the 300s idle timeout) |
+| `cheeseim.postoffice.business.auth-threads` / `auth-queue-capacity` | `64` / `8000` | Dedicated `authExecutor` concurrency and queue capacity cap |
+| `cheeseim.postoffice.login-lease.enforce` | `true` | Enforces login lease protection in cluster mode |
+| `cheeseim.conversation-seq.single-reserve-size` / `group-reserve-size` | `100` / `500` | Per-reservation sequence block step size for conversations |
+| `cheeseim.delivery.group-fanout.batch-size` / `member-page-size` | `500` / `500` | Aligned with the 500-member regular group cap so all members take the single-page in-memory fast path |
+| `cheeseim.delivery.super-group.nudge-threads` | `16` | Async thread pool size for supergroup watermark nudges |
+| `cheeseim.push.executor.max-concurrency-per-vendor` | `64` | Per-provider concurrency semaphore bulkhead in `postbox` |
+| `cheeseim.storage.postgres.prepare-threshold` | `0` | Cluster setting for PgBouncer Transaction Pooling compatibility |
+| `cheeseim.queue.consumer.max-attempts` | `6` | Matched with `ingress-inbox` (15s) / `group-fanout` (20s) lease windows |

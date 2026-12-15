@@ -1,0 +1,66 @@
+---
+title: Social Graph, Conversation Settings & Multi-Device Control
+description: Go SDK APIs for friend requests, blacklists, group lists, conversation settings, global receive preferences, and multi-device kickoff.
+---
+
+# Social Graph, Conversation Settings & Multi-Device Control <StatusBadge status="validated" />
+
+<Intro>
+Beyond real-time messaging, `sdks/go/client` wraps the complete HTTP control plane, covering friend workflows, blacklists, group queries, conversation configuration, global receive policies, and multi-device kickoff.
+</Intro>
+
+## Friend Management
+
+```go
+// Send a friend request
+err := cli.AddFriend(ctx, "bob", "Hi, I am Alice")
+
+// Query incoming / outgoing friend requests
+incoming, err := cli.ListIncomingFriendRequests(ctx)
+outgoing, err := cli.ListOutgoingFriendRequests(ctx)
+
+// Accept / reject / cancel a friend request
+err = cli.AcceptFriendRequest(ctx, "bob")
+err = cli.RejectFriendRequest(ctx, "bob")
+err = cli.CancelFriendRequest(ctx, "bob")
+
+// Query friend list and joined group list
+friends, err := cli.ListFriends(ctx)
+groups, err := cli.ListGroups(ctx)
+```
+
+## Blacklist & Do-Not-Disturb Settings
+
+```go
+// Blacklist management
+blocked, err := cli.ListBlacklist(ctx)
+err = cli.BlockUser(ctx, "spam-user")
+err = cli.UnblockUser(ctx, "spam-user")
+
+// Per-conversation settings (pin / mute / draft) and delete conversation (removes only the current user's metadata, keeping server history)
+err = cli.SetConversationSettings(ctx, types.ConversationSettingsUpdate{
+    ConversationID: "s:alice:bob",
+    // Set pin, receive option, and other fields as needed
+})
+err = cli.DeleteConversation(ctx, "s:alice:bob")
+
+// Global user message receive options
+settings, err := cli.GetUserSettings(ctx)
+err = cli.UpdateUserSettings(ctx, 0) // 0=normal receive, 1=mute/do-not-disturb, 2=block
+```
+
+## Multi-Device Management & Kickoff
+
+```go
+// Kick off a specific device belonging to the current user
+err := cli.KickoffDevice(ctx, "dev-old-phone")
+
+// Force all devices of the current user offline
+err = cli.KickoffAll(ctx)
+```
+
+## Error Handling Guidelines
+
+- **HTTP control-plane errors**: Inspect the returned `error` and apply bounded exponential backoff for network timeouts and 5xx responses; for 401/403, check whether the token has expired or the account is banned/blocked.
+- **TCP disconnect**: Pause outbound sends and perform a backed-off `Reconnect` using `TokenProvider`. Never auto-reconnect after receiving `FORCE_LOGOUT`.
+- **Event buffer overflow**: Monitor overflow signals and actively invoke `SyncConversations`, `SyncControlEvents`, and `GetConversationMaxSeqs` to converge local state.

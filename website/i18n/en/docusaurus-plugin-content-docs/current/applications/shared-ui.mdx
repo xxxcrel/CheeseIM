@@ -1,0 +1,46 @@
+---
+title: '@cheeseim/ui Shared Component Library'
+description: Design tokens, four-column workspace layout, and component contracts shared across CheeseWeb and CheeseDesk.
+---
+
+# `@cheeseim/ui` Shared Design System <StatusBadge status="validated" />
+
+<Intro>
+`apps/shared/cheese-ui` (package name `@cheeseim/ui`) consolidates the visual design tokens, accessibility guidelines, four-column workspace shell, and core view components 100% shared between `CheeseWeb` and `CheeseDesk`.
+</Intro>
+
+![Unified cross-platform settings interface](/img/demo/cheeseweb-settings.jpg)
+
+## Semantic Token Themes
+
+| Theme Mode | Theme Name | Main Canvas (`--bg-canvas`) | Sidebar (`--bg-sidebar`) | Surface (`--bg-surface`) | Primary Accent (`--accent`) |
+| --- | --- | --- | --- | --- | --- |
+| Light (`data-theme="light"`) | **Warm Alabaster** | `#ffffff` | `#f5f4f0` | `#eceae3` | `#1d4ed8` |
+| Dark (`data-theme="dark"`) | **Obsidian Optics** | `#141418` | `#101014` | `#1c1c22` | `#5b93ff` |
+
+Semantic status colors:
+- Online / Success / Read: `--status-ok` (`#15803d` / `#34d399`)
+- Reconnecting / Warning / Do-Not-Disturb: `--status-warn` (`#b45309` / `#fbbf24`)
+- Error / Danger / Unread: `--status-danger` (`#dc2626` / `#f87171`)
+
+## Four-Column Fixed Skeleton
+
+```text
+[ NavRail 56px ] [ List/Directory 300px ] [ Main Canvas flex-1 ] [ Inspector 280px (Optional) ]
+```
+
+- **NavRail (56px)**: User avatar with connection-state indicator, conversations, contacts, quick search, theme toggle, and settings.
+- **Secondary Column (300px)**: Conversation list, contacts directory, and settings directory strictly aligned at identical width.
+- **Main Canvas (`flex-1`)**: Virtualized message timeline powered by `@tanstack/react-virtual` plus a floating `ChatComposer`, automatically grouping metadata for consecutive messages from the same sender within 3 minutes.
+- **Right Drawer (280px)**: `ConversationInspector`, providing pin, mute, member management, blacklist, and delete-conversation actions.
+
+## Host Shell Differences Across Platforms
+
+| Dimension | CheeseWeb | CheeseDesk |
+| --- | --- | --- |
+| Window Container | Centered floating stage `.web-stage` + wallpaper & top status island | Full-bleed native window `.desk-shell` + tray residency + standalone popout windows |
+| Transport & Search | WebSocket Binary Frame + IndexedDB | Go Core TCP + SQLite FTS5 full-text search |
+
+## Related Documentation
+
+- Repository authoritative source: `apps/shared/cheese-ui/DESIGN_SYSTEM.md`

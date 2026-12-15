@@ -1,0 +1,43 @@
+---
+title: "Example: Multi-Device Sync, Message State & Revocation"
+description: Demonstrates device delivery ACKs, read high-watermark syncing, message revocation, and single-device or account-wide force logout.
+---
+
+# Example: Multi-Device Sync, Message State & Revocation <StatusBadge status="validated" />
+
+<Intro>
+Using `sdks/go/client`, this example walks through full message state transitions (delivered / read / revoked) along with multi-device session management for a single account.
+</Intro>
+
+## 1. Post-Persistence Delivery ACK & Read Advancement
+
+```go
+// 1) After persisting the message to local storage, report the device delivery high-watermark with a durable opId
+err := bob.AckDeliveredWithOperationID("op-deliv-001", "s:alice:bob", msg.Sequence)
+
+// 2) Advance the read high-watermark once Bob opens the conversation and reads up to msg.Sequence
+// The server syncs Bob's other online devices and notifies the 1:1 peer Alice
+err = bob.MarkRead(ctx, "s:alice:bob", msg.Sequence)
+```
+
+## 2. Revoking a Sent Message
+
+Within the server-configured revoke window (default `120s`), the sender can revoke a message using the `serverMsgId` returned in `CHAT_SEND_ACK`:
+
+```go
+err := alice.RevokeMessage("s:alice:bob", serverMsgID, "sent by mistake")
+```
+
+Online clients immediately replace the message with a revoked placeholder upon receiving `types.EventMessageRevoked`; offline clients catch up on revocation events via `SyncControlEvents` upon reconnecting and apply the tombstone.
+
+## 3. Multi-Device Kickoff & `FORCE_LOGOUT` Handling
+
+```go
+// Kick off only a specific old device
+err := alice.KickoffDevice(ctx, "dev-old-laptop")
+
+// Or force-disconnect all devices for the current account
+err = alice.KickoffAll(ctx)
+```
+
+Kicked devices receive `types.ForceLogout` from `Events()`. Upon receiving it, the application layer must clear its in-memory session and return to the login screen—**never auto-reconnect**.

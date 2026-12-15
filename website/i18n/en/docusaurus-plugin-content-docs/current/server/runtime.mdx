@@ -1,0 +1,33 @@
+---
+title: Runtime & Operations Entrypoints (bootstrap-all / ops-cli)
+description: Single-JVM all-in-one runner bootstrap-all and Kafka dead-letter queue operations tool ops-cli.
+---
+
+# Runtime & Operations Entrypoints <StatusBadge status="validated" />
+
+<Intro>
+Beyond the six production microservices, `server/runtime/` provides two dedicated entrypoint modules: `bootstrap-all` for zero-config single-JVM local integration, and `ops-cli` for controlled inspection and single-record redrive of production Kafka `.DLT` dead-letter queues.
+</Intro>
+
+## `bootstrap-all` (Single-JVM Integration Runner)
+
+- **Role**: Strictly for local development and end-to-end regression testing; **prohibited** from being published as a long-running production container image (`server/Dockerfile` explicitly refuses to package `bootstrap-all` and `ops-cli`).
+- **Default wiring**: Loads `application-all.yml`, explicitly enabling `cheeseim.runtime.mode=all-in-one`, Chronicle Queue, and Dubbo `injvm`.
+- **Startup command**:
+
+```bash
+cd server
+./gradlew :bootstrap-all:bootRun
+```
+
+## `ops-cli` (Kafka DLT Operations Tool)
+
+`ops-cli` provides production incident-response CLI workflows, preventing ad-hoc manual Kafka consumer scripts from triggering secondary duplicate deliveries:
+
+- **Summary inspection**: Read-only inspection of `.DLT` topic message metadata and failure causes up to a bounded record limit (default `max-query-records: 100`);
+- **Controlled single-record redrive**: Replays a specific dead-letter record back to its primary topic under a distributed operation lease (default `60s`) with audit logging.
+
+## Related Documentation
+
+- Authoritative runbook: `docs/DLT_RUNBOOK.md`
+- Troubleshooting & disaster recovery: [Troubleshooting & Disaster Recovery](/docs/guides/troubleshooting-dr)

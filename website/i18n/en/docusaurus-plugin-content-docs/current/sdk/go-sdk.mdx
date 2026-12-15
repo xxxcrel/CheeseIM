@@ -1,0 +1,91 @@
+---
+title: Go SDK Initialization & Architecture
+description: Import github.com/cheeseim/cheeseim-go-sdk and configure client.Config and engine.Config.
+---
+
+# Go SDK Initialization & Architecture <StatusBadge status="validated" />
+
+<Intro>
+The `sdks/go` module path is `github.com/cheeseim/cheeseim-go-sdk` (requires Go `1.26.0`). It depends only on `google.golang.org/protobuf`, with zero heavyweight third-party framework dependencies.
+</Intro>
+
+## Package Structure
+
+| Package Path | Responsibility |
+| --- | --- |
+| `client` | Unified client facade (`client.New`) integrating HTTP, TCP, authentication, social, and sync services |
+| `engine` | General-purpose client state machine (`engine.New`) providing a local `Store` abstraction, reliable delivery ACK replay, and disconnect gap-fill |
+| `auth` | TCP authentication and reconnect session management |
+| `sync` | Conversation cursors, server/local `maxSeq`, and coverage range (`coverage`) calculation |
+| `social` | Friends, groups, conversations, and initial bootstrap data loading |
+| `transport/httpapi` | Control-plane HTTP client |
+| `transport/tcpim` | Length-prefixed TCP Binary Protobuf framing and keepalive |
+| `proto` | Go Protobuf code generated from `message_protocol.proto` |
+| `types` | Public domain models and the `Event` union type |
+
+## Importing and Initializing `client.Client`
+
+When developing inside the same repository or against a local module, point `go.mod` to the local `sdks/go` directory via `replace`:
+
+```go
+package main
+
+import (
+	"context"
+	"time"
+
+	"github.com/cheeseim/cheeseim-go-sdk/client"
+)
+
+func newIMClient(fetchToken func(context.Context) (string, error)) *client.Client {
+	return client.New(client.Config{
+		APIBaseURL:    "http://127.0.0.1:18079",
+		TCPAddr:       "127.0.0.1:5148",
+		DeviceID:      "device-001",
+		Platform:      "desktop",
+		Timeout:       10 * time.Second,
+		TokenProvider: fetchToken,
+	})
+}
+```
+
+## Advanced: Mounting the General-Purpose State Machine `engine.Engine`
+
+If you are building a terminal or desktop application with local persistence, wrap `*client.Client` with `engine.New`:
+
+```go
+package main
+
+import (
+	"time"
+
+	"github.com/cheeseim/cheeseim-go-sdk/client"
+	"github.com/cheeseim/cheeseim-go-sdk/engine"
+)
+
+func newIMEngine(cli *client.Client) *engine.Engine {
+	return engine.New(cli, engine.Config{
+		// StoreFactory returns persistent storage per userId; if nil, falls back to engine.NewMemoryStore()
+		StoreFactory:         nil,
+		ControlEventPageSize: 100,
+		TypingThrottle:       2 * time.Second,
+		EventBufferSize:      128,
+		DeviceID:             "device-001",
+	})
+}
+```
+
+<DeepDive title="Event Queue Overflow Protection">
+
+Both `client.Client` and `engine.Engine` implement a bounded reliable event queue (defaulting to 256 reliable events + 64 typing events):
+- High-frequency `Typing` events are coalesced per conversation so they never crowd out the reliable message queue;
+- If a slow consumer causes the reliable queue to overflow, the SDK emits an overflow signal so the upper layer can call `GetConversationMaxSeqs` + `PullMessages` to converge losslessly to the latest messages.
+
+</DeepDive>
+
+## Running SDK Tests
+
+```bash
+cd sdks/go
+go test -race ./...
+```

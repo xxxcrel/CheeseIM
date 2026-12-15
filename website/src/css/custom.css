@@ -71,6 +71,10 @@
   letter-spacing: -0.02em;
 }
 
+.navbar__logo img {
+  border-radius: 7px;
+}
+
 /* Comfortable React.dev-style article measure */
 .markdown {
   max-width: 78ch;
@@ -490,8 +494,9 @@
 }
 
 .home-card__icon {
-  width: 40px;
-  height: 40px;
+  min-width: 40px;
+  height: 36px;
+  padding: 0 0.65rem;
   border-radius: 10px;
   background: var(--cheese-pill-bg);
   color: var(--cheese-pill-text);
@@ -500,7 +505,8 @@
   justify-content: center;
   font-family: var(--ifm-font-family-monospace);
   font-weight: 700;
-  font-size: 0.9rem;
+  font-size: 0.85rem;
+  white-space: nowrap;
 }
 
 .home-card__title {

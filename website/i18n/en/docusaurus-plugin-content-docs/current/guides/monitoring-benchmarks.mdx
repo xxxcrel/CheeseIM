@@ -1,0 +1,61 @@
+---
+title: Monitoring Metrics, Benchmarks & Chaos Baselines
+description: Low-cardinality Micrometer metrics catalog, measured single-host 10k TCP benchmark and distributed Chaos baselines, and pending multi-node benchmark matrix.
+---
+
+# Monitoring Metrics, Benchmarks & Chaos Baselines <StatusBadge status="validated" />
+
+<Intro>
+This page summarizes CheeseIM's core Prometheus/Micrometer observability metrics, along with real single-host 10k TCP benchmarks and distributed Chaos drill results executed and recorded in the repository.
+</Intro>
+
+<Pitfall title="Measurement Scope Disclaimer">
+All measured numbers below come from single-host or co-located multi-JVM test environments used to validate message conservation, GC/memory behavior, and apples-to-apples optimization gains. They **do not represent completed multi-node 100k/1M-connection production cluster load tests**.
+</Pitfall>
+
+## Core Micrometer Metrics (`/actuator/prometheus`)
+
+All critical-path metrics are consolidated in `ImMetrics`, and high-cardinality tags such as `userId` or `conversationId` are strictly prohibited:
+
+| Metric Name | Key Tags | Meaning |
+| --- | --- | --- |
+| `cheeseim.queue.publish` / `.latency` | `backend`, `topic`, `result` | Queue publish throughput, failure rate, and latency |
+| `cheeseim.ingress.batch` / `.messages` | `result` | `postmaster` INGRESS batch processing rate and latency |
+| `cheeseim.online.route.lookup` | `result` | `postman` route hit/miss distribution |
+| `cheeseim.delivery.dedup.claim` | `status` | Delivery deduplication claim outcome |
+| `cheeseim.writer.backlog.depth` / `.oldest.age.milliseconds` | `writer`, `state` | Async batch writer backlog depth and oldest queued item age |
+| `cheeseim.offline.push` / `.latency` | `provider`, `result` | Per-provider offline push success rate, timeouts, and bulkhead rejections |
+| `cheeseim.supergroup.nudge` | `result` | Supergroup lightweight watermark nudge dispatches and error counts |
+| `cheeseim.cache.invalidation.backlog.depth` | — | Post-commit cache invalidation compensation queue depth |
+
+## Measured Benchmark Baselines (Excerpted from `BENCHMARKS.md`)
+
+| Scenario | Environment & Topology | Scale & Rate | Throughput / Delivery Rate | Latency (ACK / E2E) | Conservation & Stability |
+| --- | --- | --- | --- | --- | --- |
+| **PG17 10k TCP (`all-in-one` T2 steady-state)** | macOS ARM64 (8c), JDK 25 (`-Xmx3g`) | 10,000 TCP × 500/s × 60s | 29,975 / 29,975 (**100%**) | ACK P99 `265ms`; E2E P50 `29ms` | 0 errors, 0 duplicates, exact PG conservation |
+| **PG17 10k TCP (`all-in-one` T3 stepped)** | Same as above (warm) | 10,000 TCP, 500→2000/s × 30s (149,845 msgs) | **100%** (single-host E2E knee ~1,200–1,400/s) | ACK P99 `100ms`; 500/s tier E2E P99 **`127ms`** | 180,019 rows full-table conservation; **0 Full GC**; Peak RSS `1,618 MB`; HOT updates `98.56%–100%` |
+| **Mongo 10k TCP (6 microservices T2 steady-state)** | WSL2 (20c/16GB), 6 services + 4 middleware co-located | 10,000 TCP × 500/s × 60s | **100%** | ACK P99 **`16ms`**; E2E P50/P99 **`29 / 49ms`** | 0 errors, 0 duplicates, `direct_push` fallback `0` |
+| **Distributed cluster k6 WS baseline** | 8 standalone JVMs (dual `postoffice`) + sharded/clustered middleware | 60 VU / 30 msg/s × 30s | 868 / 868 (**100%**) | ACK med `21ms`, p95 `373ms` | 0 errors, 0 duplicates, zero `COLLSCAN` queries |
+
+## Distributed Chaos Fault-Injection Baselines
+
+Four fault-injection scenarios verified via `server/perf/chaos/run-chaos.sh`:
+
+| Scenario | Fault Injected | Conservation & Recovery Result |
+| --- | --- | --- |
+| `postoffice-restart` | `kill -9 postoffice-2`, restarted after 5s | 171 / 171 / 171 zero loss, zero duplicates; cross-node delivery and same-platform eviction auto-recovered after restart |
+| `redis-short-outage` | `kill -9` Redis Cluster primary, failover within 10s | 298 succeeded + 42 explicit failures = 340, zero false positives, zero duplicates |
+| `kafka-broker-unavailable` | Stopped Kafka Broker for 8s then restarted | 26 explicit errors during outage; after recovery, Producer retries persisted and delivered all messages |
+| `mongo-primary-stepdown` | `shard1RS` primary `stepDown(15)` | 340 / 340 / 340 zero duplicates, `readSeq > maxSeq` anomalies = 0 |
+
+## Pending Multi-Node Production Benchmark Matrix <StatusBadge status="planned" />
+
+Before launching a 1M-DAU production cluster, complete the following on an independent multi-node Linux Epoll cluster:
+1. 100k → 300k → 1M persistent connections: connection ramp, batched heartbeat flush, and reconnect storms (50,000 conn/s `AUTH`);
+2. Mixed traffic concurrency across 1:1 chats + 500-member regular groups + 5,000-member supergroups;
+3. Injecting a 5s slow jitter on a single push provider at 30% offline ratio to verify `postbox` bulkhead isolation and 15s lease recovery;
+4. Apples-to-apples benchmarking on MySQL 8.4 with 32-way partitioning.
+
+## Related Documentation
+
+- Authoritative sources: `docs/OBSERVABILITY.md`, `server/docs/architecture/BENCHMARKS.md`, `server/perf/README.md`

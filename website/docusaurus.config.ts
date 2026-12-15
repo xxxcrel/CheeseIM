@@ -2,10 +2,14 @@ import { themes as prismThemes } from 'prism-react-renderer';
 import type { Config } from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 
+const isEnglish = process.env.DOCUSAURUS_CURRENT_LOCALE === 'en';
+
 const config: Config = {
-  title: 'CheeseIM Docs',
-  tagline: 'Build your own Instant Messaging Platform',
-  favicon: 'img/logo.svg',
+  title: isEnglish ? 'CheeseIM Docs' : 'CheeseIM 文档',
+  tagline: isEnglish
+    ? 'Build your own Instant Messaging Platform'
+    : '构建你的专属即时通讯平台',
+  favicon: 'img/appicon.png',
 
   url: 'https://xxxcrel.github.io',
   baseUrl: '/CheeseIM/',
@@ -61,6 +65,7 @@ const config: Config = {
           sidebarPath: './sidebars.ts',
           routeBasePath: 'docs',
           editUrl: 'https://github.com/xxxcrel/CheeseIM/tree/1.0.0/website/',
+          editLocalizedFiles: true,
           showLastUpdateAuthor: false,
           showLastUpdateTime: false,
         },
@@ -89,7 +94,7 @@ const config: Config = {
       hideOnScroll: false,
       logo: {
         alt: 'CheeseIM Logo',
-        src: 'img/logo.svg',
+        src: 'img/appicon.png',
       },
       items: [
         {
@@ -154,7 +159,7 @@ const config: Config = {
           title: '项目与社区',
           items: [
             {
-              label: 'GitHub Repository',
+              label: 'GitHub 仓库',
               href: 'https://github.com/xxxcrel/CheeseIM',
             },
             {
@@ -162,7 +167,7 @@ const config: Config = {
               href: 'https://github.com/xxxcrel/CheeseIM/blob/1.0.0/docs/INDEX.md',
             },
             {
-              label: 'MIT License',
+              label: 'MIT 开源协议',
               href: 'https://github.com/xxxcrel/CheeseIM/blob/1.0.0/LICENSE',
             },
           ],

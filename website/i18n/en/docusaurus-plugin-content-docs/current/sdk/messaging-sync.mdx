@@ -1,0 +1,113 @@
+---
+title: Messaging, ACKs & Conversation Sync
+description: Send messages, handle real-time delivery and ACKs, advance read watermarks, revoke messages, and run conversation and history gap-fill sync with the Go SDK.
+---
+
+# Messaging, ACKs & Conversation Sync <StatusBadge status="validated" />
+
+<Intro>
+This page covers the messaging, device delivery acknowledgment, read watermark advancement, message revocation, typing indicator, and multi-dimensional incremental sync APIs provided by `sdks/go/client`.
+</Intro>
+
+## Sending Text Messages
+
+`SendText` automatically derives the target `receiverId` / `groupId` / `chatType` from a canonical conversation ID (`s:<u1>:<u2>` or `g:<groupId>`), constructs a `ProtoMessage` (`ContentType = 101`), and writes it to the TCP connection:
+
+```go
+reqID := fmt.Sprintf("msg-%d", time.Now().UnixNano())
+optimisticMsg, err := cli.SendText(reqID, "s:alice:bob", "Hello, CheeseIM")
+if err != nil {
+    return err
+}
+```
+
+## Acknowledging Device Delivery (`CHAT_DELIVERY`)
+
+**Always call this only after the message is durably written to local storage**:
+
+```go
+// Simple call (auto-generates opId)
+err := cli.AckDelivered("s:alice:bob", msg.Sequence)
+
+// Recommended: pass a persisted, stable opId for safe idempotent replay after reconnect
+err = cli.AckDeliveredWithOperationID(savedOpID, "s:alice:bob", msg.Sequence)
+```
+
+## Advancing Read Watermarks, Revoking & Typing Indicators
+
+```go
+// Advance the conversation read high-watermark (syncs across your own devices and notifies the 1:1 peer)
+err := cli.MarkRead(ctx, "s:alice:bob", maxVisibleSeq)
+
+// Revoke a message (must be within the server-configured revoke window, default 120s)
+err = cli.RevokeMessage("s:alice:bob", serverMsgID, "sent by mistake")
+
+// Send typing indicator (server-enforced TTL defaults to 4s)
+err = cli.SendTyping("s:alice:bob", types.TypingActionStart)
+err = cli.SendTyping("s:alice:bob", types.TypingActionStop)
+```
+
+## Incremental Sync & `seq`-Range Gap Filling
+
+### 1. Incremental Conversation Metadata Sync
+
+```go
+syncRes, err := cli.SyncConversations(ctx)
+if err != nil {
+    return err
+}
+// The SDK automatically updates its internal ConversationSyncCursor; call cli.GetConversationCursor() to persist it
+```
+
+### 2. Fetching Latest Server `maxSeq` and Pulling Missing Ranges
+
+```go
+snapshots, err := cli.GetConversationMaxSeqs(ctx)
+if err != nil {
+    return err
+}
+
+var ranges []types.SeqRange
+for _, snap := range snapshots {
+    synced := cli.GetSyncedMaxSeq(snap.ConversationID)
+    if snap.MaxSeq > synced {
+        ranges = append(ranges, types.SeqRange{
+            ConversationID: snap.ConversationID,
+            BeginSeq:       synced + 1,
+            EndSeq:         snap.MaxSeq,
+        })
+    }
+}
+
+if len(ranges) > 0 {
+    pulled, err := cli.PullMessages(ctx, ranges, 100)
+    if err != nil {
+        return err
+    }
+    for _, conv := range pulled {
+        for _, m := range conv.Messages {
+            // Persist locally and update syncedMaxSeq
+            cli.UpdateSyncedMaxSeq(conv.ConversationID, m.Sequence)
+        }
+    }
+}
+```
+
+### 3. Paginated Control Event Catch-Up
+
+After reconnecting, loop to pull read, delivery, and revoke events that occurred while offline:
+
+```go
+cursor := savedControlCursor
+for {
+    page, err := cli.SyncControlEvents(ctx, cursor, 100)
+    if err != nil {
+        return err
+    }
+    // Idempotently apply page.Events and persist page.NextCursor
+    cursor = page.NextCursor
+    if !page.HasMore {
+        break
+    }
+}
+```

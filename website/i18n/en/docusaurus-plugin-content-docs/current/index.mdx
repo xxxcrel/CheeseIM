@@ -1,13 +1,61 @@
 ---
 title: Documentation Overview
-description: CheeseIM developer documentation portal covering Server, Go SDK, Applications, Protocol and Deployment.
+description: Unified portal for CheeseIM developer documentation covering server architecture, Go Client SDK, multi-platform reference apps, deployment, operations, and protocol reference.
 sidebar_position: 1
 ---
 
-# CheeseIM Documentation <StatusBadge status="validated" />
+# CheeseIM Developer Documentation <StatusBadge status="validated" />
 
 <Intro>
-CheeseIM is a modular instant messaging infrastructure featuring a 6-service Java 25 server, a Go 1.26 Client SDK, and cross-platform reference applications (`CheeseWeb`, `CheeseDesk`, `CheeseBox`).
+Welcome to the CheeseIM documentation portal. Here you will find comprehensive technical documentation for the six server microservices, the Go Client SDK, the Web / Desktop / Terminal reference apps, and production deployment and operations—all grounded strictly in the current repository implementation.
 </Intro>
 
-> **English Locale Note**: Full documentation is currently maintained in Simplified Chinese (`zh-CN`), with English routes and i18n scaffolding reserved for Phase 2 translation. Use the locale selector in the top-right navbar to switch to **简体中文** for the complete technical reference, or browse the repository's [English README](https://github.com/xxxcrel/CheeseIM/blob/1.0.0/README.en.md).
+## Quick Jump by Task
+
+<div className="home-portals" style={{ marginTop: '1.25rem', marginBottom: '2rem' }}>
+  <ProjectCard
+    badge="01"
+    status="validated"
+    title="5-Minute Quick Start"
+    description="Spin up a single-JVM bootstrap-all local environment, issue an IM Token, and send your first real-time message."
+    to="/docs/getting-started/quick-start"
+    linkLabel="Get Started →"
+  />
+  <ProjectCard
+    badge="02"
+    status="validated"
+    title="Core Concepts & Postal Model"
+    description="Understand the six postal-domain services, monotonic conversation seq, the three ACK types, and the storage SPI abstraction."
+    to="/docs/concepts/overall-architecture"
+    linkLabel="Read Concepts →"
+  />
+  <ProjectCard
+    badge="03"
+    status="validated"
+    title="Go SDK Integration"
+    description="Learn S2S token issuance, persistent connection lifecycle, messaging, incremental sync, and reconnection handling."
+    to="/docs/sdk/overview"
+    linkLabel="Explore SDK →"
+  />
+</div>
+
+## Documentation Status Conventions
+
+Status badges are used consistently across the docs to distinguish engineering maturity and prevent design plans or single-node numbers from being mistaken for multi-node load-test conclusions:
+
+| Status | Badge | Meaning |
+| --- | --- | --- |
+| Implemented | <StatusBadge status="implemented" /> | Code and configuration are in place, but dedicated load testing on target production topologies has not yet been completed |
+| Validated | <StatusBadge status="validated" /> | Verified via automated unit tests, architecture boundary checks, or end-to-end integration/load tests |
+| Experimental | <StatusBadge status="experimental" /> | Experimental interface or evolving capability subject to future changes |
+| Planned | <StatusBadge status="planned" /> | Roadmap item not yet available in the current release |
+
+## Authoritative Repository Document Map
+
+This site reorganizes the reading path for developers, while repository-internal documents remain the single source of truth for code-level details and module contracts:
+
+- Repository-wide index: `docs/INDEX.md`
+- Server architecture and capacity assessment: `server/docs/architecture/ASSESSMENT.md`
+- Storage extensibility and primary PostgreSQL implementation: `server/docs/architecture/STORAGE.md`
+- Measured benchmarks and Chaos baseline: `server/docs/architecture/BENCHMARKS.md`
+- Single Protobuf source for client persistent connections: `server/common/common-api/src/main/proto/message_protocol.proto`

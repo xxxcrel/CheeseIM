@@ -1,0 +1,83 @@
+---
+title: "Example: Reconnect & Offline Message Recovery"
+description: Full walkthrough of restoring a gap-free view after disconnect via Reconnect, SyncConversations, SyncControlEvents, and PullMessages.
+---
+
+# Example: Reconnect & Offline Message Recovery <StatusBadge status="validated" />
+
+<Intro>
+After poor network conditions or a process restart, how does a client guarantee zero lost messages and exact read/revoke state? This example demonstrates the four-step lossless recovery loop matching `sdks/go/engine`.
+</Intro>
+
+## Four-Step Offline Recovery Loop
+
+```go
+func recoverAfterReconnect(ctx context.Context, cli *client.Client, savedControlCursor int64) (int64, error) {
+	// Step 1: Re-establish the TCP persistent connection (automatically refreshes IM Token when TokenProvider is configured)
+	if _, err := cli.Reconnect(ctx); err != nil {
+		return savedControlCursor, err
+	}
+
+	// Step 2: Incrementally sync conversation metadata from the local cursor (pinned/muted/new/deleted states)
+	if _, err := cli.SyncConversations(ctx); err != nil {
+		return savedControlCursor, err
+	}
+
+	// Step 3: Paginate through reliable control events missed while offline (read, delivery, revoke)
+	cursor := savedControlCursor
+	for {
+		page, err := cli.SyncControlEvents(ctx, cursor, 100)
+		if err != nil {
+			return cursor, err
+		}
+		for _, ev := range page.Events {
+			// Idempotently apply ev.Read / ev.Delivery / ev.Revoke inside a local transaction
+			_ = ev
+		}
+		cursor = page.NextCursor
+		if !page.HasMore {
+			break
+		}
+	}
+
+	// Step 4: Fetch latest server maxSeq values and pull missing message ranges
+	snapshots, err := cli.GetConversationMaxSeqs(ctx)
+	if err != nil {
+		return cursor, err
+	}
+	var ranges []types.SeqRange
+	for _, s := range snapshots {
+		synced := cli.GetSyncedMaxSeq(s.ConversationID)
+		if s.MaxSeq > synced {
+			ranges = append(ranges, types.SeqRange{
+				ConversationID: s.ConversationID,
+				BeginSeq:       synced + 1,
+				EndSeq:         s.MaxSeq,
+			})
+		}
+	}
+	if len(ranges) > 0 {
+		pulled, err := cli.PullMessages(ctx, ranges, 100)
+		if err != nil {
+			return cursor, err
+		}
+		for _, conv := range pulled {
+			for _, m := range conv.Messages {
+				// Persist to local storage and advance syncedMaxSeq
+				cli.UpdateSyncedMaxSeq(conv.ConversationID, m.Sequence)
+			}
+			// Report device delivery high-watermark after persistence to suppress redundant offline pushes
+			if len(conv.Messages) > 0 {
+				lastSeq := conv.Messages[len(conv.Messages)-1].Sequence
+				_ = cli.AckDelivered(conv.ConversationID, lastSeq)
+			}
+		}
+	}
+
+	return cursor, nil
+}
+```
+
+<Recap>
+- Production clients are recommended to use `sdks/go/engine` directly, which ships with this four-step recovery loop, range-based gap filling, and durable pending `Delivery ACK` handling built in.
+</Recap>

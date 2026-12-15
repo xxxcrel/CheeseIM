@@ -1,0 +1,37 @@
+---
+title: Infrastructure Layer (infra-queue / infra-state)
+description: Queue adapter runtime (Kafka / Chronicle), poison-message isolation, Redis Cluster batch execution, and revocation state management.
+---
+
+# Infrastructure Layer <StatusBadge status="validated" />
+
+<Intro>
+`infra-queue` and `infra-state` provide unified async queue abstractions and Redis Cluster-compatible state access for all six business services, enabling business code to switch seamlessly between single-JVM local development and distributed cluster deployments.
+</Intro>
+
+## `infra-queue`: Unified Queue Runtime
+
+### Dual-Engine Adapters
+
+| Engine | Runtime Mode | Use Case & Characteristics |
+| --- | --- | --- |
+| **Chronicle Queue** | `all-in-one` | Zero external broker dependencies with local memory-mapped persistent logs; ideal for local integration and standalone testing |
+| **Apache Kafka** | `cluster` / `standalone` | Production-grade high-throughput distributed queue using `CooperativeStickyAssignor` to minimize rebalance pauses, with idempotent Producer + `acks=all` + `lz4` compression enabled by default |
+
+### Key Resilience Mechanisms
+
+- **5 Primary Topics + 5 `.DLT` Topics**: `ingress` (64p), `history` (64p), `delivery` (128p), `group-fanout` (64p), and `offlinepush` (64p), pre-created by `distro/create-im-topics.sh`. Applications strictly validate topic contracts on startup and never auto-create topics.
+- **Fine-Grained Single Poison-Message Isolation**: When a batch encounters a non-retryable format error or state conflict, throwing `BatchMessageProcessingException.nonRetryable(...)` (which implements `NonRetryableQueueFailure`) routes only the failing index to `.DLT` without blocking healthy messages in the same batch.
+- **Retry Budget Aligned with Leases**: Cluster mode defaults to `max-attempts: 6` (aligned with the `ingress-inbox` 15s and `group-fanout` 20s lease windows), preventing messages held under an active lease during consumer rebalances from being prematurely dead-lettered to `.DLT`.
+- **Transactional Send Safety Boundary**: `KafkaQueueConfiguration` configures `transactionIdPrefix` only when `transactional-send: true` is explicitly enabled, and sets bounded `request.timeout.ms` / `delivery.timeout.ms` / `max.block.ms` on Producers.
+
+## `infra-state`: Redis State & Cache Layer
+
+1. **Lettuce Multiplexing & Topology Refresh**: Removes redundant `commons-pool2` connection pooling, enables `lettuce.cluster.refresh.adaptive=true` with a 30s periodic topology refresh in cluster mode, and offloads serialization and response callbacks off Lettuce IO threads.
+2. **Zero-`CROSSSLOT` Redis Cluster Batch Execution**: `RedisClusterSafeBatchExecutor` executes cross-key lookups grouped by hash slot or via async pipelining, avoiding `CROSSSLOT` errors on multi-key commands in Cluster mode.
+3. **Single-Slot Token Revocation Store**: `RedisTokenRevocationStore` co-locates a user's `banned`, `all_before`, `dev:*`, and `jti:*` entries inside a single Hash key, enabling single-`HMGET` verification and automatically pruning expired `jti:*` fields during `revokeJti` whenever `HLEN > 16`.
+4. **Single-Flight Cache & Sequence Segment Cache**: Provides single-flight loading to prevent cache stampedes alongside `RedisConversationSeqCacheStore`, protected by Redis server `TIME`-based lease locks.
+
+## Related Documentation
+
+- Authoritative design sources: `server/infra/infra-queue/ARCH.md` / `docs/DESIGN.md`, `server/infra/infra-state/ARCH.md` / `docs/DESIGN.md`

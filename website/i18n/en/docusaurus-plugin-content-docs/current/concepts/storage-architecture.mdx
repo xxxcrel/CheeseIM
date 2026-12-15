@@ -1,0 +1,59 @@
+---
+title: Storage Architecture
+description: Understand CheeseIM's domain-persistence separation, storage SPI ports, primary PostgreSQL implementation, and MySQL / MongoDB extensions.
+---
+
+# Storage Architecture <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM follows a "Unified Storage SPI + Primary PostgreSQL Implementation + Physical Business/History Split" architecture. Domain models remain completely free of persistence framework types while scaling smoothly from a single local database to million-scale partitioned and sharded clusters.
+</Intro>
+
+<YouWillLearn>
+- How the domain layer stays fully decoupled from `jOOQ` / JDBC / MongoDB
+- The physical split between the business domain (21 tables) and the history domain (message history + ID mapping tables)
+- Key engineering optimizations in the primary PostgreSQL implementation and how to switch to MySQL / MongoDB
+</YouWillLearn>
+
+## Layered SPI Architecture
+
+```mermaid
+flowchart TB
+    Biz["business / postmaster / postman"] --> Ports["common-core Storage Port SPI\n(MessageHistoryRepository / ConversationRepository / ...)"]
+    Ports --> JDBC["storage-jdbc\n(jOOQ Type-Safe DSL + SqlDialect SPI + Retention + TCK)"]
+    JDBC --> PG["storage-postgres (Primary)\nPostgreSQL 16/17 · 32-way Partitioning · Citus · PgBouncer"]
+    JDBC --> MySQL["storage-mysql (Extension)\nMySQL 8.0+ · 32-way KEY Partitioning"]
+    Ports --> Mongo["storage-mongo (Extension)\nMongoDB Replica Set / Sharded Cluster"]
+```
+
+### Per-Service Storage Domain Scoping (`enabled-domains`)
+
+Each service declares only the storage domains it needs via `cheeseim.storage.enabled-domains`, preventing unrelated services from creating unnecessary connection pools:
+
+| Service | `enabled-domains` | Notes |
+| --- | --- | --- |
+| `business` | `business` | Connects only to the business database (users, friends, blocklist, groups, conversations, control events, read state, etc.) |
+| `postmaster` | `business,history` | Reads/writes both the business DB (sequence ranges, group fanout jobs) and the history DB (message history, ID mapping) |
+| `postman` | `business` | Only reads/writes control-event outbox and compensation records |
+| `api-server` / `postoffice` / `postbox` | `none` | **Zero database dependency**; relies strictly on Redis and RPC/queues |
+
+## Key Optimizations in the Primary PostgreSQL Implementation
+
+1. **Single-Statement Multi-Row Batch Insert Without Follow-Up Reads**: `JdbcMessageHistoryRepository` coalesces cross-conversation micro-batches into a single multi-row `INSERT INTO ... VALUES (...), (...) ON CONFLICT DO NOTHING` and checks the affected row count—when there are no conflicts (99.9%+ of the normal path), it skips the secondary `SELECT` conflict verification completely.
+2. **Batched Version Logs & Monotonic Watermarks**: `JdbcConversationVersionLogRepository.appendBatch` sorts by `owner_user_id` to prevent deadlocks and allocates cursors plus writes in a single transaction; sync checkpoints and device delivery watermarks use `ON CONFLICT DO UPDATE ... WHERE seq < EXCLUDED.seq` to guarantee monotonic progress.
+3. **Hot-Table HOT Update Tuning**: `distro/postgres/schema-business.sql` configures tuned `fillfactor` settings on frequently updated tables, achieving a measured `98.56%–100%` HOT update ratio under PostgreSQL 17 stepped load tests.
+4. **32-Way Partitioning & Citus Co-Located Sharding**: History storage ships with `distro/postgres/schema-history-partitioned.sql` (32-way HASH partitioning) and `distro/postgres/citus-sharding.sql` (co-located distribution keyed by `conversation_id`).
+5. **PgBouncer Transaction Pooling Compatibility**: The cluster profile defaults to `prepare-threshold: 0` so server-side prepared statements do not conflict with transaction-level pooling; retention cleanup uses separate business and history locks to run independently.
+
+## Extensible Storage Engine Switching
+
+A single global storage engine is active at runtime, controlled by the `CHEESEIM_STORAGE_TYPE` environment variable:
+
+- `postgres` (default primary implementation): Configured via `CHEESEIM_POSTGRES_URL`, with optional physical separation of the history database via `CHEESEIM_HISTORY_POSTGRES_URL`.
+- `mysql` (extension implementation): Reuses `storage-jdbc` with `MySqlDialect` and `distro/mysql/schema-*.sql`.
+- `mongo` (extension implementation): Provides dual-domain `MongoTemplate` support and the `distro/mongo/enable-im-sharding.js` sharding script.
+
+<Recap>
+- Domain models and business services remain strictly isolated from concrete persistence frameworks, enforced by Gradle architecture gates.
+- Production deployments should use the primary PostgreSQL + PgBouncer implementation, adding a dedicated history instance with 32-way partitioning or Citus as traffic scales.
+</Recap>

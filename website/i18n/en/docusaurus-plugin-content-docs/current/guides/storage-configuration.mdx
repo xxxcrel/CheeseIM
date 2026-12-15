@@ -1,0 +1,53 @@
+---
+title: Storage Configuration & Extensions
+description: Configure PostgreSQL primary storage, physical database splitting, PgBouncer tuning, and switching to MySQL 8.0+ or MongoDB.
+---
+
+# Storage Configuration & Extensions <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM switches storage engines globally via `CHEESEIM_STORAGE_TYPE`. **PostgreSQL** is recommended as the primary production store, with configuration support for physically splitting the high-write history database onto a dedicated instance.
+</Intro>
+
+## PostgreSQL Primary Storage Configuration
+
+### Core & Split-Database Environment Variables
+
+```bash
+export CHEESEIM_STORAGE_TYPE=postgres
+
+# Business database (21 tables)
+export CHEESEIM_POSTGRES_URL='jdbc:postgresql://pgbouncer-biz:6432/cheese_im_biz'
+export CHEESEIM_POSTGRES_USERNAME=cheeseim
+export CHEESEIM_POSTGRES_PASSWORD='<secret>'
+
+# Optional: physically split history database (im_message_history + im_message_id_mapping, read/written only by postmaster)
+export CHEESEIM_HISTORY_POSTGRES_URL='jdbc:postgresql://pgbouncer-hist:6432/cheese_im_hist'
+export CHEESEIM_HISTORY_POSTGRES_USERNAME=cheeseim
+export CHEESEIM_HISTORY_POSTGRES_PASSWORD='<secret>'
+```
+
+### PgBouncer & Timeout Safety Baselines
+
+`common.yml` and `application-cluster.yml` ship with production-grade defaults:
+
+- `cheeseim.storage.postgres.rewrite-batched-inserts: true`
+- `cheeseim.storage.postgres.prepare-threshold: 0` (compatible with PgBouncer Transaction Pooling)
+- `query-timeout-seconds: 4` / `transaction-timeout-seconds: 5` / `lock-timeout-ms: 3000`
+- Retention cleanup runs in batches of `1000` rows with a `15s` cap per round, using separate locks for the business and history databases.
+
+## Switching to Extended Storage Engines
+
+### MySQL 8.0+
+
+1. Import `distro/mysql/schema-business.sql` and `distro/mysql/schema-history.sql` (use `schema-history-partitioned.sql` with 32-way KEY partitioning for high traffic);
+2. Set `CHEESEIM_STORAGE_TYPE=mysql` along with `CHEESEIM_MYSQL_URL` and credentials.
+
+### MongoDB
+
+1. Deploy a replica set or sharded cluster (run `distro/mongo/enable-im-sharding.js` for sharding);
+2. Set `CHEESEIM_STORAGE_TYPE=mongo` and `MONGODB_URI` (supports per-module overrides via `*_MONGODB_URI`).
+
+<Pitfall title="Runtime Storage Engine Consistency">
+All services in the same cluster must use the same `CHEESEIM_STORAGE_TYPE`. Mixing different database engines across services within a single runtime deployment is not supported.
+</Pitfall>

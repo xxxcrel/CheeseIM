@@ -1,0 +1,57 @@
+---
+title: Postal Domain Model
+description: Understand how CheeseIM maps the four postal-domain roles—postoffice, postmaster, postman, and postbox—to exact responsibilities in a distributed IM system.
+---
+
+# Postal Domain Model <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM applies an intuitive "Postal" domain metaphor to split the real-time messaging pipeline, giving each service a single, sharply bounded responsibility instead of tangling connections, sequencing, storage, and push delivery together.
+</Intro>
+
+<YouWillLearn>
+- Which microservice corresponds to the post office counter, sorting office, postman, and mailbox
+- Why `postbox` is engineered with zero database dependencies
+- Which protocols and middleware connect these services
+</YouWillLearn>
+
+## Domain Roles & Service Mapping
+
+| Postal Metaphor | Service Module | IM Responsibilities | Storage Dependencies |
+| --- | --- | --- | --- |
+| **Post Office Counter** | `postoffice` | User-facing persistent connection gateway (TCP/WS): handles authentication, maintains online routing, accepts outbound mail (`CHAT_SEND`), and delivers inbound mail (`CHAT_RECV`) | Redis (no DB) |
+| **Sorting & Archives Office** | `postmaster` | Consumes `INGRESS`: performs idempotent deduplication, stamps each message with a monotonic `seq`, micro-batches writes to historical archives (`HISTORY`), and runs write-fanout for normal groups | PostgreSQL / Storage Layer + Redis |
+| **Intranet Postman** | `postman` | Consumes `DELIVERY`: batch-queries which post office hosts each recipient (`RouteSnapshot.gatewayNode`) and dispatches batched frames directly over intranet `:5149`; hands off to the mailbox when unreachable | Redis + Business Storage (control event compensation) |
+| **Offline Mailbox** | `postbox` | Consumes `OFFLINE_PUSH`: dispatches offline push notifications for offline users across registered devices and vendors (APNs / FCM / Huawei / Xiaomi / JPush) | Redis only (**zero DB dependency**) |
+
+## Why Split It This Way?
+
+```mermaid
+flowchart LR
+    C1["Sender"] --> PO1["postoffice\n(Counter Intake)"]
+    PO1 -->|INGRESS| PM["postmaster\n(Sequencing + Archive + Group Fanout)"]
+    PM -->|HISTORY| DB["History Storage"]
+    PM -->|DELIVERY| PN["postman\n(Route Lookup + Direct Push)"]
+    PN -->|Online :5149| PO2["postoffice\n(Last-Mile Delivery)"]
+    PO2 --> C2["Online Recipient"]
+    PN -->|Offline OFFLINE_PUSH| PB["postbox\n(Vendor Push)"]
+    PB --> C3["Offline Mobile Device"]
+```
+
+1. **Fault Isolation**: Third-party push vendor jitter only affects the per-vendor concurrency bulkhead inside `postbox` and never slows down `postoffice` connections or `postmaster` sequencing.
+2. **Independent Scaling**:
+   - Connection growth → Scale `postoffice` horizontally (`StatefulSet`)
+   - Write throughput / group fanout growth → Scale `postmaster` and Kafka partitions horizontally
+   - Online direct-push concurrency growth → Scale `postman` horizontally
+   - Offline push spikes → Scale `postbox` horizontally
+3. **Database-Free Edge Layer**: `api-server`, `postoffice`, and `postbox` hold zero database connection pools, eliminating the risk of exhausting DB connections when scaling edge nodes.
+
+<Pitfall title="Do Not Confuse postman with postbox">
+- `postman` handles **online delivery routing** (querying Redis online routes, direct-pushing to `postoffice` over intranet, and running control-event compensation) and produces `OFFLINE_PUSH` events when a recipient is offline.
+- `postbox` handles **invoking third-party push SDKs** (APNs / FCM / Huawei / Xiaomi / JPush) and managing device token lifecycles.
+</Pitfall>
+
+<Recap>
+- The postal domain decomposes the real-time pipeline into four independently scalable services collaborating over explicit queue topics and an intranet direct-push protocol.
+- Social relations and control-plane workflows remain owned by `api-server` and `business`, preserving a crisp boundary from the real-time postal pipeline.
+</Recap>

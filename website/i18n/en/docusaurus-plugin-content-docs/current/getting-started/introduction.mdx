@@ -1,0 +1,48 @@
+---
+title: Project Introduction
+description: What CheeseIM is, the problems it solves, and the overall structure of its server, SDK, and multi-platform applications.
+---
+
+# What Is CheeseIM? <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM is an open-source instant messaging infrastructure built for self-hosting and high-concurrency evolution, comprising a Java 25 distributed server, a Go 1.26 Client SDK, and Web / Desktop / Terminal reference applications.
+</Intro>
+
+<YouWillLearn>
+- CheeseIM's core positioning and target use cases
+- Boundaries across the three independent projects in the monorepo (`server/`, `sdks/go/`, `apps/`)
+- Why CheeseIM adopts the postal domain model, unified binary Protobuf, and extensible PostgreSQL storage
+</YouWillLearn>
+
+## Problems Solved
+
+Building an in-house instant messaging system typically runs into four classic engineering challenges:
+
+1. **Hard-to-decouple connections and business logic**: Connection management, message sequencing, persistence, and push delivery are tightly coupled in a single process, preventing independent scaling.
+2. **Fragile multi-device consistency**: Without a strictly monotonic conversation `seq` and device-level delivery watermarks, reconnections easily lead to missing messages, out-of-order delivery, or out-of-sync read states.
+3. **Protocol fragmentation**: Running TCP on mobile while downgrading Web to JSON multiplies client parsing complexity and schema evolution costs.
+4. **Storage lock-in**: Mixing social/business relations, conversation indices, and massive message histories prevents smooth progression from single-node development to large-scale partitioned/sharded deployments.
+
+CheeseIM provides a complete end-to-end reference implementation addressing all four challenges.
+
+## Three Independent Projects in the Monorepo
+
+| Directory | Tech Stack | Responsibilities |
+| --- | --- | --- |
+| `server/` | Java 25 · Spring Boot 4.2 · Apache Dubbo 3.3 · Gradle (17 submodules) | Six core business microservices, queue/state infrastructure, pluggable storage layer, and single-JVM / cluster runtime entrypoints |
+| `sdks/go/` | Go 1.26 · `google.golang.org/protobuf` | Official IM Client SDK (`client`) and shared multi-device sync state machine (`engine`) |
+| `apps/` | React 19 · TypeScript · Wails v3 · Bubble Tea | `CheeseWeb` (Web client), `CheeseDesk` (cross-platform desktop client), `CheeseBox` (TUI terminal client), and shared UI package `@cheeseim/ui` |
+
+## Core Architectural Highlights
+
+- **Six decoupled postal-domain services**: Clean boundaries across ingress gateway (`postoffice`), sequencing/persistence/group fanout (`postmaster`), intranet direct push (`postman`), offline push (`postbox`), core social & conversation logic (`business`), and HTTP control plane (`api-server`).
+- **One codebase, two deployment modes**: `all-in-one` (`bootstrap-all` + Chronicle + Dubbo `injvm`) for local single-JVM development and integration, and `cluster` (6 standalone services + Kafka + remote Dubbo + Redis Cluster/Sentinel) for distributed production clusters.
+- **Unified binary Protobuf wire protocol**: Both TCP (`:5148`) and WebSocket (`:5147` Binary Frame) share the exact same `message_protocol.proto` definition.
+- **Primary PostgreSQL storage + pluggable SPI**: Built around `storage-jdbc` + `storage-postgres` (jOOQ type-safe DSL + 32-way partitioning / Citus), with MySQL 8.0+ and MongoDB extensions selectable via `cheeseim.storage.type`.
+
+<Recap>
+- CheeseIM is a complete full-stack IM reference implementation spanning the server, Go SDK, and three client platforms.
+- The three sub-projects build independently without cross-language dependencies and collaborate via unified Protobuf and the HTTP control plane.
+- Next step: Head to [Quick Start](/docs/getting-started/quick-start) to launch the server locally and run a two-client integration test.
+</Recap>

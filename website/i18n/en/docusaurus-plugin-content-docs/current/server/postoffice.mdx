@@ -1,0 +1,33 @@
+---
+title: postoffice
+description: Netty TCP/WS persistent-connection gateway with three-pool isolation, stateless auth, 600s online routing, and internal direct-push ingress.
+---
+
+# postoffice <StatusBadge status="validated" />
+
+<Intro>
+`postoffice` is the client-facing persistent-connection gateway built on Netty (Linux Epoll / macOS KQueue), simultaneously exposing WebSocket (`:5147`) and TCP (`:5148`) binary Protobuf endpoints as well as an internal direct-push server (`:5149`).
+</Intro>
+
+## Core Responsibilities
+
+1. **Unified Binary Codec for Dual Protocols**: TCP uses length-prefixed binary frames and WebSocket accepts Binary Frames only; both share `message_protocol.proto`. Upon encountering an unknown `msgType` or malformed magic header, the decoder immediately discards the invalid bytes and closes the connection, preventing malicious clients from triggering byte-by-byte decoding DoS loops.
+2. **Three-Pool Thread Isolation**:
+   - `authExecutor`: Isolates authentication threads and queues (cluster default: 64 threads / 8,000 queue capacity) and checks channel liveness before enqueueing, avoiding wasted JWT and Redis work on already-disconnected clients during reconnect storms.
+   - Send-preparation / async-completion pools: Completely isolated from Netty EventLoops and Lettuce IO threads so serialization and callbacks never stall the event loops.
+3. **Online Routing & Keepalive**:
+   - After successful authentication, writes an `online:user:v2:{userId}` route snapshot (containing the stable `gatewayNode` identifier, default TTL `600s`).
+   - `RouteHeartbeatBuffer` combines event-driven renewal with periodic full scans of active connections, preventing quiet long-lived connections from expiring early and mistakenly falling back to offline push.
+4. **Internal Direct-Push Receiver (`:5149`)**: Accepts multi-channel coalesced downstream frames from `postman`, enforces channel writability watermarks (`32KB / 64KB`) and a 120s idle timeout, and delivers downstream messages to target device connections.
+5. **Same-Platform Mutual Exclusion & Login Leases**: Cluster mode enables `login-lease.enforce=true` by default and supports control-plane-initiated single-device or all-device `FORCE_LOGOUT`.
+
+## Deployment & Resource Characteristics
+
+- Deployed in Kubernetes as a **StatefulSet**, using the stable Pod ordinal as `CHEESEIM_POSTOFFICE_NODE_ID` so `postman` can route direct pushes by node name.
+- Production Helm manifests configure Guaranteed QoS and disable CPU-only scale-in to prevent gateway churn from triggering reconnect avalanches.
+- Port matrix: WS `5147` · TCP `5148` · DirectPush `5149` · management port `19080` (zero DB dependency; readiness checks only `readinessState,redis`).
+
+## Related Documentation
+
+- Authoritative design sources: `server/services/postoffice/ARCH.md` and `server/services/postoffice/docs/DESIGN.md`
+- Wire frame format: [TCP / WebSocket Protocol Reference](/docs/reference/tcp-websocket)

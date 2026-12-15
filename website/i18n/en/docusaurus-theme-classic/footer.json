@@ -1,0 +1,16 @@
+{
+  "link.title.文档导航": { "message": "Documentation" },
+  "link.title.生态与参考": { "message": "Ecosystem & Reference" },
+  "link.title.项目与社区": { "message": "Project" },
+  "link.item.label.快速开始": { "message": "Quick Start" },
+  "link.item.label.核心概念": { "message": "Core Concepts" },
+  "link.item.label.服务端架构": { "message": "Server Architecture" },
+  "link.item.label.Go SDK 接入": { "message": "Go SDK Guide" },
+  "link.item.label.多端客户端": { "message": "Applications" },
+  "link.item.label.HTTP API 参考": { "message": "HTTP API Reference" },
+  "link.item.label.TCP / WS 协议": { "message": "TCP / WS Protocol" },
+  "link.item.label.部署与运维": { "message": "Deployment & Ops" },
+  "link.item.label.GitHub 仓库": { "message": "GitHub Repository" },
+  "link.item.label.文档索引（仓库内）": { "message": "Repository Docs Index" },
+  "link.item.label.MIT 开源协议": { "message": "MIT License" }
+}

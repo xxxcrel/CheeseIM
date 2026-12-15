@@ -1,0 +1,58 @@
+---
+title: ACK & Message State Mechanism
+description: Distinguish the semantic boundaries and idempotent retry rules of CHAT_SEND_ACK, CHAT_RECV, CHAT_DELIVERY, and CHAT_READ.
+---
+
+# ACK & Message State Mechanism <StatusBadge status="validated" />
+
+<Intro>
+Cleanly separating the four acknowledgment semantics—"gateway acceptance", "downstream delivery", "device durable receipt", and "user read"—is essential for multi-device consistency and avoiding false offline pushes.
+</Intro>
+
+<YouWillLearn>
+- The fundamental difference between `CHAT_RECV` and `CHAT_DELIVERY`
+- The local persistence precondition required before a client sends a delivery ACK
+- The client message state machine (`sending` → `broker_accepted` → `delivered` → `read`)
+</YouWillLearn>
+
+## Comparison of the Four Commands & Semantics
+
+| Command Type | Direction | Protocol Payload | Semantics |
+| --- | --- | --- | --- |
+| `CHAT_SEND_ACK` | Server → Sender | `ProtoChatSendAck` | Gateway has durably enqueued the message into `INGRESS` (`BROKER_ACCEPTED`), returning the `serverMsgId` to `clientMsgId` mapping |
+| `CHAT_RECV` | Server → Recipient | `ProtoMessage` | Server pushes a new message downstream to an online recipient (delivery payload, not an acknowledgment signal) |
+| `CHAT_DELIVERY` | Recipient → Server / Server → Sender | `ProtoChatDeliveryAckCommand` / `ProtoChatDeliveryNotify` | Recipient device confirms the highest contiguous `maxDeliveredSeq` persisted locally; server records the high watermark and notifies the sender |
+| `CHAT_READ` | Reader → Server / Server → Both Parties | `ProtoChatReadCommand` / `ProtoChatReadNotify` | User has read up to `readSeq`, clearing unread counts and syncing to the user's other devices as well as the peer in direct chats |
+
+## Client Message State Transitions
+
+```mermaid
+stateDiagram-v2
+    [*] --> sending: Client calls SendText
+    sending --> broker_accepted: Receive CHAT_SEND_ACK (with serverMsgId)
+    broker_accepted --> delivered: Receive peer CHAT_DELIVERY (deliveredSeq >= msg.seq)
+    delivered --> read: Receive peer CHAT_READ (readSeq >= msg.seq)
+    broker_accepted --> read: Directly receive peer CHAT_READ (readSeq >= msg.seq)
+```
+
+## Reliable Contract for Device Delivery ACKs
+
+To prevent message loss if an app crashes or gets killed by the OS, `docs/PROTOCOL.md` enforces a strict device delivery ACK contract:
+
+1. **Persist first, acknowledge second**: Clients must only send `CHAT_DELIVERY` after the message has been durably committed to local storage (such as CheeseDesk's SQLite database or CheeseBox's atomic JSON store).
+2. **Idempotent retry with a stable `opId`**: Clients persist the pending `(operationId, conversationId, maxDeliveredSeq)` record inside the same local transaction as the message, replay it with the same `operationId` upon reconnection, and delete the pending record only after receiving server confirmation.
+3. **Cross-device offline push suppression**: Once any device belonging to a user confirms delivery, `postbox`'s push decision layer suppresses redundant offline push notifications.
+
+<Pitfall title="Never Treat Receiving CHAT_RECV as Delivery Completion">
+Sending `CHAT_DELIVERY` the moment raw TCP bytes arrive in client memory can cause the server to believe the device has safely stored the message—and skip offline fallback—if the app crashes immediately afterward. Always follow the sequence: "commit local transaction → call `AckDeliveredWithOperationID`".
+</Pitfall>
+
+## Revoke & Typing Indicators
+
+- **Revoke (`CHAT_REVOKE`)**: Controlled by a server-configurable revoke window (default `120s`). Revoking generates a control event and updates the history tombstone, prompting clients to render a revoked placeholder.
+- **Typing (`CHAT_TYPING`)**: Purely in-memory best-effort ephemeral state—never written to storage or sent to offline push. TTL is bounded server-side (default `4s`), and typing broadcasts are automatically disabled in normal groups exceeding 100 members.
+
+<Recap>
+- `CHAT_SEND_ACK` confirms enqueueing, `CHAT_RECV` delivers the message, `CHAT_DELIVERY` confirms durable device storage, and `CHAT_READ` advances the read high watermark.
+- Strictly following "persist locally first, then send `CHAT_DELIVERY` with a stable `opId`" eliminates message loss across client crashes.
+</Recap>

@@ -1,0 +1,48 @@
+---
+title: "Example: Group Creation & Group Messaging"
+description: Create groups via /api/server/groups and exchange group messages using canonical conversation IDs g:<groupId>.
+---
+
+# Example: Group Creation & Group Messaging <StatusBadge status="validated" />
+
+<Intro>
+This example shows how to create a group and add members via the business backend S2S API, then send group chat messages from the Go SDK using the canonical group conversation ID `g:<groupId>`.
+</Intro>
+
+## Step 1: Create a Group via the Backend S2S API
+
+```bash
+curl -X POST http://127.0.0.1:18079/api/server/groups \
+  -H 'Content-Type: application/json' \
+  -H 'X-CheeseIM-Server-Secret: <your-server-api-secret>' \
+  -d '{
+    "groupId": "grp-demo-01",
+    "groupName": "CheeseIM Dev",
+    "ownerUserId": "alice",
+    "memberUserIds": ["alice", "bob", "charlie"]
+  }'
+```
+
+You can subsequently manage group membership through these S2S endpoints:
+- Add members: `POST /api/server/groups/{groupId}/members`
+- Remove members: `POST /api/server/groups/{groupId}/members/remove`
+- Dismiss group: `POST /api/server/groups/{groupId}/dismiss`
+
+## Step 2: List Groups and Send Group Messages on the Client
+
+```go
+// Query group summaries for the current user
+groups, err := alice.ListGroups(ctx)
+if err != nil {
+    return err
+}
+
+// Send a group text message using the canonical group conversation ID "g:<groupId>"
+reqID := fmt.Sprintf("grp-%d", time.Now().UnixNano())
+_, err = alice.SendText(reqID, "g:grp-demo-01", "Hello everyone, welcome to CheeseIM group chat!")
+```
+
+## Behavior Differences: Regular Groups vs. Supergroups
+
+- **Regular Groups (≤500 members)**: `postmaster` defaults to a single-page 500-member in-memory fast path for write fanout—online members receive `CHAT_RECV` in real time, while offline members are routed to `postbox` for offline push.
+- **Supergroups**: Use read fanout without writing per-member `DELIVERY` events—online members receive a throttled lightweight `SEQ_NUDGE` (`ContentType.SEQ_NUDGE`), after which the client calls `PullMessages` to incrementally fetch new messages by `seq`.

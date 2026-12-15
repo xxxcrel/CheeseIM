@@ -1,0 +1,35 @@
+---
+title: postman
+description: Targeted online coalesced direct push, split AIMD circuit breaking, control-event compensation, and batched offline delivery handoff.
+---
+
+# postman <StatusBadge status="validated" />
+
+<Intro>
+`postman` delivers `DELIVERY` events produced by `postmaster` directly to each online user's target `postoffice` gateway node; when a user is offline or their gateway node is unreachable, it hands messages off in batches to the `OFFLINE_PUSH` queue.
+</Intro>
+
+## Core Responsibilities
+
+1. **Batch Route Lookup & Per-Node Frame Coalescing**:
+   - Consumes `DELIVERY` in batches and fetches the `RouteSnapshot` (`online:user:v2:{uid}`) for all target users in a single pass;
+   - Reads `RouteSnapshot.gatewayNode`, groups and coalesces messages per target `postoffice` node (up to 64 messages per frame), and pushes them directly to the gateway over `NettyGatewayPushTransport`'s multi-channel persistent connection pool (default: 4 connections per node on port `5149`).
+2. **Split AIMD Circuit Breaking & Single-Probe Recovery**:
+   - Separates fast disconnect trips from slow-timeout circuit breaking; once open, transitions through single-probe `HALF_OPEN` recovery so a recovering node is not immediately overwhelmed by full traffic.
+   - Falls back to `OnlineDispatcher` only when direct push is unavailable—never bypasses routing to broadcast blindly.
+3. **Synchronous Redelivery & Zero Silent Drops**:
+   - Items requiring backoff redelivery are written back synchronously via `QueueAdapter.send / sendBatch` before committing Kafka offsets, preserving per-item failure details and eliminating message loss from async scheduled retries during process crashes. Strips the internal retry-count attribute `_cheeseim_delivery_retry_count` before delivering to clients.
+4. **Sharded Control-Event Compensation**:
+   - Periodically scans undelivered control events (read receipts, delivery receipts, recalls, etc.) written by `business` across sharded buckets, pushing catch-up deliveries online and advancing delivery status.
+5. **Batched Offline Handoff**:
+   - All offline or unreachable messages are routed uniformly through `OfflinePushEventProducer` → `QueueAdapter.sendBatch` to `OFFLINE_PUSH`; direct calls to `KafkaTemplate` are forbidden.
+
+## Dependencies & Ports
+
+- Storage domains: `cheeseim.storage.enabled-domains: business`
+- Queue consumer group: `push-delivery`
+- Dubbo port: `20883`, management port: `19083` (`readiness` checks `readinessState,storage,redis`)
+
+## Related Documentation
+
+- Authoritative design sources: `server/services/postman/ARCH.md` and `server/services/postman/docs/DESIGN.md`

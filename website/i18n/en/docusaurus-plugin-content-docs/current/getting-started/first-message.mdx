@@ -1,0 +1,123 @@
+---
+title: Send Your First Message
+description: Issue an IM Token via the S2S API, establish a TCP persistent connection with the Go SDK, send a message, and receive acknowledgments.
+---
+
+# Send Your First Message <StatusBadge status="validated" />
+
+<Intro>
+This guide demonstrates the standard minimal integration flow for third-party applications: your application backend requests a stateless IM Token from `/api/server/tokens`, and the client uses the Go SDK to connect and send a direct text message.
+</Intro>
+
+<YouWillLearn>
+- Why IM Tokens must be issued by your backend via the S2S endpoint
+- How to initialize the client and open a persistent connection with `sdks/go/client`
+- How to send messages and listen for `CHAT_SEND_ACK` and `CHAT_RECV` events
+</YouWillLearn>
+
+## Step 1: Issue an IM Token from Your Backend
+
+Clients **must never hold** `CHEESEIM_SERVER_API_SECRET` or `CHEESEIM_TOKEN_SECRET`. After authenticating a user through your own login system, your backend calls `api-server` with `X-CheeseIM-Server-Secret` to issue an IM Token:
+
+```bash
+curl -X POST http://127.0.0.1:18079/api/server/tokens \
+  -H 'Content-Type: application/json' \
+  -H 'X-CheeseIM-Server-Secret: <your-server-api-secret>' \
+  -d '{
+    "userId": "alice",
+    "deviceId": "dev-mac-01",
+    "platform": "desktop",
+    "nickname": "Alice"
+  }'
+```
+
+The endpoint returns a signed HS256 `token` along with its expiration time, which your backend forwards to the target client.
+
+## Step 2: Initialize the Go SDK and Log In
+
+Using the repository module `github.com/cheeseim/cheeseim-go-sdk/client`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/cheeseim/cheeseim-go-sdk/client"
+	"github.com/cheeseim/cheeseim-go-sdk/types"
+)
+
+func main() {
+	cli := client.New(client.Config{
+		APIBaseURL: "http://127.0.0.1:18079",
+		TCPAddr:    "127.0.0.1:5148",
+		DeviceID:   "dev-mac-01",
+		Platform:   "desktop",
+		Timeout:    10 * time.Second,
+		TokenProvider: func(ctx context.Context) (string, error) {
+			// In production, call your own backend API to obtain a fresh IM Token
+			return "<im-token-from-your-backend>", nil
+		},
+	})
+	defer cli.Close()
+
+	ctx := context.Background()
+	bootstrap, err := cli.LoginWithProvider(ctx)
+	if err != nil {
+		log.Fatalf("login failed: %v", err)
+	}
+	fmt.Printf("connected as %s, conversations=%d\n",
+		cli.CurrentUserID(), len(bootstrap.Conversations))
+
+	// Start the event consumption loop
+	go func() {
+		for ev := range cli.Events() {
+			switch ev.Type {
+			case types.EventSendAck:
+				fmt.Printf("broker accepted: clientMsgId=%s serverMsgId=%s\n",
+					ev.SendAck.ClientMsgID, ev.SendAck.ServerMsgID)
+			case types.EventMessageReceived:
+				fmt.Printf("received seq=%d from=%s content=%s\n",
+					ev.Message.Sequence, ev.Message.SenderID, string(ev.Message.Content))
+			}
+		}
+	}()
+
+	// Send a direct message to bob (canonical direct conversation ID format: s:<minUid>:<maxUid>)
+	reqID := fmt.Sprintf("req-%d", time.Now().UnixNano())
+	msg, err := cli.SendText(reqID, "s:alice:bob", "Hello CheeseIM!")
+	if err != nil {
+		log.Fatalf("send failed: %v", err)
+	}
+	fmt.Printf("sent optimistic message clientMsgId=%s\n", msg.ClientMsgID)
+
+	time.Sleep(3 * time.Second)
+}
+```
+
+## Step 3: Observe Message State Transitions
+
+Once sent, the client observes three clearly separated state transitions:
+
+1. **Optimistic local state (`sending`)**: `SendText` immediately returns a local optimistic message object as soon as the Protobuf frame is written to the TCP connection.
+2. **Gateway queue acceptance (`broker_accepted`)**: After `postoffice` writes the message to the `INGRESS` queue and receives the Broker ACK, it returns `CHAT_SEND_ACK` carrying the server-generated `serverMsgId`.
+3. **Peer persistence and read receipt (`delivered` / `read`)**: After the recipient persists the message locally and reports the `CHAT_DELIVERY` high watermark—and advances `CHAT_READ` upon opening the conversation—the sender updates message state automatically via the event channel.
+
+<DeepDive title="Why Is the Canonical Direct Conversation ID Written as s:alice:bob?">
+
+CheeseIM permits only four canonical conversation ID prefixes end-to-end, ensuring zero ambiguity across clients, gateways, sequencers, and storage layers:
+
+- `s:<uid1>:<uid2>`: Direct message (the two user IDs sorted lexicographically in ascending order)
+- `g:<groupId>`: Group chat (both normal groups and super groups)
+- `n:<userId>`: Personal system notification stream
+- `ng:<groupId>`: Group notification stream
+
+</DeepDive>
+
+<Recap>
+- Your backend calls `/api/server/tokens` to issue IM Tokens; clients hold only short-lived tokens and never touch the S2S Secret.
+- For production clients, build on top of `sdks/go/engine` to automatically gain local persistence, durable delivery ACK retries, and gap-filling sync after reconnection.
+</Recap>

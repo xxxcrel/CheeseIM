@@ -1,4 +1,5 @@
 import React from 'react';
+import { translate } from '@docusaurus/Translate';
 
 interface ChildrenProps {
   children: React.ReactNode;
@@ -14,12 +15,13 @@ export function Intro({ children }: ChildrenProps): React.JSX.Element {
 }
 
 export function YouWillLearn({
-  title = '本页你将了解',
+  title,
   children,
 }: TitleChildrenProps): React.JSX.Element {
+  const heading = title ?? translate({ id: 'doc.youWillLearn', message: '本页你将了解' });
   return (
-    <section className="cheese-learn-card" aria-label={title}>
-      <h3 className="cheese-learn-card__title">{title}</h3>
+    <section className="cheese-learn-card" aria-label={heading}>
+      <h3 className="cheese-learn-card__title">{heading}</h3>
       {children}
     </section>
   );
@@ -36,7 +38,9 @@ export function DeepDive({
     <details className="cheese-deepdive">
       <summary>
         <span>{title}</span>
-        <span className="cheese-deepdive__tag">Deep Dive</span>
+        <span className="cheese-deepdive__tag">
+          {translate({ id: 'doc.deepDiveTag', message: '深入解析' })}
+        </span>
       </summary>
       <div className="cheese-deepdive__body">{children}</div>
     </details>
@@ -44,24 +48,26 @@ export function DeepDive({
 }
 
 export function Pitfall({
-  title = '注意边界',
+  title,
   children,
 }: TitleChildrenProps): React.JSX.Element {
+  const heading = title ?? translate({ id: 'doc.pitfall', message: '注意边界' });
   return (
     <aside className="cheese-pitfall" role="note">
-      <div className="cheese-pitfall__title">{title}</div>
+      <div className="cheese-pitfall__title">{heading}</div>
       <div>{children}</div>
     </aside>
   );
 }
 
 export function Recap({
-  title = '要点回顾',
+  title,
   children,
 }: TitleChildrenProps): React.JSX.Element {
+  const heading = title ?? translate({ id: 'doc.recap', message: '要点回顾' });
   return (
-    <section className="cheese-recap-card" aria-label={title}>
-      <h3 className="cheese-recap-card__title">{title}</h3>
+    <section className="cheese-recap-card" aria-label={heading}>
+      <h3 className="cheese-recap-card__title">{heading}</h3>
       {children}
     </section>
   );

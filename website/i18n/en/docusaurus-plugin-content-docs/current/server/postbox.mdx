@@ -1,0 +1,46 @@
+---
+title: postbox
+description: Zero-DB standalone offline push service with a pure Redis lease state machine, full multi-device dispatch, and per-vendor concurrency bulkheads.
+---
+
+# postbox <StatusBadge status="validated" />
+
+<Intro>
+`postbox` consumes the `OFFLINE_PUSH` queue and dispatches offline messages to all of a user's registered mobile devices through vendor push channels (APNs / FCM / Huawei / Xiaomi / JPush) with **zero database dependencies** (`enabled-domains: none`).
+</Intro>
+
+## Core Responsibilities
+
+1. **Secondary Suppression & False-Push Prevention**:
+   - Before dispatching an `OFFLINE_PUSH` batch, re-checks users' latest online routes and device delivery acknowledgments in bulk: if a user has already reconnected or confirmed delivery on another device, the push is suppressed and acknowledged immediately.
+2. **Pure Redis Lease State Machine**:
+   - Atomically claims push leases (default 15s) and daily quotas using single-key Lua scripts;
+   - Distinguishes `SUPPRESSED`, `SUCCEEDED`, `RETRYABLE_FAILED`, `AMBIGUOUS` (ambiguous read-timeout outcome), and `TERMINAL_FAILED`. `AMBIGUOUS` results remain deduplicated for the duration of the lease window to avoid duplicate notifications, and safely recover once the lease expires.
+3. **Full Multi-Device Dispatch & Automatic Dead-Token Pruning**:
+   - Iterates over all registered devices for a user (e.g., both iOS and Android) and dispatches to each one, never silently dropping remaining devices after the first succeeds;
+   - Immediately prunes dead tokens upon vendor-confirmed invalid-token errors (APNs `BadDeviceToken`/`Unregistered`/`DeviceTokenNotForTopic`, FCM `UNREGISTERED`, Huawei `80300007`, Xiaomi `20301`, JPush `1011`).
+4. **Dual-Pool Isolation & Per-Vendor Bulkheads**:
+   - Separates the batch orchestration pool from the vendor invocation pool to prevent parent-child task deadlocks; each vendor has an independent `Semaphore` concurrency bulkhead (default `64`) so slowdowns or throttling on one vendor cannot degrade others.
+   - Graceful shutdown waits for in-flight tasks to drain (`awaitTerminationSeconds = 25`), and APNs client shutdown explicitly awaits completion.
+5. **Active Device-Token Renewal & Batched Cleanup**:
+   - `DeviceTokenServiceImpl` automatically renews token TTLs on a 6-hour throttle window whenever an active user's device list is read, preventing long-term active users from losing push notifications after 30 days; scheduled cleanup uses 200-key `multiGet` batches instead of serial per-key `GET` calls.
+
+## Vendor Channel Support Matrix
+
+| Vendor Channel | Implementation | Platform | Key Reliability Handling |
+| --- | --- | --- | --- |
+| APNs | `APNsPushProvider` | iOS | Pushy persistent connections + explicit graceful shutdown wait |
+| FCM | `FCMPushProvider` | Android | Firebase Admin SDK + error-code retry classification |
+| Huawei Push Kit | `HuaweiPushProvider` | Android (OEM) | Locked CAS invalidation for OAuth2 tokens to prevent concurrent over-eviction |
+| Xiaomi Push | `XiaomiPushProvider` | Android (OEM) | `20301` classified as terminal to trigger pruning; `20302`/`66001` retried |
+| JPush | `JPushProvider` | iOS / Android | Read timeouts classified as `AMBIGUOUS`; `1011` triggers token pruning |
+
+## Dependencies & Ports
+
+- Storage domains: `cheeseim.storage.enabled-domains: none` (zero DB)
+- Queue consumer group: `push-offline`
+- Dubbo port: `20882`, management port: `19082` (`readiness` checks only `readinessState,redis`)
+
+## Related Documentation
+
+- Authoritative design sources: `server/services/postbox/ARCH.md` and `server/services/postbox/docs/DESIGN.md`

@@ -1,0 +1,60 @@
+---
+title: Go SDK API Reference
+description: Quick reference for core exported methods and domain types in github.com/cheeseim/cheeseim-go-sdk/client and types.
+---
+
+# Go SDK API Reference <StatusBadge status="validated" />
+
+<Intro>
+All signatures below are verified against the repository source files `sdks/go/client/client.go`, `sdks/go/engine/engine.go`, and `sdks/go/types/types.go`.
+</Intro>
+
+## `client.Client` Exported Methods
+
+### Lifecycle & Authentication
+
+| Method Signature | Description |
+| --- | --- |
+| `New(cfg Config) *Client` | Create an SDK client instance |
+| `LoginWithToken(ctx, imToken) (types.BootstrapData, error)` | Open a persistent connection with an IM Token and fetch initial bootstrap data |
+| `LoginWithProvider(ctx) (types.BootstrapData, error)` | Fetch a token via `cfg.TokenProvider` and log in |
+| `RefreshToken(newToken string) error` | Refresh the IM Token in place on the active TCP connection |
+| `Reconnect(ctx) (types.BootstrapData, error)` | Re-establish the TCP connection after disconnect and re-bootstrap |
+| `Logout(ctx) error` | Close the connection, clear buffers, and revoke the current token |
+| `Close() error` | Close the local persistent connection and event pump |
+| `Events() <-chan types.Event` | Return the read-only real-time event channel |
+| `CurrentUserID() string` | Return the currently authenticated user ID |
+
+### Messaging, Receipts & Sync
+
+| Method Signature | Description |
+| --- | --- |
+| `SendText(requestID, conversationID, text string) (types.Message, error)` | Send a 1:1 or group text message |
+| `AckDelivered(conversationID string, deliveredSeq int64) error` | Report device delivery high-watermark (auto-generates `opId`) |
+| `AckDeliveredWithOperationID(opID, conversationID string, deliveredSeq int64) error` | Idempotently report device delivery high-watermark with a stable `opId` |
+| `MarkRead(ctx, conversationID string, readSeq int64) error` | Advance conversation read high-watermark |
+| `RevokeMessage(conversationID, serverMsgID, reason string) error` | Revoke a specified message |
+| `SendTyping(conversationID string, action types.TypingAction) error` | Publish typing status (`TypingActionStart` / `TypingActionStop`) |
+| `SyncConversations(ctx) (types.ConversationSyncResult, error)` | Incrementally sync conversation metadata and update the local cursor |
+| `SyncControlEvents(ctx, cursor int64, limit int) (types.ControlEventSyncResult, error)` | Pull reliable control events page by page |
+| `GetConversationMaxSeqs(ctx) ([]types.ReadSnapshot, error)` | Fetch latest server-side `maxSeq` snapshots for conversations |
+| `PullMessages(ctx, ranges []types.SeqRange, limitPerConversation int64) ([]types.PulledConversationMessages, error)` | Batch-pull historical messages by `seq` ranges |
+| `OpenConversation(ctx, conversationID string, limit int) ([]types.Message, error)` | Fetch the most recent `limit` messages of a conversation |
+
+### Social, Settings & Multi-Device Control
+
+| Method Signature | Description |
+| --- | --- |
+| `AddFriend` / `ListFriends` / `ListIncomingFriendRequests` / `ListOutgoingFriendRequests` | Send and query friend requests and friend lists |
+| `AcceptFriendRequest` / `RejectFriendRequest` / `CancelFriendRequest` | Handle incoming or cancel outgoing friend requests |
+| `ListGroups(ctx) ([]types.Group, error)` | List groups the current user belongs to |
+| `ListBlacklist` / `BlockUser` / `UnblockUser` | Query, add, and remove blacklisted users |
+| `SetConversationSettings` / `DeleteConversation` | Configure conversation pin/mute settings and delete a conversation per user |
+| `GetUserSettings` / `UpdateUserSettings` | Read and update global message receive preferences |
+| `KickoffDevice` / `KickoffAll` | Kick off a single device or all devices |
+
+## Core Domain Types (`sdks/go/types`)
+
+- `types.Message`: Includes `Sequence`, `ClientMsgID`, `ServerMsgID`, `SenderID`, `ReceiverID`, `GroupID`, `ContentType`, `ChatType`, `Content`, `SendTime`, `Attributes`, and related fields.
+- `types.MessageDeliveryState`: `sending` / `broker_accepted` / `delivered` / `read`.
+- `types.ControlEventType`: `ControlEventReadAdvanced (1)`, `ControlEventMessageRevoked (2)`, `ControlEventTypingStarted (3)`, `ControlEventTypingStopped (4)`, `ControlEventDeliveryAdvanced (5)`.

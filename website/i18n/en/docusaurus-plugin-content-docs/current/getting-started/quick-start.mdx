@@ -1,0 +1,114 @@
+---
+title: Quick Start
+description: Prerequisites, one-command two-client E2E verification script, and starting the local all-in-one server with PostgreSQL and Redis.
+---
+
+# Quick Start <StatusBadge status="validated" />
+
+<Intro>
+This page offers the shortest path to running CheeseIM locally: use the one-command script to verify the full two-client messaging pipeline in minutes, or manually start the single-JVM `bootstrap-all` server backed by PostgreSQL and Redis.
+</Intro>
+
+<YouWillLearn>
+- Local prerequisites for running the CheeseIM server and clients
+- How to run the full end-to-end two-client verification via a single script
+- How to start the server locally in `all-in-one` mode with PostgreSQL and Redis
+</YouWillLearn>
+
+## Prerequisites
+
+| Tool | Version Requirement | Notes |
+| --- | --- | --- |
+| JDK | **Java 25** | Required for building and running `server/` with Gradle |
+| Go | **Go 1.26.0+** | Required for `sdks/go`, `CheeseBox`, and the `CheeseDesk` core |
+| Node.js | **Node 20+ / 22 LTS** | Required for `CheeseWeb` and the documentation site |
+| PostgreSQL | **16+ / 17** | Default recommended primary storage (MySQL 8.0+ / MongoDB extensions also supported) |
+| Redis | **7.0+** | Online routing, segmented `seq` cache, rate limiting, and deduplication state |
+| Docker | Optional | For running the one-command E2E script or spinning up local middleware |
+
+## Option 1: One-Command Two-Client E2E Verification
+
+The repository includes an automated end-to-end verification script that automatically starts middleware and `bootstrap-all`, exercising the full chain: **IM Token issuance → TCP authentication → send & ACK → peer receipt → delivery/read receipts → revoke → history pull**:
+
+```bash
+./distro/docker/run-cheesebox-e2e.sh
+```
+
+To keep middleware running after the script finishes for interactive debugging, set the environment variable:
+
+```bash
+CHEESEIM_E2E_KEEP_MIDDLEWARE=1 ./distro/docker/run-cheesebox-e2e.sh
+```
+
+## Option 2: Start Local `all-in-one` with PostgreSQL + Redis
+
+### 1. Initialize PostgreSQL Schemas
+
+Create a database (for example, `cheese_im`), then import the business and message history schema scripts:
+
+```bash
+psql -U postgres -d cheese_im -f distro/postgres/schema-business.sql
+psql -U postgres -d cheese_im -f distro/postgres/schema-history.sql
+```
+
+### 2. Launch `bootstrap-all`
+
+`application-all.yml` ships with default local-only secrets for development, which you can also override explicitly via environment variables:
+
+```bash
+export CHEESEIM_STORAGE_TYPE=postgres
+export CHEESEIM_POSTGRES_URL='jdbc:postgresql://127.0.0.1:5432/cheese_im'
+export CHEESEIM_POSTGRES_USERNAME=postgres
+export CHEESEIM_POSTGRES_PASSWORD=postgres
+
+cd server
+./gradlew :bootstrap-all:bootRun
+```
+
+Once started, the following default ports are exposed locally:
+
+| Port | Protocol / Purpose |
+| --- | --- |
+| `18079` | HTTP control plane and `/api/server/**` S2S management endpoints |
+| `5147` | WebSocket persistent connection entrypoint (path `/ws`, Binary Frame only) |
+| `5148` | TCP persistent connection entrypoint (Binary Protobuf) |
+| `5149` | Gateway intranet direct-push port (in-process direct delivery under `all-in-one` single JVM) |
+
+### 3. Launch Two Clients for Interactive Verification
+
+Start any client, such as the `CheeseBox` TUI:
+
+```bash
+cd apps/CheeseBox
+go run ./cmd/cheesebox
+```
+
+Or launch `CheeseWeb` (browser client):
+
+```bash
+cd apps/CheeseWeb
+npm install
+npm run dev
+```
+
+<Pitfall title="Security Warning">
+The default secrets in `application-all.yml` are strictly for local development and integration. Any staging or production environment must inject independent random secrets of at least 32 bytes via `CHEESEIM_TOKEN_SECRET` and `CHEESEIM_SERVER_API_SECRET`.
+</Pitfall>
+
+## Verify the Server & SDK Test Suites
+
+Confirm that your local build environment is healthy (no external DB or Redis is required—tests run against embedded and mock environments):
+
+```bash
+cd server
+./gradlew compileJava
+./gradlew :postoffice:test :postmaster:test :postman:test :postbox:test :business:test :api-server:test
+
+cd ../sdks/go
+go test ./...
+```
+
+<Recap>
+- For local development, start with `bootstrap-all` (`cheeseim.runtime.mode=all-in-one`), which runs all six services inside a single JVM.
+- Next, proceed to [Send Your First Message](/docs/getting-started/first-message) to issue a token, open a TCP connection, and exchange real-time messages with the Go SDK.
+</Recap>

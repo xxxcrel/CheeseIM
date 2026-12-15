@@ -1,0 +1,44 @@
+---
+title: TCP / WebSocket Wire Protocol
+description: Binary Protobuf framing contract for TCP (:5148) and WebSocket (:5147 /ws), real-time command table, and session constraints.
+---
+
+# TCP / WebSocket Wire Protocol <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM strictly prohibits downgrading to JSON command bodies: both TCP (`:5148`) and WebSocket (`:5147/ws`) uniformly transport binary `ProtoClientEnvelope` and `ProtoServerEnvelope` frames encoded from `message_protocol.proto`.
+</Intro>
+
+## Transport Boundaries
+
+- **TCP (`:5148`)**: Custom binary length-delimited frames carrying Protobuf payloads; upon encountering an unknown `msgType` or malformed header, the buffer is immediately discarded and the connection is closed to prevent decode DoS.
+- **WebSocket (`:5147/ws`)**: Accepts **Binary Frames** only, whose payload is the raw `ProtoClientEnvelope` / `ProtoServerEnvelope` byte stream; text frames are rejected.
+- **Enforced Identity & Policy Protection**: Client-supplied `senderId` is forcibly overwritten by `postoffice` with the verified session's `userId`; client-supplied `ProtoMessageOptions` policy flags are cleared at the gateway so only server-side policies and internal notifications take effect.
+
+## Core Real-Time Command Mapping
+
+| Capability | Client Payload | Server Payload | Description |
+| --- | --- | --- | --- |
+| Connection Auth | `ProtoAuthRequest` | `ProtoAuthResponse` | First frame upon connecting, carrying a short-lived HS256 IM token |
+| Heartbeat | `HEARTBEAT` | `HEARTBEAT` | Keeps the connection alive and renews the 600s online route TTL |
+| Send Message | `ProtoMessage` | `ProtoChatSendAck` / `ProtoMessage` | `CHAT_SEND` upstream, `CHAT_SEND_ACK` acknowledges queue acceptance, `CHAT_RECV` downstream |
+| Device Delivery | `ProtoChatDeliveryAckCommand` | `ProtoChatDeliveryNotify` | Reports `maxDeliveredSeq` with a stable `opId` after local persistence |
+| Read Receipt | `ProtoChatReadCommand` | `ProtoChatReadNotify` | Advances conversation `readSeq` and syncs across devices |
+| Revoke Message | `ProtoChatRevokeCommand` | `ProtoChatRevokeNotify` | Requests revocation within the revoke window and generates a tombstone |
+| Typing Indicator | `ProtoChatTypingCommand` | `ProtoChatTypingNotify` | Pure in-memory ephemeral state (default TTL 4s) |
+| Force Logout | — | `ProtoForceLogoutNotify` | Sent before closing the connection on ban, kickoff, or same-platform eviction |
+
+## `ProtoMessageOptions` Enforcement Matrix
+
+| Field | Status | Enforcing Component & Semantics |
+| --- | --- | --- |
+| `needHistory` | Enforced | `postmaster` controls whether the message is persisted to history storage |
+| `needUnreadCount` | Enforced | Both `postmaster` hot unread counters and storage-layer cold recalculation honor this flag |
+| `needOnlinePush` | Enforced | `postmaster` controls whether an online delivery event is published |
+| `needOfflinePush` | Enforced | Read by send-pipeline DND override, `postman` gating, and `postbox` offline push |
+| `notification` | Enforced | Distinguishes notification streams (including `n:` / `ng:` routing and DND evaluation) |
+| `needConversation` / `senderSync` / `needLastMessage` | Reserved for compatibility | Field numbers preserved for wire and inbox hash compatibility; no standalone toggle semantics |
+
+## Related Documentation
+
+- Authoritative wire protocol details: `server/services/postoffice/docs/TCP_PROTOCOL.md`, `docs/PROTOCOL.md`

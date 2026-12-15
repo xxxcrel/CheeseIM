@@ -1,0 +1,73 @@
+---
+title: Local Development & Debugging
+description: Local single-JVM all-in-one, split-module standalone, and dual-client E2E debugging workflows.
+---
+
+# Local Development & Debugging <StatusBadge status="validated" />
+
+<Intro>
+This page summarizes the three most common local run and verification workflows for day-to-day development: single-JVM `all-in-one`, split-module `standalone`, and dual-client integration debugging.
+</Intro>
+
+## 1. Local `all-in-one` Startup (Recommended)
+
+Using PostgreSQL + Redis as an example:
+
+```bash
+# 1) Initialize database schemas
+psql -U postgres -d cheese_im -f distro/postgres/schema-business.sql
+psql -U postgres -d cheese_im -f distro/postgres/schema-history.sql
+
+# 2) Start the single-JVM server
+export CHEESEIM_STORAGE_TYPE=postgres
+export CHEESEIM_POSTGRES_URL='jdbc:postgresql://127.0.0.1:5432/cheese_im'
+export CHEESEIM_POSTGRES_USERNAME=postgres
+export CHEESEIM_POSTGRES_PASSWORD=postgres
+
+cd server
+./gradlew :bootstrap-all:bootRun
+```
+
+## 2. Split-Module Debugging (`standalone` + Middleware Compose)
+
+`distro/docker/docker-compose.middleware.yml` starts **Consul + Kafka + Zookeeper + Kafka Console** locally (PostgreSQL and Redis are not included and must be provided separately on your host):
+
+```bash
+docker compose -f distro/docker/docker-compose.middleware.yml up -d
+```
+
+- Kafka Console inside the container connects to `kafka:9092`;
+- Java modules launched on the host must set `KAFKA_BOOTSTRAP_SERVERS=localhost:9094`.
+
+Start each module individually:
+
+```bash
+cd server
+./gradlew :business:bootRun
+./gradlew :postmaster:bootRun
+./gradlew :postman:bootRun
+./gradlew :postbox:bootRun
+./gradlew :postoffice:bootRun
+./gradlew :api-server:bootRun
+```
+
+## 3. End-to-End Regression Verification Commands
+
+```bash
+# Java server compilation and full module test suite
+cd server
+./gradlew compileJava
+./gradlew :api-server:test :business:test :postoffice:test :postmaster:test :postman:test :postbox:test
+
+# Go SDK
+cd ../sdks/go
+go test -race ./...
+
+# CheeseBox TUI
+cd ../apps/CheeseBox
+go test -race ./...
+```
+
+## Related Documentation
+
+- Authoritative runbook: `docs/CLIENT_RUNBOOK.md`

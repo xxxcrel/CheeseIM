@@ -1,0 +1,100 @@
+---
+title: Message Lifecycle
+description: End-to-end breakdown of a durable message from client send and gateway acceptance through sequencing, persistence, online direct push, and offline fallback.
+---
+
+# Message Lifecycle <StatusBadge status="validated" />
+
+<Intro>
+In CheeseIM, a message travels from sender to recipient through five decoupled stages—**Gateway Acceptance, Async Sequencing & Persistence, Targeted Online Direct Push, Offline Fallback, and Status Receipts**—each capable of independent fault tolerance and retry.
+</Intro>
+
+<YouWillLearn>
+- The complete end-to-end sequence of a standard durable message
+- Exactly when the sender receives `CHAT_SEND_ACK`
+- Fanout differences between normal groups (≤500 members) and super groups
+- How unreachable online pushes automatically fall back to offline push
+</YouWillLearn>
+
+## End-to-End Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant S as Sender Client
+    participant G as postoffice
+    participant Q as QueueAdapter (Kafka / Chronicle)
+    participant M as postmaster
+    participant P as postman
+    participant B as postbox
+    participant R as Redis
+    participant DB as Storage (PostgreSQL)
+    participant Recv as Recipient Client
+
+    Note over S,G: Stateless HS256 IM Token already authenticated
+    S->>G: CHAT_SEND (Binary Protobuf)
+    G->>G: Check permissions, enforce senderId, generate serverMsgId
+    G->>Q: sendAsync(INGRESS, key=conversationId)
+    par Sender Acceptance ACK
+        Q-->>G: Async Broker ACK callback
+        G-->>S: CHAT_SEND_ACK (BROKER_ACCEPTED)
+    and Async Sequencing & Persistence
+        Q-->>M: Batch consume INGRESS
+        M->>R: Inbox idempotent claim + ConversationSeqAllocator monotonic seq
+        M->>Q: Publish HISTORY + DELIVERY (or GROUP_FANOUT)
+        par Batched History Persistence
+            Q-->>M: Batch consume HISTORY
+            M->>DB: Cross-conversation multi-row insert history + id_mapping, advance durableSeq
+        and Targeted Online Direct Push
+            Q-->>P: Batch consume DELIVERY
+            P->>R: Batch read online:user:v2:{uid}
+            P->>G: Intranet Netty multi-channel batched push (:5149)
+            G-->>Recv: CHAT_RECV (Binary Protobuf)
+            Recv-->>G: CHAT_DELIVERY (device delivery high watermark)
+            opt Recipient offline or gateway unreachable
+                P->>Q: Batch publish OFFLINE_PUSH
+                Q-->>B: Consume OFFLINE_PUSH -> 5 vendor channels
+            end
+        end
+    end
+```
+
+## Five Key Stages Explained
+
+### 1. Ingress & Acceptance (`postoffice`)
+
+- The client sends `ProtoClientEnvelope(CommandType.CHAT_SEND)` carrying a `clientMsgId` for retry idempotency.
+- The gateway forcibly overwrites `senderId` with the authenticated session's `userId` and clears any client-spoofed `ProtoMessageOptions` flags.
+- Permission checks run via a single aggregated RPC (backed by a short-TTL cache); once written to the `INGRESS` queue, the async callback returns `CHAT_SEND_ACK`.
+
+### 2. Sequencing & Orchestration (`postmaster` — `INGRESS`)
+
+- `INGRESS` is partitioned by `conversationId` so messages within the same conversation are processed in order by the same consumer.
+- The batch claims idempotency keys via the Redis Inbox and invokes `ConversationSeqAllocator` to assign strictly monotonic conversation `seq` values.
+- Emits `HISTORY` events alongside delivery events (direct chats publish `DELIVERY` directly, normal groups publish `GROUP_FANOUT`, and super groups publish only `HISTORY` while triggering throttled `SEQ_NUDGE`).
+
+### 3. Micro-Batched Persistence (`postmaster` — `HISTORY`)
+
+- Aggregates cross-conversation history batches and executes a single multi-row `INSERT ... ON CONFLICT DO NOTHING` into `im_message_history` and `im_message_id_mapping`, performing a follow-up conflict query only when a primary-key conflict actually occurs.
+- After successful persistence, monotonically advances the conversation's `durableSeq`, ensuring history pull APIs only expose durably stored messages.
+
+### 4. Batched Online Direct Push (`postman` → `postoffice`)
+
+- `postman` batch-queries online routing snapshots for target users, groups payloads by target `gatewayNode` into batched frames (up to 64 messages per frame), and pushes directly to the target `postoffice` over a pooled intranet connection (`:5149`).
+- `postoffice` writes the `ProtoServerEnvelope` to the target device channel, with serialization and submission decoupled from Lettuce IO threads.
+
+### 5. Offline Fallback (`postman` → `postbox`)
+
+- When no online route exists, a channel is unwritable, or a gateway is circuit-broken, `postman` batch-writes `OFFLINE_PUSH` events via `OfflinePushEventProducer`.
+- `postbox` double-checks that the user is still offline and has not acknowledged delivery on another device, then dispatches vendor notifications in parallel across all registered devices for that user.
+
+<DeepDive title="Fanout Differences Between Normal Groups and Super Groups">
+
+- **Normal Group (`NORMAL_GROUP`, up to 500 members)**: `GroupFanoutEventListener` defaults to `member-page-size: 500` and `batch-size: 500`, allowing all members to be dispatched in a single page via an in-memory fast path without writing fanout job state tables.
+- **Super Group (`SUPER_GROUP`)**: Uses read-fanout—neither writing `DELIVERY` events nor triggering offline push. `SuperGroupSeqNudgeService` uses a per-group throttle window (default `2000ms`), cursor rotation, and a 30s local member-page cache to send lightweight `SEQ_NUDGE` signals to online members, who pull history on demand.
+
+</DeepDive>
+
+<Recap>
+- `CHAT_SEND_ACK` confirms that a message has reliably entered the `INGRESS` queue (`BROKER_ACCEPTED`); it does not mean the peer has received or persisted it.
+- History persistence and online delivery run in parallel and are fully decoupled, with queue retries, lease recovery, and dead-letter isolation protecting against transient failures.
+</Recap>
