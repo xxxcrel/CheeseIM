@@ -44,8 +44,8 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     private static final int MAX_PULL_LIMIT = 200;
     /** 单次多会话同步拉取允许的最大会话数，避免单请求触发过量串行 RPC 与超过 Dubbo 帧上限。 */
     private static final int MAX_PULL_CONVERSATIONS_PER_CALL = 50;
-    /** 单次多会话同步拉取总消息条数硬上限，超限时剩余会话标记 completed=false 交由客户端续拉。 */
-    private static final int MAX_TOTAL_PULLED_MESSAGES = 1_000;
+    /** 单次多会话同步拉取总消息条数硬上限，防止单次 Dubbo 响应突破 8MB 帧上限，超限时剩余会话标记 completed=false 交由客户端续拉。 */
+    private static final int MAX_TOTAL_PULLED_MESSAGES = 500;
     /** 单次读快照允许冷回源扫描历史块精确重算未读的会话上限，防止重连风暴击穿 postmaster 与 Mongo。 */
     private static final int MAX_COLD_UNREAD_RECOUNTS_PER_CALL = 20;
 

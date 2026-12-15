@@ -132,7 +132,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
                 RedisFixedWindowRateLimiter.sha256Hex(resolveClientAddress(request)),
                 rateLimiter.windowBucket(now));
         String authHeader = request.getHeader("Authorization");
-        long effectiveLimit = hasVerifiedBearerToken(authHeader)
+        long effectiveLimit = hasVerifiedBearerToken(request, authHeader)
                 ? authenticatedIpRequestsPerWindow
                 : requestsPerWindow;
         if (rateLimiter.allow(key, effectiveLimit, now)) {
@@ -146,7 +146,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
      * 仅对通过本地 HS256 验签且未过期的 Bearer Token 放宽共享出口 IP 限额，
      * 阻止伪造 {@code Authorization: Bearer xxx} 头绕过匿名限流。
      */
-    private boolean hasVerifiedBearerToken(String authHeader) {
+    private boolean hasVerifiedBearerToken(HttpServletRequest request, String authHeader) {
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
             return false;
         }
@@ -158,7 +158,18 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             return true;
         }
         try {
-            return tokenService.parseAndVerify(rawToken) != null;
+            var verified = tokenService.parseAndVerify(rawToken);
+            if (verified != null) {
+                // 缓存已验签 Token 主体供下游 AccessTokenSessionResolver 复用，消除单请求双次 HS256 验签。
+                request.setAttribute(
+                        com.cheeseocean.im.apiserver.auth.AccessTokenSessionResolver.REQUEST_PRE_VERIFIED_TOKEN_ATTRIBUTE,
+                        verified);
+                request.setAttribute(
+                        com.cheeseocean.im.apiserver.auth.AccessTokenSessionResolver.REQUEST_PRE_VERIFIED_RAW_TOKEN_ATTRIBUTE,
+                        rawToken);
+                return true;
+            }
+            return false;
         } catch (RuntimeException ignored) {
             return false;
         }

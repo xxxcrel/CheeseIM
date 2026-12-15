@@ -17,10 +17,10 @@ cheeseim:
       password: ${CHEESEIM_POSTGRES_PASSWORD:}
       maximum-pool-size: ${CHEESEIM_POSTGRES_MAX_POOL_SIZE:32}
       minimum-idle: ${CHEESEIM_POSTGRES_MIN_IDLE:4}
-      query-timeout-seconds: ${CHEESEIM_POSTGRES_QUERY_TIMEOUT_SECONDS:10}
-      transaction-timeout-seconds: ${CHEESEIM_POSTGRES_TX_TIMEOUT_SECONDS:15}
-      lock-timeout-ms: ${CHEESEIM_POSTGRES_LOCK_TIMEOUT_MS:5000}
-      socket-timeout-seconds: ${CHEESEIM_POSTGRES_SOCKET_TIMEOUT_SECONDS:30}
+      query-timeout-seconds: ${CHEESEIM_POSTGRES_QUERY_TIMEOUT_SECONDS:4}
+      transaction-timeout-seconds: ${CHEESEIM_POSTGRES_TX_TIMEOUT_SECONDS:5}
+      lock-timeout-ms: ${CHEESEIM_POSTGRES_LOCK_TIMEOUT_MS:3000}
+      socket-timeout-seconds: ${CHEESEIM_POSTGRES_SOCKET_TIMEOUT_SECONDS:15}
       schema-init-enabled: ${CHEESEIM_POSTGRES_SCHEMA_INIT_ENABLED:false}
       history:
         url: ${CHEESEIM_HISTORY_POSTGRES_URL:}
@@ -35,10 +35,10 @@ cheeseim:
       password: ${CHEESEIM_MYSQL_PASSWORD:}
       maximum-pool-size: ${CHEESEIM_MYSQL_MAX_POOL_SIZE:32}
       minimum-idle: ${CHEESEIM_MYSQL_MIN_IDLE:4}
-      query-timeout-seconds: ${CHEESEIM_MYSQL_QUERY_TIMEOUT_SECONDS:10}
-      transaction-timeout-seconds: ${CHEESEIM_MYSQL_TX_TIMEOUT_SECONDS:15}
-      lock-timeout-ms: ${CHEESEIM_MYSQL_LOCK_TIMEOUT_MS:5000}
-      socket-timeout-seconds: ${CHEESEIM_MYSQL_SOCKET_TIMEOUT_SECONDS:30}
+      query-timeout-seconds: ${CHEESEIM_MYSQL_QUERY_TIMEOUT_SECONDS:4}
+      transaction-timeout-seconds: ${CHEESEIM_MYSQL_TX_TIMEOUT_SECONDS:5}
+      lock-timeout-ms: ${CHEESEIM_MYSQL_LOCK_TIMEOUT_MS:3000}
+      socket-timeout-seconds: ${CHEESEIM_MYSQL_SOCKET_TIMEOUT_SECONDS:15}
       schema-init-enabled: ${CHEESEIM_MYSQL_SCHEMA_INIT_ENABLED:false}
       history:
         url: ${CHEESEIM_HISTORY_MYSQL_URL:}
@@ -94,8 +94,9 @@ dubbo:
     name: dubbo
   consumer:
     check: false
-    timeout: 5000
-    retries: 2
+    timeout: 6000
+    # 全局禁自动重试，避免非幂等写操作与慢查询触发 3x 重试雪崩；幂等只读契约按需显式声明。
+    retries: 0
 
 # Logging is configured centrally in logback-spring.xml (config module).
 # Pattern, file appenders, and noise suppression are all handled there.

@@ -35,7 +35,7 @@ public class ApiServerConsumerConfiguration {
     /** 好友与黑名单入口共享含写操作的契约。 */
     @Bean
     @Primary
-    @DubboReference(check = false, retries = 0)
+    @DubboReference(check = false, retries = 0, actives = 100)
     public ReferenceBean<FriendRelationService> friendRelationService() {
         return new ReferenceBean<>();
     }
@@ -43,7 +43,7 @@ public class ApiServerConsumerConfiguration {
     /** 用户设置、资料同步与会话展示共享用户契约，契约包含资料写操作。 */
     @Bean
     @Primary
-    @DubboReference(check = false, retries = 0)
+    @DubboReference(check = false, retries = 0, actives = 100)
     public ReferenceBean<UserInfoService> userInfoService() {
         return new ReferenceBean<>();
     }
@@ -51,7 +51,7 @@ public class ApiServerConsumerConfiguration {
     /** 用户安全状态（封禁与全端撤销水位）写操作禁重试。 */
     @Bean
     @Primary
-    @DubboReference(check = false, retries = 0)
+    @DubboReference(check = false, retries = 0, actives = 50)
     public ReferenceBean<UserSecurityService> userSecurityService() {
         return new ReferenceBean<>();
     }
@@ -59,7 +59,7 @@ public class ApiServerConsumerConfiguration {
     /** 群列表与会话入口共享契约，会话设置及删除禁重试。 */
     @Bean
     @Primary
-    @DubboReference(check = false, retries = 0)
+    @DubboReference(check = false, retries = 0, actives = 100)
     public ReferenceBean<ConversationService> conversationService() {
         return new ReferenceBean<>();
     }
@@ -67,7 +67,7 @@ public class ApiServerConsumerConfiguration {
     /** 同步契约还包含已读确认，因此整体禁重试。 */
     @Bean
     @Primary
-    @DubboReference(check = false, retries = 0)
+    @DubboReference(check = false, retries = 0, actives = 100)
     public ReferenceBean<ConversationSyncService> conversationSyncService() {
         return new ReferenceBean<>();
     }
@@ -75,7 +75,7 @@ public class ApiServerConsumerConfiguration {
     /** 已读状态更新不自动重试。 */
     @Bean
     @Primary
-    @DubboReference(check = false, retries = 0)
+    @DubboReference(check = false, retries = 0, actives = 100)
     public ReferenceBean<ReadStateService> readStateService() {
         return new ReferenceBean<>();
     }

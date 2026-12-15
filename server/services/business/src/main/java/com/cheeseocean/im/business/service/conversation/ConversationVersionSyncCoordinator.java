@@ -270,8 +270,6 @@ final class ConversationVersionSyncCoordinator {
                 lastOperationByConversation.put(log.getConversationId(), log.getOperation());
             }
         }
-        result.setReadStateChangedConversationIds(
-                viewCache.visibleIds(ownerUserId, new ArrayList<>(readStateChangedConversationIds)));
         List<String> upsertIds = lastOperationByConversation.entrySet().stream()
                 .filter(entry -> entry.getValue() != ConversationVersionOperation.DELETE)
                 .map(Map.Entry::getKey)
@@ -282,7 +280,17 @@ final class ConversationVersionSyncCoordinator {
                         conversation -> conversation,
                         (left, right) -> left,
                         LinkedHashMap::new));
-        Set<String> allowedUpserts = accessPermissionService.filterAccessible(ownerUserId, current.keySet());
+        // 合并 readStateChanged 与 upsert 会话集合为单次实时权限校验，避免单次增量同步重复查询 im_group_member。
+        Set<String> allCheckIds = new LinkedHashSet<>(readStateChangedConversationIds);
+        allCheckIds.addAll(current.keySet());
+        Set<String> allowedAll = accessPermissionService.filterAccessible(ownerUserId, allCheckIds);
+        List<String> visibleReadChanged = new ArrayList<>();
+        for (String id : readStateChangedConversationIds) {
+            if (allowedAll.contains(id)) {
+                visibleReadChanged.add(id);
+            }
+        }
+        result.setReadStateChangedConversationIds(visibleReadChanged);
         for (Map.Entry<String, ConversationVersionOperation> entry : lastOperationByConversation.entrySet()) {
             String conversationId = entry.getKey();
             ConversationVersionOperation operation = entry.getValue();
@@ -291,7 +299,7 @@ final class ConversationVersionSyncCoordinator {
                 continue;
             }
             UserConversation conversation = current.get(conversationId);
-            if (conversation == null || !allowedUpserts.contains(conversationId)) {
+            if (conversation == null || !allowedAll.contains(conversationId)) {
                 result.getDelete().add(conversationId);
                 continue;
             }

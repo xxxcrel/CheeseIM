@@ -38,6 +38,7 @@ public class ReadStateAsyncEventWriter {
     private static final Logger log = CommonLoggers.POSTMASTER;
     private static final long CONTROL_EVENT_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000;
     private static final int MAX_PARTIAL_REQUEUE_ATTEMPTS = 3;
+    private static final int MAX_BATCH_TARGETS_PER_EVENT = 200;
 
     private final ConversationVersionLogRepository versionLogRepository;
     private final ConversationControlEventRepository controlEventRepository;
@@ -94,16 +95,24 @@ public class ReadStateAsyncEventWriter {
     }
 
     private void flushBatch(List<ReadEventTask> tasks) {
+        flushBatchInternal(tasks, true);
+    }
+
+    private void flushBatchInternal(List<ReadEventTask> tasks, boolean allowRequeue) {
         if (tasks == null || tasks.isEmpty()) {
             return;
         }
         long now = System.currentTimeMillis();
+        long expiresAt = now + CONTROL_EVENT_TTL_MILLIS;
         List<PendingBatchEvent> pendingDispatches = new ArrayList<>(tasks.size());
         List<ControlNotificationReq> allRequests = new ArrayList<>(tasks.size() * 2);
         List<ReadEventTask> failedTasks = new ArrayList<>();
         RuntimeException lastDbFailure = null;
         int succeededCount = 0;
 
+        // 1. 优先尝试将本批小目标（<=200）已读控制事件合并为单次 appendBatch 事务，削减高并发已读回执的 DB 事务往返。
+        List<PreparedReadEvent> batchOutboxCandidates = new ArrayList<>(tasks.size());
+        List<PreparedReadEvent> singleOutboxTasks = new ArrayList<>();
         for (ReadEventTask task : tasks) {
             try {
                 if (versionLogRepository != null) {
@@ -118,26 +127,64 @@ public class ReadStateAsyncEventWriter {
                         "readerId", task.readerUserId(),
                         "readSeq", task.readSeq(),
                         "updatedAt", now);
-                List<ConversationControlEvent> events = appendOutbox(task, body, now + CONTROL_EVENT_TTL_MILLIS);
-                succeededCount++;
-                if (controlNotificationDispatcher == null) {
+                if (controlEventRepository == null || objectMapper == null) {
+                    succeededCount++;
+                    if (controlNotificationDispatcher != null) {
+                        collectRequests(allRequests, task.targetUserIds(), task.readEventId(), body);
+                    }
                     continue;
                 }
-                if (events.isEmpty()) {
-                    collectRequests(allRequests, task.targetUserIds(), task.readEventId(), body);
+                ConversationControlEvent outbox = buildOutboxEvent(task, body, expiresAt);
+                PreparedReadEvent prepared = new PreparedReadEvent(task, body, outbox);
+                if (tasks.size() > 1
+                        && (task.targetUserIds() == null || task.targetUserIds().size() <= MAX_BATCH_TARGETS_PER_EVENT)) {
+                    batchOutboxCandidates.add(prepared);
                 } else {
-                    for (ConversationControlEvent event : events) {
-                        if (event.getDeliveryState() == ControlEventDeliveryStateEnum.DELIVERED) {
-                            continue;
-                        }
-                        int startIdx = allRequests.size();
-                        collectRequests(allRequests, event.getTargetUserIds(), event.getEventId(), body);
-                        int endIdx = allRequests.size();
-                        if (endIdx > startIdx) {
-                            pendingDispatches.add(new PendingBatchEvent(event.getEventId(), startIdx, endIdx));
-                        }
-                    }
+                    singleOutboxTasks.add(prepared);
                 }
+            } catch (RuntimeException ex) {
+                lastDbFailure = ex;
+                failedTasks.add(task);
+                log.warn("异步已读版本日志落库失败，单条隔离不阻塞同批其余用户: userId={}, conversationId={}, readSeq={}, attempt={}",
+                        task.readerUserId(), task.conversationId(), task.readSeq(), task.retryAttempt(), ex);
+            }
+        }
+
+        if (!batchOutboxCandidates.isEmpty()) {
+            try {
+                List<ConversationControlEvent> toInsert = new ArrayList<>(batchOutboxCandidates.size());
+                for (PreparedReadEvent prepared : batchOutboxCandidates) {
+                    toInsert.add(prepared.outbox());
+                }
+                List<ConversationControlEvent> saved = controlEventRepository.appendBatch(toInsert);
+                for (int i = 0; i < batchOutboxCandidates.size(); i++) {
+                    PreparedReadEvent prepared = batchOutboxCandidates.get(i);
+                    ConversationControlEvent persisted = saved != null && i < saved.size() ? saved.get(i) : null;
+                    succeededCount++;
+                    enqueueDispatches(
+                            prepared.task(),
+                            prepared.body(),
+                            persisted == null ? List.of() : List.of(persisted),
+                            allRequests,
+                            pendingDispatches);
+                }
+            } catch (RuntimeException batchEx) {
+                // 批量 outbox 写入失败时回退逐条隔离写入，保证不连坐健康用户。
+                singleOutboxTasks.addAll(batchOutboxCandidates);
+            }
+        }
+
+        for (PreparedReadEvent prepared : singleOutboxTasks) {
+            ReadEventTask task = prepared.task();
+            try {
+                List<ConversationControlEvent> events = controlEventRepository.appendPartitioned(prepared.outbox());
+                succeededCount++;
+                enqueueDispatches(
+                        task,
+                        prepared.body(),
+                        events == null ? List.of() : events,
+                        allRequests,
+                        pendingDispatches);
             } catch (RuntimeException ex) {
                 lastDbFailure = ex;
                 failedTasks.add(task);
@@ -167,36 +214,61 @@ public class ReadStateAsyncEventWriter {
             }
         }
 
-        // 整批失败抛出触发 writer 退避重试；部分失败时仅重投失败子集，避免静默丢失版本日志或控制事件。
+        // 整批失败抛出触发 writer 退避重试；部分失败时仅在非同步回退路径重投失败子集，防止 worker 线程递归自调用。
         if (succeededCount == 0 && lastDbFailure != null) {
             throw lastDbFailure;
         }
-        for (ReadEventTask failed : failedTasks) {
-            if (failed.retryAttempt() < MAX_PARTIAL_REQUEUE_ATTEMPTS) {
-                writer.enqueue(
-                        failed.readerUserId(),
-                        new ReadEventTask(
-                                failed.readerUserId(),
-                                failed.conversationId(),
-                                failed.readSeq(),
-                                failed.readEventId(),
-                                failed.targetUserIds(),
-                                failed.retryAttempt() + 1));
+        if (allowRequeue) {
+            for (ReadEventTask failed : failedTasks) {
+                if (failed.retryAttempt() < MAX_PARTIAL_REQUEUE_ATTEMPTS) {
+                    writer.enqueue(
+                            failed.readerUserId(),
+                            new ReadEventTask(
+                                    failed.readerUserId(),
+                                    failed.conversationId(),
+                                    failed.readSeq(),
+                                    failed.readEventId(),
+                                    failed.targetUserIds(),
+                                    failed.retryAttempt() + 1));
+                }
             }
         }
     }
 
     private void flushSingle(ReadEventTask task) {
-        flushBatch(List.of(task));
+        flushBatchInternal(List.of(task), false);
     }
 
-    private List<ConversationControlEvent> appendOutbox(
+    private void enqueueDispatches(
+            ReadEventTask task,
+            Map<String, Object> body,
+            List<ConversationControlEvent> events,
+            List<ControlNotificationReq> allRequests,
+            List<PendingBatchEvent> pendingDispatches) {
+        if (controlNotificationDispatcher == null) {
+            return;
+        }
+        if (events.isEmpty()) {
+            collectRequests(allRequests, task.targetUserIds(), task.readEventId(), body);
+            return;
+        }
+        for (ConversationControlEvent event : events) {
+            if (event.getDeliveryState() == ControlEventDeliveryStateEnum.DELIVERED) {
+                continue;
+            }
+            int startIdx = allRequests.size();
+            collectRequests(allRequests, event.getTargetUserIds(), event.getEventId(), body);
+            int endIdx = allRequests.size();
+            if (endIdx > startIdx) {
+                pendingDispatches.add(new PendingBatchEvent(event.getEventId(), startIdx, endIdx));
+            }
+        }
+    }
+
+    private ConversationControlEvent buildOutboxEvent(
             ReadEventTask task,
             Map<String, Object> body,
             long expiresAtMillis) {
-        if (controlEventRepository == null || objectMapper == null) {
-            return List.of();
-        }
         try {
             ConversationControlEvent event = new ConversationControlEvent();
             event.setEventId(task.readEventId());
@@ -205,13 +277,16 @@ public class ReadStateAsyncEventWriter {
             event.setTargetUserIds(task.targetUserIds());
             event.setPayload(objectMapper.writeValueAsString(body));
             event.setExpiresAt(expiresAtMillis);
-            List<ConversationControlEvent> events = controlEventRepository.appendPartitioned(event);
-            return events == null ? List.of() : events;
-        } catch (RuntimeException ex) {
-            throw ex;
+            return event;
         } catch (Exception ex) {
             throw new IllegalStateException("Failed to serialize read control event", ex);
         }
+    }
+
+    private record PreparedReadEvent(
+            ReadEventTask task,
+            Map<String, Object> body,
+            ConversationControlEvent outbox) {
     }
 
     private static void collectRequests(

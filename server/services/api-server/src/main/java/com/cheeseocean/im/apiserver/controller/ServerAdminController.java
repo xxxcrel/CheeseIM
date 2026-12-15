@@ -102,13 +102,16 @@ public class ServerAdminController {
 
         ImTokenService.IssuedToken issued = imTokenService.issue(userId, deviceId, platformId, ttlSeconds);
         String resolvedNickname = nickname;
-        try {
-            var currentUser = userInfoService.getUserInfo(userId);
-            if (currentUser != null && StringUtils.hasText(currentUser.getNickname())) {
-                resolvedNickname = currentUser.getNickname();
+        // 请求已携带昵称或显式跳过资料查询时保持纯无状态签发，避免登录风暴下每次签发放大为同步 Dubbo RPC。
+        if (!StringUtils.hasText(resolvedNickname) && !Boolean.TRUE.equals(body.get("skipProfileLookup"))) {
+            try {
+                var currentUser = userInfoService.getUserInfo(userId);
+                if (currentUser != null && StringUtils.hasText(currentUser.getNickname())) {
+                    resolvedNickname = currentUser.getNickname();
+                }
+            } catch (Exception ignored) {
+                // 用户资料查询失败不影响 Token 签发主链路
             }
-        } catch (Exception ignored) {
-            // 用户资料查询失败不影响 Token 签发主链路
         }
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("token", issued.token());

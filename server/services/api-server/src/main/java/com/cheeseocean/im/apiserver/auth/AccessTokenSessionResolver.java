@@ -21,6 +21,10 @@ public class AccessTokenSessionResolver {
 
     public static final String REQUEST_PRINCIPAL_ATTRIBUTE = AccessTokenSessionResolver.class.getName() + ".principal";
     public static final String REQUEST_TOKEN_PRINCIPAL_ATTRIBUTE = AccessTokenSessionResolver.class.getName() + ".tokenPrincipal";
+    public static final String REQUEST_PRE_VERIFIED_TOKEN_ATTRIBUTE =
+            AccessTokenSessionResolver.class.getName() + ".preVerifiedTokenPrincipal";
+    public static final String REQUEST_PRE_VERIFIED_RAW_TOKEN_ATTRIBUTE =
+            AccessTokenSessionResolver.class.getName() + ".preVerifiedRawToken";
 
     private final ImTokenAuthenticator tokenAuthenticator;
 
@@ -58,10 +62,35 @@ public class AccessTokenSessionResolver {
         if (cached instanceof SessionPrincipal principal) {
             return principal;
         }
-        ImTokenPrincipal tokenPrincipal = resolveTokenPrincipal(request.getHeader("Authorization"));
+        String authorization = request.getHeader("Authorization");
+        ImTokenPrincipal tokenPrincipal = resolveWithPreVerified(request, authorization);
         SessionPrincipal principal = tokenPrincipal.toSessionPrincipal();
         request.setAttribute(REQUEST_TOKEN_PRINCIPAL_ATTRIBUTE, tokenPrincipal);
         request.setAttribute(REQUEST_PRINCIPAL_ATTRIBUTE, principal);
         return principal;
+    }
+
+    private ImTokenPrincipal resolveWithPreVerified(HttpServletRequest request, String authorization) {
+        Object preVerified = request.getAttribute(REQUEST_PRE_VERIFIED_TOKEN_ATTRIBUTE);
+        Object preVerifiedRaw = request.getAttribute(REQUEST_PRE_VERIFIED_RAW_TOKEN_ATTRIBUTE);
+        if (preVerified instanceof ImTokenPrincipal verifiedPrincipal
+                && preVerifiedRaw instanceof String rawToken
+                && StringUtils.hasText(authorization)
+                && authorization.startsWith("Bearer ")
+                && rawToken.equals(authorization.substring("Bearer ".length()).trim())) {
+            try {
+                // 复用限流层已完成的 HS256 验签结果，仅执行 Redis 撤销校验，消除单请求双次验签开销。
+                tokenAuthenticator.verifyNotRevoked(verifiedPrincipal);
+                ImMetrics.apiAuth("local_hit");
+                return verifiedPrincipal;
+            } catch (BusinessException exception) {
+                ImMetrics.apiAuth("local_rejected");
+                if (exception.getErrorCode() == ErrorCode.USER_BANNED) {
+                    throw exception;
+                }
+                throw new ApiAuthenticationException(exception.getMessage());
+            }
+        }
+        return resolveTokenPrincipal(authorization);
     }
 }
