@@ -34,6 +34,18 @@ public class KafkaQueueConfiguration {
     @Value("${cheeseim.queue.kafka.transaction-id-prefix:}")
     private String transactionIdPrefix;
 
+    @Value("${cheeseim.queue.kafka.transactional-send:true}")
+    private boolean transactionalSend;
+
+    @Value("${spring.kafka.producer.delivery-timeout-ms:15000}")
+    private int producerDeliveryTimeoutMs;
+
+    @Value("${spring.kafka.producer.request-timeout-ms:5000}")
+    private int producerRequestTimeoutMs;
+
+    @Value("${spring.kafka.producer.max-block-ms:5000}")
+    private long producerMaxBlockMs;
+
     @Value("${spring.application.name:cheeseim}")
     private String applicationName;
 
@@ -72,11 +84,18 @@ public class KafkaQueueConfiguration {
         configProps.put(ProducerConfig.LINGER_MS_CONFIG, Math.max(0, producerLingerMs));
         configProps.put(ProducerConfig.BUFFER_MEMORY_CONFIG, Math.max(1024L * 1024L, producerBufferMemory));
         configProps.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, idempotent);
+        int boundedRequestTimeout = Math.max(1_000, producerRequestTimeoutMs);
+        int boundedDeliveryTimeout = Math.max(boundedRequestTimeout + Math.max(0, producerLingerMs), producerDeliveryTimeoutMs);
+        configProps.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, boundedRequestTimeout);
+        configProps.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, boundedDeliveryTimeout);
+        configProps.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, Math.max(1_000L, producerMaxBlockMs));
         if (StringUtils.hasText(producerCompressionType)) {
             configProps.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, producerCompressionType.trim());
         }
         DefaultKafkaProducerFactory<String, byte[]> producerFactory = new DefaultKafkaProducerFactory<>(configProps);
-        producerFactory.setTransactionIdPrefix(resolveTransactionIdPrefix());
+        if (transactionalSend) {
+            producerFactory.setTransactionIdPrefix(resolveTransactionIdPrefix());
+        }
         return producerFactory;
     }
 

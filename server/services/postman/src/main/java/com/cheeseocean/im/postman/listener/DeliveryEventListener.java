@@ -40,9 +40,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
@@ -70,7 +67,6 @@ public class DeliveryEventListener {
     private final GatewayPushTransport gatewayPushTransport;
     private final OfflinePushEventFactory offlinePushEventFactory;
     private final QueueAdapter queueAdapter;
-    private final ScheduledExecutorService requeueBackoffScheduler;
 
     @Autowired
     public DeliveryEventListener(
@@ -88,16 +84,10 @@ public class DeliveryEventListener {
         this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
         this.offlinePushEventFactory = offlinePushEventFactory;
         this.queueAdapter = queueAdapterProvider == null ? null : queueAdapterProvider.getIfAvailable();
-        this.requeueBackoffScheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "delivery-requeue-backoff");
-            thread.setDaemon(true);
-            return thread;
-        });
     }
 
     @PreDestroy
     public void shutdown() {
-        shutdownScheduler();
     }
 
     public DeliveryEventListener(
@@ -125,13 +115,6 @@ public class DeliveryEventListener {
         this.gatewayPushTransport = null;
         this.offlinePushEventFactory = new OfflinePushEventFactory();
         this.queueAdapter = null;
-        this.requeueBackoffScheduler = null;
-    }
-
-    private void shutdownScheduler() {
-        if (requeueBackoffScheduler != null) {
-            requeueBackoffScheduler.shutdown();
-        }
     }
 
     @QueueListener(
@@ -254,7 +237,7 @@ public class DeliveryEventListener {
 
         // 3. 收敛所有接收方直推结果；任一节点 DELIVERED 即完成，全部终态失联则转离线推送。
         String retryFailureDetail = null;
-        List<PendingReceiverDelivery> retryableDeliveries = new ArrayList<>();
+        List<FailedReceiverDelivery> retryableDeliveries = new ArrayList<>();
         for (PendingReceiverDelivery delivery : receiverDeliveries) {
             boolean anyDelivered = false;
             boolean anyRetryableFailure = false;
@@ -274,7 +257,7 @@ public class DeliveryEventListener {
                 continue;
             }
             if (anyRetryableFailure) {
-                retryableDeliveries.add(delivery);
+                retryableDeliveries.add(new FailedReceiverDelivery(delivery, currentRetryDetail));
                 if (retryFailureDetail == null) {
                     retryFailureDetail = currentRetryDetail;
                 }
@@ -303,8 +286,8 @@ public class DeliveryEventListener {
         //    避免网关 Pod 崩溃期间整批直进 delivery.DLT 导致离线推送丢失；
         //    无队列重投能力时做一次有界退避就地重试，仍失败再抛回队列容器。
         if (!retryableDeliveries.isEmpty()) {
-            if (queueAdapter != null && requeuePartialFailures(retryableDeliveries, retryFailureDetail)) {
-                log.warn("批量投递出现瞬态失败，已按有界重试策略重投或转离线兜底，failed={}, batchSize={}, detail={}",
+            if (queueAdapter != null && requeuePartialFailures(retryableDeliveries)) {
+                log.warn("批量投递出现瞬态失败，已同步重投或转离线兜底，failed={}, batchSize={}, detail={}",
                         retryableDeliveries.size(), validMessages.size(), retryFailureDetail);
                 return;
             }
@@ -314,8 +297,8 @@ public class DeliveryEventListener {
                         waitMs, retryableDeliveries.size(), validMessages.size(), retryFailureDetail);
                 sleepBackpressure(waitMs);
                 List<Message> retryMessages = new ArrayList<>(retryableDeliveries.size());
-                for (PendingReceiverDelivery delivery : retryableDeliveries) {
-                    retryMessages.add(delivery.message());
+                for (FailedReceiverDelivery failed : retryableDeliveries) {
+                    retryMessages.add(failed.delivery().message());
                 }
                 handleBatchInternal(retryMessages, false);
                 return;
@@ -467,20 +450,18 @@ public class DeliveryEventListener {
         }
     }
 
-    private boolean requeuePartialFailures(
-            List<PendingReceiverDelivery> failedDeliveries,
-            String failureDetail) {
+    private boolean requeuePartialFailures(List<FailedReceiverDelivery> failedDeliveries) {
         try {
             List<KeyedMessage<byte[]>> retryPayloads = new ArrayList<>(failedDeliveries.size());
             List<KeyedMessage<OfflinePushEvent>> exhaustedOfflineEvents = new ArrayList<>();
-            // 节点断路器打开或通道不可用时最多重投 1 次即转离线兜底，避免 Consul 摘除窗口内 4x 放大。
-            int maxAttempts = isNodeUnreachableDetail(failureDetail) ? 1 : DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS;
-            int maxNextAttempt = 1;
-            for (PendingReceiverDelivery failed : failedDeliveries) {
+            for (FailedReceiverDelivery item : failedDeliveries) {
+                PendingReceiverDelivery failed = item.delivery();
+                // 按单条记录自身失败原因决策重试次数，避免单个 circuit_open 节点连坐同批其它瞬态超时消息。
+                int maxAttempts = isNodeUnreachableDetail(item.detail()) ? 1 : DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS;
                 int currentAttempt = parseRetryCount(failed.message());
                 if (currentAttempt >= maxAttempts) {
-                    log.warn("投递局部失败重投次数已达上限，转为离线兜底并停止重投，userId={}, serverMsgId={}, attempts={}",
-                            failed.userId(), failed.message().getServerMsgId(), currentAttempt);
+                    log.warn("投递局部失败重投次数已达上限，转为离线兜底并停止重投，userId={}, serverMsgId={}, attempts={}, detail={}",
+                            failed.userId(), failed.message().getServerMsgId(), currentAttempt, item.detail());
                     collectOfflinePushIfNeeded(
                             exhaustedOfflineEvents,
                             failed.userId(),
@@ -489,7 +470,6 @@ public class DeliveryEventListener {
                     continue;
                 }
                 int nextAttempt = currentAttempt + 1;
-                maxNextAttempt = Math.max(maxNextAttempt, nextAttempt);
                 Message retryCopy = withRetryCount(failed.message(), nextAttempt);
                 byte[] bytes = ProtoMessageMapper.toProto(retryCopy).toByteArray();
                 // 保持原始 DELIVERY 分区键（群聊 g:{groupId}:{memberId}，单聊会话键），避免重投跨分区乱序。
@@ -500,25 +480,21 @@ public class DeliveryEventListener {
             if (retryPayloads.isEmpty()) {
                 return true;
             }
-            long backoffMs = computePartialRequeueBackoffMillis(maxNextAttempt);
-            // 经独立守护调度器异步退避重投，既不阻塞 Kafka 消费热线程，又消除瞬时超时零退避自激放大。
-            requeueBackoffScheduler.schedule(() -> {
-                try {
-                    if (retryPayloads.size() == 1) {
-                        KeyedMessage<byte[]> single = retryPayloads.get(0);
-                        queueAdapter.send(TopicNames.DELIVERY, single.key(), single.payload());
-                    } else {
-                        queueAdapter.sendBatch(TopicNames.DELIVERY, retryPayloads);
-                    }
-                } catch (RuntimeException ex) {
-                    log.warn("延迟定向重投失败，count={}", retryPayloads.size(), ex);
-                }
-            }, backoffMs, TimeUnit.MILLISECONDS);
+            // 在返回并提交 Kafka offset 之前同步取得重投 broker ACK；发布失败直接返回 false 交由 Kafka 回滚重试，杜绝静默丢消息。
+            if (retryPayloads.size() == 1) {
+                KeyedMessage<byte[]> single = retryPayloads.get(0);
+                queueAdapter.send(TopicNames.DELIVERY, single.key(), single.payload());
+            } else {
+                queueAdapter.sendBatch(TopicNames.DELIVERY, retryPayloads);
+            }
             return true;
         } catch (RuntimeException exception) {
             log.warn("定向重投局部失败投递事件失败，回退整批队列重试，count={}", failedDeliveries.size(), exception);
             return false;
         }
+    }
+
+    private record FailedReceiverDelivery(PendingReceiverDelivery delivery, String detail) {
     }
 
     private static String resolveDeliveryPartitionKey(Message message, String userId) {
@@ -743,8 +719,20 @@ public class DeliveryEventListener {
 
     private DispatchPayload toDispatchPayload(Message message) {
         DispatchPayload payload = new DispatchPayload();
-        payload.setMsg(message);
+        payload.setMsg(stripInternalRetryAttribute(message));
         payload.setDeliveryId(message.getServerMsgId());
         return payload;
+    }
+
+    private static Message stripInternalRetryAttribute(Message message) {
+        if (message == null || message.getAttributes() == null
+                || !message.getAttributes().containsKey(ATTR_DELIVERY_RETRY_COUNT)) {
+            return message;
+        }
+        Message sanitized = ProtoMessageMapper.fromProto(ProtoMessageMapper.toProto(message));
+        if (sanitized.getAttributes() != null) {
+            sanitized.getAttributes().remove(ATTR_DELIVERY_RETRY_COUNT);
+        }
+        return sanitized;
     }
 }

@@ -74,11 +74,21 @@ public class ConversationSeqAllocator {
                     // 命中缓存段时，currentSeq 是分配前的最大值。
                     return new SequenceRange(result.currentSeq() + 1L, result.currentSeq() + size);
                 case MISS:
-                    // 首次分配或缓存丢失：从 Mongo 初始化一整段缓存。
-                    return initializeFromMongo(conversationId, size, nowMillis, result);
+                    // 首次分配或缓存丢失：从存储层初始化一整段缓存；若安装时锁已丢失则回退重试避免重号。
+                    try {
+                        return initializeFromMongo(conversationId, size, nowMillis, result);
+                    } catch (ConversationSeqLockLostException conflict) {
+                        waitBriefly(i);
+                        break;
+                    }
                 case EXHAUSTED:
-                    // 当前调用方获得扩段资格，继续向 Mongo 预留下一段。
-                    return expandFromMongo(conversationId, size, result);
+                    // 当前调用方获得扩段资格，继续向存储层预留下一段；若安装时锁已丢失则回退重试避免重号。
+                    try {
+                        return expandFromMongo(conversationId, size, result);
+                    } catch (ConversationSeqLockLostException conflict) {
+                        waitBriefly(i);
+                        break;
+                    }
                 case LOCKED:
                     // 其他调用方正在扩段，带抖动指数退避后重试。
                     waitBriefly(i);
@@ -138,8 +148,20 @@ public class ConversationSeqAllocator {
                 pendingLocks.remove(conversationId);
                 SequenceRange range = switch (result.state()) {
                     case ALLOCATED -> new SequenceRange(result.currentSeq() + 1L, result.currentSeq() + size);
-                    case MISS -> initializeFromMongo(conversationId, size, nowMillis, result);
-                    case EXHAUSTED -> expandFromMongo(conversationId, size, result);
+                    case MISS -> {
+                        try {
+                            yield initializeFromMongo(conversationId, size, nowMillis, result);
+                        } catch (ConversationSeqLockLostException conflict) {
+                            yield allocate(conversationId, size, nowMillis);
+                        }
+                    }
+                    case EXHAUSTED -> {
+                        try {
+                            yield expandFromMongo(conversationId, size, result);
+                        } catch (ConversationSeqLockLostException conflict) {
+                            yield allocate(conversationId, size, nowMillis);
+                        }
+                    }
                     case LOCKED -> allocate(conversationId, size, nowMillis);
                 };
                 ranges.put(conversationId, range);
@@ -169,11 +191,14 @@ public class ConversationSeqAllocator {
                     // size=0 时 currentSeq 表示缓存层当前可见的 maxSeq。
                     return result.currentSeq();
                 case MISS:
-                    // 读路径遇到缓存 miss，不扩段，只同步 Mongo 当前值；异常时主动释放扩段锁。
+                    // 读路径遇到缓存 miss，不扩段，只同步存储层当前值；锁冲突时重试，异常时主动释放扩段锁。
                     try {
                         long maxSeq = conversationSequenceRepository.getMaxSeq(conversationId);
                         cacheStore.install(conversationId, result.ownerToken(), maxSeq, maxSeq, nowMillis);
                         return maxSeq;
+                    } catch (ConversationSeqLockLostException conflict) {
+                        waitBriefly(i);
+                        break;
                     } catch (RuntimeException exception) {
                         releaseLockSafely(conversationId, result.ownerToken());
                         throw exception;

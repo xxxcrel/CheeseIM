@@ -50,7 +50,7 @@ public class HistoryEventListener {
                 if (!events.isEmpty()) {
                     persistenceService.persistBatch(events);
                 }
-                throw new BatchMessageProcessingException(i, exception.getMessage(), exception);
+                throw BatchMessageProcessingException.nonRetryable(i, exception.getMessage(), exception);
             }
         }
         if (!events.isEmpty()) {

@@ -83,4 +83,17 @@ class RedisConversationSeqCacheStoreScriptTest {
         assertEquals("owner-exhausted", results.get("s:u3:u4").ownerToken());
         assertEquals(200L, results.get("s:u3:u4").timestampMillis());
     }
+
+    @Test
+    void installShouldThrowLockLostExceptionWhenLuaReturnsConflict() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        when(redisTemplate.execute(any(), anyList(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(2L);
+
+        RedisConversationSeqCacheStore store = new RedisConversationSeqCacheStore(redisTemplate, 3L, 60L);
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqLockLostException.class,
+                () -> store.install("g:hot", "owner-stale", 105L, 210L, 100L));
+    }
 }

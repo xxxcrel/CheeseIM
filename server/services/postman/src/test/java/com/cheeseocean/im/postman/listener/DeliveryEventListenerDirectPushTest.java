@@ -226,6 +226,49 @@ class DeliveryEventListenerDirectPushTest {
         verify(offlineProducer).publish(eq("u-fail"), any());
     }
 
+    @Test
+    void partialFailureRequeueShouldFailBatchWhenQueuePublishFailsAndStripInternalAttrOnDelivery() {
+        OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
+        com.cheeseocean.im.common.core.store.route.OnlineRouteService routeReader =
+                mock(com.cheeseocean.im.common.core.store.route.OnlineRouteService.class);
+        com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport directPush =
+                mock(com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+        com.cheeseocean.im.common.core.queue.QueueAdapter queueAdapter =
+                mock(com.cheeseocean.im.common.core.queue.QueueAdapter.class);
+
+        when(routeReader.findByUsers(any())).thenReturn(java.util.Map.of(
+                "u-fail", List.of(route("u-fail", "c2", "gw-2"))));
+        when(directPush.isAvailable()).thenReturn(true);
+        org.mockito.ArgumentCaptor<com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq> reqCaptor =
+                org.mockito.ArgumentCaptor.forClass(com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq.class);
+        when(directPush.pushDeliveryAsync(eq("gw-2"), reqCaptor.capture()))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(GatewayPushResult.fallback("timeout")));
+        org.mockito.Mockito.doThrow(new IllegalStateException("broker down"))
+                .when(queueAdapter).send(any(), any(), any());
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQuery,
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(directPush),
+                new OfflinePushEventFactory(),
+                provider(queueAdapter));
+
+        Message retriedMsg = message("m-retry-1", "u-fail");
+        retriedMsg.setAttributes(new java.util.HashMap<>(java.util.Map.of(
+                "_cheeseim_delivery_retry_count", "1",
+                "customKey", "customVal")));
+
+        // 同步重投失败必须向上抛异常交由 Kafka 回滚重试，禁止先提交 offset 静默丢消息。
+        assertThrows(IllegalStateException.class, () -> listener.onBatch(List.of(retriedMsg)));
+        // 投递给客户端的载荷不得泄露内部重试计数属性。
+        var dispatchedAttrs = reqCaptor.getValue().getPayload().getMsg().getAttributes();
+        org.junit.jupiter.api.Assertions.assertFalse(dispatchedAttrs.containsKey("_cheeseim_delivery_retry_count"));
+        org.junit.jupiter.api.Assertions.assertEquals("customVal", dispatchedAttrs.get("customKey"));
+    }
+
     private static RouteSnapshot route(String userId, String connId, String nodeId) {
         RouteSnapshot route = new RouteSnapshot();
         route.setUserId(userId);

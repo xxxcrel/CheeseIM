@@ -223,6 +223,17 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             coveredEndSeq = Math.min(queryEndSeq, Math.max(beginSeq - 1L, slice.coveredEndSeq()));
             completed = !clampedByDurableSeq && (slice.completed() || coveredEndSeq >= endSeq);
         }
+        // 冷 Redis 缺少 durableSeq 时，即使前段查到部分消息，只要 Redis maxSeq 高于本次已覆盖上界，
+        // 仍将 coveredEndSeq 收敛至实际返回末条并标记 completed=false，防止跳过仍在 HISTORY 队列中的尾段消息。
+        if (durableSeq == null && completed) {
+            long lastObservedSeq = messages.isEmpty()
+                    ? Math.max(0L, beginSeq - 1L)
+                    : messages.get(messages.size() - 1).getSeq();
+            if (lastObservedSeq < endSeq && hasPendingUndurableMaxSeq(conversationId, lastObservedSeq + 1L)) {
+                coveredEndSeq = lastObservedSeq;
+                completed = false;
+            }
+        }
         applyMutations(messages);
         page.setMessages(messages);
         page.setCoveredEndSeq(coveredEndSeq);

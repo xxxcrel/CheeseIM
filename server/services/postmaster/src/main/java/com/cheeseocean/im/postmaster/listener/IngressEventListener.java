@@ -753,13 +753,13 @@ public class IngressEventListener {
             Message message = messages.get(i);
             int origIdx = originalIndexByMessage.getOrDefault(message, i);
             if (message.getServerMsgId() == null || message.getServerMsgId().isBlank()) {
-                throw new BatchMessageProcessingException(origIdx, "Ingress message requires serverMsgId");
+                throw BatchMessageProcessingException.nonRetryable(origIdx, "Ingress message requires serverMsgId");
             }
             String key = inboxKey(message);
             String fingerprint = IngressMessageFingerprint.payload(message);
             String previous = fingerprints.putIfAbsent(key, fingerprint);
             if (previous != null && !previous.equals(fingerprint)) {
-                throw new BatchMessageProcessingException(
+                throw BatchMessageProcessingException.nonRetryable(
                         origIdx, "Duplicate serverMsgId carries conflicting ingress payload");
             }
             unique.putIfAbsent(key, message);
@@ -779,7 +779,7 @@ public class IngressEventListener {
             int origIdx = originalIndexByMessage.getOrDefault(message, i);
             if (message.getGroupId() == null || message.getGroupId().isBlank()
                     || message.getSenderId() == null || message.getSenderId().isBlank()) {
-                throw new BatchMessageProcessingException(origIdx, "Group ingress requires groupId and senderId");
+                throw BatchMessageProcessingException.nonRetryable(origIdx, "Group ingress requires groupId and senderId");
             }
             senderFirstIndexByGroup
                     .computeIfAbsent(message.getGroupId(), ignored -> new LinkedHashMap<>())
@@ -860,7 +860,7 @@ public class IngressEventListener {
             results.put(groupId, result);
         }
         if (earliestDeniedReason != null) {
-            throw new BatchMessageProcessingException(earliestDeniedIdx, earliestDeniedReason);
+            throw BatchMessageProcessingException.nonRetryable(earliestDeniedIdx, earliestDeniedReason);
         }
         return results;
     }
@@ -899,9 +899,11 @@ public class IngressEventListener {
                         throw new IllegalStateException("Ingress inbox returned mismatched claim identity");
                     }
                 }
-                if (claims.stream().anyMatch(claim ->
-                        claim.status() == IngressMessageInboxStore.ClaimStatus.CONFLICT)) {
-                    throw new IllegalStateException("Stable serverMsgId carries conflicting ingress payload");
+                for (int i = 0; i < claims.size(); i++) {
+                    if (claims.get(i).status() == IngressMessageInboxStore.ClaimStatus.CONFLICT) {
+                        throw BatchMessageProcessingException.nonRetryable(
+                                i, "Stable serverMsgId carries conflicting ingress payload");
+                    }
                 }
                 long earliestLease = claims.stream()
                         .filter(claim -> claim.status() == IngressMessageInboxStore.ClaimStatus.IN_PROGRESS)

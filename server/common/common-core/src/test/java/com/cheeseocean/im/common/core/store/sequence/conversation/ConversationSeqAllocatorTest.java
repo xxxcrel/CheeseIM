@@ -95,4 +95,23 @@ class ConversationSeqAllocatorTest {
                 () -> allocator.allocate("s:u1:u2", 1, 100L));
         verify(cacheStore).releaseLock("s:u1:u2", "owner-err");
     }
+
+    @Test
+    void allocateShouldRetryWithoutDuplicateWhenInstallDetectsLockLost() {
+        ConversationSeqCacheStore cacheStore = mock(ConversationSeqCacheStore.class);
+        ConversationSequenceRepository rangeRepository = mock(ConversationSequenceRepository.class);
+        when(cacheStore.allocate("g:hot", 10, 100L)).thenReturn(
+                new ConversationSeqCacheResult(ConversationSeqRangeState.EXHAUSTED, 95L, 100L, "owner-stale", 100L),
+                new ConversationSeqCacheResult(ConversationSeqRangeState.ALLOCATED, 200L, 700L, null, 101L));
+        when(rangeRepository.allocate("g:hot", 110L)).thenReturn(100L);
+        org.mockito.Mockito.doThrow(new ConversationSeqLockLostException("g:hot"))
+                .when(cacheStore).install("g:hot", "owner-stale", 105L, 210L, 100L);
+
+        ConversationSeqAllocator allocator = new ConversationSeqAllocator(cacheStore, rangeRepository, 50, 100, 10);
+
+        SequenceRange range = allocator.allocate("g:hot", 10, 100L);
+
+        assertEquals(201L, range.startInclusive());
+        assertEquals(210L, range.endInclusive());
+    }
 }

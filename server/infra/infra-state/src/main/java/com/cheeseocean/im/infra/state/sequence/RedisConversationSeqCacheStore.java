@@ -2,6 +2,7 @@ package com.cheeseocean.im.infra.state.sequence;
 
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqCacheResult;
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqCacheStore;
+import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqLockLostException;
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqRangeState;
 import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
 import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor.LuaInvocation;
@@ -163,6 +164,9 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
         if (result == null) {
             throw new IllegalStateException("Redis conversation seq install returned null");
         }
+        if (result == 2L) {
+            throw new ConversationSeqLockLostException(conversationId);
+        }
     }
 
     @Override
@@ -222,10 +226,12 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
                 local owner = ARGV[2]
                 local lockSeconds = tonumber(ARGV[3])
                 local dataSeconds = tonumber(ARGV[4])
-                local nowMillis = tonumber(ARGV[5])
+                -- 统一使用 Redis 服务端时钟判锁过期，消除多 Pod 间 NTP 时钟漂移破坏互斥性。
+                local redisTime = redis.call('TIME')
+                local nowMillis = tonumber(redisTime[1]) * 1000 + math.floor(tonumber(redisTime[2]) / 1000)
                 if redis.call('EXISTS', key) == 0 then
-                    -- 首次 miss：当前调用方拿锁，后续回源 Mongo 初始化缓存段
-                    redis.call('HSET', key, 'LOCK', owner)
+                    -- 首次 miss：当前调用方拿锁并写入 LOCK_UNTIL，后续回源存储层初始化缓存段
+                    redis.call('HSET', key, 'LOCK', owner, 'LOCK_UNTIL', nowMillis + lockSeconds * 1000)
                     redis.call('EXPIRE', key, lockSeconds)
                     return {1, owner, nowMillis}
                 end
@@ -236,9 +242,17 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
                         -- 已被其他节点锁定且租约未过期，当前调用方等待重试
                         return {2}
                     end
+                    -- 租约已过期：必须立即清除旧 LOCK，避免原锁持有者唤醒后在 installLua 中凭旧 owner 覆盖新分配的 CURR。
+                    redis.call('HDEL', key, 'LOCK', 'LOCK_UNTIL')
                 end
                 local currSeq = tonumber(redis.call('HGET', key, 'CURR'))
                 local lastSeq = tonumber(redis.call('HGET', key, 'LAST'))
+                if not currSeq or not lastSeq then
+                    -- 仅剩过期 MISS 占位键时重新由当前调用方接管初始化
+                    redis.call('HSET', key, 'LOCK', owner, 'LOCK_UNTIL', nowMillis + lockSeconds * 1000)
+                    redis.call('EXPIRE', key, lockSeconds)
+                    return {1, owner, nowMillis}
+                end
                 if size == 0 then
                     -- 读取当前 maxSeq，不触发扩段
                     redis.call('EXPIRE', key, dataSeconds)

@@ -27,6 +27,8 @@ public class OfflinePushExecutorConfiguration {
         executor.setMaxPoolSize(Math.max(executor.getCorePoolSize(), properties.getMaxPoolSize()));
         executor.setQueueCapacity(Math.max(1, properties.getQueueCapacity()));
         executor.setThreadNamePrefix("offline-push-vendor-");
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(25);
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.initialize();
         return executor;
@@ -39,6 +41,8 @@ public class OfflinePushExecutorConfiguration {
         executor.setMaxPoolSize(Math.max(executor.getCorePoolSize(), properties.getBatchMaxPoolSize()));
         executor.setQueueCapacity(Math.max(1, properties.getBatchQueueCapacity()));
         executor.setThreadNamePrefix("offline-push-batch-");
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(25);
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.initialize();
         return executor;

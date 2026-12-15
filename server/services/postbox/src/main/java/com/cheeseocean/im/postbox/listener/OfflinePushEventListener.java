@@ -92,7 +92,7 @@ public class OfflinePushEventListener {
                 if (!events.isEmpty()) {
                     handleBatch(events);
                 }
-                throw new BatchMessageProcessingException(
+                throw BatchMessageProcessingException.nonRetryable(
                         i, "Malformed offline push protobuf payload at index=" + i, exception);
             }
         }
