@@ -29,6 +29,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -613,6 +614,13 @@ public class ConnectionManager {
      */
     public List<UserConnection> snapshotConnections() {
         return registry.snapshotConnections();
+    }
+
+    /**
+     * 返回底层活跃连接只读视图，避免十万连接场景下周期扫描产生整表数组拷贝。
+     */
+    public Collection<UserConnection> activeConnections() {
+        return registry.values();
     }
 
     /**

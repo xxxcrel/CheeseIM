@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -171,6 +172,13 @@ public class DeliveryWriteFinalizer {
             }
         });
         return resultFuture;
+    }
+
+    /**
+     * 暴露投递终态收口专用有界执行器，用于把异步去重后的编码、写通道与 commit/abort 切离 Lettuce I/O 线程。
+     */
+    public Executor completionExecutor() {
+        return executor;
     }
 
     @PreDestroy

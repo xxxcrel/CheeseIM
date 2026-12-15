@@ -102,7 +102,7 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
 
             in.resetReaderIndex();
             if (in.readableBytes() > 0) {
-                in.readByte();
+                in.skipBytes(in.readableBytes());
             }
 
             ctx.close();

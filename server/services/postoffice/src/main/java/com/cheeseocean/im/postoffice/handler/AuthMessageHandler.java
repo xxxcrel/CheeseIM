@@ -62,6 +62,13 @@ public class AuthMessageHandler implements MessageHandler {
     public HandleResult handle(UserConnection connection, ClientEnvelope envelope) {
         String operationID = envelope.getRequestId();
         try {
+            // 重连风暴下先短路已断开或已超时的连接，避免死连接空耗限流令牌、HS256 验签与 Redis RTT。
+            if (connection == null
+                    || (connection.getChannel() != null && !connection.getChannel().isActive())
+                    || connection.getStatus() == UserConnection.STATUS_DISCONNECTED) {
+                ImMetrics.gatewayEvent("auth_dropped_inactive");
+                return HandleResult.failure("连接已关闭", null);
+            }
             if (envelope.getBody() == null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "认证数据不能为空");
                 return HandleResult.failure("认证数据不能为空", errorResp);

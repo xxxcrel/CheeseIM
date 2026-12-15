@@ -65,8 +65,8 @@ public class BusinessMessageExecutor {
                 new ThreadPoolExecutor.AbortPolicy()
         );
         // AUTH 含同步 Token 撤销与路由/租约 Redis 往返，必须与有序分片池隔离，防止重连风暴阻塞 CHAT_SEND。
-        int authThreads = Math.max(4, statusThreads);
-        this.authCapacity = this.statusCapacity;
+        int authThreads = businessConfig.getActualAuthThreads();
+        this.authCapacity = Math.max(1, businessConfig.getAuthQueueCapacity());
         this.authExecutor = new ThreadPoolExecutor(
                 authThreads,
                 authThreads,

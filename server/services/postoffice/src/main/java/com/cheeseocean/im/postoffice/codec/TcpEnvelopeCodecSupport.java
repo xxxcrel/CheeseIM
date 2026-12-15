@@ -77,8 +77,12 @@ final class TcpEnvelopeCodecSupport {
     }
 
     private static ProtoClientEnvelope decodeClientProto(byte msgType, String requestId, byte[] data) {
+        CommandType command = resolveClientCommand(msgType);
+        if (command == null) {
+            throw new IllegalArgumentException("Unsupported TCP msgType: " + msgType);
+        }
         ProtoClientEnvelope.Builder builder = ProtoClientEnvelope.newBuilder()
-                .setCommand(resolveClientCommand(msgType).getCode())
+                .setCommand(command.getCode())
                 .setRequestId(requestId == null ? "" : requestId);
         try {
             switch (msgType) {

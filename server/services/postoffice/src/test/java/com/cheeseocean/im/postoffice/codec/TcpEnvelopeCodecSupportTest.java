@@ -64,4 +64,24 @@ class TcpEnvelopeCodecSupportTest {
 
         assertTrue(!channel.isActive());
     }
+
+    @Test
+    void decoderShouldSkipRemainingBytesAndCloseOnceOnUnknownMsgType() {
+        io.netty.channel.embedded.EmbeddedChannel channel =
+                new io.netty.channel.embedded.EmbeddedChannel(new TcpEnvelopeDecoder(8192));
+        java.nio.ByteBuffer frame = java.nio.ByteBuffer.allocate(TcpEnvelopeCodecSupport.HEADER_LENGTH + 4096);
+        frame.putShort(TcpEnvelopeCodecSupport.MAGIC);
+        frame.put(TcpEnvelopeCodecSupport.VERSION);
+        frame.put((byte) 127); // 未知 msgType
+        frame.putInt(4096);
+        frame.put(new byte[16]);
+        frame.putLong(System.currentTimeMillis());
+        frame.put(new byte[4096]);
+
+        io.netty.buffer.ByteBuf buf = io.netty.buffer.Unpooled.wrappedBuffer(frame.array());
+        channel.writeInbound(buf);
+
+        assertTrue(!channel.isActive());
+        assertEquals(0, buf.readableBytes());
+    }
 }

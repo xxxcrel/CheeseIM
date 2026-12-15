@@ -80,4 +80,28 @@ class AuthAdmissionLimiterTest {
         assertEquals(429, ((Map<?, ?>) result.getResponseEnvelope().getBody()).get("code"));
         verify(authenticator, never()).authenticate(anyString());
     }
+
+    @Test
+    void authHandlerShouldDropInactiveChannelWithoutConsumingRateLimitOrAuthenticating() {
+        ConnectionBindService bindService = mock(ConnectionBindService.class);
+        ImTokenAuthenticator authenticator = mock(ImTokenAuthenticator.class);
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        AuthAdmissionLimiter limiter = new AuthAdmissionLimiter(1, 1, clock::get);
+        AuthMessageHandler handler = new AuthMessageHandler(bindService, authenticator, limiter);
+
+        io.netty.channel.embedded.EmbeddedChannel closedChannel = new io.netty.channel.embedded.EmbeddedChannel();
+        closedChannel.close();
+        UserConnection connection = new UserConnection("conn-closed-1", null, 1, closedChannel);
+
+        ClientEnvelope envelope = new ClientEnvelope();
+        envelope.setCommand(CommandType.AUTH);
+        envelope.setRequestId("auth-closed-1");
+        envelope.setBody(ProtoAuthRequest.newBuilder().setToken("token-dead").build().toByteArray());
+
+        MessageHandler.HandleResult result = handler.handle(connection, envelope);
+
+        assertFalse(result.isSuccess());
+        verify(authenticator, never()).authenticate(anyString());
+        assertTrue(limiter.tryAcquire(), "已关闭连接不应消耗限流令牌");
+    }
 }

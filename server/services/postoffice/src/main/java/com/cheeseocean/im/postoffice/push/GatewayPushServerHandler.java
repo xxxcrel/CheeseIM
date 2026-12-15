@@ -15,10 +15,10 @@ import com.cheeseocean.im.postoffice.api.AsyncOnlineDispatcher;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.kickoff.LocalKickoffExecutor;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.handler.timeout.IdleStateEvent;
 import org.slf4j.Logger;
 
 import java.nio.charset.StandardCharsets;
@@ -277,12 +277,29 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
         if (!ctx.channel().isActive()) {
             return;
         }
+        if (!ctx.channel().isWritable()) {
+            log.warn("直连推流连接不可写，丢弃响应防止堆外积压，requestId={}, remote={}",
+                    response.getRequestId(), ctx.channel().remoteAddress());
+            return;
+        }
         try {
             byte[] encoded = ProtoGatewayPushFrameMapper.toBytes(response);
-            ctx.writeAndFlush(Unpooled.wrappedBuffer(encoded));
+            ByteBuf buffer = ctx.alloc().buffer(encoded.length);
+            buffer.writeBytes(encoded);
+            ctx.writeAndFlush(buffer);
         } catch (Exception exception) {
             log.warn("直连推流响应序列化失败，requestId={}", response.getRequestId(), exception);
         }
+    }
+
+    @Override
+    public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+        if (evt instanceof IdleStateEvent) {
+            log.info("关闭空闲直连推流连接，remote={}", ctx.channel().remoteAddress());
+            ctx.close();
+            return;
+        }
+        super.userEventTriggered(ctx, evt);
     }
 
     @Override

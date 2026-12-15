@@ -55,6 +55,10 @@ public class ServerProperties {
         private int statusThreads = 0;
         /** 非强序控制命令独立并发池队列容量。 */
         private int statusQueueCapacity = 20000;
+        /** AUTH 独立并发池线程数，<=0 时按 CPU 核数 * 4（至少 8）自动取值以应对重连风暴。 */
+        private int authThreads = 0;
+        /** AUTH 独立并发池队列容量，避免风暴期队列过长导致排队超过建连鉴权超时。 */
+        private int authQueueCapacity = 8000;
         /** 异步 CHAT_SEND 前置 Redis 抢占与权限校验独立线程池大小，避免阻塞网关分片线程。 */
         private int sendPrepareThreads = 0;
         /** 异步 CHAT_SEND 前置校验线程池队列容量。 */
@@ -74,6 +78,12 @@ public class ServerProperties {
             return statusThreads <= 0
                     ? Math.max(4, Runtime.getRuntime().availableProcessors() * 2)
                     : statusThreads;
+        }
+
+        public int getActualAuthThreads() {
+            return authThreads <= 0
+                    ? Math.max(8, Runtime.getRuntime().availableProcessors() * 4)
+                    : authThreads;
         }
 
         public int getActualSendPrepareThreads() {

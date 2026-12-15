@@ -131,7 +131,8 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
                     connectionManager.claimDelivery(deliveryId, userId, connectionId));
         }
         final String resolvedDeliveryId = deliveryId;
-        return claimFuture.thenCompose(claim -> {
+        // 离开 Lettuce I/O EventLoop 再执行序列化、通道写入与 commit/abort，杜绝连接池争用导致 Lettuce 线程自死锁。
+        return claimFuture.thenComposeAsync(claim -> {
             if (claim == null || claim.status() == DeliveryDedupStore.ClaimStatus.UNAVAILABLE) {
                 return CompletableFuture.completedFuture(
                         result(connectionId, false, DispatchResultCode.DEDUP_UNAVAILABLE));
@@ -165,7 +166,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
                 return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
             }
             return deliveryWriteFinalizer.awaitAndFinalizeAsync(writeFuture, claim, connectionId, writeTimeoutMs);
-        });
+        }, deliveryWriteFinalizer.completionExecutor());
     }
 
     private CompletableFuture<Boolean> commitAsyncSafe(DeliveryDedupStore.Claim claim) {
