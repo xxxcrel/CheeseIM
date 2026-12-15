@@ -1,0 +1,26 @@
+{
+  "sidebar.docsSidebar.category.快速开始": {
+    "message": "Getting Started"
+  },
+  "sidebar.docsSidebar.category.核心概念": {
+    "message": "Concepts"
+  },
+  "sidebar.docsSidebar.category.服务端（Server）": {
+    "message": "Server"
+  },
+  "sidebar.docsSidebar.category.SDK 接入": {
+    "message": "SDK"
+  },
+  "sidebar.docsSidebar.category.多端应用（Apps）": {
+    "message": "Applications"
+  },
+  "sidebar.docsSidebar.category.部署与运维指南": {
+    "message": "Guides"
+  },
+  "sidebar.docsSidebar.category.参考手册": {
+    "message": "Reference"
+  },
+  "sidebar.docsSidebar.category.示例与 Demo": {
+    "message": "Examples"
+  }
+}

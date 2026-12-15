@@ -1,0 +1,23 @@
+{
+  "title": {
+    "message": "CheeseIM"
+  },
+  "item.label.文档": {
+    "message": "Docs"
+  },
+  "item.label.架构": {
+    "message": "Architecture"
+  },
+  "item.label.SDK": {
+    "message": "SDK"
+  },
+  "item.label.多端应用": {
+    "message": "Applications"
+  },
+  "item.label.示例 Demo": {
+    "message": "Examples"
+  },
+  "item.label.GitHub": {
+    "message": "GitHub"
+  }
+}

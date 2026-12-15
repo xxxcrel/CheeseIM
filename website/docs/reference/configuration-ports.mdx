@@ -1,0 +1,38 @@
+---
+title: 配置项、环境变量与端口矩阵
+description: 六大服务端口矩阵、核心配置文件叠加顺序以及生产集群关键配置参数速查。
+---
+
+# 配置项、环境变量与端口矩阵 <StatusBadge status="validated" />
+
+<Intro>
+所有配置事实源位于 `server/infra/config/src/main/resources/`（`common.yml`、`application-all.yml`、`application-cluster.yml` 与各 `module-*.yml`）。
+</Intro>
+
+## 服务端口矩阵
+
+| 模块 / 模式 | 业务端口 | 管理端口（内网受限） | Dubbo 端口 |
+| --- | --- | --- | --- |
+| `bootstrap-all` (`all-in-one`) | HTTP `18079` · WS `5147` · TCP `5148` · DirectPush `5149` | 本地 | `injvm` |
+| `api-server` | HTTP `18079` | `19079` | consumer only |
+| `business` | HTTP `18085` | `19085` | `20885` |
+| `postoffice` | WS `5147` · TCP `5148` · DirectPush `5149` | `19080` | `20880` |
+| `postmaster` | — | `19081` | `20881` |
+| `postbox` | — | `19082` | `20882` |
+| `postman` | — | `19083` | `20883` |
+
+## 集群高并发关键配置默认值
+
+| 配置项 | 集群默认值 | 说明 |
+| --- | --- | --- |
+| `dubbo.consumer.retries` | `0` | 全量禁重试，避免重连风暴放大 |
+| `dubbo.consumer.timeout` | `6000` | RPC 调用超时（ms） |
+| `cheeseim.postoffice.route.ttl-seconds` | `600` | 在线路由 TTL（远大于 300s 空闲超时） |
+| `cheeseim.postoffice.business.auth-threads` / `auth-queue-capacity` | `64` / `8000` | 独立 `authExecutor` 并发与队列上限 |
+| `cheeseim.postoffice.login-lease.enforce` | `true` | 集群强制启用登录租约保护 |
+| `cheeseim.conversation-seq.single-reserve-size` / `group-reserve-size` | `100` / `500` | 会话号段单次预留步长 |
+| `cheeseim.delivery.group-fanout.batch-size` / `member-page-size` | `500` / `500` | 对齐普通群 500 人上限，全员走单页内存快路径 |
+| `cheeseim.delivery.super-group.nudge-threads` | `16` | 超级大群水位提示异步池线程数 |
+| `cheeseim.push.executor.max-concurrency-per-vendor` | `64` | `postbox` 单厂商并发信号量舱壁 |
+| `cheeseim.storage.postgres.prepare-threshold` | `0` | 集群适配 PgBouncer Transaction Pooling |
+| `cheeseim.queue.consumer.max-attempts` | `6` | 与 `ingress-inbox`（15s）/ `group-fanout`（20s）租约窗口匹配 |

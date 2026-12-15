@@ -1,0 +1,91 @@
+---
+title: Go SDK 初始化与架构
+description: 引入 github.com/cheeseim/cheeseim-go-sdk，配置 client.Config 与 engine.Config。
+---
+
+# Go SDK 初始化与架构 <StatusBadge status="validated" />
+
+<Intro>
+`sdks/go` 的模块路径为 `github.com/cheeseim/cheeseim-go-sdk`（要求 Go `1.26.0`），仅依赖 `google.golang.org/protobuf`，零第三方重框架依赖。
+</Intro>
+
+## 包结构一览
+
+| 包路径 | 职责 |
+| --- | --- |
+| `client` | 统一客户端门面（`client.New`），整合 HTTP、TCP、认证、社交与同步服务 |
+| `engine` | 通用客户端状态机（`engine.New`），提供本地 `Store` 抽象、送达 ACK 可靠重放与断线补洞 |
+| `auth` | TCP 鉴权与重连会话管理 |
+| `sync` | 会话游标、服务端/本地 `maxSeq` 与覆盖区间（`coverage`）计算 |
+| `social` | 好友、群组、会话与初始数据加载 |
+| `transport/httpapi` | 控制面 HTTP 客户端 |
+| `transport/tcpim` | TCP 长度前缀 Binary Protobuf 帧收发与保活 |
+| `proto` | 由 `message_protocol.proto` 生成的 Go Protobuf 代码 |
+| `types` | 对外领域模型与 `Event` 联合结构 |
+
+## 引入与初始化 `client.Client`
+
+在同一仓库或本地模块开发时，可在 `go.mod` 中通过 `replace` 指向本地 `sdks/go`：
+
+```go
+package main
+
+import (
+	"context"
+	"time"
+
+	"github.com/cheeseim/cheeseim-go-sdk/client"
+)
+
+func newIMClient(fetchToken func(context.Context) (string, error)) *client.Client {
+	return client.New(client.Config{
+		APIBaseURL:    "http://127.0.0.1:18079",
+		TCPAddr:       "127.0.0.1:5148",
+		DeviceID:      "device-001",
+		Platform:      "desktop",
+		Timeout:       10 * time.Second,
+		TokenProvider: fetchToken,
+	})
+}
+```
+
+## 进阶：挂载通用状态机 `engine.Engine`
+
+如果你在构建带本地持久化的终端或桌面应用，推荐使用 `engine.New` 包裹 `*client.Client`：
+
+```go
+package main
+
+import (
+	"time"
+
+	"github.com/cheeseim/cheeseim-go-sdk/client"
+	"github.com/cheeseim/cheeseim-go-sdk/engine"
+)
+
+func newIMEngine(cli *client.Client) *engine.Engine {
+	return engine.New(cli, engine.Config{
+		// StoreFactory 按 userId 返回持久化存储；留空则自动回退到 engine.NewMemoryStore()
+		StoreFactory:         nil,
+		ControlEventPageSize: 100,
+		TypingThrottle:       2 * time.Second,
+		EventBufferSize:      128,
+		DeviceID:             "device-001",
+	})
+}
+```
+
+<DeepDive title="关于事件队列溢出保护机制">
+
+`client.Client` 与 `engine.Engine` 均实现了有界可靠事件队列（默认上限 256 条可靠事件 + 64 条输入中事件）：
+- 高频 `Typing` 事件按会话合并覆盖，不挤占可靠消息队列；
+- 若消费端长期阻塞导致可靠队列溢出，SDK 会发出溢出提示信号，上层随后调用 `GetConversationMaxSeqs` + `PullMessages` 即可无损收敛最新消息。
+
+</DeepDive>
+
+## 验证 SDK 测试
+
+```bash
+cd sdks/go
+go test -race ./...
+```

@@ -1,0 +1,52 @@
+---
+title: 总体架构
+description: CheeseIM 服务端分层拓扑、17 模块依赖边界、核心不变量与高并发演进定位。
+---
+
+# 总体架构 <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM 服务端采用 Gradle 17 模块分层设计，通过构建期 6 项架构边界门禁强制保障模块依赖方向、存储端口隔离与领域纯洁性。
+</Intro>
+
+<YouWillLearn>
+- 17 个 Java 子模块的分层归属与依赖约束
+- 为什么业务层与具体存储引擎解耦
+- 构建期架构门禁保护了哪些关键边界
+</YouWillLearn>
+
+## 服务端架构总览图
+
+![CheeseIM 服务端架构总览](/diagrams/cheeseim-architecture.svg)
+
+## 17 模块分层矩阵
+
+| 分层 | 模块列表 | 核心职责 |
+| --- | --- | --- |
+| **共享契约层** | `common-api`、`common-core` | 领域模型、RPC 接口、Protobuf 协议源（`message_protocol.proto`）、存储/队列/状态端口 SPI 与序列分配核心 |
+| **配置与基础层** | `config`、`infra-queue`、`infra-state` | 统一配置叠加、Kafka/Chronicle 队列适配与毒消息隔离、Redis Cluster 零 `CROSSSLOT` 批执行与单飞缓存 |
+| **可插拔存储层** | `storage-jdbc`、`storage-postgres`、`storage-mysql`、`storage-mongo` | PostgreSQL 主实现（jOOQ + 32 路分区/Citus）、MySQL 8.0+ 与 MongoDB 扩展适配器及共享 TCK |
+| **六大核心服务** | `api-server`、`business`、`postoffice`、`postmaster`、`postman`、`postbox` | 控制面入口、社交与会话业务、TCP/WS 网关、定序落库与群扩散、合帧直推与控制补偿、零 DB 离线推送 |
+| **运行与运维入口** | `bootstrap-all`、`ops-cli` | 单 JVM 全量开发联调入口、独立 Kafka DLT 查询与受控 redrive 运维工具 |
+
+## 架构硬约束（构建期自动门禁）
+
+`server/build.gradle` 内置了 6 项构建期边界验证任务，确保代码演进不会破坏分层：
+
+1. `verifyBusinessStorageArchitectureBoundary`：禁止领域与业务服务直接依赖 `org.jooq.*`、`org.springframework.jdbc.*` 或 `org.springframework.data.mongodb.*`。
+2. `verifyHistoryArchitectureBoundary`：隔离消息历史存储实现，防止历史写入耦合到业务服务。
+3. `verifyQueueArchitectureBoundary`：禁止业务代码绕过 `QueueAdapter` 直连 `KafkaTemplate`。
+4. `verifyStateArchitectureBoundary`：收敛 Redis 键空间与状态访问边界。
+5. `verifyModuleDependencyGraphBoundary`：防止服务间循环依赖与违规跨层引用。
+6. `verifyPackageOwnershipBoundary`：约束包归属与公共契约集中管理。
+
+## 容量定位与诚实口径
+
+- **架构目标**：六服务与基础设施按百万 DAU 吞吐与隔离要求完成设计（含独立 `authExecutor`、分段 `seq`、微批落库、合帧直推、AIMD 熔断、PostgreSQL 32 路分区/Citus 与 Helm 生产清单）。
+- **已实测基线**：已完成单机 1w TCP 长连接（PostgreSQL 17 `all-in-one` 与 Mongo 6 微服务）及分布式双网关 Chaos 故障注入实测，详见证据见 [监控、压测与基线](/docs/guides/monitoring-benchmarks)。
+- **待多机验证项**：十万至百万级真实多机 Linux Epoll 长连接压测、大群混合流量与厂商离线慢抖压测需在目标集群环境独立补齐，**不以单机数据线性外推**。
+
+<Recap>
+- 17 模块通过 `common-core` 端口 SPI 实现队列、状态与存储层的可插拔解耦。
+- 6 项 Gradle 架构门禁在编译与测试阶段持续兜底依赖方向与存储隔离。
+</Recap>

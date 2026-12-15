@@ -1,0 +1,46 @@
+---
+title: '@cheeseim/ui 共享组件库'
+description: 跨 CheeseWeb 与 CheeseDesk 复用的设计令牌、四栏工作区骨架与组件契约。
+---
+
+# `@cheeseim/ui` 共享设计系统 <StatusBadge status="validated" />
+
+<Intro>
+`apps/shared/cheese-ui`（包名 `@cheeseim/ui`）沉淀了 `CheeseWeb` 与 `CheeseDesk` 100% 共享的视觉令牌、无障碍规范、四栏工作区布局与核心业务视图组件。
+</Intro>
+
+![多端统一设置界面](/img/demo/cheeseweb-settings.jpg)
+
+## 语义令牌主题
+
+| 主题模式 | 主题名 | 主画布 (`--bg-canvas`) | 侧栏 (`--bg-sidebar`) | 表面 (`--bg-surface`) | 主强调色 (`--accent`) |
+| --- | --- | --- | --- | --- | --- |
+| Light (`data-theme="light"`) | **Warm Alabaster** | `#ffffff` | `#f5f4f0` | `#eceae3` | `#1d4ed8` |
+| Dark (`data-theme="dark"`) | **Obsidian Optics** | `#141418` | `#101014` | `#1c1c22` | `#5b93ff` |
+
+语义状态色：
+- 在线 / 成功 / 已读：`--status-ok`（`#15803d` / `#34d399`）
+- 重连 / 警告 / 勿扰：`--status-warn`（`#b45309` / `#fbbf24`）
+- 失败 / 危险 / 未读：`--status-danger`（`#dc2626` / `#f87171`）
+
+## 四栏固定骨架
+
+```text
+[ NavRail 56px ] [ List/Directory 300px ] [ Main Canvas flex-1 ] [ Inspector 280px (可选) ]
+```
+
+- **NavRail（56px）**：用户头像与连接态指示、消息会话、通讯录、快速检索、主题切换与设置。
+- **次级栏（300px）**：会话列表、通讯录目录与设置目录严格同宽对齐。
+- **主画布（`flex-1`）**：基于 `@tanstack/react-virtual` 的虚拟化消息时间轴与浮动 `ChatComposer`，3 分钟内同发送方消息自动折叠元信息。
+- **右抽屉（280px）**：`ConversationInspector`，提供置顶、免打扰、成员管理、黑名单与删除会话操作。
+
+## 跨端宿主壳层差异
+
+| 维度 | CheeseWeb | CheeseDesk |
+| --- | --- | --- |
+| 窗口容器 | 居中悬浮舞台 `.web-stage` + 壁纸与顶栏状态岛 | 满屏原生窗口 `.desk-shell` + 托盘常驻 + 独立副窗 |
+| 传输与搜索 | WebSocket Binary Frame + IndexedDB | Go Core TCP + SQLite FTS5 全文检索 |
+
+## 相关文档
+
+- 仓库权威源：`apps/shared/cheese-ui/DESIGN_SYSTEM.md`

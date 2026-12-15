@@ -1,0 +1,49 @@
+---
+title: SDK 总览
+description: CheeseIM 客户端接入架构、安全接入路径与官方 Go Client SDK 能力边界。
+---
+
+# SDK 总览 <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM 当前官方提供 **Go Client SDK（`sdks/go`，Go 1.26）**，分为底层协议客户端（`client`）与通用多端同步状态机（`engine`）两层，并作为 `CheeseBox` 与 `CheeseDesk` 的唯一底层引擎在真实应用中持续验证。
+</Intro>
+
+<YouWillLearn>
+- 第三方业务系统接入 CheeseIM 的标准 7 步流程
+- `sdks/go/client` 与 `sdks/go/engine` 的分层定位
+- Web 端及其他语言的接入方式与现状
+</YouWillLearn>
+
+## 标准业务接入路径
+
+```mermaid
+flowchart LR
+    A["1. 业务后端鉴权用户"] --> B["2. S2S 请求 /api/server/tokens"]
+    B --> C["3. 下发短期 IM Token 给客户端"]
+    C --> D["4. 初始化 Go SDK (client / engine)"]
+    D --> E["5. TCP 长连接 AUTH 建连"]
+    E --> F["6. 收发消息与送达/已读 ACK"]
+    F --> G["7. 增量会话与断线补洞同步"]
+```
+
+<Pitfall title="安全红线">
+`CHEESEIM_SERVER_API_SECRET` 与 `CHEESEIM_TOKEN_SECRET` 只能保存在你的业务后端服务器中，**绝不可**写入前端、桌面端或移动客户端代码包。客户端永远只从业务后端获取短期 IM Token。
+</Pitfall>
+
+## SDK 生态现状
+
+| 语言 / 端 | 状态 | 说明 |
+| --- | --- | --- |
+| **Go SDK（`sdks/go`）** | <StatusBadge status="validated" /> | 官方完整实现：`client`（HTTP + TCP Protobuf）+ `engine`（本地存储抽象、送达 ACK 重试、控制事件分页、缺口补洞） |
+| **Web TypeScript 协议层** | <StatusBadge status="validated" /> | 随 `apps/CheeseWeb/src/protocol` + `src/engine` 一起提供（WS Binary Frame + IndexedDB），暂未拆分为独立 npm 包 |
+| **iOS / Android 原生 SDK** | <StatusBadge status="planned" /> | 规划中；当前可通过生成 `message_protocol.proto` 与调用标准 HTTP 控制面接入 |
+
+## 选择 `client` 还是 `engine`？
+
+| 维度 | `sdks/go/client` | `sdks/go/engine` |
+| --- | --- | --- |
+| 适用场景 | 机器人、压测器、轻量工具或自定义存储状态机 | 正式 IM 客户端（如 `CheeseBox`、`CheeseDesk`） |
+| 核心能力 | Token 登录/刷新、TCP 收发、HTTP 社交/会话/同步 API、事件通道 | 在 `client` 之上封装本地 `Store` 接口、事务级待确认送达 ACK 重放、覆盖区间缺口自动补拉、控制事件分页补偿、撤回 Tombstone 与纯内存 Typing 节流 |
+
+下一步：阅读 [Go SDK 快速接入](/docs/sdk/go-sdk)。

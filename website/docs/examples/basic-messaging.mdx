@@ -1,0 +1,91 @@
+---
+title: 示例：基础单聊收发
+description: 完整演示双账号签发 IM Token、建立 TCP 长连接、发送文本消息与接收 CHAT_RECV。
+---
+
+# 示例：基础单聊收发 <StatusBadge status="validated" />
+
+<Intro>
+本示例基于真实 `sdks/go/client` API 与 `api-server` S2S 接口，演示两个用户（`alice` 与 `bob`）完成单聊消息收发与 Broker ACK 确认的最小可运行代码。
+</Intro>
+
+## 前置条件
+
+1. 已按 [快速开始](/docs/getting-started/quick-start) 启动本地 `bootstrap-all`（HTTP `18079` / TCP `5148`）。
+2. 为 `alice` 与 `bob` 分别调用 `POST /api/server/tokens` 签发 IM Token。
+
+## 核心代码示例
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/cheeseim/cheeseim-go-sdk/client"
+	"github.com/cheeseim/cheeseim-go-sdk/types"
+)
+
+func loginUser(ctx context.Context, deviceID, token string) *client.Client {
+	cli := client.New(client.Config{
+		APIBaseURL: "http://127.0.0.1:18079",
+		TCPAddr:    "127.0.0.1:5148",
+		DeviceID:   deviceID,
+		Platform:   "desktop",
+		Timeout:    10 * time.Second,
+	})
+	if _, err := cli.LoginWithToken(ctx, token); err != nil {
+		log.Fatalf("login %s failed: %v", deviceID, err)
+	}
+	return cli
+}
+
+func main() {
+	ctx := context.Background()
+	alice := loginUser(ctx, "dev-alice-1", "<alice-im-token>")
+	defer alice.Close()
+
+	bob := loginUser(ctx, "dev-bob-1", "<bob-im-token>")
+	defer bob.Close()
+
+	// 1) Bob 监听收消息并回发设备送达 ACK
+	go func() {
+		for ev := range bob.Events() {
+			if ev.Type == types.EventMessageReceived && ev.Message != nil {
+				fmt.Printf("[Bob] recv seq=%d msgId=%s text=%s\n",
+					ev.Message.Sequence, ev.Message.ServerMsgID, string(ev.Message.Content))
+				// 正式客户端应在写入本地持久化存储后再发送送达确认
+				_ = bob.AckDelivered("s:alice:bob", ev.Message.Sequence)
+			}
+		}
+	}()
+
+	// 2) Alice 监听 Broker ACK 与对端送达通知
+	go func() {
+		for ev := range alice.Events() {
+			switch ev.Type {
+			case types.EventSendAck:
+				fmt.Printf("[Alice] broker accepted serverMsgId=%s\n", ev.SendAck.ServerMsgID)
+			case types.EventDeliveryUpdated:
+				fmt.Printf("[Alice] delivered up to seq=%d by %s\n",
+					ev.Delivery.DeliveredSeq, ev.Delivery.RecipientID)
+			}
+		}
+	}()
+
+	// 3) Alice 发送单聊消息
+	reqID := fmt.Sprintf("req-%d", time.Now().UnixNano())
+	if _, err := alice.SendText(reqID, "s:alice:bob", "Hello Bob!"); err != nil {
+		log.Fatalf("send failed: %v", err)
+	}
+
+	time.Sleep(2 * time.Second)
+}
+```
+
+## 端到端自动化验证参考
+
+仓库内的 `sdks/go/integration/e2e_test.go` 与 `./distro/docker/run-cheesebox-e2e.sh` 对上述链路提供了持续回归验证。

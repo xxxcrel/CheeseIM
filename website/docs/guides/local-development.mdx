@@ -1,0 +1,73 @@
+---
+title: 本地开发与联调
+description: 本地单 JVM all-in-one、拆分模块 standalone 以及双端客户端 E2E 联调流程。
+---
+
+# 本地开发与联调 <StatusBadge status="validated" />
+
+<Intro>
+本页汇总日常开发中最常用的三种本地运行与验证流程：单 JVM `all-in-one`、拆分模块 `standalone` 与双端客户端联调。
+</Intro>
+
+## 1. 本地 `all-in-one` 启动（推荐）
+
+以 PostgreSQL + Redis 为例：
+
+```bash
+# 1) 初始化表结构
+psql -U postgres -d cheese_im -f distro/postgres/schema-business.sql
+psql -U postgres -d cheese_im -f distro/postgres/schema-history.sql
+
+# 2) 启动单 JVM 服务端
+export CHEESEIM_STORAGE_TYPE=postgres
+export CHEESEIM_POSTGRES_URL='jdbc:postgresql://127.0.0.1:5432/cheese_im'
+export CHEESEIM_POSTGRES_USERNAME=postgres
+export CHEESEIM_POSTGRES_PASSWORD=postgres
+
+cd server
+./gradlew :bootstrap-all:bootRun
+```
+
+## 2. 拆分模块联调（`standalone` + 中间件 Compose）
+
+`distro/docker/docker-compose.middleware.yml` 用于在本地拉起 **Consul + Kafka + Zookeeper + Kafka Console**（不包含 PostgreSQL 与 Redis，需本地单独提供）：
+
+```bash
+docker compose -f distro/docker/docker-compose.middleware.yml up -d
+```
+
+- 容器内 Kafka Console 使用 `kafka:9092`；
+- 宿主机启动的各 Java 模块请设置 `KAFKA_BOOTSTRAP_SERVERS=localhost:9094`。
+
+按模块分别启动：
+
+```bash
+cd server
+./gradlew :business:bootRun
+./gradlew :postmaster:bootRun
+./gradlew :postman:bootRun
+./gradlew :postbox:bootRun
+./gradlew :postoffice:bootRun
+./gradlew :api-server:bootRun
+```
+
+## 3. 全链路回归验证命令
+
+```bash
+# Java 服务端编译与全模块测试
+cd server
+./gradlew compileJava
+./gradlew :api-server:test :business:test :postoffice:test :postmaster:test :postman:test :postbox:test
+
+# Go SDK
+cd ../sdks/go
+go test -race ./...
+
+# CheeseBox TUI
+cd ../apps/CheeseBox
+go test -race ./...
+```
+
+## 相关文档
+
+- 权威联调手册：`docs/CLIENT_RUNBOOK.md`

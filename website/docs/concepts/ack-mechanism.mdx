@@ -1,0 +1,58 @@
+---
+title: ACK 与消息状态机制
+description: 区分 CHAT_SEND_ACK、CHAT_RECV、CHAT_DELIVERY 与 CHAT_READ 的语义边界与幂等重试要求。
+---
+
+# ACK 与消息状态机制 <StatusBadge status="validated" />
+
+<Intro>
+清晰拆分「网关受理」「消息下行」「设备落盘送达」与「用户已读」四种确认语义，是 IM 多端一致性与离线推送不误推的前提。
+</Intro>
+
+<YouWillLearn>
+- `CHAT_RECV` 与 `CHAT_DELIVERY` 的本质区别
+- 客户端发送送达 ACK 的持久化前置条件
+- 客户端消息状态机（`sending` → `broker_accepted` → `delivered` → `read`）
+</YouWillLearn>
+
+## 四种命令与状态语义对比
+
+| 命令类型 | 方向 | 协议载荷 | 语义说明 |
+| --- | --- | --- | --- |
+| `CHAT_SEND_ACK` | 服务端 → 发送方 | `ProtoChatSendAck` | 网关已将消息可靠写入 `INGRESS` 队列（`BROKER_ACCEPTED`），返回 `serverMsgId` 与 `clientMsgId` 映射 |
+| `CHAT_RECV` | 服务端 → 接收方 | `ProtoMessage` | 服务端向在线接收方下发新消息（下行投递，不是确认信号） |
+| `CHAT_DELIVERY` | 接收方 → 服务端 / 服务端 → 发送方 | `ProtoChatDeliveryAckCommand` / `ProtoChatDeliveryNotify` | 接收方设备确认已本地落盘的最大连续 `maxDeliveredSeq`；服务端记录高水位并通知发送方 |
+| `CHAT_READ` | 阅读方 → 服务端 / 服务端 → 双方 | `ProtoChatReadCommand` / `ProtoChatReadNotify` | 用户已阅读至指定 `readSeq`，推进未读清零并同步至己方多端及单聊对端 |
+
+## 客户端消息状态推进图
+
+```mermaid
+stateDiagram-v2
+    [*] --> sending: 客户端调用 SendText
+    sending --> broker_accepted: 收到 CHAT_SEND_ACK (携带 serverMsgId)
+    broker_accepted --> delivered: 收到对端 CHAT_DELIVERY (deliveredSeq >= msg.seq)
+    delivered --> read: 收到对端 CHAT_READ (readSeq >= msg.seq)
+    broker_accepted --> read: 直接收到对端 CHAT_READ (readSeq >= msg.seq)
+```
+
+## 设备送达 ACK 的可靠契约
+
+为了防止消息在应用闪退或进程被杀时丢消息，`docs/PROTOCOL.md` 规定了严格的设备送达 ACK 契约：
+
+1. **先落盘、后确认**：客户端必须在消息成功写入本地持久化存储（如 CheeseDesk SQLite 或 CheeseBox 原子 JSON）后，才允许发送 `CHAT_DELIVERY`。
+2. **稳定 `opId` 幂等重试**：客户端将待确认的 `(operationId, conversationId, maxDeliveredSeq)` 与消息写入同一本地事务，重连时以相同 `operationId` 重放，收到服务端响应后再删除待确认记录。
+3. **跨设备抑制离线推送**：当用户任意一台设备完成送达确认后，`postbox` 的推送决策层会抑制冗余离线推送。
+
+<Pitfall title="不要把收到 CHAT_RECV 当作送达完成">
+在客户端内存里刚收到 TCP 字节流就立刻回发 `CHAT_DELIVERY`，会导致应用崩溃后服务端误以为该设备已送达、进而跳过离线补推。始终遵循「本地事务提交 → 发送 `AckDeliveredWithOperationID`」顺序。
+</Pitfall>
+
+## 撤回与输入中状态
+
+- **撤回（`CHAT_REVOKE`）**：受服务端可配置撤回时间窗控制（默认 `120s`），撤回后生成控制事件并更新历史 Tombstone，客户端将消息渲染为撤回占位。
+- **输入中（`CHAT_TYPING`）**：纯内存 Best-Effort 临时态，不写库不进离线推送，TTL 由服务端收敛（默认 `4s`），普通群超过 100 人自动关闭输入中广播。
+
+<Recap>
+- `CHAT_SEND_ACK` 确认入队，`CHAT_RECV` 下发消息，`CHAT_DELIVERY` 确认设备落盘，`CHAT_READ` 推进已读高水位。
+- 严格遵守「先本地落盘、再稳定 `opId` 发送 `CHAT_DELIVERY`」契约，可杜绝客户端崩溃丢消息。
+</Recap>

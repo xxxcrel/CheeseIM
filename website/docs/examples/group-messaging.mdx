@@ -1,0 +1,48 @@
+---
+title: 示例：群组创建与群聊消息
+description: 通过 /api/server/groups 建群并使用规范群会话 ID g:<groupId> 收发群消息。
+---
+
+# 示例：群组创建与群聊消息 <StatusBadge status="validated" />
+
+<Intro>
+本示例演示如何经由业务后端 S2S 接口创建群组、添加成员，并在 Go SDK 中以规范群会话 ID `g:<groupId>` 发送群聊消息。
+</Intro>
+
+## 第一步：业务后端调用 S2S 建群
+
+```bash
+curl -X POST http://127.0.0.1:18079/api/server/groups \
+  -H 'Content-Type: application/json' \
+  -H 'X-CheeseIM-Server-Secret: <your-server-api-secret>' \
+  -d '{
+    "groupId": "grp-demo-01",
+    "groupName": "CheeseIM Dev",
+    "ownerUserId": "alice",
+    "memberUserIds": ["alice", "bob", "charlie"]
+  }'
+```
+
+后续可通过以下 S2S 接口动态维护成员：
+- 添加成员：`POST /api/server/groups/{groupId}/members`
+- 移除成员：`POST /api/server/groups/{groupId}/members/remove`
+- 解散群组：`POST /api/server/groups/{groupId}/dismiss`
+
+## 第二步：客户端查询群组并发送群消息
+
+```go
+// 查询当前用户所属群摘要
+groups, err := alice.ListGroups(ctx)
+if err != nil {
+    return err
+}
+
+// 使用规范群会话 ID "g:<groupId>" 发送群文本消息
+reqID := fmt.Sprintf("grp-%d", time.Now().UnixNano())
+_, err = alice.SendText(reqID, "g:grp-demo-01", "大家好，欢迎使用 CheeseIM 群聊！")
+```
+
+## 普通群与超级群的行为差异
+
+- **普通群（≤500 人）**：`postmaster` 默认以单页 500 人内存快路径完成成员写扩散，在线成员实时收到 `CHAT_RECV`，离线成员转入 `postbox` 离线推送。
+- **超级群**：走读扩散不写群成员 `DELIVERY`，在线成员收到节流轻量 `SEQ_NUDGE`（`ContentType.SEQ_NUDGE`）后，客户端调用 `PullMessages` 按 `seq` 增量补拉最新消息。

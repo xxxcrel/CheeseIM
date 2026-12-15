@@ -1,0 +1,44 @@
+---
+title: TCP / WebSocket 线协议
+description: TCP (:5148) 与 WebSocket (:5147 /ws) 二进制 Protobuf 帧契约、实时命令表与会话约束。
+---
+
+# TCP / WebSocket 线协议 <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM 严禁降级为 JSON 命令体：TCP（`:5148`）与 WebSocket（`:5147/ws`）统一承载基于 `message_protocol.proto` 编码的二进制 `ProtoClientEnvelope` 与 `ProtoServerEnvelope`。
+</Intro>
+
+## 传输边界
+
+- **TCP（`:5148`）**：自定义二进制定界帧承载 Protobuf 载荷，遇到未知 `msgType` 或非法帧头立即丢弃缓冲区并关闭连接防解码 DoS。
+- **WebSocket（`:5147/ws`）**：仅接受 **Binary Frame**，Payload 直接为 `ProtoClientEnvelope` / `ProtoServerEnvelope` 原始字节流；文本帧将被拒绝。
+- **强制身份与策略保护**：客户端提交的 `senderId` 会被 `postoffice` 强制覆写为已验签会话的 `userId`；客户端提交的 `ProtoMessageOptions` 策略位在网关置空，仅服务端策略与内部通知生效。
+
+## 核心实时命令映射
+
+| 业务能力 | 客户端 Payload | 服务端 Payload | 说明 |
+| --- | --- | --- | --- |
+| 建连鉴权 | `ProtoAuthRequest` | `ProtoAuthResponse` | 建连首帧，携带短期 HS256 IM Token |
+| 心跳保活 | `HEARTBEAT` | `HEARTBEAT` | 维持连接活跃与 600s 在线路由续期 |
+| 发送消息 | `ProtoMessage` | `ProtoChatSendAck` / `ProtoMessage` | `CHAT_SEND` 上行，`CHAT_SEND_ACK` 回执入队受理，`CHAT_RECV` 下行 |
+| 设备送达 | `ProtoChatDeliveryAckCommand` | `ProtoChatDeliveryNotify` | 本地落盘后携带稳定 `opId` 上报 `maxDeliveredSeq` |
+| 已读回执 | `ProtoChatReadCommand` | `ProtoChatReadNotify` | 推进会话 `readSeq` 并同步多端 |
+| 撤回消息 | `ProtoChatRevokeCommand` | `ProtoChatRevokeNotify` | 撤回时间窗内请求撤回并生成 Tombstone |
+| 输入中 | `ProtoChatTypingCommand` | `ProtoChatTypingNotify` | 纯内存短暂态（默认 TTL 4s） |
+| 强制下线 | — | `ProtoForceLogoutNotify` | 封禁、踢线或同端互踢时下发并关闭连接 |
+
+## `ProtoMessageOptions` 执行矩阵
+
+| 字段 | 状态 | 实际执行方与语义 |
+| --- | --- | --- |
+| `needHistory` | 已执行 | `postmaster` 控制是否写入历史存储 |
+| `needUnreadCount` | 已执行 | `postmaster` 热未读与存储层冷重算均按该位计入 |
+| `needOnlinePush` | 已执行 | `postmaster` 控制是否发布在线投递事件 |
+| `needOfflinePush` | 已执行 | 发送管线免打扰覆盖、`postman` 门控与 `postbox` 离线推送读取 |
+| `notification` | 已执行 | 区分通知流（含 `n:` / `ng:` 路由与免打扰判断） |
+| `needConversation` / `senderSync` / `needLastMessage` | 保留兼容 | 保留字段号维持 wire 与 inbox 哈希兼容，无独立开关语义 |
+
+## 相关文档
+
+- 权威线协议细节：`server/services/postoffice/docs/TCP_PROTOCOL.md`、`docs/PROTOCOL.md`

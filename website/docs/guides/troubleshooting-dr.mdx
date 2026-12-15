@@ -1,0 +1,41 @@
+---
+title: 故障排查、DLT 处置与灾备恢复
+description: 常见启动与链路问题排查、Kafka DLT 受控重放流程以及 PostgreSQL / Redis / Kafka / Consul 分级灾备边界。
+---
+
+# 故障排查、DLT 处置与灾备恢复 <StatusBadge status="validated" />
+
+<Intro>
+本页提供线上常见问题定位清单、使用 `ops-cli` 处置 Kafka 死信队列（`.DLT`）的标准流程，以及各中间件的分级灾备与恢复边界。
+</Intro>
+
+## 常见问题排查速查
+
+| 现象 | 优先排查项 |
+| --- | --- |
+| `/api/server/**` 返回 `401 / 403` | 检查 `CHEESEIM_SERVER_API_SECRET` 是否注入（未配置默认 fail-closed）以及请求头 `X-CheeseIM-Server-Secret` / IP 白名单 |
+| TCP / WS 建连鉴权失败 | 确认 `api-server` 与 `postoffice` 使用同一 `CHEESEIM_TOKEN_SECRET`；检查 Redis 撤销 Hash 中是否被封禁或踢线 |
+| 集群启动报 Kafka Topic 契约校验失败 | 先运行 `distro/create-im-topics.sh` 预创建 10 个主/DLT Topic 并核对分区与副本数 |
+| 在线消息误走离线推送 | 核对 `postoffice` 的 `CHEESEIM_POSTOFFICE_NODE_ID` 是否稳定、`:5149` NetworkPolicy 是否放行以及 `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` 两端一致 |
+| PgBouncer 下报 prepared statement already exists | 确认激活 `cluster` profile 且 `POSTGRES_PREPARE_THRESHOLD=0` 生效 |
+
+## Kafka `.DLT` 死信队列处置
+
+当批次中单条毒消息（格式畸形、业务状态冲突或重试耗尽）进入 `<topic>.DLT` 后，使用独立的 `ops-cli` 处置：
+
+1. **只读巡检摘要**：查看失败时间戳、错误堆栈摘要与原始 `conversationId` / `serverMsgId`；
+2. **定位并修复根因**：确认下游故障或脏数据已解决；
+3. **受控单条 Redrive**：通过 `ops-cli` 获取 60s 分布式操作租约后精确单条重放回主 Topic，禁止直接整批盲目回灌。
+
+## 分级灾备与恢复边界（摘自 `DISASTER_RECOVERY.md`）
+
+| 中间件 | 故障影响 | 恢复保障与边界 |
+| --- | --- | --- |
+| **PostgreSQL（主存储）** | 历史写入、会话同步与号段预留受阻 | 主备流复制 + WAL 归档时间点恢复（PITR）；切主后 `ConversationSeqAllocator` 从 `durableMaxSeq` 之上安全续号 |
+| **Redis** | 在线路由、限流与去重缓存失效 | Sentinel / Cluster 主从自动切换；即使 Redis 全量冷清空，会话 `seq` 仍由存储层预留兜底不回退，历史查询受冷 Redis 尾保护 |
+| **Kafka** | 异步消息积压或入口 `BROKER_ACCEPTED` 报错 | `acks=all` + `replication-factor=3` + `min.insync.replicas=2`；宕机期入口显式报错无假成功，恢复后平滑消费追平 |
+| **Consul** | 新服务发现与元数据同步受阻 | 多节点 Raft 集群；已有 Dubbo 消费者保留本地服务目录缓存维持短时可用 |
+
+## 相关文档
+
+- 权威手册：`docs/DLT_RUNBOOK.md`、`docs/DISASTER_RECOVERY.md`

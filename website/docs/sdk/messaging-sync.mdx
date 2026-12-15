@@ -1,0 +1,113 @@
+---
+title: 消息收发、确认与会话同步
+description: 使用 Go SDK 发送消息、处理实时接收与 ACK、推进已读、撤回以及执行会话与历史补拉。
+---
+
+# 消息收发、确认与会话同步 <StatusBadge status="validated" />
+
+<Intro>
+本页介绍 `sdks/go/client` 提供的真实消息收发、设备送达确认、已读推进、撤回、输入中提示及多维度增量同步 API。
+</Intro>
+
+## 发送文本消息
+
+`SendText` 自动根据规范会话 ID（`s:<u1>:<u2>` 或 `g:<groupId>`）解析目标 `receiverId` / `groupId` / `chatType`，构造 `ProtoMessage`（`ContentType = 101`）写入 TCP 长连接：
+
+```go
+reqID := fmt.Sprintf("msg-%d", time.Now().UnixNano())
+optimisticMsg, err := cli.SendText(reqID, "s:alice:bob", "你好，CheeseIM")
+if err != nil {
+    return err
+}
+```
+
+## 确认设备送达（`CHAT_DELIVERY`）
+
+**务必在本地存储落盘成功后调用**：
+
+```go
+// 简单调用（自动生成 opId）
+err := cli.AckDelivered("s:alice:bob", msg.Sequence)
+
+// 推荐：携带持久化的稳定 opId，断线重连可安全幂等重放
+err = cli.AckDeliveredWithOperationID(savedOpID, "s:alice:bob", msg.Sequence)
+```
+
+## 推进已读、撤回与输入中
+
+```go
+// 推进当前会话已读高水位（同步己方多端并通知单聊对端）
+err := cli.MarkRead(ctx, "s:alice:bob", maxVisibleSeq)
+
+// 撤回消息（需在服务端配置的撤回窗口内，默认 120s）
+err = cli.RevokeMessage("s:alice:bob", serverMsgID, "发错内容")
+
+// 发送输入中状态（服务端限幅 TTL 默认 4s）
+err = cli.SendTyping("s:alice:bob", types.TypingActionStart)
+err = cli.SendTyping("s:alice:bob", types.TypingActionStop)
+```
+
+## 增量同步与按 `seq` 区间补洞
+
+### 1. 会话元数据增量同步
+
+```go
+syncRes, err := cli.SyncConversations(ctx)
+if err != nil {
+    return err
+}
+// SDK 会自动更新内部 ConversationSyncCursor，可调用 cli.GetConversationCursor() 持久化
+```
+
+### 2. 拉取服务端最新 `maxSeq` 与缺口补拉
+
+```go
+snapshots, err := cli.GetConversationMaxSeqs(ctx)
+if err != nil {
+    return err
+}
+
+var ranges []types.SeqRange
+for _, snap := range snapshots {
+    synced := cli.GetSyncedMaxSeq(snap.ConversationID)
+    if snap.MaxSeq > synced {
+        ranges = append(ranges, types.SeqRange{
+            ConversationID: snap.ConversationID,
+            BeginSeq:       synced + 1,
+            EndSeq:         snap.MaxSeq,
+        })
+    }
+}
+
+if len(ranges) > 0 {
+    pulled, err := cli.PullMessages(ctx, ranges, 100)
+    if err != nil {
+        return err
+    }
+    for _, conv := range pulled {
+        for _, m := range conv.Messages {
+            // 写入本地持久化并更新 syncedMaxSeq
+            cli.UpdateSyncedMaxSeq(conv.ConversationID, m.Sequence)
+        }
+    }
+}
+```
+
+### 3. 控制事件游标分页追赶
+
+断线重连后，循环拉取离线期间的已读、送达与撤回事件：
+
+```go
+cursor := savedControlCursor
+for {
+    page, err := cli.SyncControlEvents(ctx, cursor, 100)
+    if err != nil {
+        return err
+    }
+    // 幂等应用 page.Events 并持久化 page.NextCursor
+    cursor = page.NextCursor
+    if !page.HasMore {
+        break
+    }
+}
+```

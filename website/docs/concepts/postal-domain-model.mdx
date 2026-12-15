@@ -1,0 +1,57 @@
+---
+title: 邮局域模型
+description: 理解 CheeseIM 中 postoffice、postmaster、postman、postbox 四个邮局域概念在分布式 IM 中的精确职责映射。
+---
+
+# 邮局域模型 <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM 用直观的「邮局（Postal）」领域隐喻拆分实时消息链路，让每个服务只承担单一、边界清晰的职责，避免传统 IM 中把连接、定序、存储与推送混为一谈。
+</Intro>
+
+<YouWillLearn>
+- 邮局、分拣中心、邮差、信箱分别对应哪一个微服务
+- 为什么 `postbox` 被设计为零数据库依赖
+- 各服务之间通过什么协议与中间件协作
+</YouWillLearn>
+
+## 领域角色与服务映射
+
+| 邮局隐喻 | 服务模块 | 在 IM 中的职责 | 依赖存储 |
+| --- | --- | --- | --- |
+| **邮局柜台** | `postoffice` | 面对用户的长连接网关（TCP/WS）：受理鉴权、维护在线路由、接收寄件（`CHAT_SEND`）并投递到户（`CHAT_RECV`） | Redis（无 DB） |
+| **分拣与档案局** | `postmaster` | 消费 `INGRESS`：幂等去重、为每条信件盖上单调邮戳（`seq`）、微批写入历史档案（`HISTORY`）并做普通群分拣写扩散 | PostgreSQL / 存储层 + Redis |
+| **内网邮差** | `postman` | 消费 `DELIVERY`：批量查询收件人在哪座邮局（`RouteSnapshot.gatewayNode`），走内网 `:5149` 合帧直推；联系不到时转交信箱 | Redis + 业务存储（控制事件补偿） |
+| **离线信箱** | `postbox` | 消费 `OFFLINE_PUSH`：对离线用户按多端设备与厂商（APNs / FCM / 华为 / 小米 / 极光）发离线提醒 | 纯 Redis（**零 DB 依赖**） |
+
+## 为什么这样拆分？
+
+```mermaid
+flowchart LR
+    C1["寄件人"] --> PO1["postoffice\n(柜台收件)"]
+    PO1 -->|INGRESS| PM["postmaster\n(定序盖戳 + 存档 + 群分拣)"]
+    PM -->|HISTORY| DB["历史存储"]
+    PM -->|DELIVERY| PN["postman\n(查路由 + 直推投递)"]
+    PN -->|在线 :5149| PO2["postoffice\n(派送到户)"]
+    PO2 --> C2["在线收件人"]
+    PN -->|离线 OFFLINE_PUSH| PB["postbox\n(厂商推送)"]
+    PB --> C3["离线手机"]
+```
+
+1. **故障隔离**：厂商推送网络抖动只影响 `postbox` 的单厂商并发舱壁，绝不拖慢 `postoffice` 长连接或 `postmaster` 定序。
+2. **独立扩缩容**：
+   - 连接数增长 → 横向扩展 `postoffice`（StatefulSet）
+   - 消息写吞吐/群扩散增长 → 横向扩展 `postmaster` 与 Kafka 分区
+   - 在线直推并发增长 → 横向扩展 `postman`
+   - 离线推送高峰 → 横向扩展 `postbox`
+3. **无 DB 边缘层**：`api-server`、`postoffice`、`postbox` 均不持有数据库连接池，彻底消除边缘扩容导致数据库连接耗尽的风险。
+
+<Pitfall title="不要混淆 postman 与 postbox">
+- `postman` 负责**在线投递路由**（查 Redis 在线路由、内网直推 `postoffice`、控制事件补偿），并在收件人离线时产生 `OFFLINE_PUSH` 事件。
+- `postbox` 负责**真正调用第三方推送 SDK**（APNs / FCM / Huawei / Xiaomi / JPush）与设备 Token 生命周期管理。
+</Pitfall>
+
+<Recap>
+- 邮局域将实时链路拆为四个独立可扩展的服务，各服务通过明确定义的队列主题与内网直推协议协作。
+- 业务关系与控制面由 `api-server` 与 `business` 承担，与实时邮局链路保持清晰边界。
+</Recap>

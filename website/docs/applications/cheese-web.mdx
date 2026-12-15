@@ -1,0 +1,49 @@
+---
+title: CheeseWeb（网页端）
+description: 基于 React 19 + TypeScript + WebSocket Binary Protobuf + IndexedDB 的浏览器端应用架构与运行说明。
+---
+
+# CheeseWeb（网页端） <StatusBadge status="validated" />
+
+<Intro>
+`apps/CheeseWeb` 是基于 React 19 + TypeScript + Vite 构建的浏览器端 IM 客户端，直接通过 WebSocket Binary Frame 收发 `message_protocol.proto` 二进制帧，与 TCP 桌面端和终端实时互通。
+</Intro>
+
+![CheeseWeb 网页端实时会话](/img/demo/cheeseweb-chat.jpg)
+
+## 分层架构
+
+```text
+apps/CheeseWeb/src/
+├── types/im.ts             # 领域模型与协议枚举（与 server/common-api 对齐）
+├── protocol/
+│   ├── jwt.ts              # 客户端无密钥解析 HS256 IM Token Claims
+│   ├── protoCodec.ts       # 轻量二进制 Protobuf Wire 编解码器
+│   ├── httpClient.ts       # HTTP 控制面客户端
+│   └── wsClient.ts         # WebSocket Binary Frame 网关客户端（鉴权/25s 心跳/Full Jitter 重连）
+├── engine/
+│   ├── storage.ts          # localStorage（配置）+ 有界 IndexedDB 用户缓存
+│   └── syncEngine.ts       # 增量同步、按 seq 拉取、控制事件追赶与乐观发送状态机
+├── store/webStore.ts       # Zustand 状态桥接层
+└── components/             # 复用 @cheeseim/ui 并扩展舞台壁纸与状态岛
+```
+
+## 关键协议与同步实现
+
+1. **建连与鉴权**：`CheeseWsClient` 连接 `/ws`（`binaryType = "arraybuffer"`），`onopen` 立即发送 `CommandType.AUTH (10)`；收到 `ProtoAuthResponse` 后启动 25s 心跳（`CommandType.HEARTBEAT (20)`）并触发增量同步。
+2. **会话与控制事件追赶**：优先调用 `GET /api/im/conversations/sync/incremental`，合并 `read-snapshots` 与 `max-seqs`，并经 `GET /api/im/conversations/control-events` 追赶已读、送达与撤回事件。
+3. **消息状态机**：本地插入 `sending` 乐观消息 → 发送 `CHAT_SEND (30)` → 收到 `CHAT_SEND_ACK (31)` 推进至 `broker_accepted` → 收到 `CHAT_DELIVERY (37)` / `CHAT_READ (33)` 自动派生 `delivered` / `read`。
+4. **本地缓存**：按 `userId` 分区持久化最近会话与每会话最多 200 条消息到 IndexedDB；主动登出或收到 `FORCE_LOGOUT` 时立即清理该用户缓存。
+
+## 本地运行与构建
+
+```bash
+cd apps/CheeseWeb
+npm install
+npm run dev      # 启动 Vite 开发服务器（含 /api 与 /ws 代理）
+npm run build    # 生产构建
+```
+
+## 相关文档
+
+- 仓库权威源：`apps/CheeseWeb/README.md`、`apps/CheeseWeb/arch.md`、`apps/CheeseWeb/DESIGN_SYSTEM.md`

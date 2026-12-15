@@ -1,0 +1,35 @@
+---
+title: postman
+description: 在线定向合帧直推、AIMD 分离熔断、控制事件补偿与批量离线事件投递服务。
+---
+
+# postman <StatusBadge status="validated" />
+
+<Intro>
+`postman` 负责把 `postmaster` 产出的 `DELIVERY` 投递事件精准送达在线用户的目标 `postoffice` 网关节点；当用户离线或网关不可达时，负责将消息批量转交 `OFFLINE_PUSH` 队列。
+</Intro>
+
+## 核心职责
+
+1. **批量路由查询与按节点合帧**：
+   - 批量消费 `DELIVERY` 并一次性查出本批所有目标用户的 `RouteSnapshot`（`online:user:v2:{uid}`）；
+   - 读取 `RouteSnapshot.gatewayNode`，按目标 `postoffice` 节点分组合帧（单帧上限 64 条），通过 `NettyGatewayPushTransport` 多通道长连接池（默认每节点 4 连接、端口 `5149`）直推网关。
+2. **AIMD 分离熔断与单探针恢复**：
+   - 将网络断链快断与慢超时熔断分离，打开熔断后使用单探针 `HALF_OPEN` 探测恢复，避免故障节点恢复瞬间被全量流量击穿。
+   - 仅当直推不可用时才降级到 `OnlineDispatcher`，绝不跳过路由直接广播。
+3. **同步重投与零静默丢包**：
+   - 对需要退避重投的条目，在提交 Kafka 位移前通过 `QueueAdapter.send / sendBatch` 同步写回队列，并保留逐条失败详情，消除异步定时重投在进程崩溃时丢消息的风险；投递至客户端前剥离内部重试计数属性 `_cheeseim_delivery_retry_count`。
+4. **控制事件分片补偿**：
+   - 周期性分桶扫描 `business` 写入的未投递控制事件（已读、送达、撤回等），在线补推并推进投递状态。
+5. **批量离线转交**：
+   - 离线或不可达消息统一经 `OfflinePushEventProducer` → `QueueAdapter.sendBatch` 发往 `OFFLINE_PUSH`，禁止直连 `KafkaTemplate`。
+
+## 依赖与端口
+
+- 存储域：`cheeseim.storage.enabled-domains: business`
+- 队列监听组：`push-delivery`
+- Dubbo 端口：`20883`，管理端口：`19083`（`readiness` 检查 `readinessState,storage,redis`）
+
+## 相关文档
+
+- 权威设计源：`server/services/postman/ARCH.md` 与 `server/services/postman/docs/DESIGN.md`

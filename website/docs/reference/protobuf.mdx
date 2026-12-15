@@ -1,0 +1,38 @@
+---
+title: Protobuf 契约规范
+description: message_protocol.proto 唯一事实源、跨语言代码生成命令与字段演进规则。
+---
+
+# Protobuf 契约规范 <StatusBadge status="validated" />
+
+<Intro>
+`server/common/common-api/src/main/proto/message_protocol.proto` 是 CheeseIM 全仓唯一的客户端长连接与跨语言共享模型 Protobuf 源，同时驱动 Java 服务端、Go SDK 与 Web 协议编解码器。
+</Intro>
+
+## 包含的核心消息族
+
+1. **实时信封**：`ProtoClientEnvelope`、`ProtoServerEnvelope`、`ProtoAuthRequest`、`ProtoAuthResponse`。
+2. **消息与回执**：`ProtoMessage`、`ProtoMessageOptions`、`ProtoChatSendAck`、`ProtoChatDeliveryAckCommand` / `Notify`、`ProtoChatReadCommand` / `Notify`、`ProtoChatRevokeCommand` / `Notify`、`ProtoChatTypingCommand` / `Notify`、`ProtoForceLogoutNotify`。
+3. **控制面跨语言模型**：`ProtoConversation`、`ProtoConversationSyncCursor`、`ProtoConversationSyncResult`、`ProtoFriend`、`ProtoFriendRequest`、`ProtoGroupSummary`。
+
+## 代码生成与同步流程
+
+修改 `message_protocol.proto` 前必须先评估全部消费方（Java 服务端、Go SDK、CheeseWeb），改完后同步重生成 Java 与 Go 代码：
+
+```bash
+# 1) 重新生成 Java Protobuf 代码
+cd server
+./gradlew :common-api:generateProto
+
+# 2) 重新生成并验证 Go SDK Protobuf 代码
+cd ../sdks/go
+go generate ./proto/...
+go test ./proto/...
+```
+
+## 字段演进硬约束
+
+- 严禁修改已有字段号或语义；
+- 删除废弃字段时必须使用 `reserved` 保留字段号与字段名；
+- 新增复杂结构禁止塞入 `int32` 位掩码或字符串拼接，必须使用类型化 nested message；
+- 规范会话 ID 仅允许 `s:`、`g:`、`n:`、`ng:` 四种前缀。

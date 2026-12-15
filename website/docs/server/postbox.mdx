@@ -1,0 +1,46 @@
+---
+title: postbox
+description: 零数据库依赖的独立离线推送服务：纯 Redis 租约状态机、多端全量派发与五厂商并发舱壁。
+---
+
+# postbox <StatusBadge status="validated" />
+
+<Intro>
+`postbox` 消费 `OFFLINE_PUSH` 队列，将离线消息派发至用户所有已注册移动设备的厂商推送通道（APNs / FCM / Huawei / Xiaomi / JPush），全程**零数据库依赖**（`enabled-domains: none`）。
+</Intro>
+
+## 核心职责
+
+1. **二次抑制与防误推**：
+   - 消费 `OFFLINE_PUSH` 批次前先批量复核用户最新在线路由与设备送达确认记录：若用户已重新上线或在另一台设备确认送达，直接抑制推送并确认消费。
+2. **纯 Redis 租约状态机**：
+   - 通过单键 Lua 脚本原子认领推送租约（默认 15s）与日配额；
+   - 区分 `SUPPRESSED`、`SUCCEEDED`、`RETRYABLE_FAILED`、`AMBIGUOUS`（读超时模糊结果）与 `TERMINAL_FAILED`，`AMBIGUOUS` 在租约窗口内受去重保护，避免重复扰民，租约过期后支持安全恢复。
+3. **多端全量派发与失效 Token 自动摘除**：
+   - 遍历用户所有已注册设备（如同时拥有 iOS 与 Android）逐端派发，不会因首个设备成功而静默丢弃其余设备；
+   - 检测到厂商明确失效 Token（APNs `BadDeviceToken`/`Unregistered`/`DeviceTokenNotForTopic`、FCM `UNREGISTERED`、华为 `80300007`、小米 `20301`、极光 `1011`）时立即摘除死 Token。
+4. **双池隔离与单厂商舱壁**：
+   - 批量编排池与厂商调用池分离防止父子任务死锁；每个厂商拥有独立 `Semaphore` 并发舱壁（默认 `64`），单个厂商超时或限流不会拖垮其余厂商。
+   - 优雅停机等待在途任务排空（`awaitTerminationSeconds = 25`），APNs 客户端关闭显式等待完成。
+5. **设备 Token 活跃续期与批量清理**：
+   - `DeviceTokenServiceImpl` 在读取活跃用户设备列表时按 6 小时节流窗口自动续期 TTL，防止长期活跃用户 30 天后丢失推送；定时清理任务采用 200 批 `multiGet` 替代串行逐键 `GET`。
+
+## 厂商通道支持矩阵
+
+| 厂商通道 | 实现类 | 平台 | 关键可靠性处理 |
+| --- | --- | --- | --- |
+| APNs | `APNsPushProvider` | iOS | Pushy 长连接 + 优雅关闭等待 |
+| FCM | `FCMPushProvider` | Android | Firebase Admin SDK + 错误码重试分类 |
+| Huawei Push Kit | `HuaweiPushProvider` | Android (OEM) | OAuth2 令牌锁内 CAS 失效防并发误清 |
+| Xiaomi Push | `XiaomiPushProvider` | Android (OEM) | `20301` 归类终态触发摘除，`20302`/`66001` 重试 |
+| JPush | `JPushProvider` | iOS / Android | 读超时归类 `AMBIGUOUS`，`1011` 触发摘除 |
+
+## 依赖与端口
+
+- 存储域：`cheeseim.storage.enabled-domains: none`（零 DB）
+- 队列监听组：`push-offline`
+- Dubbo 端口：`20882`，管理端口：`19082`（`readiness` 仅查 `readinessState,redis`）
+
+## 相关文档
+
+- 权威设计源：`server/services/postbox/ARCH.md` 与 `server/services/postbox/docs/DESIGN.md`

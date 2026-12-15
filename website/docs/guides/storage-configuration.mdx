@@ -1,0 +1,53 @@
+---
+title: 存储配置与扩展指南
+description: 配置 PostgreSQL 主存储、物理拆库、PgBouncer 调优，以及扩展切换到 MySQL 8.0+ 或 MongoDB。
+---
+
+# 存储配置与扩展指南 <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM 通过 `CHEESEIM_STORAGE_TYPE` 全局切换存储引擎，推荐以 **PostgreSQL** 作为生产主存储，并支持通过配置将高频写入的历史库物理拆分到独立实例。
+</Intro>
+
+## PostgreSQL 主存储配置
+
+### 基础与拆库环境变量
+
+```bash
+export CHEESEIM_STORAGE_TYPE=postgres
+
+# 业务库（21 张表）
+export CHEESEIM_POSTGRES_URL='jdbc:postgresql://pgbouncer-biz:6432/cheese_im_biz'
+export CHEESEIM_POSTGRES_USERNAME=cheeseim
+export CHEESEIM_POSTGRES_PASSWORD='<secret>'
+
+# 可选：物理拆分历史库（im_message_history + im_message_id_mapping，仅 postmaster 读写）
+export CHEESEIM_HISTORY_POSTGRES_URL='jdbc:postgresql://pgbouncer-hist:6432/cheese_im_hist'
+export CHEESEIM_HISTORY_POSTGRES_USERNAME=cheeseim
+export CHEESEIM_HISTORY_POSTGRES_PASSWORD='<secret>'
+```
+
+### PgBouncer 与超时安全基线
+
+`common.yml` 与 `application-cluster.yml` 已内置生产级默认值：
+
+- `cheeseim.storage.postgres.rewrite-batched-inserts: true`
+- `cheeseim.storage.postgres.prepare-threshold: 0`（兼容 PgBouncer Transaction Pooling）
+- `query-timeout-seconds: 4` / `transaction-timeout-seconds: 5` / `lock-timeout-ms: 3000`
+- 保留期清理单批 `1000` 条、单轮最长 `15s`，业务锁与历史锁分离执行。
+
+## 扩展存储引擎切换
+
+### MySQL 8.0+
+
+1. 导入 `distro/mysql/schema-business.sql` 与 `distro/mysql/schema-history.sql`（大流量使用 `schema-history-partitioned.sql` 32 路 KEY 分区）；
+2. 设置 `CHEESEIM_STORAGE_TYPE=mysql` 与 `CHEESEIM_MYSQL_URL` / 凭据。
+
+### MongoDB
+
+1. 副本集或分片集群（分片执行 `distro/mongo/enable-im-sharding.js`）；
+2. 设置 `CHEESEIM_STORAGE_TYPE=mongo` 与 `MONGODB_URI`（支持按模块覆盖 `*_MONGODB_URI`）。
+
+<Pitfall title="在线运行态引擎一致性">
+同一集群的所有服务必须使用相同的 `CHEESEIM_STORAGE_TYPE`，不支持在单次运行态内跨服务混用不同数据库引擎。
+</Pitfall>

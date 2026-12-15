@@ -1,0 +1,66 @@
+---
+title: 社交关系、会话设置与多端控制
+description: Go SDK 好友申请、黑名单、群列表、会话设置、用户全局接收选项与多端踢线 API。
+---
+
+# 社交关系、会话设置与多端控制 <StatusBadge status="validated" />
+
+<Intro>
+除实时消息外，`sdks/go/client` 封装了完整的 HTTP 控制面方法，覆盖好友流程、黑名单、群组查询、会话配置、全局接收策略及多端设备踢线。
+</Intro>
+
+## 好友关系管理
+
+```go
+// 发送好友申请
+err := cli.AddFriend(ctx, "bob", "你好，我是 Alice")
+
+// 查询入站 / 出站好友申请
+incoming, err := cli.ListIncomingFriendRequests(ctx)
+outgoing, err := cli.ListOutgoingFriendRequests(ctx)
+
+// 同意 / 拒绝 / 撤回申请
+err = cli.AcceptFriendRequest(ctx, "bob")
+err = cli.RejectFriendRequest(ctx, "bob")
+err = cli.CancelFriendRequest(ctx, "bob")
+
+// 查询好友列表与所属群组列表
+friends, err := cli.ListFriends(ctx)
+groups, err := cli.ListGroups(ctx)
+```
+
+## 黑名单与免打扰设置
+
+```go
+// 黑名单管理
+blocked, err := cli.ListBlacklist(ctx)
+err = cli.BlockUser(ctx, "spam-user")
+err = cli.UnblockUser(ctx, "spam-user")
+
+// 会话级设置（置顶 / 免打扰 / 草稿）与删除会话（仅删当前用户元数据，保留服务端历史）
+err = cli.SetConversationSettings(ctx, types.ConversationSettingsUpdate{
+    ConversationID: "s:alice:bob",
+    // 按需设置置顶、接收选项等字段
+})
+err = cli.DeleteConversation(ctx, "s:alice:bob")
+
+// 用户全局消息接收选项
+settings, err := cli.GetUserSettings(ctx)
+err = cli.UpdateUserSettings(ctx, 0) // 0=正常接收, 1=免打扰/不提醒, 2=屏蔽
+```
+
+## 多端设备管理与踢线
+
+```go
+// 踢下线当前用户的指定设备
+err := cli.KickoffDevice(ctx, "dev-old-phone")
+
+// 强制当前用户所有设备下线
+err = cli.KickoffAll(ctx)
+```
+
+## 错误处理建议
+
+- **HTTP 控制面错误**：检查返回的 `error`，对网络超时与 5xx 做有界指数退避重试；401/403 需检查 Token 过期或是否被封禁/拉黑。
+- **TCP 连接断开**：停止当前发送并在 `TokenProvider` 支持下执行退避 `Reconnect`，切勿收到 `FORCE_LOGOUT` 后自动重连。
+- **事件缓冲溢出**：监控溢出事件并主动调用 `SyncConversations`、`SyncControlEvents` 与 `GetConversationMaxSeqs` 收敛状态。

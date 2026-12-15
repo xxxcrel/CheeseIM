@@ -1,0 +1,33 @@
+---
+title: 运行与运维入口（bootstrap-all / ops-cli）
+description: 单 JVM 全量联调入口 bootstrap-all 与 Kafka 死信队列运维工具 ops-cli。
+---
+
+# 运行与运维入口 <StatusBadge status="validated" />
+
+<Intro>
+除六个生产业务服务外，`server/runtime/` 提供两个专用入口模块：`bootstrap-all` 用于本地零配置单 JVM 联调，`ops-cli` 用于生产环境 Kafka `.DLT` 死信队列的受控查询与单条重放。
+</Intro>
+
+## `bootstrap-all`（单 JVM 联调入口）
+
+- **定位**：仅限本地开发与端到端回归测试，**禁止**作为生产常驻镜像发布（`server/Dockerfile` 明确拒绝打包 `bootstrap-all` 与 `ops-cli`）。
+- **默认装配**：加载 `application-all.yml`，显式设置 `cheeseim.runtime.mode=all-in-one`、Chronicle Queue 与 Dubbo `injvm`。
+- **启动命令**：
+
+```bash
+cd server
+./gradlew :bootstrap-all:bootRun
+```
+
+## `ops-cli`（Kafka DLT 运维工具）
+
+`ops-cli` 提供面向生产事故处置的命令行能力，避免直接人工拼凑 Kafka Consumer 脚本引发二次重复投递：
+
+- **摘要查询**：按上限（默认 `max-query-records: 100`）只读巡检 `.DLT` 主题消息元数据与失败原因；
+- **受控单条 Redrive**：通过分布式操作租约（默认 `60s`）与审计记录，对指定死信记录执行精确单条重放回主 Topic。
+
+## 相关文档
+
+- 权威运维手册：`docs/DLT_RUNBOOK.md`
+- 故障排查与灾备：[故障排查与灾备恢复](/docs/guides/troubleshooting-dr)

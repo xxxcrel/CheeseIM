@@ -1,0 +1,48 @@
+---
+title: 项目介绍
+description: 什么是 CheeseIM、它解决什么问题，以及服务端、SDK 与多端应用的整体构成。
+---
+
+# 什么是 CheeseIM？ <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM 是一套面向自托管与高并发演进的开源即时通讯基础设施，由 Java 25 分布式服务端、Go 1.26 Client SDK 以及 Web / 桌面 / 终端三端参考应用组成。
+</Intro>
+
+<YouWillLearn>
+- CheeseIM 的核心定位与适用场景
+- 仓库内三大独立工程（`server/`、`sdks/go/`、`apps/`）的边界
+- 为什么 CheeseIM 选择邮局域模型、统一二进制 Protobuf 与可扩展 PostgreSQL 存储
+</YouWillLearn>
+
+## 解决什么问题
+
+自研即时通讯系统通常面临四类典型工程难题：
+
+1. **长连接与业务解耦难**：连接维护、消息定序、落库、推送耦合在同一进程里，难以独立扩缩容。
+2. **多端一致性脆弱**：缺乏单调递增的会话 `seq` 与设备级送达高水位，断线重连后容易出现漏消息、乱序或已读未同步。
+3. **协议碎片化**：移动端走 TCP、Web 端降级 JSON，导致客户端解析与字段演进成本成倍增加。
+4. **存储锁定**：业务关系、会话索引与海量消息历史混存，无法在单机开发与大规模分区/分片部署之间平滑演进。
+
+CheeseIM 针对上述问题提供了完整的端到端参考实现。
+
+## 仓库三大工程
+
+| 目录 | 技术栈 | 职责 |
+| --- | --- | --- |
+| `server/` | Java 25 · Spring Boot 4.2 · Apache Dubbo 3.3 · Gradle（17 子模块） | 六大核心业务微服务、队列/状态基础设施、可插拔存储层与单 JVM / 集群运行入口 |
+| `sdks/go/` | Go 1.26 · `google.golang.org/protobuf` | 官方 IM Client SDK（`client`）与通用多端同步状态机（`engine`） |
+| `apps/` | React 19 · TypeScript · Wails v3 · Bubble Tea | `CheeseWeb`（Web 端）、`CheeseDesk`（跨平台桌面端）、`CheeseBox`（TUI 终端）及共享 UI 包 `@cheeseim/ui` |
+
+## 核心设计特点
+
+- **邮局域六服务解耦**：接入（`postoffice`）、定序落库与群扩散（`postmaster`）、内网直推（`postman`）、离线推送（`postbox`）、业务核心（`business`）与 HTTP 控制面（`api-server`）边界清晰。
+- **一套代码两种部署形态**：`all-in-one`（`bootstrap-all` + Chronicle + Dubbo `injvm`）适合本地单 JVM 联调，`cluster`（独立 6 服务 + Kafka + Dubbo 远程 + Redis Cluster/Sentinel）面向分布式集群部署。
+- **统一二进制 Protobuf 线协议**：TCP（`:5148`）与 WebSocket（`:5147` Binary Frame）共享同一份 `message_protocol.proto` 定义。
+- **PostgreSQL 主存储 + 可插拔 SPI**：主实现为 `storage-jdbc` + `storage-postgres`（jOOQ 类型安全 DSL + 32 路分区/Citus），并通过 `cheeseim.storage.type` 扩展支持 MySQL 8.0+ 与 MongoDB。
+
+<Recap>
+- CheeseIM 是完整的全栈 IM 参考实现，包含服务端、Go SDK 与三端客户端。
+- 三个子工程独立构建、不交叉引入语言依赖，通过统一 Protobuf 与 HTTP 控制面协作。
+- 下一步：前往 [快速开始](/docs/getting-started/quick-start) 在本地启动服务端并跑通双端联调。
+</Recap>

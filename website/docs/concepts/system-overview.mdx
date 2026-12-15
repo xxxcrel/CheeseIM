@@ -1,0 +1,84 @@
+---
+title: 系统概览
+description: 从整体视角理解 CheeseIM 的组件分工、控制面与数据面分离以及部署演进能力。
+---
+
+# 系统概览 <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM 将即时通讯系统明确划分为**控制面（HTTP + RPC）**与**实时数据面（TCP/WS + 异步消息流水线）**，既保证长连接高吞吐低延迟，又保证业务关系与会话状态的强一致性。
+</Intro>
+
+<YouWillLearn>
+- 控制面与数据面的职责切分
+- 服务端、SDK 与客户端之间的交互关系
+- 单 JVM 开发模式与分布式集群模式的演进边界
+</YouWillLearn>
+
+## 两条正交链路
+
+| 维度 | 控制面（Control Plane） | 实时数据面（Data Plane） |
+| --- | --- | --- |
+| 协议 | HTTP/JSON（`:18079`）+ Dubbo RPC | TCP（`:5148`）/ WebSocket（`:5147`）Binary Protobuf |
+| 入口服务 | `api-server` → `business` | `postoffice` → `postmaster` → `postman` → `postbox` |
+| 核心操作 | Token 签发、用户/好友/黑名单/群管理、会话增量同步、历史补拉、已读与撤回 HTTP 兜底 | 实时发消息、Broker ACK、实时推送下行、设备送达 ACK、输入中状态、强制下线 |
+| 扩展特征 | 无状态水平扩容，强调缓存命中与批查询聚合 | 有状态连接与分片队列并行处理，强调背压、合帧与故障隔离 |
+
+## 端到端协作视图
+
+```mermaid
+flowchart LR
+    subgraph Clients["多端客户端与 SDK"]
+        Web["CheeseWeb (React 19 / WS)"]
+        Desk["CheeseDesk (Go Core + Wails / TCP)"]
+        Box["CheeseBox (Go TUI / TCP)"]
+        SDK["Go SDK (client + engine)"]
+    end
+
+    subgraph Control["控制面"]
+        API["api-server (:18079)"]
+        BIZ["business (Dubbo)"]
+    end
+
+    subgraph Realtime["实时数据面"]
+        PO["postoffice (TCP :5148 / WS :5147)"]
+        Q["QueueAdapter (Kafka / Chronicle)"]
+        PM["postmaster (Seq / History / Fanout)"]
+        PN["postman (Direct Push :5149)"]
+        PB["postbox (Offline Push)"]
+    end
+
+    subgraph Data["状态与存储层"]
+        Redis["Redis (Route / Seq / Dedup / RateLimit)"]
+        DB["PostgreSQL (主存储) / MySQL / MongoDB"]
+    end
+
+    Clients -->|HTTP JSON| API
+    API -->|Dubbo| BIZ
+    BIZ --> DB
+    BIZ --> Redis
+
+    Clients -->|Binary Protobuf| PO
+    PO -->|INGRESS| Q
+    Q --> PM
+    PM --> Redis
+    PM --> DB
+    PM -->|DELIVERY| Q
+    Q --> PN
+    PN -->|Direct Push :5149| PO
+    PN -->|OFFLINE_PUSH| Q
+    Q --> PB
+```
+
+## 三种运行模式
+
+CheeseIM 仅使用单一配置键 `cheeseim.runtime.mode` 切换运行形态：
+
+1. **`all-in-one`**：通过 `:bootstrap-all:bootRun` 在单 JVM 内装配全部六服务，内部使用 Chronicle Queue 与 Dubbo `injvm`，适合开发者本机联调与端到端回归测试。
+2. **`standalone`**：独立启动各服务模块，使用本地配置 + Consul/Dubbo 远程通信，便于单服务调试。
+3. **`cluster`**：叠加 `cluster` profile，切换至 Kafka、Redis Cluster/Sentinel、PgBouncer + PostgreSQL（或扩展引擎集群）以及内网 `:5149` 多通道合帧直推。
+
+<Recap>
+- 控制面与数据面严格分离，避免海量历史查询或社交管理流量干扰实时长连接收发。
+- 所有多端应用共享同一份 Protobuf 协议与 HTTP 契约，服务端在三种运行模式下保持同一份核心业务代码。
+</Recap>

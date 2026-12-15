@@ -1,0 +1,59 @@
+---
+title: 存储架构
+description: 理解 CheeseIM 的领域与持久化分离边界、存储 SPI 端口、PostgreSQL 主实现以及 MySQL / MongoDB 扩展架构。
+---
+
+# 存储架构 <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM 采用「统一存储 SPI + PostgreSQL 主实现 + 业务/历史物理拆库」架构，领域模型完全不依赖任何持久化框架类型，同时支持在单库开发与百万级分区分片集群之间平滑演进。
+</Intro>
+
+<YouWillLearn>
+- 领域层如何与 `jOOQ` / JDBC / MongoDB 彻底解耦
+- 业务域（21 表）与历史域（消息历史 + 映射表）的拆库边界
+- PostgreSQL 主实现的关键工程优化与 MySQL / MongoDB 扩展方式
+</YouWillLearn>
+
+## SPI 分层架构
+
+```mermaid
+flowchart TB
+    Biz["business / postmaster / postman"] --> Ports["common-core 存储端口 SPI\n(MessageHistoryRepository / ConversationRepository / ...)"]
+    Ports --> JDBC["storage-jdbc\n(jOOQ 类型安全 DSL + SqlDialect SPI + Retention + TCK)"]
+    JDBC --> PG["storage-postgres (主实现)\nPostgreSQL 16/17 · 32路分区 · Citus · PgBouncer"]
+    JDBC --> MySQL["storage-mysql (扩展)\nMySQL 8.0+ · 32路 KEY 分区"]
+    Ports --> Mongo["storage-mongo (扩展)\nMongoDB 副本集 / 分片集群"]
+```
+
+### 按服务收敛存储域（`enabled-domains`）
+
+每个服务通过 `cheeseim.storage.enabled-domains` 声明自身需要的存储域，避免无关服务创建多余连接池：
+
+| 服务 | `enabled-domains` | 说明 |
+| --- | --- | --- |
+| `business` | `business` | 仅连接业务库（用户、好友、黑名单、群、会话、控制事件、读状态等） |
+| `postmaster` | `business,history` | 读写业务库（号段、群扩散作业）与历史库（消息历史、ID 映射） |
+| `postman` | `business` | 仅控制事件出箱与补偿读/写 |
+| `api-server` / `postoffice` / `postbox` | `none` | **零数据库依赖**，仅依赖 Redis 与 RPC/队列 |
+
+## PostgreSQL 主实现核心优化
+
+1. **单句多行批写免回查**：`JdbcMessageHistoryRepository` 将跨会话微批消息合并为单条多行 `INSERT INTO ... VALUES (...), (...) ON CONFLICT DO NOTHING`，根据返回受影响行数判断是否存在冲突——无冲突时（99.9%+ 正常路径）直接跳过二次 `SELECT` 冲突校验。
+2. **批量版本日志与单调推进**：`JdbcConversationVersionLogRepository.appendBatch` 按 `owner_user_id` 排序防死锁并在单事务内批量分配游标与落盘；同步点与设备送达水位均采用 `ON CONFLICT DO UPDATE ... WHERE seq < EXCLUDED.seq` 单调防回退。
+3. **热点表 HOT 更新调优**：`distro/postgres/schema-business.sql` 对高频更新表设置合适 `fillfactor`，实测 PG 17 阶梯压测下 HOT 更新率达 `98.56%–100%`。
+4. **32 路分区与 Citus 共置分片**：历史消息提供 `distro/postgres/schema-history-partitioned.sql`（32 路 HASH 分区）及 `distro/postgres/citus-sharding.sql`（按 `conversation_id` 共置分布）。
+5. **PgBouncer Transaction Pooling 兼容**：集群 profile 默认设置 `prepare-threshold: 0`，避免服务端预编译语句与事务级连接池冲突；保留期清理使用业务锁与历史锁分离机制独立执行。
+
+## 可扩展切换其他引擎
+
+全局运行态保持单一存储引擎，由环境变量 `CHEESEIM_STORAGE_TYPE` 控制：
+
+- `postgres`（默认主实现）：使用 `CHEESEIM_POSTGRES_URL`，支持 `CHEESEIM_HISTORY_POSTGRES_URL` 物理分离历史库。
+- `mysql`（扩展实现）：复用 `storage-jdbc` 与 `MySqlDialect`，使用 `distro/mysql/schema-*.sql`。
+- `mongo`（扩展实现）：提供双域 `MongoTemplate` 与 `distro/mongo/enable-im-sharding.js` 分片脚本。
+
+<Recap>
+- 领域层与业务服务严格隔离具体存储框架，由 Gradle 架构门禁强制校验。
+- 生产环境推荐 PostgreSQL + PgBouncer 主实现，并在大流量阶段启用历史库独立实例与 32 路分区/Citus。
+</Recap>

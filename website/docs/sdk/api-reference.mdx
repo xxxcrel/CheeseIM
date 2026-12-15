@@ -1,0 +1,60 @@
+---
+title: Go SDK API 参考
+description: github.com/cheeseim/cheeseim-go-sdk/client 与 types 核心导出方法及数据结构速查。
+---
+
+# Go SDK API 参考 <StatusBadge status="validated" />
+
+<Intro>
+以下签名全部核对自仓库源码 `sdks/go/client/client.go`、`sdks/go/engine/engine.go` 与 `sdks/go/types/types.go`。
+</Intro>
+
+## `client.Client` 导出方法速查
+
+### 生命周期与认证
+
+| 方法签名 | 说明 |
+| --- | --- |
+| `New(cfg Config) *Client` | 创建 SDK 客户端实例 |
+| `LoginWithToken(ctx, imToken) (types.BootstrapData, error)` | 使用 IM Token 建立长连接并拉取初始引导数据 |
+| `LoginWithProvider(ctx) (types.BootstrapData, error)` | 通过 `cfg.TokenProvider` 拉取 Token 后登录 |
+| `RefreshToken(newToken string) error` | 在当前 TCP 长连接原地刷新 IM Token |
+| `Reconnect(ctx) (types.BootstrapData, error)` | 断线后重建长连接并重新引导 |
+| `Logout(ctx) error` | 关闭连接、清空缓冲并吊销当前 Token |
+| `Close() error` | 关闭本地长连接与事件泵 |
+| `Events() <-chan types.Event` | 获取只读实时事件通道 |
+| `CurrentUserID() string` | 获取当前登录用户 ID |
+
+### 消息、回执与同步
+
+| 方法签名 | 说明 |
+| --- | --- |
+| `SendText(requestID, conversationID, text string) (types.Message, error)` | 发送单聊或群聊文本消息 |
+| `AckDelivered(conversationID string, deliveredSeq int64) error` | 上报设备送达高水位（自动生成 `opId`） |
+| `AckDeliveredWithOperationID(opID, conversationID string, deliveredSeq int64) error` | 携带稳定 `opId` 幂等上报设备送达高水位 |
+| `MarkRead(ctx, conversationID string, readSeq int64) error` | 推进会话已读高水位 |
+| `RevokeMessage(conversationID, serverMsgID, reason string) error` | 撤回指定消息 |
+| `SendTyping(conversationID string, action types.TypingAction) error` | 发布输入中状态（`TypingActionStart` / `TypingActionStop`） |
+| `SyncConversations(ctx) (types.ConversationSyncResult, error)` | 增量同步会话元数据并更新本地游标 |
+| `SyncControlEvents(ctx, cursor int64, limit int) (types.ControlEventSyncResult, error)` | 分页拉取可靠控制事件 |
+| `GetConversationMaxSeqs(ctx) ([]types.ReadSnapshot, error)` | 获取服务端最新会话 `maxSeq` 快照 |
+| `PullMessages(ctx, ranges []types.SeqRange, limitPerConversation int64) ([]types.PulledConversationMessages, error)` | 按 `seq` 区间批量补拉历史消息 |
+| `OpenConversation(ctx, conversationID string, limit int) ([]types.Message, error)` | 拉取指定会话最近 `limit` 条消息 |
+
+### 社交、设置与多端控制
+
+| 方法签名 | 说明 |
+| --- | --- |
+| `AddFriend` / `ListFriends` / `ListIncomingFriendRequests` / `ListOutgoingFriendRequests` | 好友申请与查询 |
+| `AcceptFriendRequest` / `RejectFriendRequest` / `CancelFriendRequest` | 处理入站或取消出站好友申请 |
+| `ListGroups(ctx) ([]types.Group, error)` | 查询当前用户所属群组 |
+| `ListBlacklist` / `BlockUser` / `UnblockUser` | 黑名单查询与增删 |
+| `SetConversationSettings` / `DeleteConversation` | 会话置顶/免打扰设置与用户维度删除会话 |
+| `GetUserSettings` / `UpdateUserSettings` | 全局消息接收策略读写 |
+| `KickoffDevice` / `KickoffAll` | 单设备踢线与全端踢下线 |
+
+## 核心领域类型（`sdks/go/types`）
+
+- `types.Message`：包含 `Sequence`、`ClientMsgID`、`ServerMsgID`、`SenderID`、`ReceiverID`、`GroupID`、`ContentType`、`ChatType`、`Content`、`SendTime`、`Attributes` 等字段。
+- `types.MessageDeliveryState`：`sending` / `broker_accepted` / `delivered` / `read`。
+- `types.ControlEventType`：`ControlEventReadAdvanced (1)`、`ControlEventMessageRevoked (2)`、`ControlEventTypingStarted (3)`、`ControlEventTypingStopped (4)`、`ControlEventDeliveryAdvanced (5)`。

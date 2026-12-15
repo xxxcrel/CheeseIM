@@ -1,0 +1,80 @@
+---
+title: HTTP API 参考
+description: api-server 全部用户控制面（/api/auth、/api/im/**）与 S2S 管理面（/api/server/**）真实路由清单。
+---
+
+# HTTP API 参考 <StatusBadge status="validated" />
+
+<Intro>
+以下所有路由均直接核对自 `server/services/api-server/src/main/java/com/cheeseocean/im/apiserver/controller/` 源码，JSON 字段遵循 Protobuf lowerCamelCase 约定。
+</Intro>
+
+## 认证方式
+
+- **客户端接口（`/api/auth/**`、`/api/im/**`）**：请求头携带 `Authorization: Bearer <imToken>`。
+- **服务端管理接口（`/api/server/**`）**：请求头携带 `X-CheeseIM-Server-Secret: <serverApiSecret>`（仅限业务后端调用）。
+
+## 1. 认证与会话控制（`/api/auth`）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/auth/logout` | 主动登出并吊销当前 Token `jti` |
+| `POST` | `/api/auth/devices/{deviceId}/kickoff` | 吊销并踢下线当前用户的指定设备 |
+| `POST` | `/api/auth/kickoff-all/{userId}` | 推进用户全端撤销水位并踢下线全部设备 |
+
+## 2. 会话、消息历史与控制事件（`/api/im/conversations`）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/im/conversations` | 查询会话卡片列表 |
+| `GET` | `/api/im/conversations/all` | 查询当前用户全部会话元数据 |
+| `GET` | `/api/im/conversations/{conversationId}` | 查询单个会话详情 |
+| `GET` | `/api/im/conversations/batch` | 批量查询指定会话详情 |
+| `GET` | `/api/im/conversations/ids` | 获取当前用户全部会话 ID |
+| `GET` | `/api/im/conversations/ids/hash` | 获取会话 ID 列表摘要哈希 |
+| `GET` | `/api/im/conversations/sync/incremental` | 基于版本游标增量同步会话变更 |
+| `GET` | `/api/im/conversations/control-events` | 按用户游标分页拉取可靠控制事件（已读/送达/撤回） |
+| `GET` | `/api/im/conversations/max-seqs` | 获取各会话最新服务端 `maxSeq` |
+| `GET` | `/api/im/conversations/read-snapshots` | 获取各会话已读、最大 seq 与未读数快照 |
+| `GET` | `/api/im/conversations/not-notify` | 查询免打扰会话 ID 列表 |
+| `GET` | `/api/im/conversations/pinned` | 查询置顶会话 ID 列表 |
+| `PUT` | `/api/im/conversations` | 更新会话置顶、提醒策略等设置 |
+| `DELETE` | `/api/im/conversations/{conversationId}` | 删除当前用户维度会话元数据（保留历史） |
+| `POST` | `/api/im/conversations/sync/pull` | 按多会话 `[beginSeq, endSeq]` 区间批量补拉消息（单次总量上限 500） |
+| `PUT` | `/api/im/conversations/{conversationId}/read-seq` | 推进指定会话已读高水位 |
+| `POST` | `/api/im/conversations/{conversationId}/messages/revoke` | 撤回指定消息 |
+| `GET` | `/api/im/conversations/{conversationId}/messages` | 查询指定会话最近消息 |
+| `GET` | `/api/im/conversations/{conversationId}/mutations` | 查询会话消息变更记录（如撤回 Tombstone） |
+
+## 3. 用户、好友、黑名单与群组
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/im/user/profile` | 查询当前用户资料 |
+| `POST` | `/api/im/user/profiles` | 批量查询指定用户资料 |
+| `GET` / `PUT` | `/api/im/user/settings` | 查询 / 更新用户全局消息接收选项 |
+| `GET` | `/api/im/friends` | 查询好友列表 |
+| `GET` | `/api/im/friends/requests/incoming` | 查询入站好友申请 |
+| `GET` | `/api/im/friends/requests/outgoing` | 查询出站好友申请 |
+| `POST` | `/api/im/friends/requests` | 发起好友申请 |
+| `POST` | `/api/im/friends/requests/accept` | 同意好友申请 |
+| `POST` | `/api/im/friends/requests/reject` | 拒绝好友申请 |
+| `POST` | `/api/im/friends/requests/cancel` | 撤回出站好友申请 |
+| `GET` | `/api/im/groups` | 查询当前用户所属群摘要列表 |
+| `GET` / `POST` | `/api/im/blacklist` | 查询黑名单 / 拉黑用户 |
+| `DELETE` | `/api/im/blacklist/{targetUserId}` | 取消拉黑指定用户 |
+
+## 4. 服务端 S2S 管理面（`/api/server`）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/server/tokens` | 为业务用户签发无状态 HS256 IM Token |
+| `POST` | `/api/server/users/sync` | 同步业务用户资料至 IM（支持仅创建不覆盖已有昵称） |
+| `POST` | `/api/server/users/{userId}/ban` | 封禁用户、持久化撤销并全端踢线 |
+| `POST` | `/api/server/users/{userId}/unban` | 解封用户 |
+| `POST` | `/api/server/users/{userId}/kickoff` | 强制踢下线用户设备 |
+| `POST` | `/api/server/groups` | 创建群组（支持普通群与超级群） |
+| `POST` | `/api/server/groups/{groupId}/members` | 批量添加群成员 |
+| `POST` | `/api/server/groups/{groupId}/members/remove` | 批量移除群成员 |
+| `POST` | `/api/server/groups/{groupId}/dismiss` | 解散群组 |
+| `POST` | `/api/server/messages/send` | 业务服务端代发消息或系统通知 |

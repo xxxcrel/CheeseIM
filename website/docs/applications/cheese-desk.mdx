@@ -1,0 +1,46 @@
+---
+title: CheeseDesk（全平台桌面端）
+description: 基于 Go Core + Wails v3 + SQLite FTS5 + @cheeseim/ui 的轻内存跨平台桌面客户端架构。
+---
+
+# CheeseDesk（全平台桌面端） <StatusBadge status="validated" />
+
+<Intro>
+`apps/CheeseDesk` 是面向 macOS / Windows / Linux 的轻内存桌面端客户端：由无 UI 依赖的 Go 核心引擎承载长连接与 SQLite 持久化，界面层通过 Wails v3 复用操作系统原生 WebView 与 `@cheeseim/ui`。
+</Intro>
+
+![CheeseDesk 桌面端聊天视图](/img/demo/cheesedesk-chat.jpg)
+
+## 分层架构
+
+```text
+跨平台桌面壳层（macOS / Windows / Linux）
+    React + TypeScript + @cheeseim/ui (WKWebView / WebView2 / WebKitGTK)
+    -> Wails v3 Service Bindings & 24ms Batched Events
+    -> internal/service (Auth / Chat / Roster / Search / Settings / Window)
+
+共享无头核心（Go，亦可经 cmd/cheesecore + internal/ipc 作为独立 UDS IPC 进程运行）
+    -> internal/core (Runtime / Auth / Chat / Roster / Search / Settings / Events)
+    -> sdks/go/engine (状态机 / 缺口修复 / Delivery ACK / 控制事件分页 / Tombstone)
+        ├──> sdks/go/client (HTTP :18079 + TCP Binary Protobuf :5148)
+        └──> internal/store (按 userId 隔离 SQLite WAL + FTS5)
+```
+
+## 轻内存与可靠性设计
+
+- **零内置 Chromium**：直接复用系统原生 WebView，显著降低常驻内存。
+- **前端窗口化渲染**：结合 `@tanstack/react-virtual`，Zustand 仅维护上限 200 条的激活会话滑动窗口，切换会话即释放旧数组。
+- **托盘常驻模式**：关闭主窗后可销毁 WebView 进程，仅保留 Go Core 维持 TCP 长连接、落盘新消息并回发设备送达 ACK；点击托盘即可从 SQLite 秒级恢复界面。
+- **独立副窗与流式媒体**：支持 `WindowService.OpenPopoutConversation` 独立会话小窗及 `/local-media/*` 磁盘流式中间件。
+- **事务级协议不变量**：
+  - `SaveIncomingWithDeliveryAck` 在同一 SQLite 事务内原子写入消息与 `pending_delivery_acks`，提交后再调用 `AckDeliveredWithOperationID`；
+  - `ApplyControlEventPage` 在单事务内幂等应用控制事件并推进 `control_cursor`；
+  - `FORCE_LOGOUT` 清除内存态与 Token 并停止自动重连，同时保留 `{dataDir}/users/{base64url(userId)}/im.db` 本地历史库。
+
+## 通讯录视图预览
+
+![CheeseDesk 桌面端通讯录](/img/demo/cheesedesk-contacts.png)
+
+## 相关文档
+
+- 仓库权威源：`apps/CheeseDesk/README.md`、`apps/CheeseDesk/arch.md`、`apps/CheeseDesk/protocol/ipc_v1.md`

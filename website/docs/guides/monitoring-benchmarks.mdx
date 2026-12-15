@@ -1,0 +1,61 @@
+---
+title: 监控指标、压测与 Chaos 基线
+description: Micrometer 低基数指标目录、已实测的单机 1w TCP 压测与分布式 Chaos 基线，以及待补齐的多机压测矩阵。
+---
+
+# 监控指标、压测与 Chaos 基线 <StatusBadge status="validated" />
+
+<Intro>
+本页汇总 CheeseIM 的 Prometheus/Micrometer 核心观测指标，以及仓库中真实执行并记录的单机 1w TCP 压测与分布式 Chaos 演练结果。
+</Intro>
+
+<Pitfall title="数据口径声明">
+以下实测数据均来自单机或同机多 JVM 实测环境，用于验证正确性守恒、GC/内存表现与同口径优化收益，**不代表已经完成多机十万/百万连接真实集群压测**。
+</Pitfall>
+
+## 核心 Micrometer 指标（`/actuator/prometheus`）
+
+所有主链路指标均收敛在 `ImMetrics`，严格禁止传入 `userId`、`conversationId` 等高基数标签：
+
+| 指标名 | 关键标签 | 监控含义 |
+| --- | --- | --- |
+| `cheeseim.queue.publish` / `.latency` | `backend`, `topic`, `result` | 队列发布吞吐、失败率与延迟 |
+| `cheeseim.ingress.batch` / `.messages` | `result` | `postmaster` INGRESS 批处理速率与延迟 |
+| `cheeseim.online.route.lookup` | `result` | `postman` 路由命中/缺失分布 |
+| `cheeseim.delivery.dedup.claim` | `status` | 投递去重认领结果 |
+| `cheeseim.writer.backlog.depth` / `.oldest.age.milliseconds` | `writer`, `state` | 异步批写器积压深度与最老排队时长 |
+| `cheeseim.offline.push` / `.latency` | `provider`, `result` | 各厂商离线推送成功率、超时与舱壁拒绝 |
+| `cheeseim.supergroup.nudge` | `result` | 超级大群轻量水位提示派发与异常计数 |
+| `cheeseim.cache.invalidation.backlog.depth` | — | 提交后缓存失效补偿队列深度 |
+
+## 已实测压测基线汇总（摘自 `BENCHMARKS.md`）
+
+| 场景 | 环境与拓扑 | 规模与速率 | 吞吐 / 送达率 | 延迟（ACK / E2E） | 守恒与稳定性 |
+| --- | --- | --- | --- | --- | --- |
+| **PG17 1w TCP (`all-in-one` T2 稳态)** | macOS ARM64 (8c), JDK 25 (`-Xmx3g`) | 10,000 TCP × 500/s × 60s | 29,975 / 29,975 (**100%**) | ACK P99 `265ms`；E2E P50 `29ms` | 0 错 0 重，PG 精确守恒 |
+| **PG17 1w TCP (`all-in-one` T3 阶梯)** | 同上（温态） | 10,000 TCP，500→2000/s × 30s (149,845 msgs) | **100%**（单机 E2E 拐点 ~1,200–1,400/s） | ACK P99 `100ms`；500/s 档 E2E P99 **`127ms`** | 180,019 条全表守恒；**0 Full GC**；Peak RSS `1,618 MB`；HOT 更新 `98.56%–100%` |
+| **Mongo 1w TCP (6 微服务 T2 稳态)** | WSL2 (20c/16GB)，6 服务 + 4 中间件同机 | 10,000 TCP × 500/s × 60s | **100%** | ACK P99 **`16ms`**；E2E P50/P99 **`29 / 49ms`** | 0 错 0 重，`direct_push` fallback `0` |
+| **分布式集群 k6 WS 基线** | 8 独立 JVM（双 `postoffice`）+ 分片/集群中间件 | 60 VU / 30 msg/s × 30s | 868 / 868 (**100%**) | ACK med `21ms`, p95 `373ms` | 0 错 0 重，查询零 `COLLSCAN` |
+
+## 分布式 Chaos 故障演练基线
+
+使用 `server/perf/chaos/run-chaos.sh` 验证 4 类故障注入场景：
+
+| 场景 | 故障注入 | 守恒与恢复结论 |
+| --- | --- | --- |
+| `postoffice-restart` | `kill -9 postoffice-2`，5s 后重启 | 171 / 171 / 171 零丢零重，重启后跨节点投递与同端互踢自动恢复 |
+| `redis-short-outage` | `kill -9` Redis Cluster 主节点，10s 内切主 | 298 成功 + 42 显式失败 = 340，零假成功、零重复 |
+| `kafka-broker-unavailable` | 停 Kafka Broker 8s 后重启 | 宕机期 26 条显式报错，恢复后 Producer 重试落盘并全部送达 |
+| `mongo-primary-stepdown` | `shard1RS` 主节点 `stepDown(15)` | 340 / 340 / 340 零重复，`readSeq > maxSeq` 异常数 = 0 |
+
+## 待补齐的多机生产级压测矩阵 <StatusBadge status="planned" />
+
+正式上线百万 DAU 生产集群前，需在独立多机 Linux Epoll 集群补齐：
+1. 10w → 30w → 100w 长连接建连、心跳批刷与重连风暴（50,000 conn/s `AUTH`）；
+2. 单聊 + 500 人普通群 + 5,000 人超级群混合流量并发；
+3. 30% 离线比例下注入单厂商 5s 慢抖验证 `postbox` 舱壁隔离与 15s 租约恢复；
+4. MySQL 8.4 32 路分区同口径压测。
+
+## 相关文档
+
+- 权威源：`docs/OBSERVABILITY.md`、`server/docs/architecture/BENCHMARKS.md`、`server/perf/README.md`

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="cheese-grad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="55%" stop-color="#1d4ed8" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#cheese-grad)" />
+  <path d="M18 24.5C18 20.91 20.91 18 24.5 18H39.5C43.09 18 46 20.91 46 24.5V35.5C46 39.09 43.09 42 39.5 42H29.5L21 48V42H24.5C20.91 42 18 39.09 18 35.5V24.5Z" fill="#ffffff" fill-opacity="0.96" />
+  <circle cx="26.5" cy="30" r="2.75" fill="#1d4ed8" />
+  <circle cx="34" cy="27.5" r="2.25" fill="#3b82f6" />
+  <circle cx="38.5" cy="33.5" r="2.5" fill="#1d4ed8" />
+</svg>

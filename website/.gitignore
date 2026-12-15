@@ -1,0 +1,8 @@
+node_modules/
+.docusaurus/
+build/
+.cache-loader/
+.DS_Store
+static/diagrams/cheeseim-architecture.svg
+static/diagrams/cheeseim-architecture.en.svg
+static/img/demo/

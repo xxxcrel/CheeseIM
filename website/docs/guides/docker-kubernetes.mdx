@@ -1,0 +1,48 @@
+---
+title: Docker 与 Kubernetes（Helm）部署
+description: 使用 server/Dockerfile 构建六服务生产镜像，并通过 distro/helm/cheeseim 部署到 Kubernetes。
+---
+
+# Docker 与 Kubernetes 部署 <StatusBadge status="implemented" />
+
+<Intro>
+CheeseIM 提供统一的六服务生产镜像入口 `server/Dockerfile` 与完整 Kubernetes Helm Chart（`distro/helm/cheeseim`），严格遵循非 root 运行、只读根文件系统与最小权限原则。
+</Intro>
+
+## 构建服务镜像
+
+`server/Dockerfile` 以仓库 `server/` 为构建上下文，仅允许打包六个生产服务（`api-server`、`business`、`postoffice`、`postbox`、`postmaster`、`postman`），显式拒绝打包 `bootstrap-all` 与 `ops-cli`：
+
+```bash
+docker build \
+  --build-arg MODULE=postmaster \
+  --build-arg VERSION=1.0.0 \
+  -t cheeseim/postmaster:1.0.0 \
+  server
+```
+
+镜像关键特性：
+- 默认激活 `cluster` profile，以 `UID/GID 10001` 非 root 用户运行；
+- 利用 Spring Boot 分层（`dependency` / `loader` / `application`）优化镜像缓存；
+- 保留 JDK 25 运行参数，按容器内存上限配置 `-XX:MaxRAMPercentage` 与 `-XX:MaxDirectMemorySize`。
+
+## Kubernetes Helm Chart
+
+Chart 路径：`distro/helm/cheeseim/`（配套 `values.yaml` 与 `values-million-dau.yaml` 生产模板）。该 Chart **只部署应用工作负载**，不在同一 Chart 中搭建数据库/Redis/Kafka/Consul，也不自动创建 Secret。
+
+### 核心部署约束
+
+- **工作负载形态**：
+  - `postoffice` 使用 **StatefulSet**，以稳定 Pod 序数名作为 `CHEESEIM_POSTOFFICE_NODE_ID`，保障 `postman` 按节点直推 `:5149` 稳定可路由；配置 Guaranteed QoS，禁用仅按 CPU 触发的 HPA 缩容。
+  - 其余 5 个服务使用 **Deployment**，配置 HPA（含 `600s` scaleDown 稳定窗口）且确保 `pdb.minAvailable < hpa.minReplicas` 避免滚动维护死锁。
+- **探针边界**：
+  - Liveness 仅检查进程自身（`/actuator/health/liveness`）；
+  - Readiness 按依赖收敛：`api-server` / `postoffice` / `postbox` 仅查 `readinessState,redis`；`business` / `postmaster` / `postman` 检查 `readinessState,storage,redis`。
+- **安全与网络隔离**：
+  - 只读根文件系统、禁用提权、Drop All Capabilities、不挂载 ServiceAccount Token；
+  - `CHEESEIM_TOKEN_SECRET` 仅注入 `api-server` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `api-server`；
+  - NetworkPolicy 限制管理端口仅允许 kubelet / Prometheus / 运维网段访问，`:5149` 仅允许 `postman` 访问 `postoffice`。
+
+## 相关文档
+
+- 权威部署手册：`docs/DEPLOYMENT.md`、`distro/helm/cheeseim/README.md`

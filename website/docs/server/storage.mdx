@@ -1,0 +1,38 @@
+---
+title: 可插拔存储层（storage-*）
+description: storage-jdbc、storage-postgres（主实现）、storage-mysql 与 storage-mongo 模块设计说明。
+---
+
+# 可插拔存储层 <StatusBadge status="validated" />
+
+<Intro>
+CheeseIM 将存储实现收敛在 `server/infra/storage-*` 四个模块中，以 **PostgreSQL** 为生产主实现，同时通过统一的 `common-core` 端口契约支持扩展切换到 MySQL 8.0+ 与 MongoDB。
+</Intro>
+
+## 模块分工
+
+| 模块 | 角色 | 核心技术与内容 |
+| --- | --- | --- |
+| `storage-jdbc` | 关系型共享内核 | jOOQ DDL 代码生成、全部业务与历史 JDBC Repository 实现、`SqlDialect` SPI、保留期清理调度器、共享 TCK 测试套件 |
+| `storage-postgres` | **主实现** | `PostgresSqlDialect`、`ON CONFLICT DO UPDATE ... WHERE` 单调更新、25 张表（21 业务 + 历史/映射等）DDL、32 路分区与 Citus 共置脚本 |
+| `storage-mysql` | 扩展实现 | `MySqlDialect`、`ON DUPLICATE KEY UPDATE` 批写适配与 32 路 KEY 分区脚本 |
+| `storage-mongo` | 扩展实现 | 双域 MongoDB Repository（业务集合 + 分块历史集合）与分片初始化脚本 |
+
+## 保留期清理与锁隔离
+
+`JdbcStorageRetentionScheduler` 与 `JdbcStorageRetentionCleaner` 负责按有界批大小（默认 `1000`）和单轮时间预算（默认 `15s`）清理过期状态记录：
+
+- 业务域清理持有分布式锁 `cheese_im:lock:jdbc_retention`；
+- 历史域 `im_message_id_mapping` 清理独立持有 `cheese_im:lock:jdbc_history_retention`，仅由挂载 `historyRepository` 的实例（如 `postmaster`）竞争执行，避免无历史库的 `business` 实例空转抢锁。
+
+## 关键调优参数
+
+- `cheeseim.storage.postgres.rewrite-batched-inserts: true`
+- `cheeseim.storage.postgres.prepare-threshold: 0`（集群 profile，适配 PgBouncer Transaction Pooling）
+- `query-timeout-seconds: 4` / `transaction-timeout-seconds: 5` / `lock-timeout-ms: 3000`
+
+## 相关文档
+
+- 权威存储架构文档：`server/docs/architecture/STORAGE.md`
+- 配置指引：[存储配置指南](/docs/guides/storage-configuration)
+- 表结构与索引：[数据库 Schema 参考](/docs/reference/database-schema)

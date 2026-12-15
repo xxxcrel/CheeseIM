@@ -1,0 +1,43 @@
+---
+title: 示例：多端同步、消息状态与撤回
+description: 演示设备送达确认、已读高水位同步、消息撤回以及单设备/全端强制下线。
+---
+
+# 示例：多端同步、消息状态与撤回 <StatusBadge status="validated" />
+
+<Intro>
+本示例结合 `sdks/go/client` 演示完整的消息状态推进（送达 / 已读 / 撤回）与同一账号的多端设备管理操作。
+</Intro>
+
+## 1. 落盘送达确认与已读推进
+
+```go
+// 1) 在消息写入本地数据库后，携带持久化的 opId 上报设备送达高水位
+err := bob.AckDeliveredWithOperationID("op-deliv-001", "s:alice:bob", msg.Sequence)
+
+// 2) 当 Bob 打开会话阅读至 msg.Sequence 后推进已读水位
+// 服务端会同步更新 Bob 的其它在线设备，并通知单聊对端 Alice
+err = bob.MarkRead(ctx, "s:alice:bob", msg.Sequence)
+```
+
+## 2. 撤回已发送消息
+
+在服务端配置的撤回时间窗内（默认 `120s`），发送方可根据 `CHAT_SEND_ACK` 返回的 `serverMsgId` 发起撤回：
+
+```go
+err := alice.RevokeMessage("s:alice:bob", serverMsgID, "内容有误")
+```
+
+在线端收到 `types.EventMessageRevoked` 后立即将消息替换为撤回占位；离线端重连时经 `SyncControlEvents` 追赶撤回事件并应用 Tombstone。
+
+## 3. 多端设备踢线与 `FORCE_LOGOUT` 处理
+
+```go
+// 仅踢下线指定旧设备
+err := alice.KickoffDevice(ctx, "dev-old-laptop")
+
+// 或强制当前账号全端下线
+err = alice.KickoffAll(ctx)
+```
+
+被踢设备会从 `Events()` 收到 `types.ForceLogout`，此时应用层必须清除当前内存会话并回到登录页，**不得自动重连**。

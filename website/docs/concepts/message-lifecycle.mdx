@@ -1,0 +1,100 @@
+---
+title: 消息生命周期
+description: 端到端拆解一条普通消息从客户端发送、网关受理、定序落库到在线直推与离线兜底的完整过程。
+---
+
+# 消息生命周期 <StatusBadge status="validated" />
+
+<Intro>
+在 CheeseIM 中，消息从发送方发出到被接收方阅读，会依次经历**网关受理、异步定序与落库、定向在线直推、离线兜底与状态回执**五个阶段，各阶段解耦且均可独立容错重试。
+</Intro>
+
+<YouWillLearn>
+- 普通持久化消息的端到端完整时序
+- 发送方何时收到 `CHAT_SEND_ACK`
+- 普通群（≤500 人）与超级群在扩散阶段的差异
+- 在线直推不可达时如何自动转入离线推送
+</YouWillLearn>
+
+## 端到端时序图
+
+```mermaid
+sequenceDiagram
+    participant S as 发送方 Client
+    participant G as postoffice
+    participant Q as QueueAdapter (Kafka / Chronicle)
+    participant M as postmaster
+    participant P as postman
+    participant B as postbox
+    participant R as Redis
+    participant DB as Storage (PostgreSQL)
+    participant Recv as 接收方 Client
+
+    Note over S,G: 已完成无状态 HS256 IM Token 鉴权
+    S->>G: CHAT_SEND (Binary Protobuf)
+    G->>G: 校验权限、强制覆写 senderId、生成 serverMsgId
+    G->>Q: sendAsync(INGRESS, key=conversationId)
+    par 发送方受理确认
+        Q-->>G: Broker ACK 异步回调
+        G-->>S: CHAT_SEND_ACK (BROKER_ACCEPTED)
+    and 异步定序与存储
+        Q-->>M: 批量消费 INGRESS
+        M->>R: Inbox 幂等认领 + ConversationSeqAllocator 分配单调 seq
+        M->>Q: 发布 HISTORY + DELIVERY（或 GROUP_FANOUT）
+        par 批量历史落库
+            Q-->>M: 批量消费 HISTORY
+            M->>DB: 跨会话多行批量写入 history + id_mapping，推进 durableSeq
+        and 在线定向直推
+            Q-->>P: 批量消费 DELIVERY
+            P->>R: 批量读取 online:user:v2:{uid}
+            P->>G: 内网 Netty 多通道合帧直推 (:5149)
+            G-->>Recv: CHAT_RECV (Binary Protobuf)
+            Recv-->>G: CHAT_DELIVERY (设备送达高水位)
+            opt 收件人离线或网关不可达
+                P->>Q: 批量发布 OFFLINE_PUSH
+                Q-->>B: 消费 OFFLINE_PUSH → 五厂商通道
+            end
+        end
+    end
+```
+
+## 五个关键阶段拆解
+
+### 1. 接入与受理（`postoffice`）
+
+- 客户端发送 `ProtoClientEnvelope(CommandType.CHAT_SEND)`，携带 `clientMsgId` 保证重发幂等。
+- 网关强制用认证会话中的 `userId` 覆写 `senderId`，并清空客户端伪造的 `ProtoMessageOptions` 策略位。
+- 权限校验通过聚合单次 RPC（带短 TTL 缓存）完成；写 `INGRESS` 队列成功后在异步回调返回 `CHAT_SEND_ACK`。
+
+### 2. 定序与编排（`postmaster` — `INGRESS`）
+
+- `INGRESS` 按 `conversationId` 分区，保障同会话进入同一消费者按序处理。
+- 整批通过 Redis Inbox 认领防重复，调用 `ConversationSeqAllocator` 绑定严格递增的会话 `seq`。
+- 产出 `HISTORY` 事件与投递事件（单聊直接发 `DELIVERY`，普通群发 `GROUP_FANOUT`，超级群仅发 `HISTORY` 并触发节流 `SEQ_NUDGE`）。
+
+### 3. 微批持久化（`postmaster` — `HISTORY`）
+
+- 聚合跨会话历史批次，使用单条多行 `INSERT ... ON CONFLICT DO NOTHING` 写入 `im_message_history` 与 `im_message_id_mapping`，仅在发生主键冲突时才执行回查校验。
+- 持久化成功后单调推进会话 `durableSeq`，确保历史拉取接口仅返回已落盘可见的消息。
+
+### 4. 在线合帧直推（`postman` → `postoffice`）
+
+- `postman` 批量查询目标用户在线路由快照，按目标 `gatewayNode` 分组合帧（单帧上限 64 条），通过内网长连接池（`:5149`）直推至目标 `postoffice`。
+- `postoffice` 将 `ProtoServerEnvelope` 写入目标设备连接，序列化与提交已与 Lettuce IO 线程解耦。
+
+### 5. 离线兜底（`postman` → `postbox`）
+
+- 当路由不存在、连接不可写或网关熔断不可达时，`postman` 经 `OfflinePushEventProducer` 批量写入 `OFFLINE_PUSH`。
+- `postbox` 二次确认用户仍离线且未在其它设备确认送达后，向该用户所有已注册设备并行派发厂商通知。
+
+<DeepDive title="普通群与超级群的扩散路径差异">
+
+- **普通群（`NORMAL_GROUP`，上限 500 人）**：`GroupFanoutEventListener` 默认 `member-page-size: 500` 与 `batch-size: 500`，全员单页走内存直发快路径，免去作业表状态写入。
+- **超级群（`SUPER_GROUP`）**：采用读扩散，不写入 `DELIVERY` 也不触发离线推送；通过 `SuperGroupSeqNudgeService` 按群节流窗口（默认 2000ms）+ 游标轮转 + 30s 成员分页本地缓存向在线成员下发轻量 `SEQ_NUDGE`，由客户端按需拉取历史。
+
+</DeepDive>
+
+<Recap>
+- `CHAT_SEND_ACK` 代表消息已可靠进入 `INGRESS` 队列（`BROKER_ACCEPTED`），不等价于对端已送达或已落盘。
+- 写历史与在线投递并行解耦，任意单点抖动均有队列重试、租约恢复与死信隔离保护。
+</Recap>

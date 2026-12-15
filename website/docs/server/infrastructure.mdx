@@ -1,0 +1,37 @@
+---
+title: 基础设施层（infra-queue / infra-state）
+description: 队列适配运行时（Kafka / Chronicle）、毒消息隔离、Redis Cluster 批执行与撤销状态管理。
+---
+
+# 基础设施层 <StatusBadge status="validated" />
+
+<Intro>
+`infra-queue` 与 `infra-state` 为六个业务服务提供统一的异步队列抽象与 Redis Cluster 兼容状态访问，让业务代码在单 JVM 开发模式与分布式集群模式之间无缝切换。
+</Intro>
+
+## `infra-queue`：统一队列运行时
+
+### 双引擎适配
+
+| 引擎 | 运行模式 | 适用场景与特征 |
+| --- | --- | --- |
+| **Chronicle Queue** | `all-in-one` | 零外部 Broker 依赖、本地内存映射持久化日志，适合本机联调与单机测试 |
+| **Apache Kafka** | `cluster` / `standalone` | 生产级高吞吐分布队列，使用 `CooperativeStickyAssignor` 降低再平衡停顿，默认开启幂等 Producer + `acks=all` + `lz4` 压缩 |
+
+### 关键韧性机制
+
+- **5 个主 Topic + 5 个 `.DLT`**：`ingress`（64p）、`history`（64p）、`delivery`（128p）、`group-fanout`（64p）、`offlinepush`（64p），由 `distro/create-im-topics.sh` 预创建，应用启动强校验契约不自动建表。
+- **单条毒消息精准隔离**：批次中出现不可重试格式错误或状态冲突时，抛出实现 `NonRetryableQueueFailure` 的 `BatchMessageProcessingException.nonRetryable(...)`，仅将异常下标单条转入 `.DLT`，不阻断同批健康消息。
+- **重试预算与租约对齐**：集群默认 `max-attempts: 6`（与 `ingress-inbox` 15s / `group-fanout` 20s 租约窗口匹配），避免消费者重平衡期间误把租约中消息打入 `.DLT`。
+- **事务开关安全边界**：`KafkaQueueConfiguration` 仅在显式 `transactional-send: true` 时设置 `transactionIdPrefix`，并为 Producer 配置有界 `request.timeout.ms` / `delivery.timeout.ms` / `max.block.ms`。
+
+## `infra-state`：Redis 状态与缓存层
+
+1. **Lettuce 多路复用与拓扑刷新**：移除无意义的 `commons-pool2` 连接池，集群模式启用 `lettuce.cluster.refresh.adaptive=true` 与 30s 周期拓扑刷新；将序列化与写回逻辑卸载出 Lettuce IO 线程。
+2. **Redis Cluster 零 `CROSSSLOT` 批执行**：`RedisClusterSafeBatchExecutor` 按槽位或异步流水线执行跨键查询，避免多键命令在 Cluster 模式下报 `CROSSSLOT`。
+3. **单槽位 Token 撤销存储**：`RedisTokenRevocationStore` 将单用户的 `banned`、`all_before`、`dev:*`、`jti:*` 聚合在单个 Hash 键内，支持一次 `HMGET` 验签，并在 `revokeJti` 时于 `HLEN > 16` 自动清理已过期的 `jti:*` 字段。
+4. **单飞缓存与号段缓存**：提供防缓存击穿的 single-flight 加载以及基于 Redis 服务器 `TIME` 租约锁保护的 `RedisConversationSeqCacheStore`。
+
+## 相关文档
+
+- 权威设计源：`server/infra/infra-queue/ARCH.md` / `docs/DESIGN.md`、`server/infra/infra-state/ARCH.md` / `docs/DESIGN.md`

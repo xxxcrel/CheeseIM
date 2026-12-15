@@ -1,0 +1,123 @@
+---
+title: 发送第一条消息
+description: 使用 S2S 接口签发 IM Token，并通过 Go SDK 建立 TCP 长连接、发送消息与接收回执。
+---
+
+# 发送第一条消息 <StatusBadge status="validated" />
+
+<Intro>
+本页演示第三方业务系统接入 CheeseIM 的标准最小链路：业务后端向 `/api/server/tokens` 申请无状态 IM Token，客户端使用 Go SDK 建连并发送单聊文本消息。
+</Intro>
+
+<YouWillLearn>
+- 为什么 IM Token 必须由业务后端经 S2S 接口签发
+- 如何使用 `sdks/go/client` 初始化客户端并建立长连接
+- 如何发送消息并监听 `CHAT_SEND_ACK` 与 `CHAT_RECV` 事件
+</YouWillLearn>
+
+## 第一步：业务后端签发 IM Token
+
+客户端**不得持有** `CHEESEIM_SERVER_API_SECRET` 或 `CHEESEIM_TOKEN_SECRET`。业务后端在完成自有登录态校验后，携带 `X-CheeseIM-Server-Secret` 请求 `api-server` 签发 IM Token：
+
+```bash
+curl -X POST http://127.0.0.1:18079/api/server/tokens \
+  -H 'Content-Type: application/json' \
+  -H 'X-CheeseIM-Server-Secret: <your-server-api-secret>' \
+  -d '{
+    "userId": "alice",
+    "deviceId": "dev-mac-01",
+    "platform": "desktop",
+    "nickname": "Alice"
+  }'
+```
+
+接口返回签发好的 HS256 `token` 与过期时间，业务后端将其下发给对应客户端即可。
+
+## 第二步：初始化 Go SDK 并登录
+
+基于仓库内真实模块 `github.com/cheeseim/cheeseim-go-sdk/client`：
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/cheeseim/cheeseim-go-sdk/client"
+	"github.com/cheeseim/cheeseim-go-sdk/types"
+)
+
+func main() {
+	cli := client.New(client.Config{
+		APIBaseURL: "http://127.0.0.1:18079",
+		TCPAddr:    "127.0.0.1:5148",
+		DeviceID:   "dev-mac-01",
+		Platform:   "desktop",
+		Timeout:    10 * time.Second,
+		TokenProvider: func(ctx context.Context) (string, error) {
+			// 实际业务中应调用自有业务后端接口获取最新 IM Token
+			return "<im-token-from-your-backend>", nil
+		},
+	})
+	defer cli.Close()
+
+	ctx := context.Background()
+	bootstrap, err := cli.LoginWithProvider(ctx)
+	if err != nil {
+		log.Fatalf("login failed: %v", err)
+	}
+	fmt.Printf("connected as %s, conversations=%d\n",
+		cli.CurrentUserID(), len(bootstrap.Conversations))
+
+	// 启动事件消费循环
+	go func() {
+		for ev := range cli.Events() {
+			switch ev.Type {
+			case types.EventSendAck:
+				fmt.Printf("broker accepted: clientMsgId=%s serverMsgId=%s\n",
+					ev.SendAck.ClientMsgID, ev.SendAck.ServerMsgID)
+			case types.EventMessageReceived:
+				fmt.Printf("received seq=%d from=%s content=%s\n",
+					ev.Message.Sequence, ev.Message.SenderID, string(ev.Message.Content))
+			}
+		}
+	}()
+
+	// 向 bob 发送单聊消息（规范单聊会话 ID 格式为 s:<minUid>:<maxUid>）
+	reqID := fmt.Sprintf("req-%d", time.Now().UnixNano())
+	msg, err := cli.SendText(reqID, "s:alice:bob", "Hello CheeseIM!")
+	if err != nil {
+		log.Fatalf("send failed: %v", err)
+	}
+	fmt.Printf("sent optimistic message clientMsgId=%s\n", msg.ClientMsgID)
+
+	time.Sleep(3 * time.Second)
+}
+```
+
+## 第三步：观察消息状态推进
+
+消息发出后，客户端将依次观察到三个清晰分离的状态事件：
+
+1. **乐观本地态（`sending`）**：`SendText` 成功将 Protobuf 帧写入 TCP 连接后立即返回本地乐观消息对象。
+2. **网关入队受理（`broker_accepted`）**：`postoffice` 将消息写入 `INGRESS` 队列并收到 Broker ACK 后，下发 `CHAT_SEND_ACK`（携带服务端生成的 `serverMsgId`）。
+3. **对端落盘与已读（`delivered` / `read`）**：对端落盘后回传 `CHAT_DELIVERY` 高水位、打开会话后推进 `CHAT_READ`，发送方通过事件通道自动更新状态。
+
+<DeepDive title="为什么规范单聊会话 ID 写作 s:alice:bob？">
+
+CheeseIM 全链路仅允许四种规范会话 ID 前缀，确保客户端、网关、定序器与存储层对会话身份零歧义：
+
+- `s:<uid1>:<uid2>`：单聊（两个用户 ID 按字典序升序拼接）
+- `g:<groupId>`：群聊（普通群与超级群）
+- `n:<userId>`：个人系统通知流
+- `ng:<groupId>`：群通知流
+
+</DeepDive>
+
+<Recap>
+- 业务后端调用 `/api/server/tokens` 签发 IM Token，客户端仅持有短期 Token 而不接触 S2S Secret。
+- 生产级客户端建议在此基础上接入 `sdks/go/engine`，自动获得本地存储持久化、待确认送达 ACK 重试与断线补洞能力。
+</Recap>

@@ -1,0 +1,43 @@
+---
+title: CheeseBox（TUI 终端客户端）
+description: 基于 Bubble Tea 与 sdks/go/engine 的终端即时通讯客户端架构、交互与验证方式。
+---
+
+# CheeseBox（TUI 终端客户端） <StatusBadge status="validated" />
+
+<Intro>
+`apps/CheeseBox` 是面向开发者与终端用户的 Bubble Tea TUI 客户端：仅负责终端视图状态与交互渲染，全部协议收发、补洞与送达状态机均直接委托给 `sdks/go/engine`。
+</Intro>
+
+![CheeseBox TUI 终端会话](/img/demo/cheesebox-chat.jpg)
+
+## 架构边界
+
+```text
+CheeseBox TUI (internal/ui + AppStore 纯展示投影)
+    ├──> sdks/go/engine (唯一状态机 / 覆盖区间补洞 / Delivery ACK / 控制事件分页 / Tombstone)
+    │       ├──> sdks/go/client (HTTP :18079 + TCP Binary Protobuf :5148)
+    │       └──> internal/store (JSONEngineStore：按 userId 隔离的原子 JSON v2 存储)
+    └──> internal/devauth (联调态可选：本地 HS256 签发与 S2S 联调)
+```
+
+## 交互亮点与常用快捷键
+
+- **三套 True-Color 主题**：`slate`（对齐 Obsidian Optics）、`paper`（对齐 Warm Alabaster）与 `mono`（高对比单色）。
+- **四大顶层标签**：`[1] 会话`、`[2] 联系人`、`[3] 设置`、`[4] 日志`。
+- **全局命令面板（`Ctrl+K`）**：实时模糊检索会话、好友、群组、本地消息与工作区操作。
+- **斜杠命令补全**：在输入框键入 `/` 唤起交互式补全浮层（如 `/logout` 等），`Ctrl+O` / `i` 开关右侧会话详情抽屉，`R` 手动重连。
+
+![CheeseBox Ctrl+K 全局命令面板](/img/demo/cheesebox-palette.jpg)
+
+## 运行与测试
+
+```bash
+cd apps/CheeseBox
+go test -race ./...
+go run ./cmd/cheesebox
+```
+
+## 相关文档
+
+- 仓库权威源：`apps/CheeseBox/README.md`、`apps/CheeseBox/arch.md`、`apps/CheeseBox/AGENTS.md`

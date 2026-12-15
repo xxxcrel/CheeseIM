@@ -1,0 +1,33 @@
+---
+title: postoffice
+description: Netty TCP/WS 长连接网关：三池隔离、无状态鉴权、600s 在线路由与内网直推接收端点。
+---
+
+# postoffice <StatusBadge status="validated" />
+
+<Intro>
+`postoffice` 是面向所有客户端的长连接接入网关，基于 Netty（Linux Epoll / macOS KQueue）同时暴露 WebSocket（`:5147`）与 TCP（`:5148`）二进制 Protobuf 入口，以及内网直推服务端（`:5149`）。
+</Intro>
+
+## 核心职责
+
+1. **双协议统一二进制编解码**：TCP 使用长度前缀二进制帧，WebSocket 仅接受 Binary Frame，两者共用 `message_protocol.proto`；遇到未知 `msgType` 或畸形魔数帧立即丢弃整批无效字节并断开，防止恶意客户端触发逐字节解码 DoS 循环。
+2. **三池线程隔离**：
+   - `authExecutor`：独立隔离鉴权线程与队列（集群默认 64 线程 / 8000 队列），并在入队前检查连接活跃性，避免重连风暴下大量已断连请求浪费 JWT 与 Redis 算力。
+   - 发送准备 / 异步完成池：与 Netty EventLoop 及 Lettuce IO 线程彻底隔离，防止序列化或回调阻塞事件循环。
+3. **在线路由与保活**：
+   - 连接鉴权成功后写入 `online:user:v2:{userId}` 路由快照（含稳定 `gatewayNode` 标识，TTL 默认 `600s`）。
+   - `RouteHeartbeatBuffer` 结合事件驱动续期与周期全量扫描活跃连接集合，避免静默长连接路由提前过期导致误走离线推送。
+4. **内网直推接收（`:5149`）**：接收来自 `postman` 的多通道合帧下行包，校验连接可写水位（`32KB / 64KB`）与 120s 空闲超时，将下行消息投递到目标设备连接。
+5. **同端互斥与登录租约**：集群默认启用 `login-lease.enforce=true`，并支持由控制面触发单设备/全端 `FORCE_LOGOUT`。
+
+## 部署与资源特性
+
+- Kubernetes 中以 **StatefulSet** 部署，使用稳定 Pod 序数作为 `CHEESEIM_POSTOFFICE_NODE_ID`，确保 `postman` 按节点名直推可路由。
+- 生产 Helm 清单配置 Guaranteed QoS，禁用仅按 CPU 的自动缩容，避免长连接网关抖动引发重连雪崩。
+- 端口矩阵：WS `5147` · TCP `5148` · DirectPush `5149` · 管理端口 `19080`（零 DB 依赖，readiness 仅查 `readinessState,redis`）。
+
+## 相关文档
+
+- 权威设计源：`server/services/postoffice/ARCH.md` 与 `server/services/postoffice/docs/DESIGN.md`
+- 线协议帧格式：[TCP / WebSocket 协议参考](/docs/reference/tcp-websocket)

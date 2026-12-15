@@ -1,0 +1,61 @@
+---
+title: 文档总览
+description: CheeseIM 开发者文档统一入口：覆盖服务端架构、Go Client SDK、三端参考应用、部署运维与协议参考。
+sidebar_position: 1
+---
+
+# CheeseIM 开发者文档 <StatusBadge status="validated" />
+
+<Intro>
+欢迎来到 CheeseIM 文档站。这里汇总了服务端六大微服务、Go Client SDK、Web / 桌面 / 终端三端应用以及生产部署运维的完整技术文档，所有内容均以当前仓库代码实现为最终依据。
+</Intro>
+
+## 按任务快速跳转
+
+<div className="home-portals" style={{ marginTop: '1.25rem', marginBottom: '2rem' }}>
+  <ProjectCard
+    badge="01"
+    status="validated"
+    title="5 分钟快速开始"
+    description="拉起 bootstrap-all 单 JVM 联调环境，签发 IM Token 并发出第一条实时消息。"
+    to="/docs/getting-started/quick-start"
+    linkLabel="开始上手 →"
+  />
+  <ProjectCard
+    badge="02"
+    status="validated"
+    title="核心概念与邮局模型"
+    description="理解邮局域六服务职责、会话单调 seq、三类 ACK 回执以及存储 SPI 抽象。"
+    to="/docs/concepts/overall-architecture"
+    linkLabel="阅读概念 →"
+  />
+  <ProjectCard
+    badge="03"
+    status="validated"
+    title="Go SDK 业务接入"
+    description="了解 S2S Token 签发、长连接生命周期、消息收发、增量同步与断线重连。"
+    to="/docs/sdk/overview"
+    linkLabel="查看 SDK →"
+  />
+</div>
+
+## 文档状态约定
+
+文档中统一使用状态徽章区分工程成熟度，避免将设计规划或单机指标误解为已完成的多机压测结论：
+
+| 状态 | 徽章 | 含义 |
+| --- | --- | --- |
+| Implemented | <StatusBadge status="implemented" /> | 代码与配置已落地，但尚未在目标生产拓扑完成专项压测 |
+| Validated | <StatusBadge status="validated" /> | 已通过自动化单元测试、架构边界检查或端到端联调/压测验证 |
+| Experimental | <StatusBadge status="experimental" /> | 实验性接口或演进中能力，后续可能调整 |
+| Planned | <StatusBadge status="planned" /> | 规划路线图项，当前版本尚未提供 |
+
+## 仓库权威文档映射
+
+本站点面向开发者重新编排阅读路径，代码级细节与模块契约继续以仓库内文档为单一事实源：
+
+- 全仓索引：`docs/INDEX.md`
+- 服务端架构与容量评估：`server/docs/architecture/ASSESSMENT.md`
+- 存储扩展与 PostgreSQL 主实现：`server/docs/architecture/STORAGE.md`
+- 实测压测与 Chaos 基线：`server/docs/architecture/BENCHMARKS.md`
+- 客户端长连接唯一 Protobuf 源：`server/common/common-api/src/main/proto/message_protocol.proto`

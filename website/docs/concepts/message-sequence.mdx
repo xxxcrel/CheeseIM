@@ -1,0 +1,70 @@
+---
+title: 消息序列与同步模型
+description: 理解 CheeseIM 会话内严格单调 seq 的分段分配机制、durableSeq 持久化水位与客户端缺口补拉原理。
+---
+
+# 消息序列与同步模型 <StatusBadge status="validated" />
+
+<Intro>
+即时通讯中「不丢、不重、有序」的基石是每个会话内严格单调递增的序列号 `seq`。CheeseIM 通过单一路径 `ConversationSeqAllocator` 实现高并发分段分配，并与存储层原子预留深度绑定。
+</Intro>
+
+<YouWillLearn>
+- 为什么禁止直接使用 Redis `INCRBY` 分配会话 `seq`
+- `ConversationSeqAllocator` 如何结合 Redis Lua 与存储层号段预留防回退
+- `seq`、`durableSeq`、`deliveredSeq`、`readSeq` 四个水位的区别
+</YouWillLearn>
+
+## 四个核心水位概念
+
+| 水位 | 维度 | 含义与推进方 |
+| --- | --- | --- |
+| `seq` | 会话级 | 消息逻辑顺序号，由 `postmaster` 经 `ConversationSeqAllocator` 唯一分配 |
+| `durableSeq` | 会话级 | 已持久化到历史存储的连续可见水位，由 `HISTORY` 落库后单调推进，防止客户端拉取到尚未落盘的空洞 |
+| `deliveredSeq` | 用户 + 设备 + 会话级 | 某台设备确认落盘的最高送达水位，由客户端经 `CHAT_DELIVERY` 上报 |
+| `readSeq` | 用户 + 会话级 | 用户已读高水位，单调推进并自动同步至该用户其他在线设备 |
+
+## 分段号段预留机制
+
+```mermaid
+sequenceDiagram
+    participant PM as postmaster
+    participant Alloc as ConversationSeqAllocator
+    participant Redis as Redis Lua (Seq Cache)
+    participant DB as 存储层 (im_conversation_sequence)
+
+    PM->>Alloc: allocate(conversationId, count)
+    Alloc->>Redis: Lua 尝试在当前已预留号段内原子递进
+    alt 命中当前号段 (current + count <= maxReserved)
+        Redis-->>Alloc: 返回 [startSeq .. endSeq]
+    else 缓存缺失或号段耗尽 (MISS / EXHAUSTED)
+        Redis-->>Alloc: 颁发短期租约锁 (LOCK + LOCK_UNTIL)
+        Alloc->>DB: 原子预留下一号段 (单聊 100 / 群聊 500)
+        DB-->>Alloc: 返回 [reservedFrom .. reservedTo]
+        Alloc->>Redis: installLua (校验锁仍未丢失后安装号段并返回)
+    end
+```
+
+### 租约锁防并发覆盖保护
+
+Redis 侧脚本使用 Redis 服务器 `TIME` 维护号段预留锁及 `LOCK_UNTIL` 超时时间戳：
+
+- 仅当当前锁归属本调用方且未过期时，`installLua` 才会安装新号段；
+- 若出现长时间 GC 或网络暂停导致锁被其他节点接管，`installLua` 返回锁失状态并抛出 `ConversationSeqLockLostException`，分配器自动安全重试，彻底杜绝并发覆盖号段造成重复 `seq`。
+
+<Pitfall title="架构硬约束">
+整个服务端中，会话 `seq` **只允许**通过 `ConversationSeqAllocator` 分配，严禁任何服务使用普通 Redis `INCRBY` 或新增第二条序列分配路径。
+</Pitfall>
+
+## 客户端增量同步与补洞策略
+
+客户端重连或打开会话时按以下顺序收敛状态：
+
+1. **会话元数据增量同步**：调用 `GET /api/im/conversations/sync/incremental`，基于游标获取变更会话，避免每次登录全量拉取。
+2. **控制事件游标补偿**：调用 `GET /api/im/conversations/control-events`，分页追赶离线期间的已读、送达与撤回事件。
+3. **消息缺口按区间补拉**：比对本地覆盖区间与服务端 `max-seqs`，通过 `POST /api/im/conversations/sync/pull` 按 `[beginSeq, endSeq]` 拉取缺失消息（服务端单次总返回量受 `MAX_TOTAL_PULLED_MESSAGES = 500` 保护，避免重连风暴放大数据库读压力）。
+
+<Recap>
+- 号段预留（单聊 100 / 群聊 500）将数据库写频次降低两个数量级，同时保证 Redis 冷启动或主从切换后绝不回退。
+- `durableSeq` 兜底冷 Redis 下的历史查询边界，防止客户端拉取到落盘中的瞬时空洞。
+</Recap>
