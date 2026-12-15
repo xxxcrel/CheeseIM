@@ -11,6 +11,10 @@
   width: 100%;
 }
 
+.docItemWrapper {
+  width: 100%;
+}
+
 @media (min-width: 997px) {
   .docMainColumn {
     flex: 1 1 0%;
@@ -25,9 +29,44 @@
     max-width: 100%;
   }
 
+  .docItemWrapper,
   .docItemWrapperEnhanced {
-    max-width: calc(
-      var(--ifm-container-width) + var(--doc-sidebar-width)
-    ) !important;
+    max-width: 100% !important;
+    padding-left: 2rem;
+    padding-right: 1.5rem;
+  }
+
+  .docItemWrapper > :global(.row) {
+    margin-left: 0;
+    margin-right: 0;
+    flex-wrap: nowrap;
+    gap: 2rem;
+  }
+
+  /* 正文区：占满左侧栏与右 TOC 之间的空间，内部文章与翻页对齐居中定宽 */
+  .docItemWrapper > :global(.row) > :global(.col:first-child) {
+    flex: 1 1 0%;
+    min-width: 0;
+    max-width: none !important;
+    padding: 0;
+  }
+
+  .docItemWrapper > :global(.row) > :global(.col:first-child) > * {
+    max-width: 56rem;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  .docItemWrapper :global(.markdown) {
+    max-width: 100%;
+  }
+
+  /* 右侧目录列：固定紧凑宽度并贴近右侧边缘，避免宽屏下右侧过宽留白 */
+  .docItemWrapper > :global(.row) > :global(.col--3) {
+    --ifm-col-width: 236px;
+    flex: 0 0 236px;
+    width: 236px;
+    max-width: 236px;
+    padding: 0;
   }
 }

@@ -1,0 +1,258 @@
+.frame {
+  position: relative;
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.9) 0%, rgba(10, 15, 28, 0.95) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.15rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.65);
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.76rem;
+  color: #cbd5e1;
+}
+
+.headerTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.liveDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
+  flex-shrink: 0;
+  animation: livePulse 2.4s ease-in-out infinite;
+}
+
+.headerPorts {
+  font-size: 0.72rem;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  padding: 0.14rem 0.55rem;
+  border-radius: 9999px;
+  white-space: nowrap;
+}
+
+.canvasWrap {
+  padding: 0.45rem 0.55rem 0.35rem;
+}
+
+.svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.edgeGroup {
+  transition: opacity 0.2s ease;
+}
+
+.edgeDimmed {
+  opacity: 0.22;
+}
+
+.edgeActive .edgeTrack {
+  stroke-opacity: 0.55;
+}
+
+.edgeActive .edgeDash {
+  stroke-width: 2.1;
+}
+
+.edgeTrack {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-opacity: 0.24;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.edgeDash {
+  fill: none;
+  stroke-width: 1.6;
+  stroke-opacity: 0.72;
+  stroke-dasharray: 4 6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  animation: flowDash 1.15s linear infinite;
+}
+
+.edgePacket {
+  fill: none;
+  stroke-width: 2.8;
+  stroke-opacity: 0.95;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  animation: flowPacket 2.6s ease-in-out infinite;
+}
+
+.edgeLabelRect {
+  fill: #0b1220;
+  stroke-width: 0.9;
+}
+
+.edgeLabelText {
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-anchor: middle;
+  dominant-baseline: central;
+  user-select: none;
+}
+
+.nodeLink {
+  cursor: pointer;
+  outline: none;
+}
+
+.nodeGroup {
+  transition: opacity 0.2s ease;
+}
+
+.nodeDimmed {
+  opacity: 0.52;
+}
+
+.nodeCard {
+  fill: url(#hero-node-bg);
+  stroke: rgba(148, 163, 184, 0.24);
+  stroke-width: 1.1;
+  transition: stroke 0.18s ease, fill 0.18s ease, filter 0.18s ease;
+}
+
+.nodeLink:hover .nodeCard,
+.nodeLink:focus-visible .nodeCard,
+.nodeSelected .nodeCard {
+  fill: url(#hero-node-bg-hover);
+  stroke-width: 1.45;
+}
+
+.nodeTitle {
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 11.4px;
+  font-weight: 700;
+  fill: #f8fafc;
+  user-select: none;
+}
+
+.nodeDesc {
+  font-family: var(--ifm-font-family-base);
+  font-size: 10.2px;
+  fill: #94a3b8;
+  user-select: none;
+}
+
+.nodeTagText {
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 8.2px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-anchor: middle;
+  dominant-baseline: central;
+  user-select: none;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.9rem;
+  padding: 0.7rem 1.15rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(10, 15, 28, 0.72);
+  font-size: 0.74rem;
+  color: #94a3b8;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  white-space: nowrap;
+}
+
+.legendLine {
+  width: 18px;
+  height: 2px;
+  border-radius: 9999px;
+  background-size: 10px 2px;
+}
+
+@keyframes livePulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+@keyframes flowDash {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+
+@keyframes flowPacket {
+  0% {
+    stroke-dashoffset: 24;
+    stroke-opacity: 0;
+  }
+  12% {
+    stroke-opacity: 0.95;
+  }
+  78% {
+    stroke-opacity: 0.95;
+  }
+  100% {
+    stroke-dashoffset: -102;
+    stroke-opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liveDot,
+  .edgeDash,
+  .edgePacket {
+    animation: none;
+  }
+
+  .edgePacket {
+    stroke-opacity: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .header {
+    padding: 0.75rem 0.9rem;
+    font-size: 0.72rem;
+  }
+
+  .legend {
+    padding: 0.65rem 0.9rem;
+    justify-content: flex-start;
+  }
+}

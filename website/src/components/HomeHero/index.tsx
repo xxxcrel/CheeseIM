@@ -1,6 +1,7 @@
 import React from 'react';
 import Link from '@docusaurus/Link';
 import Translate from '@docusaurus/Translate';
+import HeroArchitectureFlow from '@site/src/components/HeroArchitectureFlow';
 
 export default function HomeHero(): React.JSX.Element {
   return (
@@ -38,81 +39,7 @@ export default function HomeHero(): React.JSX.Element {
             </div>
           </div>
 
-          <div className="home-hero__visual" aria-label="CheeseIM Pipeline">
-            <div className="home-hero__visual-header">
-              <span>
-                <Translate id="home.hero.pipeline.wire">message_protocol.proto · 二进制帧</Translate>
-              </span>
-              <span>TCP :5148 / WS :5147</span>
-            </div>
-            <div className="home-hero__pipeline">
-              <div className="home-hero__node">
-                <div>
-                  <strong>postoffice</strong>
-                  <div>
-                    <span>
-                      <Translate id="home.hero.pipeline.postoffice">
-                        长连接接入 · HS256 鉴权 · 路由维护
-                      </Translate>
-                    </span>
-                  </div>
-                </div>
-                <span className="home-hero__node-tag">INGRESS</span>
-              </div>
-              <div className="home-hero__node">
-                <div>
-                  <strong>postmaster</strong>
-                  <div>
-                    <span>
-                      <Translate id="home.hero.pipeline.postmaster">
-                        分段 seq · 五段批处理 · 历史落库与群扩散
-                      </Translate>
-                    </span>
-                  </div>
-                </div>
-                <span className="home-hero__node-tag">HISTORY / DELIVERY</span>
-              </div>
-              <div className="home-hero__node">
-                <div>
-                  <strong>postman</strong>
-                  <div>
-                    <span>
-                      <Translate id="home.hero.pipeline.postman">
-                        内网 :5149 合帧直推 · AIMD 熔断 · 控制事件补偿
-                      </Translate>
-                    </span>
-                  </div>
-                </div>
-                <span className="home-hero__node-tag">DIRECT PUSH</span>
-              </div>
-              <div className="home-hero__node">
-                <div>
-                  <strong>postbox</strong>
-                  <div>
-                    <span>
-                      <Translate id="home.hero.pipeline.postbox">
-                        零 DB 离线推送 · 厂商舱壁 · APNs / FCM / OEM
-                      </Translate>
-                    </span>
-                  </div>
-                </div>
-                <span className="home-hero__node-tag">OFFLINE_PUSH</span>
-              </div>
-              <div className="home-hero__node">
-                <div>
-                  <strong>api-server + business</strong>
-                  <div>
-                    <span>
-                      <Translate id="home.hero.pipeline.control">
-                        HTTP 控制面 :18079 · 会话/好友/群/增量同步
-                      </Translate>
-                    </span>
-                  </div>
-                </div>
-                <span className="home-hero__node-tag">CONTROL PLANE</span>
-              </div>
-            </div>
-          </div>
+          <HeroArchitectureFlow />
         </div>
       </div>
     </header>
