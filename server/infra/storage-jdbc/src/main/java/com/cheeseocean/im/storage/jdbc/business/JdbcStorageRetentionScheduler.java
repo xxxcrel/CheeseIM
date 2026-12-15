@@ -28,6 +28,7 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
     private static final String METRIC_DELETED = "cheeseim_storage_retention_deleted_total";
     private static final String METRIC_DURATION = "cheeseim_storage_retention_duration_seconds";
     private static final String RETENTION_LOCK_KEY = "cheese_im:lock:jdbc_storage_retention";
+    private static final String HISTORY_RETENTION_LOCK_KEY = "cheese_im:lock:jdbc_history_retention";
 
     private final JdbcStorageRetentionCleaner cleaner;
     private final MeterRegistry meterRegistry;
@@ -97,42 +98,75 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
      */
     public JdbcStorageRetentionCleaner.CleanupSummary runCycleSafely() {
         if (!running.compareAndSet(false, true)) {
-            return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0, 0);
-        }
-        String lockOwner = null;
-        if (leaseLock != null) {
-            long leaseMillis = Math.max(15_000L, maxDurationMillis * 2L);
-            Optional<String> acquired = leaseLock.tryAcquire(RETENTION_LOCK_KEY, leaseMillis);
-            if (acquired.isEmpty()) {
-                running.set(false);
-                return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0, 0);
-            }
-            lockOwner = acquired.get();
+            return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0, 0, 0);
         }
         long startNanos = System.nanoTime();
+        long nowMillis = System.currentTimeMillis();
+        int deletedFanout = 0;
+        int deletedVersionLogs = 0;
+        int deletedControlEvents = 0;
+        int deletedMappings = 0;
         try {
-            JdbcStorageRetentionCleaner.CleanupSummary summary = cleaner.cleanWithinBudget(
-                    System.currentTimeMillis(),
-                    versionLogRetentionMillis,
-                    batchSize,
-                    maxDurationMillis);
+            // 业务域与历史映射域拆分为两把独立租约锁，防止无历史域的 business/postman 节点抢锁饿死 im_message_id_mapping 清理。
+            boolean hasHistory = cleaner.hasHistoryRepository();
+            String businessLockOwner = tryAcquireLock(RETENTION_LOCK_KEY);
+            if (leaseLock == null || businessLockOwner != null) {
+                try {
+                    JdbcStorageRetentionCleaner.CleanupSummary bizSummary = hasHistory
+                            ? cleaner.cleanBusinessWithinBudget(
+                                    nowMillis, versionLogRetentionMillis, batchSize, maxDurationMillis)
+                            : cleaner.cleanWithinBudget(
+                                    nowMillis, versionLogRetentionMillis, batchSize, maxDurationMillis);
+                    deletedFanout = bizSummary.deletedFanoutJobs();
+                    deletedVersionLogs = bizSummary.deletedVersionLogs();
+                    deletedControlEvents = bizSummary.deletedControlEvents();
+                } finally {
+                    releaseLock(RETENTION_LOCK_KEY, businessLockOwner);
+                }
+            }
+            if (hasHistory) {
+                String historyLockOwner = tryAcquireLock(HISTORY_RETENTION_LOCK_KEY);
+                if (leaseLock == null || historyLockOwner != null) {
+                    try {
+                        deletedMappings = cleaner.cleanHistoryMappingsWithinBudget(
+                                nowMillis, batchSize, maxDurationMillis);
+                    } finally {
+                        releaseLock(HISTORY_RETENTION_LOCK_KEY, historyLockOwner);
+                    }
+                }
+            }
+            JdbcStorageRetentionCleaner.CleanupSummary summary = new JdbcStorageRetentionCleaner.CleanupSummary(
+                    deletedFanout, deletedVersionLogs, deletedControlEvents, deletedMappings);
             recordMetrics(summary, System.nanoTime() - startNanos);
             if (summary.totalDeleted() > 0) {
                 CommonLoggers.POSTMASTER.info(
-                        "JDBC retention cleanup completed: fanoutJobs={}, versionLogs={}, controlEvents={}",
+                        "JDBC retention cleanup completed: fanoutJobs={}, versionLogs={}, controlEvents={}, mappings={}",
                         summary.deletedFanoutJobs(),
                         summary.deletedVersionLogs(),
-                        summary.deletedControlEvents());
+                        summary.deletedControlEvents(),
+                        summary.deletedMappings());
             }
             return summary;
         } catch (RuntimeException ex) {
             CommonLoggers.POSTMASTER.warn("JDBC retention cleanup failed", ex);
-            return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0, 0);
+            return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0, 0, 0);
         } finally {
-            if (leaseLock != null && lockOwner != null) {
-                leaseLock.release(RETENTION_LOCK_KEY, lockOwner);
-            }
             running.set(false);
+        }
+    }
+
+    private String tryAcquireLock(String lockKey) {
+        if (leaseLock == null) {
+            return null;
+        }
+        long leaseMillis = Math.max(15_000L, maxDurationMillis * 2L);
+        Optional<String> acquired = leaseLock.tryAcquire(lockKey, leaseMillis);
+        return acquired.orElse(null);
+    }
+
+    private void releaseLock(String lockKey, String lockOwner) {
+        if (leaseLock != null && lockOwner != null) {
+            leaseLock.release(lockKey, lockOwner);
         }
     }
 
@@ -151,6 +185,10 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
         if (summary.deletedControlEvents() > 0) {
             meterRegistry.counter(METRIC_DELETED, "table", "im_control_event")
                     .increment(summary.deletedControlEvents());
+        }
+        if (summary.deletedMappings() > 0) {
+            meterRegistry.counter(METRIC_DELETED, "table", "im_message_id_mapping")
+                    .increment(summary.deletedMappings());
         }
         Timer.builder(METRIC_DURATION)
                 .register(meterRegistry)

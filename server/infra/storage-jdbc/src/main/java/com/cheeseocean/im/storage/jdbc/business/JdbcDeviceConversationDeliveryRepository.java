@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeli
 import org.jooq.BatchBindStep;
 import org.jooq.DSLContext;
 import org.jooq.Query;
+import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -32,7 +33,7 @@ public class JdbcDeviceConversationDeliveryRepository implements DeviceConversat
     public JdbcDeviceConversationDeliveryRepository(DSLContext dsl, TransactionTemplate transactionTemplate) {
         this.dsl = Objects.requireNonNull(dsl, "dsl");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
-        this.upsertDeliveredSeqTemplate = dsl.insertInto(
+        var conflictStep = dsl.insertInto(
                         IM_DEVICE_CONVERSATION_DELIVERY,
                         IM_DEVICE_CONVERSATION_DELIVERY.USER_ID,
                         IM_DEVICE_CONVERSATION_DELIVERY.DEVICE_ID,
@@ -49,6 +50,10 @@ public class JdbcDeviceConversationDeliveryRepository implements DeviceConversat
                         DSL.greatest(
                                 IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ,
                                 DSL.excluded(IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ)));
+        this.upsertDeliveredSeqTemplate = dsl.family() == SQLDialect.POSTGRES
+                ? conflictStep.where(IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ.lt(
+                        DSL.excluded(IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ)))
+                : conflictStep;
     }
 
     @Override

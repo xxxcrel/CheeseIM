@@ -74,4 +74,42 @@ class JdbcStorageRetentionSchedulerTest {
         assertEquals(9, summary.totalDeleted());
         assertEquals("owner-token-1", releasedToken.get());
     }
+
+    @Test
+    void shouldCleanHistoryMappingsIndependentlyWhenBusinessLockIsContended() {
+        AtomicReference<String> releasedHistoryLock = new AtomicReference<>();
+        JdbcStorageRetentionCleaner cleaner = new JdbcStorageRetentionCleaner(null, null, null) {
+            @Override
+            public boolean hasHistoryRepository() {
+                return true;
+            }
+
+            @Override
+            public int cleanHistoryMappingsWithinBudget(long nowMillis, int batchSize, long maxDurationMillis) {
+                return 42;
+            }
+        };
+        DistributedLeaseLock lock = new DistributedLeaseLock() {
+            @Override
+            public Optional<String> tryAcquire(String lockKey, long leaseMillis) {
+                if ("cheese_im:lock:jdbc_history_retention".equals(lockKey)) {
+                    return Optional.of("hist-owner");
+                }
+                return Optional.empty();
+            }
+
+            @Override
+            public void release(String lockKey, String ownerToken) {
+                releasedHistoryLock.set(lockKey + ":" + ownerToken);
+            }
+        };
+        JdbcStorageRetentionScheduler scheduler = new JdbcStorageRetentionScheduler(
+                cleaner, null, lock, true, 60_000L, 500, 5_000L, 30L * 86_400_000L);
+
+        JdbcStorageRetentionCleaner.CleanupSummary summary = scheduler.runCycleSafely();
+
+        assertEquals(42, summary.deletedMappings());
+        assertEquals(42, summary.totalDeleted());
+        assertEquals("cheese_im:lock:jdbc_history_retention:hist-owner", releasedHistoryLock.get());
+    }
 }

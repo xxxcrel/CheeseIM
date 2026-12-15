@@ -78,6 +78,7 @@ cheeseim:
   storage:
     postgres:
       rewrite-batched-inserts: ${POSTGRES_REWRITE_BATCHED_INSERTS:true}
+      prepare-threshold: ${POSTGRES_PREPARE_THRESHOLD:0}
     mysql:
       rewrite-batched-inserts: ${MYSQL_REWRITE_BATCHED_INSERTS:true}
     retention:

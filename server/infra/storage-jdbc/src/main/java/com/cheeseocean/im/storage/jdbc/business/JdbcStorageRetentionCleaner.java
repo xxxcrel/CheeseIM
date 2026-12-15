@@ -38,6 +38,57 @@ public class JdbcStorageRetentionCleaner {
         this.historyRepository = historyRepository;
     }
 
+    public boolean hasHistoryRepository() {
+        return historyRepository != null;
+    }
+
+    /**
+     * 仅清理历史域过期幂等映射（供持有 history 域的节点独立抢锁执行，避免被无历史域节点饿死）。
+     */
+    public int cleanHistoryMappingsWithinBudget(long nowMillis, int batchSize, long maxDurationMillis) {
+        if (historyRepository == null) {
+            return 0;
+        }
+        int limit = Math.max(1, batchSize);
+        long deadlineNanos = System.nanoTime() + Math.max(100L, maxDurationMillis) * 1_000_000L;
+        long mappingCutoff = nowMillis - DEFAULT_MAPPING_RETENTION_MILLIS;
+        return drainTable(
+                () -> historyRepository.deleteExpiredMappings(mappingCutoff, limit),
+                limit,
+                deadlineNanos);
+    }
+
+    /**
+     * 仅清理业务域 3 张过期表（不包含历史映射表）。
+     */
+    public CleanupSummary cleanBusinessWithinBudget(
+            long nowMillis,
+            long versionLogRetentionMillis,
+            int batchSize,
+            long maxDurationMillis) {
+        int limit = Math.max(1, batchSize);
+        long overallDeadlineNanos = System.nanoTime() + Math.max(100L, maxDurationMillis) * 1_000_000L;
+        long versionCutoff = nowMillis - Math.max(0L, versionLogRetentionMillis);
+
+        long fanoutDeadline = tableDeadlineNanos(overallDeadlineNanos, 3);
+        int totalFanout = drainTable(
+                () -> groupFanoutJobStore == null ? 0 : groupFanoutJobStore.deleteExpiredCompleted(nowMillis, limit),
+                limit,
+                fanoutDeadline);
+
+        long versionDeadline = tableDeadlineNanos(overallDeadlineNanos, 2);
+        int totalVersionLogs = drainTable(
+                () -> versionLogRepository == null ? 0 : versionLogRepository.deleteLogsCreatedBefore(versionCutoff, limit),
+                limit,
+                versionDeadline);
+
+        int totalControlEvents = drainTable(
+                () -> controlEventRepository == null ? 0 : controlEventRepository.deleteExpired(nowMillis, limit),
+                limit,
+                overallDeadlineNanos);
+        return new CleanupSummary(totalFanout, totalVersionLogs, totalControlEvents, 0);
+    }
+
     /**
      * 执行单批过期数据清理并返回各表删除行数。
      */
@@ -57,10 +108,10 @@ public class JdbcStorageRetentionCleaner {
         int deletedControlEvents = controlEventRepository == null
                 ? 0
                 : controlEventRepository.deleteExpired(nowMillis, limit);
-        if (historyRepository != null) {
-            historyRepository.deleteExpiredMappings(nowMillis - DEFAULT_MAPPING_RETENTION_MILLIS, limit);
-        }
-        return new CleanupSummary(deletedFanoutJobs, deletedVersionLogs, deletedControlEvents);
+        int deletedMappings = historyRepository == null
+                ? 0
+                : historyRepository.deleteExpiredMappings(nowMillis - DEFAULT_MAPPING_RETENTION_MILLIS, limit);
+        return new CleanupSummary(deletedFanoutJobs, deletedVersionLogs, deletedControlEvents, deletedMappings);
     }
 
     /**
@@ -99,14 +150,15 @@ public class JdbcStorageRetentionCleaner {
                 limit,
                 controlDeadline);
 
+        int totalMappings = 0;
         if (historyRepository != null) {
             long mappingCutoff = nowMillis - DEFAULT_MAPPING_RETENTION_MILLIS;
-            drainTable(
+            totalMappings = drainTable(
                     () -> historyRepository.deleteExpiredMappings(mappingCutoff, limit),
                     limit,
                     overallDeadlineNanos);
         }
-        return new CleanupSummary(totalFanout, totalVersionLogs, totalControlEvents);
+        return new CleanupSummary(totalFanout, totalVersionLogs, totalControlEvents, totalMappings);
     }
 
     private static long tableDeadlineNanos(long overallDeadlineNanos, int remainingTables) {
@@ -133,10 +185,15 @@ public class JdbcStorageRetentionCleaner {
     public record CleanupSummary(
             int deletedFanoutJobs,
             int deletedVersionLogs,
-            int deletedControlEvents
+            int deletedControlEvents,
+            int deletedMappings
     ) {
+        public CleanupSummary(int deletedFanoutJobs, int deletedVersionLogs, int deletedControlEvents) {
+            this(deletedFanoutJobs, deletedVersionLogs, deletedControlEvents, 0);
+        }
+
         public int totalDeleted() {
-            return deletedFanoutJobs + deletedVersionLogs + deletedControlEvents;
+            return deletedFanoutJobs + deletedVersionLogs + deletedControlEvents + deletedMappings;
         }
     }
 }

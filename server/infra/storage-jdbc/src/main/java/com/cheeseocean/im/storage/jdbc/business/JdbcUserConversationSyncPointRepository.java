@@ -6,6 +6,7 @@ import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImUserConversationSyn
 import org.jooq.BatchBindStep;
 import org.jooq.DSLContext;
 import org.jooq.Query;
+import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -37,7 +38,7 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
     public JdbcUserConversationSyncPointRepository(DSLContext dsl, TransactionTemplate transactionTemplate) {
         this.dsl = Objects.requireNonNull(dsl, "dsl");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
-        this.upsertReadSeqTemplate = dsl.insertInto(
+        var readConflict = dsl.insertInto(
                         IM_USER_CONVERSATION_SYNC_POINT,
                         IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
                         IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID,
@@ -54,7 +55,11 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
                         DSL.greatest(
                                 IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
                                 DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ)));
-        this.upsertMaxSeqTemplate = dsl.insertInto(
+        this.upsertReadSeqTemplate = dsl.family() == SQLDialect.POSTGRES
+                ? readConflict.where(IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ.lt(
+                        DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ)))
+                : readConflict;
+        var maxConflict = dsl.insertInto(
                         IM_USER_CONVERSATION_SYNC_POINT,
                         IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
                         IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID,
@@ -71,6 +76,10 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
                         DSL.greatest(
                                 IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
                                 DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ)));
+        this.upsertMaxSeqTemplate = dsl.family() == SQLDialect.POSTGRES
+                ? maxConflict.where(IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ.lt(
+                        DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ)))
+                : maxConflict;
     }
 
     @Override

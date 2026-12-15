@@ -5,11 +5,15 @@ import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImConversationVersionCursorRecord;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImConversationVersionLogRecord;
+import org.jooq.BatchBindStep;
 import org.jooq.DSLContext;
+import org.jooq.Query;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -43,6 +47,105 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
             String conversationId,
             ConversationVersionOperation operation) {
         return appendIdempotent(ownerUserId, conversationId, operation, null);
+    }
+
+    /**
+     * 单事务分块批量追加多用户版本日志：按 {@code owner_user_id} 升序防死锁，将 500 人建群由 2,000 次串行 SQL 收敛为批写。
+     */
+    @Override
+    public void appendBatch(
+            List<String> ownerUserIds,
+            String conversationId,
+            ConversationVersionOperation operation) {
+        if (ownerUserIds == null || ownerUserIds.isEmpty()
+                || JdbcSqlSupport.isBlank(conversationId) || operation == null) {
+            return;
+        }
+        List<String> sortedOwners = new ArrayList<>(JdbcSqlSupport.distinctNonBlank(ownerUserIds));
+        if (sortedOwners.isEmpty()) {
+            return;
+        }
+        sortedOwners.sort(String::compareTo);
+        if (sortedOwners.size() == 1) {
+            append(sortedOwners.get(0), conversationId, operation);
+            return;
+        }
+        Query insertCursorTemplate = JooqSupport.insertIgnore(
+                dsl,
+                dsl.insertInto(
+                                IM_CONVERSATION_VERSION_CURSOR,
+                                IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID,
+                                IM_CONVERSATION_VERSION_CURSOR.VERSION_ID,
+                                IM_CONVERSATION_VERSION_CURSOR.VERSION,
+                                IM_CONVERSATION_VERSION_CURSOR.UPDATED_AT)
+                        .values((String) null, (String) null, (Long) null, (Long) null),
+                IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID);
+        Query insertLogTemplate = JooqSupport.insertIgnore(
+                dsl,
+                dsl.insertInto(
+                                IM_CONVERSATION_VERSION_LOG,
+                                IM_CONVERSATION_VERSION_LOG.LOG_ID,
+                                IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID,
+                                IM_CONVERSATION_VERSION_LOG.VERSION_ID,
+                                IM_CONVERSATION_VERSION_LOG.VERSION,
+                                IM_CONVERSATION_VERSION_LOG.CONVERSATION_ID,
+                                IM_CONVERSATION_VERSION_LOG.OPERATION,
+                                IM_CONVERSATION_VERSION_LOG.IDEMPOTENCY_KEY,
+                                IM_CONVERSATION_VERSION_LOG.CREATED_AT)
+                        .values(
+                                (String) null, (String) null, (String) null, (Long) null,
+                                (String) null, (String) null, (String) null, (Long) null),
+                IM_CONVERSATION_VERSION_LOG.LOG_ID);
+        long now = System.currentTimeMillis();
+        for (List<String> chunk : JdbcSqlSupport.chunked(sortedOwners, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            JdbcSqlSupport.executeWithDeadlockRetry(() ->
+                    transactionTemplate.executeWithoutResult(status -> {
+                        BatchBindStep cursorInit = dsl.batch(insertCursorTemplate);
+                        for (String owner : chunk) {
+                            cursorInit.bind(owner, UUID.randomUUID().toString(), 0L, now);
+                        }
+                        cursorInit.execute();
+
+                        dsl.update(IM_CONVERSATION_VERSION_CURSOR)
+                                .set(
+                                        IM_CONVERSATION_VERSION_CURSOR.VERSION,
+                                        IM_CONVERSATION_VERSION_CURSOR.VERSION.plus(1L))
+                                .set(IM_CONVERSATION_VERSION_CURSOR.UPDATED_AT, now)
+                                .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.in(chunk))
+                                .execute();
+
+                        Map<String, ImConversationVersionCursorRecord> cursors = new LinkedHashMap<>(chunk.size());
+                        for (ImConversationVersionCursorRecord rec : dsl.selectFrom(IM_CONVERSATION_VERSION_CURSOR)
+                                .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.in(chunk))
+                                .fetch()) {
+                            cursors.put(rec.getOwnerUserId(), rec);
+                        }
+
+                        BatchBindStep logBatch = dsl.batch(insertLogTemplate);
+                        int bound = 0;
+                        for (String owner : chunk) {
+                            ImConversationVersionCursorRecord rec = cursors.get(owner);
+                            if (rec == null) {
+                                continue;
+                            }
+                            long nextVersion = JooqSupport.longOrZero(rec.getVersion());
+                            String logId = owner + ":" + rec.getVersionId() + ":" + nextVersion;
+                            logBatch.bind(
+                                    logId,
+                                    owner,
+                                    rec.getVersionId(),
+                                    nextVersion,
+                                    conversationId,
+                                    operation.name(),
+                                    null,
+                                    now);
+                            bound++;
+                        }
+                        if (bound > 0) {
+                            logBatch.execute();
+                        }
+                    }));
+        }
     }
 
     @Override

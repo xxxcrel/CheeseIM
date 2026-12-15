@@ -18,7 +18,8 @@ public class StorageJdbcProperties {
     private int maximumPoolSize = 32;
     private int minimumIdle = 4;
     private long connectionTimeoutMs = 5_000L;
-    private long idleTimeoutMs = 300_000L;
+    /** 略低于 PgBouncer 默认 client_idle_timeout（300s），避免服务端先断空闲连接触发连接池竞态。 */
+    private long idleTimeoutMs = 240_000L;
     private long maxLifetimeMs = 1_800_000L;
     private int queryTimeoutSeconds = 10;
     private int transactionTimeoutSeconds = 15;
@@ -26,6 +27,8 @@ public class StorageJdbcProperties {
     private int socketTimeoutSeconds = 30;
     private int healthCheckTimeoutSeconds = 2;
     private boolean rewriteBatchedInserts = false;
+    /** PostgreSQL pgjdbc prepareThreshold；前置 PgBouncer transaction pooling 时设 0 禁用服务端命名预处理缓存漂移；<0 使用驱动默认。 */
+    private int prepareThreshold = -1;
     private boolean schemaInitEnabled = false;
     private History history = new History();
 
@@ -219,6 +222,14 @@ public class StorageJdbcProperties {
 
     public void setRewriteBatchedInserts(boolean rewriteBatchedInserts) {
         this.rewriteBatchedInserts = rewriteBatchedInserts;
+    }
+
+    public int getPrepareThreshold() {
+        return prepareThreshold;
+    }
+
+    public void setPrepareThreshold(int prepareThreshold) {
+        this.prepareThreshold = prepareThreshold;
     }
 
     public boolean isSchemaInitEnabled() {

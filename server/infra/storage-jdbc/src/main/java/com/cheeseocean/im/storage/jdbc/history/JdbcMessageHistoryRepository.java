@@ -29,7 +29,6 @@ import org.jooq.impl.DSL;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -73,9 +72,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     private final DSLContext dsl;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
-    private final Query insertHistoryIgnoreTemplate;
     private final Query insertAttachmentIgnoreTemplate;
-    private final Query insertMappingIgnoreTemplate;
 
     public JdbcMessageHistoryRepository(
             DSLContext dsl,
@@ -84,38 +81,6 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         this.dsl = Objects.requireNonNull(dsl, "dsl");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
-        this.insertHistoryIgnoreTemplate = JooqSupport.insertIgnore(
-                dsl,
-                dsl.insertInto(
-                                IM_MESSAGE_HISTORY,
-                                IM_MESSAGE_HISTORY.CONVERSATION_ID,
-                                IM_MESSAGE_HISTORY.SEQ,
-                                IM_MESSAGE_HISTORY.CLIENT_MSG_ID,
-                                IM_MESSAGE_HISTORY.SERVER_MSG_ID,
-                                IM_MESSAGE_HISTORY.SENDER_ID,
-                                IM_MESSAGE_HISTORY.SENDER_NAME,
-                                IM_MESSAGE_HISTORY.RECEIVER_ID,
-                                IM_MESSAGE_HISTORY.GROUP_ID,
-                                IM_MESSAGE_HISTORY.SESSION_TYPE,
-                                IM_MESSAGE_HISTORY.CONTENT_TYPE,
-                                IM_MESSAGE_HISTORY.CONTENT,
-                                IM_MESSAGE_HISTORY.SEND_TIME,
-                                IM_MESSAGE_HISTORY.CREATE_TIME,
-                                IM_MESSAGE_HISTORY.STATUS,
-                                IM_MESSAGE_HISTORY.PLATFORM_TYPE,
-                                IM_MESSAGE_HISTORY.UNIQUE_ID,
-                                IM_MESSAGE_HISTORY.SOURCE,
-                                IM_MESSAGE_HISTORY.NEED_UNREAD_COUNT,
-                                IM_MESSAGE_HISTORY.OPTIONS_JSON,
-                                IM_MESSAGE_HISTORY.ATTRIBUTES_JSON,
-                                IM_MESSAGE_HISTORY.CREATED_AT)
-                        .values(
-                                (String) null, (Long) null, (String) null, (String) null, (String) null,
-                                (String) null, (String) null, (String) null, (Integer) null, (Integer) null,
-                                (byte[]) null, (Long) null, (Long) null, (Integer) null, (Integer) null,
-                                (String) null, (Integer) null, (Boolean) null, (String) null, (String) null,
-                                (Long) null),
-                IM_MESSAGE_HISTORY.CONVERSATION_ID);
         this.insertAttachmentIgnoreTemplate = JooqSupport.insertIgnore(
                 dsl,
                 dsl.insertInto(
@@ -133,21 +98,6 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                                 (String) null, (String) null, (String) null, (String) null,
                                 (Long) null, (String) null, (Integer) null, (Long) null, (Long) null),
                 IM_ATTACHMENT_METADATA.ATTACHMENT_ID);
-        this.insertMappingIgnoreTemplate = JooqSupport.insertIgnore(
-                dsl,
-                dsl.insertInto(
-                                IM_MESSAGE_ID_MAPPING,
-                                IM_MESSAGE_ID_MAPPING.CONVERSATION_ID,
-                                IM_MESSAGE_ID_MAPPING.SENDER_ID,
-                                IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID,
-                                IM_MESSAGE_ID_MAPPING.SERVER_MSG_ID,
-                                IM_MESSAGE_ID_MAPPING.SEQ,
-                                IM_MESSAGE_ID_MAPPING.SEND_TIME,
-                                IM_MESSAGE_ID_MAPPING.CREATED_AT)
-                        .values(
-                                (String) null, (String) null, (String) null, (String) null,
-                                (Long) null, (Long) null, (Long) null),
-                IM_MESSAGE_ID_MAPPING.CONVERSATION_ID);
     }
 
     @Override
@@ -225,8 +175,10 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         JdbcSqlSupport.executeWithDeadlockRetry(() ->
                 transactionTemplate.executeWithoutResult(status -> {
                     for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(historySorted, HISTORY_WRITE_CHUNK_SIZE)) {
-                        int[] historyCounts = insertHistoryBatch(chunk, nowMillis);
-                        verifyHistoryConflicts(chunk, historyCounts);
+                        int inserted = insertHistoryBatch(chunk, nowMillis);
+                        if (inserted != chunk.size()) {
+                            verifyHistoryConflicts(chunk);
+                        }
                     }
                     if (!attachmentsSorted.isEmpty()) {
                         for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(
@@ -236,19 +188,48 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                     }
                     for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(
                             mappingsSorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-                        int[] mappingCounts = insertMappingBatch(chunk, nowMillis);
-                        verifyMappingConflicts(chunk, mappingCounts);
+                        int inserted = insertMappingBatch(chunk, nowMillis);
+                        if (inserted != chunk.size()) {
+                            verifyMappingConflicts(chunk);
+                        }
                     }
                 }));
     }
 
-    private int[] insertHistoryBatch(List<PendingMessage> pending, long nowMillis) {
-        BatchBindStep batch = dsl.batch(insertHistoryIgnoreTemplate);
+    /**
+     * 使用单条多行 {@code INSERT ... VALUES (...), (...)} 写入分块历史，直接获取精确插入行数：
+     * 正常无冲突批 {@code inserted == pending.size()} 时彻底跳过回表校验，消除 {@code reWriteBatchedInserts=true}
+     * 返回 {@code SUCCESS_NO_INFO} 引发的 100% 全批回查与 32 分区扫描。
+     */
+    private int insertHistoryBatch(List<PendingMessage> pending, long nowMillis) {
+        var insertStep = dsl.insertInto(
+                IM_MESSAGE_HISTORY,
+                IM_MESSAGE_HISTORY.CONVERSATION_ID,
+                IM_MESSAGE_HISTORY.SEQ,
+                IM_MESSAGE_HISTORY.CLIENT_MSG_ID,
+                IM_MESSAGE_HISTORY.SERVER_MSG_ID,
+                IM_MESSAGE_HISTORY.SENDER_ID,
+                IM_MESSAGE_HISTORY.SENDER_NAME,
+                IM_MESSAGE_HISTORY.RECEIVER_ID,
+                IM_MESSAGE_HISTORY.GROUP_ID,
+                IM_MESSAGE_HISTORY.SESSION_TYPE,
+                IM_MESSAGE_HISTORY.CONTENT_TYPE,
+                IM_MESSAGE_HISTORY.CONTENT,
+                IM_MESSAGE_HISTORY.SEND_TIME,
+                IM_MESSAGE_HISTORY.CREATE_TIME,
+                IM_MESSAGE_HISTORY.STATUS,
+                IM_MESSAGE_HISTORY.PLATFORM_TYPE,
+                IM_MESSAGE_HISTORY.UNIQUE_ID,
+                IM_MESSAGE_HISTORY.SOURCE,
+                IM_MESSAGE_HISTORY.NEED_UNREAD_COUNT,
+                IM_MESSAGE_HISTORY.OPTIONS_JSON,
+                IM_MESSAGE_HISTORY.ATTRIBUTES_JSON,
+                IM_MESSAGE_HISTORY.CREATED_AT);
         for (PendingMessage entry : pending) {
             Message message = entry.message();
             boolean needUnread = message.getOptions() == null
                     || !Boolean.FALSE.equals(message.getOptions().getNeedUnreadCount());
-            batch.bind(
+            insertStep = insertStep.values(
                     entry.conversationId(),
                     message.getSeq(),
                     message.getClientMsgId(),
@@ -271,21 +252,13 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                     entry.attributesJson(),
                     nowMillis);
         }
-        return batch.execute();
+        return JooqSupport.insertIgnore(dsl, insertStep, IM_MESSAGE_HISTORY.CONVERSATION_ID).execute();
     }
 
-    private void verifyHistoryConflicts(List<PendingMessage> pending, int[] counts) {
-        List<PendingMessage> suspects = new ArrayList<>();
-        for (int i = 0; i < pending.size(); i++) {
-            int updated = i < counts.length ? counts[i] : 0;
-            if (updated == 0 || updated == Statement.SUCCESS_NO_INFO) {
-                suspects.add(pending.get(i));
-            }
-        }
+    private void verifyHistoryConflicts(List<PendingMessage> suspects) {
         if (suspects.isEmpty()) {
             return;
         }
-        // 使用复合主键行值元组 IN 单次批查，消除 reWriteBatchedInserts=true 返回 SUCCESS_NO_INFO 时的 N 次串行回查。
         Map<String, String> storedServerMsgIds = new HashMap<>(suspects.size());
         for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(suspects, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
             List<org.jooq.Row2<String, Long>> tupleKeys = new ArrayList<>(chunk.size());
@@ -332,11 +305,19 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         batch.execute();
     }
 
-    private int[] insertMappingBatch(List<PendingMessage> pending, long nowMillis) {
-        BatchBindStep batch = dsl.batch(insertMappingIgnoreTemplate);
+    private int insertMappingBatch(List<PendingMessage> pending, long nowMillis) {
+        var insertStep = dsl.insertInto(
+                IM_MESSAGE_ID_MAPPING,
+                IM_MESSAGE_ID_MAPPING.CONVERSATION_ID,
+                IM_MESSAGE_ID_MAPPING.SENDER_ID,
+                IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID,
+                IM_MESSAGE_ID_MAPPING.SERVER_MSG_ID,
+                IM_MESSAGE_ID_MAPPING.SEQ,
+                IM_MESSAGE_ID_MAPPING.SEND_TIME,
+                IM_MESSAGE_ID_MAPPING.CREATED_AT);
         for (PendingMessage entry : pending) {
             Message message = entry.message();
-            batch.bind(
+            insertStep = insertStep.values(
                     entry.conversationId(),
                     message.getSenderId(),
                     message.getClientMsgId(),
@@ -345,21 +326,13 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                     message.getSendTime(),
                     nowMillis);
         }
-        return batch.execute();
+        return JooqSupport.insertIgnore(dsl, insertStep, IM_MESSAGE_ID_MAPPING.CONVERSATION_ID).execute();
     }
 
-    private void verifyMappingConflicts(List<PendingMessage> pending, int[] counts) {
-        List<PendingMessage> suspects = new ArrayList<>();
-        for (int i = 0; i < pending.size(); i++) {
-            int updated = i < counts.length ? counts[i] : 0;
-            if (updated == 0 || updated == Statement.SUCCESS_NO_INFO) {
-                suspects.add(pending.get(i));
-            }
-        }
+    private void verifyMappingConflicts(List<PendingMessage> suspects) {
         if (suspects.isEmpty()) {
             return;
         }
-        // 按复合主键 (conversation_id, sender_id, client_msg_id) 元组 IN 单次批查，消除逐发送方串行回查。
         Map<String, MessageIdMapping> storedById = new HashMap<>(suspects.size());
         for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(suspects, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
             List<org.jooq.Row3<String, String, String>> tupleKeys = new ArrayList<>(chunk.size());
@@ -580,7 +553,8 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         Long count = dsl.selectCount()
                 .from(m)
                 .leftJoin(mu)
-                .on(mu.SERVER_MSG_ID.eq(m.SERVER_MSG_ID)
+                .on(mu.CONVERSATION_ID.eq(m.CONVERSATION_ID)
+                        .and(mu.SERVER_MSG_ID.eq(m.SERVER_MSG_ID))
                         .and(mu.MUTATION_TYPE.eq(MessageMutationTypeEnum.REVOKED.getCode())))
                 .where(m.CONVERSATION_ID.eq(conversationId))
                 .and(m.SEQ.gt(afterSeq))

@@ -52,6 +52,9 @@ public final class PostgresSqlDialect implements SqlDialect {
         if (properties.isRewriteBatchedInserts()) {
             config.addDataSourceProperty("reWriteBatchedInserts", "true");
         }
+        if (properties.getPrepareThreshold() >= 0) {
+            config.addDataSourceProperty("prepareThreshold", String.valueOf(properties.getPrepareThreshold()));
+        }
         int connectSeconds = (int) Math.max(1L, Math.ceil(properties.getConnectionTimeoutMs() / 1_000.0d));
         config.addDataSourceProperty("connectTimeout", String.valueOf(connectSeconds));
         if (properties.getSocketTimeoutSeconds() > 0) {
