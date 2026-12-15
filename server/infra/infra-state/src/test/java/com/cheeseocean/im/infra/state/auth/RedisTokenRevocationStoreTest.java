@@ -67,5 +67,22 @@ class RedisTokenRevocationStoreTest {
 
         store.revokeDeviceBefore("u100", "dev-1", 34567L);
         verify(redisTemplate).execute(any(RedisScript.class), eq(List.of(key)), eq("dev:dev-1"), eq("34567"), eq("86400"));
+
+        org.mockito.ArgumentCaptor<RedisScript<Long>> scriptCaptor = org.mockito.ArgumentCaptor.forClass(RedisScript.class);
+        org.mockito.ArgumentCaptor<Object> expireCaptor = org.mockito.ArgumentCaptor.forClass(Object.class);
+        org.mockito.ArgumentCaptor<Object> nowCaptor = org.mockito.ArgumentCaptor.forClass(Object.class);
+        store.revokeJti("u100", "jti-99", 3600L);
+        verify(redisTemplate).execute(
+                scriptCaptor.capture(),
+                eq(List.of(key)),
+                eq("jti:jti-99"),
+                expireCaptor.capture(),
+                eq("86400"),
+                nowCaptor.capture());
+        String script = scriptCaptor.getValue().getScriptAsString();
+        assertTrue(script.contains("HLEN") && script.contains("HDEL"),
+                "revokeJti Lua 脚本需清理已过期 jti 字段以防 Hash 无限膨胀");
+        assertTrue(Long.parseLong(String.valueOf(expireCaptor.getValue()))
+                > Long.parseLong(String.valueOf(nowCaptor.getValue())));
     }
 }

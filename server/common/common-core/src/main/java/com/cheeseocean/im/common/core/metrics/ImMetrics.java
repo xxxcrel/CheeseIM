@@ -102,6 +102,13 @@ public final class ImMetrics {
     }
 
     /**
+     * 记录超级大群轻量水位提示（SEQ_NUDGE）的派发与异常计数。
+     */
+    public static void superGroupNudge(String result) {
+        count("cheeseim.supergroup.nudge", "result", result);
+    }
+
+    /**
      * 记录厂商离线推送调用结果与延迟。provider/result 仅允许低基数枚举值。
      */
     public static void offlinePush(String provider, String result, long startedAtNanos) {

@@ -57,7 +57,20 @@ public class RedisTokenRevocationStore implements TokenRevocationStore {
                     + "local field = ARGV[1]\n"
                     + "local expireAtMs = ARGV[2]\n"
                     + "local ttlSec = tonumber(ARGV[3])\n"
+                    + "local nowMs = tonumber(ARGV[4])\n"
                     + "redis.call('HSET', key, field, expireAtMs)\n"
+                    + "if nowMs and redis.call('HLEN', key) > 16 then\n"
+                    + "  local entries = redis.call('HGETALL', key)\n"
+                    + "  for i = 1, #entries, 2 do\n"
+                    + "    local k = entries[i]\n"
+                    + "    if string.sub(k, 1, 4) == 'jti:' then\n"
+                    + "      local exp = tonumber(entries[i + 1] or '0')\n"
+                    + "      if not exp or exp <= nowMs then\n"
+                    + "        redis.call('HDEL', key, k)\n"
+                    + "      end\n"
+                    + "    end\n"
+                    + "  end\n"
+                    + "end\n"
                     + "local banned = redis.call('HGET', key, 'banned')\n"
                     + "if banned ~= '1' and ttlSec > 0 then\n"
                     + "  local curTtl = redis.call('TTL', key)\n"
@@ -164,14 +177,16 @@ public class RedisTokenRevocationStore implements TokenRevocationStore {
         if (userId == null || userId.isBlank() || jti == null || jti.isBlank()) {
             return;
         }
+        long nowMs = System.currentTimeMillis();
         long effectiveTtl = ttlSeconds > 0L ? ttlSeconds : defaultTtlSeconds;
-        long expireAtMs = System.currentTimeMillis() + effectiveTtl * 1000L;
+        long expireAtMs = nowMs + effectiveTtl * 1000L;
         redisTemplate.execute(
                 REVOKE_JTI_SCRIPT,
                 List.of(RedisKeys.tokenRevocation(userId)),
                 FIELD_JTI_PREFIX + jti,
                 String.valueOf(expireAtMs),
-                String.valueOf(Math.max(effectiveTtl, defaultTtlSeconds)));
+                String.valueOf(Math.max(effectiveTtl, defaultTtlSeconds)),
+                String.valueOf(nowMs));
     }
 
     private static String stringValue(Object raw) {

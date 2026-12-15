@@ -60,4 +60,28 @@ class SuperGroupSeqNudgeServiceTest {
             assertEquals("grp-1", proto.getChatMessage().getGroupId());
         }
     }
+
+    @Test
+    void repeatedNudgesWithSameMembershipVersionShouldReuseLocalMemberPageCache() throws Exception {
+        GroupMembershipFacade membershipFacade = mock(GroupMembershipFacade.class);
+        ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
+        GroupMemberPage page = new GroupMemberPage();
+        page.setUserIds(List.of("u1", "u2"));
+        page.setHasMore(false);
+        when(membershipFacade.loadGroupMembersPage(eq("grp-cache"), eq(9L), anyLong(), anyString(), anyString(), anyInt()))
+                .thenReturn(page);
+        when(dispatcher.dispatchBatch(org.mockito.ArgumentMatchers.anyList()))
+                .thenReturn(List.of(true, true));
+
+        SuperGroupSeqNudgeService service = new SuperGroupSeqNudgeService(
+                membershipFacade, dispatcher, true, 100L, 10, Runnable::run);
+
+        service.nudgeIfDue("grp-cache", "g:grp-cache", 10L, 9L);
+        Thread.sleep(130L);
+        service.nudgeIfDue("grp-cache", "g:grp-cache", 11L, 9L);
+
+        verify(dispatcher, times(2)).dispatchBatch(org.mockito.ArgumentMatchers.anyList());
+        verify(membershipFacade, times(1))
+                .loadGroupMembersPage(eq("grp-cache"), eq(9L), anyLong(), anyString(), anyString(), anyInt());
+    }
 }

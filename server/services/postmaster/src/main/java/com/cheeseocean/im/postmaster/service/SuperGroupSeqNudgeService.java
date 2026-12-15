@@ -13,6 +13,7 @@ import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
@@ -47,6 +48,8 @@ public class SuperGroupSeqNudgeService {
     private static final int MAX_TRACKED_GROUPS = 50_000;
     private static final int MEMBER_PAGE_SIZE = 200;
     private static final long CURSOR_TTL_MILLIS = 300_000L;
+    private static final long MEMBER_PAGE_CACHE_TTL_MS = 30_000L;
+    private static final int MEMBER_PAGE_CACHE_MAX_ENTRIES = 10_000;
 
     private final GroupMembershipFacade groupMembershipFacade;
     private final boolean enabled;
@@ -56,6 +59,9 @@ public class SuperGroupSeqNudgeService {
             new BoundedLocalCache<>(MAX_TRACKED_GROUPS);
     private final BoundedLocalCache<String, NudgeCursor> nudgeCursorCache =
             new BoundedLocalCache<>(MAX_TRACKED_GROUPS);
+    // (groupId, membershipVersion, cursor, pageSize) 对应不可变成员快照，短 TTL 缓存避免高频 nudge 重复打穿 DB。
+    private final BoundedLocalCache<String, GroupMemberPage> memberPageCache =
+            new BoundedLocalCache<>(MEMBER_PAGE_CACHE_MAX_ENTRIES);
     private final Executor executor;
     private final ExecutorService ownedExecutor;
 
@@ -68,7 +74,7 @@ public class SuperGroupSeqNudgeService {
             @Value("${cheeseim.delivery.super-group.nudge-enabled:true}") boolean enabled,
             @Value("${cheeseim.delivery.super-group.nudge-interval-ms:2000}") long nudgeIntervalMillis,
             @Value("${cheeseim.delivery.super-group.nudge-max-pages:20}") int maxPagesPerNudge,
-            @Value("${cheeseim.delivery.super-group.nudge-threads:8}") int threads,
+            @Value("${cheeseim.delivery.super-group.nudge-threads:16}") int threads,
             @Value("${cheeseim.delivery.super-group.nudge-queue-capacity:4096}") int queueCapacity) {
         this.groupMembershipFacade = groupMembershipFacade;
         this.enabled = enabled;
@@ -138,8 +144,8 @@ public class SuperGroupSeqNudgeService {
             ServerEnvelope envelope = buildNudgeEnvelope(groupId, conversationId, maxSeq, nudgeId);
             boolean reachedEnd = false;
             for (int pageIndex = 0; pageIndex < maxPagesPerNudge; pageIndex++) {
-                GroupMemberPage page = groupMembershipFacade.loadGroupMembersPage(
-                        groupId, membershipVersion, afterJoinedVersion, afterUserId, afterEpochId, MEMBER_PAGE_SIZE);
+                GroupMemberPage page = loadCachedMemberPage(
+                        groupId, membershipVersion, afterJoinedVersion, afterUserId, afterEpochId);
                 if (page == null || page.getUserIds() == null || page.getUserIds().isEmpty()) {
                     reachedEnd = true;
                     break;
@@ -157,6 +163,7 @@ public class SuperGroupSeqNudgeService {
                 }
                 if (!batch.isEmpty()) {
                     controlNotificationDispatcher.dispatchBatch(batch);
+                    ImMetrics.superGroupNudge("dispatched");
                 }
                 if (!page.isHasMore()) {
                     reachedEnd = true;
@@ -176,9 +183,31 @@ public class SuperGroupSeqNudgeService {
                         System.currentTimeMillis());
             }
         } catch (RuntimeException exception) {
-            log.debug("超级大群轻量水位提示派发失败，忽略以免影响主链路: groupId={}, maxSeq={}",
+            ImMetrics.superGroupNudge("error");
+            log.warn("超级大群轻量水位提示派发失败，忽略以免影响主链路: groupId={}, maxSeq={}",
                     groupId, maxSeq, exception);
         }
+    }
+
+    private GroupMemberPage loadCachedMemberPage(
+            String groupId,
+            long membershipVersion,
+            long afterJoinedVersion,
+            String afterUserId,
+            String afterEpochId) {
+        String cacheKey = groupId + "|" + membershipVersion + "|" + afterJoinedVersion
+                + "|" + afterUserId + "|" + afterEpochId + "|" + MEMBER_PAGE_SIZE;
+        long now = System.currentTimeMillis();
+        GroupMemberPage cached = memberPageCache.getIfPresent(cacheKey, now);
+        if (cached != null) {
+            return cached;
+        }
+        GroupMemberPage loaded = groupMembershipFacade.loadGroupMembersPage(
+                groupId, membershipVersion, afterJoinedVersion, afterUserId, afterEpochId, MEMBER_PAGE_SIZE);
+        if (loaded != null) {
+            memberPageCache.put(cacheKey, loaded, MEMBER_PAGE_CACHE_TTL_MS, now);
+        }
+        return loaded;
     }
 
     private record NudgeCursor(

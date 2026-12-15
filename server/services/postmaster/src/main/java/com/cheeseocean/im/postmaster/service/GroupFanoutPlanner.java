@@ -32,7 +32,7 @@ public class GroupFanoutPlanner {
     private final int maxJobBytes;
 
     public GroupFanoutPlanner(
-            @Value("${cheeseim.delivery.group-fanout.batch-size:200}") int batchSize,
+            @Value("${cheeseim.delivery.group-fanout.batch-size:500}") int batchSize,
             @Value("${cheeseim.delivery.group-fanout.max-job-messages:50}") int maxJobMessages,
             @Value("${cheeseim.delivery.group-fanout.max-job-bytes:524288}") int maxJobBytes) {
         this.batchSize = Math.max(1, batchSize);

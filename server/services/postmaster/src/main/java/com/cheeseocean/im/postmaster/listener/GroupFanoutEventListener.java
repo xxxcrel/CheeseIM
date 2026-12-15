@@ -61,7 +61,7 @@ public class GroupFanoutEventListener {
             ConversationStateStore conversationStateStore,
             UserMaxSeqPersistenceWriter persistenceWriter,
             GroupFanoutJobStore fanoutJobStore,
-            @Value("${cheeseim.delivery.group-fanout.member-page-size:200}")
+            @Value("${cheeseim.delivery.group-fanout.member-page-size:500}")
             int memberPageSize,
             @Value("${cheeseim.delivery.group-fanout.job-lease-seconds:60}")
             long jobLeaseSeconds) {
