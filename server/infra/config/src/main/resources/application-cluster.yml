@@ -5,6 +5,10 @@ cheeseim:
     transactions-enabled: ${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:true}
   queue:
     type: ${CHEESEIM_QUEUE_TYPE:kafka}
+    consumer:
+      # 集群重试窗口需大于 ingress（15s）与 group-fanout（20s）租约，避免崩溃重平衡期间误将整批健康消息打入 DLT。
+      max-attempts: ${CHEESEIM_QUEUE_CONSUMER_MAX_ATTEMPTS:6}
+      retry-interval-millis: ${CHEESEIM_QUEUE_CONSUMER_RETRY_INTERVAL_MILLIS:1000}
     kafka:
       # 可显式设为包含 pod/节点唯一部分的前缀；留空时代码生成随机实例 ID，避免 producer fencing。
       transaction-id-prefix: ${KAFKA_TRANSACTION_ID_PREFIX:}
@@ -89,8 +93,12 @@ cheeseim:
       cleanup-queue-capacity: ${CHEESEIM_POSTOFFICE_CLEANUP_QUEUE_CAPACITY:120000}
     business:
       queue-capacity: ${CHEESEIM_POSTOFFICE_BUSINESS_QUEUE_CAPACITY:40000}
+      auth-threads: ${CHEESEIM_POSTOFFICE_AUTH_THREADS:64}
+      auth-queue-capacity: ${CHEESEIM_POSTOFFICE_AUTH_QUEUE_CAPACITY:8000}
       send-prepare-queue-capacity: ${CHEESEIM_POSTOFFICE_SEND_PREPARE_QUEUE_CAPACITY:40000}
       send-completion-queue-capacity: ${CHEESEIM_POSTOFFICE_SEND_COMPLETION_QUEUE_CAPACITY:50000}
+    login-lease:
+      enforce: ${CHEESEIM_POSTOFFICE_LOGIN_LEASE_ENFORCE:true}
     delivery:
       completion-threads: ${CHEESEIM_POSTOFFICE_DELIVERY_COMPLETION_THREADS:0}
       completion-queue-capacity: ${CHEESEIM_POSTOFFICE_DELIVERY_COMPLETION_QUEUE_CAPACITY:50000}
@@ -145,12 +153,6 @@ spring:
       database: 0
       password: ${REDIS_PASSWORD:}
       timeout: ${REDIS_TIMEOUT:3000ms}
-      lettuce:
-        pool:
-          max-active: ${REDIS_POOL_MAX_ACTIVE:32}
-          max-idle: ${REDIS_POOL_MAX_IDLE:16}
-          min-idle: ${REDIS_POOL_MIN_IDLE:4}
-          max-wait: ${REDIS_POOL_MAX_WAIT:3000ms}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
     producer:
@@ -212,3 +214,8 @@ spring:
       cluster:
         nodes: ${REDIS_CLUSTER_NODES}
         max-redirects: ${REDIS_CLUSTER_MAX_REDIRECTS:5}
+      lettuce:
+        cluster:
+          refresh:
+            adaptive: ${REDIS_CLUSTER_REFRESH_ADAPTIVE:true}
+            period: ${REDIS_CLUSTER_REFRESH_PERIOD:30s}

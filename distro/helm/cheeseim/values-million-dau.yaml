@@ -13,6 +13,7 @@ services:
     resources:
       requests: {cpu: "1", memory: 1536Mi}
       limits: {cpu: "4", memory: 3Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=60.0 -XX:MaxDirectMemorySize=512m"
     hpa:
       enabled: true
       minReplicas: 6
@@ -24,23 +25,27 @@ services:
 
   postoffice:
     replicas: 12
+    # 长连接网关采用 Guaranteed QoS，避免节点内存压力驱逐导致数万连接断链风暴。
     resources:
-      requests: {cpu: "4", memory: 8Gi}
+      requests: {cpu: "8", memory: 14Gi}
       limits: {cpu: "8", memory: 14Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=45.0 -XX:MaxDirectMemorySize=4g"
+    # StatefulSet 长连接网关禁止纯 CPU 自动缩容（缩容踢断在线连接会放大重连风暴）；按容量计划显式扩缩。
     hpa:
-      enabled: true
-      minReplicas: 10
+      enabled: false
+      minReplicas: 12
       maxReplicas: 24
       targetCPUUtilizationPercentage: 65
     pdb:
       enabled: true
-      minAvailable: 8
+      minAvailable: 9
 
   postmaster:
     replicas: 8
     resources:
       requests: {cpu: "2", memory: 3Gi}
       limits: {cpu: "4", memory: 6Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=60.0 -XX:MaxDirectMemorySize=512m"
     hpa:
       enabled: true
       minReplicas: 6
@@ -49,13 +54,14 @@ services:
       targetCPUUtilizationPercentage: 65
     pdb:
       enabled: true
-      minAvailable: 6
+      minAvailable: 4
 
   postman:
     replicas: 12
     resources:
       requests: {cpu: "2", memory: 3Gi}
       limits: {cpu: "4", memory: 6Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=50.0 -XX:MaxDirectMemorySize=1536m"
     hpa:
       enabled: true
       minReplicas: 8
@@ -64,13 +70,17 @@ services:
       targetCPUUtilizationPercentage: 65
     pdb:
       enabled: true
-      minAvailable: 8
+      minAvailable: 6
 
   postbox:
     replicas: 6
     resources:
-      requests: {cpu: "1", memory: 1536Mi}
-      limits: {cpu: "2", memory: 3Gi}
+      requests: {cpu: "1", memory: 2Gi}
+      limits: {cpu: "2", memory: 4Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=55.0 -XX:MaxDirectMemorySize=512m"
+    env:
+      - name: DUBBO_PROTOCOL_THREADS
+        value: "32"
     hpa:
       enabled: true
       minReplicas: 4
@@ -79,13 +89,14 @@ services:
       targetCPUUtilizationPercentage: 65
     pdb:
       enabled: true
-      minAvailable: 4
+      minAvailable: 3
 
   business:
     replicas: 8
     resources:
       requests: {cpu: "2", memory: 3Gi}
       limits: {cpu: "4", memory: 6Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=60.0 -XX:MaxDirectMemorySize=512m"
     hpa:
       enabled: true
       minReplicas: 6
@@ -93,4 +104,4 @@ services:
       targetCPUUtilizationPercentage: 65
     pdb:
       enabled: true
-      minAvailable: 6
+      minAvailable: 4

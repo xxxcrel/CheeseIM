@@ -17,8 +17,13 @@ global:
     clusterNodes: "redis-cluster:6379"
     sentinelMaster: ""
     sentinelNodes: ""
+  storage:
+    type: "postgres"
+    postgresUrl: ""
+    postgresHistoryUrl: ""
   shutdownTimeout: "30s"
-  jvmOpts: "-XX:+UseZGC -XX:MaxRAMPercentage=70.0 -XX:+ExitOnOutOfMemoryError"
+  # 保留 Dockerfile 的 JDK 25 运行参数，堆与堆外上限由各服务 jvmOpts 按内存限额分档控制，防止 DirectMemory + ZGC 触发 OOMKill。
+  jvmOpts: "--enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -XX:+UseCompactObjectHeaders -XX:+UseZGC -XX:+ExitOnOutOfMemoryError"
   podAnnotations: {}
   podLabels: {}
 
@@ -30,6 +35,8 @@ networkPolicy:
   monitoringNamespaceSelector:
     matchLabels:
       kubernetes.io/metadata.name: monitoring
+  # L4 NLB/LoadBalancer 直连 postoffice TCP/WS 场景下显式配置客户端来源 CIDR（例如 ["0.0.0.0/0"] 或 VPC CIDR）。
+  externalTcpCidrs: []
 
 monitoring:
   serviceMonitor:
@@ -57,6 +64,7 @@ services:
     resources:
       requests: {cpu: 500m, memory: 768Mi}
       limits: {cpu: "2", memory: 1536Mi}
+    jvmOpts: "-XX:MaxRAMPercentage=60.0 -XX:MaxDirectMemorySize=256m"
     terminationGracePeriodSeconds: 60
     preStopSeconds: 10
     pdb:
@@ -79,6 +87,7 @@ services:
     resources:
       requests: {cpu: "4", memory: 6Gi}
       limits: {cpu: "8", memory: 12Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=45.0 -XX:MaxDirectMemorySize=3g"
     hpa:
       enabled: false
       minReplicas: 3
@@ -103,6 +112,7 @@ services:
     resources:
       requests: {cpu: "1", memory: 1536Mi}
       limits: {cpu: "4", memory: 3Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=60.0 -XX:MaxDirectMemorySize=512m"
     terminationGracePeriodSeconds: 120
     preStopSeconds: 15
     pdb:
@@ -122,6 +132,7 @@ services:
     resources:
       requests: {cpu: 500m, memory: 1Gi}
       limits: {cpu: "2", memory: 2Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=55.0 -XX:MaxDirectMemorySize=256m"
     terminationGracePeriodSeconds: 60
     preStopSeconds: 10
     pdb:
@@ -141,6 +152,7 @@ services:
     resources:
       requests: {cpu: "1", memory: 2Gi}
       limits: {cpu: "4", memory: 4Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=50.0 -XX:MaxDirectMemorySize=1g"
     terminationGracePeriodSeconds: 60
     preStopSeconds: 10
     pdb:
@@ -161,6 +173,7 @@ services:
     resources:
       requests: {cpu: "1", memory: 1536Mi}
       limits: {cpu: "4", memory: 3Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=60.0 -XX:MaxDirectMemorySize=512m"
     terminationGracePeriodSeconds: 120
     preStopSeconds: 15
     pdb:

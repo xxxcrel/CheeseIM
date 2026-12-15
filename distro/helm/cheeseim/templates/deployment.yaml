@@ -9,7 +9,9 @@ metadata:
     {{- include "cheeseim.labels" $ | nindent 4 }}
     app.kubernetes.io/component: {{ $serviceName }}
 spec:
+  {{- if not (and $service.hpa $service.hpa.enabled) }}
   replicas: {{ $service.replicas }}
+  {{- end }}
   revisionHistoryLimit: 5
   {{- if eq $serviceName "postoffice" }}
   serviceName: {{ include "cheeseim.serviceName" (dict "root" $ "service" "postoffice-headless") }}
@@ -84,9 +86,10 @@ spec:
             - secretRef:
                 name: {{ required (printf "services.%s.secretName is required" $serviceName) $service.secretName }}
           env:
-            {{- if $.Values.global.jvmOpts }}
+            {{- $effectiveJvmOpts := trim (printf "%s %s" ($.Values.global.jvmOpts | default "") ($service.jvmOpts | default "")) }}
+            {{- if $effectiveJvmOpts }}
             - name: JAVA_TOOL_OPTIONS
-              value: {{ $.Values.global.jvmOpts | quote }}
+              value: {{ $effectiveJvmOpts | quote }}
             {{- end }}
             - name: POD_NAME
               valueFrom:
@@ -107,6 +110,9 @@ spec:
               value: "$(POD_NAME)"
             - name: CHEESEIM_POSTOFFICE_DIRECT_PUSH_ADVERTISE_HOST
               value: "$(POD_IP)"
+            {{- end }}
+            {{- with $service.env }}
+            {{- toYaml . | nindent 12 }}
             {{- end }}
           ports:
             {{- range $portName, $port := $service.ports }}
@@ -145,6 +151,11 @@ spec:
             - {name: tmp, mountPath: /tmp}
             - {name: logs, mountPath: /app/logs}
             - {name: data, mountPath: /app/data}
+            {{- range $mount := ($service.secretMounts | default list) }}
+            - name: {{ $mount.name }}
+              mountPath: {{ $mount.mountPath }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
@@ -152,5 +163,11 @@ spec:
           emptyDir: {}
         - name: data
           emptyDir: {}
+        {{- range $mount := ($service.secretMounts | default list) }}
+        - name: {{ $mount.name }}
+          secret:
+            secretName: {{ $mount.secretName }}
+            defaultMode: 0400
+        {{- end }}
 {{- end }}
 {{- end }}

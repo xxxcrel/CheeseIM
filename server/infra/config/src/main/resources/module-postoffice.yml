@@ -52,8 +52,8 @@ cheeseim:
       receive-buffer-size: ${CHEESEIM_POSTOFFICE_WS_RCVBUF:0}
       send-buffer-size: ${CHEESEIM_POSTOFFICE_WS_SNDBUF:0}
       max-frame-length: ${CHEESEIM_POSTOFFICE_WS_MAX_FRAME_LENGTH:65536}
-      write-buffer-low-water-mark: ${CHEESEIM_POSTOFFICE_WS_WRITE_BUFFER_LOW_WATER_MARK:65536}
-      write-buffer-high-water-mark: ${CHEESEIM_POSTOFFICE_WS_WRITE_BUFFER_HIGH_WATER_MARK:262144}
+      write-buffer-low-water-mark: ${CHEESEIM_POSTOFFICE_WS_WRITE_BUFFER_LOW_WATER_MARK:32768}
+      write-buffer-high-water-mark: ${CHEESEIM_POSTOFFICE_WS_WRITE_BUFFER_HIGH_WATER_MARK:65536}
       ssl:
         enabled: false
         cert-path: ""
@@ -66,8 +66,8 @@ cheeseim:
       receive-buffer-size: ${CHEESEIM_POSTOFFICE_TCP_RCVBUF:0}
       send-buffer-size: ${CHEESEIM_POSTOFFICE_TCP_SNDBUF:0}
       max-frame-length: ${CHEESEIM_POSTOFFICE_TCP_MAX_FRAME_LENGTH:65536}
-      write-buffer-low-water-mark: ${CHEESEIM_POSTOFFICE_TCP_WRITE_BUFFER_LOW_WATER_MARK:65536}
-      write-buffer-high-water-mark: ${CHEESEIM_POSTOFFICE_TCP_WRITE_BUFFER_HIGH_WATER_MARK:262144}
+      write-buffer-low-water-mark: ${CHEESEIM_POSTOFFICE_TCP_WRITE_BUFFER_LOW_WATER_MARK:32768}
+      write-buffer-high-water-mark: ${CHEESEIM_POSTOFFICE_TCP_WRITE_BUFFER_HIGH_WATER_MARK:65536}
       ssl:
         enabled: false
         cert-path: ""

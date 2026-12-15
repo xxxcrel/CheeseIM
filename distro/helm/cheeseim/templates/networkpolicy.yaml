@@ -16,19 +16,29 @@ spec:
       app.kubernetes.io/component: {{ $serviceName }}
   policyTypes: ["Ingress"]
   ingress:
-    {{- if or $service.ports.dubbo $service.ports.directpush (eq $serviceName "business") }}
+    {{- if or $service.ports.dubbo (eq $serviceName "business") }}
     - from:
         - podSelector: {}
       ports:
         {{- with $service.ports.dubbo }}
         - {protocol: TCP, port: {{ . }}}
         {{- end }}
-        {{- with $service.ports.directpush }}
-        - {protocol: TCP, port: {{ . }}}
-        {{- end }}
         {{- if and (eq $serviceName "business") $service.ports.http }}
         - {protocol: TCP, port: {{ $service.ports.http }}}
         {{- end }}
+    {{- end }}
+    {{- with $service.ports.directpush }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "cheeseim.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: postman
+        - podSelector:
+            matchLabels:
+              {{- include "cheeseim.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: postoffice
+      ports:
+        - {protocol: TCP, port: {{ . }}}
     {{- end }}
     - from:
         - namespaceSelector:
@@ -39,6 +49,12 @@ spec:
     - from:
         - namespaceSelector:
             {{- toYaml $.Values.networkPolicy.ingressNamespaceSelector | nindent 12 }}
+        {{- if eq $serviceName "postoffice" }}
+        {{- range $cidr := ($.Values.networkPolicy.externalTcpCidrs | default list) }}
+        - ipBlock:
+            cidr: {{ $cidr | quote }}
+        {{- end }}
+        {{- end }}
       ports:
         {{- with $service.ports.http }}
         - {protocol: TCP, port: {{ . }}}

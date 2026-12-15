@@ -15,6 +15,13 @@ spec:
     name: {{ include "cheeseim.serviceName" (dict "root" $ "service" $serviceName) }}
   minReplicas: {{ $service.hpa.minReplicas | default $service.replicas }}
   maxReplicas: {{ $service.hpa.maxReplicas | default 20 }}
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: {{ $service.hpa.scaleDownStabilizationWindowSeconds | default 600 }}
+      policies:
+        - type: Percent
+          value: 20
+          periodSeconds: 120
   metrics:
     - type: Resource
       resource:

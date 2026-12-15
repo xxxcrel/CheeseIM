@@ -13,4 +13,11 @@ data:
   REDIS_CLUSTER_NODES: {{ .Values.global.redis.clusterNodes | quote }}
   REDIS_SENTINEL_MASTER: {{ .Values.global.redis.sentinelMaster | quote }}
   REDIS_SENTINEL_NODES: {{ .Values.global.redis.sentinelNodes | quote }}
+  CHEESEIM_STORAGE_TYPE: {{ (.Values.global.storage.type | default "postgres") | quote }}
+  {{- if .Values.global.storage.postgresUrl }}
+  CHEESEIM_POSTGRES_URL: {{ .Values.global.storage.postgresUrl | quote }}
+  {{- end }}
+  {{- if .Values.global.storage.postgresHistoryUrl }}
+  CHEESEIM_HISTORY_POSTGRES_URL: {{ .Values.global.storage.postgresHistoryUrl | quote }}
+  {{- end }}
   CHEESEIM_SHUTDOWN_TIMEOUT: {{ .Values.global.shutdownTimeout | quote }}
