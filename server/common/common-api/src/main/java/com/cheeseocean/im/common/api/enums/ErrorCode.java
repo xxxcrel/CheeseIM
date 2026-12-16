@@ -51,7 +51,9 @@ public enum ErrorCode implements IEnum {
     /** 上传文件类型、大小或校验不合法。 */
     MEDIA_UPLOAD_INVALID(1305, "上传媒体文件不合法"),
     /** 底层对象存储当前不可用。 */
-    MEDIA_STORAGE_ERROR(1306, "对象存储服务异常");
+    MEDIA_STORAGE_ERROR(1306, "对象存储服务异常"),
+    /** 上传文件超过当前媒体类型允许的大小上限。 */
+    MEDIA_FILE_TOO_LARGE(1307, "上传文件超过大小上限");
 
     private final int code;
     private final String desc;

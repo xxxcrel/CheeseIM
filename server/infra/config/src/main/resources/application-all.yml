@@ -8,6 +8,7 @@ spring:
       - classpath:module-postman.yml
       - classpath:module-postbox.yml
       - classpath:module-postmaster.yml
+      - classpath:module-media-server.yml
 ---
 # 第二文档位于 spring.config.import 之后，确保 all-in-one 覆盖各 module-*.yml 的端口、应用名与本地默认密钥。
 spring:
@@ -24,6 +25,11 @@ management:
 cheeseim:
   storage:
     enabled-domains: business,history
+  object-storage:
+    enabled: ${CHEESEIM_OBJECT_STORAGE_ENABLED:false}
+  media:
+    attachment-token:
+      secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET:cheeseim-dev-media-token-secret-change-in-production-32bytes}
   auth:
     token:
       secret: ${CHEESEIM_TOKEN_SECRET:cheeseim-dev-token-secret-change-in-production-32bytes}

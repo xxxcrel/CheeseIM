@@ -68,7 +68,9 @@ public class MagicBytesDetector {
         if (startsWith(header, 0x1A, 0x45, 0xDF, 0xA3)) {
             return Optional.of("video/webm");
         }
-        if (startsWith(header, 0x50, 0x4B, 0x03, 0x04)) {
+        if (startsWith(header, 0x50, 0x4B, 0x03, 0x04)
+                || startsWith(header, 0x50, 0x4B, 0x05, 0x06)
+                || startsWith(header, 0x50, 0x4B, 0x07, 0x08)) {
             return Optional.of("application/zip");
         }
         if (startsWith(header, 0x1F, 0x8B)) {

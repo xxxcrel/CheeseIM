@@ -77,6 +77,11 @@ public abstract class AbstractObjectStorageProviderContractTest {
         assertThat(plan.uploadUrl()).isNotBlank();
         assertThat(plan.httpMethod()).isEqualTo("PUT");
         assertThat(plan.expiresAt()).isAfter(Instant.now().minusSeconds(1));
+        long distinctLowerHeaders = plan.headers().keySet().stream()
+                .map(k -> k.toLowerCase(java.util.Locale.ROOT))
+                .distinct()
+                .count();
+        assertThat(distinctLowerHeaders).isEqualTo(plan.headers().size());
 
         String etag = executePut(plan, payload);
         assertThat(etag).isNotBlank();

@@ -132,7 +132,11 @@ public class S3ObjectStorageProvider implements ObjectStorageProvider, AutoClose
                         .build();
                 PresignedPutObjectRequest presigned = s3Presigner.presignPutObject(presignRequest);
                 Map<String, String> headers = extractClientHeaders(presigned.signedHeaders());
-                headers.putIfAbsent("Content-Type", request.contentType());
+                boolean hasContentType = headers.keySet().stream()
+                        .anyMatch("content-type"::equalsIgnoreCase);
+                if (!hasContentType) {
+                    headers.put("Content-Type", request.contentType());
+                }
                 return new UploadPlan(
                         UploadMode.PUT,
                         presigned.url().toString(),

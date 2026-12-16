@@ -168,8 +168,15 @@ public class MediaServiceImpl implements MediaService {
             throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         long maxBytes = mediaProperties.maxBytesFor(command.getMediaType());
-        if (command.getFileSize() <= 0L || command.getFileSize() > maxBytes) {
+        if (command.getFileSize() <= 0L) {
+            CommonLoggers.MEDIA.warn("Rejecting empty media upload: mediaType={}, fileName={}",
+                    command.getMediaType(), command.getFileName());
             throw new BusinessException(ErrorCode.MEDIA_UPLOAD_INVALID);
+        }
+        if (command.getFileSize() > maxBytes) {
+            CommonLoggers.MEDIA.warn("Rejecting oversized media upload: mediaType={}, fileName={}, size={}, maxBytes={}",
+                    command.getMediaType(), command.getFileName(), command.getFileSize(), maxBytes);
+            throw new BusinessException(ErrorCode.MEDIA_FILE_TOO_LARGE);
         }
 
         String tenantId = normalizeTenant(command.getTenantId());
@@ -372,10 +379,15 @@ public class MediaServiceImpl implements MediaService {
 
             StorageObjectMetadata physicalMeta = provider.headObject(objectKey);
             long maxAllowed = mediaProperties.maxBytesFor(mediaObject.getMediaType());
-            if (physicalMeta.contentLength() <= 0L || physicalMeta.contentLength() > maxAllowed) {
+            if (physicalMeta.contentLength() <= 0L) {
                 markVerificationFailed(mediaObject, session);
                 recordUploadMetric(mediaObject.getMediaType(), session.getUploadMode(), "size_rejected");
                 throw new BusinessException(ErrorCode.MEDIA_UPLOAD_INVALID);
+            }
+            if (physicalMeta.contentLength() > maxAllowed) {
+                markVerificationFailed(mediaObject, session);
+                recordUploadMetric(mediaObject.getMediaType(), session.getUploadMode(), "size_rejected");
+                throw new BusinessException(ErrorCode.MEDIA_FILE_TOO_LARGE);
             }
 
             byte[] headerBytes = provider.readRange(objectKey, 0L, MagicBytesDetector.PROBE_LENGTH_BYTES);

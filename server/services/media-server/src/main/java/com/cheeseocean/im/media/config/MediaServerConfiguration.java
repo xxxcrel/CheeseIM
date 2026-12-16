@@ -72,8 +72,8 @@ public class MediaServerConfiguration {
             ObjectProvider<ConversationPermissionService> conversationPermissionServiceProvider,
             MediaProperties mediaProperties) {
         return new ImConversationMediaAccessAuthorizer(
-                historyQueryServiceProvider.getIfAvailable(),
-                conversationPermissionServiceProvider.getIfAvailable(),
+                firstOrNull(historyQueryServiceProvider),
+                firstOrNull(conversationPermissionServiceProvider),
                 mediaProperties);
     }
 
@@ -107,7 +107,7 @@ public class MediaServerConfiguration {
                 providerRegistry,
                 mediaProperties,
                 imageThumbnailGenerator,
-                meterRegistryProvider.getIfAvailable());
+                firstOrNull(meterRegistryProvider));
     }
 
     @Bean
@@ -122,9 +122,9 @@ public class MediaServerConfiguration {
         return new MediaReconciliationService(
                 mediaRepository,
                 providerRegistry,
-                historyQueryServiceProvider.getIfAvailable(),
+                firstOrNull(historyQueryServiceProvider),
                 mediaProperties,
-                meterRegistryProvider.getIfAvailable());
+                firstOrNull(meterRegistryProvider));
     }
 
     @Bean
@@ -141,6 +141,10 @@ public class MediaServerConfiguration {
                 orphanCleanupService,
                 reconciliationService,
                 mediaProperties,
-                distributedLeaseLockProvider.getIfAvailable());
+                firstOrNull(distributedLeaseLockProvider));
+    }
+
+    private static <T> T firstOrNull(ObjectProvider<T> provider) {
+        return provider == null ? null : provider.orderedStream().findFirst().orElse(null);
     }
 }

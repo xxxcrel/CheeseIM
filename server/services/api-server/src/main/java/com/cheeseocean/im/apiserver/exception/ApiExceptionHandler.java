@@ -168,6 +168,7 @@ public class ApiExceptionHandler {
             case CONVERSATION_ACCESS_DENIED, USER_BANNED, MEDIA_ACCESS_DENIED -> HttpStatus.FORBIDDEN;
             case MEDIA_NOT_FOUND, MEDIA_UPLOAD_SESSION_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case MEDIA_UNAVAILABLE, MESSAGE_IN_PROGRESS -> HttpStatus.CONFLICT;
+            case MEDIA_FILE_TOO_LARGE -> HttpStatus.CONTENT_TOO_LARGE;
             case MEDIA_STORAGE_ERROR -> HttpStatus.SERVICE_UNAVAILABLE;
             default -> HttpStatus.BAD_REQUEST;
         };

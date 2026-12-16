@@ -141,15 +141,15 @@ public class MediaProperties {
     }
 
     public static class Upload {
-        private long maxImageBytes = 20L * 1024L * 1024L;
-        private long maxVoiceBytes = 20L * 1024L * 1024L;
-        private long maxVideoBytes = 200L * 1024L * 1024L;
-        private long maxFileBytes = 100L * 1024L * 1024L;
-        private long maxAvatarBytes = 5L * 1024L * 1024L;
+        private long maxImageBytes = 50L * 1024L * 1024L;
+        private long maxVoiceBytes = 50L * 1024L * 1024L;
+        private long maxVideoBytes = 1024L * 1024L * 1024L;
+        private long maxFileBytes = 10L * 1024L * 1024L * 1024L;
+        private long maxAvatarBytes = 10L * 1024L * 1024L;
         private long multipartThresholdBytes = 10L * 1024L * 1024L;
         private long partSizeBytes = 8L * 1024L * 1024L;
         private int maxPartsPerGrantRequest = 20;
-        private long sessionExpirationSeconds = 3600L;
+        private long sessionExpirationSeconds = 7200L;
         private long uploadUrlExpirationSeconds = 600L;
 
         public long getMaxImageBytes() {
