@@ -202,6 +202,7 @@ def objectStorageBoundarySources = files(
         fileTree('common/common-core/src') { include '**/*.java' },
         fileTree('common/common-api/src/main/java') { include '**/*.java' },
         fileTree('infra/object-storage-local/src/main/java') { include '**/*.java' },
+        fileTree('infra/object-storage-s3/src/main/java') { include '**/*.java' },
         fileTree('services/api-server/src/main/java') { include '**/*.java' },
         fileTree('services/business/src/main/java') { include '**/*.java' },
         fileTree('services/postoffice/src/main/java') { include '**/*.java' },
@@ -236,7 +237,8 @@ tasks.register('verifyObjectStorageArchitectureBoundary') {
                     && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.objectstorage|software\.amazon\.awssdk|io\.minio|com\.aliyun\.oss)\./) {
                 violations << "feature imports object storage adapter or vendor SDK: ${source}"
             }
-            if (path.contains('/object-storage-local/src/main/java/')
+            if ((path.contains('/object-storage-local/src/main/java/')
+                    || path.contains('/object-storage-s3/src/main/java/'))
                     && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(apiserver|business|postoffice|postmaster|postman|postbox|ops)\./) {
                 violations << "object-storage adapter depends back on feature: ${source}"
             }
@@ -349,7 +351,7 @@ tasks.register('verifyCodeConventions') {
 
 def moduleDependencyGraphViolations = []
 gradle.projectsEvaluated {
-    def adapterProjects = ['infra-queue', 'infra-state', 'storage-mongo', 'storage-jdbc', 'storage-postgres', 'storage-mysql', 'object-storage-local'] as Set
+    def adapterProjects = ['infra-queue', 'infra-state', 'storage-mongo', 'storage-jdbc', 'storage-postgres', 'storage-mysql', 'object-storage-local', 'object-storage-s3'] as Set
     def serviceProjects = ['api-server', 'business', 'postoffice', 'postbox', 'postmaster', 'postman'] as Set
     def runtimeProjects = ['bootstrap-all', 'ops-cli'] as Set
 
