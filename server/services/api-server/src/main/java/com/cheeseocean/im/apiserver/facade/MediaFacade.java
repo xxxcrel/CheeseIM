@@ -1,0 +1,176 @@
+package com.cheeseocean.im.apiserver.facade;
+
+import com.cheeseocean.im.apiserver.model.request.BatchMediaDownloadRequest;
+import com.cheeseocean.im.apiserver.model.request.CompleteMediaUploadRequest;
+import com.cheeseocean.im.apiserver.model.request.CreateMediaUploadRequest;
+import com.cheeseocean.im.apiserver.model.request.MediaUploadPartGrantsRequest;
+import com.cheeseocean.im.apiserver.model.response.MediaCompleteUploadResponse;
+import com.cheeseocean.im.apiserver.model.response.MediaDownloadGrantResponse;
+import com.cheeseocean.im.apiserver.model.response.MediaObjectResponse;
+import com.cheeseocean.im.apiserver.model.response.MediaUploadPartGrantResponse;
+import com.cheeseocean.im.apiserver.model.response.MediaUploadPlanResponse;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.exception.BusinessException;
+import com.cheeseocean.im.common.api.media.MediaCompleteUploadResult;
+import com.cheeseocean.im.common.api.media.MediaCompletedPartInput;
+import com.cheeseocean.im.common.api.media.MediaCreateUploadCommand;
+import com.cheeseocean.im.common.api.media.MediaDownloadGrantResult;
+import com.cheeseocean.im.common.api.media.MediaObjectInfo;
+import com.cheeseocean.im.common.api.media.MediaService;
+import com.cheeseocean.im.common.api.media.MediaType;
+import com.cheeseocean.im.common.api.media.MediaUploadPartGrant;
+import com.cheeseocean.im.common.api.media.MediaUploadPlanResult;
+import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import org.springframework.stereotype.Component;
+
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * 媒体控制面 HTTP Facade，负责身份上下文透传与 HTTP DTO / RPC 契约转换。
+ *
+ * @author xxxcrel
+ */
+@Component
+public class MediaFacade {
+
+    private final MediaService mediaService;
+
+    public MediaFacade(MediaService mediaService) {
+        this.mediaService = mediaService;
+    }
+
+    public MediaUploadPlanResponse createUpload(SessionPrincipal session, CreateMediaUploadRequest request) {
+        MediaType mediaType;
+        try {
+            mediaType = MediaType.fromName(request.getMediaType());
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
+        MediaCreateUploadCommand command = new MediaCreateUploadCommand();
+        command.setTenantId(session.getTenantId());
+        command.setOwnerId(session.getUserId());
+        command.setMediaType(mediaType);
+        command.setFileName(request.getFileName());
+        command.setMimeType(request.getMimeType());
+        command.setFileSize(request.getFileSize());
+        command.setChecksum(request.getChecksum());
+        command.setWidth(request.getWidth());
+        command.setHeight(request.getHeight());
+        command.setDurationMs(request.getDurationMs());
+
+        MediaUploadPlanResult result = mediaService.createUpload(command);
+        MediaUploadPlanResponse response = new MediaUploadPlanResponse();
+        response.setMediaId(result.getMediaId());
+        response.setUploadId(result.getUploadId());
+        response.setUploadMode(result.getUploadMode());
+        response.setUploadUrl(result.getUploadUrl());
+        response.setHttpMethod(result.getHttpMethod());
+        response.setHeaders(result.getHeaders());
+        response.setPartSize(result.getPartSize());
+        response.setTotalParts(result.getTotalParts());
+        response.setExpiresAtMs(result.getExpiresAtMs());
+        return response;
+    }
+
+    public List<MediaUploadPartGrantResponse> createUploadPartGrants(
+            SessionPrincipal session,
+            String uploadId,
+            MediaUploadPartGrantsRequest request) {
+        List<MediaUploadPartGrant> grants = mediaService.createUploadPartGrants(
+                session.getTenantId(), session.getUserId(), uploadId, request.getPartNumbers());
+        return grants.stream().map(MediaFacade::toPartGrantResponse).toList();
+    }
+
+    public MediaCompleteUploadResponse completeUpload(
+            SessionPrincipal session,
+            String uploadId,
+            CompleteMediaUploadRequest request) {
+        List<MediaCompletedPartInput> parts = (request == null || request.getParts() == null)
+                ? Collections.emptyList()
+                : request.getParts().stream().map(item -> {
+                    MediaCompletedPartInput input = new MediaCompletedPartInput();
+                    input.setPartNumber(item.getPartNumber());
+                    input.setEtag(item.getEtag());
+                    return input;
+                }).toList();
+
+        MediaCompleteUploadResult result = mediaService.completeUpload(
+                session.getTenantId(), session.getUserId(), uploadId, parts);
+        MediaCompleteUploadResponse response = new MediaCompleteUploadResponse();
+        response.setMedia(toMediaResponse(result.getMedia()));
+        response.setAttachmentToken(result.getAttachmentToken());
+        response.setAttachmentTokenExpiresAtMs(result.getAttachmentTokenExpiresAtMs());
+        return response;
+    }
+
+    public void abortUpload(SessionPrincipal session, String uploadId) {
+        mediaService.abortUpload(session.getTenantId(), session.getUserId(), uploadId);
+    }
+
+    public MediaObjectResponse getMediaObject(SessionPrincipal session, String mediaId) {
+        MediaObjectInfo info = mediaService.getMediaObject(session.getTenantId(), session.getUserId(), mediaId);
+        return toMediaResponse(info);
+    }
+
+    public MediaDownloadGrantResponse createDownloadGrant(SessionPrincipal session, String mediaId) {
+        MediaDownloadGrantResult grant = mediaService.createDownloadGrant(
+                session.getTenantId(), session.getUserId(), mediaId);
+        return toDownloadGrantResponse(grant);
+    }
+
+    public List<MediaDownloadGrantResponse> createDownloadGrants(
+            SessionPrincipal session,
+            BatchMediaDownloadRequest request) {
+        List<MediaDownloadGrantResult> grants = mediaService.createDownloadGrants(
+                session.getTenantId(), session.getUserId(), request.getMediaIds());
+        return grants.stream().map(MediaFacade::toDownloadGrantResponse).toList();
+    }
+
+    public void deleteMedia(SessionPrincipal session, String mediaId) {
+        mediaService.deleteMedia(session.getTenantId(), session.getUserId(), mediaId);
+    }
+
+    private static MediaUploadPartGrantResponse toPartGrantResponse(MediaUploadPartGrant grant) {
+        MediaUploadPartGrantResponse response = new MediaUploadPartGrantResponse();
+        response.setPartNumber(grant.getPartNumber());
+        response.setUploadUrl(grant.getUploadUrl());
+        response.setHttpMethod(grant.getHttpMethod());
+        response.setHeaders(grant.getHeaders());
+        response.setExpiresAtMs(grant.getExpiresAtMs());
+        return response;
+    }
+
+    private static MediaObjectResponse toMediaResponse(MediaObjectInfo info) {
+        if (info == null) {
+            return null;
+        }
+        MediaObjectResponse response = new MediaObjectResponse();
+        response.setMediaId(info.getMediaId());
+        response.setOwnerId(info.getOwnerId());
+        response.setMediaType(info.getMediaType() == null ? null : info.getMediaType().name());
+        response.setFileName(info.getFileName());
+        response.setMimeType(info.getMimeType());
+        response.setFileSize(info.getFileSize());
+        response.setChecksum(info.getChecksum());
+        response.setWidth(info.getWidth());
+        response.setHeight(info.getHeight());
+        response.setDurationMs(info.getDurationMs());
+        response.setStatus(info.getStatus() == null ? null : info.getStatus().name());
+        response.setCreatedAt(info.getCreatedAt());
+        response.setUpdatedAt(info.getUpdatedAt());
+        return response;
+    }
+
+    private static MediaDownloadGrantResponse toDownloadGrantResponse(MediaDownloadGrantResult grant) {
+        MediaDownloadGrantResponse response = new MediaDownloadGrantResponse();
+        response.setMediaId(grant.getMediaId());
+        response.setAllowed(grant.isAllowed());
+        response.setErrorCode(grant.getErrorCode());
+        response.setErrorMessage(grant.getErrorMessage());
+        response.setDownloadUrl(grant.getDownloadUrl());
+        response.setHeaders(grant.getHeaders());
+        response.setExpiresAtMs(grant.getExpiresAtMs());
+        return response;
+    }
+}

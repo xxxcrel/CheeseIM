@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.friend.FriendRelationService;
 import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
+import com.cheeseocean.im.common.api.media.MediaService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
 import com.cheeseocean.im.common.api.rpc.MessageSender;
@@ -117,6 +118,14 @@ public class ApiServerConsumerConfiguration {
     @Primary
     @DubboReference(check = false, retries = 0)
     public ReferenceBean<GroupMembershipCommandService> groupMembershipCommandService() {
+        return new ReferenceBean<>();
+    }
+
+    /** 媒体管理控制面契约（上传/完成/删除含写操作），整体禁自动重试并限制并发。 */
+    @Bean
+    @Primary
+    @DubboReference(check = false, retries = 0, actives = 100)
+    public ReferenceBean<MediaService> mediaService() {
         return new ReferenceBean<>();
     }
 

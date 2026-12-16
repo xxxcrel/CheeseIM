@@ -40,6 +40,7 @@ def historyBoundarySources = files(
         fileTree('services/postbox/src/main/java') { include '**/*.java' },
         fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postman/src/main/java') { include '**/*.java' },
+        fileTree('services/media-server/src/main/java') { include '**/*.java' },
         fileTree('runtime/ops-cli/src/main/java') { include '**/*.java' }
 )
 
@@ -66,6 +67,7 @@ tasks.register('verifyHistoryArchitectureBoundary') {
                     || path.contains('/postbox/src/main/java/')
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
+                    || path.contains('/media-server/src/main/java/')
                     || path.contains('/ops-cli/src/main/java/'))
                     && (text =~ /(?m)^\s*import\s+.*(storage\.mongo\.history\.document|storage\.(mongo|jdbc|postgres|mysql)\.|common\.core\.history\.document|org\.bson\.|org\.springframework\.jdbc\.|org\.jooq\.)/)) {
                 violations << "feature leaks history persistence type: ${source}"
@@ -143,6 +145,7 @@ def businessStorageBoundarySources = files(
         fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postman/src/main/java') { include '**/*.java' },
         fileTree('services/postbox/src/main/java') { include '**/*.java' },
+        fileTree('services/media-server/src/main/java') { include '**/*.java' },
         fileTree('runtime/ops-cli/src/main/java') { include '**/*.java' }
 )
 
@@ -165,6 +168,7 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
                     || path.contains('/postbox/src/main/java/')
+                    || path.contains('/media-server/src/main/java/')
                     || path.contains('/ops-cli/src/main/java/'))
                     && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.storage\.(mongo|jdbc|postgres|mysql)|com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl)|org\.springframework\.jdbc|org\.jooq|com\.zaxxer\.hikari|org\.postgresql|com\.mysql)\./) {
                 violations << "feature imports business persistence type: ${source}"
@@ -175,6 +179,7 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
                     || path.contains('/postbox/src/main/java/')
+                    || path.contains('/media-server/src/main/java/')
                     || path.contains('/ops-cli/src/main/java/'))
                     && (text =~ /(?m)^\s*import\s+org\.springframework\.transaction\./
                     || text =~ /(?m)^\s*@Transactional\b/)) {
@@ -209,6 +214,7 @@ def objectStorageBoundarySources = files(
         fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postman/src/main/java') { include '**/*.java' },
         fileTree('services/postbox/src/main/java') { include '**/*.java' },
+        fileTree('services/media-server/src/main/java') { include '**/*.java' },
         fileTree('runtime/ops-cli/src/main/java') { include '**/*.java' }
 )
 
@@ -232,6 +238,7 @@ tasks.register('verifyObjectStorageArchitectureBoundary') {
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
                     || path.contains('/postbox/src/main/java/')
+                    || path.contains('/media-server/src/main/java/')
                     || path.contains('/ops-cli/src/main/java/')
             if (featureSource
                     && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.objectstorage|software\.amazon\.awssdk|io\.minio|com\.aliyun\.oss)\./) {
@@ -352,7 +359,7 @@ tasks.register('verifyCodeConventions') {
 def moduleDependencyGraphViolations = []
 gradle.projectsEvaluated {
     def adapterProjects = ['infra-queue', 'infra-state', 'storage-mongo', 'storage-jdbc', 'storage-postgres', 'storage-mysql', 'object-storage-local', 'object-storage-s3'] as Set
-    def serviceProjects = ['api-server', 'business', 'postoffice', 'postbox', 'postmaster', 'postman'] as Set
+    def serviceProjects = ['api-server', 'business', 'postoffice', 'postbox', 'postmaster', 'postman', 'media-server'] as Set
     def runtimeProjects = ['bootstrap-all', 'ops-cli'] as Set
 
     def collectProjectDeps = { Project p, String configName ->

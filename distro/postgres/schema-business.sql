@@ -345,6 +345,54 @@ CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_target_cursor
 CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_target_event
     ON im_control_event_target (event_id);
 
+CREATE TABLE IF NOT EXISTS im_media_object (
+    media_id        VARCHAR(128) NOT NULL,
+    tenant_id       VARCHAR(64)  NOT NULL DEFAULT 'default',
+    owner_id        VARCHAR(128) NOT NULL,
+    media_type      VARCHAR(32)  NOT NULL,
+    file_name       VARCHAR(512),
+    mime_type       VARCHAR(128) NOT NULL,
+    file_size       BIGINT       NOT NULL DEFAULT 0,
+    checksum        VARCHAR(128),
+    width           INTEGER,
+    height          INTEGER,
+    duration_ms     INTEGER,
+    storage_profile VARCHAR(64)  NOT NULL,
+    bucket          VARCHAR(128) NOT NULL,
+    object_key      VARCHAR(512) NOT NULL,
+    status          VARCHAR(32)  NOT NULL,
+    created_at      BIGINT       NOT NULL DEFAULT 0,
+    updated_at      BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (media_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_im_media_object_tenant_owner_created
+    ON im_media_object (tenant_id, owner_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_im_media_object_status_updated
+    ON im_media_object (status, updated_at);
+
+CREATE TABLE IF NOT EXISTS im_media_upload_session (
+    upload_id          VARCHAR(128) NOT NULL,
+    media_id           VARCHAR(128) NOT NULL,
+    tenant_id          VARCHAR(64)  NOT NULL DEFAULT 'default',
+    owner_id           VARCHAR(128) NOT NULL,
+    provider_upload_id VARCHAR(256),
+    upload_mode        VARCHAR(32)  NOT NULL,
+    expected_size      BIGINT       NOT NULL DEFAULT 0,
+    expected_checksum  VARCHAR(128),
+    part_size          BIGINT       NOT NULL DEFAULT 0,
+    status             VARCHAR(32)  NOT NULL,
+    expires_at         BIGINT       NOT NULL DEFAULT 0,
+    created_at         BIGINT       NOT NULL DEFAULT 0,
+    updated_at         BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (upload_id),
+    CONSTRAINT uq_im_media_upload_session_media UNIQUE (media_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_im_media_upload_status_expires
+    ON im_media_upload_session (status, expires_at);
+
 -- 热点更新表开启 HOT 原地更新与激进 autovacuum，避免 MVCC 膨胀。
 ALTER TABLE im_conversation_sequence
     SET (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02);

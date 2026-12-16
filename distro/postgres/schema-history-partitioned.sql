@@ -84,6 +84,12 @@ CREATE TABLE IF NOT EXISTS im_attachment_metadata (
     PRIMARY KEY (attachment_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_im_attachment_conv_created
+    ON im_attachment_metadata (conversation_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_im_attachment_created
+    ON im_attachment_metadata (created_at);
+
 CREATE TABLE IF NOT EXISTS im_message_mutation (
     mutation_id        VARCHAR(160) NOT NULL,
     server_msg_id      VARCHAR(128) NOT NULL,

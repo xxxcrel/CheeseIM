@@ -1,0 +1,29 @@
+dependencies {
+    implementation project(':common-api')
+    implementation project(':common-core')
+    implementation project(':config')
+    implementation 'org.springframework.boot:spring-boot-starter'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.apache.dubbo:dubbo-spring-boot-starter'
+    implementation 'org.apache.dubbo.extensions:dubbo-registry-consul'
+    implementation 'org.apache.dubbo.extensions:dubbo-configcenter-consul'
+    implementation 'org.apache.dubbo.extensions:dubbo-metadata-report-consul'
+    implementation 'io.micrometer:micrometer-core'
+
+    runtimeOnly project(':infra-state')
+    runtimeOnly project(':storage-postgres')
+    runtimeOnly project(':storage-mysql')
+    runtimeOnly project(':storage-mongo')
+    runtimeOnly project(':object-storage-s3')
+    runtimeOnly project(':object-storage-local')
+    runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
+
+    testImplementation project(':object-storage-local')
+    testImplementation project(':storage-jdbc')
+    testImplementation project(':storage-postgres')
+    testImplementation 'org.jooq:jooq'
+    testImplementation 'com.fasterxml.jackson.core:jackson-databind'
+    testImplementation 'com.h2database:h2'
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation 'org.assertj:assertj-core'
+}

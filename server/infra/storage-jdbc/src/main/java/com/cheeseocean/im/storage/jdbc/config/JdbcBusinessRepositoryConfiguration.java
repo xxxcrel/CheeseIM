@@ -12,6 +12,7 @@ import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochReposi
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRequestRepository;
+import com.cheeseocean.im.common.core.business.repository.MediaRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.business.repository.UserRepository;
@@ -34,6 +35,7 @@ import com.cheeseocean.im.storage.jdbc.business.JdbcGroupMemberEpochRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcGroupMemberRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcGroupRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcGroupRequestRepository;
+import com.cheeseocean.im.storage.jdbc.business.JdbcMediaRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcStorageRetentionCleaner;
 import com.cheeseocean.im.storage.jdbc.business.JdbcStorageRetentionScheduler;
 import com.cheeseocean.im.storage.jdbc.history.JdbcMessageHistoryRepository;
@@ -178,6 +180,12 @@ public class JdbcBusinessRepositoryConfiguration {
     @ConditionalOnMissingBean(ConversationControlEventRepository.class)
     public JdbcConversationControlEventRepository jdbcConversationControlEventRepository(BusinessJdbcContext context) {
         return new JdbcConversationControlEventRepository(context.dsl(), context.transactionTemplate());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(MediaRepository.class)
+    public MediaRepository jdbcMediaRepository(BusinessJdbcContext context) {
+        return new JdbcMediaRepository(context.dsl());
     }
 
     @Bean

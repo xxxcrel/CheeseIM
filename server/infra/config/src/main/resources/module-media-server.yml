@@ -1,0 +1,33 @@
+server:
+  port: ${MEDIA_SERVER_HTTP_PORT:18086}
+
+management:
+  server:
+    port: ${MEDIA_SERVER_MANAGEMENT_PORT:19086}
+
+cheeseim:
+  storage:
+    enabled-domains: business
+  object-storage:
+    enabled: ${CHEESEIM_OBJECT_STORAGE_ENABLED:true}
+  media:
+    attachment-token:
+      secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET:}
+      previous-secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_PREVIOUS_SECRET:}
+      ttl-seconds: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_TTL_SECONDS:600}
+    upload:
+      max-image-bytes: ${CHEESEIM_MEDIA_MAX_IMAGE_BYTES:20971520}
+      max-voice-bytes: ${CHEESEIM_MEDIA_MAX_VOICE_BYTES:20971520}
+      max-video-bytes: ${CHEESEIM_MEDIA_MAX_VIDEO_BYTES:209715200}
+      max-file-bytes: ${CHEESEIM_MEDIA_MAX_FILE_BYTES:104857600}
+      max-avatar-bytes: ${CHEESEIM_MEDIA_MAX_AVATAR_BYTES:5242880}
+      multipart-threshold-bytes: ${CHEESEIM_MEDIA_MULTIPART_THRESHOLD_BYTES:10485760}
+      part-size-bytes: ${CHEESEIM_MEDIA_PART_SIZE_BYTES:8388608}
+      max-parts-per-grant-request: ${CHEESEIM_MEDIA_MAX_PARTS_PER_GRANT:20}
+      session-expiration-seconds: ${CHEESEIM_MEDIA_UPLOAD_SESSION_TTL_SECONDS:3600}
+    download:
+      url-expiration-seconds: ${CHEESEIM_MEDIA_DOWNLOAD_URL_TTL_SECONDS:600}
+      max-batch-size: ${CHEESEIM_MEDIA_DOWNLOAD_MAX_BATCH:50}
+    cleanup:
+      unreferenced-grace-seconds: ${CHEESEIM_MEDIA_UNREFERENCED_GRACE_SECONDS:86400}
+      batch-size: ${CHEESEIM_MEDIA_CLEANUP_BATCH_SIZE:100}

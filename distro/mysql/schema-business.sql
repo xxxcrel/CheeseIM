@@ -284,3 +284,45 @@ CREATE TABLE IF NOT EXISTS im_control_event_target (
     KEY idx_im_ctrl_evt_target_cursor (target_user_id, cursor_val, event_id),
     KEY idx_im_ctrl_evt_target_event (event_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS im_media_object (
+    media_id        VARCHAR(128) NOT NULL,
+    tenant_id       VARCHAR(64)  NOT NULL DEFAULT 'default',
+    owner_id        VARCHAR(128) NOT NULL,
+    media_type      VARCHAR(32)  NOT NULL,
+    file_name       VARCHAR(512),
+    mime_type       VARCHAR(128) NOT NULL,
+    file_size       BIGINT       NOT NULL DEFAULT 0,
+    checksum        VARCHAR(128),
+    width           INT,
+    height          INT,
+    duration_ms     INT,
+    storage_profile VARCHAR(64)  NOT NULL,
+    bucket          VARCHAR(128) NOT NULL,
+    object_key      VARCHAR(512) NOT NULL,
+    status          VARCHAR(32)  NOT NULL,
+    created_at      BIGINT       NOT NULL DEFAULT 0,
+    updated_at      BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (media_id),
+    KEY idx_im_media_object_tenant_owner_created (tenant_id, owner_id, created_at),
+    KEY idx_im_media_object_status_updated (status, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS im_media_upload_session (
+    upload_id          VARCHAR(128) NOT NULL,
+    media_id           VARCHAR(128) NOT NULL,
+    tenant_id          VARCHAR(64)  NOT NULL DEFAULT 'default',
+    owner_id           VARCHAR(128) NOT NULL,
+    provider_upload_id VARCHAR(256),
+    upload_mode        VARCHAR(32)  NOT NULL,
+    expected_size      BIGINT       NOT NULL DEFAULT 0,
+    expected_checksum  VARCHAR(128),
+    part_size          BIGINT       NOT NULL DEFAULT 0,
+    status             VARCHAR(32)  NOT NULL,
+    expires_at         BIGINT       NOT NULL DEFAULT 0,
+    created_at         BIGINT       NOT NULL DEFAULT 0,
+    updated_at         BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (upload_id),
+    UNIQUE KEY uq_im_media_upload_session_media (media_id),
+    KEY idx_im_media_upload_status_expires (status, expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

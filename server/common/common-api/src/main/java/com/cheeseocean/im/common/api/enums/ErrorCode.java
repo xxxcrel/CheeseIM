@@ -39,7 +39,19 @@ public enum ErrorCode implements IEnum {
     /** 发送者处于群禁言状态。 */
     GROUP_MEMBER_MUTED(1104, "发送者处于禁言状态"),
     /** 已认证主体不属于目标会话，或会话访问关系已失效。 */
-    CONVERSATION_ACCESS_DENIED(1201, "无权访问该会话");
+    CONVERSATION_ACCESS_DENIED(1201, "无权访问该会话"),
+    /** 媒体对象不存在。 */
+    MEDIA_NOT_FOUND(1301, "媒体对象不存在"),
+    /** 无权访问目标媒体对象。 */
+    MEDIA_ACCESS_DENIED(1302, "无权访问该媒体对象"),
+    /** 媒体对象当前状态不可用。 */
+    MEDIA_UNAVAILABLE(1303, "媒体对象当前不可用"),
+    /** 上传会话不存在或已过期。 */
+    MEDIA_UPLOAD_SESSION_NOT_FOUND(1304, "上传会话不存在或已过期"),
+    /** 上传文件类型、大小或校验不合法。 */
+    MEDIA_UPLOAD_INVALID(1305, "上传媒体文件不合法"),
+    /** 底层对象存储当前不可用。 */
+    MEDIA_STORAGE_ERROR(1306, "对象存储服务异常");
 
     private final int code;
     private final String desc;

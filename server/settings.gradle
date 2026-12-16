@@ -86,12 +86,14 @@ include 'postoffice'
 include 'postbox'
 include 'postmaster'
 include 'postman'
+include 'media-server'
 project(':api-server').projectDir = file('services/api-server')
 project(':business').projectDir = file('services/business')
 project(':postoffice').projectDir = file('services/postoffice')
 project(':postbox').projectDir = file('services/postbox')
 project(':postmaster').projectDir = file('services/postmaster')
 project(':postman').projectDir = file('services/postman')
+project(':media-server').projectDir = file('services/media-server')
 
 // 运行入口与运维工具
 include 'bootstrap-all'

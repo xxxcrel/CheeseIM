@@ -6,6 +6,7 @@ import com.cheeseocean.im.postman.Postman;
 import com.cheeseocean.im.postmaster.PostMaster;
 import com.cheeseocean.im.postoffice.PostOffice;
 import com.cheeseocean.im.business.Business;
+import com.cheeseocean.im.media.MediaServerApplication;
 import org.apache.dubbo.config.spring.context.annotation.EnableDubbo;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -30,7 +31,8 @@ import java.util.Map;
                 "com.cheeseocean.im.postoffice",
                 "com.cheeseocean.im.postmaster",
                 "com.cheeseocean.im.postbox",
-                "com.cheeseocean.im.postman"
+                "com.cheeseocean.im.postman",
+                "com.cheeseocean.im.media"
         },
         excludeFilters = {
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = PostOffice.class),
@@ -39,6 +41,7 @@ import java.util.Map;
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = Postman.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = Business.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = ApiServerApplication.class),
+                @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = MediaServerApplication.class),
                 // 排除自动配置类，避免 ComponentScan 在 Mongo/Redis 自动装配前提前注册 adapter 导致 ConditionalOnBean 误判。
                 @ComponentScan.Filter(type = FilterType.ANNOTATION, classes = AutoConfiguration.class),
         }
@@ -50,7 +53,8 @@ import java.util.Map;
         "com.cheeseocean.im.postoffice",
         "com.cheeseocean.im.postmaster",
         "com.cheeseocean.im.postman",
-        "com.cheeseocean.im.postbox"
+        "com.cheeseocean.im.postbox",
+        "com.cheeseocean.im.media"
 })
 @EnableScheduling
 public class AllInOneApplication {

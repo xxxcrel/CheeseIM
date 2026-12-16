@@ -57,7 +57,9 @@ CREATE TABLE IF NOT EXISTS im_attachment_metadata (
     content_type    INT,
     send_time       BIGINT,
     created_at      BIGINT       NOT NULL DEFAULT 0,
-    PRIMARY KEY (attachment_id)
+    PRIMARY KEY (attachment_id),
+    KEY idx_im_attachment_conv_created (conversation_id, created_at),
+    KEY idx_im_attachment_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS im_message_mutation (

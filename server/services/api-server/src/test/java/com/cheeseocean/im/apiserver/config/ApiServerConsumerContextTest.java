@@ -10,10 +10,12 @@ import com.cheeseocean.im.apiserver.controller.BlacklistController;
 import com.cheeseocean.im.apiserver.controller.ConversationController;
 import com.cheeseocean.im.apiserver.controller.FriendController;
 import com.cheeseocean.im.apiserver.controller.GroupController;
+import com.cheeseocean.im.apiserver.controller.MediaController;
 import com.cheeseocean.im.apiserver.controller.ServerAdminController;
 import com.cheeseocean.im.apiserver.controller.UserController;
 import com.cheeseocean.im.apiserver.facade.ConversationFacade;
 import com.cheeseocean.im.apiserver.facade.FriendFacade;
+import com.cheeseocean.im.apiserver.facade.MediaFacade;
 import com.cheeseocean.im.apiserver.facade.UserFacade;
 import com.cheeseocean.im.common.api.connection.KickoffCommandService;
 import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
@@ -23,6 +25,7 @@ import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.friend.FriendRelationService;
 import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
+import com.cheeseocean.im.common.api.media.MediaService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
 import com.cheeseocean.im.common.api.rpc.MessageSender;
@@ -57,7 +60,7 @@ class ApiServerConsumerContextTest {
             ConversationService.class, ConversationSyncService.class,
             ReadStateService.class, MessageMutationService.class,
             GroupMembershipCommandService.class, MessageSender.class,
-            KickoffCommandService.class);
+            KickoffCommandService.class, MediaService.class);
 
     private static final Set<Class<?>> READ_CONTRACTS = Set.of(
             ConversationControlEventQueryService.class, MessageHistoryQueryService.class,
@@ -124,8 +127,9 @@ class ApiServerConsumerContextTest {
 
                     for (Class<?> adapter : List.of(AuthController.class, ServerAdminController.class,
                             UserController.class, FriendController.class, BlacklistController.class,
-                            ConversationController.class, GroupController.class, UserFacade.class,
-                            FriendFacade.class, ConversationFacade.class, AccessTokenSessionResolver.class,
+                            ConversationController.class, GroupController.class, MediaController.class,
+                            UserFacade.class, FriendFacade.class, ConversationFacade.class,
+                            MediaFacade.class, AccessTokenSessionResolver.class,
                             ApiAuthenticationInterceptor.class, ServerApiAuthInterceptor.class,
                             CurrentPrincipalArgumentResolver.class)) {
                         Object bean = context.getBean(adapter);
