@@ -12,18 +12,21 @@ import {
   MessageSquare,
   PanelRight,
   Search,
+  Trash2,
   Undo2,
   Users,
 } from "lucide-react";
 import { useIMPlatform, useIMStore } from "../context/IMStoreContext";
-import type { MessageRecord } from "../types/im";
+import { ContentType, type MessageRecord } from "../types/im";
 import {
   formatDateDivider,
   formatMessageTime,
   isSameCalendarDay,
   resolveEffectiveTheme,
 } from "../utils/format";
+import { formatMediaPreview, parseAttachmentPayload } from "../utils/media";
 import { ChatComposer } from "./ChatComposer";
+import { MediaMessageBubble } from "./MediaMessageBubble";
 import { StageBackdrop } from "./StageBackdrop";
 import { Avatar } from "./ui/Avatar";
 import {
@@ -148,7 +151,11 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
   const setDraft = useIMStore((s) => s.setDraft);
   const setReplyTarget = useIMStore((s) => s.setReplyTarget);
   const sendText = useIMStore((s) => s.sendText);
+  const sendMediaFile = useIMStore((s) => s.sendMediaFile);
+  const getMediaDownloadUrl = useIMStore((s) => s.getMediaDownloadUrl);
+  const batchResolveMediaUrls = useIMStore((s) => s.batchResolveMediaUrls);
   const revokeMessage = useIMStore((s) => s.revokeMessage);
+  const deleteConversation = useIMStore((s) => s.deleteConversation);
   const loadOlderMessages = useIMStore((s) => s.loadOlderMessages);
   const sendTyping = useIMStore((s) => s.sendTyping);
   const showToast = useIMStore((s) => s.showToast);
@@ -156,6 +163,8 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [hoveredMsgId, setHoveredMsgId] = useState<string | null>(null);
   const [composerFocusTick, setComposerFocusTick] = useState(0);
+  const [thumbUrlsByMediaId, setThumbUrlsByMediaId] = useState<Record<string, string>>({});
+  const requestedThumbIdsRef = useRef<Set<string>>(new Set());
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.conversationId === activeConversationId) ?? null,
@@ -228,6 +237,40 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
       });
     }
   }, [activeConversationId, rows.length, loadingOlder, virtualizer]);
+
+  useEffect(() => {
+    requestedThumbIdsRef.current.clear();
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    if (!batchResolveMediaUrls || activeMessages.length === 0) {
+      return;
+    }
+    const missingIds: string[] = [];
+    for (const msg of activeMessages) {
+      if (msg.revoked || msg.contentType !== ContentType.IMAGE) {
+        continue;
+      }
+      const parsed = parseAttachmentPayload(msg.contentType, msg.text);
+      if (parsed && !requestedThumbIdsRef.current.has(parsed.attachmentId)) {
+        requestedThumbIdsRef.current.add(parsed.attachmentId);
+        missingIds.push(parsed.attachmentId);
+      }
+    }
+    if (missingIds.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    void batchResolveMediaUrls(missingIds, "thumbnail").then((resolved) => {
+      if (cancelled || !resolved || Object.keys(resolved).length === 0) {
+        return;
+      }
+      setThumbUrlsByMediaId((prev) => ({ ...prev, ...resolved }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMessages, batchResolveMediaUrls]);
 
   const effectiveTheme = resolveEffectiveTheme(preferences.theme);
   const desktopWallpaper =
@@ -320,6 +363,8 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
     }
   };
 
+  const isDismissedGroup = activeConv.kind === "group" && Boolean(activeConv.dismissed);
+
   return (
     <main
       className="flex-1 min-w-0 h-full flex flex-col"
@@ -353,8 +398,19 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
               >
                 {activeConv.kind === "group" ? "群聊" : "单聊"}
               </span>
+              {isDismissedGroup && (
+                <span
+                  className="text-[11px] font-medium px-1.5 py-0.5 rounded-[5px]"
+                  style={{
+                    background: "var(--status-danger-bg)",
+                    color: "var(--status-danger)",
+                  }}
+                >
+                  已解散
+                </span>
+              )}
             </div>
-            {typing && (
+            {!isDismissedGroup && typing && (
               <div
                 className="flex items-center gap-1.5 text-xs mt-0.5"
                 style={{ color: "var(--accent)" }}
@@ -531,7 +587,7 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                             ),
                           onClick: () => void handleCopy(row.msg),
                         },
-                        ...(row.msg.serverMsgId
+                        ...(!isDismissedGroup && row.msg.serverMsgId
                           ? [
                               {
                                 key: "reply",
@@ -542,14 +598,14 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                   setReplyTarget({
                                     serverMsgId: row.msg.serverMsgId,
                                     senderName: row.msg.senderName || row.msg.senderId,
-                                    preview: row.msg.text,
+                                    preview: formatMediaPreview(row.msg.contentType, row.msg.text),
                                   });
                                   setComposerFocusTick((n) => n + 1);
                                 },
                               },
                             ]
                           : []),
-                        ...(row.isSelf && row.msg.serverMsgId
+                        ...(!isDismissedGroup && row.isSelf && row.msg.serverMsgId
                           ? [
                               {
                                 key: "revoke",
@@ -672,7 +728,25 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                     {row.msg.replyToPreview}
                                   </div>
                                 )}
-                                {row.msg.text}
+                                {(() => {
+                                  const attachment = parseAttachmentPayload(
+                                    row.msg.contentType,
+                                    row.msg.text,
+                                  );
+                                  if (attachment) {
+                                    return (
+                                      <MediaMessageBubble
+                                        contentType={row.msg.contentType}
+                                        payload={attachment}
+                                        isSelf={row.isSelf}
+                                        resolvedThumbUrl={thumbUrlsByMediaId[attachment.attachmentId]}
+                                        onResolveUrl={getMediaDownloadUrl}
+                                        onErrorToast={(text) => showToast("error", text)}
+                                      />
+                                    );
+                                  }
+                                  return row.msg.text;
+                                })()}
                               </div>
 
                               {row.isSelf && (
@@ -719,19 +793,56 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
         </div>
       </div>
 
-      <ChatComposer
-        conversationId={activeConv.conversationId}
-        conversationTitle={convTitle}
-        draft={draft}
-        sendKey={preferences.sendKey}
-        replyTarget={replyTarget}
-        focusTrigger={composerFocusTick}
-        onDraftChange={(val) => setDraft(activeConv.conversationId, val)}
-        onSend={(text) => void sendText(activeConv.conversationId, text)}
-        onTyping={(starting) => void sendTyping(activeConv.conversationId, starting)}
-        onClearReply={() => setReplyTarget(null)}
-        onInfoToast={(msg) => showToast("info", msg)}
-      />
+      {isDismissedGroup ? (
+        <div
+          role="status"
+          className="shrink-0 px-5 py-4 flex items-center justify-between gap-4"
+          style={{
+            background: "var(--bg-canvas)",
+            borderTop: "1px solid var(--border-hairline)",
+          }}
+        >
+          <div
+            className="flex items-center gap-2 text-[13px] min-w-0"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            <AlertCircle
+              size={16}
+              className="shrink-0"
+              style={{ color: "var(--status-danger)" }}
+            />
+            <span className="truncate">该群聊已解散，无法继续发送消息，历史记录仍可查看。</span>
+          </div>
+          <AdaptiveButton
+            variant="secondary"
+            glassSize="sm"
+            plainClassName="text-xs px-3 py-1.5 shrink-0"
+            onClick={() => void deleteConversation(activeConv.conversationId)}
+          >
+            <Trash2 size={13} />
+            移除会话
+          </AdaptiveButton>
+        </div>
+      ) : (
+        <ChatComposer
+          conversationId={activeConv.conversationId}
+          conversationTitle={convTitle}
+          draft={draft}
+          sendKey={preferences.sendKey}
+          replyTarget={replyTarget}
+          focusTrigger={composerFocusTick}
+          onDraftChange={(val) => setDraft(activeConv.conversationId, val)}
+          onSend={(text) => void sendText(activeConv.conversationId, text)}
+          onSendFile={
+            sendMediaFile
+              ? (file, mediaType) => sendMediaFile(activeConv.conversationId, file, mediaType)
+              : undefined
+          }
+          onTyping={(starting) => void sendTyping(activeConv.conversationId, starting)}
+          onClearReply={() => setReplyTarget(null)}
+          onInfoToast={(msg) => showToast("info", msg)}
+        />
+      )}
     </main>
   );
 }

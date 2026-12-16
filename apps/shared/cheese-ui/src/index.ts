@@ -1,5 +1,6 @@
 export * from "./types/im";
 export * from "./utils/format";
+export * from "./utils/media";
 export * from "./utils/wallpapers";
 export {
   IMStoreProvider,
@@ -24,6 +25,10 @@ export { NavRail } from "./components/NavRail";
 export { ConversationList } from "./components/ConversationList";
 export { ChatPane, type ChatPaneProps } from "./components/ChatPane";
 export { ChatComposer, type ChatComposerProps } from "./components/ChatComposer";
+export {
+  MediaMessageBubble,
+  type MediaMessageBubbleProps,
+} from "./components/MediaMessageBubble";
 export { ConversationInspector } from "./components/ConversationInspector";
 export { ContactsPane } from "./components/ContactsPane";
 export { SettingsPane } from "./components/SettingsPane";

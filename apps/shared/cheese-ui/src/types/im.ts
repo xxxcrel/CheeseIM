@@ -112,6 +112,30 @@ export type MessageDeliveryState =
   | "failed";
 
 export type NavTab = "chats" | "contacts" | "settings";
+export type MediaTypeName = "IMAGE" | "VOICE" | "VIDEO" | "FILE" | "AVATAR";
+export type MediaVariantName = "original" | "thumbnail" | "video_cover";
+
+export interface AttachmentPayload {
+  attachmentId: string;
+  fileName?: string;
+  mimeType?: string;
+  fileSize?: number;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  sha256?: string;
+  thumbAttachmentId?: string;
+}
+
+export interface MediaDownloadGrant {
+  mediaId: string;
+  allowed: boolean;
+  errorCode?: number;
+  errorMessage?: string;
+  downloadUrl?: string;
+  headers?: Record<string, string>;
+  expiresAtMs?: number;
+}
 export type ThemeMode = "light" | "dark" | "system";
 export type DensityMode = "comfortable" | "compact";
 export type SendKeyMode = "enter" | "mod+enter";
@@ -189,6 +213,8 @@ export interface ConversationRecord {
   peerReadSeq: number;
   peerDeliveredSeq: number;
   updatedAt: number;
+  /** 群聊已解散或当前成员已被移出时的只读归档标记 */
+  dismissed?: boolean;
 }
 
 export interface MessageRecord {
@@ -348,6 +374,19 @@ export interface IMUIStore {
   openGroupChat: (groupId: string, groupName?: string) => Promise<void>;
   loadOlderMessages: () => Promise<void>;
   sendText: (conversationId: string, text: string) => Promise<void>;
+  sendMediaFile?: (
+    conversationId: string,
+    file: File,
+    mediaType?: MediaTypeName,
+  ) => Promise<void>;
+  getMediaDownloadUrl?: (
+    mediaId: string,
+    variant?: MediaVariantName,
+  ) => Promise<string | null>;
+  batchResolveMediaUrls?: (
+    mediaIds: string[],
+    variant?: MediaVariantName,
+  ) => Promise<Record<string, string>>;
   revokeMessage: (conversationId: string, serverMsgId: string) => Promise<void>;
   sendTyping: (conversationId: string, starting: boolean) => void | Promise<void>;
   setConversationPinned: (conversationId: string, pinned: boolean) => Promise<void>;

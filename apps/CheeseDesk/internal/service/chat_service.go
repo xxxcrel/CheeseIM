@@ -28,6 +28,30 @@ func (s *ChatService) SendText(conversationID, text string) (engine.MessageRecor
 	return s.rt.Core().SendText(conversationID, text)
 }
 
+func (s *ChatService) SendMediaBytes(
+	conversationID string,
+	fileName string,
+	mimeType string,
+	mediaType string,
+	dataBase64 string,
+	width int,
+	height int,
+) (engine.MessageRecord, error) {
+	return s.rt.Core().SendMediaBytes(conversationID, fileName, mimeType, mediaType, dataBase64, width, height)
+}
+
+func (s *ChatService) SendMediaFile(conversationID, filePath, mediaType string) (engine.MessageRecord, error) {
+	return s.rt.Core().SendMediaFile(conversationID, filePath, mediaType)
+}
+
+func (s *ChatService) GetMediaDownloadURL(mediaID, variant string) (string, error) {
+	return s.rt.Core().GetMediaDownloadURL(mediaID, variant)
+}
+
+func (s *ChatService) BatchGetMediaDownloadURLs(mediaIDs []string, variant string) (map[string]string, error) {
+	return s.rt.Core().BatchGetMediaDownloadURLs(mediaIDs, variant)
+}
+
 func (s *ChatService) MarkRead(conversationID string, readSeq int64) error {
 	return s.rt.Core().MarkRead(conversationID, readSeq)
 }

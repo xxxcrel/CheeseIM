@@ -130,6 +130,53 @@ func (s *Server) route(method string, raw json.RawMessage) (any, string, error) 
 		}
 		res, err := s.rt.SendText(p.ConversationID, p.Text)
 		return res, "chat_error", err
+	case "chat.sendMediaFile":
+		p, err := decodeParams[struct {
+			ConversationID string `json:"conversationId"`
+			FilePath       string `json:"filePath"`
+			MediaType      string `json:"mediaType"`
+		}](raw)
+		if err != nil {
+			return nil, "invalid_params", err
+		}
+		res, err := s.rt.SendMediaFile(p.ConversationID, p.FilePath, p.MediaType)
+		return res, "chat_error", err
+	case "chat.sendMediaBytes":
+		p, err := decodeParams[struct {
+			ConversationID string `json:"conversationId"`
+			FileName       string `json:"fileName"`
+			MimeType       string `json:"mimeType"`
+			MediaType      string `json:"mediaType"`
+			DataBase64     string `json:"dataBase64"`
+			Width          int    `json:"width"`
+			Height         int    `json:"height"`
+		}](raw)
+		if err != nil {
+			return nil, "invalid_params", err
+		}
+		res, err := s.rt.SendMediaBytes(
+			p.ConversationID, p.FileName, p.MimeType, p.MediaType, p.DataBase64, p.Width, p.Height)
+		return res, "chat_error", err
+	case "chat.getMediaDownloadUrl":
+		p, err := decodeParams[struct {
+			MediaID string `json:"mediaId"`
+			Variant string `json:"variant"`
+		}](raw)
+		if err != nil {
+			return nil, "invalid_params", err
+		}
+		url, err := s.rt.GetMediaDownloadURL(p.MediaID, p.Variant)
+		return map[string]any{"downloadUrl": url}, "chat_error", err
+	case "chat.batchGetMediaDownloadUrls":
+		p, err := decodeParams[struct {
+			MediaIDs []string `json:"mediaIds"`
+			Variant  string   `json:"variant"`
+		}](raw)
+		if err != nil {
+			return nil, "invalid_params", err
+		}
+		urls, err := s.rt.BatchGetMediaDownloadURLs(p.MediaIDs, p.Variant)
+		return urls, "chat_error", err
 	case "chat.markRead":
 		p, err := decodeParams[struct {
 			ConversationID string `json:"conversationId"`

@@ -154,6 +154,19 @@ function ensureEngine(get: () => WebStoreState, set: (partial: Partial<WebStoreS
         playSubtleChime();
       }
     },
+    onGroupDismissed: (groupId, groupName) => {
+      const convId = buildGroupConversationId(groupId);
+      const st = get();
+      const nextDrafts = { ...st.draftsByConv };
+      delete nextDrafts[convId];
+      const clearReply = st.activeConversationId === convId && st.replyTarget !== null;
+      set({
+        draftsByConv: nextDrafts,
+        ...(clearReply ? { replyTarget: null } : {}),
+      });
+      const label = groupName && groupName !== groupId ? `「${groupName}」` : ` ${groupId} `;
+      st.showToast("warn", `群聊${label}已解散`);
+    },
     isConversationActivelyViewed: (conversationId) =>
       isActivelyViewingConversation(get(), conversationId),
     onForceLogout: (reason) => {
@@ -468,6 +481,32 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
     }
   },
 
+  sendMediaFile: async (conversationId, file, mediaType) => {
+    const engine = ensureEngine(get, set);
+    const reply = get().replyTarget;
+    set({ replyTarget: null });
+    try {
+      await engine.sendMediaFile(
+        conversationId,
+        file,
+        mediaType,
+        reply ? { serverMsgId: reply.serverMsgId, preview: reply.preview } : undefined,
+      );
+    } catch (err) {
+      get().showToast("error", err instanceof Error ? err.message : "发送附件失败");
+    }
+  },
+
+  getMediaDownloadUrl: async (mediaId, variant) => {
+    const engine = ensureEngine(get, set);
+    return engine.getMediaDownloadUrl(mediaId, variant);
+  },
+
+  batchResolveMediaUrls: async (mediaIds, variant) => {
+    const engine = ensureEngine(get, set);
+    return engine.batchResolveMediaUrls(mediaIds, variant);
+  },
+
   revokeMessage: async (conversationId, serverMsgId) => {
     const engine = ensureEngine(get, set);
     try {
@@ -609,10 +648,11 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
   dismissGroup: async (groupId) => {
     const engine = ensureEngine(get, set);
     await engine.http.dismissGroupS2S(get().endpoints.serverApiSecret, groupId);
+    engine.markGroupDismissed(groupId);
     await engine.bootstrapHttp();
     const convId = buildGroupConversationId(groupId);
     if (get().activeConversationId === convId) {
-      set({ activeConversationId: "", activeMessages: [], inspectorOpen: false });
+      set({ inspectorOpen: false, replyTarget: null });
     }
     get().showToast("info", "群聊已解散");
   },

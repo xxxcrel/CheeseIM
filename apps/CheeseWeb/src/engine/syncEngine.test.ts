@@ -262,4 +262,85 @@ describe("syncEngine reconciliation", () => {
     expect(convs.find((c) => c.conversationId === "g:g_demo")?.title).toBe("核心研发群");
     expect(engine.getMessages("g:g_demo")[0]?.senderName).toBe("王五");
   });
+
+  it("handles real-time GROUP_DISMISSED notification, blocks further sends, and reconciles offline dismissal", async () => {
+    const dismissedEvents: Array<{ groupId: string; groupName?: string }> = [];
+    const engine = new CheeseSyncEngine(defaultEndpoints, {
+      onGroupDismissed: (groupId, groupName) => {
+        dismissedEvents.push({ groupId, groupName });
+      },
+    });
+    (engine as unknown as { session: { userId: string; token: string; nickname: string; platformId: number } }).session = {
+      userId: "u2",
+      token: "t",
+      nickname: "成员乙",
+      platformId: 5,
+    };
+
+    engine.ensureConversationRecord("g:g_live", "实时解散测试群");
+    engine.ensureConversationRecord("g:g_offline", "离线解散测试群");
+
+    engine.http.listFriends = async () => [];
+    engine.http.listIncomingFriendRequests = async () => [];
+    engine.http.listOutgoingFriendRequests = async () => [];
+    engine.http.listGroups = async () => [];
+
+    // 1. 收到服务端推送的 GROUP_DISMISSED 实时通知
+    engine.handleIncomingWsMessage({
+      clientMsgId: "sys-dismiss-1",
+      serverMsgId: "srv-dismiss-1",
+      senderId: "system",
+      receiverId: "u2",
+      chatType: ChatType.NOTIFICATION,
+      contentType: ContentType.GROUP_DISMISSED,
+      content: new TextEncoder().encode(
+        JSON.stringify({ groupId: "g_live", groupName: "实时解散测试群", occurredAt: 9000 }),
+      ),
+      attributes: {
+        notificationType: "group_dismissed",
+        groupId: "g_live",
+        groupName: "实时解散测试群",
+      },
+      sendTime: 9000,
+      seq: 1,
+    });
+
+    const liveConv = engine.getConversations().find((c) => c.conversationId === "g:g_live");
+    expect(liveConv?.dismissed).toBe(true);
+    expect(liveConv?.lastMessagePreview).toBe("该群聊已解散");
+    expect(dismissedEvents).toEqual([{ groupId: "g_live", groupName: "实时解散测试群" }]);
+
+    // 已解散群聊禁止继续发送消息
+    await expect(engine.sendTextMessage("g:g_live", "还能发吗")).rejects.toThrow("该群聊已解散");
+
+    // 2. refreshRoster 后，离线期间已解散且不在活跃群列表中的 g_offline 也会被标为 dismissed
+    await engine.refreshRoster();
+    const offlineConv = engine.getConversations().find((c) => c.conversationId === "g:g_offline");
+    expect(offlineConv?.dismissed).toBe(true);
+    expect(offlineConv?.lastMessagePreview).toBe("该群聊已解散");
+  });
+
+  it("marks group dismissed when send fails with 群当前不可用", async () => {
+    const engine = new CheeseSyncEngine(defaultEndpoints);
+    (engine as unknown as { session: { userId: string; token: string; nickname: string; platformId: number } }).session = {
+      userId: "u2",
+      token: "t",
+      nickname: "成员乙",
+      platformId: 5,
+    };
+    engine.http.listFriends = async () => [];
+    engine.http.listIncomingFriendRequests = async () => [];
+    engine.http.listOutgoingFriendRequests = async () => [];
+    engine.http.listGroups = async () => [];
+
+    engine.ensureConversationRecord("g:g_stale", "缓存旧群");
+    (engine as unknown as { ws: { sendChatMessage: () => Promise<never> } }).ws.sendChatMessage = async () => {
+      throw new Error("群当前不可用");
+    };
+
+    await expect(engine.sendTextMessage("g:g_stale", "hello")).rejects.toThrow("群当前不可用");
+    const staleConv = engine.getConversations().find((c) => c.conversationId === "g:g_stale");
+    expect(staleConv?.dismissed).toBe(true);
+    expect(staleConv?.lastMessagePreview).toBe("该群聊已解散");
+  });
 });

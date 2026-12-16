@@ -6,16 +6,20 @@ import {
   ChatType,
   deriveTargetFromConversationId,
   formatBytes,
+  inferMediaTypeFromFile,
   isNotificationConversation,
   MessageStatus,
   normalizeWallpaperMode,
   PlatformType,
+  readImageDimensions,
   ReceiveOption,
   resolveEffectiveTheme,
   type ConnectionStatus,
   type ConversationRecord,
   type EndpointConfig,
   type IMUIStore,
+  type MediaTypeName,
+  type MediaVariantName,
   type MessageDeliveryState,
   type MessageRecord,
   type NavTab,
@@ -44,6 +48,12 @@ import type {
   MessageRecord as GoMessageRecord,
   RosterSnapshot as GoRosterSnapshot,
 } from "../../bindings/github.com/cheeseim/cheeseim-go-sdk/engine";
+import {
+  deskBatchGetMediaDownloadUrls,
+  deskGetMediaDownloadUrl,
+  deskSendMediaBytes,
+  fileToBase64,
+} from "../services/mediaBridge";
 
 export { applyVisualPreferences, resolveEffectiveTheme };
 
@@ -785,6 +795,47 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       }));
     } catch (err) {
       get().showToast("error", `发送失败: ${String(err)}`);
+    }
+  },
+
+  sendMediaFile: async (conversationId, file, mediaType) => {
+    if (!conversationId || !file) return;
+    const resolvedType: MediaTypeName = mediaType ?? inferMediaTypeFromFile(file);
+    try {
+      const [base64, dims] = await Promise.all([
+        fileToBase64(file),
+        resolvedType === "IMAGE" ? readImageDimensions(file) : Promise.resolve(null),
+      ]);
+      await deskSendMediaBytes(
+        conversationId,
+        file.name || "attachment",
+        file.type || "application/octet-stream",
+        resolvedType,
+        base64,
+        dims?.width ?? 0,
+        dims?.height ?? 0,
+      );
+      set({ replyTarget: null });
+    } catch (err) {
+      get().showToast("error", `发送附件失败: ${String(err)}`);
+    }
+  },
+
+  getMediaDownloadUrl: async (mediaId, variant: MediaVariantName = "original") => {
+    if (!mediaId.trim()) return null;
+    try {
+      return await deskGetMediaDownloadUrl(mediaId.trim(), variant);
+    } catch {
+      return null;
+    }
+  },
+
+  batchResolveMediaUrls: async (mediaIds, variant: MediaVariantName = "thumbnail") => {
+    if (mediaIds.length === 0) return {};
+    try {
+      return await deskBatchGetMediaDownloadUrls(mediaIds, variant);
+    } catch {
+      return {};
     }
   },
 

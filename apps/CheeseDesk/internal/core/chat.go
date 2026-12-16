@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"time"
@@ -34,6 +35,86 @@ func (r *Runtime) LoadOlderMessages(conversationID string, beforeSeq int64, limi
 // SendText 发送文本消息。
 func (r *Runtime) SendText(conversationID, text string) (engine.MessageRecord, error) {
 	return r.Engine().SendText(conversationID, text)
+}
+
+// SendMediaBytes 接收 Base64 编码的媒体内容，经 Go SDK 上传对象存储并发送富媒体消息。
+func (r *Runtime) SendMediaBytes(
+	conversationID string,
+	fileName string,
+	mimeType string,
+	mediaType string,
+	dataBase64 string,
+	width int,
+	height int,
+) (engine.MessageRecord, error) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(dataBase64))
+	if err != nil {
+		return engine.MessageRecord{}, fmt.Errorf("解码媒体内容失败: %w", err)
+	}
+	resolvedType := sdktypes.MediaType(strings.ToUpper(strings.TrimSpace(mediaType)))
+	if resolvedType == "" {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mimeType)), "image/") {
+			resolvedType = sdktypes.MediaTypeImage
+		} else {
+			resolvedType = sdktypes.MediaTypeFile
+		}
+	}
+	input := sdktypes.MediaUploadInput{
+		MediaType: resolvedType,
+		FileName:  fileName,
+		MimeType:  mimeType,
+		Data:      raw,
+	}
+	if width > 0 {
+		w := width
+		input.Width = &w
+	}
+	if height > 0 {
+		h := height
+		input.Height = &h
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return r.Engine().SendMedia(ctx, conversationID, input)
+}
+
+// SendMediaFile 从本地文件路径读取媒体并发送富媒体消息。
+func (r *Runtime) SendMediaFile(conversationID, filePath, mediaType string) (engine.MessageRecord, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	resolvedType := sdktypes.MediaType(strings.ToUpper(strings.TrimSpace(mediaType)))
+	return r.Engine().SendMediaFile(ctx, conversationID, filePath, resolvedType)
+}
+
+// GetMediaDownloadURL 获取单条媒体的短期下载地址（可选 thumbnail / original）。
+func (r *Runtime) GetMediaDownloadURL(mediaID, variant string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	grant, err := r.Engine().GetMediaDownloadGrant(ctx, mediaID, sdktypes.MediaVariantType(strings.TrimSpace(variant)))
+	if err != nil {
+		return "", err
+	}
+	if !grant.Allowed {
+		return "", nil
+	}
+	return grant.DownloadURL, nil
+}
+
+// BatchGetMediaDownloadURLs 批量获取媒体短期下载地址映射。
+func (r *Runtime) BatchGetMediaDownloadURLs(mediaIDs []string, variant string) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	grants, err := r.Engine().GetMediaDownloadGrants(ctx, mediaIDs, sdktypes.MediaVariantType(strings.TrimSpace(variant)))
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(grants))
+	for _, g := range grants {
+		if g.Allowed && g.DownloadURL != "" {
+			out[g.MediaID] = g.DownloadURL
+		}
+	}
+	return out, nil
 }
 
 // MarkRead 上报指定会话已读水位。

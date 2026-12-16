@@ -46,6 +46,7 @@ export function ConversationList() {
     const typing = typingByConv[conv.conversationId];
     const isMuted = conv.receiveOpt === ReceiveOption.DO_NOT_DISTURB;
     const isBlocked = conv.receiveOpt === ReceiveOption.BLOCK;
+    const isDismissed = conv.kind === "group" && Boolean(conv.dismissed);
 
     return (
       <div
@@ -79,6 +80,17 @@ export function ConversationList() {
               style={{ color: "var(--ink-primary)" }}
             >
               <span className="truncate">{conv.title || conv.targetId}</span>
+              {isDismissed && (
+                <span
+                  className="text-[10px] font-medium px-1 py-0.5 rounded-[4px] shrink-0 leading-none"
+                  style={{
+                    background: "var(--status-danger-bg)",
+                    color: "var(--status-danger)",
+                  }}
+                >
+                  已解散
+                </span>
+              )}
               {conv.pinned && (
                 <Pin size={11} className="shrink-0" style={{ color: "var(--ink-tertiary)" }} />
               )}
@@ -95,18 +107,22 @@ export function ConversationList() {
             <span
               className="text-[12.5px] truncate"
               style={{
-                color: typing
-                  ? "var(--accent)"
-                  : draft
-                    ? "var(--status-warn)"
-                    : "var(--ink-secondary)",
+                color: isDismissed
+                  ? "var(--ink-tertiary)"
+                  : typing
+                    ? "var(--accent)"
+                    : draft
+                      ? "var(--status-warn)"
+                      : "var(--ink-secondary)",
               }}
             >
-              {typing
-                ? "对方正在输入..."
-                : draft
-                  ? `[草稿] ${draft}`
-                  : conv.lastMessagePreview || "暂无消息"}
+              {isDismissed
+                ? conv.lastMessagePreview || "该群聊已解散"
+                : typing
+                  ? "对方正在输入..."
+                  : draft
+                    ? `[草稿] ${draft}`
+                    : conv.lastMessagePreview || "暂无消息"}
             </span>
 
             <div className="flex items-center gap-1.5 shrink-0">

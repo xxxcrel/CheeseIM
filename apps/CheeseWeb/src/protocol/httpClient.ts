@@ -7,6 +7,9 @@ import {
   type FriendRecord,
   type FriendRequestRecord,
   type GroupRecord,
+  type MediaDownloadGrant,
+  type MediaTypeName,
+  type MediaVariantName,
   type MessageRecord,
   PlatformType,
   type ReadSnapshot,
@@ -53,6 +56,46 @@ export interface CreatedGroupResult {
   groupName: string;
   membershipVersion: number;
   memberCount: number;
+}
+
+export interface MediaUploadPlanResponse {
+  mediaId: string;
+  uploadId: string;
+  uploadMode: "PUT" | "MULTIPART";
+  uploadUrl?: string;
+  httpMethod?: string;
+  headers?: Record<string, string>;
+  partSize?: number;
+  totalParts?: number;
+  expiresAtMs: number;
+}
+
+export interface MediaUploadPartGrantResponse {
+  partNumber: number;
+  uploadUrl: string;
+  httpMethod?: string;
+  headers?: Record<string, string>;
+  expiresAtMs: number;
+}
+
+export interface MediaCompleteUploadResponse {
+  media: {
+    mediaId: string;
+    ownerId: string;
+    mediaType: string;
+    fileName?: string;
+    mimeType: string;
+    fileSize: number;
+    checksum?: string;
+    width?: number;
+    height?: number;
+    durationMs?: number;
+    status: string;
+    createdAt: number;
+    updatedAt: number;
+  };
+  attachmentToken?: string;
+  attachmentTokenExpiresAtMs?: number;
 }
 
 export class HttpApiError extends Error {
@@ -603,6 +646,224 @@ export class CheeseHttpClient {
     }));
   }
 
+  // ==================== 富媒体对象存储控制面与直传 ====================
+
+  resolveMediaUrl(rawUrl?: string): string {
+    const trimmed = (rawUrl || "").trim();
+    if (!trimmed || /^https?:\/\//i.test(trimmed)) {
+      return trimmed;
+    }
+    return trimmed.startsWith("/") ? `${this.baseUrl}${trimmed}` : `${this.baseUrl}/${trimmed}`;
+  }
+
+  async createMediaUpload(
+    token: string,
+    payload: {
+      mediaType: MediaTypeName;
+      fileName?: string;
+      mimeType?: string;
+      fileSize: number;
+      checksum?: string;
+      width?: number;
+      height?: number;
+      durationMs?: number;
+    },
+    idempotencyKey?: string,
+  ): Promise<MediaUploadPlanResponse> {
+    const extraHeaders: Record<string, string> = {};
+    if (idempotencyKey) {
+      extraHeaders["Idempotency-Key"] = idempotencyKey;
+    }
+    return this.requestJson<MediaUploadPlanResponse>(
+      "POST",
+      "/api/im/media/uploads",
+      token,
+      payload,
+      extraHeaders,
+    );
+  }
+
+  async createMediaUploadPartGrants(
+    token: string,
+    uploadId: string,
+    partNumbers: number[],
+  ): Promise<MediaUploadPartGrantResponse[]> {
+    return this.requestJson<MediaUploadPartGrantResponse[]>(
+      "POST",
+      `/api/im/media/uploads/${encodeURIComponent(uploadId)}/parts`,
+      token,
+      { partNumbers },
+    );
+  }
+
+  async completeMediaUpload(
+    token: string,
+    uploadId: string,
+    parts: Array<{ partNumber: number; etag: string }> = [],
+  ): Promise<MediaCompleteUploadResponse> {
+    return this.requestJson<MediaCompleteUploadResponse>(
+      "POST",
+      `/api/im/media/uploads/${encodeURIComponent(uploadId)}/complete`,
+      token,
+      parts.length > 0 ? { parts } : {},
+    );
+  }
+
+  async abortMediaUpload(token: string, uploadId: string): Promise<void> {
+    await this.requestJson<void>(
+      "DELETE",
+      `/api/im/media/uploads/${encodeURIComponent(uploadId)}`,
+      token,
+    );
+  }
+
+  async createMediaDownloadGrant(
+    token: string,
+    mediaId: string,
+    variant: MediaVariantName = "original",
+  ): Promise<MediaDownloadGrant> {
+    const query =
+      variant && variant !== "original" ? `?variant=${encodeURIComponent(variant)}` : "";
+    const grant = await this.requestJson<MediaDownloadGrant>(
+      "GET",
+      `/api/im/media/${encodeURIComponent(mediaId)}/download${query}`,
+      token,
+    );
+    return {
+      ...grant,
+      downloadUrl: grant.downloadUrl ? this.resolveMediaUrl(grant.downloadUrl) : grant.downloadUrl,
+    };
+  }
+
+  async createMediaDownloadGrants(
+    token: string,
+    mediaIds: string[],
+    variant: MediaVariantName = "original",
+  ): Promise<MediaDownloadGrant[]> {
+    const body: Record<string, unknown> = { mediaIds };
+    if (variant && variant !== "original") {
+      body.variant = variant;
+    }
+    const grants = await this.requestJson<MediaDownloadGrant[]>(
+      "POST",
+      "/api/im/media/download-urls",
+      token,
+      body,
+    );
+    return (grants ?? []).map((g) => ({
+      ...g,
+      downloadUrl: g.downloadUrl ? this.resolveMediaUrl(g.downloadUrl) : g.downloadUrl,
+    }));
+  }
+
+  /**
+   * 客户端直传完整编排：创建上传计划 -> 单次 PUT 或分片 Multipart 直传对象存储 -> 幂等完成上传。
+   */
+  async uploadMediaFile(
+    token: string,
+    file: Blob & { name?: string },
+    mediaType: MediaTypeName,
+    dimensions?: { width?: number; height?: number; durationMs?: number },
+  ): Promise<MediaCompleteUploadResponse> {
+    if (!file || file.size <= 0) {
+      throw new Error("不能上传空文件");
+    }
+    const idempotencyKey = `web-med-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const plan = await this.createMediaUpload(
+      token,
+      {
+        mediaType,
+        fileName: file.name || "attachment",
+        mimeType: file.type || "application/octet-stream",
+        fileSize: file.size,
+        width: dimensions?.width,
+        height: dimensions?.height,
+        durationMs: dimensions?.durationMs,
+      },
+      idempotencyKey,
+    );
+
+    try {
+      const completedParts: Array<{ partNumber: number; etag: string }> = [];
+      if (plan.uploadMode === "MULTIPART") {
+        const partSize = plan.partSize || 8 * 1024 * 1024;
+        const totalParts = plan.totalParts || Math.ceil(file.size / partSize);
+        const maxConcurrency = 4;
+        // 按每批 20 片滚动申请签名并并发上传，避免大文件（如 10GB）提前签发 URL 过期。
+        for (let start = 1; start <= totalParts; start += 20) {
+          const end = Math.min(totalParts, start + 19);
+          const partNumbers: number[] = [];
+          for (let n = start; n <= end; n++) {
+            partNumbers.push(n);
+          }
+          const batchGrants = await this.createMediaUploadPartGrants(token, plan.uploadId, partNumbers);
+          let cursor = 0;
+          const worker = async () => {
+            while (cursor < batchGrants.length) {
+              const idx = cursor++;
+              const grant = batchGrants[idx];
+              const offset = (grant.partNumber - 1) * partSize;
+              const chunk = file.slice(offset, Math.min(file.size, offset + partSize));
+              const etag = await this.uploadBlobToSignedUrl(
+                grant.httpMethod || "PUT",
+                grant.uploadUrl,
+                grant.headers,
+                chunk,
+              );
+              completedParts.push({ partNumber: grant.partNumber, etag });
+            }
+          };
+          await Promise.all(
+            Array.from({ length: Math.min(maxConcurrency, batchGrants.length) }, () => worker()),
+          );
+        }
+        completedParts.sort((a, b) => a.partNumber - b.partNumber);
+      } else {
+        if (!plan.uploadUrl) {
+          throw new Error("服务端未返回上传地址");
+        }
+        await this.uploadBlobToSignedUrl(
+          plan.httpMethod || "PUT",
+          plan.uploadUrl,
+          plan.headers,
+          file,
+        );
+      }
+      return await this.completeMediaUpload(token, plan.uploadId, completedParts);
+    } catch (err) {
+      await this.abortMediaUpload(token, plan.uploadId).catch(() => {});
+      throw err;
+    }
+  }
+
+  private async uploadBlobToSignedUrl(
+    method: string,
+    rawUrl: string,
+    signedHeaders: Record<string, string> | undefined,
+    body: Blob,
+  ): Promise<string> {
+    const headers = new Headers();
+    if (signedHeaders) {
+      for (const [k, v] of Object.entries(signedHeaders)) {
+        const lower = k.toLowerCase();
+        if (lower === "host" || lower === "content-length") {
+          continue;
+        }
+        headers.set(k, v);
+      }
+    }
+    const resp = await fetch(this.resolveMediaUrl(rawUrl), {
+      method: method || "PUT",
+      headers,
+      body,
+    });
+    if (!resp.ok) {
+      throw new HttpApiError(resp.status, `对象存储上传失败 (HTTP ${resp.status})`);
+    }
+    const rawEtag = resp.headers.get("ETag") || resp.headers.get("etag") || "";
+    return rawEtag.replace(/^"+|"+$/g, "");
+  }
+
   private async requestServerApi<T = unknown>(
     serverApiSecret: string,
     path: string,
@@ -624,12 +885,16 @@ export class CheeseHttpClient {
     path: string,
     token: string,
     body?: unknown,
+    extraHeaders?: Record<string, string>,
   ): Promise<T> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
     if (token) {
       headers.Authorization = `Bearer ${token}`;
+    }
+    if (extraHeaders) {
+      Object.assign(headers, extraHeaders);
     }
     const resp = await fetch(`${this.baseUrl}${path}`, {
       method,

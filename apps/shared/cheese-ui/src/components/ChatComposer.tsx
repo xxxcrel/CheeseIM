@@ -4,12 +4,14 @@ import {
   Code2,
   FileUp,
   Image as ImageIcon,
+  Loader2,
   Mic,
   Paperclip,
   Smile,
   X,
 } from "lucide-react";
-import type { SendKeyMode } from "../types/im";
+import type { MediaTypeName, SendKeyMode } from "../types/im";
+import { inferMediaTypeFromFile } from "../utils/media";
 import {
   AdaptiveButton,
   AdaptiveButtonGroup,
@@ -73,6 +75,7 @@ export interface ChatComposerProps {
   focusTrigger: number;
   onDraftChange: (text: string) => void;
   onSend: (text: string) => void;
+  onSendFile?: (file: File, mediaType?: MediaTypeName) => Promise<void> | void;
   onTyping: (starting: boolean) => void;
   onClearReply: () => void;
   onInfoToast: (text: string) => void;
@@ -91,16 +94,20 @@ export function ChatComposer({
   focusTrigger,
   onDraftChange,
   onSend,
+  onSendFile,
   onTyping,
   onClearReply,
   onInfoToast,
 }: ChatComposerProps) {
   const [popover, setPopover] = useState<ComposerPopover>("none");
   const [emojiGroupId, setEmojiGroupId] = useState("common");
+  const [uploadingFile, setUploadingFile] = useState(false);
   const liquidGlass = useLiquidGlassEnabled();
 
   const areaRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const typingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTypingSentAtRef = useRef(0);
 
@@ -180,6 +187,40 @@ export function ChatComposer({
     onSend(trimmed);
   };
 
+  const handleFileChosen = async (file: File | null | undefined, mediaType?: MediaTypeName) => {
+    if (!file || !onSendFile) {
+      return;
+    }
+    setPopover("none");
+    setUploadingFile(true);
+    try {
+      await onSendFile(file, mediaType);
+    } finally {
+      setUploadingFile(false);
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onSendFile || uploadingFile) {
+      return;
+    }
+    const items = e.clipboardData?.items;
+    if (!items) {
+      return;
+    }
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === "file") {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          void handleFileChosen(file, file.type.startsWith("image/") ? "IMAGE" : undefined);
+          return;
+        }
+      }
+    }
+  };
+
   const insertSnippet = (snippet: string, cursorBackOffset = 0) => {
     const el = textareaRef.current;
     if (!el) {
@@ -218,7 +259,45 @@ export function ChatComposer({
       ref={areaRef}
       className="relative shrink-0 px-5 pb-4 pt-1.5"
       style={{ background: "var(--bg-canvas-subtle)" }}
+      onDragOver={(e) => {
+        if (onSendFile) {
+          e.preventDefault();
+        }
+      }}
+      onDrop={(e) => {
+        if (!onSendFile || uploadingFile) {
+          return;
+        }
+        const file = e.dataTransfer?.files?.[0];
+        if (file) {
+          e.preventDefault();
+          void handleFileChosen(file);
+        }
+      }}
     >
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) {
+            void handleFileChosen(f, inferMediaTypeFromFile(f));
+          }
+        }}
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          void handleFileChosen(f, "FILE");
+        }}
+      />
       {/* 表情包浮层 */}
       {popover === "emoji" && (
         <AdaptiveCard
@@ -288,20 +367,23 @@ export function ChatComposer({
             type="button"
             role="menuitem"
             className="menu-item-btn"
+            disabled={uploadingFile}
             onClick={() => {
+              if (!onSendFile) {
+                setPopover("none");
+                onInfoToast("当前宿主暂未启用图片上传");
+                return;
+              }
               setPopover("none");
-              onInfoToast("图片上传功能规划中，后续将支持拖拽与原图预览");
+              imageInputRef.current?.click();
             }}
           >
             <span className="inline-flex items-center gap-2.5 text-[13px]">
-              <ImageIcon size={15} style={{ color: "var(--ink-secondary)" }} />
+              <ImageIcon size={15} style={{ color: "var(--accent)" }} />
               发送图片
             </span>
-            <span
-              className="text-[10.5px] px-1.5 py-0.5 rounded-[5px]"
-              style={{ background: "var(--bg-surface)", color: "var(--ink-tertiary)" }}
-            >
-              规划中
+            <span className="text-[10.5px]" style={{ color: "var(--ink-tertiary)" }}>
+              原图 / 缩略图
             </span>
           </button>
 
@@ -309,20 +391,23 @@ export function ChatComposer({
             type="button"
             role="menuitem"
             className="menu-item-btn"
+            disabled={uploadingFile}
             onClick={() => {
+              if (!onSendFile) {
+                setPopover("none");
+                onInfoToast("当前宿主暂未启用文件传输");
+                return;
+              }
               setPopover("none");
-              onInfoToast("文件传输功能规划中，后续将支持大文件上传与进度展示");
+              fileInputRef.current?.click();
             }}
           >
             <span className="inline-flex items-center gap-2.5 text-[13px]">
-              <FileUp size={15} style={{ color: "var(--ink-secondary)" }} />
+              <FileUp size={15} style={{ color: "var(--accent)" }} />
               发送文件
             </span>
-            <span
-              className="text-[10.5px] px-1.5 py-0.5 rounded-[5px]"
-              style={{ background: "var(--bg-surface)", color: "var(--ink-tertiary)" }}
-            >
-              规划中
+            <span className="text-[10.5px]" style={{ color: "var(--ink-tertiary)" }}>
+              支持分片上传
             </span>
           </button>
 
@@ -467,13 +552,26 @@ export function ChatComposer({
           aria-label="消息输入框"
           onChange={(e) => handleTextChange(e.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           placeholder={
-            sendKey === "enter"
-              ? `给 ${conversationTitle} 发消息（Enter 发送）...`
-              : `给 ${conversationTitle} 发消息（⌘/Ctrl+Enter 发送）...`
+            uploadingFile
+              ? "正在上传附件..."
+              : sendKey === "enter"
+                ? `给 ${conversationTitle} 发消息（Enter 发送，支持粘贴/拖拽图片文件）...`
+                : `给 ${conversationTitle} 发消息（⌘/Ctrl+Enter 发送）...`
           }
           className={`composer-textarea ${liquidGlass ? "py-[9px] px-1" : "py-1.5 px-1"}`}
         />
+
+        {uploadingFile && (
+          <span
+            className="inline-flex items-center gap-1 text-xs shrink-0 pb-1.5"
+            style={{ color: "var(--ink-tertiary)" }}
+            title="正在上传媒体附件"
+          >
+            <Loader2 size={15} className="animate-spin" />
+          </span>
+        )}
 
         {liquidGlass ? (
           <AdaptiveButton

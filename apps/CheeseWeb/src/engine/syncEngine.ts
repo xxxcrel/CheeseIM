@@ -10,6 +10,14 @@ import type {
 } from "../protocol/protoCodec";
 import { CheeseWsClient } from "../protocol/wsClient";
 import {
+  formatMediaPreview,
+  inferMediaTypeFromFile,
+  readImageDimensions,
+  type AttachmentPayload,
+  type MediaTypeName,
+  type MediaVariantName,
+} from "@cheeseim/ui";
+import {
   ChatType,
   ContentType,
   ControlEventType,
@@ -28,6 +36,7 @@ import {
   type TypingState,
 } from "../types/im";
 import {
+  buildGroupConversationId,
   decodeUtf8,
   deriveConversationIdFromMessage,
   deriveTargetFromConversationId,
@@ -51,6 +60,7 @@ export interface SyncEngineListener {
   onConnectionChanged?: (state: ConnectionStatus, attempts: number) => void;
   onTypingChanged?: (conversationId: string, typing: TypingState | null) => void;
   onIncomingMessage?: (conversationId: string, message: MessageRecord) => void;
+  onGroupDismissed?: (groupId: string, groupName?: string) => void;
   onForceLogout?: (reason: string) => void;
   onProfileUpdated?: (nickname: string) => void;
   onError?: (message: string) => void;
@@ -169,6 +179,7 @@ export class CheeseSyncEngine {
   private blacklist: string[] = [];
   private userReceiveOpt = 0;
   private userNicknames = new Map<string, string>();
+  private mediaUrlCache = new Map<string, { url: string; expiresAtMs: number }>();
   private pendingProfileIds = new Set<string>();
   private latencyMs: number | null = null;
   private lastSyncAt: number | null = null;
@@ -277,7 +288,9 @@ export class CheeseSyncEngine {
           const conv = this.conversations.get(convId);
           if (conv && !conv.lastMessagePreview) {
             const latest = cleaned[cleaned.length - 1];
-            conv.lastMessagePreview = latest.revoked ? "撤回了一条消息" : latest.text;
+            conv.lastMessagePreview = latest.revoked
+              ? "撤回了一条消息"
+              : formatMediaPreview(latest.contentType, latest.text);
           }
         }
       }
@@ -543,6 +556,9 @@ export class CheeseSyncEngine {
     if (!trimmed) throw new Error("消息内容不能为空");
 
     const conv = this.ensureConversationRecord(conversationId);
+    if (conv.kind === "group" && conv.dismissed) {
+      throw new Error("该群聊已解散，无法发送消息");
+    }
     const now = Date.now();
     const clientMsgId = generateId("web");
     const attributes: Record<string, string> = {};
@@ -597,10 +613,238 @@ export class CheeseSyncEngine {
       this.handleSendAck(ack);
     } catch (err) {
       this.markOptimisticFailed(conversationId, clientMsgId);
+      if (conv.kind === "group" && isGroupUnavailableError(err)) {
+        this.markGroupDismissed(conv.targetId, conv.title);
+        void this.refreshRoster();
+      }
       throw err;
     }
 
     return optimistic;
+  }
+
+  async sendMediaFile(
+    conversationId: string,
+    file: File,
+    mediaType?: MediaTypeName,
+    replyTo?: { serverMsgId: string; preview: string },
+  ): Promise<MessageRecord> {
+    if (!this.session) throw new Error("当前未登录");
+    const existingConv = this.conversations.get(conversationId);
+    if (existingConv?.kind === "group" && existingConv.dismissed) {
+      throw new Error("该群聊已解散，无法发送消息");
+    }
+    const resolvedType = mediaType ?? inferMediaTypeFromFile(file);
+    const contentType = mediaTypeToContentType(resolvedType);
+    if (!contentType) {
+      throw new Error(`不支持发送的媒体类型: ${resolvedType}`);
+    }
+    const dimensions = resolvedType === "IMAGE" ? await readImageDimensions(file) : null;
+    const completed = await this.http.uploadMediaFile(
+      this.session.token,
+      file,
+      resolvedType,
+      dimensions ?? undefined,
+    );
+    if (!completed.attachmentToken) {
+      throw new Error("服务端未签发附件发送令牌，无法发送富媒体消息");
+    }
+
+    const attachmentPayload: AttachmentPayload = {
+      attachmentId: completed.media.mediaId,
+      fileName: completed.media.fileName || file.name,
+      mimeType: completed.media.mimeType || file.type || "application/octet-stream",
+      fileSize: completed.media.fileSize || file.size,
+      width: completed.media.width ?? dimensions?.width,
+      height: completed.media.height ?? dimensions?.height,
+      durationMs: completed.media.durationMs,
+      sha256: completed.media.checksum,
+    };
+    const serialized = JSON.stringify(attachmentPayload);
+
+    const conv = this.ensureConversationRecord(conversationId);
+    const now = Date.now();
+    const clientMsgId = generateId("web");
+    const localAttrs: Record<string, string> = {};
+    if (replyTo) {
+      localAttrs.replyToMsgId = replyTo.serverMsgId;
+      localAttrs.replyToPreview = replyTo.preview.slice(0, 80);
+    }
+    const wireAttrs: Record<string, string> = {
+      ...localAttrs,
+      attachmentToken: completed.attachmentToken,
+    };
+
+    const optimistic: MessageRecord = {
+      localId: clientMsgId,
+      conversationId,
+      seq: 0,
+      clientMsgId,
+      serverMsgId: "",
+      senderId: this.session.userId,
+      senderName: this.session.nickname || this.session.userId,
+      receiverId: conv.kind === "group" ? "" : conv.targetId,
+      groupId: conv.kind === "group" ? conv.targetId : "",
+      contentType,
+      chatType: conv.conversationType,
+      text: serialized,
+      sendTime: now,
+      createTime: now,
+      status: MessageStatus.CREATED,
+      deliveryState: "sending",
+      revoked: false,
+      replyToMsgId: replyTo?.serverMsgId,
+      replyToPreview: replyTo?.preview,
+      attributes: Object.keys(localAttrs).length > 0 ? localAttrs : undefined,
+    };
+
+    this.appendMessages(conversationId, [optimistic]);
+    conv.lastMessagePreview = formatMediaPreview(contentType, serialized);
+    conv.lastMessageTime = now;
+    conv.updatedAt = now;
+    this.emitConversations();
+
+    try {
+      const ack = await this.ws.sendChatMessage({
+        clientMsgId,
+        senderId: this.session.userId,
+        receiverId: conv.kind === "group" ? "" : conv.targetId,
+        groupId: conv.kind === "group" ? conv.targetId : "",
+        content: encodeUtf8(serialized),
+        contentType,
+        chatType: conv.conversationType,
+        sendTime: now,
+        createTime: now,
+        platformCode: this.session.platformId,
+        attributes: wireAttrs,
+      });
+      this.handleSendAck(ack);
+    } catch (err) {
+      this.markOptimisticFailed(conversationId, clientMsgId);
+      if (conv.kind === "group" && isGroupUnavailableError(err)) {
+        this.markGroupDismissed(conv.targetId, conv.title);
+        void this.refreshRoster();
+      }
+      throw err;
+    }
+
+    return optimistic;
+  }
+
+  /**
+   * 标记指定群聊会话为已解散（禁止继续输入/发送，保留历史记录并移出活跃群列表）。
+   */
+  markGroupDismissed(groupId: string, groupName?: string): string {
+    const cleanId = groupId.trim();
+    if (!cleanId) return "";
+    const convId = buildGroupConversationId(cleanId);
+    const conv = this.conversations.get(convId);
+    const rosterGroup = this.roster.groups.find((g) => g.groupId === cleanId);
+    const resolvedName =
+      [groupName, rosterGroup?.groupName, conv?.title]
+        .map((v) => v?.trim() || "")
+        .find((v) => v && v !== cleanId && !isRawConversationId(v)) || cleanId;
+
+    let convChanged = false;
+    if (conv) {
+      const nextTitle =
+        resolvedName !== cleanId && (!conv.title || conv.title === cleanId || isRawConversationId(conv.title))
+          ? resolvedName
+          : conv.title;
+      if (!conv.dismissed || conv.lastMessagePreview !== "该群聊已解散" || nextTitle !== conv.title) {
+        this.conversations.set(convId, {
+          ...conv,
+          title: nextTitle,
+          dismissed: true,
+          lastMessagePreview: "该群聊已解散",
+          updatedAt: Math.max(conv.updatedAt, Date.now()),
+        });
+        convChanged = true;
+      }
+    }
+
+    if (rosterGroup) {
+      this.roster = {
+        ...this.roster,
+        groups: this.roster.groups.filter((g) => g.groupId !== cleanId),
+      };
+      this.listener.onRosterChanged?.(this.roster);
+    }
+
+    if (convChanged) {
+      this.emitConversations();
+      this.schedulePersist();
+    }
+    return resolvedName;
+  }
+
+  async getMediaDownloadUrl(
+    mediaId: string,
+    variant: MediaVariantName = "original",
+  ): Promise<string | null> {
+    if (!this.session || !mediaId.trim()) return null;
+    const key = `${mediaId.trim()}|${variant}`;
+    const cached = this.mediaUrlCache.get(key);
+    if (cached && cached.expiresAtMs - 30_000 > Date.now()) {
+      return cached.url;
+    }
+    const grant = await this.http.createMediaDownloadGrant(
+      this.session.token,
+      mediaId.trim(),
+      variant,
+    );
+    if (!grant.allowed || !grant.downloadUrl) {
+      return null;
+    }
+    this.mediaUrlCache.set(key, {
+      url: grant.downloadUrl,
+      expiresAtMs: grant.expiresAtMs || Date.now() + 5 * 60_000,
+    });
+    return grant.downloadUrl;
+  }
+
+  async batchResolveMediaUrls(
+    mediaIds: string[],
+    variant: MediaVariantName = "thumbnail",
+  ): Promise<Record<string, string>> {
+    if (!this.session || mediaIds.length === 0) return {};
+    const out: Record<string, string> = {};
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    const now = Date.now();
+    for (const raw of mediaIds) {
+      const id = raw.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const cached = this.mediaUrlCache.get(`${id}|${variant}`);
+      if (cached && cached.expiresAtMs - 30_000 > now) {
+        out[id] = cached.url;
+      } else {
+        missing.push(id);
+      }
+    }
+    for (let i = 0; i < missing.length; i += 50) {
+      const chunk = missing.slice(i, i + 50);
+      try {
+        const grants = await this.http.createMediaDownloadGrants(
+          this.session.token,
+          chunk,
+          variant,
+        );
+        for (const g of grants) {
+          if (g.allowed && g.downloadUrl) {
+            out[g.mediaId] = g.downloadUrl;
+            this.mediaUrlCache.set(`${g.mediaId}|${variant}`, {
+              url: g.downloadUrl,
+              expiresAtMs: g.expiresAtMs || Date.now() + 5 * 60_000,
+            });
+          }
+        }
+      } catch {
+        // 批量解析失败不影响消息渲染
+      }
+    }
+    return out;
   }
 
   async markConversationRead(conversationId: string): Promise<void> {
@@ -731,11 +975,18 @@ export class CheeseSyncEngine {
 
   async refreshRoster(): Promise<RosterSnapshot> {
     if (!this.session) return this.roster;
+    let groupsLoaded = false;
     const [friends, incoming, outgoing, groups] = await Promise.all([
       this.http.listFriends(this.session.token).catch(() => this.roster.friends),
       this.http.listIncomingFriendRequests(this.session.token).catch(() => this.roster.incomingRequests),
       this.http.listOutgoingFriendRequests(this.session.token).catch(() => this.roster.outgoingRequests),
-      this.http.listGroups(this.session.token).catch(() => this.roster.groups),
+      this.http
+        .listGroups(this.session.token)
+        .then((res) => {
+          groupsLoaded = true;
+          return res;
+        })
+        .catch(() => this.roster.groups),
     ]);
     this.roster = {
       friends,
@@ -749,8 +1000,31 @@ export class CheeseSyncEngine {
         this.userNicknames.set(friend.userId, display);
       }
     }
+    let dismissedChanged = false;
+    if (groupsLoaded) {
+      const activeGroupIds = new Set(groups.map((g) => g.groupId).filter(Boolean));
+      for (const [convId, conv] of this.conversations.entries()) {
+        if (conv.kind !== "group" || !conv.targetId) continue;
+        const isActive = activeGroupIds.has(conv.targetId);
+        if (isActive && conv.dismissed) {
+          this.conversations.set(convId, { ...conv, dismissed: false });
+          dismissedChanged = true;
+        } else if (!isActive && !conv.dismissed) {
+          this.conversations.set(convId, {
+            ...conv,
+            dismissed: true,
+            lastMessagePreview: conv.lastMessagePreview || "该群聊已解散",
+          });
+          dismissedChanged = true;
+        }
+      }
+    }
     this.listener.onRosterChanged?.(this.roster);
     this.reconcileDisplayNames(true);
+    if (dismissedChanged) {
+      this.emitConversations();
+      this.schedulePersist();
+    }
     return this.roster;
   }
 
@@ -862,6 +1136,16 @@ export class CheeseSyncEngine {
       })
     ) {
       const ct = raw.contentType ?? 0;
+      const notifType = raw.attributes?.notificationType?.toLowerCase() ?? "";
+      if (ct === ContentType.GROUP_DISMISSED || notifType === "group_dismissed") {
+        const info = parseGroupDismissedNotification(raw, text);
+        if (info.groupId) {
+          const resolvedName = this.markGroupDismissed(info.groupId, info.groupName);
+          this.listener.onGroupDismissed?.(info.groupId, resolvedName);
+        }
+        void this.refreshRoster();
+        return;
+      }
       if (ct === 208 || ct === 209) {
         void this.refreshBlacklist();
       } else {
@@ -922,7 +1206,9 @@ export class CheeseSyncEngine {
 
     this.appendMessages(convId, [record]);
 
-    conv.lastMessagePreview = revoked ? "撤回了一条消息" : text || "[消息]";
+    conv.lastMessagePreview = revoked
+      ? "撤回了一条消息"
+      : formatMediaPreview(record.contentType, text) || "[消息]";
     conv.lastMessageTime = record.sendTime;
     conv.updatedAt = record.sendTime;
     if (record.seq > conv.maxSeq) {
@@ -1243,6 +1529,21 @@ export class CheeseSyncEngine {
   }
 }
 
+function mediaTypeToContentType(mediaType: MediaTypeName): number {
+  switch (mediaType) {
+    case "IMAGE":
+      return ContentType.IMAGE;
+    case "VOICE":
+      return ContentType.VOICE;
+    case "VIDEO":
+      return ContentType.VIDEO;
+    case "FILE":
+      return ContentType.FILE;
+    default:
+      return 0;
+  }
+}
+
 function isRawConversationId(value?: string | null): boolean {
   const v = (value || "").trim();
   return (
@@ -1267,5 +1568,41 @@ function mergeConvFields(
     peerDeliveredSeq: Math.max(prev.peerDeliveredSeq, next.peerDeliveredSeq),
     lastMessagePreview: next.lastMessagePreview || prev.lastMessagePreview,
     lastMessageTime: Math.max(prev.lastMessageTime, next.lastMessageTime),
+    dismissed: Boolean(prev.dismissed || next.dismissed),
   };
+}
+
+function parseGroupDismissedNotification(
+  raw: ProtoMessagePayload,
+  text: string,
+): { groupId: string; groupName: string } {
+  let payloadGroupId = "";
+  let payloadGroupName = "";
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { groupId?: unknown; groupName?: unknown };
+      if (typeof parsed.groupId === "string") payloadGroupId = parsed.groupId.trim();
+      if (typeof parsed.groupName === "string") payloadGroupName = parsed.groupName.trim();
+    } catch {
+      // 非 JSON 载荷时回退读取 attributes / groupId 字段
+    }
+  }
+  const groupId =
+    raw.attributes?.groupId?.trim() || raw.groupId?.trim() || payloadGroupId;
+  const groupName =
+    raw.attributes?.groupName?.trim() || payloadGroupName;
+  return { groupId, groupName };
+}
+
+function isGroupUnavailableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return (
+    msg.includes("群当前不可用") ||
+    msg.includes("GROUP_UNAVAILABLE") ||
+    msg.includes("群不存在") ||
+    msg.includes("GROUP_NOT_FOUND") ||
+    msg.includes("你不在该群中") ||
+    msg.includes("GROUP_NOT_MEMBER")
+  );
 }

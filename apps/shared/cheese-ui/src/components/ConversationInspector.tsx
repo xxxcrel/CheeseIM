@@ -111,6 +111,17 @@ export function ConversationInspector() {
           <div className="text-[14px] font-semibold break-all">
             {conv.title || conv.targetId}
           </div>
+          {conv.kind === "group" && conv.dismissed && (
+            <span
+              className="mt-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full"
+              style={{
+                background: "var(--status-danger-bg)",
+                color: "var(--status-danger)",
+              }}
+            >
+              该群聊已解散
+            </span>
+          )}
           <div
             className="text-[11.5px] font-mono-tabular break-all mt-1"
             style={{ color: "var(--ink-tertiary)" }}
@@ -169,8 +180,8 @@ export function ConversationInspector() {
           </div>
         </div>
 
-        {/* 群成员运维（仅群聊） */}
-        {conv.kind === "group" && (
+        {/* 群成员运维（仅正常群聊） */}
+        {conv.kind === "group" && !conv.dismissed && (
           <div className="space-y-2.5 pt-3.5" style={{ borderTop: "1px solid var(--border-hairline)" }}>
             <div className="text-xs font-semibold" style={{ color: "var(--ink-secondary)" }}>
               群成员管理
@@ -253,7 +264,7 @@ export function ConversationInspector() {
             </AdaptiveButton>
           )}
 
-          {conv.kind === "group" &&
+          {conv.kind === "group" && !conv.dismissed &&
             (confirmAction === "dismiss" ? (
               <div
                 className="rounded-[14px] p-2.5 space-y-2"
