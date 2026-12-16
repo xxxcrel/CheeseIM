@@ -58,6 +58,9 @@ type Client struct {
 	pumpRunning        bool
 	pumpStop           chan struct{}
 	pumpDone           chan struct{}
+
+	mediaCacheMu  sync.RWMutex
+	mediaURLCache map[string]types.MediaDownloadGrant
 }
 
 func New(cfg Config) *Client {

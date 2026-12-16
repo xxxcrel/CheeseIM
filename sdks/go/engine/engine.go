@@ -1645,7 +1645,7 @@ func (e *Engine) touchConversationPreview(st Store, conversationID string, msg M
 			conv.Title = resolved
 		}
 	}
-	preview := msg.Content
+	preview := sdktypes.FormatMediaPreview(msg.ContentType, msg.Content)
 	if msg.Revoked {
 		preview = RevokedPlaceholder
 	}
