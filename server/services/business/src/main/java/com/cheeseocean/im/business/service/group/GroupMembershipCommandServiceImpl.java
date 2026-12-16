@@ -15,6 +15,7 @@ import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -45,6 +46,7 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
     private final GroupMembershipSnapshotInitializer snapshotInitializer;
     private final PersistenceTransactionExecutor transactionExecutor;
     private final GroupPermissionMetadataCache permissionMetadataCache;
+    private final GroupRealtimeNotifier groupRealtimeNotifier;
     private final int normalGroupMaxMembers;
 
     @Autowired
@@ -55,14 +57,50 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
             GroupMembershipSnapshotInitializer snapshotInitializer,
             PersistenceTransactionExecutor transactionExecutor,
             GroupPermissionMetadataCache permissionMetadataCache,
+            ObjectProvider<GroupRealtimeNotifier> groupRealtimeNotifierProvider,
             @Value("${cheeseim.business.group.normal-max-members:500}") int normalGroupMaxMembers) {
+        this(
+                groupRepository,
+                groupMemberRepository,
+                groupMemberEpochRepository,
+                snapshotInitializer,
+                transactionExecutor,
+                permissionMetadataCache,
+                groupRealtimeNotifierProvider == null ? null : groupRealtimeNotifierProvider.getIfAvailable(),
+                normalGroupMaxMembers
+        );
+    }
+
+    public GroupMembershipCommandServiceImpl(
+            GroupRepository groupRepository,
+            GroupMemberRepository groupMemberRepository,
+            GroupMemberEpochRepository groupMemberEpochRepository,
+            GroupMembershipSnapshotInitializer snapshotInitializer,
+            PersistenceTransactionExecutor transactionExecutor,
+            GroupPermissionMetadataCache permissionMetadataCache,
+            GroupRealtimeNotifier groupRealtimeNotifier,
+            int normalGroupMaxMembers) {
         this.groupRepository = groupRepository;
         this.groupMemberRepository = groupMemberRepository;
         this.groupMemberEpochRepository = groupMemberEpochRepository;
         this.snapshotInitializer = snapshotInitializer;
         this.transactionExecutor = transactionExecutor;
         this.permissionMetadataCache = permissionMetadataCache;
+        this.groupRealtimeNotifier = groupRealtimeNotifier;
         this.normalGroupMaxMembers = Math.max(10, normalGroupMaxMembers);
+    }
+
+    public GroupMembershipCommandServiceImpl(
+            GroupRepository groupRepository,
+            GroupMemberRepository groupMemberRepository,
+            GroupMemberEpochRepository groupMemberEpochRepository,
+            GroupMembershipSnapshotInitializer snapshotInitializer,
+            PersistenceTransactionExecutor transactionExecutor,
+            GroupPermissionMetadataCache permissionMetadataCache,
+            int normalGroupMaxMembers) {
+        this(groupRepository, groupMemberRepository, groupMemberEpochRepository,
+                snapshotInitializer, transactionExecutor, permissionMetadataCache,
+                (GroupRealtimeNotifier) null, normalGroupMaxMembers);
     }
 
     public GroupMembershipCommandServiceImpl(
@@ -73,7 +111,8 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
             PersistenceTransactionExecutor transactionExecutor,
             GroupPermissionMetadataCache permissionMetadataCache) {
         this(groupRepository, groupMemberRepository, groupMemberEpochRepository,
-                snapshotInitializer, transactionExecutor, permissionMetadataCache, 500);
+                snapshotInitializer, transactionExecutor, permissionMetadataCache,
+                (GroupRealtimeNotifier) null, 500);
     }
 
     @Override
@@ -125,15 +164,21 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
     @Override
     public void dismissGroup(String groupId) {
         requireGroupId(groupId);
-        if (!groupRepository.exists(groupId)) {
-            throw new BusinessException(ErrorCode.GROUP_NOT_FOUND);
+        Group group = groupRepository.findById(groupId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_FOUND));
+        if (group.getStatus() == GroupStatusEnum.DISBANDED) {
+            return;
         }
+        List<String> memberUserIds = groupMemberRepository.findMemberUserIds(groupId);
         transactionExecutor.execute(() -> {
             groupRepository.updateStatus(groupId, GroupStatusEnum.DISBANDED.getCode());
             // 同步递增成员版本，确保旧版本 sender 权限缓存键自然失效。
             groupRepository.incrementMembershipVersion(groupId);
         });
         permissionMetadataCache.evict(groupId);
+        if (groupRealtimeNotifier != null) {
+            groupRealtimeNotifier.groupDismissed(groupId, group.getGroupName(), memberUserIds);
+        }
     }
 
     @Override

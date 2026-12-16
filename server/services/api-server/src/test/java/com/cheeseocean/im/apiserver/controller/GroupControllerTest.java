@@ -71,6 +71,24 @@ class GroupControllerTest {
     }
 
     @Test
+    void listShouldExcludeDisbandedGroups() throws Exception {
+        Group active = group("crew", "Crew");
+        Group disbanded = group("old", "Old Group");
+        disbanded.setStatus(GroupStatusEnum.DISBANDED);
+
+        when(conversationService.getAllConversations("userB"))
+                .thenReturn(List.of(groupConversation("crew"), groupConversation("old")));
+        when(groupMembershipQueryService.queryMemberGroups("userB", List.of("crew", "old")))
+                .thenReturn(List.of(active, disbanded));
+
+        mockMvc.perform(get("/api/im/groups")
+                .header("Authorization", "Bearer token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].groupId").value("crew"));
+    }
+
+    @Test
     void listShouldReturnErrorWhenConversationQueryFails() throws Exception {
         when(conversationService.getAllConversations("userB"))
                 .thenThrow(new RpcException("conversation query unavailable"));

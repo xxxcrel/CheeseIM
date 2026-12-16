@@ -87,6 +87,7 @@ public final class NotificationRules {
                 )
         );
         rules.putAll(createFriendDefaults());
+        rules.putAll(createGroupDefaults());
         return rules;
     }
 
@@ -142,6 +143,56 @@ public final class NotificationRules {
                 friendRule("Friend profile updated", "Your friend's profile has been changed")
         );
         return Map.copyOf(rules);
+    }
+
+    private static Map<ContentType, NotificationRule> createGroupDefaults() {
+        Map<ContentType, NotificationRule> rules = new LinkedHashMap<>();
+        rules.put(
+                ContentType.GROUP_APPLICATION,
+                groupRule(ContentType.GROUP_APPLICATION, "Group join request", "You have a new group join request")
+        );
+        rules.put(
+                ContentType.GROUP_APPLICATION_ACCEPTED,
+                groupRule(ContentType.GROUP_APPLICATION_ACCEPTED, "Group request accepted", "Your group join request has been accepted")
+        );
+        rules.put(
+                ContentType.GROUP_APPLICATION_REJECTED,
+                groupRule(ContentType.GROUP_APPLICATION_REJECTED, "Group request rejected", "Your group join request has been rejected")
+        );
+        rules.put(
+                ContentType.KICKED_FROM_GROUP,
+                groupRule(ContentType.KICKED_FROM_GROUP, "Removed from group", "You have been removed from a group")
+        );
+        rules.put(
+                ContentType.GROUP_DISMISSED,
+                groupRule(ContentType.GROUP_DISMISSED, "Group dismissed", "A group chat has been dismissed")
+        );
+        rules.put(
+                ContentType.PROMOTED_TO_ADMIN,
+                groupRule(ContentType.PROMOTED_TO_ADMIN, "Group role updated", "You have been promoted to group admin")
+        );
+        rules.put(
+                ContentType.DEMOTED_FROM_ADMIN,
+                groupRule(ContentType.DEMOTED_FROM_ADMIN, "Group role updated", "Your group admin role has been removed")
+        );
+        rules.put(
+                ContentType.GROUP_MEMBER_CHANGED,
+                groupRule(ContentType.GROUP_MEMBER_CHANGED, "Group members updated", "Group membership has changed")
+        );
+        return Map.copyOf(rules);
+    }
+
+    private static NotificationRule groupRule(ContentType contentType, String offlinePushTitle, String offlinePushDesc) {
+        return new NotificationRule(
+                contentType,
+                ChatType.NOTIFICATION,
+                false,
+                NotificationReliabilityLevel.RELIABLE_NO_MSG,
+                false,
+                true,
+                true,
+                offlinePushTemplate(offlinePushTitle, offlinePushDesc)
+        );
     }
 
     private static NotificationRule friendRule(String offlinePushTitle, String offlinePushDesc) {

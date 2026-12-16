@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -62,7 +63,7 @@ public class GroupController {
                 continue;
             }
             for (Group group : groups) {
-                if (group == null) {
+                if (group == null || group.getStatus() == GroupStatusEnum.DISBANDED) {
                     continue;
                 }
                 GroupSummaryResponse response = new GroupSummaryResponse();

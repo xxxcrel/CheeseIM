@@ -107,4 +107,33 @@ class NotificationSenderTest {
         assertEquals("friend_request_created", attrs.get("notificationType"));
         assertEquals("userA", attrs.get("actorUserId"));
     }
+
+    @Test
+    void sendToUserShouldRouteGroupDismissedAsNotificationWithoutConversation() {
+        MessageSender messageSender = mock(MessageSender.class);
+        when(messageSender.sendMessage(any())).thenReturn(new SendMessageResp());
+
+        NotificationSender sender = new NotificationSender(ObjectMapperFactory.createDefaultMapper());
+        ReflectionTestUtils.setField(sender, "messageSender", messageSender);
+
+        sender.sendToUser(
+                "system",
+                "u200",
+                ContentType.GROUP_DISMISSED,
+                Map.of("groupId", "g_100", "groupName", "研发群"),
+                Map.of("notificationType", "group_dismissed", "groupId", "g_100", "groupName", "研发群")
+        );
+
+        var reqCaptor = forClass(SendMessageReq.class);
+        verify(messageSender).sendMessage(reqCaptor.capture());
+
+        SendMessageReq req = reqCaptor.getValue();
+        assertEquals(ChatType.NOTIFICATION, req.getMsg().getChatType());
+        assertEquals(ContentType.GROUP_DISMISSED, req.getMsg().getContentType());
+        assertEquals(true, req.getMsg().getOptions().getNotification());
+        assertEquals(false, req.getMsg().getOptions().getNeedConversation());
+        assertEquals(false, req.getMsg().getOptions().getNeedUnreadCount());
+        assertEquals(true, req.getMsg().getOptions().getNeedOnlinePush());
+        assertEquals("g_100", req.getMsg().getAttributes().get("groupId"));
+    }
 }
