@@ -1,6 +1,7 @@
 {
   "home.meta.title": { "message": "CheeseIM Docs" },
   "home.meta.description": { "message": "Developer documentation for CheeseIM: modular 6-service server architecture, Go SDK, cross-platform apps, and deployment guides." },
+  "home.hero.eyebrow": { "message": "Open-Source Distributed IM · Monotonic Seq · Reliable Delivery · Multi-Device" },
   "home.hero.title": { "message": "Build your own Instant Messaging Platform." },
   "home.hero.subtitle": { "message": "A modular, extensible and developer-friendly instant messaging infrastructure." },
   "home.hero.desc": { "message": "CheeseIM provides a 6-service postal-domain server architecture, unified binary Protobuf protocol, Go Client SDK, and reference Web / Desktop / TUI applications." },

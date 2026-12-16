@@ -10,7 +10,9 @@ export default function HomeHero(): React.JSX.Element {
         <div className="home-hero__grid">
           <div>
             <span className="home-hero__eyebrow">
-              Java 25 · Netty · Dubbo 3 · Kafka · PostgreSQL · Go 1.26 · React 19
+              <Translate id="home.hero.eyebrow">
+                开源分布式 IM · 单调定序 · 可靠送达 · 多端同步
+              </Translate>
             </span>
             <h1 className="home-hero__title">
               <Translate id="home.hero.title">构建你的专属即时通讯平台</Translate>
