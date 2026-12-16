@@ -105,6 +105,23 @@ public abstract class AbstractObjectStorageProviderContractTest {
     }
 
     @Test
+    void serverSidePutObjectAndBoundedReadBytesShouldRoundTrip() {
+        ObjectKey key = new ObjectKey(testBucket(), "default/image/2026/12/" + UUID.randomUUID() + "_thumb.png");
+        byte[] thumbBytes = "thumbnail-binary-content".getBytes(StandardCharsets.UTF_8);
+
+        provider().putObject(key, thumbBytes, "image/png", Map.of("variant", "thumbnail"));
+
+        StorageObjectMetadata meta = provider().headObject(key);
+        assertThat(meta.contentLength()).isEqualTo(thumbBytes.length);
+        assertThat(meta.contentType()).isEqualTo("image/png");
+        assertThat(provider().readBytes(key, thumbBytes.length + 16)).isEqualTo(thumbBytes);
+        assertThatThrownBy(() -> provider().readBytes(key, 4))
+                .isInstanceOf(ObjectStorageException.class)
+                .extracting(ex -> ((ObjectStorageException) ex).getErrorCode())
+                .isEqualTo(ObjectStorageErrorCode.INVALID_ARGUMENT);
+    }
+
+    @Test
     void multipartUploadShouldAssemblePartsInPartNumberOrder() {
         if (!provider().capabilities().multipartUpload()) {
             return;

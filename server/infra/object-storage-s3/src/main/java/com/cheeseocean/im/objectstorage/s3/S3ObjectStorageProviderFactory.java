@@ -5,6 +5,8 @@ import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProviderFactory
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProviderProperties;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
+import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
 import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import software.amazon.awssdk.core.retry.RetryMode;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -59,6 +61,7 @@ public class S3ObjectStorageProviderFactory implements ObjectStorageProviderFact
                 AwsBasicCredentials.create(accessKey, secretKey));
         S3Configuration s3Config = S3Configuration.builder()
                 .pathStyleAccessEnabled(properties.isPathStyleAccess())
+                .chunkedEncodingEnabled(false)
                 .build();
 
         Map<String, String> extra = properties.getExtra();
@@ -71,6 +74,8 @@ public class S3ObjectStorageProviderFactory implements ObjectStorageProviderFact
                 .region(region)
                 .credentialsProvider(credentialsProvider)
                 .serviceConfiguration(s3Config)
+                .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
+                .responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED)
                 .httpClientBuilder(UrlConnectionHttpClient.builder()
                         .connectionTimeout(connectTimeout)
                         .socketTimeout(socketTimeout))

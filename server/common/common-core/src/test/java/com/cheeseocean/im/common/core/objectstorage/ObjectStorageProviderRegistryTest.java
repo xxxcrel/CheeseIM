@@ -161,6 +161,11 @@ class ObjectStorageProviderRegistryTest {
         }
 
         @Override
+        public void putObject(ObjectKey key, byte[] content, String contentType, Map<String, String> metadata) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public void completeMultipartUpload(CompleteUploadRequest request) {
             throw new UnsupportedOperationException();
         }

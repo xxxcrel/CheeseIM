@@ -1,15 +1,25 @@
 package com.cheeseocean.im.storage.jdbc.business;
 
 import com.cheeseocean.im.common.api.media.MediaObjectStatus;
+import com.cheeseocean.im.common.api.media.MediaTaskStatus;
+import com.cheeseocean.im.common.api.media.MediaTaskType;
 import com.cheeseocean.im.common.api.media.MediaType;
 import com.cheeseocean.im.common.api.media.MediaUploadSessionStatus;
+import com.cheeseocean.im.common.api.media.MediaVariantStatus;
+import com.cheeseocean.im.common.api.media.MediaVariantType;
 import com.cheeseocean.im.common.core.business.model.MediaObject;
+import com.cheeseocean.im.common.core.business.model.MediaTask;
 import com.cheeseocean.im.common.core.business.model.MediaUploadSession;
+import com.cheeseocean.im.common.core.business.model.MediaVariant;
 import com.cheeseocean.im.common.core.business.repository.MediaRepository;
 import com.cheeseocean.im.common.core.objectstorage.UploadMode;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImMediaObjectRecord;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImMediaTaskRecord;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImMediaUploadSessionRecord;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImMediaVariantRecord;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
+import org.jooq.exception.DataAccessException;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -18,7 +28,9 @@ import java.util.Objects;
 import java.util.Optional;
 
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_MEDIA_OBJECT;
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_MEDIA_TASK;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_MEDIA_UPLOAD_SESSION;
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_MEDIA_VARIANT;
 
 /**
  * {@link MediaRepository} 的 jOOQ 关系型共享实现（PostgreSQL / MySQL 通用）。
@@ -161,6 +173,153 @@ public class JdbcMediaRepository implements MediaRepository {
                 .fetch(JdbcMediaRepository::toSessionDomain));
     }
 
+    @Override
+    public void saveVariant(MediaVariant variant) {
+        if (variant == null || JdbcSqlSupport.isBlank(variant.getVariantId())) {
+            return;
+        }
+        JooqCrudSupport.upsert(dsl, toVariantRecord(variant));
+    }
+
+    @Override
+    public Optional<MediaVariant> findVariant(String mediaId, MediaVariantType variantType) {
+        if (JdbcSqlSupport.isBlank(mediaId) || variantType == null) {
+            return Optional.empty();
+        }
+        ImMediaVariantRecord record = dsl.selectFrom(IM_MEDIA_VARIANT)
+                .where(IM_MEDIA_VARIANT.MEDIA_ID.eq(mediaId))
+                .and(IM_MEDIA_VARIANT.VARIANT_TYPE.eq(variantType.getCode()))
+                .fetchOne();
+        return Optional.ofNullable(record).map(JdbcMediaRepository::toVariantDomain);
+    }
+
+    @Override
+    public List<MediaVariant> findVariantsByMediaIds(Collection<String> mediaIds) {
+        if (mediaIds == null || mediaIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<String> valid = mediaIds.stream()
+                .filter(id -> !JdbcSqlSupport.isBlank(id))
+                .distinct()
+                .toList();
+        if (valid.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return new ArrayList<>(dsl.selectFrom(IM_MEDIA_VARIANT)
+                .where(IM_MEDIA_VARIANT.MEDIA_ID.in(valid))
+                .orderBy(IM_MEDIA_VARIANT.CREATED_AT.asc())
+                .fetch(JdbcMediaRepository::toVariantDomain));
+    }
+
+    @Override
+    public void updateVariant(MediaVariant variant) {
+        if (variant == null || JdbcSqlSupport.isBlank(variant.getVariantId())) {
+            return;
+        }
+        dsl.update(IM_MEDIA_VARIANT)
+                .set(IM_MEDIA_VARIANT.MIME_TYPE, variant.getMimeType())
+                .set(IM_MEDIA_VARIANT.FILE_SIZE, variant.getFileSize())
+                .set(IM_MEDIA_VARIANT.WIDTH, variant.getWidth())
+                .set(IM_MEDIA_VARIANT.HEIGHT, variant.getHeight())
+                .set(IM_MEDIA_VARIANT.STATUS, variant.getStatus().getCode())
+                .set(IM_MEDIA_VARIANT.UPDATED_AT, variant.getUpdatedAt())
+                .where(IM_MEDIA_VARIANT.VARIANT_ID.eq(variant.getVariantId()))
+                .execute();
+    }
+
+    @Override
+    public boolean saveTaskIfAbsent(MediaTask task) {
+        if (task == null || JdbcSqlSupport.isBlank(task.getTaskId())
+                || JdbcSqlSupport.isBlank(task.getMediaId()) || task.getTaskType() == null) {
+            return false;
+        }
+        if (findTaskByMediaIdAndType(task.getMediaId(), task.getTaskType()).isPresent()) {
+            return false;
+        }
+        try {
+            ImMediaTaskRecord rec = toTaskRecord(task);
+            dsl.insertInto(IM_MEDIA_TASK)
+                    .set(rec)
+                    .execute();
+            return true;
+        } catch (DataAccessException ex) {
+            if (findTaskByMediaIdAndType(task.getMediaId(), task.getTaskType()).isPresent()) {
+                return false;
+            }
+            throw ex;
+        }
+    }
+
+    @Override
+    public Optional<MediaTask> findTaskByMediaIdAndType(String mediaId, MediaTaskType taskType) {
+        if (JdbcSqlSupport.isBlank(mediaId) || taskType == null) {
+            return Optional.empty();
+        }
+        ImMediaTaskRecord record = dsl.selectFrom(IM_MEDIA_TASK)
+                .where(IM_MEDIA_TASK.MEDIA_ID.eq(mediaId))
+                .and(IM_MEDIA_TASK.TASK_TYPE.eq(taskType.getCode()))
+                .fetchOne();
+        return Optional.ofNullable(record).map(JdbcMediaRepository::toTaskDomain);
+    }
+
+    @Override
+    public List<MediaTask> claimDueTasks(long nowMillis, String leaseOwner, long leaseExpiresAt, int limit) {
+        if (limit <= 0 || JdbcSqlSupport.isBlank(leaseOwner)) {
+            return new ArrayList<>();
+        }
+        Condition claimableCondition = IM_MEDIA_TASK.STATUS.in(
+                        MediaTaskStatus.PENDING.getCode(),
+                        MediaTaskStatus.FAILED.getCode())
+                .and(IM_MEDIA_TASK.NEXT_RETRY_AT.le(nowMillis))
+                .or(IM_MEDIA_TASK.STATUS.eq(MediaTaskStatus.RUNNING.getCode())
+                        .and(IM_MEDIA_TASK.LEASE_EXPIRES_AT.le(nowMillis)));
+
+        List<ImMediaTaskRecord> candidates = dsl.selectFrom(IM_MEDIA_TASK)
+                .where(claimableCondition)
+                .orderBy(IM_MEDIA_TASK.NEXT_RETRY_AT.asc(), IM_MEDIA_TASK.CREATED_AT.asc())
+                .limit(limit)
+                .fetch();
+
+        List<MediaTask> claimed = new ArrayList<>(candidates.size());
+        for (ImMediaTaskRecord candidate : candidates) {
+            int updated = dsl.update(IM_MEDIA_TASK)
+                    .set(IM_MEDIA_TASK.STATUS, MediaTaskStatus.RUNNING.getCode())
+                    .set(IM_MEDIA_TASK.LEASE_OWNER, leaseOwner)
+                    .set(IM_MEDIA_TASK.LEASE_EXPIRES_AT, leaseExpiresAt)
+                    .set(IM_MEDIA_TASK.UPDATED_AT, nowMillis)
+                    .where(IM_MEDIA_TASK.TASK_ID.eq(candidate.getTaskId()))
+                    .and(claimableCondition)
+                    .execute();
+            if (updated == 1) {
+                MediaTask task = toTaskDomain(candidate);
+                task.setStatus(MediaTaskStatus.RUNNING);
+                task.setLeaseOwner(leaseOwner);
+                task.setLeaseExpiresAt(leaseExpiresAt);
+                task.setUpdatedAt(nowMillis);
+                claimed.add(task);
+            }
+        }
+        return claimed;
+    }
+
+    @Override
+    public void updateTask(MediaTask task) {
+        if (task == null || JdbcSqlSupport.isBlank(task.getTaskId())) {
+            return;
+        }
+        dsl.update(IM_MEDIA_TASK)
+                .set(IM_MEDIA_TASK.STATUS, task.getStatus().getCode())
+                .set(IM_MEDIA_TASK.RETRY_COUNT, task.getRetryCount())
+                .set(IM_MEDIA_TASK.MAX_RETRIES, task.getMaxRetries())
+                .set(IM_MEDIA_TASK.NEXT_RETRY_AT, task.getNextRetryAt())
+                .set(IM_MEDIA_TASK.LEASE_OWNER, task.getLeaseOwner())
+                .set(IM_MEDIA_TASK.LEASE_EXPIRES_AT, task.getLeaseExpiresAt())
+                .set(IM_MEDIA_TASK.LAST_ERROR, task.getLastError())
+                .set(IM_MEDIA_TASK.UPDATED_AT, task.getUpdatedAt())
+                .where(IM_MEDIA_TASK.TASK_ID.eq(task.getTaskId()))
+                .execute();
+    }
+
     private static ImMediaObjectRecord toObjectRecord(MediaObject obj) {
         ImMediaObjectRecord rec = new ImMediaObjectRecord();
         rec.setMediaId(obj.getMediaId());
@@ -239,5 +398,79 @@ public class JdbcMediaRepository implements MediaRepository {
         session.setCreatedAt(rec.getCreatedAt() == null ? 0L : rec.getCreatedAt());
         session.setUpdatedAt(rec.getUpdatedAt() == null ? 0L : rec.getUpdatedAt());
         return session;
+    }
+
+    private static ImMediaVariantRecord toVariantRecord(MediaVariant variant) {
+        ImMediaVariantRecord rec = new ImMediaVariantRecord();
+        rec.setVariantId(variant.getVariantId());
+        rec.setMediaId(variant.getMediaId());
+        rec.setTenantId(JdbcSqlSupport.isBlank(variant.getTenantId()) ? "default" : variant.getTenantId());
+        rec.setVariantType(variant.getVariantType().getCode());
+        rec.setStorageProfile(variant.getStorageProfile());
+        rec.setBucket(variant.getBucket());
+        rec.setObjectKey(variant.getObjectKey());
+        rec.setMimeType(variant.getMimeType());
+        rec.setFileSize(variant.getFileSize());
+        rec.setWidth(variant.getWidth());
+        rec.setHeight(variant.getHeight());
+        rec.setStatus(variant.getStatus().getCode());
+        rec.setCreatedAt(variant.getCreatedAt());
+        rec.setUpdatedAt(variant.getUpdatedAt());
+        return rec;
+    }
+
+    private static MediaVariant toVariantDomain(ImMediaVariantRecord rec) {
+        MediaVariant variant = new MediaVariant();
+        variant.setVariantId(rec.getVariantId());
+        variant.setMediaId(rec.getMediaId());
+        variant.setTenantId(rec.getTenantId());
+        variant.setVariantType(MediaVariantType.fromCode(rec.getVariantType()));
+        variant.setStorageProfile(rec.getStorageProfile());
+        variant.setBucket(rec.getBucket());
+        variant.setObjectKey(rec.getObjectKey());
+        variant.setMimeType(rec.getMimeType());
+        variant.setFileSize(rec.getFileSize() == null ? 0L : rec.getFileSize());
+        variant.setWidth(rec.getWidth());
+        variant.setHeight(rec.getHeight());
+        variant.setStatus(MediaVariantStatus.fromCode(rec.getStatus()));
+        variant.setCreatedAt(rec.getCreatedAt() == null ? 0L : rec.getCreatedAt());
+        variant.setUpdatedAt(rec.getUpdatedAt() == null ? 0L : rec.getUpdatedAt());
+        return variant;
+    }
+
+    private static ImMediaTaskRecord toTaskRecord(MediaTask task) {
+        ImMediaTaskRecord rec = new ImMediaTaskRecord();
+        rec.setTaskId(task.getTaskId());
+        rec.setMediaId(task.getMediaId());
+        rec.setTenantId(JdbcSqlSupport.isBlank(task.getTenantId()) ? "default" : task.getTenantId());
+        rec.setTaskType(task.getTaskType().getCode());
+        rec.setStatus(task.getStatus().getCode());
+        rec.setRetryCount(task.getRetryCount());
+        rec.setMaxRetries(task.getMaxRetries());
+        rec.setNextRetryAt(task.getNextRetryAt());
+        rec.setLeaseOwner(task.getLeaseOwner());
+        rec.setLeaseExpiresAt(task.getLeaseExpiresAt());
+        rec.setLastError(task.getLastError());
+        rec.setCreatedAt(task.getCreatedAt());
+        rec.setUpdatedAt(task.getUpdatedAt());
+        return rec;
+    }
+
+    private static MediaTask toTaskDomain(ImMediaTaskRecord rec) {
+        MediaTask task = new MediaTask();
+        task.setTaskId(rec.getTaskId());
+        task.setMediaId(rec.getMediaId());
+        task.setTenantId(rec.getTenantId());
+        task.setTaskType(MediaTaskType.fromCode(rec.getTaskType()));
+        task.setStatus(MediaTaskStatus.fromCode(rec.getStatus()));
+        task.setRetryCount(rec.getRetryCount() == null ? 0 : rec.getRetryCount());
+        task.setMaxRetries(rec.getMaxRetries() == null ? 5 : rec.getMaxRetries());
+        task.setNextRetryAt(rec.getNextRetryAt() == null ? 0L : rec.getNextRetryAt());
+        task.setLeaseOwner(rec.getLeaseOwner());
+        task.setLeaseExpiresAt(rec.getLeaseExpiresAt() == null ? 0L : rec.getLeaseExpiresAt());
+        task.setLastError(rec.getLastError());
+        task.setCreatedAt(rec.getCreatedAt() == null ? 0L : rec.getCreatedAt());
+        task.setUpdatedAt(rec.getUpdatedAt() == null ? 0L : rec.getUpdatedAt());
+        return task;
     }
 }

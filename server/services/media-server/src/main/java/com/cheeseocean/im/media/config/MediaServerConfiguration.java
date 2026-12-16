@@ -6,10 +6,16 @@ import com.cheeseocean.im.common.core.business.repository.MediaRepository;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProviderRegistry;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenProperties;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenSigner;
+import com.cheeseocean.im.common.core.store.lock.DistributedLeaseLock;
 import com.cheeseocean.im.media.service.ImConversationMediaAccessAuthorizer;
+import com.cheeseocean.im.media.service.ImageThumbnailGenerator;
 import com.cheeseocean.im.media.service.MagicBytesDetector;
 import com.cheeseocean.im.media.service.MediaAccessAuthorizer;
+import com.cheeseocean.im.media.service.MediaBackgroundScheduler;
 import com.cheeseocean.im.media.service.MediaOrphanCleanupService;
+import com.cheeseocean.im.media.service.MediaReconciliationService;
+import com.cheeseocean.im.media.service.MediaTaskWorkerService;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.spring.ReferenceBean;
 import org.springframework.beans.factory.ObjectProvider;
@@ -79,5 +85,62 @@ public class MediaServerConfiguration {
             ObjectStorageProviderRegistry providerRegistry,
             MediaProperties mediaProperties) {
         return new MediaOrphanCleanupService(mediaRepository, providerRegistry, mediaProperties);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ImageThumbnailGenerator.class)
+    public ImageThumbnailGenerator imageThumbnailGenerator() {
+        return new ImageThumbnailGenerator();
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "cheeseim.object-storage", name = "enabled", havingValue = "true")
+    @ConditionalOnMissingBean(MediaTaskWorkerService.class)
+    public MediaTaskWorkerService mediaTaskWorkerService(
+            MediaRepository mediaRepository,
+            ObjectStorageProviderRegistry providerRegistry,
+            MediaProperties mediaProperties,
+            ImageThumbnailGenerator imageThumbnailGenerator,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        return new MediaTaskWorkerService(
+                mediaRepository,
+                providerRegistry,
+                mediaProperties,
+                imageThumbnailGenerator,
+                meterRegistryProvider.getIfAvailable());
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "cheeseim.object-storage", name = "enabled", havingValue = "true")
+    @ConditionalOnMissingBean(MediaReconciliationService.class)
+    public MediaReconciliationService mediaReconciliationService(
+            MediaRepository mediaRepository,
+            ObjectStorageProviderRegistry providerRegistry,
+            ObjectProvider<MessageHistoryQueryService> historyQueryServiceProvider,
+            MediaProperties mediaProperties,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        return new MediaReconciliationService(
+                mediaRepository,
+                providerRegistry,
+                historyQueryServiceProvider.getIfAvailable(),
+                mediaProperties,
+                meterRegistryProvider.getIfAvailable());
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "cheeseim.object-storage", name = "enabled", havingValue = "true")
+    @ConditionalOnMissingBean(MediaBackgroundScheduler.class)
+    public MediaBackgroundScheduler mediaBackgroundScheduler(
+            MediaTaskWorkerService taskWorkerService,
+            MediaOrphanCleanupService orphanCleanupService,
+            MediaReconciliationService reconciliationService,
+            MediaProperties mediaProperties,
+            ObjectProvider<DistributedLeaseLock> distributedLeaseLockProvider) {
+        return new MediaBackgroundScheduler(
+                taskWorkerService,
+                orphanCleanupService,
+                reconciliationService,
+                mediaProperties,
+                distributedLeaseLockProvider.getIfAvailable());
     }
 }

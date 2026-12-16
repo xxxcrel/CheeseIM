@@ -13,6 +13,8 @@ import com.cheeseocean.im.common.core.objectstorage.model.UploadPartRequest;
 import com.cheeseocean.im.common.core.objectstorage.model.UploadPlan;
 import com.cheeseocean.im.common.core.objectstorage.model.UploadRequest;
 
+import java.util.Map;
+
 /**
  * 对象存储统一 SPI。业务模块仅依赖本接口，严禁直接依赖具体云厂商或本地文件系统实现。
  *
@@ -54,6 +56,37 @@ public interface ObjectStorageProvider {
      * @return 实际读取到的字节数组；当 {@code offset >= 对象长度} 时返回空数组
      */
     byte[] readRange(ObjectKey key, long offset, int length);
+
+    /**
+     * 有界读取完整对象字节（供异步媒体处理器生成缩略图/封面使用），对象超过 {@code maxBytes} 时拒绝加载以防 OOM。
+     *
+     * @param key      对象定位键
+     * @param maxBytes 允许读取的最大字节数（必须大于 0）
+     * @return 完整对象字节数组
+     */
+    default byte[] readBytes(ObjectKey key, int maxBytes) {
+        if (key == null) {
+            throw new ObjectStorageException(ObjectStorageErrorCode.INVALID_ARGUMENT, "key must not be null");
+        }
+        if (maxBytes <= 0) {
+            throw new ObjectStorageException(ObjectStorageErrorCode.INVALID_ARGUMENT, "maxBytes must be positive");
+        }
+        StorageObjectMetadata metadata = headObject(key);
+        if (metadata.contentLength() > maxBytes) {
+            throw new ObjectStorageException(
+                    ObjectStorageErrorCode.INVALID_ARGUMENT,
+                    "Object size " + metadata.contentLength() + " exceeds maxBytes " + maxBytes);
+        }
+        if (metadata.contentLength() == 0L) {
+            return new byte[0];
+        }
+        return readRange(key, 0L, (int) metadata.contentLength());
+    }
+
+    /**
+     * 服务端直接写入对象（仅用于后台媒体处理写入缩略图、视频封面等衍生对象；客户端大文件上传必须走客户端直传）。
+     */
+    void putObject(ObjectKey key, byte[] content, String contentType, Map<String, String> metadata);
 
     /**
      * 完成 Multipart 分片合并并生成最终对象。

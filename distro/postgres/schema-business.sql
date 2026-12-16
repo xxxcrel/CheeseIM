@@ -393,6 +393,52 @@ CREATE TABLE IF NOT EXISTS im_media_upload_session (
 CREATE INDEX IF NOT EXISTS idx_im_media_upload_status_expires
     ON im_media_upload_session (status, expires_at);
 
+CREATE TABLE IF NOT EXISTS im_media_variant (
+    variant_id      VARCHAR(128) NOT NULL,
+    media_id        VARCHAR(128) NOT NULL,
+    tenant_id       VARCHAR(64)  NOT NULL DEFAULT 'default',
+    variant_type    VARCHAR(32)  NOT NULL,
+    storage_profile VARCHAR(64)  NOT NULL,
+    bucket          VARCHAR(128) NOT NULL,
+    object_key      VARCHAR(512) NOT NULL,
+    mime_type       VARCHAR(128) NOT NULL,
+    file_size       BIGINT       NOT NULL DEFAULT 0,
+    width           INTEGER,
+    height          INTEGER,
+    status          VARCHAR(32)  NOT NULL,
+    created_at      BIGINT       NOT NULL DEFAULT 0,
+    updated_at      BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (variant_id),
+    CONSTRAINT uq_im_media_variant_media_type UNIQUE (media_id, variant_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_im_media_variant_media_status
+    ON im_media_variant (media_id, status);
+
+CREATE TABLE IF NOT EXISTS im_media_task (
+    task_id          VARCHAR(128) NOT NULL,
+    media_id         VARCHAR(128) NOT NULL,
+    tenant_id        VARCHAR(64)  NOT NULL DEFAULT 'default',
+    task_type        VARCHAR(64)  NOT NULL,
+    status           VARCHAR(32)  NOT NULL,
+    retry_count      INTEGER      NOT NULL DEFAULT 0,
+    max_retries      INTEGER      NOT NULL DEFAULT 5,
+    next_retry_at    BIGINT       NOT NULL DEFAULT 0,
+    lease_owner      VARCHAR(128),
+    lease_expires_at BIGINT       NOT NULL DEFAULT 0,
+    last_error       VARCHAR(1024),
+    created_at       BIGINT       NOT NULL DEFAULT 0,
+    updated_at       BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (task_id),
+    CONSTRAINT uq_im_media_task_media_type UNIQUE (media_id, task_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_im_media_task_status_next_retry
+    ON im_media_task (status, next_retry_at);
+
+CREATE INDEX IF NOT EXISTS idx_im_media_task_status_lease
+    ON im_media_task (status, lease_expires_at);
+
 -- 热点更新表开启 HOT 原地更新与激进 autovacuum，避免 MVCC 膨胀。
 ALTER TABLE im_conversation_sequence
     SET (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02);

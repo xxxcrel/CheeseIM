@@ -21,6 +21,7 @@ import com.cheeseocean.im.common.core.objectstorage.model.UploadPlan;
 import com.cheeseocean.im.common.core.objectstorage.model.UploadRequest;
 import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.exception.SdkException;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
@@ -258,6 +259,30 @@ public class S3ObjectStorageProvider implements ObjectStorageProvider, AutoClose
             throw translateException("readRange", ex);
         } catch (SdkException ex) {
             throw translateException("readRange", ex);
+        }
+    }
+
+    @Override
+    public void putObject(ObjectKey key, byte[] content, String contentType, Map<String, String> metadata) {
+        if (key == null) {
+            throw new ObjectStorageException(ObjectStorageErrorCode.INVALID_ARGUMENT, "key must not be null");
+        }
+        byte[] payload = content == null ? new byte[0] : content;
+        String effectiveContentType = (contentType == null || contentType.isBlank())
+                ? "application/octet-stream"
+                : contentType.trim();
+        try {
+            PutObjectRequest.Builder builder = PutObjectRequest.builder()
+                    .bucket(key.bucket())
+                    .key(key.key())
+                    .contentType(effectiveContentType)
+                    .contentLength((long) payload.length);
+            if (metadata != null && !metadata.isEmpty()) {
+                builder.metadata(metadata);
+            }
+            s3Client.putObject(builder.build(), RequestBody.fromBytes(payload));
+        } catch (SdkException ex) {
+            throw translateException("putObject", ex);
         }
     }
 

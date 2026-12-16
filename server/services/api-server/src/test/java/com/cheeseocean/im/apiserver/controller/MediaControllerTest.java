@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.api.media.MediaDownloadGrantResult;
 import com.cheeseocean.im.common.api.media.MediaService;
 import com.cheeseocean.im.common.api.media.MediaType;
 import com.cheeseocean.im.common.api.media.MediaUploadPlanResult;
+import com.cheeseocean.im.common.api.media.MediaVariantType;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -75,5 +76,16 @@ class MediaControllerTest {
         assertThat(batchResp).hasSize(1);
         assertThat(batchResp.get(0).isAllowed()).isTrue();
         assertThat(batchResp.get(0).getDownloadUrl()).isEqualTo("https://cdn.example/get");
+
+        MediaDownloadGrantResult thumbGrant = new MediaDownloadGrantResult();
+        thumbGrant.setMediaId("med_1");
+        thumbGrant.setAllowed(true);
+        thumbGrant.setDownloadUrl("https://cdn.example/get-thumb");
+        thumbGrant.setExpiresAtMs(888888L);
+        when(mediaService.createDownloadGrant(eq("tenant-1"), eq("alice"), eq("med_1"), eq(MediaVariantType.THUMBNAIL)))
+                .thenReturn(thumbGrant);
+
+        MediaDownloadGrantResponse thumbResp = controller.createDownloadGrant(session, "med_1", "thumbnail");
+        assertThat(thumbResp.getDownloadUrl()).isEqualTo("https://cdn.example/get-thumb");
     }
 }

@@ -17,4 +17,7 @@ public class BatchMediaDownloadRequest {
     @NotEmpty(message = "mediaIds 不能为空")
     @Size(max = 50, message = "单次最多批量请求 50 个媒体下载链接")
     private List<String> mediaIds;
+
+    /** 可选衍生版本类型（如 {@code original}、{@code thumbnail}），未指定默认 {@code original}。 */
+    private String variant;
 }

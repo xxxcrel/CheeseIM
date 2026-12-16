@@ -2,6 +2,8 @@ package com.cheeseocean.im.apiserver.model.response;
 
 import lombok.Data;
 
+import java.util.List;
+
 /**
  * 媒体对象基础信息 HTTP 响应。
  *
@@ -23,4 +25,5 @@ public class MediaObjectResponse {
     private String status;
     private long createdAt;
     private long updatedAt;
+    private List<MediaVariantResponse> variants;
 }

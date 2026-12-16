@@ -9,6 +9,7 @@ import com.cheeseocean.im.apiserver.model.response.MediaDownloadGrantResponse;
 import com.cheeseocean.im.apiserver.model.response.MediaObjectResponse;
 import com.cheeseocean.im.apiserver.model.response.MediaUploadPartGrantResponse;
 import com.cheeseocean.im.apiserver.model.response.MediaUploadPlanResponse;
+import com.cheeseocean.im.apiserver.model.response.MediaVariantResponse;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.media.MediaCompleteUploadResult;
@@ -20,6 +21,8 @@ import com.cheeseocean.im.common.api.media.MediaService;
 import com.cheeseocean.im.common.api.media.MediaType;
 import com.cheeseocean.im.common.api.media.MediaUploadPartGrant;
 import com.cheeseocean.im.common.api.media.MediaUploadPlanResult;
+import com.cheeseocean.im.common.api.media.MediaVariantInfo;
+import com.cheeseocean.im.common.api.media.MediaVariantType;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import org.springframework.stereotype.Component;
 
@@ -114,16 +117,25 @@ public class MediaFacade {
     }
 
     public MediaDownloadGrantResponse createDownloadGrant(SessionPrincipal session, String mediaId) {
-        MediaDownloadGrantResult grant = mediaService.createDownloadGrant(
-                session.getTenantId(), session.getUserId(), mediaId);
+        return createDownloadGrant(session, mediaId, null);
+    }
+
+    public MediaDownloadGrantResponse createDownloadGrant(SessionPrincipal session, String mediaId, String variant) {
+        MediaVariantType variantType = parseVariantType(variant);
+        MediaDownloadGrantResult grant = variantType == MediaVariantType.ORIGINAL
+                ? mediaService.createDownloadGrant(session.getTenantId(), session.getUserId(), mediaId)
+                : mediaService.createDownloadGrant(session.getTenantId(), session.getUserId(), mediaId, variantType);
         return toDownloadGrantResponse(grant);
     }
 
     public List<MediaDownloadGrantResponse> createDownloadGrants(
             SessionPrincipal session,
             BatchMediaDownloadRequest request) {
-        List<MediaDownloadGrantResult> grants = mediaService.createDownloadGrants(
-                session.getTenantId(), session.getUserId(), request.getMediaIds());
+        MediaVariantType variantType = parseVariantType(request.getVariant());
+        List<MediaDownloadGrantResult> grants = variantType == MediaVariantType.ORIGINAL
+                ? mediaService.createDownloadGrants(session.getTenantId(), session.getUserId(), request.getMediaIds())
+                : mediaService.createDownloadGrants(
+                        session.getTenantId(), session.getUserId(), request.getMediaIds(), variantType);
         return grants.stream().map(MediaFacade::toDownloadGrantResponse).toList();
     }
 
@@ -159,7 +171,35 @@ public class MediaFacade {
         response.setStatus(info.getStatus() == null ? null : info.getStatus().name());
         response.setCreatedAt(info.getCreatedAt());
         response.setUpdatedAt(info.getUpdatedAt());
+        if (info.getVariants() != null) {
+            response.setVariants(info.getVariants().stream().map(MediaFacade::toVariantResponse).toList());
+        } else {
+            response.setVariants(Collections.emptyList());
+        }
         return response;
+    }
+
+    private static MediaVariantResponse toVariantResponse(MediaVariantInfo variant) {
+        MediaVariantResponse response = new MediaVariantResponse();
+        response.setVariantId(variant.getVariantId());
+        response.setVariantType(variant.getVariantType() == null ? null : variant.getVariantType().getCode());
+        response.setMimeType(variant.getMimeType());
+        response.setFileSize(variant.getFileSize());
+        response.setWidth(variant.getWidth());
+        response.setHeight(variant.getHeight());
+        response.setStatus(variant.getStatus() == null ? null : variant.getStatus().getCode());
+        return response;
+    }
+
+    private static MediaVariantType parseVariantType(String variant) {
+        if (variant == null || variant.isBlank()) {
+            return MediaVariantType.ORIGINAL;
+        }
+        try {
+            return MediaVariantType.fromCode(variant);
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
     }
 
     private static MediaDownloadGrantResponse toDownloadGrantResponse(MediaDownloadGrantResult grant) {

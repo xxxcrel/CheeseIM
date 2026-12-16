@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -80,8 +81,9 @@ public class MediaController {
     @GetMapping("/{mediaId}/download")
     public MediaDownloadGrantResponse createDownloadGrant(
             SessionPrincipal session,
-            @PathVariable("mediaId") String mediaId) {
-        return mediaFacade.createDownloadGrant(session, mediaId);
+            @PathVariable("mediaId") String mediaId,
+            @RequestParam(value = "variant", required = false) String variant) {
+        return mediaFacade.createDownloadGrant(session, mediaId, variant);
     }
 
     @PostMapping("/download-urls")

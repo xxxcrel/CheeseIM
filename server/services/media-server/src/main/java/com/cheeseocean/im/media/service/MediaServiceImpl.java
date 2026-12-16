@@ -13,8 +13,12 @@ import com.cheeseocean.im.common.api.media.MediaType;
 import com.cheeseocean.im.common.api.media.MediaUploadPartGrant;
 import com.cheeseocean.im.common.api.media.MediaUploadPlanResult;
 import com.cheeseocean.im.common.api.media.MediaUploadSessionStatus;
+import com.cheeseocean.im.common.api.media.MediaVariantInfo;
+import com.cheeseocean.im.common.api.media.MediaVariantStatus;
+import com.cheeseocean.im.common.api.media.MediaVariantType;
 import com.cheeseocean.im.common.core.business.model.MediaObject;
 import com.cheeseocean.im.common.core.business.model.MediaUploadSession;
+import com.cheeseocean.im.common.core.business.model.MediaVariant;
 import com.cheeseocean.im.common.core.business.repository.MediaRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
@@ -83,6 +87,7 @@ public class MediaServiceImpl implements MediaService {
     private final MagicBytesDetector magicBytesDetector;
     private final AttachmentTokenSigner attachmentTokenSigner;
     private final MediaAccessAuthorizer accessAuthorizer;
+    private final MediaTaskWorkerService taskWorkerService;
     private final MeterRegistry meterRegistry;
 
     @Autowired
@@ -95,6 +100,7 @@ public class MediaServiceImpl implements MediaService {
             MagicBytesDetector magicBytesDetector,
             AttachmentTokenSigner attachmentTokenSigner,
             MediaAccessAuthorizer accessAuthorizer,
+            ObjectProvider<MediaTaskWorkerService> taskWorkerServiceProvider,
             ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this(
                 mediaRepository,
@@ -105,6 +111,7 @@ public class MediaServiceImpl implements MediaService {
                 magicBytesDetector,
                 attachmentTokenSigner,
                 accessAuthorizer,
+                taskWorkerServiceProvider == null ? null : taskWorkerServiceProvider.getIfAvailable(),
                 meterRegistryProvider == null ? null : meterRegistryProvider.getIfAvailable());
     }
 
@@ -118,6 +125,30 @@ public class MediaServiceImpl implements MediaService {
             AttachmentTokenSigner attachmentTokenSigner,
             MediaAccessAuthorizer accessAuthorizer,
             MeterRegistry meterRegistry) {
+        this(
+                mediaRepository,
+                transactionExecutor,
+                providerRegistry,
+                objectStorageProperties,
+                mediaProperties,
+                magicBytesDetector,
+                attachmentTokenSigner,
+                accessAuthorizer,
+                null,
+                meterRegistry);
+    }
+
+    public MediaServiceImpl(
+            MediaRepository mediaRepository,
+            PersistenceTransactionExecutor transactionExecutor,
+            ObjectStorageProviderRegistry providerRegistry,
+            ObjectStorageProperties objectStorageProperties,
+            MediaProperties mediaProperties,
+            MagicBytesDetector magicBytesDetector,
+            AttachmentTokenSigner attachmentTokenSigner,
+            MediaAccessAuthorizer accessAuthorizer,
+            MediaTaskWorkerService taskWorkerService,
+            MeterRegistry meterRegistry) {
         this.mediaRepository = Objects.requireNonNull(mediaRepository, "mediaRepository");
         this.transactionExecutor = Objects.requireNonNull(transactionExecutor, "transactionExecutor");
         this.providerRegistry = Objects.requireNonNull(providerRegistry, "providerRegistry");
@@ -126,6 +157,7 @@ public class MediaServiceImpl implements MediaService {
         this.magicBytesDetector = Objects.requireNonNull(magicBytesDetector, "magicBytesDetector");
         this.attachmentTokenSigner = attachmentTokenSigner;
         this.accessAuthorizer = Objects.requireNonNull(accessAuthorizer, "accessAuthorizer");
+        this.taskWorkerService = taskWorkerService;
         this.meterRegistry = meterRegistry;
         validateConfiguredProfiles(mediaProperties, providerRegistry);
     }
@@ -372,6 +404,10 @@ public class MediaServiceImpl implements MediaService {
                 mediaRepository.updateUploadSession(session);
             });
 
+            if (taskWorkerService != null) {
+                taskWorkerService.enqueueThumbnailTaskIfEligible(mediaObject);
+            }
+
             recordUploadMetric(mediaObject.getMediaType(), session.getUploadMode(), "completed");
             return buildCompleteResult(mediaObject);
         } catch (BusinessException ex) {
@@ -433,15 +469,27 @@ public class MediaServiceImpl implements MediaService {
         if (!Boolean.TRUE.equals(decisions.get(mediaObject.getMediaId()))) {
             throw new BusinessException(ErrorCode.MEDIA_ACCESS_DENIED);
         }
-        return toInfo(mediaObject);
+        MediaObjectInfo info = toInfo(mediaObject);
+        info.setVariants(loadVisibleVariants(mediaObject.getMediaId()));
+        return info;
     }
 
     @Override
     public MediaDownloadGrantResult createDownloadGrant(String tenantId, String requesterUserId, String mediaId) {
+        return createDownloadGrant(tenantId, requesterUserId, mediaId, MediaVariantType.ORIGINAL);
+    }
+
+    @Override
+    public MediaDownloadGrantResult createDownloadGrant(
+            String tenantId,
+            String requesterUserId,
+            String mediaId,
+            MediaVariantType variantType) {
         if (mediaId == null || mediaId.isBlank()) {
             throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
-        List<MediaDownloadGrantResult> batch = createDownloadGrants(tenantId, requesterUserId, List.of(mediaId.trim()));
+        List<MediaDownloadGrantResult> batch = createDownloadGrants(
+                tenantId, requesterUserId, List.of(mediaId.trim()), variantType);
         MediaDownloadGrantResult single = batch.get(0);
         if (!single.isAllowed()) {
             ErrorCode code = single.getErrorCode() == null
@@ -457,6 +505,15 @@ public class MediaServiceImpl implements MediaService {
             String tenantId,
             String requesterUserId,
             List<String> mediaIds) {
+        return createDownloadGrants(tenantId, requesterUserId, mediaIds, MediaVariantType.ORIGINAL);
+    }
+
+    @Override
+    public List<MediaDownloadGrantResult> createDownloadGrants(
+            String tenantId,
+            String requesterUserId,
+            List<String> mediaIds,
+            MediaVariantType variantType) {
         if (requesterUserId == null || requesterUserId.isBlank() || mediaIds == null || mediaIds.isEmpty()) {
             throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
@@ -465,6 +522,7 @@ public class MediaServiceImpl implements MediaService {
             throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
 
+        MediaVariantType requestedVariant = variantType == null ? MediaVariantType.ORIGINAL : variantType;
         String normalizedTenant = normalizeTenant(tenantId);
         String normalizedUser = requesterUserId.trim();
         List<String> requestedIds = mediaIds.stream()
@@ -485,6 +543,24 @@ public class MediaServiceImpl implements MediaService {
         Map<String, Boolean> authDecisions = authCandidates.isEmpty()
                 ? Map.of()
                 : accessAuthorizer.authorizeBatch(normalizedTenant, normalizedUser, authCandidates);
+
+        Map<String, MediaVariant> availableVariants = Map.of();
+        if (requestedVariant != MediaVariantType.ORIGINAL && !authCandidates.isEmpty()) {
+            List<String> allowedIds = authCandidates.stream()
+                    .map(MediaObject::getMediaId)
+                    .filter(id -> Boolean.TRUE.equals(authDecisions.get(id)))
+                    .toList();
+            if (!allowedIds.isEmpty()) {
+                Map<String, MediaVariant> variantByMediaId = new LinkedHashMap<>();
+                for (MediaVariant variant : mediaRepository.findVariantsByMediaIds(allowedIds)) {
+                    if (variant.getVariantType() == requestedVariant
+                            && variant.getStatus() == MediaVariantStatus.AVAILABLE) {
+                        variantByMediaId.put(variant.getMediaId(), variant);
+                    }
+                }
+                availableVariants = variantByMediaId;
+            }
+        }
 
         Duration downloadTtl = Duration.ofSeconds(Math.max(60L, mediaProperties.getDownload().getUrlExpirationSeconds()));
         List<MediaDownloadGrantResult> results = new ArrayList<>(requestedIds.size());
@@ -511,7 +587,8 @@ public class MediaServiceImpl implements MediaService {
                 continue;
             }
             try {
-                MediaDownloadGrantResult item = buildDownloadGrantResult(obj, downloadTtl);
+                MediaVariant chosenVariant = availableVariants.get(mediaId);
+                MediaDownloadGrantResult item = buildDownloadGrantResult(obj, chosenVariant, downloadTtl);
                 results.add(item);
                 recordDownloadMetric("allowed");
             } catch (ObjectStorageException ex) {
@@ -543,6 +620,7 @@ public class MediaServiceImpl implements MediaService {
         mediaRepository.updateObject(mediaObject);
 
         try {
+            deleteAssociatedVariants(mediaObject.getMediaId(), nowMs);
             ObjectStorageProvider provider = providerRegistry.getProvider(mediaObject.getStorageProfile());
             provider.deleteObject(new ObjectKey(mediaObject.getBucket(), mediaObject.getObjectKey()));
             mediaObject.setStatus(MediaObjectStatus.DELETED);
@@ -626,7 +704,15 @@ public class MediaServiceImpl implements MediaService {
         return Math.max(configured, minRequired);
     }
 
-    private MediaDownloadGrantResult buildDownloadGrantResult(MediaObject obj, Duration downloadTtl) {
+    private MediaDownloadGrantResult buildDownloadGrantResult(
+            MediaObject obj,
+            MediaVariant variant,
+            Duration downloadTtl) {
+        String storageProfile = variant != null ? variant.getStorageProfile() : obj.getStorageProfile();
+        String bucket = variant != null ? variant.getBucket() : obj.getBucket();
+        String objectKeyValue = variant != null ? variant.getObjectKey() : obj.getObjectKey();
+        String mimeType = variant != null ? variant.getMimeType() : obj.getMimeType();
+
         String avatarPublicBaseUrl = blankToNull(mediaProperties.getStorage().getAvatarPublicBaseUrl());
         if (obj.getMediaType() == MediaType.AVATAR && avatarPublicBaseUrl != null) {
             String normalizedBase = avatarPublicBaseUrl.endsWith("/")
@@ -636,17 +722,17 @@ public class MediaServiceImpl implements MediaService {
             MediaDownloadGrantResult item = new MediaDownloadGrantResult();
             item.setMediaId(obj.getMediaId());
             item.setAllowed(true);
-            item.setDownloadUrl(normalizedBase + "/" + obj.getObjectKey());
+            item.setDownloadUrl(normalizedBase + "/" + objectKeyValue);
             item.setHeaders(new LinkedHashMap<>());
             item.setExpiresAtMs(System.currentTimeMillis() + publicTtlSeconds * 1000L);
             return item;
         }
-        ObjectStorageProvider provider = providerRegistry.getProvider(obj.getStorageProfile());
-        String disposition = buildContentDisposition(obj);
+        ObjectStorageProvider provider = providerRegistry.getProvider(storageProfile);
+        String disposition = variant != null ? "inline" : buildContentDisposition(obj);
         DownloadGrant grant = provider.createDownloadGrant(new DownloadRequest(
-                new ObjectKey(obj.getBucket(), obj.getObjectKey()),
+                new ObjectKey(bucket, objectKeyValue),
                 downloadTtl,
-                obj.getMimeType(),
+                mimeType,
                 disposition));
         MediaDownloadGrantResult item = new MediaDownloadGrantResult();
         item.setMediaId(obj.getMediaId());
@@ -655,6 +741,43 @@ public class MediaServiceImpl implements MediaService {
         item.setHeaders(new LinkedHashMap<>(grant.headers()));
         item.setExpiresAtMs(grant.expiresAt().toEpochMilli());
         return item;
+    }
+
+    private List<MediaVariantInfo> loadVisibleVariants(String mediaId) {
+        List<MediaVariant> variants = mediaRepository.findVariantsByMediaIds(List.of(mediaId));
+        if (variants == null || variants.isEmpty()) {
+            return List.of();
+        }
+        List<MediaVariantInfo> infos = new ArrayList<>(variants.size());
+        for (MediaVariant variant : variants) {
+            if (variant.getStatus() == MediaVariantStatus.DELETED) {
+                continue;
+            }
+            MediaVariantInfo info = new MediaVariantInfo();
+            info.setVariantId(variant.getVariantId());
+            info.setVariantType(variant.getVariantType());
+            info.setMimeType(variant.getMimeType());
+            info.setFileSize(variant.getFileSize());
+            info.setWidth(variant.getWidth());
+            info.setHeight(variant.getHeight());
+            info.setStatus(variant.getStatus());
+            infos.add(info);
+        }
+        return infos;
+    }
+
+    private void deleteAssociatedVariants(String mediaId, long nowMs) {
+        List<MediaVariant> variants = mediaRepository.findVariantsByMediaIds(List.of(mediaId));
+        for (MediaVariant variant : variants) {
+            if (variant.getStatus() == MediaVariantStatus.DELETED) {
+                continue;
+            }
+            ObjectStorageProvider variantProvider = providerRegistry.getProvider(variant.getStorageProfile());
+            variantProvider.deleteObject(new ObjectKey(variant.getBucket(), variant.getObjectKey()));
+            variant.setStatus(MediaVariantStatus.DELETED);
+            variant.setUpdatedAt(nowMs);
+            mediaRepository.updateVariant(variant);
+        }
     }
 
     private static void validateConfiguredProfiles(

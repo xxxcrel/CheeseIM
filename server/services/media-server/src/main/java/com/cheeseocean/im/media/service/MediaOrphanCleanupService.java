@@ -2,8 +2,10 @@ package com.cheeseocean.im.media.service;
 
 import com.cheeseocean.im.common.api.media.MediaObjectStatus;
 import com.cheeseocean.im.common.api.media.MediaUploadSessionStatus;
+import com.cheeseocean.im.common.api.media.MediaVariantStatus;
 import com.cheeseocean.im.common.core.business.model.MediaObject;
 import com.cheeseocean.im.common.core.business.model.MediaUploadSession;
+import com.cheeseocean.im.common.core.business.model.MediaVariant;
 import com.cheeseocean.im.common.core.business.repository.MediaRepository;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProvider;
@@ -88,6 +90,18 @@ public class MediaOrphanCleanupService {
                 obj.setStatus(MediaObjectStatus.DELETING);
                 obj.setUpdatedAt(nowMillis);
                 mediaRepository.updateObject(obj);
+
+                List<MediaVariant> variants = mediaRepository.findVariantsByMediaIds(List.of(obj.getMediaId()));
+                for (MediaVariant variant : variants) {
+                    if (variant.getStatus() == MediaVariantStatus.DELETED) {
+                        continue;
+                    }
+                    ObjectStorageProvider variantProvider = providerRegistry.getProvider(variant.getStorageProfile());
+                    variantProvider.deleteObject(new ObjectKey(variant.getBucket(), variant.getObjectKey()));
+                    variant.setStatus(MediaVariantStatus.DELETED);
+                    variant.setUpdatedAt(nowMillis);
+                    mediaRepository.updateVariant(variant);
+                }
 
                 ObjectStorageProvider provider = providerRegistry.getProvider(obj.getStorageProfile());
                 provider.deleteObject(new ObjectKey(obj.getBucket(), obj.getObjectKey()));

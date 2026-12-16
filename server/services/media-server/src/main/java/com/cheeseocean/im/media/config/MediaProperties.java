@@ -18,6 +18,8 @@ public class MediaProperties {
     private Upload upload = new Upload();
     private Download download = new Download();
     private Cleanup cleanup = new Cleanup();
+    private Worker worker = new Worker();
+    private Reconcile reconcile = new Reconcile();
 
     public Storage getStorage() {
         return storage;
@@ -49,6 +51,22 @@ public class MediaProperties {
 
     public void setCleanup(Cleanup cleanup) {
         this.cleanup = cleanup == null ? new Cleanup() : cleanup;
+    }
+
+    public Worker getWorker() {
+        return worker;
+    }
+
+    public void setWorker(Worker worker) {
+        this.worker = worker == null ? new Worker() : worker;
+    }
+
+    public Reconcile getReconcile() {
+        return reconcile;
+    }
+
+    public void setReconcile(Reconcile reconcile) {
+        this.reconcile = reconcile == null ? new Reconcile() : reconcile;
     }
 
     public long maxBytesFor(MediaType mediaType) {
@@ -246,8 +264,26 @@ public class MediaProperties {
     }
 
     public static class Cleanup {
+        private boolean enabled = true;
+        private long intervalMs = 60_000L;
         private long unreferencedGraceSeconds = 86_400L;
         private int batchSize = 100;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public long getIntervalMs() {
+            return intervalMs;
+        }
+
+        public void setIntervalMs(long intervalMs) {
+            this.intervalMs = intervalMs;
+        }
 
         public long getUnreferencedGraceSeconds() {
             return unreferencedGraceSeconds;
@@ -255,6 +291,135 @@ public class MediaProperties {
 
         public void setUnreferencedGraceSeconds(long unreferencedGraceSeconds) {
             this.unreferencedGraceSeconds = unreferencedGraceSeconds;
+        }
+
+        public int getBatchSize() {
+            return batchSize;
+        }
+
+        public void setBatchSize(int batchSize) {
+            this.batchSize = batchSize;
+        }
+    }
+
+    /**
+     * 异步媒体处理 Worker 配置（缩略图生成、指数退避重试与租约时长）。
+     */
+    public static class Worker {
+        private boolean enabled = true;
+        private long pollIntervalMs = 5_000L;
+        private int batchSize = 20;
+        private long leaseMillis = 60_000L;
+        private int maxRetries = 5;
+        private long baseRetryBackoffMs = 5_000L;
+        private long maxRetryBackoffMs = 300_000L;
+        private int thumbnailMaxDimension = 320;
+        private int maxThumbnailInputBytes = 20 * 1024 * 1024;
+        private long maxThumbnailInputPixels = 40_000_000L;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public long getPollIntervalMs() {
+            return pollIntervalMs;
+        }
+
+        public void setPollIntervalMs(long pollIntervalMs) {
+            this.pollIntervalMs = pollIntervalMs;
+        }
+
+        public int getBatchSize() {
+            return batchSize;
+        }
+
+        public void setBatchSize(int batchSize) {
+            this.batchSize = batchSize;
+        }
+
+        public long getLeaseMillis() {
+            return leaseMillis;
+        }
+
+        public void setLeaseMillis(long leaseMillis) {
+            this.leaseMillis = leaseMillis;
+        }
+
+        public int getMaxRetries() {
+            return maxRetries;
+        }
+
+        public void setMaxRetries(int maxRetries) {
+            this.maxRetries = maxRetries;
+        }
+
+        public long getBaseRetryBackoffMs() {
+            return baseRetryBackoffMs;
+        }
+
+        public void setBaseRetryBackoffMs(long baseRetryBackoffMs) {
+            this.baseRetryBackoffMs = baseRetryBackoffMs;
+        }
+
+        public long getMaxRetryBackoffMs() {
+            return maxRetryBackoffMs;
+        }
+
+        public void setMaxRetryBackoffMs(long maxRetryBackoffMs) {
+            this.maxRetryBackoffMs = maxRetryBackoffMs;
+        }
+
+        public int getThumbnailMaxDimension() {
+            return thumbnailMaxDimension;
+        }
+
+        public void setThumbnailMaxDimension(int thumbnailMaxDimension) {
+            this.thumbnailMaxDimension = thumbnailMaxDimension;
+        }
+
+        public int getMaxThumbnailInputBytes() {
+            return maxThumbnailInputBytes;
+        }
+
+        public void setMaxThumbnailInputBytes(int maxThumbnailInputBytes) {
+            this.maxThumbnailInputBytes = maxThumbnailInputBytes;
+        }
+
+        public long getMaxThumbnailInputPixels() {
+            return maxThumbnailInputPixels;
+        }
+
+        public void setMaxThumbnailInputPixels(long maxThumbnailInputPixels) {
+            this.maxThumbnailInputPixels = maxThumbnailInputPixels;
+        }
+    }
+
+    /**
+     * 数据库与对象存储一致性对账配置。
+     */
+    public static class Reconcile {
+        private boolean enabled = true;
+        private long intervalMs = 300_000L;
+        private int batchSize = 100;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public long getIntervalMs() {
+            return intervalMs;
+        }
+
+        public void setIntervalMs(long intervalMs) {
+            this.intervalMs = intervalMs;
         }
 
         public int getBatchSize() {

@@ -450,6 +450,19 @@ public class LocalObjectStorageProvider implements ObjectStorageProvider {
         return new ObjectStorageHealthStatus(healthy, profile, PROVIDER_ID, detail, now);
     }
 
+    @Override
+    public void putObject(ObjectKey key, byte[] content, String contentType, Map<String, String> metadata) {
+        if (key == null) {
+            throw new ObjectStorageException(ObjectStorageErrorCode.INVALID_ARGUMENT, "key must not be null");
+        }
+        byte[] payload = content == null ? new byte[0] : content;
+        String effectiveContentType = (contentType == null || contentType.isBlank())
+                ? "application/octet-stream"
+                : contentType.trim();
+        Map<String, String> effectiveMetadata = metadata == null ? Collections.emptyMap() : new LinkedHashMap<>(metadata);
+        writeObjectBytes(key, payload, effectiveContentType, effectiveMetadata);
+    }
+
     /**
      * 执行本地单次上传（由本地开发流式传输端点与契约测试调用），返回对象 SHA-256 ETag。
      */
@@ -457,6 +470,10 @@ public class LocalObjectStorageProvider implements ObjectStorageProvider {
         LocalTransferClaims claims = tokenSigner.verify(transferToken, LocalTransferOperation.PUT);
         byte[] payload = content == null ? new byte[0] : content;
         ObjectKey key = new ObjectKey(claims.bucket(), claims.key());
+        return writeObjectBytes(key, payload, claims.contentType(), claims.userMetadata());
+    }
+
+    private String writeObjectBytes(ObjectKey key, byte[] payload, String contentType, Map<String, String> userMetadata) {
         Path targetPath = resolveObjectPath(key);
         Path tempFile = null;
         try {
@@ -467,10 +484,10 @@ public class LocalObjectStorageProvider implements ObjectStorageProvider {
             tempFile = null;
             String sha256 = HexFormat.of().formatHex(newSha256().digest(payload));
             writeSidecar(key, new SidecarMetadata(
-                    claims.contentType(),
+                    contentType,
                     sha256,
                     sha256,
-                    claims.userMetadata()));
+                    userMetadata));
             return sha256;
         } catch (IOException ex) {
             deleteQuietly(tempFile);
