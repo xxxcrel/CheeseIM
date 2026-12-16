@@ -198,6 +198,59 @@ tasks.named('check') {
     dependsOn tasks.named('verifyBusinessStorageArchitectureBoundary')
 }
 
+def objectStorageBoundarySources = files(
+        fileTree('common/common-core/src') { include '**/*.java' },
+        fileTree('common/common-api/src/main/java') { include '**/*.java' },
+        fileTree('infra/object-storage-local/src/main/java') { include '**/*.java' },
+        fileTree('services/api-server/src/main/java') { include '**/*.java' },
+        fileTree('services/business/src/main/java') { include '**/*.java' },
+        fileTree('services/postoffice/src/main/java') { include '**/*.java' },
+        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
+        fileTree('services/postman/src/main/java') { include '**/*.java' },
+        fileTree('services/postbox/src/main/java') { include '**/*.java' },
+        fileTree('runtime/ops-cli/src/main/java') { include '**/*.java' }
+)
+
+tasks.register('verifyObjectStorageArchitectureBoundary') {
+    group = 'verification'
+    description = '拒绝 common-core/common-api/feature 依赖具体对象存储适配器或云厂商 SDK，防止反向依赖。'
+    inputs.files(objectStorageBoundarySources)
+    doLast { task ->
+        def violations = []
+        task.inputs.files.files.each { source ->
+            def path = source.path.replace('\\', '/')
+            def text = source.text
+            def coreOrApi = path.contains('/common-core/src/') || path.contains('/common-api/src/main/java/')
+            if (coreOrApi
+                    && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.objectstorage|software\.amazon\.awssdk|io\.minio|com\.aliyun\.oss)\./) {
+                violations << "common module depends on object storage adapter or vendor SDK: ${source}"
+            }
+            def featureSource = path.contains('/api-server/src/main/java/')
+                    || path.contains('/business/src/main/java/')
+                    || path.contains('/postoffice/src/main/java/')
+                    || path.contains('/postmaster/src/main/java/')
+                    || path.contains('/postman/src/main/java/')
+                    || path.contains('/postbox/src/main/java/')
+                    || path.contains('/ops-cli/src/main/java/')
+            if (featureSource
+                    && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.objectstorage|software\.amazon\.awssdk|io\.minio|com\.aliyun\.oss)\./) {
+                violations << "feature imports object storage adapter or vendor SDK: ${source}"
+            }
+            if (path.contains('/object-storage-local/src/main/java/')
+                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(apiserver|business|postoffice|postmaster|postman|postbox|ops)\./) {
+                violations << "object-storage adapter depends back on feature: ${source}"
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException(violations.join(System.lineSeparator()))
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('verifyObjectStorageArchitectureBoundary')
+}
+
 def stateBoundarySources = files(
         fileTree('common/common-core/src') { include '**/*.java' },
         fileTree('infra/infra-state/src/main/java') { include '**/*.java' },
@@ -296,7 +349,7 @@ tasks.register('verifyCodeConventions') {
 
 def moduleDependencyGraphViolations = []
 gradle.projectsEvaluated {
-    def adapterProjects = ['infra-queue', 'infra-state', 'storage-mongo', 'storage-jdbc', 'storage-postgres', 'storage-mysql'] as Set
+    def adapterProjects = ['infra-queue', 'infra-state', 'storage-mongo', 'storage-jdbc', 'storage-postgres', 'storage-mysql', 'object-storage-local'] as Set
     def serviceProjects = ['api-server', 'business', 'postoffice', 'postbox', 'postmaster', 'postman'] as Set
     def runtimeProjects = ['bootstrap-all', 'ops-cli'] as Set
 

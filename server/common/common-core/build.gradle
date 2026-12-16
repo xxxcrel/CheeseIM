@@ -1,3 +1,7 @@
+plugins {
+    id 'java-test-fixtures'
+}
+
 dependencies {
     implementation project(':common-api')
     implementation 'com.google.protobuf:protobuf-java'
@@ -15,4 +19,8 @@ dependencies {
     implementation "io.jsonwebtoken:jjwt-api:${jjwtVersion}"
     runtimeOnly "io.jsonwebtoken:jjwt-impl:${jjwtVersion}"
     runtimeOnly "io.jsonwebtoken:jjwt-jackson:${jjwtVersion}"
+
+    testFixturesImplementation project(':common-api')
+    testFixturesImplementation 'org.junit.jupiter:junit-jupiter'
+    testFixturesImplementation 'org.assertj:assertj-core'
 }

@@ -32,5 +32,9 @@ public final class CommonLoggers {
     /** 社交关系模块：好友申请、好友关系维护、实时通知 */
     public static final Logger SOCIAL = LoggerFactory.getLogger("cheese-im-social");
 
-    private CommonLoggers() {}
+    /** 媒体与对象存储模块：上传下载授权、对象存储适配器与异步媒体处理 */
+    public static final Logger MEDIA = LoggerFactory.getLogger("cheese-im-media");
+
+    private CommonLoggers() {
+    }
 }

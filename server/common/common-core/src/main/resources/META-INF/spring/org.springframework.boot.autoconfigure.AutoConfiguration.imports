@@ -1,1 +1,2 @@
 com.cheeseocean.im.common.core.storage.StorageHealthAutoConfiguration
+com.cheeseocean.im.common.core.objectstorage.ObjectStorageAutoConfiguration
