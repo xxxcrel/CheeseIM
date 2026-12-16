@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -73,5 +74,13 @@ public interface MessageHistoryQueryService {
                     countUnreadMessages(range.getConversationId(), readerUserId, range.getBeginSeq(), range.getEndSeq()));
         }
         return results;
+    }
+
+    /**
+     * 批量按 {@code attachmentId} 查询附件所属会话、消息 ID 与撤回态，供媒体下载鉴权使用。
+     * 未绑定任何历史消息的附件不在返回 Map 中。
+     */
+    default Map<String, AttachmentAccessInfo> findAttachmentAccessInfos(Collection<String> attachmentIds) {
+        return Map.of();
     }
 }

@@ -3,6 +3,9 @@ package com.cheeseocean.im.media.config;
 import com.cheeseocean.im.common.api.media.MediaType;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.util.EnumMap;
+import java.util.Map;
+
 /**
  * 媒体服务业务策略配置，绑定 {@code cheeseim.media.*}。
  *
@@ -11,9 +14,18 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "cheeseim.media")
 public class MediaProperties {
 
+    private Storage storage = new Storage();
     private Upload upload = new Upload();
     private Download download = new Download();
     private Cleanup cleanup = new Cleanup();
+
+    public Storage getStorage() {
+        return storage;
+    }
+
+    public void setStorage(Storage storage) {
+        this.storage = storage == null ? new Storage() : storage;
+    }
 
     public Upload getUpload() {
         return upload;
@@ -50,6 +62,64 @@ public class MediaProperties {
             case FILE -> upload.getMaxFileBytes();
             case AVATAR -> upload.getMaxAvatarBytes();
         };
+    }
+
+    /**
+     * 按媒体类型隔离 Bucket 与逻辑存储 Profile 的路由配置；
+     * 默认为头像分配独立 Bucket（{@code cheeseim-avatar}），可进一步指定独立 Profile 与公共只读 CDN 域名。
+     */
+    public static class Storage {
+        private String avatarBucket = "cheeseim-avatar";
+        private String avatarPublicBaseUrl;
+        private long avatarPublicUrlTtlSeconds = 86_400L;
+        private Map<MediaType, String> profileByType = new EnumMap<>(MediaType.class);
+        private Map<MediaType, String> bucketByType = new EnumMap<>(MediaType.class);
+
+        public String getAvatarBucket() {
+            return avatarBucket;
+        }
+
+        public void setAvatarBucket(String avatarBucket) {
+            this.avatarBucket = avatarBucket;
+        }
+
+        public String getAvatarPublicBaseUrl() {
+            return avatarPublicBaseUrl;
+        }
+
+        public void setAvatarPublicBaseUrl(String avatarPublicBaseUrl) {
+            this.avatarPublicBaseUrl = avatarPublicBaseUrl;
+        }
+
+        public long getAvatarPublicUrlTtlSeconds() {
+            return avatarPublicUrlTtlSeconds;
+        }
+
+        public void setAvatarPublicUrlTtlSeconds(long avatarPublicUrlTtlSeconds) {
+            this.avatarPublicUrlTtlSeconds = avatarPublicUrlTtlSeconds;
+        }
+
+        public Map<MediaType, String> getProfileByType() {
+            return profileByType;
+        }
+
+        public void setProfileByType(Map<MediaType, String> profileByType) {
+            this.profileByType = new EnumMap<>(MediaType.class);
+            if (profileByType != null) {
+                this.profileByType.putAll(profileByType);
+            }
+        }
+
+        public Map<MediaType, String> getBucketByType() {
+            return bucketByType;
+        }
+
+        public void setBucketByType(Map<MediaType, String> bucketByType) {
+            this.bucketByType = new EnumMap<>(MediaType.class);
+            if (bucketByType != null) {
+                this.bucketByType.putAll(bucketByType);
+            }
+        }
     }
 
     public static class Upload {
@@ -148,6 +218,7 @@ public class MediaProperties {
     public static class Download {
         private long urlExpirationSeconds = 600L;
         private int maxBatchSize = 50;
+        private boolean blockRevokedAttachments = true;
 
         public long getUrlExpirationSeconds() {
             return urlExpirationSeconds;
@@ -163,6 +234,14 @@ public class MediaProperties {
 
         public void setMaxBatchSize(int maxBatchSize) {
             this.maxBatchSize = maxBatchSize;
+        }
+
+        public boolean isBlockRevokedAttachments() {
+            return blockRevokedAttachments;
+        }
+
+        public void setBlockRevokedAttachments(boolean blockRevokedAttachments) {
+            this.blockRevokedAttachments = blockRevokedAttachments;
         }
     }
 

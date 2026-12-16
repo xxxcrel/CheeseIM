@@ -1,22 +1,23 @@
 package com.cheeseocean.im.media.config;
 
-import com.cheeseocean.im.common.api.media.MediaType;
-import com.cheeseocean.im.common.core.business.model.MediaObject;
+import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
+import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.core.business.repository.MediaRepository;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProviderRegistry;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenProperties;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenSigner;
+import com.cheeseocean.im.media.service.ImConversationMediaAccessAuthorizer;
 import com.cheeseocean.im.media.service.MagicBytesDetector;
 import com.cheeseocean.im.media.service.MediaAccessAuthorizer;
 import com.cheeseocean.im.media.service.MediaOrphanCleanupService;
+import org.apache.dubbo.config.annotation.DubboReference;
+import org.apache.dubbo.config.spring.ReferenceBean;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * {@code media-server} 领域组件与默认扩展点装配。
@@ -43,17 +44,31 @@ public class MediaServerConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean(MessageHistoryQueryService.class)
+    @ConditionalOnProperty(prefix = "cheeseim.object-storage", name = "enabled", havingValue = "true")
+    @DubboReference(check = false, retries = 0, actives = 100)
+    public ReferenceBean<MessageHistoryQueryService> mediaHistoryQueryServiceReference() {
+        return new ReferenceBean<>();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ConversationPermissionService.class)
+    @ConditionalOnProperty(prefix = "cheeseim.object-storage", name = "enabled", havingValue = "true")
+    @DubboReference(check = false, retries = 0, actives = 100)
+    public ReferenceBean<ConversationPermissionService> mediaConversationPermissionServiceReference() {
+        return new ReferenceBean<>();
+    }
+
+    @Bean
     @ConditionalOnMissingBean(MediaAccessAuthorizer.class)
-    public MediaAccessAuthorizer defaultMediaAccessAuthorizer() {
-        return (tenantId, requesterUserId, mediaObjects) -> {
-            Map<String, Boolean> decisions = new LinkedHashMap<>();
-            for (MediaObject obj : mediaObjects) {
-                boolean allowed = obj.getMediaType() == MediaType.AVATAR
-                        || (requesterUserId != null && requesterUserId.equals(obj.getOwnerId()));
-                decisions.put(obj.getMediaId(), allowed);
-            }
-            return decisions;
-        };
+    public MediaAccessAuthorizer mediaAccessAuthorizer(
+            ObjectProvider<MessageHistoryQueryService> historyQueryServiceProvider,
+            ObjectProvider<ConversationPermissionService> conversationPermissionServiceProvider,
+            MediaProperties mediaProperties) {
+        return new ImConversationMediaAccessAuthorizer(
+                historyQueryServiceProvider.getIfAvailable(),
+                conversationPermissionServiceProvider.getIfAvailable(),
+                mediaProperties);
     }
 
     @Bean

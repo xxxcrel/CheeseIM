@@ -10,12 +10,14 @@ import com.cheeseocean.im.common.api.enums.MessagePreviewType;
 import com.cheeseocean.im.common.api.enums.MessageSource;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.enums.PlatformType;
+import com.cheeseocean.im.common.api.message.AttachmentAccessInfo;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
@@ -27,6 +29,7 @@ import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -51,6 +54,7 @@ public class HistoryQueryService implements MessageHistoryQueryService {
     static final int DEFAULT_PULL_LIMIT = 100;
     static final int MAX_PULL_LIMIT = 200;
     private static final int MAX_BATCH_UNREAD_RANGES = 50;
+    private static final int MAX_BATCH_ATTACHMENTS = 50;
 
     private final MessageHistoryRepository messageHistoryRepository;
     private final MessagePreviewResolver messagePreviewResolver;
@@ -449,5 +453,58 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             // 退出群后 provider 故障不能复用过去的 allow；授权不可用即拒绝读取。
             return false;
         }
+    }
+
+    @Override
+    public Map<String, AttachmentAccessInfo> findAttachmentAccessInfos(Collection<String> attachmentIds) {
+        if (attachmentIds == null || attachmentIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> bounded = attachmentIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .map(String::trim)
+                .distinct()
+                .limit(MAX_BATCH_ATTACHMENTS)
+                .toList();
+        if (bounded.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, AttachmentMetadata> metadataMap = messageHistoryRepository.findAttachmentMetadataBatch(bounded);
+        if (metadataMap == null || metadataMap.isEmpty()) {
+            return Map.of();
+        }
+        List<String> serverMsgIds = bounded.stream()
+                .map(metadataMap::get)
+                .filter(meta -> meta != null && meta.getServerMsgId() != null && !meta.getServerMsgId().isBlank())
+                .map(AttachmentMetadata::getServerMsgId)
+                .distinct()
+                .toList();
+        Set<String> revokedMsgIds = new HashSet<>();
+        if (!serverMsgIds.isEmpty()) {
+            List<MessageMutation> revoked = messageHistoryRepository.findRevokedMutations(serverMsgIds);
+            if (revoked != null) {
+                for (MessageMutation mutation : revoked) {
+                    if (mutation != null && mutation.getServerMsgId() != null) {
+                        revokedMsgIds.add(mutation.getServerMsgId());
+                    }
+                }
+            }
+        }
+        Map<String, AttachmentAccessInfo> results = new LinkedHashMap<>(metadataMap.size());
+        for (Map.Entry<String, AttachmentMetadata> entry : metadataMap.entrySet()) {
+            AttachmentMetadata meta = entry.getValue();
+            if (meta == null) {
+                continue;
+            }
+            AttachmentAccessInfo info = new AttachmentAccessInfo();
+            info.setAttachmentId(meta.getId());
+            info.setConversationId(meta.getConversationId());
+            info.setServerMsgId(meta.getServerMsgId());
+            info.setSenderId(meta.getSenderId());
+            info.setContentType(meta.getContentType());
+            info.setRevoked(meta.getServerMsgId() != null && revokedMsgIds.contains(meta.getServerMsgId()));
+            results.put(entry.getKey(), info);
+        }
+        return results;
     }
 }

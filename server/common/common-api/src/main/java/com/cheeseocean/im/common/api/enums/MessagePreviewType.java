@@ -10,6 +10,14 @@ package com.cheeseocean.im.common.api.enums;
 public enum MessagePreviewType implements IEnum {
     /** 文本预览。 */
     TEXT("文本"),
+    /** 图片预览。 */
+    IMAGE("图片"),
+    /** 语音预览。 */
+    VOICE("语音"),
+    /** 视频预览。 */
+    VIDEO("视频"),
+    /** 文件预览。 */
+    FILE("文件"),
     /** 已读回执预览。 */
     READ_RECEIPT("已读回执"),
     /** 撤回消息预览。 */

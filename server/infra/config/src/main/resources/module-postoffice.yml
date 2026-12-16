@@ -113,6 +113,11 @@ cheeseim:
       max-text-bytes: ${CHEESEIM_MESSAGE_MAX_TEXT_BYTES:16384}
       max-custom-bytes: ${CHEESEIM_MESSAGE_MAX_CUSTOM_BYTES:65536}
       max-media-metadata-bytes: ${CHEESEIM_MESSAGE_MAX_MEDIA_METADATA_BYTES:32768}
+  media:
+    attachment-token:
+      secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET:}
+      previous-secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_PREVIOUS_SECRET:}
+      ttl-seconds: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_TTL_SECONDS:600}
       max-default-bytes: ${CHEESEIM_MESSAGE_MAX_DEFAULT_BYTES:32768}
 logging:
   level:

@@ -11,17 +11,22 @@ import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.MessageSource;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.objectstorage.ObjectStorageException;
+import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenSigner;
+import com.cheeseocean.im.common.core.util.MediaContentPreviewUtil;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
@@ -34,6 +39,8 @@ import java.util.concurrent.CompletableFuture;
 @Component
 public class ChatMessageHandler implements AsyncMessageHandler {
 
+    public static final String ATTR_ATTACHMENT_TOKEN = "attachmentToken";
+
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
     @DubboReference(check = false, retries = 0)
@@ -42,26 +49,46 @@ public class ChatMessageHandler implements AsyncMessageHandler {
     private final ConnectionSessionGuard connectionSessionGuard;
     private final ServerProperties.MessageLimitsConfig messageLimits;
     private final LocalMessageSendService localMessageSendService;
+    private final AttachmentTokenSigner attachmentTokenSigner;
+    private final MeterRegistry meterRegistry;
 
     @Autowired
     public ChatMessageHandler(
             ConnectionSessionGuard connectionSessionGuard,
             ServerProperties serverProperties,
-            ObjectProvider<LocalMessageSendService> localMessageSendServiceProvider) {
-        this(connectionSessionGuard, serverProperties, localMessageSendServiceProvider.getIfAvailable());
+            ObjectProvider<LocalMessageSendService> localMessageSendServiceProvider,
+            ObjectProvider<AttachmentTokenSigner> attachmentTokenSignerProvider,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        this(
+                connectionSessionGuard,
+                serverProperties,
+                localMessageSendServiceProvider == null ? null : localMessageSendServiceProvider.getIfAvailable(),
+                attachmentTokenSignerProvider == null ? null : attachmentTokenSignerProvider.getIfAvailable(),
+                meterRegistryProvider == null ? null : meterRegistryProvider.getIfAvailable());
     }
 
     public ChatMessageHandler(ConnectionSessionGuard connectionSessionGuard, ServerProperties serverProperties) {
-        this(connectionSessionGuard, serverProperties, (LocalMessageSendService) null);
+        this(connectionSessionGuard, serverProperties, (LocalMessageSendService) null, null, null);
     }
 
     public ChatMessageHandler(
             ConnectionSessionGuard connectionSessionGuard,
             ServerProperties serverProperties,
             LocalMessageSendService localMessageSendService) {
+        this(connectionSessionGuard, serverProperties, localMessageSendService, null, null);
+    }
+
+    public ChatMessageHandler(
+            ConnectionSessionGuard connectionSessionGuard,
+            ServerProperties serverProperties,
+            LocalMessageSendService localMessageSendService,
+            AttachmentTokenSigner attachmentTokenSigner,
+            MeterRegistry meterRegistry) {
         this.connectionSessionGuard = connectionSessionGuard;
         this.messageLimits = serverProperties.getMessageLimits();
         this.localMessageSendService = localMessageSendService;
+        this.attachmentTokenSigner = attachmentTokenSigner;
+        this.meterRegistry = meterRegistry;
     }
 
     @Override
@@ -276,7 +303,73 @@ public class ChatMessageHandler implements AsyncMessageHandler {
             return "消息内容超过允许大小: " + maxContentBytes + " bytes";
         }
 
+        if (message.getContentType().hasAttachment()) {
+            String attachmentError = verifyAttachmentTokenLocally(message, connection);
+            if (attachmentError != null) {
+                return attachmentError;
+            }
+        }
+
         return null;
+    }
+
+    /**
+     * 网关侧零 RPC 本地校验富媒体附件发送令牌，验证通过后剥离临时令牌避免落库或透传给接收方。
+     */
+    private String verifyAttachmentTokenLocally(Message message, UserConnection connection) {
+        if (attachmentTokenSigner == null || !attachmentTokenSigner.isConfigured()) {
+            stripAttachmentTokenAttribute(message);
+            return null;
+        }
+        String attachmentId = MediaContentPreviewUtil.extractJsonField(message.getContent(), "attachmentId");
+        if (attachmentId == null) {
+            recordAttachmentVerifyMetric("missing_attachment_id");
+            return "富媒体消息缺少有效 attachmentId";
+        }
+        String token = extractAttachmentToken(message);
+        if (token == null) {
+            recordAttachmentVerifyMetric("missing_token");
+            return "富媒体消息缺少 attachmentToken";
+        }
+        try {
+            attachmentTokenSigner.verifyForSend(
+                    token,
+                    connection.getUserID(),
+                    attachmentId,
+                    message.getContentType());
+            stripAttachmentTokenAttribute(message);
+            recordAttachmentVerifyMetric("ok");
+            return null;
+        } catch (ObjectStorageException ex) {
+            recordAttachmentVerifyMetric("rejected");
+            return "附件发送令牌无效或已过期";
+        }
+    }
+
+    private static String extractAttachmentToken(Message message) {
+        Map<String, String> attrs = message.getAttributes();
+        if (attrs != null) {
+            String attrToken = attrs.get(ATTR_ATTACHMENT_TOKEN);
+            if (attrToken != null && !attrToken.isBlank()) {
+                return attrToken.trim();
+            }
+        }
+        return MediaContentPreviewUtil.extractJsonField(message.getContent(), ATTR_ATTACHMENT_TOKEN);
+    }
+
+    private static void stripAttachmentTokenAttribute(Message message) {
+        Map<String, String> attrs = message.getAttributes();
+        if (attrs != null && attrs.containsKey(ATTR_ATTACHMENT_TOKEN)) {
+            Map<String, String> cleaned = new LinkedHashMap<>(attrs);
+            cleaned.remove(ATTR_ATTACHMENT_TOKEN);
+            message.setAttributes(cleaned);
+        }
+    }
+
+    private void recordAttachmentVerifyMetric(String result) {
+        if (meterRegistry != null) {
+            meterRegistry.counter("cheeseim_media_attachment_token_verify_total", "result", result).increment();
+        }
     }
 
     private boolean isClientSendableContent(ContentType contentType) {

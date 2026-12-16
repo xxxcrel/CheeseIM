@@ -437,6 +437,29 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     @Override
+    public Map<String, AttachmentMetadata> findAttachmentMetadataBatch(Collection<String> attachmentIds) {
+        if (attachmentIds == null || attachmentIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> valid = attachmentIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (valid.isEmpty()) {
+            return Map.of();
+        }
+        Query query = Query.query(Criteria.where("_id").in(valid));
+        Map<String, AttachmentMetadata> result = new LinkedHashMap<>(valid.size());
+        for (AttachmentMetadataDoc doc : mongoTemplate.find(query, AttachmentMetadataDoc.class)) {
+            AttachmentMetadata model = toModel(doc);
+            if (model != null && model.getId() != null) {
+                result.put(model.getId(), model);
+            }
+        }
+        return result;
+    }
+
+    @Override
     public List<MessageMutation> findRevokedMutations(List<String> serverMsgIds) {
         Set<String> ids = new HashSet<>();
         for (String id : serverMsgIds) {

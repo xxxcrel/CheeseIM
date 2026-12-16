@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.core.history.model.MessageSlot;
 
 import java.time.Instant;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -70,6 +71,26 @@ public interface MessageHistoryRepository {
     MessageSlot findSlot(String conversationId, long seq);
 
     AttachmentMetadata findAttachmentMetadata(String attachmentId);
+
+    /**
+     * 批量按 {@code attachmentId} 查询附件元数据；存储实现可覆盖为单次批量点查。
+     */
+    default Map<String, AttachmentMetadata> findAttachmentMetadataBatch(Collection<String> attachmentIds) {
+        if (attachmentIds == null || attachmentIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, AttachmentMetadata> results = new LinkedHashMap<>();
+        for (String id : attachmentIds) {
+            if (id == null || id.isBlank()) {
+                continue;
+            }
+            AttachmentMetadata meta = findAttachmentMetadata(id);
+            if (meta != null && meta.getId() != null) {
+                results.put(meta.getId(), meta);
+            }
+        }
+        return results;
+    }
 
     List<MessageMutation> findRevokedMutations(List<String> serverMsgIds);
 

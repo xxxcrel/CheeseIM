@@ -420,6 +420,12 @@ sequenceDiagram
 ```yaml
 cheeseim:
   media:
+    storage:
+      avatar-bucket: ${CHEESEIM_MEDIA_AVATAR_BUCKET:cheeseim-avatar}
+      avatar-public-base-url: ${CHEESEIM_MEDIA_AVATAR_PUBLIC_BASE_URL:}
+      avatar-public-url-ttl-seconds: ${CHEESEIM_MEDIA_AVATAR_PUBLIC_URL_TTL_SECONDS:86400}
+      profile-by-type:
+        AVATAR: ${CHEESEIM_MEDIA_AVATAR_STORAGE_PROFILE:}
     attachment-token:
       secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET:}
       previous-secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_PREVIOUS_SECRET:}
@@ -433,6 +439,7 @@ cheeseim:
     download:
       url-expiration-seconds: ${CHEESEIM_MEDIA_DOWNLOAD_URL_TTL_SECONDS:600}
       max-batch-size: ${CHEESEIM_MEDIA_DOWNLOAD_MAX_BATCH:50}
+      block-revoked-attachments: ${CHEESEIM_MEDIA_BLOCK_REVOKED_ATTACHMENTS:true}
     cleanup:
       unreferenced-grace-seconds: ${CHEESEIM_MEDIA_UNREFERENCED_GRACE_SECONDS:86400}
   object-storage:
@@ -450,7 +457,9 @@ cheeseim:
           secret-key: ${CHEESEIM_S3_SECRET_KEY:}
 ```
 
-说明：分离内网 `endpoint`（`media-server` 执行 `headObject`/`readRange`/`deleteObject`）与外网 `public-endpoint`（签发给客户端直传/直下的 Presigned URL Host，避免 K8s 内网域名泄漏到客户端）。
+说明：
+- 分离内网 `endpoint`（`media-server` 执行 `headObject`/`readRange`/`deleteObject`）与外网 `public-endpoint`（签发给客户端直传/直下的 Presigned URL Host，避免 K8s 内网域名泄漏到客户端）。
+- **头像独立 Bucket 与隔离策略**：`MediaType.AVATAR` 默认写入独立 Bucket `cheeseim-avatar`（与私密聊天附件所在的 `cheeseim-media` 隔离生命周期与访问策略）；生产环境还可通过 `cheeseim.media.storage.profile-by-type.AVATAR=avatar` 路由至独立对象存储 Profile，并可选配置 `avatar-public-base-url` 输出长缓存 CDN URL（私密聊天附件严禁走公共域名，始终签发短期 Presigned URL）。
 
 ### 8.2 生命周期清理与灾备
 

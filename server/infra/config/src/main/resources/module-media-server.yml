@@ -11,6 +11,12 @@ cheeseim:
   object-storage:
     enabled: ${CHEESEIM_OBJECT_STORAGE_ENABLED:true}
   media:
+    storage:
+      avatar-bucket: ${CHEESEIM_MEDIA_AVATAR_BUCKET:cheeseim-avatar}
+      avatar-public-base-url: ${CHEESEIM_MEDIA_AVATAR_PUBLIC_BASE_URL:}
+      avatar-public-url-ttl-seconds: ${CHEESEIM_MEDIA_AVATAR_PUBLIC_URL_TTL_SECONDS:86400}
+      profile-by-type:
+        AVATAR: ${CHEESEIM_MEDIA_AVATAR_STORAGE_PROFILE:}
     attachment-token:
       secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET:}
       previous-secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_PREVIOUS_SECRET:}
@@ -28,6 +34,7 @@ cheeseim:
     download:
       url-expiration-seconds: ${CHEESEIM_MEDIA_DOWNLOAD_URL_TTL_SECONDS:600}
       max-batch-size: ${CHEESEIM_MEDIA_DOWNLOAD_MAX_BATCH:50}
+      block-revoked-attachments: ${CHEESEIM_MEDIA_BLOCK_REVOKED_ATTACHMENTS:true}
     cleanup:
       unreferenced-grace-seconds: ${CHEESEIM_MEDIA_UNREFERENCED_GRACE_SECONDS:86400}
       batch-size: ${CHEESEIM_MEDIA_CLEANUP_BATCH_SIZE:100}

@@ -127,6 +127,7 @@ public class MediaServiceImpl implements MediaService {
         this.attachmentTokenSigner = attachmentTokenSigner;
         this.accessAuthorizer = Objects.requireNonNull(accessAuthorizer, "accessAuthorizer");
         this.meterRegistry = meterRegistry;
+        validateConfiguredProfiles(mediaProperties, providerRegistry);
     }
 
     @Override
@@ -141,11 +142,11 @@ public class MediaServiceImpl implements MediaService {
 
         String tenantId = normalizeTenant(command.getTenantId());
         String ownerId = command.getOwnerId().trim();
-        String storageProfile = providerRegistry.getDefaultProfile();
+        String storageProfile = resolveStorageProfile(command.getMediaType());
         ObjectStorageProvider provider = providerRegistry.getProvider(storageProfile);
         ObjectStorageCapabilities capabilities = provider.capabilities();
 
-        String bucket = resolveBucket(storageProfile);
+        String bucket = resolveBucket(command.getMediaType(), storageProfile);
         String mediaId = "med_" + UUID.randomUUID().toString().replace("-", "");
         String uploadId = "upl_" + UUID.randomUUID().toString().replace("-", "");
         String objectKeyValue = buildObjectKey(tenantId, command.getMediaType(), mediaId);
@@ -510,19 +511,7 @@ public class MediaServiceImpl implements MediaService {
                 continue;
             }
             try {
-                ObjectStorageProvider provider = providerRegistry.getProvider(obj.getStorageProfile());
-                String disposition = buildContentDisposition(obj);
-                DownloadGrant grant = provider.createDownloadGrant(new DownloadRequest(
-                        new ObjectKey(obj.getBucket(), obj.getObjectKey()),
-                        downloadTtl,
-                        obj.getMimeType(),
-                        disposition));
-                MediaDownloadGrantResult item = new MediaDownloadGrantResult();
-                item.setMediaId(mediaId);
-                item.setAllowed(true);
-                item.setDownloadUrl(grant.downloadUrl());
-                item.setHeaders(new LinkedHashMap<>(grant.headers()));
-                item.setExpiresAtMs(grant.expiresAt().toEpochMilli());
+                MediaDownloadGrantResult item = buildDownloadGrantResult(obj, downloadTtl);
                 results.add(item);
                 recordDownloadMetric("allowed");
             } catch (ObjectStorageException ex) {
@@ -637,9 +626,75 @@ public class MediaServiceImpl implements MediaService {
         return Math.max(configured, minRequired);
     }
 
-    private String resolveBucket(String storageProfile) {
+    private MediaDownloadGrantResult buildDownloadGrantResult(MediaObject obj, Duration downloadTtl) {
+        String avatarPublicBaseUrl = blankToNull(mediaProperties.getStorage().getAvatarPublicBaseUrl());
+        if (obj.getMediaType() == MediaType.AVATAR && avatarPublicBaseUrl != null) {
+            String normalizedBase = avatarPublicBaseUrl.endsWith("/")
+                    ? avatarPublicBaseUrl.substring(0, avatarPublicBaseUrl.length() - 1)
+                    : avatarPublicBaseUrl;
+            long publicTtlSeconds = Math.max(60L, mediaProperties.getStorage().getAvatarPublicUrlTtlSeconds());
+            MediaDownloadGrantResult item = new MediaDownloadGrantResult();
+            item.setMediaId(obj.getMediaId());
+            item.setAllowed(true);
+            item.setDownloadUrl(normalizedBase + "/" + obj.getObjectKey());
+            item.setHeaders(new LinkedHashMap<>());
+            item.setExpiresAtMs(System.currentTimeMillis() + publicTtlSeconds * 1000L);
+            return item;
+        }
+        ObjectStorageProvider provider = providerRegistry.getProvider(obj.getStorageProfile());
+        String disposition = buildContentDisposition(obj);
+        DownloadGrant grant = provider.createDownloadGrant(new DownloadRequest(
+                new ObjectKey(obj.getBucket(), obj.getObjectKey()),
+                downloadTtl,
+                obj.getMimeType(),
+                disposition));
+        MediaDownloadGrantResult item = new MediaDownloadGrantResult();
+        item.setMediaId(obj.getMediaId());
+        item.setAllowed(true);
+        item.setDownloadUrl(grant.downloadUrl());
+        item.setHeaders(new LinkedHashMap<>(grant.headers()));
+        item.setExpiresAtMs(grant.expiresAt().toEpochMilli());
+        return item;
+    }
+
+    private static void validateConfiguredProfiles(
+            MediaProperties mediaProperties,
+            ObjectStorageProviderRegistry providerRegistry) {
+        for (Map.Entry<MediaType, String> entry : mediaProperties.getStorage().getProfileByType().entrySet()) {
+            String profile = blankToNull(entry.getValue());
+            if (profile != null && !providerRegistry.hasProfile(profile)) {
+                throw new IllegalStateException(
+                        "Configured storage profile '" + profile + "' for mediaType " + entry.getKey()
+                                + " is not registered; available=" + providerRegistry.profileNames());
+            }
+        }
+    }
+
+    private String resolveStorageProfile(MediaType mediaType) {
+        String configured = blankToNull(mediaProperties.getStorage().getProfileByType().get(mediaType));
+        return configured != null ? configured : providerRegistry.getDefaultProfile();
+    }
+
+    private String resolveBucket(MediaType mediaType, String storageProfile) {
+        String explicitBucket = blankToNull(mediaProperties.getStorage().getBucketByType().get(mediaType));
+        if (explicitBucket != null) {
+            return explicitBucket;
+        }
+        String dedicatedProfile = blankToNull(mediaProperties.getStorage().getProfileByType().get(mediaType));
+        if (dedicatedProfile != null) {
+            ObjectStorageProviderProperties dedicatedCfg = objectStorageProperties.getProviders().get(dedicatedProfile);
+            if (dedicatedCfg != null && blankToNull(dedicatedCfg.getBucket()) != null) {
+                return dedicatedCfg.getBucket().trim();
+            }
+        }
+        if (mediaType == MediaType.AVATAR) {
+            String avatarBucket = blankToNull(mediaProperties.getStorage().getAvatarBucket());
+            if (avatarBucket != null) {
+                return avatarBucket;
+            }
+        }
         ObjectStorageProviderProperties cfg = objectStorageProperties.getProviders().get(storageProfile);
-        if (cfg != null && cfg.getBucket() != null && !cfg.getBucket().isBlank()) {
+        if (cfg != null && blankToNull(cfg.getBucket()) != null) {
             return cfg.getBucket().trim();
         }
         return DEFAULT_BUCKET_FALLBACK;

@@ -443,6 +443,29 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     @Override
+    public Map<String, AttachmentMetadata> findAttachmentMetadataBatch(Collection<String> attachmentIds) {
+        if (attachmentIds == null || attachmentIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> valid = attachmentIds.stream()
+                .filter(id -> !JdbcSqlSupport.isBlank(id))
+                .distinct()
+                .toList();
+        if (valid.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, AttachmentMetadata> result = new LinkedHashMap<>(valid.size());
+        for (AttachmentMetadata mapped : dsl.selectFrom(IM_ATTACHMENT_METADATA)
+                .where(IM_ATTACHMENT_METADATA.ATTACHMENT_ID.in(valid))
+                .fetch(JdbcMessageHistoryRepository::mapAttachment)) {
+            if (mapped.getId() != null) {
+                result.put(mapped.getId(), mapped);
+            }
+        }
+        return result;
+    }
+
+    @Override
     public List<MessageMutation> findRevokedMutations(List<String> serverMsgIds) {
         if (serverMsgIds == null || serverMsgIds.isEmpty()) {
             return List.of();

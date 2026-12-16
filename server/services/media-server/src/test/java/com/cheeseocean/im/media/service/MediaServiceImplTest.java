@@ -307,4 +307,164 @@ class MediaServiceImplTest {
         assertThat(mediaRepository.findObjectById(plan.getMediaId()).orElseThrow().getStatus())
                 .isEqualTo(MediaObjectStatus.DELETED);
     }
+
+    @Test
+    void shouldRouteAvatarToIndependentBucketByDefaultWhileKeepingChatImagesInPrimaryBucket() {
+        byte[] pngBytes = new byte[]{
+                (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4
+        };
+
+        MediaCreateUploadCommand avatarCmd = new MediaCreateUploadCommand();
+        avatarCmd.setOwnerId("alice");
+        avatarCmd.setMediaType(MediaType.AVATAR);
+        avatarCmd.setFileName("avatar.png");
+        avatarCmd.setMimeType("image/png");
+        avatarCmd.setFileSize(pngBytes.length);
+
+        MediaUploadPlanResult avatarPlan = mediaService.createUpload(avatarCmd);
+        MediaObject avatarObj = mediaRepository.findObjectById(avatarPlan.getMediaId()).orElseThrow();
+        assertThat(avatarObj.getStorageProfile()).isEqualTo("primary");
+        assertThat(avatarObj.getBucket()).isEqualTo("cheeseim-avatar");
+
+        localProvider.executePut(LocalObjectStorageProvider.extractTokenFromUrl(avatarPlan.getUploadUrl()), pngBytes);
+        MediaCompleteUploadResult completed = mediaService.completeUpload(null, "alice", avatarPlan.getUploadId(), List.of());
+        assertThat(completed.getAttachmentToken()).isNull();
+        assertThat(completed.getMedia().getStatus()).isEqualTo(MediaObjectStatus.AVAILABLE);
+
+        MediaDownloadGrantResult downloadGrant = mediaService.createDownloadGrant(null, "bob", avatarPlan.getMediaId());
+        LocalObjectStorageProvider.LocalDownloadPayload payload = localProvider.executeGet(
+                LocalObjectStorageProvider.extractTokenFromUrl(downloadGrant.getDownloadUrl()));
+        assertThat(payload.content()).isEqualTo(pngBytes);
+        assertThat(payload.contentDisposition()).isEqualTo("inline");
+
+        MediaCreateUploadCommand imageCmd = new MediaCreateUploadCommand();
+        imageCmd.setOwnerId("alice");
+        imageCmd.setMediaType(MediaType.IMAGE);
+        imageCmd.setFileName("chat.png");
+        imageCmd.setMimeType("image/png");
+        imageCmd.setFileSize(pngBytes.length);
+
+        MediaUploadPlanResult imagePlan = mediaService.createUpload(imageCmd);
+        MediaObject imageObj = mediaRepository.findObjectById(imagePlan.getMediaId()).orElseThrow();
+        assertThat(imageObj.getBucket()).isEqualTo("cheeseim-media");
+    }
+
+    @Test
+    void shouldSupportDedicatedAvatarProfileAndPublicCdnBaseUrlWithoutExposingPrivateAttachments() {
+        ObjectStorageProperties multiProps = new ObjectStorageProperties();
+        multiProps.setDefaultProfile("primary");
+
+        ObjectStorageProviderProperties primaryCfg = new ObjectStorageProviderProperties();
+        primaryCfg.setProvider("local");
+        primaryCfg.setBucket("cheeseim-media");
+        primaryCfg.setRootPath(tempDir.resolve("primary").toString());
+        primaryCfg.setTransferTokenSecret(LOCAL_TRANSFER_SECRET);
+
+        ObjectStorageProviderProperties avatarCfg = new ObjectStorageProviderProperties();
+        avatarCfg.setProvider("local");
+        avatarCfg.setBucket("prod-avatars");
+        avatarCfg.setRootPath(tempDir.resolve("avatar").toString());
+        avatarCfg.setTransferTokenSecret(LOCAL_TRANSFER_SECRET);
+
+        multiProps.setProviders(Map.of("primary", primaryCfg, "avatar", avatarCfg));
+        ObjectStorageProviderRegistry multiRegistry = ObjectStorageProviderRegistry.fromProperties(
+                multiProps, List.of(new LocalObjectStorageProviderFactory(new ObjectMapper())));
+
+        MediaProperties dedicatedMediaProps = new MediaProperties();
+        dedicatedMediaProps.getStorage().setProfileByType(Map.of(MediaType.AVATAR, "avatar"));
+        dedicatedMediaProps.getStorage().setAvatarPublicBaseUrl("https://avatar-cdn.cheeseim.com/");
+
+        MediaAccessAuthorizer allowAll = (tenantId, userId, objs) -> {
+            Map<String, Boolean> map = new LinkedHashMap<>();
+            for (MediaObject obj : objs) {
+                map.put(obj.getMediaId(), true);
+            }
+            return map;
+        };
+
+        MediaServiceImpl dedicatedService = new MediaServiceImpl(
+                mediaRepository,
+                Runnable::run,
+                multiRegistry,
+                multiProps,
+                dedicatedMediaProps,
+                new MagicBytesDetector(),
+                tokenSigner,
+                allowAll,
+                new SimpleMeterRegistry());
+
+        byte[] pngBytes = new byte[]{
+                (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
+        };
+
+        MediaCreateUploadCommand avatarCmd = new MediaCreateUploadCommand();
+        avatarCmd.setOwnerId("alice");
+        avatarCmd.setMediaType(MediaType.AVATAR);
+        avatarCmd.setFileName("face.png");
+        avatarCmd.setMimeType("image/png");
+        avatarCmd.setFileSize(pngBytes.length);
+
+        MediaUploadPlanResult avatarPlan = dedicatedService.createUpload(avatarCmd);
+        MediaObject avatarObj = mediaRepository.findObjectById(avatarPlan.getMediaId()).orElseThrow();
+        assertThat(avatarObj.getStorageProfile()).isEqualTo("avatar");
+        assertThat(avatarObj.getBucket()).isEqualTo("prod-avatars");
+
+        LocalObjectStorageProvider avatarProvider = (LocalObjectStorageProvider) multiRegistry.getProvider("avatar");
+        avatarProvider.executePut(LocalObjectStorageProvider.extractTokenFromUrl(avatarPlan.getUploadUrl()), pngBytes);
+        dedicatedService.completeUpload(null, "alice", avatarPlan.getUploadId(), List.of());
+
+        MediaDownloadGrantResult avatarGrant = dedicatedService.createDownloadGrant(null, "bob", avatarPlan.getMediaId());
+        assertThat(avatarGrant.getDownloadUrl())
+                .isEqualTo("https://avatar-cdn.cheeseim.com/" + avatarObj.getObjectKey());
+
+        MediaCreateUploadCommand imgCmd = new MediaCreateUploadCommand();
+        imgCmd.setOwnerId("alice");
+        imgCmd.setMediaType(MediaType.IMAGE);
+        imgCmd.setFileName("private.png");
+        imgCmd.setMimeType("image/png");
+        imgCmd.setFileSize(pngBytes.length);
+
+        MediaUploadPlanResult imgPlan = dedicatedService.createUpload(imgCmd);
+        MediaObject imgObj = mediaRepository.findObjectById(imgPlan.getMediaId()).orElseThrow();
+        assertThat(imgObj.getStorageProfile()).isEqualTo("primary");
+        assertThat(imgObj.getBucket()).isEqualTo("cheeseim-media");
+
+        LocalObjectStorageProvider primaryProvider = (LocalObjectStorageProvider) multiRegistry.getProvider("primary");
+        primaryProvider.executePut(LocalObjectStorageProvider.extractTokenFromUrl(imgPlan.getUploadUrl()), pngBytes);
+        dedicatedService.completeUpload(null, "alice", imgPlan.getUploadId(), List.of());
+
+        MediaDownloadGrantResult imgGrant = dedicatedService.createDownloadGrant(null, "bob", imgPlan.getMediaId());
+        assertThat(imgGrant.getDownloadUrl()).doesNotContain("avatar-cdn.cheeseim.com");
+    }
+
+    @Test
+    void shouldFailFastWhenConfiguredMediaTypeProfileIsUnregistered() {
+        MediaProperties invalidProps = new MediaProperties();
+        invalidProps.getStorage().setProfileByType(Map.of(MediaType.AVATAR, "nonexistent-avatar-profile"));
+
+        ObjectStorageProperties osProps = new ObjectStorageProperties();
+        osProps.setDefaultProfile("primary");
+        ObjectStorageProviderProperties localCfg = new ObjectStorageProviderProperties();
+        localCfg.setProvider("local");
+        localCfg.setBucket("cheeseim-media");
+        localCfg.setRootPath(tempDir.toString());
+        localCfg.setTransferTokenSecret(LOCAL_TRANSFER_SECRET);
+        osProps.setProviders(Map.of("primary", localCfg));
+        ObjectStorageProviderRegistry registry = ObjectStorageProviderRegistry.fromProperties(
+                osProps, List.of(new LocalObjectStorageProviderFactory(new ObjectMapper())));
+
+        assertThatThrownBy(() -> new MediaServiceImpl(
+                mediaRepository,
+                Runnable::run,
+                registry,
+                osProps,
+                invalidProps,
+                new MagicBytesDetector(),
+                tokenSigner,
+                (tenantId, userId, objs) -> Map.of(),
+                new SimpleMeterRegistry()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("nonexistent-avatar-profile");
+    }
 }
