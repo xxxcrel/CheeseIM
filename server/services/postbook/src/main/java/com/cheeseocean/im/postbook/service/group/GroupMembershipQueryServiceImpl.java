@@ -18,7 +18,6 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -109,11 +108,11 @@ public class GroupMembershipQueryServiceImpl implements GroupMembershipQueryServ
     }
 
     @Override
-    public Optional<Group> queryGroup(String groupId) {
+    public Group queryGroup(String groupId) {
         if (groupId == null || groupId.isBlank()) {
-            return Optional.empty();
+            return null;
         }
-        return groupRepository.findById(groupId);
+        return groupRepository.findById(groupId).orElse(null);
     }
 
     @Override
@@ -165,8 +164,8 @@ public class GroupMembershipQueryServiceImpl implements GroupMembershipQueryServ
         if (groupId == null || groupId.isBlank()) {
             return null;
         }
-        Optional<Group> group = queryGroup(groupId);
-        return group.map(Group::getGroupType).orElse(null);
+        Group group = queryGroup(groupId);
+        return group == null ? null : group.getGroupType();
     }
 
     @Override
@@ -184,11 +183,11 @@ public class GroupMembershipQueryServiceImpl implements GroupMembershipQueryServ
     }
 
     @Override
-    public Optional<GroupMember> queryGroupMember(String groupId, String userId) {
+    public GroupMember queryGroupMember(String groupId, String userId) {
         if (groupId == null || groupId.isBlank() || userId == null || userId.isBlank()) {
-            return Optional.empty();
+            return null;
         }
-        return groupMemberRepository.findByGroupAndUser(groupId, userId);
+        return groupMemberRepository.findByGroupAndUser(groupId, userId).orElse(null);
     }
 
     @Override

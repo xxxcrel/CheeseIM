@@ -5,7 +5,6 @@ import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 
 import java.util.List;
-import java.util.Optional;
 
 /**
  * 群成员/群资料查询 Dubbo 契约。
@@ -47,11 +46,12 @@ public interface GroupMembershipQueryService {
     boolean isGroupMember(String groupId, String userId);
 
     /**
-     * 按群 id 查询群资料。
+     * 按群 id 查询群资料；不存在时返回 {@code null}。
      *
-     * <p>HTTP 层只能经此契约读取群资料，禁止直接依赖 Mongo Repository。</p>
+     * <p>HTTP 层只能经此契约读取群资料，禁止直接依赖存储 Repository；
+     * 返回值不使用 {@code Optional} 以满足 Dubbo 严格序列化检查。</p>
      */
-    Optional<Group> queryGroup(String groupId);
+    Group queryGroup(String groupId);
 
     /**
      * 批量校验成员资格并返回用户仍在群内的群资料列表，结果保持入参顺序。
@@ -79,10 +79,10 @@ public interface GroupMembershipQueryService {
     }
 
     /**
-     * 查询群内单个成员记录（含角色与禁言信息）。
+     * 查询群内单个成员记录（含角色与禁言信息）；非群成员时返回 {@code null}。
      */
-    default Optional<GroupMember> queryGroupMember(String groupId, String userId) {
-        return Optional.empty();
+    default GroupMember queryGroupMember(String groupId, String userId) {
+        return null;
     }
 
     /**

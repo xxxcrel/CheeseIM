@@ -110,10 +110,14 @@ public class GroupFacade {
     /** 查询群详细资料与当前登录用户的群内角色（仅群成员可查看）。 */
     public GroupDetailResponse getGroupDetail(SessionPrincipal session, String groupId) {
         String userId = requireUserId(session);
-        Group group = groupMembershipQueryService.queryGroup(groupId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_FOUND));
-        GroupMember self = groupMembershipQueryService.queryGroupMember(groupId, userId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_MEMBER, "当前用户不是该群成员"));
+        Group group = groupMembershipQueryService.queryGroup(groupId);
+        if (group == null) {
+            throw new BusinessException(ErrorCode.GROUP_NOT_FOUND);
+        }
+        GroupMember self = groupMembershipQueryService.queryGroupMember(groupId, userId);
+        if (self == null) {
+            throw new BusinessException(ErrorCode.GROUP_NOT_MEMBER, "当前用户不是该群成员");
+        }
         List<GroupMember> members = groupMembershipQueryService.queryGroupMemberDetails(groupId);
         String ownerUserId = resolveOwnerUserId(group, members);
         long memberCount = members.isEmpty() ? groupMembershipQueryService.countGroupMembers(groupId) : members.size();
@@ -131,7 +135,7 @@ public class GroupFacade {
             update.setAvatarUrl(request.getAvatarUrl());
         }
         Group updated = groupMembershipCommandService.updateGroupInfo(groupId, userId, update);
-        GroupMember self = groupMembershipQueryService.queryGroupMember(groupId, userId).orElse(null);
+        GroupMember self = groupMembershipQueryService.queryGroupMember(groupId, userId);
         List<GroupMember> members = groupMembershipQueryService.queryGroupMemberDetails(groupId);
         String ownerUserId = resolveOwnerUserId(updated, members);
         long memberCount = members.isEmpty() ? groupMembershipQueryService.countGroupMembers(groupId) : members.size();

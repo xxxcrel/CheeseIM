@@ -28,7 +28,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
-import java.util.Optional;
 
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -173,8 +172,8 @@ class GroupControllerTest {
         ub.setUserId("userB");
         ub.setNickname("管理乙");
 
-        when(groupMembershipQueryService.queryGroup("crew")).thenReturn(Optional.of(g));
-        when(groupMembershipQueryService.queryGroupMember("crew", "userB")).thenReturn(Optional.of(self));
+        when(groupMembershipQueryService.queryGroup("crew")).thenReturn(g);
+        when(groupMembershipQueryService.queryGroupMember("crew", "userB")).thenReturn(self);
         when(groupMembershipQueryService.isGroupMember("crew", "userB")).thenReturn(true);
         when(groupMembershipQueryService.queryGroupMemberDetails("crew")).thenReturn(List.of(owner, self));
         when(userInfoService.getUsersInfo(List.of("userA", "userB"))).thenReturn(List.of(ua, ub));
