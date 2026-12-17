@@ -16,7 +16,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 /**
  * 无状态 IM Token 签发、验签与 Redis 撤销存储自动装配。
  *
- * <p>独立于 {@code cheeseim.state.auto-config-enabled}，使 {@code api-server} 与 {@code postoffice}
+ * <p>独立于 {@code cheeseim.state.auto-config-enabled}，使 {@code postdesk} 与 {@code postoffice}
  * 均可在保持最小依赖边界的前提下直接本地验签与核查撤销状态。</p>
  *
  * @author xxxcrel

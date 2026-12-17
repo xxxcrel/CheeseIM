@@ -1,12 +1,12 @@
 # CheeseIM Helm 基线
 
-该 Chart 部署六个独立服务，不部署 PostgreSQL（或扩展存储引擎）、Redis、Kafka、Consul，也不创建 Secret。
+该 Chart 部署七个邮局域独立服务，不部署 PostgreSQL（或扩展存储引擎）、Redis、Kafka、Consul、对象存储，也不创建 Secret。
 中间件必须由生产级托管服务或独立集群提供。
 
 ## 发布前
 
 1. 为每个服务创建独立 Secret，名称与 `values.yaml` 的 `secretName` 一致；
-2. Secret 只放该服务所需凭据，`CHEESEIM_TOKEN_SECRET` 仅注入 `api-server` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `api-server`；
+2. Secret 只放该服务所需凭据，`CHEESEIM_TOKEN_SECRET` 仅注入 `postdesk` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `postdesk`，`CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET` 仅注入 `postdepot` 与 `postoffice`；
 3. 覆盖 Consul、Kafka、Redis 拓扑；
 4. 使用不可变 image digest；`dev` tag 只用于渲染示例；
 5. 按压测结果调整 replicas/resources，默认值不是百万 DAU 容量证明。
@@ -17,14 +17,15 @@
 
 | 服务 | 必需/按功能启用的键 |
 | --- | --- |
-| api-server | `REDIS_PASSWORD`、`CHEESEIM_TOKEN_SECRET`、`CHEESEIM_SERVER_API_SECRET`（轮换期可选 `*_PREVIOUS_SECRET`） |
-| business | `CHEESEIM_POSTGRES_URL`、`CHEESEIM_POSTGRES_USERNAME`、`CHEESEIM_POSTGRES_PASSWORD`、`REDIS_PASSWORD` |
-| postoffice | `REDIS_PASSWORD`、`CHEESEIM_TOKEN_SECRET`（轮换期可选 `CHEESEIM_TOKEN_PREVIOUS_SECRET`） |
+| postdesk | `REDIS_PASSWORD`、`CHEESEIM_TOKEN_SECRET`、`CHEESEIM_SERVER_API_SECRET`（轮换期可选 `*_PREVIOUS_SECRET`） |
+| postbook | `CHEESEIM_POSTGRES_URL`、`CHEESEIM_POSTGRES_USERNAME`、`CHEESEIM_POSTGRES_PASSWORD`、`REDIS_PASSWORD` |
+| postdepot | `CHEESEIM_POSTGRES_URL`、`CHEESEIM_POSTGRES_USERNAME`、`CHEESEIM_POSTGRES_PASSWORD`、`REDIS_PASSWORD`、`CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET`、对象存储 AK/SK |
+| postoffice | `REDIS_PASSWORD`、`CHEESEIM_TOKEN_SECRET`、`CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET`（轮换期可选 `*_PREVIOUS_SECRET`） |
 | postbox | `REDIS_PASSWORD`、启用厂商所需 push secret |
 | postmaster | `CHEESEIM_POSTGRES_URL`（可选 `CHEESEIM_HISTORY_POSTGRES_URL`）、`CHEESEIM_POSTGRES_USERNAME`、`CHEESEIM_POSTGRES_PASSWORD`、`REDIS_PASSWORD` |
 | postman | `CHEESEIM_POSTGRES_URL`、`CHEESEIM_POSTGRES_USERNAME`、`CHEESEIM_POSTGRES_PASSWORD`、`REDIS_PASSWORD` |
 
-`api-server`、`postoffice` 与 `postbox` 均无数据库依赖（`enabled-domains: none`），无需注入存储连接凭据。
+`postdesk`、`postoffice` 与 `postbox` 均无数据库依赖（`enabled-domains: none`），无需注入存储连接凭据。
 
 ## 渲染与安装
 
@@ -44,7 +45,7 @@ Chart 使用 `maxUnavailable=0/maxSurge=1`、PDB、双 topology spread、read-on
 postoffice 使用 StatefulSet 和 headless Service，以稳定 ordinal Pod 名作为 gateway nodeId；
 其它无状态模块使用 Deployment，以保持 `gateway:push:node:{nodeId}` 直连端点在滚动发布期间稳定可寻址。
 
-business/postmaster 因包含进程内 write-behind，默认使用 120 秒 termination grace 与 15 秒
+postbook/postmaster 因包含进程内 write-behind，默认使用 120 秒 termination grace 与 15 秒
 preStop；writer 最多等待当前批次 30 秒后 drain 队列。生产需用 oldest-age 与退出耗时演练校准，
 不能把默认值视为零丢失保证。
 
@@ -65,14 +66,14 @@ monitoring:
 ```
 
 默认关闭，避免未安装 `ServiceMonitor/PrometheusRule` CRD 的集群安装失败。ServiceMonitor 只选择带
-`cheeseim.io/metrics=true` 的六个普通 Service，不会误抓 postoffice headless Service；
+`cheeseim.io/metrics=true` 的七个普通 Service，不会误抓 postoffice headless Service；
 规则按 release namespace 限定查询，并校验 critical 必须大于 warning。Prometheus 所在 namespace
 还必须匹配 `networkPolicy.monitoringNamespaceSelector`。
 
 NetworkPolicy 默认启用：
 
-- 同 namespace Pod 只访问 Dubbo/内部 business HTTP；
-- ingress namespace 只访问 api-server HTTP 与 postoffice TCP/WS；
+- 同 namespace Pod 只访问 Dubbo/内部 postbook 与 postdepot HTTP；
+- ingress namespace 只访问 postdesk HTTP 与 postoffice TCP/WS；
 - monitoring namespace 只访问 management；
 - `postman` 仅运行于内网无需公网 egress；仅 `postbox` 对接五厂商推送网关时需要公网 443 egress。
 - 默认不限制 egress，待列全 Consul/Kafka/PostgreSQL（或扩展存储）/Redis/DNS 与厂商推送地址后再按服务分别收紧。

@@ -13,7 +13,7 @@
 
 - `StateStoreAutoConfigurer`、`IdempotencyStoreAutoConfiguration`、`ImTokenAuthAutoConfiguration`、`CacheAutoConfigurer`、`ConversationSeqAllocatorConfigurer` 通过
   `AutoConfiguration.imports` 注册；
-- 默认 `cheeseim.state.auto-config-enabled=true`；`api-server` 固定为 false，仅经 `IdempotencyStoreAutoConfiguration` 与 `ImTokenAuthAutoConfiguration` 装配最小 Redis 幂等与 Token 撤销态校验适配器；
+- 默认 `cheeseim.state.auto-config-enabled=true`；`postdesk` 固定为 false，仅经 `IdempotencyStoreAutoConfiguration` 与 `ImTokenAuthAutoConfiguration` 装配最小 Redis 幂等与 Token 撤销态校验适配器；
 - 运行时全部状态存储均基于 Redis；缺失 `StringRedisTemplate` 或未启用 Redis 时不做本地嵌入式存储回退；
 - 每个 port 都允许业务装配层提供自定义 Bean 覆盖默认实现。
 
@@ -46,6 +46,6 @@ feature ──compile──> common-core state/cache port
 
 - [ ] 新状态实现是否保持 Redis 结果 code 与 TTL 语义；
 - [ ] 新 Lua 的全部 key 是否证明同槽并有 failover/slot migration 验收计划；
-- [ ] `api-server` 是否仍禁用完整 state auto-config；
+- [ ] `postdesk` 是否仍禁用完整 state auto-config；
 - [ ] shutdown、backlog 和失败指标是否使用固定低基数标签；
 - [ ] cluster profile 是否在缺 Redis 时启动失败。

@@ -1,15 +1,15 @@
 # CheeseIM 服务端架构全景与容量评估
 
-> 范围：`server/` 全模块（17 个子模块，Java 25 + Spring Boot 4.2 + Dubbo 3 + Gradle 9 + PostgreSQL 主存储（可扩展 MySQL / MongoDB）+ Redis + Kafka + Consul）
-> 专题入口：存储与分片运维见 [STORAGE.md](STORAGE.md)，实测压测基线见 [BENCHMARKS.md](BENCHMARKS.md)，各模块边界见对应 `ARCH.md`，核心机制深度设计见各模块 `docs/DESIGN.md`。
+> 范围：`server/` 全模块（20 个子模块，Java 25 + Spring Boot 4.2 + Dubbo 3 + Gradle 9 + PostgreSQL 主存储（可扩展 MySQL / MongoDB）+ S3 / Local 对象存储 + Redis + Kafka + Consul）
+> 专题入口：存储与分片运维见 [STORAGE.md](STORAGE.md)，媒体与对象存储架构见 [MEDIA_STORAGE.md](MEDIA_STORAGE.md)，实测压测基线见 [BENCHMARKS.md](BENCHMARKS.md)，各模块边界见对应 `ARCH.md`，核心机制深度设计见各模块 `docs/DESIGN.md`。
 
 ---
 
-## 一、六服务拓扑与职责边界
+## 一、七服务拓扑与职责边界
 
 ```mermaid
 flowchart LR
-    Client["Client (TCP/WS/HTTP)"] -->|HTTP JSON| API["api-server\nHTTP 入口 / 鉴权 / 限流"]
+    Client["Client (TCP/WS/HTTP)"] -->|HTTP JSON| API["postdesk\n前台柜台 / 鉴权 / 限流"]
     Client -->|TCP:5148 / WS:5147\nBinary Protobuf| PO["postoffice\n长连接网关 / 路由 / 本地发送"]
     PO -->|INGRESS| K1[("Kafka / Chronicle")]
     K1 --> PM["postmaster\nseq / 历史 / 群扇出"]
@@ -19,7 +19,10 @@ flowchart LR
     PMN -->|DirectPush:5149\nBinary Protobuf| PO
     PMN -->|OFFLINE_PUSH| K3[("Kafka / Chronicle")]
     K3 --> PB["postbox\n离线推送 / 五厂商舱壁"]
-    API -.Dubbo.-> BIZ["business\n用户 / 好友 / 群 / 会话 / 状态"]
+    API -.Dubbo.-> BIZ["postbook\n名录账簿 / 好友 / 群 / 会话 / 权限"]
+    API -.Dubbo.-> DEP["postdepot\n包裹仓 / 媒体对象 / 缩略图"]
+    DEP --> OBJ[("Object Storage (S3 / Local)")]
+    DEP --> DB
     PM -.Dubbo.-> BIZ
     PO -.Dubbo.-> BIZ
     BIZ --> DB
@@ -32,12 +35,13 @@ flowchart LR
 
 | 模块 | 定位 | 持久化域 | 深度设计 |
 | --- | --- | --- | --- |
-| `api-server` | C 端 HTTP REST + `/api/server/**` S2S 管理面、本地 HS256 验签、两级限流与展示聚合 | 无（Redis + Dubbo） | [api-server/docs/DESIGN.md](../../services/api-server/docs/DESIGN.md) |
-| `postoffice` | TCP/WS 长连接网关、本地发送接入、在线路由、登录租约、直连推流接收端（`:5149`） | 无（Redis + Queue） | [postoffice/docs/DESIGN.md](../../services/postoffice/docs/DESIGN.md) |
-| `postmaster` | 分段 `seq` 分配、`INGRESS` 五段批处理、历史持久化与查询、群写/读扩散分级、撤回叠加层 | `business,history` | [postmaster/docs/DESIGN.md](../../services/postmaster/docs/DESIGN.md) |
-| `postman` | 纯内网在线投递、多通道合帧直连推流、控制事件分片批补偿、`OFFLINE_PUSH` 生产 | `business` | [postman/docs/DESIGN.md](../../services/postman/docs/DESIGN.md) |
-| `postbox` | 独立离线推送服务、纯 Redis 租约状态机、五厂商并发舱壁与设备 Token 治理 | 无（Redis + Queue） | [postbox/docs/DESIGN.md](../../services/postbox/docs/DESIGN.md) |
-| `business` | 用户、好友、黑名单、群、会话同步、送达/已读高水位与访问/发送权限 | `business` | [business/docs/DESIGN.md](../../services/business/docs/DESIGN.md) |
+| `postdesk` | 前台柜台：C 端 HTTP REST + `/api/server/**` S2S 管理面、本地 HS256 验签、两级限流与展示聚合 | 无（Redis + Dubbo） | [postdesk/docs/DESIGN.md](../../services/postdesk/docs/DESIGN.md) |
+| `postbook` | 名录账簿：用户、好友、黑名单、群、会话同步、送达/已读高水位与访问/发送权限 | `business` | [postbook/docs/DESIGN.md](../../services/postbook/docs/DESIGN.md) |
+| `postdepot` | 包裹仓：对象存储封装（S3 / Local）、预签名直传直下、会话访问鉴权、缩略图异步加工与孤儿清理 | `business` + ObjectStorage | [MEDIA_STORAGE.md](MEDIA_STORAGE.md) |
+| `postoffice` | 邮局大厅：TCP/WS 长连接网关、本地发送接入、在线路由、登录租约、直连推流接收端（`:5149`） | 无（Redis + Queue） | [postoffice/docs/DESIGN.md](../../services/postoffice/docs/DESIGN.md) |
+| `postmaster` | 邮局局长：分段 `seq` 分配、`INGRESS` 五段批处理、历史持久化与查询、群写/读扩散分级、撤回叠加层 | `business,history` | [postmaster/docs/DESIGN.md](../../services/postmaster/docs/DESIGN.md) |
+| `postman` | 邮递员：纯内网在线投递、多通道合帧直连推流、控制事件分片批补偿、`OFFLINE_PUSH` 生产 | `business` | [postman/docs/DESIGN.md](../../services/postman/docs/DESIGN.md) |
+| `postbox` | 信箱：独立离线推送服务、纯 Redis 租约状态机、五厂商并发舱壁与设备 Token 治理 | 无（Redis + Queue） | [postbox/docs/DESIGN.md](../../services/postbox/docs/DESIGN.md) |
 | `infra-state` | Redis Cluster 状态运行时、零 `CROSSSLOT` 批处理、类型化缓存与集群启动守卫 | — | [infra-state/docs/DESIGN.md](../../infra/infra-state/docs/DESIGN.md) |
 | `infra-queue` | Kafka / Chronicle 双队列适配、单条毒消息隔离、`.DLT` 快路径与 `SmartLifecycle` 排空 | — | [infra-queue/docs/DESIGN.md](../../infra/infra-queue/docs/DESIGN.md) |
 
@@ -51,7 +55,7 @@ flowchart LR
 | **可扩展存储与 `durableSeq`** | 主实现为 PostgreSQL（`storage-jdbc` + `storage-postgres`），通过 `cheeseim.storage.type` + `enabled-domains` SPI 扩展支持 MySQL 8.0+ / MongoDB 与关系型物理拆库；落盘单调推进 `conv:durableSeq`，`HistoryQueryService` 按 `durableSeq` 钳制防止异步落盘读跳消息 |
 | **群扩散分层与超大群通知** | `NORMAL_GROUP` 上限 500（超限事务内自动升 `SUPER_GROUP`），走 `GROUP_FANOUT` + `group_member_epoch` 不可变页缓存与 1,000 条合批写扩散；`SUPER_GROUP` 走读扩散 + `SuperGroupSeqNudgeService` 节流与游标轮转提示 |
 | **统一二进制协议与连接隔离** | TCP/WS 共享 `message_protocol.proto`；`LocalConnectionRegistry` 1024 分片锁 + 锁外远端 I/O；`BusinessMessageExecutor` 三池隔离（独立 `authExecutor` 隔离重连风暴、`statusExecutor` 隔离状态命令、按连接分片有序池保序 `CHAT_SEND`）；在线路由 TTL 600s + `RouteHeartbeatBuffer` 分片抖动批刷 |
-| **无状态鉴权、限流与权限分离** | HS256 IM Token（双密钥轮换）+ Redis `HMGET` 单 RTT 撤销校验；`ApiRateLimitFilter` 验签后才放宽共享出口 IP 限额；`api-server` 全部 Dubbo 引用禁自动重试并对只读热查询设 `actives=100`；`ConversationPermissionServiceImpl` 保持实时 fail-closed 零正授权缓存，`GroupMessageSendPermissionServiceImpl` 与 `IngressEventListener` 提供短 TTL 发送权限 L1/L2 缓存 |
+| **无状态鉴权、限流与权限分离** | HS256 IM Token（双密钥轮换）+ Redis `HMGET` 单 RTT 撤销校验；`ApiRateLimitFilter` 验签后才放宽共享出口 IP 限额；`postdesk` 全部 Dubbo 引用禁自动重试并对只读热查询设 `actives=100`；`ConversationPermissionServiceImpl` 保持实时 fail-closed 零正授权缓存，`GroupMessageSendPermissionServiceImpl` 与 `IngressEventListener` 提供短 TTL 发送权限 L1/L2 缓存 |
 | **会话同步、高水位与控制流** | `ConversationVersionCursor` + `appendBatch` 批量版本日志；`ReadSeq`/`DeliverySeq`/`UserMaxSeq` 走 Redis Lua + `ShardedAsyncBatchWriter` 微批合写（单 writer 停机上限 5s 匹配 30s 优雅停机）；活跃群部分已读免扫历史库；`ControlEventDeliveryScheduler` 16 桶并发批量 `claimBatch`/`markDeliveredBatch` 并复用预加载路由 |
 | **直连推流与离线信箱舱壁** | `NettyGatewayPushTransport`（4 连接池、无锁 CAS 建连、64 条二进制合帧、断链与超时 AIMD 分离熔断）；`DeliveryEventListener` 失败按原会话/群分区键异步指数退避重投；`postbox` 独立双池 + 单厂商 `Semaphore(24)` 舱壁 + `AMBIGUOUS` 15s 租约与 Kafka 4s×5 重试对齐 + 失效 Token 自动摘除 |
 | **队列与构建门禁** | Kafka 集群 `64/128` 分区、`CooperativeStickyAssignor`、`BatchMessageProcessingException(index)` 单条入 `.DLT`、`IdGenerator` 混入 Pod 熵；Gradle 依赖图、包所有权与边界门禁 |
@@ -65,7 +69,7 @@ flowchart LR
 | 日活 / 峰值在线 | 100 万 DAU / 20–30 万 PCU（26–39 万长连接） | `postoffice` `StatefulSet` 12 副本起步（HPA 10–24，单节点 10 万连接上限） |
 | 消息上行 / 投递 | 2k–5k msg/s 上行 / 1w–5w delivery/s | `postmaster` 8 副本（`ingress`/`history`/`group-fanout` 64 分区，`concurrency=8`）；`postman` 12–16 副本（`delivery` 128 分区，`concurrency=8`） |
 | 离线推送 | 3k–15k push/s（~30% 离线） | `postbox` 6–8 副本（`offlinepush` 64 分区，`concurrency=8`，单厂商并发上限 24） |
-| 控制面与业务 | 5w/s 重连风暴 / 1w–3w 控制事件/s | `api-server` 6–16 副本；`business` 8–16 副本；`ControlEventDeliveryScheduler` 16 桶并发批处理 |
+| 控制面与业务 | 5w/s 重连风暴 / 1w–3w 控制事件/s | `postdesk` 6–16 副本；`postbook` 8–16 副本；`postdepot` 4–12 副本；`ControlEventDeliveryScheduler` 16 桶并发批处理 |
 | Redis Cluster | 28–38 GB 活跃内存（`uc:*` ~18 GB + 送达/路由/去重） | 建议 64–96 GB 级 Redis Cluster（6–8 主分片 × 16 GB，全仓零 `CROSSSLOT`） |
 | 数据库与代理 | 日增 5,000 万条消息 / 月增 15 亿行 | PostgreSQL 前置 PgBouncer Transaction Pooling + 32 路分区或 Citus（见 [STORAGE.md](STORAGE.md)）；扩展存储引擎按对应分片/分区基线部署 |
 

@@ -17,7 +17,7 @@ description: 使用 S2S 接口签发 IM Token，并通过 Go SDK 建立 TCP 长�
 
 ## 第一步：业务后端签发 IM Token
 
-客户端**不得持有** `CHEESEIM_SERVER_API_SECRET` 或 `CHEESEIM_TOKEN_SECRET`。业务后端在完成自有登录态校验后，携带 `X-CheeseIM-Server-Secret` 请求 `api-server` 签发 IM Token：
+客户端**不得持有** `CHEESEIM_SERVER_API_SECRET` 或 `CHEESEIM_TOKEN_SECRET`。业务后端在完成自有登录态校验后，携带 `X-CheeseIM-Server-Secret` 请求 `postdesk` 签发 IM Token：
 
 ```bash
 curl -X POST http://127.0.0.1:18079/api/server/tokens \

@@ -1,0 +1,34 @@
+---
+title: postdepot
+description: Parcel depot (media & object storage service) providing presigned direct upload/download, magic-bytes verification, conversation-level access authorization, async thumbnails, and orphan cleanup.
+---
+
+# postdepot <StatusBadge status="validated" />
+
+<Intro>
+`postdepot` is the **parcel depot** of CheeseIM's postal-domain architecture, owning the full lifecycle of rich media and file attachments. It strictly separates control and data planes: clients upload and download large binaries directly against object storage (S3-compatible or local dev adapter) via short-lived presigned URLs without proxying media bytes through `postdesk` or `postoffice`.
+</Intro>
+
+## Core Responsibilities
+
+1. **Upload Sessions & Short-Lived Attachment Tokens**:
+   - Exports `@DubboService MediaService` via `MediaServiceImpl` for single-shot and multipart upload initiation, part presign grants, and completion verification;
+   - Mints short-lived HS256 `attachmentToken`s (default 10m TTL) upon completion so `postoffice` verifies attachment send eligibility locally with zero RPC calls before admitting frames to `INGRESS`.
+2. **Magic-Bytes Content Sniffing**:
+   - `MagicBytesDetector` inspects object header bytes to validate real MIME types and block spoofed `Content-Type` headers.
+3. **Fail-Closed Conversation Download Authorization**:
+   - `ImConversationMediaAccessAuthorizer` combines attachment ownership and revocation snapshots from `postmaster` with real-time conversation membership checks from `postbook` (`ConversationPermissionService`), refusing download URLs for revoked messages or non-members.
+4. **Async Media Processing & Lifecycle Governance**:
+   - `MediaTaskWorkerService` coordinates `DistributedLeaseLock` and `ImageThumbnailGenerator` to generate bounded thumbnails with exponential backoff retries;
+   - `MediaOrphanCleanupService` and `MediaReconciliationService` periodically reconcile dangling multipart uploads and prune expired or unreferenced objects (deleting object storage blobs before marking `DELETED`).
+
+## Module Boundaries & Wiring
+
+- **Entrypoint**: `com.cheeseocean.im.postdepot.Postdepot`
+- **Default Ports**: HTTP `18086` (internal) / Management `19086` / Dubbo `20886`
+- **Storage Domain**: `cheeseim.storage.enabled-domains: business` (`im_media_object` / `im_media_upload_session`)
+- **Object Storage SPI**: Compiles only against `common-core`'s `ObjectStorageProvider` port; `object-storage-s3` and `object-storage-local` are wired via `runtimeOnly` and enforced by `verifyObjectStorageArchitectureBoundary`.
+
+## Related Documentation
+
+- Authoritative design sources: `server/services/postdepot/ARCH.md` and `server/docs/architecture/MEDIA_STORAGE.md`

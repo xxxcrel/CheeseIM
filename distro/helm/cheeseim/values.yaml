@@ -51,13 +51,13 @@ monitoring:
     writerOldestAgeCriticalMilliseconds: 30000
 
 services:
-  api-server:
+  postdesk:
     enabled: true
     replicas: 3
     image:
-      repository: cheeseim/api-server
+      repository: cheeseim/postdesk
       digest: ""
-    secretName: cheeseim-api-server-secrets
+    secretName: cheeseim-postdesk-secrets
     ports:
       http: 18079
       management: 19079
@@ -159,13 +159,13 @@ services:
       enabled: true
       minAvailable: 2
 
-  business:
+  postbook:
     enabled: true
     replicas: 3
     image:
-      repository: cheeseim/business
+      repository: cheeseim/postbook
       digest: ""
-    secretName: cheeseim-business-secrets
+    secretName: cheeseim-postbook-secrets
     ports:
       http: 18085
       dubbo: 20885
@@ -179,3 +179,24 @@ services:
     pdb:
       enabled: true
       minAvailable: 2
+
+  postdepot:
+    enabled: true
+    replicas: 2
+    image:
+      repository: cheeseim/postdepot
+      digest: ""
+    secretName: cheeseim-postdepot-secrets
+    ports:
+      http: 18086
+      dubbo: 20886
+      management: 19086
+    resources:
+      requests: {cpu: "1", memory: 1536Mi}
+      limits: {cpu: "4", memory: 3Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=60.0 -XX:MaxDirectMemorySize=512m"
+    terminationGracePeriodSeconds: 60
+    preStopSeconds: 10
+    pdb:
+      enabled: true
+      minAvailable: 1

@@ -1,17 +1,17 @@
 ---
 title: Docker 与 Kubernetes（Helm）部署
-description: 使用 server/Dockerfile 构建六服务生产镜像，并通过 distro/helm/cheeseim 部署到 Kubernetes。
+description: 使用 server/Dockerfile 构建七服务生产镜像，并通过 distro/helm/cheeseim 部署到 Kubernetes。
 ---
 
 # Docker 与 Kubernetes 部署 <StatusBadge status="implemented" />
 
 <Intro>
-CheeseIM 提供统一的六服务生产镜像入口 `server/Dockerfile` 与完整 Kubernetes Helm Chart（`distro/helm/cheeseim`），严格遵循非 root 运行、只读根文件系统与最小权限原则。
+CheeseIM 提供统一的七服务生产镜像入口 `server/Dockerfile` 与完整 Kubernetes Helm Chart（`distro/helm/cheeseim`），严格遵循非 root 运行、只读根文件系统与最小权限原则。
 </Intro>
 
 ## 构建服务镜像
 
-`server/Dockerfile` 以仓库 `server/` 为构建上下文，仅允许打包六个生产服务（`api-server`、`business`、`postoffice`、`postbox`、`postmaster`、`postman`），显式拒绝打包 `bootstrap-all` 与 `ops-cli`：
+`server/Dockerfile` 以仓库 `server/` 为构建上下文，仅允许打包七个生产服务（`postdesk`、`postbook`、`postdepot`、`postoffice`、`postbox`、`postmaster`、`postman`），显式拒绝打包 `bootstrap-all` 与 `ops-cli`：
 
 ```bash
 docker build \
@@ -37,10 +37,10 @@ Chart 路径：`distro/helm/cheeseim/`（配套 `values.yaml` 与 `values-millio
   - 其余 5 个服务使用 **Deployment**，配置 HPA（含 `600s` scaleDown 稳定窗口）且确保 `pdb.minAvailable < hpa.minReplicas` 避免滚动维护死锁。
 - **探针边界**：
   - Liveness 仅检查进程自身（`/actuator/health/liveness`）；
-  - Readiness 按依赖收敛：`api-server` / `postoffice` / `postbox` 仅查 `readinessState,redis`；`business` / `postmaster` / `postman` 检查 `readinessState,storage,redis`。
+  - Readiness 按依赖收敛：`postdesk` / `postoffice` / `postbox` 仅查 `readinessState,redis`；`postbook` / `postdepot` / `postmaster` / `postman` 检查 `readinessState,storage,redis`。
 - **安全与网络隔离**：
   - 只读根文件系统、禁用提权、Drop All Capabilities、不挂载 ServiceAccount Token；
-  - `CHEESEIM_TOKEN_SECRET` 仅注入 `api-server` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `api-server`；
+  - `CHEESEIM_TOKEN_SECRET` 仅注入 `postdesk` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `postdesk`；
   - NetworkPolicy 限制管理端口仅允许 kubelet / Prometheus / 运维网段访问，内网直推端口仅允许 `postman` 访问 `postoffice`。
 
 ## 相关文档

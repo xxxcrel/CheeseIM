@@ -23,7 +23,7 @@ CheeseIM 将存储实现收敛在 `server/infra/storage-*` 四个模块中，以
 `JdbcStorageRetentionScheduler` 与 `JdbcStorageRetentionCleaner` 负责按有界批大小（默认 `1000`）和单轮时间预算（默认 `15s`）清理过期状态记录：
 
 - 业务域清理持有分布式锁 `cheese_im:lock:jdbc_retention`；
-- 历史域 `im_message_id_mapping` 清理独立持有 `cheese_im:lock:jdbc_history_retention`，仅由挂载 `historyRepository` 的实例（如 `postmaster`）竞争执行，避免无历史库的 `business` 实例空转抢锁。
+- 历史域 `im_message_id_mapping` 清理独立持有 `cheese_im:lock:jdbc_history_retention`，仅由挂载 `historyRepository` 的实例（如 `postmaster`）竞争执行，避免无历史库的 `postbook` 实例空转抢锁。
 
 ## 关键调优参数
 

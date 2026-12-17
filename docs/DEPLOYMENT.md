@@ -49,8 +49,8 @@ cluster profile 不提供任何中间件的 `localhost` 默认值，部署时必
 | `CONSUL_SERVER_ADDR`（可选 `CONSUL_GROUP`） | 服务注册、配置与元数据中心 |
 | `REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` | Redis 高可用拓扑 |
 | `REDIS_PASSWORD` | Redis 认证（如启用） |
-| `CHEESEIM_TOKEN_SECRET` | IM Token HS256 主签名密钥（≥32 字节），仅注入 `api-server` 与 `postoffice`；轮换期配合 `CHEESEIM_TOKEN_PREVIOUS_SECRET` |
-| `CHEESEIM_SERVER_API_SECRET` | `/api/server/**` S2S 管理面共享密钥（≥32 字节），仅注入 `api-server`；未配置默认 fail-closed；可选 `CHEESEIM_SERVER_API_PREVIOUS_SECRET` 与 `CHEESEIM_SERVER_API_ALLOWED_IPS` |
+| `CHEESEIM_TOKEN_SECRET` | IM Token HS256 主签名密钥（≥32 字节），仅注入 `postdesk` 与 `postoffice`；轮换期配合 `CHEESEIM_TOKEN_PREVIOUS_SECRET` |
+| `CHEESEIM_SERVER_API_SECRET` | `/api/server/**` S2S 管理面共享密钥（≥32 字节），仅注入 `postdesk`；未配置默认 fail-closed；可选 `CHEESEIM_SERVER_API_PREVIOUS_SECRET` 与 `CHEESEIM_SERVER_API_ALLOWED_IPS` |
 | `CHEESEIM_POSTOFFICE_NODE_ID` | postoffice 稳定节点 ID；cluster 下必填，重启不得变化 |
 
 集群默认 `CHEESEIM_QUEUE_TYPE=kafka`，并把会话 seq 切到 cluster 部署模式。仅可选择一个 Redis profile：`redis-sentinel` 或 `redis-cluster`。
@@ -82,7 +82,7 @@ replica reassignment 或 `kafka-configs` migration，不能由业务 Pod 自动�
 ## 5. 服务镜像
 
 `server/Dockerfile` 是六个生产服务的统一镜像入口，只允许
-`api-server/business/postoffice/postbox/postmaster/postman`，明确拒绝把 all-in-one 或 ops-cli
+`postdesk/postbook/postdepot/postoffice/postbox/postmaster/postman`，明确拒绝把 all-in-one 或 ops-cli
 误发布为常驻业务服务。
 
 以仓库 `server/` 为 build context：
@@ -110,8 +110,9 @@ Spring Boot fat jar 在构建阶段拆成 dependency/loader/application 层，�
 | 模块 | HTTP/长连接端口 | Dubbo 端口 |
 | --- | --- | --- |
 | all-in-one | HTTP 18079 / WS 5147 / TCP 5148 / DirectPush 5149 | injvm |
-| api-server | HTTP 18079 / management 19079 | consumer only |
-| business | HTTP 18085 / management 19085 | 20885 |
+| postdesk | HTTP 18079 / management 19079 | consumer only |
+| postbook | HTTP 18085 / management 19085 | 20885 |
+| postdepot | HTTP 18086 / management 19086 | 20886 |
 | postoffice | WS 5147 / TCP 5148 / DirectPush 5149 / management 19080 | 20880 |
 | postbox | management 19082 | 20882 |
 | postmaster | management 19081 | 20881 |
@@ -119,11 +120,11 @@ Spring Boot fat jar 在构建阶段拆成 dependency/loader/application 层，�
 
 独立模块的管理端口只暴露 `/actuator/health`、`/actuator/health/liveness`、
 `/actuator/health/readiness`、`/actuator/info` 和 `/actuator/prometheus`。liveness 只表示进程自身，
-不得因主存储或 Redis 短暂故障触发重启风暴；readiness 按模块实际依赖收敛：`api-server` / `postoffice` / `postbox` 均无数据库依赖（`postbox` 显式配置 `enabled-domains: none`），探针仅包含 `readinessState,redis`；`business` / `postmaster` / `postman` 包含 `readinessState,storage,redis`。
+不得因主存储或 Redis 短暂故障触发重启风暴；readiness 按模块实际依赖收敛：`postdesk` / `postoffice` / `postbox` 均无数据库依赖（`postbox` 显式配置 `enabled-domains: none`），探针仅包含 `readinessState,redis`；`business` / `postmaster` / `postman` 包含 `readinessState,storage,redis`。
 管理端口不得通过公网 Service/Ingress 暴露，必须由 NetworkPolicy/安全组只允许 kubelet、
 Prometheus 和运维网访问。Kafka readiness 仍需专用 AdminClient health indicator 后才能纳入探针。
 
-`api-server` 应用层限流采用两级策略：未携带或携带无效 Bearer Token 的请求按源 IP 限流（默认 `120` 次/60 秒）；仅在服务端完成 HS256 验签后才放宽该 IP 限流（本地默认 `1200`、集群默认 `60000` 次/60 秒以兼容运营商 NAT）并叠加单用户 `120` 次/60 秒限流，避免伪造 Authorization 头绕过 IP 保护。仅当 Ingress/LB 覆盖而非透传客户端 `X-Forwarded-For` 时才设置 `CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS`（本地默认 `0`，集群默认 `1`）。大规模生产仍需在边缘层配置连接数、带宽、请求体和 DDoS 防护，应用层 Redis 限流不能替代边缘保护。
+`postdesk` 应用层限流采用两级策略：未携带或携带无效 Bearer Token 的请求按源 IP 限流（默认 `120` 次/60 秒）；仅在服务端完成 HS256 验签后才放宽该 IP 限流（本地默认 `1200`、集群默认 `60000` 次/60 秒以兼容运营商 NAT）并叠加单用户 `120` 次/60 秒限流，避免伪造 Authorization 头绕过 IP 保护。仅当 Ingress/LB 覆盖而非透传客户端 `X-Forwarded-For` 时才设置 `CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS`（本地默认 `0`，集群默认 `1`）。大规模生产仍需在边缘层配置连接数、带宽、请求体和 DDoS 防护，应用层 Redis 限流不能替代边缘保护。
 
 ## 7. Kubernetes / Helm
 
@@ -132,18 +133,18 @@ Prometheus 和运维网访问。Kafka readiness 仍需专用 AdminClient health 
 
 关键约束：
 
-- api-server/business/postbox/postmaster/postman 使用 Deployment；
+- postdesk/postbook/postdepot/postbox/postmaster/postman 使用 Deployment；
 - postoffice 使用 StatefulSet，以稳定 ordinal Pod 名作为 gateway nodeId，保证 `gateway:push:node:{nodeId}` 直连端点稳定可路由；
 - 默认 3 副本、PDB `minAvailable=2`、双 topology spread；这只是 HA 基线，不是百万 DAU 容量证明；
 - root filesystem 只读、UID 10001、禁提权、drop all capabilities、不挂载 ServiceAccount token；
 - image 必须在生产 values 中改为不可变 digest；
-- 每个服务引用独立 Secret，`CHEESEIM_TOKEN_SECRET` 仅注入 `api-server` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `api-server`；
+- 每个服务引用独立 Secret，`CHEESEIM_TOKEN_SECRET` 仅注入 `postdesk` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `postdesk`；
 - NetworkPolicy 默认只允许同 namespace Dubbo、ingress namespace 的外部入口和 monitoring namespace 的管理端口；
 - egress 暂不限制，待列全 DNS/Consul/Kafka/PostgreSQL（或扩展存储）/Redis/厂商推送地址后再收紧。
 
 正式安装前必须执行 `helm lint`、`helm template` 和 `kubectl apply --dry-run=server`。
 
-business/postmaster 包含 read/max/delivery write-behind，默认 termination grace 为 120 秒、
+postbook/postmaster 包含 read/max/delivery write-behind，默认 termination grace 为 120 秒、
 preStop 为 15 秒；writer 在收到停机后最多等待当前批次 30 秒，再 drain 队列。发布前观察
 `cheeseim_writer_backlog_*`，积压或 oldest age 超阈值时不得继续滚动，实际 grace 由退出演练校准。
 

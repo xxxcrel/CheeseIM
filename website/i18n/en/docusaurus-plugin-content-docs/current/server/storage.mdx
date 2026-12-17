@@ -23,7 +23,7 @@ CheeseIM consolidates all storage implementations into four `server/infra/storag
 `JdbcStorageRetentionScheduler` and `JdbcStorageRetentionCleaner` prune expired state records within a bounded batch size (default `1000`) and per-run time budget (default `15s`):
 
 - Business-domain cleanup acquires the distributed lock `cheese_im:lock:jdbc_retention`;
-- History-domain cleanup for `im_message_id_mapping` independently acquires `cheese_im:lock:jdbc_history_retention` and is contended for only by instances mounting `historyRepository` (such as `postmaster`), avoiding idle lock contention from `business` instances that do not attach the history store.
+- History-domain cleanup for `im_message_id_mapping` independently acquires `cheese_im:lock:jdbc_history_retention` and is contended for only by instances mounting `historyRepository` (such as `postmaster`), avoiding idle lock contention from `postbook` instances that do not attach the history store.
 
 ## Key Tuning Parameters
 

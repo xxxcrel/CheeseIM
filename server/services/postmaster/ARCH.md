@@ -12,7 +12,7 @@
 | `IngressMessageFingerprint` | `listener/IngressMessageFingerprint.java` | 对 ingress 载荷做确定性指纹，seq 不参与重放冲突判定 |
 | `HistoryEventListener` | `listener/HistoryEventListener.java` | 微批消费 history topic（`batch=true, batchSize=200, batchIntervalMs=5, groupByKey=false`），合并落盘消息历史与幂等映射 |
 | `HistoryQueryService` / `MessagePreviewResolver` | `history/` | 历史消息查询、附件鉴权、有界 seq-range gap repair 与单会话/批量（上限 50 会话）精确未读计数（导出 `@DubboService MessageHistoryQueryService`，与历史写同源） |
-| `MessageSenderImpl` | `service/MessageSenderImpl.java` | 基于 `common-core` `MessageSendPipeline` 导出 `@DubboService MessageSender`，承接 `api-server` S2S 代发与 `NotificationSender` 系统通知 |
+| `MessageSenderImpl` | `service/MessageSenderImpl.java` | 基于 `common-core` `MessageSendPipeline` 导出 `@DubboService MessageSender`，承接 `postdesk` S2S 代发与 `NotificationSender` 系统通知 |
 | `ConversationSeqService` | `service/ConversationSeqService.java` | seq 分配薄包装，委托 `ConversationSeqAllocator`（common-core） |
 | `BlockHistoryPersistenceService` | `history/BlockHistoryPersistenceService.java` | 委托 `MessageHistoryRepository` 批量幂等落盘消息历史、附件元数据与 ID 映射，并推进 `durableSeq` |
 | `DefaultMessagePolicyEngine` | `service/DefaultMessagePolicyEngine.java` | 仅输出实际消费的 `persistHistory`/`notification`/`sendDelivery` |
@@ -72,7 +72,7 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 
 ## 6. 控制事件边界
 
-普通消息 `READ_RECEIPT` 遗留旁路已删除，网关明确拒绝该内容类型，postmaster 对遗留队列数据防御性丢弃；typed `CHAT_READ` 是唯一已读入口，统一由 business 的 `ReadStateService` 处理。`CHAT_REVOKE` 由本模块的 `MessageMutationService` 处理，已读与撤回以业务稳定 ID（read 高水位 / mutationId）追加 `conversation_control_event`，repository 再生成确定性分片 ID 并幂等 upsert；中途失败重入只补缺失分片，供 postman 补偿和客户端 cursor 补齐。`CHAT_TYPING` 是纯瞬时在线信号：`TypingStateServiceImpl` 校验会话成员后，通过 Redis `SET NX EX` 按 sender + conversation 做 3-5 秒原子节流/TTL，只尽力通知在线目标，不写持久化 outbox、message history、ingress 或 seq。普通群成员数默认上限 100（可配置），超级群禁用输入中广播。
+普通消息 `READ_RECEIPT` 遗留旁路已删除，网关明确拒绝该内容类型，postmaster 对遗留队列数据防御性丢弃；typed `CHAT_READ` 是唯一已读入口，统一由 postbook 的 `ReadStateService` 处理。`CHAT_REVOKE` 由本模块的 `MessageMutationService` 处理，已读与撤回以业务稳定 ID（read 高水位 / mutationId）追加 `conversation_control_event`，repository 再生成确定性分片 ID 并幂等 upsert；中途失败重入只补缺失分片，供 postman 补偿和客户端 cursor 补齐。`CHAT_TYPING` 是纯瞬时在线信号：`TypingStateServiceImpl` 校验会话成员后，通过 Redis `SET NX EX` 按 sender + conversation 做 3-5 秒原子节流/TTL，只尽力通知在线目标，不写持久化 outbox、message history、ingress 或 seq。普通群成员数默认上限 100（可配置），超级群禁用输入中广播。
 
 ## 7. 边界
 
@@ -80,7 +80,7 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 - 客户端 `CHAT_SEND` 传入的 `options` 在网关置空；`senderSync` 不提供发送者其他设备实时投递，会话与最新消息更新不受保留字段控制。
 
 - postmaster 不接客户端，不直接做在线投递（在线投递在 postman + postoffice）
-- postmaster 通过 Dubbo 调用 `business` 的 `ConversationService`（创建会话、查询）
+- postmaster 通过 Dubbo 调用 `postbook` 的 `ConversationService`（创建会话、查询）
 - 同步链路当前对 ingress 内已经有 1 次 `createConversationIfNeeded` Dubbo，新代码**不要**在 ingress 同步链路再加 Dubbo 调用
 
 ## 8. 改动评估 checklist

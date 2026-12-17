@@ -27,8 +27,9 @@ services/* · ops-cli
 
 | 服务 / 进程 | `enabled-domains` | 持久化职责 |
 | --- | --- | --- |
-| `api-server` / `postoffice` / `postbox` | `none` | 无 DB 依赖（`readiness` 仅含 `readinessState,redis`） |
-| `business` | `business` | 用户、安全态、好友、黑名单、群与 Epoch、会话、同步点、送达位点、版本日志、控制事件 |
+| `postdesk` / `postoffice` / `postbox` | `none` | 无 DB 依赖（`readiness` 仅含 `readinessState,redis`） |
+| `postbook` | `business` | 用户、安全态、好友、黑名单、群与 Epoch、会话、同步点、送达位点、版本日志、控制事件 |
+| `postdepot` | `business` | 媒体对象元数据、分片上传会话与异步加工任务 |
 | `postman` | `business` | 控制事件 outbox 补偿调度 |
 | `ops-cli` | `business` | DLT 重放审计（`im_dlt_redrive_audit`） |
 | `postmaster` | `business,history` | 会话 seq 号段、群扇出任务、消息历史、幂等映射、附件与撤回变更 |

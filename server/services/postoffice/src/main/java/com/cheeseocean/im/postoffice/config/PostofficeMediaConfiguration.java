@@ -8,7 +8,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * 网关侧附件发送令牌本地验签器装配（零 RPC 校验，与 {@code media-server} 共享 HS256 密钥）。
+ * 网关侧附件发送令牌本地验签器装配（零 RPC 校验，与 {@code postdepot} 共享 HS256 密钥）。
  *
  * @author xxxcrel
  */

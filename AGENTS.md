@@ -21,14 +21,14 @@
 CheeseIM 是**多语言混合 Monorepo**，三块独立工程：
 
 ```
-server/      Java 25 + Spring Boot 4 + Dubbo 3 + Gradle 多模块（17 个子模块）
+server/      Java 25 + Spring Boot 4 + Dubbo 3 + Gradle 多模块（20 个子模块）
 sdks/go      通用 IM Client SDK（Go 1.26.0）
 apps/        CheeseBox（Go TUI）、CheeseDesk（Go Core + Wails v3 全平台桌面端）、CheeseWeb（React 19 Web 端）与共享 UI 包 shared/cheese-ui（@cheeseim/ui）
 ```
 
 - 三块工程**不共享构建**，分别用 `./gradlew` / `go test`。
 - **不要给 Go 代码引入 Java 依赖**，反之亦然。
-- `server/common/common-api` 是所有 Java 模块的共享契约（领域模型 + Protobuf + 事件 + 枚举）；任何字段变更需评估对 postoffice/postbox/postmaster/postman/business/api-server 的影响。
+- `server/common/common-api` 是所有 Java 模块的共享契约（领域模型 + Protobuf + 事件 + 枚举）；任何字段变更需评估对 postoffice/postbox/postmaster/postman/postbook/postdesk/postdepot 的影响。
 
 ## 2. 架构心智模型（一句话版）
 
@@ -47,7 +47,7 @@ Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ─
 2. **中文注释优先**：公共类/接口/公共方法/枚举/重要字段使用中文注释，仅写简明的设计表述（职责、约束、边界、并发/幂等语义）。
 3. **领域与持久化分离**：领域对象（domain）不得依赖具体存储框架类型（`org.jooq.*` / `org.springframework.jdbc.*` / `org.springframework.data.*`）。
 4. **构造器注入**，禁止字段注入（`@Autowired` 字段注入）。
-5. **不要把 HTTP Request/Response 下沉**：HTTP DTO 只允许存在于 `api-server` Controller 层，下层 Service 返回领域对象或基础结果。
+5. **不要把 HTTP Request/Response 下沉**：HTTP DTO 只允许存在于 `postdesk` Controller 层，下层 Service 返回领域对象或基础结果。
 6. **不要降级到 JSON 命令体**：TCP/WS 协议以 `message_protocol.proto` 为准；两者当前均使用 typed Protobuf envelope，WS 使用 Binary Frame。节点内部 Redis 队列 JSON 不属于客户端命令协议。
 7. **禁止 AI 式解释文字**：文档（README、HTML、架构图）与代码注释只陈述架构与设计本身，禁止自我解释、免责声明、读图教学、样板重复注释或用注释替代 commit message。
 8. **不要尝试单测里硬连真实 DB/Redis**：用嵌入式（H2 / 嵌入式存储）或 mock，CI 不可依赖外部中间件。
@@ -104,7 +104,7 @@ Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ─
 | 行为 | 原因 |
 | --- | --- |
 | 新增 `ConversationId` 前缀 | 仅允许 `s:/g:/n:/ng:`；不得新增其它前缀 |
-| 在 `api-server` Controller 调用存储 Repository | 违反分层 |
+| 在 `postdesk` Controller 调用存储 Repository | 违反分层 |
 | 给新消息字段在 `message_protocol.proto` 用 `int32` 装复杂结构 | 用类型化 nested message |
 | 在 `MessageSendPipeline` / `MessageSender` 同步链路新增 Dubbo 调用 | 已有权限聚合单次调用，禁止再加同步 RPC |
 | 在 `DeliveryEventListener` 直连 `KafkaTemplate.send` | 必须经 `OfflinePushEventProducer` → `QueueAdapter.send` / `sendBatch` |
@@ -117,8 +117,9 @@ Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ─
 cd server && ./gradlew compileJava
 
 # Java 服务端单模块测试
-./gradlew :api-server:test
-./gradlew :business:test
+./gradlew :postdesk:test
+./gradlew :postbook:test
+./gradlew :postdepot:test
 ./gradlew :postoffice:test
 ./gradlew :postmaster:test
 ./gradlew :postbox:test

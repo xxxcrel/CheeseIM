@@ -33,7 +33,7 @@ snapshot_prometheus() {
       > "${out_dir}/prom-${phase}-all-in-one.txt" 2>/dev/null || true
   else
     local spec svc port
-    for spec in "postoffice:19080" "postmaster:19081" "postbox:19082" "postman:19083" "business:19085" "api-server:19079"; do
+    for spec in "postoffice:19080" "postmaster:19081" "postbox:19082" "postman:19083" "postbook:19085" "postdepot:19086" "postdesk:19079"; do
       svc="${spec%:*}"
       port="${spec##*:}"
       curl -fsS --max-time 5 "http://127.0.0.1:${port}/actuator/prometheus" \

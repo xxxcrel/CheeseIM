@@ -20,7 +20,7 @@ CheeseIM cleanly separates instant messaging into a **Control Plane (HTTP + RPC)
 | Dimension | Control Plane | Real-Time Data Plane |
 | --- | --- | --- |
 | Protocol | HTTP/JSON + Dubbo RPC | TCP / WebSocket Binary Protobuf |
-| Entrypoint & Pipeline | `api-server` → `business` | `postoffice` → `postmaster` → `postman` → `postbox` |
+| Entrypoint & Pipeline | `postdesk` → `postbook` / `postdepot` | `postoffice` → `postmaster` → `postman` → `postbox` |
 | Core Operations | Token issuance, user/friend/blocklist/group management, incremental conversation sync, history backfill, HTTP fallback for read & revoke | Real-time message send, Broker ACK, live push delivery, device delivery ACK, typing indicator, force logout |
 | Scaling Characteristics | Stateless horizontal scaling emphasizing cache hit rates and batched query aggregation | Stateful connections and partitioned parallel queues emphasizing backpressure, frame batching, and fault isolation |
 
@@ -36,8 +36,9 @@ flowchart LR
     end
 
     subgraph Control["Control Plane"]
-        API["api-server (HTTP)"]
-        BIZ["business (Dubbo)"]
+        API["postdesk (HTTP)"]
+        BIZ["postbook (Dubbo)"]
+        DEP["postdepot (Dubbo)"]
     end
 
     subgraph Realtime["Real-Time Data Plane"]
@@ -74,7 +75,7 @@ flowchart LR
 
 CheeseIM switches its entire deployment topology via a single configuration key, `cheeseim.runtime.mode`:
 
-1. **`all-in-one`**: Assembles all six services inside a single JVM via `:bootstrap-all:bootRun`, using Chronicle Queue and Dubbo `injvm` internally—ideal for local development and end-to-end regression testing.
+1. **`all-in-one`**: Assembles all seven services inside a single JVM via `:bootstrap-all:bootRun`, using Chronicle Queue and Dubbo `injvm` internally—ideal for local development and end-to-end regression testing.
 2. **`standalone`**: Starts each service module as an independent process using local configuration plus Consul/Dubbo remote RPC—useful for isolating and debugging individual services.
 3. **`cluster`**: Applies the `cluster` profile to switch to Kafka, Redis Cluster/Sentinel, PgBouncer + PostgreSQL (or extended storage clusters), and multi-channel batched intranet direct push.
 

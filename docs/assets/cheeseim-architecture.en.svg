@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 776" role="img" aria-labelledby="architecture-title architecture-desc">
   <title id="architecture-title">CheeseIM Architecture</title>
-  <desc id="architecture-desc">Logical architecture of CheeseIM's six core services and shared infrastructure: HTTP control plane (api-server, business), realtime pipeline (postoffice, postmaster, postman, postbox), multiplexed Netty direct push, async queues, Redis state and revocation, pluggable homogeneous online storage (MongoDB / PostgreSQL / MySQL), and offline push providers.</desc>
+  <desc id="architecture-desc">Logical architecture of CheeseIM's seven postal-domain services and shared infrastructure: HTTP control &amp; media plane (postdesk, postbook, postdepot), realtime pipeline (postoffice, postmaster, postman, postbox), multiplexed Netty direct push, async queues, Redis state and revocation, pluggable homogeneous online storage (PostgreSQL / MySQL / MongoDB), object storage (S3 / Local), and offline push providers.</desc>
   <defs>
     <marker id="rpc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10Z" fill="#1e3a5f"/>
@@ -149,22 +149,34 @@
   <!-- Control Plane Arrows -->
   <path class="rpc" d="M232 180H284"/>
   <text class="edge-label" x="258" y="171">HTTP</text>
-  <path class="rpc" d="M686 180H792"/>
-  <text class="edge-label" x="739" y="170">Dubbo RPC</text>
-  <text class="small" x="739" y="197" text-anchor="middle">social / sync / ACL</text>
+  <path class="rpc" d="M522 180H598"/>
+  <text class="edge-label" x="560" y="170">Dubbo RPC</text>
+  <text class="small" x="560" y="197" text-anchor="middle">social / ACL</text>
+  <path class="rpc" d="M490 132V112H1056V130"/>
+  <rect x="694" y="102" width="160" height="20" rx="6" fill="#f1f5f9"/>
+  <text class="edge-label" x="774" y="116">Dubbo RPC · media / objects</text>
 
-  <!-- Control Plane Services -->
+  <!-- Control & Media Plane Services -->
   <g>
-    <rect class="control-service" x="286" y="132" width="400" height="96" rx="10"/>
-    <text class="name" x="304" y="170">api-server</text>
-    <text class="role" x="304" y="196">HTTP Entry · Stateless IM Token Auth</text>
+    <rect class="control-service" x="286" y="132" width="236" height="96" rx="10"/>
+    <text class="name" x="304" y="160">postdesk</text>
+    <text class="role" x="304" y="182">Front Desk · HTTP Entry</text>
+    <text class="small" x="304" y="202">Stateless IM Token auth</text>
+    <text class="small" x="304" y="218">Rate limit · idempotency · S2S</text>
   </g>
   <g>
-    <rect class="control-service" x="794" y="132" width="400" height="96" rx="10"/>
-    <text class="name" x="812" y="157">business</text>
-    <text class="role" x="812" y="179">Domain &amp; Live ACL</text>
-    <text class="small" x="812" y="199">Users · friends · blacklist · groups</text>
-    <text class="small" x="812" y="216">Sync cursors · read watermarks · outbox</text>
+    <rect class="control-service" x="600" y="132" width="276" height="96" rx="10"/>
+    <text class="name" x="618" y="157">postbook</text>
+    <text class="role" x="618" y="179">Directory · Domain &amp; ACL</text>
+    <text class="small" x="618" y="199">Users · friends · blacklist · groups</text>
+    <text class="small" x="618" y="216">Sync cursors · read watermarks · outbox</text>
+  </g>
+  <g>
+    <rect class="control-service" x="918" y="132" width="276" height="96" rx="10"/>
+    <text class="name" x="936" y="157">postdepot</text>
+    <text class="role" x="936" y="179">Parcel Depot · Media Storage</text>
+    <text class="small" x="936" y="199">S3 / Local presigned direct I/O</text>
+    <text class="small" x="936" y="216">Authz · thumbnails · orphan cleanup</text>
   </g>
 
   <!-- Pipeline Arrows -->
@@ -298,5 +310,5 @@
 
   <!-- Boundary Gate Strip -->
   <rect x="286" y="718" width="908" height="22" rx="6" fill="#ebe5d9"/>
-  <text class="gate-text" x="740" y="733" text-anchor="middle">Port / Adapter Isolation · History / Queue / BusinessStorage / State / DepGraph / Ownership</text>
+  <text class="gate-text" x="740" y="733" text-anchor="middle">Port / Adapter Isolation · History / Queue / BusinessStorage / ObjectStorage / State / DepGraph / Ownership</text>
 </svg>

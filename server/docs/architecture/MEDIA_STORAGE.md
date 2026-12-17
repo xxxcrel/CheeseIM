@@ -1,7 +1,7 @@
 # CheeseIM IM 媒体与对象存储架构设计
 
 > 状态：**Proposed（正式设计稿，待分阶段落地）**。
-> 范围：`common-core` 对象存储 SPI、`common-api` 媒体契约与富媒体内容规范、`infra/object-storage-{s3,local}`、`services/media-server`、`api-server` 媒体入口、`postoffice` 零 RPC 令牌校验、`postmaster` 附件查询/预览与 `postbox` 离线推送适配。
+> 范围：`common-core` 对象存储 SPI、`common-api` 媒体契约与富媒体内容规范、`infra/object-storage-{s3,local}`、`services/postdepot`、`postdesk` 媒体入口、`postoffice` 零 RPC 令牌校验、`postmaster` 附件查询/预览与 `postbox` 离线推送适配。
 > 与现有代码冲突时以代码为准；架构演进需同步遵守根 `AGENTS.md`、`server/AGENTS.md` 与 [STORAGE.md](STORAGE.md) 的边界约束。
 
 ---
@@ -23,10 +23,10 @@
 ### 1.2 设计目标
 
 1. **存储可插拔与零厂商泄漏**：业务层仅依赖 `common-core` 的 `ObjectStorageProvider` SPI，不编译依赖 AWS SDK / MinIO SDK；生产通过 `runtimeOnly` 自动装配，受 `verifyModuleDependencyGraphBoundary` 门禁约束。
-2. **数据面与控制面分离**：客户端通过短期预签名 URL 直接向对象存储上传与下载，不经 `api-server` 或 `postoffice` 代理大文件流量。
+2. **数据面与控制面分离**：客户端通过短期预签名 URL 直接向对象存储上传与下载，不经 `postdesk` 或 `postoffice` 代理大文件流量。
 3. **严守热链路红线**：`postoffice` 同步发送链路（`MessageSendPipeline` / `MessageSender`）不新增任何 Dubbo 或对象存储 RPC，通过本地 HMAC `attachmentToken` 完成零 RPC 归属校验。
-4. **物理对象与消息引用解耦**：`MediaObject` 管理物理存储与上传生命周期，`AttachmentMetadata` 管理消息上下文关联；下载鉴权串联 `postmaster`（附件归属与撤回态）与 `business`（`ConversationPermissionService` 实时会话成员权限）。
-5. **平滑兼容与渐进扩展**：复用 `BUSINESS` 存储域（PostgreSQL 主实现 + MySQL / MongoDB 扩展适配）与 `attachmentId` 消息约定；Phase 1–4 仅新增 1 个 `media-server`，重型媒体处理待负载上量后再拆独立 `media-worker`。
+4. **物理对象与消息引用解耦**：`MediaObject` 管理物理存储与上传生命周期，`AttachmentMetadata` 管理消息上下文关联；下载鉴权串联 `postmaster`（附件归属与撤回态）与 `postbook`（`ConversationPermissionService` 实时会话成员权限）。
+5. **平滑兼容与渐进扩展**：复用 `BUSINESS` 存储域（PostgreSQL 主实现 + MySQL / MongoDB 扩展适配）与 `attachmentId` 消息约定；Phase 1–4 仅新增 1 个 `postdepot`，重型媒体处理待负载上量后再拆独立 `media-worker`。
 
 ### 1.3 第一阶段非目标
 
@@ -44,11 +44,11 @@
 ```mermaid
 flowchart TB
     Client["IM Client (Web / Desk / Box / Go SDK)"]
-    API["api-server (:18079 HTTP)"]
+    API["postdesk (:18079 HTTP)"]
     Postoffice["postoffice (:5148 TCP / :5147 WS)"]
-    Media["media-server (Media Control & Async Worker)"]
+    Media["postdepot (Media Control & Async Worker)"]
     Postmaster["postmaster (Seq / History / Attachment Ref)"]
-    Business["business (ConversationPermissionService)"]
+    Postbook["postbook (ConversationPermissionService)"]
 
     subgraph Core["common-core"]
         SPI["ObjectStorageProvider SPI"]
@@ -82,7 +82,7 @@ flowchart TB
     Postmaster -->|"History + im_attachment_metadata"| DB
 
     Media -->|"Lookup Attachment & Revoke"| Postmaster
-    Media -->|"Realtime Permission Check"| Business
+    Media -->|"Realtime Permission Check"| Postbook
     Client -->|"4. Presigned GET"| CDN
     CDN --> RGW
 ```
@@ -100,28 +100,28 @@ server/
 │       └── objectstorage/          # ObjectStorageProvider SPI、Capabilities、Registry、HealthProbe、AttachmentTokenSigner
 ├── infra/
 │   ├── object-storage-s3/          # AWS SDK v2 S3 Client（统一适配 Ceph RGW / MinIO / AWS S3 / OSS / COS）
-│   └── object-storage-local/       # 本地开发与契约测试实现（配合 api-server dev 流式端点）
+│   └── object-storage-local/       # 本地开发与契约测试实现（配合 postdesk dev 流式端点）
 └── services/
-    └── media-server/               # 媒体对象生命周期、上传会话、下载鉴权编排与内置有界异步任务执行器
+    └── postdepot/               # 媒体对象生命周期、上传会话、下载鉴权编排与内置有界异步任务执行器
 ```
 
 Gradle 依赖方向（与既有 6 服务保持一致）：
 
 ```text
-api-server    → compile: common-api, common-core | runtimeOnly: infra-state（及 local profile 可选 object-storage-local）
-media-server  → compile: common-api, common-core | runtimeOnly: infra-state, object-storage-s3, object-storage-local, storage-postgres, storage-mysql, storage-mongo
+postdesk    → compile: common-api, common-core | runtimeOnly: infra-state（及 local profile 可选 object-storage-local）
+postdepot  → compile: common-api, common-core | runtimeOnly: infra-state, object-storage-s3, object-storage-local, storage-postgres, storage-mysql, storage-mongo
 object-storage-s3    → common-api, common-core（封装 AWS SDK v2，禁止向外暴露 SDK 类型）
 object-storage-local → common-api, common-core
-bootstrap-all → 增加 media-server 与 object-storage-* 的传递 runtimeOnly 装配
+bootstrap-all → 增加 postdepot 与 object-storage-* 的传递 runtimeOnly 装配
 ```
 
 | 模块 | 职责 | 禁止事项 |
 | --- | --- | --- |
-| `api-server` | `/api/im/media/**` HTTP 接入、本地 HS256 验签、IP/用户限流、幂等拦截、`MediaFacade` 编排；仅在 `local` provider 启用时挂载本地流式中转端点 | 不直连 DB；不下沉 HTTP Request/Response；不引入 S3 SDK；Dubbo consumer 全量 `retries=0` |
-| `media-server` | `MediaObject` 与上传会话状态机、预签名上传/下载签发、Magic Bytes 校验、下载鉴权编排、孤儿清理与 Phase 5 异步缩略图任务；`enabled-domains: business` | 不承载生产大文件字节流代理；不直接 import 具体存储 SDK；不使用 `@Transactional`（统一经 `PersistenceTransactionExecutor`） |
+| `postdesk` | `/api/im/media/**` HTTP 接入、本地 HS256 验签、IP/用户限流、幂等拦截、`MediaFacade` 编排；仅在 `local` provider 启用时挂载本地流式中转端点 | 不直连 DB；不下沉 HTTP Request/Response；不引入 S3 SDK；Dubbo consumer 全量 `retries=0` |
+| `postdepot` | `MediaObject` 与上传会话状态机、预签名上传/下载签发、Magic Bytes 校验、下载鉴权编排、孤儿清理与 Phase 5 异步缩略图任务；`enabled-domains: business` | 不承载生产大文件字节流代理；不直接 import 具体存储 SDK；不使用 `@Transactional`（统一经 `PersistenceTransactionExecutor`） |
 | `postoffice` | 对 `IMAGE`/`VOICE`/`VIDEO`/`FILE` 消息执行 `max-media-metadata-bytes` 限制与 `attachmentToken` 本地零 RPC 验签 | 不新增 Dubbo RPC；不直连对象存储 |
 | `postmaster` | 持久化消息历史与 `im_attachment_metadata`；通过 `MessageHistoryQueryService` 暴露附件归属与撤回态查询；在 `MessagePreviewResolver` 生成富媒体预览 | 不操作对象存储 |
-| `business` | 通过 `ConversationPermissionService` 提供单聊参与者与当前群成员实时权限判定 | 不持有消息历史与媒体对象 |
+| `postbook` | 通过 `ConversationPermissionService` 提供单聊参与者与当前群成员实时权限判定 | 不持有消息历史与媒体对象 |
 | `postbox` | 通过 `OfflinePushEventFactory` 消费友好富媒体推送文案，禁止推送原始 JSON | 不引入 DB 或对象存储依赖 |
 
 ---
@@ -188,7 +188,7 @@ public record ObjectStorageCapabilities(
 | 模块 | `providerId` | 用途与实现要点 |
 | --- | --- | --- |
 | `infra/object-storage-s3` | `s3` | 基于 AWS SDK v2 S3 Client，统一适配 Ceph RGW、MinIO、AWS S3、OSS/COS S3 兼容网关；支持 `path-style-access`、Presigned PUT/GET、Multipart、Range GET 与健康探测 |
-| `infra/object-storage-local` | `local` | 仅用于 `all-in-one` 本地联调与自动化 TCK；基于本地目录存储，通过短期签名令牌配合 `api-server` 仅限 local profile 的 `/api/im/media/local-transfer/{token}` 端点模拟客户端直传/直下，保证客户端协议一致 |
+| `infra/object-storage-local` | `local` | 仅用于 `all-in-one` 本地联调与自动化 TCK；基于本地目录存储，通过短期签名令牌配合 `postdesk` 仅限 local profile 的 `/api/im/media/local-transfer/{token}` 端点模拟客户端直传/直下，保证客户端协议一致 |
 
 ---
 
@@ -283,8 +283,8 @@ stateDiagram-v2
 ```mermaid
 sequenceDiagram
     participant C as IM Client
-    participant API as api-server
-    participant M as media-server
+    participant API as postdesk
+    participant M as postdepot
     participant S as Object Storage
     participant PO as postoffice
     participant PM as postmaster
@@ -314,7 +314,7 @@ sequenceDiagram
 
 要点：
 - `completeUpload` 严格幂等：已 `AVAILABLE` 直接重新签发短期 `attachmentToken` 返回；`EXPIRED`/`FAILED` 明确报错；对象不存在或大小/Magic Bytes 不合法时置 `FAILED` 并拒绝放行。
-- `attachmentToken` 使用共享对称密钥（支持 `secret` / `previousSecret` 双密钥平滑轮换，复用现有 `ImToken` 轮换模式）在 `media-server` 签发、`postoffice` 本地验签；默认 TTL 10 分钟，仅用于发送校验，进入 `INGRESS` 前可从 `attributes` 剥离。
+- `attachmentToken` 使用共享对称密钥（支持 `secret` / `previousSecret` 双密钥平滑轮换，复用现有 `ImToken` 轮换模式）在 `postdepot` 签发、`postoffice` 本地验签；默认 TTL 10 分钟，仅用于发送校验，进入 `INGRESS` 前可从 `attributes` 剥离。
 - `completeUpload` 与 `CHAT_SEND` 属于两阶段独立操作；发消息失败不立即删除已上传对象，交由宽限期后的孤儿清理任务统一回收。
 
 ### 5.2 批量下载鉴权流程
@@ -324,10 +324,10 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant C as IM Client
-    participant API as api-server
-    participant M as media-server
+    participant API as postdesk
+    participant M as postdepot
     participant PM as postmaster
-    participant B as business
+    participant B as postbook
     participant S as Object Storage
 
     C->>API: POST /api/im/media/download-urls (max 50 items)
@@ -346,7 +346,7 @@ sequenceDiagram
 下载鉴权规则：
 1. `MediaObject.status` 必须为 `AVAILABLE`，且租户匹配。
 2. **消息附件**：
-   - 若已写入 `im_attachment_metadata`：先检查 `im_message_mutation` 确认消息未被撤回（策略可配置，默认撤回后拒绝签发新链接），再调用 `business` `ConversationPermissionService` 实时校验当前用户为单聊参与者或当前群成员（零正授权缓存）。
+   - 若已写入 `im_attachment_metadata`：先检查 `im_message_mutation` 确认消息未被撤回（策略可配置，默认撤回后拒绝签发新链接），再调用 `postbook` `ConversationPermissionService` 实时校验当前用户为单聊参与者或当前群成员（零正授权缓存）。
    - 若尚未关联消息（刚上传待发预览）：仅允许 `MediaObject.ownerId == principal.userId` 访问。
 3. **头像（`AVATAR`）**：按用户资料公开策略放行，不依赖消息附件关联。
 4. **安全响应头**：普通文件（`FILE`）预签名链接强制附加 `response-content-disposition=attachment; filename*=UTF-8''...` 与 `X-Content-Type-Options: nosniff`，防止浏览器直接渲染 HTML/SVG 触发存储型 XSS；图片/缩略图允许 `inline`。
@@ -393,7 +393,7 @@ sequenceDiagram
 
 ---
 
-## 七、HTTP API 规范（`api-server`）
+## 七、HTTP API 规范（`postdesk`）
 
 统一挂载在既有 C 端前缀 `/api/im/media` 下，自动受 `ApiAuthenticationInterceptor`（默认拒绝）、`ApiRateLimitFilter`、`ApiUserRateLimitInterceptor` 与 `ApiIdempotencyInterceptor` 保护：
 
@@ -458,16 +458,16 @@ cheeseim:
 ```
 
 说明：
-- 分离内网 `endpoint`（`media-server` 执行 `headObject`/`readRange`/`deleteObject`）与外网 `public-endpoint`（签发给客户端直传/直下的 Presigned URL Host，避免 K8s 内网域名泄漏到客户端）。
+- 分离内网 `endpoint`（`postdepot` 执行 `headObject`/`readRange`/`deleteObject`）与外网 `public-endpoint`（签发给客户端直传/直下的 Presigned URL Host，避免 K8s 内网域名泄漏到客户端）。
 - **头像独立 Bucket 与隔离策略**：`MediaType.AVATAR` 默认写入独立 Bucket `cheeseim-avatar`（与私密聊天附件所在的 `cheeseim-media` 隔离生命周期与访问策略）；生产环境还可通过 `cheeseim.media.storage.profile-by-type.AVATAR=avatar` 路由至独立对象存储 Profile，并可选配置 `avatar-public-base-url` 输出长缓存 CDN URL（私密聊天附件严禁走公共域名，始终签发短期 Presigned URL）。
 
 ### 8.2 生命周期清理与灾备
 
 1. **孤儿上传清理**：
    - S3 Bucket 配置原生 Lifecycle 规则自动中止过期未完成的 Multipart Upload（如 24h）。
-   - `media-server` 复用 `DistributedLeaseLock` 定时扫描超过 `unreferenced-grace-seconds` 且在 `im_attachment_metadata` 中无关联记录的 `AVAILABLE`/`EXPIRED`/`FAILED` 对象，二次确认无引用后先删对象存储再置 `DELETED`。
+   - `postdepot` 复用 `DistributedLeaseLock` 定时扫描超过 `unreferenced-grace-seconds` 且在 `im_attachment_metadata` 中无关联记录的 `AVAILABLE`/`EXPIRED`/`FAILED` 对象，二次确认无引用后先删对象存储再置 `DELETED`。
 2. **故障隔离与健康检查**：
-   - 对象存储不可用不得影响登录、文本收发与会话同步；`media-server` 的 Liveness 仅检查进程存活，Readiness 与 `ObjectStorageHealthProbe` 独立上报，避免对象存储抖动触发 K8s 级联重启。
+   - 对象存储不可用不得影响登录、文本收发与会话同步；`postdepot` 的 Liveness 仅检查进程存活，Readiness 与 `ObjectStorageHealthProbe` 独立上报，避免对象存储抖动触发 K8s 级联重启。
 3. **生产灾备（补齐 `docs/DISASTER_RECOVERY.md` 阻断项）**：
    - 第一阶段采用“主集群写入 + 异步复制到独立故障域备集群 + Bucket Versioning + KMS 加密”，不采用多云同步双写。
    - 生产对象存储选型（优先 Ceph RGW / 公有云 S3/OSS）须在目标版本完成 Multipart、Presigned URL、Range GET、Checksum 与异步复制恢复演练。
@@ -490,8 +490,8 @@ cheeseim:
 | --- | --- | --- |
 | **Phase 1：SPI 与本地闭环** | `common-core` `ObjectStorageProvider` SPI / `Registry` / `AttachmentTokenSigner`；`infra/object-storage-local`；共享 Provider TCK | 业务模块零存储 SDK 依赖；`verifyModuleDependencyGraphBoundary` 通过；Local Provider 通过 PUT/Multipart/Head/Range/Delete 契约测试 |
 | **Phase 2：S3 统一适配器** | `infra/object-storage-s3`（AWS SDK v2，支持内/外网双 endpoint、`path-style-access`、Presigned PUT/GET、Multipart、Range GET、健康探针） | 集成测试通过 MinIO（Testcontainers）及目标版本 Ceph RGW 实测；覆盖中断上传、重复完成与异常恢复 |
-| **Phase 3：`media-server` 与表结构** | `im_media_object` / `im_media_upload_session` DDL（PG/MySQL/Mongo）；`MediaRepository`；`media-server` 上传状态机、Magic Bytes 探测、孤儿清理；`api-server` `/api/im/media/**`（含批量下载） | 上传/完成幂等；伪造扩展名被 Magic Bytes 拦截；未绑定与已过期会话拒绝越权访问；`bootstrap-all` 单 JVM 联调打通 |
-| **Phase 4：IM 消息全链路集成** | `postoffice` `attachmentToken` 本地零 RPC 验签；`postmaster` `MessageHistoryQueryService` 附件与撤回态查询；`business` 批量权限校验接入；修复 `MessagePreviewResolver` 与 `OfflinePushEventFactory` | 单聊/普通群/超级群图片与文件端到端收发、断线重连拉取、撤回后禁下、非群成员 403 拦截全部验证通过；会话列表与离线推送无 JSON 泄露 |
+| **Phase 3：`postdepot` 与表结构** | `im_media_object` / `im_media_upload_session` DDL（PG/MySQL/Mongo）；`MediaRepository`；`postdepot` 上传状态机、Magic Bytes 探测、孤儿清理；`postdesk` `/api/im/media/**`（含批量下载） | 上传/完成幂等；伪造扩展名被 Magic Bytes 拦截；未绑定与已过期会话拒绝越权访问；`bootstrap-all` 单 JVM 联调打通 |
+| **Phase 4：IM 消息全链路集成** | `postoffice` `attachmentToken` 本地零 RPC 验签；`postmaster` `MessageHistoryQueryService` 附件与撤回态查询；`postbook` 批量权限校验接入；修复 `MessagePreviewResolver` 与 `OfflinePushEventFactory` | 单聊/普通群/超级群图片与文件端到端收发、断线重连拉取、撤回后禁下、非群成员 403 拦截全部验证通过；会话列表与离线推送无 JSON 泄露 |
 | **Phase 5：异步媒体处理与生产化** | `im_media_variant` / `im_media_task`；图片缩略图、视频封面生成；按负载拆独立 `media-worker`；CDN 回源鉴权与跨区异步复制演练 | 媒体处理积压或失败不影响实时消息链路；补齐 `docs/DISASTER_RECOVERY.md` 富媒体 RPO/RTO 验收记录 |
 
 ---

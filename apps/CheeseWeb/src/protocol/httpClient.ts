@@ -110,7 +110,7 @@ export class HttpApiError extends Error {
 
 /**
  * CheeseIM HTTP 控制面客户端。
- * 所有路径与 JSON 字段严格对齐 server/services/api-server/controller/*。
+ * 所有路径与 JSON 字段严格对齐 server/services/postdesk/controller/*。
  */
 export class CheeseHttpClient {
   private baseUrl: string;

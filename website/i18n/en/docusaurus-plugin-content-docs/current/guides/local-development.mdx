@@ -43,12 +43,12 @@ Start each module individually:
 
 ```bash
 cd server
-./gradlew :business:bootRun
+./gradlew :postbook:bootRun
 ./gradlew :postmaster:bootRun
 ./gradlew :postman:bootRun
 ./gradlew :postbox:bootRun
 ./gradlew :postoffice:bootRun
-./gradlew :api-server:bootRun
+./gradlew :postdesk:bootRun
 ```
 
 ## 3. End-to-End Regression Verification Commands
@@ -57,7 +57,7 @@ cd server
 # Java server compilation and full module test suite
 cd server
 ./gradlew compileJava
-./gradlew :api-server:test :business:test :postoffice:test :postmaster:test :postman:test :postbox:test
+./gradlew :postdesk:test :postbook:test :postoffice:test :postmaster:test :postman:test :postbox:test
 
 # Go SDK
 cd ../sdks/go

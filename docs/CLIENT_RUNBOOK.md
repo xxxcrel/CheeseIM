@@ -12,7 +12,7 @@
 | `apps/CheeseWeb` | 浏览器客户端（React 19 + TS + WebSocket Binary Protobuf + `@cheeseim/ui`）。 |
 | `apps/shared/cheese-ui` | 跨端共享设计系统与组件包（`@cheeseim/ui`）。 |
 | `server/services/postoffice` | TCP/WS 长连接网关，协议以 `message_protocol.proto` 为准。 |
-| `server/services/api-server` | HTTP 控制面与 `/api/server/**` S2S 入口。 |
+| `server/services/postdesk` | HTTP 控制面与 `/api/server/**` S2S 入口。 |
 
 ## Protocol Boundary
 

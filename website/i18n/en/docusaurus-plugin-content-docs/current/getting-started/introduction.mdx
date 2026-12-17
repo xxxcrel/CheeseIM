@@ -30,14 +30,14 @@ CheeseIM provides a complete end-to-end reference implementation addressing all 
 
 | Directory | Tech Stack | Responsibilities |
 | --- | --- | --- |
-| `server/` | Java 25 · Spring Boot 4.2 · Apache Dubbo 3.3 · Gradle (17 submodules) | Six core business microservices, queue/state infrastructure, pluggable storage layer, and single-JVM / cluster runtime entrypoints |
+| `server/` | Java 25 · Spring Boot 4.2 · Apache Dubbo 3.3 · Gradle (20 submodules) | Seven postal-domain microservices, queue/state infrastructure, pluggable database & object-storage layers, and single-JVM / cluster runtime entrypoints |
 | `sdks/go/` | Go 1.26 · `google.golang.org/protobuf` | Official IM Client SDK (`client`) and shared multi-device sync state machine (`engine`) |
 | `apps/` | React 19 · TypeScript · Wails v3 · Bubble Tea | `CheeseWeb` (Web client), `CheeseDesk` (cross-platform desktop client), `CheeseBox` (TUI terminal client), and shared UI package `@cheeseim/ui` |
 
 ## Core Architectural Highlights
 
-- **Six decoupled postal-domain services**: Clean boundaries across ingress gateway (`postoffice`), sequencing/persistence/group fanout (`postmaster`), intranet direct push (`postman`), offline push (`postbox`), core social & conversation logic (`business`), and HTTP control plane (`api-server`).
-- **One codebase, two deployment modes**: `all-in-one` (`bootstrap-all` + Chronicle + Dubbo `injvm`) for local single-JVM development and integration, and `cluster` (6 standalone services + Kafka + remote Dubbo + Redis Cluster/Sentinel) for distributed production clusters.
+- **Seven decoupled postal-domain services**: Clean boundaries across front desk (`postdesk`), directory & ledger (`postbook`), parcel depot (`postdepot`), ingress gateway (`postoffice`), sequencing/persistence/group fanout (`postmaster`), intranet direct push (`postman`), and offline push (`postbox`).
+- **One codebase, two deployment modes**: `all-in-one` (`bootstrap-all` + Chronicle + Dubbo `injvm`) for local single-JVM development and integration, and `cluster` (7 standalone services + Kafka + remote Dubbo + Redis Cluster/Sentinel) for distributed production clusters.
 - **Unified binary Protobuf wire protocol**: Both TCP and WebSocket (Binary Frame) share the exact same `message_protocol.proto` definition.
 - **Primary PostgreSQL storage + pluggable SPI**: Built around `storage-jdbc` + `storage-postgres` (jOOQ type-safe DSL + 32-way partitioning / Citus), with MySQL 8.0+ and MongoDB extensions selectable via `cheeseim.storage.type`.
 

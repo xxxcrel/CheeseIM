@@ -43,12 +43,12 @@ docker compose -f distro/docker/docker-compose.middleware.yml up -d
 
 ```bash
 cd server
-./gradlew :business:bootRun
+./gradlew :postbook:bootRun
 ./gradlew :postmaster:bootRun
 ./gradlew :postman:bootRun
 ./gradlew :postbox:bootRun
 ./gradlew :postoffice:bootRun
-./gradlew :api-server:bootRun
+./gradlew :postdesk:bootRun
 ```
 
 ## 3. 全链路回归验证命令
@@ -57,7 +57,7 @@ cd server
 # Java 服务端编译与全模块测试
 cd server
 ./gradlew compileJava
-./gradlew :api-server:test :business:test :postoffice:test :postmaster:test :postman:test :postbox:test
+./gradlew :postdesk:test :postbook:test :postoffice:test :postmaster:test :postman:test :postbox:test
 
 # Go SDK
 cd ../sdks/go

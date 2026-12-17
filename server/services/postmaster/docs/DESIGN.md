@@ -11,7 +11,7 @@
 ```mermaid
 flowchart TD
     B["Kafka 批拉取 (≤500)"] --> F["过滤旧 READ_RECEIPT & 校验重复 serverMsgId 指纹"]
-    F --> P["群发送权限校验 (3s L1 放行缓存 + business 批量回源)"]
+    F --> P["群发送权限校验 (3s L1 放行缓存 + postbook 批量回源)"]
     P --> C["批量 claim IngressMessageInboxStore 租约"]
     C --> R["按 canonical conversationId + (chatType, notification) 切分执行段"]
     R --> M["预取缺失 seq 的已落盘 mapping (5 分钟新鲜窗口跳过回查)"]

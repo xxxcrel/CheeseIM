@@ -16,7 +16,7 @@ import java.util.Map;
  * 统一存储健康探针自动装配，向 Actuator 暴露 {@code storage} 健康组件供 {@code readiness} 探针检查。
  *
  * <p>仅当容器存在至少一个激活的 {@link StorageHealthProbe} 且 classpath 存在 Actuator Health API 时生效，
- * 无持久化层的服务（如 {@code api-server}、{@code postoffice}）与无 Actuator 的 {@code ops-cli} 均不受影响。</p>
+ * 无持久化层的服务（如 {@code postdesk}、{@code postoffice}）与无 Actuator 的 {@code ops-cli} 均不受影响。</p>
  *
  * @author xxxcrel
  */

@@ -428,7 +428,7 @@ public class S3ObjectStorageProvider implements ObjectStorageProvider, AutoClose
             s3Client.listBuckets();
             return new ObjectStorageHealthStatus(true, profile, PROVIDER_ID, "S3 endpoint reachable", now);
         } catch (RuntimeException ex) {
-            CommonLoggers.MEDIA.warn("S3 health check failed for profile={}", profile, ex);
+            CommonLoggers.POSTDEPOT.warn("S3 health check failed for profile={}", profile, ex);
             return new ObjectStorageHealthStatus(
                     false,
                     profile,

@@ -95,13 +95,13 @@ Confirm that your local build environment is healthy (no external DB or Redis is
 ```bash
 cd server
 ./gradlew compileJava
-./gradlew :postoffice:test :postmaster:test :postman:test :postbox:test :business:test :api-server:test
+./gradlew :postoffice:test :postmaster:test :postman:test :postbox:test :postbook:test :postdepot:test :postdesk:test
 
 cd ../sdks/go
 go test ./...
 ```
 
 <Recap>
-- For local development, start with `bootstrap-all` (`cheeseim.runtime.mode=all-in-one`), which runs all six services inside a single JVM.
+- For local development, start with `bootstrap-all` (`cheeseim.runtime.mode=all-in-one`), which runs all seven services inside a single JVM.
 - Next, proceed to [Send Your First Message](/docs/getting-started/first-message) to issue a token, open a TCP connection, and exchange real-time messages with the Go SDK.
 </Recap>

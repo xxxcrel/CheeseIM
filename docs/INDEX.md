@@ -23,9 +23,9 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `server/docs/architecture/ASSESSMENT.md` | 服务端架构全景、六服务边界、百万 DAU 容量模型与千万级增量演进路径 |
+| `server/docs/architecture/ASSESSMENT.md` | 服务端架构全景、七服务边界、百万 DAU 容量模型与千万级增量演进路径 |
 | `server/docs/architecture/STORAGE.md` | 存储扩展架构（SPI 与端口边界）、PostgreSQL 主实现（分区/Citus/PgBouncer）及 MySQL/Mongo 扩展 |
-| `server/docs/architecture/MEDIA_STORAGE.md` | 媒体与对象存储架构设计（Proposed：`ObjectStorageProvider` SPI、`media-server`、零 RPC 网关验签与下载鉴权） |
+| `server/docs/architecture/MEDIA_STORAGE.md` | 媒体与对象存储架构设计（`ObjectStorageProvider` SPI、`postdepot`、零 RPC 网关验签与下载鉴权） |
 | `server/docs/architecture/BENCHMARKS.md` | 1w TCP PostgreSQL 17、6 微服务 MongoDB 与分布式集群 Chaos 实测压测基线 |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
@@ -35,8 +35,9 @@
 
 | 模块 | 快照文档 | 核心设计文档 | 职责 |
 | --- | --- | --- | --- |
-| `api-server` | `server/services/api-server/ARCH.md` | `server/services/api-server/docs/DESIGN.md` | 独立 HTTP 入口、验签后两级限流、展示分片聚合与全量禁重试 Dubbo consumer |
-| `business` | `server/services/business/ARCH.md` | `server/services/business/docs/DESIGN.md` | 用户、好友、黑名单、群、会话增量同步、送达/已读高水位与权限分离模型 |
+| `postdesk` | `server/services/postdesk/ARCH.md` | `server/services/postdesk/docs/DESIGN.md` | 前台柜台：独立 HTTP 入口、验签后两级限流、展示分片聚合与全量禁重试 Dubbo consumer |
+| `postbook` | `server/services/postbook/ARCH.md` | `server/services/postbook/docs/DESIGN.md` | 名录账簿：用户、好友、黑名单、群、会话增量同步、送达/已读高水位与权限分离模型 |
+| `postdepot` | `server/services/postdepot/ARCH.md` | `server/docs/architecture/MEDIA_STORAGE.md` | 包裹仓：对象存储封装（S3 / Local）、预签名直传直下、会话访问鉴权、缩略图异步加工与孤儿清理 |
 | `postoffice` | `server/services/postoffice/ARCH.md` | `server/services/postoffice/docs/DESIGN.md` | TCP/WS 网关、三池隔离（独立 `authExecutor`）、在线路由（600s TTL）与本地异步发送 |
 | `postbox` | `server/services/postbox/ARCH.md` | `server/services/postbox/docs/DESIGN.md` | 独立离线推送服务（零 DB 依赖、纯 Redis 状态机、单厂商 24 并发舱壁与 OEM 路由） |
 | `postmaster` | `server/services/postmaster/ARCH.md` | `server/services/postmaster/docs/DESIGN.md` | 分段 `seq`、`INGRESS` 五段批处理、`durableSeq`、普通群写扩散与超级群游标轮转提示 |
@@ -77,7 +78,7 @@
 | `docs/OBSERVABILITY.md` | Micrometer `cheeseim_*` 指标目录与 Grafana 面板说明 |
 | `docs/DLT_RUNBOOK.md` | Kafka DLT 摘要查询、受控 redrive 与审计处置手册 |
 | `docs/DISASTER_RECOVERY.md` | PostgreSQL（主存储）/ Redis / Kafka / Consul 分级灾备与恢复边界 |
-| `distro/helm/cheeseim/README.md` | 六服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
+| `distro/helm/cheeseim/README.md` | 七服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
 | `distro/postgres/schema-business.sql` | PostgreSQL 业务存储全量 21 张表、索引与热点表 HOT 更新调优脚本 |
 | `distro/postgres/schema-history.sql` | PostgreSQL 消息历史建表与索引脚本 |
 | `distro/postgres/schema-history-partitioned.sql` | 百万 DAU PostgreSQL 声明式 32 路 HASH 分区消息历史脚本 |

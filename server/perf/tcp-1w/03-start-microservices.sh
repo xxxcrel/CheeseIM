@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 启动 / 停止 / 构建微服务模式（模式 B：5 核心服务 + 可选 api-server）。
+# 启动 / 停止 / 构建微服务模式（模式 B：5 核心服务 + 可选 postdesk）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -7,24 +7,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/common.env"
 
 ACTION="${1:-start}"
-WITH_API_SERVER="${WITH_API_SERVER:-true}"
+WITH_POSTDESK="${WITH_POSTDESK:-${WITH_API_SERVER:-true}}"
 PID_DIR="${RUNTIME_DIR}/microservices"
 
 # 按依赖顺序编排：名称|模块目录|管理端口|JVM参数
 SERVICES=(
-  "business|services/business|19085|-Xms512m -Xmx1g"
+  "postbook|services/postbook|19085|-Xms512m -Xmx1g"
   "postmaster|services/postmaster|19081|-Xms512m -Xmx1g"
   "postbox|services/postbox|19082|-Xms384m -Xmx768m"
   "postman|services/postman|19083|-Xms384m -Xmx768m"
   "postoffice|services/postoffice|19080|-Xms1g -Xmx1536m -XX:MaxDirectMemorySize=512m"
 )
-if [[ "${WITH_API_SERVER}" == "true" ]]; then
-  SERVICES+=("api-server|services/api-server|19079|-Xms256m -Xmx512m")
+if [[ "${WITH_POSTDESK}" == "true" ]]; then
+  SERVICES+=("postdesk|services/postdesk|19079|-Xms256m -Xmx512m")
 fi
 
 build_jars() {
   echo "=== 构建独立微服务 bootJar ==="
-  (cd "${SERVER_DIR}" && ./gradlew :business:bootJar :postmaster:bootJar :postbox:bootJar :postman:bootJar :postoffice:bootJar :api-server:bootJar)
+  (cd "${SERVER_DIR}" && ./gradlew :postbook:bootJar :postmaster:bootJar :postbox:bootJar :postman:bootJar :postoffice:bootJar :postdesk:bootJar :postdepot:bootJar)
 }
 
 stop_services() {

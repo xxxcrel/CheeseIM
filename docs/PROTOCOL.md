@@ -5,7 +5,7 @@
 ## 传输边界
 
 - TCP 与 WebSocket 使用 `ProtoClientEnvelope` / `ProtoServerEnvelope`；WebSocket 只接受 Binary Frame。
-- HTTP 控制面保持 JSON 编码和既有 URL，HTTP Request/Response 只存在于 api-server Controller 层。
+- HTTP 控制面保持 JSON 编码和既有 URL，HTTP Request/Response 只存在于 postdesk Controller 层。
 - conversation、friend、group 的跨语言字段语义由同一 proto 中的 `ProtoConversation*`、`ProtoFriend*`、`ProtoGroupSummary` 定义。JSON 使用 Protobuf 默认 lowerCamelCase 字段名。
 - Redis/Kafka/Chronicle 的内部消息不是客户端控制协议。
 

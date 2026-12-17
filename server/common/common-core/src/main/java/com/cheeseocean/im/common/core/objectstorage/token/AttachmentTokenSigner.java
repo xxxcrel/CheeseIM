@@ -18,7 +18,7 @@ import java.util.Date;
 /**
  * 无状态 HS256 附件发送令牌签发与本地验签器，支持新旧双密钥平滑轮换。
  *
- * <p>{@code media-server} 在 {@code completeUpload} 确认对象可用后签发短期令牌；
+ * <p>{@code postdepot} 在 {@code completeUpload} 确认对象可用后签发短期令牌；
  * {@code postoffice} 在 {@code CHAT_SEND} 热链路本地零 RPC 验签，防止伪造或越权引用他人附件。</p>
  *
  * @author xxxcrel

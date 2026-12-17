@@ -24,7 +24,7 @@ export default function HomeHero(): React.JSX.Element {
             </p>
             <p className="home-hero__desc">
               <Translate id="home.hero.desc">
-                CheeseIM 提供邮局域六服务架构、统一二进制 Protobuf 协议、Go Client SDK 以及
+                CheeseIM 提供邮局域七服务架构、统一二进制 Protobuf 协议、Go Client SDK 以及
                 Web / 桌面 / 终端三端参考应用，帮助开发者快速理解、接入并扩展生产级 IM 系统。
               </Translate>
             </p>

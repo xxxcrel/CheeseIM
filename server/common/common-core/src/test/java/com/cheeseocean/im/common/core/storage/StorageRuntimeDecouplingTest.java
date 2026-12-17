@@ -31,7 +31,7 @@ class StorageRuntimeDecouplingTest {
         assertThat(runFilter(new MockEnvironment(), candidates))
                 .containsExactly(true, true, true, true, true);
 
-        // 无存储域进程（如 api-server / postoffice）：即使默认 mongo 也过滤全部 Mongo 自动装配。
+        // 无存储域进程（如 postdesk / postoffice）：即使默认 mongo 也过滤全部 Mongo 自动装配。
         MockEnvironment statelessService = new MockEnvironment()
                 .withProperty(StorageDomain.ENABLED_DOMAINS_PROPERTY, "none");
         assertThat(StorageEngineType.isAnyDomainUsing(statelessService, StorageEngineType.MONGO)).isFalse();
@@ -60,7 +60,7 @@ class StorageRuntimeDecouplingTest {
         ApplicationContextRunner runner = new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(StorageHealthAutoConfiguration.class));
 
-        // 无 StorageHealthProbe 时不注册（如 api-server / postoffice）。
+        // 无 StorageHealthProbe 时不注册（如 postdesk / postoffice）。
         runner.run(context -> assertThat(context)
                 .doesNotHaveBean(StorageHealthAutoConfiguration.HEALTH_INDICATOR_BEAN));
 

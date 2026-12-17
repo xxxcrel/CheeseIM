@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 776" role="img" aria-labelledby="architecture-title architecture-desc">
   <title id="architecture-title">CheeseIM 系统架构</title>
-  <desc id="architecture-desc">CheeseIM 6 个核心服务与共享基础设施架构图：HTTP 控制面（api-server、business）、实时消息主干（postoffice、postmaster、postman、postbox）、Netty 多路复用直连推流、异步队列、Redis 状态与撤销态、可插拔同构在线存储（MongoDB / PostgreSQL / MySQL）与离线厂商推送。</desc>
+  <desc id="architecture-desc">CheeseIM 7 个邮局域核心服务与共享基础设施架构图：HTTP 控制与媒体面（postdesk、postbook、postdepot）、实时消息主干（postoffice、postmaster、postman、postbox）、Netty 多路复用直连推流、异步队列、Redis 状态与撤销态、可插拔同构在线存储（PostgreSQL / MySQL / MongoDB）、对象存储（S3 / Local）与离线厂商推送。</desc>
   <defs>
     <marker id="rpc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10Z" fill="#1e3a5f"/>
@@ -150,22 +150,34 @@
   <!-- 控制面连线 -->
   <path class="rpc" d="M232 180H284"/>
   <text class="edge-label" x="258" y="171">HTTP</text>
-  <path class="rpc" d="M686 180H792"/>
-  <text class="edge-label" x="739" y="170">Dubbo RPC</text>
-  <text class="small" x="739" y="197" text-anchor="middle">社交 / 同步 / 权限</text>
+  <path class="rpc" d="M522 180H598"/>
+  <text class="edge-label" x="560" y="170">Dubbo RPC</text>
+  <text class="small" x="560" y="197" text-anchor="middle">社交 / 权限</text>
+  <path class="rpc" d="M490 132V112H1056V130"/>
+  <rect x="708" y="102" width="132" height="20" rx="6" fill="#f1f5f9"/>
+  <text class="edge-label" x="774" y="116">Dubbo RPC · 媒体/附件</text>
 
-  <!-- 控制面服务卡片 -->
+  <!-- 控制面与媒体服务卡片 -->
   <g>
-    <rect class="control-service" x="286" y="132" width="400" height="96" rx="10"/>
-    <text class="name" x="304" y="170">api-server</text>
-    <text class="role" x="304" y="196">HTTP 入口 · 无状态 IM Token 鉴权</text>
+    <rect class="control-service" x="286" y="132" width="236" height="96" rx="10"/>
+    <text class="name" x="304" y="160">postdesk</text>
+    <text class="role" x="304" y="182">前台柜台 · HTTP 入口</text>
+    <text class="small" x="304" y="202">无状态 IM Token 鉴权</text>
+    <text class="small" x="304" y="218">限流 · 幂等 · S2S 管理面</text>
   </g>
   <g>
-    <rect class="control-service" x="794" y="132" width="400" height="96" rx="10"/>
-    <text class="name" x="812" y="157">business</text>
-    <text class="role" x="812" y="179">领域模型与实时权限</text>
-    <text class="small" x="812" y="199">用户 · 好友 · 黑名单 · 群 · 会话设置</text>
-    <text class="small" x="812" y="216">同步游标 · 已读水位 · 控制事件 Outbox</text>
+    <rect class="control-service" x="600" y="132" width="276" height="96" rx="10"/>
+    <text class="name" x="618" y="157">postbook</text>
+    <text class="role" x="618" y="179">名录账簿 · 领域与权限</text>
+    <text class="small" x="618" y="199">用户 · 好友 · 黑名单 · 群组</text>
+    <text class="small" x="618" y="216">同步游标 · 已读水位 · Outbox</text>
+  </g>
+  <g>
+    <rect class="control-service" x="918" y="132" width="276" height="96" rx="10"/>
+    <text class="name" x="936" y="157">postdepot</text>
+    <text class="role" x="936" y="179">包裹仓 · 媒体对象管理</text>
+    <text class="small" x="936" y="199">S3 / Local 预签名直传直下</text>
+    <text class="small" x="936" y="216">会话鉴权 · 缩略图 · 孤儿清理</text>
   </g>
 
   <!-- 消息主干连线 -->
@@ -299,5 +311,5 @@
 
   <!-- 架构门禁条 -->
   <rect x="286" y="718" width="908" height="22" rx="6" fill="#ebe5d9"/>
-  <text class="gate-text" x="740" y="733" text-anchor="middle">Port / Adapter 隔离 · History / Queue / BusinessStorage / State / DepGraph / Ownership</text>
+  <text class="gate-text" x="740" y="733" text-anchor="middle">Port / Adapter 隔离 · History / Queue / BusinessStorage / ObjectStorage / State / DepGraph / Ownership</text>
 </svg>

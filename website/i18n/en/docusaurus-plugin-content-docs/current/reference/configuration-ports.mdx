@@ -14,8 +14,9 @@ All authoritative configuration files live in `server/infra/config/src/main/reso
 | Module / Mode | Business / External Channels | Management Probe Channel (Internal Only) | RPC Role |
 | --- | --- | --- | --- |
 | `bootstrap-all` (`all-in-one`) | HTTP Control Plane · WebSocket (`/ws`) · TCP Persistent Conn · In-Process Direct Push | Actuator endpoints | `injvm` |
-| `api-server` | HTTP Control Plane (client APIs & `/api/server/**` S2S admin) | Actuator endpoints | Dubbo consumer |
-| `business` | Internal HTTP endpoint | Actuator endpoints | Dubbo provider |
+| `postdesk` | HTTP Control Plane (client APIs & `/api/server/**` S2S admin) | Actuator endpoints | Dubbo consumer |
+| `postbook` | Internal HTTP endpoint | Actuator endpoints | Dubbo provider |
+| `postdepot` | Internal HTTP endpoint | Actuator endpoints | Dubbo provider |
 | `postoffice` | WebSocket (`/ws`) · TCP Persistent Conn · Internal Direct-Push Receiver | Actuator endpoints | Dubbo provider |
 | `postmaster` | — (async queue consumer) | Actuator endpoints | Dubbo provider |
 | `postbox` | — (async queue consumer) | Actuator endpoints | Dubbo provider |

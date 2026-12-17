@@ -173,7 +173,7 @@ public final class ImMetrics {
     }
 
     /**
-     * api-server 鉴权路径统计。mode 仅允许 local_hit/local_rejected。
+     * postdesk 鉴权路径统计。mode 仅允许 local_hit/local_rejected。
      */
     public static void apiAuth(String mode) {
         count("cheeseim.api.auth", "mode", mode);

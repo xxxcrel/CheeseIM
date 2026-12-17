@@ -33,8 +33,9 @@ const sidebars: SidebarsConfig = {
       label: '服务端（Server）',
       items: [
         'server/overview',
-        'server/api-server',
-        'server/business',
+        'server/postdesk',
+        'server/postbook',
+        'server/postdepot',
         'server/postoffice',
         'server/postmaster',
         'server/postman',

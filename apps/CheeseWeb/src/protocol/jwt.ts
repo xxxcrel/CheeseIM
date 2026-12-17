@@ -11,7 +11,7 @@ export interface ImTokenClaims {
 
 /**
  * 客户端无密钥解析 HS256 IM Token 的 Payload Claims，用于展示用户身份与设备标识。
- * 签名校验由服务端 postoffice / api-server 负责。
+ * 签名校验由服务端 postoffice / postdesk 负责。
  */
 export function decodeImTokenClaims(token: string): ImTokenClaims {
   const trimmed = token.trim();

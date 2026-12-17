@@ -37,13 +37,13 @@
 
 ## 健康端点
 
-六个独立服务显式启用 Actuator 和 Prometheus：`api-server` 使用 `19079`，`postoffice` `19080`，
-`postmaster` `19081`，`postbox` `19082`，`postman` `19083`，`business` `19085`
+七个独立服务显式启用 Actuator 和 Prometheus：`postdesk` 使用 `19079`，`postoffice` `19080`，
+`postmaster` `19081`，`postbox` `19082`，`postman` `19083`，`postbook` `19085`，`postdepot` `19086`
 （与 Dubbo `20880–20885` 按模块尾号对应）。只开放 health/info/prometheus，
 健康详情默认隐藏。
 
 - `/actuator/health/liveness`：只看 JVM/Spring 可用状态，中间件故障不能触发全副本重启；
-- `/actuator/health/readiness`：按模块实际依赖收敛——`api-server`、`postoffice`、`postbox`（`enabled-domains: none`）仅检查 `readinessState,redis`；`business`、`postmaster`、`postman` 检查 `readinessState,storage,redis`，失败时停止接收新流量；
+- `/actuator/health/readiness`：按模块实际依赖收敛——`postdesk`、`postoffice`、`postbox`（`enabled-domains: none`）仅检查 `readinessState,redis`；`postbook`、`postdepot`、`postmaster`、`postman` 检查 `readinessState,storage,redis`，失败时停止接收新流量；
 - `/actuator/prometheus`：供内网 Prometheus 抓取，不得暴露公网。
 
 Kafka 客户端当前没有统一 Actuator health contributor；Kafka 可用性仍以 producer failure、
@@ -65,7 +65,7 @@ max by (writer) (cheeseim_writer_backlog_oldest_age_milliseconds) > 5000
 `cheeseim_writer_operation_total{result=~"shutdown_timeout|shutdown_interrupted|shutdown_drop|drop|sync_failed"}`
 任一增长都需要人工处置。
 
-business 与 postmaster Helm 默认给 120 秒 termination grace、15 秒 preStop，其中 writer 最多等待
+postbook 与 postmaster Helm 默认给 120 秒 termination grace、15 秒 preStop，其中 writer 最多等待
 30 秒让已取出的批次完成，再 drain 队列。该值是保护基线，不是容量证明；演练需记录 shutdown 前
 depth/age、退出耗时与最终失败计数，再决定是否调整队列容量、存储 timeout 或 grace period。
 

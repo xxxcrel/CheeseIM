@@ -5,13 +5,13 @@ dependencies {
     implementation project(':common-core')
     implementation project(':common-api')
     implementation project(':config')
-    implementation project(':api-server')
-    implementation project(':business')
+    implementation project(':postdesk')
+    implementation project(':postbook')
+    implementation project(':postdepot')
     implementation project(':postoffice')
     implementation project(':postman')
     implementation project(':postbox')
     implementation project(':postmaster')
-    implementation project(':media-server')
     implementation 'org.springframework.boot:spring-boot-starter'
     implementation 'org.apache.dubbo:dubbo-spring-boot-starter'
     testImplementation 'com.fasterxml.jackson.core:jackson-databind'

@@ -695,7 +695,7 @@ public class LocalObjectStorageProvider implements ObjectStorageProvider {
         try {
             Files.deleteIfExists(path);
         } catch (IOException ex) {
-            CommonLoggers.MEDIA.warn("Failed to clean up temp file: {}", path, ex);
+            CommonLoggers.POSTDEPOT.warn("Failed to clean up temp file: {}", path, ex);
         }
     }
 
@@ -706,7 +706,7 @@ public class LocalObjectStorageProvider implements ObjectStorageProvider {
         try (Stream<Path> walk = Files.walk(dir)) {
             walk.sorted(Comparator.reverseOrder()).forEach(LocalObjectStorageProvider::deleteQuietly);
         } catch (IOException ex) {
-            CommonLoggers.MEDIA.warn("Failed to clean up multipart directory: {}", dir, ex);
+            CommonLoggers.POSTDEPOT.warn("Failed to clean up multipart directory: {}", dir, ex);
         }
     }
 

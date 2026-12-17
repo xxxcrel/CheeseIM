@@ -66,7 +66,7 @@
 - `GroupMembershipCommandService` 是成员关系唯一写契约；批变更返回单调 `membershipVersion`。
 - `GroupMemberPage` 的游标固定为 `(joinedVersion,userId,epochId)`；禁止回退 offset 或 joinTime 快照。
 - `ConversationPermissionService` 是会话访问权限的共享契约；接口名不暴露 Dubbo/RPC 基础设施，provider 和 consumer 均使用该名称。
-- 该 provider 唯一归 `business`，按 canonical ID 归属与当前群成员授权，不能以会话视图存在或缓存作为授权凭证。
+- 该 provider 唯一归 `postbook`，按 canonical ID 归属与当前群成员授权，不能以会话视图存在或缓存作为授权凭证。
   `SetConversationRequest` 只更新已有授权视图；`CONVERSATION_ACCESS_DENIED(1201)` 由 HTTP 映射 403，不改 proto 字段。
 - `GroupMessageSendPermissionService` 是群发送权限唯一共享契约；`GroupSendPermissionCode` 使用稳定 code，禁止退化为字符串原因或 ordinal。
 - `MessageMutationService` 是撤回入口唯一共享契约；撤回不改写 `message_block`，历史读取必须 merge `message_mutation`。

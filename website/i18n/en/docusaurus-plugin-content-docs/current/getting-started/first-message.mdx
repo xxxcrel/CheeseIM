@@ -17,7 +17,7 @@ This guide demonstrates the standard minimal integration flow for third-party ap
 
 ## Step 1: Issue an IM Token from Your Backend
 
-Clients **must never hold** `CHEESEIM_SERVER_API_SECRET` or `CHEESEIM_TOKEN_SECRET`. After authenticating a user through your own login system, your backend calls `api-server` with `X-CheeseIM-Server-Secret` to issue an IM Token:
+Clients **must never hold** `CHEESEIM_SERVER_API_SECRET` or `CHEESEIM_TOKEN_SECRET`. After authenticating a user through your own login system, your backend calls `postdesk` with `X-CheeseIM-Server-Secret` to issue an IM Token:
 
 ```bash
 curl -X POST http://127.0.0.1:18079/api/server/tokens \

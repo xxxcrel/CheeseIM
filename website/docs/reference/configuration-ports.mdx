@@ -14,8 +14,9 @@ description: 核心配置文件叠加顺序、各服务监听通道划分以及�
 | 模块 / 模式 | 对外/业务通道 | 管理探针通道（内网受限） | RPC 角色 |
 | --- | --- | --- | --- |
 | `bootstrap-all` (`all-in-one`) | HTTP 控制面 · WebSocket (`/ws`) · TCP 长连接 · 进程内直投 | Actuator 管理端点 | `injvm` |
-| `api-server` | HTTP 控制面（客户端 API 与 `/api/server/**` S2S 管理面） | Actuator 管理端点 | Dubbo consumer |
-| `business` | 内部 HTTP 端点 | Actuator 管理端点 | Dubbo provider |
+| `postdesk` | HTTP 控制面（客户端 API 与 `/api/server/**` S2S 管理面） | Actuator 管理端点 | Dubbo consumer |
+| `postbook` | 内部 HTTP 端点 | Actuator 管理端点 | Dubbo provider |
+| `postdepot` | 内部 HTTP 端点 | Actuator 管理端点 | Dubbo provider |
 | `postoffice` | WebSocket (`/ws`) · TCP 长连接 · 内网直推接收端 | Actuator 管理端点 | Dubbo provider |
 | `postmaster` | —（纯异步队列消费） | Actuator 管理端点 | Dubbo provider |
 | `postbox` | —（纯异步队列消费） | Actuator 管理端点 | Dubbo provider |

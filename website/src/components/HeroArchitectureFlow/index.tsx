@@ -120,9 +120,9 @@ const NODES: ArchNode[] = [
   },
   {
     id: 'control',
-    title: 'api-server + business',
+    title: 'postdesk · postbook · postdepot',
     descId: 'home.hero.pipeline.control',
-    desc: 'HTTP 控制面 · 社交 · 群组 · 增量同步',
+    desc: 'HTTP 控制面 · 名录账簿 · 媒体包裹仓',
     tag: 'HTTP',
     tagWidth: 36,
     tone: 'control',
@@ -130,7 +130,7 @@ const NODES: ArchNode[] = [
     y: 112,
     w: 232,
     h: 66,
-    to: '/docs/server/api-server',
+    to: '/docs/server/postdesk',
   },
   {
     id: 'postmaster',

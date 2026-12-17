@@ -26,7 +26,7 @@ CheeseIM 服务端采用 Gradle 17 模块分层设计，通过构建期 6 项架
 | **共享契约层** | `common-api`、`common-core` | 领域模型、RPC 接口、Protobuf 协议源（`message_protocol.proto`）、存储/队列/状态端口 SPI 与序列分配核心 |
 | **配置与基础层** | `config`、`infra-queue`、`infra-state` | 统一配置叠加、Kafka/Chronicle 队列适配与毒消息隔离、Redis Cluster 零 `CROSSSLOT` 批执行与单飞缓存 |
 | **可插拔存储层** | `storage-jdbc`、`storage-postgres`、`storage-mysql`、`storage-mongo` | PostgreSQL 主实现（jOOQ + 32 路分区/Citus）、MySQL 8.0+ 与 MongoDB 扩展适配器及共享 TCK |
-| **六大核心服务** | `api-server`、`business`、`postoffice`、`postmaster`、`postman`、`postbox` | 控制面入口、社交与会话业务、TCP/WS 网关、定序落库与群扩散、合帧直推与控制补偿、零 DB 离线推送 |
+| **七大邮局域核心服务** | `postdesk`、`postbook`、`postdepot`、`postoffice`、`postmaster`、`postman`、`postbox` | 控制面入口、社交与会话业务、TCP/WS 网关、定序落库与群扩散、合帧直推与控制补偿、零 DB 离线推送 |
 | **运行与运维入口** | `bootstrap-all`、`ops-cli` | 单 JVM 全量开发联调入口、独立 Kafka DLT 查询与受控 redrive 运维工具 |
 
 ## 架构硬约束（构建期自动门禁）
@@ -42,7 +42,7 @@ CheeseIM 服务端采用 Gradle 17 模块分层设计，通过构建期 6 项架
 
 ## 容量定位与诚实口径
 
-- **架构目标**：六服务与基础设施按百万 DAU 吞吐与隔离要求完成设计（含独立 `authExecutor`、分段 `seq`、微批落库、合帧直推、AIMD 熔断、PostgreSQL 32 路分区/Citus 与 Helm 生产清单）。
+- **架构目标**：七服务与基础设施按百万 DAU 吞吐与隔离要求完成设计（含独立 `authExecutor`、分段 `seq`、微批落库、合帧直推、AIMD 熔断、PostgreSQL 32 路分区/Citus 与 Helm 生产清单）。
 - **已实测基线**：已完成单机 1w TCP 长连接（PostgreSQL 17 `all-in-one` 与 Mongo 6 微服务）及分布式双网关 Chaos 故障注入实测，详见证据见 [监控、压测与基线](/docs/guides/monitoring-benchmarks)。
 - **待多机验证项**：十万至百万级真实多机 Linux Epoll 长连接压测、大群混合流量与厂商离线慢抖压测需在目标集群环境独立补齐，**不以单机数据线性外推**。
 

@@ -3,7 +3,7 @@ package com.cheeseocean.im.common.api.media;
 import java.util.List;
 
 /**
- * 媒体管理跨服务 RPC 契约，由 {@code media-server} 导出、{@code api-server} 消费。
+ * 媒体管理跨服务 RPC 契约，由 {@code postdepot} 导出、{@code postdesk} 消费。
  *
  * @author xxxcrel
  */

@@ -19,7 +19,7 @@ CheeseIM follows a "Unified Storage SPI + Primary PostgreSQL Implementation + Ph
 
 ```mermaid
 flowchart TB
-    Biz["business / postmaster / postman"] --> Ports["common-core Storage Port SPI\n(MessageHistoryRepository / ConversationRepository / ...)"]
+    Biz["postbook / postdepot / postmaster / postman"] --> Ports["common-core Storage Port SPI\n(MessageHistoryRepository / ConversationRepository / ...)"]
     Ports --> JDBC["storage-jdbc\n(jOOQ Type-Safe DSL + SqlDialect SPI + Retention + TCK)"]
     JDBC --> PG["storage-postgres (Primary)\nPostgreSQL 16/17 · 32-way Partitioning · Citus · PgBouncer"]
     JDBC --> MySQL["storage-mysql (Extension)\nMySQL 8.0+ · 32-way KEY Partitioning"]
@@ -32,10 +32,11 @@ Each service declares only the storage domains it needs via `cheeseim.storage.en
 
 | Service | `enabled-domains` | Notes |
 | --- | --- | --- |
-| `business` | `business` | Connects only to the business database (users, friends, blocklist, groups, conversations, control events, read state, etc.) |
+| `postbook` | `business` | Connects only to the business database (users, friends, blocklist, groups, conversations, control events, read state, etc.) |
+| `postdepot` | `business` | Media object metadata, multipart upload sessions, and async media tasks (binary payloads live in S3 / Local object storage) |
 | `postmaster` | `business,history` | Reads/writes both the business DB (sequence ranges, group fanout jobs) and the history DB (message history, ID mapping) |
 | `postman` | `business` | Only reads/writes control-event outbox and compensation records |
-| `api-server` / `postoffice` / `postbox` | `none` | **Zero database dependency**; relies strictly on Redis and RPC/queues |
+| `postdesk` / `postoffice` / `postbox` | `none` | **Zero database dependency**; relies strictly on Redis and RPC/queues |
 
 ## Key Optimizations in the Primary PostgreSQL Implementation
 

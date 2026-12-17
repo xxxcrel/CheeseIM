@@ -79,21 +79,21 @@ project(':object-storage-local').projectDir = file('infra/object-storage-local')
 project(':object-storage-s3').projectDir = file('infra/object-storage-s3')
 project(':config').projectDir = file('infra/config')
 
-// 独立可部署业务服务
-include 'api-server'
-include 'business'
+// 独立可部署业务服务（邮局域七服务）
+include 'postdesk'
+include 'postbook'
+include 'postdepot'
 include 'postoffice'
 include 'postbox'
 include 'postmaster'
 include 'postman'
-include 'media-server'
-project(':api-server').projectDir = file('services/api-server')
-project(':business').projectDir = file('services/business')
+project(':postdesk').projectDir = file('services/postdesk')
+project(':postbook').projectDir = file('services/postbook')
+project(':postdepot').projectDir = file('services/postdepot')
 project(':postoffice').projectDir = file('services/postoffice')
 project(':postbox').projectDir = file('services/postbox')
 project(':postmaster').projectDir = file('services/postmaster')
 project(':postman').projectDir = file('services/postman')
-project(':media-server').projectDir = file('services/media-server')
 
 // 运行入口与运维工具
 include 'bootstrap-all'

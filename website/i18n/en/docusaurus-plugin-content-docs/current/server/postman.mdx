@@ -20,7 +20,7 @@ description: Targeted online coalesced direct push, split AIMD circuit breaking,
 3. **Synchronous Redelivery & Zero Silent Drops**:
    - Items requiring backoff redelivery are written back synchronously via `QueueAdapter.send / sendBatch` before committing Kafka offsets, preserving per-item failure details and eliminating message loss from async scheduled retries during process crashes. Strips the internal retry-count attribute `_cheeseim_delivery_retry_count` before delivering to clients.
 4. **Sharded Control-Event Compensation**:
-   - Periodically scans undelivered control events (read receipts, delivery receipts, recalls, etc.) written by `business` across sharded buckets, pushing catch-up deliveries online and advancing delivery status.
+   - Periodically scans undelivered control events (read receipts, delivery receipts, recalls, etc.) written by `postbook` across sharded buckets, pushing catch-up deliveries online and advancing delivery status.
 5. **Batched Offline Handoff**:
    - All offline or unreachable messages are routed uniformly through `OfflinePushEventProducer` → `QueueAdapter.sendBatch` to `OFFLINE_PUSH`; direct calls to `KafkaTemplate` are forbidden.
 

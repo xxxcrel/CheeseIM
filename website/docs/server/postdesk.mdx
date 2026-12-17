@@ -1,0 +1,39 @@
+---
+title: postdesk
+description: HTTP 控制面入口服务：无状态 HS256 验签、两级限流、展示聚合与 S2S 管理面。
+---
+
+# postdesk <StatusBadge status="validated" />
+
+<Intro>
+`postdesk` 是 CheeseIM 面向客户端与第三方业务后端的统一 HTTP 控制面网关，本身不连接数据库，只通过 Dubbo 消费下层服务能力。
+</Intro>
+
+## 核心职责
+
+1. **HTTP 协议边界**：统一承接 HTTP DTO 校验（`jakarta.validation`）、错误码映射与 JSON 响应包装，HTTP Request/Response 严格止步于 Controller 层，绝不下沉到下层 Service。
+2. **验签后两级限流**：`ApiRateLimitFilter` 先执行单次 HS256 验签并将 `ImTokenPrincipal` 存入请求上下文，未认证请求按源 IP 严格限流，认证通过后按用户 ID + 高阈值 NAT IP 两级限流；后续 `AccessTokenSessionResolver` 复用已验签主体并仅做撤销状态校验，避免每次请求重复计算 HMAC。
+3. **S2S 管理面（`/api/server/**`）**：通过 `X-CheeseIM-Server-Secret`（支持新旧密钥轮换与可选 IP 白名单）为业务后端提供 Token 签发、用户资料同步、封禁/解封、踢线、建群与服务端代发消息接口；`/api/server/tokens` 在请求已携带 `nickname` 或显式 `skipProfileLookup=true` 时跳过冗余用户信息 RPC。
+4. **全量禁重试与并发舱壁**：所有 Dubbo Reference 配置 `retries = 0`，并对高频 RPC 引用配置 `actives` 并发舱壁，防止重试风暴放大重连高峰。
+
+## Controller 路由分组
+
+| Controller | 路由前缀 | 核心能力 |
+| --- | --- | --- |
+| `AuthController` | `/api/auth` | 主动登出（吊销 `jti`）、单设备踢线、全端强制下线 |
+| `ConversationController` | `/api/im/conversations` | 会话列表、增量同步、历史补拉、控制事件追赶、已读推进、撤回、会话设置与删除 |
+| `FriendController` | `/api/im/friends` | 好友列表、入站/出站好友申请、同意/拒绝/取消申请 |
+| `GroupController` | `/api/im/groups` | 当前用户所属群摘要列表（单次批量 RPC） |
+| `BlacklistController` | `/api/im/blacklist` | 黑名单查询、拉黑与取消拉黑 |
+| `UserController` | `/api/im/user` | 个人资料、批量资料查询与全局消息接收策略 |
+| `ServerAdminController` | `/api/server` | S2S 签发 IM Token、同步用户、封禁/踢线、群管理与服务端发消息 |
+
+## 健康探针与隔离
+
+- 业务 HTTP 端口与管理端口均独立可配置，建议仅向运维与监控网段开放管理端点
+- `/actuator/health/readiness` 仅检查 `readinessState,redis`，零 DB 依赖
+
+## 相关文档
+
+- 权威设计源：`server/services/postdesk/ARCH.md` 与 `server/services/postdesk/docs/DESIGN.md`
+- 完整端点列表：[HTTP API 参考](/docs/reference/http-api)

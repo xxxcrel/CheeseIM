@@ -4,16 +4,17 @@
   ──────────────────────────────────────────────────────────────────────────────
   策略：
     - 控制台（CONSOLE）：root logger 聚合所有模块的日志，开发期直观查看全貌
-    - 文件（FILE）：每个模块独立滚动文件，additivity=true 同时传播到控制台
+    - 文件（FILE）：每个邮局域服务独立滚动文件，additivity=true 同时传播到控制台
 
   目录结构（${LOG_HOME} 默认 ./logs）：
     logs/
-      postmaster.log      消息路由 + seq 分配 + 会话同步
-      postoffice.log      WebSocket/TCP 网关
-      postman.log         在线投递 + 离线推送
-      postbox.log         消息查询 REST API
-      authcenter.log      JWT 认证中心
-      social.log          社交关系服务
+      postdesk.log        HTTP 入口、鉴权、限流与 S2S 管理面
+      postbook.log        名录账簿（用户、好友、群、会话与权限）
+      postdepot.log       包裹仓（媒体对象存储与异步加工）
+      postoffice.log      WebSocket/TCP 长连接网关
+      postmaster.log      消息路由 + seq 分配 + 历史落库
+      postman.log         纯内网在线直推投递
+      postbox.log         独立离线信箱推送
       common.log          公共框架（common-core 基础设施）
 
   滚动策略：按日期 + 单文件最大 128 MB，保留最近 30 天。
@@ -45,8 +46,53 @@
     </appender>
 
     <!-- ══════════════════════════════════════════════════════════════════════
-         文件 Appender 模板（每个模块独立滚动）
+         文件 Appender 模板（每个邮局域服务独立滚动）
     ══════════════════════════════════════════════════════════════════════════ -->
+
+    <appender name="POSTDESK_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_HOME}/postdesk.log</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
+            <fileNamePattern>${LOG_HOME}/archive/postdesk.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+            <timeBasedFileNamingAndTriggeringPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedFNATP">
+                <maxFileSize>${MAX_SIZE}</maxFileSize>
+            </timeBasedFileNamingAndTriggeringPolicy>
+            <maxHistory>${MAX_HISTORY}</maxHistory>
+        </rollingPolicy>
+        <encoder>
+            <pattern>${LOG_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <appender name="POSTBOOK_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_HOME}/postbook.log</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
+            <fileNamePattern>${LOG_HOME}/archive/postbook.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+            <timeBasedFileNamingAndTriggeringPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedFNATP">
+                <maxFileSize>${MAX_SIZE}</maxFileSize>
+            </timeBasedFileNamingAndTriggeringPolicy>
+            <maxHistory>${MAX_HISTORY}</maxHistory>
+        </rollingPolicy>
+        <encoder>
+            <pattern>${LOG_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <appender name="POSTDEPOT_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_HOME}/postdepot.log</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
+            <fileNamePattern>${LOG_HOME}/archive/postdepot.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+            <timeBasedFileNamingAndTriggeringPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedFNATP">
+                <maxFileSize>${MAX_SIZE}</maxFileSize>
+            </timeBasedFileNamingAndTriggeringPolicy>
+            <maxHistory>${MAX_HISTORY}</maxHistory>
+        </rollingPolicy>
+        <encoder>
+            <pattern>${LOG_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
 
     <appender name="POSTMASTER_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
         <file>${LOG_HOME}/postmaster.log</file>
@@ -108,21 +154,6 @@
         </encoder>
     </appender>
 
-    <appender name="SOCIAL_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
-        <file>${LOG_HOME}/social.log</file>
-        <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
-            <fileNamePattern>${LOG_HOME}/archive/social.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
-            <timeBasedFileNamingAndTriggeringPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedFNATP">
-                <maxFileSize>${MAX_SIZE}</maxFileSize>
-            </timeBasedFileNamingAndTriggeringPolicy>
-            <maxHistory>${MAX_HISTORY}</maxHistory>
-        </rollingPolicy>
-        <encoder>
-            <pattern>${LOG_PATTERN}</pattern>
-            <charset>UTF-8</charset>
-        </encoder>
-    </appender>
-
     <appender name="COMMON_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
         <file>${LOG_HOME}/common.log</file>
         <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
@@ -149,6 +180,18 @@
     </springProfile>
 
     <springProfile name="!cluster">
+        <logger name="cheese-im-postdesk" level="INFO" additivity="true">
+            <appender-ref ref="POSTDESK_FILE"/>
+        </logger>
+
+        <logger name="cheese-im-postbook" level="INFO" additivity="true">
+            <appender-ref ref="POSTBOOK_FILE"/>
+        </logger>
+
+        <logger name="cheese-im-postdepot" level="INFO" additivity="true">
+            <appender-ref ref="POSTDEPOT_FILE"/>
+        </logger>
+
         <logger name="cheese-im-postmaster" level="INFO" additivity="true">
             <appender-ref ref="POSTMASTER_FILE"/>
         </logger>
@@ -163,10 +206,6 @@
 
         <logger name="cheese-im-postbox" level="INFO" additivity="true">
             <appender-ref ref="POSTBOX_FILE"/>
-        </logger>
-
-        <logger name="cheese-im-social" level="INFO" additivity="true">
-            <appender-ref ref="SOCIAL_FILE"/>
         </logger>
 
         <logger name="com.cheeseocean.im.common" level="INFO" additivity="true">

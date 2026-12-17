@@ -1,66 +1,73 @@
 ---
 title: 服务端总览
-description: CheeseIM Java 25 服务端六大微服务、共享契约、基础设施与运行入口总览。
+description: CheeseIM Java 25 服务端七大邮局域微服务、共享契约、基础设施与运行入口总览。
 ---
 
 # 服务端总览（Server） <StatusBadge status="validated" />
 
 <Intro>
-`server/` 是基于 **Java 25 + Spring Boot 4.2 + Apache Dubbo 3.3 + Gradle** 构建的 17 模块分布式服务端工程，涵盖六大独立业务微服务、基础设施适配层、可插拔存储层与运维入口。
+`server/` 是基于 **Java 25 + Spring Boot 4.2 + Apache Dubbo 3.3 + Gradle** 构建的 20 模块分布式服务端工程，涵盖七大独立邮局域微服务、基础设施适配层、可插拔存储与对象存储层以及运维入口。
 </Intro>
 
 <YouWillLearn>
-- 六大核心微服务的边界、协议与依赖关系
+- 七大核心微服务的边界、协议与依赖关系
 - 服务端构建、单模块测试与架构边界门禁命令
 - 如何按需进入每个服务的深度设计页面
 </YouWillLearn>
 
-## 六大微服务入口
+## 七大邮局域微服务入口
 
 <div className="home-portals" style={{ marginTop: '1.25rem', marginBottom: '1.5rem' }}>
   <ProjectCard
-    badge="API"
+    badge="DESK"
     status="validated"
-    title="api-server"
-    description="独立 HTTP 控制面入口，承载 HS256 验签、两级限流、展示聚合与 /api/server/** S2S 管理面。"
-    to="/docs/server/api-server"
+    title="postdesk"
+    description="前台柜台：独立 HTTP 控制面入口，承载 HS256 验签、两级限流、展示聚合与 /api/server/** S2S 管理面。"
+    to="/docs/server/postdesk"
   />
   <ProjectCard
-    badge="BIZ"
+    badge="BOOK"
     status="validated"
-    title="business"
-    description="用户、好友、黑名单、群组、会话增量同步、已读/送达水位、权限聚合校验与控制事件出箱。"
-    to="/docs/server/business"
+    title="postbook"
+    description="名录账簿：用户、好友、黑名单、群组、会话增量同步、已读/送达水位、权限聚合校验与控制事件出箱。"
+    to="/docs/server/postbook"
   />
   <ProjectCard
-    badge="GW"
+    badge="DEPOT"
     status="validated"
-    title="postoffice"
-    description="Netty TCP / WebSocket 长连接网关、独立 authExecutor 三池隔离、路由维护与本地异步发送。"
-    to="/docs/server/postoffice"
+    title="postdepot"
+    description="包裹仓：S3 / Local 对象存储封装、预签名直传直下、Magic Bytes 校验、会话鉴权与异步缩略图加工。"
+    to="/docs/server/postdepot"
   />
 </div>
 
 <div className="home-portals" style={{ marginBottom: '2rem' }}>
   <ProjectCard
+    badge="GW"
+    status="validated"
+    title="postoffice"
+    description="邮局大厅：Netty TCP / WebSocket 长连接网关、独立 authExecutor 三池隔离、路由维护与本地异步发送。"
+    to="/docs/server/postoffice"
+  />
+  <ProjectCard
     badge="SEQ"
     status="validated"
     title="postmaster"
-    description="INGRESS 整批去重与分段 seq 分配、HISTORY 跨会话微批落库、普通群写扩散与超级群水位提示。"
+    description="邮局局长：INGRESS 整批去重与分段 seq 分配、HISTORY 跨会话微批落库、普通群写扩散与超级群水位提示。"
     to="/docs/server/postmaster"
   />
   <ProjectCard
     badge="DLV"
     status="validated"
     title="postman"
-    description="DELIVERY 批消费、内网多通道合帧直推、AIMD 熔断恢复、控制事件补偿与批量离线转交。"
+    description="邮递员：DELIVERY 批消费、内网多通道合帧直推、AIMD 熔断恢复、控制事件补偿与批量离线转交。"
     to="/docs/server/postman"
   />
   <ProjectCard
     badge="PUSH"
     status="validated"
     title="postbox"
-    description="零 DB 独立离线推送服务：纯 Redis 租约状态机、多端完整派发、单厂商舱壁隔离与五厂商 SDK 路由。"
+    description="信箱：零 DB 独立离线推送服务、纯 Redis 租约状态机、多端完整派发、单厂商舱壁隔离与五厂商 SDK 路由。"
     to="/docs/server/postbox"
   />
 </div>
@@ -68,7 +75,7 @@ description: CheeseIM Java 25 服务端六大微服务、共享契约、基础�
 ## 基础设施与运行模块
 
 - **[基础设施层（infra-queue / infra-state）](/docs/server/infrastructure)**：Kafka / Chronicle 队列运行时、毒消息精准隔离、Redis Cluster 零 `CROSSSLOT` 批执行与单飞缓存。
-- **[可插拔存储层（storage-*）](/docs/server/storage)**：`storage-jdbc` + `storage-postgres`（主实现）及 `storage-mysql` / `storage-mongo` 扩展。
+- **[可插拔存储层（storage-* / object-storage-*）](/docs/server/storage)**：`storage-jdbc` + `storage-postgres`（主实现）、`storage-mysql` / `storage-mongo` 扩展以及 `object-storage-s3` / `object-storage-local` 对象存储适配器。
 - **[运行与运维入口（bootstrap-all / ops-cli）](/docs/server/runtime)**：单 JVM 全量联调入口与 Kafka `.DLT` 运维查询/重放工具。
 
 ## 常用构建与验证命令
@@ -80,10 +87,11 @@ cd server
 ./gradlew compileJava
 
 # 分模块单元测试
-./gradlew :api-server:test :business:test :postoffice:test :postmaster:test :postman:test :postbox:test
+./gradlew :postdesk:test :postbook:test :postdepot:test :postoffice:test :postmaster:test :postman:test :postbox:test
 
-# 六项架构边界门禁
+# 七项架构边界门禁
 ./gradlew verifyBusinessStorageArchitectureBoundary \
+          verifyObjectStorageArchitectureBoundary \
           verifyHistoryArchitectureBoundary \
           verifyQueueArchitectureBoundary \
           verifyStateArchitectureBoundary \

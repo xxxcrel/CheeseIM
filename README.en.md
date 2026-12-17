@@ -19,7 +19,7 @@ Distributed Messaging Server · Go Client SDK · CheeseWeb / CheeseDesk / Cheese
 
 ---
 
-- **Post-Office Domain Model**: Cleanly separates edge connections (`postoffice`), ordering & history (`postmaster`), intranet online delivery (`postman`), offline push (`postbox`), and control-plane APIs (`api-server` / `business`) across both single-JVM dev and multi-node clusters.
+- **Post-Office Domain Model**: Cleanly separates front desk (`postdesk`), directory & ledger (`postbook`), parcel depot (`postdepot`), edge connections (`postoffice`), ordering & history (`postmaster`), intranet online delivery (`postman`), and offline push (`postbox`) across both single-JVM dev and multi-node clusters.
 - **Single Protobuf Wire Contract**: TCP and WebSocket share binary `message_protocol.proto` frames with zero JSON command fallbacks across web, desktop, and terminal clients.
 - **Extensible Storage Layer**: **PostgreSQL** serves as the primary storage implementation (type-safe jOOQ DSL + 32-way partitioning/Citus), with pluggable MySQL 8.0+ and MongoDB adapters via `common-core` repository ports and `cheeseim.storage.type`, supporting physical business/history DB separation.
 
@@ -74,16 +74,17 @@ CheeseDesk (Go Core + Wails v3), CheeseWeb (React 19, sharing `@cheeseim/ui`), a
 
 ![CheeseIM Service Overview](docs/assets/cheeseim-architecture.en.svg)
 
-### Six Independently Deployable Services
+### Seven Independently Deployable Services
 
 | Service | Responsibility | Docs |
 | --- | --- | --- |
-| `api-server` | HTTP edge, stateless HS256 token verification, `/api/server/**` S2S admin plane & post-verification rate limiting | [`ARCH`](server/services/api-server/ARCH.md) · [`DESIGN`](server/services/api-server/docs/DESIGN.md) |
-| `business` | Users, friends, blacklists, groups, conversation sync, delivery/read watermarks & zero-cache real-time ACLs | [`ARCH`](server/services/business/ARCH.md) · [`DESIGN`](server/services/business/docs/DESIGN.md) |
-| `postoffice` | Netty TCP/WS gateway (Epoll/KQueue), 3-pool isolation, online routes (600s TTL) & local async send | [`ARCH`](server/services/postoffice/ARCH.md) · [`DESIGN`](server/services/postoffice/docs/DESIGN.md) |
-| `postmaster` | Range-buffered `seq`, full-batch `INGRESS`, batched `HISTORY` persistence, `durableSeq` & group fanout | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
-| `postman` | Intranet multiplexed direct push (`:5149`), AIMD circuit breaking, sharded control-event compensation & batched `OFFLINE_PUSH` | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
-| `postbox` | Zero-DB offline push service: Redis lease state machine, per-vendor 24-concurrency bulkhead & 5-vendor SDK routing | [`ARCH`](server/services/postbox/ARCH.md) · [`DESIGN`](server/services/postbox/docs/DESIGN.md) |
+| `postdesk` | Front desk: HTTP edge, stateless HS256 token verification, `/api/server/**` S2S admin plane & post-verification rate limiting | [`ARCH`](server/services/postdesk/ARCH.md) · [`DESIGN`](server/services/postdesk/docs/DESIGN.md) |
+| `postbook` | Directory & ledger: users, friends, blacklists, groups, conversation sync, delivery/read watermarks & zero-cache real-time ACLs | [`ARCH`](server/services/postbook/ARCH.md) · [`DESIGN`](server/services/postbook/docs/DESIGN.md) |
+| `postdepot` | Parcel depot: object storage (S3 / Local), presigned direct upload/download, conversation authz, async thumbnails & orphan cleanup | [`ARCH`](server/services/postdepot/ARCH.md) · [`DESIGN`](server/docs/architecture/MEDIA_STORAGE.md) |
+| `postoffice` | Main hall: Netty TCP/WS gateway (Epoll/KQueue), 3-pool isolation, online routes (600s TTL) & local async send | [`ARCH`](server/services/postoffice/ARCH.md) · [`DESIGN`](server/services/postoffice/docs/DESIGN.md) |
+| `postmaster` | Postmaster: range-buffered `seq`, full-batch `INGRESS`, batched `HISTORY` persistence, `durableSeq` & group fanout | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
+| `postman` | Carrier: intranet multiplexed direct push (`:5149`), AIMD circuit breaking, sharded control-event compensation & batched `OFFLINE_PUSH` | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
+| `postbox` | Mailbox: zero-DB offline push service, Redis lease state machine, per-vendor 24-concurrency bulkhead & 5-vendor SDK routing | [`ARCH`](server/services/postbox/ARCH.md) · [`DESIGN`](server/services/postbox/docs/DESIGN.md) |
 
 ### Key Design Highlights
 
@@ -218,7 +219,7 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 
 ```text
 CheeseIM/
-├── server/          Java 25 · Spring Boot 4 · Dubbo 3 (common / infra / services / runtime, 17 submodules)
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3 (common / infra / services / runtime, 20 submodules)
 ├── sdks/go/         General-purpose Go Client SDK (zero Java dependencies)
 ├── apps/            CheeseBox (TUI) · CheeseDesk (Go Core + Wails v3) · CheeseWeb (React 19) · shared/cheese-ui
 ├── distro/          Docker Compose · Helm Chart · PostgreSQL (primary) / MySQL / Mongo scripts · E2E scripts
@@ -226,7 +227,7 @@ CheeseIM/
 ```
 
 ```bash
-cd server && ./gradlew check                              # Java server tests + 6 architecture & convention gates
+cd server && ./gradlew check                              # Java server tests + 7 architecture & convention gates
 cd sdks/go && go test ./... && go build ./...             # Go SDK
 cd apps/CheeseBox && go test -race ./...                  # CheeseBox TUI
 cd apps/CheeseDesk && go test -race ./internal/... ./cmd/... # CheeseDesk Go Core

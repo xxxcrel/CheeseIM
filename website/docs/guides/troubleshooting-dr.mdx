@@ -14,7 +14,7 @@ description: 常见启动与链路问题排查、Kafka DLT 受控重放流程以
 | 现象 | 优先排查项 |
 | --- | --- |
 | `/api/server/**` 返回 `401 / 403` | 检查 `CHEESEIM_SERVER_API_SECRET` 是否注入（未配置默认 fail-closed）以及请求头 `X-CheeseIM-Server-Secret` / IP 白名单 |
-| TCP / WS 建连鉴权失败 | 确认 `api-server` 与 `postoffice` 使用同一 `CHEESEIM_TOKEN_SECRET`；检查 Redis 撤销 Hash 中是否被封禁或踢线 |
+| TCP / WS 建连鉴权失败 | 确认 `postdesk` 与 `postoffice` 使用同一 `CHEESEIM_TOKEN_SECRET`；检查 Redis 撤销 Hash 中是否被封禁或踢线 |
 | 集群启动报 Kafka Topic 契约校验失败 | 先运行 `distro/create-im-topics.sh` 预创建 10 个主/DLT Topic 并核对分区与副本数 |
 | 在线消息误走离线推送 | 核对 `postoffice` 的 `CHEESEIM_POSTOFFICE_NODE_ID` 是否稳定、内网直推通道的 NetworkPolicy 是否放行以及 `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` 两端一致 |
 | PgBouncer 下报 prepared statement already exists | 确认激活 `cluster` profile 且 `POSTGRES_PREPARE_THRESHOLD=0` 生效 |

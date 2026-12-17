@@ -16,7 +16,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
- * 统一消息发送 RPC 导出服务，供 {@code api-server} S2S 代发与 {@code NotificationSender} 系统通知调用。
+ * 统一消息发送 RPC 导出服务，供 {@code postdesk} S2S 代发与 {@code NotificationSender} 系统通知调用。
  *
  * @author xxxcrel
  */

@@ -19,7 +19,7 @@
 ## 2. 边界与依赖方向
 
 ```text
-business / postmaster / postman / postbox / ops-cli
+postbook / postdepot / postmaster / postman / postbox / ops-cli
     │
     ├──> common-core: Business/History Repository + PersistenceTransactionExecutor + @ConditionalOnStorageEngine
     ├──> storage-postgres ──> storage-jdbc（PostgreSQL 主实现）

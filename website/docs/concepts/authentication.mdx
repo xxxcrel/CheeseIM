@@ -21,7 +21,7 @@ CheeseIM 不强绑业务方的用户登录体系，而是采用「业务后端 S
 sequenceDiagram
     participant Client as 客户端 (Web / Desktop / TUI / SDK)
     participant Biz as 你的业务后端
-    participant API as CheeseIM api-server
+    participant API as CheeseIM postdesk
     participant PO as CheeseIM postoffice
     participant R as Redis (Revocation Store)
 
@@ -39,8 +39,8 @@ sequenceDiagram
 ## 核心安全约束
 
 1. **密钥严格隔离**：
-   - `CHEESEIM_SERVER_API_SECRET`（≥32 字节）：仅注入 `api-server`，用于校验 `/api/server/**` S2S 管理面请求，未配置时默认 fail-closed 拒绝所有请求。
-   - `CHEESEIM_TOKEN_SECRET`（≥32 字节）：仅注入 `api-server` 与 `postoffice`，用于签发和校验 IM Token。
+   - `CHEESEIM_SERVER_API_SECRET`（≥32 字节）：仅注入 `postdesk`，用于校验 `/api/server/**` S2S 管理面请求，未配置时默认 fail-closed 拒绝所有请求。
+   - `CHEESEIM_TOKEN_SECRET`（≥32 字节）：仅注入 `postdesk` 与 `postoffice`，用于签发和校验 IM Token。
    - **严禁将上述任意密钥下发到前端、桌面端或移动客户端代码包中。**
 2. **双密钥平滑轮换**：支持配置 `CHEESEIM_TOKEN_PREVIOUS_SECRET` 与 `CHEESEIM_SERVER_API_PREVIOUS_SECRET`，签发使用主密钥，验签同时兼容新旧密钥。
 3. **强制身份覆写**：客户端在 HTTP 或 TCP/WS 请求中传入的 `senderId` 不可信，服务端始终从已验签的 `ImTokenPrincipal` 覆写操作者与发送方身份。
@@ -58,7 +58,7 @@ sequenceDiagram
 
 ## HTTP 验签后两级限流
 
-`api-server` 在 Filter 层先对 Bearer Token 完成一次 HS256 验签并缓存 `ImTokenPrincipal` 至请求属性（后续 Session 解析器直接复用，避免重复验签）：
+`postdesk` 在 Filter 层先对 Bearer Token 完成一次 HS256 验签并缓存 `ImTokenPrincipal` 至请求属性（后续 Session 解析器直接复用，避免重复验签）：
 
 - **未认证 / 伪造 Token 请求**：按客户端真实 IP 限流（默认 120 次 / 60s），防止伪造 `Authorization` 头绕过保护。
 - **已验签合法请求**：放宽 IP 限流以兼容 NAT 出口（集群默认 60,000 次 / 60s），并叠加按 `userId` 维度的独立限流（默认 120 次 / 60s）。

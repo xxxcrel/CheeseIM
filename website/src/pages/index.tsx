@@ -15,7 +15,7 @@ const QUICK_STEPS = [
     titleId: 'home.quick.s1.title',
     title: '理解架构与模型',
     descId: 'home.quick.s1.desc',
-    desc: '了解邮局域六服务职责、规范会话 ID（s:/g:/n:/ng:）与三类回执语义。',
+    desc: '了解邮局域七服务职责、规范会话 ID（s:/g:/n:/ng:）与三类回执语义。',
     to: '/docs/concepts/overall-architecture',
   },
   {
@@ -186,7 +186,7 @@ export default function Home(): React.JSX.Element {
                 description={translate({
                   id: 'home.portal.server.desc',
                   message:
-                    '深入探索 Java 25 + Spring Boot 4 + Dubbo 3 六大微服务、分段 seq 定序、微批历史持久化与可插拔 PostgreSQL 存储层。',
+                    '深入探索 Java 25 + Spring Boot 4 + Dubbo 3 七大微服务、分段 seq 定序、微批历史持久化与可插拔 PostgreSQL 存储层。',
                 })}
                 to="/docs/server/overview"
                 linkLabel={translate({ id: 'home.portal.server.link', message: '探索服务端架构 →' })}

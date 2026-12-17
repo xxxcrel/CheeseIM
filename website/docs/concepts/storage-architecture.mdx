@@ -19,7 +19,7 @@ CheeseIM 采用「统一存储 SPI + PostgreSQL 主实现 + 业务/历史物理�
 
 ```mermaid
 flowchart TB
-    Biz["business / postmaster / postman"] --> Ports["common-core 存储端口 SPI\n(MessageHistoryRepository / ConversationRepository / ...)"]
+    Biz["postbook / postdepot / postmaster / postman"] --> Ports["common-core 存储端口 SPI\n(MessageHistoryRepository / ConversationRepository / ...)"]
     Ports --> JDBC["storage-jdbc\n(jOOQ 类型安全 DSL + SqlDialect SPI + Retention + TCK)"]
     JDBC --> PG["storage-postgres (主实现)\nPostgreSQL 16/17 · 32路分区 · Citus · PgBouncer"]
     JDBC --> MySQL["storage-mysql (扩展)\nMySQL 8.0+ · 32路 KEY 分区"]
@@ -32,10 +32,11 @@ flowchart TB
 
 | 服务 | `enabled-domains` | 说明 |
 | --- | --- | --- |
-| `business` | `business` | 仅连接业务库（用户、好友、黑名单、群、会话、控制事件、读状态等） |
+| `postbook` | `business` | 仅连接业务库（用户、好友、黑名单、群、会话、控制事件、读状态等） |
+| `postdepot` | `business` | 媒体对象元数据、分片上传会话与异步媒体任务（对象字节由 S3 / Local 对象存储承载） |
 | `postmaster` | `business,history` | 读写业务库（号段、群扩散作业）与历史库（消息历史、ID 映射） |
 | `postman` | `business` | 仅控制事件出箱与补偿读/写 |
-| `api-server` / `postoffice` / `postbox` | `none` | **零数据库依赖**，仅依赖 Redis 与 RPC/队列 |
+| `postdesk` / `postoffice` / `postbox` | `none` | **零数据库依赖**，仅依赖 Redis 与 RPC/队列 |
 
 ## PostgreSQL 主实现核心优化
 

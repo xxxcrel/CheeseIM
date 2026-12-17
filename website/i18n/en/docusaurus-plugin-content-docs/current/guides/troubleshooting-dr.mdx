@@ -14,7 +14,7 @@ This page provides a quick-reference checklist for diagnosing common production 
 | Symptom | Primary Checks |
 | --- | --- |
 | `/api/server/**` returns `401 / 403` | Verify `CHEESEIM_SERVER_API_SECRET` is injected (fail-closed by default when unset) along with the `X-CheeseIM-Server-Secret` header and IP allowlist |
-| TCP / WS connection authentication fails | Confirm `api-server` and `postoffice` share the exact same `CHEESEIM_TOKEN_SECRET`; check the Redis revocation hash to see if the user was banned or kicked |
+| TCP / WS connection authentication fails | Confirm `postdesk` and `postoffice` share the exact same `CHEESEIM_TOKEN_SECRET`; check the Redis revocation hash to see if the user was banned or kicked |
 | Cluster startup fails with Kafka Topic contract validation error | Run `distro/create-im-topics.sh` first to pre-create all 10 primary/DLT topics and verify partition counts and replication factors |
 | Online messages mistakenly fall back to offline push | Verify `postoffice`'s `CHEESEIM_POSTOFFICE_NODE_ID` is stable, NetworkPolicy allows the internal direct-push channel, and `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` matches on both sides |
 | `prepared statement already exists` under PgBouncer | Ensure the `cluster` profile is active and `POSTGRES_PREPARE_THRESHOLD=0` is in effect |

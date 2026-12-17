@@ -33,7 +33,7 @@
 | 配置与发现 | Consul KV/config/service metadata | Git/部署配置/Secret 管理器 + Consul | 导出 Consul KV/配置；服务实例由 Pod 重新注册，Secret 不从普通配置备份恢复 |
 | 富媒体对象与衍生版本 | 聊天图片/语音/视频/文件（`cheeseim-media`）、用户/群头像（独立 Bucket `cheeseim-avatar`）及缩略图衍生对象 | S3 兼容对象存储 + `BUSINESS` 域元数据表（`im_media_object` / `im_media_variant` / `im_media_task`） | 主集群开启 Bucket Versioning + KMS + 跨区域异步复制（CRR）；恢复后先对齐主存储 PITR 与对象存储副本，再执行 `MediaReconciliationService` 抽检 DB-对象一致并重放未完成 `im_media_task` |
 
-富媒体已通过独立 `media-server`、`ObjectStorageProvider` SPI（`object-storage-s3` / `object-storage-local`）、头像独立 Bucket（`cheeseim-avatar`）以及 `MediaReconciliationService` 完成服务端闭环；生产上线前仍须在目标对象存储（Ceph RGW / 云 S3）上完成 Bucket Versioning、跨区域异步复制、KMS 与隔离环境恢复演练并留存证据。
+富媒体已通过独立 `postdepot`、`ObjectStorageProvider` SPI（`object-storage-s3` / `object-storage-local`）、头像独立 Bucket（`cheeseim-avatar`）以及 `MediaReconciliationService` 完成服务端闭环；生产上线前仍须在目标对象存储（Ceph RGW / 云 S3）上完成 Bucket Versioning、跨区域异步复制、KMS 与隔离环境恢复演练并留存证据。
 
 ## 3. Redis 恢复硬约束
 
@@ -100,16 +100,16 @@ Redis Sentinel/Cluster、AOF 和副本仍应启用，它们解决单节点高可
 ## 6. 标准区域恢复顺序
 
 1. 宣布事故，冻结发布，记录事故起点、最后健康时间、Kafka offset 与复制 lag。
-2. 关闭入口或把 api-server/postoffice 副本缩为 0；停止生产者后再停止消费者，保存 drain 结果。
+2. 关闭入口或把 postdesk/postoffice 副本缩为 0；停止生产者后再停止消费者，保存 drain 结果。
 3. 准备隔离网络、DNS、Secret/Consul group 和全新的 Redis namespace。
 4. 按选定 PITR 时间恢复主存储，并完成第 5.2 节校验。
 5. 恢复/切换 Kafka，执行 topic 契约检查，暂不启动消费者。
 6. 启动空 Redis HA 集群，确认不存在旧 route、lease、session、seq 与直推端点注册。
 7. 恢复 Consul 配置；Secret 从专用 Secret 管理器注入，服务实例由进程重新注册。
 8. 按依赖顺序启动：
-   `business` → `media-server`（确认对象存储探针健康、隔离异常不阻塞主链） → `postmaster/postbox/postman` → `api-server` → `postoffice`。
+   `postbook` → `postdepot`（确认对象存储探针健康、隔离异常不阻塞主链） → `postmaster/postbox/postman` → `postdesk` → `postoffice`。
    每步先检查 readiness、错误率、主存储/Redis/对象存储连接和 Kafka lag，再进入下一步。
-9. 先放开内部消费者并限速消化 backlog，再灰度 api-server，最后灰度 postoffice 和客户端重连。
+9. 先放开内部消费者并限速消化 backlog，再灰度 postdesk，最后灰度 postoffice 和客户端重连。
 10. 验证 seq 单调、历史/gap repair、登录失效、群扩散、已读/送达、控制事件、设备 Token 重注册和 DLT；逐步恢复流量。
 11. 记录实际 RPO/RTO、丢失/重复范围、人工操作与最终证据，事故后更新本手册。
 
@@ -158,7 +158,7 @@ write-behind RPO 必须从指标测量：队列深度、最老待写 age、fallb
 - 未配置 Kafka 跨区域复制、复制 lag 告警和 consumer offset 灾备自动化；
 - Redis key 尚未按“可重建/短期正确性/在线租约”形成独立 cluster 或 namespace；
 - writer 已有 queued/inflight depth、动态 oldest age 与 shutdown 失败结果；仍缺独立 drain duration 指标；
-- business/postmaster 已给 120 秒 termination grace 和 30 秒 writer join 上限，但尚未按最坏主存储
+- postbook/postmaster 已给 120 秒 termination grace 和 30 秒 writer join 上限，但尚未按最坏主存储
   延迟与 backlog 演练校准；
 - 富媒体对象存储客户端直传、多 Profile/独立头像 Bucket、异步缩略图重建与 DB-存储对账服务已落地，仍缺真实 Ceph RGW / 云 S3 跨区域异步复制恢复演练证据；
 - 本文尚未经过真实季度演练验证。

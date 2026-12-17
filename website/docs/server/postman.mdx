@@ -20,7 +20,7 @@ description: 在线定向合帧直推、AIMD 分离熔断、控制事件补偿�
 3. **同步重投与零静默丢包**：
    - 对需要退避重投的条目，在提交 Kafka 位移前通过 `QueueAdapter.send / sendBatch` 同步写回队列，并保留逐条失败详情，消除异步定时重投在进程崩溃时丢消息的风险；投递至客户端前剥离内部重试计数属性 `_cheeseim_delivery_retry_count`。
 4. **控制事件分片补偿**：
-   - 周期性分桶扫描 `business` 写入的未投递控制事件（已读、送达、撤回等），在线补推并推进投递状态。
+   - 周期性分桶扫描 `postbook` 写入的未投递控制事件（已读、送达、撤回等），在线补推并推进投递状态。
 5. **批量离线转交**：
    - 离线或不可达消息统一经 `OfflinePushEventProducer` → `QueueAdapter.sendBatch` 发往 `OFFLINE_PUSH`，禁止直连 `KafkaTemplate`。
 

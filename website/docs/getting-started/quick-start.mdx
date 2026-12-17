@@ -95,13 +95,13 @@ npm run dev
 ```bash
 cd server
 ./gradlew compileJava
-./gradlew :postoffice:test :postmaster:test :postman:test :postbox:test :business:test :api-server:test
+./gradlew :postoffice:test :postmaster:test :postman:test :postbox:test :postbook:test :postdepot:test :postdesk:test
 
 cd ../sdks/go
 go test ./...
 ```
 
 <Recap>
-- 本地开发优先使用 `bootstrap-all`（`cheeseim.runtime.mode=all-in-one`），单 JVM 即可完整运行六服务逻辑。
+- 本地开发优先使用 `bootstrap-all`（`cheeseim.runtime.mode=all-in-one`），单 JVM 即可完整运行七服务逻辑。
 - 接下来前往 [发送第一条消息](/docs/getting-started/first-message)，使用 Go SDK 完成 Token 签发、TCP 建连与实时消息收发。
 </Recap>

@@ -21,7 +21,7 @@ CheeseIM does not lock you into its own user account system. Instead, it uses a 
 sequenceDiagram
     participant Client as Client (Web / Desktop / TUI / SDK)
     participant Biz as Your Backend
-    participant API as CheeseIM api-server
+    participant API as CheeseIM postdesk
     participant PO as CheeseIM postoffice
     participant R as Redis (Revocation Store)
 
@@ -39,8 +39,8 @@ sequenceDiagram
 ## Core Security Constraints
 
 1. **Strict Secret Isolation**:
-   - `CHEESEIM_SERVER_API_SECRET` (≥32 bytes): Injected **only** into `api-server` to authenticate `/api/server/**` S2S management requests; fails closed (rejecting all requests) when unconfigured.
-   - `CHEESEIM_TOKEN_SECRET` (≥32 bytes): Injected **only** into `api-server` and `postoffice` for signing and verifying IM Tokens.
+   - `CHEESEIM_SERVER_API_SECRET` (≥32 bytes): Injected **only** into `postdesk` to authenticate `/api/server/**` S2S management requests; fails closed (rejecting all requests) when unconfigured.
+   - `CHEESEIM_TOKEN_SECRET` (≥32 bytes): Injected **only** into `postdesk` and `postoffice` for signing and verifying IM Tokens.
    - **Never ship either secret inside web, desktop, or mobile client bundles.**
 2. **Dual-Key Zero-Downtime Rotation**: Supports `CHEESEIM_TOKEN_PREVIOUS_SECRET` and `CHEESEIM_SERVER_API_PREVIOUS_SECRET`; new tokens are signed with the primary secret while verification accepts both primary and previous secrets.
 3. **Mandatory Identity Overwrite**: Any `senderId` supplied by a client over HTTP or TCP/WS is untrusted; the server always overwrites the actor and sender identity from the verified `ImTokenPrincipal`.
@@ -58,7 +58,7 @@ All revocation state for a user lives in a single Redis Hash key `cheese_im:auth
 
 ## Two-Tier Post-Verification HTTP Rate Limiting
 
-`api-server` verifies the Bearer Token's HS256 signature once at the Filter layer and caches `ImTokenPrincipal` as a request attribute (reused directly by downstream Session resolvers to avoid redundant verification):
+`postdesk` verifies the Bearer Token's HS256 signature once at the Filter layer and caches `ImTokenPrincipal` as a request attribute (reused directly by downstream Session resolvers to avoid redundant verification):
 
 - **Unauthenticated / Forged Token Requests**: Rate-limited by real client IP (default 120 req / 60s), preventing forged `Authorization` headers from bypassing protection.
 - **Verified Legitimate Requests**: Relaxes the IP quota to accommodate shared NAT egress (cluster default 60,000 req / 60s) and layers an independent per-`userId` limit (default 120 req / 60s).

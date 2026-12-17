@@ -16,14 +16,14 @@ spec:
       app.kubernetes.io/component: {{ $serviceName }}
   policyTypes: ["Ingress"]
   ingress:
-    {{- if or $service.ports.dubbo (eq $serviceName "business") }}
+    {{- if or $service.ports.dubbo (eq $serviceName "postbook") (eq $serviceName "postdepot") }}
     - from:
         - podSelector: {}
       ports:
         {{- with $service.ports.dubbo }}
         - {protocol: TCP, port: {{ . }}}
         {{- end }}
-        {{- if and (eq $serviceName "business") $service.ports.http }}
+        {{- if and (or (eq $serviceName "postbook") (eq $serviceName "postdepot")) $service.ports.http }}
         - {protocol: TCP, port: {{ $service.ports.http }}}
         {{- end }}
     {{- end }}
@@ -45,7 +45,7 @@ spec:
             {{- toYaml $.Values.networkPolicy.monitoringNamespaceSelector | nindent 12 }}
       ports:
         - {protocol: TCP, port: {{ $service.ports.management }}}
-    {{- if or (eq $serviceName "api-server") (eq $serviceName "postoffice") }}
+    {{- if or (eq $serviceName "postdesk") (eq $serviceName "postoffice") }}
     - from:
         - namespaceSelector:
             {{- toYaml $.Values.networkPolicy.ingressNamespaceSelector | nindent 12 }}

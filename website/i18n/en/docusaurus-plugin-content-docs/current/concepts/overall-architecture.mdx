@@ -1,12 +1,12 @@
 ---
 title: Overall Architecture
-description: CheeseIM server layered topology, 17-module dependency boundaries, core invariants, and high-concurrency positioning.
+description: CheeseIM server layered topology, 20-module dependency boundaries, core invariants, and high-concurrency positioning.
 ---
 
 # Overall Architecture <StatusBadge status="validated" />
 
 <Intro>
-The CheeseIM server uses a 17-module layered Gradle architecture enforced by 6 build-time architecture boundary gates that safeguard module dependency directions, storage port isolation, and domain purity.
+The CheeseIM server uses a 20-module layered Gradle architecture enforced by 6 build-time architecture boundary gates that safeguard module dependency directions, storage port isolation, and domain purity.
 </Intro>
 
 <YouWillLearn>
@@ -26,7 +26,7 @@ The CheeseIM server uses a 17-module layered Gradle architecture enforced by 6 b
 | **Shared Contract Layer** | `common-api`, `common-core` | Domain models, RPC interfaces, Protobuf protocol source (`message_protocol.proto`), storage/queue/state port SPIs, and sequence allocation core |
 | **Config & Infrastructure Layer** | `config`, `infra-queue`, `infra-state` | Layered configuration, Kafka/Chronicle queue adapters with poison-pill isolation, Redis Cluster zero-`CROSSSLOT` batch execution, and single-flight caching |
 | **Pluggable Storage Layer** | `storage-jdbc`, `storage-postgres`, `storage-mysql`, `storage-mongo` | Primary PostgreSQL implementation (jOOQ + 32-way partitioning / Citus), MySQL 8.0+ and MongoDB extension adapters, and shared TCK |
-| **Six Core Services** | `api-server`, `business`, `postoffice`, `postmaster`, `postman`, `postbox` | Control-plane entrypoint, social & conversation logic, TCP/WS gateway, sequencing/persistence/group fanout, batched direct push & control compensation, zero-DB offline push |
+| **Seven Postal-Domain Services** | `postdesk`, `postbook`, `postdepot`, `postoffice`, `postmaster`, `postman`, `postbox` | Control-plane entrypoint, social & conversation logic, TCP/WS gateway, sequencing/persistence/group fanout, batched direct push & control compensation, zero-DB offline push |
 | **Runtime & Operations** | `bootstrap-all`, `ops-cli` | Single-JVM full-stack dev runner, standalone Kafka DLT inspection and controlled redrive CLI |
 
 ## Architectural Hard Constraints (Automated Build-Time Gates)
@@ -42,8 +42,8 @@ The CheeseIM server uses a 17-module layered Gradle architecture enforced by 6 b
 
 ## Capacity Positioning & Honest Baselines
 
-- **Architectural Target**: All six services and infrastructure layers are engineered for million-DAU throughput and isolation (including dedicated `authExecutor`, segmented `seq`, micro-batched persistence, batched direct push, AIMD circuit breaking, PostgreSQL 32-way partitioning / Citus, and production Helm manifests).
-- **Measured Baselines**: Single-host 10k TCP persistent connections (PostgreSQL 17 `all-in-one` and Mongo 6-service topology) and distributed dual-gateway Chaos fault-injection tests have been completed and verified; see evidence in [Monitoring, Benchmarks & Baselines](/docs/guides/monitoring-benchmarks).
+- **Architectural Target**: All seven services and infrastructure layers are engineered for million-DAU throughput and isolation (including dedicated `authExecutor`, segmented `seq`, micro-batched persistence, batched direct push, AIMD circuit breaking, PostgreSQL 32-way partitioning / Citus, and production Helm manifests).
+- **Measured Baselines**: Single-host 10k TCP persistent connections (PostgreSQL 17 `all-in-one` and Mongo 7-service topology) and distributed dual-gateway Chaos fault-injection tests have been completed and verified; see evidence in [Monitoring, Benchmarks & Baselines](/docs/guides/monitoring-benchmarks).
 - **Pending Multi-Node Verification**: 100k–1M real multi-node Linux Epoll persistent connection load tests, large-group mixed workloads, and vendor offline push latency jitter tests must be executed independently on target clusters—**single-host numbers are never linearly extrapolated**.
 
 <Recap>

@@ -18,7 +18,7 @@ const FEATURES: FeatureItem[] = [
     title: '模块化邮局域架构',
     descId: 'home.feature.modular.desc',
     description:
-      '基于邮局域模型拆分 api-server、business、postoffice、postmaster、postman、postbox 六大服务，单 JVM 联调与多节点集群共享同一套代码基线。',
+      '基于邮局域模型拆分 postdesk、postbook、postdepot、postoffice、postmaster、postman、postbox 七大服务，单 JVM 联调与多节点集群共享同一套代码基线。',
     status: 'validated',
   },
   {

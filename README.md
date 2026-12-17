@@ -19,7 +19,7 @@
 
 ---
 
-- **邮局域模型**：将接入（`postoffice`）、定序落库（`postmaster`）、在线直推（`postman`）、离线信箱（`postbox`）与控制面（`api-server` / `business`）彻底解耦，单 JVM 开发与多节点集群共用同一代码基线。
+- **邮局域模型**：将前台柜台（`postdesk`）、名录账簿（`postbook`）、包裹仓（`postdepot`）、接入大厅（`postoffice`）、定序落库（`postmaster`）、在线直推（`postman`）与离线信箱（`postbox`）七服务彻底解耦，单 JVM 开发与多节点集群共用同一代码基线。
 - **单一 Protobuf 契约**：TCP 与 WebSocket 统一承载二进制 `message_protocol.proto` 帧，Web / 桌面 / 终端三端实时互通。
 - **可扩展存储层**：以 **PostgreSQL** 为主实现（jOOQ 类型安全 DSL + 32 路分区/Citus），通过 `common-core` 存储端口与 `cheeseim.storage.type` SPI 扩展支持 MySQL 8.0+ 与 MongoDB，并支持业务库与历史库物理拆库。
 
@@ -74,16 +74,17 @@ CheeseDesk（Go Core + Wails v3）、CheeseWeb（React 19，共享 `@cheeseim/ui
 
 ![CheeseIM 服务总览](docs/assets/cheeseim-architecture.svg)
 
-### 六服务边界
+### 七服务边界
 
 | 服务 | 职责 | 文档 |
 | --- | --- | --- |
-| `api-server` | HTTP 入口、无状态 HS256 Token 鉴权、`/api/server/**` S2S 管理面与验签后两级限流 | [`ARCH`](server/services/api-server/ARCH.md) · [`DESIGN`](server/services/api-server/docs/DESIGN.md) |
-| `business` | 用户、好友、黑名单、群、会话增量同步、送达/已读高水位与零缓存实时权限 | [`ARCH`](server/services/business/ARCH.md) · [`DESIGN`](server/services/business/docs/DESIGN.md) |
-| `postoffice` | Netty TCP/WS 网关（Epoll/KQueue）、三池隔离、在线路由（600s TTL）与本地异步发送 | [`ARCH`](server/services/postoffice/ARCH.md) · [`DESIGN`](server/services/postoffice/docs/DESIGN.md) |
-| `postmaster` | 分段 `seq` 分配、`INGRESS` 整批编排、微批 `HISTORY` 落库、`durableSeq` 与群扩散 | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
-| `postman` | 纯内网多通道合帧直推（`:5149`）、AIMD 熔断、控制事件分片补偿与批量 `OFFLINE_PUSH` | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
-| `postbox` | 零 DB 独立离线推送服务：纯 Redis 租约状态机、单厂商 24 并发舱壁与五厂商 SDK 路由 | [`ARCH`](server/services/postbox/ARCH.md) · [`DESIGN`](server/services/postbox/docs/DESIGN.md) |
+| `postdesk` | 前台柜台：HTTP 入口、无状态 HS256 Token 鉴权、`/api/server/**` S2S 管理面与验签后两级限流 | [`ARCH`](server/services/postdesk/ARCH.md) · [`DESIGN`](server/services/postdesk/docs/DESIGN.md) |
+| `postbook` | 名录账簿：用户、好友、黑名单、群、会话增量同步、送达/已读高水位与零缓存实时权限 | [`ARCH`](server/services/postbook/ARCH.md) · [`DESIGN`](server/services/postbook/docs/DESIGN.md) |
+| `postdepot` | 包裹仓：对象存储封装（S3 / Local）、预签名直传直下、会话访问鉴权、缩略图异步加工与孤儿清理 | [`ARCH`](server/services/postdepot/ARCH.md) · [`DESIGN`](server/docs/architecture/MEDIA_STORAGE.md) |
+| `postoffice` | 邮局大厅：Netty TCP/WS 网关（Epoll/KQueue）、三池隔离、在线路由（600s TTL）与本地异步发送 | [`ARCH`](server/services/postoffice/ARCH.md) · [`DESIGN`](server/services/postoffice/docs/DESIGN.md) |
+| `postmaster` | 邮局局长：分段 `seq` 分配、`INGRESS` 整批编排、微批 `HISTORY` 落库、`durableSeq` 与群扩散 | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
+| `postman` | 邮递员：纯内网多通道合帧直推（`:5149`）、AIMD 熔断、控制事件分片补偿与批量 `OFFLINE_PUSH` | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
+| `postbox` | 信箱：零 DB 独立离线推送服务、纯 Redis 租约状态机、单厂商 24 并发舱壁与五厂商 SDK 路由 | [`ARCH`](server/services/postbox/ARCH.md) · [`DESIGN`](server/services/postbox/docs/DESIGN.md) |
 
 ### 核心设计亮点
 
@@ -218,7 +219,7 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 
 ```text
 CheeseIM/
-├── server/          Java 25 · Spring Boot 4 · Dubbo 3（common / infra / services / runtime，17 子模块）
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3（common / infra / services / runtime，20 子模块）
 ├── sdks/go/         通用 Go Client SDK（独立构建，零 Java 依赖）
 ├── apps/            CheeseBox (TUI) · CheeseDesk (Go Core + Wails v3) · CheeseWeb (React 19) · shared/cheese-ui
 ├── distro/          Docker Compose · Helm Chart · PostgreSQL（主实现）/ MySQL / Mongo 脚本 · E2E 脚本
@@ -226,7 +227,7 @@ CheeseIM/
 ```
 
 ```bash
-cd server && ./gradlew check                              # Java 服务端测试 + 6 项架构边界与规范门禁
+cd server && ./gradlew check                              # Java 服务端测试 + 7 项架构边界与规范门禁
 cd sdks/go && go test ./... && go build ./...             # Go SDK
 cd apps/CheeseBox && go test -race ./...                  # CheeseBox TUI
 cd apps/CheeseDesk && go test -race ./internal/... ./cmd/... # CheeseDesk Go Core

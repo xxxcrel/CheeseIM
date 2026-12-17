@@ -1,0 +1,34 @@
+---
+title: postdepot
+description: 包裹仓（媒体与对象存储管理服务）：预签名直传直下、Magic Bytes 校验、会话访问鉴权、异步缩略图加工与孤儿清理。
+---
+
+# postdepot <StatusBadge status="validated" />
+
+<Intro>
+`postdepot` 是 CheeseIM 邮局域的**包裹仓**，负责富媒体与附件对象的完整生命周期管理。它以**数据面与控制面分离**为核心原则：客户端通过短期预签名 URL 直接向对象存储（S3 兼容或本地开发适配器）上传与下载大文件，不经 `postdesk` 或 `postoffice` 代理大文件字节流。
+</Intro>
+
+## 核心职责
+
+1. **上传会话与短期附件令牌**：
+   - 通过 `MediaServiceImpl` 导出 `@DubboService MediaService`，承接单次上传与分片上传会话创建、分片预签名授权与完成确认；
+   - 对象确认可用后签发短期 HS256 `attachmentToken`（默认 10 分钟 TTL），供 `postoffice` 零 RPC 本地验签，阻断未授权或伪造附件进入 `INGRESS`。
+2. **Magic Bytes 真实类型校验**：
+   - `MagicBytesDetector` 读取对象头部魔数校验真实 MIME 类型，拒绝客户端伪造 `Content-Type` 绕过安全策略。
+3. **会话级下载鉴权（Fail-Closed）**：
+   - `ImConversationMediaAccessAuthorizer` 串联 `postmaster`（附件归属与撤回态快照）与 `postbook`（`ConversationPermissionService` 实时成员权限），撤回消息或非会话成员一律拒绝签发下载链接。
+4. **异步媒体加工与治理**：
+   - `MediaTaskWorkerService` 结合 `DistributedLeaseLock` 与 `ImageThumbnailGenerator` 异步生成受控尺寸缩略图，支持指数退避重试；
+   - `MediaOrphanCleanupService` 与 `MediaReconciliationService` 定期对账残留分片并清理超期未引用对象（先删物理对象再置 `DELETED`）。
+
+## 模块边界与装配
+
+- **入口类**：`com.cheeseocean.im.postdepot.Postdepot`
+- **默认端口**：HTTP `18086`（内部）/ Management `19086` / Dubbo `20886`
+- **存储域**：`cheeseim.storage.enabled-domains: business`（`im_media_object` / `im_media_upload_session` 表）
+- **对象存储 SPI**：编译期仅依赖 `common-core` `ObjectStorageProvider` 端口，运行期经 `runtimeOnly` 装配 `object-storage-s3` 或 `object-storage-local`（由 `verifyObjectStorageArchitectureBoundary` 门禁强制校验）。
+
+## 相关文档
+
+- 权威设计源：`server/services/postdepot/ARCH.md` 与 `server/docs/architecture/MEDIA_STORAGE.md`
