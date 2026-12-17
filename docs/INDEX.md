@@ -28,6 +28,7 @@
 | `server/docs/architecture/ASSESSMENT.md` | 服务端架构全景、七服务边界、百万 DAU 容量模型与千万级增量演进路径 |
 | `server/docs/architecture/STORAGE.md` | 存储扩展架构（SPI 与端口边界）、PostgreSQL 主实现（分区/Citus/PgBouncer）及 MySQL/Mongo 扩展 |
 | `server/docs/architecture/MEDIA_STORAGE.md` | 媒体与对象存储架构设计（`ObjectStorageProvider` SPI、`postdepot`、零 RPC 网关验签与下载鉴权） |
+| `server/docs/architecture/OPS_CENTER.md` | 运维管理中心架构设计（Proposed：`ops-center` / `ops-agent`、HMAC 控制通道、`SERVER_GOAWAY` 渐进排空、`RuntimeConfig`、消息过滤、诊断轨迹与 DLT 治理） |
 | `server/docs/architecture/BENCHMARKS.md` | 1w TCP PostgreSQL 17、6 微服务 MongoDB 与分布式集群 Chaos 实测压测基线 |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
