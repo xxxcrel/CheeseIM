@@ -3,8 +3,10 @@ import {
   type ConnectionStatus,
   PlatformType,
   type TypingActionCode,
-} from "../types/im";
-import { generateId } from "../utils/format";
+  type WebSocketLike,
+  type WebSocketLikeConstructor,
+} from "../types/im.js";
+import { generateId } from "../utils/encoding.js";
 import {
   decodeServerEnvelope,
   encodeClientEnvelope,
@@ -16,7 +18,14 @@ import {
   type ProtoErrorResponsePayload,
   type ProtoForceLogoutNotifyPayload,
   type ProtoMessagePayload,
-} from "./protoCodec";
+} from "./protoCodec.js";
+
+export interface CheeseWsClientOptions {
+  /** 可选自定义 WebSocket 构造器，用于在旧版 Node.js 中注入 ws 库或单测 mock。 */
+  webSocket?: WebSocketLikeConstructor;
+}
+
+const WS_OPEN = 1;
 
 export interface WsGatewayCallbacks {
   onStateChange?: (state: ConnectionStatus, attempts: number) => void;
@@ -62,7 +71,7 @@ const RECONNECT_CAP_MS = 30_000;
  * 负责连接鉴权、心跳测速、Full Jitter 指数退避重连及指令收发。
  */
 export class CheeseWsClient {
-  private ws: WebSocket | null = null;
+  private ws: WebSocketLike | null = null;
   private wsUrl = "";
   private token = "";
   private deviceId = "";
@@ -75,9 +84,11 @@ export class CheeseWsClient {
   private pendingSends = new Map<string, PendingSend>();
   private pendingSendsByRequestId = new Map<string, PendingSend>();
   private readonly callbacks: WsGatewayCallbacks;
+  private readonly webSocketCtor?: WebSocketLikeConstructor;
 
-  constructor(callbacks: WsGatewayCallbacks = {}) {
+  constructor(callbacks: WsGatewayCallbacks = {}, options: CheeseWsClientOptions = {}) {
     this.callbacks = callbacks;
+    this.webSocketCtor = options.webSocket;
   }
 
   getState(): ConnectionStatus {
@@ -121,7 +132,7 @@ export class CheeseWsClient {
   }
 
   sendChatMessage(msg: ProtoMessagePayload): Promise<ProtoChatSendAckPayload> {
-    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WS_OPEN) {
       return Promise.reject(new Error("网关未连接，无法发送消息"));
     }
     const clientMsgId = msg.clientMsgId || generateId("cmsg");
@@ -158,7 +169,7 @@ export class CheeseWsClient {
   }
 
   sendDeliveryAck(conversationId: string, maxDeliveredSeq: number): void {
-    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WS_OPEN) return;
     if (maxDeliveredSeq <= 0) return;
     const frame = encodeClientEnvelope({
       command: CommandType.CHAT_DELIVERY,
@@ -174,7 +185,7 @@ export class CheeseWsClient {
   }
 
   sendReadWatermark(conversationId: string, readSeq: number): void {
-    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WS_OPEN) return;
     if (readSeq <= 0) return;
     const frame = encodeClientEnvelope({
       command: CommandType.CHAT_READ,
@@ -190,7 +201,7 @@ export class CheeseWsClient {
   }
 
   sendRevoke(conversationId: string, serverMsgId: string, reason = ""): void {
-    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WS_OPEN) return;
     const frame = encodeClientEnvelope({
       command: CommandType.CHAT_REVOKE,
       requestId: generateId("rev"),
@@ -205,7 +216,7 @@ export class CheeseWsClient {
   }
 
   sendTyping(conversationId: string, action: TypingActionCode, ttlSeconds = 5): void {
-    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WS_OPEN) return;
     const frame = encodeClientEnvelope({
       command: CommandType.CHAT_TYPING,
       requestId: generateId("typ"),
@@ -222,7 +233,16 @@ export class CheeseWsClient {
     this.closeSocketInternal();
     this.setState(this.reconnectAttempts > 0 ? "reconnecting" : "connecting");
 
-    const ws = new WebSocket(this.wsUrl);
+    const WsCtor =
+      this.webSocketCtor ??
+      (globalThis.WebSocket as unknown as WebSocketLikeConstructor | undefined);
+    if (!WsCtor) {
+      throw new Error(
+        "当前运行时未提供全局 WebSocket，请升级至 Node.js 22+ 或通过 options.webSocket 注入（如 ws 库）",
+      );
+    }
+
+    const ws = new WsCtor(this.wsUrl);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
 
@@ -237,12 +257,15 @@ export class CheeseWsClient {
       ws.send(authFrame);
     };
 
-    ws.onmessage = (event: MessageEvent) => {
+    ws.onmessage = (event: { data: unknown }) => {
       if (this.ws !== ws) return;
-      if (event.data instanceof ArrayBuffer) {
-        this.handleBinaryFrame(new Uint8Array(event.data));
-      } else if (event.data instanceof Blob) {
-        void event.data.arrayBuffer().then((buf) => {
+      const data = event.data;
+      if (data instanceof ArrayBuffer) {
+        this.handleBinaryFrame(new Uint8Array(data));
+      } else if (ArrayBuffer.isView(data)) {
+        this.handleBinaryFrame(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+      } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+        void data.arrayBuffer().then((buf) => {
           if (this.ws === ws) this.handleBinaryFrame(new Uint8Array(buf));
         });
       }
@@ -397,7 +420,7 @@ export class CheeseWsClient {
   }
 
   private sendHeartbeat(): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.ws || this.ws.readyState !== WS_OPEN) return;
     this.pendingHeartbeatSentAt = Date.now();
     const frame = encodeClientEnvelope({
       command: CommandType.HEARTBEAT,

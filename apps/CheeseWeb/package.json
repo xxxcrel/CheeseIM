@@ -12,6 +12,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@cheeseim/sdk": "file:../../sdks/ts",
     "@cheeseim/ui": "*",
     "@tanstack/react-virtual": "^3.14.32",
     "lucide-react": "^1.88.0",

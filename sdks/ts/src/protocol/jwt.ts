@@ -1,4 +1,5 @@
-import { PlatformType } from "../types/im";
+import { PlatformType } from "../types/im.js";
+import { decodeBase64ToBytes, decodeUtf8 } from "../utils/encoding.js";
 
 export interface ImTokenClaims {
   sub: string;
@@ -19,16 +20,9 @@ export function decodeImTokenClaims(token: string): ImTokenClaims {
   if (parts.length !== 3) {
     throw new Error("IM Token 格式无效（需要标准三段式 JWT）");
   }
-  const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-  const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
   let rawJson: string;
   try {
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    rawJson = new TextDecoder("utf-8").decode(bytes);
+    rawJson = decodeUtf8(decodeBase64ToBytes(parts[1]));
   } catch {
     throw new Error("IM Token Payload Base64URL 解码失败");
   }

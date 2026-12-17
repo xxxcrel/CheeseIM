@@ -1,8 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { ChatType, ContentType, ControlEventType, MessageStatus, type ConversationRecord, type MessageRecord } from "../types/im";
-import { CheeseSyncEngine, mergeConversationMessages, sortConversations } from "./syncEngine";
-import { WsCommandError } from "../protocol/wsClient";
-import { defaultEndpoints } from "./storage";
+import {
+  ChatType,
+  ContentType,
+  ControlEventType,
+  MessageStatus,
+  type ConversationRecord,
+  type EndpointConfig,
+  type MessageRecord,
+} from "../types/im.js";
+import { CheeseSyncEngine, mergeConversationMessages, sortConversations } from "./syncEngine.js";
+import { WsCommandError } from "../protocol/wsClient.js";
+
+const defaultEndpoints: EndpointConfig = {
+  apiBaseUrl: "",
+  wsUrl: "",
+  serverApiSecret: "",
+};
 
 function makeConv(id: string, lastMessageTime: number, pinned = false): ConversationRecord {
   return {

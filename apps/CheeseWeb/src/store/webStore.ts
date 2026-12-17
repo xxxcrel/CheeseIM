@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { CheeseSyncEngine } from "../engine/syncEngine";
+import { CheeseSyncEngine, decodeImTokenClaims } from "@cheeseim/sdk";
+import { readImageDimensions } from "@cheeseim/ui";
 import {
   getOrCreateWebDeviceId,
   loadEndpoints,
@@ -9,7 +10,6 @@ import {
   savePreferences,
   saveSession,
 } from "../engine/storage";
-import { decodeImTokenClaims } from "../protocol/jwt";
 import {
   type DiagnosticsSnapshot,
   type EndpointConfig,
@@ -200,7 +200,7 @@ function ensureEngine(get: () => WebStoreState, set: (partial: Partial<WebStoreS
     onError: (msg) => {
       get().showToast("error", msg);
     },
-  });
+  }, { readImageDimensions });
   return engineInstance;
 }
 

@@ -54,11 +54,17 @@ export {
   type WallpaperMode,
 } from "@cheeseim/ui/types";
 import type {
-  ConnectionStatus,
   EndpointConfig as BaseEndpointConfig,
   UIPreferences,
   WallpaperMode,
 } from "@cheeseim/ui/types";
+
+export {
+  type ControlEventRecord,
+  type ConversationSyncCursor,
+  type DiagnosticsSnapshot,
+  type ReadSnapshot,
+} from "@cheeseim/sdk/types";
 
 export interface EndpointConfig extends BaseEndpointConfig {
   /** HTTP API 根地址；留空表示走当前站点相对路径（本地开发由 Vite 代理至 127.0.0.1:18079）。 */
@@ -71,65 +77,4 @@ export interface EndpointConfig extends BaseEndpointConfig {
 
 export interface Preferences extends UIPreferences {
   wallpaper: WallpaperMode;
-}
-
-export interface ConversationSyncCursor {
-  versionId: string;
-  version: number;
-  idHash: number;
-}
-
-export interface ReadSnapshot {
-  conversationId: string;
-  readSeq: number;
-  maxSeq: number;
-  unreadCount: number;
-}
-
-export interface ControlEventRecord {
-  eventId: string;
-  cursor: number;
-  conversationId: string;
-  type: number;
-  createdAt: number;
-  expiresAt: number;
-  read?: {
-    conversationId?: string;
-    readerId: string;
-    readSeq: number;
-    updatedAt: number;
-  };
-  revoke?: {
-    conversationId?: string;
-    serverMsgId: string;
-    operatorUserId: string;
-    operatorName: string;
-    targetSenderId: string;
-    targetSenderName: string;
-    revokedAt: number;
-    mutationVersion: number;
-  };
-  delivery?: {
-    conversationId?: string;
-    recipientId: string;
-    deviceId: string;
-    deliveredSeq: number;
-    updatedAt: number;
-  };
-}
-
-export interface DiagnosticsSnapshot {
-  connectionState: ConnectionStatus;
-  wsUrl: string;
-  apiBaseUrl: string;
-  userId: string;
-  deviceId: string;
-  platformId: number;
-  sessionId: string;
-  latencyMs: number | null;
-  reconnectAttempts: number;
-  controlEventCursor: number;
-  conversationCount: number;
-  cachedMessageCount: number;
-  lastSyncAt: number | null;
 }

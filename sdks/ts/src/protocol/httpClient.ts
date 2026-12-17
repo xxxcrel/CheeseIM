@@ -4,6 +4,7 @@ import {
   type ControlEventRecord,
   type ConversationRecord,
   type ConversationSyncCursor,
+  type FetchLike,
   type FriendRecord,
   type FriendRequestRecord,
   type GroupDetailRecord,
@@ -11,13 +12,15 @@ import {
   type GroupRecord,
   type MediaDownloadGrant,
   type MediaTypeName,
+  type MediaUploadInput,
   type MediaVariantName,
   type MessageRecord,
   type OnlineDeviceRecord,
   PlatformType,
   type ReadSnapshot,
-} from "../types/im";
-import { decodeMessageContentPayload, deriveTargetFromConversationId } from "../utils/format";
+} from "../types/im.js";
+import { decodeMessageContentPayload } from "../utils/encoding.js";
+import { deriveTargetFromConversationId } from "../utils/conversation.js";
 
 export interface ConversationSyncResult {
   cursor: ConversationSyncCursor;
@@ -111,15 +114,30 @@ export class HttpApiError extends Error {
   }
 }
 
+export interface CheeseHttpClientOptions {
+  /** 可选自定义 fetch 实现，用于 Node.js 自定义 Agent、代理或单测注入。 */
+  fetch?: FetchLike;
+}
+
 /**
  * CheeseIM HTTP 控制面客户端。
  * 所有路径与 JSON 字段严格对齐 server/services/postdesk/controller/*。
  */
 export class CheeseHttpClient {
   private baseUrl: string;
+  private readonly customFetch?: FetchLike;
 
-  constructor(baseUrl = "") {
+  constructor(baseUrl = "", options: CheeseHttpClientOptions = {}) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
+    this.customFetch = options.fetch;
+  }
+
+  private getFetch(): FetchLike {
+    const fn = this.customFetch ?? globalThis.fetch;
+    if (typeof fn !== "function") {
+      throw new Error("当前运行时未提供全局 fetch，请通过 options.fetch 注入实现");
+    }
+    return fn;
   }
 
   setBaseUrl(baseUrl: string): void {
@@ -929,7 +947,7 @@ export class CheeseHttpClient {
    */
   async uploadMediaFile(
     token: string,
-    file: Blob & { name?: string },
+    file: MediaUploadInput,
     mediaType: MediaTypeName,
     dimensions?: { width?: number; height?: number; durationMs?: number },
   ): Promise<MediaCompleteUploadResponse> {
@@ -1020,7 +1038,7 @@ export class CheeseHttpClient {
         headers.set(k, v);
       }
     }
-    const resp = await fetch(this.resolveMediaUrl(rawUrl), {
+    const resp = await this.getFetch()(this.resolveMediaUrl(rawUrl), {
       method: method || "PUT",
       headers,
       body,
@@ -1037,7 +1055,7 @@ export class CheeseHttpClient {
     path: string,
     body: unknown,
   ): Promise<T> {
-    const resp = await fetch(`${this.baseUrl}${path}`, {
+    const resp = await this.getFetch()(`${this.baseUrl}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1064,7 +1082,7 @@ export class CheeseHttpClient {
     if (extraHeaders) {
       Object.assign(headers, extraHeaders);
     }
-    const resp = await fetch(`${this.baseUrl}${path}`, {
+    const resp = await this.getFetch()(`${this.baseUrl}${path}`, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,

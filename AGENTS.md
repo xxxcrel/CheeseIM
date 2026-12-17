@@ -9,6 +9,7 @@
 2. **按工作子目录读对应 AGENTS.md**：
    - 改 Java 服务端 → `server/AGENTS.md` + 对应模块 `ARCH.md`
    - 改 Go SDK → `sdks/go/AGENTS.md`
+   - 改 TypeScript SDK → `sdks/ts/AGENTS.md`
    - 改 CheeseBox → `apps/CheeseBox/AGENTS.md`
 3. **做架构级改动前**读 `server/docs/architecture/ASSESSMENT.md`，了解阻断性问题与演进路线，不要触碰未在路线图里的新设计。
 
@@ -23,6 +24,7 @@ CheeseIM 是**多语言混合 Monorepo**，三块独立工程：
 ```
 server/      Java 25 + Spring Boot 4 + Dubbo 3 + Gradle 多模块（20 个子模块）
 sdks/go      通用 IM Client SDK（Go 1.26.0）
+sdks/ts      通用 IM Client SDK（TypeScript / ESM，支持 Browser & Node.js，包名 @cheeseim/sdk）
 apps/        CheeseBox（Go TUI）、CheeseDesk（Go Core + Wails v3 全平台桌面端）、CheeseWeb（React 19 Web 端）与共享 UI 包 shared/cheese-ui（@cheeseim/ui）
 ```
 

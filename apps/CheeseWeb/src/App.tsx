@@ -16,7 +16,7 @@ import {
   type IMPlatformConfig,
 } from "@cheeseim/ui";
 import { DynamicIslandPill } from "./components/DynamicIslandPill";
-import { decodeImTokenClaims } from "./protocol/jwt";
+import { decodeImTokenClaims } from "@cheeseim/sdk";
 import { resolveEffectiveTheme, useWebStore } from "./store/webStore";
 
 export function App() {

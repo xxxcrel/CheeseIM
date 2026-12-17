@@ -1,4 +1,16 @@
-import { ChatType, ReceiveOption, type ThemeMode, type UIPreferences } from "../types/im";
+import { ReceiveOption, type ThemeMode, type UIPreferences } from "../types/im";
+export {
+  buildDirectConversationId,
+  buildGroupConversationId,
+  decodeMessageContentPayload,
+  decodeUtf8,
+  deriveConversationIdFromMessage,
+  deriveTargetFromConversationId,
+  encodeUtf8,
+  isNotificationConversation,
+  isNotificationMessage,
+  isRawNotificationJson,
+} from "@cheeseim/sdk";
 
 export function resolveEffectiveTheme(theme: ThemeMode): "light" | "dark" {
   if (theme === "dark") return "dark";
@@ -17,139 +29,6 @@ export function applyVisualPreferences(
   root.setAttribute("data-theme", resolveEffectiveTheme(prefs.theme));
   root.setAttribute("data-density", prefs.density);
   root.setAttribute("data-liquid-glass", prefs.liquidGlass ? "on" : "off");
-}
-
-/**
- * 按 CheeseIM 规范构造会话 ID（仅允许 s:/g:/n:/ng: 前缀）。
- */
-export function buildDirectConversationId(userA: string, userB: string): string {
-  const a = userA.trim();
-  const b = userB.trim();
-  return a <= b ? `s:${a}:${b}` : `s:${b}:${a}`;
-}
-
-export function buildGroupConversationId(groupId: string): string {
-  return `g:${groupId.trim()}`;
-}
-
-export function deriveConversationIdFromMessage(
-  selfUserId: string,
-  chatType: number,
-  senderId: string,
-  receiverId: string,
-  groupId: string,
-): string {
-  if (chatType === ChatType.NOTIFICATION) {
-    return groupId ? `ng:${groupId.trim()}` : `n:${(receiverId || selfUserId).trim()}`;
-  }
-  if (chatType === ChatType.GROUP || groupId) {
-    return buildGroupConversationId(groupId || receiverId);
-  }
-  const peerId = senderId === selfUserId ? receiverId : senderId;
-  return buildDirectConversationId(selfUserId, peerId);
-}
-
-/**
- * 判断会话是否为系统/个人通知轨（n:/ng: 或 notification 标志）。
- */
-export function isNotificationConversation(conv: {
-  conversationId: string;
-  conversationType?: number;
-  kind?: string;
-  notification?: boolean;
-}): boolean {
-  const id = conv.conversationId || "";
-  return (
-    Boolean(conv.notification) ||
-    conv.kind === "notification" ||
-    conv.conversationType === ChatType.NOTIFICATION ||
-    id.startsWith("n:") ||
-    id.startsWith("ng:")
-  );
-}
-
-/**
- * 判断消息是否为系统/好友/群组事件通知载荷（非用户可读聊天消息）。
- */
-export function isNotificationMessage(msg: {
-  chatType?: number;
-  contentType?: number;
-  options?: { notification?: boolean };
-  attributes?: Record<string, string>;
-  text?: string;
-}): boolean {
-  if (msg.chatType === ChatType.NOTIFICATION) return true;
-  if (msg.options?.notification) return true;
-  if (typeof msg.contentType === "number" && msg.contentType >= 201) return true;
-  if (msg.attributes?.notificationType) return true;
-  if (msg.text && isRawNotificationJson(msg.text)) return true;
-  return false;
-}
-
-export function isRawNotificationJson(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false;
-  return trimmed.includes('"recipientUserId"') && trimmed.includes('"actorUserId"');
-}
-
-export function deriveTargetFromConversationId(
-  conversationId: string,
-  selfUserId: string,
-): { chatType: number; targetId: string; kind: "direct" | "group" | "notification" } {
-  if (conversationId.startsWith("g:")) {
-    return { chatType: ChatType.GROUP, targetId: conversationId.slice(2), kind: "group" };
-  }
-  if (conversationId.startsWith("ng:")) {
-    return { chatType: ChatType.NOTIFICATION, targetId: conversationId.slice(3), kind: "notification" };
-  }
-  if (conversationId.startsWith("n:")) {
-    return { chatType: ChatType.NOTIFICATION, targetId: conversationId.slice(2), kind: "notification" };
-  }
-  if (conversationId.startsWith("s:")) {
-    const parts = conversationId.slice(2).split(":");
-    if (parts.length === 2) {
-      const targetId = parts[0] === selfUserId ? parts[1] : parts[0];
-      return { chatType: ChatType.PRIVATE, targetId, kind: "direct" };
-    }
-  }
-  return { chatType: ChatType.PRIVATE, targetId: conversationId, kind: "direct" };
-}
-
-const textDecoder = new TextDecoder("utf-8");
-const textEncoder = new TextEncoder();
-
-export function encodeUtf8(text: string): Uint8Array {
-  return textEncoder.encode(text);
-}
-
-export function decodeUtf8(bytes: Uint8Array): string {
-  if (!bytes || bytes.length === 0) return "";
-  return textDecoder.decode(bytes);
-}
-
-/**
- * 解码 HTTP 响应中的消息内容（Jackson 将 byte[] 序列化为 Base64 字符串；兼容直接 UTF-8 文本）。
- */
-export function decodeMessageContentPayload(raw: string | Uint8Array | null | undefined): string {
-  if (!raw) return "";
-  if (raw instanceof Uint8Array) {
-    return decodeUtf8(raw);
-  }
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  if (/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) && trimmed.length % 4 === 0) {
-    try {
-      const binary = atob(trimmed);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-      }
-      return decodeUtf8(bytes);
-    } catch {
-      return raw;
-    }
-  }
-  return raw;
 }
 
 export function formatListTimestamp(tsMs: number): string {

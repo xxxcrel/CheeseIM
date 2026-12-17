@@ -1,4 +1,4 @@
-import { CheeseHttpClient } from "../protocol/httpClient";
+import { CheeseHttpClient } from "../protocol/httpClient.js";
 import type {
   ProtoChatDeliveryNotifyPayload,
   ProtoChatReadNotifyPayload,
@@ -7,16 +7,8 @@ import type {
   ProtoChatTypingNotifyPayload,
   ProtoForceLogoutNotifyPayload,
   ProtoMessagePayload,
-} from "../protocol/protoCodec";
-import { CheeseWsClient, WsCommandError } from "../protocol/wsClient";
-import {
-  formatMediaPreview,
-  inferMediaTypeFromFile,
-  readImageDimensions,
-  type AttachmentPayload,
-  type MediaTypeName,
-  type MediaVariantName,
-} from "@cheeseim/ui";
+} from "../protocol/protoCodec.js";
+import { CheeseWsClient, WsCommandError } from "../protocol/wsClient.js";
 import {
   ChatType,
   ContentType,
@@ -24,29 +16,35 @@ import {
   MessageStatus,
   PlatformType,
   TypingAction,
+  type AttachmentPayload,
   type ConnectionStatus,
   type ControlEventRecord,
   type ConversationRecord,
   type ConversationSyncCursor,
   type DiagnosticsSnapshot,
   type EndpointConfig,
+  type FetchLike,
+  type ImageDimensionsReader,
+  type MediaTypeName,
+  type MediaUploadInput,
+  type MediaVariantName,
   type MessageRecord,
   type RosterSnapshot,
   type SessionState,
   type TypingState,
-} from "../types/im";
+  type WebSocketLikeConstructor,
+} from "../types/im.js";
 import {
   buildGroupConversationId,
-  decodeUtf8,
   deriveConversationIdFromMessage,
   deriveTargetFromConversationId,
-  encodeUtf8,
-  generateId,
   isNotificationConversation,
   isNotificationMessage,
   isRawNotificationJson,
-} from "../utils/format";
-import { UserCacheStore } from "./storage";
+} from "../utils/conversation.js";
+import { decodeUtf8, encodeUtf8, generateId } from "../utils/encoding.js";
+import { formatMediaPreview, inferMediaTypeFromFile } from "../utils/media.js";
+import { IndexedDBUserCacheStore, type UserCacheStoreLike } from "./cache.js";
 
 const PAGE_SIZE = 40;
 const MAX_MESSAGES_PER_CONV = 200;
@@ -156,15 +154,27 @@ export function mergeConversationMessages(
   return sorted.slice(-MAX_MESSAGES_PER_CONV);
 }
 
+export interface CheeseSyncEngineOptions {
+  /** 可选本地缓存实现；默认浏览器使用 IndexedDB，Node.js 自动降级为内存缓存。 */
+  cacheStore?: UserCacheStoreLike;
+  /** 可选自定义 fetch 实现。 */
+  fetch?: FetchLike;
+  /** 可选自定义 WebSocket 构造器（兼容旧版 Node.js + ws 库或单测）。 */
+  webSocket?: WebSocketLikeConstructor;
+  /** 可选图片尺寸探测函数（浏览器端可传入基于 Image/URL.createObjectURL 的读取器）。 */
+  readImageDimensions?: ImageDimensionsReader;
+}
+
 /**
- * CheeseWeb 同步与状态协调引擎。
+ * CheeseIM 同步与状态协调引擎。
  * 统一驱动 HTTP 控制面拉取、WebSocket 实时推送、已读/送达水位推进与本地缓存持久化。
  */
 export class CheeseSyncEngine {
   readonly http: CheeseHttpClient;
   readonly ws: CheeseWsClient;
-  private readonly cache: UserCacheStore;
+  private readonly cache: UserCacheStoreLike;
   private readonly listener: SyncEngineListener;
+  private readonly readImageDimensions?: ImageDimensionsReader;
 
   private session: SessionState | null = null;
   private endpoints: EndpointConfig;
@@ -189,29 +199,37 @@ export class CheeseSyncEngine {
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private activeConversationId = "";
 
-  constructor(endpoints: EndpointConfig, listener: SyncEngineListener = {}, cache?: UserCacheStore) {
+  constructor(
+    endpoints: EndpointConfig,
+    listener: SyncEngineListener = {},
+    options: CheeseSyncEngineOptions = {},
+  ) {
     this.endpoints = endpoints;
     this.listener = listener;
-    this.cache = cache ?? new UserCacheStore();
-    this.http = new CheeseHttpClient(endpoints.apiBaseUrl);
-    this.ws = new CheeseWsClient({
-      onStateChange: (state, attempts) => this.listener.onConnectionChanged?.(state, attempts),
-      onAuthenticated: () => {
-        void this.syncAfterConnected();
+    this.cache = options.cacheStore ?? new IndexedDBUserCacheStore();
+    this.readImageDimensions = options.readImageDimensions;
+    this.http = new CheeseHttpClient(endpoints.apiBaseUrl, { fetch: options.fetch });
+    this.ws = new CheeseWsClient(
+      {
+        onStateChange: (state, attempts) => this.listener.onConnectionChanged?.(state, attempts),
+        onAuthenticated: () => {
+          void this.syncAfterConnected();
+        },
+        onChatMessage: (msg) => this.handleIncomingWsMessage(msg),
+        onChatSendAck: (ack) => this.handleSendAck(ack),
+        onChatReadNotify: (notify) => this.handleReadNotify(notify),
+        onChatRevokeNotify: (notify) => this.handleRevokeNotify(notify),
+        onChatTypingNotify: (notify) => this.handleTypingNotify(notify),
+        onChatDeliveryNotify: (notify) => this.handleDeliveryNotify(notify),
+        onForceLogout: (notify) => this.handleForceLogout(notify),
+        onError: (err) => this.listener.onError?.(err.message || `协议错误 (${err.code})`),
+        onLatency: (ms) => {
+          this.latencyMs = ms;
+          this.listener.onLatencyChanged?.(ms);
+        },
       },
-      onChatMessage: (msg) => this.handleIncomingWsMessage(msg),
-      onChatSendAck: (ack) => this.handleSendAck(ack),
-      onChatReadNotify: (notify) => this.handleReadNotify(notify),
-      onChatRevokeNotify: (notify) => this.handleRevokeNotify(notify),
-      onChatTypingNotify: (notify) => this.handleTypingNotify(notify),
-      onChatDeliveryNotify: (notify) => this.handleDeliveryNotify(notify),
-      onForceLogout: (notify) => this.handleForceLogout(notify),
-      onError: (err) => this.listener.onError?.(err.message || `协议错误 (${err.code})`),
-      onLatency: (ms) => {
-        this.latencyMs = ms;
-        this.listener.onLatencyChanged?.(ms);
-      },
-    });
+      { webSocket: options.webSocket },
+    );
   }
 
   updateEndpoints(endpoints: EndpointConfig): void {
@@ -313,7 +331,7 @@ export class CheeseSyncEngine {
     }
 
     // 2. 启动 WebSocket 二进制网关连接
-    this.ws.connect(this.endpoints.wsUrl, session.token, session.deviceId);
+    this.ws.connect(this.endpoints.wsUrl ?? "", session.token, session.deviceId);
 
     // 3. 并发执行 HTTP 控制面初始化同步
     await this.bootstrapHttp();
@@ -669,9 +687,10 @@ export class CheeseSyncEngine {
 
   async sendMediaFile(
     conversationId: string,
-    file: File,
+    file: MediaUploadInput,
     mediaType?: MediaTypeName,
     replyTo?: { serverMsgId: string; preview: string },
+    dimensionsOverride?: { width?: number; height?: number; durationMs?: number },
   ): Promise<MessageRecord> {
     if (!this.session) throw new Error("当前未登录");
     const existingConv = this.conversations.get(conversationId);
@@ -683,12 +702,16 @@ export class CheeseSyncEngine {
     if (!contentType) {
       throw new Error(`不支持发送的媒体类型: ${resolvedType}`);
     }
-    const dimensions = resolvedType === "IMAGE" ? await readImageDimensions(file) : null;
+    const probedDimensions =
+      !dimensionsOverride && resolvedType === "IMAGE" && this.readImageDimensions
+        ? await this.readImageDimensions(file)
+        : null;
+    const dimensions = dimensionsOverride ?? probedDimensions ?? undefined;
     const completed = await this.http.uploadMediaFile(
       this.session.token,
       file,
       resolvedType,
-      dimensions ?? undefined,
+      dimensions,
     );
     if (!completed.attachmentToken) {
       throw new Error("服务端未签发附件发送令牌，无法发送富媒体消息");

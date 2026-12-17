@@ -12,6 +12,8 @@
 | `AGENTS.md` | 通用 AI 开发规范总入口（跨语言硬约束、命名、协作与验证） |
 | `server/AGENTS.md` | Java 服务端开发约束、模块依赖与配置矩阵 |
 | `sdks/go/AGENTS.md` | Go SDK 开发约束与协议对齐规范 |
+| `sdks/ts/AGENTS.md` | TypeScript SDK（`@cheeseim/sdk`，Browser & Node.js）开发约束与验证命令 |
+| `sdks/ts/README.md` | TypeScript SDK 模块说明与 Browser / Node.js 使用指南 |
 | `apps/CheeseBox/AGENTS.md` | CheeseBox TUI 开发约束 |
 | `docs/INDEX.md` | 本文件，全仓文档地图 |
 | `docs/assets/cheeseim-architecture.svg` | README 服务总览中文自包含矢量图源（`cheeseim-architecture.html` 为双语离线预览页） |

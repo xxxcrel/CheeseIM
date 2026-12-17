@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { ChatType, CommandType, ContentType, PlatformType, TypingAction } from "../types/im";
-import { decodeUtf8, encodeUtf8 } from "../utils/format";
-import { decodeImTokenClaims } from "./jwt";
+import { ChatType, CommandType, ContentType, PlatformType, TypingAction } from "../types/im.js";
+import { decodeUtf8, encodeUtf8 } from "../utils/encoding.js";
+import { decodeImTokenClaims } from "./jwt.js";
 import {
   decodeProtoMessage,
   decodeServerEnvelope,
   encodeClientEnvelope,
   encodeProtoMessage,
   encodeServerEnvelopeForTest,
-} from "./protoCodec";
+} from "./protoCodec.js";
 
 describe("protoCodec wire compatibility", () => {
   it("encodes and decodes ProtoMessage with UTF-8 content, attributes, options and 64-bit seq", () => {

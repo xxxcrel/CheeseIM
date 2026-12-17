@@ -1,22 +1,15 @@
 import type {
-  ConversationRecord,
-  ConversationSyncCursor,
   EndpointConfig,
-  MessageRecord,
   Preferences,
   SessionState,
 } from "../types/im";
 import { normalizeWallpaperMode } from "../utils/wallpapers";
+export { IndexedDBUserCacheStore as UserCacheStore, type UserCacheSnapshot } from "@cheeseim/sdk";
 
 const KEY_SESSION = "cheeseweb:session:v1";
 const KEY_PREFS = "cheeseweb:prefs:v1";
 const KEY_ENDPOINTS = "cheeseweb:endpoints:v1";
 const KEY_DEVICE_ID = "cheeseweb:device-id:v1";
-
-const IDB_NAME = "cheeseweb-cache-v1";
-const IDB_VERSION = 1;
-const STORE_USER_CACHE = "user_cache";
-const MAX_CACHED_MESSAGES_PER_CONV = 200;
 
 export const DEFAULT_SERVER_API_SECRET = "cheeseim-dev-server-secret-change-in-production-32bytes";
 
@@ -34,15 +27,6 @@ export const defaultPreferences: Preferences = {
   wallpaper: "mist",
   liquidGlass: false,
 };
-
-export interface UserCacheSnapshot {
-  userId: string;
-  conversations: ConversationRecord[];
-  messagesByConv: Record<string, MessageRecord[]>;
-  conversationCursor: ConversationSyncCursor;
-  controlEventCursor: number;
-  updatedAt: number;
-}
 
 export function getOrCreateWebDeviceId(): string {
   try {
@@ -139,95 +123,5 @@ export function saveSession(session: SessionState | null): void {
     }
   } catch {
     // 忽略受限环境写入失败
-  }
-}
-
-/**
- * 轻量有界 IndexedDB 用户缓存（不可用时自动降级为内存 Map，便于测试与隐私模式）。
- */
-export class UserCacheStore {
-  private readonly memoryFallback = new Map<string, UserCacheSnapshot>();
-
-  async load(userId: string): Promise<UserCacheSnapshot | null> {
-    if (!userId) return null;
-    const db = await this.openDb();
-    if (!db) {
-      return this.memoryFallback.get(userId) ?? null;
-    }
-    return new Promise((resolve) => {
-      try {
-        const tx = db.transaction(STORE_USER_CACHE, "readonly");
-        const store = tx.objectStore(STORE_USER_CACHE);
-        const req = store.get(userId);
-        req.onsuccess = () => resolve((req.result as UserCacheSnapshot | undefined) ?? null);
-        req.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    });
-  }
-
-  async save(snapshot: UserCacheSnapshot): Promise<void> {
-    if (!snapshot.userId) return;
-    const boundedMessages: Record<string, MessageRecord[]> = {};
-    for (const [convId, msgs] of Object.entries(snapshot.messagesByConv)) {
-      boundedMessages[convId] = msgs.slice(-MAX_CACHED_MESSAGES_PER_CONV);
-    }
-    const payload: UserCacheSnapshot = {
-      ...snapshot,
-      messagesByConv: boundedMessages,
-      updatedAt: Date.now(),
-    };
-    this.memoryFallback.set(snapshot.userId, payload);
-
-    const db = await this.openDb();
-    if (!db) return;
-    return new Promise((resolve) => {
-      try {
-        const tx = db.transaction(STORE_USER_CACHE, "readwrite");
-        tx.objectStore(STORE_USER_CACHE).put(payload, payload.userId);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
-  }
-
-  async clear(userId: string): Promise<void> {
-    this.memoryFallback.delete(userId);
-    const db = await this.openDb();
-    if (!db) return;
-    return new Promise((resolve) => {
-      try {
-        const tx = db.transaction(STORE_USER_CACHE, "readwrite");
-        tx.objectStore(STORE_USER_CACHE).delete(userId);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
-  }
-
-  private openDb(): Promise<IDBDatabase | null> {
-    if (typeof indexedDB === "undefined") {
-      return Promise.resolve(null);
-    }
-    return new Promise((resolve) => {
-      try {
-        const req = indexedDB.open(IDB_NAME, IDB_VERSION);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains(STORE_USER_CACHE)) {
-            db.createObjectStore(STORE_USER_CACHE);
-          }
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    });
   }
 }

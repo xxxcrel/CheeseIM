@@ -1,6 +1,6 @@
 /**
  * CheeseWeb 通用工具入口。
- * 会话 ID、时间格式化与头像辅助函数复用 @cheeseim/ui/utils，仅在此保留 Web 协议编解码辅助。
+ * 会话 ID、时间格式化与头像辅助函数复用 @cheeseim/ui/utils，协议编解码与 ID 生成复用 @cheeseim/sdk。
  */
 export {
   applyVisualPreferences,
@@ -23,47 +23,9 @@ export {
   type AvatarTone,
 } from "@cheeseim/ui/utils";
 
-const textDecoder = new TextDecoder("utf-8");
-const textEncoder = new TextEncoder();
-
-export function encodeUtf8(text: string): Uint8Array {
-  return textEncoder.encode(text);
-}
-
-export function decodeUtf8(bytes: Uint8Array): string {
-  if (!bytes || bytes.length === 0) return "";
-  return textDecoder.decode(bytes);
-}
-
-/**
- * 解码 HTTP 响应中的消息内容（Jackson 将 byte[] 序列化为 Base64 字符串；兼容直接 UTF-8 文本）。
- */
-export function decodeMessageContentPayload(raw: string | Uint8Array | null | undefined): string {
-  if (!raw) return "";
-  if (raw instanceof Uint8Array) {
-    return decodeUtf8(raw);
-  }
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  if (/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) && trimmed.length % 4 === 0) {
-    try {
-      const binary = atob(trimmed);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-      }
-      return decodeUtf8(bytes);
-    } catch {
-      return raw;
-    }
-  }
-  return raw;
-}
-
-export function generateId(prefix: string): string {
-  const rand =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID().replace(/-/g, "").slice(0, 12)
-      : Math.random().toString(36).slice(2, 14);
-  return `${prefix}-${Date.now().toString(36)}-${rand}`;
-}
+export {
+  decodeMessageContentPayload,
+  decodeUtf8,
+  encodeUtf8,
+  generateId,
+} from "@cheeseim/sdk";

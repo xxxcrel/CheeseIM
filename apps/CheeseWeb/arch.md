@@ -2,19 +2,15 @@
 
 ## 分层设计
 
+底层协议编解码、HTTP 控制面、WebSocket 网关与同步引擎已独立抽离至 `sdks/ts`（`@cheeseim/sdk`），CheeseWeb 仅维护浏览器宿主适配与界面装配：
+
 ```
 src/
-├── types/im.ts             # 领域模型与协议枚举（与 server/common-api 数值编码对齐）
-├── protocol/
-│   ├── jwt.ts              # 客户端无密钥解析 HS256 IM Token Claims
-│   ├── protoCodec.ts       # 零代码生成膨胀的二进制 Protobuf Wire 编解码器
-│   ├── httpClient.ts       # HTTP 控制面客户端（会话/消息/社交/群组/用户设置/S2S 开发接口）
-│   └── wsClient.ts         # WebSocket Binary Frame 网关客户端（鉴权/心跳/Full Jitter 重连/指令收发）
+├── types/im.ts             # 复用 @cheeseim/sdk/types 与 @cheeseim/ui/types，扩展 Web 端专有配置类型
 ├── engine/
-│   ├── storage.ts          # localStorage（配置/会话）+ 有界 IndexedDB 用户缓存（内存降级）
-│   └── syncEngine.ts       # 同步与状态协调引擎（增量同步、按 seq 拉取、控制事件追赶、乐观发送与水位派生）
-├── store/webStore.ts       # Zustand 状态桥接层
-└── components/             # 工作台视图组件（LoginView / NavRail / ConversationList / ChatPane / ConversationInspector / ContactsPane / SearchModal / CreateGroupModal / SettingsPane）
+│   └── storage.ts          # Web 端 localStorage（设备 ID/端点/偏好/会话）与 @cheeseim/sdk IndexedDBUserCacheStore 复用
+├── store/webStore.ts       # 实例化 @cheeseim/sdk CheeseSyncEngine（注入浏览器 readImageDimensions）的 Zustand 桥接层
+└── components/             # Web 端舞台与顶栏扩展组件（共享业务视图归口至 @cheeseim/ui）
 ```
 
 ## 协议与同步链路
