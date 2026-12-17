@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ChatType, ContentType, ControlEventType, MessageStatus, type ConversationRecord, type MessageRecord } from "../types/im";
 import { CheeseSyncEngine, mergeConversationMessages, sortConversations } from "./syncEngine";
+import { WsCommandError } from "../protocol/wsClient";
 import { defaultEndpoints } from "./storage";
 
 function makeConv(id: string, lastMessageTime: number, pinned = false): ConversationRecord {
@@ -342,5 +343,61 @@ describe("syncEngine reconciliation", () => {
     const staleConv = engine.getConversations().find((c) => c.conversationId === "g:g_stale");
     expect(staleConv?.dismissed).toBe(true);
     expect(staleConv?.lastMessagePreview).toBe("该群聊已解散");
+  });
+
+  it("removes optimistic bubble and restores preview when server rejects muted group send", async () => {
+    const engine = new CheeseSyncEngine(defaultEndpoints);
+    (engine as unknown as { session: { userId: string; token: string; nickname: string; platformId: number } }).session = {
+      userId: "u2",
+      token: "t",
+      nickname: "成员乙",
+      platformId: 5,
+    };
+    engine.ensureConversationRecord("g:g_mute", "测试群");
+    engine.handleIncomingWsMessage({
+      clientMsgId: "c-ok",
+      serverMsgId: "srv-ok",
+      senderId: "u1",
+      groupId: "g_mute",
+      chatType: ChatType.GROUP,
+      contentType: ContentType.TEXT,
+      content: new TextEncoder().encode("正常消息"),
+      sendTime: 1000,
+      seq: 1,
+    });
+    (engine as unknown as { ws: { sendChatMessage: () => Promise<never> } }).ws.sendChatMessage = async () => {
+      throw new WsCommandError(1104, "发送者处于禁言状态", "send-1");
+    };
+
+    await expect(engine.sendTextMessage("g:g_mute", "禁言期间发送")).rejects.toThrow("发送者处于禁言状态");
+    const msgs = engine.getMessages("g:g_mute");
+    expect(msgs.map((m) => m.text)).toEqual(["正常消息"]);
+    const conv = engine.getConversations().find((c) => c.conversationId === "g:g_mute");
+    expect(conv?.lastMessagePreview).toBe("正常消息");
+  });
+
+  it("keeps earlier failed seq=0 message ahead of later confirmed seq>0 messages by sendTime", () => {
+    const earlierFailed = makeMsg({
+      localId: "c-fail",
+      clientMsgId: "c-fail",
+      seq: 0,
+      text: "failed earlier",
+      sendTime: 1000,
+      deliveryState: "failed",
+      status: MessageStatus.FAILED,
+    });
+    const laterOk = makeMsg({
+      localId: "srv-3",
+      clientMsgId: "c-ok",
+      serverMsgId: "srv-3",
+      seq: 3,
+      text: "sent later",
+      sendTime: 2000,
+      deliveryState: "delivered",
+      status: MessageStatus.DELIVERED,
+    });
+
+    const merged = mergeConversationMessages([earlierFailed], [laterOk], "u1", 0, 0);
+    expect(merged.map((m) => m.text)).toEqual(["failed earlier", "sent later"]);
   });
 });

@@ -32,7 +32,21 @@ export interface WsGatewayCallbacks {
   onLatency?: (latencyMs: number) => void;
 }
 
+export class WsCommandError extends Error {
+  readonly code: number;
+  readonly requestId: string;
+
+  constructor(code: number, message: string, requestId = "") {
+    super(message || `协议错误 (${code})`);
+    this.name = "WsCommandError";
+    this.code = code;
+    this.requestId = requestId;
+  }
+}
+
 interface PendingSend {
+  clientMsgId: string;
+  requestId: string;
   resolve: (ack: ProtoChatSendAckPayload) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -59,6 +73,7 @@ export class CheeseWsClient {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pendingHeartbeatSentAt: number | null = null;
   private pendingSends = new Map<string, PendingSend>();
+  private pendingSendsByRequestId = new Map<string, PendingSend>();
   private readonly callbacks: WsGatewayCallbacks;
 
   constructor(callbacks: WsGatewayCallbacks = {}) {
@@ -124,15 +139,19 @@ export class CheeseWsClient {
     return new Promise<ProtoChatSendAckPayload>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingSends.delete(clientMsgId);
+        this.pendingSendsByRequestId.delete(requestId);
         reject(new Error("发送消息等待服务端 ACK 超时"));
       }, SEND_ACK_TIMEOUT_MS);
 
-      this.pendingSends.set(clientMsgId, { resolve, reject, timer });
+      const pending: PendingSend = { clientMsgId, requestId, resolve, reject, timer };
+      this.pendingSends.set(clientMsgId, pending);
+      this.pendingSendsByRequestId.set(requestId, pending);
       try {
         this.ws!.send(frame);
       } catch (err) {
         clearTimeout(timer);
         this.pendingSends.delete(clientMsgId);
+        this.pendingSendsByRequestId.delete(requestId);
         reject(err instanceof Error ? err : new Error("WebSocket 发送失败"));
       }
     });
@@ -276,7 +295,8 @@ export class CheeseWsClient {
           const pending = this.pendingSends.get(envelope.chatSendAck.clientMsgId);
           if (pending) {
             clearTimeout(pending.timer);
-            this.pendingSends.delete(envelope.chatSendAck.clientMsgId);
+            this.pendingSends.delete(pending.clientMsgId);
+            this.pendingSendsByRequestId.delete(pending.requestId);
             pending.resolve(envelope.chatSendAck);
           }
           this.callbacks.onChatSendAck?.(envelope.chatSendAck);
@@ -342,7 +362,23 @@ export class CheeseWsClient {
               occurredAt: Date.now(),
             });
           } else {
-            this.callbacks.onError?.(envelope.error);
+            const pending = envelope.requestId
+              ? this.pendingSendsByRequestId.get(envelope.requestId)
+              : undefined;
+            if (pending) {
+              clearTimeout(pending.timer);
+              this.pendingSends.delete(pending.clientMsgId);
+              this.pendingSendsByRequestId.delete(pending.requestId);
+              pending.reject(
+                new WsCommandError(
+                  envelope.error.code,
+                  envelope.error.message || `协议错误 (${envelope.error.code})`,
+                  envelope.requestId,
+                ),
+              );
+            } else {
+              this.callbacks.onError?.(envelope.error);
+            }
           }
         }
         break;
@@ -421,6 +457,7 @@ export class CheeseWsClient {
       pending.reject(err);
     }
     this.pendingSends.clear();
+    this.pendingSendsByRequestId.clear();
   }
 
   private setState(next: ConnectionStatus): void {

@@ -6,11 +6,14 @@ import {
   type ConversationSyncCursor,
   type FriendRecord,
   type FriendRequestRecord,
+  type GroupDetailRecord,
+  type GroupMemberRecord,
   type GroupRecord,
   type MediaDownloadGrant,
   type MediaTypeName,
   type MediaVariantName,
   type MessageRecord,
+  type OnlineDeviceRecord,
   PlatformType,
   type ReadSnapshot,
 } from "../types/im";
@@ -261,6 +264,20 @@ export class CheeseHttpClient {
 
   // ==================== Auth 自助接口 ====================
 
+  async listOnlineDevices(token: string): Promise<OnlineDeviceRecord[]> {
+    const raw = await this.requestJson<OnlineDeviceRecord[]>("GET", "/api/auth/devices", token);
+    return (raw ?? []).map((item) => ({
+      deviceId: item.deviceId ?? "",
+      sessionId: item.sessionId ?? "",
+      platformId: Number(item.platformId ?? 0),
+      platformName: item.platformName || "Unknown",
+      gatewayNode: item.gatewayNode ?? "",
+      connectedAt: Number(item.connectedAt ?? 0),
+      lastActiveTime: Number(item.lastActiveTime ?? 0),
+      current: Boolean(item.current),
+    }));
+  }
+
   async logout(token: string): Promise<void> {
     await this.requestJson("POST", "/api/auth/logout", token, {});
   }
@@ -498,11 +515,12 @@ export class CheeseHttpClient {
 
   async listFriends(token: string): Promise<FriendRecord[]> {
     const raw = await this.requestJson<
-      Array<{ friendId?: string; remark?: string; pinned?: boolean; createdAt?: number }>
+      Array<{ friendId?: string; remark?: string; avatarUrl?: string; pinned?: boolean; createdAt?: number }>
     >("GET", "/api/im/friends", token);
     return (raw ?? []).map((f) => ({
       userId: f.friendId ?? "",
       displayName: f.remark || f.friendId || "",
+      avatarUrl: f.avatarUrl || undefined,
       pinned: Boolean(f.pinned),
       createdAt: f.createdAt ?? 0,
     }));
@@ -573,11 +591,161 @@ export class CheeseHttpClient {
     }));
   }
 
+  async createGroup(
+    token: string,
+    payload: { groupName: string; memberUserIds: string[]; introduction?: string; avatarUrl?: string },
+  ): Promise<GroupDetailRecord> {
+    const cleanMembers = Array.from(
+      new Set(payload.memberUserIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    return this.requestJson<GroupDetailRecord>("POST", "/api/im/groups", token, {
+      groupName: payload.groupName.trim(),
+      memberUserIds: cleanMembers,
+      introduction: payload.introduction,
+      avatarUrl: payload.avatarUrl,
+    });
+  }
+
+  async getGroupDetail(token: string, groupId: string): Promise<GroupDetailRecord> {
+    return this.requestJson<GroupDetailRecord>(
+      "GET",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}`,
+      token,
+    );
+  }
+
+  async updateGroupInfo(
+    token: string,
+    groupId: string,
+    patch: { groupName?: string; notification?: string; introduction?: string; avatarUrl?: string },
+  ): Promise<GroupDetailRecord> {
+    return this.requestJson<GroupDetailRecord>(
+      "PUT",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}`,
+      token,
+      patch,
+    );
+  }
+
+  async listGroupMembers(token: string, groupId: string): Promise<GroupMemberRecord[]> {
+    const raw = await this.requestJson<GroupMemberRecord[]>(
+      "GET",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}/members`,
+      token,
+    );
+    return raw ?? [];
+  }
+
+  async inviteGroupMembers(token: string, groupId: string, userIds: string[]): Promise<void> {
+    const clean = userIds.map((u) => u.trim()).filter(Boolean);
+    if (!groupId.trim() || clean.length === 0) throw new Error("群 ID 与成员列表不能为空");
+    await this.requestJson(
+      "POST",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}/members`,
+      token,
+      { userIds: clean },
+    );
+  }
+
+  async removeGroupMembers(token: string, groupId: string, userIds: string[]): Promise<void> {
+    const clean = userIds.map((u) => u.trim()).filter(Boolean);
+    if (!groupId.trim() || clean.length === 0) throw new Error("群 ID 与成员列表不能为空");
+    await this.requestJson(
+      "POST",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}/members/remove`,
+      token,
+      { userIds: clean },
+    );
+  }
+
+  async leaveGroup(token: string, groupId: string): Promise<void> {
+    if (!groupId.trim()) throw new Error("群 ID 不能为空");
+    await this.requestJson(
+      "POST",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}/leave`,
+      token,
+      {},
+    );
+  }
+
+  async dismissGroup(token: string, groupId: string): Promise<void> {
+    if (!groupId.trim()) throw new Error("群 ID 不能为空");
+    await this.requestJson(
+      "POST",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}/dismiss`,
+      token,
+      {},
+    );
+  }
+
+  async updateGroupMemberRole(
+    token: string,
+    groupId: string,
+    userId: string,
+    roleLevel: number,
+  ): Promise<void> {
+    await this.requestJson(
+      "PUT",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}/members/${encodeURIComponent(userId.trim())}/role`,
+      token,
+      { roleLevel },
+    );
+  }
+
+  async muteGroupMember(
+    token: string,
+    groupId: string,
+    userId: string,
+    muteSeconds: number,
+  ): Promise<void> {
+    await this.requestJson(
+      "PUT",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}/members/${encodeURIComponent(userId.trim())}/mute`,
+      token,
+      { muteSeconds },
+    );
+  }
+
+  async transferGroupOwner(token: string, groupId: string, newOwnerUserId: string): Promise<void> {
+    await this.requestJson(
+      "POST",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}/transfer-owner`,
+      token,
+      { newOwnerUserId: newOwnerUserId.trim() },
+    );
+  }
+
+  async updateMyGroupNickname(token: string, groupId: string, nickname: string): Promise<void> {
+    await this.requestJson(
+      "PUT",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}/me/nickname`,
+      token,
+      { nickname: nickname.trim() },
+    );
+  }
+
   async getMyProfile(token: string): Promise<{ userId: string; nickname: string; avatarUrl: string }> {
     const raw = await this.requestJson<{ userId?: string; nickname?: string; avatarUrl?: string }>(
       "GET",
       "/api/im/user/profile",
       token,
+    );
+    return {
+      userId: raw?.userId ?? "",
+      nickname: raw?.nickname ?? "",
+      avatarUrl: raw?.avatarUrl ?? "",
+    };
+  }
+
+  async updateMyProfile(
+    token: string,
+    patch: { nickname?: string; avatarUrl?: string },
+  ): Promise<{ userId: string; nickname: string; avatarUrl: string }> {
+    const raw = await this.requestJson<{ userId?: string; nickname?: string; avatarUrl?: string }>(
+      "PUT",
+      "/api/im/user/profile",
+      token,
+      patch,
     );
     return {
       userId: raw?.userId ?? "",
@@ -943,6 +1111,7 @@ interface RawConversation {
   kind?: string;
   title?: string;
   subtitle?: string;
+  avatarUrl?: string;
   lastMessagePreview?: string;
   lastMessageTime?: number;
   notification?: boolean;
@@ -985,6 +1154,7 @@ function mapConversation(raw: RawConversation, selfUserId: string): Conversation
     kind,
     title: raw.title || raw.targetId || derived.targetId || convId,
     subtitle: raw.subtitle ?? "",
+    avatarUrl: raw.avatarUrl || undefined,
     lastMessagePreview: raw.lastMessagePreview ?? "",
     lastMessageTime: raw.lastMessageTime ?? raw.updatedAt ?? 0,
     unreadCount: raw.unreadCount ?? 0,

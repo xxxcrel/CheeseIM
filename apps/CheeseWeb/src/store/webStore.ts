@@ -184,12 +184,18 @@ function ensureEngine(get: () => WebStoreState, set: (partial: Partial<WebStoreS
         forceLogoutNotice: normalizedReason,
       });
     },
-    onProfileUpdated: (nickname) => {
+    onProfileUpdated: (nickname, avatarUrl) => {
       const cur = get().session;
-      if (!cur || cur.nickname === nickname) return;
-      const nextSession = { ...cur, nickname };
+      if (!cur) return;
+      const nextNick = nickname || cur.nickname;
+      const nextAvatar = avatarUrl !== undefined ? avatarUrl : cur.avatarUrl;
+      if (cur.nickname === nextNick && cur.avatarUrl === nextAvatar) return;
+      const nextSession = { ...cur, nickname: nextNick, avatarUrl: nextAvatar };
       saveSession(nextSession);
       set({ session: nextSession });
+    },
+    onUserAvatarsChanged: (userAvatars) => {
+      set({ userAvatars });
     },
     onError: (msg) => {
       get().showToast("error", msg);
@@ -220,6 +226,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
   roster: emptyRoster,
   blacklist: [],
   userReceiveOpt: 0,
+  userAvatars: {},
 
   searchOpen: false,
   inspectorOpen: false,
@@ -558,7 +565,11 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
 
   refreshRoster: async () => {
     const engine = ensureEngine(get, set);
-    await Promise.allSettled([engine.refreshRoster(), engine.refreshBlacklist()]);
+    await Promise.allSettled([
+      engine.refreshRoster(),
+      engine.refreshBlacklist(),
+      engine.refreshMyProfile(),
+    ]);
   },
 
   sendFriendRequest: async (friendUserId, message) => {
@@ -619,12 +630,10 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
     const session = get().session;
     if (!session) return;
     const engine = ensureEngine(get, set);
-    const created = await engine.http.createGroupS2S(
-      get().endpoints.serverApiSecret,
-      session.userId,
+    const created = await engine.http.createGroup(session.token, {
       groupName,
       memberUserIds,
-    );
+    });
     await engine.bootstrapHttp();
     set({ createGroupOpen: false });
     await get().openGroupChat(created.groupId, created.groupName);
@@ -632,22 +641,28 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
   },
 
   addGroupMembers: async (groupId, userIds) => {
+    const session = get().session;
+    if (!session) return;
     const engine = ensureEngine(get, set);
-    await engine.http.addGroupMembersS2S(get().endpoints.serverApiSecret, groupId, userIds);
+    await engine.http.inviteGroupMembers(session.token, groupId, userIds);
     await engine.refreshRoster();
     get().showToast("info", `已邀请 ${userIds.length} 位成员`);
   },
 
   removeGroupMembers: async (groupId, userIds) => {
+    const session = get().session;
+    if (!session) return;
     const engine = ensureEngine(get, set);
-    await engine.http.removeGroupMembersS2S(get().endpoints.serverApiSecret, groupId, userIds);
+    await engine.http.removeGroupMembers(session.token, groupId, userIds);
     await engine.refreshRoster();
     get().showToast("info", `已移除 ${userIds.length} 位成员`);
   },
 
   dismissGroup: async (groupId) => {
+    const session = get().session;
+    if (!session) return;
     const engine = ensureEngine(get, set);
-    await engine.http.dismissGroupS2S(get().endpoints.serverApiSecret, groupId);
+    await engine.http.dismissGroup(session.token, groupId);
     engine.markGroupDismissed(groupId);
     await engine.bootstrapHttp();
     const convId = buildGroupConversationId(groupId);
@@ -655,6 +670,75 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
       set({ inspectorOpen: false, replyTarget: null });
     }
     get().showToast("info", "群聊已解散");
+  },
+
+  getGroupDetail: async (groupId) => {
+    const session = get().session;
+    if (!session) throw new Error("未登录");
+    const engine = ensureEngine(get, set);
+    return engine.http.getGroupDetail(session.token, groupId);
+  },
+
+  listGroupMembers: async (groupId) => {
+    const session = get().session;
+    if (!session) return [];
+    const engine = ensureEngine(get, set);
+    return engine.http.listGroupMembers(session.token, groupId);
+  },
+
+  updateGroupInfo: async (groupId, patch) => {
+    const session = get().session;
+    if (!session) throw new Error("未登录");
+    const engine = ensureEngine(get, set);
+    const updated = await engine.http.updateGroupInfo(session.token, groupId, patch);
+    await engine.bootstrapHttp();
+    get().showToast("info", "群资料已更新");
+    return updated;
+  },
+
+  leaveGroup: async (groupId) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.leaveGroup(session.token, groupId);
+    await engine.bootstrapHttp();
+    const convId = buildGroupConversationId(groupId);
+    if (get().activeConversationId === convId) {
+      set({ inspectorOpen: false, replyTarget: null });
+    }
+    get().showToast("info", "已退出群聊");
+  },
+
+  setGroupMemberRole: async (groupId, userId, roleLevel) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.updateGroupMemberRole(session.token, groupId, userId, roleLevel);
+    get().showToast("info", roleLevel === 3 ? "已设为管理员" : "已取消管理员");
+  },
+
+  muteGroupMember: async (groupId, userId, muteSeconds) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.muteGroupMember(session.token, groupId, userId, muteSeconds);
+    get().showToast("info", muteSeconds > 0 ? "已禁言该成员" : "已解除禁言");
+  },
+
+  transferGroupOwner: async (groupId, newOwnerUserId) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.transferGroupOwner(session.token, groupId, newOwnerUserId);
+    get().showToast("info", `已将群主转让给 ${newOwnerUserId}`);
+  },
+
+  updateMyGroupNickname: async (groupId, nickname) => {
+    const session = get().session;
+    if (!session) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.updateMyGroupNickname(session.token, groupId, nickname);
+    get().showToast("info", "群昵称已更新");
   },
 
   updateUserReceiveOpt: async (receiveOpt) => {
@@ -667,16 +751,42 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
   },
 
   updateNickname: async (nickname) => {
+    await get().updateProfile!({ nickname });
+  },
+
+  updateProfile: async (patch) => {
     const session = get().session;
-    if (!session || !nickname.trim()) return;
-    const clean = nickname.trim();
+    if (!session) return;
     const engine = ensureEngine(get, set);
-    await engine.http.syncServerUser(get().endpoints.serverApiSecret, session.userId, clean);
-    engine.updateSelfNickname(clean);
-    const nextSession = { ...session, nickname: clean };
+    const updated = await engine.http.updateMyProfile(session.token, patch);
+    engine.updateSelfProfile(updated.nickname, updated.avatarUrl);
+    const nextSession = {
+      ...session,
+      nickname: updated.nickname || session.nickname,
+      avatarUrl: updated.avatarUrl,
+    };
     saveSession(nextSession);
     set({ session: nextSession });
-    get().showToast("info", "昵称已更新");
+    get().showToast("info", patch.avatarUrl !== undefined && !patch.nickname ? "头像已更新" : "个人资料已更新");
+  },
+
+  uploadAvatar: async (file) => {
+    const session = get().session;
+    if (!session) throw new Error("未登录");
+    const engine = ensureEngine(get, set);
+    const completed = await engine.http.uploadMediaFile(session.token, file, "AVATAR");
+    const mediaId = completed.media?.mediaId;
+    if (!mediaId) {
+      throw new Error("头像上传未返回媒体标识");
+    }
+    return `media:${mediaId}`;
+  },
+
+  listOnlineDevices: async () => {
+    const session = get().session;
+    if (!session) return [];
+    const engine = ensureEngine(get, set);
+    return engine.http.listOnlineDevices(session.token);
   },
 
   kickoffDevice: async (deviceId) => {
@@ -753,3 +863,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
     return engine.getAllCachedMessages();
   },
 }));
+
+if (import.meta.hot) {
+  import.meta.hot.invalidate();
+}

@@ -2,12 +2,12 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/cheeseim/cheesedesk/internal/bizauth"
 	"github.com/cheeseim/cheeseim-go-sdk/engine"
+	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
 // GetRoster 返回当前好友、好友申请与群组快照。
@@ -71,58 +71,121 @@ func (r *Runtime) UnblockUser(targetUserID string) error {
 	return r.Engine().UnblockUser(ctx, targetUserID)
 }
 
-// CreateGroup 经 S2S 建群并刷新群列表。
+// CreateGroup 经用户态 C 端接口建群（创建者自动成为群主）并刷新群列表。
 func (r *Runtime) CreateGroup(groupName string, memberUserIDs []string) (bizauth.CreatedGroup, error) {
-	userID := r.Engine().Session().UserID
-	if userID == "" {
-		return bizauth.CreatedGroup{}, fmt.Errorf("未登录")
-	}
-	cfg := r.Config()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	created, err := r.MockBackend().CreateGroup(ctx, cfg.APIBaseURL, cfg.ServerAPISecret, userID, groupName, memberUserIDs)
+	created, err := r.Engine().CreateGroup(ctx, groupName, memberUserIDs)
 	if err != nil {
 		return bizauth.CreatedGroup{}, err
 	}
 	_, _ = r.Engine().RefreshRoster(ctx)
-	return created, nil
+	return bizauth.CreatedGroup{
+		GroupID:     created.GroupID,
+		GroupName:   created.GroupName,
+		MemberCount: int(created.MemberCount),
+	}, nil
 }
 
-// AddGroupMembers 经 S2S 邀请成员入群并刷新群列表。
+// GetGroupDetail 查询群详情与当前用户在群内的角色。
+func (r *Runtime) GetGroupDetail(groupID string) (sdktypes.GroupDetail, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.Engine().GetGroupDetail(ctx, groupID)
+}
+
+// ListGroupMembers 查询群成员列表。
+func (r *Runtime) ListGroupMembers(groupID string) ([]sdktypes.GroupMember, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.Engine().ListGroupMembers(ctx, groupID)
+}
+
+// UpdateGroupInfo 更新群名称、公告、简介或头像。
+func (r *Runtime) UpdateGroupInfo(groupID string, input sdktypes.GroupInfoUpdateInput) (sdktypes.GroupDetail, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	updated, err := r.Engine().UpdateGroupInfo(ctx, groupID, input)
+	if err != nil {
+		return sdktypes.GroupDetail{}, err
+	}
+	_, _ = r.Engine().RefreshRoster(ctx)
+	return updated, nil
+}
+
+// AddGroupMembers 经用户态 C 端接口邀请成员入群并刷新群列表。
 func (r *Runtime) AddGroupMembers(groupID string, userIDs []string) error {
-	cfg := r.Config()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := r.MockBackend().AddGroupMembers(ctx, cfg.APIBaseURL, cfg.ServerAPISecret, groupID, userIDs); err != nil {
+	if err := r.Engine().InviteGroupMembers(ctx, groupID, userIDs); err != nil {
 		return err
 	}
 	_, _ = r.Engine().RefreshRoster(ctx)
 	return nil
 }
 
-// RemoveGroupMembers 经 S2S 移除群成员并刷新群列表。
+// RemoveGroupMembers 经用户态 C 端接口按权限层级移除群成员。
 func (r *Runtime) RemoveGroupMembers(groupID string, userIDs []string) error {
-	cfg := r.Config()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := r.MockBackend().RemoveGroupMembers(ctx, cfg.APIBaseURL, cfg.ServerAPISecret, groupID, userIDs); err != nil {
+	if err := r.Engine().RemoveGroupMembers(ctx, groupID, userIDs); err != nil {
 		return err
 	}
 	_, _ = r.Engine().RefreshRoster(ctx)
 	return nil
 }
 
-// DismissGroup 经 S2S 解散群组并移除本地群会话。
-func (r *Runtime) DismissGroup(groupID string) error {
+// LeaveGroup 成员主动退群并清理本地群会话。
+func (r *Runtime) LeaveGroup(groupID string) error {
 	gid := strings.TrimSpace(groupID)
-	cfg := r.Config()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := r.MockBackend().DismissGroup(ctx, cfg.APIBaseURL, cfg.ServerAPISecret, gid); err != nil {
+	if err := r.Engine().LeaveGroup(ctx, gid); err != nil {
 		return err
 	}
 	_ = r.Engine().DeleteConversation(ctx, "g:"+gid)
 	_, _ = r.Engine().RefreshRoster(ctx)
 	return nil
+}
+
+// DismissGroup 群主解散群组并移除本地群会话。
+func (r *Runtime) DismissGroup(groupID string) error {
+	gid := strings.TrimSpace(groupID)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := r.Engine().DismissGroup(ctx, gid); err != nil {
+		return err
+	}
+	_ = r.Engine().DeleteConversation(ctx, "g:"+gid)
+	_, _ = r.Engine().RefreshRoster(ctx)
+	return nil
+}
+
+// SetGroupMemberRole 群主设置或取消管理员。
+func (r *Runtime) SetGroupMemberRole(groupID, userID string, roleLevel int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.Engine().UpdateGroupMemberRole(ctx, groupID, userID, roleLevel)
+}
+
+// MuteGroupMember 禁言或解除禁言群成员。
+func (r *Runtime) MuteGroupMember(groupID, userID string, muteSeconds int64) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.Engine().MuteGroupMember(ctx, groupID, userID, muteSeconds)
+}
+
+// TransferGroupOwner 群主转让群所有权。
+func (r *Runtime) TransferGroupOwner(groupID, newOwnerUserID string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.Engine().TransferGroupOwner(ctx, groupID, newOwnerUserID)
+}
+
+// UpdateMyGroupNickname 修改本人在群内的昵称。
+func (r *Runtime) UpdateMyGroupNickname(groupID, nickname string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.Engine().UpdateMyGroupNickname(ctx, groupID, nickname)
 }

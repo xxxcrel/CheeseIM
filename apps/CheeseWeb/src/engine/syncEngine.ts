@@ -8,7 +8,7 @@ import type {
   ProtoForceLogoutNotifyPayload,
   ProtoMessagePayload,
 } from "../protocol/protoCodec";
-import { CheeseWsClient } from "../protocol/wsClient";
+import { CheeseWsClient, WsCommandError } from "../protocol/wsClient";
 import {
   formatMediaPreview,
   inferMediaTypeFromFile,
@@ -62,7 +62,8 @@ export interface SyncEngineListener {
   onIncomingMessage?: (conversationId: string, message: MessageRecord) => void;
   onGroupDismissed?: (groupId: string, groupName?: string) => void;
   onForceLogout?: (reason: string) => void;
-  onProfileUpdated?: (nickname: string) => void;
+  onProfileUpdated?: (nickname: string, avatarUrl?: string) => void;
+  onUserAvatarsChanged?: (avatars: Record<string, string>) => void;
   onError?: (message: string) => void;
   onLatencyChanged?: (latencyMs: number) => void;
   /** 判断目标会话当前是否正处于用户可见且聚焦的聊天界面中，用于决定是否自动发送已读回执 */
@@ -146,9 +147,10 @@ export function mergeConversationMessages(
 
   const sorted = Array.from(byKey.values()).sort((a, b) => {
     if (a.seq > 0 && b.seq > 0 && a.seq !== b.seq) return a.seq - b.seq;
+    if (a.sendTime !== b.sendTime) return a.sendTime - b.sendTime;
     if (a.seq > 0 && b.seq <= 0) return -1;
     if (a.seq <= 0 && b.seq > 0) return 1;
-    return a.sendTime - b.sendTime;
+    return a.localId.localeCompare(b.localId);
   });
 
   return sorted.slice(-MAX_MESSAGES_PER_CONV);
@@ -179,6 +181,7 @@ export class CheeseSyncEngine {
   private blacklist: string[] = [];
   private userReceiveOpt = 0;
   private userNicknames = new Map<string, string>();
+  private userAvatars = new Map<string, string>();
   private mediaUrlCache = new Map<string, { url: string; expiresAtMs: number }>();
   private pendingProfileIds = new Set<string>();
   private latencyMs: number | null = null;
@@ -263,9 +266,14 @@ export class CheeseSyncEngine {
     this.conversations.clear();
     this.messagesByConv.clear();
     this.userNicknames.clear();
+    this.userAvatars.clear();
     this.pendingProfileIds.clear();
     if (session.nickname && session.nickname.trim() && session.nickname.trim() !== session.userId) {
       this.userNicknames.set(session.userId, session.nickname.trim());
+    }
+    if (session.avatarUrl && session.avatarUrl.trim()) {
+      this.userAvatars.set(session.userId, session.avatarUrl.trim());
+      this.emitUserAvatars();
     }
     this.conversationCursor = { versionId: "", version: 0, idHash: 0 };
     this.controlEventCursor = 0;
@@ -282,7 +290,12 @@ export class CheeseSyncEngine {
       }
       for (const [convId, msgs] of Object.entries(cached.messagesByConv)) {
         if (convId.startsWith("n:") || convId.startsWith("ng:")) continue;
-        const cleaned = msgs.filter((m) => !isNotificationMessage(m));
+        // 启动恢复时过滤通知脏数据以及未获服务端确认的失败/发送中临时消息，防止禁言/拒绝消息跨刷新残留
+        const cleaned = msgs.filter(
+          (m) =>
+            !isNotificationMessage(m) &&
+            !(m.seq <= 0 && (m.deliveryState === "failed" || m.deliveryState === "sending")),
+        );
         if (cleaned.length > 0) {
           this.messagesByConv.set(convId, cleaned);
           const conv = this.conversations.get(convId);
@@ -317,6 +330,7 @@ export class CheeseSyncEngine {
     this.conversations.clear();
     this.messagesByConv.clear();
     this.userNicknames.clear();
+    this.userAvatars.clear();
     this.pendingProfileIds.clear();
     this.conversationCursor = { versionId: "", version: 0, idHash: 0 };
     this.controlEventCursor = 0;
@@ -367,11 +381,37 @@ export class CheeseSyncEngine {
   }
 
   updateSelfNickname(nickname: string): void {
-    const clean = nickname.trim();
-    if (!this.session || !clean) return;
-    this.session = { ...this.session, nickname: clean };
-    this.userNicknames.set(this.session.userId, clean);
+    this.updateSelfProfile(nickname, undefined);
+  }
+
+  updateSelfProfile(nickname?: string, avatarUrl?: string): void {
+    if (!this.session) return;
+    let next = { ...this.session };
+    const cleanNick = nickname?.trim();
+    if (cleanNick) {
+      next = { ...next, nickname: cleanNick };
+      this.userNicknames.set(this.session.userId, cleanNick);
+    }
+    if (avatarUrl !== undefined) {
+      const cleanAvatar = avatarUrl.trim();
+      next = { ...next, avatarUrl: cleanAvatar };
+      if (cleanAvatar) {
+        this.userAvatars.set(this.session.userId, cleanAvatar);
+      } else {
+        this.userAvatars.delete(this.session.userId);
+      }
+      this.emitUserAvatars();
+    }
+    this.session = next;
     this.reconcileDisplayNames(true);
+  }
+
+  private emitUserAvatars(): void {
+    const out: Record<string, string> = {};
+    for (const [k, v] of this.userAvatars.entries()) {
+      out[k] = v;
+    }
+    this.listener.onUserAvatarsChanged?.(out);
   }
 
   private async syncAfterConnected(): Promise<void> {
@@ -612,7 +652,11 @@ export class CheeseSyncEngine {
       });
       this.handleSendAck(ack);
     } catch (err) {
-      this.markOptimisticFailed(conversationId, clientMsgId);
+      if (isPermanentSendRejection(err)) {
+        this.removeOptimisticMessage(conversationId, clientMsgId);
+      } else {
+        this.markOptimisticFailed(conversationId, clientMsgId);
+      }
       if (conv.kind === "group" && isGroupUnavailableError(err)) {
         this.markGroupDismissed(conv.targetId, conv.title);
         void this.refreshRoster();
@@ -720,7 +764,11 @@ export class CheeseSyncEngine {
       });
       this.handleSendAck(ack);
     } catch (err) {
-      this.markOptimisticFailed(conversationId, clientMsgId);
+      if (isPermanentSendRejection(err)) {
+        this.removeOptimisticMessage(conversationId, clientMsgId);
+      } else {
+        this.markOptimisticFailed(conversationId, clientMsgId);
+      }
       if (conv.kind === "group" && isGroupUnavailableError(err)) {
         this.markGroupDismissed(conv.targetId, conv.title);
         void this.refreshRoster();
@@ -994,11 +1042,20 @@ export class CheeseSyncEngine {
       outgoingRequests: outgoing,
       groups,
     };
+    let avatarsChanged = false;
     for (const friend of friends) {
       const display = friend.displayName?.trim();
       if (friend.userId && display && display !== friend.userId && !isRawConversationId(display)) {
         this.userNicknames.set(friend.userId, display);
       }
+      const av = friend.avatarUrl?.trim();
+      if (friend.userId && av && this.userAvatars.get(friend.userId) !== av) {
+        this.userAvatars.set(friend.userId, av);
+        avatarsChanged = true;
+      }
+    }
+    if (avatarsChanged) {
+      this.emitUserAvatars();
     }
     let dismissedChanged = false;
     if (groupsLoaded) {
@@ -1020,6 +1077,12 @@ export class CheeseSyncEngine {
       }
     }
     this.listener.onRosterChanged?.(this.roster);
+    if (friends.length > 0) {
+      await this.fetchUserNicknames(
+        friends.map((f) => f.userId),
+        true,
+      );
+    }
     this.reconcileDisplayNames(true);
     if (dismissedChanged) {
       this.emitConversations();
@@ -1032,11 +1095,20 @@ export class CheeseSyncEngine {
     if (!this.session) return;
     try {
       const profile = await this.http.getMyProfile(this.session.token);
-      const clean = profile.nickname?.trim();
-      if (clean && clean !== this.session.nickname) {
-        this.session = { ...this.session, nickname: clean };
-        this.userNicknames.set(this.session.userId, clean);
-        this.listener.onProfileUpdated?.(clean);
+      const cleanNick = profile.nickname?.trim() || this.session.nickname;
+      const cleanAvatar = profile.avatarUrl?.trim() ?? "";
+      const nickChanged = Boolean(cleanNick && cleanNick !== this.session.nickname);
+      const avatarChanged = cleanAvatar !== (this.session.avatarUrl ?? "");
+      if (nickChanged || avatarChanged) {
+        this.session = { ...this.session, nickname: cleanNick, avatarUrl: cleanAvatar };
+        if (cleanNick) {
+          this.userNicknames.set(this.session.userId, cleanNick);
+        }
+        if (cleanAvatar) {
+          this.userAvatars.set(this.session.userId, cleanAvatar);
+          this.emitUserAvatars();
+        }
+        this.listener.onProfileUpdated?.(cleanNick, cleanAvatar);
         this.reconcileDisplayNames(true);
       }
     } catch {
@@ -1050,6 +1122,11 @@ export class CheeseSyncEngine {
     for (const conv of this.conversations.values()) {
       if (conv.kind === "direct" && conv.targetId) {
         ids.add(conv.targetId);
+      }
+    }
+    for (const friend of this.roster.friends) {
+      if (friend.userId) {
+        ids.add(friend.userId);
       }
     }
     for (const list of this.messagesByConv.values()) {
@@ -1085,12 +1162,25 @@ export class CheeseSyncEngine {
     try {
       const profiles = await this.http.getUserProfiles(this.session.token, toFetch);
       let updated = false;
+      let avatarsChanged = false;
       for (const p of profiles) {
         const nick = p.nickname?.trim();
         if (p.userId && nick && this.userNicknames.get(p.userId) !== nick) {
           this.userNicknames.set(p.userId, nick);
           updated = true;
         }
+        const av = p.avatarUrl?.trim() ?? "";
+        if (p.userId && (this.userAvatars.get(p.userId) ?? "") !== av) {
+          if (av) {
+            this.userAvatars.set(p.userId, av);
+          } else {
+            this.userAvatars.delete(p.userId);
+          }
+          avatarsChanged = true;
+        }
+      }
+      if (avatarsChanged) {
+        this.emitUserAvatars();
       }
       if (updated) {
         this.reconcileDisplayNames(true);
@@ -1495,6 +1585,16 @@ export class CheeseSyncEngine {
     this.listener.onMessagesChanged?.(conversationId, next);
   }
 
+  private removeOptimisticMessage(conversationId: string, clientMsgId: string): void {
+    const list = this.messagesByConv.get(conversationId);
+    if (!list) return;
+    const next = list.filter((m) => m.clientMsgId !== clientMsgId);
+    this.messagesByConv.set(conversationId, next);
+    this.listener.onMessagesChanged?.(conversationId, next);
+    this.restoreConversationPreview(conversationId, next);
+    this.schedulePersist();
+  }
+
   private markOptimisticFailed(conversationId: string, clientMsgId: string): void {
     const list = this.messagesByConv.get(conversationId);
     if (!list) return;
@@ -1505,6 +1605,34 @@ export class CheeseSyncEngine {
     );
     this.messagesByConv.set(conversationId, next);
     this.listener.onMessagesChanged?.(conversationId, next);
+    this.restoreConversationPreview(conversationId, next);
+  }
+
+  private restoreConversationPreview(conversationId: string, list: MessageRecord[]): void {
+    const conv = this.conversations.get(conversationId);
+    if (!conv) return;
+    const latestValid = [...list]
+      .reverse()
+      .find((m) => m.deliveryState !== "failed" && m.status !== MessageStatus.FAILED);
+    if (latestValid) {
+      conv.lastMessagePreview = latestValid.revoked
+        ? "撤回了一条消息"
+        : formatMediaPreview(latestValid.contentType, latestValid.text);
+      conv.lastMessageTime = latestValid.sendTime || latestValid.createTime || conv.lastMessageTime;
+    } else {
+      conv.lastMessagePreview = "";
+    }
+    this.emitConversations();
+  }
+
+  private getPersistableMessages(): Record<string, MessageRecord[]> {
+    const out: Record<string, MessageRecord[]> = {};
+    for (const [k, v] of this.messagesByConv.entries()) {
+      out[k] = v.filter(
+        (m) => !(m.seq <= 0 && (m.deliveryState === "failed" || m.deliveryState === "sending")),
+      );
+    }
+    return out;
   }
 
   private emitConversations(): void {
@@ -1520,7 +1648,7 @@ export class CheeseSyncEngine {
       void this.cache.save({
         userId: this.session.userId,
         conversations: this.getConversations(),
-        messagesByConv: this.getAllCachedMessages(),
+        messagesByConv: this.getPersistableMessages(),
         conversationCursor: this.conversationCursor,
         controlEventCursor: this.controlEventCursor,
         updatedAt: Date.now(),
@@ -1603,6 +1731,29 @@ function isGroupUnavailableError(err: unknown): boolean {
     msg.includes("群不存在") ||
     msg.includes("GROUP_NOT_FOUND") ||
     msg.includes("你不在该群中") ||
+    msg.includes("发送者不是群成员") ||
     msg.includes("GROUP_NOT_MEMBER")
   );
+}
+
+const PERMANENT_SEND_REJECTION_CODES = new Set([
+  400,
+  403,
+  1001, // INVALID_PARAM
+  1004, // MSG_SEND_FAILED (业务拒绝如屏蔽/拉黑)
+  1010, // USER_BANNED
+  1101, // GROUP_NOT_FOUND
+  1102, // GROUP_UNAVAILABLE
+  1103, // GROUP_NOT_MEMBER
+  1104, // GROUP_MEMBER_MUTED
+  1105, // GROUP_PERMISSION_DENIED
+  1201, // CONVERSATION_ACCESS_DENIED
+]);
+
+function isPermanentSendRejection(err: unknown): boolean {
+  if (err instanceof WsCommandError && PERMANENT_SEND_REJECTION_CODES.has(err.code)) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /禁言|不是群成员|群当前不可用|群不存在|已解散|拉黑|屏蔽|封禁|无权/.test(msg);
 }

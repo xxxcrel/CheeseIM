@@ -2,11 +2,14 @@ package core
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
 // DiagnosticsInfo 汇总桌面客户端本地存储、连接与设备诊断信息。
@@ -40,20 +43,61 @@ func (r *Runtime) UpdateUserReceiveOption(receiveOpt int) error {
 	return r.Engine().UpdateUserSettings(ctx, receiveOpt)
 }
 
-// UpdateNickname 通过 S2S 接口同步更新当前用户昵称。
+// GetMyProfile 查询当前登录用户基础资料。
+func (r *Runtime) GetMyProfile() (sdktypes.UserProfile, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.Engine().GetMyProfile(ctx)
+}
+
+// UpdateProfile 经用户态 C 端接口更新当前用户昵称与头像。
+func (r *Runtime) UpdateProfile(input sdktypes.UpdateUserProfileInput) (sdktypes.UserProfile, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.Engine().UpdateMyProfile(ctx, input)
+}
+
+// UpdateNickname 更新当前用户昵称。
 func (r *Runtime) UpdateNickname(nickname string) error {
-	userID := r.Engine().Session().UserID
-	if userID == "" {
-		return fmt.Errorf("未登录")
-	}
 	clean := strings.TrimSpace(nickname)
 	if clean == "" {
 		return fmt.Errorf("昵称不能为空")
 	}
-	cfg := r.Config()
+	_, err := r.UpdateProfile(sdktypes.UpdateUserProfileInput{Nickname: &clean})
+	return err
+}
+
+// UploadAvatarBytes 直传头像图片至 postdepot 对象存储并返回 media:{mediaId} 引用。
+func (r *Runtime) UploadAvatarBytes(fileName, mimeType, dataBase64 string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(dataBase64))
+	if err != nil {
+		return "", fmt.Errorf("解码头像数据失败: %w", err)
+	}
+	if len(raw) == 0 {
+		return "", fmt.Errorf("头像文件内容不能为空")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	completed, err := r.Engine().UploadMedia(ctx, sdktypes.MediaUploadInput{
+		MediaType: sdktypes.MediaTypeAvatar,
+		FileName:  fileName,
+		MimeType:  mimeType,
+		Data:      raw,
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(completed.Media.MediaID) == "" {
+		return "", fmt.Errorf("头像上传未返回媒体标识")
+	}
+	return "media:" + strings.TrimSpace(completed.Media.MediaID), nil
+}
+
+// ListOnlineDevices 查询当前用户所有在线终端设备。
+func (r *Runtime) ListOnlineDevices() ([]sdktypes.OnlineDevice, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return r.MockBackend().UpdateUserNickname(ctx, cfg.APIBaseURL, cfg.ServerAPISecret, userID, clean)
+	return r.Engine().ListOnlineDevices(ctx)
 }
 
 // KickoffAllDevices 强制全端下线。

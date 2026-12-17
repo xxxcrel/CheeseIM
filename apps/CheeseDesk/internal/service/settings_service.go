@@ -1,6 +1,9 @@
 package service
 
-import "github.com/cheeseim/cheesedesk/internal/config"
+import (
+	"github.com/cheeseim/cheesedesk/internal/config"
+	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
+)
 
 // DiagnosticsInfo 汇总桌面客户端本地存储、连接与设备诊断信息。
 type DiagnosticsInfo struct {
@@ -43,6 +46,22 @@ func (s *SettingsService) UpdateUserReceiveOption(receiveOpt int) error {
 
 func (s *SettingsService) UpdateNickname(nickname string) error {
 	return s.rt.Core().UpdateNickname(nickname)
+}
+
+func (s *SettingsService) GetMyProfile() (sdktypes.UserProfile, error) {
+	return s.rt.Core().GetMyProfile()
+}
+
+func (s *SettingsService) UpdateProfile(input sdktypes.UpdateUserProfileInput) (sdktypes.UserProfile, error) {
+	return s.rt.Core().UpdateProfile(input)
+}
+
+func (s *SettingsService) UploadAvatarBytes(fileName, mimeType, dataBase64 string) (string, error) {
+	return s.rt.Core().UploadAvatarBytes(fileName, mimeType, dataBase64)
+}
+
+func (s *SettingsService) ListOnlineDevices() ([]sdktypes.OnlineDevice, error) {
+	return s.rt.Core().ListOnlineDevices()
 }
 
 func (s *SettingsService) KickoffAllDevices() error {

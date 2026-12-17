@@ -54,6 +54,20 @@ import {
   deskSendMediaBytes,
   fileToBase64,
 } from "../services/mediaBridge";
+import {
+  deskGetGroupDetail,
+  deskGetMyProfile,
+  deskLeaveGroup,
+  deskListGroupMembers,
+  deskListOnlineDevices,
+  deskMuteGroupMember,
+  deskSetGroupMemberRole,
+  deskTransferGroupOwner,
+  deskUpdateGroupInfo,
+  deskUpdateMyGroupNickname,
+  deskUpdateProfile,
+  deskUploadAvatarBytes,
+} from "../services/deskApiBridge";
 
 export { applyVisualPreferences, resolveEffectiveTheme };
 
@@ -488,25 +502,35 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       });
 
       if (isLoggedIn) {
-        const [rawConvs, rawRoster, blacklist, receiveOpt, diagnostics] = await Promise.all([
+        const [rawConvs, rawRoster, blacklist, receiveOpt, diagnostics, myProfile] = await Promise.all([
           ChatService.ListConversations().catch(() => []),
           RosterService.GetRoster().catch(() => null),
           RosterService.ListBlacklist().catch(() => []),
           SettingsService.GetUserReceiveOption().catch(() => ReceiveOption.RECEIVE),
           SettingsService.GetDiagnostics().catch(() => null),
+          deskGetMyProfile().catch(() => null),
         ]);
         const selfId = goSession.userId;
         const mappedRoster = mapRoster(rawRoster);
-        set((prev) => ({
-          session: buildSessionState(selfId, prev.session, diagnostics),
-          conversations: sortConversations(
-            (rawConvs ?? []).map((c) => mapConversation(c, selfId, mappedRoster)),
-          ),
-          roster: mappedRoster,
-          blacklist: blacklist ?? [],
-          userReceiveOpt: receiveOpt ?? ReceiveOption.RECEIVE,
-          diagnostics,
-        }));
+        set((prev) => {
+          const baseSession = buildSessionState(selfId, prev.session, diagnostics);
+          return {
+            session: myProfile
+              ? {
+                  ...baseSession,
+                  nickname: myProfile.nickname || baseSession.nickname,
+                  avatarUrl: myProfile.avatarUrl || baseSession.avatarUrl,
+                }
+              : baseSession,
+            conversations: sortConversations(
+              (rawConvs ?? []).map((c) => mapConversation(c, selfId, mappedRoster)),
+            ),
+            roster: mappedRoster,
+            blacklist: blacklist ?? [],
+            userReceiveOpt: receiveOpt ?? ReceiveOption.RECEIVE,
+            diagnostics,
+          };
+        });
       }
     } catch (err) {
       get().showToast("error", String(err));
@@ -1053,6 +1077,50 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
     await get().refreshRoster();
   },
 
+  getGroupDetail: async (groupId) => deskGetGroupDetail(groupId),
+
+  listGroupMembers: async (groupId) => deskListGroupMembers(groupId),
+
+  updateGroupInfo: async (groupId, patch) => {
+    const updated = await deskUpdateGroupInfo(groupId, patch);
+    await get().refreshRoster();
+    get().showToast("info", "群资料已更新");
+    return updated;
+  },
+
+  leaveGroup: async (groupId) => {
+    await deskLeaveGroup(groupId);
+    const convId = buildGroupConversationId(groupId);
+    set((prev) => ({
+      conversations: prev.conversations.filter((c) => c.conversationId !== convId),
+      activeConversationId: prev.activeConversationId === convId ? "" : prev.activeConversationId,
+      activeMessages: prev.activeConversationId === convId ? [] : prev.activeMessages,
+      inspectorOpen: false,
+    }));
+    get().showToast("info", "已退出群聊");
+    await get().refreshRoster();
+  },
+
+  setGroupMemberRole: async (groupId, userId, roleLevel) => {
+    await deskSetGroupMemberRole(groupId, userId, roleLevel);
+    get().showToast("info", roleLevel === 3 ? "已设为管理员" : "已取消管理员");
+  },
+
+  muteGroupMember: async (groupId, userId, muteSeconds) => {
+    await deskMuteGroupMember(groupId, userId, muteSeconds);
+    get().showToast("info", muteSeconds > 0 ? "已禁言该成员" : "已解除禁言");
+  },
+
+  transferGroupOwner: async (groupId, newOwnerUserId) => {
+    await deskTransferGroupOwner(groupId, newOwnerUserId);
+    get().showToast("info", `已将群主转让给 ${newOwnerUserId}`);
+  },
+
+  updateMyGroupNickname: async (groupId, nickname) => {
+    await deskUpdateMyGroupNickname(groupId, nickname);
+    get().showToast("info", "群昵称已更新");
+  },
+
   updateUserReceiveOpt: async (receiveOpt) => {
     try {
       await SettingsService.UpdateUserReceiveOption(receiveOpt);
@@ -1064,14 +1132,29 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
   },
 
   updateNickname: async (nickname) => {
-    const clean = nickname.trim();
-    if (!clean) return;
-    await SettingsService.UpdateNickname(clean);
-    set((prev) => ({
-      session: prev.session ? { ...prev.session, nickname: clean } : null,
-    }));
-    get().showToast("info", `昵称已更新为「${clean}」`);
+    await get().updateProfile!({ nickname });
   },
+
+  updateProfile: async (patch) => {
+    const updated = await deskUpdateProfile(patch);
+    set((prev) => ({
+      session: prev.session
+        ? {
+            ...prev.session,
+            nickname: updated.nickname || prev.session.nickname,
+            avatarUrl: updated.avatarUrl,
+          }
+        : null,
+    }));
+    get().showToast("info", patch.avatarUrl !== undefined && !patch.nickname ? "头像已更新" : "个人资料已更新");
+  },
+
+  uploadAvatar: async (file) => {
+    const dataBase64 = await fileToBase64(file);
+    return deskUploadAvatarBytes(file.name || "avatar.png", file.type || "image/png", dataBase64);
+  },
+
+  listOnlineDevices: async () => deskListOnlineDevices(),
 
   kickoffDevice: async (deviceId) => {
     const clean = deviceId.trim();

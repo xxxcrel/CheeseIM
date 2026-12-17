@@ -3,6 +3,7 @@ package service
 import (
 	"github.com/cheeseim/cheesedesk/internal/bizauth"
 	"github.com/cheeseim/cheeseim-go-sdk/engine"
+	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
 // RosterService 暴露好友、好友申请、黑名单与群组管理能力给 Wails 前端。
@@ -65,4 +66,36 @@ func (s *RosterService) RemoveGroupMembers(groupID string, userIDs []string) err
 
 func (s *RosterService) DismissGroup(groupID string) error {
 	return s.rt.Core().DismissGroup(groupID)
+}
+
+func (s *RosterService) GetGroupDetail(groupID string) (sdktypes.GroupDetail, error) {
+	return s.rt.Core().GetGroupDetail(groupID)
+}
+
+func (s *RosterService) ListGroupMembers(groupID string) ([]sdktypes.GroupMember, error) {
+	return s.rt.Core().ListGroupMembers(groupID)
+}
+
+func (s *RosterService) UpdateGroupInfo(groupID string, input sdktypes.GroupInfoUpdateInput) (sdktypes.GroupDetail, error) {
+	return s.rt.Core().UpdateGroupInfo(groupID, input)
+}
+
+func (s *RosterService) LeaveGroup(groupID string) error {
+	return s.rt.Core().LeaveGroup(groupID)
+}
+
+func (s *RosterService) SetGroupMemberRole(groupID, userID string, roleLevel int) error {
+	return s.rt.Core().SetGroupMemberRole(groupID, userID, roleLevel)
+}
+
+func (s *RosterService) MuteGroupMember(groupID, userID string, muteSeconds int64) error {
+	return s.rt.Core().MuteGroupMember(groupID, userID, muteSeconds)
+}
+
+func (s *RosterService) TransferGroupOwner(groupID, newOwnerUserID string) error {
+	return s.rt.Core().TransferGroupOwner(groupID, newOwnerUserID)
+}
+
+func (s *RosterService) UpdateMyGroupNickname(groupID, nickname string) error {
+	return s.rt.Core().UpdateMyGroupNickname(groupID, nickname)
 }
