@@ -135,6 +135,19 @@ export function ConversationList() {
             </span>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                aria-label={conv.pinned ? "取消置顶" : "置顶会话"}
+                title={conv.pinned ? "取消置顶" : "置顶"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void setConversationPinned(conv.conversationId, !conv.pinned);
+                }}
+                className="hidden group-hover:inline-flex focus-visible:inline-flex items-center justify-center p-1 rounded-[6px] bg-transparent border-0 cursor-pointer"
+                style={{ color: conv.pinned ? "var(--accent)" : "var(--ink-tertiary)" }}
+              >
+                <Pin size={12} />
+              </button>
               {isBlocked && (
                 <ShieldBan size={13} style={{ color: "var(--ink-tertiary)" }} />
               )}
@@ -159,19 +172,6 @@ export function ConversationList() {
                   {conv.unreadCount > 99 ? "99+" : conv.unreadCount}
                 </span>
               )}
-              <button
-                type="button"
-                aria-label={conv.pinned ? "取消置顶" : "置顶会话"}
-                title={conv.pinned ? "取消置顶" : "置顶"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void setConversationPinned(conv.conversationId, !conv.pinned);
-                }}
-                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-1 rounded-[6px] bg-transparent border-0 cursor-pointer transition-opacity"
-                style={{ color: conv.pinned ? "var(--accent)" : "var(--ink-tertiary)" }}
-              >
-                <Pin size={12} />
-              </button>
             </div>
           </div>
         </div>

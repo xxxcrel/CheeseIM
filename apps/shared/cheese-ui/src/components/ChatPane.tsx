@@ -422,7 +422,7 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                 className="flex items-center gap-1.5 text-xs mt-0.5"
                 style={{ color: "var(--accent)" }}
               >
-                <span>{typing.senderLabel || typing.senderId} 正在输入</span>
+                <span>正在输入</span>
                 <span className="inline-flex items-center gap-0.5">
                   <span className="typing-dot" />
                   <span className="typing-dot" />
