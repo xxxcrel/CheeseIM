@@ -19,15 +19,15 @@
 
 ---
 
-- **邮局域模型**：将前台柜台（`postdesk`）、名录账簿（`postbook`）、包裹仓（`postdepot`）、接入大厅（`postoffice`）、定序落库（`postmaster`）、在线直推（`postman`）与离线信箱（`postbox`）七服务彻底解耦，单 JVM 开发与多节点集群共用同一代码基线。
-- **单一 Protobuf 契约**：TCP 与 WebSocket 统一承载二进制 `message_protocol.proto` 帧，Web / 桌面 / 终端三端实时互通。
-- **可扩展存储层**：以 **PostgreSQL** 为主实现（jOOQ 类型安全 DSL + 32 路分区/Citus），通过 `common-core` 存储端口与 `cheeseim.storage.type` SPI 扩展支持 MySQL 8.0+ 与 MongoDB，并支持业务库与历史库物理拆库。
+- **邮局域模型**：将前台柜台（`postdesk`）、名录账簿（`postbook`）、包裹仓（`postdepot`）、接入大厅（`postoffice`）、定序落库（`postmaster`）、在线直推（`postman`）与离线信箱（`postbox`）七服务彻底解耦，单进程开发与分布式集群共用同一代码基线。
+- **统一长连接协议**：以 Protobuf 作为跨端二进制契约，同时提供 TCP 与 WebSocket 双通道接入，保障全端低延迟实时互通。
+- **多存储后端与冷热解耦**：基于可插拔存储抽象，主推 PostgreSQL 分布式分区方案，兼容 MySQL / MongoDB，并支持关系元数据与消息流历史物理隔离。
 
 ---
 
 ## 客户端演示
 
-CheeseDesk（Go Core + Wails v3）、CheeseWeb（React 19，共享 `@cheeseim/ui`）与 CheeseBox（Bubble Tea TUI）基于同一套 Protobuf 协议实时互通。
+桌面端（CheeseDesk）、网页端（CheeseWeb）与终端客户端（CheeseBox）基于统一通信协议实时互通，提供一致的多端消息体验。
 
 <table>
   <tr>
@@ -51,7 +51,7 @@ CheeseDesk（Go Core + Wails v3）、CheeseWeb（React 19，共享 `@cheeseim/ui
     <td width="50%" align="center">
       <img src="docs/assets/demo/cheeseweb-settings.jpg" alt="多端统一外观设置" />
       <br />
-      <sub><strong>多端统一设置（<code>@cheeseim/ui</code>）</strong> · 主题配色与静谧壁纸</sub>
+      <sub><strong>多端统一外观设置</strong> · 主题配色与静谧壁纸</sub>
     </td>
   </tr>
   <tr>
@@ -78,21 +78,21 @@ CheeseDesk（Go Core + Wails v3）、CheeseWeb（React 19，共享 `@cheeseim/ui
 
 | 服务 | 职责 | 文档 |
 | --- | --- | --- |
-| `postdesk` | 前台柜台：HTTP 入口、无状态 HS256 Token 鉴权、`/api/server/**` S2S 管理面与验签后两级限流 | [`ARCH`](server/services/postdesk/ARCH.md) · [`DESIGN`](server/services/postdesk/docs/DESIGN.md) |
-| `postbook` | 名录账簿：用户、好友、黑名单、群、会话增量同步、送达/已读高水位与零缓存实时权限 | [`ARCH`](server/services/postbook/ARCH.md) · [`DESIGN`](server/services/postbook/docs/DESIGN.md) |
-| `postdepot` | 包裹仓：对象存储封装（S3 / Local）、预签名直传直下、会话访问鉴权、缩略图异步加工与孤儿清理 | [`ARCH`](server/services/postdepot/ARCH.md) · [`DESIGN`](server/docs/architecture/MEDIA_STORAGE.md) |
-| `postoffice` | 邮局大厅：Netty TCP/WS 网关（Epoll/KQueue）、三池隔离、在线路由（600s TTL）与本地异步发送 | [`ARCH`](server/services/postoffice/ARCH.md) · [`DESIGN`](server/services/postoffice/docs/DESIGN.md) |
-| `postmaster` | 邮局局长：分段 `seq` 分配、`INGRESS` 整批编排、微批 `HISTORY` 落库、`durableSeq` 与群扩散 | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
-| `postman` | 邮递员：纯内网多通道合帧直推（`:5149`）、AIMD 熔断、控制事件分片补偿与批量 `OFFLINE_PUSH` | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
-| `postbox` | 信箱：零 DB 独立离线推送服务、纯 Redis 租约状态机、单厂商 24 并发舱壁与五厂商 SDK 路由 | [`ARCH`](server/services/postbox/ARCH.md) · [`DESIGN`](server/services/postbox/docs/DESIGN.md) |
+| `postdesk` | 前台柜台：HTTP 控制面入口、令牌鉴权、服务端管理接口与分级限流 | [`ARCH`](server/services/postdesk/ARCH.md) · [`DESIGN`](server/services/postdesk/docs/DESIGN.md) |
+| `postbook` | 名录账簿：用户、好友、黑名单、群组关系、会话增量同步与实时权限校验 | [`ARCH`](server/services/postbook/ARCH.md) · [`DESIGN`](server/services/postbook/docs/DESIGN.md) |
+| `postdepot` | 包裹仓：对象存储适配（S3 / 本地）、预签名直传直下、媒体鉴权与缩略图异步加工 | [`ARCH`](server/services/postdepot/ARCH.md) · [`DESIGN`](server/docs/architecture/MEDIA_STORAGE.md) |
+| `postoffice` | 邮局大厅：高性能 TCP / WebSocket 长连接网关、在线路由维护与消息异步接入 | [`ARCH`](server/services/postoffice/ARCH.md) · [`DESIGN`](server/services/postoffice/docs/DESIGN.md) |
+| `postmaster` | 邮局局长：会话全局定序、消息编排、微批历史持久化与群消息扩散 | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
+| `postman` | 邮递员：内网定向直推、自适应熔断、控制事件补偿与离线推送路由 | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
+| `postbox` | 信箱：无状态离线推送服务、分布式推送租约调度与主流厂商通道隔离 | [`ARCH`](server/services/postbox/ARCH.md) · [`DESIGN`](server/services/postbox/docs/DESIGN.md) |
 
 ### 核心设计亮点
 
-- **协议与回执边界**：TCP/WS 统一使用二进制 Protobuf，强制服务端覆写发送方身份；`CHAT_SEND_ACK`（入队受理）、`CHAT_DELIVERY`（设备落盘送达）与 `CHAT_READ`（用户已读）语义解耦。
-- **单调定序与批量落库**：`ConversationSeqAllocator` 以 Redis Lua + 主存储分段预留保证会话 `seq` 严格递增；`postmaster` 微批跨会话合并写入历史并单调推进 `durableSeq`。
-- **群聊分级扩散**：普通群走 keyset 分页异步写扩散，超级群走读扩散 + 节流游标轮转提示，避免热点群写放大与单点卡死。
-- **直推韧性与离线舱壁**：单 JVM 零回环进程内直投，集群走 `:5149` 多路复用合帧直推与单探针熔断恢复；离线或不可达批量转交 `postbox` 五厂商推送（APNs / FCM / Huawei / Xiaomi / JPush）。
-- **可扩展存储与百万 DAU 基线**：主实现为 PostgreSQL（`storage-jdbc` + `storage-postgres`），通过统一存储 SPI（`cheeseim.storage.type` + `enabled-domains`）可扩展切换 MySQL 8.0+ / MongoDB；架构评估、存储扩展规范与实测数据见 [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md)、[STORAGE.md](server/docs/architecture/STORAGE.md) 与 [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md)。
+- **端到端回执语义解耦**：基于二进制 Protobuf 协议并在服务端强制校验发送方身份，将**受理回执**、**设备送达回执**与**用户已读回执**三阶段语义彻底分离。
+- **严格会话定序与微批持久化**：通过分布式号段预留保障单会话消息序列号严格单调递增，并采用跨会话微批聚合写入，兼顾低延迟与高吞吐。
+- **普通群与超大群分级扩散**：普通群采用异步分页写扩散保障实时性，超大群切换为读扩散与节流游标同步，避免热点群写放大。
+- **定向直推与多厂商离线推送**：单进程模式下进程内零开销直投，集群模式下通过内网长连接合帧直推并具备自适应熔断；离线消息自动汇聚至多厂商推送通道（APNs / FCM / 华为 / 小米 / 极光）。
+- **可插拔多引擎存储**：默认以 PostgreSQL 作为主存储方案，通过统一存储抽象适配 MySQL 与 MongoDB，支持业务库与消息历史库分离部署；架构评估、存储规范与压测基线见 [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md)、[STORAGE.md](server/docs/architecture/STORAGE.md) 与 [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md)。
 
 <details>
 <summary><strong>展开：普通持久化消息端到端时序图</strong></summary>
@@ -100,8 +100,8 @@ CheeseDesk（Go Core + Wails v3）、CheeseWeb（React 19，共享 `@cheeseim/ui
 ```mermaid
 sequenceDiagram
     participant S as Sender
-    participant G as postoffice nodes
-    participant Q as QueueAdapter (Kafka / Chronicle)
+    participant G as postoffice
+    participant Q as Message Queue (Kafka / Chronicle)
     participant M as postmaster
     participant P as postman
     participant B as postbox
@@ -109,35 +109,35 @@ sequenceDiagram
     participant DB as Storage (PostgreSQL / Pluggable)
     participant Recv as Recipient
 
-    Note over S,G: Stateless HS256 IM Token authentication completed
-    S->>G: CHAT_SEND (Protobuf)
-    G->>G: LocalMessageSendService (MessageSendPipeline)
-    G->>Q: sendAsync INGRESS
+    Note over S,G: IM Token authentication completed
+    S->>G: Send message (Protobuf)
+    G->>G: Auth & permission pipeline
+    G->>Q: Async publish ingress
     par Sender acceptance
-        Q-->>G: Broker ACK (async callback)
-        G-->>S: CHAT_SEND_ACK / BROKER_ACCEPTED
+        Q-->>G: Broker ACK
+        G-->>S: Send ACK (accepted)
     and Asynchronous processing
-        Q-->>M: Consume INGRESS (full batch)
-        M->>M: Claim inbox, prefetch mappings & bind monotonic seq
-        M->>Q: Publish HISTORY
-        M->>Q: Publish DELIVERY
+        Q-->>M: Batch consume ingress
+        M->>M: Idempotency check & monotonic seq allocation
+        M->>Q: Publish history event
+        M->>Q: Publish delivery event
         par Targeted online delivery
-            Q-->>P: Consume DELIVERY (batch)
-            P->>R: Batch read online:user:v2:{uid}
-            P->>G: Multiplexed Netty direct push (:5149)
-            G-->>Recv: CHAT_RECV (Protobuf)
+            Q-->>P: Batch consume delivery
+            P->>R: Batch lookup online routes
+            P->>G: Intranet multiplexed direct push
+            G-->>Recv: Deliver message (Protobuf)
             opt Recipient offline / unreachable
-                P->>Q: Publish batch OFFLINE_PUSH
-                Q-->>B: Consume OFFLINE_PUSH -> 5 vendor SDKs
+                P->>Q: Batch publish offline push
+                Q-->>B: Dispatch to multi-vendor push channels
             end
         and Batch history persistence
-            Q-->>M: Consume HISTORY (batch)
-            M->>DB: Cross-conversation batch write (history + mappings)
+            Q-->>M: Batch consume history
+            M->>DB: Cross-conversation batch write
         end
     end
 ```
 
-`HISTORY` 消费归属 `postmaster`，发送 ACK、历史批量落库与在线投递三条路径异步解耦。队列语义见 [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) 与 [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md)。
+历史持久化消费归属 `postmaster`，发送受理回执、历史批量落库与在线投递三条路径异步解耦。队列语义见 [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) 与 [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md)。
 
 </details>
 
@@ -196,7 +196,7 @@ export CHEESEIM_STORAGE_TYPE=mongo
 export MONGODB_URI='mongodb://127.0.0.1:27017/cheese_im?replicaSet=rs0'
 ```
 
-通过 S2S 管理面代签无状态 HS256 IM Token：
+通过服务端管理接口代签 IM Token：
 
 ```bash
 curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
@@ -210,8 +210,8 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 | 本地入口 | 默认地址 | 协议 |
 | --- | --- | --- |
 | HTTP 控制面 | `http://127.0.0.1:18079` | REST JSON |
-| TCP 长连接 | `127.0.0.1:5148` | Binary Protobuf Frame |
-| WebSocket 长连接 | `ws://127.0.0.1:5147/ws` | Binary WebSocket Protobuf Frame |
+| TCP 长连接 | `127.0.0.1:5148` | TCP (Protobuf) |
+| WebSocket 长连接 | `ws://127.0.0.1:5147/ws` | WebSocket (Protobuf) |
 
 ---
 
@@ -219,11 +219,11 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 
 ```text
 CheeseIM/
-├── server/          Java 25 · Spring Boot 4 · Dubbo 3（common / infra / services / runtime，20 子模块）
-├── sdks/go/         通用 Go Client SDK（独立构建，零 Java 依赖）
-├── apps/            CheeseBox (TUI) · CheeseDesk (Go Core + Wails v3) · CheeseWeb (React 19) · shared/cheese-ui
-├── distro/          Docker Compose · Helm Chart · PostgreSQL（主实现）/ MySQL / Mongo 脚本 · E2E 脚本
-└── docs/            全仓索引 · 协议契约 · 部署、观测、DLT 与灾备手册
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3 分布式消息服务端
+├── sdks/go/         跨平台 Go Client SDK（独立构建）
+├── apps/            桌面端（CheeseDesk）· 网页端（CheeseWeb）· 终端（CheeseBox）与共享 UI 组件库
+├── distro/          Docker Compose · Helm Chart · 多数据库建表脚本与端到端脚本
+└── docs/            全仓文档索引 · 通信协议 · 部署、观测与运维手册
 ```
 
 ```bash

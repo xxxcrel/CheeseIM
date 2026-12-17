@@ -19,15 +19,15 @@ Distributed Messaging Server · Go Client SDK · CheeseWeb / CheeseDesk / Cheese
 
 ---
 
-- **Post-Office Domain Model**: Cleanly separates front desk (`postdesk`), directory & ledger (`postbook`), parcel depot (`postdepot`), edge connections (`postoffice`), ordering & history (`postmaster`), intranet online delivery (`postman`), and offline push (`postbox`) across both single-JVM dev and multi-node clusters.
-- **Single Protobuf Wire Contract**: TCP and WebSocket share binary `message_protocol.proto` frames with zero JSON command fallbacks across web, desktop, and terminal clients.
-- **Extensible Storage Layer**: **PostgreSQL** serves as the primary storage implementation (type-safe jOOQ DSL + 32-way partitioning/Citus), with pluggable MySQL 8.0+ and MongoDB adapters via `common-core` repository ports and `cheeseim.storage.type`, supporting physical business/history DB separation.
+- **Post-Office Domain Model**: Cleanly separates front desk (`postdesk`), directory & ledger (`postbook`), parcel depot (`postdepot`), edge connections (`postoffice`), ordering & history (`postmaster`), intranet online delivery (`postman`), and offline push (`postbox`) across both single-process dev and distributed clusters.
+- **Unified Persistent Connection Protocol**: Uses Protobuf as a single cross-platform binary contract over both TCP and WebSocket transports for low-latency real-time messaging.
+- **Pluggable Multi-Engine Storage**: Built on a pluggable storage abstraction with partitioned PostgreSQL as the primary backend, compatible with MySQL and MongoDB, supporting physical separation between relational metadata and message history.
 
 ---
 
 ## Client Showcase
 
-CheeseDesk (Go Core + Wails v3), CheeseWeb (React 19, sharing `@cheeseim/ui`), and CheeseBox (Bubble Tea TUI) interoperate in real time over the same Protobuf protocol.
+Desktop (`CheeseDesk`), web (`CheeseWeb`), and terminal (`CheeseBox`) clients interoperate in real time over a unified communication protocol, delivering a consistent multi-device messaging experience.
 
 <table>
   <tr>
@@ -51,7 +51,7 @@ CheeseDesk (Go Core + Wails v3), CheeseWeb (React 19, sharing `@cheeseim/ui`), a
     <td width="50%" align="center">
       <img src="docs/assets/demo/cheeseweb-settings.jpg" alt="Unified Appearance Settings" />
       <br />
-      <sub><strong>Unified Settings (<code>@cheeseim/ui</code>)</strong> · Themes & serene wallpapers</sub>
+      <sub><strong>Unified Appearance Settings</strong> · Themes & serene wallpapers</sub>
     </td>
   </tr>
   <tr>
@@ -78,21 +78,21 @@ CheeseDesk (Go Core + Wails v3), CheeseWeb (React 19, sharing `@cheeseim/ui`), a
 
 | Service | Responsibility | Docs |
 | --- | --- | --- |
-| `postdesk` | Front desk: HTTP edge, stateless HS256 token verification, `/api/server/**` S2S admin plane & post-verification rate limiting | [`ARCH`](server/services/postdesk/ARCH.md) · [`DESIGN`](server/services/postdesk/docs/DESIGN.md) |
-| `postbook` | Directory & ledger: users, friends, blacklists, groups, conversation sync, delivery/read watermarks & zero-cache real-time ACLs | [`ARCH`](server/services/postbook/ARCH.md) · [`DESIGN`](server/services/postbook/docs/DESIGN.md) |
-| `postdepot` | Parcel depot: object storage (S3 / Local), presigned direct upload/download, conversation authz, async thumbnails & orphan cleanup | [`ARCH`](server/services/postdepot/ARCH.md) · [`DESIGN`](server/docs/architecture/MEDIA_STORAGE.md) |
-| `postoffice` | Main hall: Netty TCP/WS gateway (Epoll/KQueue), 3-pool isolation, online routes (600s TTL) & local async send | [`ARCH`](server/services/postoffice/ARCH.md) · [`DESIGN`](server/services/postoffice/docs/DESIGN.md) |
-| `postmaster` | Postmaster: range-buffered `seq`, full-batch `INGRESS`, batched `HISTORY` persistence, `durableSeq` & group fanout | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
-| `postman` | Carrier: intranet multiplexed direct push (`:5149`), AIMD circuit breaking, sharded control-event compensation & batched `OFFLINE_PUSH` | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
-| `postbox` | Mailbox: zero-DB offline push service, Redis lease state machine, per-vendor 24-concurrency bulkhead & 5-vendor SDK routing | [`ARCH`](server/services/postbox/ARCH.md) · [`DESIGN`](server/services/postbox/docs/DESIGN.md) |
+| `postdesk` | Front desk: HTTP control plane, token authentication, server-to-server admin APIs & tiered rate limiting | [`ARCH`](server/services/postdesk/ARCH.md) · [`DESIGN`](server/services/postdesk/docs/DESIGN.md) |
+| `postbook` | Directory & ledger: users, friends, blacklists, groups, incremental conversation sync & real-time access control | [`ARCH`](server/services/postbook/ARCH.md) · [`DESIGN`](server/services/postbook/docs/DESIGN.md) |
+| `postdepot` | Parcel depot: object storage abstraction (S3 / local), presigned direct upload/download, media authorization & async thumbnails | [`ARCH`](server/services/postdepot/ARCH.md) · [`DESIGN`](server/docs/architecture/MEDIA_STORAGE.md) |
+| `postoffice` | Main hall: high-throughput TCP / WebSocket gateway, online route registry & async message ingress | [`ARCH`](server/services/postoffice/ARCH.md) · [`DESIGN`](server/services/postoffice/docs/DESIGN.md) |
+| `postmaster` | Postmaster: global conversation ordering, message orchestration, micro-batch history persistence & group fanout | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
+| `postman` | Carrier: intranet targeted direct push, adaptive circuit breaking, control-event reconciliation & offline push routing | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
+| `postbox` | Mailbox: stateless offline push service, distributed lease scheduling & isolated multi-vendor push channels | [`ARCH`](server/services/postbox/ARCH.md) · [`DESIGN`](server/services/postbox/docs/DESIGN.md) |
 
 ### Key Design Highlights
 
-- **Protocol & Receipt Semantics**: Unified binary Protobuf over TCP/WS with gateway-enforced sender identity; `CHAT_SEND_ACK` (broker accepted), `CHAT_DELIVERY` (device persisted), and `CHAT_READ` (user read cursor) are strictly decoupled.
-- **Monotonic Ordering & Batch Writes**: `ConversationSeqAllocator` reserves monotonic `seq` ranges via Redis Lua + primary storage; `postmaster` merges cross-conversation history batches and monotonically advances `durableSeq`.
-- **Tiered Group Fanout**: Normal groups use async keyset-paginated write fanout; super-groups use read-on-pull with throttled cursor-rotated nudges to prevent hot-group write amplification.
-- **Direct-Push Resilience & Offline Bulkhead**: Zero-loopback in-process dispatch in single-JVM mode and multiplexed `:5149` framed direct push with single-probe recovery in clusters; offline or unreachable messages batch into `postbox` (APNs / FCM / Huawei / Xiaomi / JPush).
-- **Extensible Storage & 1M DAU Baseline**: Built with PostgreSQL as the primary implementation (`storage-jdbc` + `storage-postgres`) and extensible to MySQL 8.0+ / MongoDB via unified storage SPI (`cheeseim.storage.type` + `enabled-domains`); see [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md), [STORAGE.md](server/docs/architecture/STORAGE.md), and [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md).
+- **Decoupled End-to-End Receipt Semantics**: Built on a binary Protobuf protocol with server-enforced sender identity, cleanly separating **broker acceptance**, **device delivery**, and **user read** receipts.
+- **Strict Conversation Ordering & Micro-Batch Persistence**: Guarantees strictly monotonic per-conversation sequence numbers via distributed range reservation, paired with cross-conversation micro-batch writes for low latency and high throughput.
+- **Tiered Group Fanout**: Normal groups use async paginated write fanout for immediacy, while super-groups switch to read-on-pull with throttled cursor sync to eliminate hot-group write amplification.
+- **Targeted Direct Push & Multi-Vendor Offline Push**: Dispatches in-process with zero overhead in single-process mode and uses multiplexed framed direct push with adaptive circuit breaking in clusters; offline messages route to major vendor push channels (APNs / FCM / Huawei / Xiaomi / JPush).
+- **Pluggable Multi-Engine Storage**: Uses PostgreSQL as the primary storage engine while adapting MySQL and MongoDB through a unified storage abstraction, supporting separate business and history databases; see [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md), [STORAGE.md](server/docs/architecture/STORAGE.md), and [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md).
 
 <details>
 <summary><strong>Expand: Persisted Message End-to-End Sequence</strong></summary>
@@ -100,8 +100,8 @@ CheeseDesk (Go Core + Wails v3), CheeseWeb (React 19, sharing `@cheeseim/ui`), a
 ```mermaid
 sequenceDiagram
     participant S as Sender
-    participant G as postoffice nodes
-    participant Q as QueueAdapter (Kafka / Chronicle)
+    participant G as postoffice
+    participant Q as Message Queue (Kafka / Chronicle)
     participant M as postmaster
     participant P as postman
     participant B as postbox
@@ -109,35 +109,35 @@ sequenceDiagram
     participant DB as Storage (PostgreSQL / Pluggable)
     participant Recv as Recipient
 
-    Note over S,G: Stateless HS256 IM Token authentication completed
-    S->>G: CHAT_SEND (Protobuf)
-    G->>G: LocalMessageSendService (MessageSendPipeline)
-    G->>Q: sendAsync INGRESS
+    Note over S,G: IM Token authentication completed
+    S->>G: Send message (Protobuf)
+    G->>G: Auth & permission pipeline
+    G->>Q: Async publish ingress
     par Sender acceptance
-        Q-->>G: Broker ACK (async callback)
-        G-->>S: CHAT_SEND_ACK / BROKER_ACCEPTED
+        Q-->>G: Broker ACK
+        G-->>S: Send ACK (accepted)
     and Asynchronous processing
-        Q-->>M: Consume INGRESS (full batch)
-        M->>M: Claim inbox, prefetch mappings & bind monotonic seq
-        M->>Q: Publish HISTORY
-        M->>Q: Publish DELIVERY
+        Q-->>M: Batch consume ingress
+        M->>M: Idempotency check & monotonic seq allocation
+        M->>Q: Publish history event
+        M->>Q: Publish delivery event
         par Targeted online delivery
-            Q-->>P: Consume DELIVERY (batch)
-            P->>R: Batch read online:user:v2:{uid}
-            P->>G: Multiplexed Netty direct push (:5149)
-            G-->>Recv: CHAT_RECV (Protobuf)
+            Q-->>P: Batch consume delivery
+            P->>R: Batch lookup online routes
+            P->>G: Intranet multiplexed direct push
+            G-->>Recv: Deliver message (Protobuf)
             opt Recipient offline / unreachable
-                P->>Q: Publish batch OFFLINE_PUSH
-                Q-->>B: Consume OFFLINE_PUSH -> 5 vendor SDKs
+                P->>Q: Batch publish offline push
+                Q-->>B: Dispatch to multi-vendor push channels
             end
         and Batch history persistence
-            Q-->>M: Consume HISTORY (batch)
-            M->>DB: Cross-conversation batch write (history + mappings)
+            Q-->>M: Batch consume history
+            M->>DB: Cross-conversation batch write
         end
     end
 ```
 
-The `HISTORY` consumer resides in `postmaster`; broker ACK, batch history persistence, and online delivery execute asynchronously. See [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) and [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md) for queue semantics.
+History persistence is owned by `postmaster`; broker ACK, batch history persistence, and online delivery execute asynchronously. See [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) and [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md) for queue semantics.
 
 </details>
 
@@ -196,7 +196,7 @@ export CHEESEIM_STORAGE_TYPE=mongo
 export MONGODB_URI='mongodb://127.0.0.1:27017/cheese_im?replicaSet=rs0'
 ```
 
-Mint a stateless HS256 IM Token via the S2S admin plane:
+Mint an IM Token via the server-to-server admin API:
 
 ```bash
 curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
@@ -207,11 +207,11 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 
 </details>
 
-| Local Endpoint | Default Address | Wire Protocol |
+| Local Endpoint | Default Address | Protocol |
 | --- | --- | --- |
 | HTTP Control Plane | `http://127.0.0.1:18079` | REST JSON |
-| TCP Gateway | `127.0.0.1:5148` | Binary Protobuf Frame |
-| WebSocket Gateway | `ws://127.0.0.1:5147/ws` | Binary WebSocket Protobuf Frame |
+| TCP Gateway | `127.0.0.1:5148` | TCP (Protobuf) |
+| WebSocket Gateway | `ws://127.0.0.1:5147/ws` | WebSocket (Protobuf) |
 
 ---
 
@@ -219,11 +219,11 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 
 ```text
 CheeseIM/
-├── server/          Java 25 · Spring Boot 4 · Dubbo 3 (common / infra / services / runtime, 20 submodules)
-├── sdks/go/         General-purpose Go Client SDK (zero Java dependencies)
-├── apps/            CheeseBox (TUI) · CheeseDesk (Go Core + Wails v3) · CheeseWeb (React 19) · shared/cheese-ui
-├── distro/          Docker Compose · Helm Chart · PostgreSQL (primary) / MySQL / Mongo scripts · E2E scripts
-└── docs/            Full doc index · wire protocol · deployment, observability, DLT & DR runbooks
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3 distributed messaging server
+├── sdks/go/         Cross-platform Go Client SDK (standalone build)
+├── apps/            Desktop (CheeseDesk) · Web (CheeseWeb) · Terminal (CheeseBox) & shared UI library
+├── distro/          Docker Compose · Helm Chart · multi-database schemas & E2E scripts
+└── docs/            Full doc index · wire protocol · deployment, observability & operations runbooks
 ```
 
 ```bash
