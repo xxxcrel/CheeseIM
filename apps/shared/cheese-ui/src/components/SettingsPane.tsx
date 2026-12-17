@@ -1,20 +1,29 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bell,
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  Globe,
   LogOut,
+  Monitor,
   Palette,
   RefreshCw,
   ShieldAlert,
+  Smartphone,
   Terminal,
   User,
 } from "lucide-react";
 import { useIMPlatform, useIMStore } from "../context/IMStoreContext";
 import {
+  PlatformType,
   ReceiveOption,
   type DensityMode,
+  type OnlineDeviceRecord,
   type SendKeyMode,
   type ThemeMode,
 } from "../types/im";
+import { formatListTimestamp } from "../utils/format";
 import { Avatar } from "./ui/Avatar";
 import {
   AdaptiveButton,
@@ -45,6 +54,9 @@ export function SettingsPane() {
   const userReceiveOpt = useIMStore((s) => s.userReceiveOpt);
   const updateUserReceiveOpt = useIMStore((s) => s.updateUserReceiveOpt);
   const updateNickname = useIMStore((s) => s.updateNickname);
+  const updateProfile = useIMStore((s) => s.updateProfile);
+  const uploadAvatar = useIMStore((s) => s.uploadAvatar);
+  const listOnlineDevices = useIMStore((s) => s.listOnlineDevices);
   const kickoffDevice = useIMStore((s) => s.kickoffDevice);
   const kickoffAllDevices = useIMStore((s) => s.kickoffAllDevices);
   const logout = useIMStore((s) => s.logout);
@@ -59,19 +71,48 @@ export function SettingsPane() {
 
   const [section, setSection] = useState<SettingsSection>("appearance");
   const [nicknameInput, setNicknameInput] = useState(session?.nickname || "");
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [onlineDevices, setOnlineDevices] = useState<OnlineDeviceRecord[]>([]);
+  const [devicesLoading, setDevicesLoading] = useState(false);
+  const [devicesError, setDevicesError] = useState<string | null>(null);
+  const [kickingDeviceId, setKickingDeviceId] = useState<string | null>(null);
+  const [showManualKick, setShowManualKick] = useState(false);
   const [kickDeviceId, setKickDeviceId] = useState("");
   const [confirmKickAll, setConfirmKickAll] = useState(false);
   const [busy, setBusy] = useState(false);
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setNicknameInput(session?.nickname || "");
   }, [session?.nickname]);
 
+  const refreshOnlineDevices = useCallback(async () => {
+    if (!listOnlineDevices) {
+      setDevicesError("当前客户端版本尚未加载在线设备接口，请刷新页面");
+      return;
+    }
+    setDevicesLoading(true);
+    setDevicesError(null);
+    try {
+      const devices = await listOnlineDevices();
+      setOnlineDevices(devices ?? []);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "加载在线设备列表失败";
+      setDevicesError(msg);
+      showToast("error", msg);
+    } finally {
+      setDevicesLoading(false);
+    }
+  }, [listOnlineDevices, showToast]);
+
   useEffect(() => {
     if (section === "diagnostics" || section === "security") {
       void refreshDiagnostics?.();
     }
-  }, [section, refreshDiagnostics]);
+    if (section === "security") {
+      void refreshOnlineDevices();
+    }
+  }, [section, refreshDiagnostics, refreshOnlineDevices]);
 
   const diag = getUIDiagnostics();
 
@@ -83,8 +124,8 @@ export function SettingsPane() {
       icon: Palette,
     },
     { id: "messaging", label: "聊天与通知", desc: "发送键、提示音与全局勿扰", icon: Bell },
-    { id: "account", label: "个人资料", desc: "账号信息与昵称设置", icon: User },
-    { id: "security", label: "多端与安全", desc: "设备踢线与凭证撤销", icon: ShieldAlert },
+    { id: "account", label: "个人资料", desc: "头像、昵称与账号信息", icon: User },
+    { id: "security", label: "多端与安全", desc: "在线终端列表与设备踢线", icon: ShieldAlert },
     {
       id: "diagnostics",
       label: "连接与诊断",
@@ -94,10 +135,15 @@ export function SettingsPane() {
   ];
 
   const handleSaveNickname = async () => {
-    if (!nicknameInput.trim()) return;
+    const clean = nicknameInput.trim();
+    if (!clean) return;
     setBusy(true);
     try {
-      await updateNickname(nicknameInput);
+      if (updateProfile) {
+        await updateProfile({ nickname: clean });
+      } else {
+        await updateNickname(clean);
+      }
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : "更新昵称失败");
     } finally {
@@ -105,17 +151,56 @@ export function SettingsPane() {
     }
   };
 
-  const handleKickDevice = async () => {
-    if (!kickDeviceId.trim()) return;
-    setBusy(true);
+  const handleAvatarSelected = async (file: File) => {
+    if (!uploadAvatar || !updateProfile) {
+      showToast("warn", "当前端暂未启用头像上传能力");
+      return;
+    }
+    if (!file.type.startsWith("image/")) {
+      showToast("warn", "请选择图片文件（PNG / JPG / WebP）");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showToast("warn", "头像图片不能超过 5 MB");
+      return;
+    }
+    setAvatarBusy(true);
     try {
-      await kickoffDevice(kickDeviceId);
+      const avatarUrl = await uploadAvatar(file);
+      await updateProfile({ avatarUrl });
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : "上传头像失败");
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleKickSpecificDevice = async (targetDeviceId: string) => {
+    const clean = targetDeviceId.trim();
+    if (!clean) return;
+    setKickingDeviceId(clean);
+    try {
+      await kickoffDevice(clean);
       setKickDeviceId("");
+      await refreshOnlineDevices();
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : "踢设备下线失败");
     } finally {
-      setBusy(false);
+      setKickingDeviceId(null);
     }
+  };
+
+  const renderPlatformIcon = (platformId: number) => {
+    if (platformId === PlatformType.IOS || platformId === PlatformType.ANDROID) {
+      return <Smartphone size={16} />;
+    }
+    if (platformId === PlatformType.WEB || platformId === PlatformType.MINI_WEB) {
+      return <Globe size={16} />;
+    }
+    if (platformId === PlatformType.CLI) {
+      return <Terminal size={16} />;
+    }
+    return <Monitor size={16} />;
   };
 
   return (
@@ -189,6 +274,7 @@ export function SettingsPane() {
             <Avatar
               seed={session?.userId || "me"}
               label={session?.nickname || session?.userId || "U"}
+              src={session?.avatarUrl}
               size="sm"
             />
             <div className="min-w-0">
@@ -404,24 +490,66 @@ export function SettingsPane() {
                   boxShadow: "var(--shadow-subtle)",
                 }}
               >
-                <div className="flex items-center gap-4">
-                  <Avatar
-                    seed={session?.userId || "me"}
-                    label={session?.nickname || session?.userId || "U"}
-                    size="xl"
-                    className="rounded-[14px]"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-[15px] font-semibold truncate">
-                      {session?.nickname || session?.userId}
-                    </div>
-                    <div
-                      className="text-xs font-mono-tabular mt-0.5"
-                      style={{ color: "var(--ink-secondary)" }}
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-4 min-w-0">
+                    <button
+                      type="button"
+                      disabled={avatarBusy}
+                      onClick={() => avatarFileInputRef.current?.click()}
+                      aria-label="更换头像"
+                      title="点击更换头像"
+                      className="relative group p-0 border-0 bg-transparent rounded-[14px] cursor-pointer disabled:cursor-wait shrink-0"
                     >
-                      User ID: {session?.userId}
+                      <Avatar
+                        seed={session?.userId || "me"}
+                        label={session?.nickname || session?.userId || "U"}
+                        src={session?.avatarUrl}
+                        size="xl"
+                        className="w-16 h-16 rounded-[14px]"
+                      />
+                      <span
+                        className="absolute inset-0 rounded-[14px] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                        style={{ background: "rgba(0, 0, 0, 0.48)", color: "#ffffff" }}
+                      >
+                        <Camera size={18} />
+                      </span>
+                    </button>
+                    <input
+                      ref={avatarFileInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) void handleAvatarSelected(file);
+                      }}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-semibold truncate">
+                        {session?.nickname || session?.userId}
+                      </div>
+                      <div
+                        className="text-xs font-mono-tabular mt-0.5"
+                        style={{ color: "var(--ink-secondary)" }}
+                      >
+                        User ID: {session?.userId}
+                      </div>
+                      <div className="text-[11px] mt-1" style={{ color: "var(--ink-tertiary)" }}>
+                        支持 PNG / JPG / WebP，最大 5 MB
+                      </div>
                     </div>
                   </div>
+                  <AdaptiveButton
+                    variant="secondary"
+                    glassSize="md"
+                    className="shrink-0"
+                    disabled={avatarBusy}
+                    onClick={() => avatarFileInputRef.current?.click()}
+                  >
+                    <Camera size={14} />
+                    {avatarBusy ? "上传中..." : "更换头像"}
+                  </AdaptiveButton>
                 </div>
 
                 <div
@@ -462,7 +590,18 @@ export function SettingsPane() {
           {/* 4. 多端与安全 */}
           {section === "security" && (
             <>
-              <h2 className="text-[16px] font-semibold m-0">多端与安全</h2>
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-[16px] font-semibold m-0">多端与安全</h2>
+                <AdaptiveButton
+                  variant="secondary"
+                  glassSize="sm"
+                  disabled={devicesLoading}
+                  onClick={() => void refreshOnlineDevices()}
+                >
+                  <RefreshCw size={13} className={devicesLoading ? "animate-spin" : ""} />
+                  刷新在线设备
+                </AdaptiveButton>
+              </div>
 
               <section
                 className="rounded-[12px] p-5 flex flex-col gap-4"
@@ -477,37 +616,191 @@ export function SettingsPane() {
                   <span className="font-mono-tabular font-medium">{diag.deviceId || "-"}</span>
                 </div>
 
+                {/* 在线终端列表（列出当前设备与其他端设备） */}
                 <div
-                  className="pt-4 space-y-2"
+                  className="pt-4 space-y-2.5"
                   style={{ borderTop: "1px solid var(--border-hairline)" }}
                 >
-                  <label
-                    htmlFor="settings-kick-device"
-                    className="block text-xs font-medium"
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium" style={{ color: "var(--ink-secondary)" }}>
+                      已登录的在线设备 ({onlineDevices.length})
+                    </span>
+                    <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
+                      可一键踢出其他在线终端
+                    </span>
+                  </div>
+
+                  {devicesError ? (
+                    <div
+                      className="rounded-[10px] px-4 py-4 text-xs flex items-center justify-between gap-3"
+                      style={{
+                        background: "var(--status-danger-bg)",
+                        border: "1px solid var(--status-danger)",
+                        color: "var(--status-danger)",
+                      }}
+                    >
+                      <span className="min-w-0 break-words">在线设备加载失败：{devicesError}</span>
+                      <AdaptiveButton
+                        variant="secondary"
+                        glassSize="sm"
+                        className="shrink-0"
+                        onClick={() => void refreshOnlineDevices()}
+                      >
+                        重试
+                      </AdaptiveButton>
+                    </div>
+                  ) : devicesLoading && onlineDevices.length === 0 ? (
+                      <div
+                        className="rounded-[10px] px-4 py-6 text-center text-xs"
+                        style={{
+                          background: "var(--bg-canvas-subtle)",
+                          border: "1px solid var(--border-hairline)",
+                          color: "var(--ink-tertiary)",
+                        }}
+                      >
+                        正在加载在线终端...
+                      </div>
+                    ) : onlineDevices.length === 0 ? (
+                      <div
+                        className="rounded-[10px] px-4 py-6 text-center text-xs"
+                        style={{
+                          background: "var(--bg-canvas-subtle)",
+                          border: "1px solid var(--border-hairline)",
+                          color: "var(--ink-tertiary)",
+                        }}
+                      >
+                        暂未检测到活跃网关连接
+                      </div>
+                    ) : (
+                      <div
+                        className="rounded-[10px] divide-y overflow-hidden"
+                        style={{
+                          background: "var(--bg-canvas-subtle)",
+                          border: "1px solid var(--border-hairline)",
+                        }}
+                      >
+                        {onlineDevices.map((dev) => {
+                          const isCurrent = dev.current || dev.deviceId === diag.deviceId;
+                          const kicking = kickingDeviceId === dev.deviceId;
+                          return (
+                            <div
+                              key={dev.deviceId}
+                              className="px-3.5 py-3 flex items-center justify-between gap-3"
+                              style={{ borderColor: "var(--border-hairline)" }}
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <span
+                                  className="w-9 h-9 rounded-[9px] flex items-center justify-center shrink-0"
+                                  style={{
+                                    background: isCurrent ? "var(--selection-bg)" : "var(--bg-surface)",
+                                    border: `1px solid ${
+                                      isCurrent ? "var(--selection-border)" : "var(--border-hairline)"
+                                    }`,
+                                    color: isCurrent ? "var(--selection-ink)" : "var(--ink-secondary)",
+                                  }}
+                                >
+                                  {renderPlatformIcon(dev.platformId)}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-[13px] font-medium truncate">
+                                      {dev.platformName || "Unknown"}
+                                    </span>
+                                    {isCurrent ? (
+                                      <span
+                                        className="text-[10.5px] font-medium px-1.5 py-0.5 rounded-full shrink-0"
+                                        style={{
+                                          background: "var(--status-ok-bg)",
+                                          color: "var(--status-ok)",
+                                        }}
+                                      >
+                                        当前设备
+                                      </span>
+                                    ) : (
+                                      <span
+                                        className="text-[10.5px] px-1.5 py-0.5 rounded-full shrink-0"
+                                        style={{
+                                          background: "var(--bg-surface)",
+                                          color: "var(--ink-tertiary)",
+                                        }}
+                                      >
+                                        其他端
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div
+                                    className="text-[11px] font-mono-tabular truncate mt-0.5"
+                                    style={{ color: "var(--ink-tertiary)" }}
+                                  >
+                                    {dev.deviceId}
+                                    {dev.lastActiveTime > 0
+                                      ? ` · 最近活跃 ${formatListTimestamp(dev.lastActiveTime)}`
+                                      : ""}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {!isCurrent && (
+                                <AdaptiveButton
+                                  variant="danger"
+                                  glassSize="sm"
+                                  className="shrink-0"
+                                  disabled={kicking}
+                                  onClick={() => void handleKickSpecificDevice(dev.deviceId)}
+                                >
+                                  {kicking ? "踢出中..." : "踢出"}
+                                </AdaptiveButton>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {onlineDevices.length > 0 &&
+                      onlineDevices.every((d) => d.current || d.deviceId === diag.deviceId) && (
+                        <p className="text-[11.5px] m-0" style={{ color: "var(--ink-tertiary)" }}>
+                          当前仅本设备在线，暂无其他在线终端
+                        </p>
+                      )}
+                </div>
+
+                {/* 折叠的手动输入 Device ID 兜底项（用于撤销离线历史设备凭证） */}
+                <div
+                  className="pt-3 space-y-2"
+                  style={{ borderTop: "1px solid var(--border-hairline)" }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setShowManualKick((v) => !v)}
+                    className="flex items-center gap-1.5 text-xs font-medium bg-transparent border-0 p-0 cursor-pointer"
                     style={{ color: "var(--ink-secondary)" }}
                   >
-                    踢出指定设备
-                  </label>
-                  <div className="flex items-center gap-2.5">
-                    <AdaptiveInput
-                      id="settings-kick-device"
-                      value={kickDeviceId}
-                      onValueChange={setKickDeviceId}
-                      placeholder="输入要踢下线的 Device ID"
-                      ariaLabel="踢出指定设备"
-                      className="flex-1 min-w-0"
-                      inputClassName="font-mono-tabular"
-                    />
-                    <AdaptiveButton
-                      variant="secondary"
-                      glassSize="md"
-                      disabled={busy || !kickDeviceId.trim()}
-                      onClick={() => void handleKickDevice()}
-                      className="shrink-0"
-                    >
-                      踢出设备
-                    </AdaptiveButton>
-                  </div>
+                    {showManualKick ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                    按 Device ID 手动撤销设备凭证
+                  </button>
+                  {showManualKick && (
+                    <div className="flex items-center gap-2.5 pt-1">
+                      <AdaptiveInput
+                        id="settings-kick-device"
+                        value={kickDeviceId}
+                        onValueChange={setKickDeviceId}
+                        placeholder="输入要踢下线的 Device ID"
+                        ariaLabel="踢出指定设备"
+                        className="flex-1 min-w-0"
+                        inputClassName="font-mono-tabular"
+                      />
+                      <AdaptiveButton
+                        variant="danger"
+                        glassSize="md"
+                        disabled={Boolean(kickingDeviceId) || !kickDeviceId.trim()}
+                        onClick={() => void handleKickSpecificDevice(kickDeviceId)}
+                        className="shrink-0"
+                      >
+                        踢出设备
+                      </AdaptiveButton>
+                    </div>
+                  )}
                 </div>
 
                 <div
@@ -524,16 +817,14 @@ export function SettingsPane() {
                       </span>
                       <AdaptiveButton
                         variant="secondary"
-                        glassSize="md"
-                        plainClassName="text-xs py-1.5"
+                        glassSize="sm"
                         onClick={() => setConfirmKickAll(false)}
                       >
                         取消
                       </AdaptiveButton>
                       <AdaptiveButton
                         variant="danger"
-                        glassSize="md"
-                        plainClassName="text-xs py-1.5"
+                        glassSize="sm"
                         onClick={() => {
                           setConfirmKickAll(false);
                           void kickoffAllDevices();
@@ -546,7 +837,6 @@ export function SettingsPane() {
                     <AdaptiveButton
                       variant="danger"
                       glassSize="md"
-                      plainClassName="text-xs"
                       onClick={() => setConfirmKickAll(true)}
                     >
                       强制全端下线
@@ -556,7 +846,6 @@ export function SettingsPane() {
                   <AdaptiveButton
                     variant="secondary"
                     glassSize="md"
-                    plainClassName="text-xs"
                     onClick={() => void logout(true)}
                   >
                     <LogOut size={14} />
@@ -574,11 +863,10 @@ export function SettingsPane() {
                 <h2 className="text-[16px] font-semibold m-0">连接与诊断</h2>
                 <AdaptiveButton
                   variant="secondary"
-                  glassSize="md"
-                  plainClassName="text-xs"
+                  glassSize="sm"
                   onClick={() => void reconnect()}
                 >
-                  <RefreshCw size={14} />
+                  <RefreshCw size={13} />
                   重连网关
                 </AdaptiveButton>
               </div>

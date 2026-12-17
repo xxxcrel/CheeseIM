@@ -33,6 +33,45 @@
   --rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
   --btn-primary-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.22);
 
+  /* 统一按钮语义体系（浅色：纯白浮层 + 1px 描边 + 语义强调色） */
+  --btn-primary-bg: #2563eb;
+  --btn-primary-bg-hover: #1d4ed8;
+  --btn-primary-bg-active: #1e40af;
+  --btn-primary-border: #1d4ed8;
+  --btn-primary-ink: #ffffff;
+  --btn-primary-shadow:
+    0 1px 2px rgba(37, 99, 235, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --btn-primary-disabled-bg: rgba(37, 99, 235, 0.1);
+  --btn-primary-disabled-border: rgba(37, 99, 235, 0.22);
+  --btn-primary-disabled-ink: rgba(37, 99, 235, 0.56);
+
+  --btn-secondary-bg: #ffffff;
+  --btn-secondary-bg-hover: #f8fafc;
+  --btn-secondary-bg-active: #f1f5f9;
+  --btn-secondary-border: #d5dae3;
+  --btn-secondary-border-hover: #bac3d2;
+  --btn-secondary-ink: #1f2937;
+  --btn-secondary-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --btn-secondary-disabled-bg: #f8fafc;
+  --btn-secondary-disabled-border: #e5e7eb;
+  --btn-secondary-disabled-ink: #9ca3af;
+
+  --btn-danger-bg: #fff5f5;
+  --btn-danger-bg-hover: #fee2e2;
+  --btn-danger-bg-active: #fecaca;
+  --btn-danger-border: rgba(220, 38, 38, 0.28);
+  --btn-danger-border-hover: rgba(220, 38, 38, 0.48);
+  --btn-danger-ink: #c81e1e;
+  --btn-danger-shadow:
+    0 1px 2px rgba(220, 38, 38, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --btn-danger-disabled-bg: #fef2f2;
+  --btn-danger-disabled-border: rgba(220, 38, 38, 0.16);
+  --btn-danger-disabled-ink: rgba(185, 28, 28, 0.45);
+
   /* 单一克制主色：Electric Mineral Cobalt */
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
@@ -96,6 +135,46 @@
   --border-strong: rgba(255, 255, 255, 0.13);
   --rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --btn-primary-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+
+  /* 统一按钮语义体系（暗色：碳黑浮层 + 1px 锐利描边 + 语义强调色） */
+  --btn-primary-bg: #3370ff;
+  --btn-primary-bg-hover: #4780ff;
+  --btn-primary-bg-active: #255ce0;
+  --btn-primary-border: rgba(147, 197, 253, 0.34);
+  --btn-primary-ink: #ffffff;
+  --btn-primary-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.55),
+    0 0 16px -4px rgba(51, 112, 255, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --btn-primary-disabled-bg: rgba(51, 112, 255, 0.14);
+  --btn-primary-disabled-border: rgba(51, 112, 255, 0.26);
+  --btn-primary-disabled-ink: rgba(147, 197, 253, 0.56);
+
+  --btn-secondary-bg: #16171f;
+  --btn-secondary-bg-hover: #1e202b;
+  --btn-secondary-bg-active: #12131a;
+  --btn-secondary-border: rgba(255, 255, 255, 0.12);
+  --btn-secondary-border-hover: rgba(255, 255, 255, 0.22);
+  --btn-secondary-ink: #f4f4f6;
+  --btn-secondary-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --btn-secondary-disabled-bg: #111218;
+  --btn-secondary-disabled-border: rgba(255, 255, 255, 0.07);
+  --btn-secondary-disabled-ink: #636572;
+
+  --btn-danger-bg: rgba(239, 68, 68, 0.12);
+  --btn-danger-bg-hover: rgba(239, 68, 68, 0.2);
+  --btn-danger-bg-active: rgba(239, 68, 68, 0.26);
+  --btn-danger-border: rgba(248, 113, 113, 0.32);
+  --btn-danger-border-hover: rgba(248, 113, 113, 0.52);
+  --btn-danger-ink: #fca5a5;
+  --btn-danger-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.46),
+    inset 0 1px 0 rgba(254, 202, 202, 0.08);
+  --btn-danger-disabled-bg: rgba(239, 68, 68, 0.07);
+  --btn-danger-disabled-border: rgba(248, 113, 113, 0.18);
+  --btn-danger-disabled-ink: rgba(248, 113, 113, 0.45);
 
   /* 主色与标志性电钴蓝选中态 */
   --accent: #3370ff;
@@ -426,13 +505,14 @@
   /* 表单与按钮原语 */
   .editorial-input {
     width: 100%;
+    min-height: 36px;
     background: var(--bg-input);
     color: var(--ink-primary);
     border: 1px solid var(--border-hairline);
     border-radius: 9px;
-    padding: 9px 12px;
+    padding: 7px 12px;
     font-size: 13.5px;
-    line-height: 1.4;
+    line-height: 1.45;
     transition:
       border-color 150ms var(--ease-standard),
       box-shadow 150ms var(--ease-standard),
@@ -523,100 +603,217 @@
     box-shadow: none;
   }
 
-  .editorial-btn-primary {
+  /* 统一按钮骨架：所有语义按钮共享同一套高度、圆角、1px 描边与交互反馈，仅以强调色区分操作层级 */
+  .editorial-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    background: var(--accent);
-    color: var(--ink-on-accent);
-    border: 1px solid color-mix(in srgb, var(--accent-hover) 72%, #ffffff 28%);
+    height: 36px;
+    padding: 0 14px;
     border-radius: 9px;
-    padding: 8px 14px;
+    border: 1px solid transparent;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: -0.005em;
+    white-space: nowrap;
+    user-select: none;
     cursor: pointer;
-    box-shadow: var(--shadow-primary-btn);
     transition:
       background-color 150ms var(--ease-standard),
+      border-color 150ms var(--ease-standard),
+      color 150ms var(--ease-standard),
       box-shadow 150ms var(--ease-standard),
-      transform 120ms var(--ease-standard),
-      opacity 150ms var(--ease-standard);
+      transform 120ms var(--ease-standard);
   }
 
-  .editorial-btn-primary:hover:not(:disabled) {
-    background: var(--accent-hover);
+  .editorial-btn:active:not(:disabled) {
+    transform: translateY(0.5px) scale(0.988);
   }
 
-  .editorial-btn-primary:active:not(:disabled) {
-    transform: scale(0.98);
-  }
-
-  .editorial-btn-primary:disabled {
-    opacity: 0.42;
+  .editorial-btn:disabled {
     cursor: not-allowed;
     box-shadow: none;
   }
 
-  .editorial-btn-secondary {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    background: var(--bg-surface);
-    color: var(--ink-primary);
-    border: 1px solid var(--border-strong);
+  .editorial-btn--sm {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 8px;
+    font-size: 12px;
+    gap: 5px;
+  }
+
+  .editorial-btn--md {
+    height: 36px;
+    padding: 0 14px;
     border-radius: 9px;
-    padding: 7px 12px;
     font-size: 13px;
-    font-weight: 500;
-    cursor: pointer;
-    box-shadow: var(--rim-highlight);
-    transition:
-      background-color 150ms var(--ease-standard),
-      border-color 150ms var(--ease-standard),
-      transform 120ms var(--ease-standard);
+    gap: 6px;
+  }
+
+  .editorial-btn--lg {
+    height: 44px;
+    padding: 0 18px;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    gap: 7px;
+  }
+
+  .editorial-btn-primary {
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-ink);
+    border-color: var(--btn-primary-border);
+    box-shadow: var(--btn-primary-shadow);
+  }
+
+  .editorial-btn-primary:hover:not(:disabled) {
+    background: var(--btn-primary-bg-hover);
+  }
+
+  .editorial-btn-primary:active:not(:disabled) {
+    background: var(--btn-primary-bg-active);
+  }
+
+  .editorial-btn-primary:disabled {
+    background: var(--btn-primary-disabled-bg);
+    border-color: var(--btn-primary-disabled-border);
+    color: var(--btn-primary-disabled-ink);
+  }
+
+  .editorial-btn-secondary {
+    background: var(--btn-secondary-bg);
+    color: var(--btn-secondary-ink);
+    border-color: var(--btn-secondary-border);
+    box-shadow: var(--btn-secondary-shadow);
   }
 
   .editorial-btn-secondary:hover:not(:disabled) {
-    background: var(--bg-elevated);
-    border-color: var(--selection-border);
+    background: var(--btn-secondary-bg-hover);
+    border-color: var(--btn-secondary-border-hover);
   }
 
   .editorial-btn-secondary:active:not(:disabled) {
-    transform: scale(0.98);
+    background: var(--btn-secondary-bg-active);
   }
 
   .editorial-btn-secondary:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
+    background: var(--btn-secondary-disabled-bg);
+    border-color: var(--btn-secondary-disabled-border);
+    color: var(--btn-secondary-disabled-ink);
   }
 
   .editorial-btn-danger {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    background: var(--status-danger-bg);
-    color: var(--status-danger);
-    border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 7px 12px;
-    font-size: 13px;
-    font-weight: 500;
-    cursor: pointer;
-    transition:
-      background-color 150ms var(--ease-standard),
-      border-color 150ms var(--ease-standard),
-      transform 120ms var(--ease-standard);
+    background: var(--btn-danger-bg);
+    color: var(--btn-danger-ink);
+    border-color: var(--btn-danger-border);
+    box-shadow: var(--btn-danger-shadow);
   }
 
   .editorial-btn-danger:hover:not(:disabled) {
-    border-color: var(--status-danger);
+    background: var(--btn-danger-bg-hover);
+    border-color: var(--btn-danger-border-hover);
   }
 
   .editorial-btn-danger:active:not(:disabled) {
-    transform: scale(0.98);
+    background: var(--btn-danger-bg-active);
+  }
+
+  .editorial-btn-danger:disabled {
+    background: var(--btn-danger-disabled-bg);
+    border-color: var(--btn-danger-disabled-border);
+    color: var(--btn-danger-disabled-ink);
+  }
+
+  .editorial-btn-subtle {
+    background: transparent;
+    color: var(--ink-secondary);
+    border-color: transparent;
+    box-shadow: none;
+  }
+
+  .editorial-btn-subtle:hover:not(:disabled) {
+    background: var(--btn-secondary-bg-hover);
+    border-color: var(--border-hairline);
+    color: var(--ink-primary);
+  }
+
+  .editorial-btn-subtle:disabled {
+    opacity: 0.45;
+  }
+
+  /* 紧凑行内操作按钮（用于群成员权限展开栏等高密度操作区，与主按钮保持一致的 1px 描边与微投影） */
+  .editorial-btn-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--btn-secondary-border);
+    background: var(--btn-secondary-bg);
+    color: var(--btn-secondary-ink);
+    box-shadow: var(--btn-secondary-shadow);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-standard),
+      border-color 140ms var(--ease-standard),
+      color 140ms var(--ease-standard),
+      transform 120ms var(--ease-standard);
+  }
+
+  .editorial-btn-chip:hover:not(:disabled) {
+    background: var(--btn-secondary-bg-hover);
+    border-color: var(--btn-secondary-border-hover);
+  }
+
+  .editorial-btn-chip:active:not(:disabled) {
+    transform: translateY(0.5px) scale(0.985);
+  }
+
+  .editorial-btn-chip:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    box-shadow: none;
+  }
+
+  .editorial-btn-chip--danger {
+    background: var(--btn-danger-bg);
+    border-color: var(--btn-danger-border);
+    color: var(--btn-danger-ink);
+    box-shadow: var(--btn-danger-shadow);
+  }
+
+  .editorial-btn-chip--danger:hover:not(:disabled) {
+    background: var(--btn-danger-bg-hover);
+    border-color: var(--btn-danger-border-hover);
+  }
+
+  .editorial-btn-chip--ok {
+    background: var(--status-ok-bg);
+    border-color: color-mix(in srgb, var(--status-ok) 32%, transparent);
+    color: var(--status-ok);
+  }
+
+  .editorial-btn-chip--ok:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--status-ok) 54%, transparent);
+  }
+
+  .editorial-btn-chip--warn {
+    background: var(--status-warn-bg);
+    border-color: color-mix(in srgb, var(--status-warn) 38%, transparent);
+    color: var(--status-warn);
+  }
+
+  .editorial-btn-chip--warn:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--status-warn) 60%, transparent);
   }
 
   .editorial-icon-btn {

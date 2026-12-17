@@ -359,14 +359,21 @@ export interface AdaptiveButtonProps
 }
 
 const PLAIN_VARIANT_CLASS: Record<AdaptiveButtonVariant, string> = {
-  primary: "editorial-btn-primary",
-  secondary: "editorial-btn-secondary",
-  subtle: "editorial-icon-btn",
-  danger: "editorial-btn-danger",
+  primary: "editorial-btn editorial-btn-primary",
+  secondary: "editorial-btn editorial-btn-secondary",
+  subtle: "editorial-btn editorial-btn-subtle",
+  danger: "editorial-btn editorial-btn-danger",
+};
+
+const PLAIN_SIZE_CLASS: Record<"sm" | "md" | "lg" | "xl", string> = {
+  sm: "editorial-btn--sm",
+  md: "editorial-btn--md",
+  lg: "editorial-btn--lg",
+  xl: "editorial-btn--lg",
 };
 
 /**
- * 双态自适应按钮：关闭时使用 .editorial-btn-*，开启时使用 GlassButton。
+ * 双态自适应按钮：关闭时使用统一 .editorial-btn + 语义变体与尺寸阶梯，开启时使用 GlassButton。
  */
 export function AdaptiveButton({
   children,
@@ -382,10 +389,15 @@ export function AdaptiveButton({
 }: AdaptiveButtonProps) {
   const liquidGlass = useLiquidGlassEnabled();
 
+  const plainBaseClass =
+    variant === "subtle" && glassIconOnly
+      ? "editorial-icon-btn"
+      : `${PLAIN_VARIANT_CLASS[variant]} ${PLAIN_SIZE_CLASS[glassSize]}`;
+
   const plain = (
     <button
       type={type}
-      className={`${PLAIN_VARIANT_CLASS[variant]} ${className} ${plainClassName}`}
+      className={`${plainBaseClass} ${className} ${plainClassName}`}
       {...rest}
     >
       {children}

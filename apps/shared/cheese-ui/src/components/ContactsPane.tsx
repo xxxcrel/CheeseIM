@@ -7,8 +7,6 @@ import {
   RefreshCw,
   Search,
   ShieldBan,
-  Trash2,
-  UserMinus,
   UserPlus,
   Users,
   UsersRound,
@@ -16,6 +14,7 @@ import {
 } from "lucide-react";
 import { useIMStore } from "../context/IMStoreContext";
 import { FriendRequestStatus, type FriendRecord, type GroupRecord } from "../types/im";
+import { GroupManagementSection } from "./GroupManagementSection";
 import { Avatar } from "./ui/Avatar";
 import {
   AdaptiveButton,
@@ -45,9 +44,7 @@ export function ContactsPane() {
   const cancelFriendRequest = useIMStore((s) => s.cancelFriendRequest);
   const blockUser = useIMStore((s) => s.blockUser);
   const unblockUser = useIMStore((s) => s.unblockUser);
-  const addGroupMembers = useIMStore((s) => s.addGroupMembers);
-  const removeGroupMembers = useIMStore((s) => s.removeGroupMembers);
-  const dismissGroup = useIMStore((s) => s.dismissGroup);
+  const userAvatars = useIMStore((s) => s.userAvatars);
   const setAddFriendOpen = useIMStore((s) => s.setAddFriendOpen);
   const setCreateGroupOpen = useIMStore((s) => s.setCreateGroupOpen);
   const liquidGlass = useLiquidGlassEnabled();
@@ -55,9 +52,8 @@ export function ContactsPane() {
   const [tab, setTab] = useState<RosterTab>("friends");
   const [filterText, setFilterText] = useState("");
   const [selection, setSelection] = useState<DetailSelection>({ kind: "none" });
-  const [memberInput, setMemberInput] = useState("");
-  const [memberBusy, setMemberBusy] = useState(false);
   const [confirmDanger, setConfirmDanger] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const pendingIncomingCount = useMemo(
     () => roster.incomingRequests.filter((r) => r.status === FriendRequestStatus.PENDING).length,
@@ -93,25 +89,6 @@ export function ContactsPane() {
     selection.kind === "group"
       ? (roster.groups.find((g) => g.groupId === selection.groupId) ?? null)
       : null;
-
-  const handleGroupMemberOp = async (groupId: string, mode: "add" | "remove") => {
-    const ids = memberInput
-      .split(/[\s,，]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (ids.length === 0) return;
-    setMemberBusy(true);
-    try {
-      if (mode === "add") {
-        await addGroupMembers(groupId, ids);
-      } else {
-        await removeGroupMembers(groupId, ids);
-      }
-      setMemberInput("");
-    } finally {
-      setMemberBusy(false);
-    }
-  };
 
   return (
     <div className="flex-1 min-w-0 h-full flex">
@@ -310,12 +287,16 @@ export function ContactsPane() {
             glassSize="sm"
             glassIconOnly
             aria-label="刷新通讯录"
-            title="刷新通讯录"
-            onClick={() => void refreshRoster()}
+            title="刷新通讯录（含好友昵称与头像）"
+            disabled={refreshing}
+            onClick={() => {
+              setRefreshing(true);
+              void Promise.resolve(refreshRoster()).finally(() => setRefreshing(false));
+            }}
             className="shrink-0"
             plainClassName="h-8 w-8"
           >
-            <RefreshCw size={14} />
+            <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />
           </AdaptiveButton>
         </div>
 
@@ -331,7 +312,6 @@ export function ContactsPane() {
                   <AdaptiveButton
                     variant="secondary"
                     glassSize="sm"
-                    plainClassName="text-xs"
                     onClick={() => setAddFriendOpen(true)}
                   >
                     <UserPlus size={13} />
@@ -355,7 +335,12 @@ export function ContactsPane() {
                       active ? "conv-item-active" : "conv-item-idle"
                     }`}
                   >
-                    <Avatar seed={f.userId} label={f.displayName || f.userId} size="lg" />
+                    <Avatar
+                      seed={f.userId}
+                      label={f.displayName || f.userId}
+                      src={f.avatarUrl || userAvatars?.[f.userId]}
+                      size="lg"
+                    />
                     <div className="min-w-0 flex-1">
                       <div
                         className="text-[13.5px] font-medium truncate"
@@ -383,7 +368,6 @@ export function ContactsPane() {
                 <AdaptiveButton
                   variant="secondary"
                   glassSize="sm"
-                  plainClassName="text-xs"
                   onClick={() => setCreateGroupOpen(true)}
                 >
                   <UsersRound size={13} />
@@ -400,7 +384,6 @@ export function ContactsPane() {
                   type="button"
                   onClick={() => {
                     setConfirmDanger(false);
-                    setMemberInput("");
                     setSelection({ kind: "group", groupId: g.groupId });
                   }}
                   onDoubleClick={() => void openGroupChat(g.groupId, g.groupName)}
@@ -408,19 +391,19 @@ export function ContactsPane() {
                     active ? "conv-item-active" : "conv-item-idle"
                   }`}
                 >
-                  <Avatar seed={g.groupId} label={g.groupName} kind="group" size="lg" />
+                  <Avatar
+                    seed={g.groupId}
+                    label={g.groupName}
+                    src={g.avatarUrl}
+                    kind="group"
+                    size="lg"
+                  />
                   <div className="min-w-0 flex-1">
                     <div
                       className="text-[13.5px] font-medium truncate"
                       style={{ color: "var(--ink-primary)" }}
                     >
                       {g.groupName}
-                    </div>
-                    <div
-                      className="text-[11.5px] font-mono-tabular truncate"
-                      style={{ color: "var(--ink-tertiary)" }}
-                    >
-                      {g.groupId}
                     </div>
                   </div>
                 </button>
@@ -442,11 +425,10 @@ export function ContactsPane() {
               <h1 className="text-[16px] font-semibold m-0">好友通知</h1>
               <AdaptiveButton
                 variant="primary"
-                glassSize="md"
-                plainClassName="text-xs"
+                glassSize="sm"
                 onClick={() => setAddFriendOpen(true)}
               >
-                <UserPlus size={14} />
+                <UserPlus size={13} />
                 添加好友
               </AdaptiveButton>
             </div>
@@ -500,7 +482,6 @@ export function ContactsPane() {
                             <AdaptiveButton
                               variant="primary"
                               glassSize="sm"
-                              plainClassName="text-xs py-1.5 px-3"
                               onClick={() => void acceptFriendRequest(req.fromUserId)}
                             >
                               <Check size={13} />
@@ -509,7 +490,6 @@ export function ContactsPane() {
                             <AdaptiveButton
                               variant="secondary"
                               glassSize="sm"
-                              plainClassName="text-xs py-1.5 px-3"
                               onClick={() => void rejectFriendRequest(req.fromUserId)}
                             >
                               <X size={13} />
@@ -565,7 +545,6 @@ export function ContactsPane() {
                             variant="secondary"
                             glassSize="sm"
                             className="shrink-0"
-                            plainClassName="text-xs py-1.5"
                             onClick={() => void cancelFriendRequest(req.toUserId)}
                           >
                             撤回申请
@@ -622,7 +601,6 @@ export function ContactsPane() {
                       <AdaptiveButton
                         variant="secondary"
                         glassSize="sm"
-                        plainClassName="text-xs py-1.5"
                         onClick={() => void unblockUser(uid)}
                       >
                         移出黑名单
@@ -649,6 +627,7 @@ export function ContactsPane() {
                     <Avatar
                       seed={selectedFriend.userId}
                       label={selectedFriend.displayName || selectedFriend.userId}
+                      src={selectedFriend.avatarUrl || userAvatars?.[selectedFriend.userId]}
                       size="xl"
                       className="w-16 h-16 text-xl"
                     />
@@ -686,7 +665,6 @@ export function ContactsPane() {
                       variant="primary"
                       glassSize="md"
                       className="w-full"
-                      plainClassName="py-2.5"
                       onClick={() =>
                         void openDirectChat(
                           selectedFriend.userId,
@@ -699,12 +677,11 @@ export function ContactsPane() {
                     </AdaptiveButton>
 
                     {confirmDanger ? (
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2.5">
                         <AdaptiveButton
                           variant="secondary"
                           glassSize="md"
                           className="flex-1"
-                          plainClassName="text-xs"
                           onClick={() => setConfirmDanger(false)}
                         >
                           取消
@@ -713,7 +690,6 @@ export function ContactsPane() {
                           variant="danger"
                           glassSize="md"
                           className="flex-1"
-                          plainClassName="text-xs"
                           onClick={() => {
                             setConfirmDanger(false);
                             void blockUser(selectedFriend.userId);
@@ -727,7 +703,6 @@ export function ContactsPane() {
                         variant="secondary"
                         glassSize="md"
                         className="w-full"
-                        plainClassName="text-xs"
                         onClick={() => setConfirmDanger(true)}
                       >
                         <ShieldBan size={14} />
@@ -739,129 +714,69 @@ export function ContactsPane() {
           </div>
         )}
 
-        {/* 4. QQ 风格群聊资料与成员管理 */}
+        {/* 4. 群聊资料与角色权限管理 */}
         {selection.kind === "group" && selectedGroup && (
-          <div className="h-full flex items-center justify-center p-6">
-                <div
-                  className="w-full max-w-[440px] rounded-[16px] p-7 space-y-5"
-                  style={{
-                    background: "var(--bg-canvas)",
-                    border: "1px solid var(--border-hairline)",
-                    boxShadow: "var(--shadow-floating)",
-                  }}
-                >
-                  <div className="flex items-center gap-4">
-                    <Avatar
-                      seed={selectedGroup.groupId}
-                      label={selectedGroup.groupName}
-                      kind="group"
-                      size="xl"
-                      className="w-16 h-16"
-                    />
-                    <div className="min-w-0">
-                      <h2 className="text-[18px] font-semibold m-0 truncate">
-                        {selectedGroup.groupName}
-                      </h2>
-                      <p
-                        className="text-xs font-mono-tabular mt-1 m-0"
-                        style={{ color: "var(--ink-secondary)" }}
-                      >
-                        Group ID: {selectedGroup.groupId}
-                      </p>
-                    </div>
+          <div className="max-w-2xl mx-auto p-6 space-y-4">
+            <section
+              className="rounded-[12px] p-5 flex items-center justify-between gap-4"
+              style={{
+                background: "var(--bg-canvas)",
+                border: "1px solid var(--border-hairline)",
+                boxShadow: "var(--shadow-subtle)",
+              }}
+            >
+              <div className="flex items-center gap-4 min-w-0">
+                <Avatar
+                  seed={selectedGroup.groupId}
+                  label={selectedGroup.groupName}
+                  src={selectedGroup.avatarUrl}
+                  kind="group"
+                  size="xl"
+                  className="w-14 h-14 rounded-[14px]"
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-[17px] font-semibold m-0 truncate">
+                      {selectedGroup.groupName}
+                    </h2>
+                    <span
+                      className="text-[11px] font-medium px-1.5 py-0.5 rounded-[5px] shrink-0"
+                      style={{
+                        background: "var(--bg-surface)",
+                        color: "var(--ink-secondary)",
+                      }}
+                    >
+                      群聊
+                    </span>
                   </div>
-
-                  <AdaptiveButton
-                    variant="primary"
-                    glassSize="md"
-                    className="w-full"
-                    plainClassName="py-2.5"
-                    onClick={() =>
-                      void openGroupChat(selectedGroup.groupId, selectedGroup.groupName)
-                    }
+                  <p
+                    className="text-xs mt-1 m-0"
+                    style={{ color: "var(--ink-tertiary)" }}
                   >
-                    <MessageSquare size={15} />
-                    进入群聊
-                  </AdaptiveButton>
-
-                  <div
-                    className="pt-4 space-y-2.5"
-                    style={{ borderTop: "1px solid var(--border-hairline)" }}
-                  >
-                    <div className="text-xs font-semibold" style={{ color: "var(--ink-secondary)" }}>
-                      群成员管理
-                    </div>
-                    <AdaptiveInput
-                      ariaLabel="群成员 User ID"
-                      value={memberInput}
-                      onValueChange={setMemberInput}
-                      placeholder="输入 User ID，多个用逗号分隔"
-                      inputClassName="font-mono-tabular text-xs"
-                    />
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <AdaptiveButton
-                        variant="secondary"
-                        glassSize="md"
-                        plainClassName="text-xs"
-                        disabled={memberBusy || !memberInput.trim()}
-                        onClick={() => void handleGroupMemberOp(selectedGroup.groupId, "add")}
-                      >
-                        <UserPlus size={14} />
-                        邀请成员
-                      </AdaptiveButton>
-                      <AdaptiveButton
-                        variant="secondary"
-                        glassSize="md"
-                        plainClassName="text-xs"
-                        disabled={memberBusy || !memberInput.trim()}
-                        onClick={() => void handleGroupMemberOp(selectedGroup.groupId, "remove")}
-                      >
-                        <UserMinus size={14} />
-                        移除成员
-                      </AdaptiveButton>
-                    </div>
-                  </div>
-
-                  <div className="pt-2">
-                    {confirmDanger ? (
-                      <div className="flex items-center gap-3">
-                        <AdaptiveButton
-                          variant="secondary"
-                          glassSize="md"
-                          className="flex-1"
-                          plainClassName="text-xs"
-                          onClick={() => setConfirmDanger(false)}
-                        >
-                          取消
-                        </AdaptiveButton>
-                        <AdaptiveButton
-                          variant="danger"
-                          glassSize="md"
-                          className="flex-1"
-                          plainClassName="text-xs"
-                          onClick={() => {
-                            setConfirmDanger(false);
-                            setSelection({ kind: "none" });
-                            void dismissGroup(selectedGroup.groupId);
-                          }}
-                        >
-                          确认解散群聊
-                        </AdaptiveButton>
-                      </div>
-                    ) : (
-                      <AdaptiveButton
-                        variant="danger"
-                        glassSize="md"
-                        className="w-full"
-                        plainClassName="text-xs"
-                        onClick={() => setConfirmDanger(true)}
-                      >
-                        <Trash2 size={14} />
-                        解散群聊
-                      </AdaptiveButton>
-                    )}
-                  </div>
+                    双击左侧群聊或点击右侧按钮即可进入会话
+                  </p>
                 </div>
+              </div>
+
+              <AdaptiveButton
+                variant="primary"
+                glassSize="md"
+                className="shrink-0"
+                onClick={() =>
+                  void openGroupChat(selectedGroup.groupId, selectedGroup.groupName)
+                }
+              >
+                <MessageSquare size={14} />
+                进入群聊
+              </AdaptiveButton>
+            </section>
+
+            <GroupManagementSection
+              groupId={selectedGroup.groupId}
+              fallbackName={selectedGroup.groupName}
+              fallbackAvatarUrl={selectedGroup.avatarUrl}
+              onGroupExited={() => setSelection({ kind: "none" })}
+            />
           </div>
         )}
 
@@ -883,11 +798,10 @@ export function ContactsPane() {
             <p className="text-[14.5px] font-semibold m-0" style={{ color: "var(--ink-primary)" }}>
               通讯录
             </p>
-            <div className="flex items-center gap-3 mt-4">
+            <div className="flex items-center gap-2.5 mt-4">
               <AdaptiveButton
                 variant="primary"
                 glassSize="md"
-                plainClassName="text-xs"
                 onClick={() => setAddFriendOpen(true)}
               >
                 <UserPlus size={14} />
@@ -896,7 +810,6 @@ export function ContactsPane() {
               <AdaptiveButton
                 variant="secondary"
                 glassSize="md"
-                plainClassName="text-xs"
                 onClick={() => setCreateGroupOpen(true)}
               >
                 <UsersRound size={14} />

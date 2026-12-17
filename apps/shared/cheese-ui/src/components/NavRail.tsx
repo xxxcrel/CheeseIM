@@ -114,6 +114,7 @@ export function NavRail() {
         <Avatar
           seed={session?.userId || "me"}
           label={session?.nickname || session?.userId || "U"}
+          src={session?.avatarUrl}
           size="lg"
         />
         <span

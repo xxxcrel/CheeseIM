@@ -1,46 +1,42 @@
 import { useState } from "react";
 import { useIMStore } from "../context/IMStoreContext";
+import { MemberPicker } from "./MemberPicker";
+import { Avatar } from "./ui/Avatar";
 import { ModalShell } from "./ui/ModalShell";
-import {
-  AdaptiveButton,
-  AdaptiveCheckbox,
-  AdaptiveInput,
-} from "./ui/glass/AdaptiveControls";
+import { AdaptiveButton, AdaptiveInput } from "./ui/glass/AdaptiveControls";
 
+/**
+ * 发起群聊弹窗：参照现代桌面 IM 双栏选人体验（带头像、实时搜索、快捷输入 ID 与右侧已选列表）。
+ */
 export function CreateGroupModal() {
   const open = useIMStore((s) => s.createGroupOpen);
   const setOpen = useIMStore((s) => s.setCreateGroupOpen);
+  const session = useIMStore((s) => s.session);
   const friends = useIMStore((s) => s.roster.friends);
+  const userAvatars = useIMStore((s) => s.userAvatars);
   const createGroup = useIMStore((s) => s.createGroup);
   const showToast = useIMStore((s) => s.showToast);
 
   const [groupName, setGroupName] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [extraIds, setExtraIds] = useState("");
   const [busy, setBusy] = useState(false);
 
   if (!open) return null;
 
-  const toggleFriend = (uid: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid],
-    );
+  const handleClose = () => {
+    if (busy) return;
+    setOpen(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!groupName.trim()) return;
-    const manual = extraIds
-      .split(/[\s,，]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const members = Array.from(new Set([...selectedIds, ...manual]));
+    const resolvedName = groupName.trim();
+    if (!resolvedName) return;
     setBusy(true);
     try {
-      await createGroup(groupName.trim(), members);
+      await createGroup(resolvedName, selectedIds);
       setGroupName("");
       setSelectedIds([]);
-      setExtraIds("");
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : "创建群聊失败");
     } finally {
@@ -51,82 +47,66 @@ export function CreateGroupModal() {
   return (
     <ModalShell
       open={open}
-      onClose={() => setOpen(false)}
-      ariaLabel="创建群聊"
-      title="创建群聊"
-      maxWidthClass="max-w-[440px]"
+      onClose={handleClose}
+      ariaLabel="发起群聊"
+      title="发起群聊"
+      maxWidthClass="max-w-[660px]"
     >
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          <div>
-            <label className="block text-xs font-medium mb-1.5" style={{ color: "var(--ink-secondary)" }}>
-              群名称
+      <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        {/* 群名称与头像预览条 */}
+        <div
+          className="rounded-[12px] p-3 flex items-center gap-3"
+          style={{
+            background: "var(--bg-canvas-subtle)",
+            border: "1px solid var(--border-hairline)",
+          }}
+        >
+          <Avatar
+            seed={groupName.trim() || "new-group"}
+            label={groupName.trim() || "群"}
+            kind="group"
+            size="lg"
+            className="w-11 h-11 rounded-[12px]"
+          />
+          <div className="flex-1 min-w-0">
+            <label
+              htmlFor="create-group-name"
+              className="block text-[11.5px] font-medium mb-1"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              群聊名称
             </label>
             <AdaptiveInput
+              id="create-group-name"
               value={groupName}
               onValueChange={setGroupName}
-              placeholder="例如：架构评审组"
-              ariaLabel="群名称"
+              placeholder="例如：架构评审组、产品需求同步群"
+              ariaLabel="群聊名称"
               autoFocus
             />
           </div>
+        </div>
 
-          {friends.length > 0 && (
-            <div>
-              <div className="text-xs font-medium mb-1.5" style={{ color: "var(--ink-secondary)" }}>
-                从好友中选择成员（已选 {selectedIds.length} 人）
-              </div>
-              <div
-                className="max-h-36 overflow-y-auto rounded-[12px] divide-y"
-                style={{ border: "1px solid var(--border-hairline)" }}
-              >
-                {friends.map((f) => {
-                  const checked = selectedIds.includes(f.userId);
-                  return (
-                    <div
-                      key={f.userId}
-                      onClick={() => toggleFriend(f.userId)}
-                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer"
-                      style={{ borderColor: "var(--border-hairline)" }}
-                    >
-                      <span className="truncate">
-                        {f.displayName || f.userId}{" "}
-                        <span className="font-mono-tabular" style={{ color: "var(--ink-tertiary)" }}>
-                          ({f.userId})
-                        </span>
-                      </span>
-                      <span onClick={(e) => e.stopPropagation()} className="shrink-0">
-                        <AdaptiveCheckbox
-                          checked={checked}
-                          onChange={() => toggleFriend(f.userId)}
-                          ariaLabel={`选择 ${f.displayName || f.userId}`}
-                        />
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+        {/* 双栏头像选人器 */}
+        <MemberPicker
+          friends={friends}
+          selectedIds={selectedIds}
+          onChange={setSelectedIds}
+          disabledIds={session?.userId ? [session.userId] : []}
+          disabledLabel="群主"
+          avatarLookup={userAvatars}
+        />
 
-          <div>
-            <label className="block text-xs font-medium mb-1.5" style={{ color: "var(--ink-secondary)" }}>
-              额外成员 User ID（可选，逗号或空格分隔）
-            </label>
-            <AdaptiveInput
-              value={extraIds}
-              onValueChange={setExtraIds}
-              placeholder="13800138002, 13800138003"
-              ariaLabel="额外成员 User ID"
-              inputClassName="font-mono-tabular"
-            />
-          </div>
-
-          <div className="flex items-center justify-end gap-3 pt-2">
+        {/* 底部提交栏 */}
+        <div className="flex items-center justify-between gap-3 pt-1">
+          <span className="text-xs" style={{ color: "var(--ink-tertiary)" }}>
+            创建后你将自动成为群主 · 共 {selectedIds.length + 1} 人
+          </span>
+          <div className="flex items-center gap-2.5 shrink-0">
             <AdaptiveButton
               variant="secondary"
               glassSize="md"
-              plainClassName="text-xs"
-              onClick={() => setOpen(false)}
+              onClick={handleClose}
             >
               取消
             </AdaptiveButton>
@@ -134,13 +114,13 @@ export function CreateGroupModal() {
               type="submit"
               variant="primary"
               glassSize="md"
-              plainClassName="text-xs"
               disabled={busy || !groupName.trim()}
             >
               {busy ? "创建中..." : "创建群聊"}
             </AdaptiveButton>
           </div>
-        </form>
+        </div>
+      </form>
     </ModalShell>
   );
 }

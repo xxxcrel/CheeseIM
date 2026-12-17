@@ -31,7 +31,6 @@ export function WallpaperSettingsSection() {
             variant={wallpaper === "none" ? "primary" : "secondary"}
             glassSize="sm"
             onClick={() => void updatePreferences({ wallpaper: "none" })}
-            plainClassName="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-[7px]"
           >
             <Ban size={12} />
             纯净无壁纸

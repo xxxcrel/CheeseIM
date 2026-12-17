@@ -36,3 +36,12 @@ export { LoginView } from "./components/LoginView";
 export { SearchModal } from "./components/SearchModal";
 export { CreateGroupModal } from "./components/CreateGroupModal";
 export { AddFriendModal } from "./components/AddFriendModal";
+export { MemberPicker, type MemberPickerProps } from "./components/MemberPicker";
+export {
+  InviteGroupMembersModal,
+  type InviteGroupMembersModalProps,
+} from "./components/InviteGroupMembersModal";
+export {
+  GroupManagementSection,
+  type GroupManagementSectionProps,
+} from "./components/GroupManagementSection";

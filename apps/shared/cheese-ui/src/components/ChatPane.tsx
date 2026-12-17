@@ -144,6 +144,8 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
   const replyTarget = useIMStore((s) => s.replyTarget);
   const inspectorOpen = useIMStore((s) => s.inspectorOpen);
   const preferences = useIMStore((s) => s.preferences);
+  const roster = useIMStore((s) => s.roster);
+  const userAvatars = useIMStore((s) => s.userAvatars);
 
   const setInspectorOpen = useIMStore((s) => s.setInspectorOpen);
   const setSearchOpen = useIMStore((s) => s.setSearchOpen);
@@ -321,12 +323,11 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
             选择一个会话开始沟通
           </h2>
           {!popoutMode && (
-            <div className="flex items-center justify-center gap-3 pt-1">
+            <div className="flex items-center justify-center gap-2.5 pt-1">
               <AdaptiveButton
                 variant="secondary"
                 glassMaterial={desktopWallpaper ? "clear" : "tinted"}
                 glassSize="md"
-                plainClassName="text-xs"
                 onClick={() => setSearchOpen(true)}
               >
                 <Search size={14} />
@@ -336,7 +337,6 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                 variant="secondary"
                 glassMaterial={desktopWallpaper ? "clear" : "tinted"}
                 glassSize="md"
-                plainClassName="text-xs"
                 onClick={() => setNavTab("contacts")}
               >
                 <Users size={14} />
@@ -383,6 +383,13 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
           <Avatar
             seed={activeConv.targetId || activeConv.conversationId}
             label={convTitle}
+            src={
+              activeConv.avatarUrl ||
+              (activeConv.kind === "group"
+                ? roster.groups.find((g) => g.groupId === activeConv.targetId)?.avatarUrl
+                : userAvatars?.[activeConv.targetId] ||
+                  roster.friends.find((f) => f.userId === activeConv.targetId)?.avatarUrl)
+            }
             kind={activeConv.kind === "group" ? "group" : "user"}
             size="lg"
           />
@@ -483,7 +490,6 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
               variant="secondary"
               glassSize="sm"
               glassMaterial={desktopWallpaper ? "clear" : "tinted"}
-              plainClassName="text-xs py-1.5 px-3.5"
               disabled={loadingOlder}
               onClick={() => void loadOlderMessages()}
             >
@@ -659,6 +665,12 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                               <Avatar
                                 seed={row.msg.senderId || row.msg.senderName}
                                 label={row.msg.senderName || row.msg.senderId}
+                                src={
+                                  row.isSelf
+                                    ? session?.avatarUrl
+                                    : userAvatars?.[row.msg.senderId] ||
+                                      roster.friends.find((f) => f.userId === row.msg.senderId)?.avatarUrl
+                                }
                                 size="md"
                               />
                             )}
@@ -814,9 +826,9 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
             <span className="truncate">该群聊已解散，无法继续发送消息，历史记录仍可查看。</span>
           </div>
           <AdaptiveButton
-            variant="secondary"
+            variant="danger"
             glassSize="sm"
-            plainClassName="text-xs px-3 py-1.5 shrink-0"
+            className="shrink-0"
             onClick={() => void deleteConversation(activeConv.conversationId)}
           >
             <Trash2 size={13} />

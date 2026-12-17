@@ -97,6 +97,27 @@ export const FriendRequestStatus = {
   ACCEPTED: 1,
 } as const;
 
+export const GroupMemberRole = {
+  MEMBER: 1,
+  OWNER: 2,
+  ADMIN: 3,
+} as const;
+export type GroupMemberRoleCode = (typeof GroupMemberRole)[keyof typeof GroupMemberRole];
+
+export function groupMemberRoleRank(role?: number): number {
+  if (role === GroupMemberRole.OWNER) return 3;
+  if (role === GroupMemberRole.ADMIN) return 2;
+  return 1;
+}
+
+export function isGroupAdminOrOwner(role?: number): boolean {
+  return role === GroupMemberRole.OWNER || role === GroupMemberRole.ADMIN;
+}
+
+export function canManageGroupMember(operatorRole?: number, targetRole?: number): boolean {
+  return isGroupAdminOrOwner(operatorRole) && groupMemberRoleRank(operatorRole) > groupMemberRoleRank(targetRole);
+}
+
 export type ConnectionStatus =
   | "disconnected"
   | "connecting"
@@ -175,6 +196,7 @@ export interface SessionState {
   deviceId: string;
   platformId: number;
   nickname: string;
+  avatarUrl?: string;
   sessionId?: string;
   expireAt?: number;
   loginMode: "phone" | "token";
@@ -202,6 +224,7 @@ export interface ConversationRecord {
   kind: "direct" | "group" | "notification";
   title: string;
   subtitle: string;
+  avatarUrl?: string;
   lastMessagePreview: string;
   lastMessageTime: number;
   unreadCount: number;
@@ -267,6 +290,47 @@ export interface GroupRecord {
   groupId: string;
   groupName: string;
   avatarUrl?: string;
+}
+
+export interface GroupDetailRecord {
+  groupId: string;
+  groupName: string;
+  avatarUrl?: string;
+  notification?: string;
+  introduction?: string;
+  creatorUserId?: string;
+  ownerUserId?: string;
+  status: number;
+  groupType: number;
+  memberCount: number;
+  myRoleLevel: number;
+  myMuteEndTime: number;
+  notificationUpdateTime?: number;
+  notificationUserId?: string;
+  createTime?: number;
+}
+
+export interface GroupMemberRecord {
+  groupId: string;
+  userId: string;
+  displayName: string;
+  groupNickname?: string;
+  userNickname?: string;
+  avatarUrl?: string;
+  roleLevel: number;
+  muteEndTime: number;
+  joinTime: number;
+}
+
+export interface OnlineDeviceRecord {
+  deviceId: string;
+  sessionId?: string;
+  platformId: number;
+  platformName: string;
+  gatewayNode?: string;
+  connectedAt: number;
+  lastActiveTime: number;
+  current: boolean;
 }
 
 export interface RosterSnapshot {
@@ -340,6 +404,8 @@ export interface IMUIStore {
   roster: RosterSnapshot;
   blacklist: string[];
   userReceiveOpt: number;
+  /** 可选：userId -> avatarUrl 缓存，用于消息列表与会话头像实时展示 */
+  userAvatars?: Record<string, string>;
 
   searchOpen: boolean;
   inspectorOpen: boolean;
@@ -405,9 +471,23 @@ export interface IMUIStore {
   addGroupMembers: (groupId: string, userIds: string[]) => Promise<void>;
   removeGroupMembers: (groupId: string, userIds: string[]) => Promise<void>;
   dismissGroup: (groupId: string) => Promise<void>;
+  getGroupDetail?: (groupId: string) => Promise<GroupDetailRecord>;
+  listGroupMembers?: (groupId: string) => Promise<GroupMemberRecord[]>;
+  updateGroupInfo?: (
+    groupId: string,
+    patch: { groupName?: string; notification?: string; introduction?: string; avatarUrl?: string },
+  ) => Promise<GroupDetailRecord>;
+  leaveGroup?: (groupId: string) => Promise<void>;
+  setGroupMemberRole?: (groupId: string, userId: string, roleLevel: number) => Promise<void>;
+  muteGroupMember?: (groupId: string, userId: string, muteSeconds: number) => Promise<void>;
+  transferGroupOwner?: (groupId: string, newOwnerUserId: string) => Promise<void>;
+  updateMyGroupNickname?: (groupId: string, nickname: string) => Promise<void>;
 
   updateUserReceiveOpt: (receiveOpt: number) => Promise<void>;
   updateNickname: (nickname: string) => Promise<void>;
+  updateProfile?: (patch: { nickname?: string; avatarUrl?: string }) => Promise<void>;
+  uploadAvatar?: (file: File) => Promise<string>;
+  listOnlineDevices?: () => Promise<OnlineDeviceRecord[]>;
   kickoffDevice: (deviceId: string) => Promise<void>;
   kickoffAllDevices: () => Promise<void>;
 

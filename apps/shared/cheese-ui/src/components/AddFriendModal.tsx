@@ -136,11 +136,10 @@ export function AddFriendModal() {
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-3 pt-1">
+            <div className="flex items-center justify-end gap-2.5 pt-1">
               <AdaptiveButton
                 variant="secondary"
                 glassSize="md"
-                plainClassName="text-xs"
                 onClick={() => setOpen(false)}
               >
                 取消
@@ -149,7 +148,6 @@ export function AddFriendModal() {
                 type="submit"
                 variant="primary"
                 glassSize="md"
-                plainClassName="text-xs"
                 disabled={busy || !targetUserId.trim()}
               >
                 {tab === "friend"

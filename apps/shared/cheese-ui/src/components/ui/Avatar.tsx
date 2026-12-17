@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { UsersRound } from "lucide-react";
+import { useOptionalIMStoreApi } from "../../context/IMStoreContext";
 import { getAvatarTone, getInitials } from "../../utils/format";
 
 export type AvatarSize = "xs" | "sm" | "md" | "lg" | "xl";
@@ -12,11 +13,85 @@ const SIZE_STYLES: Record<AvatarSize, { box: string; icon: number }> = {
   xl: { box: "w-14 h-14 rounded-[16px] text-[19px] tracking-tight", icon: 22 },
 };
 
+const AVATAR_URL_TTL_MS = 4 * 60 * 1000;
+const resolvedMediaCache = new Map<string, { url: string; expiresAt: number }>();
+const pendingMediaRequests = new Map<string, Promise<string | null>>();
+
+function useResolvedAvatarSrc(rawSrc?: string): string {
+  const storeApi = useOptionalIMStoreApi();
+  const trimmed = (rawSrc || "").trim();
+  const isMediaRef = trimmed.startsWith("media:");
+  const mediaId = isMediaRef ? trimmed.slice("media:".length).trim() : "";
+
+  const [resolvedUrl, setResolvedUrl] = useState<string>(() => {
+    if (!trimmed) return "";
+    if (!isMediaRef) return trimmed;
+    const hit = resolvedMediaCache.get(mediaId);
+    return hit && hit.expiresAt > Date.now() ? hit.url : "";
+  });
+
+  useEffect(() => {
+    if (!trimmed) {
+      setResolvedUrl("");
+      return;
+    }
+    if (!isMediaRef) {
+      setResolvedUrl(trimmed);
+      return;
+    }
+    if (!mediaId) {
+      setResolvedUrl("");
+      return;
+    }
+    const cached = resolvedMediaCache.get(mediaId);
+    if (cached && cached.expiresAt > Date.now()) {
+      setResolvedUrl(cached.url);
+      return;
+    }
+    const resolver = storeApi?.getState().getMediaDownloadUrl;
+    if (!resolver) {
+      setResolvedUrl("");
+      return;
+    }
+    let cancelled = false;
+    let task = pendingMediaRequests.get(mediaId);
+    if (!task) {
+      task = resolver(mediaId, "original")
+        .then((url) => {
+          if (url) {
+            resolvedMediaCache.set(mediaId, {
+              url,
+              expiresAt: Date.now() + AVATAR_URL_TTL_MS,
+            });
+          }
+          return url;
+        })
+        .catch(() => null)
+        .finally(() => {
+          pendingMediaRequests.delete(mediaId);
+        });
+      pendingMediaRequests.set(mediaId, task);
+    }
+    void task.then((url) => {
+      if (!cancelled) {
+        setResolvedUrl(url || "");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [trimmed, isMediaRef, mediaId, storeApi]);
+
+  return resolvedUrl;
+}
+
 export interface AvatarProps {
   /** 用于确定性着色的种子（通常为 userId / groupId / conversationId） */
   seed: string;
   /** 用于提取头像缩写字符的文本（通常为昵称或手机号） */
   label?: string;
+  /** 头像图片 URL 或 media:{mediaId} 引用（支持自动解析签名下载链接，加载失败回退缩写） */
+  src?: string;
   size?: AvatarSize;
   kind?: "user" | "group";
   /** 空态兜底图标（当 seed 与 label 均为空时展示） */
@@ -27,12 +102,13 @@ export interface AvatarProps {
 }
 
 /**
- * 统一头像原语：封装低饱和度确定性色板、手机号尾号/首字母缩写及群聊图标，
- * 避免在各业务面板重复手写配色与尺寸样式。
+ * 统一头像原语：优先渲染真实头像图片（自动解析 media: 对象存储引用），
+ * 缺失或加载失败时平滑回退到低饱和度确定性色板缩写或群聊图标。
  */
 export function Avatar({
   seed,
   label,
+  src,
   size = "lg",
   kind = "user",
   emptyIcon,
@@ -43,19 +119,34 @@ export function Avatar({
   const hasIdentity = Boolean(seed.trim() || effectiveLabel);
   const tone = getAvatarTone(seed.trim() || effectiveLabel || "CheeseIM");
   const spec = SIZE_STYLES[size];
+  const resolvedSrc = useResolvedAvatarSrc(src);
+  const [imgBroken, setImgBroken] = useState(false);
+
+  useEffect(() => {
+    setImgBroken(false);
+  }, [resolvedSrc]);
+
+  const showImage = Boolean(resolvedSrc && !imgBroken);
 
   return (
     <div
-      className={`${spec.box} shrink-0 flex items-center justify-center font-semibold select-none transition-colors ${className}`}
+      className={`${spec.box} shrink-0 overflow-hidden flex items-center justify-center font-semibold select-none transition-colors ${className}`}
       style={{
-        background: hasIdentity ? tone.bg : "var(--bg-surface)",
+        background: showImage ? "var(--bg-surface)" : hasIdentity ? tone.bg : "var(--bg-surface)",
         color: hasIdentity ? tone.fg : "var(--ink-tertiary)",
         boxShadow: ring
           ? "0 0 0 4px var(--bg-canvas), 0 0 0 5px var(--border-hairline)"
           : undefined,
       }}
     >
-      {kind === "group" ? (
+      {showImage ? (
+        <img
+          src={resolvedSrc}
+          alt={effectiveLabel || "头像"}
+          className="w-full h-full object-cover block"
+          onError={() => setImgBroken(true)}
+        />
+      ) : kind === "group" ? (
         <UsersRound size={spec.icon} />
       ) : hasIdentity ? (
         getInitials(effectiveLabel)

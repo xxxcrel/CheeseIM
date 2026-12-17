@@ -15,6 +15,8 @@ type ConvFilter = "all" | "unread" | "groups";
 export function ConversationList() {
   const conversations = useIMStore((s) => s.conversations);
   const activeConversationId = useIMStore((s) => s.activeConversationId);
+  const roster = useIMStore((s) => s.roster);
+  const userAvatars = useIMStore((s) => s.userAvatars);
   const draftsByConv = useIMStore((s) => s.draftsByConv);
   const typingByConv = useIMStore((s) => s.typingByConv);
   const density = useIMStore((s) => s.preferences.density);
@@ -67,6 +69,13 @@ export function ConversationList() {
         <Avatar
           seed={conv.targetId || conv.conversationId}
           label={conv.title || conv.targetId}
+          src={
+            conv.avatarUrl ||
+            (conv.kind === "group"
+              ? roster.groups.find((g) => g.groupId === conv.targetId)?.avatarUrl
+              : userAvatars?.[conv.targetId] ||
+                roster.friends.find((f) => f.userId === conv.targetId)?.avatarUrl)
+          }
           kind={conv.kind === "group" ? "group" : "user"}
           size="lg"
           className="w-10 h-10"

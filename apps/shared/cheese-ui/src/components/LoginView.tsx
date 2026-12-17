@@ -178,15 +178,14 @@ export function LoginView() {
             ) : (
               <AdaptiveButton
                 variant="subtle"
-                glassSize="md"
+                glassSize="sm"
                 onClick={() => {
                   setError(null);
                   setView("login");
                 }}
                 aria-label="返回登录"
-                plainClassName="!w-auto !h-auto inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-[7px]"
               >
-                <ArrowLeft size={15} />
+                <ArrowLeft size={14} />
                 返回
               </AdaptiveButton>
             )}
@@ -480,7 +479,6 @@ export function LoginView() {
                 glassSize="md"
                 onClick={() => setView("login")}
                 className="w-full"
-                plainClassName="h-9 text-xs"
               >
                 完成
               </AdaptiveButton>
@@ -534,7 +532,6 @@ export function LoginView() {
                 glassSize="md"
                 disabled={authBusy || !rawToken.trim()}
                 className="w-full"
-                plainClassName="h-10 text-[13.5px]"
               >
                 {authBusy ? "连接中..." : "使用 Token 登录"}
               </AdaptiveButton>

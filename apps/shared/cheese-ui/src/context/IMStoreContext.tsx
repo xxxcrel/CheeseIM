@@ -51,6 +51,11 @@ export function useIMStoreApi(): StoreApi<IMUIStore> {
   return ctx.store;
 }
 
+export function useOptionalIMStoreApi(): StoreApi<IMUIStore> | null {
+  const ctx = useContext(IMStoreContext);
+  return ctx ? ctx.store : null;
+}
+
 export function useIMPlatform(): IMPlatformConfig {
   const ctx = useContext(IMStoreContext);
   if (!ctx) {
