@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   Code2,
@@ -8,6 +8,7 @@ import {
   Mic,
   Paperclip,
   Smile,
+  Trash2,
   X,
 } from "lucide-react";
 import type { MediaTypeName, SendKeyMode } from "../types/im";
@@ -75,15 +76,48 @@ export interface ChatComposerProps {
   focusTrigger: number;
   onDraftChange: (text: string) => void;
   onSend: (text: string) => void;
-  onSendFile?: (file: File, mediaType?: MediaTypeName) => Promise<void> | void;
+  onSendFile?: (
+    file: File,
+    mediaType?: MediaTypeName,
+    meta?: { durationMs?: number },
+  ) => Promise<void> | void;
   onTyping: (starting: boolean) => void;
   onClearReply: () => void;
   onInfoToast: (text: string) => void;
 }
 
+const MAX_VOICE_DURATION_MS = 60_000;
+const MIN_VOICE_DURATION_MS = 800;
+const VOICE_WAVE_BAR_COUNT = 20;
+
+const PREFERRED_VOICE_MIMES: Array<{ mime: string; ext: string }> = [
+  { mime: "audio/webm;codecs=opus", ext: "webm" },
+  { mime: "audio/webm", ext: "webm" },
+  { mime: "audio/ogg;codecs=opus", ext: "ogg" },
+  { mime: "audio/mp4", ext: "m4a" },
+];
+
+function pickVoiceMime(): { mime: string; ext: string } {
+  if (typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function") {
+    for (const candidate of PREFERRED_VOICE_MIMES) {
+      if (MediaRecorder.isTypeSupported(candidate.mime)) {
+        return candidate;
+      }
+    }
+  }
+  return { mime: "audio/webm", ext: "webm" };
+}
+
+function formatRecordingTimer(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${min}:${sec < 10 ? "0" : ""}${sec}`;
+}
+
 /**
  * 会话输入区模块：封装自适应高度文本框、输入中状态节流、引用回复条、
- * 表情选择浮层与附件/代码扩展菜单。
+ * 表情选择浮层、语音录制控制条与附件/代码扩展菜单。
  */
 export function ChatComposer({
   conversationId,
@@ -102,6 +136,11 @@ export function ChatComposer({
   const [popover, setPopover] = useState<ComposerPopover>("none");
   const [emojiGroupId, setEmojiGroupId] = useState("common");
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [recordingMs, setRecordingMs] = useState(0);
+  const [waveBars, setWaveBars] = useState<number[]>(() =>
+    Array.from({ length: VOICE_WAVE_BAR_COUNT }, () => 0.18),
+  );
   const liquidGlass = useLiquidGlassEnabled();
 
   const areaRef = useRef<HTMLDivElement | null>(null);
@@ -111,9 +150,71 @@ export function ChatComposer({
   const typingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTypingSentAtRef = useRef(0);
 
-  // 切换会话时重置输入浮层、清理输入中计时器并聚焦输入框
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordStartedAtRef = useRef(0);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const waveRafRef = useRef<number | null>(null);
+  const recordActionRef = useRef<"send" | "cancel">("cancel");
+  const recordMimeRef = useRef<{ mime: string; ext: string }>({ mime: "audio/webm", ext: "webm" });
+
+  const cleanupRecordingResources = useCallback(() => {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (waveRafRef.current != null) {
+      cancelAnimationFrame(waveRafRef.current);
+      waveRafRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      for (const track of mediaStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    setRecordingVoice(false);
+    setRecordingMs(0);
+    setWaveBars(Array.from({ length: VOICE_WAVE_BAR_COUNT }, () => 0.18));
+  }, []);
+
+  const stopVoiceRecording = useCallback(
+    (action: "send" | "cancel") => {
+      recordActionRef.current = action;
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+          return;
+        } catch {
+          // 异常时直接清理资源
+        }
+      }
+      cleanupRecordingResources();
+    },
+    [cleanupRecordingResources],
+  );
+
+  // 切换会话或组件卸载时重置输入浮层、中止未完成录音并清理输入中计时器
   useEffect(() => {
     setPopover("none");
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      recordActionRef.current = "cancel";
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        cleanupRecordingResources();
+      }
+    } else {
+      cleanupRecordingResources();
+    }
     if (textareaRef.current) {
       textareaRef.current.focus();
       textareaRef.current.style.height = "auto";
@@ -123,8 +224,17 @@ export function ChatComposer({
         clearTimeout(typingStopTimerRef.current);
         typingStopTimerRef.current = null;
       }
+      recordActionRef.current = "cancel";
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // 忽略卸载时停止异常
+        }
+      }
+      cleanupRecordingResources();
     };
-  }, [conversationId]);
+  }, [conversationId, cleanupRecordingResources]);
 
   // 点击引用回复时外部触发聚焦
   useEffect(() => {
@@ -187,16 +297,154 @@ export function ChatComposer({
     onSend(trimmed);
   };
 
-  const handleFileChosen = async (file: File | null | undefined, mediaType?: MediaTypeName) => {
+  const handleFileChosen = async (
+    file: File | null | undefined,
+    mediaType?: MediaTypeName,
+    meta?: { durationMs?: number },
+  ) => {
     if (!file || !onSendFile) {
       return;
     }
     setPopover("none");
     setUploadingFile(true);
     try {
-      await onSendFile(file, mediaType);
+      await onSendFile(file, mediaType, meta);
     } finally {
       setUploadingFile(false);
+    }
+  };
+
+  const handleStartVoiceRecording = async () => {
+    if (!onSendFile) {
+      onInfoToast("当前宿主暂未启用语音发送");
+      return;
+    }
+    if (uploadingFile || recordingVoice) {
+      return;
+    }
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== "function" ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      onInfoToast("当前浏览器环境不支持语音录制（需 HTTPS 或 localhost）");
+      return;
+    }
+    setPopover("none");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      const chosen = pickVoiceMime();
+      recordMimeRef.current = chosen;
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+      recordActionRef.current = "cancel";
+
+      const recorder = chosen.mime
+        ? new MediaRecorder(stream, { mimeType: chosen.mime })
+        : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const action = recordActionRef.current;
+        const durationMs = Math.max(0, Date.now() - recordStartedAtRef.current);
+        const chunks = audioChunksRef.current;
+        const { mime, ext } = recordMimeRef.current;
+        audioChunksRef.current = [];
+        cleanupRecordingResources();
+
+        if (action !== "send") {
+          return;
+        }
+        if (durationMs < MIN_VOICE_DURATION_MS) {
+          onInfoToast("说话时间太短，已取消发送");
+          return;
+        }
+        const blobMime = (mime || "audio/webm").split(";")[0];
+        const blob = new Blob(chunks, { type: blobMime });
+        if (blob.size <= 0) {
+          onInfoToast("未采集到有效语音数据");
+          return;
+        }
+        const stamp = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
+        const file = new File([blob], `voice-${stamp}.${ext}`, { type: blobMime });
+        void handleFileChosen(file, "VOICE", { durationMs });
+      };
+
+      recorder.onerror = () => {
+        cleanupRecordingResources();
+        onInfoToast("录音异常中断，请重试");
+      };
+
+      // 实时频谱采样（AudioContext 不可用时平滑退化为静态占位）
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 64;
+          source.connect(analyser);
+          audioCtxRef.current = ctx;
+          const freqData = new Uint8Array(analyser.frequencyBinCount);
+          let lastSampleAt = 0;
+          const sampleWave = (ts: number) => {
+            if (!mediaRecorderRef.current) return;
+            if (ts - lastSampleAt >= 75) {
+              lastSampleAt = ts;
+              analyser.getByteFrequencyData(freqData);
+              let sum = 0;
+              for (let i = 0; i < freqData.length; i++) {
+                sum += freqData[i];
+              }
+              const avg = freqData.length > 0 ? sum / freqData.length / 255 : 0;
+              const normalized = Math.min(1, Math.max(0.16, avg * 2.4));
+              setWaveBars((prev) => [...prev.slice(1), normalized]);
+            }
+            waveRafRef.current = requestAnimationFrame(sampleWave);
+          };
+          waveRafRef.current = requestAnimationFrame(sampleWave);
+        }
+      } catch {
+        // 忽略波形采样失败，不影响正常录音
+      }
+
+      recordStartedAtRef.current = Date.now();
+      setRecordingMs(0);
+      setRecordingVoice(true);
+      recorder.start(200);
+
+      recordTimerRef.current = setInterval(() => {
+        const elapsed = Date.now() - recordStartedAtRef.current;
+        setRecordingMs(elapsed);
+        if (elapsed >= MAX_VOICE_DURATION_MS) {
+          stopVoiceRecording("send");
+        }
+      }, 200);
+    } catch (err) {
+      cleanupRecordingResources();
+      const name = err instanceof Error ? err.name : "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        onInfoToast("麦克风权限被拒绝，请在浏览器地址栏允许访问麦克风");
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        onInfoToast("未检测到可用的麦克风设备");
+      } else {
+        onInfoToast("无法启动录音，请检查麦克风设备与权限");
+      }
     }
   };
 
@@ -412,27 +660,6 @@ export function ChatComposer({
             </span>
           </button>
 
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item-btn"
-            onClick={() => {
-              setPopover("none");
-              onInfoToast("语音消息录制功能规划中");
-            }}
-          >
-            <span className="inline-flex items-center gap-2.5 text-[13px]">
-              <Mic size={15} style={{ color: "var(--ink-secondary)" }} />
-              语音消息
-            </span>
-            <span
-              className="text-[10.5px] px-1.5 py-0.5 rounded-[5px]"
-              style={{ background: "var(--bg-surface)", color: "var(--ink-tertiary)" }}
-            >
-              规划中
-            </span>
-          </button>
-
           <div className="my-1 h-px" style={{ background: "var(--border-hairline)" }} />
 
           <button
@@ -485,6 +712,79 @@ export function ChatComposer({
       )}
 
       {/* 悬浮输入胶囊 */}
+      {recordingVoice ? (
+        <div
+          className={`composer-pill ${liquidGlass ? "p-1.5" : "pl-2.5 pr-2.5 py-2"} flex items-center gap-2.5`}
+          role="region"
+          aria-label="正在录制语音消息"
+        >
+          <button
+            type="button"
+            aria-label="取消录音"
+            title="取消录音"
+            onClick={() => stopVoiceRecording("cancel")}
+            className="editorial-icon-btn w-8 h-8 shrink-0"
+            style={{ color: "var(--status-danger)" }}
+          >
+            <Trash2 size={16} />
+          </button>
+
+          <div className="flex-1 min-w-0 flex items-center gap-3 px-2">
+            <span className="inline-flex items-center gap-1.5 shrink-0 text-xs font-medium" style={{ color: "var(--status-danger)" }}>
+              <span
+                className="w-2 h-2 rounded-full animate-pulse"
+                style={{ background: "var(--status-danger)" }}
+              />
+              正在录音
+            </span>
+
+            <div className="flex-1 h-7 flex items-center justify-center gap-[3px] overflow-hidden" aria-hidden="true">
+              {waveBars.map((level, idx) => (
+                <span
+                  key={idx}
+                  className="w-[3px] rounded-full transition-[height] duration-75"
+                  style={{
+                    height: `${Math.round(5 + level * 20)}px`,
+                    background: "var(--accent)",
+                    opacity: 0.45 + level * 0.55,
+                  }}
+                />
+              ))}
+            </div>
+
+            <span
+              className="text-xs font-mono-tabular shrink-0"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              {formatRecordingTimer(recordingMs)} / 1:00
+            </span>
+          </div>
+
+          {liquidGlass ? (
+            <AdaptiveButton
+              variant="primary"
+              glassSize="md"
+              glassIconOnly
+              onClick={() => stopVoiceRecording("send")}
+              aria-label="发送语音"
+              title="停止并发送语音"
+              className="shrink-0"
+            >
+              <ArrowUp size={18} strokeWidth={2.3} />
+            </AdaptiveButton>
+          ) : (
+            <button
+              type="button"
+              onClick={() => stopVoiceRecording("send")}
+              aria-label="发送语音"
+              title="停止并发送语音"
+              className="composer-send-btn"
+            >
+              <ArrowUp size={17} strokeWidth={2.3} />
+            </button>
+          )}
+        </div>
+      ) : (
       <div className={`composer-pill ${liquidGlass ? "p-1.5" : "pl-2.5 pr-2.5 py-2"} flex items-end gap-2.5`}>
         <div className={`flex items-center gap-0.5 shrink-0 ${liquidGlass ? "" : "pb-0.5"}`}>
           {liquidGlass ? (
@@ -574,40 +874,70 @@ export function ChatComposer({
           </span>
         )}
 
-        {liquidGlass ? (
-          <AdaptiveButton
-            variant={draft.trim() ? "primary" : "subtle"}
-            glassSize="md"
-            glassIconOnly
-            disabled={!draft.trim()}
-            onClick={handleSend}
-            aria-label="发送消息"
-            title={
-              sendKey === "enter"
-                ? "发送（Enter 发送 · Shift+Enter 换行）"
-                : "发送（⌘/Ctrl+Enter）"
-            }
-            className="shrink-0"
-          >
-            <ArrowUp size={18} strokeWidth={2.3} />
-          </AdaptiveButton>
-        ) : (
-          <button
-            type="button"
-            disabled={!draft.trim()}
-            onClick={handleSend}
-            aria-label="发送消息"
-            title={
-              sendKey === "enter"
-                ? "发送（Enter 发送 · Shift+Enter 换行）"
-                : "发送（⌘/Ctrl+Enter）"
-            }
-            className="composer-send-btn"
-          >
-            <ArrowUp size={17} strokeWidth={2.3} />
-          </button>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onSendFile &&
+            (liquidGlass ? (
+              <AdaptiveButton
+                variant="subtle"
+                glassSize="md"
+                glassIconOnly
+                disabled={uploadingFile}
+                onClick={() => void handleStartVoiceRecording()}
+                aria-label="录制语音消息"
+                title="录制语音消息"
+                className="shrink-0"
+              >
+                <Mic size={17} />
+              </AdaptiveButton>
+            ) : (
+              <button
+                type="button"
+                disabled={uploadingFile}
+                onClick={() => void handleStartVoiceRecording()}
+                aria-label="录制语音消息"
+                title="录制语音消息"
+                className="editorial-icon-btn w-8 h-8 shrink-0"
+              >
+                <Mic size={17} />
+              </button>
+            ))}
+
+          {liquidGlass ? (
+            <AdaptiveButton
+              variant={draft.trim() ? "primary" : "subtle"}
+              glassSize="md"
+              glassIconOnly
+              disabled={!draft.trim()}
+              onClick={handleSend}
+              aria-label="发送消息"
+              title={
+                sendKey === "enter"
+                  ? "发送（Enter 发送 · Shift+Enter 换行）"
+                  : "发送（⌘/Ctrl+Enter）"
+              }
+              className="shrink-0"
+            >
+              <ArrowUp size={18} strokeWidth={2.3} />
+            </AdaptiveButton>
+          ) : (
+            <button
+              type="button"
+              disabled={!draft.trim()}
+              onClick={handleSend}
+              aria-label="发送消息"
+              title={
+                sendKey === "enter"
+                  ? "发送（Enter 发送 · Shift+Enter 换行）"
+                  : "发送（⌘/Ctrl+Enter）"
+              }
+              className="composer-send-btn"
+            >
+              <ArrowUp size={17} strokeWidth={2.3} />
+            </button>
+          )}
+        </div>
       </div>
+      )}
     </div>
   );
 }

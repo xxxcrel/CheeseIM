@@ -488,7 +488,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
     }
   },
 
-  sendMediaFile: async (conversationId, file, mediaType) => {
+  sendMediaFile: async (conversationId, file, mediaType, meta) => {
     const engine = ensureEngine(get, set);
     const reply = get().replyTarget;
     set({ replyTarget: null });
@@ -498,6 +498,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
         file,
         mediaType,
         reply ? { serverMsgId: reply.serverMsgId, preview: reply.preview } : undefined,
+        meta?.durationMs ? { durationMs: meta.durationMs } : undefined,
       );
     } catch (err) {
       get().showToast("error", err instanceof Error ? err.message : "发送附件失败");

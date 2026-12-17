@@ -105,12 +105,6 @@ export function ConversationInspector() {
               该群聊已解散
             </span>
           )}
-          <div
-            className="text-[11.5px] font-mono-tabular break-all mt-1"
-            style={{ color: "var(--ink-tertiary)" }}
-          >
-            {conv.conversationId}
-          </div>
         </div>
 
         {/* 置顶与接收策略 */}
@@ -217,7 +211,7 @@ export function ConversationInspector() {
               onClick={() => void blockUser(conv.targetId)}
             >
               <ShieldBan size={14} />
-              拉黑对方 ({conv.targetId})
+              拉黑对方
             </AdaptiveButton>
           )}
 

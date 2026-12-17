@@ -565,9 +565,41 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                           color: "var(--ink-tertiary)",
                         }}
                       >
-                        {row.msg.revokeOperatorUserId === session?.userId
-                          ? "你撤回了一条消息"
-                          : `${row.msg.revokeOperatorName || row.msg.senderName || "对方"} 撤回了一条消息`}
+                        {(() => {
+                          const operatorId = row.msg.revokeOperatorUserId || row.msg.senderId;
+                          if (operatorId && operatorId === session?.userId) {
+                            return "你撤回了一条消息";
+                          }
+                          const friendDisplay = operatorId
+                            ? roster.friends.find((f) => f.userId === operatorId)?.displayName
+                            : undefined;
+                          const convPeerTitle =
+                            activeConv.kind === "direct" &&
+                            operatorId === activeConv.targetId &&
+                            activeConv.title &&
+                            activeConv.title !== operatorId
+                              ? activeConv.title
+                              : undefined;
+                          const explicitOperatorName =
+                            row.msg.revokeOperatorName && row.msg.revokeOperatorName !== operatorId
+                              ? row.msg.revokeOperatorName
+                              : undefined;
+                          const explicitSenderName =
+                            row.msg.senderId === operatorId &&
+                            row.msg.senderName &&
+                            row.msg.senderName !== operatorId
+                              ? row.msg.senderName
+                              : undefined;
+                          const label =
+                            friendDisplay ||
+                            convPeerTitle ||
+                            explicitOperatorName ||
+                            explicitSenderName ||
+                            row.msg.revokeOperatorName ||
+                            row.msg.senderName ||
+                            "对方";
+                          return `${label} 撤回了一条消息`;
+                        })()}
                       </span>
                     </div>
                   ) : (
@@ -847,7 +879,8 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
           onSend={(text) => void sendText(activeConv.conversationId, text)}
           onSendFile={
             sendMediaFile
-              ? (file, mediaType) => sendMediaFile(activeConv.conversationId, file, mediaType)
+              ? (file, mediaType, meta) =>
+                  sendMediaFile(activeConv.conversationId, file, mediaType, meta)
               : undefined
           }
           onTyping={(starting) => void sendTyping(activeConv.conversationId, starting)}

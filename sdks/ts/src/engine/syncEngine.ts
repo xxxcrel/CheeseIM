@@ -724,7 +724,7 @@ export class CheeseSyncEngine {
       fileSize: completed.media.fileSize || file.size,
       width: completed.media.width ?? dimensions?.width,
       height: completed.media.height ?? dimensions?.height,
-      durationMs: completed.media.durationMs,
+      durationMs: completed.media.durationMs ?? dimensionsOverride?.durationMs,
       sha256: completed.media.checksum,
     };
     const serialized = JSON.stringify(attachmentPayload);

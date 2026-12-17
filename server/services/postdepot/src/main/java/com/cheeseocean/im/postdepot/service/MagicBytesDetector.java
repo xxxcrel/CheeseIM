@@ -94,10 +94,21 @@ public class MagicBytesDetector {
             return detected;
         }
         if (mediaType == MediaType.VOICE) {
-            if (detected.isEmpty() || (!detected.get().startsWith("audio/") && !"video/webm".equals(detected.get()))) {
+            if (detected.isEmpty()) {
                 return Optional.empty();
             }
-            return detected;
+            String detectedMime = detected.get();
+            String normalizedDeclared = declaredMime == null ? "" : declaredMime.trim().toLowerCase(Locale.ROOT);
+            if (detectedMime.startsWith("audio/")) {
+                return detected;
+            }
+            if ("video/webm".equals(detectedMime)) {
+                return Optional.of(normalizedDeclared.startsWith("audio/webm") ? "audio/webm" : detectedMime);
+            }
+            if ("video/mp4".equals(detectedMime) && normalizedDeclared.startsWith("audio/")) {
+                return Optional.of("audio/mp4");
+            }
+            return Optional.empty();
         }
         if (mediaType == MediaType.VIDEO) {
             if (detected.isEmpty() || !detected.get().startsWith("video/")) {

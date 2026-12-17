@@ -877,7 +877,9 @@ public class MediaServiceImpl implements MediaService {
     }
 
     private static String buildContentDisposition(MediaObject obj) {
-        if (obj.getMediaType() == MediaType.IMAGE || obj.getMediaType() == MediaType.AVATAR) {
+        if (obj.getMediaType() == MediaType.IMAGE
+                || obj.getMediaType() == MediaType.AVATAR
+                || obj.getMediaType() == MediaType.VOICE) {
             return "inline";
         }
         String fileName = sanitizeFileName(obj.getFileName(), obj.getMediaType());

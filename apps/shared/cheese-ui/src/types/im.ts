@@ -194,6 +194,7 @@ export interface IMUIStore {
     conversationId: string,
     file: File,
     mediaType?: MediaTypeName,
+    meta?: { durationMs?: number },
   ) => Promise<void>;
   getMediaDownloadUrl?: (
     mediaId: string,

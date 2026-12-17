@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Download,
@@ -7,7 +7,8 @@ import {
   Film,
   Image as ImageIcon,
   Loader2,
-  Mic,
+  Pause,
+  Play,
   RotateCw,
   X,
   ZoomIn,
@@ -28,6 +29,298 @@ export interface MediaMessageBubbleProps {
   resolvedThumbUrl?: string;
   onResolveUrl?: (mediaId: string, variant?: MediaVariantName) => Promise<string | null>;
   onErrorToast?: (text: string) => void;
+}
+
+/** 全局当前正在播放的语音 Audio 实例，保证同一时刻仅一条语音发声。 */
+let activeVoiceAudio: HTMLAudioElement | null = null;
+
+function buildVoiceWaveform(seed: string, barCount = 18): number[] {
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const bars: number[] = [];
+  for (let i = 0; i < barCount; i++) {
+    hash = Math.imul(hash ^ (i + 17), 16777619);
+    const v = ((hash >>> 0) % 100) / 100;
+    // 两侧稍低、中间起伏更自然的包络曲线
+    const env = 0.45 + 0.55 * Math.sin(((i + 0.5) / barCount) * Math.PI);
+    bars.push(Math.max(0.22, Math.min(1, (0.3 + v * 0.7) * env)));
+  }
+  return bars;
+}
+
+function resolvePlayableAudioMime(
+  payloadMime?: string,
+  responseMime?: string | null,
+  fileName?: string,
+): string {
+  const candidates = [payloadMime, responseMime ?? undefined];
+  for (const raw of candidates) {
+    const clean = (raw || "").split(";")[0].trim().toLowerCase();
+    if (clean.startsWith("audio/")) {
+      return clean;
+    }
+    if (clean === "video/webm") {
+      return "audio/webm";
+    }
+    if (clean === "video/mp4") {
+      return "audio/mp4";
+    }
+  }
+  const lower = (fileName || "").toLowerCase();
+  if (lower.endsWith(".ogg") || lower.endsWith(".oga")) return "audio/ogg";
+  if (lower.endsWith(".m4a") || lower.endsWith(".mp4")) return "audio/mp4";
+  if (lower.endsWith(".mp3")) return "audio/mpeg";
+  if (lower.endsWith(".wav")) return "audio/wav";
+  return "audio/webm";
+}
+
+function VoiceMessagePlayer({
+  payload,
+  isSelf,
+  onResolveUrl,
+  onErrorToast,
+}: {
+  payload: AttachmentPayload;
+  isSelf: boolean;
+  onResolveUrl?: (mediaId: string, variant?: MediaVariantName) => Promise<string | null>;
+  onErrorToast?: (text: string) => void;
+}) {
+  const [loading, setLoading] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [audioObjectUrl, setAudioObjectUrl] = useState<string | null>(null);
+  const [durationSec, setDurationSec] = useState<number>(() =>
+    payload.durationMs && payload.durationMs > 0 ? payload.durationMs / 1000 : 0,
+  );
+  const [currentSec, setCurrentSec] = useState(0);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
+  const bars = useMemo(() => buildVoiceWaveform(payload.attachmentId || "voice"), [payload.attachmentId]);
+
+  useEffect(() => {
+    return () => {
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        if (activeVoiceAudio === audio) {
+          activeVoiceAudio = null;
+        }
+      }
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const ensureAudioElement = useCallback(
+    (url: string) => {
+      if (audioRef.current && audioRef.current.src === url) {
+        return audioRef.current;
+      }
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      const audio = new Audio(url);
+      audio.preload = "auto";
+      audio.onloadedmetadata = () => {
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          setDurationSec(audio.duration);
+        }
+      };
+      audio.ontimeupdate = () => {
+        setCurrentSec(audio.currentTime || 0);
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          setDurationSec(audio.duration);
+        }
+      };
+      audio.onplay = () => {
+        if (activeVoiceAudio && activeVoiceAudio !== audio) {
+          activeVoiceAudio.pause();
+        }
+        activeVoiceAudio = audio;
+        setPlaying(true);
+      };
+      audio.onpause = () => {
+        if (activeVoiceAudio === audio) {
+          activeVoiceAudio = null;
+        }
+        setPlaying(false);
+      };
+      audio.onended = () => {
+        if (activeVoiceAudio === audio) {
+          activeVoiceAudio = null;
+        }
+        setPlaying(false);
+        setCurrentSec(0);
+      };
+      audio.onerror = () => {
+        setPlaying(false);
+        onErrorToast?.("语音播放失败");
+      };
+      audioRef.current = audio;
+      return audio;
+    },
+    [onErrorToast],
+  );
+
+  const handleTogglePlay = useCallback(async () => {
+    if (loading) return;
+    if (playing && audioRef.current) {
+      audioRef.current.pause();
+      return;
+    }
+    let playableUrl = audioObjectUrl;
+    if (!playableUrl) {
+      if (!onResolveUrl) {
+        onErrorToast?.("当前宿主暂未支持语音播放");
+        return;
+      }
+      setLoading(true);
+      try {
+        const signedUrl = await onResolveUrl(payload.attachmentId, "original");
+        if (!signedUrl) {
+          onErrorToast?.("语音加载失败");
+          return;
+        }
+        // 拉取音频二进制并规范化 audio/* MIME 构造本地 Blob URL，
+        // 避免 nosniff + video/webm、Content-Disposition: attachment 或无 Range 响应导致 <audio> 播放失败。
+        const resp = await fetch(signedUrl);
+        if (!resp.ok) {
+          onErrorToast?.(`语音下载失败 (${resp.status})`);
+          return;
+        }
+        const rawBuf = await resp.arrayBuffer();
+        const audioMime = resolvePlayableAudioMime(
+          payload.mimeType,
+          resp.headers.get("content-type"),
+          payload.fileName,
+        );
+        const blob = new Blob([rawBuf], { type: audioMime });
+        if (objectUrlRef.current) {
+          URL.revokeObjectURL(objectUrlRef.current);
+        }
+        playableUrl = URL.createObjectURL(blob);
+        objectUrlRef.current = playableUrl;
+        setAudioObjectUrl(playableUrl);
+      } catch (err) {
+        console.warn("[VoiceMessagePlayer] failed to load voice blob:", err);
+        onErrorToast?.("语音加载失败，请重试");
+        return;
+      } finally {
+        setLoading(false);
+      }
+    }
+    const audio = ensureAudioElement(playableUrl);
+    try {
+      await audio.play();
+    } catch (err) {
+      console.warn("[VoiceMessagePlayer] audio.play() failed:", err);
+      onErrorToast?.("语音播放失败，请重试");
+    }
+  }, [
+    loading,
+    playing,
+    audioObjectUrl,
+    onResolveUrl,
+    payload.attachmentId,
+    payload.mimeType,
+    payload.fileName,
+    ensureAudioElement,
+    onErrorToast,
+  ]);
+
+  const handleSeek = (ratio: number) => {
+    const audio = audioRef.current;
+    if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) {
+      void handleTogglePlay();
+      return;
+    }
+    const clamped = Math.max(0, Math.min(1, ratio));
+    audio.currentTime = audio.duration * clamped;
+    setCurrentSec(audio.currentTime);
+  };
+
+  const progress = durationSec > 0 ? Math.min(1, currentSec / durationSec) : 0;
+  const displaySeconds = playing
+    ? Math.max(1, Math.ceil(Math.max(0, durationSec - currentSec)))
+    : durationSec > 0
+      ? Math.max(1, Math.round(durationSec))
+      : 0;
+  // 按语音时长动态伸缩气泡宽度（1s ~ 60s -> 156px ~ 244px）
+  const bubbleWidth = Math.round(156 + Math.min(60, Math.max(1, durationSec || 3)) * 1.45);
+
+  return (
+    <div
+      className="flex items-center gap-2.5 select-none"
+      style={{ width: `${bubbleWidth}px`, maxWidth: "100%" }}
+    >
+      <button
+        type="button"
+        disabled={loading}
+        onClick={() => void handleTogglePlay()}
+        aria-label={playing ? "暂停语音" : "播放语音"}
+        className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 border-0 cursor-pointer transition-transform active:scale-95"
+        style={{
+          background: isSelf ? "rgba(255,255,255,0.22)" : "var(--accent-soft)",
+          color: isSelf ? "#fff" : "var(--accent)",
+        }}
+      >
+        {loading ? (
+          <Loader2 size={14} className="animate-spin" />
+        ) : playing ? (
+          <Pause size={14} fill="currentColor" />
+        ) : (
+          <Play size={14} fill="currentColor" className="translate-x-[1px]" />
+        )}
+      </button>
+
+      <div
+        className="flex-1 h-6 flex items-center gap-[2.5px] cursor-pointer"
+        role="slider"
+        aria-label="语音播放进度"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(durationSec || 0)}
+        aria-valuenow={Math.round(currentSec)}
+        onClick={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (rect.width > 0) {
+            handleSeek((e.clientX - rect.left) / rect.width);
+          }
+        }}
+      >
+        {bars.map((heightRatio, idx) => {
+          const barProgress = (idx + 0.5) / bars.length;
+          const active = playing ? barProgress <= progress : false;
+          return (
+            <span
+              key={idx}
+              className="flex-1 rounded-full transition-colors duration-100"
+              style={{
+                height: `${Math.round(5 + heightRatio * 15)}px`,
+                background: isSelf
+                  ? active
+                    ? "#ffffff"
+                    : "rgba(255,255,255,0.42)"
+                  : active
+                    ? "var(--accent)"
+                    : "var(--border-strong)",
+              }}
+            />
+          );
+        })}
+      </div>
+
+      <span
+        className="text-[11.5px] font-mono-tabular shrink-0 min-w-[24px] text-right"
+        style={{ opacity: 0.85 }}
+      >
+        {displaySeconds > 0 ? `${displaySeconds}″` : "语音"}
+      </span>
+    </div>
+  );
 }
 
 /**
@@ -398,39 +691,12 @@ export function MediaMessageBubble({
 
   if (contentType === ContentType.VOICE) {
     return (
-      <div className="flex flex-col gap-1.5 min-w-[200px]">
-        {mediaPlayUrl ? (
-          <audio src={mediaPlayUrl} controls autoPlay className="w-full h-9" />
-        ) : (
-          <button
-            type="button"
-            disabled={actionBusy}
-            onClick={() => void handleLoadInlineMedia()}
-            className="flex items-center gap-2.5 bg-transparent border-0 p-0 cursor-pointer text-left"
-            style={{ color: "inherit" }}
-          >
-            <span
-              className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
-              style={{
-                background: isSelf ? "rgba(255,255,255,0.2)" : "var(--accent-soft)",
-                color: isSelf ? "#fff" : "var(--accent)",
-              }}
-            >
-              {actionBusy ? <Loader2 size={15} className="animate-spin" /> : <Mic size={15} />}
-            </span>
-            <div className="min-w-0">
-              <div className="text-[13px] font-medium truncate">
-                {payload.fileName || "语音消息"}
-              </div>
-              <div className="text-[11px]" style={{ opacity: 0.78 }}>
-                {payload.durationMs
-                  ? `${Math.max(1, Math.round(payload.durationMs / 1000))}″`
-                  : formatFileSize(payload.fileSize) || "点击播放"}
-              </div>
-            </div>
-          </button>
-        )}
-      </div>
+      <VoiceMessagePlayer
+        payload={payload}
+        isSelf={isSelf}
+        onResolveUrl={onResolveUrl}
+        onErrorToast={onErrorToast}
+      />
     );
   }
 
