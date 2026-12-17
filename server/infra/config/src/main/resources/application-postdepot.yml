@@ -8,6 +8,7 @@ spring:
       - classpath:shared/attachment-token.yml
       - classpath:modules/postdepot.yml
       - classpath:profiles/cluster.yml
+      - optional:classpath:profiles/local.yml
 ---
 spring:
   application:

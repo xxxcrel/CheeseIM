@@ -6,6 +6,7 @@ spring:
       - classpath:shared/auth-token.yml
       - classpath:modules/postdesk.yml
       - classpath:profiles/cluster.yml
+      - optional:classpath:profiles/local.yml
 ---
 spring:
   application:

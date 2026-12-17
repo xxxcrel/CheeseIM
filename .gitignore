@@ -31,6 +31,7 @@ node_modules/
 dist/
 .dart_tool/
 .env.local
+server/infra/config/src/main/resources/profiles/local.yml
 server/perf/artifacts/
 server/perf/tcp-loadgen/tcp-loadgen
 /skills/

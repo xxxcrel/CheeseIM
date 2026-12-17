@@ -7,6 +7,7 @@ spring:
       - classpath:shared/direct-push-client.yml
       - classpath:modules/postman.yml
       - classpath:profiles/cluster.yml
+      - optional:classpath:profiles/local.yml
 ---
 spring:
   application:

@@ -14,6 +14,7 @@ spring:
       - classpath:modules/postmaster.yml
       - classpath:modules/postman.yml
       - classpath:modules/postbox.yml
+      - optional:classpath:profiles/local.yml
 ---
 # 单 JVM all-in-one 进程配置（覆盖进程级标识、端口、探针、Chronicle 队列与本地开发默认密钥）
 spring:

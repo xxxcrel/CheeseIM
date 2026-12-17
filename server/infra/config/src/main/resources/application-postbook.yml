@@ -6,6 +6,7 @@ spring:
       - classpath:shared/dubbo-standalone.yml
       - classpath:modules/postbook.yml
       - classpath:profiles/cluster.yml
+      - optional:classpath:profiles/local.yml
 ---
 spring:
   application:
