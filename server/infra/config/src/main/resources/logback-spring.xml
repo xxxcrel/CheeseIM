@@ -228,7 +228,8 @@
     <logger name="com.zaxxer.hikari"                     level="WARN"/>
     <logger name="org.apache.catalina"                   level="WARN"/>
     <logger name="org.apache.coyote"                     level="WARN"/>
-    <logger name="org.jooq.Constants"                    level="WARN"/>
-    <logger name="org.hibernate.validator.internal.util" level="WARN"/>
+    <logger name="org.jooq.Constants"                                      level="WARN"/>
+    <logger name="org.jooq.impl.DefaultExecuteContext.logVersionSupport"   level="ERROR"/>
+    <logger name="org.hibernate.validator.internal.util"                   level="WARN"/>
 
 </configuration>

@@ -47,8 +47,6 @@ import java.util.Map;
         }
 )
 @EnableDubbo(scanBasePackages = {
-        "com.cheeseocean.im.common",
-        "com.cheeseocean.im.postdesk",
         "com.cheeseocean.im.postbook",
         "com.cheeseocean.im.postdepot",
         "com.cheeseocean.im.postoffice",

@@ -221,6 +221,8 @@ class ConfigLayeringTest {
                     .isEqualTo(Level.WARN);
             assertThat(context.getLogger("net.openhft.chronicle.core.internal.announcer.InternalAnnouncer").getEffectiveLevel())
                     .isEqualTo(Level.WARN);
+            assertThat(context.getLogger("org.jooq.impl.DefaultExecuteContext.logVersionSupport").getEffectiveLevel())
+                    .isEqualTo(Level.ERROR);
             assertThat(context.getLogger("postoffice").getAppender("POSTOFFICE_FILE")).isNotNull();
 
             @SuppressWarnings("unchecked")
