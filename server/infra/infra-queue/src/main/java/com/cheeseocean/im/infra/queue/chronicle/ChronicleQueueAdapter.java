@@ -126,11 +126,7 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         AtomicInteger threadIndex = new AtomicInteger();
         ExecutorService poller = Executors.newFixedThreadPool(workerCount, runnable -> {
             int idx = threadIndex.getAndIncrement();
-            Thread thread = new Thread(
-                    runnable,
-                    workerCount == 1
-                            ? "chronicle-queue-poller-" + topic + "-" + group
-                            : "chronicle-queue-poller-" + topic + "-" + group + "-" + idx);
+            Thread thread = new Thread(runnable, buildPollerThreadName(topic, workerCount, idx));
             thread.setDaemon(false);
             return thread;
         });
@@ -163,11 +159,7 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         AtomicInteger threadIndex = new AtomicInteger();
         ExecutorService poller = Executors.newFixedThreadPool(workerCount, runnable -> {
             int idx = threadIndex.getAndIncrement();
-            Thread thread = new Thread(
-                    runnable,
-                    workerCount == 1
-                            ? "chronicle-queue-batch-poller-" + topic + "-" + group
-                            : "chronicle-queue-batch-poller-" + topic + "-" + group + "-" + idx);
+            Thread thread = new Thread(runnable, buildPollerThreadName(topic, workerCount, idx));
             thread.setDaemon(false);
             return thread;
         });
@@ -507,6 +499,10 @@ public class ChronicleQueueAdapter implements QueueAdapter {
                     com.cheeseocean.im.common.api.protocol.proto.ProtoOfflinePushEvent.parseFrom(payload));
         }
         return objectMapper.readValue(payload, payloadType);
+    }
+
+    private static String buildPollerThreadName(String topic, int workerCount, int index) {
+        return workerCount == 1 ? "cq-" + topic : "cq-" + topic + "-" + index;
     }
 
     private void sleepQuietly(long millis) {

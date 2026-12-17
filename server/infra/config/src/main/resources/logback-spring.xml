@@ -23,27 +23,28 @@
 -->
 <configuration>
 
-    <property name="LOG_HOME"       value="${LOG_HOME:-logs}"/>
-    <property name="MAX_SIZE"       value="128MB"/>
-    <property name="MAX_HISTORY"    value="30"/>
-    <property name="TOTAL_SIZE_CAP" value="2GB"/>
-    <property name="LOG_PATTERN"    value="%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{50} - %msg%n"/>
+    <conversionRule conversionWord="clr" class="org.springframework.boot.logging.logback.ColorConverter"/>
+    <conversionRule conversionWord="wEx" class="org.springframework.boot.logging.logback.ExtendedWhitespaceThrowableProxyConverter"/>
+
+    <property name="LOG_HOME"        value="${LOG_HOME:-logs}"/>
+    <property name="MAX_SIZE"        value="128MB"/>
+    <property name="MAX_HISTORY"     value="30"/>
+    <property name="TOTAL_SIZE_CAP"  value="2GB"/>
+    <property name="CONSOLE_PATTERN" value="%clr(%d{HH:mm:ss.SSS}){faint} %clr(%5p) %clr([%-18.18t]){magenta} %clr(%-20logger{0}){cyan} %clr(:){faint} %m%n%wEx"/>
+    <property name="FILE_PATTERN"    value="%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"/>
 
     <!-- ══════════════════════════════════════════════════════════════════════
-         控制台 Appender（聚合所有模块输出）
-    ══════════════════════════════════════════════════════════════════════════ -->
-    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
-        <encoder>
-            <pattern>${LOG_PATTERN}</pattern>
-            <charset>UTF-8</charset>
-        </encoder>
-    </appender>
-
-    <!-- ══════════════════════════════════════════════════════════════════════
-         容器集群模式仅走异步 stdout，禁止向 emptyDir 落盘引发磁盘驱逐与 I/O 阻塞；
-         本地开发与单机模式保留模块滚动文件并加 totalSizeCap 上限。
+         容器集群模式仅走无色异步 stdout，避免 ANSI 转义符污染日志采集并防止 emptyDir 落盘；
+         本地开发与单机模式使用彩色精简控制台 + 模块独立无色滚动文件。
     ══════════════════════════════════════════════════════════════════════════ -->
     <springProfile name="cluster">
+        <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder>
+                <pattern>${FILE_PATTERN}</pattern>
+                <charset>UTF-8</charset>
+            </encoder>
+        </appender>
+
         <appender name="ASYNC_CONSOLE" class="ch.qos.logback.classic.AsyncAppender">
             <queueSize>8192</queueSize>
             <discardingThreshold>1024</discardingThreshold>
@@ -57,6 +58,13 @@
     </springProfile>
 
     <springProfile name="!cluster">
+        <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder>
+                <pattern>${CONSOLE_PATTERN}</pattern>
+                <charset>UTF-8</charset>
+            </encoder>
+        </appender>
+
         <appender name="POSTDESK_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
             <file>${LOG_HOME}/postdesk.log</file>
             <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
@@ -66,7 +74,7 @@
                 <totalSizeCap>${TOTAL_SIZE_CAP}</totalSizeCap>
             </rollingPolicy>
             <encoder>
-                <pattern>${LOG_PATTERN}</pattern>
+                <pattern>${FILE_PATTERN}</pattern>
                 <charset>UTF-8</charset>
             </encoder>
         </appender>
@@ -80,7 +88,7 @@
                 <totalSizeCap>${TOTAL_SIZE_CAP}</totalSizeCap>
             </rollingPolicy>
             <encoder>
-                <pattern>${LOG_PATTERN}</pattern>
+                <pattern>${FILE_PATTERN}</pattern>
                 <charset>UTF-8</charset>
             </encoder>
         </appender>
@@ -94,7 +102,7 @@
                 <totalSizeCap>${TOTAL_SIZE_CAP}</totalSizeCap>
             </rollingPolicy>
             <encoder>
-                <pattern>${LOG_PATTERN}</pattern>
+                <pattern>${FILE_PATTERN}</pattern>
                 <charset>UTF-8</charset>
             </encoder>
         </appender>
@@ -108,7 +116,7 @@
                 <totalSizeCap>${TOTAL_SIZE_CAP}</totalSizeCap>
             </rollingPolicy>
             <encoder>
-                <pattern>${LOG_PATTERN}</pattern>
+                <pattern>${FILE_PATTERN}</pattern>
                 <charset>UTF-8</charset>
             </encoder>
         </appender>
@@ -122,7 +130,7 @@
                 <totalSizeCap>${TOTAL_SIZE_CAP}</totalSizeCap>
             </rollingPolicy>
             <encoder>
-                <pattern>${LOG_PATTERN}</pattern>
+                <pattern>${FILE_PATTERN}</pattern>
                 <charset>UTF-8</charset>
             </encoder>
         </appender>
@@ -136,7 +144,7 @@
                 <totalSizeCap>${TOTAL_SIZE_CAP}</totalSizeCap>
             </rollingPolicy>
             <encoder>
-                <pattern>${LOG_PATTERN}</pattern>
+                <pattern>${FILE_PATTERN}</pattern>
                 <charset>UTF-8</charset>
             </encoder>
         </appender>
@@ -150,7 +158,7 @@
                 <totalSizeCap>${TOTAL_SIZE_CAP}</totalSizeCap>
             </rollingPolicy>
             <encoder>
-                <pattern>${LOG_PATTERN}</pattern>
+                <pattern>${FILE_PATTERN}</pattern>
                 <charset>UTF-8</charset>
             </encoder>
         </appender>
@@ -164,36 +172,36 @@
                 <totalSizeCap>${TOTAL_SIZE_CAP}</totalSizeCap>
             </rollingPolicy>
             <encoder>
-                <pattern>${LOG_PATTERN}</pattern>
+                <pattern>${FILE_PATTERN}</pattern>
                 <charset>UTF-8</charset>
             </encoder>
         </appender>
 
-        <logger name="cheese-im-postdesk" level="INFO" additivity="true">
+        <logger name="postdesk" level="INFO" additivity="true">
             <appender-ref ref="POSTDESK_FILE"/>
         </logger>
 
-        <logger name="cheese-im-postbook" level="INFO" additivity="true">
+        <logger name="postbook" level="INFO" additivity="true">
             <appender-ref ref="POSTBOOK_FILE"/>
         </logger>
 
-        <logger name="cheese-im-postdepot" level="INFO" additivity="true">
+        <logger name="postdepot" level="INFO" additivity="true">
             <appender-ref ref="POSTDEPOT_FILE"/>
         </logger>
 
-        <logger name="cheese-im-postmaster" level="INFO" additivity="true">
+        <logger name="postmaster" level="INFO" additivity="true">
             <appender-ref ref="POSTMASTER_FILE"/>
         </logger>
 
-        <logger name="cheese-im-postoffice" level="INFO" additivity="true">
+        <logger name="postoffice" level="INFO" additivity="true">
             <appender-ref ref="POSTOFFICE_FILE"/>
         </logger>
 
-        <logger name="cheese-im-postman" level="INFO" additivity="true">
+        <logger name="postman" level="INFO" additivity="true">
             <appender-ref ref="POSTMAN_FILE"/>
         </logger>
 
-        <logger name="cheese-im-postbox" level="INFO" additivity="true">
+        <logger name="postbox" level="INFO" additivity="true">
             <appender-ref ref="POSTBOX_FILE"/>
         </logger>
 
@@ -207,13 +215,20 @@
     </springProfile>
 
     <!-- ══════════════════════════════════════════════════════════════════════
-         降噪：第三方框架只输出 WARN 及以上
+         降噪：第三方框架与底层队列仅输出 WARN 及以上
     ══════════════════════════════════════════════════════════════════════════ -->
-    <logger name="org.springframework.kafka" level="WARN"/>
-    <logger name="org.apache.kafka"          level="WARN"/>
-    <logger name="io.netty"                  level="WARN"/>
-    <logger name="org.apache.dubbo"          level="WARN"/>
-    <logger name="redis.clients.jedis"       level="WARN"/>
-    <logger name="org.springframework.data.mongodb" level="WARN"/>
+    <logger name="net.openhft.chronicle"                 level="WARN"/>
+    <logger name="org.springframework.kafka"             level="WARN"/>
+    <logger name="org.apache.kafka"                      level="WARN"/>
+    <logger name="io.netty"                              level="WARN"/>
+    <logger name="io.lettuce"                            level="WARN"/>
+    <logger name="org.apache.dubbo"                      level="WARN"/>
+    <logger name="redis.clients.jedis"                   level="WARN"/>
+    <logger name="org.springframework.data.mongodb"      level="WARN"/>
+    <logger name="com.zaxxer.hikari"                     level="WARN"/>
+    <logger name="org.apache.catalina"                   level="WARN"/>
+    <logger name="org.apache.coyote"                     level="WARN"/>
+    <logger name="org.jooq.Constants"                    level="WARN"/>
+    <logger name="org.hibernate.validator.internal.util" level="WARN"/>
 
 </configuration>

@@ -7,6 +7,7 @@ dependencies {
     compileOnly 'org.apache.dubbo:dubbo-spring-boot-starter'
     compileOnly 'org.apache.dubbo.extensions:dubbo-metadata-report-consul'
     compileOnly 'org.slf4j:slf4j-api'
+    testImplementation 'ch.qos.logback:logback-classic'
 }
 
 jar {

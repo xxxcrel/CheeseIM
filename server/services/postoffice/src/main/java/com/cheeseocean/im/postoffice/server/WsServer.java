@@ -69,7 +69,7 @@ public class WsServer implements CommandLineRunner, Server {
     }
 
     public void start() throws Exception {
-        logger.info("Starting WebSocket Server with config: {}", websocketConfig);
+        logger.debug("Starting WebSocket Server with config: {}", websocketConfig);
 
         WsChannelInitializer channelInitializer = new WsChannelInitializer();
         channelInitializer.initSslContext();
@@ -97,17 +97,13 @@ public class WsServer implements CommandLineRunner, Server {
             startTime = System.currentTimeMillis();
             channelFuture = bootstrap.bind(websocketConfig.getPort()).sync();
 
-            logger.info("WebSocket Server started successfully on port {} (transport={})",
-                    websocketConfig.getPort(), transportSupport.transportMode());
-            logger.info("WebSocket endpoint: {}://localhost:{}{}",
+            logger.info("WebSocket listening on {}://localhost:{}{} (transport={}, workers={}, maxConn={})",
                     websocketConfig.getSsl().isEnabled() ? "wss" : "ws",
                     websocketConfig.getPort(),
-                    websocketConfig.getPath());
-            logger.info("Server configuration: bossThreads={}, workerThreads={}, maxConnections={}, compression={}",
-                    websocketConfig.getBossThreads(),
+                    websocketConfig.getPath(),
+                    transportSupport.transportMode(),
                     websocketConfig.getActualWorkerThreads(),
-                    serverProperties.getConnection().getMaxConnections(),
-                    websocketConfig.isCompressionEnabled());
+                    serverProperties.getConnection().getMaxConnections());
 
         } catch (Exception e) {
             logger.error("Failed to start WebSocket Server", e);

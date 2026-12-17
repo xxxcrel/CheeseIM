@@ -20,25 +20,25 @@ import org.slf4j.LoggerFactory;
 public final class CommonLoggers {
 
     /** 前台柜台模块：HTTP 入口、鉴权、幂等、限流与 S2S 管理面 */
-    public static final Logger POSTDESK = LoggerFactory.getLogger("cheese-im-postdesk");
+    public static final Logger POSTDESK = LoggerFactory.getLogger("postdesk");
 
     /** 名录账簿模块：用户、好友、黑名单、群组、会话元数据与实时权限 */
-    public static final Logger POSTBOOK = LoggerFactory.getLogger("cheese-im-postbook");
+    public static final Logger POSTBOOK = LoggerFactory.getLogger("postbook");
 
     /** 包裹仓模块：媒体上传下载授权、对象存储适配器与异步媒体处理 */
-    public static final Logger POSTDEPOT = LoggerFactory.getLogger("cheese-im-postdepot");
+    public static final Logger POSTDEPOT = LoggerFactory.getLogger("postdepot");
 
     /** 接入网关模块：WebSocket / TCP 长连接管理、在线路由维护 */
-    public static final Logger POSTOFFICE = LoggerFactory.getLogger("cheese-im-postoffice");
+    public static final Logger POSTOFFICE = LoggerFactory.getLogger("postoffice");
 
     /** 消息流转核心模块：seq 分配、ingress 处理、history 持久化、会话状态同步 */
-    public static final Logger POSTMASTER = LoggerFactory.getLogger("cheese-im-postmaster");
+    public static final Logger POSTMASTER = LoggerFactory.getLogger("postmaster");
 
     /** 在线投递模块：DELIVERY 直连推流与在线控制通知补偿 */
-    public static final Logger POSTMAN = LoggerFactory.getLogger("cheese-im-postman");
+    public static final Logger POSTMAN = LoggerFactory.getLogger("postman");
 
     /** 离线信箱模块：OFFLINE_PUSH 消费、推送租约状态机与五厂商离线推送 */
-    public static final Logger POSTBOX = LoggerFactory.getLogger("cheese-im-postbox");
+    public static final Logger POSTBOX = LoggerFactory.getLogger("postbox");
 
     private CommonLoggers() {
     }

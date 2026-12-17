@@ -67,7 +67,7 @@ public class TcpServer implements CommandLineRunner, Server {
     }
 
     public void start() throws Exception {
-        logger.info("Starting TCP Server on port: {}", tcpConfig.getPort());
+        logger.debug("Starting TCP Server on port: {}", tcpConfig.getPort());
 
         TcpChannelInitializer channelInitializer = new TcpChannelInitializer();
         channelInitializer.initSslContext();
@@ -95,12 +95,11 @@ public class TcpServer implements CommandLineRunner, Server {
             startTime = System.currentTimeMillis();
             channelFuture = bootstrap.bind(tcpConfig.getPort()).sync();
 
-            logger.info("TCP Server started successfully on port: {} (transport={})",
-                    tcpConfig.getPort(), transportSupport.transportMode());
-            logger.info("TCP Server configuration: bossThreads={}, workerThreads={}, backlog={}",
-                    tcpConfig.getBossThreads(),
-                    tcpConfig.getActualWorkerThreads(),
-                    tcpConfig.getBacklog());
+            logger.info("TCP listening on :{} (transport={}, ssl={}, workers={})",
+                    tcpConfig.getPort(),
+                    transportSupport.transportMode(),
+                    tcpConfig.getSsl().isEnabled(),
+                    tcpConfig.getActualWorkerThreads());
 
         } catch (Exception e) {
             logger.error("Failed to start TCP Server on port: {}", tcpConfig.getPort(), e);
@@ -139,7 +138,7 @@ public class TcpServer implements CommandLineRunner, Server {
             ServerProperties.SslConfig sslConfig = tcpConfig.getSsl();
 
             if (!sslConfig.isEnabled()) {
-                logger.info("TCP SSL is disabled");
+                logger.debug("TCP SSL is disabled");
                 return;
             }
 

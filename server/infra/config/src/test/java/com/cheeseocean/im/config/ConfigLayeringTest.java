@@ -1,10 +1,21 @@
 package com.cheeseocean.im.config;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.LoggingEvent;
+import ch.qos.logback.core.ConsoleAppender;
+import ch.qos.logback.core.encoder.Encoder;
+import ch.qos.logback.core.status.Status;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.ansi.AnsiOutput;
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
 import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.boot.logging.LoggingInitializationContext;
+import org.springframework.boot.logging.logback.LogbackLoggingSystem;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.MapPropertySource;
@@ -13,6 +24,8 @@ import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.io.ClassPathResource;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -180,6 +193,59 @@ class ConfigLayeringTest {
         assertThat(ops.getProperty("cheeseim.queue.kafka.topics.auto-create-enabled")).isEqualTo("false");
         assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.delivery")).isEqualTo("128");
         assertThat(ops.getProperty("cheeseim.queue.dlt.operations.enabled")).isEqualTo("true");
+    }
+
+    @Test
+    void logbackSpringShouldRenderColorizedCompactConsoleAndSilenceChronicleNoise(@TempDir Path tempDir) {
+        ConfigurableEnvironment env = loadEnvironment(
+                "application-all",
+                List.of(),
+                Map.of("LOG_HOME", tempDir.toString())
+        );
+        assertThat(env.getProperty("spring.output.ansi.enabled")).isEqualTo("always");
+
+        AnsiOutput.setEnabled(AnsiOutput.Enabled.ALWAYS);
+        LogbackLoggingSystem system = new LogbackLoggingSystem(getClass().getClassLoader());
+        try {
+            system.beforeInitialize();
+            system.initialize(new LoggingInitializationContext(env), "classpath:logback-spring.xml", null);
+
+            LoggerContext context = (LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
+            List<String> warnings = context.getStatusManager().getCopyOfStatusList().stream()
+                    .filter(s -> s.getLevel() >= Status.WARN)
+                    .map(Status::getMessage)
+                    .toList();
+            assertThat(warnings).as("logback-spring.xml must initialize without warnings").isEmpty();
+
+            assertThat(context.getLogger("net.openhft.chronicle.threads.DiskSpaceMonitor").getEffectiveLevel())
+                    .isEqualTo(Level.WARN);
+            assertThat(context.getLogger("net.openhft.chronicle.core.internal.announcer.InternalAnnouncer").getEffectiveLevel())
+                    .isEqualTo(Level.WARN);
+            assertThat(context.getLogger("postoffice").getAppender("POSTOFFICE_FILE")).isNotNull();
+
+            @SuppressWarnings("unchecked")
+            ConsoleAppender<ILoggingEvent> console =
+                    (ConsoleAppender<ILoggingEvent>) context.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME).getAppender("CONSOLE");
+            assertThat(console).isNotNull();
+            Encoder<ILoggingEvent> encoder = console.getEncoder();
+            LoggingEvent event = new LoggingEvent(
+                    "test",
+                    context.getLogger("postoffice"),
+                    Level.INFO,
+                    "TCP listening on :5148",
+                    null,
+                    null
+            );
+            event.setThreadName("cq-ingress-0");
+            String rendered = new String(encoder.encode(event), StandardCharsets.UTF_8);
+            assertThat(rendered)
+                    .contains("\u001B[")
+                    .contains("[cq-ingress-0")
+                    .contains("postoffice")
+                    .contains("TCP listening on :5148");
+        } finally {
+            system.cleanUp();
+        }
     }
 
     private static ConfigurableEnvironment loadEnvironment(
