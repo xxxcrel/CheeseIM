@@ -134,8 +134,12 @@ export function NavRail() {
             size="md"
             value={navTab === "chats" || navTab === "contacts" ? navTab : null}
             onValueChange={setNavTab}
-            highlightClassName="bg-[#36405a]"
-            glassClassName="bg-[#212634] border border-white/15 p-1 [&_button]:!w-10 [&_button]:!h-10 [&_button]:!px-0 [&_button_svg]:!size-[19px] [&_button]:!text-white/72 [&_button:hover]:!text-white [&_button[aria-checked=true]]:!text-white"
+            highlightClassName={effectiveTheme === "dark" ? "bg-[#36405a]" : "bg-white shadow-xs"}
+            glassClassName={
+              effectiveTheme === "dark"
+                ? "bg-[#212634] border border-white/15 p-1 [&_button]:!w-10 [&_button]:!h-10 [&_button]:!px-0 [&_button_svg]:!size-[19px] [&_button]:!text-white/72 [&_button:hover]:!text-white [&_button[aria-checked=true]]:!text-white"
+                : "bg-[#e5e8ef] border border-slate-900/10 p-1 [&_button]:!w-10 [&_button]:!h-10 [&_button]:!px-0 [&_button_svg]:!size-[19px] [&_button]:!text-slate-600 [&_button:hover]:!text-slate-900 [&_button[aria-checked=true]]:!text-slate-900"
+            }
             options={primaryItems.map((item) => {
               const Icon = item.icon;
               const active = navTab === item.id;
@@ -200,7 +204,7 @@ export function NavRail() {
       <AdaptiveButtonGroup
         ariaLabel="导航工具区"
         orientation="vertical"
-        glassTone="dark"
+        glassTone="auto"
         glassSize="lg"
         glassSwellScale={0.3}
         items={utilityItems}

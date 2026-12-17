@@ -27,7 +27,7 @@ export const defaultEndpoints: EndpointConfig = {
 };
 
 export const defaultPreferences: Preferences = {
-  theme: "light",
+  theme: "dark",
   density: "comfortable",
   sendKey: "enter",
   soundEnabled: true,

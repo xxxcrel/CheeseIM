@@ -321,10 +321,11 @@ export function ChatComposer({
                   key={group.id}
                   type="button"
                   onClick={() => setEmojiGroupId(group.id)}
-                  className="px-2.5 py-1 rounded-[7px] text-xs font-medium border-0 cursor-pointer transition-colors"
+                  className="px-2.5 py-1 rounded-[7px] text-xs font-medium cursor-pointer transition-colors"
                   style={{
-                    background: active ? "var(--accent-soft)" : "transparent",
-                    color: active ? "var(--accent)" : "var(--ink-secondary)",
+                    background: active ? "var(--selection-bg)" : "transparent",
+                    border: active ? "1px solid var(--selection-border)" : "1px solid transparent",
+                    color: active ? "var(--selection-ink)" : "var(--ink-secondary)",
                   }}
                 >
                   {group.label}

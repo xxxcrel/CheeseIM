@@ -39,17 +39,17 @@ export function ModalShell({
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
-      className={`fixed inset-0 z-50 flex justify-center p-4 ${
+      className={`fixed inset-0 z-50 flex justify-center p-4 backdrop-blur-[2px] ${
         align === "top" ? "items-start pt-[12vh]" : "items-center"
       }`}
-      style={{ background: "rgba(15, 23, 42, 0.45)" }}
+      style={{ background: "rgba(4, 4, 8, 0.64)" }}
       onClick={onClose}
     >
       <div
         className={`animate-modal-in w-full ${maxWidthClass} rounded-[14px] overflow-hidden`}
         style={{
-          background: "var(--bg-canvas)",
-          border: "1px solid var(--border-hairline)",
+          background: "var(--bg-elevated)",
+          border: "1px solid var(--border-strong)",
           boxShadow: "var(--shadow-modal)",
         }}
         onClick={(e) => e.stopPropagation()}

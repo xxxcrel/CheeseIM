@@ -31,7 +31,7 @@ type Preferences struct {
 // DefaultPreferences 返回默认桌面偏好设置。
 func DefaultPreferences() Preferences {
 	return Preferences{
-		Theme:                 "light",
+		Theme:                 "dark",
 		Wallpaper:             "mist",
 		LiquidGlass:           false,
 		Density:               "comfortable",

@@ -194,7 +194,7 @@ export function ContactsPane() {
                   title="添加好友"
                   className="editorial-icon-btn h-9 w-9 shrink-0"
                   style={{
-                    background: "var(--bg-canvas)",
+                    background: "var(--bg-input)",
                     border: "1px solid var(--border-hairline)",
                   }}
                 >
@@ -208,7 +208,7 @@ export function ContactsPane() {
                   title="创建群聊"
                   className="editorial-icon-btn h-9 w-9 shrink-0"
                   style={{
-                    background: "var(--bg-canvas)",
+                    background: "var(--bg-input)",
                     border: "1px solid var(--border-hairline)",
                   }}
                 >

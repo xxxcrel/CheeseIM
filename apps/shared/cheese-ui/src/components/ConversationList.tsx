@@ -97,7 +97,7 @@ export function ConversationList() {
             </span>
             <span
               className="text-[11.5px] shrink-0 font-mono-tabular"
-              style={{ color: "var(--ink-tertiary)" }}
+              style={{ color: active ? "var(--selection-ink)" : "var(--ink-tertiary)" }}
             >
               {formatListTimestamp(conv.lastMessageTime)}
             </span>
@@ -134,11 +134,18 @@ export function ConversationList() {
               )}
               {conv.unreadCount > 0 && (
                 <span
-                  className="min-w-[19px] h-[19px] px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center tabular-nums"
-                  style={{
-                    background: isMuted ? "var(--border-strong)" : "var(--accent)",
-                    color: isMuted ? "var(--ink-primary)" : "var(--ink-on-accent)",
-                  }}
+                  className={`count-pill ${
+                    isMuted ? "" : active ? "count-pill--accent" : ""
+                  }`}
+                  style={
+                    !isMuted && !active
+                      ? {
+                          background: "var(--accent)",
+                          borderColor: "transparent",
+                          color: "var(--ink-on-accent)",
+                        }
+                      : undefined
+                  }
                 >
                   {conv.unreadCount > 99 ? "99+" : conv.unreadCount}
                 </span>
@@ -225,7 +232,7 @@ export function ConversationList() {
                 aria-label="搜索会话与消息"
                 className="flex-1 h-9 px-3 rounded-[9px] flex items-center justify-between text-[13px] cursor-pointer transition-colors"
                 style={{
-                  background: "var(--bg-canvas)",
+                  background: "var(--bg-input)",
                   border: "1px solid var(--border-hairline)",
                   color: "var(--ink-secondary)",
                 }}
@@ -234,16 +241,7 @@ export function ConversationList() {
                   <Search size={14} style={{ color: "var(--ink-tertiary)" }} />
                   <span>搜索会话与消息</span>
                 </span>
-                <kbd
-                  className="text-[11px] px-1.5 py-0.5 rounded-[5px] font-mono-tabular"
-                  style={{
-                    background: "var(--bg-surface)",
-                    color: "var(--ink-tertiary)",
-                    border: "1px solid var(--border-hairline)",
-                  }}
-                >
-                  ⌘K
-                </kbd>
+                <kbd className="kbd-cap font-mono-tabular">⌘K</kbd>
               </button>
               <button
                 type="button"
@@ -252,7 +250,7 @@ export function ConversationList() {
                 title="新建群聊"
                 className="editorial-icon-btn h-9 w-9 shrink-0"
                 style={{
-                  background: "var(--bg-canvas)",
+                  background: "var(--bg-input)",
                   border: "1px solid var(--border-hairline)",
                 }}
               >

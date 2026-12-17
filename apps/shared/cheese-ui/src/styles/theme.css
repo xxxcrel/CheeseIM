@@ -3,18 +3,20 @@
 /* ==================== 语义设计 Token（Light / Dark） ==================== */
 :root,
 [data-theme="light"] {
-  /* 表面阶梯：Warm Alabaster & Dark Charcoal Rail */
-  --bg-rail: #161920;
-  --rail-ink: #9ca3af;
-  --rail-ink-active: #ffffff;
-  --rail-hover: rgba(255, 255, 255, 0.08);
-  --rail-active: rgba(255, 255, 255, 0.15);
-  --rail-border: rgba(255, 255, 255, 0.08);
+  /* 表面阶梯：Warm Alabaster 统一浅色工作台 */
+  --bg-rail: #eef0f4;
+  --rail-ink: #64748b;
+  --rail-ink-active: #111827;
+  --rail-hover: rgba(15, 23, 42, 0.055);
+  --rail-active: #ffffff;
+  --rail-active-border: #d5dae3;
+  --rail-border: #e3e6ec;
   --bg-sidebar: #f5f6f8;
   --bg-canvas: #ffffff;
   --bg-canvas-subtle: #fafbfc;
   --bg-surface: #eceff3;
   --bg-elevated: #ffffff;
+  --bg-input: #f4f5f8;
   --bg-bubble-in: #ffffff;
   --bg-bubble-in-border: #e5e7eb;
   --bg-bubble-out: #1d4ed8;
@@ -25,15 +27,20 @@
   --ink-tertiary: #64748b;
   --ink-on-accent: #ffffff;
 
-  /* 边界线条 */
+  /* 边界线条与高光 */
   --border-hairline: #e5e7eb;
   --border-strong: #d1d5db;
+  --rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --btn-primary-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.22);
 
-  /* 单一克制主色：Deep Mineral Cobalt */
-  --accent: #1d4ed8;
-  --accent-hover: #1e40af;
-  --accent-soft: #eff6ff;
-  --accent-ring: rgba(29, 78, 216, 0.16);
+  /* 单一克制主色：Electric Mineral Cobalt */
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --accent-ring: rgba(37, 99, 235, 0.2);
+  --selection-bg: rgba(37, 99, 235, 0.08);
+  --selection-border: rgba(37, 99, 235, 0.36);
+  --selection-ink: #1d4ed8;
 
   /* 语义状态色 */
   --status-ok: #15803d;
@@ -45,8 +52,9 @@
 
   /* 阴影与舞台 */
   --shadow-subtle: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow-floating: 0 8px 24px -6px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
-  --shadow-modal: 0 20px 50px -12px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(15, 23, 42, 0.08);
+  --shadow-floating: 0 10px 28px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --shadow-modal: 0 22px 54px -12px rgba(15, 23, 42, 0.24), 0 4px 12px rgba(15, 23, 42, 0.08);
+  --shadow-primary-btn: 0 1px 2px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.22);
   --shadow-shell:
     0 32px 84px -18px rgba(15, 23, 42, 0.28),
     0 12px 30px -10px rgba(15, 23, 42, 0.14),
@@ -59,37 +67,44 @@
 }
 
 [data-theme="dark"] {
-  /* 曜石光学暗色体系（Obsidian Optics） */
-  --bg-rail: #080a0f;
-  --rail-ink: #8a8f98;
-  --rail-ink-active: #f7f8f8;
-  --rail-hover: rgba(255, 255, 255, 0.06);
-  --rail-active: rgba(255, 255, 255, 0.13);
-  --rail-border: rgba(255, 255, 255, 0.08);
-  --bg-sidebar: #0d0f16;
-  --bg-canvas: #11141d;
-  --bg-canvas-subtle: #0f121a;
-  --bg-surface: #181c27;
-  --bg-elevated: #171b26;
+  /* 碳黑电蓝暗色体系（Carbon Cobalt） */
+  --bg-rail: #070709;
+  --rail-ink: #7e808d;
+  --rail-ink-active: #f4f4f6;
+  --rail-hover: rgba(255, 255, 255, 0.055);
+  --rail-active: #16161d;
+  --rail-active-border: rgba(255, 255, 255, 0.12);
+  --rail-border: rgba(255, 255, 255, 0.065);
+  --bg-sidebar: #0a0a0d;
+  --bg-canvas: #0c0c10;
+  --bg-canvas-subtle: #09090c;
+  --bg-surface: #14141a;
+  --bg-elevated: #121217;
+  --bg-input: #0e0e13;
   --bg-bubble-in: #1a1f2c;
   --bg-bubble-in-border: rgba(255, 255, 255, 0.08);
   --bg-bubble-out: #2563eb;
 
   /* 文本阶梯（冷白 + 雾灰，WCAG AA >= 4.5:1） */
-  --ink-primary: #f7f8f8;
-  --ink-secondary: #a1a8b8;
-  --ink-tertiary: #8a8f98;
+  --ink-primary: #f4f4f6;
+  --ink-secondary: #9496a1;
+  --ink-tertiary: #636572;
   --ink-on-accent: #ffffff;
 
-  /* 边界线条 */
-  --border-hairline: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  /* 边界线条与顶部内高光 */
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --btn-primary-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.22);
 
-  /* 主色 */
-  --accent: #5b93ff;
-  --accent-hover: #7aa8ff;
-  --accent-soft: rgba(91, 147, 255, 0.16);
-  --accent-ring: rgba(147, 197, 253, 0.28);
+  /* 主色与标志性电钴蓝选中态 */
+  --accent: #3370ff;
+  --accent-hover: #4780ff;
+  --accent-soft: rgba(51, 112, 255, 0.16);
+  --accent-ring: rgba(59, 130, 246, 0.3);
+  --selection-bg: rgba(37, 99, 235, 0.16);
+  --selection-border: rgba(59, 130, 246, 0.48);
+  --selection-ink: #93c5fd;
 
   /* 语义状态色 */
   --status-ok: #34d399;
@@ -100,15 +115,25 @@
   --status-danger-bg: rgba(248, 113, 113, 0.14);
 
   /* 阴影与舞台 */
-  --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-floating: 0 12px 32px -6px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.36);
-  --shadow-modal: 0 26px 64px -12px rgba(0, 0, 0, 0.72), 0 4px 12px rgba(0, 0, 0, 0.45);
+  --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.48);
+  --shadow-floating:
+    0 14px 36px -6px rgba(0, 0, 0, 0.72),
+    0 4px 12px rgba(0, 0, 0, 0.46),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-modal:
+    0 28px 72px -12px rgba(0, 0, 0, 0.84),
+    0 8px 20px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --shadow-primary-btn:
+    0 1px 2px rgba(0, 0, 0, 0.55),
+    0 0 18px -4px rgba(51, 112, 255, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
   --shadow-shell:
-    0 28px 80px -12px rgba(0, 0, 0, 0.76),
-    0 12px 32px -8px rgba(0, 0, 0, 0.56),
-    0 0 0 1px rgba(255, 255, 255, 0.1);
-  --stage-scrim: rgba(5, 6, 8, 0.62);
-  --stage-solid-bg: #050608;
+    0 32px 88px -12px rgba(0, 0, 0, 0.86),
+    0 14px 36px -8px rgba(0, 0, 0, 0.64),
+    0 0 0 1px rgba(255, 255, 255, 0.09);
+  --stage-scrim: rgba(4, 4, 7, 0.58);
+  --stage-solid-bg: #050507;
 
   --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
   color-scheme: dark;
@@ -365,13 +390,13 @@
     background: radial-gradient(ellipse 68% 48% at 50% 0%, rgba(59, 130, 246, 0.18), transparent 72%);
   }
 
-  /* 左侧深炭黑导航轨按钮 */
+  /* 左侧碳黑导航轨按钮 */
   .rail-nav-btn {
     position: relative;
-    width: 40px;
-    height: 40px;
+    width: 38px;
+    height: 38px;
     border-radius: 10px;
-    border: 0;
+    border: 1px solid transparent;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -380,7 +405,9 @@
     cursor: pointer;
     transition:
       background-color 150ms var(--ease-standard),
-      color 150ms var(--ease-standard);
+      border-color 150ms var(--ease-standard),
+      color 150ms var(--ease-standard),
+      box-shadow 150ms var(--ease-standard);
   }
 
   .rail-nav-btn:hover {
@@ -391,16 +418,18 @@
   .rail-nav-btn--active,
   .rail-nav-btn--active:hover {
     background: var(--rail-active);
+    border-color: var(--rail-active-border);
     color: var(--rail-ink-active);
+    box-shadow: var(--rim-highlight), var(--shadow-subtle);
   }
 
   /* 表单与按钮原语 */
   .editorial-input {
     width: 100%;
-    background: var(--bg-canvas);
+    background: var(--bg-input);
     color: var(--ink-primary);
     border: 1px solid var(--border-hairline);
-    border-radius: 8px;
+    border-radius: 9px;
     padding: 9px 12px;
     font-size: 13.5px;
     line-height: 1.4;
@@ -459,11 +488,12 @@
 
   /* 复合输入框外框（支持左侧前缀提示/图标 + 右侧显隐/清除按钮，单层聚焦环） */
   .input-shell {
-    background: var(--bg-canvas);
+    background: var(--bg-input);
     border: 1px solid var(--border-hairline);
     transition:
       border-color 150ms var(--ease-standard),
-      box-shadow 150ms var(--ease-standard);
+      box-shadow 150ms var(--ease-standard),
+      background-color 150ms var(--ease-standard);
   }
 
   .input-shell:hover {
@@ -500,15 +530,16 @@
     gap: 6px;
     background: var(--accent);
     color: var(--ink-on-accent);
-    border: 1px solid transparent;
-    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--accent-hover) 72%, #ffffff 28%);
+    border-radius: 9px;
     padding: 8px 14px;
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    box-shadow: var(--shadow-subtle);
+    box-shadow: var(--shadow-primary-btn);
     transition:
       background-color 150ms var(--ease-standard),
+      box-shadow 150ms var(--ease-standard),
       transform 120ms var(--ease-standard),
       opacity 150ms var(--ease-standard);
   }
@@ -532,14 +563,15 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    background: var(--bg-canvas);
+    background: var(--bg-surface);
     color: var(--ink-primary);
-    border: 1px solid var(--border-hairline);
-    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
     padding: 7px 12px;
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;
+    box-shadow: var(--rim-highlight);
     transition:
       background-color 150ms var(--ease-standard),
       border-color 150ms var(--ease-standard),
@@ -547,8 +579,8 @@
   }
 
   .editorial-btn-secondary:hover:not(:disabled) {
-    background: var(--bg-surface);
-    border-color: var(--border-strong);
+    background: var(--bg-elevated);
+    border-color: var(--selection-border);
   }
 
   .editorial-btn-secondary:active:not(:disabled) {
@@ -609,12 +641,12 @@
     color: var(--ink-primary);
   }
 
-  /* 浮层菜单项与表情格（纯 CSS 悬停态，避免内联 JS 改 DOM 样式） */
+  /* 浮层菜单项与表情格（电钴蓝描边悬停态，复刻高对比暗色浮层菜单） */
   .menu-item-btn {
     width: 100%;
-    padding: 8px 10px;
-    border-radius: 9px;
-    border: 0;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
     background: transparent;
     color: var(--ink-primary);
     display: flex;
@@ -623,11 +655,15 @@
     gap: 8px;
     text-align: left;
     cursor: pointer;
-    transition: background-color 140ms var(--ease-standard);
+    transition:
+      background-color 140ms var(--ease-standard),
+      border-color 140ms var(--ease-standard),
+      color 140ms var(--ease-standard);
   }
 
   .menu-item-btn:hover {
-    background: var(--bg-surface);
+    background: var(--selection-bg);
+    border-color: var(--selection-border);
   }
 
   .emoji-cell-btn {
@@ -654,8 +690,8 @@
 
   /* 聊天专属交互原语 */
   .composer-pill {
-    border-radius: 16px;
-    background: var(--bg-canvas);
+    border-radius: 14px;
+    background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
     box-shadow: var(--shadow-floating);
     transition:
@@ -729,9 +765,9 @@
   }
 
   .conv-item-active {
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    box-shadow: var(--shadow-subtle);
+    background: var(--selection-bg);
+    border: 1px solid var(--selection-border);
+    box-shadow: inset 0 1px 0 rgba(147, 197, 253, 0.12);
   }
 
   .conv-item-idle {
@@ -741,6 +777,7 @@
 
   .conv-item-idle:hover {
     background: var(--bg-surface);
+    border-color: var(--border-hairline);
   }
 
   .conv-item-idle:active,
@@ -752,10 +789,10 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    padding: 2px;
-    border-radius: 8px;
+    padding: 3px;
+    border-radius: 9px;
     background: var(--bg-elevated);
-    border: 1px solid var(--border-hairline);
+    border: 1px solid var(--border-strong);
     box-shadow: var(--shadow-floating);
   }
 
@@ -789,8 +826,8 @@
   .segmented-control {
     display: inline-flex;
     padding: 3px;
-    border-radius: 9px;
-    background: var(--bg-surface);
+    border-radius: 10px;
+    background: var(--bg-input);
     border: 1px solid var(--border-hairline);
     gap: 2px;
   }
@@ -807,8 +844,8 @@
   }
 
   .segmented-item {
-    border: 0;
-    border-radius: 6px;
+    border: 1px solid transparent;
+    border-radius: 7px;
     padding: 5px 11px;
     font-size: 12.5px;
     font-weight: 500;
@@ -821,6 +858,7 @@
     cursor: pointer;
     transition:
       background-color 150ms var(--ease-standard),
+      border-color 150ms var(--ease-standard),
       color 150ms var(--ease-standard),
       box-shadow 150ms var(--ease-standard);
   }
@@ -830,9 +868,46 @@
   }
 
   .segmented-item--active {
-    background: var(--bg-canvas);
+    background: var(--bg-surface);
+    border-color: var(--border-strong);
     color: var(--ink-primary);
-    box-shadow: var(--shadow-subtle);
+    box-shadow: var(--rim-highlight), var(--shadow-subtle);
+  }
+
+  /* 键帽与列表计数胶囊（对齐参考图 Search ⌘K 与右侧数字标） */
+  .kbd-cap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    color: var(--ink-secondary);
+    font-size: 11px;
+    line-height: 1.2;
+  }
+
+  .count-pill {
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    color: var(--ink-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .count-pill--accent {
+    background: var(--selection-bg);
+    border-color: var(--selection-border);
+    color: var(--selection-ink);
   }
 
   /* 开关原语 */

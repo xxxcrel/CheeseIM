@@ -155,8 +155,9 @@ export function SettingsPane() {
                 <span
                   className="w-8 h-8 rounded-[8px] flex items-center justify-center shrink-0"
                   style={{
-                    background: active ? "var(--accent-soft)" : "var(--bg-surface)",
-                    color: active ? "var(--accent)" : "var(--ink-secondary)",
+                    background: active ? "var(--selection-bg)" : "var(--bg-surface)",
+                    border: `1px solid ${active ? "var(--selection-border)" : "var(--border-hairline)"}`,
+                    color: active ? "var(--selection-ink)" : "var(--ink-secondary)",
                   }}
                 >
                   <Icon size={16} />

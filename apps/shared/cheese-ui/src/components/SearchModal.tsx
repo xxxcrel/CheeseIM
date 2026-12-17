@@ -187,22 +187,29 @@ export function SearchModal() {
                 type="button"
                 onClick={() => choose(hit)}
                 onMouseEnter={() => setSelectedIndex(idx)}
-                className="w-full text-left px-3 py-2 rounded-[8px] flex items-center justify-between gap-3 cursor-pointer border-0"
+                className="w-full text-left px-3 py-2 rounded-[9px] flex items-center justify-between gap-3 cursor-pointer transition-colors"
                 style={{
-                  background: active ? "var(--accent-soft)" : "transparent",
+                  background: active ? "var(--selection-bg)" : "transparent",
+                  border: active
+                    ? "1px solid var(--selection-border)"
+                    : "1px solid transparent",
                   color: "var(--ink-primary)",
                 }}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span style={{ color: active ? "var(--accent)" : "var(--ink-tertiary)" }}>
+                  <span style={{ color: active ? "var(--selection-ink)" : "var(--ink-tertiary)" }}>
                     {hit.isGroup ? <UsersRound size={14} /> : <MessageSquare size={14} />}
                   </span>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="text-xs font-medium truncate">{hit.title}</span>
                       <span
-                        className="text-[10px] px-1 rounded"
-                        style={{ background: "var(--bg-surface)", color: "var(--ink-tertiary)" }}
+                        className="text-[10px] px-1.5 py-0.5 rounded-[5px] leading-none"
+                        style={{
+                          background: active ? "var(--selection-bg)" : "var(--bg-surface)",
+                          color: active ? "var(--selection-ink)" : "var(--ink-tertiary)",
+                          border: `1px solid ${active ? "var(--selection-border)" : "var(--border-hairline)"}`,
+                        }}
                       >
                         {hit.kind === "conversation" ? "会话" : "消息"}
                       </span>
@@ -216,8 +223,8 @@ export function SearchModal() {
                   </div>
                 </div>
                 <span
-                  className="text-[11px] shrink-0 tabular-nums"
-                  style={{ color: "var(--ink-tertiary)" }}
+                  className="text-[11px] shrink-0 font-mono-tabular"
+                  style={{ color: active ? "var(--selection-ink)" : "var(--ink-tertiary)" }}
                 >
                   {formatListTimestamp(hit.timestamp)}
                 </span>

@@ -72,7 +72,7 @@ const defaultEndpoints: EndpointConfig = {
 };
 
 const defaultPreferences: UIPreferences = {
-  theme: "light",
+  theme: "dark",
   wallpaper: "mist",
   liquidGlass: false,
   density: "comfortable",

@@ -4,12 +4,16 @@
 
 ## 1. 设计目标与视觉主题
 
-`@cheeseim/ui` 采用两套语义令牌主题，覆盖明/暗及跟随系统模式：
+`@cheeseim/ui` 采用两套语义令牌主题（**默认 `dark` 碳黑电蓝**），覆盖明/暗及跟随系统模式：
 
 | 主题模式 | 主题名 | 主画布 (`--bg-canvas`) | 侧栏 (`--bg-sidebar`) | 表面 (`--bg-surface`) | 主强调色 (`--accent`) |
 | --- | --- | --- | --- | --- | --- |
-| Light (`data-theme="light"`) | Warm Alabaster | `#ffffff` | `#f5f4f0` | `#eceae3` | `#1d4ed8` |
-| Dark (`data-theme="dark"`) | Obsidian Optics | `#141418` | `#101014` | `#1c1c22` | `#5b93ff` |
+| Dark (`data-theme="dark"`, 默认) | Carbon Cobalt | `#0c0c10` | `#0a0a0d` | `#14141a` | `#3370ff` |
+| Light (`data-theme="light"`) | Warm Alabaster | `#ffffff` | `#f5f6f8` | `#eceff3` | `#2563eb` |
+
+选中态与浮层高光令牌：
+- 列表/菜单/搜索高亮选中：`--selection-bg` + `1px solid var(--selection-border)` + `--selection-ink`（电钴蓝透底与亮蓝描边）
+- 浮层与按钮微高光：`--rim-highlight`（顶部 1px 内高光线）与 `--shadow-primary-btn`
 
 语义状态色：
 - 成功/在线/已读：`--status-ok`（`#15803d` / `#34d399`）
