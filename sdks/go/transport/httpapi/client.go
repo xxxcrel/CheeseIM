@@ -109,6 +109,12 @@ func (c *Client) UpdateUserSettings(ctx context.Context, imToken string, receive
 	}, nil)
 }
 
+var protoJSONUnmarshal = protojson.UnmarshalOptions{DiscardUnknown: true}
+
+type friendAvatarExtra struct {
+	AvatarURL string `json:"avatarUrl"`
+}
+
 func (c *Client) ListFriends(ctx context.Context, accessToken string) ([]types.Friend, error) {
 	var response []json.RawMessage
 	if err := c.doJSON(ctx, http.MethodGet, "/api/im/friends", accessToken, nil, &response); err != nil {
@@ -117,12 +123,15 @@ func (c *Client) ListFriends(ctx context.Context, accessToken string) ([]types.F
 	items := make([]types.Friend, 0, len(response))
 	for _, raw := range response {
 		item := &pb.ProtoFriend{}
-		if err := protojson.Unmarshal(raw, item); err != nil {
+		if err := protoJSONUnmarshal.Unmarshal(raw, item); err != nil {
 			return nil, fmt.Errorf("decode friend: %w", err)
 		}
+		var extra friendAvatarExtra
+		_ = json.Unmarshal(raw, &extra)
 		items = append(items, types.Friend{
 			UserID:      item.GetFriendId(),
 			DisplayName: item.GetRemark(),
+			AvatarURL:   extra.AvatarURL,
 		})
 	}
 	return items, nil
@@ -136,7 +145,7 @@ func (c *Client) ListConversations(ctx context.Context, accessToken string) ([]t
 	items := make([]types.Conversation, 0, len(response))
 	for _, raw := range response {
 		item := &pb.ProtoConversation{}
-		if err := protojson.Unmarshal(raw, item); err != nil {
+		if err := protoJSONUnmarshal.Unmarshal(raw, item); err != nil {
 			return nil, fmt.Errorf("decode conversation: %w", err)
 		}
 		items = append(items, toConversation(item))
@@ -152,7 +161,7 @@ func (c *Client) ListGroups(ctx context.Context, accessToken string) ([]types.Gr
 	items := make([]types.Group, 0, len(response))
 	for _, raw := range response {
 		item := &pb.ProtoGroupSummary{}
-		if err := protojson.Unmarshal(raw, item); err != nil {
+		if err := protoJSONUnmarshal.Unmarshal(raw, item); err != nil {
 			return nil, fmt.Errorf("decode group: %w", err)
 		}
 		items = append(items, types.Group{GroupID: item.GetGroupId(), GroupName: item.GetGroupName(), AvatarURL: item.GetAvatarUrl()})
@@ -206,7 +215,7 @@ func (c *Client) SyncConversations(ctx context.Context, accessToken string, curs
 		return types.ConversationSyncResult{}, err
 	}
 	response := &pb.ProtoConversationSyncResult{}
-	if err := protojson.Unmarshal(raw, response); err != nil {
+	if err := protoJSONUnmarshal.Unmarshal(raw, response); err != nil {
 		return types.ConversationSyncResult{}, fmt.Errorf("decode conversation sync: %w", err)
 	}
 	result := types.ConversationSyncResult{
@@ -397,7 +406,7 @@ func (c *Client) listFriendRequests(ctx context.Context, accessToken, path strin
 	items := make([]types.FriendRequest, 0, len(response))
 	for _, raw := range response {
 		item := &pb.ProtoFriendRequest{}
-		if err := protojson.Unmarshal(raw, item); err != nil {
+		if err := protoJSONUnmarshal.Unmarshal(raw, item); err != nil {
 			return nil, fmt.Errorf("decode friend request: %w", err)
 		}
 		items = append(items, types.FriendRequest{
