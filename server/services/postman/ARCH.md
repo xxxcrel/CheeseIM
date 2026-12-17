@@ -34,7 +34,7 @@
 
 ## 4. 配置
 
-`application-postman.yml` 导入 `module-postman.yml`：
+`application-postman.yml` 导入 `modules/postman.yml`：
 - 直连推流客户端：`cheeseim.direct-push.client.*`（`enabled=true`、`request-timeout-ms=500`、`connect-timeout-ms=500`、`endpoint-cache-ttl-ms=10000`、`circuit-breaker-failure-threshold=20`、`timeout-circuit-breaker-failure-threshold=40`、`circuit-breaker-open-ms=2000`）；
 - 队列消费组：`push-delivery`（默认并发 `3`，cluster 默认 `8`；`batch-size=200`、`batch-interval-millis=5`）；
 - 控制事件补偿：`cheeseim.control-event.delivery`（默认每秒扫描、每次 100 条、30s claim lease、最多 3 次在线投递、连续空扫 `1→2→4→7` 周期指数退避，64 cursor shard 轮转扫描）；

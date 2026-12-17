@@ -1,31 +1,6 @@
-spring:
-  application:
-    name: cheese-im-postbox
-  mongodb:
-    uri: ${POSTBOX_MONGODB_URI:${MONGODB_URI:mongodb://localhost:27017/cheese_im}}
-  data:
-    redis:
-      database: 0
-server:
-  port: -1
-
-management:
-  server:
-    port: ${CHEESEIM_POSTBOX_MANAGEMENT_PORT:19082}
-  endpoint:
-    health:
-      group:
-        readiness:
-          include: readinessState,redis
-
+# postbox 领域参数（不含进程级端口/应用名/探针/全局重试覆盖，可安全并入 all-in-one）
 cheeseim:
-  storage:
-    enabled-domains: none
   queue:
-    consumer:
-      # 与 push-state 15s AMBIGUOUS 租约对齐：5 次重试跨度 20s > 15s，避免超时消息在冷却期未到前误入 DLT。
-      max-attempts: ${CHEESEIM_POSTBOX_MAX_ATTEMPTS:6}
-      retry-interval-millis: ${CHEESEIM_POSTBOX_RETRY_INTERVAL_MS:4000}
     listeners:
       push-offline:
         concurrency: ${CHEESEIM_QUEUE_PUSH_OFFLINE_CONCURRENCY:3}
@@ -73,13 +48,6 @@ cheeseim:
   push-state:
     ttl-seconds: ${CHEESEIM_PUSH_STATE_TTL_SECONDS:3600}
     lease-ms: ${CHEESEIM_PUSH_STATE_LEASE_MS:15000}
-
-info:
-  app:
-    name: CheeseIM Postbox
-    description: Offline Push Service
-    version: 1.0.0
-    author: CheeseIM Team
 
 logging:
   level:

@@ -21,7 +21,7 @@ stateDiagram-v2
 ```
 
 - **单 Key Lua 原子迁移**：以 `cheese_im:push_state:{serverMsgId}`（默认 TTL 3,600s）保存每个接收者的 `attempt:{uid}`、`state:{uid}`、`owner:{uid}` 与 `leaseUntil:{uid}`；所有完成回写均校验 `ownerToken` 围栏，阻止超时旧任务覆盖新接管者的状态。
-- **租约与 Kafka 重试窗口对齐**：`module-postbox.yml` 将 `cheeseim.push-state.lease-ms` 设为 `15,000ms`，同时将 Kafka 消费重试设为 `max-attempts=6, retry-interval-millis=4000`（5 次重试跨度 20s > 15s 冷却期），确保 `AMBIGUOUS` 超时事件在租约到期后可正常恢复重投，不会在冷却期内误入 `.DLT`。
+- **租约与 Kafka 重试窗口对齐**：`modules/postbox.yml` 将 `cheeseim.push-state.lease-ms` 设为 `15,000ms`，同时将 Kafka 消费重试设为 `max-attempts=6, retry-interval-millis=4000`（5 次重试跨度 20s > 15s 冷却期），确保 `AMBIGUOUS` 超时事件在租约到期后可正常恢复重投，不会在冷却期内误入 `.DLT`。
 - **上线前二次抑制**：`OfflinePushEventListener.onBatch`（`batchSize=100`, cluster `concurrency=8`）在调用厂商前先批量执行 `onlineRouteService.findByUsers`；对消费延迟期间已重连上线的用户直接跳过推送，并结合 `DeliveryStateStore` 跳过已由其他设备确认送达的消息。
 
 ---

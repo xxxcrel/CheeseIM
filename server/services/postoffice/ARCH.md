@@ -9,11 +9,11 @@
 | --- | --- | --- | --- |
 | TCP | 5148 | – | Protobuf（`TcpEnvelopeCodecSupport`） |
 | WS | 5147 | `/ws` | Protobuf Binary WebSocket Frame |
-| TLS | 可选 | – | 见 `module-postoffice.yml` |
+| TLS | 可选 | – | 见 `modules/postoffice.yml` |
 
 TCP/WS 共用 `ProtoClientEnvelope` / `ProtoServerEnvelope`；异步在线投递同样经 `ProtoEnvelopeMapper` 编码为 Binary Frame，不再存在 JSON 命令体分支。
 
-TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前限制 envelope body，并按内容类型限制 content：文本 16 KiB、自定义 64 KiB、富媒体 metadata 32 KiB、其他 32 KiB。所有阈值在 `module-postoffice.yml` 可通过环境变量覆盖。旧普通消息 `READ_RECEIPT` 明确拒绝，已读只允许 typed `CHAT_READ`。
+TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前限制 envelope body，并按内容类型限制 content：文本 16 KiB、自定义 64 KiB、富媒体 metadata 32 KiB、其他 32 KiB。所有阈值在 `modules/postoffice.yml` 可通过环境变量覆盖。旧普通消息 `READ_RECEIPT` 明确拒绝，已读只允许 typed `CHAT_READ`。
 
 `CHAT_SEND` 只允许 TEXT/IMAGE/VOICE/VIDEO/FILE/LOCATION/CUSTOM。网关覆盖 sender/source/platform，并清除 options/serverMsgId/time/status/seq 等服务端字段；客户端不能伪装 SYSTEM/ADMIN、系统通知或改变历史/投递策略。`ChatMessageHandler` 实现 `AsyncMessageHandler`，优先经进程内 `LocalMessageSendService`（包装 `common-core` `MessageSendPipeline.sendMessageAsync`）完成 send-inbox 幂等、单跳 `business` 权限聚合与 `QueueAdapter.sendAsync` 非阻塞发布；broker ACK 后于独立有界 `postoffice-send-completion-*` 线程池执行 `markAccepted`/`release`，再切回通道 EventLoop 回写 `CHAT_SEND_ACK` / `ERROR`，保持 `postoffice` 零数据库依赖。单连接在途异步发送受 `max-inflight-sends-per-conn`（默认 16）限制，超限直接返回 429。
 
@@ -68,11 +68,11 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 
 ## 4. 多端登录策略
 
-`module-postoffice.yml` 的 `connection` 是唯一配置入口：默认节点 TCP + WS 总连接上限 100,000、
+`modules/postoffice.yml` 的 `connection` 是唯一配置入口：默认节点 TCP + WS 总连接上限 100,000、
 单用户节点内上限 10、`SAME_TERMINAL_KICK`、空闲超时 300 秒。总上限在 pending 注册前用 CAS 抢占，
 包含未认证连接；单用户上限在认证提升的 user 分片锁内执行。当前仍是**每节点**策略，跨节点超限不会触发。
 
-TCP/WS 代码默认 32/64 KiB、`module-postoffice.yml` 覆盖为 64/256 KiB Netty write-buffer watermark。在线投递经
+TCP/WS 代码默认 32/64 KiB、`modules/postoffice.yml` 覆盖为 64/256 KiB Netty write-buffer watermark。在线投递经
 `ConnectionManager.writeMessageToConnection` 检查 `channel.isWritable()`；不可写时与命令响应采用
 统一策略：拒绝入队、使 write promise 失败并主动关闭慢连接，触发既有 claim abort/retry/补偿，
 由客户端重连补齐。

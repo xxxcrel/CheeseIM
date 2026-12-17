@@ -17,7 +17,7 @@ services/* · ops-cli
 ```
 
 1. **引擎全局切换**：通过 `cheeseim.storage.type`（`postgres` / `mysql` / `mongo`）选择唯一在线存储引擎，同时承载 `BUSINESS` 与 `HISTORY` 域；`StorageEngineType` 在启动期拒绝跨引擎混搭。
-2. **进程域门控**：`common.yml` 默认 `cheeseim.storage.enabled-domains: none`，各有状态进程按需激活域；无存储域或非 Mongo 运行时由 `StorageMongoAutoConfigurationFilter` 自动过滤 Mongo 自动装配。
+2. **进程域门控**：`base/storage.yml` 默认 `cheeseim.storage.enabled-domains: none`，各有状态进程按需激活域；无存储域或非 Mongo 运行时由 `StorageMongoAutoConfigurationFilter` 自动过滤 Mongo 自动装配。
 3. **同构物理拆库**：关系型引擎支持通过 `cheeseim.storage.<engine>.history.url`（`CHEESEIM_HISTORY_POSTGRES_URL` / `CHEESEIM_HISTORY_MYSQL_URL`）将历史域拆至独立同构库；未配置时自动复用业务域 `DataSource`、`PlatformTransactionManager` 与 `StorageHealthProbe`。
 4. **新增存储扩展路径**：
    - **关系型方言**：新建薄方言模块依赖 `storage-jdbc`，实现 `SqlDialect` SPI 与 `@ConditionalOnStorageEngine` 自动装配，继承 `storage-jdbc` `testFixtures` TCK 验证行为等价。

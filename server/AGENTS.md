@@ -60,7 +60,7 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 | `storage-postgres` | **PostgreSQL 主实现**：方言、历史/业务 DDL（`distro/postgres/`）、驱动与 `@ConditionalOnStorageEngine(POSTGRES)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
 | `storage-mysql` | MySQL 8.0+ 扩展方言、DDL（`distro/mysql/`）、驱动与 `@ConditionalOnStorageEngine(MYSQL)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
 | `storage-mongo` | MongoDB 扩展双域适配器（`BusinessMongoAutoConfiguration` / `HistoryMongoAutoConfiguration`，受 `enabled-domains` 门控） | 不放领域服务或历史业务规则；不向 feature 暴露 Document/BSON/MongoTemplate |
-| `config` | `application-*.yml` + `module-*.yml` + `common.yml` | 不写 Java 代码 |
+| `config` | `application-*.yml` + `base/*.yml` + `shared/*.yml` + `modules/*.yml` + `profiles/cluster.yml` | 不写 Java 代码 |
 | `bootstrap-all` | 单 JVM 拉起全部模块，Dubbo injvm + Chronicle | 不与 kafka/远程 Dubbo 混用 |
 | `ops-cli` | Kafka DLT 摘要查询、受控单条 redrive 与持久化审计 | 不开放业务 HTTP/Dubbo；不输出 payload；不做无界批量重放 |
 
@@ -170,10 +170,10 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 
 - 后端切换：`cheeseim.queue.type=chronicle`（默认，单机文件）→ `=kafka`（集群）。
 - **Chronicle 仅 dev/单机**，禁止生产使用。
-- 集群部署用 `application-cluster.yml` 通过环境变量启用 `cheeseim.queue.type=kafka` 与 `spring.kafka.bootstrap-servers`，默认 all-in-one 仍保持 Chronicle。
+- 集群部署用 `profiles/cluster.yml` 通过环境变量启用 `cheeseim.queue.type=kafka` 与 `spring.kafka.bootstrap-servers`，默认 all-in-one 仍保持 Chronicle。
 - Kafka 主 topic（`ingress` / `history` / `delivery` / `group-fanout` / `offlinepush`）及各自 `.DLT`（共 10 个 topic）
   由统一 topic 契约声明；cluster 强制校验，生产默认不授予应用 DDL 权限，由 migration 预创建。
-  全局默认 12 分区，`application-cluster.yml` 默认按主题覆盖为 `ingress`/`history`/`group-fanout`/`offlinepush` 64 分区、`delivery` 128 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
+  全局默认 12 分区，`profiles/cluster.yml` 默认按主题覆盖为 `ingress`/`history`/`group-fanout`/`offlinepush` 64 分区、`delivery` 128 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
 - 集群默认关闭 2PC 事务（`transactional-send=false`）走幂等 producer + `acks=all`，支持非阻塞 `sendAsync`；需强事务语义时可显式开启，`transaction-id-prefix` 必须包含节点唯一部分，多副本不得共用固定 prefix。
 - Topic 命名集中在 `TopicNames`；`buildQueueKey` 用 `ConversationIdUtil`，保证同会话同一 Kafka 分区。
 - 消费者用 `@QueueListener`，批量消费 `batch=true` 优先。
@@ -189,22 +189,22 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 
 | 模块 | profile | 配置文件 | 暴露端口 | Dubbo 端口 |
 | --- | --- | --- | --- | --- |
-| all-in-one | `application-all.yml` | + `module-*` | HTTP 18079 / WS 5147 / TCP 5148 / DirectPush 5149 | injvm |
-| postdesk | `application-postdesk.yml` | `module-postdesk.yml` | HTTP 18079 / management 19079 | consumer only |
-| postbook | `application-postbook.yml` | `module-postbook.yml` | HTTP 18085 / management 19085 | 20885 |
-| postdepot | `application-postdepot.yml` | `module-postdepot.yml` | HTTP 18086 / management 19086 | 20886 |
-| postoffice | `application-postoffice.yml` | `module-postoffice.yml` | WS 5147 / TCP 5148 / DirectPush 5149 / management 19080 | 20880 |
-| postbox | `application-postbox.yml` | `module-postbox.yml` | management 19082 | 20882 |
-| postmaster | `application-postmaster.yml` | `module-postmaster.yml` | management 19081 | 20881 |
-| postman | `application-postman.yml` | `module-postman.yml` | management 19083 | 20883 |
+| all-in-one | `application-all.yml` | + `modules/*` | HTTP 18079 / WS 5147 / TCP 5148 / DirectPush 5149 | injvm |
+| postdesk | `application-postdesk.yml` | `modules/postdesk.yml` | HTTP 18079 / management 19079 | consumer only |
+| postbook | `application-postbook.yml` | `modules/postbook.yml` | HTTP 18085 / management 19085 | 20885 |
+| postdepot | `application-postdepot.yml` | `modules/postdepot.yml` | HTTP 18086 / management 19086 | 20886 |
+| postoffice | `application-postoffice.yml` | `modules/postoffice.yml` | WS 5147 / TCP 5148 / DirectPush 5149 / management 19080 | 20880 |
+| postbox | `application-postbox.yml` | `modules/postbox.yml` | management 19082 | 20882 |
+| postmaster | `application-postmaster.yml` | `modules/postmaster.yml` | management 19081 | 20881 |
+| postman | `application-postman.yml` | `modules/postman.yml` | management 19083 | 20883 |
 | ops-cli | `application-ops.yml` | 独立命令进程 | – | – |
-| cluster overlay | `application-cluster.yml` | 与分模块 profile 叠加 | 沿用模块端口 | 沿用模块端口 |
+| cluster overlay | `profiles/cluster.yml` | 与分模块 profile 叠加 | 沿用模块端口 | 沿用模块端口 |
 
 中间件事实：
 - `all-in-one`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖。持久化以 PostgreSQL 为主实现（`CHEESEIM_STORAGE_TYPE=postgres`），可通过 `CHEESEIM_STORAGE_TYPE=mysql|mongo` 切换扩展存储适配器。
 - 分模块 standalone：Consul 注册 + 配置中心 + Dubbo 远程；保留既有 `localhost:8500` 便捷默认，仅用于本地单机拆模块联调。
 - 无状态 HS256 IM Token 密钥由 `CHEESEIM_TOKEN_SECRET`（至少 32 字节，支持 `CHEESEIM_TOKEN_PREVIOUS_SECRET` 平滑轮换）注入 `postdesk` 与 `postoffice`；S2S 管理面密钥 `CHEESEIM_SERVER_API_SECRET` 仅注入 `postdesk`；附件发送令牌密钥 `CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET` 注入 `postdepot` 与 `postoffice`。撤销态统一经 Redis `TokenRevocationStore`（`cheese_im:auth:rev:{<userId>}`）单次校验。
-- 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`application-cluster.yml` 不提供 `localhost` 默认值，必须通过对应存储凭据（PostgreSQL 为 `CHEESEIM_STORAGE_TYPE=postgres` + `CHEESEIM_POSTGRES_URL`，扩展存储使用 `CHEESEIM_MYSQL_URL` 或 `MONGODB_URI`）以及 `KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`、`cheeseim.conversation-seq.deployment-mode=cluster`。非 Mongo 模式下 `StorageMongoAutoConfigurationFilter` 自动过滤全部 Spring Boot Mongo 自动配置。
+- 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`profiles/cluster.yml` 不提供 `localhost` 默认值，必须通过对应存储凭据（PostgreSQL 为 `CHEESEIM_STORAGE_TYPE=postgres` + `CHEESEIM_POSTGRES_URL`，扩展存储使用 `CHEESEIM_MYSQL_URL` 或 `MONGODB_URI`）以及 `KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`、`cheeseim.conversation-seq.deployment-mode=cluster`。非 Mongo 模式下 `StorageMongoAutoConfigurationFilter` 自动过滤全部 Spring Boot Mongo 自动配置。
 - Redis Cluster profile 强制使用 database 0；Cluster 不支持 SELECT，命名空间隔离必须依赖 key 前缀/ACL。
 - 全局多端策略通过 `CHEESEIM_POSTOFFICE_LOGIN_LEASE_ENFORCE` 启用。发布时必须先升级所有 postoffice
   并 drain 旧连接，再集中设为 true；混部期间禁止开启。
@@ -217,7 +217,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
   `CHEESEIM_*_MANAGEMENT_PORT` 覆盖。只暴露 health/info/prometheus；liveness 不包含中间件，
   readiness 包含 `redis` 及有状态模块的 `storage`（`postbook`/`postdepot`/`postmaster`/`postman` 按生效引擎探活存储层；`postdesk`/`postoffice`/`postbox` 无 DB 依赖不含 `storage` 探针）。管理端口必须只对 kubelet/Prometheus/运维网开放。
 - 所有 `application-{module}.yml` 必须显式 import 带 `on-profile: cluster` 的
-  `application-cluster.yml`；仅设置 `spring.profiles.active=cluster` 不会绕过自定义
+  `profiles/cluster.yml`；仅设置 `spring.profiles.active=cluster` 不会绕过自定义
   `spring.config.name` 自动找到该文件。
 - 任何新的生产/集群配置不得写死 `localhost:27017` / `localhost:6379`，应走环境变量。
 

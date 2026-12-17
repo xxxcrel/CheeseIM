@@ -1,27 +1,5 @@
-spring:
-  application:
-    name: cheese-im-postmaster
-  mongodb:
-    uri: ${POSTMASTER_MONGODB_URI:${MONGODB_URI:mongodb://localhost:27017/cheese_im}}
-  data:
-    redis:
-      database: 0
-
-server:
-  port: -1
-
-management:
-  server:
-    port: ${CHEESEIM_POSTMASTER_MANAGEMENT_PORT:19081}
-  endpoint:
-    health:
-      group:
-        readiness:
-          include: readinessState,storage,redis
-
+# postmaster 领域参数（不含进程级端口/应用名/探针/存储域，可安全并入 all-in-one）
 cheeseim:
-  storage:
-    enabled-domains: business,history
   queue:
     listeners:
       postmaster-ingress:
@@ -58,4 +36,3 @@ cheeseim:
 logging:
   level:
     com.cheeseocean.im.postmaster: INFO
-    org.springframework.data.mongodb: WARN

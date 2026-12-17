@@ -1,19 +1,5 @@
-spring:
-  application:
-    name: cheese-im-postdepot
-
-server:
-  port: ${CHEESEIM_POSTDEPOT_PORT:18086}
-
-management:
-  server:
-    port: ${CHEESEIM_POSTDEPOT_MANAGEMENT_PORT:19086}
-
+# postdepot 领域参数（不含进程级端口/应用名/探针/存储域，可安全并入 all-in-one）
 cheeseim:
-  storage:
-    enabled-domains: business
-  object-storage:
-    enabled: ${CHEESEIM_OBJECT_STORAGE_ENABLED:true}
   media:
     storage:
       avatar-bucket: ${CHEESEIM_MEDIA_AVATAR_BUCKET:cheeseim-avatar}
@@ -21,10 +7,6 @@ cheeseim:
       avatar-public-url-ttl-seconds: ${CHEESEIM_MEDIA_AVATAR_PUBLIC_URL_TTL_SECONDS:86400}
       profile-by-type:
         AVATAR: ${CHEESEIM_MEDIA_AVATAR_STORAGE_PROFILE:}
-    attachment-token:
-      secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET:}
-      previous-secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_PREVIOUS_SECRET:}
-      ttl-seconds: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_TTL_SECONDS:600}
     upload:
       max-image-bytes: ${CHEESEIM_MEDIA_MAX_IMAGE_BYTES:52428800}
       max-voice-bytes: ${CHEESEIM_MEDIA_MAX_VOICE_BYTES:52428800}

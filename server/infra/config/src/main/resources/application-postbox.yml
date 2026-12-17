@@ -1,32 +1,50 @@
 spring:
   config:
     import:
-      - classpath:common.yml
-      - classpath:module-postbox.yml
-      - classpath:application-cluster.yml
+      - classpath:base/common.yml
+      - classpath:shared/dubbo-standalone.yml
+      - classpath:modules/postbox.yml
+      - classpath:profiles/cluster.yml
+---
+spring:
+  application:
+    name: cheese-im-postbox
+
+server:
+  port: -1
+
+management:
+  server:
+    port: ${CHEESEIM_POSTBOX_MANAGEMENT_PORT:19082}
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,redis
+
+cheeseim:
+  storage:
+    enabled-domains: none
+  queue:
+    consumer:
+      # 与 push-state 15s AMBIGUOUS 租约对齐：5 次重试跨度 20s > 15s，避免超时消息在冷却期未到前误入 DLT。
+      max-attempts: ${CHEESEIM_POSTBOX_MAX_ATTEMPTS:6}
+      retry-interval-millis: ${CHEESEIM_POSTBOX_RETRY_INTERVAL_MS:4000}
 
 dubbo:
   application:
     name: cheese-im-postbox
-  registry:
-    address: consul://${consul.server-addr:localhost:8500}
-    register: true
-    subscribe: true
-  config-center:
-    address: consul://${consul.server-addr:localhost:8500}
-  metadata-report:
-    address: consul://${consul.server-addr:localhost:8500}
   protocol:
-    name: dubbo
     port: 20882
-    injvm: false
-  consumer:
-    injvm: false
-
 ---
 spring:
   config:
     activate:
       on-profile: cluster
-  mongodb:
-    uri: ${POSTBOX_MONGODB_URI:${MONGODB_URI:}}
+
+cheeseim:
+  queue:
+    consumer:
+      # 集群模式下保持 4s 重试跨度，不被 profiles/cluster.yml 的全局 1s 覆盖。
+      max-attempts: ${CHEESEIM_POSTBOX_MAX_ATTEMPTS:6}
+      retry-interval-millis: ${CHEESEIM_POSTBOX_RETRY_INTERVAL_MS:4000}

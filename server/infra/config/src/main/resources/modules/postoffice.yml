@@ -1,36 +1,5 @@
-spring:
-  application:
-    name: cheese-im-postoffice
-  data:
-    redis:
-      database: 0
-
-server:
-  port: -1
-
-management:
-  server:
-    port: ${CHEESEIM_POSTOFFICE_MANAGEMENT_PORT:19080}
-  endpoint:
-    health:
-      group:
-        readiness:
-          include: readinessState,redis
-
+# postoffice 领域参数（不含进程级端口/应用名/探针，可安全并入 all-in-one）
 cheeseim:
-  auth:
-    token:
-      secret: ${CHEESEIM_TOKEN_SECRET:}
-      previous-secret: ${CHEESEIM_TOKEN_PREVIOUS_SECRET:}
-      issuer: ${CHEESEIM_TOKEN_ISSUER:cheeseim}
-      ttl-seconds: ${CHEESEIM_TOKEN_TTL_SECONDS:604800}
-  direct-push:
-    client:
-      enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}
-      auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
-      request-timeout-ms: ${CHEESEIM_DIRECT_PUSH_TIMEOUT_MS:500}
-      connect-timeout-ms: ${CHEESEIM_DIRECT_PUSH_CONNECT_TIMEOUT_MS:500}
-      endpoint-cache-ttl-ms: ${CHEESEIM_DIRECT_PUSH_ENDPOINT_CACHE_TTL_MS:10000}
   postoffice:
     # 节点唯一标识。all-in-one 可留空；cluster 必须显式设置且重启后保持稳定。
     node-id: ${CHEESEIM_POSTOFFICE_NODE_ID:}
@@ -113,12 +82,8 @@ cheeseim:
       max-text-bytes: ${CHEESEIM_MESSAGE_MAX_TEXT_BYTES:16384}
       max-custom-bytes: ${CHEESEIM_MESSAGE_MAX_CUSTOM_BYTES:65536}
       max-media-metadata-bytes: ${CHEESEIM_MESSAGE_MAX_MEDIA_METADATA_BYTES:32768}
-  media:
-    attachment-token:
-      secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET:}
-      previous-secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_PREVIOUS_SECRET:}
-      ttl-seconds: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_TTL_SECONDS:600}
       max-default-bytes: ${CHEESEIM_MESSAGE_MAX_DEFAULT_BYTES:32768}
+
 logging:
   level:
     com.cheeseocean.im.postoffice: INFO

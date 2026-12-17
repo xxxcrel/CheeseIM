@@ -1,16 +1,21 @@
 spring:
   config:
     import:
-      - classpath:common.yml
-      - classpath:module-postdesk.yml
-      - classpath:module-postbook.yml
-      - classpath:module-postdepot.yml
-      - classpath:module-postoffice.yml
-      - classpath:module-postman.yml
-      - classpath:module-postbox.yml
-      - classpath:module-postmaster.yml
+      - classpath:base/common.yml
+      - classpath:base/storage.yml
+      - classpath:base/object-storage.yml
+      - classpath:shared/auth-token.yml
+      - classpath:shared/attachment-token.yml
+      - classpath:shared/direct-push-client.yml
+      - classpath:modules/postdesk.yml
+      - classpath:modules/postbook.yml
+      - classpath:modules/postdepot.yml
+      - classpath:modules/postoffice.yml
+      - classpath:modules/postmaster.yml
+      - classpath:modules/postman.yml
+      - classpath:modules/postbox.yml
 ---
-# 第二文档位于 spring.config.import 之后，确保 all-in-one 覆盖各 module-*.yml 的端口、应用名与本地默认密钥。
+# 单 JVM all-in-one 进程配置（覆盖进程级标识、端口、探针、Chronicle 队列与本地开发默认密钥）
 spring:
   application:
     name: cheese-im-all-in-one
@@ -21,25 +26,27 @@ server:
 management:
   server:
     port: 19079
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,storage,redis
 
 cheeseim:
+  runtime:
+    mode: all-in-one
   storage:
     enabled-domains: business,history
   object-storage:
-    enabled: ${CHEESEIM_OBJECT_STORAGE_ENABLED:false}
+    enabled: ${CHEESEIM_OBJECT_STORAGE_ENABLED:true}
   media:
     attachment-token:
       secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET:cheeseim-dev-media-token-secret-change-in-production-32bytes}
   auth:
     token:
       secret: ${CHEESEIM_TOKEN_SECRET:cheeseim-dev-token-secret-change-in-production-32bytes}
-      previous-secret: ${CHEESEIM_TOKEN_PREVIOUS_SECRET:}
-      issuer: ${CHEESEIM_TOKEN_ISSUER:cheeseim}
-      ttl-seconds: ${CHEESEIM_TOKEN_TTL_SECONDS:604800}
   server-api:
     secret: ${CHEESEIM_SERVER_API_SECRET:cheeseim-dev-server-secret-change-in-production-32bytes}
-    previous-secret: ${CHEESEIM_SERVER_API_PREVIOUS_SECRET:}
-    allowed-ips: ${CHEESEIM_SERVER_API_ALLOWED_IPS:}
   queue:
     type: chronicle
     data-dir: data/queue
@@ -48,18 +55,16 @@ cheeseim:
       partitions: ${CHEESEIM_CHRONICLE_PARTITIONS:8}
     listeners:
       postmaster-ingress:
-        concurrency: ${CHEESEIM_CHRONICLE_INGRESS_CONCURRENCY:8}
-        batch-interval-millis: ${CHEESEIM_CHRONICLE_INGRESS_BATCH_INTERVAL_MS:5}
+        concurrency: ${CHEESEIM_QUEUE_POSTMASTER_INGRESS_CONCURRENCY:${CHEESEIM_CHRONICLE_INGRESS_CONCURRENCY:8}}
+        batch-interval-millis: ${CHEESEIM_QUEUE_POSTMASTER_INGRESS_BATCH_INTERVAL_MILLIS:${CHEESEIM_CHRONICLE_INGRESS_BATCH_INTERVAL_MS:5}}
       postmaster-history:
-        concurrency: ${CHEESEIM_CHRONICLE_HISTORY_CONCURRENCY:4}
+        concurrency: ${CHEESEIM_QUEUE_POSTMASTER_HISTORY_CONCURRENCY:${CHEESEIM_CHRONICLE_HISTORY_CONCURRENCY:4}}
       postmaster-group-fanout:
-        concurrency: ${CHEESEIM_CHRONICLE_GROUP_FANOUT_CONCURRENCY:4}
+        concurrency: ${CHEESEIM_QUEUE_POSTMASTER_GROUP_FANOUT_CONCURRENCY:${CHEESEIM_CHRONICLE_GROUP_FANOUT_CONCURRENCY:4}}
       push-delivery:
-        concurrency: ${CHEESEIM_CHRONICLE_DELIVERY_CONCURRENCY:8}
+        concurrency: ${CHEESEIM_QUEUE_PUSH_DELIVERY_CONCURRENCY:${CHEESEIM_CHRONICLE_DELIVERY_CONCURRENCY:8}}
       push-offline:
-        concurrency: ${CHEESEIM_CHRONICLE_OFFLINE_PUSH_CONCURRENCY:2}
-  runtime:
-    mode: all-in-one
+        concurrency: ${CHEESEIM_QUEUE_PUSH_OFFLINE_CONCURRENCY:${CHEESEIM_CHRONICLE_OFFLINE_PUSH_CONCURRENCY:2}}
   mongo:
     transactions-enabled: ${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:false}
   push:

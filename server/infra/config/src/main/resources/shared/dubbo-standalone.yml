@@ -1,0 +1,15 @@
+# 独立部署共享 Dubbo + Consul 样板（仅用于分模块 standalone 启动；cluster profile 由 profiles/cluster.yml 覆盖）
+dubbo:
+  registry:
+    address: consul://${CONSUL_SERVER_ADDR:${consul.server-addr:localhost:8500}}
+    register: true
+    subscribe: true
+  config-center:
+    address: consul://${CONSUL_SERVER_ADDR:${consul.server-addr:localhost:8500}}
+  metadata-report:
+    address: consul://${CONSUL_SERVER_ADDR:${consul.server-addr:localhost:8500}}
+  protocol:
+    name: dubbo
+    injvm: false
+  consumer:
+    injvm: false

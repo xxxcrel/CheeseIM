@@ -1,24 +1,32 @@
 spring:
   config:
     import:
-      - classpath:common.yml
-      - classpath:module-postoffice.yml
-      - classpath:application-cluster.yml
+      - classpath:base/common.yml
+      - classpath:shared/dubbo-standalone.yml
+      - classpath:shared/auth-token.yml
+      - classpath:shared/attachment-token.yml
+      - classpath:shared/direct-push-client.yml
+      - classpath:modules/postoffice.yml
+      - classpath:profiles/cluster.yml
+---
+spring:
+  application:
+    name: cheese-im-postoffice
+
+server:
+  port: -1
+
+management:
+  server:
+    port: ${CHEESEIM_POSTOFFICE_MANAGEMENT_PORT:19080}
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,redis
 
 dubbo:
   application:
     name: cheese-im-postoffice
-  registry:
-    address: consul://${consul.server-addr:localhost:8500}
-    register: true
-    subscribe: true
-  config-center:
-    address: consul://${consul.server-addr:localhost:8500}
-  metadata-report:
-    address: consul://${consul.server-addr:localhost:8500}
   protocol:
-    name: dubbo
     port: 20880
-    injvm: false
-  consumer:
-    injvm: false

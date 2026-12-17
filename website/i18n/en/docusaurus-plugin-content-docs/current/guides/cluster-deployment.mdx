@@ -31,7 +31,7 @@ On startup, services strictly validate that actual topics match the contract and
 
 1. Apply `distro/postgres/schema-business.sql` to the business database;
 2. Apply `distro/postgres/schema-history-partitioned.sql` (32-way HASH partitioning) to the history database; for ultra-large scale, optionally layer `distro/postgres/citus-sharding.sql`;
-3. Place PgBouncer in front of PostgreSQL (see template `distro/postgres/pgbouncer.ini`, Transaction Pooling mode); `application-cluster.yml` already defaults `POSTGRES_PREPARE_THRESHOLD=0`.
+3. Place PgBouncer in front of PostgreSQL (see template `distro/postgres/pgbouncer.ini`, Transaction Pooling mode); `profiles/cluster.yml` already defaults `POSTGRES_PREPARE_THRESHOLD=0`.
 
 ## Step 3: Verify Required Cluster Environment Variables
 

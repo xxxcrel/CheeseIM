@@ -4,7 +4,7 @@
 
 ## 1. 运行模式
 
-运行模式只使用一个配置键：`cheeseim.runtime.mode`。`common.yml` 的默认值为 `standalone`，启动入口或 profile 可以覆盖它。
+运行模式只使用一个配置键：`cheeseim.runtime.mode`。`base/common.yml` 的默认值为 `standalone`，启动入口或 profile 可以覆盖它。
 
 | 模式 | 启动入口 | 队列与 Dubbo | 必需中间件 | 适用场景 |
 | --- | --- | --- | --- | --- |
@@ -12,7 +12,7 @@
 | `standalone` | 各模块的 `main` 方法 | 本地默认值 + Consul/Dubbo 远程 | PostgreSQL（或扩展引擎）、Redis、Consul；Kafka 按队列配置 | 拆分模块本地联调 |
 | `cluster` | 独立模块加 `cluster` profile | Kafka + Dubbo 远程 | PostgreSQL + PgBouncer（或扩展引擎集群）、Redis Sentinel/Cluster、Kafka、Consul | 集群部署 |
 
-`application-all.yml` 显式设置 `all-in-one`；`application-cluster.yml` 显式设置 `cluster`。不要新增 `app.runtime.*`、`app.modules.*` 或按配置导入顺序推断运行模式。
+`application-all.yml` 显式设置 `all-in-one`；`profiles/cluster.yml` 显式设置 `cluster`。不要新增 `app.runtime.*`、`app.modules.*` 或按配置导入顺序推断运行模式。
 
 ## 2. 本地 all-in-one
 
@@ -29,7 +29,7 @@ cd server
 
 ## 3. 独立模块与 cluster overlay
 
-每个独立模块的启动类默认加载同名 `application-{module}.yml`；该文件导入 `common.yml` 与 `module-{module}.yml`。集群部署在此基础上叠加 `cluster` profile，例如：
+每个独立模块的启动类默认加载同名 `application-{module}.yml`；该文件导入 `base/common.yml` 与 `modules/{module}.yml`。集群部署在此基础上叠加 `cluster` profile，例如：
 
 ```bash
 cd server
@@ -55,9 +55,9 @@ cluster profile 不提供任何中间件的 `localhost` 默认值，部署时必
 
 集群默认 `CHEESEIM_QUEUE_TYPE=kafka`，并把会话 seq 切到 cluster 部署模式。仅可选择一个 Redis profile：`redis-sentinel` 或 `redis-cluster`。
 
-每个独立启动配置都显式 import `application-cluster.yml`，该文件自身只在 `cluster` profile 激活。
+每个独立启动配置都显式 import `profiles/cluster.yml`，该文件自身只在 `cluster` profile 激活。
 这是必要约束：启动类使用自定义 `spring.config.name=application-{module}` 后，Spring Boot 不会仅凭
-profile 名自动加载另一个 base name 的 `application-cluster.yml`。
+profile 名自动加载另一个 base name 的 `profiles/cluster.yml`。
 
 应用 Pod 默认没有 Kafka DDL 权限。首次部署先执行：
 

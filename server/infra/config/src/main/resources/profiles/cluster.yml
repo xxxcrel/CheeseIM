@@ -1,3 +1,34 @@
+# 集群部署差异覆盖层（严禁内置 localhost 默认地址，中间件连接一律走环境变量注入）
+spring:
+  config:
+    activate:
+      on-profile: cluster
+    import:
+      - classpath:shared/kafka-topics.yml
+  mongodb:
+    uri: ${MONGODB_URI:}
+  data:
+    redis:
+      database: 0
+      password: ${REDIS_PASSWORD:}
+      timeout: ${REDIS_TIMEOUT:3000ms}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+    producer:
+      acks: ${KAFKA_PRODUCER_ACKS:all}
+      retries: ${KAFKA_PRODUCER_RETRIES:2147483647}
+      batch-size: ${KAFKA_PRODUCER_BATCH_SIZE:131072}
+      linger-ms: ${KAFKA_PRODUCER_LINGER_MS:5}
+      buffer-memory: ${KAFKA_PRODUCER_BUFFER_MEMORY:67108864}
+      compression-type: ${KAFKA_PRODUCER_COMPRESSION_TYPE:lz4}
+    consumer:
+      auto-offset-reset: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:earliest}
+      enable-auto-commit: ${KAFKA_CONSUMER_ENABLE_AUTO_COMMIT:false}
+  task:
+    scheduling:
+      pool:
+        size: ${SPRING_SCHEDULING_POOL_SIZE:4}
+
 cheeseim:
   runtime:
     mode: cluster
@@ -12,45 +43,31 @@ cheeseim:
     kafka:
       # 可显式设为包含 pod/节点唯一部分的前缀；留空时代码生成随机实例 ID，避免 producer fencing。
       transaction-id-prefix: ${KAFKA_TRANSACTION_ID_PREFIX:}
-      # 集群默认关闭 2PC 事务，保留幂等 producer + acks=all，由 Redis inbox 与 Mongo 唯一索引兜底精确幂等；需要强事务时可显式置 true。
+      # 集群默认关闭 2PC 事务，保留幂等 producer + acks=all，由 Redis inbox 与存储层唯一索引兜底精确幂等。
       transactional-send: ${KAFKA_TRANSACTIONAL_SEND:false}
       # 单条监听提交模式：BATCH（集群默认按 poll 批提交）或 RECORD（逐条同步提交）。
       single-consumer-ack-mode: ${KAFKA_SINGLE_CONSUMER_ACK_MODE:BATCH}
-      topics:
-        # 生产默认由基础设施 migration 预创建；应用仍会在启动时强校验实际契约。
-        # 可通过 cheeseim.queue.kafka.topics.topic-partitions.<topic>=<N> 按主题独立覆盖分区数（.DLT 自动继承）。
-        auto-create-enabled: ${KAFKA_TOPICS_AUTO_CREATE_ENABLED:false}
-        partitions: ${KAFKA_TOPIC_PARTITIONS:12}
-        topic-partitions:
-          ingress: ${KAFKA_INGRESS_PARTITIONS:64}
-          delivery: ${KAFKA_DELIVERY_PARTITIONS:128}
-          history: ${KAFKA_HISTORY_PARTITIONS:64}
-          group-fanout: ${KAFKA_GROUP_FANOUT_PARTITIONS:64}
-          offlinepush: ${KAFKA_OFFLINE_PUSH_PARTITIONS:64}
-        replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:3}
-        retention-ms: ${KAFKA_TOPIC_RETENTION_MS:604800000}
-        min-in-sync-replicas: ${KAFKA_TOPIC_MIN_ISR:2}
     listeners:
       postmaster-ingress:
-        concurrency: ${KAFKA_INGRESS_CONCURRENCY:8}
-        batch-size: ${KAFKA_INGRESS_BATCH_SIZE:500}
-        batch-interval-millis: ${KAFKA_INGRESS_BATCH_INTERVAL_MS:10}
+        concurrency: ${CHEESEIM_QUEUE_POSTMASTER_INGRESS_CONCURRENCY:${KAFKA_INGRESS_CONCURRENCY:8}}
+        batch-size: ${CHEESEIM_QUEUE_POSTMASTER_INGRESS_BATCH_SIZE:${KAFKA_INGRESS_BATCH_SIZE:500}}
+        batch-interval-millis: ${CHEESEIM_QUEUE_POSTMASTER_INGRESS_BATCH_INTERVAL_MILLIS:${KAFKA_INGRESS_BATCH_INTERVAL_MS:10}}
       postmaster-history:
-        concurrency: ${KAFKA_HISTORY_CONCURRENCY:8}
-        batch-size: ${KAFKA_HISTORY_BATCH_SIZE:200}
-        batch-interval-millis: ${KAFKA_HISTORY_BATCH_INTERVAL_MS:25}
+        concurrency: ${CHEESEIM_QUEUE_POSTMASTER_HISTORY_CONCURRENCY:${KAFKA_HISTORY_CONCURRENCY:8}}
+        batch-size: ${CHEESEIM_QUEUE_POSTMASTER_HISTORY_BATCH_SIZE:${KAFKA_HISTORY_BATCH_SIZE:200}}
+        batch-interval-millis: ${CHEESEIM_QUEUE_POSTMASTER_HISTORY_BATCH_INTERVAL_MILLIS:${KAFKA_HISTORY_BATCH_INTERVAL_MS:25}}
       postmaster-group-fanout:
-        concurrency: ${KAFKA_GROUP_FANOUT_CONCURRENCY:8}
-        batch-size: ${KAFKA_GROUP_FANOUT_BATCH_SIZE:32}
-        batch-interval-millis: ${KAFKA_GROUP_FANOUT_BATCH_INTERVAL_MS:10}
+        concurrency: ${CHEESEIM_QUEUE_POSTMASTER_GROUP_FANOUT_CONCURRENCY:${KAFKA_GROUP_FANOUT_CONCURRENCY:8}}
+        batch-size: ${CHEESEIM_QUEUE_POSTMASTER_GROUP_FANOUT_BATCH_SIZE:${KAFKA_GROUP_FANOUT_BATCH_SIZE:32}}
+        batch-interval-millis: ${CHEESEIM_QUEUE_POSTMASTER_GROUP_FANOUT_BATCH_INTERVAL_MILLIS:${KAFKA_GROUP_FANOUT_BATCH_INTERVAL_MS:10}}
       push-delivery:
-        concurrency: ${KAFKA_DELIVERY_CONCURRENCY:8}
-        batch-size: ${KAFKA_DELIVERY_BATCH_SIZE:200}
-        batch-interval-millis: ${KAFKA_DELIVERY_BATCH_INTERVAL_MS:10}
+        concurrency: ${CHEESEIM_QUEUE_PUSH_DELIVERY_CONCURRENCY:${KAFKA_DELIVERY_CONCURRENCY:8}}
+        batch-size: ${CHEESEIM_QUEUE_PUSH_DELIVERY_BATCH_SIZE:${KAFKA_DELIVERY_BATCH_SIZE:200}}
+        batch-interval-millis: ${CHEESEIM_QUEUE_PUSH_DELIVERY_BATCH_INTERVAL_MILLIS:${KAFKA_DELIVERY_BATCH_INTERVAL_MS:10}}
       push-offline:
-        concurrency: ${KAFKA_OFFLINE_PUSH_CONCURRENCY:8}
-        batch-size: ${KAFKA_OFFLINE_PUSH_BATCH_SIZE:100}
-        batch-interval-millis: ${KAFKA_OFFLINE_PUSH_BATCH_INTERVAL_MS:5}
+        concurrency: ${CHEESEIM_QUEUE_PUSH_OFFLINE_CONCURRENCY:${KAFKA_OFFLINE_PUSH_CONCURRENCY:8}}
+        batch-size: ${CHEESEIM_QUEUE_PUSH_OFFLINE_BATCH_SIZE:${KAFKA_OFFLINE_PUSH_BATCH_SIZE:100}}
+        batch-interval-millis: ${CHEESEIM_QUEUE_PUSH_OFFLINE_BATCH_INTERVAL_MILLIS:${KAFKA_OFFLINE_PUSH_BATCH_INTERVAL_MS:5}}
     dlt:
       operations:
         max-query-records: ${CHEESEIM_DLT_MAX_QUERY_RECORDS:100}
@@ -120,61 +137,11 @@ cheeseim:
       advertise-host: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ADVERTISE_HOST:}
       auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
       require-auth-token: ${CHEESEIM_DIRECT_PUSH_REQUIRE_AUTH_TOKEN:true}
-  direct-push:
-    client:
-      enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}
-      auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
-      channels-per-node: ${CHEESEIM_DIRECT_PUSH_CHANNELS_PER_NODE:4}
-      max-in-flight-per-node: ${CHEESEIM_DIRECT_PUSH_MAX_IN_FLIGHT:16384}
-      max-batch-frame-items: ${CHEESEIM_DIRECT_PUSH_MAX_BATCH_FRAME_ITEMS:64}
-      request-timeout-ms: ${CHEESEIM_DIRECT_PUSH_TIMEOUT_MS:500}
-      circuit-breaker-failure-threshold: ${CHEESEIM_DIRECT_PUSH_CB_THRESHOLD:20}
-      circuit-breaker-open-ms: ${CHEESEIM_DIRECT_PUSH_CB_OPEN_MS:2000}
-  auth:
-    token:
-      secret: ${CHEESEIM_TOKEN_SECRET:}
-      previous-secret: ${CHEESEIM_TOKEN_PREVIOUS_SECRET:}
-      issuer: ${CHEESEIM_TOKEN_ISSUER:cheeseim}
-      default-ttl-seconds: ${CHEESEIM_TOKEN_DEFAULT_TTL_SECONDS:43200}
-      max-ttl-seconds: ${CHEESEIM_TOKEN_MAX_TTL_SECONDS:604800}
-      revocation-ttl-seconds: ${CHEESEIM_TOKEN_REVOCATION_TTL_SECONDS:604800}
-  server-api:
-    secret: ${CHEESEIM_SERVER_API_SECRET:}
-    previous-secret: ${CHEESEIM_SERVER_API_PREVIOUS_SECRET:}
-    allowed-ips: ${CHEESEIM_SERVER_API_ALLOWED_IPS:}
   api:
     rate-limit:
       trusted-proxy-hops: ${CHEESEIM_API_RATE_LIMIT_TRUSTED_PROXY_HOPS:1}
       authenticated-ip-requests-per-window: ${CHEESEIM_API_RATE_LIMIT_AUTH_IP_REQUESTS_PER_WINDOW:60000}
       user-requests-per-window: ${CHEESEIM_API_RATE_LIMIT_USER_REQUESTS_PER_WINDOW:120}
-
-spring:
-  config:
-    activate:
-      on-profile: cluster
-  mongodb:
-    uri: ${MONGODB_URI:}
-  data:
-    redis:
-      database: 0
-      password: ${REDIS_PASSWORD:}
-      timeout: ${REDIS_TIMEOUT:3000ms}
-  kafka:
-    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
-    producer:
-      acks: ${KAFKA_PRODUCER_ACKS:all}
-      retries: ${KAFKA_PRODUCER_RETRIES:2147483647}
-      batch-size: ${KAFKA_PRODUCER_BATCH_SIZE:131072}
-      linger-ms: ${KAFKA_PRODUCER_LINGER_MS:5}
-      buffer-memory: ${KAFKA_PRODUCER_BUFFER_MEMORY:67108864}
-      compression-type: ${KAFKA_PRODUCER_COMPRESSION_TYPE:lz4}
-    consumer:
-      auto-offset-reset: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:earliest}
-      enable-auto-commit: ${KAFKA_CONSUMER_ENABLE_AUTO_COMMIT:false}
-  task:
-    scheduling:
-      pool:
-        size: ${SPRING_SCHEDULING_POOL_SIZE:4}
 
 dubbo:
   registry:

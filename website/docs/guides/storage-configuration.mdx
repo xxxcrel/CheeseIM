@@ -29,7 +29,7 @@ export CHEESEIM_HISTORY_POSTGRES_PASSWORD='<secret>'
 
 ### PgBouncer 与超时安全基线
 
-`common.yml` 与 `application-cluster.yml` 已内置生产级默认值：
+`base/storage.yml` 与 `profiles/cluster.yml` 已内置生产级默认值：
 
 - `cheeseim.storage.postgres.rewrite-batched-inserts: true`
 - `cheeseim.storage.postgres.prepare-threshold: 0`（兼容 PgBouncer Transaction Pooling）

@@ -1,0 +1,4 @@
+# postbook 领域参数（不含进程级端口/应用名/探针/存储域，可安全并入 all-in-one）
+logging:
+  level:
+    com.cheeseocean.im.postbook: INFO

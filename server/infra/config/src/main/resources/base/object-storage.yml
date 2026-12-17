@@ -1,0 +1,19 @@
+# 对象存储多 Profile 基线配置（绑定 ObjectStorageProperties / ObjectStorageProviderProperties）
+cheeseim:
+  object-storage:
+    enabled: ${CHEESEIM_OBJECT_STORAGE_ENABLED:false}
+    default-profile: ${CHEESEIM_OBJECT_STORAGE_DEFAULT_PROFILE:primary}
+    providers:
+      primary:
+        provider: ${CHEESEIM_OBJECT_STORAGE_PROVIDER:s3}
+        endpoint: ${CHEESEIM_OBJECT_STORAGE_ENDPOINT:}
+        public-endpoint: ${CHEESEIM_OBJECT_STORAGE_PUBLIC_ENDPOINT:}
+        region: ${CHEESEIM_OBJECT_STORAGE_REGION:us-east-1}
+        bucket: ${CHEESEIM_OBJECT_STORAGE_BUCKET:cheeseim-media}
+        path-style-access: ${CHEESEIM_OBJECT_STORAGE_PATH_STYLE_ACCESS:true}
+        root-path: ${CHEESEIM_OBJECT_STORAGE_LOCAL_ROOT_PATH:data/object-storage}
+        transfer-base-url: ${CHEESEIM_OBJECT_STORAGE_LOCAL_TRANSFER_BASE_URL:/api/im/media/local-transfer}
+        transfer-token-secret: ${CHEESEIM_OBJECT_STORAGE_LOCAL_TRANSFER_TOKEN_SECRET:}
+        credentials:
+          access-key: ${CHEESEIM_OBJECT_STORAGE_ACCESS_KEY:}
+          secret-key: ${CHEESEIM_OBJECT_STORAGE_SECRET_KEY:}

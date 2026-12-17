@@ -2,7 +2,7 @@
 
 > seq 分配 + 历史块持久化与只读查询 + S2S `MessageSender` 导出 + delivery/group-fanout 编排 + 策略引擎。
 > 核心机制设计见 [docs/DESIGN.md](docs/DESIGN.md)，全景架构见 [ASSESSMENT.md](../../docs/architecture/ASSESSMENT.md)。
-> 独立进程由 `application-postmaster.yml` 启动，唯一导入 `module-postmaster.yml`，Dubbo application 名为 `cheese-im-postmaster`（20881）；稳定队列 group 为 `postmaster-ingress`、`postmaster-history` 与 `postmaster-group-fanout`。
+> 独立进程由 `application-postmaster.yml` 启动，唯一导入 `modules/postmaster.yml`，Dubbo application 名为 `cheese-im-postmaster`（20881）；稳定队列 group 为 `postmaster-ingress`、`postmaster-history` 与 `postmaster-group-fanout`。
 
 ## 1. 核心组件
 

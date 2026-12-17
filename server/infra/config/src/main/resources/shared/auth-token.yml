@@ -1,0 +1,11 @@
+# 无状态 HS256 IM Token 配置切片（仅由 postdesk、postoffice 与 all-in-one 导入，绑定 ImTokenProperties）
+cheeseim:
+  auth:
+    token:
+      secret: ${CHEESEIM_TOKEN_SECRET:}
+      previous-secret: ${CHEESEIM_TOKEN_PREVIOUS_SECRET:}
+      issuer: ${CHEESEIM_TOKEN_ISSUER:cheeseim}
+      default-ttl-seconds: ${CHEESEIM_TOKEN_DEFAULT_TTL_SECONDS:43200}
+      max-ttl-seconds: ${CHEESEIM_TOKEN_MAX_TTL_SECONDS:604800}
+      allowed-clock-skew-seconds: ${CHEESEIM_TOKEN_CLOCK_SKEW_SECONDS:30}
+      revocation-ttl-seconds: ${CHEESEIM_TOKEN_REVOCATION_TTL_SECONDS:604800}

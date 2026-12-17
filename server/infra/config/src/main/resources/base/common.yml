@@ -1,0 +1,60 @@
+# 全局基线配置（所有进程共享的运行时、优雅停机、Redis、Actuator 与 Dubbo 公共约定）
+cheeseim:
+  runtime:
+    mode: standalone
+  message-send-inbox:
+    ttl-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_TTL_SECONDS:604800}
+    lease-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_LEASE_SECONDS:30}
+  queue:
+    consumer:
+      # max-attempts 包含首次调用；需确保总退避跨度大于直推熔断恢复窗口，避免瞬态抖动直接落入 DLT。
+      max-attempts: ${CHEESEIM_QUEUE_CONSUMER_MAX_ATTEMPTS:5}
+      retry-interval-millis: ${CHEESEIM_QUEUE_CONSUMER_RETRY_INTERVAL_MILLIS:1000}
+
+server:
+  shutdown: graceful
+
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: ${CHEESEIM_SHUTDOWN_TIMEOUT:30s}
+  data:
+    redis:
+      # Redis Cluster 不支持 SELECT，全仓固定使用 database 0，命名空间隔离依赖 key 前缀与 ACL。
+      database: 0
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name:cheese-im}
+
+dubbo:
+  application:
+    register-mode: instance
+  protocol:
+    name: dubbo
+  consumer:
+    check: false
+    timeout: 6000
+    # 全局禁自动重试，避免非幂等写操作与慢查询触发 3x 重试雪崩；幂等只读契约按需显式声明。
+    retries: 0
+
+# Logging is configured centrally in logback-spring.xml (config module).
+# Pattern, file appenders, and noise suppression are all handled there.

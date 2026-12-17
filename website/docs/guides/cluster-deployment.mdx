@@ -31,7 +31,7 @@ description: 集群 profile 必填环境变量、Kafka Topic 预创建脚本以�
 
 1. 业务库执行 `distro/postgres/schema-business.sql`；
 2. 历史库执行 `distro/postgres/schema-history-partitioned.sql`（32 路 HASH 分区），超大规模可选叠加 `distro/postgres/citus-sharding.sql`；
-3. 数据库前置 PgBouncer（模板见 `distro/postgres/pgbouncer.ini`，Transaction Pooling 模式），`application-cluster.yml` 已默认设置 `POSTGRES_PREPARE_THRESHOLD=0`。
+3. 数据库前置 PgBouncer（模板见 `distro/postgres/pgbouncer.ini`，Transaction Pooling 模式），`profiles/cluster.yml` 已默认设置 `POSTGRES_PREPARE_THRESHOLD=0`。
 
 ## 第三步：核对集群必填环境变量
 

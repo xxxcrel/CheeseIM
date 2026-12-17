@@ -1,0 +1,14 @@
+# 网关直连推流客户端配置切片（由 postman 在线投递与 postoffice 跨节点踢线共用，绑定 GatewayPushClientProperties）
+cheeseim:
+  direct-push:
+    client:
+      enabled: ${CHEESEIM_DIRECT_PUSH_CLIENT_ENABLED:true}
+      auth-token: ${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:}
+      channels-per-node: ${CHEESEIM_DIRECT_PUSH_CHANNELS_PER_NODE:4}
+      request-timeout-ms: ${CHEESEIM_DIRECT_PUSH_TIMEOUT_MS:500}
+      connect-timeout-ms: ${CHEESEIM_DIRECT_PUSH_CONNECT_TIMEOUT_MS:500}
+      max-in-flight-per-node: ${CHEESEIM_DIRECT_PUSH_MAX_IN_FLIGHT:16384}
+      max-batch-frame-items: ${CHEESEIM_DIRECT_PUSH_MAX_BATCH_FRAME_ITEMS:64}
+      endpoint-cache-ttl-ms: ${CHEESEIM_DIRECT_PUSH_ENDPOINT_CACHE_TTL_MS:10000}
+      circuit-breaker-failure-threshold: ${CHEESEIM_DIRECT_PUSH_CB_THRESHOLD:20}
+      circuit-breaker-open-ms: ${CHEESEIM_DIRECT_PUSH_CB_OPEN_MS:2000}

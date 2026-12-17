@@ -6,7 +6,7 @@ description: Service listener channel separation, core configuration file layeri
 # Configuration & Environment Variables <StatusBadge status="validated" />
 
 <Intro>
-All authoritative configuration files live in `server/infra/config/src/main/resources/` (`common.yml`, `application-all.yml`, `application-cluster.yml`, and per-service `module-*.yml`). All service listener, management probe, and Dubbo ports are freely configurable via Spring configuration files, Helm values, or environment variables.
+All authoritative configuration files live in `server/infra/config/src/main/resources/` (`application-*.yml`, `base/*.yml`, `shared/*.yml`, `modules/*.yml`, and `profiles/cluster.yml`). All service listener, management probe, and Dubbo ports are freely configurable via Spring configuration files, Helm values, or environment variables.
 </Intro>
 
 ## Service Listener Channels

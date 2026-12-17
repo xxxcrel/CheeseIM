@@ -448,7 +448,8 @@ tasks.register('verifyPackageOwnershipBoundary') {
         def moduleRootPackages = [
                 'common/common-api'     : 'com.cheeseocean.im.common.api',
                 'common/common-core'    : 'com.cheeseocean.im.common.core',
-                'infra/infra-queue'     : 'com.cheeseocean.im.infra.queue',
+                'infra/config'              : 'com.cheeseocean.im.config',
+                'infra/infra-queue'         : 'com.cheeseocean.im.infra.queue',
                 'infra/infra-state'     : 'com.cheeseocean.im.infra.state',
                 'infra/storage-mongo'   : 'com.cheeseocean.im.storage.mongo',
                 'infra/storage-jdbc'    : 'com.cheeseocean.im.storage.jdbc',

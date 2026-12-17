@@ -27,5 +27,5 @@
 ## 3. 边界
 
 - `postbox` 专注离线信箱，与纯内网在线直推服务 `postman` 故障域和网络策略彻底隔离（仅 `postbox` 需要公网 443 Egress 访问厂商推送网关）；
-- 推送状态机与设备 Token 全走 Redis，`module-postbox.yml` 显式关闭存储域（`cheeseim.storage.enabled-domains: none`，readiness 仅含 `readinessState,redis`），DB 故障不影响离线推送；不处理客户端长连接，不承担消息发送接入与历史查询；
+- 推送状态机与设备 Token 全走 Redis，`modules/postbox.yml` 显式关闭存储域（`cheeseim.storage.enabled-domains: none`，readiness 仅含 `readinessState,redis`），DB 故障不影响离线推送；不处理客户端长连接，不承担消息发送接入与历史查询；
 - 队列消费组 `push-offline` 默认并发 `3`（cluster 默认 `8`），`offlinepush` 主题集群默认 `64` 分区；批编排池 `64–128`、厂商派发池 `64–128`、单厂商 `Semaphore` 舱壁默认 `24`；`AMBIGUOUS` 租约 `15s` 与 Kafka 重试 `4s × 5` 对齐；`FCMPushProvider` 显式配置 5s/8s HTTP 超时。

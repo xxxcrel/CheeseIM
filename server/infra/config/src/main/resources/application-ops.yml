@@ -1,9 +1,14 @@
 spring:
   config:
     import:
-      - classpath:common.yml
+      - classpath:base/common.yml
+      - classpath:base/storage.yml
+      - classpath:shared/kafka-topics.yml
 ---
+# 独立 DLT 运维命令进程配置（不开放业务端口，严格禁用 topic 自动创建）
 spring:
+  application:
+    name: cheese-im-ops-cli
   main:
     web-application-type: none
   mongodb:
@@ -25,19 +30,6 @@ cheeseim:
     type: kafka
     kafka:
       transaction-id-prefix: ${KAFKA_TRANSACTION_ID_PREFIX:}
-      topics:
-        # 运维查询/redrive 进程绝不能隐式创建业务 topic。
-        auto-create-enabled: ${KAFKA_TOPICS_AUTO_CREATE_ENABLED:false}
-        partitions: ${KAFKA_TOPIC_PARTITIONS:12}
-        topic-partitions:
-          ingress: ${KAFKA_INGRESS_PARTITIONS:64}
-          delivery: ${KAFKA_DELIVERY_PARTITIONS:128}
-          history: ${KAFKA_HISTORY_PARTITIONS:64}
-          group-fanout: ${KAFKA_GROUP_FANOUT_PARTITIONS:64}
-          offlinepush: ${KAFKA_OFFLINE_PUSH_PARTITIONS:64}
-        replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:3}
-        retention-ms: ${KAFKA_TOPIC_RETENTION_MS:604800000}
-        min-in-sync-replicas: ${KAFKA_TOPIC_MIN_ISR:2}
     dlt:
       operations:
         enabled: true

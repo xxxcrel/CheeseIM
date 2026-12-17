@@ -1,28 +1,41 @@
 spring:
   config:
     import:
-      - classpath:common.yml
-      - classpath:module-postdepot.yml
-      - classpath:application-cluster.yml
+      - classpath:base/common.yml
+      - classpath:base/storage.yml
+      - classpath:base/object-storage.yml
+      - classpath:shared/dubbo-standalone.yml
+      - classpath:shared/attachment-token.yml
+      - classpath:modules/postdepot.yml
+      - classpath:profiles/cluster.yml
+---
+spring:
+  application:
+    name: cheese-im-postdepot
+
+server:
+  port: ${CHEESEIM_POSTDEPOT_PORT:18086}
+
+management:
+  server:
+    port: ${CHEESEIM_POSTDEPOT_MANAGEMENT_PORT:19086}
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,storage,redis
+
+cheeseim:
+  storage:
+    enabled-domains: business
+  object-storage:
+    enabled: ${CHEESEIM_OBJECT_STORAGE_ENABLED:true}
 
 dubbo:
   application:
     name: cheese-im-postdepot
-  registry:
-    address: consul://${consul.server-addr:localhost:8500}
-    register: true
-    subscribe: true
-  config-center:
-    address: consul://${consul.server-addr:localhost:8500}
-  metadata-report:
-    address: consul://${consul.server-addr:localhost:8500}
   protocol:
-    name: dubbo
     port: 20886
-    injvm: false
-  consumer:
-    injvm: false
-
 ---
 spring:
   config:

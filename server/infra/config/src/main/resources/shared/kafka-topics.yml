@@ -1,0 +1,17 @@
+# Kafka 主 Topic 拓扑契约切片（由 profiles/cluster.yml 与 application-ops.yml 共享）
+cheeseim:
+  queue:
+    kafka:
+      topics:
+        # 生产默认由基础设施 migration 预创建；应用启动时强校验实际契约。
+        auto-create-enabled: ${KAFKA_TOPICS_AUTO_CREATE_ENABLED:false}
+        partitions: ${KAFKA_TOPIC_PARTITIONS:12}
+        topic-partitions:
+          ingress: ${KAFKA_INGRESS_PARTITIONS:64}
+          delivery: ${KAFKA_DELIVERY_PARTITIONS:128}
+          history: ${KAFKA_HISTORY_PARTITIONS:64}
+          group-fanout: ${KAFKA_GROUP_FANOUT_PARTITIONS:64}
+          offlinepush: ${KAFKA_OFFLINE_PUSH_PARTITIONS:64}
+        replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:3}
+        retention-ms: ${KAFKA_TOPIC_RETENTION_MS:604800000}
+        min-in-sync-replicas: ${KAFKA_TOPIC_MIN_ISR:2}

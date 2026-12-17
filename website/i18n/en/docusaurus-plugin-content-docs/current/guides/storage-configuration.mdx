@@ -29,7 +29,7 @@ export CHEESEIM_HISTORY_POSTGRES_PASSWORD='<secret>'
 
 ### PgBouncer & Timeout Safety Baselines
 
-`common.yml` and `application-cluster.yml` ship with production-grade defaults:
+`base/storage.yml` and `profiles/cluster.yml` ship with production-grade defaults:
 
 - `cheeseim.storage.postgres.rewrite-batched-inserts: true`
 - `cheeseim.storage.postgres.prepare-threshold: 0` (compatible with PgBouncer Transaction Pooling)

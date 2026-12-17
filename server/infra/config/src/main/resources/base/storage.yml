@@ -1,8 +1,8 @@
+# 可插拔在线存储基线配置（PostgreSQL 主实现 + MySQL / MongoDB 扩展）
 cheeseim:
-  runtime:
-    mode: standalone
   storage:
-    type: ${CHEESEIM_STORAGE_TYPE:mongo}
+    type: ${CHEESEIM_STORAGE_TYPE:postgres}
+    # 默认关闭所有存储域，由有状态进程入口显式声明 enabled-domains（business / history / business,history）。
     enabled-domains: ${CHEESEIM_STORAGE_ENABLED_DOMAINS:none}
     retention:
       enabled: ${CHEESEIM_STORAGE_RETENTION_ENABLED:true}
@@ -12,7 +12,6 @@ cheeseim:
       version-log-days: ${CHEESEIM_STORAGE_RETENTION_VERSION_LOG_DAYS:30}
     postgres:
       url: ${CHEESEIM_POSTGRES_URL:}
-      history-url: ${CHEESEIM_HISTORY_POSTGRES_URL:}
       username: ${CHEESEIM_POSTGRES_USERNAME:}
       password: ${CHEESEIM_POSTGRES_PASSWORD:}
       maximum-pool-size: ${CHEESEIM_POSTGRES_MAX_POOL_SIZE:32}
@@ -30,7 +29,6 @@ cheeseim:
         minimum-idle: ${CHEESEIM_HISTORY_POSTGRES_MIN_IDLE:}
     mysql:
       url: ${CHEESEIM_MYSQL_URL:}
-      history-url: ${CHEESEIM_HISTORY_MYSQL_URL:}
       username: ${CHEESEIM_MYSQL_USERNAME:}
       password: ${CHEESEIM_MYSQL_PASSWORD:}
       maximum-pool-size: ${CHEESEIM_MYSQL_MAX_POOL_SIZE:32}
@@ -48,55 +46,3 @@ cheeseim:
         minimum-idle: ${CHEESEIM_HISTORY_MYSQL_MIN_IDLE:}
   mongo:
     transactions-enabled: ${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:false}
-  message-send-inbox:
-    ttl-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_TTL_SECONDS:604800}
-    lease-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_LEASE_SECONDS:30}
-  queue:
-    consumer:
-      # max-attempts 包含首次调用；需确保总退避跨度大于直推熔断恢复窗口，避免瞬态抖动直接落入 DLT。
-      max-attempts: ${CHEESEIM_QUEUE_CONSUMER_MAX_ATTEMPTS:5}
-      retry-interval-millis: ${CHEESEIM_QUEUE_CONSUMER_RETRY_INTERVAL_MILLIS:1000}
-
-server:
-  shutdown: graceful
-
-spring:
-  lifecycle:
-    timeout-per-shutdown-phase: ${CHEESEIM_SHUTDOWN_TIMEOUT:30s}
-
-management:
-  endpoints:
-    web:
-      exposure:
-        include: health,info,prometheus
-  endpoint:
-    health:
-      show-details: never
-      probes:
-        enabled: true
-      group:
-        liveness:
-          include: livenessState
-        readiness:
-          include: readinessState
-  prometheus:
-    metrics:
-      export:
-        enabled: true
-  metrics:
-    tags:
-      application: ${spring.application.name:cheese-im}
-
-dubbo:
-  application:
-    register-mode: instance
-  protocol:
-    name: dubbo
-  consumer:
-    check: false
-    timeout: 6000
-    # 全局禁自动重试，避免非幂等写操作与慢查询触发 3x 重试雪崩；幂等只读契约按需显式声明。
-    retries: 0
-
-# Logging is configured centrally in logback-spring.xml (config module).
-# Pattern, file appenders, and noise suppression are all handled there.

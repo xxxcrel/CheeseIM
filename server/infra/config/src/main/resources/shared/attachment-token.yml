@@ -1,0 +1,7 @@
+# 附件发送短期令牌配置切片（由 postdepot 签发、postoffice 本地零 RPC 验签，与 all-in-one 共用）
+cheeseim:
+  media:
+    attachment-token:
+      secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET:}
+      previous-secret: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_PREVIOUS_SECRET:}
+      ttl-seconds: ${CHEESEIM_MEDIA_ATTACHMENT_TOKEN_TTL_SECONDS:600}

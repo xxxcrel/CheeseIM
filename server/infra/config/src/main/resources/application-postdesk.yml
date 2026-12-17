@@ -1,9 +1,27 @@
 spring:
   config:
     import:
-      - classpath:common.yml
-      - classpath:module-postdesk.yml
-      - classpath:application-cluster.yml
+      - classpath:base/common.yml
+      - classpath:shared/dubbo-standalone.yml
+      - classpath:shared/auth-token.yml
+      - classpath:modules/postdesk.yml
+      - classpath:profiles/cluster.yml
+---
+spring:
+  application:
+    name: cheese-im-postdesk
+
+server:
+  port: ${CHEESEIM_POSTDESK_PORT:18079}
+
+management:
+  server:
+    port: ${CHEESEIM_POSTDESK_MANAGEMENT_PORT:19079}
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,redis
 
 cheeseim:
   state:
@@ -14,12 +32,13 @@ dubbo:
   application:
     name: cheese-im-postdesk
   registry:
-    address: consul://${consul.server-addr:localhost:8500}
     register: false
-    subscribe: true
-  config-center:
-    address: consul://${consul.server-addr:localhost:8500}
-  metadata-report:
-    address: consul://${consul.server-addr:localhost:8500}
-  consumer:
-    injvm: false
+---
+spring:
+  config:
+    activate:
+      on-profile: cluster
+
+dubbo:
+  registry:
+    register: false

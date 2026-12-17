@@ -1,12 +1,5 @@
-spring:
-  application:
-    name: cheese-im-postdesk
-  data:
-    redis:
-      database: 0
-
+# postdesk 领域参数（不含进程级端口/应用名/探针，可安全并入 all-in-one）
 server:
-  port: ${CHEESEIM_POSTDESK_PORT:18079}
   tomcat:
     threads:
       max: ${CHEESEIM_POSTDESK_MAX_THREADS:200}
@@ -14,22 +7,7 @@ server:
     accept-count: ${CHEESEIM_POSTDESK_ACCEPT_COUNT:1000}
     max-connections: ${CHEESEIM_POSTDESK_MAX_CONNECTIONS:10000}
 
-management:
-  server:
-    port: ${CHEESEIM_POSTDESK_MANAGEMENT_PORT:19079}
-  endpoint:
-    health:
-      group:
-        readiness:
-          include: readinessState,redis
-
 cheeseim:
-  auth:
-    token:
-      secret: ${CHEESEIM_TOKEN_SECRET:}
-      previous-secret: ${CHEESEIM_TOKEN_PREVIOUS_SECRET:}
-      issuer: ${CHEESEIM_TOKEN_ISSUER:cheeseim}
-      ttl-seconds: ${CHEESEIM_TOKEN_TTL_SECONDS:604800}
   server-api:
     secret: ${CHEESEIM_SERVER_API_SECRET:}
     previous-secret: ${CHEESEIM_SERVER_API_PREVIOUS_SECRET:}

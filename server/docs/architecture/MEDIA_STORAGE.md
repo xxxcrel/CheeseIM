@@ -415,7 +415,7 @@ sequenceDiagram
 
 ### 8.1 配置规范
 
-遵循 `AGENTS.md` 第 10 条：`application-cluster.yml` 严禁内置 `localhost` 默认地址，生产全量走环境变量与 Kubernetes Secret 注入：
+遵循 `AGENTS.md` 第 10 条：`profiles/cluster.yml` 严禁内置 `localhost` 默认地址，生产全量走环境变量与 Kubernetes Secret 注入：
 
 ```yaml
 cheeseim:

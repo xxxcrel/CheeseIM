@@ -52,7 +52,7 @@ Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ─
 7. **禁止 AI 式解释文字**：文档（README、HTML、架构图）与代码注释只陈述架构与设计本身，禁止自我解释、免责声明、读图教学、样板重复注释或用注释替代 commit message。
 8. **不要尝试单测里硬连真实 DB/Redis**：用嵌入式（H2 / 嵌入式存储）或 mock，CI 不可依赖外部中间件。
 9. **会话 seq 只走 `ConversationSeqAllocator`**（Redis Lua + 存储层原子号段预留）：禁止用普通 `INCRBY` 或新增第二条分配路径，见 `server/AGENTS.md`。
-10. **不要新增 `localhost` 等单机存储地址到集群 profile**：本地联调为 `all-in-one`，集群 profile 为 `application-cluster.yml`，中间件地址统一走环境变量。
+10. **不要新增 `localhost` 等单机存储地址到集群 profile**：本地联调为 `all-in-one`，集群 profile 为 `profiles/cluster.yml`，中间件地址统一走环境变量。
 
 ## 4. 跨语言约定
 
