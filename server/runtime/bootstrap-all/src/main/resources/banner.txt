@@ -4,4 +4,3 @@ ${AnsiColor.BRIGHT_YELLOW}
   ▀▀▀▀ ▀  ▀ ▀▀▀ ▀▀▀ ▀▀▀ ▀▀▀ ▀▀▀ ▀   ▀
 ${AnsiColor.DEFAULT}
   CheeseIM: The Ultimate Messaging Platform
-  Spring Boot Version: ${spring-boot.version}

@@ -37,7 +37,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0, actives = 100)
-    public ReferenceBean<FriendRelationService> friendRelationService() {
+    public ReferenceBean<FriendRelationService> postdeskFriendRelationService() {
         return new ReferenceBean<>();
     }
 
@@ -45,7 +45,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0, actives = 100)
-    public ReferenceBean<UserInfoService> userInfoService() {
+    public ReferenceBean<UserInfoService> postdeskUserInfoService() {
         return new ReferenceBean<>();
     }
 
@@ -53,7 +53,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0, actives = 50)
-    public ReferenceBean<UserSecurityService> userSecurityService() {
+    public ReferenceBean<UserSecurityService> postdeskUserSecurityService() {
         return new ReferenceBean<>();
     }
 
@@ -61,7 +61,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0, actives = 100)
-    public ReferenceBean<ConversationService> conversationService() {
+    public ReferenceBean<ConversationService> postdeskConversationService() {
         return new ReferenceBean<>();
     }
 
@@ -69,7 +69,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0, actives = 100)
-    public ReferenceBean<ConversationSyncService> conversationSyncService() {
+    public ReferenceBean<ConversationSyncService> postdeskConversationSyncService() {
         return new ReferenceBean<>();
     }
 
@@ -77,7 +77,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0, actives = 100)
-    public ReferenceBean<ReadStateService> readStateService() {
+    public ReferenceBean<ReadStateService> postdeskReadStateService() {
         return new ReferenceBean<>();
     }
 
@@ -85,7 +85,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0, actives = 100)
-    public ReferenceBean<ConversationControlEventQueryService> conversationControlEventQueryService() {
+    public ReferenceBean<ConversationControlEventQueryService> postdeskConversationControlEventQueryService() {
         return new ReferenceBean<>();
     }
 
@@ -93,7 +93,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0, actives = 100)
-    public ReferenceBean<MessageHistoryQueryService> messageHistoryQueryService() {
+    public ReferenceBean<MessageHistoryQueryService> postdeskMessageHistoryQueryService() {
         return new ReferenceBean<>();
     }
 
@@ -101,7 +101,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0)
-    public ReferenceBean<MessageMutationService> messageMutationService() {
+    public ReferenceBean<MessageMutationService> postdeskMessageMutationService() {
         return new ReferenceBean<>();
     }
 
@@ -109,7 +109,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0, actives = 100)
-    public ReferenceBean<GroupMembershipQueryService> groupMembershipQueryService() {
+    public ReferenceBean<GroupMembershipQueryService> postdeskGroupMembershipQueryService() {
         return new ReferenceBean<>();
     }
 
@@ -117,7 +117,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0)
-    public ReferenceBean<GroupMembershipCommandService> groupMembershipCommandService() {
+    public ReferenceBean<GroupMembershipCommandService> postdeskGroupMembershipCommandService() {
         return new ReferenceBean<>();
     }
 
@@ -125,7 +125,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0, actives = 100)
-    public ReferenceBean<MediaService> mediaService() {
+    public ReferenceBean<MediaService> postdeskMediaService() {
         return new ReferenceBean<>();
     }
 
@@ -133,7 +133,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0)
-    public ReferenceBean<MessageSender> messageSender() {
+    public ReferenceBean<MessageSender> postdeskMessageSender() {
         return new ReferenceBean<>();
     }
 
@@ -141,7 +141,7 @@ public class ApiServerConsumerConfiguration {
     @Bean
     @Primary
     @DubboReference(check = false, retries = 0)
-    public ReferenceBean<KickoffCommandService> kickoffCommandService() {
+    public ReferenceBean<KickoffCommandService> postdeskKickoffCommandService() {
         return new ReferenceBean<>();
     }
 }
