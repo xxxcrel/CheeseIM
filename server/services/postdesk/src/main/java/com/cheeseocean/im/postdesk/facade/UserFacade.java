@@ -1,9 +1,11 @@
 package com.cheeseocean.im.postdesk.facade;
 
+import com.cheeseocean.im.postdesk.model.request.UpdateUserProfileRequest;
 import com.cheeseocean.im.postdesk.model.request.UpdateUserSettingsRequest;
 import com.cheeseocean.im.postdesk.model.response.UserProfileResponse;
 import com.cheeseocean.im.postdesk.model.response.UserSettingsResponse;
 import com.cheeseocean.im.common.api.business.domain.User;
+import com.cheeseocean.im.common.api.dto.user.UpdateUserInfoRequest;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.user.UserInfoService;
@@ -42,6 +44,29 @@ public class UserFacade {
             return fallback;
         }
         return toProfileResponse(user);
+    }
+
+    /** 当前登录用户自助更新昵称与头像并返回最新公开资料。 */
+    public UserProfileResponse updateCurrentUserProfile(SessionPrincipal session, UpdateUserProfileRequest request) {
+        if (session == null || session.getUserId() == null || session.getUserId().isBlank()) {
+            throw new IllegalStateException("session invalid");
+        }
+        if (request == null || (request.getNickname() == null && request.getAvatarUrl() == null)) {
+            throw new IllegalArgumentException("nickname or avatarUrl required");
+        }
+        UpdateUserInfoRequest update = new UpdateUserInfoRequest();
+        if (request.getNickname() != null) {
+            String nickname = request.getNickname().trim();
+            if (nickname.isEmpty()) {
+                throw new IllegalArgumentException("nickname must not be blank");
+            }
+            update.setNickname(nickname);
+        }
+        if (request.getAvatarUrl() != null) {
+            update.setFaceUrl(request.getAvatarUrl().trim());
+        }
+        userInfoService.updateUserInfo(session.getUserId(), update);
+        return getCurrentUserProfile(session);
     }
 
     /** 批量查询指定用户列表的公开基础资料，最多单次返回 100 条。 */

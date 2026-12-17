@@ -41,6 +41,32 @@ public enum GroupMemberRoleEnum implements IEnum {
     }
 
     /**
+     * 是否为群主。
+     */
+    public boolean isOwner() {
+        return this == OWNER;
+    }
+
+    /**
+     * 返回权限排序等级（普通成员 1 < 管理员 2 < 群主 3）。
+     */
+    public int rank() {
+        return switch (this) {
+            case OWNER -> 3;
+            case ADMIN -> 2;
+            case MEMBER -> 1;
+        };
+    }
+
+    /**
+     * 判断当前角色是否可以管理目标角色（移除、禁言等）。
+     * 群主可管理管理员与普通成员，管理员仅可管理普通成员。
+     */
+    public boolean canManage(GroupMemberRoleEnum target) {
+        return isAdminOrOwner() && target != null && this.rank() > target.rank();
+    }
+
+    /**
      * 根据 code 反查枚举，找不到时抛出异常。
      */
     public static GroupMemberRoleEnum fromCode(int code) {

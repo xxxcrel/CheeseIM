@@ -11,6 +11,7 @@ import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.media.MediaService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
+import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.MessageSender;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import com.cheeseocean.im.common.api.user.UserSecurityService;
@@ -142,6 +143,14 @@ public class ApiServerConsumerConfiguration {
     @Primary
     @DubboReference(check = false, retries = 0)
     public ReferenceBean<KickoffCommandService> postdeskKickoffCommandService() {
+        return new ReferenceBean<>();
+    }
+
+    /** 用户当前在线终端设备路由查询，热点只读契约禁重试并限制并发。 */
+    @Bean
+    @Primary
+    @DubboReference(check = false, retries = 0, actives = 100)
+    public ReferenceBean<OnlineRouteQueryService> postdeskOnlineRouteQueryService() {
         return new ReferenceBean<>();
     }
 }

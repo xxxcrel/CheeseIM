@@ -2,6 +2,7 @@ package com.cheeseocean.im.postdesk.controller;
 
 import com.cheeseocean.im.postdesk.facade.UserFacade;
 import com.cheeseocean.im.postdesk.model.request.BatchUserProfilesRequest;
+import com.cheeseocean.im.postdesk.model.request.UpdateUserProfileRequest;
 import com.cheeseocean.im.postdesk.model.request.UpdateUserSettingsRequest;
 import com.cheeseocean.im.postdesk.model.response.UserProfileResponse;
 import com.cheeseocean.im.postdesk.model.response.UserSettingsResponse;
@@ -37,6 +38,14 @@ public class UserController {
     @GetMapping("/profile")
     public UserProfileResponse getProfile(SessionPrincipal session) {
         return userFacade.getCurrentUserProfile(session);
+    }
+
+    /** 当前登录用户更新个人昵称或头像。 */
+    @PutMapping("/profile")
+    public UserProfileResponse updateProfile(
+            SessionPrincipal session,
+            @RequestBody @Valid UpdateUserProfileRequest request) {
+        return userFacade.updateCurrentUserProfile(session, request);
     }
 
     /** 批量查询用户公开基础资料（用于群成员昵称与单聊对端资料刷新）。 */

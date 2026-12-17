@@ -1,6 +1,7 @@
 package com.cheeseocean.im.common.api.group;
 
 import com.cheeseocean.im.common.api.business.domain.Group;
+import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 
 import java.util.List;
@@ -69,4 +70,25 @@ public interface GroupMembershipQueryService {
      * 由 {@code business} 通过 {@code CacheStore} 缓存群类型，避免高频回源 Mongo。
      */
     GroupTypeEnum queryGroupType(String groupId);
+
+    /**
+     * 查询群内所有成员详情（按群主 > 管理员 > 普通成员与入群时间排序）。
+     */
+    default List<GroupMember> queryGroupMemberDetails(String groupId) {
+        return List.of();
+    }
+
+    /**
+     * 查询群内单个成员记录（含角色与禁言信息）。
+     */
+    default Optional<GroupMember> queryGroupMember(String groupId, String userId) {
+        return Optional.empty();
+    }
+
+    /**
+     * 统计群内成员总数。
+     */
+    default long countGroupMembers(String groupId) {
+        return 0L;
+    }
 }

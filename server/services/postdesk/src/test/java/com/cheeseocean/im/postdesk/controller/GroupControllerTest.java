@@ -3,16 +3,24 @@ package com.cheeseocean.im.postdesk.controller;
 import com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver;
 import com.cheeseocean.im.postdesk.auth.CurrentPrincipalArgumentResolver;
 import com.cheeseocean.im.postdesk.exception.ApiExceptionHandler;
+import com.cheeseocean.im.postdesk.facade.GroupFacade;
 import com.cheeseocean.im.common.api.business.domain.Group;
+import com.cheeseocean.im.common.api.business.domain.GroupMember;
+import com.cheeseocean.im.common.api.business.domain.User;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.enums.GroupMemberRoleEnum;
 import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.NeedVerificationEnum;
 import com.cheeseocean.im.common.api.enums.SessionStatus;
+import com.cheeseocean.im.common.api.exception.BusinessException;
+import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import com.cheeseocean.im.common.api.user.UserInfoService;
 import org.apache.dubbo.rpc.RpcException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,13 +28,16 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
+import java.util.Optional;
 
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -37,13 +48,19 @@ class GroupControllerTest {
 
     private ConversationService conversationService;
     private GroupMembershipQueryService groupMembershipQueryService;
+    private GroupMembershipCommandService groupMembershipCommandService;
+    private UserInfoService userInfoService;
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
         conversationService = mock(ConversationService.class);
         groupMembershipQueryService = mock(GroupMembershipQueryService.class);
-        GroupController controller = new GroupController(groupMembershipQueryService, conversationService);
+        groupMembershipCommandService = mock(GroupMembershipCommandService.class);
+        userInfoService = mock(UserInfoService.class);
+        GroupFacade groupFacade = new GroupFacade(
+                groupMembershipQueryService, groupMembershipCommandService, conversationService, userInfoService);
+        GroupController controller = new GroupController(groupMembershipQueryService, conversationService, groupFacade);
         AccessTokenSessionResolver resolver = mock(AccessTokenSessionResolver.class);
         when(resolver.resolve("Bearer token")).thenReturn(session("userB"));
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
@@ -121,6 +138,64 @@ class GroupControllerTest {
                 .andExpect(jsonPath("$.path").value("/api/im/groups"));
 
         verify(groupMembershipQueryService).queryMemberGroups("userB", List.of("crew", "design"));
+    }
+
+    @Test
+    void dismissShouldReturnForbiddenWhenNonOwnerCalls() throws Exception {
+        doThrow(new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED, "仅群主可解散群聊"))
+                .when(groupMembershipCommandService).dismissGroup("crew", "userB");
+
+        mockMvc.perform(post("/api/im/groups/crew/dismiss")
+                        .header("Authorization", "Bearer token"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(ErrorCode.GROUP_PERMISSION_DENIED.getCode()))
+                .andExpect(jsonPath("$.message").value("仅群主可解散群聊"));
+    }
+
+    @Test
+    void detailAndMembersShouldReturnRoleAndUserProfiles() throws Exception {
+        Group g = group("crew", "Crew");
+        g.setNotification("欢迎进群");
+        GroupMember owner = new GroupMember();
+        owner.setGroupId("crew");
+        owner.setUserId("userA");
+        owner.setRoleLevel(GroupMemberRoleEnum.OWNER);
+        GroupMember self = new GroupMember();
+        self.setGroupId("crew");
+        self.setUserId("userB");
+        self.setRoleLevel(GroupMemberRoleEnum.ADMIN);
+
+        User ua = new User();
+        ua.setUserId("userA");
+        ua.setNickname("群主甲");
+        ua.setAvatarUrl("media:med_a");
+        User ub = new User();
+        ub.setUserId("userB");
+        ub.setNickname("管理乙");
+
+        when(groupMembershipQueryService.queryGroup("crew")).thenReturn(Optional.of(g));
+        when(groupMembershipQueryService.queryGroupMember("crew", "userB")).thenReturn(Optional.of(self));
+        when(groupMembershipQueryService.isGroupMember("crew", "userB")).thenReturn(true);
+        when(groupMembershipQueryService.queryGroupMemberDetails("crew")).thenReturn(List.of(owner, self));
+        when(userInfoService.getUsersInfo(List.of("userA", "userB"))).thenReturn(List.of(ua, ub));
+
+        mockMvc.perform(get("/api/im/groups/crew")
+                        .header("Authorization", "Bearer token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.groupId").value("crew"))
+                .andExpect(jsonPath("$.ownerUserId").value("userA"))
+                .andExpect(jsonPath("$.myRoleLevel").value(GroupMemberRoleEnum.ADMIN.getCode()))
+                .andExpect(jsonPath("$.notification").value("欢迎进群"))
+                .andExpect(jsonPath("$.memberCount").value(2));
+
+        mockMvc.perform(get("/api/im/groups/crew/members")
+                        .header("Authorization", "Bearer token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].userId").value("userA"))
+                .andExpect(jsonPath("$[0].displayName").value("群主甲"))
+                .andExpect(jsonPath("$[0].avatarUrl").value("media:med_a"))
+                .andExpect(jsonPath("$[0].roleLevel").value(GroupMemberRoleEnum.OWNER.getCode()));
     }
 
     private static SessionPrincipal session(String userId) {

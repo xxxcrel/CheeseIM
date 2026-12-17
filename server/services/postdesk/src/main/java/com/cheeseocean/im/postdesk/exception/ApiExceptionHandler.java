@@ -165,15 +165,20 @@ public class ApiExceptionHandler {
         ErrorCode errorCode = exception.getErrorCode();
         HttpStatus status = switch (errorCode) {
             case AUTHENTICATION_FAILED, TOKEN_INVALID -> HttpStatus.UNAUTHORIZED;
-            case CONVERSATION_ACCESS_DENIED, USER_BANNED, MEDIA_ACCESS_DENIED -> HttpStatus.FORBIDDEN;
-            case MEDIA_NOT_FOUND, MEDIA_UPLOAD_SESSION_NOT_FOUND -> HttpStatus.NOT_FOUND;
-            case MEDIA_UNAVAILABLE, MESSAGE_IN_PROGRESS -> HttpStatus.CONFLICT;
+            case CONVERSATION_ACCESS_DENIED, USER_BANNED, MEDIA_ACCESS_DENIED,
+                    GROUP_PERMISSION_DENIED, GROUP_NOT_MEMBER -> HttpStatus.FORBIDDEN;
+            case MEDIA_NOT_FOUND, MEDIA_UPLOAD_SESSION_NOT_FOUND, GROUP_NOT_FOUND, USER_NOT_FOUND ->
+                    HttpStatus.NOT_FOUND;
+            case MEDIA_UNAVAILABLE, MESSAGE_IN_PROGRESS, GROUP_UNAVAILABLE -> HttpStatus.CONFLICT;
             case MEDIA_FILE_TOO_LARGE -> HttpStatus.CONTENT_TOO_LARGE;
             case MEDIA_STORAGE_ERROR -> HttpStatus.SERVICE_UNAVAILABLE;
             default -> HttpStatus.BAD_REQUEST;
         };
+        String message = (exception.getMessage() != null && !exception.getMessage().isBlank())
+                ? exception.getMessage()
+                : errorCode.getDesc();
         return ResponseEntity.status(status)
-                .body(Map.of("code", errorCode.getCode(), "message", errorCode.getDesc()));
+                .body(Map.of("code", errorCode.getCode(), "message", message));
     }
 
     /**

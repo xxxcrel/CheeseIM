@@ -144,6 +144,36 @@ class UserControllerTest {
                 .andExpect(jsonPath("$[1].nickname").value("小红"));
     }
 
+    @Test
+    void putProfileShouldUpdateNicknameAndAvatarUrl() throws Exception {
+        UserInfoService userInfoService = mock(UserInfoService.class);
+        User updated = new User();
+        updated.setUserId("u100");
+        updated.setNickname("新昵称");
+        updated.setAvatarUrl("media:med_avatar_1");
+        when(userInfoService.getUserInfo("u100")).thenReturn(updated);
+
+        UserFacade userFacade = new UserFacade(userInfoService);
+        AccessTokenSessionResolver resolver = mock(AccessTokenSessionResolver.class);
+        when(resolver.resolve("Bearer token")).thenReturn(session("u100"));
+
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new UserController(userFacade))
+                .setControllerAdvice(new ApiExceptionHandler())
+                .setCustomArgumentResolvers(new CurrentPrincipalArgumentResolver(resolver))
+                .build();
+
+        mockMvc.perform(put("/api/im/user/profile")
+                        .header("Authorization", "Bearer token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nickname\":\"新昵称\",\"avatarUrl\":\"media:med_avatar_1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value("u100"))
+                .andExpect(jsonPath("$.nickname").value("新昵称"))
+                .andExpect(jsonPath("$.avatarUrl").value("media:med_avatar_1"));
+
+        verify(userInfoService).updateUserInfo(anyString(), any());
+    }
+
     private static SessionPrincipal session(String userId) {
         SessionPrincipal session = new SessionPrincipal();
         session.setUserId(userId);

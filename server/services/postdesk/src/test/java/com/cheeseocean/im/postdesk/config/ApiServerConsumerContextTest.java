@@ -15,6 +15,7 @@ import com.cheeseocean.im.postdesk.controller.ServerAdminController;
 import com.cheeseocean.im.postdesk.controller.UserController;
 import com.cheeseocean.im.postdesk.facade.ConversationFacade;
 import com.cheeseocean.im.postdesk.facade.FriendFacade;
+import com.cheeseocean.im.postdesk.facade.GroupFacade;
 import com.cheeseocean.im.postdesk.facade.MediaFacade;
 import com.cheeseocean.im.postdesk.facade.UserFacade;
 import com.cheeseocean.im.common.api.connection.KickoffCommandService;
@@ -28,6 +29,7 @@ import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.media.MediaService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
+import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.MessageSender;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import com.cheeseocean.im.common.api.user.UserSecurityService;
@@ -64,7 +66,7 @@ class ApiServerConsumerContextTest {
 
     private static final Set<Class<?>> READ_CONTRACTS = Set.of(
             ConversationControlEventQueryService.class, MessageHistoryQueryService.class,
-            GroupMembershipQueryService.class);
+            GroupMembershipQueryService.class, OnlineRouteQueryService.class);
 
     @Test
     void consumerOnlyContextShouldWireAllHttpDependenciesWithUniqueReferencesAndSafeWriteRetries() {
@@ -129,7 +131,7 @@ class ApiServerConsumerContextTest {
                             UserController.class, FriendController.class, BlacklistController.class,
                             ConversationController.class, GroupController.class, MediaController.class,
                             UserFacade.class, FriendFacade.class, ConversationFacade.class,
-                            MediaFacade.class, AccessTokenSessionResolver.class,
+                            GroupFacade.class, MediaFacade.class, AccessTokenSessionResolver.class,
                             ApiAuthenticationInterceptor.class, ServerApiAuthInterceptor.class,
                             CurrentPrincipalArgumentResolver.class)) {
                         Object bean = context.getBean(adapter);

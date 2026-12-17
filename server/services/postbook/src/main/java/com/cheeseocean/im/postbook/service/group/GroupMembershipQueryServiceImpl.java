@@ -13,6 +13,7 @@ import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -166,6 +167,36 @@ public class GroupMembershipQueryServiceImpl implements GroupMembershipQueryServ
         }
         Optional<Group> group = queryGroup(groupId);
         return group.map(Group::getGroupType).orElse(null);
+    }
+
+    @Override
+    public List<GroupMember> queryGroupMemberDetails(String groupId) {
+        if (groupId == null || groupId.isBlank()) {
+            return List.of();
+        }
+        List<GroupMember> members = new ArrayList<>(groupMemberRepository.findByGroupId(groupId));
+        members.sort(Comparator
+                .comparingInt((GroupMember member) -> member.getRoleLevel() == null ? 0 : member.getRoleLevel().rank())
+                .reversed()
+                .thenComparingLong(GroupMember::getJoinTime)
+                .thenComparing(member -> member.getUserId() == null ? "" : member.getUserId()));
+        return members;
+    }
+
+    @Override
+    public Optional<GroupMember> queryGroupMember(String groupId, String userId) {
+        if (groupId == null || groupId.isBlank() || userId == null || userId.isBlank()) {
+            return Optional.empty();
+        }
+        return groupMemberRepository.findByGroupAndUser(groupId, userId);
+    }
+
+    @Override
+    public long countGroupMembers(String groupId) {
+        if (groupId == null || groupId.isBlank()) {
+            return 0L;
+        }
+        return groupMemberRepository.countByGroupId(groupId);
     }
 
     /**

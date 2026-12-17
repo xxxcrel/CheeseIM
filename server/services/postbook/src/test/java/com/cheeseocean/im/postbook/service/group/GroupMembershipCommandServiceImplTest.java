@@ -1,8 +1,13 @@
 package com.cheeseocean.im.postbook.service.group;
 
 import com.cheeseocean.im.common.api.business.domain.Group;
+import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.enums.GroupMemberRoleEnum;
 import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
+import com.cheeseocean.im.common.api.exception.BusinessException;
+import com.cheeseocean.im.common.api.group.GroupInfoUpdate;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
@@ -15,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
@@ -113,5 +119,170 @@ class GroupMembershipCommandServiceImplTest {
 
         verify(notificationSender).sendToUser(eq("system"), eq("u1"), eq(ContentType.GROUP_DISMISSED), any(), anyMap());
         verify(notificationSender).sendToUser(eq("system"), eq("u2"), eq(ContentType.GROUP_DISMISSED), any(), anyMap());
+    }
+
+    @Test
+    void dismissGroupWithOperatorShouldRejectNonOwner() {
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
+        GroupMembershipSnapshotInitializer initializer = mock(GroupMembershipSnapshotInitializer.class);
+        GroupPermissionMetadataCache cache = mock(GroupPermissionMetadataCache.class);
+
+        Group group = activeGroup("g_perm");
+        when(groupRepo.findById("g_perm")).thenReturn(Optional.of(group));
+        when(memberRepo.findByGroupAndUser("g_perm", "admin1"))
+                .thenReturn(Optional.of(member("g_perm", "admin1", GroupMemberRoleEnum.ADMIN)));
+
+        GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.dismissGroup("g_perm", "admin1"));
+        assertEquals(ErrorCode.GROUP_PERMISSION_DENIED, ex.getErrorCode());
+        verify(groupRepo, never()).updateStatus(any(), eq(GroupStatusEnum.DISBANDED.getCode()));
+    }
+
+    @Test
+    void kickMembersShouldEnforceRoleHierarchy() {
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
+        GroupMembershipSnapshotInitializer initializer = mock(GroupMembershipSnapshotInitializer.class);
+        GroupPermissionMetadataCache cache = mock(GroupPermissionMetadataCache.class);
+
+        Group group = activeGroup("g_kick");
+        when(groupRepo.findById("g_kick")).thenReturn(Optional.of(group));
+        when(memberRepo.findByGroupAndUser("g_kick", "admin1"))
+                .thenReturn(Optional.of(member("g_kick", "admin1", GroupMemberRoleEnum.ADMIN)));
+        when(memberRepo.find("g_kick", List.of("owner1")))
+                .thenReturn(List.of(member("g_kick", "owner1", GroupMemberRoleEnum.OWNER)));
+
+        GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.kickMembers("g_kick", "admin1", List.of("owner1")));
+        assertEquals(ErrorCode.GROUP_PERMISSION_DENIED, ex.getErrorCode());
+        verify(memberRepo, never()).removeAll(any(), any());
+    }
+
+    @Test
+    void leaveGroupShouldBlockOwnerUntilTransferredOrDismissed() {
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
+        GroupMembershipSnapshotInitializer initializer = mock(GroupMembershipSnapshotInitializer.class);
+        GroupPermissionMetadataCache cache = mock(GroupPermissionMetadataCache.class);
+
+        Group group = activeGroup("g_leave");
+        when(groupRepo.findById("g_leave")).thenReturn(Optional.of(group));
+        when(memberRepo.findByGroupAndUser("g_leave", "owner1"))
+                .thenReturn(Optional.of(member("g_leave", "owner1", GroupMemberRoleEnum.OWNER)));
+
+        GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.leaveGroup("g_leave", "owner1"));
+        assertEquals(ErrorCode.GROUP_PERMISSION_DENIED, ex.getErrorCode());
+    }
+
+    @Test
+    void updateGroupInfoShouldRejectRegularMemberAndAllowAdmin() {
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
+        GroupMembershipSnapshotInitializer initializer = mock(GroupMembershipSnapshotInitializer.class);
+        GroupPermissionMetadataCache cache = mock(GroupPermissionMetadataCache.class);
+
+        Group group = activeGroup("g_info");
+        when(groupRepo.findById("g_info")).thenReturn(Optional.of(group));
+        when(memberRepo.findByGroupAndUser("g_info", "mem1"))
+                .thenReturn(Optional.of(member("g_info", "mem1", GroupMemberRoleEnum.MEMBER)));
+        when(memberRepo.findByGroupAndUser("g_info", "admin1"))
+                .thenReturn(Optional.of(member("g_info", "admin1", GroupMemberRoleEnum.ADMIN)));
+
+        GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+
+        GroupInfoUpdate update = new GroupInfoUpdate();
+        update.setGroupName("新群名");
+        update.setNotification("本周五发版");
+
+        BusinessException denied = assertThrows(BusinessException.class,
+                () -> service.updateGroupInfo("g_info", "mem1", update));
+        assertEquals(ErrorCode.GROUP_PERMISSION_DENIED, denied.getErrorCode());
+
+        service.updateGroupInfo("g_info", "admin1", update);
+        verify(groupRepo).updateFields(eq("g_info"), anyMap());
+    }
+
+    @Test
+    void muteMemberShouldUpdateMuteEndTimeAdvanceVersionAndEvictCache() {
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
+        GroupMembershipSnapshotInitializer initializer = mock(GroupMembershipSnapshotInitializer.class);
+        GroupPermissionMetadataCache cache = mock(GroupPermissionMetadataCache.class);
+
+        Group group = activeGroup("g_mute");
+        when(groupRepo.findById("g_mute")).thenReturn(Optional.of(group));
+        when(memberRepo.findByGroupAndUser("g_mute", "owner1"))
+                .thenReturn(Optional.of(member("g_mute", "owner1", GroupMemberRoleEnum.OWNER)));
+        when(memberRepo.findByGroupAndUser("g_mute", "admin1"))
+                .thenReturn(Optional.of(member("g_mute", "admin1", GroupMemberRoleEnum.ADMIN)));
+
+        GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+
+        long muteUntil = System.currentTimeMillis() + 600_000L;
+        service.muteMember("g_mute", "owner1", "admin1", muteUntil);
+
+        verify(memberRepo).updateFields(eq("g_mute"), eq("admin1"), anyMap());
+        verify(groupRepo).incrementMembershipVersion("g_mute");
+        verify(cache).evict("g_mute");
+    }
+
+    @Test
+    void transferOwnershipShouldSwapRolesAtomically() {
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
+        GroupMembershipSnapshotInitializer initializer = mock(GroupMembershipSnapshotInitializer.class);
+        GroupPermissionMetadataCache cache = mock(GroupPermissionMetadataCache.class);
+
+        Group group = activeGroup("g_xfer");
+        when(groupRepo.findById("g_xfer")).thenReturn(Optional.of(group));
+        when(memberRepo.findByGroupAndUser("g_xfer", "owner1"))
+                .thenReturn(Optional.of(member("g_xfer", "owner1", GroupMemberRoleEnum.OWNER)));
+        when(memberRepo.findByGroupAndUser("g_xfer", "mem1"))
+                .thenReturn(Optional.of(member("g_xfer", "mem1", GroupMemberRoleEnum.MEMBER)));
+
+        GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+
+        service.transferOwnership("g_xfer", "owner1", "mem1");
+
+        verify(memberRepo).updateFields("g_xfer", "owner1",
+                Map.of("roleLevel", GroupMemberRoleEnum.MEMBER.getCode(), "operatorUserId", "owner1"));
+        verify(memberRepo).updateFields("g_xfer", "mem1",
+                Map.of("roleLevel", GroupMemberRoleEnum.OWNER.getCode(), "operatorUserId", "owner1"));
+    }
+
+    private static Group activeGroup(String groupId) {
+        Group group = new Group();
+        group.setGroupId(groupId);
+        group.setGroupName("测试群");
+        group.setStatus(GroupStatusEnum.NORMAL);
+        return group;
+    }
+
+    private static GroupMember member(String groupId, String userId, GroupMemberRoleEnum role) {
+        GroupMember member = new GroupMember();
+        member.setGroupId(groupId);
+        member.setUserId(userId);
+        member.setRoleLevel(role);
+        return member;
     }
 }
