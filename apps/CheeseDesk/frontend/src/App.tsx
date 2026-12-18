@@ -372,35 +372,37 @@ export const App: React.FC = () => {
           <AddFriendModal />
 
           {toast && (
-            <div
-              role="alert"
-              onClick={clearToast}
-              className="animate-toast-in fixed bottom-5 right-5 z-50 px-3.5 py-2.5 rounded-[10px] text-[13px] font-medium cursor-pointer flex items-center gap-2"
-              style={{
-                background:
-                  toast.kind === "error"
-                    ? "var(--status-danger-bg)"
-                    : toast.kind === "warn"
-                      ? "var(--status-warn-bg)"
-                      : "var(--bg-elevated)",
-                color:
-                  toast.kind === "error"
-                    ? "var(--status-danger)"
-                    : toast.kind === "warn"
-                      ? "var(--status-warn)"
-                      : "var(--ink-primary)",
-                border: "1px solid var(--border-hairline)",
-                boxShadow: "var(--shadow-modal)",
-              }}
-            >
-              {toast.kind === "error" ? (
-                <AlertCircle size={15} />
-              ) : toast.kind === "warn" ? (
-                <Info size={15} />
-              ) : (
-                <CheckCircle2 size={15} style={{ color: "var(--status-ok)" }} />
-              )}
-              <span>{toast.text}</span>
+            <div className="fixed top-6 inset-x-0 z-50 flex justify-center pointer-events-none px-4">
+              <div
+                role="alert"
+                onClick={clearToast}
+                className="pointer-events-auto animate-toast-in px-3.5 py-2.5 rounded-[10px] text-[13px] font-medium cursor-pointer flex items-center gap-2"
+                style={{
+                  background:
+                    toast.kind === "error"
+                      ? "var(--status-danger-bg)"
+                      : toast.kind === "warn"
+                        ? "var(--status-warn-bg)"
+                        : "var(--bg-elevated)",
+                  color:
+                    toast.kind === "error"
+                      ? "var(--status-danger)"
+                      : toast.kind === "warn"
+                        ? "var(--status-warn)"
+                        : "var(--ink-primary)",
+                  border: "1px solid var(--border-hairline)",
+                  boxShadow: "var(--shadow-modal)",
+                }}
+              >
+                {toast.kind === "error" ? (
+                  <AlertCircle size={15} />
+                ) : toast.kind === "warn" ? (
+                  <Info size={15} />
+                ) : (
+                  <CheckCircle2 size={15} style={{ color: "var(--status-ok)" }} />
+                )}
+                <span>{toast.text}</span>
+              </div>
             </div>
           )}
         </div>
