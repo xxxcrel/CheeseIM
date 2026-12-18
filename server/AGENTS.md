@@ -15,7 +15,8 @@
 server/
 ├── common/
 │   ├── common-api        跨模块契约：领域模型 + Protobuf + 事件 + 枚举
-│   └── common-core       共享 port/model + CacheStore + 序列状态机 + 无状态发送管线 + 网关直连推流客户端（不依赖 Mongo/Kafka/Redis adapter）
+│   ├── common-core       共享 port/model + CacheStore + 序列状态机 + 节点身份 + 无状态发送管线 + 网关直连推流客户端（不依赖 Mongo/Kafka/Redis adapter）
+│   └── ops-api           ops-agent 与 ops-center 之间的内网管理 wire DTO
 ├── infra/
 │   ├── infra-queue       队列运行时：Kafka/Chronicle adapter + listener 装配 + DLT 实现
 │   ├── infra-state       状态运行时：Redis adapter + Cache/State/seq 装配
@@ -25,6 +26,7 @@ server/
 │   ├── storage-mongo     MongoDB 扩展双域适配器：业务仓储 + 分块消息历史 + 事务装配
 │   ├── object-storage-local 本地对象存储适配器（开发/契约测试）
 │   ├── object-storage-s3 S3 兼容对象存储适配器（MinIO / OSS / S3 / R2）
+│   ├── ops-agent         业务节点内嵌运维代理（管理端口 /ops/**、临时日志调级与 Consul liveness 目录静态注册）
 │   └── config            application-*.yml 配置集合
 ├── services/
 │   ├── postdesk          前台柜台：HTTP 出入口（C 端 REST + `/api/server/**` S2S 管理面 + Facade 编排）
@@ -36,7 +38,8 @@ server/
 │   └── postman           邮递员：纯内网在线投递服务（DELIVERY 消费 + 直连推流 + 在线控制通知补偿 + OFFLINE_PUSH 生产）
 └── runtime/
     ├── bootstrap-all     all-in-one 单 JVM 联调入口（推荐）
-    └── ops-cli           DLT 等独立运维命令，不开放业务端口
+    ├── ops-cli           DLT 等独立运维命令，不开放业务端口
+    └── ops-center        内网运维管理中心单实例控制面（127.0.0.1:18090 / management 19090）
 ```
 
 Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`），在 `server/settings.gradle` 中通过 `projectDir` 映射到上述 4 层目录。
@@ -72,6 +75,9 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 ```
 bootstrap-all → common-api, common-core, postdesk, postbook, postdepot, postoffice, postbox, postmaster, postman（基础设施经传递 runtimeOnly 装配）
 ops-cli       → compile: common-api, common-core | runtimeOnly: infra-queue, storage-mongo, storage-postgres, storage-mysql
+ops-center    → compile: common-api, common-core, ops-api | runtimeOnly: infra-queue, storage-postgres
+ops-agent     → common-api, common-core, ops-api（被 7 个服务与 bootstrap-all 以 runtimeOnly 装配）
+ops-api       → common-api
 postdesk      → compile: common-api, common-core | runtimeOnly: infra-state（IdempotencyStore + ImTokenAuthAutoConfiguration）
 postbook      → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-mongo, storage-postgres, storage-mysql
 postdepot     → compile: common-api, common-core | runtimeOnly: infra-state, object-storage-s3, object-storage-local, storage-mongo, storage-postgres, storage-mysql

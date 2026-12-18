@@ -65,6 +65,7 @@ const sidebars: SidebarsConfig = {
         'applications/cheese-web',
         'applications/cheese-desk',
         'applications/cheese-box',
+        'applications/cheese-ops',
         'applications/shared-ui',
       ],
     },

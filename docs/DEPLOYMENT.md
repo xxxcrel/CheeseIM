@@ -25,7 +25,21 @@ cd server
 ./gradlew :bootstrap-all:bootRun
 ```
 
-默认暴露 HTTP `18079`、WebSocket `5147`（`/ws`）和 TCP `5148`。Dubbo 使用 injvm，不开放网络端口。离线推送维护任务由 `cheeseim.push.scheduled-tasks.enabled` 显式控制，all-in-one 默认启用。
+默认暴露 HTTP `18079`、WebSocket `5147`（`/ws`）、TCP `5148` 与内网直推 `5149`，管理端口 `19079` 承载 Actuator 与 `/ops/**` 运维接口。Dubbo 使用 injvm，不开放网络端口。离线推送维护任务由 `cheeseim.push.scheduled-tasks.enabled` 显式控制，all-in-one 默认启用。
+
+### 2.1 运维控制面（`ops-center` + `CheeseOps`）
+
+在已导入 `distro/postgres/schema-ops.sql` 后，可按需独立启动运维控制面与控制台前端（停机对业务零传导）：
+
+```bash
+# 启动 ops-center（默认监听 127.0.0.1:18090，管理端口 19090）
+cd server && ./gradlew :ops-center:bootRun
+
+# 启动 CheeseOps 前端控制台（默认 127.0.0.1:5180，代理 /api/ops -> 127.0.0.1:18090）
+cd apps/CheeseOps && npm run dev
+```
+
+集群模式下 `ops-center` 通过 Consul 目录自动发现全部业务节点并仅探测各节点管理端口 `/ops/**`，详见 [`server/docs/architecture/OPS_CENTER.md`](../server/docs/architecture/OPS_CENTER.md)。
 
 ## 3. 独立模块与 cluster overlay
 

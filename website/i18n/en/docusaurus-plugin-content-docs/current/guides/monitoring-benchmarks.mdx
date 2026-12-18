@@ -27,6 +27,10 @@ All critical-path metrics are consolidated in `ImMetrics`, and high-cardinality 
 | `cheeseim.offline.push` / `.latency` | `provider`, `result` | Per-provider offline push success rate, timeouts, and bulkhead rejections |
 | `cheeseim.supergroup.nudge` | `result` | Supergroup lightweight watermark nudge dispatches and error counts |
 | `cheeseim.cache.invalidation.backlog.depth` | — | Post-commit cache invalidation compensation queue depth |
+| `cheeseim.message.stage.latency` | `stage`, `chat_type` | 10-stage message pipeline latency histogram (auth, prepare, ingress, queue wait, seq, history, route, direct push, E2E) |
+| `cheeseim.content.filter` | `action`, `rule_type` | Gateway content filter match counters (`BLOCK` / `MARK`) |
+
+Prebuilt Prometheus recording & alert rules (`distro/prometheus/`) and the Grafana operations overview dashboard (`distro/grafana/cheeseim-ops-overview.json`) pair directly with the [CheeseOps Console](/docs/applications/cheese-ops).
 
 ## Measured Benchmark Baselines (Excerpted from `BENCHMARKS.md`)
 

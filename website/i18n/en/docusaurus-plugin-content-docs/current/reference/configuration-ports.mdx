@@ -20,7 +20,8 @@ All authoritative configuration files live in `server/infra/config/src/main/reso
 | `postoffice` | WebSocket (`/ws`) · TCP Persistent Conn · Internal Direct-Push Receiver | Actuator endpoints | Dubbo provider |
 | `postmaster` | — (async queue consumer) | Actuator endpoints | Dubbo provider |
 | `postbox` | — (async queue consumer) | Actuator endpoints | Dubbo provider |
-| `postman` | — (async queue consumer + outbound internal direct push) | Actuator endpoints | Dubbo provider |
+| `postman` | — (async queue consumer + outbound internal direct push) | Actuator endpoints + `/ops/**` | Dubbo provider |
+| `ops-center` | Intranet ops control-plane HTTP (default `127.0.0.1:18090`) | Actuator endpoints (default `19090`) | — |
 
 ## High-Concurrency Cluster Configuration Defaults
 

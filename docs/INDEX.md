@@ -18,7 +18,7 @@
 | `docs/INDEX.md` | 本文件，全仓文档地图 |
 | `docs/assets/cheeseim-architecture.svg` | README 服务总览中文自包含矢量图源（`cheeseim-architecture.html` 为双语离线预览页） |
 | `docs/assets/cheeseim-architecture.en.svg` | README 服务总览英文自包含矢量图源，与中文版同步维护 |
-| `docs/assets/demo/` | README 多端客户端演示截图（CheeseDesk / CheeseWeb / CheeseBox） |
+| `docs/assets/demo/` | README 与官网演示截图（CheeseDesk / CheeseWeb / CheeseBox / CheeseOps） |
 | `website/README.md` | CheeseIM GitHub Pages 开发者文档站工程（Docusaurus 3 + React + TypeScript + MDX）与资产映射 |
 
 ## 二、架构评估、存储、压测与协议
@@ -28,7 +28,7 @@
 | `server/docs/architecture/ASSESSMENT.md` | 服务端架构全景、七服务边界、百万 DAU 容量模型与千万级增量演进路径 |
 | `server/docs/architecture/STORAGE.md` | 存储扩展架构（SPI 与端口边界）、PostgreSQL 主实现（分区/Citus/PgBouncer）及 MySQL/Mongo 扩展 |
 | `server/docs/architecture/MEDIA_STORAGE.md` | 媒体与对象存储架构设计（`ObjectStorageProvider` SPI、`postdepot`、零 RPC 网关验签与下载鉴权） |
-| `server/docs/architecture/OPS_CENTER.md` | 运维管理中心架构设计（Proposed：`ops-center` / `ops-agent`、HMAC 控制通道、`SERVER_GOAWAY` 渐进排空、`RuntimeConfig`、消息过滤、诊断轨迹与 DLT 治理） |
+| `server/docs/architecture/OPS_CENTER.md` | 运维管理中心架构设计（开发期版：`ops-center` / `ops-agent` / `CheeseOps`、`SERVER_GOAWAY` 无损排空、`@RuntimeTunable` 动态配置、过滤引擎、分段耗时观测与 DLT 治理） |
 | `server/docs/architecture/BENCHMARKS.md` | 1w TCP PostgreSQL 17、6 微服务 MongoDB 与分布式集群 Chaos 实测压测基线 |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
@@ -71,6 +71,7 @@
 | `apps/CheeseWeb/AGENTS.md` | CheeseWeb Web 客户端开发约束与验证命令 |
 | `apps/CheeseWeb/arch.md` | CheeseWeb（React 19 + TS + WebSocket Binary Protobuf）架构与设计边界 |
 | `apps/CheeseWeb/DESIGN_SYSTEM.md` | CheeseWeb 舞台扩展与设计系统规范（核心令牌与共享组件归口至 `@cheeseim/ui`） |
+| `apps/CheeseOps/package.json` | CheeseOps 运维管理控制台前端（React 19 + TS + Vite，监听 `127.0.0.1:5180` 代理至 `ops-center`） |
 | `apps/shared/cheese-ui/DESIGN_SYSTEM.md` | `@cheeseim/ui` 跨端设计系统规范（Warm Alabaster / Obsidian Optics 令牌与 Web/全平台桌面端复用契约） |
 
 ## 五、部署、观测、运维与压测
@@ -84,6 +85,10 @@
 | `distro/helm/cheeseim/README.md` | 七服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
 | `distro/postgres/schema-business.sql` | PostgreSQL 业务存储全量 21 张表、索引与热点表 HOT 更新调优脚本 |
 | `distro/postgres/schema-history.sql` | PostgreSQL 消息历史建表与索引脚本 |
+| `distro/postgres/schema-ops.sql` | PostgreSQL `cheeseim_ops` 运维控制面 4 张核心表建表脚本（兼容 H2 PostgreSQL 模式） |
+| `distro/prometheus/cheeseim-recording-rules.yml` | Prometheus 业务送达率与消息流转分段耗时 Recording Rules |
+| `distro/prometheus/cheeseim-alert-rules.yml` | Prometheus 运维核心 6 条告警规则（在线直推成功率、E2E P99、Writer RPO、Kafka Lag、DLT、线索丢弃） |
+| `distro/grafana/cheeseim-ops-overview.json` | Grafana 预置业务质量与集群流转链路总览面板 |
 | `distro/postgres/schema-history-partitioned.sql` | 百万 DAU PostgreSQL 声明式 32 路 HASH 分区消息历史脚本 |
 | `distro/postgres/citus-sharding.sql` | PostgreSQL Citus 水平分片共置分布脚本 |
 | `distro/postgres/pgbouncer.ini` | PostgreSQL 生产级 PgBouncer Transaction Pooling 配置模板 |

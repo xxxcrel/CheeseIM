@@ -4,7 +4,7 @@
 
 **面向自托管与高并发演进的模块化即时通信系统**
 
-分布式消息服务端 · Go Client SDK · CheeseWeb / CheeseDesk / CheeseBox 全端客户端
+分布式消息服务端 · Go / TypeScript Client SDK · CheeseWeb / CheeseDesk / CheeseBox / CheeseOps 全端应用
 
 [![Java](https://img.shields.io/badge/Java-25-orange?style=flat-square)](server/build.gradle)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
@@ -13,7 +13,7 @@
 [![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
-[English](README.en.md) · [客户端演示](#客户端演示) · [系统架构](#系统架构) · [快速开始](#快速开始) · [仓库与测试](#仓库与测试) · [文档地图](#文档地图)
+[English](README.en.md) · [客户端演示](#客户端演示) · [运维管理控制台](#运维管理控制台) · [系统架构](#系统架构) · [快速开始](#快速开始) · [仓库与测试](#仓库与测试) · [文档地图](#文档地图)
 
 </div>
 
@@ -22,6 +22,7 @@
 - **邮局域模型**：将前台柜台（`postdesk`）、名录账簿（`postbook`）、包裹仓（`postdepot`）、接入大厅（`postoffice`）、定序落库（`postmaster`）、在线直推（`postman`）与离线信箱（`postbox`）七服务彻底解耦，单进程开发与分布式集群共用同一代码基线。
 - **统一长连接协议**：以 Protobuf 作为跨端二进制契约，同时提供 TCP 与 WebSocket 双通道接入，保障全端低延迟实时互通。
 - **多存储后端与冷热解耦**：基于可插拔存储抽象，主推 PostgreSQL 分布式分区方案，兼容 MySQL / MongoDB，并支持关系元数据与消息流历史物理隔离。
+- **零传导运维控制面（CheeseOps）**：通过内网独立的 `ops-center` 控制面与业务节点管理端口内嵌 `ops-agent`，提供集群拓扑流向与监听端口观测、无损连接排空（`SERVER_GOAWAY`）、注解驱动热配置与回滚、内容过滤规则热下发及只读实体诊断。
 
 ---
 
@@ -64,6 +65,46 @@
       <img src="docs/assets/demo/cheesebox-palette.jpg" alt="CheeseBox TUI 全局命令面板" />
       <br />
       <sub><strong>CheeseBox TUI</strong> · <code>Ctrl+K</code> 全局命令面板与快速跳转</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 运维管理控制台
+
+CheeseOps（`apps/CheeseOps` + `server/runtime/ops-center` + `server/infra/ops-agent`）运行在独立内网管理平面，仅探测业务节点管理端口 `/ops/**`，控制面停机对业务零传导。
+
+<table>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/assets/demo/cheeseops-overview.png" alt="CheeseOps 集群总览与消息数据流拓扑" />
+      <br />
+      <sub><strong>集群总览与拓扑</strong> · 七服务实时数据流、各服务与多节点监听端口一览及外部观测工具入口</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseops-config.jpg" alt="CheeseOps 注解驱动动态配置与版本回滚" />
+      <br />
+      <sub><strong>动态配置与回滚</strong> · <code>@RuntimeTunable</code> 自动发现、分组筛选、高风险二次确认与一键回滚</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseops-filter.png" alt="CheeseOps 消息内容过滤规则与热下发" />
+      <br />
+      <sub><strong>消息内容过滤</strong> · Aho-Corasick 关键词与 RE2J 正则规则热下发、<code>BLOCK/MARK</code> 处置与采样线索</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseops-connections.png" alt="CheeseOps 网关在线连接分布" />
+      <br />
+      <sub><strong>网关在线连接分布</strong> · 客户端平台占比、TCP / WebSocket 通道分布与多网关节点负载</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseops-nodes.png" alt="CheeseOps 节点目录、生命周期排空与日志调级" />
+      <br />
+      <sub><strong>节点排空与日志调级</strong> · <code>SERVER_GOAWAY</code> 优雅连接迁移与带 TTL 自动回滚的临时日志调级</sub>
     </td>
   </tr>
 </table>
@@ -160,9 +201,10 @@ sequenceDiagram
 以 **PostgreSQL** + Redis 为主运行配置（先导入 `distro/postgres/schema-{business,history}.sql`）：
 
 ```bash
-# 初始化 PostgreSQL 表结构
+# 初始化 PostgreSQL 表结构（含运维控制面 cheeseim_ops 表）
 psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-business.sql
 psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-history.sql
+psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-ops.sql
 
 # 终端 1：启动 all-in-one 服务端
 export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
@@ -179,6 +221,10 @@ cd apps/CheeseBox && go run ./cmd/cheesebox
 # 可选：启动 CheeseWeb / CheeseDesk 三端联调
 cd apps/CheeseWeb && npm run dev
 cd apps/CheeseDesk && wails3 dev -config ./build/config.yml -port 9245
+
+# 可选：启动运维控制面 ops-center 与 CheeseOps 控制台
+cd server && ./gradlew :ops-center:bootRun
+cd apps/CheeseOps && npm run dev
 ```
 
 <details>
@@ -212,6 +258,8 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 | HTTP 控制面 | `http://127.0.0.1:18079` | REST JSON |
 | TCP 长连接 | `127.0.0.1:5148` | TCP (Protobuf) |
 | WebSocket 长连接 | `ws://127.0.0.1:5147/ws` | WebSocket (Protobuf) |
+| 运维控制面 API | `http://127.0.0.1:18090` | REST JSON（内网回环） |
+| CheeseOps 控制台 | `http://127.0.0.1:5180` | Web UI（代理至 `ops-center`） |
 
 ---
 
@@ -219,19 +267,21 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 
 ```text
 CheeseIM/
-├── server/          Java 25 · Spring Boot 4 · Dubbo 3 分布式消息服务端
-├── sdks/go/         跨平台 Go Client SDK（独立构建）
-├── apps/            桌面端（CheeseDesk）· 网页端（CheeseWeb）· 终端（CheeseBox）与共享 UI 组件库
-├── distro/          Docker Compose · Helm Chart · 多数据库建表脚本与端到端脚本
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3 分布式消息服务端与 ops-center / ops-agent
+├── sdks/            跨平台 Go Client SDK（sdks/go）与 TypeScript SDK（sdks/ts，支持 Browser & Node.js）
+├── apps/            CheeseDesk · CheeseWeb · CheeseBox · CheeseOps 运维控制台与 @cheeseim/ui 共享组件库
+├── distro/          Docker Compose · Helm Chart · 多数据库建表脚本 · Prometheus/Grafana 运维规则与 E2E 脚本
 └── docs/            全仓文档索引 · 通信协议 · 部署、观测与运维手册
 ```
 
 ```bash
 cd server && ./gradlew check                              # Java 服务端测试 + 7 项架构边界与规范门禁
 cd sdks/go && go test ./... && go build ./...             # Go SDK
+cd sdks/ts && npm test && npm run build                   # TypeScript SDK
 cd apps/CheeseBox && go test -race ./...                  # CheeseBox TUI
 cd apps/CheeseDesk && go test -race ./internal/... ./cmd/... # CheeseDesk Go Core
 cd apps/CheeseWeb && npm test && npm run build            # CheeseWeb
+cd apps && npm --workspace=@cheeseim/ops run build        # CheeseOps
 ```
 
 ---
@@ -244,7 +294,7 @@ cd apps/CheeseWeb && npm test && npm run build            # CheeseWeb
 | 架构全景、存储规范与压测基线 | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [STORAGE.md](server/docs/architecture/STORAGE.md) · [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md) |
 | 协议与 TCP/WS 帧规范 | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
 | 部署、Helm Chart 与客户端联调 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) · [Helm README](distro/helm/cheeseim/README.md) · [docs/CLIENT_RUNBOOK.md](docs/CLIENT_RUNBOOK.md) |
-| 可观测性、DLT、灾备与压测 | [OBSERVABILITY.md](docs/OBSERVABILITY.md) · [DLT_RUNBOOK.md](docs/DLT_RUNBOOK.md) · [DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) · [perf README](server/perf/README.md) |
+| 可观测性、运维中心、DLT、灾备与压测 | [OPS_CENTER.md](server/docs/architecture/OPS_CENTER.md) · [OBSERVABILITY.md](docs/OBSERVABILITY.md) · [DLT_RUNBOOK.md](docs/DLT_RUNBOOK.md) · [DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) · [perf README](server/perf/README.md) |
 | AI 编码代理规范 | [AGENTS.md](AGENTS.md) · [server/AGENTS.md](server/AGENTS.md) |
 
 License: [MIT](LICENSE)

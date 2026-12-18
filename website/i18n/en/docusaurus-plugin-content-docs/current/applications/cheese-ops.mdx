@@ -1,0 +1,61 @@
+---
+title: CheeseOps (Operations Console)
+description: Zero-impact intranet operations console built on React 19 + TypeScript + ops-center + ops-agent.
+---
+
+# CheeseOps (Operations Console) <StatusBadge status="validated" />
+
+<Intro>
+`apps/CheeseOps`, paired with `server/runtime/ops-center` (isolated control plane) and `server/infra/ops-agent` (embedded management-port agent), provides real-time cluster topology & listening port visibility, graceful `SERVER_GOAWAY` node draining, annotation-driven hot configuration with rollback, content filter rule hot-push, and read-only entity diagnostics. The control plane probes only internal `/ops/**` management ports, ensuring zero business-path impact if stopped.
+</Intro>
+
+## Cluster Overview, Data Flow & Multi-Node Ports
+
+Visualizes live traffic across all seven postal services (`HTTP`, `TCP/WS`, `INGRESS`, `DELIVERY`, `HISTORY`, `:5149` direct push, and `OFFLINE`), adapting cleanly between single-JVM `all-in-one` mode and multi-node clusters while listing every node's actual listening ports and protocols.
+
+![CheeseOps Cluster Topology and Live Port Matrix](/img/demo/cheeseops-overview.png)
+
+## Annotation-Driven Dynamic Config & Rollback
+
+Business nodes automatically expose runtime tunables via `@RuntimeTunable` (covering multi-login strategy, connection limits, API rate-limiting & idempotency, revoke/typing windows, direct-push circuit breakers, and push bulkheads), with group filters, range validation, high-risk confirmation, version history, and one-click rollback.
+
+![CheeseOps Runtime Tunable Configuration and Rollback](/img/demo/cheeseops-config.jpg)
+
+## Content Filtering Rules & Hot Dispatch
+
+Supports Aho-Corasick keyword matching and RE2J linear-time regex rules with `BLOCK` and `MARK` actions. Snapshots push live to gateway nodes with zero-content `MARK` hit sampling via Redis Stream (`ops:filter:marked`).
+
+![CheeseOps Content Filter Rules and Hot Dispatch](/img/demo/cheeseops-filter.png)
+
+## Gateway Connection Distribution
+
+Displays client platform breakdown (donut & share bars), TCP vs. WebSocket protocol split, and per-gateway node connection load bars.
+
+![CheeseOps Gateway Connection Distribution](/img/demo/cheeseops-connections.png)
+
+## Node Directory, Graceful Drain & Log Level Control
+
+Inspects node health, active connections, online users, and build versions, with one-click graceful drain (`SERVER_GOAWAY(38)` client migration + in-flight queue drain) and TTL-bounded temporary logger level overrides.
+
+![CheeseOps Node Directory, Drain, and Log Level Control](/img/demo/cheeseops-nodes.png)
+
+## Local Run & Build
+
+```bash
+# 1. Apply the ops control-plane schema (PostgreSQL)
+psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-ops.sql
+
+# 2. Start ops-center (defaults to 127.0.0.1:18090, management port 19090)
+cd server && ./gradlew :ops-center:bootRun
+
+# 3. Start CheeseOps console (defaults to 127.0.0.1:5180, proxies /api/ops -> 18090)
+cd apps/CheeseOps
+npm run dev      # dev server
+npm run build    # production build
+```
+
+## Related Documentation
+
+- Architecture design: `server/docs/architecture/OPS_CENTER.md`
+- Observability & benchmarks: [Monitoring Metrics, Benchmarks & Chaos Baselines](/docs/guides/monitoring-benchmarks)
+- Runtime entrypoints: [Runtime & Operations Entrypoints](/docs/server/runtime)

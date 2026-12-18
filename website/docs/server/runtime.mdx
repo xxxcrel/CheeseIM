@@ -1,12 +1,12 @@
 ---
-title: 运行与运维入口（bootstrap-all / ops-cli）
-description: 单 JVM 全量联调入口 bootstrap-all 与 Kafka 死信队列运维工具 ops-cli。
+title: 运行与运维入口（bootstrap-all / ops-center / ops-cli）
+description: 单 JVM 全量联调入口 bootstrap-all、内网运维控制面 ops-center 与 Kafka 死信队列运维工具 ops-cli。
 ---
 
 # 运行与运维入口 <StatusBadge status="validated" />
 
 <Intro>
-除七个邮局域生产服务外，`server/runtime/` 提供两个专用入口模块：`bootstrap-all` 用于本地零配置单 JVM 联调，`ops-cli` 用于生产环境 Kafka `.DLT` 死信队列的受控查询与单条重放。
+除七个邮局域生产服务外，`server/runtime/` 提供三个专用入口模块：`bootstrap-all` 用于本地零配置单 JVM 联调，`ops-center` 提供独立内网运维控制面（配套 `ops-agent` 与 [CheeseOps](/docs/applications/cheese-ops)），`ops-cli` 用于生产环境 Kafka `.DLT` 死信队列的受控查询与单条重放。
 </Intro>
 
 ## `bootstrap-all`（单 JVM 联调入口）
@@ -18,6 +18,19 @@ description: 单 JVM 全量联调入口 bootstrap-all 与 Kafka 死信队列运�
 ```bash
 cd server
 ./gradlew :bootstrap-all:bootRun
+```
+
+## `ops-center`（内网运维管理控制面）
+
+`ops-center` 是独立单实例运维控制面（默认监听 `127.0.0.1:18090`，管理端口 `19090`），仅通过各业务节点内嵌的 `ops-agent`（管理端口 `/ops/**`）下发控制与只读探测，控制面停机对业务链路零传导：
+
+- **节点发现与排空**：本地静态配置或集群 Consul 目录发现全量节点，支持 `SERVER_GOAWAY(38)` 网关连接无损排空与队列消费暂停/恢复；
+- **热配置与过滤规则**：持久化三态发布（`PUBLISHING -> PUBLISHED / FAILED`）并下发 `@RuntimeTunable` 配置与 Aho-Corasick / RE2J 内容过滤规则快照，支持一键版本回滚；
+- **诊断与审计**：聚合跨服务只读实体诊断（零正文泄漏）、Kafka Lag / DLT 查询与受控单条重放，所有写操作落盘 `cheeseim_ops.ops_audit_log`。
+
+```bash
+psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-ops.sql
+cd server && ./gradlew :ops-center:bootRun
 ```
 
 ## `ops-cli`（Kafka DLT 运维工具）

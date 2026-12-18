@@ -1,24 +1,36 @@
-# CheeseIM 运维管理中心（ops-center）架构设计
+# CheeseIM 运维管理中心（ops-center）架构设计（开发期版）
 
-> 状态：**Proposed（正式设计稿，待分阶段落地）**。
-> 范围：`common/ops-api`、`infra/ops-agent`、`runtime/ops-kernel`、`runtime/ops-center`（含同源前端 `frontend/`）、`common-core` 节点身份下沉与过滤钩子、`message_protocol.proto` `SERVER_GOAWAY(38)` 排空协议及五端重连契约、`distro/postgres/schema-ops.sql`。
+> 状态：**Approved for Implementation（经架构评审收敛的开发期落地稿）**。
+> 范围：`common-core` 运维契约与生命周期/队列控制扩展、`common/ops-api`、`infra/ops-agent`、`runtime/ops-center`、`apps/CheeseOps` 前端、`message_protocol.proto` `SERVER_GOAWAY(38)` 排空协议及五端重连契约、`distro/postgres/schema-ops.sql`、Prometheus Recording/Alert Rules 与 Grafana 预置面板。
 > 与现有代码冲突时以代码为准；实施时遵守根 `AGENTS.md`、`server/AGENTS.md` 与 [ASSESSMENT.md](ASSESSMENT.md) 边界约束。
 
 ---
 
-## 一、架构决策基线
+## 一、设计前提与核心目标
+
+### 1.1 运行前提
+
+1. **内网/回环隔离**：仅面向内部开发人员与值班运维使用，不暴露公网。`ops-center` 与各业务节点 `management` 端口默认绑定 `127.0.0.1`（Docker Compose 分容器联调时绑定 compose 内网地址）。
+2. **无历史兼容包袱**：当前处于开发期，无存量线上用户与混部滚动包袱；协议帧扩展、内部直推帧与表结构可直接演进，仅需保证仓库内 Java / Go / TypeScript 五端同步生成与编译通过。
+3. **聚焦核心「五件事」**：开发期平台一切能力围绕回答以下五个问题构建——
+   - **连接分布**：哪个网关节点承载了多少连接与在线用户、平台分布如何；
+   - **链路归因**：消息慢或失败时，究竟卡在集群哪一跳；
+   - **积压定位**：Kafka 分区、进程内消费组、异步 Writer 与缓存失效器哪里在积压；
+   - **无损启停**：一次节点排空或重启是否影响在途消息投递；
+   - **配置收敛**：一次动态配置或过滤规则发布是否已被全部目标节点真正应用。
+
+### 1.2 架构决策基线
 
 | 编号 | 维度 | 决策 |
 | --- | --- | --- |
-| D1 | 注册与配置下发 | 保留 Consul（服务目录 + KV）；不引入 Nacos |
-| D2 | 容器编排关系 | 核心生命周期与运维能力不依赖 K8s；K8s 作为可选适配器提供 Pod 视图、批次推进与扩缩容增强 |
-| D3 | 运维持久化 | 仅支持 PostgreSQL（独立 `cheeseim_ops` schema），不进入 `storage-jdbc` 多方言 SPI 与共享 TCK |
-| D4 | 控制通道认证 | HMAC-SHA256 请求签名，支持 `current` / `previous` 双密钥无损轮换 |
-| D5 | 控制台认证 | 本地账号（Argon2id）+ 强制 TOTP（RFC 6238）+ 高危操作二次验证（Step-up） |
-| D6 | 前端位置与托管 | 前端源码置于 `server/runtime/ops-center/frontend`，构建产物打入 `ops-center` 静态资源同源托管，并反向代理嵌入 Grafana / Kafka UI / Consul UI |
-| D7 | 长连接排空协议 | `message_protocol.proto` 新增 `SERVER_GOAWAY(38)`（`ProtoServerGoawayNotify`），Java 服务端与五个客户端同步支持 |
-| D8 | 消息过滤语义 | 首期支持 `BLOCK`（明文错误码拒发）与 `MARK`（放行并异步记审），不引入静默丢弃与服务端改写正文 |
-| D9 | 多数据中心预留 | 当前不实现跨 DC 调度；运维模型统一携带 `clusterId`，数据面遵守第二十节约束 |
+| D1 | 注册与配置下发 | 复用现有 Consul（`cheeseim-node` 存活目录 + KV 动态配置）；`all-in-one` 模式无 Consul 时支持本地直连降级 |
+| D2 | 安全与权限基线 | 内网/回环网络边界防护，不设账号登录、TOTP、审批流与 HMAC 签名；Controller 层保留 `@RequiresCapability` 切面（默认全放行）并透传 `X-Ops-Operator` 记录审计 |
+| D3 | 运维持久化 | 仅支持 `CHEESEIM_STORAGE_TYPE=postgres`，复用业务同库 `DataSource` 下的独立 `cheeseim_ops` schema（4 张表），采用 Spring `JdbcClient` 手写标准 SQL，不走 jOOQ 代码生成 |
+| D4 | DLT 内核复用 | 直接复用已位于 `common-core` 的 `DltOperations` 与 `infra-queue` 的 `KafkaDltOperations`（不新建 `:ops-kernel` 模块）；`im_dlt_redrive_audit` 保留在业务存储中，维持 `ops-cli` 多存储应急独立性 |
+| D5 | 前端工程位置 | 遵循全仓客户端约定置于 `apps/CheeseOps`（复用 `@cheeseim/ui`），开发期 Vite 代理至 `18090`，按需打包静态产物；Grafana / Kafka UI / Consul UI 直接外链或本地直连，不做反向代理 |
+| D6 | 长连接排空协议 | `message_protocol.proto` 新增 `SERVER_GOAWAY(38)`（采用相对时间 `deadline_in_ms`），服务端与五端同步实现平滑迁移与同设备重连静默替换 |
+| D7 | 业务指标与大盘 | 业务与链路分段耗时通过低基数 Micrometer 指标输出，由 Prometheus Recording/Alert Rules 与 `distro/` 预置 Grafana JSON 承载，不在 `ops-center` 自建时序归档表与告警引擎 |
+| D8 | 用户与群治理边界 | 封禁、踢线、群管理与系统广播归口至 `postdesk` 既有 `/api/server/**` S2S 管理面（作为后置扩展），不在 `ops-agent` 重复建设业务写入口 |
 
 ---
 
@@ -26,879 +38,570 @@
 
 ```mermaid
 flowchart TB
-    subgraph OPS["ops-center (HTTP 18090 / management 19090)"]
-        UI["同源静态控制台 (/)"]
-        API["管理 API (/ops-api/v1/**)"]
-        EMBED["嵌入工具反向代理 (/embed/**)"]
-        ORCH["运维编排器 (drain / release / redrive / config)"]
-        SEC["本地账号 + TOTP + RBAC + 审批"]
+    subgraph FE["apps/CheeseOps (Vite 5180 / 静态托管)"]
+        UI["运维控制台 UI"]
     end
 
-    API --> PG[("PostgreSQL (cheeseim_ops)")]
-    ORCH --> CONSUL["Consul Catalog + KV"]
-    ORCH --> KAFKA["Kafka AdminClient + ops-kernel"]
-    ORCH --> REDIS[("Redis (ops:* 命名空间)")]
-    API --> PROM["Prometheus HTTP API"]
-    ORCH -.可选适配.-> K8S["Kubernetes API"]
-    EMBED --> GRAF["Grafana"]
-    EMBED --> KUI["Kafka UI"]
-    EMBED --> CUI["Consul UI"]
+    subgraph OPS["runtime/ops-center (127.0.0.1:18090 / mgmt 19090)"]
+        API["管理 API (/ops-api/v1/**)"]
+        ORCH["单实例编排器 (drain / config / filter / dlt / diag)"]
+    end
 
-    subgraph NODE["7 类业务服务进程 (management 端口)"]
+    UI --> API
+    UI -.外链直跳.-> EXT["Grafana / Kafka UI / Consul UI"]
+
+    API --> PG[("PostgreSQL (cheeseim_ops 4 表)")]
+    ORCH --> CONSUL["Consul Catalog + KV"]
+    ORCH --> KAFKA["Kafka AdminClient + DltOperations"]
+    API --> PROM["Prometheus HTTP API"]
+
+    subgraph NODE["7 类业务服务 / bootstrap-all (127.0.0.1:19079..19086)"]
         AGENT["ops-agent (/ops/**)"]
         LC["LifecycleController"]
+        QLC["QueueListenerControl"]
         RC["RuntimeConfigRegistry"]
         DIAG["DiagnosticsProvider"]
     end
 
-    ORCH -->|"HMAC-SHA256 签名 HTTP"| AGENT
-    AGENT -->|"注册 cheeseim-node + Meta"| CONSUL
-    RC -->|"Blocking Query (stale)"| CONSUL
-    RC -->|"按版本分块拉取规则快照"| REDIS
+    ORCH -->|"内网/回环 HTTP (目标态幂等)"| AGENT
+    AGENT -->|"静态注册 cheeseim-node (liveness)"| CONSUL
+    RC -->|"Blocking Query"| CONSUL
 ```
 
 ### 核心不变量
 
-1. **控制面故障零传导**：`ops-center` 停机或重启期间，7 个核心服务消息收发、路由、投递与离线推送不受影响；业务节点持有内存与本地磁盘的 last-known-good 配置与规则快照。
-2. **生命周期内建于业务进程**：`SIGTERM` 停机与 `ops-center` 手动排空进入同一个进程内 `LifecycleController`，物理机、`systemd`、Docker 与 K8s 行为一致。
-3. **私有状态结构封装**：`ops-center` 不直连读取业务服务的私有 Redis key 或业务表结构；单用户/会话/消息诊断通过各服务实现的只读 `DiagnosticsProvider` SPI 汇总。
-4. **同步热路径零新增远程 I/O**：`MessageSendPipeline` 内的消息过滤与轨迹判定全部纯内存完成；命中 `MARK` 或轨迹采集均写入本地有界非阻塞队列（满则丢弃并计数），由后台线程异步批量刷入 Redis。
-5. **存储职责隔离**：PostgreSQL `cheeseim_ops` 为运维唯一持久真相源；Consul KV 仅承载 ≤ 64KB 的运行时参数快照与版本指针；超过 64KB 的编译态词库与短期轨迹流存放于 Redis `ops:*` 键空间。
-6. **全写操作强审计**：所有状态变更、命令下发、审批流转与 DLT 明文查看均追加写入 `ops_audit_log`，节点侧命令执行按 `commandId` 幂等。
+1. **控制面故障零传导**：`ops-center` 停机或重启期间，7 个核心服务消息收发、路由、投递与离线推送不受影响；Consul 不可用时动态配置回退至 `application-*.yml` 静态绑定值。
+2. **生命周期内建于业务进程**：`SIGTERM` 停机与 `ops-center` 手动排空进入同一个进程内 `LifecycleController`，按显式代码顺序编排停机阶段，不依赖跨 Bean `SmartLifecycle` phase 隐式推导。
+3. **私有状态结构封装**：`ops-center` 不直连读取业务服务的私有 Redis key（如 `OnlineRoute`、`LoginLease`）或业务表结构；在线统计与单实体排障一律经各服务实现的只读 `DiagnosticsProvider` 或 `/ops/**` 汇总。
+4. **同步热路径零新增远程 I/O**：`MessageSendPipeline` 内的消息过滤（不在 Netty EventLoop 执行）与轨迹开关判定全部纯内存完成；`MARK` 命中与按需轨迹写入本地有界非阻塞队列（满则丢弃并计数），后台异步刷入 Redis。
+5. **先写审计再执行**：所有控制面写操作（排空、暂停消费、配置发布、规则下发、DLT redrive、状态驱逐、日志调级）必须先在 `ops_audit_log` 落库 `PENDING` 记录，再向节点或中间件发令，结束后回填最终状态。
 
 ---
 
-## 三、模块划分与依赖边界
+## 三、模块划分、分层对齐与 `all-in-one` 能力矩阵
 
-| 模块 | 物理路径 | Gradle 项目名 | 职责边界 |
+### 3.1 模块矩阵与契约集中
+
+遵循 `server/build.gradle` 中 `verifyModuleDependencyGraphBoundary` 与 `verifyPackageOwnershipBoundary` 门禁要求：**所有业务服务进程内使用的运维 Port/SPI 统一放入 `common-core`，业务服务编译期零新增模块依赖**；仅新增 3 个服务端模块与 1 个前端工程：
+
+| 模块 | 物理路径 | 包根前缀 | 职责边界 |
 | --- | --- | --- | --- |
-| `ops-api` | `server/common/ops-api` | `:ops-api` | 跨模块运维契约：节点元数据、命令与回执 DTO、`RuntimeConfigBinding` / `DiagnosticsProvider` / `DrainParticipant` SPI、HMAC 签名常量 |
-| `ops-agent` | `server/infra/ops-agent` | `:ops-agent` | 业务节点内嵌代理：`cheeseim-node` 注册、管理子上下文 `/ops/**` 端点、HMAC 验签、`LifecycleController`、Consul Blocking Query 配置与规则热加载 |
-| `ops-kernel` | `server/runtime/ops-kernel` | `:ops-kernel` | 自 `ops-cli` 下沉的 Kafka DLT 分页摘要查询、单条校验 redrive 与 `im_dlt_redrive_audit` 租约内核 |
-| `ops-cli` | `server/runtime/ops-cli` | `:ops-cli` | 应急命令行工具（break-glass），委托 `ops-kernel` 执行，保留无网络端口边界 |
-| `ops-center` | `server/runtime/ops-center` | `:ops-center` | 运维控制面后端与同源前端宿主（`server/runtime/ops-center/frontend`） |
+| `common-core`（扩展） | `server/common/common-core` | `com.cheeseocean.im.common.core` | 下沉 `NodeIdentityProvider`；扩展 `Subscription` 与 `QueueListenerControl`；定义 `DrainParticipant`、`DiagnosticsProvider`、`@RuntimeTunable` / `RuntimeConfigRegistry`、`MessageContentFilter` port（复用既有 `DltOperations`） |
+| `ops-api` | `server/common/ops-api` | `com.cheeseocean.im.common.ops` | 仅定义 `ops-agent` 与 `ops-center` 之间的 HTTP wire DTO 与请求头常量 |
+| `ops-agent` | `server/infra/ops-agent` | `com.cheeseocean.im.infra.ops` | 业务节点内嵌代理：管理子上下文 `/ops/**` 控制器、`LifecycleController`、Consul 静态目录注册与 KV 监听；被 7 个服务与 `bootstrap-all` 以 `runtimeOnly` 引入 |
+| `ops-center` | `server/runtime/ops-center` | `com.cheeseocean.im.opscenter` | 单实例运维控制面后端（`JdbcClient` 访问 `cheeseim_ops`，委托 `DltOperations` 执行 DLT 查询/单条重放） |
+| `CheeseOps` | `apps/CheeseOps` | `@cheeseim/ops`（前端私有包） | React 19 + TypeScript + Vite 运维控制台前端，复用 `apps/shared/cheese-ui` |
 
-### 依赖约束与门禁规则
+### 3.2 Gradle 依赖关系与门禁更新
 
 ```text
-ops-api      → common-api
-ops-agent    → compile: ops-api, common-core | 被 7 个业务服务与 bootstrap-all 以 runtimeOnly 引入
-ops-kernel   → compile: common-api, common-core | runtimeOnly: infra-queue, storage-postgres
-ops-cli      → compile: ops-kernel, common-api, common-core
-ops-center   → compile: ops-api, ops-kernel, common-api | 独立 jOOQ 代码生成（schema-ops.sql）
-7 个业务服务  → compile: common-api, common-core, ops-api | runtimeOnly: ops-agent
+ops-api      → compile: common-api
+ops-agent    → compile: common-api, common-core, ops-api
+ops-cli      → 保持不变（compile: common-api, common-core, config | runtimeOnly: infra-queue, storage-mongo, storage-postgres, storage-mysql）
+ops-center   → compile: common-api, common-core, ops-api, config | runtimeOnly: infra-queue, storage-postgres
+7 个业务服务  → compile: common-api, common-core（不变） | runtimeOnly: 追加 ops-agent
+bootstrap-all→ runtimeOnly: 追加 ops-agent
 ```
 
-- 跨模块枚举统一置于 `common-api` `enums` 包并以 `*Enum` 命名（含 `code` / `desc` / `fromCode`）。
-- `server/build.gradle` 的 `verifyModuleDependencyGraphBoundary` 与包所有权门禁同步登记上述 4 个新模块：禁止业务服务 `implementation` 依赖 `:ops-agent`，禁止 `:ops-center` 依赖任何 `:post*` 业务实现模块。
+- `server/build.gradle` 门禁同步更新：
+  - `adapterProjects` 加入 `'ops-agent'`；`runtimeProjects` 加入 `'ops-center'`；
+  - `moduleRootPackages` 登记 `'common/ops-api': 'com.cheeseocean.im.common.ops'`、`'infra/ops-agent': 'com.cheeseocean.im.infra.ops'`、`'runtime/ops-center': 'com.cheeseocean.im.opscenter'`（与既有 `'runtime/ops-cli': 'com.cheeseocean.im.ops'` 互不构成父子包冲突）；
+  - `CommonLoggers` 新增 `OPS` logger 并在 `logback-spring.xml` 配置独立文件分流。
+
+### 3.3 部署形态能力矩阵（兼容 `all-in-one` 主开发路径）
+
+| 运维能力 | `all-in-one`（单 JVM + Chronicle + injvm） | `standalone` / `cluster`（多进程 + Consul + Kafka） |
+| --- | --- | --- |
+| 节点发现 | `ops-center` 通过静态配置直连本地 `all-in-one` 管理端口（不连 Consul） | 从 Consul `cheeseim-node` 目录动态发现 7 类服务实例 |
+| `/ops/node`、诊断、状态驱逐、日志调级 | 完整支持 | 完整支持 |
+| 动态配置与过滤规则 | `ops-center` 直推 `PUT /ops/runtime-config/local` 内存生效（重启回退 yaml） | 写 PG 版本表 + Consul KV，节点 Blocking Query 收敛 |
+| 队列消费 `pause` / `resume` / `inFlight` | 支持（`ChronicleQueueAdapter` worker 暂停拉取并统计在途数） | 支持（Spring Kafka Container `pause/resume` + Static Membership） |
+| 节点排空（`drain`） | 等价于单进程有序停机（发 `SERVER_GOAWAY` → 暂停 Chronicle 消费 → 刷盘退出） | 单节点平滑迁出连接与消费位点提交，其余节点承接流量 |
+| Kafka Partition Lag 与 DLT 查询/重放 | 界面标注「仅 Kafka 模式可用」（接口返回 `QUEUE_BACKEND_UNSUPPORTED`） | 完整支持 |
 
 ---
 
-## 四、节点身份与服务清单（不依赖 K8s）
+## 四、节点身份、Consul 目录与 Agent 端点
 
-### 4.1 `NodeIdentityProvider` 下沉
+### 4.1 节点身份与 `OpsModuleEnum` 显式映射
 
-将 `postoffice` 现有的 `NodeIdentityProvider` 下沉至 `common-core`（`com.cheeseocean.im.common.core.node`），7 个服务及 `bootstrap-all` 统一注入：
+各服务实际 `spring.application.name` 形如 `cheese-im-postoffice`、`cheese-im-all-in-one`，禁止直接将其截取或原样充当模块标识。在 `common-api/enums` 新增 `OpsModuleEnum`（含 `code` / `moduleKey` / `applicationName` / `defaultManagementPort` / `desc` 及 `fromCode`、`fromApplicationName`）：
 
-| 属性 | 解析优先级 / 来源 | 说明 |
-| --- | --- | --- |
-| `nodeId` | `CHEESEIM_NODE_ID` → `HOSTNAME` → `{hostname}-{6位Base36启动熵}` | 进程存活期内恒定；K8s StatefulSet 下等于 Pod 名 |
-| `module` | `spring.application.name` | `postdesk` / `postbook` / `postdepot` / `postoffice` / `postbox` / `postmaster` / `postman` / `all` |
-| `clusterId` | `CHEESEIM_CLUSTER_ID`（默认 `default`） | 集群与未来多 DC 隔离键 |
-| `lane` | `CHEESEIM_RELEASE_LANE`（默认 `base`） | 灰度泳道标识 |
-| `version` / `gitSha` / `buildTime` | Gradle `springBoot { buildInfo() }` 生成 `META-INF/build-info.properties` | 版本矩阵与发布门禁依据 |
-| `startedAt` | JVM 进程启动时间戳 | 运行时长计算 |
+| 枚举项 | `code` | `moduleKey` | `spring.application.name` | 默认管理端口 |
+| --- | --- | --- | --- | --- |
+| `POSTDESK` | 1 | `postdesk` | `cheese-im-postdesk` | `19079` |
+| `POSTOFFICE` | 2 | `postoffice` | `cheese-im-postoffice` | `19080` |
+| `POSTMASTER` | 3 | `postmaster` | `cheese-im-postmaster` | `19081` |
+| `POSTBOX` | 4 | `postbox` | `cheese-im-postbox` | `19082` |
+| `POSTMAN` | 5 | `postman` | `cheese-im-postman` | `19083` |
+| `POSTBOOK` | 6 | `postbook` | `cheese-im-postbook` | `19085` |
+| `POSTDEPOT` | 7 | `postdepot` | `cheese-im-postdepot` | `19086` |
+| `ALL_IN_ONE` | 8 | `all` | `cheese-im-all-in-one` | `19079`（单机开发） |
 
-### 4.2 Consul 运维目录注册（`cheeseim-node`）
+> 注：端口 `19084` 未分配，文档与脚本严格按上表枚举端口映射，不写连续区间循环。
 
-`postdesk` 为纯 Dubbo Consumer，不向 Dubbo 注册中心暴露 Provider 实例。`ops-agent` 统一向 Consul Agent 注册独立运维服务 `cheeseim-node`，覆盖全部 7 类服务：
+`NodeIdentityProvider` 下沉至 `common-core`（`com.cheeseocean.im.common.core.node`）：
+- **`nodeId` 生成规则（防同机多实例冲突）**：
+  1. 若显式配置 `CHEESEIM_NODE_ID`（或兼容旧项 `cheeseim.postoffice.node-id`），原样采用（K8s StatefulSet 通过 Downward API 注入 Pod 名，`cluster` profile 强制要求显式配置）；
+  2. 未显式配置时，**一律采用 `{sanitizedHostname}-{6位Base36启动随机熵}`**，禁止裸用 `HOSTNAME`，确保开发机同机启动多个同类 JVM 时 Consul Service ID 与 Kafka `group.instance.id` 绝不互相覆盖。
+- **`NodeIdentity` 字段**：`nodeId`、`OpsModuleEnum module`、`clusterId`（默认 `default`，仅作内存身份属性，不入表主键）、`version`、`gitSha`、`startedAtMs`。
 
-| 字段 | 取值 |
-| --- | --- |
-| `Service Name` | `cheeseim-node` |
-| `Service ID` | `{clusterId}-{module}-{nodeId}` |
-| `Address` / `Port` | `CHEESEIM_OPS_AGENT_ADVERTISE_HOST`（缺省取首个非回环内网网卡地址）/ 模块 `management` 端口 |
-| `Tags` | `cluster:{clusterId}`、`module:{module}`、`lane:{lane}` |
-| `Meta` | `nodeId`、`module`、`clusterId`、`lane`、`version`、`gitSha`、`lifecycleState`、`runtimeConfigVersion`、`filterRuleVersion`、`keyFingerprint`、`startedAt` |
-| `Check` | HTTP `GET /actuator/health/readiness`，间隔 `5s`，超时 `2s`，`DeregisterCriticalServiceAfter=5m` |
+### 4.2 Consul 静态注册与健康语义三分离
 
-- `Meta` 变更（生命周期切换、配置/规则版本更新）以 2 秒合并节流重新注册同一 `Service ID`。
-- 节点进入 `DRAINING` 时，`readiness` 返回 `DOWN`（Consul Check 变更为 `critical`，触发外部负载摘流），但服务条目仍保留在 Consul Catalog 中，直至进程退出时主动反注册。
-- Consul 异常时注册线程后台指数退避重试（上限 30s），不阻塞业务进程启动与运行。
+严格分离 **Liveness（进程存活）**、**Readiness（可接新流量）** 与 **LifecycleState（运行/排空/停止）**：
+
+1. **`cheeseim-node` 仅作存活目录**：`ops-agent` 在启用 Consul 时注册 Service Name = `cheeseim-node`，Service ID = `{moduleKey}-{nodeId}`。
+2. **Check 绑定 Liveness**：Consul HTTP Check 指向 `GET /actuator/health/liveness`（间隔 `10s`，超时 `2s`，`DeregisterCriticalServiceAfter=10m`）。由于 `liveness` 不含 Redis 与 DB 探针，中间件抖动或节点进入 `DRAINING`（仅 `readiness` 置 `DOWN`）均**不会**导致 Consul 误注销存活节点。
+3. **Meta 仅存静态身份**：`Meta` 只写入启动期恒定字段（`nodeId`、`module`、`version`、`gitSha`、`startedAt`），**运行期零重注册**，避免重注册重置 Consul Check 状态。
+4. **动态状态按需拉取**：`readiness`、`lifecycleState`、当前生效 `runtimeConfigVersion`、`filterRuleVersion` 与积压摘要统一由 `ops-center` 轮询或按需请求节点 `GET /ops/node` 获取。
 
 ### 4.3 节点生命周期状态机
 
-`NodeLifecycleStateEnum`：`STARTING(1)`、`SERVING(2)`、`DRAINING(3)`、`PAUSED(4)`、`STOPPING(5)`。
+`NodeLifecycleState`（节点本地生命周期枚举，仅含 `desc`，不作持久化 code，类注释显式声明边界）：`STARTING`、`SERVING`、`DRAINING`、`STOPPING`。
+
+- 删除节点级 `PAUSED`（避免与按 listener 粒度的消费暂停重复建模）；
+- 删除 `cancel-drain`（`SERVER_GOAWAY` 一旦向客户端广播无法撤回，中止排空等价于进程重启）。
 
 ```mermaid
 stateDiagram-v2
     [*] --> STARTING
-    STARTING --> SERVING: 应用就绪且 readiness UP
-    SERVING --> DRAINING: SIGTERM 或 ops drain 命令
-    SERVING --> PAUSED: ops pause 命令 (仅队列消费模块)
-    PAUSED --> SERVING: ops resume 命令
-    PAUSED --> DRAINING: SIGTERM 或 ops drain 命令
-    DRAINING --> SERVING: ops cancel-drain (仅限 ops 触发的排空)
-    DRAINING --> STOPPING: 存量排空归零或到达 deadline
+    STARTING --> SERVING: Spring 就绪且监听器启动完成
+    SERVING --> DRAINING: SIGTERM 或 PUT /ops/lifecycle (target=DRAINING)
+    DRAINING --> STOPPING: 存量连接/在途批次与异步 Writer 排空完成，或到达 deadline
     STOPPING --> [*]
 ```
 
+### 4.4 `ops-agent` 内网目标态端点清单
+
+所有控制器挂载于 `@ManagementContextConfiguration` 管理子上下文 `/ops/**`，仅监听回环或内网管理端口。写端点全部采用**目标态幂等语义**（重复调用同一目标态直接返回当前状态，无需 `commandId` 缓存与命令表）：
+
+| 方法 | 路径 | 能力点常量 | 职责 |
+| --- | --- | --- | --- |
+| `GET` | `/ops/node` | `node.view` | 返回节点静态身份、`readiness`、`lifecycleState`、已应用配置/过滤规则版本、剩余连接数与异步 Writer 积压摘要 |
+| `PUT` | `/ops/lifecycle` | `node.drain` | 幂等切换目标生命周期：`{"targetState": "DRAINING", "deadlineSeconds": 90, "reason": "..."}` |
+| `GET` | `/ops/queue/listeners` | `queue.view` | 列出本进程全部 `@QueueListener` 的 `listenerId`、topic、后端类型、`paused`、`inFlight` |
+| `PUT` | `/ops/queue/listeners/{id}/state` | `queue.pause` | 幂等设置指定 listener 状态：`{"paused": true}` 或 `{"paused": false}` |
+| `GET` | `/ops/runtime-config` | `runtime.view` | 返回本节点 `@RuntimeTunable` schema 元数据、当前生效快照、版本号与最近一次校验错误 |
+| `PUT` | `/ops/runtime-config/local` | `runtime.publish` | 仅 `all-in-one` 无 Consul 模式启用：直接推送并校验应用配置/过滤快照 |
+| `GET` | `/ops/connections/summary` | `node.view` | 仅 `postoffice` / `all-in-one` 实现：返回本节点在线连接数、本节点去重用户数及按平台/传输协议（TCP/WS）聚合分布 |
+| `GET` | `/ops/diagnostics/{subject}` | `diag.view` | 执行本节点只读 `DiagnosticsProvider`（`users/{id}`、`conversations/{id}`、`messages/{id}`） |
+| `POST` | `/ops/state/evict` | `state.repair` | 幂等精准失效单用户/单群/单会话 `CacheRegion`，或驱逐单会话 Redis `seq` 号段缓存键 |
+| `PUT` | `/ops/log-level` | `runtime.log` | 幂等设置指定 logger 临时级别，强制携带 `ttlSeconds`（`60..3600`），节点本地定时自动回滚 |
+
 ---
 
-## 五、签名控制通道与 Agent 端点
+## 五、节点渐进排空与消费控制（P1 关键集成设计）
 
-### 5.1 端口隔离
+### 5.1 队列消费控制扩展（`Subscription` + `QueueListenerControl`）
 
-- `ops-agent` 所有控制器挂载于 Spring Boot `@ManagementContextConfiguration` 独立管理上下文，固定前缀 `/ops/**`，只监听内网 `management.server.port`（`19079–19086`），不在公网业务端口（`18079`、`5147`、`5148`）暴露。
-- K8s NetworkPolicy 与主机防火墙限制 `19079–19086` 的 `/ops/**` 仅允许 `ops-center` 访问，`/actuator/prometheus` 仅允许 Prometheus 抓取。
+在 `common-core` 扩展 `Subscription` 接口（保留 `unsubscribe()` 兼容既有单测 lambda，新增默认方法并在 Kafka/Chronicle 适配器中完整实现）：
 
-### 5.2 HMAC-SHA256 签名契约
+```java
+public interface Subscription {
 
-| 请求头 | 含义 |
-| --- | --- |
-| `X-Ops-Key-Id` | 签名所用密钥槽位：`current` 或 `previous` |
-| `X-Ops-Timestamp` | Unix 毫秒时间戳 |
-| `X-Ops-Nonce` | 128 位随机字节，Base64URL 无填充编码 |
-| `X-Ops-Command-Id` | 写请求必填（ULID），只读请求为空串 |
-| `X-Ops-Operator` | 操作人用户名（用于节点日志追踪，不作为授权依据） |
-| `X-Ops-Signature` | `Base64URL(HMAC-SHA256(secret, canonicalString))` |
+    void unsubscribe();
 
-规范签名串：
+    default String listenerId() { return "anonymous"; }
 
-```text
-METHOD + "\n" +
-PATH + "\n" +
-CANONICAL_SORTED_QUERY + "\n" +
-LOWER_HEX(SHA256(RAW_BODY)) + "\n" +
-TIMESTAMP + "\n" +
-NONCE + "\n" +
-COMMAND_ID + "\n" +
-TARGET_NODE_ID
+    default boolean supportsPause() { return false; }
+
+    default void pause() { throw new UnsupportedOperationException("pause not supported"); }
+
+    default void resume() { throw new UnsupportedOperationException("resume not supported"); }
+
+    default boolean isPaused() { return false; }
+
+    default int inFlight() { return 0; }
+
+    default boolean awaitInFlight(Duration timeout) { return true; }
+}
 ```
 
-验签不变量：
+- **单点持有，零并行注册表**：`QueueListenerBeanPostProcessor` 已持有全部活跃 `Subscription`（`listenerId` 取 `@QueueListener.group`：`postmaster-ingress`、`postmaster-history`、`postmaster-group-fanout`、`push-delivery`、`push-offline`），直接由其实现 `common-core` 的 `QueueListenerControl` 接口暴露 `list()`、`pause(id)`、`resume(id)`、`pauseAll()`、`awaitAllInFlight(timeout)` 与 `stopAll()`。
+- **Kafka 实现要点（`KafkaQueueAdapter`）**：
+  1. 在 `MessageListener` / `BatchMessageListener` 调用 `handler.handle(...)` 外层包裹 `AtomicInteger inFlight`，归零时唤醒等待锁，确保 `awaitInFlight` 精确等待当前已拉取批次执行完毕并准备好提交 offset，绝不在 handler 执行中途关闭下游 DB/Redis/Producer。
+  2. `pause()` / `resume()` 委托 `ConcurrentMessageListenerContainer.pause()` / `resume()`（后台继续 `poll(0)` 维持心跳，不触发重平衡）；注意 `max.poll.interval.ms`（默认 `300s`）必须显著大于单批最长耗时预算（`30s`）。
+  3. **开启 Static Membership**：当运行于非随机固定 `nodeId` 时，自动注入 `ConsumerConfig.GROUP_INSTANCE_ID_CONFIG = nodeId`，配合既有 `CooperativeStickyAssignor`，节点快速重启在 `session.timeout.ms` 内不触发整组分区重平衡。
+- **Chronicle 实现要点（`ChronicleQueueAdapter`）**：
+  worker 线程在读取下一条 `DocumentContext` 前检查 `AtomicBoolean paused`，暂停时 `LockSupport.parkNanos(50ms)`，执行 `handler` 期间递增 `inFlight`，使 `all-in-one` 联调环境具备一致的消费暂停与排空行为。
 
-1. 时钟偏移校验：`|now - timestamp| <= 30_000ms`，超限拒绝并返回 `OPS_SIGNATURE_EXPIRED(1402)`。
-2. 目标绑定：`TARGET_NODE_ID` 必须严格等于当前进程 `nodeId`，不匹配返回 `OPS_TARGET_MISMATCH(1404)`，阻断跨节点重放。
-3. 防重放：写请求执行 Redis `SET ops:nonce:{nodeId}:{nonce} 1 NX EX 60`，已存在返回 `OPS_REPLAY(1403)`；Redis 短暂不可用时，只读 `GET` 凭本地 `BoundedLocalCache` 去重放行，写请求 fail-closed 拒绝。
-4. 常数时间摘要比对（`MessageDigest.isEqual`），支持 `CHEESEIM_OPS_AGENT_SECRET` 与 `CHEESEIM_OPS_AGENT_PREVIOUS_SECRET` 双密钥平滑轮换。
-5. 幂等缓存：节点内使用 `BoundedLocalCache` 保存最近 1024 条 `commandId -> OpsCommandResponse`（TTL 1h），网络超时重试返回首次执行结果。
+### 5.2 `LifecycleController` 显式停机编排顺序
 
-### 5.3 `ops-agent` 端点清单
+`QueueListenerBeanPostProcessor` 现有 `phase = Integer.MAX_VALUE - 100`。`LifecycleController` 实现 `SmartLifecycle` 并设置 **`phase = Integer.MAX_VALUE - 50`**（Spring 停机按 phase 从大到小倒序执行，确保 `LifecycleController.stop(Runnable)` 最先接管），且**所有排空步骤在 `LifecycleController` 内部按固定代码顺序显式编排**：
 
-| 方法 | 路径 | 对应能力点 | 幂等 | 职责 |
-| --- | --- | --- | --- | --- |
-| `GET` | `/ops/node` | `node.view` | — | 返回节点身份、生命周期、已生效配置与规则版本、密钥指纹 |
-| `GET` | `/ops/lifecycle` | `node.view` | — | 返回当前生命周期状态、剩余连接数、在途批次与 writer 积压深度 |
-| `POST` | `/ops/lifecycle/drain` | `node.drain` | 是 | 启动进程排空（入参：`deadlineSeconds`、`maxRateHint`、`reason`） |
-| `POST` | `/ops/lifecycle/cancel-drain` | `node.drain` | 是 | 取消由控制台触发的排空，恢复 `SERVING` 与 `readiness=UP` |
-| `GET` | `/ops/queue/listeners` | `queue.view` | — | 列出本进程 `@QueueListener` 容器运行状态与分区分配 |
-| `POST` | `/ops/queue/listeners/{id}/pause` | `queue.pause` | 是 | 暂停指定 listener 拉取，保持消费组成员心跳 |
-| `POST` | `/ops/queue/listeners/{id}/resume` | `queue.pause` | 是 | 恢复指定 listener 拉取 |
-| `GET` | `/ops/runtime-config` | `runtime.view` | — | 返回当前生效快照、最近拒绝版本号与校验错误 |
-| `POST` | `/ops/runtime-config/validate` | `runtime.publish` | — | 对候选配置快照执行节点本地预校验（dry-run） |
-| `GET` | `/ops/diagnostics/{subject}` | `diag.view` | — | 执行本节点 `DiagnosticsProvider`（`user` / `conversation` / `message`） |
-| `GET` | `/ops/connections/summary` | `node.view` | — | 仅 `postoffice` 实现，返回本节点按平台类型、客户端版本与泳道聚合的在线连接分布 |
-| `POST` | `/ops/kickoff` | `user.kick` | 是 | 仅 `postoffice` 实现，触发本地连接定向踢线 |
-| `POST` | `/ops/push/providers/{vendor}/reload` | `push.reload` | 是 | 仅 `postbox` 实现，重新加载挂载证书/运行参数并原子替换厂商客户端连接池 |
-| `POST` | `/ops/push/sandbox-send` | `push.test` | — | 仅 `postbox` 实现，向指定测试用户或受控 `deviceToken` 发送诊断推送并返回厂商原始回执 |
-| `POST` | `/ops/state/evict` | `state.repair` | 是 | 按单用户/单群/单会话精准失效目标 `CacheRegion`，或安全驱逐单会话 Redis `seq` 号段缓存 |
-| `POST` | `/ops/log-level` | `runtime.log` | 是 | 临时调整指定 logger 级别，携带强制 `ttlSeconds`（≤ 3600s）到期自动回滚 |
+```text
+Step 1: 切换状态为 DRAINING，置 Actuator Availability ReadinessState = REFUSING_TRAFFIC
+Step 2: 执行模块专属前置摘流钩子（DrainParticipant.onDrainStart）：
+        - postoffice：拒绝新连接 AUTH，按速率分批广播 SERVER_GOAWAY（保持 :5149 内网直推在线）
+        - postbook / postdepot / postmaster / postbox：Dubbo Provider 主动反注册并等待消费端目录刷新窗口（默认 5s）
+Step 3: 调用 QueueListenerControl.pauseAll() 停止拉取新批次
+Step 4: 调用 QueueListenerControl.awaitAllInFlight(30s) 等待在途消费批次处理完毕
+Step 5: 按序调用异步缓冲排空参与者（DrainParticipant.awaitFlush）：
+        - ShardedAsyncBatchWriter（read_seq / user_max_seq / delivery_seq write-behind 落盘）
+        - PostCommitCacheInvalidator（提交后缓存失效队列刷空）
+        - ops-agent 本地异步审计/轨迹缓冲刷空
+Step 6: 调用 QueueListenerControl.stopAll() 同步提交最终消费位点并关闭 Listener 容器
+Step 7: postoffice 等待活跃客户端连接降至阈值或到达 deadline，注销 :5149 gateway:push:node:{nodeId} 并强关残余连接
+Step 8: 切换状态为 STOPPING，回调 SmartLifecycle callback 交还 Spring 销毁底层连接池
+```
 
----
+必须配套编写 Spring Context 停机集成测试，通过记录各参与者调用序列断言 Step 1 → Step 8 严格保序。
 
-## 六、节点下线与渐进排空设计
+### 5.3 `postoffice` 长连接排空与 `SERVER_GOAWAY(38)` 协议
 
-### 6.1 `postoffice` 长连接网关排空
+#### 5.3.1 线协议定义（`message_protocol.proto`）
 
-#### 6.1.1 线协议扩展（`message_protocol.proto`）
-
-- `CommandType` 新增：`SERVER_GOAWAY(38, "服务端排空通知")`。
-- `GoawayReasonEnum`（`common-api/enums`）：`NODE_DRAINING(1, "节点下线排空")`、`LANE_REBALANCE(2, "灰度泳道迁移")`、`LOAD_REBALANCE(3, "连接负载再均衡")`。
+- `CommandType` 新增：`SERVER_GOAWAY(38, "服务端排空迁移通知")`。
+- `GoawayReasonEnum`（`common-api/enums`）：`NODE_DRAINING(1, "节点下线排空")`、`LOAD_REBALANCE(2, "连接负载再均衡")`。
+- 采用**相对毫秒**避免客户端本地时钟漂移导致立即断连或永不切换：
 
 ```protobuf
-// 服务端平滑迁移通知：客户端在随机延迟窗口内主动断开并重连至健康网关，保持登录会话与本地状态。
 message ProtoServerGoawayNotify {
   int32 reason = 1;
   int64 reconnect_delay_min_ms = 2;
   int64 reconnect_delay_max_ms = 3;
-  repeated string endpoint_hints = 4;
-  int64 deadline_at = 5;
+  int64 deadline_in_ms = 4;
+  repeated string endpoint_hints = 5;
 }
 
-message ProtoServerEnvelope {
-  int32 command = 1;
-  string request_id = 2;
-  oneof payload {
-    ProtoConnectResponse connect = 9;
-    ProtoAuthResponse auth = 10;
-    ProtoHeartbeatResponse heartbeat = 11;
-    ProtoChatSendAck chat_send_ack = 12;
-    ProtoMessage chat_message = 13;
-    ProtoErrorResponse error = 14;
-    ProtoChatReadNotify chat_read_notify = 15;
-    ProtoChatRevokeNotify chat_revoke_notify = 16;
-    ProtoForceLogoutNotify force_logout = 17;
-    ProtoChatTypingNotify chat_typing_notify = 18;
-    ProtoChatDeliveryNotify chat_delivery_notify = 19;
-    ProtoServerGoawayNotify server_goaway = 20;
-  }
-}
+// ProtoServerEnvelope.oneof payload 新增：
+// ProtoServerGoawayNotify server_goaway = 20;
 ```
 
-#### 6.1.2 五端行为契约
+#### 5.3.2 关键一致性修正
 
-| 维度 | 强制语义 |
-| --- | --- |
-| 延迟抖动 | 客户端在 `[reconnect_delay_min_ms, reconnect_delay_max_ms]` 均匀随机采样等待时间，且不晚于 `deadline_at - 2000ms` |
-| 等待期收发 | 等待期内连接保持可读可写，下行投递照常接收确认；主动切换前未收到 `CHAT_SEND_ACK` 的在途消息按既有幂等重发机制处理 |
-| 目标地址选择 | 若 `endpoint_hints` 非空，随机挑选与当前传输协议匹配的端点建连，失败回退至入口发现接口或默认配置地址 |
-| 会话保持 | 不清理本地 Token、持久化状态与会话列表（区别于 `FORCE_LOGOUT`）；重连成功后走既有增量水位补齐 |
-| 退避豁免 | 因 `SERVER_GOAWAY` 发起的首次重连重置退避计数器为 0，不叠加 `RECONNECT_BASE_MS` 指数退避 |
-| 幂等去重 | 已处于排空迁移倒计时期间再次收到 `SERVER_GOAWAY` 直接忽略 |
-
-涉及客户端改造点：Go SDK（`transport/tcpim`、`client`）、TS SDK（`protoCodec.ts`、`wsClient.ts`）、CheeseBox（状态栏迁移提示）、CheeseDesk（Go Core + `ipc_v1.md` 新增 `connection.migrating` 事件）、CheeseWeb（`webStore` 连接态扩展）。
-
-#### 6.1.3 接入摘流与内网直推分离不变量
-
-排空期间严格分离**公网客户端新连接准入**与**内网存量连接直推（`:5149`）**：
-
-1. **立即切断新连接准入**：`LifecycleController` 切入 `DRAINING` 后，将 Actuator `readiness` 置为 `DOWN`，`TcpServer` / `WsServer` 拒绝新连接 `AUTH`，并从公网接入端点表 `gateway:public:node:{nodeId}` 移除。
-2. **保持内网直推直至连接归零**：Redis 中的 `gateway:push:node:{nodeId}`（`:5149` `GatewayPushServer` 心跳）在 `DRAINING` 期间继续续期，尚未到达随机切换时刻的存量客户端仍正常接收 `postman` 投递的消息与踢线指令，保障排空窗口零丢消息。
-3. **分批下发速率计算**：
-   每 `200ms` tick 扫描 `LocalConnectionRegistry` 中尚未通知的连接，速率为：
-   `rate = clamp(ceil(activeConnections / (deadlineSeconds - safetySeconds - maxClientDelaySeconds)), 200, maxDrainRate)`
-   默认参数：`deadlineSeconds = 90`、`safetySeconds = 25`、`maxClientDelaySeconds = 20`、`maxDrainRate = 3000 conn/s`。单节点 10 万满载连接下理论下发速率约 `2223 conn/s`，在 45s 内发完通知、65s 内完成客户端主动重连，剩余 25s 为安全余量。
-4. **准入容量保护**：通过 `ops-center` 手动排空节点前，控制面校验同集群其余 `SERVING` 态 `postoffice` 节点的剩余连接容量（≥ 待迁移连接数 × 1.2）以及剩余节点 `auth-rate-limit-per-second` 总和（≥ 本次排空峰值重连速率 × 2），不满足时阻断操作。
-5. **收尾关闭**：活跃连接归零或到达 `deadline` 时，状态切为 `STOPPING`，注销 `gateway:push:node:{nodeId}`，关闭剩余底层 Channel 与 Netty EventLoop。
-
-Helm 与生命周期超时对齐：`postoffice` 的 `preStopSeconds` 设为 `5`（覆盖 K8s Endpoint 摘除传播延迟），`spring.lifecycle.timeout-per-shutdown-phase=110s`，`terminationGracePeriodSeconds=125`。
-
-#### 6.1.4 客户端网关入口发现接口
-
-针对无统一 L4/L7 负载均衡的裸机或多入口部署，`postdesk` 新增 `GET /api/im/gateway/endpoints`（校验 IM Token）：
-
-- `postoffice` 可选配置对外接入地址 `CHEESEIM_POSTOFFICE_PUBLIC_TCP_ENDPOINT` / `CHEESEIM_POSTOFFICE_PUBLIC_WS_ENDPOINT`，在 `SERVING` 态写入 Redis `gateway:public:node:{nodeId}`（带 TTL 心跳），进入 `DRAINING` 立即删除。
-- `postdesk` 读取当前健康的对外端点集合（若请求用户命中灰度泳道则优先过滤对应 `lane` 节点）返回客户端；当集群使用单一域名 LB 未配置单节点公网地址时返回空列表，客户端直接重连默认 LB 地址。
-
-### 6.2 队列消费服务与无状态服务排空
-
-- **队列消费者控制端口（`QueueListenerControl`）**：在 `common-core` 定义接口，由 `infra-queue` 实现，维护 `listenerId`（取 `@QueueListener.group`：`postmaster-ingress`、`postmaster-history`、`postmaster-group-fanout`、`push-delivery`、`push-offline`）到 `ConcurrentMessageListenerContainer` 的映射，提供 `pause`、`resume` 与状态查询。调用 `pause()` 仅停止下一次 `poll`，不退出 Consumer Group，不触发分区重平衡。
-- **消费服务排空顺序（`postmaster` / `postman` / `postbox`）**：`readiness=DOWN` → `pause` 全部 listener → 等待在途消费批次结束 → 触发 `ShardedAsyncBatchWriter` 与 `PostCommitCacheInvalidator` 排空落盘 → 同步提交消费位点 → `STOPPING`。
-- **RPC / HTTP 服务排空顺序（`postbook` / `postdepot` / `postdesk`）**：`readiness=DOWN` → Dubbo Provider 反注册并等待 `10s` 消费端刷新窗口 → 等待 Tomcat / Dubbo 在途请求完成 → `STOPPING`。
-- **`SmartLifecycle` 顺序**：`LifecycleController` 使用 `phase = Integer.MAX_VALUE - 100`，在 Spring 销毁 Netty Server、Dubbo Protocol、Kafka Container 与 `@PreDestroy` Bean 之前完成排空编排。
+1. **同设备重连静默替换（禁止误发 `FORCE_LOGOUT`）**：
+   `RedisLoginLeaseStore` 的 Lua 脚本将 `current.deviceId == requested.deviceId` 判定为冲突并驱逐旧租约。客户端收到 `SERVER_GOAWAY` 迁往新网关（尤其旧网关尚未感知 TCP FIN 时）会命中该分支。**强制规则**：
+   - 客户端主动迁移时**先正常关闭旧 Socket，再向新端点发起建连**；且仅响应当前活跃连接实例收到的 `FORCE_LOGOUT`；
+   - `postoffice` 处理 `LoginLeaseClaim.evicted()` 时，若被驱逐租约的 `deviceId` 与新请求 `deviceId` 相同，判定为同设备重连替换，仅向旧网关发送**静默关闭 Channel 指令（不写 `FORCE_LOGOUT` 帧）**；仅异设备互踢才下发 `FORCE_LOGOUT`。
+2. **排空期 `:5149` 已迁走连接返回可重试状态（触发 `postman` 重查路由）**：
+   `GatewayPushResult` 中 `NO_CONN` 属于 `isTerminalMiss() == true`（直接转离线推送不重试），而 `REJECTED` 属于 `isRetryableFailure() == true`。当 `postoffice` 处于 `DRAINING` 状态且 `:5149` `GatewayPushServerHandler` 查无目标本地连接时（说明客户端刚迁往新网关，但 `postman` 读到了迁移前的旧 `RouteSnapshot`），**必须返回 `GatewayPushStatus.REJECTED`（detail=`node_draining_migrated`）而非 `NO_CONN`**，驱动 `postman` 进入单次局部重投并重新查询 Redis 最新 `OnlineRoute` 投递至新网关，保障迁移窗口期在线消息零漏推。
+3. **分批下发与验收口径**：
+   每 `200ms` 按均匀速率分批向存量连接发送 `ProtoServerGoawayNotify`（默认 `reconnect_delay_min_ms=500`、`max_ms=15000`、`deadline_in_ms=60000`）。排空验收标准为：**`≥ 95%` 活跃连接在窗口内平滑重连且期间消息零丢失，剩余僵尸/弱网连接在到达 deadline 时强制关闭**。
 
 ---
 
-## 七、声明式运行时配置（RuntimeConfig）
+## 六、注解驱动动态配置与过滤引擎（P2）
 
-### 7.1 代码侧模型
+### 6.1 单一事实源动态配置（`@RuntimeTunable`）
 
-各服务 `@ConfigurationProperties` 在启动期绑定后保持静态，引入显式声明式热配置模型，未注册的配置项禁止热改：
+废除手写 `RuntimeConfigSpec<T>` + `Predicate` 的冗余双轨定义，直接在各模块现有的 `@ConfigurationProperties` 字段上标注 `@RuntimeTunable` 并复用 `jakarta.validation` 注解作为唯一事实源：
 
 ```java
-public record RuntimeConfigSpec<T>(
-        String key,
-        RuntimeConfigGroupEnum group,
-        Class<T> valueType,
-        T fallbackValue,
-        Predicate<T> validator,
-        Set<String> targetModules,
-        RuntimeConfigRiskEnum riskLevel) {
+@Target(ElementType.FIELD)
+@Retention(RetentionPolicy.RUNTIME)
+public @interface RuntimeTunable {
+    RuntimeConfigGroupEnum group();
+    String description();
+    boolean confirmRequired() default false; // true 时前端弹出高风险二次确认框
 }
 ```
 
-- 业务组件通过构造器注入 `RuntimeValue<T>`，热路径调用 `runtimeValue.get()`（`volatile` 引用读取，无锁）。
-- 涉及限流窗口、信号量许可或厂商客户端重建的配置项注册 `runtimeValue.onUpdate(Consumer<T>)` 回调，由 `ops-agent` 单线程配置应用器在校验通过后串行执行更新。
-- 启动时 `ops-agent` 将本节点注册的全部 `RuntimeConfigSpec` 元数据上报至 Consul KV `cheeseim/{clusterId}/runtime-schema/{module}`，`ops-center` 按 `RuntimeConfigGroupEnum` 六大领域卡片动态渲染编辑表单。
-- 跨节点强协同配置（如开启全局登录租约）在 `ops-center` 绑定 `ClusterPreconditionGuard`，发布前强制校验集群全量在线目标节点版本一致且前置依赖健康。
+- **Schema 自动导出**：`ops-agent` 启动时扫描本进程 `@ConfigurationProperties` Bean 上带 `@RuntimeTunable` 的字段及 `@Min`/`@Max`/`@NotBlank`/`@Pattern` 注解，生成纯 JSON 可序列化的 `RuntimeConfigSchemaDTO` 通过 `GET /ops/runtime-config` 返回；跨字段约束（如 `connection.timeout-ms` 必须小于路由 TTL）在对应 Properties 类上使用标准类级校验方法。
+- **纳管的六组核心动态配置（全部对齐源码既有 `@ConfigurationProperties` 真实路径，零额外业务重构成本）**：
 
-### 7.2 版本状态机与下发链路
+#### (1) 多端登录、互踢下线与认证准入（`CONNECTION_AND_AUTH`）
 
-`RuntimeConfigRiskEnum`：`LOW(1, "低风险直发")`、`MEDIUM(2, "中风险强制单节点试跑")`、`HIGH(3, "高风险双人审批加试跑")`。
+| 配置键（精确对应现有 YAML 路径） | 作用模块 | 默认值 | 校验约束与运行时生效语义 | 二次确认 |
+| --- | --- | --- | --- | --- |
+| `cheeseim.postoffice.connection.multi-login-strategy` | `postoffice` | `SAME_TERMINAL_KICK` | 枚举：`DEFAULT_NOT_KICK`（全放行，受总端数限制）/ `PC_AND_OTHER`（PC 多端共存、移动端同平台互踢）/ `SAME_TERMINAL_KICK`（同 `platformId` 互踢下线）/ `SAME_CLASS_KICK`（同设备大类 PC/Mobile/Web 互踢下线）；每次新连接 `AUTH` 实时传入 `LoginLeaseStore.claim` 裁决并向被踢端下发 `FORCE_LOGOUT` | 是 |
+| `cheeseim.postoffice.connection.max-connections-per-user` | `postoffice` | `10` | `1..50`；单用户允许同时在线的最大设备连接数，超限时拒绝新连接或按互踢策略驱逐旧连接（调低时不主动踢存量已在线连接） | 是 |
+| `cheeseim.postoffice.connection.timeout-ms` | `postoffice` | `300000` | `30000..900000`；客户端长连接心跳空闲超时下线毫秒数（类级校验强制小于在线路由 TTL） | 否 |
+| `cheeseim.postoffice.connection.max-connections` | `postoffice` | `100000` | `1000..500000`；单网关节点最大承载连接软上限，调低时仅阻止新连接准入，不踢存量 | 否 |
+| `cheeseim.postoffice.tcp.auth-timeout-seconds` / `websocket.auth-timeout-seconds` | `postoffice` | `15` | `3..60`；TCP / WS 物理建连后未完成 `AUTH` 帧握手的自动断连秒数 | 否 |
+| `cheeseim.auth.token.ttl-seconds` | `postdesk` | 默认配置值 | `300..2592000`；控制 `postdesk` 新签发 IM Token 的默认有效时长 | 否 |
+| `cheeseim.server-api.allowed-ips` | `postdesk` | 空（不限） | IP / CIDR 集合；`ServerApiAuthInterceptor` 实时读取，用于免重启放行外部业务后端新扩容节点调用 `/api/server/**` | 是 |
 
-1. **不可变版本生成**：每次修改在 PG `ops_runtime_config_version` 生成新递增版本号（保存完整 JSON 快照、与上一版 diff、操作人与审批单 ID）。
-2. **单节点金丝雀试跑**：写入 Consul KV `cheeseim/{clusterId}/runtime/{module}/canary/{nodeId}`，目标节点优先应用试跑键值并在 `Meta` 回报 `runtimeConfigVersion={v}-canary`。
-3. **全模块发布与回滚**：观察无异常后写入 `cheeseim/{clusterId}/runtime/{module}/current` 并清理 `canary` 键；回滚即将指定历史快照复制生成新递增版本号重新下发（版本号单调递增）。
-4. **节点监听与本地兜底**：`ops-agent` 使用 Consul Blocking Query（`wait=55s&index={lastModifyIndex}&stale`）长轮询监听本模块配置路径；校验通过后原子切换内存快照并落盘至 `${CHEESEIM_OPS_AGENT_STATE_DIR}/runtime-{module}.json`。Consul 故障期间重启节点直接加载本地快照文件，不阻塞启动。
+> 注：`cheeseim.postoffice.login-lease.enforce` 属于架构级租约启用开关，集群部署下静态置为 `true`，不纳入运行时反复热开关；`multi-login-strategy` 与 `max-connections-per-user` 在租约开启状态下天然支持每次新连接登录即时按新策略裁决互踢下线。
 
-### 7.3 六大领域纳管配置矩阵
+#### (2) 聊天规则、撤回窗口与消息载荷限制（`CHAT_AND_MESSAGE`）
 
-#### 7.3.1 连接准入与多端登录治理（`CONNECTION_AND_AUTH`）
+| 配置键 | 作用模块 | 默认值 | 校验约束与运行时生效语义 | 二次确认 |
+| --- | --- | --- | --- | --- |
+| `cheeseim.message-mutation.revoke-window-seconds` | `postmaster` | `120` | `0..86400`；普通用户发送消息后的允许撤回时间窗（秒） | 否 |
+| `cheeseim.postoffice.message-limits.max-text-bytes` / `max-custom-bytes` / `max-media-metadata-bytes` | `postoffice` | `16384` / `65536` / `32768` | `1024..65536`（不超过单帧 `max-frame-length`）；单条上行消息载荷字节上限 | 否 |
+| `cheeseim.typing.default-ttl-seconds` / `max-normal-group-members` | `postmaster` | `4` / `100` | 输入状态有效秒数，以及允许广播输入状态的普通群最大成员数 | 否 |
+| `cheeseim.postoffice.typing-enabled` / `read-receipt-enabled` | `postoffice` | `true` / `true` | 高峰期网关层快速降级开关（关闭输入中状态或已读回执上行） | 否 |
 
-| 配置键 | 作用模块 | 类型 | 默认值 | 约束与生效语义 | 风险等级 |
-| --- | --- | --- | --- | --- | --- |
-| `postoffice.connection.multi-login-strategy` | `postoffice` | `String` | `SAME_TERMINAL_KICK` | 枚举：`DEFAULT_NOT_KICK` / `PC_AND_OTHER` / `SAME_TERMINAL_KICK` / `SAME_CLASS_KICK`；新连接认证即时按新策略向 `LoginLeaseStore.claim` 传参裁决 | `HIGH` |
-| `postoffice.login-lease.enforce` | `postoffice` | `Boolean` | 集群 `true` | **受控协同开关**：`ClusterPreconditionGuard` 校验全部在线 `postoffice` 版本支持租约且 Redis 就绪后方可集中开启，禁止混部期开启 | `HIGH` |
-| `postoffice.connection.max-connections-per-user` | `postoffice` | `Integer` | `10` | `1..50`；动态传入 `LoginLeaseStore.claim` 与本地连接上限检查 | `MEDIUM` |
-| `postoffice.connection.max-connections` | `postoffice` | `Integer` | `100000` | `1000..500000`；单节点准入软上限，调低时不踢存量连接 | `MEDIUM` |
-| `postoffice.connection.timeout-ms` | `postoffice` | `Long` | `300000` | `30000..900000`；必须严格小于 `postoffice.route.ttl-seconds * 1000` | `MEDIUM` |
-| `postoffice.auth.timeout-seconds` | `postoffice` | `Integer` | `15` | `3..60`；TCP/WS 建连后未完成 `AUTH` 的空闲断连秒数 | `LOW` |
-| `postoffice.login-lease.ttl-ms` / `key-grace-ms` | `postoffice` | `Long` | `180000` / `60000` | `ttl-ms > renew-interval-ms * 2`；控制租约过期与宽限窗口 | `MEDIUM` |
-| `auth.token.ttl-seconds` | `postdesk` | `Long` | 默认配置值 | `300..2592000`；控制新签发 IM Token 默认有效期 | `MEDIUM` |
-| `postdesk.server-api.allowed-ips` | `postdesk` | `Set<String>` | 空（不限 IP） | IP / CIDR 集合；`ServerApiAuthInterceptor` 实时读取放行外部业务后端新扩容节点 | `HIGH` |
+#### (3) 富媒体上传限额与存储后台任务（`MEDIA_AND_STORAGE`）
 
-#### 7.3.2 离线推送、离线提醒与厂商通道治理（`OFFLINE_PUSH`）
+| 配置键 | 作用模块 | 默认值 | 校验约束与运行时生效语义 | 二次确认 |
+| --- | --- | --- | --- | --- |
+| `cheeseim.media.upload.max-{image,voice,video,file,avatar}-bytes` | `postdepot` | `50M/50M/1G/10G/10M` | 按媒体分类动态控制新创建上传会话的准入字节上限 | 否 |
+| `cheeseim.media.download.url-expiration-seconds` | `postdepot` | `600` | `60..86400`；预签名下载授权 URL 有效期 | 否 |
+| `cheeseim.media.download.block-revoked-attachments` | `postdepot` | `true` | 消息撤回后是否立即拒绝签发关联附件下载链接 | 是 |
+| `cheeseim.media.worker.enabled` / `cleanup.enabled` / `reconcile.enabled` | `postdepot` | `true` | 主库或对象存储高负载时，动态暂停/恢复缩略图加工、孤儿清理或周期对账调度 | 否 |
 
-> 代码适配约束：废除 5 个 `PushProvider` 在 `@PostConstruct` 中因初始 `enabled=false` 直接跳过且不可恢复的写法，统一改为线程安全懒加载与热重建（先构建新客户端实例并通过连通性校验，再原子替换引用并优雅关闭旧连接）。
+#### (4) 离线推送通道与舱壁并发（`OFFLINE_PUSH`）
 
-| 配置键 | 作用模块 | 类型 | 默认值 | 约束与生效语义 | 风险等级 |
-| --- | --- | --- | --- | --- | --- |
-| `postbox.provider.{vendor}.enabled` | `postbox` | `Boolean` | `false` | `vendor` ∈ `apns/fcm/huawei/xiaomi/jpush`；开启时若客户端未初始化自动触发热构建 | `MEDIUM` |
-| `postbox.provider.{vendor}.max-concurrency` | `postbox` | `Integer` | `64` | `1..256`；动态调整对应厂商舱壁 `Semaphore` 许可差值 | `MEDIUM` |
-| `postbox.oem.vendor-mapping` | `postbox` | `Map<String,String>` | 默认同名映射 | 设备 `vendor` 标签到目标通道映射（如将 `honor`/`oppo` 或故障期 `huawei` 切流至 `jpush` / `fcm`） | `MEDIUM` |
-| `postbox.android.fallback-order` | `postbox` | `List<String>` | `["jpush","fcm"]` | 设备未匹配专属厂商或目标通道禁用时的显式回退优先级，替代 Bean 注入顺序盲退 | `MEDIUM` |
-| `postbox.apns.production` / `concurrent-connections` | `postbox` | `Boolean` / `Integer` | `true` / `16` | 切换 APNs 生产/沙盒网关或连接数时自动触发 `ApnsClient` 无损重建 | `HIGH` |
-| `postbox.jpush.production` / `time-to-live` | `postbox` | `Boolean` / `Integer` | `true` / `86400` | 调整极光离线环境标识与厂商侧消息保留秒数（`0..864000`） | `MEDIUM` |
-| `postbox.alert.privacy-mode` | `postbox`, `postman` | `String` | `FULL` | 枚举：`FULL`（发送者昵称 + 摘要）、`SENDER_ONLY`（仅显示发送者提示）、`STRICT_HIDDEN`（统一显示脱敏通用提醒，不向第三方厂商出任何正文与昵称） | `MEDIUM` |
-| `postbox.alert.max-preview-chars` | `postbox` | `Integer` | `100` | `10..200`；`FULL` 模式下通知栏正文最大截断字符数 | `LOW` |
-| `postbox.alert.templates` | `postbox`, `postbook`, `postmaster` | `JsonObject` | 统一中文基线 | 收敛 `MessageDisplayConstants` 与 `NotificationRules` 的硬编码文案：单聊/群聊/系统通知默认标题、富媒体占位词（`[图片]`/`[语音]` 等）及好友/群通知提醒模板 | `LOW` |
-| `postbox.alert.notification-types-enabled` | `postbook`, `postmaster` | `Map<Integer,Boolean>` | 默认关拉黑与改备注 | 按 `ContentType.code` 精细开关系统事件是否触发离线提醒（默认关闭 `ADDED_TO_BLACKLIST`、`REMOVED_FROM_BLACKLIST`、`FRIEND_REMARK_MODIFIED` 离线推送） | `LOW` |
-| `postbox.alert.platform-defaults` | `postbox` | `JsonObject` | `sound=default` | iOS（`sound`/`badge`/`category`）与 Android（`sound`/`priority`/`channelId`）默认通知栏提醒属性 | `LOW` |
-| `postbox.quota.default-daily-max` | `postbox` | `Integer` | `0`（不限） | `0..10000`；未定制个人配额用户的全局单日离线推送兜底上限，防异常群刷爆厂商额度 | `MEDIUM` |
-| `postbox.quiet-time.default-policy` | `postbox` | `JsonObject` | 默认关闭 | 全局默认免打扰开关与起止时段（`HH:mm`） | `LOW` |
-| `postbox.executor.batch-size` / `batch-timeout-ms` / `permit-timeout-ms` | `postbox` | `Integer` / `Long` | `500` / `30000` / `200` | 推送批提交大小、整批等待超时与厂商舱壁获取超时 | `MEDIUM` |
-| `postbox.push-state.lease-ms` / `max-attempts` | `postbox` | `Long` / `Integer` | `15000` / `3` | Redis 推送租约时长（需与队列重试退避对齐）与最大尝试次数 | `MEDIUM` |
-| `postbox.device-token.cache-expire-days` | `postbox` | `Integer` | `30` | `1..180`；设备推送 Token 未活跃过期天数 | `LOW` |
+| 配置键 | 作用模块 | 默认值 | 校验约束与运行时生效语义 | 二次确认 |
+| --- | --- | --- | --- | --- |
+| `cheeseim.push.{apns,fcm,huawei,xiaomi,jpush}.enabled` | `postbox` | `false` | 对启动期已配置凭据的厂商通道执行动态启停与故障切流（`PushProvider` 无凭据懒加载改造拆为独立重构项） | 是 |
+| `cheeseim.push.executor.max-concurrency-per-vendor` | `postbox` | `64` | `1..256`；动态调整单厂商舱壁 `Semaphore` 并发许可上限，隔离慢抖厂商通道 | 否 |
+| `cheeseim.push.jpush.time-to-live` | `postbox` | `86400` | `0..864000`；极光通道厂商侧离线消息保留秒数 | 否 |
+| `cheeseim.push.device-token.cache-expire-days` | `postbox` | `30` | `1..180`；设备推送 Token 未活跃过期天数 | 否 |
 
-#### 7.3.3 聊天、撤回与群扩散规则（`CHAT_AND_GROUP`）
+#### (5) 限流与网关权限缓存（`RATE_LIMIT_AND_CACHE`）
 
-| 配置键 | 作用模块 | 类型 | 默认值 | 约束与生效语义 | 风险等级 |
-| --- | --- | --- | --- | --- | --- |
-| `postmaster.message-mutation.revoke-window-seconds` | `postmaster` | `Long` | `120` | `0..86400`；普通成员消息可撤回时间窗（秒） | `LOW` |
-| `postoffice.message-limits.max-text-bytes` / `max-custom-bytes` / `max-media-metadata-bytes` | `postoffice` | `Integer` | `16384` / `65536` / `32768` | `1024..65536`（不超过帧上限）；单条消息载荷字节限制 | `MEDIUM` |
-| `postoffice.max-inflight-sends-per-conn` | `postoffice` | `Integer` | `16` | `1..256`；单连接并发未确认上行发送窗口 | `MEDIUM` |
-| `postoffice.typing.enabled` | `postoffice` | `Boolean` | `true` | 网关层 `CHAT_TYPING` 快速准入开关 | `LOW` |
-| `postmaster.typing.default-ttl-seconds` / `max-normal-group-members` | `postmaster` | `Integer` | `4` / `100` | 输入状态有效秒数，以及允许广播输入状态的普通群最大成员数 | `LOW` |
-| `postoffice.read-receipt.enabled` | `postoffice` | `Boolean` | `true` | 已读回执准入降级开关 | `LOW` |
-| `postbook.group.normal-max-members` | `postbook` | `Integer` | `500` | `50..2000`；普通群自动升级为 `SUPER_GROUP`（写扩散转读扩散）的成员数阈值 | `HIGH` |
-| `postmaster.super-group.nudge.enabled` / `interval-ms` / `max-pages` | `postmaster` | `Boolean` / `Long` / `Integer` | `true` / `2000` / `20` | 超级群水位提示广播开关、节流周期与单轮最大扫描页数 | `LOW` |
+| 配置键 | 作用模块 | 默认值 | 校验约束与运行时生效语义 | 二次确认 |
+| --- | --- | --- | --- | --- |
+| `cheeseim.postoffice.auth.rate-limit-per-second` | `postoffice` | `5000` | `100..50000`；网关长连接重连风暴 `AUTH` 准入令牌桶速率 | 否 |
+| `cheeseim.api.rate-limit.enabled` | `postdesk` | `true` | HTTP API 全局两级限流总开关 | 是 |
+| `cheeseim.api.rate-limit.requests-per-window` / `authenticated-ip-requests-per-window` / `user-requests-per-window` / `window-seconds` | `postdesk` | `120` / `1200` / `120` / `60` | 未认证 IP、企业 NAT 共享出口已认证 IP 与单用户窗口限流阈值 | 否 |
+| `cheeseim.api.idempotency.enabled` | `postdesk` | `true` | HTTP 写接口 `Idempotency-Key` 防重拦截开关 | 是 |
+| `cheeseim.postoffice.send-permission-cache.enabled` / `ttl-ms` | `postoffice` | `true` / `5000` | `0..60000`；网关本地群发送权限短缓存开关与 TTL | 否 |
 
-#### 7.3.4 富媒体限额与存储后台调度（`MEDIA_AND_STORAGE`）
+#### (6) 应急止血、内容过滤与按需追踪（`EMERGENCY_AND_OPS`）
 
-| 配置键 | 作用模块 | 类型 | 默认值 | 约束与生效语义 | 风险等级 |
-| --- | --- | --- | --- | --- | --- |
-| `postdepot.upload.max-{image,voice,video,file,avatar}-bytes` | `postdepot` | `Long` | `50M/50M/1G/10G/10M` | 按媒体分类动态控制上传会话准入字节上限 | `LOW` |
-| `postdepot.download.url-expiration-seconds` / `avatar-public-url-ttl-seconds` | `postdepot` | `Long` | `600` / `86400` | 预签名下载链接与公开头像 URL 有效期 | `LOW` |
-| `postdepot.download.block-revoked-attachments` | `postdepot` | `Boolean` | `true` | 消息撤回后是否立即拒绝签发附件下载链接 | `MEDIUM` |
-| `postdepot.worker.enabled` / `batch-size` / `poll-interval-ms` | `postdepot` | `Boolean` / `Integer` / `Long` | `true` / `20` / `5000` | 缩略图异步加工任务开关与吞吐节流 | `LOW` |
-| `postdepot.cleanup.enabled` / `batch-size` / `unreferenced-grace-seconds` | `postdepot` | `Boolean` / `Integer` / `Long` | `true` / `100` / `86400` | 未引用孤儿对象清理任务开关与宽限期 | `MEDIUM` |
-| `postdepot.reconcile.enabled` / `batch-size` / `interval-ms` | `postdepot` | `Boolean` / `Integer` / `Long` | `true` / `100` / `300000` | DB 与对象存储周期抽检对账开关与批大小 | `LOW` |
-| `storage.retention.batch-size` / `max-duration-ms` | 有状态服务 | `Integer` / `Long` | `1000` / `15000` | `storage-jdbc` 过期数据清理单轮批大小与最长占用主库时间预算 | `MEDIUM` |
+| 配置键 | 作用模块 | 默认值 | 校验约束与运行时生效语义 | 二次确认 |
+| --- | --- | --- | --- | --- |
+| `cheeseim.emergency.maintenance-readonly` | `postdesk`, `postoffice`, `postmaster` | `false` | 全站应急只读维护模式（拦截全部写接口与上行发消息，保持连接与历史只读） | 是 |
+| `cheeseim.emergency.group-chat-send-enabled` / `media-upload-enabled` | `postoffice`, `postmaster`, `postdepot` | `true` | 分级业务止血开关：独立暂停群聊发言或富媒体新上传 | 是 |
+| `cheeseim.ops.filter.enabled` | `postoffice`, `postmaster` | `true` | 消息内容过滤引擎总开关 | 是 |
+| `cheeseim.ops.trace.target-spec` | 全模块 | 空集 | `TraceTargetSpec`（含 `users`、`conversations` 集合，`size <= 100`，内嵌 `expiresAtMs` 到期节点本地自动失效） | 否 |
 
-#### 7.3.5 限流、缓存与补偿调优（`RATE_LIMIT_AND_CACHE`）
+**永久静态项（禁止标注 `@RuntimeTunable`）**：`cheeseim.postoffice.login-lease.enforce`、数据库/Redis/Kafka/对象存储地址与凭据、Kafka Topic 名与分区数、`cheeseim.conversation-seq.deployment-mode`、各类签名密钥明文与服务监听端口。
 
-| 配置键 | 作用模块 | 类型 | 默认值 | 约束与生效语义 | 风险等级 |
-| --- | --- | --- | --- | --- | --- |
-| `postoffice.auth.rate-limit-per-second` / `rate-limit-burst` | `postoffice` | `Integer` | `5000` / `5000` | `100..50000`；长连接登录风暴准入令牌桶阈值 | `MEDIUM` |
-| `postdesk.rate-limit.enabled` / `requests-per-window` / `auth-ip-requests-per-window` / `user-requests-per-window` / `window-seconds` | `postdesk` | `Boolean` / `Long` | `true` / `120` / `60000` / `120` / `60` | HTTP 未认证 IP、已认证共享出口 IP 与单用户两级限流窗口参数 | `MEDIUM` |
-| `postdesk.idempotency.enabled` / `ttl-seconds` | `postdesk` | `Boolean` / `Long` | `true` / `300` | HTTP 写接口幂等防重开关与保留秒数 | `MEDIUM` |
-| `postoffice.send-permission-cache.enabled` / `ttl-ms` | `postoffice` | `Boolean` / `Long` | `true` / `15000` | `0..60000`；群发送权限本地短缓存开关与有效期 | `MEDIUM` |
-| `postbook.blacklist.local-cache-ttl-ms` | `postbook` | `Long` | `5000` | `0..60000`；好友黑名单本地 L1 缓存 TTL | `LOW` |
-| `postman.control-event.delivery.poll-interval-ms` / `batch-size` / `max-attempts` | `postman` | `Long` / `Integer` | `500` / `200` / `3` | 已读/撤回控制事件 outbox 补偿轮询速度与批量 | `MEDIUM` |
+### 6.2 三态发布状态机与启动对账
 
-#### 7.3.6 应急止血、风控与按需追踪（`EMERGENCY_AND_OPS`）
+解决 PostgreSQL 版本记录与 Consul KV 双写不一致问题：
 
-| 配置键 | 作用模块 | 类型 | 默认值 | 约束与生效语义 | 风险等级 |
-| --- | --- | --- | --- | --- | --- |
-| `emergency.maintenance-readonly` | `postdesk`, `postoffice`, `postmaster` | `Boolean` | `false` | 全站应急只读维护开关（拦截全部写接口与上行发消息，保持连接与历史只读） | `HIGH` |
-| `emergency.group-chat-send.enabled` / `group-create.enabled` / `media-upload.enabled` | `postoffice`, `postmaster`, `postdesk`, `postdepot` | `Boolean` | `true` | 分级业务降级开关：独立暂停群聊发言、新建群聊或富媒体上传 | `HIGH` |
-| `ops.filter.enabled` | `postoffice`, `postmaster` | `Boolean` | `true` | 消息内容过滤引擎总开关 | `HIGH` |
-| `ops.trace.users` / `ops.trace.conversations` | 全模块 | `Set<String>` | 空集 | 按需消息轨迹采集目标集合（容量 ≤ 100，最长 TTL 24h 自动清空） | `LOW` |
+1. **写审计与建版本**：`ops-center` 在事务内写入 `ops_audit_log(PENDING)` 与 `ops_runtime_config_version` 新递增版本号，初始状态为 `PUBLISHING(1)`。
+2. **写 Consul KV**：将 `{version, updatedAtMs, values}` 写入 `cheeseim/runtime/{moduleKey}/current`。
+3. **推进终态**：Consul 写入成功则更新 PG 版本状态为 `PUBLISHED(2)` 并完成审计；异常则标记为 `FAILED(3)`。
+4. **启动对账与回滚**：`ops-center` 启动时扫描状态停留在 `PUBLISHING` 的记录并自动补推或收敛至终态；回滚操作即将指定历史版本的 `snapshot_json` 复制生成新的递增版本号重新走三态发布。Consul 故障期间重启的业务节点直接回退使用 `application-*.yml` 静态值，不维护本地磁盘快照文件。
 
-**永久禁止热改项**：数据库/Redis/Kafka/对象存储连接地址、Kafka Topic 名称与分区数、`conversation-seq.deployment-mode`、各类认证密钥明文与服务监听端口。
+### 6.3 消息内容过滤引擎（`BLOCK` / `MARK`）
+
+1. **精确挂载位置与幂等交互**：
+   挂载于 `common-core` `MessageSendPipeline.prepareSend` 中：**位于 `MessageSendInboxStore.claim` 的 `ACCEPTED` / `IN_PROGRESS` 幂等短路返回之后、`checkMessagePermission`（Dubbo 权限查询）之前**，且始终在业务/prepare 执行池运行（**严禁在 Netty EventLoop I/O 线程做文本归一化与匹配**）：
+   - 已成功受理过的 `clientMsgId` 重试：直接命中前置 `claim.status == ACCEPTED` 原样返回历史成功结果，不受后续新发布过滤规则翻案；
+   - 新消息命中 `BLOCK`：与既有 `checkMessagePermission` 拒绝路径完全一致——立即调用 `messageSendInboxStore.release(inboxKey, ownerToken)` 释放幂等占位、清空 `serverMsgId`，返回 `ErrorCode.MSG_CONTENT_BLOCKED(1011, "消息内容命中限制策略")`（不分配 `seq`、不写 `INGRESS`）。若后续规则下线，客户端使用相同或新 `clientMsgId` 均可正常重发；
+   - 命中 `MARK`：正常放行发送，并将脱敏命中元数据 `{serverMsgId, conversationId, senderId, ruleId, occurredAtMs}` 非阻塞 `offer` 至本地有界队列（容量 `4096`），后台批量写入 Redis Stream `ops:filter:marked`（`MAXLEN ~ 50000`）。**明确契约**：`MARK` 为尽力而为（best-effort）风控线索采样，队列满丢弃时累加 `cheeseim_ops_mark_dropped_total` 并触发告警，不承担强合规审计职责。
+2. **规则规模与性能边界**：
+   - `KEYWORD`：统一经 NFKC 归一化、转小写与去零宽字符后，由单棵不可变 Aho-Corasick 自动机单次线性扫描（支持 `≤ 10,000` 条关键词，1KB 文本 `P99 < 200µs`）；
+   - `REGEX`：采用 Google `re2j` 线性引擎防止回溯 ReDoS；因多条 RE2 规则需逐条扫描，**硬性限制启用中的 `REGEX` 规则总数 `≤ 200` 条**，保存时超限直接拒绝。
+3. **开发期极简下发**：
+   启用规则集编译为单份 JSON 快照（硬上限 `256KB`），经与 RuntimeConfig 相同的三态状态机写入 `ops_filter_rule_version` 与单个 Consul KV `cheeseim/filter/current`，`postoffice` 与 `postmaster` 监听变更并在后台构建新引擎后原子替换 `AtomicReference`。
 
 ---
 
-## 八、消息过滤引擎
+## 七、业务指标、全链路分段统计与只读诊断（P3）
 
-### 8.1 拦截位置
+### 7.1 核心业务指标口径（Micrometer + Prometheus + Grafana）
 
-挂载于 `common-core` 的 `MessageSendPipeline`（位于发送幂等检查之后、写入 `INGRESS` 队列之前），同时覆盖：
-- 客户端长连接发送入口（`postoffice` `LocalMessageSendService`）；
-- 服务端 S2S 代发入口（`postmaster` `MessageSenderImpl`，系统通知消息支持按 `source` 白名单豁免）。
+所有业务质量、吞吐与耗时大盘通过低基数 Micrometer 指标采集、Prometheus Recording Rules 聚合与 `distro/grafana/` 预置面板呈现，**不在热路径写 Redis 统计键，也不在 `ops-center` 建小时/天级归档表**。
 
-### 8.2 规则模型与匹配语义
+1. **用户在线与多端分布（零 Redis 扫描）**：
+   - 每个 `postoffice` 节点在自身内存连接表维护实时 `cheeseim_gateway_connections{state="total"|"online_users"}` 与 `cheeseim_gateway_connections_by_platform{platform, transport}`；
+   - 控制台多端分布视图直接并发拉取各 `postoffice` 的 `GET /ops/connections/summary` 内存聚合结果，严禁扫描 Redis `OnlineRoute`。
+   - 登录与断连分类：`cheeseim_gateway_auth_total{platform, result}`、`cheeseim_gateway_disconnect_total{reason}`（`logout` / `idle_timeout` / `multi_login_kick` / `goaway` / `admin_kick` / `io_error`）。
+2. **消息多维送达率（纯文本 PromQL 口径，剔除业务合法拒发）**：
+   - **上行系统受理率**（排除黑名单/禁言/非群成员/内容过滤等业务拦截）：
+     ```text
+     sum(rate(cheeseim_chat_send_total{result="accepted"}[5m]))
+     /
+     sum(rate(cheeseim_chat_send_total{result=~"accepted|timeout|queue_failed|internal_error"}[5m]))
+     ```
+   - **在线即时直推成功率**（`no_conn` 与 `fallback` 单独计算为**路由陈旧/降级率**）：
+     ```text
+     sum(rate(cheeseim_gateway_direct_push_total{result="delivered"}[5m]))
+     /
+     sum(rate(cheeseim_gateway_direct_push_total{result=~"delivered|unwritable|rejected|failed"}[5m]))
+     ```
+   - **分厂商离线推送受理率**（`invalid_token` 单独列为脏 Token 摘除速率）：
+     ```text
+     sum by (provider) (rate(cheeseim_offline_push_total{result="success"}[5m]))
+     /
+     sum by (provider) (rate(cheeseim_offline_push_total{result=~"success|failed|timeout|quota_dropped"}[5m]))
+     ```
 
-- **匹配方式**：`FilterMatchTypeEnum` —— `KEYWORD(1, "关键词 AC 自动机")`、`REGEX(2, "线性时间正则 RE2J")`。采用 Google `re2j` 引擎校验并执行正则，消除回溯正则 ReDoS 阻塞风险。
-- **文本归一化**：匹配前在内存单次执行 Unicode NFKC 标准化、全角转半角、大写转小写、剔除零宽控制符（`U+200B..U+200D`、`U+FEFF`）。
-- **作用域**：`FilterScopeEnum` —— `GLOBAL(1)`、`CHAT_TYPE(2)`、`GROUP(3)`、`USER(4)`。
-- **动作语义**（`FilterActionEnum`）：
-  - `BLOCK(1)`：拒绝发送，`ErrorCode` 新增 `MSG_CONTENT_BLOCKED(1011, "消息内容命中限制策略")`，不分配会话 `seq`、不落历史、不缓存发送成功 inbox，客户端收到失败回执。
-  - `MARK(2)`：放行发送，并将命中元数据 `{msgId, conversationId, senderId, hitRuleIds, occurredAt}` 非阻塞 `offer` 进本地有界队列（容量 8192），由 `ops-agent` 后台异步批量写入 Redis Stream `ops:filter:marked`（`MAXLEN ~ 100000`），供控制台联动撤回（`MessageMutationService`）或封禁踢线。
+### 7.2 消息集群流转分段耗时模型（主串行链路 vs 并行分支）
 
-### 8.3 大词库分块下发（规避 Consul 512KB 上限）
+开启统一 SLO Histogram 桶边界（`5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s`），支持在 Prometheus/Grafana 同时查询**平均耗时**（`rate(_sum)/rate(_count)`）与 **P50 / P95 / P99 分位耗时**。
 
-1. `ops-center` 将启用规则集编译为 JSON 快照并计算 `SHA-256`，按 `256KB` 分片写入 Redis `ops:filter:blob:{version}:{chunkIndex}`（保留最近 5 个版本，TTL 30 天）。
-2. 更新 Consul KV 轻量指针 `cheeseim/{clusterId}/filter/pointer` = `{"version": N, "chunks": K, "sha256": "..."}`。
-3. `postoffice` 与 `postmaster` 的 `ops-agent` 监听指针变更 → 从 Redis 拉齐分片并校验 `SHA-256` → 后台构建不可变 AC 自动机与 RE2 规则集 → 原子替换 `AtomicReference<CompiledFilterEngine>` 并落本地磁盘备份。构建失败保留旧版引擎运行并上报异常指标。
+严格区分**主串行在线投递链路（7 段）**与**异步并行分支（3 段）**，避免将并行落盘或离线分支与在线主链路简单相加：
 
----
+```mermaid
+flowchart LR
+    S1["S1 gateway_ingress<br/>(nanoTime)"] --> S2["S2 ingress_queue_wait<br/>(record ts)"]
+    S2 --> S3["S3 seq_allocate<br/>(nanoTime)"]
+    S3 --> S4["S4 postmaster_orchestrate<br/>(nanoTime)"]
+    S4 --> S5["S5 delivery_queue_wait<br/>(record ts)"]
+    S5 --> S6["S6 route_and_direct_push<br/>(nanoTime)"]
+    S6 --> S7["S7 gateway_socket_write<br/>(nanoTime)"]
 
-## 九、只读诊断与按需消息轨迹
-
-### 9.1 分布式只读诊断聚合（`DiagnosticsProvider`）
-
-`ops-center` 不读取业务私有表与业务 Redis 键，通过签名调用各服务 `/ops/diagnostics/{subject}` 并发拉取（单节点超时 `1.5s`，总超时 `3s`，部分节点超时返回降级标记）：
-
-| 查询维度 | 扇出策略 | 各服务返回的脱敏诊断事实 |
-| --- | --- | --- |
-| **单用户（`userId`）** | `postoffice` 全节点扇出；`postbook`、`postbox` 各取 1 健康节点 | `postoffice`：存活物理连接、Redis `OnlineRoute`、`LoginLease`；`postbook`：封禁/安全状态版本、Token 撤销水位；`postbox`：设备推送 Token 掩码、厂商通道、当日配额余量 |
-| **单会话（`conversationId`）** | `postmaster`、`postbook`、`postman` 各取 1 健康节点 | `postmaster`：主存储 `conversation_sequence.max_seq`、Redis 当前号段 `CURR/LAST`、`durableSeq`、最近群扩散 `group_fanout_job` 状态；`postbook`：目标用户 `readSeq` / `deliverySeq` / `userMaxSeq` 与免打扰/拉黑关系；`postman`：待补偿控制事件数 |
-| **单消息（`msgId`）** | `postmaster`、`postman`、`postbox`、`postdepot` 各取 1 健康节点 | `postmaster`：`im_message_id_mapping` 定位的 `(conversationId, seq)`、撤回 mutation 状态；`postman`：投递去重记录状态；`postbox`：离线推送租约状态；`postdepot`：关联媒体对象与缩略图任务状态 |
-
-全部诊断接口不返回聊天消息正文 payload。
-
-### 9.2 按需消息全链路轨迹（On-Demand Trace）
-
-- 仅当发送方 `userId` 或目标 `conversationId` 命中 RuntimeConfig `ops.trace.users` / `ops.trace.conversations`（硬上限 100 个目标，最长有效期 24h，到期自动清空）时激活。
-- 入口命中后在内部事件与 Kafka Record Header 注入 `x-cheeseim-trace: 1` 向后透传，下游无需重复查表判定。
-- 10 个采集阶段（`TraceStageEnum`）：`GATEWAY_RECEIVED(1)` → `FILTER_PASSED(2)` → `INGRESS_ENQUEUED(3)` → `SEQ_ALLOCATED(4)` → `HISTORY_PERSISTED(5)` → `DELIVERY_ENQUEUED(6)` → `GROUP_FANOUT_DISPATCHED(7)` → `DIRECT_PUSH_RESULT(8)` → `CLIENT_SOCKET_WRITTEN(9)` → `OFFLINE_PUSH_RESULT(10)`。
-- 各阶段调用本地非阻塞 `TraceCollector.record(...)` 入内存有界缓冲，后台每 `200ms` Pipeline 批量 `XADD` 写入 `ops:trace:msg:{msgId}`（`MAXLEN 200`，`EXPIRE 86400`）；未命中消息零内存分配、零 Redis 请求。
-
----
-
-## 十、积压观测与 DLT 死信治理
-
-### 10.1 全链路积压同屏诊断
-
-- **Kafka 队列层**：`ops-center` 通过 PG Advisory Lock 选出单实例采样器，复用单例 `KafkaAdminClient` 每 `15s` 采集 5 个主 Topic 与 5 个 `.DLT` 的分分区 Consumer Lag，并通过位移时间戳查询计算最老未消费消息滞留时长（Time Lag），写入 `ops_backlog_snapshot`。
-- **JVM 进程内队列层**：查询 Prometheus 聚合 `cheeseim_gateway_business_executor_queue`、`cheeseim_writer_backlog_depth`、`cheeseim_writer_backlog_oldest_age_milliseconds`、`cheeseim_cache_invalidation_backlog_depth` 与 `postbox` 厂商舱壁并发饱和度。当 `writer_backlog_oldest_age_milliseconds > 5000` 时，控制台在对应节点的重启/下线操作上弹出 RPO 丢数据风险阻断提示。
-
-### 10.2 DLT 受控处置与有界批量重放
-
-- 抽离 `ops-kernel` 复用既有安全契约（见 [DLT_RUNBOOK.md](../../../docs/DLT_RUNBOOK.md)）：独立 `assign + seek` 分页查询不加入消费组、不提交 offset；默认列表仅展示 `offset`、时间、key 指纹、`sha256 checksum` 与截断异常栈，不输出 payload。
-- **受控明文检视**：仅 `ADMIN` 角色可执行单条 payload 解码预览（能力点 `dlt.payload.view`），需通过 TOTP Step-up 验证并填写工单原因，每次查看落 `ops_audit_log`。
-- **有界批量重放任务（`ops_redrive_job`）**：
-  - 需双人审批通过后启动；同一 `(topic, partition)` 同一时刻最多运行 1 个任务（数据库部分唯一索引硬约束）。
-  - 单任务条数上限 `1000` 条，发送速率上限 `50 msg/s`，底层逐条调用 `ops-kernel` 单条重放接口，每条均校验 `checksum`、重置新 `CreateTime` 并写入 `im_dlt_redrive_audit`。
-  - **自动熔断**：连续失败达 `5` 条立即切为 `ABORTED` 并告警，禁止无界全分区重放。
-
----
-
-## 十一、灰度泳道、发布会话与兼容门禁
-
-### 11.1 灰度泳道（不依赖 K8s）
-
-- 节点启动时若 `CHEESEIM_RELEASE_LANE` 非 `base`（如 `canary`），自动将 `dubbo.provider.tag` 设为对应泳道名。
-- `postdesk` 与 `postoffice` 根据 RuntimeConfig 下发的灰度用户白名单或哈希比例（`hash(userId) % 100 < percent`）判定请求所属泳道：
-  - Dubbo 调用写入 `RpcContext` `dubbo.tag` 隐式透传，且配置 `force.tag=false`（下游某服务无灰度实例时自动回退至 `base` 基线实例）；
-  - 长连接客户端鉴权时若命中 `canary` 但当前连在 `base` 网关（且集群存在健康 `canary` 网关），下发 `SERVER_GOAWAY(LANE_REBALANCE)` 并在 `endpoint_hints` 填入灰度网关地址完成迁入；
-  - Kafka 消息头附带 `x-cheeseim-lane` 仅供指标与轨迹染色，不为灰度拆分主业务 Topic，保障单会话分区严格有序。
-
-### 11.2 发布会话与自动指标门禁
-
-`ops_release_session` 支持裸机与 K8s 两种推进方式：
-- **通用模式（无 K8s）**：按批次列出待升级节点 → 对本批节点执行 `drain` → 等待外部部署工具拉起新版本镜像并注册新 `gitSha` → 进入 `300s` 观察窗口自动执行 PromQL 门禁检查 → 全部通过才解锁下一批，任一指标违例自动切 `HALTED` 并告警。
-- **K8s 增强模式**：由可选 K8s 适配器自动执行 `StatefulSet` `partition` 递减或 `Deployment` 镜像批次推进。
-- **默认门禁指标**：`*.DLT` 5 分钟增量为 `0`、`ingress` 批失败率 `< 0.5%`、网关直推失败率 `< 1%`、离线推送失败率 `< 3%`、`writer_backlog_oldest_age_milliseconds < 5000`。
-
-### 11.3 滚动升级兼容性 CI 门禁
-
-在 `server/build.gradle` 的 `check` 阶段补齐三项自动化兼容校验：
-1. **Kafka 事件序列化前后向兼容**：`common-api` 维护 5 个主 Topic 事件的 JSON fixture 样本，单测强制校验新代码可反序列化历史样本，且全局队列 `ObjectMapper` 禁用 `FAIL_ON_UNKNOWN_PROPERTIES`。
-2. **Protobuf 演进校验**：校验 `message_protocol.proto` 不修改既有字段编号与类型，删除字段必须声明 `reserved`。
-3. **DDL 扩展-收缩约束**：数据库变更脚本归口 `distro/postgres/migrations/`，CI 静态扫描拦截同一版本内直接 `DROP COLUMN` / `RENAME COLUMN` 的破坏性语句。
-
----
-
-## 十二、IM 专项运维工作台
-
-### 12.1 离线推送实验室与通道运维台（`postbox`）
-
-1. **实弹测试推送（Push Sandbox）**：输入测试 `userId` 或受控 `deviceToken`，可显式指定目标厂商通道（APNs / FCM / Huawei / Xiaomi / JPush）与自定义标题摘要，经 `/ops/push/sandbox-send` 同步返回厂商原始 HTTP 状态码、错误码、往返耗时与选路过程，用于新通道开通验收与单机收不到推送排障。
-2. **厂商凭据巡检与无损热重载**：展示 APNs 签名密钥/连接池健康度、华为 OAuth AccessToken 刷新剩余有效期、FCM 凭据状态及各厂商失效 Token 自动摘除速率；容器挂载证书更新后，通过 `/ops/push/providers/{vendor}/reload` 全集群无损重建客户端，无需重启 `postbox`。
-3. **单用户推送状态代管**：查看指定用户的 `cheese_im:offline_push_config:{userId}`（免打扰配置、当日已用配额）与已注册 `DeviceToken` 掩码列表，支持重置单用户当日推送配额计数或强制摘除异常脏 Token。
-
-### 12.2 端到端合成拨测探针（Synthetic E2E Canary）
-
-弥补夜间或低峰期无业务流量时的监控盲区，`ops-center` 主节点内置周期合成探针（默认每 `60s` 执行一轮）：
-1. 为内置专用隐藏测试账号对（`__ops_probe_a` / `__ops_probe_b`）签发短期Token；
-2. 轮流选取健康 `postoffice` 节点建立真实 TCP/WS 长连接并完成 `AUTH`；
-3. 发送单聊探针消息，验证接收端在线直推到达时间、`HistoryQueryService` 历史可读性与 `seq` 严格单调递增；
-4. 断连并按保留策略自动清理探针历史，全过程上报 `cheeseim_ops_canary_e2e_total{result}` 与 `cheeseim_ops_canary_e2e_latency_seconds{stage}`，连续 2 轮失败立即触发高优告警。
-
-### 12.3 单实体缓存精准失效与 `seq` 号段安全驱逐（State Repair）
-
-屏蔽运维人员直连生产 Redis 执行手工命令的高危路径，通过 `/ops/state/evict` 提供带审计的定点状态修复：
-- **精准缓存驱逐**：按单个 `userId`、`groupId` 或 `conversationId` 清理对应 `CacheRegion`（用户基础资料、好友与黑名单缓存、群信息与 `group_member_epoch` 缓存、网关发送权限短缓存）。
-- **单会话 `seq` 号段缓存安全驱逐**：出现极端缓存异常时，允许定向删除指定会话的 Redis `im:seq:conv:{conversationId}` 键；删除后下一次消息写入自动回源主存储 `conversation_sequence` 原子预留新号段（遵循 [DISASTER_RECOVERY.md](../../../docs/DISASTER_RECOVERY.md) 状态恢复不变量：仅产生合法序号空洞，绝不产生重复或回退序号）。
-
-### 12.4 受控系统公告广播（System Broadcast）
-
-复用 `ChatType.NOTIFICATION` 系统通知发送能力，在控制台提供面向版本升级、停机维护或安全预警的公告任务（`ops_broadcast_job`）：
-- 支持按目标范围（指定用户集、当前在线用户或指定客户端平台）创建广播任务；
-- 内置令牌桶限速（默认 ≤ `200 msg/s`）分批调用 `MessageSender`，实时追踪下发进度并支持随时暂停或中止，防止突发全员广播冲击 `INGRESS` 与 `DELIVERY` 队列。
-
-### 12.5 多端连接分布大盘与策略切换向导
-
-- 汇总全部 `postoffice` 节点的 `/ops/connections/summary`，按客户端平台（iOS / Android / macOS / Windows / Web / TUI）、客户端版本、网关节点负载与灰度泳道展示实时分布；
-- 在切换 `multi-login-strategy` 或首次开启 `login-lease.enforce` 时提供**分步协同向导**：自动核验全节点版本一致性 → 评估受新互踢规则影响的存量多端在线用户规模 → 配置下发 → 可选按受控速率后台巡检收敛超限存量连接。
-
----
-
-## 十三、前端内聚与第三方 UI 同源代理
-
-### 13.1 目录结构与构建隔离
-
-前端代码直接置于 `server/runtime/ops-center/frontend/`：
-
-```text
-server/runtime/ops-center/
-├── build.gradle
-├── frontend/                     # React 19 + TypeScript + Vite + Tailwind 4
-│   ├── package.json
-│   ├── tsconfig.json
-│   ├── vite.config.ts
-│   ├── index.html
-│   └── src/
-└── src/
-    ├── main/java/com/cheeseocean/im/ops/center/
-    └── main/resources/
-        └── application-ops-center.yml
+    S4 -.并行分支 B1.-> B1["B1 history_persist<br/>(HISTORY 消费落盘)"]
+    S4 -.并行分支 B2.-> B2["B2 group_fanout<br/>(普通群切片写 DELIVERY)"]
+    B2 --> S5
+    S6 -.离线分支 B3.-> B3["B3 offline_push<br/>(OFFLINE_PUSH -> 厂商)"]
 ```
 
-构建与运行边界：
-
-1. **Java 日常构建零 Node 依赖**：执行 `./gradlew compileJava` 或 `./gradlew :ops-center:test` 时，Gradle 不触发 `npm`，`verifyCodeConventions` 仅扫描 `src/main/java`。
-2. **静态产物同源打包**：前端执行 `npm --prefix server/runtime/ops-center/frontend run build` 输出至 `frontend/dist`；`:ops-center:processResources` 在检测到 `frontend/dist` 存在（或启用 `-PrequireFrontend=true` 发布门禁）时将其打入 Jar 包 `BOOT-INF/classes/static/`。
-3. **同源单端口托管**：Spring MVC 为 `/ops-api/v1/**` 与 `/embed/**` 之外的前端路由统一回退返回 `static/index.html`；前后端同源运行于 `18090` 端口，无需 CORS，Session Cookie `SameSite=Strict` 原生生效。
-4. **本地联调**：前端开发运行 `npm run dev`（端口 `5180`），`vite.config.ts` 将 `/ops-api` 与 `/embed` 代理至本地 `http://localhost:18090`。
-5. **UI 令牌复用**：按需以本地文件依赖 `"@cheeseim/ui": "file:../../../../apps/shared/cheese-ui"` 复用设计令牌与基础组件，不侵入 `apps/` 下的客户端工作区。
-
-### 13.2 第三方运维 UI 同源反向代理嵌入
-
-`ops-center` 内置受 RBAC 会话保护的异步反向代理（支持 HTTP 与 WebSocket 升级）：
-
-| 嵌入系统 | 代理前缀 | 鉴权注入与权限收口 |
-| --- | --- | --- |
-| **Grafana** | `/embed/grafana/**` | Grafana 开启 `auth.proxy` 并设 `root_url = %(protocol)s://%(domain)s/embed/grafana/`；`ops-center` 校验会话后注入 `X-WEBAUTH-USER` 与角色映射头（`VIEWER -> Viewer`、`OPERATOR -> Editor`、`ADMIN -> Admin`） |
-| **Kafka UI** | `/embed/kafka/**` | 上游仅监听运维内网并设为全局只读模式；消费暂停与 DLT 重放统一经 `ops-center` 审批审计流执行 |
-| **Consul UI** | `/embed/consul/**` | `ops-center` 代填只读 Consul ACL Token（`CHEESEIM_OPS_CONSUL_UI_TOKEN`），屏蔽手工改写 KV 入口 |
-
-代理层剥离上游 `X-Frame-Options` 并统一设置 `Content-Security-Policy: frame-ancestors 'self'`。
-
----
-
-## 十四、账号、TOTP、RBAC 与凭据隔离
-
-### 14.1 本地账号与强制 TOTP
-
-- **密码存储**：Argon2id（`memory=64MB, iterations=3, parallelism=1`），口令长度 ≥ 12 位。连续输错 5 次锁定账号 15 分钟并记审计。
-- **冷启动管理员**：仅当 `ops_operator` 表为空时，读取环境变量 `CHEESEIM_OPS_BOOTSTRAP_ADMIN` 与 `CHEESEIM_OPS_BOOTSTRAP_PASSWORD` 初始化首个 `ADMIN` 账号（状态 `MUST_SETUP_TOTP`）；首次登录必须完成改密与 TOTP 绑定后方可调用业务运维 API。
-- **TOTP（RFC 6238）**：160 位随机密钥经 `CHEESEIM_OPS_KEK`（AES-256-GCM）加密落库；步长 `30s`，容忍 `±1` 步窗口，在 `ops_operator.last_totp_step` 记录最近一次成功步长号，阻断同一窗口内验证码重放；绑定时生成 10 个一次性恢复码（Argon2id 哈希存储）。
-- **会话与 Step-up**：登录成功签发 256 位随机不透明会话令牌写入 `HttpOnly; Secure; SameSite=Strict` Cookie，服务端存 SHA-256 摘要（空闲超时 30 分钟，绝对超时 12 小时），写接口强制校验绑定会话的 `X-Ops-CSRF` 头。高风险操作（`HIGH` 配置发布、批量 DLT 重放、查看 DLT payload、重置他人 TOTP）要求 `step_up_at` 在最近 5 分钟内。
-
-### 14.2 角色与双人复核矩阵
-
-`OpsRoleEnum`：`VIEWER(1, "只读观察员")`、`OPERATOR(2, "值班运维")`、`ADMIN(3, "运维管理员")`。
-
-| 能力标识 | `VIEWER` | `OPERATOR` | `ADMIN` | 默认双人审批 |
+| 类别 | `stage` 标签值 | 计时方式 | 采集模块 | 含义与瓶颈指向 |
 | --- | --- | --- | --- | --- |
-| `node.view` / `queue.view` / `runtime.view` / `diag.view` / `audit.view` / `embed.grafana` | 允许 | 允许 | 允许 | 否 |
-| `embed.kafka` / `embed.consul` | 禁止 | 允许 | 允许 | 否 |
-| `node.drain` / `queue.pause` / `runtime.log` | 禁止 | 允许 | 允许 | 否 |
-| `push.test` / `push.reload` / `state.repair` | 禁止 | 允许 | 允许 | 否 |
-| `runtime.publish`（`LOW` / `MEDIUM`） / `filter.publish` | 禁止 | 允许 | 允许 | 否 |
-| `runtime.publish`（`HIGH`） / `broadcast.send` | 禁止 | 可发起 | 可发起 / 可审批 | 是（发起人与审批人互斥） |
-| `dlt.redrive.single` | 禁止 | 允许 | 允许 | 否 |
-| `dlt.redrive.batch` | 禁止 | 可发起 | 可发起 / 可审批 | 是（发起人与审批人互斥） |
-| `dlt.payload.view` | 禁止 | 禁止 | 允许（强制 Step-up） | 否（逐次强审计） |
-| `user.kick` / `user.ban` / `release.advance` | 禁止 | 允许 | 允许 | 可按策略表开启 |
-| `operator.manage` / `approval.policy` | 禁止 | 禁止 | 允许（强制 Step-up） | 否 |
+| 主串行 S1 | `gateway_ingress` | 同进程 `nanoTime` | `postoffice` | 收到客户端帧 → 幂等/过滤/权限 → `INGRESS` 发送完成 |
+| 主串行 S2 | `ingress_queue_wait` | 跨节点时间戳差 | `postmaster` | `INGRESS` 入队时间戳 → `postmaster` 拉取开始处理（反映分区积压） |
+| 主串行 S3 | `seq_allocate` | 同进程 `nanoTime` | `postmaster` | `ConversationSeqAllocator` 批量分配 `seq` 耗时（反映 Redis Lua 或 PG 扩段锁） |
+| 主串行 S4 | `postmaster_orchestrate` | 同进程 `nanoTime` | `postmaster` | 定序后构建并发布 `HISTORY` + `DELIVERY`（或 `GROUP_FANOUT`）耗时 |
+| 主串行 S5 | `delivery_queue_wait` | 跨节点时间戳差 | `postman` | `DELIVERY` 入队时间戳 → `postman` 拉取开始投递 |
+| 主串行 S6 | `route_and_direct_push` | 同进程 `nanoTime` | `postman` | 查 `OnlineRoute` + 去重抢占 + `:5149` 跨节点合帧直推往返 RTT |
+| 主串行 S7 | `gateway_socket_write` | 同进程 `nanoTime` | `postoffice` | `:5149` 收到直推帧 → 写入客户端 Netty Channel Flush 完成 |
+| 并行分支 B1 | `history_persist` | 同进程 `nanoTime` | `postmaster` | `HistoryEventListener` 从 `HISTORY` 拉取至写入 PG 分区提交完成耗时（与 `historyEnqueued` 严格区分） |
+| 并行分支 B2 | `group_fanout` | 同进程 `nanoTime` | `postmaster` | `GroupFanoutEventListener` 分页读取成员快照并切片发布 `DELIVERY` 耗时 |
+| 并行分支 B3 | `offline_push` | 同进程 `nanoTime` | `postbox` | `OfflinePushEventListener` 获取厂商舱壁许可并完成厂商 HTTP/2 调用耗时 |
+| **端到端近似** | **`e2e_online_approx`** | **`max(0, T9 - T1)`** | **`postoffice`（目标端）** | **客户端上行网关收帧 `T1` 至接收端网关写出 Socket `T9` 的端到端近似总耗时** |
 
-### 14.3 最小权限凭据边界
+**时间戳透传与时钟偏差处理**：
+- `Message`（及内部 `:5149` 直推请求 `DispatchMessageReq` / `ProtoGatewayPushFrame`）直接新增 `long gatewayRecvAtMs`（`T1`）字段；无历史兼容包袱，重新执行 `:common-api:generateProto` 即可全链路贯通至目标 `postoffice`。
+- 跨节点队列等待（S2、S5）直接读取 Kafka `ConsumerRecord.timestamp()`（CreateTime）与消费开始 `System.currentTimeMillis()` 之差；若出现 `delta < 0`（NTP 毫秒级漂移），钳制为 `0` 并递增 `cheeseim_clock_skew_clamp_total{stage}` 供监控时钟同步质量。单机开发环境下时钟偏差恒为 `0`。
+- `postman` 额外上报 `cheeseim_postman_push_by_target_total{target_node, result}` 与 `cheeseim_postman_push_by_target_latency_seconds{target_node}`，直接定位单个劣化网关节点。
 
-- **PostgreSQL**：`ops-center` 使用专用数据库账号，仅授予 `cheeseim_ops` schema 读写权限及业务库 `im_dlt_redrive_audit` 表读写权限，无业务表写权限。
-- **Redis ACL**：仅授予 `~ops:*` 键前缀读写权限，无核心业务状态键权限。
-- **Kafka ACL**：仅授予 `*.DLT` 读取、5 个管理主 Topic 重放写入与 Consumer Group Describe 权限。
-- **业务密钥零接触**：`ops-center` 不持有 `CHEESEIM_TOKEN_SECRET`、`CHEESEIM_SERVER_API_SECRET` 与 `CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET`；密钥轮换一致性检查仅对比各节点 `ops-agent` 上报的密钥 `SHA-256` 截断指纹（前 8 十六进制字符）。
+### 7.3 积压同屏诊断、只读 `DiagnosticsProvider`、按需轨迹与状态修复
+
+1. **队列 + 进程内积压同屏**：
+   - Kafka 模式：`ops-center` 复用单例 `KafkaAdminClient` 按需或每 `15s` 内存刷新 5 主 Topic + 5 `.DLT` 分区 Lag 与最老未消费记录年龄（Time Lag），叠加各节点 `/ops/queue/listeners` 返回的实时 `inFlight`；
+   - 进程内异步缓冲：同屏展示 Prometheus 中的 `cheeseim_writer_backlog_depth`、`cheeseim_writer_backlog_oldest_age_milliseconds`、`cheeseim_cache_invalidation_backlog_depth` 与 `cheeseim_gateway_business_executor_queue`。
+2. **只读实体诊断（`DiagnosticsProvider`，零正文泄漏）**：
+   - **单用户（`userId`）**：扇出全部 `postoffice` 查物理连接，取 `postbook` 查封禁/撤销水位，取 `postbox` 查推送设备掩码与当日配额；
+   - **单会话（`conversationId`）**：查 `postmaster` 主存储 `max_seq` 与 Redis 号段状态，查 `postbook` 用户 `readSeq`/`deliverySeq`/`userMaxSeq`，查 `postman` 待补偿控制事件数；
+   - **单消息（`msgId`）**：查 `postmaster` `(conversationId, seq)` 映射与撤回状态，查 `postman` 投递去重记录，查 `postbox` 推送租约状态，查 `postdepot` 关联媒体状态。
+3. **按需单消息轨迹（On-Demand Trace）**：
+   命中 `cheeseim.ops.trace.target-spec`（且 `now < expiresAtMs`）的消息在内部头打标 `x-cheeseim-trace: 1`，经过关键节点时非阻塞写入本地有界缓冲，异步刷入 Redis `ops:trace:msg:{msgId}`（`EXPIRE 86400`），供控制台绘制单条异常消息瀑布图。
+4. **受审计状态修复（State Repair）**：
+   - 按单 `userId` / `groupId` / `conversationId` 精准失效对应 `CacheRegion`；
+   - 单会话 `seq` 缓存驱逐：核实 `ConversationSeqAllocator` 状态机可知，删除 `im:seq:conv:{conversationId}` 后，下次分配触发 `MISS` 分支并经分布式锁从主存储 `im_conversation_sequence`（已持久化的段上界）原子预留新号段，仅产生合法空洞、绝不产生重复或回退序号；若驱逐瞬间恰有并发扩段，Lua 锁校验会抛出 `ConversationSeqLockLostException` 并自动退避重试，并发安全。
+5. **端到端拨测探针**：
+   不在 Java 侧重复造长连接客户端；直接复用 `sdks/go` 与既有 `run-cheesebox-e2e.sh` 封装轻量 Go 拨测子命令（按需或定时执行单聊收发与历史拉取校验）。
+
+### 7.4 DLT 查询与单条重放规则对齐
+
+- `ops-center` 直接调用 `common-core` `DltOperations.list(...)` 与 `DltOperations.redrive(...)`（底层为 `KafkaDltOperations`）：
+  - 列表只返回 `offset`、时间戳、key 指纹、字节数、`sha256 checksum` 与截断异常摘要，**不提供明文 payload 查看端点**；
+  - Web 端仅开放**单条受控 redrive**（必填 `reason`，先写 `ops_audit_log`，再调用 `DltOperations.redrive` 写入业务库 `im_dlt_redrive_audit`）；
+  - 有界批量重放后置在 `ops-cli` 中通过命令行参数（`--max-records`、`--rate`、`--max-consecutive-failures`）扩展，不在 Web 端维护重放任务表；
+  - 落地时同步更新 `server/AGENTS.md` 与 `docs/DLT_RUNBOOK.md`，明确“`ops-cli`（应急无端口 CLI，支持全存储引擎）与 `ops-center`（内网控制台，仅限单条受控重放，复用同一 `DltOperations` 与 `im_dlt_redrive_audit` 契约）”的双入口边界。
 
 ---
 
-## 十五、PostgreSQL 运维库表结构（`distro/postgres/schema-ops.sql`）
+## 八、PostgreSQL 运维表结构（`distro/postgres/schema-ops.sql`）
+
+严格限制在 `distro/postgres/schema-business.sql` 已验证的标准 SQL 类型子集（`VARCHAR`、`TEXT`、`INTEGER`、`BIGINT`、`BOOLEAN`），时间统一存 UTC 毫秒 `BIGINT`，JSON 快照存 `TEXT`，确保单测可在 H2 PostgreSQL 模式下零外部依赖运行：
 
 ```sql
 CREATE SCHEMA IF NOT EXISTS cheeseim_ops;
 
-CREATE TABLE cheeseim_ops.ops_operator (
-    id               BIGSERIAL PRIMARY KEY,
-    username         VARCHAR(64)  NOT NULL UNIQUE,
-    password_hash    VARCHAR(255) NOT NULL,
-    totp_secret_enc  BYTEA,
-    last_totp_step   BIGINT,
-    recovery_hashes  JSONB        NOT NULL DEFAULT '[]',
-    role             SMALLINT     NOT NULL,
-    status           SMALLINT     NOT NULL,
-    failed_attempts  INT          NOT NULL DEFAULT 0,
-    locked_until     TIMESTAMPTZ,
-    created_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    updated_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
-);
-
-CREATE TABLE cheeseim_ops.ops_session (
-    token_sha256     BYTEA PRIMARY KEY,
-    operator_id      BIGINT       NOT NULL REFERENCES cheeseim_ops.ops_operator(id),
-    csrf_token       VARCHAR(64)  NOT NULL,
-    client_ip        INET,
-    user_agent       VARCHAR(512),
-    step_up_at       TIMESTAMPTZ,
-    created_at       TIMESTAMPTZ  NOT NULL,
-    last_active_at   TIMESTAMPTZ  NOT NULL,
-    expires_at       TIMESTAMPTZ  NOT NULL
-);
-CREATE INDEX idx_ops_session_expires ON cheeseim_ops.ops_session (expires_at);
-
-CREATE TABLE cheeseim_ops.ops_approval_policy (
-    capability       VARCHAR(64) PRIMARY KEY,
-    required         BOOLEAN     NOT NULL,
-    approver_role    SMALLINT    NOT NULL,
-    ttl_seconds      INT         NOT NULL DEFAULT 1800
-);
-
-CREATE TABLE cheeseim_ops.ops_approval (
-    id               BIGSERIAL PRIMARY KEY,
-    cluster_id       VARCHAR(64)  NOT NULL,
-    capability       VARCHAR(64)  NOT NULL,
-    requester_id     BIGINT       NOT NULL REFERENCES cheeseim_ops.ops_operator(id),
-    approver_id      BIGINT       REFERENCES cheeseim_ops.ops_operator(id),
-    params_sha256    VARCHAR(64)  NOT NULL,
-    params_payload   JSONB        NOT NULL,
-    reason           TEXT         NOT NULL,
-    status           SMALLINT     NOT NULL,
-    expires_at       TIMESTAMPTZ  NOT NULL,
-    created_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    decided_at       TIMESTAMPTZ,
-    CONSTRAINT chk_ops_approval_distinct_actor CHECK (approver_id IS NULL OR approver_id <> requester_id)
-);
-
-CREATE TABLE cheeseim_ops.ops_audit_log (
-    id               BIGSERIAL PRIMARY KEY,
-    cluster_id       VARCHAR(64)  NOT NULL,
-    operator_id      BIGINT,
+-- 1. 运维写操作强审计表（先写 PENDING=1，执行后更新 SUCCEEDED=2 / FAILED=3；定期清理超过 90 天记录）
+CREATE TABLE IF NOT EXISTS cheeseim_ops.ops_audit_log (
+    audit_id         VARCHAR(64)  NOT NULL,
+    operator_name    VARCHAR(64)  NOT NULL,
     capability       VARCHAR(64)  NOT NULL,
     target_type      VARCHAR(32)  NOT NULL,
     target_id        VARCHAR(256) NOT NULL,
-    params_sha256    VARCHAR(64)  NOT NULL,
-    params_summary   JSONB        NOT NULL,
-    result           SMALLINT     NOT NULL,
-    error_code       INT,
-    command_id       VARCHAR(32),
-    approval_id      BIGINT,
-    reason           TEXT,
-    client_ip        INET,
-    created_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
+    params_json      TEXT         NOT NULL,
+    reason           VARCHAR(512),
+    status           INTEGER      NOT NULL DEFAULT 1,
+    error_message    VARCHAR(512),
+    created_at       BIGINT       NOT NULL,
+    completed_at     BIGINT,
+    PRIMARY KEY (audit_id)
 );
-CREATE INDEX idx_ops_audit_time   ON cheeseim_ops.ops_audit_log (cluster_id, created_at DESC);
-CREATE INDEX idx_ops_audit_target ON cheeseim_ops.ops_audit_log (target_type, target_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ops_audit_created
+    ON cheeseim_ops.ops_audit_log (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ops_audit_target
+    ON cheeseim_ops.ops_audit_log (target_type, target_id, created_at DESC);
 
-CREATE TABLE cheeseim_ops.ops_command (
-    command_id       VARCHAR(32) PRIMARY KEY,
-    cluster_id       VARCHAR(64)  NOT NULL,
-    node_id          VARCHAR(128) NOT NULL,
-    module           VARCHAR(32)  NOT NULL,
-    capability       VARCHAR(64)  NOT NULL,
-    request_payload  JSONB        NOT NULL,
-    status           SMALLINT     NOT NULL,
-    response_payload JSONB,
-    operator_id      BIGINT       NOT NULL,
-    created_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    completed_at     TIMESTAMPTZ
-);
-CREATE INDEX idx_ops_command_node ON cheeseim_ops.ops_command (cluster_id, node_id, created_at DESC);
-
-CREATE TABLE cheeseim_ops.ops_runtime_config_version (
-    cluster_id       VARCHAR(64)  NOT NULL,
-    module           VARCHAR(32)  NOT NULL,
+-- 2. 动态配置不可变版本表（status: 1=PUBLISHING, 2=PUBLISHED, 3=FAILED）
+CREATE TABLE IF NOT EXISTS cheeseim_ops.ops_runtime_config_version (
+    module_key       VARCHAR(32)  NOT NULL,
     version          BIGINT       NOT NULL,
-    snapshot         JSONB        NOT NULL,
-    diff             JSONB        NOT NULL,
-    status           SMALLINT     NOT NULL,
-    canary_node_id   VARCHAR(128),
-    author_id        BIGINT       NOT NULL,
-    approval_id      BIGINT,
-    reason           TEXT         NOT NULL,
-    created_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    published_at     TIMESTAMPTZ,
-    PRIMARY KEY (cluster_id, module, version)
+    snapshot_json    TEXT         NOT NULL,
+    diff_json        TEXT         NOT NULL,
+    status           INTEGER      NOT NULL DEFAULT 1,
+    operator_name    VARCHAR(64)  NOT NULL,
+    reason           VARCHAR(512) NOT NULL,
+    created_at       BIGINT       NOT NULL,
+    published_at     BIGINT,
+    PRIMARY KEY (module_key, version)
 );
 
-CREATE TABLE cheeseim_ops.ops_filter_rule (
-    rule_id          VARCHAR(32) PRIMARY KEY,
-    match_type       SMALLINT     NOT NULL,
+-- 3. 消息内容过滤规则明细表（match_type: 1=KEYWORD, 2=REGEX；action: 1=BLOCK, 2=MARK）
+CREATE TABLE IF NOT EXISTS cheeseim_ops.ops_filter_rule (
+    rule_id          VARCHAR(64)  NOT NULL,
+    match_type       INTEGER      NOT NULL,
     pattern          TEXT         NOT NULL,
-    action           SMALLINT     NOT NULL,
-    scope            SMALLINT     NOT NULL,
+    action           INTEGER      NOT NULL,
+    scope_type       INTEGER      NOT NULL DEFAULT 1,
     scope_value      VARCHAR(128),
-    content_types    INT[]        NOT NULL,
-    enabled          BOOLEAN      NOT NULL DEFAULT true,
-    updated_by       BIGINT       NOT NULL,
-    updated_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
+    enabled          BOOLEAN      NOT NULL DEFAULT TRUE,
+    operator_name    VARCHAR(64)  NOT NULL,
+    updated_at       BIGINT       NOT NULL,
+    PRIMARY KEY (rule_id)
 );
 
-CREATE TABLE cheeseim_ops.ops_filter_rule_set (
-    cluster_id       VARCHAR(64)  NOT NULL,
+-- 4. 过滤规则集发布版本历史表（status: 1=PUBLISHING, 2=PUBLISHED, 3=FAILED）
+CREATE TABLE IF NOT EXISTS cheeseim_ops.ops_filter_rule_version (
     version          BIGINT       NOT NULL,
-    rule_count       INT          NOT NULL,
-    sha256           VARCHAR(64)  NOT NULL,
-    chunk_count      INT          NOT NULL,
-    status           SMALLINT     NOT NULL,
-    author_id        BIGINT       NOT NULL,
-    reason           TEXT         NOT NULL,
-    created_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    PRIMARY KEY (cluster_id, version)
-);
-
-CREATE TABLE cheeseim_ops.ops_redrive_job (
-    id                   BIGSERIAL PRIMARY KEY,
-    cluster_id           VARCHAR(64)  NOT NULL,
-    source_topic         VARCHAR(64)  NOT NULL,
-    dlt_partition        INT          NOT NULL,
-    selection            JSONB        NOT NULL,
-    total_records        INT          NOT NULL CHECK (total_records BETWEEN 1 AND 1000),
-    succeeded_records    INT          NOT NULL DEFAULT 0,
-    failed_records       INT          NOT NULL DEFAULT 0,
-    consecutive_failures INT          NOT NULL DEFAULT 0,
-    rate_per_second      INT          NOT NULL CHECK (rate_per_second BETWEEN 1 AND 50),
-    status               SMALLINT     NOT NULL,
-    approval_id          BIGINT       NOT NULL,
-    created_by           BIGINT       NOT NULL,
-    reason               TEXT         NOT NULL,
-    created_at           TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    updated_at           TIMESTAMPTZ  NOT NULL DEFAULT now()
-);
-CREATE UNIQUE INDEX uk_ops_redrive_active_partition
-    ON cheeseim_ops.ops_redrive_job (cluster_id, source_topic, dlt_partition)
-    WHERE status IN (2, 3);
-
-CREATE TABLE cheeseim_ops.ops_release_session (
-    id               BIGSERIAL PRIMARY KEY,
-    cluster_id       VARCHAR(64)  NOT NULL,
-    module           VARCHAR(32)  NOT NULL,
-    target_version   VARCHAR(64)  NOT NULL,
-    plan             JSONB        NOT NULL,
-    gates            JSONB        NOT NULL,
-    status           SMALLINT     NOT NULL,
-    current_batch    INT          NOT NULL DEFAULT 0,
-    created_by       BIGINT       NOT NULL,
-    created_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    updated_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
-);
-
-CREATE TABLE cheeseim_ops.ops_release_batch (
-    session_id       BIGINT       NOT NULL REFERENCES cheeseim_ops.ops_release_session(id),
-    batch_no         INT          NOT NULL,
-    node_ids         TEXT[]       NOT NULL,
-    status           SMALLINT     NOT NULL,
-    gate_results     JSONB,
-    started_at       TIMESTAMPTZ,
-    observed_at      TIMESTAMPTZ,
-    PRIMARY KEY (session_id, batch_no)
-);
-
-CREATE TABLE cheeseim_ops.ops_backlog_snapshot (
-    cluster_id       VARCHAR(64)  NOT NULL,
-    consumer_group   VARCHAR(128) NOT NULL,
-    topic            VARCHAR(64)  NOT NULL,
-    partition_no     INT          NOT NULL,
-    lag              BIGINT       NOT NULL,
-    time_lag_ms      BIGINT,
-    sampled_at       TIMESTAMPTZ  NOT NULL,
-    PRIMARY KEY (cluster_id, consumer_group, topic, partition_no)
-);
-
-CREATE TABLE cheeseim_ops.ops_broadcast_job (
-    id               BIGSERIAL PRIMARY KEY,
-    cluster_id       VARCHAR(64)  NOT NULL,
-    scope_type       SMALLINT     NOT NULL,
-    scope_filter     JSONB        NOT NULL,
-    title            VARCHAR(128) NOT NULL,
-    content          TEXT         NOT NULL,
-    rate_per_second  INT          NOT NULL CHECK (rate_per_second BETWEEN 1 AND 500),
-    total_targets    INT          NOT NULL,
-    sent_count       INT          NOT NULL DEFAULT 0,
-    failed_count     INT          NOT NULL DEFAULT 0,
-    status           SMALLINT     NOT NULL,
-    approval_id      BIGINT       NOT NULL,
-    created_by       BIGINT       NOT NULL,
-    created_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    updated_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
+    rule_count       INTEGER      NOT NULL,
+    regex_count      INTEGER      NOT NULL,
+    snapshot_json    TEXT         NOT NULL,
+    status           INTEGER      NOT NULL DEFAULT 1,
+    operator_name    VARCHAR(64)  NOT NULL,
+    reason           VARCHAR(512) NOT NULL,
+    created_at       BIGINT       NOT NULL,
+    published_at     BIGINT,
+    PRIMARY KEY (version)
 );
 ```
 
 ---
 
-## 十六、控制台模块与 REST API 契约（`/ops-api/v1`）
+## 九、控制台视图与 REST API 契约（`/ops-api/v1`）
 
-| 控制台一级视图 | 核心后端端点 | 说明 |
+| 控制台一级视图（`apps/CheeseOps`） | 核心后端端点 | 说明 |
 | --- | --- | --- |
-| 认证与会话 | `POST /auth/login`、`POST /auth/totp`、`POST /auth/totp/setup`、`POST /auth/step-up`、`POST /auth/logout`、`GET /auth/me` | 两步登录与高危 Step-up |
-| 全局总览与合成拨测 | `GET /overview`、`GET /canary/status`、`POST /canary/trigger` | 聚合 7 服务健康比、版本/密钥指纹一致性、多端连接大盘与 E2E 合成拨测曲线 |
-| 节点、连接与生命周期 | `GET /nodes`、`GET /nodes/{nodeId}`、`GET /connections/distribution`、`POST /nodes/{nodeId}/drain`、`POST /nodes/{nodeId}/cancel-drain`、`POST /nodes/{nodeId}/log-level` | 容量前置检查、多端分布、排空进度条与临时日志调级 |
-| 队列与积压 | `GET /queues/lag`、`GET /queues/listeners`、`POST /queues/listeners/{id}/{pause\|resume}` | Kafka Lag/Time Lag + JVM 内部 writer `oldest_age` 同屏展示 |
-| 死信队列（DLT） | `GET /dlt/{topic}/partitions/{p}`、`POST /dlt/{topic}/partitions/{p}/offsets/{o}/inspect-payload`、`POST /dlt/redrive`、`POST /dlt/redrive-jobs`、`POST /dlt/redrive-jobs/{id}/{pause\|resume\|abort}` | 单条重放、受审批量重放任务与明文审计预览 |
-| 运行时配置（六域） | `GET /runtime-config/schemas`、`GET /runtime-config/{module}/versions`、`POST /runtime-config/{module}/versions`、`POST .../versions/{v}/{canary\|publish\|rollback}`、`GET /runtime-config/{module}/convergence` | 六大领域分组表单、集群协同前置守卫、JSON Diff、单节点试跑与收敛追踪 |
-| 离线推送实验室 | `GET /push/providers`、`POST /push/providers/{vendor}/reload`、`POST /push/sandbox-send`、`GET /push/users/{userId}`、`POST /push/users/{userId}/reset-quota` | 5 厂商通道状态、证书无损热重载、实弹测试推送与单用户推送偏好/配额代管 |
-| 消息过滤与系统广播 | `GET/POST/PUT /filters/rules`、`POST /filters/rule-sets`、`POST /filters/rule-sets/{v}/publish`、`GET /filters/marked`、`POST /broadcasts`、`POST /broadcasts/{id}/{pause\|resume\|abort}` | 词库/RE2 分块发布、命中 `MARK` 处置与限速系统公告广播 |
-| 诊断、轨迹与状态修复 | `GET /diagnose/users/{userId}`、`GET /diagnose/conversations/{convId}`、`GET /diagnose/messages/{msgId}`、`GET /traces/{msgId}`、`POST /state/evict-cache`、`POST /state/evict-seq` | 跨 6 服务只读聚合、10 阶段耗时瀑布图、单实体缓存失效与单会话 `seq` 号段安全驱逐 |
-| 发布与灰度 | `POST /releases`、`GET /releases/{id}`、`POST /releases/{id}/{start\|advance\|abort}` | 泳道比例配置、批次排空编排与 PromQL 门禁校验 |
-| 审批、账号与审计 | `GET /approvals`、`POST /approvals/{id}/{approve\|reject}`、`GET /audit`、`GET/POST/PUT /operators` | 四眼审批台、审计检索导出与本地账号生命周期 |
+| 1. 集群总览与连接分布 | `GET /overview`、`GET /connections/distribution` | 7 类服务存活/就绪矩阵、版本一致性、各网关连接与在线用户分布、Grafana/Kafka UI/Consul UI 快捷入口 |
+| 2. 节点与生命周期 | `GET /nodes`、`GET /nodes/{nodeId}`、`PUT /nodes/{nodeId}/lifecycle`、`PUT /nodes/{nodeId}/log-level` | 查看节点详情与 Writer 积压、一键触发 `DRAINING` 平滑排空、带 TTL 临时日志调级 |
+| 3. 队列、积压与 DLT | `GET /queues/lag`、`GET /queues/listeners`、`PUT /queues/listeners/{nodeId}/{id}/state`、`GET /dlt/{topic}/partitions/{p}`、`POST /dlt/redrive` | Kafka Lag/Time Lag + `inFlight` + Writer `oldest_age` 同屏展示；listener 暂停/恢复；DLT 摘要分页与单条受控重放 |
+| 4. 动态配置与内容过滤 | `GET /runtime-config/schemas`、`GET /runtime-config/{module}/versions`、`POST /runtime-config/{module}/publish`、`POST /runtime-config/{module}/rollback/{v}`、`GET/POST/PUT/DELETE /filters/rules`、`POST /filters/publish`、`GET /filters/marked` | `@RuntimeTunable` 自动表单、JSON Diff、三态发布与节点收敛追踪、一键回滚、AC/RE2 过滤规则发布与 `MARK` 命中流查看 |
+| 5. 诊断、轨迹与状态修复 | `GET /diagnose/users/{userId}`、`GET /diagnose/conversations/{convId}`、`GET /diagnose/messages/{msgId}`、`GET /traces/{msgId}`、`POST /state/evict` | 跨服务脱敏事实聚合、按需单消息耗时瀑布图、单实体缓存失效与单会话 `seq` 缓存安全驱逐 |
+| 6. 操作审计 | `GET /audit` | 按时间、操作人、能力点与目标对象检索全部控制面写操作审计流水 |
 
 ---
 
-## 十七、可观测性扩展与告警规则补齐
+## 十、端口、配置与告警规则清单
 
-新增运维 Micrometer 指标：
-- `cheeseim_ops_command_total{capability, module, result}` / `cheeseim_ops_command_latency_seconds`
-- `cheeseim_ops_drain_remaining_connections` / `cheeseim_ops_drain_duration_seconds`
-- `cheeseim_ops_runtime_config_converged_ratio{module}`
-- `cheeseim_filter_evaluate_total{result}` / `cheeseim_filter_evaluate_latency_seconds`
-- `cheeseim_ops_trace_dropped_total` / `cheeseim_ops_mark_dropped_total`
-- `cheeseim_ops_canary_e2e_total{result}` / `cheeseim_ops_canary_e2e_latency_seconds{stage}`
+### 10.1 端口与网络绑定
 
-在 `distro/helm/cheeseim/templates/monitoring.yaml` 补齐生产告警规则：
-1. `CheeseImKafkaTimeLagHigh`：任一主 Topic 消费组 `time_lag_ms > 60_000` 持续 5 分钟。
-2. `CheeseImDltRecordCreated`：任一 `*.DLT` 分区 5 分钟内新增位点 `> 0` 立即告警。
-3. `CheeseImDirectPushErrorHigh`：`cheeseim_gateway_direct_push_total{result=~"failed|rejected"}` 占比 `> 1%` 持续 5 分钟。
-4. `CheeseImGatewayUnexpectedDrop`：单节点 `lifecycleState != DRAINING` 时，`cheeseim_gateway_connections{state="total"}` 1 分钟内突降 `> 30%`。
-5. `CheeseImOfflinePushVendorDegraded`：单厂商推送失败率 `> 5%` 持续 10 分钟。
-6. `CheeseImRuntimeConfigDiverged`：配置发布后超过 3 分钟仍有在线节点版本未收敛。
-7. `CheeseImSyntheticCanaryFailed`：端到端合成拨测探针连续 2 轮失败立即触发高优告警。
+- `ops-center`：HTTP `18090`、管理端口 `19090`，默认 `server.address=127.0.0.1`、`management.server.address=127.0.0.1`（可通过 `CHEESEIM_OPS_BIND_ADDRESS` 在 Compose 内网覆盖为内网 IP）。
+- 7 个业务服务：管理端口 `19079`（`postdesk`）、`19080`（`postoffice`）、`19081`（`postmaster`）、`19082`（`postbox`）、`19083`（`postman`）、`19085`（`postbook`）、`19086`（`postdepot`），默认绑定 `127.0.0.1`（集群/容器环境绑定内网网卡），暴露 `health,info,prometheus` 与管理子上下文 `/ops/**`。
+- `apps/CheeseOps`：本地开发 `npm run dev` 监听 `127.0.0.1:5180`，代理 `/ops-api` → `http://127.0.0.1:18090`。
 
----
+### 10.2 Prometheus Recording & Alert Rules（入库 `distro/`）
 
-## 十八、端口与环境变量清单
-
-- **端口分配**：`ops-center` 使用业务 HTTP 端口 `18090`（仅对运维网/VPN/堡垒机开放）、管理端口 `19090`（不开放 Dubbo Server 端口）。
-- **环境变量**：
-  - `ops-center`：`CHEESEIM_OPS_POSTGRES_URL` / `_USERNAME` / `_PASSWORD`、`CHEESEIM_OPS_KEK`、`CHEESEIM_OPS_AGENT_SECRET` / `_PREVIOUS_SECRET`、`CHEESEIM_OPS_BOOTSTRAP_ADMIN` / `_PASSWORD`、`CHEESEIM_OPS_PROMETHEUS_URL`、`CHEESEIM_OPS_GRAFANA_URL`、`CHEESEIM_OPS_KAFKA_UI_URL`、`CHEESEIM_OPS_CONSUL_UI_TOKEN`、`CHEESEIM_OPS_K8S_ENABLED`、`CHEESEIM_OPS_CANARY_ENABLED`。
-  - 7 个业务节点新增：`CHEESEIM_NODE_ID`、`CHEESEIM_CLUSTER_ID`、`CHEESEIM_RELEASE_LANE`、`CHEESEIM_OPS_AGENT_SECRET` / `_PREVIOUS_SECRET`、`CHEESEIM_OPS_AGENT_ADVERTISE_HOST`、`CHEESEIM_OPS_AGENT_STATE_DIR`、`CHEESEIM_POSTOFFICE_PUBLIC_TCP_ENDPOINT` / `_WS_ENDPOINT`。
-  - 集群 `profiles/cluster.yml` 中 `CHEESEIM_OPS_AGENT_SECRET` 不提供默认值，缺失时启动失败。
+在 `distro/` 预置 Prometheus 规则文件与更新后的 `docs/grafana/cheeseim-server.json`：
+1. `CheeseImOnlineDeliveryRateLow`：5 分钟在线即时直推成功率 `< 99.5%` 持续 3 分钟。
+2. `CheeseImE2ELatencyP99High`：`e2e_online_approx` P99 `> 500ms` 持续 5 分钟。
+3. `CheeseImWriterOldestAgeHigh`：`max by (writer) (cheeseim_writer_backlog_oldest_age_milliseconds) > 5000` 持续 5 分钟（RPO 风险预警）。
+4. `CheeseImKafkaTimeLagHigh`：任一主 Topic 消费组最老未消费滞留 `> 60s` 持续 5 分钟。
+5. `CheeseImDltRecordCreated`：任一 `*.DLT` 分区 5 分钟内位点增长 `> 0`。
+6. `CheeseImMarkOrTraceDropped`：`cheeseim_ops_mark_dropped_total` 或 `cheeseim_ops_trace_dropped_total` 5 分钟增量 `> 0`。
 
 ---
 
-## 十九、分阶段实施路线与验收标准
+## 十一、精简分期与验收标准
 
 | 阶段 | 交付范围 | 验收硬指标 |
 | --- | --- | --- |
-| **P0 底座与控制台外壳** | `NodeIdentityProvider` 下沉；`ops-api` / `ops-agent` 模块与 Consul `cheeseim-node` 注册；HMAC 签名控制通道；`ops-center`（含 `frontend/` 外壳、本地账号 + TOTP + RBAC + 审计表 + Grafana/Kafka UI/Consul UI 同源代理）；补齐 PrometheusRule；修复 `dubbo-standalone.yml` 为 `consul-mapping://` 并将映射轮询默认调为 `30s` | 7 类服务在节点列表完整可见；重放/篡改/跨节点转发签名 100% 拦截；未绑 TOTP 阻断访问；Grafana 免二次登录渲染；`./gradlew check` 全绿 |
-| **P1 节点渐进排空与消费控制** | `SERVER_GOAWAY(38)` 协议生成与 5 端实现；`LifecycleController`；`postoffice` 排空器、多端连接分布统计与 `/api/im/gateway/endpoints`；`QueueListenerControl` pause/resume；Helm Grace 参数校准 | 1w/10w 连接压测下触发排空，存量连接在 `90s` 内平滑迁空，期间消息零丢失、对端网关无鉴权限流拒绝；暂停 listener 不触发 Kafka Rebalance |
-| **P2 六域动态配置、推送热治理与消息过滤** | `RuntimeConfig` 声明式框架、集群协同守卫（`ClusterPreconditionGuard`）与六大领域配置全量接入（多端登录策略与租约协同开关、`postbox` 通道懒加载/热重载/OEM 路由/离线提醒隐私与文案模板、聊天撤回与群阈值、富媒体限额、限流缓存与应急只读开关）；节点带 TTL 动态日志级别；`MessageSendPipeline` RE2J + AC 自动机过滤（`BLOCK` / `MARK`） | 配置变更 `60s` 内全集群收敛且支持一键回滚；混部状态下 `login-lease.enforce` 开启被前置守卫准确阻断；`postbox` 初始关闭的厂商通道可零重启热开通与轮换证书；Consul 断连下节点凭本地快照正常重启；1 万条关键词规则下 1KB 文本匹配 `P99 < 200µs` 且同步路径零远程 IO |
-| **P3 排障台、状态修复、合成拨测与 DLT Web 化** | 6 服务只读 `DiagnosticsProvider`；按需 10 阶段消息轨迹；单实体缓存精准失效与会话 `seq` 号段安全驱逐；端到端合成拨测探针；Kafka Time Lag + 进程内 writer 积压联动视图；`ops-kernel` 抽离与有界批量 DLT redrive 任务 | 单用户/会话/消息 3 秒内聚合成图且零明文泄漏；驱逐会话 `seq` 缓存后新消息序号严格单调无重复；合成探针在故障注入 2 分钟内准确报警；批量 redrive 连续失败 5 条自动熔断且逐条可查审计 |
-| **P4 灰度泳道与发布门禁** | 泳道标签与 Dubbo Tag 透传；`SERVER_GOAWAY(LANE_REBALANCE)` 长连接泳道牵引；`ops_release_session` 批次门禁；CI 事件/Proto/DDL 兼容性校验；可选 K8s 适配器 | 白名单用户 HTTP 与长连接流量精确命中 `canary` 节点且下游缺省自动回退 `base`；注入 DLT 错误时发布会话自动 `HALTED`；破坏性契约变更在 CI 阶段失败 |
-| **P5 IM 领域深度治理** | `postbox` 推送实弹测试台（Push Sandbox）、五厂商舱壁监控与单用户推送配额代管；受控限速系统公告广播；`postmaster` 热点大群排行与异常 `group_fanout_job` 处置；`postdepot` 媒体对账与失败加工任务重跑；PG 32 分区容量与 Retention 水位视图 | 实弹测试推送可回显厂商原始响应；系统广播严格受令牌桶限速保护；各面板统计与底层存储/Prometheus 抽样一致，全部写处置接入 RBAC 与审计闭环 |
+| **P0 底座与只读总览** | `OpsModuleEnum`；`NodeIdentityProvider` 下沉（带随机熵防冲突）；`ops-api` 与 `ops-agent`（`/ops/node`、带 TTL 动态日志级别、Consul `liveness` 静态注册、`all-in-one` 直连兼容）；`ops-center`（回环绑定、`schema-ops.sql` 审计表与版本表、复用 `DltOperations` 列表查询）；`apps/CheeseOps` 节点与连接总览壳；CI 增加 Java/Go/TS Proto 生成物同步校验 | 7 类服务与 `all-in-one` 在节点列表可见；同机起多个同类实例 `nodeId` 不冲突；Redis 短暂断连不触发 Consul 注销；`ops-center` 停机对业务零影响；`./gradlew check` 全绿 |
+| **P1 生命周期与无损排空** | 扩展 `Subscription`（`pause`/`resume`/`inFlight`/`awaitInFlight`）与 `QueueListenerControl`（Kafka + Chronicle 双实现、Kafka Static Membership）；`LifecycleController`（`phase = MAX_VALUE - 50` 内部显式 8 步编排）；`SERVER_GOAWAY(38)`（`deadline_in_ms`）、同设备重连静默替换、排空期 `:5149` 返回 `REJECTED` 触发重查路由及五端重连实现 | Spring Context 停机顺序集成测试通过；暂停 listener 不触发 Kafka Rebalance；连接压测下触发排空，`≥ 95%` 连接在窗口内平滑迁移且消息零丢失、客户端零误清 Token |
+| **P2 动态配置与内容过滤** | `@RuntimeTunable` 注解与反射 Schema 导出（接入多端登录/互踢下线策略、撤回窗口、富媒体限额、离线推送通道与舱壁、两级限流、应急降级等六组核心配置）；PG `PUBLISHING -> PUBLISHED / FAILED` 三态发布与启动对账；`MessageSendPipeline` AC 自动机 + RE2J（`≤ 200` 条）过滤引擎（`BLOCK` 释放 inbox、`MARK` 有界异步流）；单 Consul KV（`≤ 256KB`）规则下发 | 先写审计再执行 100% 覆盖；多端互踢策略与限流等配置变更 `60s` 内全节点收敛且支持一键回滚；`ops-center` 崩溃重启后自动完成未决版本对账；1 万条关键词下 1KB 文本匹配 `P99 < 200µs` 且同步路径零远程 I/O |
+| **P3 链路观测、诊断与状态修复** | 主串行 7 段 + 并行 3 段 `nanoTime`/时间戳 Micrometer Histogram 埋点；`:5149` 直推帧透传 `gatewayRecvAtMs` 计算 `e2e_online_approx`；Prometheus Recording/Alert Rules 与 Grafana 业务/链路大盘；Kafka Lag + `inFlight` + Writer `oldest_age` 同屏视图；Web 单条受控 DLT redrive；6 服务只读 `DiagnosticsProvider`、按需单消息轨迹、单实体缓存与会话 `seq` 驱逐；复用 Go SDK 拨测脚本 | 注入单跳慢故障（PG 慢写 / 单网关阻塞 / 队列暂停）后可在分段耗时面板准确定位到具体 `stage`；单用户/会话/消息诊断零明文泄漏；驱逐会话 `seq` 缓存后新消息序号严格单调无重复 |
+| **后置演进（按需立项）** | 扩展 `postdesk` `/api/server/**` 实现群禁言/单群限速/系统广播管理 UI；`ops-cli` 增加有界批量重放参数（`--max-records`/`--rate`/`--max-consecutive-failures`）；`PushProvider` 懒加载重构与推送沙盒；接入真实 RBAC 鉴权实现、多副本 HA、K8s 适配器与灰度泳道 | 按后续实际运营规模独立立项评估 |
 
-### 代码落地时关联文档同步清单
+### 关联文档同步清单（随各阶段代码提交同步更新）
 
-1. 新增 `:ops-api`、`:ops-agent`、`:ops-kernel`、`:ops-center` 四个模块的 `ARCH.md`。
-2. 更新 `server/services/postoffice/docs/TCP_PROTOCOL.md`、`docs/PROTOCOL.md` 与 `apps/CheeseDesk/protocol/ipc_v1.md`（登记 `SERVER_GOAWAY(38)` 与客户端重连契约）。
-3. 更新 [ASSESSMENT.md](ASSESSMENT.md)、`server/AGENTS.md`、`docs/OBSERVABILITY.md`、`docs/DLT_RUNBOOK.md`、`docs/DEPLOYMENT.md`、`docs/DISASTER_RECOVERY.md`、`distro/helm/cheeseim/README.md`、`README.md` 与 `README.en.md`。
-
----
-
-## 二十、面向未来多 DC 的数据面预留约束
-
-1. **全局 ID 无中心碰撞**：沿用 `IdGenerator` 现有的「毫秒时间戳 + 48 位启动随机熵 + 进程内序列」机制，禁止新增依赖单数据库自增主键或单 Redis 计数器的跨服务业务 ID。
-2. **会话序列单写者边界**：维持 `ConversationSeqAllocator` 按会话归属单写者分配模型，禁止引入跨会话全局单调序列。
-3. **基础设施命名空间参数化**：新增 Redis key 前缀、Consul KV 根路径与 Kafka Topic 绑定均允许配置注入，不硬编码全局单实例假设。
-4. **控制面执行器解耦**：`ops-center` 内部对节点的访问统一经 `ClusterOpsClient(clusterId, nodeId, ...)` 接口调用，当前提供同内网 HMAC 直连实现，未来扩展多 DC 时按 `clusterId` 路由至对应区域网关代理。
+1. `server/AGENTS.md`：登记 `:ops-api`、`:ops-agent`、`:ops-center` 模块与依赖矩阵，说明管理端口新增 `/ops/**` 内网端点及 DLT 双入口规则。
+2. `docs/DLT_RUNBOOK.md`：补充 `ops-center` Web 单条受控 redrive 与 `ops-cli` 共享 `DltOperations` / `im_dlt_redrive_audit` 的边界说明。
+3. `docs/OBSERVABILITY.md`：登记新增业务送达率、主串行/并行分段耗时与 `e2e_online_approx` 指标目录。
+4. `docs/PROTOCOL.md`、`server/services/postoffice/docs/TCP_PROTOCOL.md`、`apps/CheeseDesk/protocol/ipc_v1.md`：P1 落地时登记 `SERVER_GOAWAY(38)`、`deadline_in_ms` 与客户端迁移语义。
+5. `docs/INDEX.md`：登记本设计文档与新增模块 `ARCH.md`。

@@ -4,7 +4,7 @@
 
 **A Modular, Self-Hostable Instant Messaging System Built for High-Concurrency Evolution**
 
-Distributed Messaging Server · Go Client SDK · CheeseWeb / CheeseDesk / CheeseBox Clients
+Distributed Messaging Server · Go / TypeScript Client SDKs · CheeseWeb / CheeseDesk / CheeseBox / CheeseOps Applications
 
 [![Java](https://img.shields.io/badge/Java-25-orange?style=flat-square)](server/build.gradle)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
@@ -13,7 +13,7 @@ Distributed Messaging Server · Go Client SDK · CheeseWeb / CheeseDesk / Cheese
 [![Wire](https://img.shields.io/badge/Wire-Protobuf%20TCP%2FWS-5B4FFF?style=flat-square)](server/common/common-api/src/main/proto/message_protocol.proto)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
-[简体中文](README.md) · [Client Showcase](#client-showcase) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Repository & Tests](#repository--tests) · [Documentation Map](#documentation-map)
+[简体中文](README.md) · [Client Showcase](#client-showcase) · [Operations Console](#operations-console) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Repository & Tests](#repository--tests) · [Documentation Map](#documentation-map)
 
 </div>
 
@@ -22,6 +22,7 @@ Distributed Messaging Server · Go Client SDK · CheeseWeb / CheeseDesk / Cheese
 - **Post-Office Domain Model**: Cleanly separates front desk (`postdesk`), directory & ledger (`postbook`), parcel depot (`postdepot`), edge connections (`postoffice`), ordering & history (`postmaster`), intranet online delivery (`postman`), and offline push (`postbox`) across both single-process dev and distributed clusters.
 - **Unified Persistent Connection Protocol**: Uses Protobuf as a single cross-platform binary contract over both TCP and WebSocket transports for low-latency real-time messaging.
 - **Pluggable Multi-Engine Storage**: Built on a pluggable storage abstraction with partitioned PostgreSQL as the primary backend, compatible with MySQL and MongoDB, supporting physical separation between relational metadata and message history.
+- **Zero-Impact Operations Control Plane (CheeseOps)**: Runs an isolated intranet `ops-center` control plane probing management-port `/ops/**` endpoints on `ops-agent`, delivering live cluster topology & listening port views, graceful `SERVER_GOAWAY` connection draining, `@RuntimeTunable` hot config with rollback, content filtering hot-push, and read-only entity diagnostics.
 
 ---
 
@@ -64,6 +65,46 @@ Desktop (`CheeseDesk`), web (`CheeseWeb`), and terminal (`CheeseBox`) clients in
       <img src="docs/assets/demo/cheesebox-palette.jpg" alt="CheeseBox TUI Command Palette" />
       <br />
       <sub><strong>CheeseBox TUI</strong> · <code>Ctrl+K</code> command palette & quick switcher</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Operations Console
+
+CheeseOps (`apps/CheeseOps` + `server/runtime/ops-center` + `server/infra/ops-agent`) operates on an isolated intranet management plane probing only `/ops/**` management ports, ensuring zero business-path impact if the control plane stops.
+
+<table>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/assets/demo/cheeseops-overview.png" alt="CheeseOps Cluster Topology and Live Port Matrix" />
+      <br />
+      <sub><strong>Cluster Overview & Topology</strong> · Real-time 7-service data flow, per-node listening ports & observability links</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseops-config.jpg" alt="CheeseOps Runtime Tunable Configuration and Rollback" />
+      <br />
+      <sub><strong>Dynamic Config & Rollback</strong> · Annotation-driven <code>@RuntimeTunable</code> discovery, group filters & one-click version rollback</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseops-filter.png" alt="CheeseOps Content Filter Rules and Hot Dispatch" />
+      <br />
+      <sub><strong>Content Filtering</strong> · Aho-Corasick keyword & RE2J regex hot-push with <code>BLOCK/MARK</code> actions & hit stream</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseops-connections.png" alt="CheeseOps Gateway Connection Distribution" />
+      <br />
+      <sub><strong>Connection Distribution</strong> · Platform breakdown, TCP / WebSocket split & per-gateway load bars</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheeseops-nodes.png" alt="CheeseOps Node Directory, Drain, and Log Level Control" />
+      <br />
+      <sub><strong>Node Drain & Log Levels</strong> · Graceful <code>SERVER_GOAWAY</code> migration & TTL-bounded temporary log overrides</sub>
     </td>
   </tr>
 </table>
@@ -160,9 +201,10 @@ Starts a single-node MongoDB replica set, Redis, and `bootstrap-all`, then verif
 Uses **PostgreSQL** + Redis as the primary setup (apply `distro/postgres/schema-{business,history}.sql` first):
 
 ```bash
-# Initialize PostgreSQL schemas
+# Initialize PostgreSQL schemas (including cheeseim_ops control-plane tables)
 psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-business.sql
 psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-history.sql
+psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-ops.sql
 
 # Terminal 1: Start all-in-one server
 export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
@@ -179,6 +221,10 @@ cd apps/CheeseBox && go run ./cmd/cheesebox
 # Optional: Launch CheeseWeb / CheeseDesk for multi-client testing
 cd apps/CheeseWeb && npm run dev
 cd apps/CheeseDesk && wails3 dev -config ./build/config.yml -port 9245
+
+# Optional: Launch ops-center control plane & CheeseOps console
+cd server && ./gradlew :ops-center:bootRun
+cd apps/CheeseOps && npm run dev
 ```
 
 <details>
@@ -212,6 +258,8 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 | HTTP Control Plane | `http://127.0.0.1:18079` | REST JSON |
 | TCP Gateway | `127.0.0.1:5148` | TCP (Protobuf) |
 | WebSocket Gateway | `ws://127.0.0.1:5147/ws` | WebSocket (Protobuf) |
+| Ops Control Plane API | `http://127.0.0.1:18090` | REST JSON (loopback) |
+| CheeseOps Console | `http://127.0.0.1:5180` | Web UI (proxied to `ops-center`) |
 
 ---
 
@@ -219,19 +267,21 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 
 ```text
 CheeseIM/
-├── server/          Java 25 · Spring Boot 4 · Dubbo 3 distributed messaging server
-├── sdks/go/         Cross-platform Go Client SDK (standalone build)
-├── apps/            Desktop (CheeseDesk) · Web (CheeseWeb) · Terminal (CheeseBox) & shared UI library
-├── distro/          Docker Compose · Helm Chart · multi-database schemas & E2E scripts
+├── server/          Java 25 · Spring Boot 4 · Dubbo 3 distributed messaging server & ops-center / ops-agent
+├── sdks/            Cross-platform Go Client SDK (sdks/go) & TypeScript SDK (sdks/ts, Browser & Node.js)
+├── apps/            CheeseDesk · CheeseWeb · CheeseBox · CheeseOps console & @cheeseim/ui shared library
+├── distro/          Docker Compose · Helm Chart · multi-database schemas · Prometheus/Grafana ops rules & E2E scripts
 └── docs/            Full doc index · wire protocol · deployment, observability & operations runbooks
 ```
 
 ```bash
 cd server && ./gradlew check                              # Java server tests + 7 architecture & convention gates
 cd sdks/go && go test ./... && go build ./...             # Go SDK
+cd sdks/ts && npm test && npm run build                   # TypeScript SDK
 cd apps/CheeseBox && go test -race ./...                  # CheeseBox TUI
 cd apps/CheeseDesk && go test -race ./internal/... ./cmd/... # CheeseDesk Go Core
 cd apps/CheeseWeb && npm test && npm run build            # CheeseWeb
+cd apps && npm --workspace=@cheeseim/ops run build        # CheeseOps
 ```
 
 ---
@@ -244,7 +294,7 @@ cd apps/CheeseWeb && npm test && npm run build            # CheeseWeb
 | Architecture, storage spec & benchmarks | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [STORAGE.md](server/docs/architecture/STORAGE.md) · [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md) |
 | Wire protocol & TCP/WS framing | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
 | Deployment, Helm chart & client runbook | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) · [Helm README](distro/helm/cheeseim/README.md) · [docs/CLIENT_RUNBOOK.md](docs/CLIENT_RUNBOOK.md) |
-| Observability, DLT, DR & performance | [OBSERVABILITY.md](docs/OBSERVABILITY.md) · [DLT_RUNBOOK.md](docs/DLT_RUNBOOK.md) · [DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) · [perf README](server/perf/README.md) |
+| Observability, ops-center, DLT, DR & performance | [OPS_CENTER.md](server/docs/architecture/OPS_CENTER.md) · [OBSERVABILITY.md](docs/OBSERVABILITY.md) · [DLT_RUNBOOK.md](docs/DLT_RUNBOOK.md) · [DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) · [perf README](server/perf/README.md) |
 | AI coding agent guidelines | [AGENTS.md](AGENTS.md) · [server/AGENTS.md](server/AGENTS.md) |
 
 License: [MIT](LICENSE)

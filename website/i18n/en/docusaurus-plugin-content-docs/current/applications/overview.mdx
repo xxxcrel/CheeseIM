@@ -16,6 +16,7 @@ Under `apps/`, CheeseIM ships three official reference clients covering distinct
 | **[CheeseWeb](/docs/applications/cheese-web)** | React 19 + TypeScript + Vite + Zustand | WebSocket Binary Frame (`/ws`) | IndexedDB (up to 200 messages per conversation) | Modern browser-based chat workspace |
 | **[CheeseDesk](/docs/applications/cheese-desk)** | Go Core + Wails v3 + React + `@cheeseim/ui` | TCP Binary Protobuf | SQLite WAL + FTS5 full-text search | Low-memory cross-platform desktop client for macOS / Windows / Linux |
 | **[CheeseBox](/docs/applications/cheese-box)** | Go 1.26 + Bubble Tea + `sdks/go/engine` | TCP Binary Protobuf | Per-user isolated atomic JSON v2 | Developer-focused terminal TUI client and E2E verification tool |
+| **[CheeseOps](/docs/applications/cheese-ops)** | React 19 + TypeScript + Vite | Internal HTTP (proxied to `ops-center`) | Control-plane PostgreSQL (`cheeseim_ops`) | Zero-impact intranet operations console (topology, live config, drain, filter, diagnostics) |
 | **[`@cheeseim/ui`](/docs/applications/shared-ui)** | React + CSS Design Tokens + `@tanstack/react-virtual` | — | — | Cross-platform UI tokens and view components 100% shared between CheeseWeb and CheeseDesk |
 
 ## Architecture & Reuse

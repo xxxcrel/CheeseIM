@@ -29,11 +29,16 @@
 | `cheeseim_api_rate_limit_total` | result | API 限流 allowed/rejected/unavailable；unavailable 表示 Redis fail-open |
 | `cheeseim_api_auth_total` | result | HTTP 无状态 IM Token 鉴权结果 |
 | `cheeseim_cache_invalidation_backlog_depth` / `cheeseim_cache_invalidation_backlog_oldest_age_milliseconds` | — | 提交后缓存失效补偿积压深度与最老等待时长 |
+| `cheeseim_message_stage_latency_seconds` | `stage`, `chat_type` | 消息全链路 10 段细粒度耗时直方图（`gw_auth` / `gw_send_prepare` / `gw_ingress_publish` / `ingress_queue_wait` / `pm_seq_and_idempotency` / `pm_history_write` / `delivery_queue_wait` / `postman_route_lookup` / `postman_direct_push` / `e2e_delivery`） |
+| `cheeseim_content_filter_total` | `action`, `rule_type` | 网关侧消息内容过滤命中计数（`BLOCK` / `MARK`，Aho-Corasick 与 RE2J） |
+| `cheeseim_ops_node_drain_state` | `module` | 业务节点生命周期排空状态（`SERVING` / `DRAINING` / `STOPPING`） |
 
-## Grafana
+## Grafana 与 Prometheus 规则
 
-导入 [`docs/grafana/cheeseim-server.json`](grafana/cheeseim-server.json)，选择 Prometheus 数据源即可。
-模板只提供主链路基线；生产告警阈值需在容量压测后按部署规模校准。
+- **主链路基础面板**：导入 [`docs/grafana/cheeseim-server.json`](grafana/cheeseim-server.json)。
+- **业务质量与流转链路运维面板**：导入 [`distro/grafana/cheeseim-ops-overview.json`](../distro/grafana/cheeseim-ops-overview.json)。
+- **Prometheus 规则**：加载 [`distro/prometheus/cheeseim-recording-rules.yml`](../distro/prometheus/cheeseim-recording-rules.yml)（消息送达率、各阶段 P99 延迟）与 [`distro/prometheus/cheeseim-alert-rules.yml`](../distro/prometheus/cheeseim-alert-rules.yml)（直推成功率、E2E P99、Writer RPO、Kafka Lag、DLT 与标记线索丢弃 6 条核心告警）。
+- **运维管理控制台（CheeseOps）**：通过内网 `ops-center`（`127.0.0.1:18090`）+ `CheeseOps`（`127.0.0.1:5180`）聚合集群拓扑、监听端口、动态配置、内容过滤、实体诊断与审计日志，设计见 [`server/docs/architecture/OPS_CENTER.md`](../server/docs/architecture/OPS_CENTER.md)。
 
 ## 健康端点
 

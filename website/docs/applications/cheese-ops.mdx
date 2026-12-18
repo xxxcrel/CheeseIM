@@ -1,0 +1,61 @@
+---
+title: CheeseOps（运维管理控制台）
+description: 基于 React 19 + TypeScript + ops-center + ops-agent 的内网零传导运维管理控制台。
+---
+
+# CheeseOps（运维管理控制台） <StatusBadge status="validated" />
+
+<Intro>
+`apps/CheeseOps` 配套 `server/runtime/ops-center`（独立控制面）与 `server/infra/ops-agent`（业务节点管理端口内嵌代理），提供集群拓扑流向、多节点监听端口、优雅排空（`SERVER_GOAWAY`）、注解驱动热配置与回滚、内容过滤规则热下发及只读实体诊断能力。控制面仅探测业务节点内网管理端口 `/ops/**`，停机对业务零传导。
+</Intro>
+
+## 集群总览、拓扑流向与多节点监听端口
+
+实时展示七大邮局域服务的数据流向（`HTTP`、`TCP/WS`、`INGRESS`、`DELIVERY`、`HISTORY`、`:5149 在线直推` 与 `OFFLINE`），自动兼容 `all-in-one` 合体进程与多节点集群模式，并在拓扑下方按服务与实例分列各节点实际监听的端口及功能说明。
+
+![CheeseOps 集群总览与消息数据流拓扑](/img/demo/cheeseops-overview.png)
+
+## 注解驱动动态配置与版本回滚
+
+业务节点通过 `@RuntimeTunable` 自动暴露运行期可调参数（覆盖多端登录策略、连接上限、API 限流与幂等、消息撤回与输入中窗口、直推熔断与离线推送舱壁等），支持分组筛选、范围校验、高风险二次确认、版本留痕与一键回滚。
+
+![CheeseOps 注解驱动动态配置与版本回滚](/img/demo/cheeseops-config.jpg)
+
+## 消息内容过滤规则与热下发
+
+支持 Aho-Corasick 关键词与 RE2J 安全正则两类规则，配置 `BLOCK`（拦截拒发）与 `MARK`（放行标记）动作后一键发布快照下发至网关节点热生效，并在下方实时展示零正文的 `MARK` 命中采样线索（Redis Stream `ops:filter:marked`）。
+
+![CheeseOps 消息内容过滤规则与热下发](/img/demo/cheeseops-filter.png)
+
+## 网关在线连接分布
+
+直观展示按客户端平台（Web / Desktop / iOS / Android / TUI）环形分布、TCP / WebSocket 传输协议占比以及多网关节点连接负载对比。
+
+![CheeseOps 网关在线连接分布](/img/demo/cheeseops-connections.png)
+
+## 节点目录、生命周期排空与日志调级
+
+按节点展示健康状态、连接与在线数、版本号，支持一键触发优雅排空（向网关连接推送 `SERVER_GOAWAY(38)` 平滑迁移并排空在途队列）以及带 TTL 自动回滚的临时日志调级。
+
+![CheeseOps 节点目录、生命周期排空与日志调级](/img/demo/cheeseops-nodes.png)
+
+## 本地运行与构建
+
+```bash
+# 1. 初始化运维控制面表结构（PostgreSQL）
+psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-ops.sql
+
+# 2. 启动 ops-center 控制面（默认监听 127.0.0.1:18090，管理端口 19090）
+cd server && ./gradlew :ops-center:bootRun
+
+# 3. 启动 CheeseOps 前端控制台（默认监听 127.0.0.1:5180，代理 /api/ops -> 18090）
+cd apps/CheeseOps
+npm run dev      # 开发模式
+npm run build    # 生产构建
+```
+
+## 相关文档
+
+- 权威架构设计：`server/docs/architecture/OPS_CENTER.md`
+- 观测与压测基线：[监控指标、压测与 Chaos 基线](/docs/guides/monitoring-benchmarks)
+- 运行与运维入口：[运行与运维入口](/docs/server/runtime)

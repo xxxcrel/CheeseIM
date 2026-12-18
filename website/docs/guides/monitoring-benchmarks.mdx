@@ -27,6 +27,10 @@ description: Micrometer 低基数指标目录、已实测的单机 1w TCP 压测
 | `cheeseim.offline.push` / `.latency` | `provider`, `result` | 各厂商离线推送成功率、超时与舱壁拒绝 |
 | `cheeseim.supergroup.nudge` | `result` | 超级大群轻量水位提示派发与异常计数 |
 | `cheeseim.cache.invalidation.backlog.depth` | — | 提交后缓存失效补偿队列深度 |
+| `cheeseim.message.stage.latency` | `stage`, `chat_type` | 全链路 10 段细粒度消息流转耗时直方图（鉴权 / 接入 / 队列排队 / 定序 / 落库 / 路由 / 直推 / E2E） |
+| `cheeseim.content.filter` | `action`, `rule_type` | 网关消息内容过滤命中计数（`BLOCK` / `MARK`） |
+
+仓库同时在 `distro/prometheus/` 与 `distro/grafana/` 预置了业务送达率与分段耗时 Recording Rules、6 条运维告警规则以及 `cheeseim-ops-overview.json` 总览面板，并可配合 [CheeseOps 运维控制台](/docs/applications/cheese-ops) 使用。
 
 ## 已实测压测基线汇总（摘自 `BENCHMARKS.md`）
 

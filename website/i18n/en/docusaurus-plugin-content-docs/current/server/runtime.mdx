@@ -1,12 +1,12 @@
 ---
-title: Runtime & Operations Entrypoints (bootstrap-all / ops-cli)
-description: Single-JVM all-in-one runner bootstrap-all and Kafka dead-letter queue operations tool ops-cli.
+title: Runtime & Operations Entrypoints (bootstrap-all / ops-center / ops-cli)
+description: Single-JVM all-in-one runner bootstrap-all, intranet operations control plane ops-center, and Kafka dead-letter queue CLI ops-cli.
 ---
 
 # Runtime & Operations Entrypoints <StatusBadge status="validated" />
 
 <Intro>
-Beyond the seven postal-domain production microservices, `server/runtime/` provides two dedicated entrypoint modules: `bootstrap-all` for zero-config single-JVM local integration, and `ops-cli` for controlled inspection and single-record redrive of production Kafka `.DLT` dead-letter queues.
+Beyond the seven postal-domain production microservices, `server/runtime/` provides three dedicated entrypoint modules: `bootstrap-all` for zero-config single-JVM local integration, `ops-center` for the isolated intranet operations control plane (paired with `ops-agent` and [CheeseOps](/docs/applications/cheese-ops)), and `ops-cli` for controlled inspection and single-record redrive of production Kafka `.DLT` dead-letter queues.
 </Intro>
 
 ## `bootstrap-all` (Single-JVM Integration Runner)
@@ -18,6 +18,19 @@ Beyond the seven postal-domain production microservices, `server/runtime/` provi
 ```bash
 cd server
 ./gradlew :bootstrap-all:bootRun
+```
+
+## `ops-center` (Intranet Operations Control Plane)
+
+`ops-center` runs as a standalone control plane (default `127.0.0.1:18090`, management port `19090`), probing only `/ops/**` management endpoints exposed by `ops-agent` with zero business-path impact if stopped:
+
+- **Discovery & graceful drain**: Discovers nodes statically or via Consul, triggering `SERVER_GOAWAY(38)` gateway connection migration and queue listener pause/resume;
+- **Live config & content filtering**: Three-state publishing (`PUBLISHING -> PUBLISHED / FAILED`) for `@RuntimeTunable` configs and Aho-Corasick / RE2J filter snapshots with one-click rollback;
+- **Diagnostics & audit**: Aggregates zero-content read-only entity diagnostics, Kafka lag / DLT redrive, and writes all mutating operations to `cheeseim_ops.ops_audit_log`.
+
+```bash
+psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-ops.sql
+cd server && ./gradlew :ops-center:bootRun
 ```
 
 ## `ops-cli` (Kafka DLT Operations Tool)

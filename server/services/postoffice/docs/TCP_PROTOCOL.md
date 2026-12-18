@@ -50,6 +50,7 @@ CheeseIM 的 TCP 与 WebSocket 长连接协议统一使用 Protobuf envelope。�
 | `chat_typing_notify` | 输入中通知。短 TTL 瞬时状态，不触发离线推送；到期即失效。 |
 | `chat_delivery_notify` | 接收设备送达高水位变化；单聊发送方可据此派生 `seq <= delivered_seq` 已送达。 |
 | `force_logout` | 强制下线通知，含 reason/session/device/occurred_at。 |
+| `server_goaway` | 网关节点优雅排空通知（`CommandType.SERVER_GOAWAY(38)`），含 reason 与建议重连抖动区间；客户端收到后应主动切换并重连其他健康网关节点。 |
 
 ## Message
 

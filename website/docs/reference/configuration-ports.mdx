@@ -20,7 +20,8 @@ description: 核心配置文件叠加顺序、各服务监听通道划分以及�
 | `postoffice` | WebSocket (`/ws`) · TCP 长连接 · 内网直推接收端 | Actuator 管理端点 | Dubbo provider |
 | `postmaster` | —（纯异步队列消费） | Actuator 管理端点 | Dubbo provider |
 | `postbox` | —（纯异步队列消费） | Actuator 管理端点 | Dubbo provider |
-| `postman` | —（纯异步队列消费 + 内网直推出站） | Actuator 管理端点 | Dubbo provider |
+| `postman` | —（纯异步队列消费 + 内网直推出站） | Actuator 管理端点 + `/ops/**` | Dubbo provider |
+| `ops-center` | 内网运维控制面 HTTP（默认 `127.0.0.1:18090`） | Actuator 管理端点（默认 `19090`） | — |
 
 ## 集群高并发关键配置默认值
 

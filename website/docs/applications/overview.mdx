@@ -16,6 +16,7 @@ CheeseIM 在 `apps/` 目录下提供了三套覆盖不同运行形态的官方�
 | **[CheeseWeb](/docs/applications/cheese-web)** | React 19 + TypeScript + Vite + Zustand | WebSocket Binary Frame (`/ws`) | IndexedDB（每会话上限 200 条） | 浏览器端现代聊天工作台 |
 | **[CheeseDesk](/docs/applications/cheese-desk)** | Go Core + Wails v3 + React + `@cheeseim/ui` | TCP Binary Protobuf | SQLite WAL + FTS5 全文搜索 | macOS / Windows / Linux 轻内存跨平台桌面端 |
 | **[CheeseBox](/docs/applications/cheese-box)** | Go 1.26 + Bubble Tea + `sdks/go/engine` | TCP Binary Protobuf | 按用户隔离原子 JSON v2 | 开发者向终端 TUI 客户端与 E2E 验证终端 |
+| **[CheeseOps](/docs/applications/cheese-ops)** | React 19 + TypeScript + Vite | 内网 HTTP（代理至 `ops-center`） | 仅控制面 PostgreSQL (`cheeseim_ops`) | 零传导内网运维管理控制台（拓扑 / 热配置 / 排空 / 过滤 / 诊断） |
 | **[`@cheeseim/ui`](/docs/applications/shared-ui)** | React + CSS Design Tokens + `@tanstack/react-virtual` | — | — | CheeseWeb 与 CheeseDesk 100% 复用的跨端 UI 令牌与视图组件包 |
 
 ## 架构复用关系

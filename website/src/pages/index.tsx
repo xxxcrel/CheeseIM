@@ -145,6 +145,31 @@ const APP_PREVIEWS: AppPreview[] = [
     linkLabel: '查看 CheeseBox TUI 详细文档 →',
     to: '/docs/applications/cheese-box',
   },
+  {
+    id: 'ops',
+    labelId: 'home.apps.ops.tab',
+    label: 'CheeseOps 运维控制台',
+    titleId: 'home.apps.ops.title',
+    title: '零传导内网运维管理中心（拓扑 / 热配置 / 排空 / 过滤）',
+    imgPath: '/img/demo/cheeseops-overview.png',
+    highlights: [
+      {
+        id: 'home.apps.ops.h1',
+        message: '实时展示七服务数据流拓扑、多节点实际监听端口与网关连接分布，控制面停机对业务零传导',
+      },
+      {
+        id: 'home.apps.ops.h2',
+        message: '注解驱动 @RuntimeTunable 动态配置（多端策略/限流/熔断）与版本一键回滚，支持 Aho-Corasick/RE2J 内容过滤热下发',
+      },
+      {
+        id: 'home.apps.ops.h3',
+        message: '支持 SERVER_GOAWAY 优雅连接排空、队列消费启停、临时日志调级与零正文只读实体诊断',
+      },
+    ],
+    linkId: 'home.apps.ops.link',
+    linkLabel: '查看 CheeseOps 运维控制台详细文档 →',
+    to: '/docs/applications/cheese-ops',
+  },
 ];
 
 export default function Home(): React.JSX.Element {
@@ -210,7 +235,7 @@ export default function Home(): React.JSX.Element {
                 description={translate({
                   id: 'home.portal.apps.desc',
                   message:
-                    '查看 CheeseWeb、CheeseDesk、CheeseBox 与共享组件包 @cheeseim/ui 的架构边界、运行方式与端到端联调指南。',
+                    '查看 CheeseWeb、CheeseDesk、CheeseBox、CheeseOps 运维控制台与共享组件包 @cheeseim/ui 的架构边界与运行方式。',
                 })}
                 to="/docs/applications/overview"
                 linkLabel={translate({ id: 'home.portal.apps.link', message: '查看多端应用 →' })}
