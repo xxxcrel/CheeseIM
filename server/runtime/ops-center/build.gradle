@@ -1,0 +1,22 @@
+dependencies {
+    implementation project(':common-api')
+    implementation project(':common-core')
+    implementation project(':ops-api')
+    implementation project(':config')
+    runtimeOnly project(':infra-queue')
+    runtimeOnly project(':storage-postgres')
+
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-jdbc'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'com.fasterxml.jackson.core:jackson-databind'
+    implementation 'org.apache.kafka:kafka-clients'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testRuntimeOnly 'com.h2database:h2'
+}
+
+springBoot {
+    mainClass = 'com.cheeseocean.im.opscenter.OpsCenterApplication'
+}

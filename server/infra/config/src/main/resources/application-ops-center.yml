@@ -1,0 +1,44 @@
+# CheeseIM ops-center 默认配置（回环内网单实例）
+spring:
+  application:
+    name: cheese-im-ops-center
+  config:
+    import:
+      - classpath:base/common.yml
+      - classpath:base/storage.yml
+      - optional:classpath:profiles/local.yml
+  datasource:
+    url: ${cheeseim.storage.postgres.url:}
+    username: ${cheeseim.storage.postgres.username:}
+    password: ${cheeseim.storage.postgres.password:}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 8
+      minimum-idle: 1
+      connection-timeout: 5000
+
+server:
+  address: ${CHEESEIM_OPS_BIND_ADDRESS:127.0.0.1}
+  port: ${CHEESEIM_OPS_PORT:18090}
+
+management:
+  server:
+    address: ${CHEESEIM_OPS_BIND_ADDRESS:127.0.0.1}
+    port: ${CHEESEIM_OPS_MANAGEMENT_PORT:19090}
+
+cheeseim:
+  storage:
+    enabled-domains: none
+  ops:
+    center:
+      consul-enabled: ${CHEESEIM_OPS_CONSUL_ENABLED:false}
+      consul-url: ${CHEESEIM_OPS_CONSUL_URL:http://127.0.0.1:8500}
+      prometheus-url: ${CHEESEIM_OPS_PROMETHEUS_URL:http://127.0.0.1:9090}
+      grafana-url: ${CHEESEIM_OPS_GRAFANA_URL:http://127.0.0.1:3000}
+      kafka-ui-url: ${CHEESEIM_OPS_KAFKA_UI_URL:http://127.0.0.1:8080}
+      consul-ui-url: ${CHEESEIM_OPS_CONSUL_UI_URL:http://127.0.0.1:8500/ui}
+      static-nodes:
+        - node-id: local-all-in-one
+          module: all
+          host: 127.0.0.1
+          port: 19079
