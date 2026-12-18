@@ -14,6 +14,7 @@ message ProtoDispatchPayload {
   ProtoMessage msg = 1;
   ProtoServerEnvelope envelope = 2;
   string delivery_id = 3;
+  int64 gateway_recv_at_ms = 4;
 }
 
 message ProtoDispatchMessageReq {

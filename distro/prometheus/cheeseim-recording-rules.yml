@@ -1,0 +1,35 @@
+groups:
+  - name: cheeseim_business_slo
+    interval: 15s
+    rules:
+      - record: cheeseim:chat_send_accept_rate:5m
+        expr: |
+          sum(rate(cheeseim_chat_send_total{result="accepted"}[5m]))
+          /
+          clamp_min(sum(rate(cheeseim_chat_send_total{result=~"accepted|timeout|queue_failed|internal_error"}[5m])), 1e-9)
+
+      - record: cheeseim:direct_push_success_rate:5m
+        expr: |
+          sum(rate(cheeseim_gateway_direct_push_total{result="delivered"}[5m]))
+          /
+          clamp_min(sum(rate(cheeseim_gateway_direct_push_total{result=~"delivered|unwritable|rejected|failed"}[5m])), 1e-9)
+
+      - record: cheeseim:offline_push_accept_rate:5m
+        expr: |
+          sum by (provider) (rate(cheeseim_offline_push_total{result="success"}[5m]))
+          /
+          clamp_min(sum by (provider) (rate(cheeseim_offline_push_total{result=~"success|failed|timeout|quota_dropped"}[5m])), 1e-9)
+
+      - record: cheeseim:message_stage_latency_avg_ms:5m
+        expr: |
+          1000 * sum by (stage) (rate(cheeseim_message_stage_latency_seconds_sum[5m]))
+          /
+          clamp_min(sum by (stage) (rate(cheeseim_message_stage_latency_seconds_count[5m])), 1e-9)
+
+      - record: cheeseim:message_stage_latency_p95_ms:5m
+        expr: |
+          1000 * histogram_quantile(0.95, sum by (stage, le) (rate(cheeseim_message_stage_latency_seconds_bucket[5m])))
+
+      - record: cheeseim:message_stage_latency_p99_ms:5m
+        expr: |
+          1000 * histogram_quantile(0.99, sum by (stage, le) (rate(cheeseim_message_stage_latency_seconds_bucket[5m])))

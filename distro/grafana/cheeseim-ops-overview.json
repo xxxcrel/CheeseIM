@@ -1,0 +1,100 @@
+{
+  "uid": "cheeseim-ops-overview",
+  "title": "CheeseIM 业务质量与集群流转链路总览",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "网关活跃长连接",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "expr": "sum(cheeseim_gateway_connections{state=\"total\"})", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "网关去重在线用户",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "targets": [{ "expr": "sum(cheeseim_gateway_connections{state=\"online_users\"})", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "上行系统受理率 (5m)",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 } },
+      "targets": [{ "expr": "cheeseim:chat_send_accept_rate:5m", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "在线直推成功率 (5m)",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 } },
+      "targets": [{ "expr": "cheeseim:direct_push_success_rate:5m", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "消息集群流转各分段 P99 耗时 (ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "fieldConfig": { "defaults": { "unit": "ms" } },
+      "targets": [
+        {
+          "expr": "cheeseim:message_stage_latency_p99_ms:5m",
+          "legendFormat": "{{stage}} P99",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "消息集群流转各分段平均耗时 (ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "fieldConfig": { "defaults": { "unit": "ms" } },
+      "targets": [
+        {
+          "expr": "cheeseim:message_stage_latency_avg_ms:5m",
+          "legendFormat": "{{stage}} avg",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "分厂商离线推送受理率 (5m)",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 12 },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 } },
+      "targets": [
+        {
+          "expr": "cheeseim:offline_push_accept_rate:5m",
+          "legendFormat": "{{provider}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "进程内异步缓冲积压与最老等待时长",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 12 },
+      "targets": [
+        {
+          "expr": "cheeseim_writer_backlog_depth",
+          "legendFormat": "writer {{writer}} depth",
+          "refId": "A"
+        },
+        {
+          "expr": "cheeseim_cache_invalidation_backlog_depth",
+          "legendFormat": "cache invalidation depth",
+          "refId": "B"
+        }
+      ]
+    }
+  ]
+}

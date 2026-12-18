@@ -7,6 +7,8 @@ import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
@@ -96,12 +98,16 @@ public class OfflinePushEventListener {
                         i, "Malformed offline push protobuf payload at index=" + i, exception);
             }
         }
+        long startedAt = ImMetrics.startTimer();
         handleBatch(events);
+        ImMetrics.messageStageLatency(OpsConstants.STAGE_OFFLINE_PUSH, System.nanoTime() - startedAt);
     }
 
     public void onMessage(byte[] payload) {
+        long startedAt = ImMetrics.startTimer();
         try {
             handle(ProtoOfflinePushEventMapper.parse(payload));
+            ImMetrics.messageStageLatency(OpsConstants.STAGE_OFFLINE_PUSH, System.nanoTime() - startedAt);
         } catch (IOException exception) {
             // 交给 QueueAdapter 的有限重试 + DLT，避免毒消息被日志吞掉后直接提交 offset。
             throw new IllegalArgumentException("Malformed offline push protobuf payload", exception);

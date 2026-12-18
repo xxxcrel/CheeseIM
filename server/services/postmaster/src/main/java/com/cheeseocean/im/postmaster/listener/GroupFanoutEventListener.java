@@ -6,6 +6,8 @@ import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
@@ -99,8 +101,10 @@ public class GroupFanoutEventListener {
     }
 
     public void onMessage(byte[] payload) {
+        long startedAt = ImMetrics.startTimer();
         try {
             handle(objectMapper.readValue(payload, GroupFanoutEvent.class));
+            ImMetrics.messageStageLatency(OpsConstants.STAGE_GROUP_FANOUT, System.nanoTime() - startedAt);
         } catch (RuntimeException exception) {
             throw exception;
         } catch (Exception exception) {

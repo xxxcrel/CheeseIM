@@ -107,4 +107,8 @@ public class Message implements Serializable {
      * 规范会话标识（s:/g:/n:/ng:），透传给下游投递与离线推送避免二次拼装漂移。
      */
     private String conversationId;
+    /**
+     * 上行网关收帧毫秒时间戳（T1），用于目标端计算端到端近似耗时 {@code e2e_online_approx}。
+     */
+    private long gatewayRecvAtMs;
 }

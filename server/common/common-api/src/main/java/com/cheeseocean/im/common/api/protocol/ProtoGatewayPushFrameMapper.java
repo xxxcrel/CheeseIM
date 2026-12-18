@@ -158,6 +158,9 @@ public final class ProtoGatewayPushFrameMapper {
         ProtoDispatchPayload.Builder builder = ProtoDispatchPayload.newBuilder();
         if (payload.getMsg() != null) {
             builder.setMsg(ProtoMessageMapper.toProto(payload.getMsg()));
+            if (payload.getMsg().getGatewayRecvAtMs() > 0L) {
+                builder.setGatewayRecvAtMs(payload.getMsg().getGatewayRecvAtMs());
+            }
         }
         if (payload.getEnvelope() != null) {
             builder.setEnvelope(ProtoEnvelopeMapper.toProto(payload.getEnvelope()));
@@ -171,7 +174,12 @@ public final class ProtoGatewayPushFrameMapper {
     private static DispatchPayload fromProtoPayload(ProtoDispatchPayload proto) {
         DispatchPayload payload = new DispatchPayload();
         if (proto.hasMsg()) {
-            payload.setMsg(ProtoMessageMapper.fromProto(proto.getMsg()));
+            com.cheeseocean.im.common.api.dto.message.Message msg =
+                    ProtoMessageMapper.fromProto(proto.getMsg());
+            if (proto.getGatewayRecvAtMs() > 0L) {
+                msg.setGatewayRecvAtMs(proto.getGatewayRecvAtMs());
+            }
+            payload.setMsg(msg);
         }
         if (proto.hasEnvelope()) {
             payload.setEnvelope(ProtoEnvelopeMapper.fromProto(proto.getEnvelope()));

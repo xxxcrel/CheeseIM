@@ -18,6 +18,7 @@ import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
@@ -163,12 +164,20 @@ public class DeliveryEventListener {
         if (messages == null || messages.isEmpty()) {
             return;
         }
+        long routePushStart = ImMetrics.startTimer();
+        long deliveryNowMs = System.currentTimeMillis();
         List<Message> validMessages = new ArrayList<>(messages.size());
         Set<String> receiverUsers = new LinkedHashSet<>();
         Set<String> senderOnlyUsers = new LinkedHashSet<>();
         for (Message message : messages) {
             if (message == null) {
                 continue;
+            }
+            long originTs = message.getCreateTime() != null && message.getCreateTime() > 0L
+                    ? message.getCreateTime()
+                    : message.getGatewayRecvAtMs();
+            if (originTs > 0L) {
+                ImMetrics.messageStageDeltaMs(OpsConstants.STAGE_DELIVERY_QUEUE_WAIT, deliveryNowMs - originTs);
             }
             validMessages.add(message);
             for (String target : resolveTargets(message)) {
@@ -281,6 +290,7 @@ public class DeliveryEventListener {
         }
 
         // 5. 批量发布本批触发的离线推送事件。
+        ImMetrics.messageStageLatency(OpsConstants.STAGE_ROUTE_AND_DIRECT_PUSH, System.nanoTime() - routePushStart);
         emitOfflineEvents(offlineEvents);
         // 6. 瞬态失败（局部或整批）优先按有界重试计数定向重投，超限自动转 OFFLINE_PUSH 兜底，
         //    避免网关 Pod 崩溃期间整批直进 delivery.DLT 导致离线推送丢失；
@@ -426,7 +436,8 @@ public class DeliveryEventListener {
                 if (throwable != null) {
                     String detail = gatewayNode + ":" + throwable.getClass().getSimpleName();
                     for (PendingNodeRequest item : items) {
-                        ImMetrics.directPush("fallback", startedAt);
+                        ImMetrics.directPush(OpsConstants.RESULT_FALLBACK, startedAt);
+                        ImMetrics.postmanPushByTarget(gatewayNode, OpsConstants.RESULT_FALLBACK, startedAt);
                         item.promise().complete(NodeDispatchOutcome.retryable(detail));
                     }
                     return;
@@ -436,7 +447,9 @@ public class DeliveryEventListener {
                     GatewayPushResult normalized = raw == null
                             ? GatewayPushResult.fallback("null_result")
                             : raw;
-                    ImMetrics.directPush(metricLabel(normalized), startedAt);
+                    String label = metricLabel(normalized);
+                    ImMetrics.directPush(label, startedAt);
+                    ImMetrics.postmanPushByTarget(gatewayNode, label, startedAt);
                     if (normalized.isDelivered()) {
                         items.get(i).promise().complete(NodeDispatchOutcome.deliveredOutcome());
                     } else if (normalized.isRetryableFailure()) {

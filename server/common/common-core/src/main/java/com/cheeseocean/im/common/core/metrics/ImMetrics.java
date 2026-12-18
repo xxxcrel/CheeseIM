@@ -5,6 +5,7 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.Timer;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +23,19 @@ import java.util.function.Supplier;
 public final class ImMetrics {
 
     private static final Map<String, AtomicLong> GAUGES = new ConcurrentHashMap<>();
+    private static final Duration[] STAGE_SLO_BUCKETS = new Duration[]{
+            Duration.ofMillis(5),
+            Duration.ofMillis(10),
+            Duration.ofMillis(25),
+            Duration.ofMillis(50),
+            Duration.ofMillis(100),
+            Duration.ofMillis(250),
+            Duration.ofMillis(500),
+            Duration.ofSeconds(1),
+            Duration.ofMillis(2_500),
+            Duration.ofSeconds(5),
+            Duration.ofSeconds(10)
+    };
 
     private ImMetrics() {
     }
@@ -249,6 +263,71 @@ public final class ImMetrics {
             return gauge;
         });
         holder.set(Math.max(0L, oldestQueuedAtMillis));
+    }
+
+    /**
+     * 记录消息在集群流转各分段耗时（统一 SLO Histogram 桶，支持平均耗时与 P50/P95/P99 分位查询）。
+     *
+     * <p>{@code stage} 必须为低基数固定值：{@code gateway_ingress}、{@code ingress_queue_wait}、
+     * {@code seq_allocate}、{@code postmaster_orchestrate}、{@code delivery_queue_wait}、
+     * {@code route_and_direct_push}、{@code gateway_socket_write}、{@code history_persist}、
+     * {@code group_fanout}、{@code offline_push}、{@code e2e_online_approx}。</p>
+     */
+    public static void messageStageLatency(String stage, long durationNanos) {
+        Timer.builder("cheeseim.message.stage.latency")
+                .tag("stage", stage)
+                .serviceLevelObjectives(STAGE_SLO_BUCKETS)
+                .register(Metrics.globalRegistry)
+                .record(Math.max(0L, durationNanos), TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * 记录跨节点时间戳差值（毫秒）；当 {@code deltaMs < 0}（时钟偏差）时钳制为 0 并递增偏差计数器。
+     */
+    public static void messageStageDeltaMs(String stage, long deltaMs) {
+        long clamped = deltaMs;
+        if (clamped < 0L) {
+            clamped = 0L;
+            count("cheeseim.clock.skew.clamp", "stage", stage);
+        }
+        Timer.builder("cheeseim.message.stage.latency")
+                .tag("stage", stage)
+                .serviceLevelObjectives(STAGE_SLO_BUCKETS)
+                .register(Metrics.globalRegistry)
+                .record(clamped, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * 记录上行消息发送受理结果（accepted/content_blocked/permission_denied/invalid_param/timeout/queue_failed/internal_error）。
+     */
+    public static void chatSend(String result) {
+        count("cheeseim.chat.send", "result", result);
+    }
+
+    /**
+     * 记录网关认证结果与断连原因（低基数枚举标签）。
+     */
+    public static void gatewayAuth(String platform, String result) {
+        count("cheeseim.gateway.auth",
+                "platform", platform == null || platform.isBlank() ? "unknown" : platform,
+                "result", result);
+    }
+
+    public static void gatewayDisconnect(String reason) {
+        count("cheeseim.gateway.disconnect", "reason", reason == null || reason.isBlank() ? "unknown" : reason);
+    }
+
+    /**
+     * 记录 postman 按目标网关节点维度的直推结果与耗时，用于快速定位劣化网关节点。
+     */
+    public static void postmanPushByTarget(String targetNode, String result, long startedAtNanos) {
+        String safeNode = targetNode == null || targetNode.isBlank() ? "unknown" : targetNode;
+        count("cheeseim.postman.push.by_target", "target_node", safeNode, "result", result);
+        Timer.builder("cheeseim.postman.push.by_target.latency")
+                .tags("target_node", safeNode, "result", result)
+                .serviceLevelObjectives(STAGE_SLO_BUCKETS)
+                .register(Metrics.globalRegistry)
+                .record(Math.max(0L, System.nanoTime() - startedAtNanos), TimeUnit.NANOSECONDS);
     }
 
     private static String result(boolean success) {

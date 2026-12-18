@@ -7,6 +7,8 @@ import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
 import com.cheeseocean.im.common.api.enums.DispatchResultCode;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
@@ -43,6 +45,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
 
     @Override
     public DispatchMessageResp dispatchMessage(DispatchMessageReq req) {
+        long startedAtNanos = ImMetrics.startTimer();
         DispatchMessageResp resp = new DispatchMessageResp();
         if (req == null || req.getUserId() == null || req.getPayload() == null
                 || (req.getPayload().getMsg() == null && req.getPayload().getEnvelope() == null)) {
@@ -63,6 +66,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
                 results.add(dispatch(connection, req.getUserId(), payload, deadlineNanos));
             }
             resp.setResults(results);
+            recordDispatchLatency(payload, results, startedAtNanos);
             return resp;
         }
 
@@ -71,11 +75,13 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
             results.add(dispatch(connection, req.getUserId(), payload, deadlineNanos));
         }
         resp.setResults(results);
+        recordDispatchLatency(payload, results, startedAtNanos);
         return resp;
     }
 
     @Override
     public CompletableFuture<DispatchMessageResp> dispatchMessageAsync(DispatchMessageReq req) {
+        long startedAtNanos = ImMetrics.startTimer();
         if (req == null || req.getUserId() == null || req.getPayload() == null
                 || (req.getPayload().getMsg() == null && req.getPayload().getEnvelope() == null)) {
             return CompletableFuture.completedFuture(new DispatchMessageResp());
@@ -111,8 +117,24 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
                     }
                     DispatchMessageResp resp = new DispatchMessageResp();
                     resp.setResults(results);
+                    recordDispatchLatency(payload, results, startedAtNanos);
                     return resp;
                 });
+    }
+
+    private static void recordDispatchLatency(
+            DispatchPayload payload,
+            List<DispatchResult> results,
+            long startedAtNanos) {
+        boolean anyDelivered = results.stream().anyMatch(DispatchResult::isSuccess);
+        if (!anyDelivered) {
+            return;
+        }
+        ImMetrics.messageStageLatency(OpsConstants.STAGE_GATEWAY_SOCKET_WRITE, System.nanoTime() - startedAtNanos);
+        if (payload != null && payload.getMsg() != null && payload.getMsg().getGatewayRecvAtMs() > 0L) {
+            long e2eMs = System.currentTimeMillis() - payload.getMsg().getGatewayRecvAtMs();
+            ImMetrics.messageStageDeltaMs(OpsConstants.STAGE_E2E_ONLINE_APPROX, e2eMs);
+        }
     }
 
     private CompletableFuture<DispatchResult> dispatchAsync(

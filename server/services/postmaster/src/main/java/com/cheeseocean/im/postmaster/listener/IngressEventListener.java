@@ -16,6 +16,7 @@ import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
@@ -235,6 +236,15 @@ public class IngressEventListener {
         if (acceptedMessages.isEmpty()) {
             return;
         }
+        long ingressNowMs = System.currentTimeMillis();
+        for (Message accepted : acceptedMessages) {
+            long originTs = accepted.getGatewayRecvAtMs() > 0L
+                    ? accepted.getGatewayRecvAtMs()
+                    : (accepted.getCreateTime() == null ? 0L : accepted.getCreateTime());
+            if (originTs > 0L) {
+                ImMetrics.messageStageDeltaMs(OpsConstants.STAGE_INGRESS_QUEUE_WAIT, ingressNowMs - originTs);
+            }
+        }
 
         Map<String, Message> uniqueMessages;
         try {
@@ -269,7 +279,9 @@ public class IngressEventListener {
         try {
             Map<String, GroupMessageSendPermissionResult> groupPermissions =
                     validateGroupSendPermissions(processingMessages, originalIndexByMessage);
+            long orchestrateStart = ImMetrics.startTimer();
             handleClaimed(processingMessages, claimByKey, groupPermissions, ownerToken, pendingKeys);
+            ImMetrics.messageStageLatency(OpsConstants.STAGE_POSTMASTER_ORCHESTRATE, System.nanoTime() - orchestrateStart);
         } catch (BatchMessageProcessingException deniedRecord) {
             try {
                 ingressMessageInboxStore.releaseBatch(pendingKeys, ownerToken);
@@ -503,6 +515,7 @@ public class IngressEventListener {
             collectMissingForSeq(batch.storageNotificationList, prefetchedMappings, countByConv, allMissing, allRecovered, allUnpersisted);
         }
         if (!allMissing.isEmpty()) {
+            long seqStart = ImMetrics.startTimer();
             Map<String, ConversationSeqService.SeqBatch> batchAllocated =
                     countByConv.size() > 1 ? conversationSeqService.allocateBatch(countByConv) : Map.of();
             Map<String, Long> nextSeqByConv = new LinkedHashMap<>(countByConv.size());
@@ -515,6 +528,7 @@ public class IngressEventListener {
                 }
                 nextSeqByConv.put(convId, allocated.range().startInclusive());
             }
+            ImMetrics.messageStageLatency(OpsConstants.STAGE_SEQ_ALLOCATE, System.nanoTime() - seqStart);
             List<IngressMessageInboxStore.SequenceBinding> bindings = new ArrayList<>(allMissing.size());
             for (EventCtx ctx : allRecovered) {
                 MessageIdMapping mapping = prefetchedMappings.get(ctx.msg().getServerMsgId());

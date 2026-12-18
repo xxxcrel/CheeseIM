@@ -3,6 +3,8 @@ package com.cheeseocean.im.postmaster.listener;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.postmaster.history.BlockHistoryPersistenceService;
@@ -54,12 +56,16 @@ public class HistoryEventListener {
             }
         }
         if (!events.isEmpty()) {
+            long persistStart = ImMetrics.startTimer();
             persistenceService.persistBatch(events);
+            ImMetrics.messageStageLatency(OpsConstants.STAGE_HISTORY_PERSIST, System.nanoTime() - persistStart);
         }
     }
 
     public void onMessage(byte[] payload) {
+        long persistStart = ImMetrics.startTimer();
         persistenceService.persist(parseEvent(payload));
+        ImMetrics.messageStageLatency(OpsConstants.STAGE_HISTORY_PERSIST, System.nanoTime() - persistStart);
     }
 
     private HistoryEvent parseEvent(byte[] payload) {
