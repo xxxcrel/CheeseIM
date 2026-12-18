@@ -5,11 +5,14 @@ import com.cheeseocean.im.common.core.business.repository.UserConversationReposi
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.concurrent.ShardedAsyncBatchWriter;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.node.DrainParticipant;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -24,7 +27,7 @@ import java.util.Map;
  * @author xxxcrel
  */
 @Component
-public class ReadSeqPersistenceWriter {
+public class ReadSeqPersistenceWriter implements DrainParticipant {
 
     private static final Logger log = CommonLoggers.POSTBOOK;
     private static final int DRAIN_BATCH_SIZE = 100;
@@ -88,6 +91,21 @@ public class ReadSeqPersistenceWriter {
 
     int bucketIndex(String userId) {
         return writer.bucketIndex(userId);
+    }
+
+    @Override
+    public String name() {
+        return OpsConstants.DRAIN_READ_SEQ_WRITER;
+    }
+
+    @Override
+    public int order() {
+        return 150;
+    }
+
+    @Override
+    public void awaitFlush(Duration timeout) {
+        shutdown();
     }
 
     @PreDestroy

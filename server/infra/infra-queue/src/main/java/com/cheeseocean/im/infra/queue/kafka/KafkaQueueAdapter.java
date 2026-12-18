@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.core.queue.QueueMessageHandler;
 import com.cheeseocean.im.common.core.queue.Subscription;
 import com.cheeseocean.im.infra.queue.config.QueueProperties;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.infra.queue.processor.InFlightTracker;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -28,11 +29,13 @@ import org.springframework.kafka.listener.BatchMessageListener;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.util.backoff.FixedBackOff;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 基于 Kafka 的队列收发适配器实现。
@@ -169,14 +172,18 @@ public class KafkaQueueAdapter implements QueueAdapter {
             int concurrency,
             Class<T> payloadType,
             QueueMessageHandler<T> handler) {
+        InFlightTracker inFlight = new InFlightTracker();
         ContainerProperties containerProperties = new ContainerProperties(topic);
         containerProperties.setGroupId(group);
         configureReliableAcknowledgment(containerProperties);
         containerProperties.setMessageListener((org.springframework.kafka.listener.MessageListener<String, byte[]>) record -> {
+            inFlight.enter();
             try {
                 handler.handle(deserialize(record.value(), payloadType));
             } catch (Exception e) {
                 throw new IllegalStateException("Failed to deserialize Kafka queue message", e);
+            } finally {
+                inFlight.exit();
             }
         });
         ConcurrentMessageListenerContainer<String, byte[]> container =
@@ -184,7 +191,7 @@ public class KafkaQueueAdapter implements QueueAdapter {
         configureFailureHandling(container);
         container.setConcurrency(Math.max(1, concurrency));
         container.start();
-        return container::stop;
+        return new KafkaControlledSubscription(group, topic, container, inFlight);
     }
 
     @Override
@@ -192,40 +199,46 @@ public class KafkaQueueAdapter implements QueueAdapter {
             String topic, String group, int concurrency, int batchSize,
             long batchIntervalMs, Class<T> payloadType,
             QueueMessageHandler<List<KeyedMessage<T>>> handler) {
+        InFlightTracker inFlight = new InFlightTracker();
         ContainerProperties properties = new ContainerProperties(topic);
         properties.setGroupId(group);
         properties.setAckMode(ContainerProperties.AckMode.BATCH);
         properties.setSyncCommits(true);
         properties.setMessageListener((BatchMessageListener<String, byte[]>) records -> {
-            List<KeyedMessage<T>> batch = new java.util.ArrayList<>(records.size());
-            List<Integer> originalIndices = new java.util.ArrayList<>(records.size());
-            for (int i = 0; i < records.size(); i++) {
-                ConsumerRecord<String, byte[]> record = records.get(i);
-                try {
-                    batch.add(new KeyedMessage<>(record.key(), deserialize(record.value(), payloadType)));
-                    originalIndices.add(i);
-                } catch (Exception e) {
-                    // 单条反序列化失败直接旁路发送至 .DLT，避免在 handler 未执行前抛 BatchListenerFailedException 误提交前序记录。
-                    publishMalformedRecordToDlt(record, e);
-                }
-            }
-            if (batch.isEmpty()) {
-                return;
-            }
+            inFlight.enter();
             try {
-                handler.handle(batch);
-            } catch (BatchListenerFailedException e) {
-                throw e;
-            } catch (Exception e) {
-                BatchMessageProcessingException indexed = BatchMessageProcessingException.unwrap(e);
-                if (indexed != null) {
-                    int localIndex = indexed.getFailedIndex();
-                    int mappedIndex = (localIndex >= 0 && localIndex < originalIndices.size())
-                            ? originalIndices.get(localIndex)
-                            : Math.min(Math.max(0, localIndex), Math.max(0, records.size() - 1));
-                    throw new BatchListenerFailedException(indexed.getMessage(), indexed, mappedIndex);
+                List<KeyedMessage<T>> batch = new java.util.ArrayList<>(records.size());
+                List<Integer> originalIndices = new java.util.ArrayList<>(records.size());
+                for (int i = 0; i < records.size(); i++) {
+                    ConsumerRecord<String, byte[]> record = records.get(i);
+                    try {
+                        batch.add(new KeyedMessage<>(record.key(), deserialize(record.value(), payloadType)));
+                        originalIndices.add(i);
+                    } catch (Exception e) {
+                        // 单条反序列化失败直接旁路发送至 .DLT，避免在 handler 未执行前抛 BatchListenerFailedException 误提交前序记录。
+                        publishMalformedRecordToDlt(record, e);
+                    }
                 }
-                throw new IllegalStateException("Failed to process Kafka queue batch", e);
+                if (batch.isEmpty()) {
+                    return;
+                }
+                try {
+                    handler.handle(batch);
+                } catch (BatchListenerFailedException e) {
+                    throw e;
+                } catch (Exception e) {
+                    BatchMessageProcessingException indexed = BatchMessageProcessingException.unwrap(e);
+                    if (indexed != null) {
+                        int localIndex = indexed.getFailedIndex();
+                        int mappedIndex = (localIndex >= 0 && localIndex < originalIndices.size())
+                                ? originalIndices.get(localIndex)
+                                : Math.min(Math.max(0, localIndex), Math.max(0, records.size() - 1));
+                        throw new BatchListenerFailedException(indexed.getMessage(), indexed, mappedIndex);
+                    }
+                    throw new IllegalStateException("Failed to process Kafka queue batch", e);
+                }
+            } finally {
+                inFlight.exit();
             }
         });
         ConcurrentMessageListenerContainer<String, byte[]> container =
@@ -233,7 +246,81 @@ public class KafkaQueueAdapter implements QueueAdapter {
         configureFailureHandling(container);
         container.setConcurrency(Math.max(1, concurrency));
         container.start();
-        return container::stop;
+        return new KafkaControlledSubscription(group, topic, container, inFlight);
+    }
+
+    private static final class KafkaControlledSubscription implements Subscription {
+
+        private final String listenerId;
+        private final String topic;
+        private final ConcurrentMessageListenerContainer<String, byte[]> container;
+        private final InFlightTracker inFlight;
+        private final AtomicBoolean paused = new AtomicBoolean(false);
+
+        private KafkaControlledSubscription(
+                String listenerId,
+                String topic,
+                ConcurrentMessageListenerContainer<String, byte[]> container,
+                InFlightTracker inFlight) {
+            this.listenerId = listenerId;
+            this.topic = topic;
+            this.container = container;
+            this.inFlight = inFlight;
+        }
+
+        @Override
+        public void unsubscribe() {
+            container.stop();
+        }
+
+        @Override
+        public String listenerId() {
+            return listenerId;
+        }
+
+        @Override
+        public String topic() {
+            return topic;
+        }
+
+        @Override
+        public String backend() {
+            return "kafka";
+        }
+
+        @Override
+        public boolean supportsPause() {
+            return true;
+        }
+
+        @Override
+        public void pause() {
+            if (paused.compareAndSet(false, true)) {
+                container.pause();
+            }
+        }
+
+        @Override
+        public void resume() {
+            if (paused.compareAndSet(true, false)) {
+                container.resume();
+            }
+        }
+
+        @Override
+        public boolean isPaused() {
+            return paused.get() || container.isPauseRequested();
+        }
+
+        @Override
+        public int inFlight() {
+            return inFlight.current();
+        }
+
+        @Override
+        public boolean awaitInFlight(Duration timeout) {
+            return inFlight.awaitZero(timeout);
+        }
     }
 
     /**
@@ -316,6 +403,10 @@ public class KafkaQueueAdapter implements QueueAdapter {
         // 滚动扩缩容期间使用协作粘性分配器，避免全组 Stop-The-World rebalance。
         config.putIfAbsent(ConsumerConfig.PARTITION_ASSIGNMENT_STRATEGY_CONFIG,
                 CooperativeStickyAssignor.class.getName());
+        String staticNodeId = System.getenv("CHEESEIM_NODE_ID");
+        if (staticNodeId != null && !staticNodeId.isBlank()) {
+            config.putIfAbsent(ConsumerConfig.GROUP_INSTANCE_ID_CONFIG, staticNodeId.trim() + "-" + group);
+        }
         config.putIfAbsent(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, 30_000);
         config.putIfAbsent(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, 300_000);
         if (maxPollRecords != null) {

@@ -4,12 +4,15 @@ import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeli
 import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository.DeliveredSeqUpdate;
 import com.cheeseocean.im.common.core.concurrent.ShardedAsyncBatchWriter;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.node.DrainParticipant;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -19,7 +22,7 @@ import java.util.List;
  * @author xxxcrel
  */
 @Component
-public class DeliverySeqPersistenceWriter {
+public class DeliverySeqPersistenceWriter implements DrainParticipant {
 
     private static final Logger log = CommonLoggers.POSTBOOK;
     private static final int DEFAULT_WORKER_COUNT = 4;
@@ -90,6 +93,21 @@ public class DeliverySeqPersistenceWriter {
 
     int pendingRetryCount() {
         return writer.pendingRetryCount();
+    }
+
+    @Override
+    public String name() {
+        return OpsConstants.DRAIN_DELIVERY_SEQ_WRITER;
+    }
+
+    @Override
+    public int order() {
+        return 150;
+    }
+
+    @Override
+    public void awaitFlush(Duration timeout) {
+        shutdown();
     }
 
     @PreDestroy

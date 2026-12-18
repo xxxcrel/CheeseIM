@@ -18,6 +18,7 @@ import {
   type ProtoErrorResponsePayload,
   type ProtoForceLogoutNotifyPayload,
   type ProtoMessagePayload,
+  type ProtoServerGoawayNotifyPayload,
 } from "./protoCodec.js";
 
 export interface CheeseWsClientOptions {
@@ -37,6 +38,7 @@ export interface WsGatewayCallbacks {
   onChatTypingNotify?: (notify: ProtoChatTypingNotifyPayload) => void;
   onChatDeliveryNotify?: (notify: ProtoChatDeliveryNotifyPayload) => void;
   onForceLogout?: (notify: ProtoForceLogoutNotifyPayload) => void;
+  onServerGoaway?: (notify: ProtoServerGoawayNotifyPayload) => void;
   onError?: (err: ProtoErrorResponsePayload) => void;
   onLatency?: (latencyMs: number) => void;
 }
@@ -79,6 +81,8 @@ export class CheeseWsClient {
   private manualClose = false;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private goawayTimer: ReturnType<typeof setTimeout> | null = null;
+  private goawayMigrating = false;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pendingHeartbeatSentAt: number | null = null;
   private pendingSends = new Map<string, PendingSend>();
@@ -110,6 +114,7 @@ export class CheeseWsClient {
     this.manualClose = false;
     this.reconnectAttempts = 0;
     this.clearReconnectTimer();
+    this.clearGoawayTimer();
     this.openSocket();
   }
 
@@ -118,6 +123,7 @@ export class CheeseWsClient {
     this.manualClose = false;
     this.reconnectAttempts = 0;
     this.clearReconnectTimer();
+    this.clearGoawayTimer();
     this.closeSocketInternal();
     this.openSocket();
   }
@@ -125,6 +131,7 @@ export class CheeseWsClient {
   disconnect(): void {
     this.manualClose = true;
     this.clearReconnectTimer();
+    this.clearGoawayTimer();
     this.stopHeartbeat();
     this.rejectAllPending(new Error("WebSocket 连接已主动关闭"));
     this.closeSocketInternal();
@@ -299,6 +306,7 @@ export class CheeseWsClient {
       case CommandType.AUTH:
         if (envelope.auth) {
           this.reconnectAttempts = 0;
+          this.clearGoawayTimer();
           this.setState("connected");
           this.startHeartbeat();
           this.callbacks.onAuthenticated?.(envelope.auth.userId);
@@ -360,10 +368,17 @@ export class CheeseWsClient {
         if (envelope.forceLogout) {
           this.manualClose = true;
           this.clearReconnectTimer();
+          this.clearGoawayTimer();
           this.stopHeartbeat();
           this.closeSocketInternal();
           this.setState("disconnected");
           this.callbacks.onForceLogout?.(envelope.forceLogout);
+        }
+        break;
+
+      case CommandType.SERVER_GOAWAY:
+        if (envelope.serverGoaway) {
+          this.handleServerGoaway(envelope.serverGoaway);
         }
         break;
 
@@ -457,6 +472,51 @@ export class CheeseWsClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+  }
+
+  private clearGoawayTimer(): void {
+    if (this.goawayTimer) {
+      clearTimeout(this.goawayTimer);
+      this.goawayTimer = null;
+    }
+    this.goawayMigrating = false;
+  }
+
+  /**
+   * 处理服务端排空迁移通知：在 [reconnectDelayMinMs, min(reconnectDelayMaxMs, deadlineInMs - 2000)]
+   * 内随机延迟后平滑切换连接，不触发 FORCE_LOGOUT 也不清空本地会话与 Token。
+   */
+  private handleServerGoaway(notify: ProtoServerGoawayNotifyPayload): void {
+    this.callbacks.onServerGoaway?.(notify);
+    if (this.goawayMigrating || this.manualClose) {
+      return;
+    }
+    this.goawayMigrating = true;
+    const minMs = Math.max(0, notify.reconnectDelayMinMs || 0);
+    const rawMaxMs = Math.max(minMs, notify.reconnectDelayMaxMs || minMs);
+    const deadlineCapMs = notify.deadlineInMs > 0 ? Math.max(0, notify.deadlineInMs - 2_000) : rawMaxMs;
+    const effectiveMaxMs = Math.min(rawMaxMs, deadlineCapMs);
+    const effectiveMinMs = Math.min(minMs, effectiveMaxMs);
+    const span = Math.max(0, effectiveMaxMs - effectiveMinMs);
+    const delayMs = effectiveMinMs + Math.floor(Math.random() * (span + 1));
+
+    const wsHint = notify.endpointHints?.find((hint) => /^wss?:\/\//i.test(hint.trim()));
+    if (wsHint) {
+      this.wsUrl = resolveWsUrl(wsHint);
+    }
+
+    this.goawayTimer = setTimeout(() => {
+      this.goawayTimer = null;
+      this.goawayMigrating = false;
+      if (this.manualClose || !this.token || !this.wsUrl) {
+        return;
+      }
+      this.reconnectAttempts = 0;
+      this.clearReconnectTimer();
+      this.stopHeartbeat();
+      this.closeSocketInternal();
+      this.openSocket();
+    }, delayMs);
   }
 
   private closeSocketInternal(): void {

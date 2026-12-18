@@ -1,9 +1,13 @@
 package com.cheeseocean.im.common.core.cache;
 
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.node.DrainParticipant;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.time.Duration;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -33,7 +37,7 @@ import java.util.function.LongSupplier;
  *
  * @author xxxcrel
  */
-public class PostCommitCacheInvalidator implements AutoCloseable {
+public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipant {
 
     private static final Logger log = LoggerFactory.getLogger(PostCommitCacheInvalidator.class);
 
@@ -178,6 +182,21 @@ public class PostCommitCacheInvalidator implements AutoCloseable {
 
     public int pendingCount() {
         return pendingTasks.size();
+    }
+
+    @Override
+    public String name() {
+        return OpsConstants.DRAIN_POST_COMMIT_CACHE_INVALIDATOR;
+    }
+
+    @Override
+    public int order() {
+        return 200;
+    }
+
+    @Override
+    public void awaitFlush(Duration timeout) {
+        drainAllNow();
     }
 
     private int drain(boolean forceAll) {

@@ -66,6 +66,22 @@ public class ServerEnvelope implements Serializable {
                 "message", "您的账号在其他设备登录，已被强制下线"));
     }
 
+    public static ServerEnvelope serverGoaway(
+            String requestId,
+            int reasonCode,
+            long reconnectDelayMinMs,
+            long reconnectDelayMaxMs,
+            long deadlineInMs,
+            java.util.List<String> endpointHints) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("reason", reasonCode);
+        body.put("reconnectDelayMinMs", reconnectDelayMinMs);
+        body.put("reconnectDelayMaxMs", reconnectDelayMaxMs);
+        body.put("deadlineInMs", deadlineInMs);
+        body.put("endpointHints", endpointHints == null ? java.util.List.of() : endpointHints);
+        return of(CommandType.SERVER_GOAWAY, requestId, body);
+    }
+
     /**
      * 将 JDK 不可变集合复制成 Dubbo 严格序列化模式可识别的稳定实现。
      *

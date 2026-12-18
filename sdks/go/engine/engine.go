@@ -122,7 +122,8 @@ type Engine struct {
 	pumpStop           chan struct{}
 	pumpDone           chan struct{}
 
-	opCounter atomic.Uint64
+	opCounter       atomic.Uint64
+	goawayMigrating atomic.Bool
 }
 
 // New 创建通用 IM 客户端引擎实例。
@@ -990,6 +991,10 @@ func (e *Engine) handleSDKEvent(ev sdktypes.Event, stop <-chan struct{}) {
 		e.handleEventOverflow(stop)
 	case sdktypes.EventKindForcedLogout:
 		e.handleForcedLogout(ev.ForceLogout)
+	case sdktypes.EventKindServerGoaway:
+		if ev.ServerGoaway != nil {
+			e.handleServerGoaway(stop, *ev.ServerGoaway)
+		}
 	case sdktypes.EventKindDisconnected:
 		if e.Session().State != ConnectionLoggedOut {
 			e.setState(ConnectionDisconnected)
@@ -997,6 +1002,38 @@ func (e *Engine) handleSDKEvent(ev sdktypes.Event, stop <-chan struct{}) {
 	case sdktypes.EventKindError:
 		e.emit(Event{Kind: EventError, Err: ev.Err})
 	}
+}
+
+func (e *Engine) handleServerGoaway(stop <-chan struct{}, goaway sdktypes.ServerGoaway) {
+	if !e.goawayMigrating.CompareAndSwap(false, true) {
+		return
+	}
+	notify := &tcpim.ServerGoawayNotify{
+		Reason:              goaway.Reason,
+		ReconnectDelayMinMs: goaway.ReconnectDelayMinMs,
+		ReconnectDelayMaxMs: goaway.ReconnectDelayMaxMs,
+		DeadlineInMs:        goaway.DeadlineInMs,
+		EndpointHints:       goaway.EndpointHints,
+	}
+	delay := tcpim.ComputeGoawayDelay(notify, nil)
+	go func() {
+		defer e.goawayMigrating.Store(false)
+		ctx, cancel := ctxWithStop(stop, delay+30*time.Second)
+		defer cancel()
+		if err := sleepWithContext(ctx, delay); err != nil {
+			return
+		}
+		if e.isReconnectAborted() {
+			return
+		}
+		if _, err := e.ReconnectWithBackoff(ctx, ReconnectBackoffConfig{
+			BaseDelay:   200 * time.Millisecond,
+			MaxDelay:    5 * time.Second,
+			MaxAttempts: 5,
+		}); err != nil && !errors.Is(err, ErrReconnectAborted) && !errors.Is(err, context.Canceled) {
+			e.emit(Event{Kind: EventError, Err: err})
+		}
+	}()
 }
 
 func (e *Engine) handleEventOverflow(stop <-chan struct{}) {

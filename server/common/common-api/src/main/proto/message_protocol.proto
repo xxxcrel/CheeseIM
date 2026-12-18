@@ -274,6 +274,15 @@ message ProtoForceLogoutNotify {
   int64 occurred_at = 4;
 }
 
+// 服务端平滑迁移通知：客户端在随机延迟窗口内先关闭旧连接再无退避重连至健康网关，保持登录会话与本地状态。
+message ProtoServerGoawayNotify {
+  int32 reason = 1;
+  int64 reconnect_delay_min_ms = 2;
+  int64 reconnect_delay_max_ms = 3;
+  int64 deadline_in_ms = 4;
+  repeated string endpoint_hints = 5;
+}
+
 message ProtoClientEnvelope {
   int32 command = 1;
   string request_id = 2;
@@ -302,5 +311,6 @@ message ProtoServerEnvelope {
     ProtoForceLogoutNotify force_logout = 17;
     ProtoChatTypingNotify chat_typing_notify = 18;
     ProtoChatDeliveryNotify chat_delivery_notify = 19;
+    ProtoServerGoawayNotify server_goaway = 20;
   }
 }

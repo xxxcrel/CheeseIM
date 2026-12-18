@@ -30,6 +30,8 @@ public enum ErrorCode implements IEnum {
     AUTHENTICATION_FAILED(1009, "身份认证失败"),
     /** 用户已被封禁。 */
     USER_BANNED(1010, "用户已被封禁"),
+    /** 消息内容命中限制策略。 */
+    MSG_CONTENT_BLOCKED(1011, "消息内容命中限制策略"),
     /** 群不存在。 */
     GROUP_NOT_FOUND(1101, "群不存在"),
     /** 群已解散或封禁。 */

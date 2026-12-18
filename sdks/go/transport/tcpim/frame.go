@@ -30,6 +30,7 @@ const (
 	TCPDeliveryAckReq             = byte(39)
 	TCPDeliveryNotify             = byte(40)
 	TCPForceLogoutNotify          = byte(42)
+	TCPServerGoawayNotify         = byte(43)
 	TCPFriendApplicationNotify    = byte(70)
 	TCPFriendApplicationProcessed = byte(71)
 	TCPFriendInfoChangeNotify     = byte(72)
@@ -47,6 +48,7 @@ const (
 	CommandChatDelivery       = byte(39)
 	CommandChatDeliveryNotify = byte(40)
 	CommandForceLogout        = byte(42)
+	CommandServerGoaway       = byte(43)
 	CommandError              = byte(90)
 )
 

@@ -69,7 +69,7 @@ public class ConnectionManager {
 
     private final NodeIdentityProvider nodeIdentityProvider;
     private final int maxConnections;
-    private final int maxConnectionsPerUser;
+    private final ServerProperties.ConnectionConfig connectionConfig;
     private final boolean loginLeaseEnforced;
     private final LoginLeaseStore loginLeaseStore;
     private final NodeCommandPublisher nodeCommandPublisher;
@@ -77,12 +77,6 @@ public class ConnectionManager {
 
     private final AtomicLong rejectedConnectionCount = new AtomicLong(0);
     private final AtomicLong unwritableWriteCount = new AtomicLong(0);
-
-    /** 当前生效的多端登录冲突策略。 */
-    private final MultiLoginStrategy multiLoginStrategy;
-
-    /** 连接空闲超时时间（毫秒）。 */
-    private final long connectionTimeoutMs;
 
     /** 定时超时清理与连接指标上报调度器。 */
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(
@@ -102,10 +96,10 @@ public class ConnectionManager {
         this.deliveryDedupStore = deliveryDedupStoreProvider.getIfAvailable();
         this.nodeIdentityProvider = nodeIdentityProvider;
         ServerProperties.ConnectionConfig config = serverProperties.getConnection();
-        this.multiLoginStrategy = resolveMultiLoginStrategy(config.getMultiLoginStrategy());
-        this.connectionTimeoutMs = Math.max(1_000L, config.getTimeoutMs());
+        this.connectionConfig = config;
+        // 启动期立即校验配置的策略名合法性，避免非法配置潜伏到首次认证才暴露。
+        resolveMultiLoginStrategy(config.getMultiLoginStrategy());
         this.maxConnections = Math.max(1, config.getMaxConnections());
-        this.maxConnectionsPerUser = Math.max(1, config.getMaxConnectionsPerUser());
         this.registry = new LocalConnectionRegistry(this.maxConnections);
         int cleanupThreads = config.getActualCleanupThreads();
         int cleanupQueueCapacity = Math.max(1, config.getCleanupQueueCapacity());
@@ -131,7 +125,10 @@ public class ConnectionManager {
         scheduler.scheduleAtFixedRate(this::updateStatistics, 30, 30, TimeUnit.SECONDS);
 
         logger.info("ConnectionManager initialized, multiLoginStrategy={}, timeoutMs={}, maxConnections={}, maxConnectionsPerUser={}",
-                multiLoginStrategy.getName(), connectionTimeoutMs, maxConnections, maxConnectionsPerUser);
+                currentMultiLoginStrategy().getName(),
+                currentConnectionTimeoutMs(),
+                maxConnections,
+                currentMaxConnectionsPerUser());
     }
 
     /**
@@ -259,12 +256,12 @@ public class ConnectionManager {
             try {
                 LoginLeaseClaim claim = loginLeaseStore.claim(
                         pendingLease,
-                        multiLoginStrategy.name(),
-                        maxConnectionsPerUser);
+                        currentMultiLoginStrategy().name(),
+                        currentMaxConnectionsPerUser());
                 if (!claim.accepted()) {
                     rejectedConnectionCount.incrementAndGet();
                     logger.warn("Global per-user connection limit reached: userID={}, maxConnectionsPerUser={}",
-                            userID, maxConnectionsPerUser);
+                            userID, currentMaxConnectionsPerUser());
                     return false;
                 }
                 claimedGeneration = claim.generation();
@@ -297,17 +294,17 @@ public class ConnectionManager {
                 List<UserConnection> existingConnections = registry.getUserConnections(userID);
                 PlatformType pendingPlatform = PlatformType.fromName(session.getPlatform());
                 connection.setPlatformType(pendingPlatform);
-                List<UserConnection> kickCandidates = multiLoginStrategy.getConnectionsToKick(
+                List<UserConnection> kickCandidates = currentMultiLoginStrategy().getConnectionsToKick(
                         connection, existingConnections);
                 connectionsToKick = kickCandidates;
                 long remainingConnections = existingConnections.stream()
                         .filter(existing -> !kickCandidates.contains(existing))
                         .count();
-                if (remainingConnections >= maxConnectionsPerUser) {
+                if (remainingConnections >= currentMaxConnectionsPerUser()) {
                     connection.setPlatformType(null);
                     rejectedConnectionCount.incrementAndGet();
                     logger.warn("Per-user connection limit reached: userID={}, maxConnectionsPerUser={}",
-                            userID, maxConnectionsPerUser);
+                            userID, currentMaxConnectionsPerUser());
                     return false;
                 }
                 bindIdentityLocked(connection, session);
@@ -346,9 +343,10 @@ public class ConnectionManager {
         if (loginLeaseEnforced && globallyEvicted != null && !globallyEvicted.isEmpty()) {
             // Redis claimLua 已按 generation 隔离旧租约；跨节点踢线异步派发，防止死节点阻断 10 万重连用户。
             List<LoginLease> evictedSnapshot = List.copyOf(globallyEvicted);
+            String incomingDeviceId = routeDeviceId(connection);
             try {
                 connectionCleanupExecutor.execute(() -> {
-                    if (!dispatchEvictedConnections(evictedSnapshot)) {
+                    if (!dispatchEvictedConnections(evictedSnapshot, incomingDeviceId)) {
                         logger.warn("Global login victim async dispatch had failures; fenced by lease generation: userID={}, connectionID={}",
                                 connection.getUserID(), connectionID);
                     }
@@ -563,11 +561,36 @@ public class ConnectionManager {
     /**
      * 仅踢指定 connectionId；generation 存在时执行 fencing 校验，迟到命令找不到旧连接时保持 NOOP，绝不关闭复用同一目标的新 lease。
      */
+    public static final String SILENT_REPLACE_REASON = "__SILENT_REPLACE__";
+
+    /**
+     * 按连接 ID 踢线；当 {@code reason} 为 {@link #SILENT_REPLACE_REASON}（同设备重连替换）时静默关闭旧连接，不发 FORCE_LOGOUT。
+     */
     public void kickConnectionById(String connectionId, Long generation, String reason) {
         UserConnection connection = getConnection(connectionId);
         if (connection != null && (generation == null
                 || generation.equals(connection.getLoginLeaseGeneration()))) {
-            kickConnection(connection, reason);
+            if (SILENT_REPLACE_REASON.equals(reason)) {
+                closeConnectionSilently(connection, "同设备重连静默替换");
+            } else {
+                kickConnection(connection, reason);
+            }
+        }
+    }
+
+    /**
+     * 静默关闭旧连接并清理本地与远端状态（不发送 {@code FORCE_LOGOUT}，避免客户端清空本地 Token）。
+     */
+    public void closeConnectionSilently(UserConnection connection, String reason) {
+        try {
+            if (connection.getChannel() != null && connection.getChannel().isActive()) {
+                connection.getChannel().close();
+            }
+            removeConnection(connection.getConnectionID());
+            logger.info("Connection silently replaced: userID={}, connectionID={}, reason={}",
+                    connection.getUserID(), connection.getConnectionID(), reason);
+        } catch (Exception e) {
+            logger.error("Failed to silently close connection: {}", connection.getConnectionID(), e);
         }
     }
 
@@ -693,7 +716,7 @@ public class ConnectionManager {
         try {
             List<UserConnection> timeoutConnections = new ArrayList<>();
             for (UserConnection conn : registry.values()) {
-                if (conn != null && conn.isTimeout(connectionTimeoutMs)) {
+                if (conn != null && conn.isTimeout(currentConnectionTimeoutMs())) {
                     timeoutConnections.add(conn);
                 }
             }
@@ -834,6 +857,18 @@ public class ConnectionManager {
         connection.setPlatform(session.getPlatform());
     }
 
+    private MultiLoginStrategy currentMultiLoginStrategy() {
+        return resolveMultiLoginStrategy(connectionConfig.getMultiLoginStrategy());
+    }
+
+    private int currentMaxConnectionsPerUser() {
+        return Math.max(1, connectionConfig.getMaxConnectionsPerUser());
+    }
+
+    private long currentConnectionTimeoutMs() {
+        return Math.max(1_000L, connectionConfig.getTimeoutMs());
+    }
+
     private MultiLoginStrategy resolveMultiLoginStrategy(String configured) {
         if (configured == null || configured.isBlank()) {
             return MultiLoginStrategy.SAME_TERMINAL_KICK;
@@ -861,31 +896,34 @@ public class ConnectionManager {
         return "UNKNOWN";
     }
 
-    private boolean dispatchEvictedConnections(List<LoginLease> evicted) {
+    private boolean dispatchEvictedConnections(List<LoginLease> evicted, String incomingDeviceId) {
         if (evicted == null || evicted.isEmpty()) {
             return true;
         }
-        List<LoginLease> remoteVictims = new ArrayList<>();
+        List<KickoffCommand> remoteCommands = new ArrayList<>();
+        List<String> remoteNodes = new ArrayList<>();
         for (LoginLease victim : evicted) {
+            boolean sameDevice = incomingDeviceId != null && incomingDeviceId.equals(victim.deviceId());
+            String reason = sameDevice ? SILENT_REPLACE_REASON : "新连接取得全局登录租约";
             if (nodeIdentityProvider.getNodeId().equals(victim.gatewayNode())) {
-                kickConnectionById(victim.connectionId(), victim.generation(), "新连接取得全局登录租约");
+                kickConnectionById(victim.connectionId(), victim.generation(), reason);
             } else {
-                remoteVictims.add(victim);
+                remoteNodes.add(victim.gatewayNode());
+                remoteCommands.add(buildKickoffCommand(victim, reason));
             }
         }
-        if (remoteVictims.isEmpty()) {
+        if (remoteCommands.isEmpty()) {
             return true;
         }
         if (nodeCommandPublisher == null) {
             return false;
         }
-        if (remoteVictims.size() == 1) {
-            LoginLease victim = remoteVictims.get(0);
-            return nodeCommandPublisher.publishKickoff(victim.gatewayNode(), buildKickoffCommand(victim));
+        if (remoteCommands.size() == 1) {
+            return nodeCommandPublisher.publishKickoff(remoteNodes.get(0), remoteCommands.get(0));
         }
-        List<CompletableFuture<Boolean>> futures = new ArrayList<>(remoteVictims.size());
-        for (LoginLease victim : remoteVictims) {
-            futures.add(nodeCommandPublisher.publishKickoffAsync(victim.gatewayNode(), buildKickoffCommand(victim)));
+        List<CompletableFuture<Boolean>> futures = new ArrayList<>(remoteCommands.size());
+        for (int i = 0; i < remoteCommands.size(); i++) {
+            futures.add(nodeCommandPublisher.publishKickoffAsync(remoteNodes.get(i), remoteCommands.get(i)));
         }
         boolean allDelivered = true;
         for (CompletableFuture<Boolean> future : futures) {
@@ -901,14 +939,14 @@ public class ConnectionManager {
         return allDelivered;
     }
 
-    private static KickoffCommand buildKickoffCommand(LoginLease victim) {
+    private static KickoffCommand buildKickoffCommand(LoginLease victim, String reason) {
         KickoffCommand command = new KickoffCommand();
         command.setUserId(victim.userId());
         command.setSessionId(victim.sessionId());
         command.setDeviceId(victim.deviceId());
         command.setConnectionId(victim.connectionId());
         command.setLoginLeaseGeneration(victim.generation());
-        command.setReason("新连接取得全局登录租约");
+        command.setReason(reason);
         return command;
     }
 

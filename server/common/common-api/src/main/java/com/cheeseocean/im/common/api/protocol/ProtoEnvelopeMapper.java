@@ -16,9 +16,13 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoErrorResponse;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoHeartbeatResponse;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoForceLogoutNotify;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoServerEnvelope;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoServerGoawayNotify;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -56,6 +60,7 @@ public final class ProtoEnvelopeMapper {
             case CHAT_TYPING -> builder.setChatTypingNotify(toChatTypingNotify(envelope.getBody()));
             case CHAT_DELIVERY -> builder.setChatDeliveryNotify(toChatDeliveryNotify(envelope.getBody()));
             case FORCE_LOGOUT -> builder.setForceLogout(toForceLogoutNotify(envelope.getBody()));
+            case SERVER_GOAWAY -> builder.setServerGoaway(toServerGoawayNotify(envelope.getBody()));
             case ERROR -> builder.setError(toErrorResponse(envelope.getBody()));
             default -> builder.setError(ProtoErrorResponse.newBuilder()
                     .setCode(500)
@@ -149,6 +154,16 @@ public final class ProtoEnvelopeMapper {
                 map.put("sessionId", notify.getSessionId());
                 map.put("deviceId", notify.getDeviceId());
                 map.put("occurredAt", notify.getOccurredAt());
+                yield map;
+            }
+            case SERVER_GOAWAY -> {
+                ProtoServerGoawayNotify notify = proto.getServerGoaway();
+                Map<String, Object> map = new LinkedHashMap<>();
+                map.put("reason", notify.getReason());
+                map.put("reconnectDelayMinMs", notify.getReconnectDelayMinMs());
+                map.put("reconnectDelayMaxMs", notify.getReconnectDelayMaxMs());
+                map.put("deadlineInMs", notify.getDeadlineInMs());
+                map.put("endpointHints", new ArrayList<>(notify.getEndpointHintsList()));
                 yield map;
             }
             case ERROR -> {
@@ -294,6 +309,29 @@ public final class ProtoEnvelopeMapper {
                 .setDeviceId(stringValue(map.get("deviceId")))
                 .setOccurredAt(longValue(map.get("occurredAt")))
                 .build();
+    }
+
+    private static ProtoServerGoawayNotify toServerGoawayNotify(Object body) {
+        Map<?, ?> map = asMap(body);
+        ProtoServerGoawayNotify.Builder builder = ProtoServerGoawayNotify.newBuilder()
+                .setReason((int) longValue(map.get("reason")))
+                .setReconnectDelayMinMs(longValue(map.get("reconnectDelayMinMs")))
+                .setReconnectDelayMaxMs(longValue(map.get("reconnectDelayMaxMs")))
+                .setDeadlineInMs(longValue(map.get("deadlineInMs")));
+        Object hints = map.get("endpointHints");
+        if (hints instanceof Collection<?> collection) {
+            List<String> list = new ArrayList<>(collection.size());
+            for (Object item : collection) {
+                if (item != null) {
+                    String text = String.valueOf(item).trim();
+                    if (!text.isEmpty()) {
+                        list.add(text);
+                    }
+                }
+            }
+            builder.addAllEndpointHints(list);
+        }
+        return builder.build();
     }
 
     private static Map<?, ?> asMap(Object body) {

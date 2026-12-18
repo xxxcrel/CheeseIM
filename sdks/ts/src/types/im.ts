@@ -15,9 +15,16 @@ export const CommandType = {
   FORCE_LOGOUT: 35,
   CHAT_TYPING: 36,
   CHAT_DELIVERY: 37,
+  SERVER_GOAWAY: 38,
   ERROR: 90,
 } as const;
 export type CommandTypeCode = (typeof CommandType)[keyof typeof CommandType];
+
+export const GoawayReason = {
+  NODE_DRAINING: 1,
+  LOAD_REBALANCE: 2,
+} as const;
+export type GoawayReasonCode = (typeof GoawayReason)[keyof typeof GoawayReason];
 
 export const ChatType = {
   PRIVATE: 1,

@@ -41,6 +41,7 @@ final class TcpEnvelopeCodecSupport {
     static final byte TCP_DELIVERY_ACK_REQ = 39;
     static final byte TCP_DELIVERY_NOTIFY = 40;
     static final byte TCP_FORCE_LOGOUT_NOTIFY = 42;
+    static final byte TCP_SERVER_GOAWAY_NOTIFY = 43;
     static final byte TCP_FRIEND_APPLICATION_NOTIFY = 70;
     static final byte TCP_FRIEND_APPLICATION_PROCESSED_NOTIFY = 71;
     static final byte TCP_FRIEND_INFO_CHANGE_NOTIFY = 72;
@@ -114,6 +115,7 @@ final class TcpEnvelopeCodecSupport {
             case TCP_REVOKE_MSG_NOTIFY -> ProtoEnvelopeMapper.toProto(envelope).getChatRevokeNotify().toByteArray();
             case TCP_TYPING_NOTIFY -> ProtoEnvelopeMapper.toProto(envelope).getChatTypingNotify().toByteArray();
             case TCP_DELIVERY_NOTIFY -> ProtoEnvelopeMapper.toProto(envelope).getChatDeliveryNotify().toByteArray();
+            case TCP_SERVER_GOAWAY_NOTIFY -> ProtoEnvelopeMapper.toProto(envelope).getServerGoaway().toByteArray();
             case TCP_RECV_MSG_NOTIFY,
                     TCP_FRIEND_APPLICATION_NOTIFY,
                     TCP_FRIEND_APPLICATION_PROCESSED_NOTIFY,
@@ -171,6 +173,8 @@ final class TcpEnvelopeCodecSupport {
                 return TCP_DELIVERY_NOTIFY;
             case FORCE_LOGOUT:
                 return TCP_FORCE_LOGOUT_NOTIFY;
+            case SERVER_GOAWAY:
+                return TCP_SERVER_GOAWAY_NOTIFY;
             case ERROR:
             default:
                 return TCP_ERROR_RESP;

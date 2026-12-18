@@ -3,6 +3,7 @@ package com.cheeseocean.im.postoffice.push;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.server.NettyTransportSupport;
@@ -20,6 +21,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
@@ -57,6 +59,7 @@ public class GatewayPushServer {
     private final ConnectionManager connectionManager;
     private final NodeIdentityProvider nodeIdentityProvider;
     private final StringRedisTemplate redisTemplate;
+    private final LifecycleStateProvider lifecycleStateProvider;
 
     private ExecutorService controlExecutor;
     private ExecutorService[] deliveryShards;
@@ -73,12 +76,26 @@ public class GatewayPushServer {
             ConnectionManager connectionManager,
             NodeIdentityProvider nodeIdentityProvider,
             ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
+        this(properties, transportSupport, onlineDispatcher, connectionManager,
+                nodeIdentityProvider, redisTemplateProvider, null);
+    }
+
+    @Autowired
+    public GatewayPushServer(
+            GatewayPushServerProperties properties,
+            NettyTransportSupport transportSupport,
+            OnlineDispatcher onlineDispatcher,
+            ConnectionManager connectionManager,
+            NodeIdentityProvider nodeIdentityProvider,
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectProvider<LifecycleStateProvider> lifecycleStateProvider) {
         this.properties = properties;
         this.transportSupport = transportSupport;
         this.onlineDispatcher = onlineDispatcher;
         this.connectionManager = connectionManager;
         this.nodeIdentityProvider = nodeIdentityProvider;
-        this.redisTemplate = redisTemplateProvider.getIfAvailable();
+        this.redisTemplate = redisTemplateProvider == null ? null : redisTemplateProvider.getIfAvailable();
+        this.lifecycleStateProvider = lifecycleStateProvider == null ? null : lifecycleStateProvider.getIfAvailable();
     }
 
     @PostConstruct
@@ -102,7 +119,8 @@ public class GatewayPushServer {
                 connectionManager,
                 controlExecutor,
                 deliveryShards,
-                properties.getAuthToken());
+                properties.getAuthToken(),
+                lifecycleStateProvider);
 
         this.pushWorkerGroup = transportSupport.createDedicatedEventLoopGroup(
                 Math.max(2, Runtime.getRuntime().availableProcessors()),

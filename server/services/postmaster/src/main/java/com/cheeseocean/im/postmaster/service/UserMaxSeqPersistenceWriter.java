@@ -3,12 +3,15 @@ package com.cheeseocean.im.postmaster.service;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.concurrent.ShardedAsyncBatchWriter;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.node.DrainParticipant;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.postmaster.config.UserMaxSeqPersistenceWriterProperties;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.List;
 
 /**
@@ -17,7 +20,7 @@ import java.util.List;
  * @author xxxcrel
  */
 @Component
-public class UserMaxSeqPersistenceWriter {
+public class UserMaxSeqPersistenceWriter implements DrainParticipant {
 
     private static final Logger log = CommonLoggers.POSTMASTER;
     private static final int DRAIN_BATCH_SIZE = 200;
@@ -72,6 +75,21 @@ public class UserMaxSeqPersistenceWriter {
 
     int bucketIndex(String userId) {
         return writer.bucketIndex(userId);
+    }
+
+    @Override
+    public String name() {
+        return OpsConstants.DRAIN_USER_MAX_SEQ_WRITER;
+    }
+
+    @Override
+    public int order() {
+        return 150;
+    }
+
+    @Override
+    public void awaitFlush(Duration timeout) {
+        shutdown();
     }
 
     @PreDestroy

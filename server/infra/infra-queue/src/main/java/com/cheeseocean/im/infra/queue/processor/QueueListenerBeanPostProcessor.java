@@ -3,6 +3,7 @@ package com.cheeseocean.im.infra.queue.processor;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
+import com.cheeseocean.im.common.core.queue.QueueListenerControl;
 import com.cheeseocean.im.common.core.queue.QueueMessageHandler;
 import com.cheeseocean.im.common.core.queue.Subscription;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
@@ -22,6 +23,7 @@ import org.springframework.util.ReflectionUtils;
 import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -36,7 +38,7 @@ import java.util.Map;
  *
  * @author xxxcrel
  */
-public class QueueListenerBeanPostProcessor implements BeanPostProcessor, ApplicationContextAware, SmartLifecycle {
+public class QueueListenerBeanPostProcessor implements BeanPostProcessor, ApplicationContextAware, SmartLifecycle, QueueListenerControl {
 
     private static final Logger logger = LoggerFactory.getLogger(QueueListenerBeanPostProcessor.class);
     private static final int LIFECYCLE_PHASE = Integer.MAX_VALUE - 100;
@@ -137,6 +139,87 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
      */
     public void destroy() {
         stop();
+    }
+
+    @Override
+    public synchronized List<ListenerSnapshot> list() {
+        List<ListenerSnapshot> snapshots = new ArrayList<>(subscriptions.size());
+        for (Subscription subscription : subscriptions) {
+            snapshots.add(toSnapshot(subscription));
+        }
+        return snapshots;
+    }
+
+    @Override
+    public ListenerSnapshot pause(String listenerId) {
+        Subscription sub = findByListenerId(listenerId);
+        if (sub.supportsPause()) {
+            sub.pause();
+        }
+        return toSnapshot(sub);
+    }
+
+    @Override
+    public ListenerSnapshot resume(String listenerId) {
+        Subscription sub = findByListenerId(listenerId);
+        if (sub.supportsPause()) {
+            sub.resume();
+        }
+        return toSnapshot(sub);
+    }
+
+    @Override
+    public void pauseAll() {
+        List<Subscription> snapshot;
+        synchronized (this) {
+            snapshot = new ArrayList<>(subscriptions);
+        }
+        for (Subscription sub : snapshot) {
+            if (sub.supportsPause()) {
+                sub.pause();
+            }
+        }
+    }
+
+    @Override
+    public boolean awaitAllInFlight(Duration timeout) {
+        List<Subscription> snapshot;
+        synchronized (this) {
+            snapshot = new ArrayList<>(subscriptions);
+        }
+        long deadlineNanos = System.nanoTime() + Math.max(0L, timeout.toNanos());
+        boolean allDrained = true;
+        for (Subscription sub : snapshot) {
+            long remainingNanos = Math.max(0L, deadlineNanos - System.nanoTime());
+            if (!sub.awaitInFlight(Duration.ofNanos(remainingNanos))) {
+                allDrained = false;
+            }
+        }
+        return allDrained;
+    }
+
+    @Override
+    public void stopAll() {
+        stop();
+    }
+
+    private synchronized Subscription findByListenerId(String listenerId) {
+        for (Subscription subscription : subscriptions) {
+            if (subscription.listenerId().equals(listenerId)) {
+                return subscription;
+            }
+        }
+        throw new IllegalArgumentException("Queue listener not found: " + listenerId);
+    }
+
+    private static ListenerSnapshot toSnapshot(Subscription subscription) {
+        return new ListenerSnapshot(
+                subscription.listenerId(),
+                subscription.topic(),
+                subscription.backend(),
+                subscription.supportsPause(),
+                subscription.isPaused(),
+                subscription.inFlight());
     }
 
     private void registerListener(Object bean, Method method, QueueListener listener, QueueAdapter queueAdapter) {

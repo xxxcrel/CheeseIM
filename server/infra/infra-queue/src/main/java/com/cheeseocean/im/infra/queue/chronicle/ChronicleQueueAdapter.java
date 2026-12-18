@@ -13,6 +13,7 @@ import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueMessageHandler;
 import com.cheeseocean.im.common.core.queue.Subscription;
 import com.cheeseocean.im.infra.queue.config.QueueProperties;
+import com.cheeseocean.im.infra.queue.processor.InFlightTracker;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import net.openhft.chronicle.queue.ChronicleQueue;
 import net.openhft.chronicle.queue.ExcerptAppender;
@@ -21,6 +22,7 @@ import net.openhft.chronicle.wire.DocumentContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
@@ -122,6 +124,8 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         int partitions = partitionCount();
         int workerCount = Math.min(Math.max(1, concurrency), partitions);
         AtomicBoolean running = new AtomicBoolean(true);
+        AtomicBoolean paused = new AtomicBoolean(false);
+        InFlightTracker inFlight = new InFlightTracker();
         List<Thread> workerThreads = new CopyOnWriteArrayList<>();
         AtomicInteger threadIndex = new AtomicInteger();
         ExecutorService poller = Executors.newFixedThreadPool(workerCount, runnable -> {
@@ -135,10 +139,11 @@ public class ChronicleQueueAdapter implements QueueAdapter {
             int workerIndex = worker;
             poller.submit(() -> {
                 List<PartitionTailer> assigned = assignTailers(topic, group, workerIndex, workerCount, partitions);
-                runSingleWorker(topic, assigned, payloadType, handler, running, workerThreads);
+                runSingleWorker(topic, assigned, payloadType, handler, running, paused, inFlight, workerThreads);
             });
         }
-        return () -> stopPoller(poller, running, workerThreads, topic, group);
+        return new ChronicleControlledSubscription(
+                group, topic, poller, running, paused, inFlight, workerThreads);
     }
 
     @Override
@@ -155,6 +160,8 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         int effectiveBatchSize = Math.max(1, batchSize);
         long effectiveBatchIntervalMs = Math.max(1L, batchIntervalMs);
         AtomicBoolean running = new AtomicBoolean(true);
+        AtomicBoolean paused = new AtomicBoolean(false);
+        InFlightTracker inFlight = new InFlightTracker();
         List<Thread> workerThreads = new CopyOnWriteArrayList<>();
         AtomicInteger threadIndex = new AtomicInteger();
         ExecutorService poller = Executors.newFixedThreadPool(workerCount, runnable -> {
@@ -176,10 +183,95 @@ public class ChronicleQueueAdapter implements QueueAdapter {
                         payloadType,
                         handler,
                         running,
+                        paused,
+                        inFlight,
                         workerThreads);
             });
         }
-        return () -> stopPoller(poller, running, workerThreads, topic, group);
+        return new ChronicleControlledSubscription(
+                group, topic, poller, running, paused, inFlight, workerThreads);
+    }
+
+    private final class ChronicleControlledSubscription implements Subscription {
+
+        private final String listenerId;
+        private final String topic;
+        private final ExecutorService poller;
+        private final AtomicBoolean running;
+        private final AtomicBoolean paused;
+        private final InFlightTracker inFlight;
+        private final List<Thread> workerThreads;
+
+        private ChronicleControlledSubscription(
+                String listenerId,
+                String topic,
+                ExecutorService poller,
+                AtomicBoolean running,
+                AtomicBoolean paused,
+                InFlightTracker inFlight,
+                List<Thread> workerThreads) {
+            this.listenerId = listenerId;
+            this.topic = topic;
+            this.poller = poller;
+            this.running = running;
+            this.paused = paused;
+            this.inFlight = inFlight;
+            this.workerThreads = workerThreads;
+        }
+
+        @Override
+        public void unsubscribe() {
+            stopPoller(poller, running, workerThreads, topic, listenerId);
+        }
+
+        @Override
+        public String listenerId() {
+            return listenerId;
+        }
+
+        @Override
+        public String topic() {
+            return topic;
+        }
+
+        @Override
+        public String backend() {
+            return "chronicle";
+        }
+
+        @Override
+        public boolean supportsPause() {
+            return true;
+        }
+
+        @Override
+        public void pause() {
+            paused.set(true);
+        }
+
+        @Override
+        public void resume() {
+            if (paused.compareAndSet(true, false)) {
+                for (Thread worker : workerThreads) {
+                    LockSupport.unpark(worker);
+                }
+            }
+        }
+
+        @Override
+        public boolean isPaused() {
+            return paused.get();
+        }
+
+        @Override
+        public int inFlight() {
+            return inFlight.current();
+        }
+
+        @Override
+        public boolean awaitInFlight(Duration timeout) {
+            return inFlight.awaitZero(timeout);
+        }
     }
 
     protected ExcerptAppender createAppender(ChronicleQueue queue) {
@@ -260,18 +352,24 @@ public class ChronicleQueueAdapter implements QueueAdapter {
             Class<T> payloadType,
             QueueMessageHandler<T> handler,
             AtomicBoolean running,
+            AtomicBoolean paused,
+            InFlightTracker inFlight,
             List<Thread> workerThreads) {
         Thread current = Thread.currentThread();
         registerWaiters(assigned, current, workerThreads);
         long idleBackoffNs = MIN_IDLE_PARK_NANOS;
         try {
             while (running.get()) {
+                if (paused.get()) {
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
+                    continue;
+                }
                 boolean consumedAny = false;
                 for (PartitionTailer pt : assigned) {
-                    if (!running.get()) {
+                    if (!running.get() || paused.get()) {
                         break;
                     }
-                    if (pollSingleOnce(topic, pt.tailer(), payloadType, handler)) {
+                    if (pollSingleOnce(topic, pt.tailer(), payloadType, handler, inFlight)) {
                         consumedAny = true;
                     }
                 }
@@ -290,7 +388,8 @@ public class ChronicleQueueAdapter implements QueueAdapter {
             String topic,
             ExcerptTailer tailer,
             Class<T> payloadType,
-            QueueMessageHandler<T> handler) {
+            QueueMessageHandler<T> handler,
+            InFlightTracker inFlight) {
         long index = tailer.index();
         String key = "";
         byte[] payload = null;
@@ -316,6 +415,7 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         final String deadLetterKey = key;
         final byte[] deadLetterPayload = payload;
         final T decodedValue = value;
+        inFlight.enter();
         try {
             invokeWithRetry(() -> handler.handle(decodedValue),
                     () -> send(topic + ".DLT", deadLetterKey, deadLetterPayload));
@@ -323,6 +423,8 @@ public class ChronicleQueueAdapter implements QueueAdapter {
             logger.error("Failed to consume Chronicle Queue message; rewinding for supervised retry", e);
             tailer.moveToIndex(index);
             sleepQuietly(queueProperties.getPollIntervalMillis());
+        } finally {
+            inFlight.exit();
         }
         return true;
     }
@@ -335,6 +437,8 @@ public class ChronicleQueueAdapter implements QueueAdapter {
             Class<T> payloadType,
             QueueMessageHandler<List<KeyedMessage<T>>> handler,
             AtomicBoolean running,
+            AtomicBoolean paused,
+            InFlightTracker inFlight,
             List<Thread> workerThreads) {
         Thread current = Thread.currentThread();
         registerWaiters(assigned, current, workerThreads);
@@ -342,12 +446,16 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         long idleBackoffNs = MIN_IDLE_PARK_NANOS;
         try {
             while (running.get()) {
+                if (paused.get()) {
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
+                    continue;
+                }
                 boolean consumedAny = false;
                 for (PartitionTailer pt : assigned) {
-                    if (!running.get()) {
+                    if (!running.get() || paused.get()) {
                         break;
                     }
-                    if (pollBatchOnce(topic, pt.tailer(), batchSize, batchIntervalNanos, payloadType, handler, running)) {
+                    if (pollBatchOnce(topic, pt.tailer(), batchSize, batchIntervalNanos, payloadType, handler, running, inFlight)) {
                         consumedAny = true;
                     }
                 }
@@ -369,7 +477,8 @@ public class ChronicleQueueAdapter implements QueueAdapter {
             long batchIntervalNanos,
             Class<T> payloadType,
             QueueMessageHandler<List<KeyedMessage<T>>> handler,
-            AtomicBoolean running) {
+            AtomicBoolean running,
+            InFlightTracker inFlight) {
         long batchStartIndex = tailer.index();
         List<KeyedMessage<T>> batch = new ArrayList<>(Math.min(batchSize, 64));
         List<KeyedMessage<byte[]>> rawBatch = new ArrayList<>(Math.min(batchSize, 64));
@@ -409,6 +518,7 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         if (batch.isEmpty()) {
             return false;
         }
+        inFlight.enter();
         try {
             invokeWithRetry(() -> handler.handle(batch), () -> {
                 for (KeyedMessage<byte[]> message : rawBatch) {
@@ -419,6 +529,8 @@ public class ChronicleQueueAdapter implements QueueAdapter {
             logger.error("Failed to supervise Chronicle batch; rewinding", e);
             tailer.moveToIndex(batchStartIndex);
             sleepQuietly(queueProperties.getPollIntervalMillis());
+        } finally {
+            inFlight.exit();
         }
         return true;
     }

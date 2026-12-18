@@ -619,6 +619,19 @@ func (c *Client) handleTransportEvent(event tcpim.Event) {
 			Reason: event.ForceLogout.GetReason(), SessionID: event.ForceLogout.GetSessionId(),
 			DeviceID: event.ForceLogout.GetDeviceId(), OccurredAt: event.ForceLogout.GetOccurredAt(),
 		}})
+	case tcpim.EventServerGoaway:
+		if event.ServerGoaway == nil {
+			return
+		}
+		goaway := &types.ServerGoaway{
+			Reason:              event.ServerGoaway.Reason,
+			ReconnectDelayMinMs: event.ServerGoaway.ReconnectDelayMinMs,
+			ReconnectDelayMaxMs: event.ServerGoaway.ReconnectDelayMaxMs,
+			DeadlineInMs:        event.ServerGoaway.DeadlineInMs,
+			EndpointHints:       append([]string(nil), event.ServerGoaway.EndpointHints...),
+		}
+		// 排空迁移通知不清空本地会话与 Token，由上层或连接管理器按延迟窗口平滑重连。
+		c.emit(types.Event{Kind: types.EventKindServerGoaway, RequestID: event.RequestID, ServerGoaway: goaway})
 	case tcpim.EventDisconnect:
 		c.emit(types.Event{Kind: types.EventKindDisconnected})
 	case tcpim.EventOverflow:

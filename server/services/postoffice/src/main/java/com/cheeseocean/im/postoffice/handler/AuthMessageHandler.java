@@ -11,6 +11,8 @@ import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.postoffice.auth.AuthAdmissionLimiter;
 import com.cheeseocean.im.postoffice.connection.ConnectionBindService;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
@@ -37,25 +39,37 @@ public class AuthMessageHandler implements MessageHandler {
     private final ConnectionBindService connectionBindService;
     private final ImTokenAuthenticator imTokenAuthenticator;
     private final AuthAdmissionLimiter authAdmissionLimiter;
+    private final LifecycleStateProvider lifecycleStateProvider;
 
     @Autowired
     public AuthMessageHandler(
             ConnectionBindService connectionBindService,
             ObjectProvider<ImTokenAuthenticator> imTokenAuthenticatorProvider,
-            ObjectProvider<AuthAdmissionLimiter> authAdmissionLimiterProvider) {
+            ObjectProvider<AuthAdmissionLimiter> authAdmissionLimiterProvider,
+            ObjectProvider<LifecycleStateProvider> lifecycleStateProvider) {
         this(
                 connectionBindService,
                 imTokenAuthenticatorProvider.getIfAvailable(),
-                authAdmissionLimiterProvider.getIfAvailable());
+                authAdmissionLimiterProvider.getIfAvailable(),
+                lifecycleStateProvider.getIfAvailable());
     }
 
     public AuthMessageHandler(
             ConnectionBindService connectionBindService,
             ImTokenAuthenticator imTokenAuthenticator,
             AuthAdmissionLimiter authAdmissionLimiter) {
+        this(connectionBindService, imTokenAuthenticator, authAdmissionLimiter, null);
+    }
+
+    public AuthMessageHandler(
+            ConnectionBindService connectionBindService,
+            ImTokenAuthenticator imTokenAuthenticator,
+            AuthAdmissionLimiter authAdmissionLimiter,
+            LifecycleStateProvider lifecycleStateProvider) {
         this.connectionBindService = connectionBindService;
         this.imTokenAuthenticator = imTokenAuthenticator;
         this.authAdmissionLimiter = authAdmissionLimiter;
+        this.lifecycleStateProvider = lifecycleStateProvider;
     }
 
     @Override
@@ -68,6 +82,13 @@ public class AuthMessageHandler implements MessageHandler {
                     || connection.getStatus() == UserConnection.STATUS_DISCONNECTED) {
                 ImMetrics.gatewayEvent("auth_dropped_inactive");
                 return HandleResult.failure("连接已关闭", null);
+            }
+            // 节点排空或停机中拒绝新认证，避免客户端继续连入即将下线的网关。
+            if (lifecycleStateProvider != null && lifecycleStateProvider.isDrainingOrStopping()) {
+                ImMetrics.gatewayEvent("auth_rejected_draining");
+                ImMetrics.gatewayAuth(OpsConstants.TAG_UNKNOWN, OpsConstants.RESULT_DRAINING);
+                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 503, "节点正在排空维护，请重连其他节点");
+                return HandleResult.failureAndClose("节点正在排空维护", errorResp);
             }
             if (envelope.getBody() == null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "认证数据不能为空");
@@ -87,6 +108,7 @@ public class AuthMessageHandler implements MessageHandler {
             // 重连风暴保护：触发单节点 AUTH 令牌桶限流时先于验签与 Redis 查询返回 429 并关闭连接。
             if (authAdmissionLimiter != null && !authAdmissionLimiter.tryAcquire()) {
                 ImMetrics.gatewayEvent("auth_rate_limited");
+                ImMetrics.gatewayAuth(OpsConstants.TAG_UNKNOWN, OpsConstants.RESULT_RATE_LIMITED);
                 logger.warn("Auth admission rate limited: connectionID={}", connection.getConnectionID());
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 429, "认证请求过于频繁，请稍后重试");
                 return HandleResult.failureAndClose("认证请求过于频繁，请稍后重试", errorResp);
@@ -111,11 +133,15 @@ public class AuthMessageHandler implements MessageHandler {
             logger.debug("Authentication success: userID={}, sessionID={}, deviceID={}, connectionID={}",
                     session.getUserId(), session.getSessionId(), session.getDeviceId(), connection.getConnectionID());
 
+            ImMetrics.gatewayAuth(session.getPlatform(), OpsConstants.RESULT_SUCCESS);
             ServerEnvelope successResp = ServerEnvelope.auth(operationID,
                     Map.of("userID", session.getUserId(), "message", "认证成功"));
             return HandleResult.success(successResp);
         } catch (BusinessException e) {
             int code = e.getErrorCode() == ErrorCode.USER_BANNED ? 403 : 401;
+            ImMetrics.gatewayAuth(
+                    OpsConstants.TAG_UNKNOWN,
+                    code == 403 ? OpsConstants.RESULT_BANNED : OpsConstants.RESULT_REJECTED);
             String message = e.getErrorCode() != null ? e.getErrorCode().getDesc() : "认证失败";
             logger.warn("Authentication rejected: connectionID={}, code={}, reason={}",
                     connection.getConnectionID(), code, message);

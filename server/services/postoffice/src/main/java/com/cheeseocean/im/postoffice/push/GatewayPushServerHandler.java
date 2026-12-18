@@ -11,6 +11,7 @@ import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
 import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
 import com.cheeseocean.im.postoffice.api.AsyncOnlineDispatcher;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.kickoff.LocalKickoffExecutor;
@@ -48,6 +49,7 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
     private final ExecutorService controlExecutor;
     private final ExecutorService[] deliveryShards;
     private final byte[] expectedTokenBytes;
+    private final LifecycleStateProvider lifecycleStateProvider;
 
     public GatewayPushServerHandler(
             OnlineDispatcher onlineDispatcher,
@@ -55,6 +57,16 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             ExecutorService controlExecutor,
             ExecutorService[] deliveryShards,
             String authToken) {
+        this(onlineDispatcher, connectionManager, controlExecutor, deliveryShards, authToken, null);
+    }
+
+    public GatewayPushServerHandler(
+            OnlineDispatcher onlineDispatcher,
+            ConnectionManager connectionManager,
+            ExecutorService controlExecutor,
+            ExecutorService[] deliveryShards,
+            String authToken,
+            LifecycleStateProvider lifecycleStateProvider) {
         this.onlineDispatcher = onlineDispatcher;
         this.connectionManager = connectionManager;
         this.controlExecutor = controlExecutor;
@@ -62,6 +74,7 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
         this.expectedTokenBytes = authToken == null || authToken.isBlank()
                 ? null
                 : authToken.getBytes(StandardCharsets.UTF_8);
+        this.lifecycleStateProvider = lifecycleStateProvider;
     }
 
     @Override
@@ -157,13 +170,13 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
                                 GatewayPushStatus.FAILED, throwable.getMessage()));
                         return;
                     }
-                    GatewayPushStatus status = classifyDispatchResp(resp);
+                    GatewayPushStatus status = classifyForCurrentLifecycle(resp);
                     itemFuture.complete(new GatewayPushFrame.BatchItemResult(status, status.getDesc()));
                 });
                 return;
             }
             DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
-            GatewayPushStatus status = classifyDispatchResp(resp);
+            GatewayPushStatus status = classifyForCurrentLifecycle(resp);
             itemFuture.complete(new GatewayPushFrame.BatchItemResult(status, status.getDesc()));
         } catch (Exception exception) {
             log.warn("直连批推本地分发异常，userId={}", req.getUserId(), exception);
@@ -187,13 +200,13 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
                         writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.FAILED, throwable.getMessage()));
                         return;
                     }
-                    GatewayPushStatus status = classifyDispatchResp(resp);
+                    GatewayPushStatus status = classifyForCurrentLifecycle(resp);
                     writeFrame(ctx, GatewayPushFrame.response(requestId, status, status.getDesc()));
                 });
                 return;
             }
             DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
-            GatewayPushStatus status = classifyDispatchResp(resp);
+            GatewayPushStatus status = classifyForCurrentLifecycle(resp);
             writeFrame(ctx, GatewayPushFrame.response(requestId, status, status.getDesc()));
         } catch (Exception exception) {
             log.warn("直连推流本地分发异常，userId={}", req.getUserId(), exception);
@@ -215,6 +228,17 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             log.warn("直连推流踢线执行异常，userId={}", command.getUserId(), exception);
             writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.FAILED, exception.getMessage()));
         }
+    }
+
+    private GatewayPushStatus classifyForCurrentLifecycle(DispatchMessageResp resp) {
+        GatewayPushStatus status = classifyDispatchResp(resp);
+        if (status == GatewayPushStatus.NO_CONN
+                && lifecycleStateProvider != null
+                && lifecycleStateProvider.isDrainingOrStopping()) {
+            // 排空期间目标连接可能已迁往新网关，返回可重试 REJECTED 引导 postman 重查最新路由。
+            return GatewayPushStatus.REJECTED;
+        }
+        return status;
     }
 
     static GatewayPushStatus classifyDispatchResp(DispatchMessageResp resp) {

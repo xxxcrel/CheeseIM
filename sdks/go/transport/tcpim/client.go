@@ -81,7 +81,8 @@ const (
 	EventRevoke      EventKind = "revoke"
 	EventTyping      EventKind = "typing"
 	EventRoster      EventKind = "roster"
-	EventForceLogout EventKind = "force_logout"
+	EventForceLogout  EventKind = "force_logout"
+	EventServerGoaway EventKind = "server_goaway"
 	EventDisconnect  EventKind = "disconnect"
 	EventOverflow    EventKind = "overflow"
 	EventError       EventKind = "error"
@@ -98,6 +99,7 @@ type Event struct {
 	Revoke       *pb.ProtoChatRevokeNotify
 	Typing       *pb.ProtoChatTypingNotify
 	ForceLogout  *pb.ProtoForceLogoutNotify
+	ServerGoaway *ServerGoawayNotify
 	DroppedCount int
 	Err          error
 }
@@ -413,6 +415,13 @@ func (c *Client) handleFrameForSession(sess *connSession, frame Frame) {
 			return
 		}
 		c.emitForSession(sess, Event{Kind: EventForceLogout, RequestID: frame.RequestID, ForceLogout: &notify})
+	case CommandServerGoaway:
+		notify, err := DecodeServerGoawayNotify(frame.Payload)
+		if err != nil {
+			c.emitForSession(sess, Event{Kind: EventError, Err: err})
+			return
+		}
+		c.emitForSession(sess, Event{Kind: EventServerGoaway, RequestID: frame.RequestID, ServerGoaway: notify})
 	case CommandError:
 		c.emitForSession(sess, Event{Kind: EventError, RequestID: frame.RequestID, Err: errors.New(string(frame.Payload))})
 	}

@@ -140,6 +140,14 @@ export interface ProtoForceLogoutNotifyPayload {
   occurredAt: number;
 }
 
+export interface ProtoServerGoawayNotifyPayload {
+  reason: number;
+  reconnectDelayMinMs: number;
+  reconnectDelayMaxMs: number;
+  deadlineInMs: number;
+  endpointHints: string[];
+}
+
 export interface ProtoClientEnvelope {
   command: number;
   requestId: string;
@@ -165,6 +173,7 @@ export interface ProtoServerEnvelope {
   forceLogout?: ProtoForceLogoutNotifyPayload;
   chatTypingNotify?: ProtoChatTypingNotifyPayload;
   chatDeliveryNotify?: ProtoChatDeliveryNotifyPayload;
+  serverGoaway?: ProtoServerGoawayNotifyPayload;
 }
 
 class BinaryWriter {
@@ -662,6 +671,27 @@ export function decodeServerEnvelope(bytes: Uint8Array): ProtoServerEnvelope {
         out.chatDeliveryNotify = item;
         break;
       }
+      case 20: {
+        const sub = new BinaryReader(r.readBytes());
+        const item: ProtoServerGoawayNotifyPayload = {
+          reason: 0,
+          reconnectDelayMinMs: 0,
+          reconnectDelayMaxMs: 0,
+          deadlineInMs: 0,
+          endpointHints: [],
+        };
+        while (!sub.eof()) {
+          const t = sub.readTag();
+          if (t.fieldNumber === 1) item.reason = sub.readInt32();
+          else if (t.fieldNumber === 2) item.reconnectDelayMinMs = sub.readInt32();
+          else if (t.fieldNumber === 3) item.reconnectDelayMaxMs = sub.readInt32();
+          else if (t.fieldNumber === 4) item.deadlineInMs = sub.readInt64();
+          else if (t.fieldNumber === 5) item.endpointHints.push(sub.readString());
+          else sub.skipField(t.wireType);
+        }
+        out.serverGoaway = item;
+        break;
+      }
       default:
         r.skipField(wireType);
         break;
@@ -748,6 +778,16 @@ export function encodeServerEnvelopeForTest(env: ProtoServerEnvelope): Uint8Arra
     sub.writeInt64(4, env.chatDeliveryNotify.deliveredSeq);
     sub.writeInt64(5, env.chatDeliveryNotify.updatedAt);
     w.writeMessage(19, sub.finish());
+  } else if (env.serverGoaway) {
+    const sub = new BinaryWriter();
+    sub.writeInt32(1, env.serverGoaway.reason);
+    sub.writeInt32(2, env.serverGoaway.reconnectDelayMinMs);
+    sub.writeInt32(3, env.serverGoaway.reconnectDelayMaxMs);
+    sub.writeInt64(4, env.serverGoaway.deadlineInMs);
+    for (const hint of env.serverGoaway.endpointHints) {
+      sub.writeString(5, hint);
+    }
+    w.writeMessage(20, sub.finish());
   }
 
   return w.finish();
