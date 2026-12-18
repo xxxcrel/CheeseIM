@@ -21,8 +21,8 @@ Distributed Messaging Server · Go / TypeScript Client SDKs · CheeseWeb / Chees
 
 - **Post-Office Domain Model**: Cleanly separates front desk (`postdesk`), directory & ledger (`postbook`), parcel depot (`postdepot`), edge connections (`postoffice`), ordering & history (`postmaster`), intranet online delivery (`postman`), and offline push (`postbox`) across both single-process dev and distributed clusters.
 - **Unified Persistent Connection Protocol**: Uses Protobuf as a single cross-platform binary contract over both TCP and WebSocket transports for low-latency real-time messaging.
-- **Pluggable Multi-Engine Storage**: Built on a pluggable storage abstraction with partitioned PostgreSQL as the primary backend, compatible with MySQL and MongoDB, supporting physical separation between relational metadata and message history.
-- **Zero-Impact Operations Control Plane (CheeseOps)**: Runs an isolated intranet `ops-center` control plane probing management-port `/ops/**` endpoints on `ops-agent`, delivering live cluster topology & listening port views, graceful `SERVER_GOAWAY` connection draining, `@RuntimeTunable` hot config with rollback, content filtering hot-push, and read-only entity diagnostics.
+- **Flexible Multi-Storage Support**: Recommended with PostgreSQL out of the box and compatible with MySQL and MongoDB, supporting separate storage for business data and message history to scale cleanly.
+- **Standalone Operations Console**: Runs independently without impacting live messaging traffic, offering cluster visibility, live configuration updates with rollback, content filtering management, graceful node draining, and everyday diagnostics.
 
 ---
 
@@ -73,7 +73,7 @@ Desktop (`CheeseDesk`), web (`CheeseWeb`), and terminal (`CheeseBox`) clients in
 
 ## Operations Console
 
-CheeseOps (`apps/CheeseOps` + `server/runtime/ops-center` + `server/infra/ops-agent`) operates on an isolated intranet management plane probing only `/ops/**` management ports, ensuring zero business-path impact if the control plane stops.
+CheeseOps is a standalone operations console decoupled from core messaging traffic—maintenance or downtime never disrupts live chats, covering day-to-day cluster monitoring, configuration updates, and node management.
 
 <table>
   <tr>
