@@ -1,0 +1,13 @@
+dependencies {
+    implementation project(':common-api')
+    implementation 'com.fasterxml.jackson.core:jackson-databind'
+    implementation 'jakarta.validation:jakarta.validation-api'
+}
+
+bootJar {
+    enabled = false
+}
+
+jar {
+    enabled = true
+}

@@ -1,47 +1,38 @@
 package com.cheeseocean.im.postoffice.config;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.util.UUID;
-
 /**
- * 提供当前 postoffice 节点的唯一标识。
- *
- * <p>节点 ID 来源（优先级从高到低）：
- * <ol>
- *   <li>{@code cheeseim.postoffice.node-id} 配置项（cluster 模式必须显式配置，如 hostname 或 Pod 名）</li>
- *   <li>非 cluster 环境自动生成随机 {@link UUID}</li>
- * </ol>
- *
- * <p>该标识写入 {@code RouteSnapshot.gatewayNode}，供 postman 按节点直推在线消息。
+ * {@code postoffice} 节点身份适配器，委托至 {@code common-core} 统一的
+ * {@link com.cheeseocean.im.common.core.node.NodeIdentityProvider}。
  *
  * @author xxxcrel
  */
 @Component
-public class NodeIdentityProvider {
-
-    private final String nodeId;
+public class NodeIdentityProvider extends com.cheeseocean.im.common.core.node.NodeIdentityProvider {
 
     @Autowired
     public NodeIdentityProvider(
+            @Value("${cheeseim.node.id:}") String globalNodeId,
             @Value("${cheeseim.postoffice.node-id:}") String configuredId,
+            @Value("${spring.application.name:cheese-im-postoffice}") String applicationName,
+            @Value("${cheeseim.cluster.id:default}") String clusterId,
             @Value("${spring.profiles.active:}") String activeProfiles,
             @Value("${cheeseim.runtime.mode:}") String runtimeMode) {
-        if (configuredId != null && !configuredId.isBlank()) {
-            this.nodeId = configuredId;
-            return;
-        }
-        if (containsClusterProfile(activeProfiles) || "cluster".equalsIgnoreCase(trim(runtimeMode))) {
-            throw new IllegalStateException(
-                    "cluster 模式必须配置稳定的 cheeseim.postoffice.node-id（CHEESEIM_POSTOFFICE_NODE_ID）");
-        }
-        this.nodeId = UUID.randomUUID().toString();
+        super(globalNodeId, configuredId, applicationName, clusterId, "dev", "unknown", activeProfiles, runtimeMode);
     }
 
     /**
-     * 纯单元测试兼容入口；生产 Spring 装配固定使用带 profile 的构造器。
+     * 单元测试兼容构造器。
+     */
+    public NodeIdentityProvider(String configuredId, String activeProfiles, String runtimeMode) {
+        super(null, configuredId, "cheese-im-postoffice", "default", "dev", "unknown", activeProfiles, runtimeMode);
+    }
+
+    /**
+     * 纯单元测试兼容入口。
      */
     public NodeIdentityProvider(String configuredId) {
         this(configuredId, "", "");
@@ -49,26 +40,5 @@ public class NodeIdentityProvider {
 
     NodeIdentityProvider(String configuredId, String activeProfiles) {
         this(configuredId, activeProfiles, "");
-    }
-
-    /** 返回当前节点唯一标识（非空）。 */
-    public String getNodeId() {
-        return nodeId;
-    }
-
-    private static boolean containsClusterProfile(String activeProfiles) {
-        if (activeProfiles == null || activeProfiles.isBlank()) {
-            return false;
-        }
-        for (String profile : activeProfiles.split(",")) {
-            if ("cluster".equalsIgnoreCase(profile.trim())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static String trim(String value) {
-        return value == null ? "" : value.trim();
     }
 }

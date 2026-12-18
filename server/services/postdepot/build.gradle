@@ -11,6 +11,7 @@ dependencies {
     implementation 'io.micrometer:micrometer-core'
 
     runtimeOnly project(':infra-state')
+    runtimeOnly project(':ops-agent')
     runtimeOnly project(':storage-postgres')
     runtimeOnly project(':storage-mysql')
     runtimeOnly project(':storage-mongo')

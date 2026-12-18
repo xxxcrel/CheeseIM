@@ -4,6 +4,7 @@ dependencies {
     implementation(project(':common-core')) {
         transitive = false
     }
+    runtimeOnly project(':ops-agent')
     runtimeOnly(project(':infra-state')) {
         transitive = false
     }

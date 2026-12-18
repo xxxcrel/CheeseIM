@@ -2,10 +2,9 @@ package com.cheeseocean.im.postoffice.config;
 
 import org.junit.jupiter.api.Test;
 
-import java.util.UUID;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -24,13 +23,14 @@ class NodeIdentityProviderTest {
     }
 
     @Test
-    void shouldGenerateUuidWhenConfiguredIdIsNull() {
-        NodeIdentityProvider provider = new NodeIdentityProvider(null, "all");
-        String nodeId = provider.getNodeId();
+    void shouldGenerateHostnameWithRandomSuffixWhenConfiguredIdIsNull() {
+        NodeIdentityProvider first = new NodeIdentityProvider(null, "all");
+        NodeIdentityProvider second = new NodeIdentityProvider(null, "all");
+        String nodeId = first.getNodeId();
         assertNotNull(nodeId);
         assertFalse(nodeId.isBlank());
-        // 验证是合法 UUID 格式
-        UUID.fromString(nodeId); // throws if not valid UUID
+        assertTrue(nodeId.matches("[a-z0-9-]+-[a-z0-9]{6}"));
+        assertNotEquals(first.getNodeId(), second.getNodeId());
     }
 
     @Test

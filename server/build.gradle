@@ -361,9 +361,9 @@ tasks.register('verifyCodeConventions') {
 
 def moduleDependencyGraphViolations = []
 gradle.projectsEvaluated {
-    def adapterProjects = ['infra-queue', 'infra-state', 'storage-mongo', 'storage-jdbc', 'storage-postgres', 'storage-mysql', 'object-storage-local', 'object-storage-s3'] as Set
+    def adapterProjects = ['infra-queue', 'infra-state', 'storage-mongo', 'storage-jdbc', 'storage-postgres', 'storage-mysql', 'object-storage-local', 'object-storage-s3', 'ops-agent'] as Set
     def serviceProjects = ['postdesk', 'postbook', 'postdepot', 'postoffice', 'postbox', 'postmaster', 'postman'] as Set
-    def runtimeProjects = ['bootstrap-all', 'ops-cli'] as Set
+    def runtimeProjects = ['bootstrap-all', 'ops-cli', 'ops-center'] as Set
 
     def collectProjectDeps = { Project p, String configName ->
         def cfg = p.configurations.findByName(configName)
@@ -449,6 +449,7 @@ tasks.register('verifyPackageOwnershipBoundary') {
         def moduleRootPackages = [
                 'common/common-api'     : 'com.cheeseocean.im.common.api',
                 'common/common-core'    : 'com.cheeseocean.im.common.core',
+                'common/ops-api'        : 'com.cheeseocean.im.common.ops',
                 'infra/config'              : 'com.cheeseocean.im.config',
                 'infra/infra-queue'         : 'com.cheeseocean.im.infra.queue',
                 'infra/infra-state'     : 'com.cheeseocean.im.infra.state',
@@ -458,8 +459,10 @@ tasks.register('verifyPackageOwnershipBoundary') {
                 'infra/storage-mysql'   : 'com.cheeseocean.im.storage.mysql',
                 'infra/object-storage-local': 'com.cheeseocean.im.objectstorage.local',
                 'infra/object-storage-s3'   : 'com.cheeseocean.im.objectstorage.s3',
+                'infra/ops-agent'           : 'com.cheeseocean.im.infra.ops',
                 'runtime/bootstrap-all'     : 'com.cheeseocean.im.bootstrap.all',
                 'runtime/ops-cli'           : 'com.cheeseocean.im.ops',
+                'runtime/ops-center'        : 'com.cheeseocean.im.opscenter',
                 'services/postdesk'         : 'com.cheeseocean.im.postdesk',
                 'services/postbook'         : 'com.cheeseocean.im.postbook',
                 'services/postdepot'        : 'com.cheeseocean.im.postdepot',

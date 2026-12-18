@@ -40,6 +40,9 @@ public final class CommonLoggers {
     /** 离线信箱模块：OFFLINE_PUSH 消费、推送租约状态机与五厂商离线推送 */
     public static final Logger POSTBOX = LoggerFactory.getLogger("postbox");
 
+    /** 运维控制面与节点代理模块：ops-agent / ops-center 生命周期、动态配置与审计 */
+    public static final Logger OPS = LoggerFactory.getLogger("ops");
+
     private CommonLoggers() {
     }
 }

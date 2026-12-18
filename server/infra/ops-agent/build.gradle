@@ -1,0 +1,21 @@
+dependencies {
+    implementation project(':common-api')
+    implementation project(':common-core')
+    implementation project(':ops-api')
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'com.fasterxml.jackson.core:jackson-databind'
+    implementation 'com.google.re2j:re2j:1.8'
+    compileOnly 'org.springframework.data:spring-data-redis'
+    testImplementation 'org.springframework.data:spring-data-redis'
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+}
+
+bootJar {
+    enabled = false
+}
+
+jar {
+    enabled = true
+}

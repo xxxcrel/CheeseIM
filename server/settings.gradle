@@ -56,8 +56,10 @@ rootProject.name = 'CheeseIMServer'
 // 共享契约与核心端口
 include 'common-api'
 include 'common-core'
+include 'ops-api'
 project(':common-api').projectDir = file('common/common-api')
 project(':common-core').projectDir = file('common/common-core')
+project(':ops-api').projectDir = file('common/ops-api')
 
 // 基础设施、存储适配器与公共配置
 include 'infra-queue'
@@ -68,6 +70,7 @@ include 'storage-postgres'
 include 'storage-mysql'
 include 'object-storage-local'
 include 'object-storage-s3'
+include 'ops-agent'
 include 'config'
 project(':infra-queue').projectDir = file('infra/infra-queue')
 project(':infra-state').projectDir = file('infra/infra-state')
@@ -77,6 +80,7 @@ project(':storage-postgres').projectDir = file('infra/storage-postgres')
 project(':storage-mysql').projectDir = file('infra/storage-mysql')
 project(':object-storage-local').projectDir = file('infra/object-storage-local')
 project(':object-storage-s3').projectDir = file('infra/object-storage-s3')
+project(':ops-agent').projectDir = file('infra/ops-agent')
 project(':config').projectDir = file('infra/config')
 
 // 独立可部署业务服务（邮局域七服务）
@@ -98,5 +102,7 @@ project(':postman').projectDir = file('services/postman')
 // 运行入口与运维工具
 include 'bootstrap-all'
 include 'ops-cli'
+include 'ops-center'
 project(':bootstrap-all').projectDir = file('runtime/bootstrap-all')
 project(':ops-cli').projectDir = file('runtime/ops-cli')
+project(':ops-center').projectDir = file('runtime/ops-center')

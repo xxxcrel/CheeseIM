@@ -1,6 +1,7 @@
 dependencies {
     implementation project(':common-core')
     runtimeOnly project(':infra-state')
+    runtimeOnly project(':ops-agent')
     runtimeOnly project(':infra-queue')
     implementation project(':common-api')
     implementation project(':config')
@@ -15,6 +16,7 @@ dependencies {
     implementation 'io.netty:netty-all'
     implementation 'org.springframework.boot:spring-boot-starter-web'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'jakarta.validation:jakarta.validation-api'
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 
     // 测试依赖
