@@ -20,6 +20,9 @@ import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.ops.OpsConstants;
+import com.cheeseocean.im.common.core.ops.OpsEmergencyGuard;
 import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.common.core.util.IdGenerator;
@@ -50,6 +53,8 @@ public class MessageSendPipeline {
     private final MessageHistoryRepository messageHistoryRepository;
     private final Supplier<MessageSendPermissionService> messageSendPermissionSupplier;
     private final Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier;
+    private final MessageContentFilter messageContentFilter;
+    private final OpsEmergencyGuard emergencyGuard;
 
     public MessageSendPipeline(
             IngressMessagePublisher ingressMessagePublisher,
@@ -57,25 +62,67 @@ public class MessageSendPipeline {
             MessageHistoryRepository messageHistoryRepository,
             Supplier<MessageSendPermissionService> messageSendPermissionSupplier,
             Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier) {
+        this(
+                ingressMessagePublisher,
+                messageSendInboxStore,
+                messageHistoryRepository,
+                messageSendPermissionSupplier,
+                groupMessageSendPermissionSupplier,
+                null,
+                null);
+    }
+
+    public MessageSendPipeline(
+            IngressMessagePublisher ingressMessagePublisher,
+            MessageSendInboxStore messageSendInboxStore,
+            MessageHistoryRepository messageHistoryRepository,
+            Supplier<MessageSendPermissionService> messageSendPermissionSupplier,
+            Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier,
+            MessageContentFilter messageContentFilter) {
+        this(
+                ingressMessagePublisher,
+                messageSendInboxStore,
+                messageHistoryRepository,
+                messageSendPermissionSupplier,
+                groupMessageSendPermissionSupplier,
+                messageContentFilter,
+                null);
+    }
+
+    public MessageSendPipeline(
+            IngressMessagePublisher ingressMessagePublisher,
+            MessageSendInboxStore messageSendInboxStore,
+            MessageHistoryRepository messageHistoryRepository,
+            Supplier<MessageSendPermissionService> messageSendPermissionSupplier,
+            Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier,
+            MessageContentFilter messageContentFilter,
+            OpsEmergencyGuard emergencyGuard) {
         this.ingressMessagePublisher = ingressMessagePublisher;
         this.messageSendInboxStore = messageSendInboxStore;
         this.messageHistoryRepository = messageHistoryRepository;
         this.messageSendPermissionSupplier = messageSendPermissionSupplier;
         this.groupMessageSendPermissionSupplier = groupMessageSendPermissionSupplier;
+        this.messageContentFilter = messageContentFilter;
+        this.emergencyGuard = emergencyGuard;
     }
 
     public SendMessageResp sendMessage(SendMessageReq req) {
+        long startedAtNanos = ImMetrics.startTimer();
         PreparedSend prepared = prepareSend(req);
         if (prepared.immediateResp() != null) {
+            recordSendOutcome(prepared.immediateResp(), startedAtNanos);
             return prepared.immediateResp();
         }
         try {
             ingressMessagePublisher.publish(prepared.message());
         } catch (RuntimeException exception) {
+            ImMetrics.chatSend(OpsConstants.RESULT_QUEUE_FAILED);
             releaseAfterFailure(prepared.inboxKey(), prepared.ownerToken(), exception);
             throw exception;
         }
-        return markAcceptedAndBuildResp(prepared);
+        SendMessageResp resp = markAcceptedAndBuildResp(prepared);
+        recordSendOutcome(resp, startedAtNanos);
+        return resp;
     }
 
     /**
@@ -124,7 +171,6 @@ public class MessageSendPipeline {
             releaseAfterFailure(prepared.inboxKey(), prepared.ownerToken(), exception);
             return CompletableFuture.failedFuture(exception);
         }
-
         if (publishFuture.isDone()) {
             return completeAfterPublishInline(publishFuture, prepared);
         }
@@ -143,6 +189,17 @@ public class MessageSendPipeline {
         if (msg.getClientMsgId() == null || msg.getClientMsgId().isBlank()
                 || msg.getSenderId() == null || msg.getSenderId().isBlank()) {
             return PreparedSend.immediate(rejectedResp(msg, ErrorCode.INVALID_PARAM));
+        }
+        if (emergencyGuard != null) {
+            if (emergencyGuard.isMaintenanceReadonly()) {
+                return PreparedSend.immediate(rejectedResp(msg, ErrorCode.MSG_SEND_FAILED));
+            }
+            if (msg.getChatType() == ChatType.GROUP && !emergencyGuard.isGroupChatSendEnabled()) {
+                return PreparedSend.immediate(rejectedResp(msg, ErrorCode.MSG_SEND_FAILED));
+            }
+        }
+        if (msg.getGatewayRecvAtMs() <= 0L) {
+            msg.setGatewayRecvAtMs(System.currentTimeMillis());
         }
         String conversationId = ConversationIdUtil.buildConversationId(
                 msg.getChatType(), msg.getSenderId(), msg.getReceiverId(), msg.getGroupId());
@@ -199,6 +256,15 @@ public class MessageSendPipeline {
         // 首次允许结果会固定有效推送策略；租约恢复复用该结果，不让动态配置变化改写同一消息。
         if (effectiveOfflinePush == null) {
             try {
+                if (messageContentFilter != null) {
+                    MessageContentFilter.FilterDecision decision =
+                            messageContentFilter.evaluate(msg, conversationId);
+                    if (decision != null && decision.isBlocked()) {
+                        messageSendInboxStore.release(inboxKey, ownerToken);
+                        msg.setServerMsgId(null);
+                        return PreparedSend.immediate(rejectedResp(msg, ErrorCode.MSG_CONTENT_BLOCKED));
+                    }
+                }
                 SendMessageResp blocked = checkMessagePermission(msg, conversationId, options);
                 if (blocked != null) {
                     messageSendInboxStore.release(inboxKey, ownerToken);
@@ -502,5 +568,30 @@ public class MessageSendPipeline {
 
     private static SendMessageResp rejectedResp(Message msg, ErrorCode errorCode) {
         return buildResp(msg, false, 0L, errorCode);
+    }
+
+    private static void recordSendOutcome(SendMessageResp resp, long startedAtNanos) {
+        ImMetrics.messageStageLatency(OpsConstants.STAGE_GATEWAY_INGRESS, System.nanoTime() - startedAtNanos);
+        if (resp == null) {
+            ImMetrics.chatSend(OpsConstants.RESULT_INTERNAL_ERROR);
+            return;
+        }
+        if (resp.isAccepted()) {
+            ImMetrics.chatSend(OpsConstants.RESULT_ACCEPTED);
+            return;
+        }
+        int code = resp.getErrorCode();
+        if (code == ErrorCode.MSG_CONTENT_BLOCKED.getCode()) {
+            ImMetrics.chatSend(OpsConstants.RESULT_CONTENT_BLOCKED);
+        } else if (code == ErrorCode.INVALID_PARAM.getCode()) {
+            ImMetrics.chatSend(OpsConstants.RESULT_INVALID_PARAM);
+        } else if (code == ErrorCode.GROUP_NOT_MEMBER.getCode()
+                || code == ErrorCode.GROUP_MEMBER_MUTED.getCode()
+                || code == ErrorCode.GROUP_UNAVAILABLE.getCode()
+                || code == ErrorCode.GROUP_NOT_FOUND.getCode()) {
+            ImMetrics.chatSend(OpsConstants.RESULT_PERMISSION_DENIED);
+        } else {
+            ImMetrics.chatSend(OpsConstants.RESULT_REJECTED);
+        }
     }
 }

@@ -1,5 +1,9 @@
 package com.cheeseocean.im.postoffice.config;
 
+import com.cheeseocean.im.common.api.enums.RuntimeConfigGroupEnum;
+import com.cheeseocean.im.common.core.ops.RuntimeTunable;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -29,8 +33,17 @@ public class ServerProperties {
     /** 网关侧单聊发送权限只读短 TTL L1 缓存配置，削减高频单聊跨进程 Dubbo RPC。 */
     @Data
     public static class SendPermissionCacheConfig {
-        private boolean enabled = true;
-        private long ttlMs = 5_000L;
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.RATE_LIMIT_AND_CACHE,
+                description = "网关本地发送权限短缓存开关")
+        private volatile boolean enabled = true;
+
+        @Min(0)
+        @Max(60_000)
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.RATE_LIMIT_AND_CACHE,
+                description = "网关本地发送权限短缓存 TTL（毫秒）")
+        private volatile long ttlMs = 5_000L;
         private int maxEntries = 100_000;
     }
 
@@ -38,9 +51,27 @@ public class ServerProperties {
     @Data
     public static class MessageLimitsConfig {
         private int maxEnvelopeBodyBytes = 65536;
-        private int maxTextBytes = 16384;
-        private int maxCustomBytes = 65536;
-        private int maxMediaMetadataBytes = 32768;
+
+        @Min(1024)
+        @Max(65536)
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.CHAT_AND_MESSAGE,
+                description = "单条文本消息最大载荷字节数")
+        private volatile int maxTextBytes = 16384;
+
+        @Min(1024)
+        @Max(65536)
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.CHAT_AND_MESSAGE,
+                description = "单条自定义消息最大载荷字节数")
+        private volatile int maxCustomBytes = 65536;
+
+        @Min(1024)
+        @Max(65536)
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.CHAT_AND_MESSAGE,
+                description = "单条媒体元数据消息最大载荷字节数")
+        private volatile int maxMediaMetadataBytes = 32768;
         private int maxDefaultBytes = 32768;
         /** 单连接允许同时在途的异步 CHAT_SEND 上限，防止慢下游时单连接无限积压内存；<=0 表示不限制。 */
         private int maxInflightSendsPerConn = 16;
@@ -145,18 +176,49 @@ public class ServerProperties {
 
     @Data
     public static class ConnectionConfig {
-        private String multiLoginStrategy = "SAME_TERMINAL_KICK";
-        private long timeoutMs = 300_000L;
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.CONNECTION_AND_AUTH,
+                description = "用户多端登录冲突与互踢下线策略",
+                confirmRequired = true,
+                allowedValues = {"DEFAULT_NOT_KICK", "PC_AND_OTHER", "SAME_TERMINAL_KICK", "SAME_CLASS_KICK"})
+        private volatile String multiLoginStrategy = "SAME_TERMINAL_KICK";
+
+        @Min(30_000)
+        @Max(900_000)
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.CONNECTION_AND_AUTH,
+                description = "客户端长连接心跳空闲超时下线毫秒数")
+        private volatile long timeoutMs = 300_000L;
+
         /** 单 postoffice 节点的 TCP + WS 总连接上限，包含未认证连接。 */
-        private int maxConnections = 100_000;
+        @Min(1_000)
+        @Max(500_000)
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.CONNECTION_AND_AUTH,
+                description = "单网关节点最大承载连接软上限")
+        private volatile int maxConnections = 100_000;
+
         /** 单节点内单用户已认证连接上限；跨节点一致性由 {@link LoginLeaseConfig} 全局登录租约负责。 */
-        private int maxConnectionsPerUser = 10;
+        @Min(1)
+        @Max(50)
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.CONNECTION_AND_AUTH,
+                description = "单用户允许同时在线的最大设备连接数",
+                confirmRequired = true)
+        private volatile int maxConnectionsPerUser = 10;
+
         /** 断连后远端 Redis 路由/租约清理线程数；<=0 时按 CPU 核数（至少 4）自动取值。 */
         private int cleanupThreads = 0;
         /** 断连清理队列容量，吸收弱网重连风暴。 */
         private int cleanupQueueCapacity = 50_000;
+
         /** 单网关节点每秒允许进入 IM Token 验签与撤销态校验的 AUTH 令牌速率，<=0 表示不限流。 */
-        private int authRateLimitPerSecond = 0;
+        @Min(0)
+        @Max(50_000)
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.RATE_LIMIT_AND_CACHE,
+                description = "单网关节点每秒 AUTH 准入令牌速率（0 表示不限流）")
+        private volatile int authRateLimitPerSecond = 0;
         /** AUTH 限流令牌桶突发容量；<=0 时取 max(100, authRateLimitPerSecond)。 */
         private int authRateLimitBurst = 0;
 
@@ -202,7 +264,12 @@ public class ServerProperties {
         private int workerThreads = 0;
         private int idleTimeout = 300;
         /** 建连后未完成认证的最大宽限时间（秒），<=0 表示不启用。 */
-        private int authTimeoutSeconds = 15;
+        @Min(3)
+        @Max(60)
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.CONNECTION_AND_AUTH,
+                description = "物理建连后未完成 AUTH 帧握手的自动断连秒数")
+        private volatile int authTimeoutSeconds = 15;
         /** <=0 时不强制设置 SO_RCVBUF，交由 OS TCP 自动调优以降低每连接内核缓冲区内存占用。 */
         private int receiveBufferSize = 0;
         /** <=0 时不强制设置 SO_SNDBUF，交由 OS TCP 自动调优。 */

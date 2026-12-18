@@ -1,5 +1,7 @@
 package com.cheeseocean.im.common.core.auth;
 
+import com.cheeseocean.im.common.api.enums.RuntimeConfigGroupEnum;
+import com.cheeseocean.im.common.core.ops.RuntimeTunable;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -19,11 +21,28 @@ public class ImTokenProperties {
     /** JWT 签发者标识（iss）；为空时不校验 iss。 */
     private String issuer = "cheeseim";
     /** S2S 代签默认有效期（秒），默认 12 小时。 */
-    private long defaultTtlSeconds = 43_200L;
+    @RuntimeTunable(
+            group = RuntimeConfigGroupEnum.CONNECTION_AND_AUTH,
+            description = "新签发 IM Token 默认有效时长（秒）",
+            min = 300,
+            max = 2_592_000)
+    private volatile long defaultTtlSeconds = 43_200L;
+
     /** 允许签发的最大有效期（秒），默认 7 天。 */
-    private long maxTtlSeconds = 604_800L;
+    @RuntimeTunable(
+            group = RuntimeConfigGroupEnum.CONNECTION_AND_AUTH,
+            description = "IM Token 允许签发的最大有效时长（秒）",
+            min = 300,
+            max = 2_592_000)
+    private volatile long maxTtlSeconds = 604_800L;
+
     /** 跨机时钟偏移容忍窗口（秒）。 */
-    private long allowedClockSkewSeconds = 30L;
+    @RuntimeTunable(
+            group = RuntimeConfigGroupEnum.CONNECTION_AND_AUTH,
+            description = "IM Token 验签跨机时钟偏移容忍秒数",
+            min = 0,
+            max = 300)
+    private volatile long allowedClockSkewSeconds = 30L;
     /** 非封禁类撤销记录在 Redis 中的默认保留期（秒），默认与最大 Token 有效期对齐（7 天）。 */
     private long revocationTtlSeconds = 604_800L;
 

@@ -16,6 +16,8 @@ import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 
 import java.util.LinkedHashMap;
@@ -38,8 +40,9 @@ public class TypingStateServiceImpl implements TypingStateService {
     private static final int MAX_TTL_SECONDS = 5;
     private final GroupMembershipFacade groupMembershipFacade;
     private final TypingStateStore typingStateStore;
-    private final int defaultTtlSeconds;
-    private final int maxNormalGroupMembers;
+    private final PostmasterTypingProperties typingProperties;
+    private final int fallbackDefaultTtlSeconds;
+    private final int fallbackMaxNormalGroupMembers;
 
     @DubboReference(check = false)
     private ConversationPermissionService conversationPermissionService;
@@ -47,15 +50,26 @@ public class TypingStateServiceImpl implements TypingStateService {
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher controlNotificationDispatcher;
 
+    @Autowired
     public TypingStateServiceImpl(
             GroupMembershipFacade groupMembershipFacade,
             TypingStateStore typingStateStore,
+            ObjectProvider<PostmasterTypingProperties> typingPropertiesProvider,
             @Value("${cheeseim.typing.default-ttl-seconds:4}") int defaultTtlSeconds,
             @Value("${cheeseim.typing.max-normal-group-members:100}") int maxNormalGroupMembers) {
         this.groupMembershipFacade = groupMembershipFacade;
         this.typingStateStore = typingStateStore;
-        this.defaultTtlSeconds = clampTtl(defaultTtlSeconds);
-        this.maxNormalGroupMembers = Math.max(1, maxNormalGroupMembers);
+        this.typingProperties = typingPropertiesProvider == null ? null : typingPropertiesProvider.getIfAvailable();
+        this.fallbackDefaultTtlSeconds = clampTtl(defaultTtlSeconds);
+        this.fallbackMaxNormalGroupMembers = Math.max(1, maxNormalGroupMembers);
+    }
+
+    public TypingStateServiceImpl(
+            GroupMembershipFacade groupMembershipFacade,
+            TypingStateStore typingStateStore,
+            int defaultTtlSeconds,
+            int maxNormalGroupMembers) {
+        this(groupMembershipFacade, typingStateStore, null, defaultTtlSeconds, maxNormalGroupMembers);
     }
 
     @Override
@@ -150,7 +164,10 @@ public class TypingStateServiceImpl implements TypingStateService {
                 return TargetResolution.unsupported();
             }
             List<String> members = groupMembershipFacade.loadGroupMembers(groupId);
-            if (members == null || members.isEmpty() || members.size() > maxNormalGroupMembers) {
+            int effectiveMaxMembers = typingProperties != null
+                    ? Math.max(1, typingProperties.getMaxNormalGroupMembers())
+                    : fallbackMaxNormalGroupMembers;
+            if (members == null || members.isEmpty() || members.size() > effectiveMaxMembers) {
                 return TargetResolution.unsupported();
             }
             return TargetResolution.supported(
@@ -176,7 +193,10 @@ public class TypingStateServiceImpl implements TypingStateService {
     }
 
     private int effectiveTtl(int requestedTtlSeconds) {
-        return requestedTtlSeconds <= 0 ? defaultTtlSeconds : clampTtl(requestedTtlSeconds);
+        int effectiveDefault = typingProperties != null
+                ? clampTtl(typingProperties.getDefaultTtlSeconds())
+                : fallbackDefaultTtlSeconds;
+        return requestedTtlSeconds <= 0 ? effectiveDefault : clampTtl(requestedTtlSeconds);
     }
 
     private int clampTtl(int ttlSeconds) {

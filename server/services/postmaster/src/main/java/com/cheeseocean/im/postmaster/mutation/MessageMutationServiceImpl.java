@@ -24,6 +24,7 @@ import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -58,7 +59,8 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     private static final String REVOKED_SUFFIX = ":REVOKED";
 
     private final MessageHistoryRepository messageHistoryRepository;
-    private final long revokeWindowMillis;
+    private final PostmasterMessageMutationProperties mutationProperties;
+    private final long fallbackRevokeWindowMillis;
     private final GroupMembershipFacade groupMembershipFacade;
     private final ConversationControlEventRepository controlEventRepository;
     private final ObjectMapper objectMapper;
@@ -74,13 +76,15 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     @Autowired
     public MessageMutationServiceImpl(
             MessageHistoryRepository messageHistoryRepository,
+            ObjectProvider<PostmasterMessageMutationProperties> mutationPropertiesProvider,
             @Value("${cheeseim.message-mutation.revoke-window-seconds:120}") long revokeWindowSeconds,
             GroupMembershipFacade groupMembershipFacade,
             ConversationControlEventRepository controlEventRepository,
             ObjectMapper objectMapper,
             ConversationStateStore conversationStateStore) {
         this.messageHistoryRepository = messageHistoryRepository;
-        this.revokeWindowMillis = Math.max(1L, revokeWindowSeconds) * 1_000L;
+        this.mutationProperties = mutationPropertiesProvider == null ? null : mutationPropertiesProvider.getIfAvailable();
+        this.fallbackRevokeWindowMillis = Math.max(1L, revokeWindowSeconds) * 1_000L;
         this.groupMembershipFacade = groupMembershipFacade;
         this.controlEventRepository = controlEventRepository;
         this.objectMapper = objectMapper;
@@ -93,6 +97,17 @@ public class MessageMutationServiceImpl implements MessageMutationService {
                 new ArrayBlockingQueue<>(2_000),
                 new DaemonThreadFactory("revoke-notify-"),
                 new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    public MessageMutationServiceImpl(
+            MessageHistoryRepository messageHistoryRepository,
+            long revokeWindowSeconds,
+            GroupMembershipFacade groupMembershipFacade,
+            ConversationControlEventRepository controlEventRepository,
+            ObjectMapper objectMapper,
+            ConversationStateStore conversationStateStore) {
+        this(messageHistoryRepository, null, revokeWindowSeconds, groupMembershipFacade,
+                controlEventRepository, objectMapper, conversationStateStore);
     }
 
     @PreDestroy
@@ -131,7 +146,10 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         if (!operatorUserId.equals(mapping.getSenderId())) {
             return MessageMutationResult.rejected("REVOKE_FORBIDDEN", "只能撤回自己发送的消息");
         }
-        if (mapping.getSendTime() == null || System.currentTimeMillis() - mapping.getSendTime() > revokeWindowMillis) {
+        long effectiveRevokeWindowMillis = mutationProperties != null
+                ? Math.max(1L, mutationProperties.getRevokeWindowSeconds()) * 1_000L
+                : fallbackRevokeWindowMillis;
+        if (mapping.getSendTime() == null || System.currentTimeMillis() - mapping.getSendTime() > effectiveRevokeWindowMillis) {
             return MessageMutationResult.rejected("REVOKE_WINDOW_EXPIRED", "已超过撤回时间窗口");
         }
 

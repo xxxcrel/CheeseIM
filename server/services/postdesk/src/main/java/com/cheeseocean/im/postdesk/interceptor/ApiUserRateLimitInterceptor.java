@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postdesk.interceptor;
 
 import com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver;
+import com.cheeseocean.im.postdesk.filter.ApiRateLimitProperties;
 import com.cheeseocean.im.postdesk.filter.RedisFixedWindowRateLimiter;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
@@ -9,7 +10,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.NonNull;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -29,22 +29,13 @@ import java.time.Clock;
 public class ApiUserRateLimitInterceptor implements HandlerInterceptor {
 
     private final RedisFixedWindowRateLimiter rateLimiter;
-    private final boolean enabled;
-    private final long userRequestsPerWindow;
+    private final ApiRateLimitProperties properties;
 
     @Autowired
     public ApiUserRateLimitInterceptor(
             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
-            @Value("${cheeseim.api.rate-limit.enabled:true}") boolean enabled,
-            @Value("${cheeseim.api.rate-limit.user-requests-per-window:120}") long userRequestsPerWindow,
-            @Value("${cheeseim.api.rate-limit.window-seconds:60}") long windowSeconds,
-            @Value("${cheeseim.api.rate-limit.fail-open-retry-millis:1000}") long failOpenRetryMillis) {
-        this(redisTemplateProvider.getIfAvailable(),
-                Clock.systemUTC(),
-                enabled,
-                userRequestsPerWindow,
-                windowSeconds,
-                failOpenRetryMillis);
+            ApiRateLimitProperties properties) {
+        this(redisTemplateProvider.getIfAvailable(), Clock.systemUTC(), properties);
     }
 
     ApiUserRateLimitInterceptor(
@@ -54,10 +45,27 @@ public class ApiUserRateLimitInterceptor implements HandlerInterceptor {
             long userRequestsPerWindow,
             long windowSeconds,
             long failOpenRetryMillis) {
+        ApiRateLimitProperties props = new ApiRateLimitProperties();
+        props.setEnabled(enabled);
+        props.setUserRequestsPerWindow(userRequestsPerWindow);
+        props.setWindowSeconds(windowSeconds);
+        props.setFailOpenRetryMillis(failOpenRetryMillis);
         this.rateLimiter = new RedisFixedWindowRateLimiter(
                 redisTemplate, clock, windowSeconds, failOpenRetryMillis, "user_");
-        this.enabled = enabled;
-        this.userRequestsPerWindow = Math.min(1_000_000_000L, Math.max(1L, userRequestsPerWindow));
+        this.properties = props;
+    }
+
+    private ApiUserRateLimitInterceptor(
+            StringRedisTemplate redisTemplate,
+            Clock clock,
+            ApiRateLimitProperties properties) {
+        this.rateLimiter = new RedisFixedWindowRateLimiter(
+                redisTemplate,
+                clock,
+                properties.getWindowSeconds(),
+                properties.getFailOpenRetryMillis(),
+                "user_");
+        this.properties = properties;
     }
 
     @Override
@@ -65,7 +73,7 @@ public class ApiUserRateLimitInterceptor implements HandlerInterceptor {
             @NonNull HttpServletRequest request,
             @NonNull HttpServletResponse response,
             @NonNull Object handler) throws IOException {
-        if (!enabled) {
+        if (!properties.isEnabled()) {
             return true;
         }
         Object attr = request.getAttribute(AccessTokenSessionResolver.REQUEST_PRINCIPAL_ATTRIBUTE);
@@ -77,7 +85,8 @@ public class ApiUserRateLimitInterceptor implements HandlerInterceptor {
 
         long now = rateLimiter.nowMillis();
         String key = RedisKeys.apiUserRateLimit(principal.getUserId(), rateLimiter.windowBucket(now));
-        if (rateLimiter.allow(key, userRequestsPerWindow, now)) {
+        long limit = Math.min(1_000_000_000L, Math.max(1L, properties.getUserRequestsPerWindow()));
+        if (rateLimiter.allow(key, limit, now)) {
             return true;
         }
         rateLimiter.writeTooManyRequests(response, now);

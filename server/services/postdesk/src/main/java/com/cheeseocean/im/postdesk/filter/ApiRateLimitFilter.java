@@ -9,7 +9,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.NonNull;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -36,6 +35,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
 
     private final RedisFixedWindowRateLimiter rateLimiter;
     private final ImTokenService tokenService;
+    private final ApiRateLimitProperties properties;
     private final boolean enabled;
     private final long requestsPerWindow;
     private final long authenticatedIpRequestsPerWindow;
@@ -45,21 +45,17 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
     public ApiRateLimitFilter(
             StringRedisTemplate redisTemplate,
             ObjectProvider<ImTokenService> tokenServiceProvider,
-            @Value("${cheeseim.api.rate-limit.enabled:true}") boolean enabled,
-            @Value("${cheeseim.api.rate-limit.requests-per-window:120}") long requestsPerWindow,
-            @Value("${cheeseim.api.rate-limit.authenticated-ip-requests-per-window:1200}") long authenticatedIpRequestsPerWindow,
-            @Value("${cheeseim.api.rate-limit.window-seconds:60}") long windowSeconds,
-            @Value("${cheeseim.api.rate-limit.trusted-proxy-hops:0}") int trustedProxyHops,
-            @Value("${cheeseim.api.rate-limit.fail-open-retry-millis:1000}") long failOpenRetryMillis) {
+            ApiRateLimitProperties properties) {
         this(redisTemplate,
                 Clock.systemUTC(),
                 tokenServiceProvider == null ? null : tokenServiceProvider.getIfAvailable(),
-                enabled,
-                requestsPerWindow,
-                authenticatedIpRequestsPerWindow,
-                windowSeconds,
-                trustedProxyHops,
-                failOpenRetryMillis);
+                properties,
+                properties.isEnabled(),
+                properties.getRequestsPerWindow(),
+                properties.getAuthenticatedIpRequestsPerWindow(),
+                properties.getWindowSeconds(),
+                properties.getTrustedProxyHops(),
+                properties.getFailOpenRetryMillis());
     }
 
     ApiRateLimitFilter(
@@ -70,7 +66,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             long windowSeconds,
             int trustedProxyHops,
             long failOpenRetryMillis) {
-        this(redisTemplate, clock, null, enabled, requestsPerWindow, requestsPerWindow,
+        this(redisTemplate, clock, null, null, enabled, requestsPerWindow, requestsPerWindow,
                 windowSeconds, trustedProxyHops, failOpenRetryMillis);
     }
 
@@ -83,7 +79,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             long windowSeconds,
             int trustedProxyHops,
             long failOpenRetryMillis) {
-        this(redisTemplate, clock, null, enabled, requestsPerWindow, authenticatedIpRequestsPerWindow,
+        this(redisTemplate, clock, null, null, enabled, requestsPerWindow, authenticatedIpRequestsPerWindow,
                 windowSeconds, trustedProxyHops, failOpenRetryMillis);
     }
 
@@ -97,9 +93,25 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             long windowSeconds,
             int trustedProxyHops,
             long failOpenRetryMillis) {
+        this(redisTemplate, clock, tokenService, null, enabled, requestsPerWindow,
+                authenticatedIpRequestsPerWindow, windowSeconds, trustedProxyHops, failOpenRetryMillis);
+    }
+
+    private ApiRateLimitFilter(
+            StringRedisTemplate redisTemplate,
+            Clock clock,
+            ImTokenService tokenService,
+            ApiRateLimitProperties properties,
+            boolean enabled,
+            long requestsPerWindow,
+            long authenticatedIpRequestsPerWindow,
+            long windowSeconds,
+            int trustedProxyHops,
+            long failOpenRetryMillis) {
         this.rateLimiter = new RedisFixedWindowRateLimiter(
                 redisTemplate, clock, windowSeconds, failOpenRetryMillis, "");
         this.tokenService = tokenService;
+        this.properties = properties;
         this.enabled = enabled;
         this.requestsPerWindow = Math.min(1_000_000_000L, Math.max(1L, requestsPerWindow));
         this.authenticatedIpRequestsPerWindow = Math.min(
@@ -122,7 +134,8 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             @NonNull HttpServletRequest request,
             @NonNull HttpServletResponse response,
             @NonNull FilterChain filterChain) throws ServletException, IOException {
-        if (!enabled) {
+        boolean currentEnabled = properties != null ? properties.isEnabled() : enabled;
+        if (!currentEnabled) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -132,9 +145,13 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
                 RedisFixedWindowRateLimiter.sha256Hex(resolveClientAddress(request)),
                 rateLimiter.windowBucket(now));
         String authHeader = request.getHeader("Authorization");
-        long effectiveLimit = hasVerifiedBearerToken(request, authHeader)
-                ? authenticatedIpRequestsPerWindow
+        long anonLimit = properties != null
+                ? Math.min(1_000_000_000L, Math.max(1L, properties.getRequestsPerWindow()))
                 : requestsPerWindow;
+        long authLimit = properties != null
+                ? Math.min(1_000_000_000L, Math.max(anonLimit, properties.getAuthenticatedIpRequestsPerWindow()))
+                : authenticatedIpRequestsPerWindow;
+        long effectiveLimit = hasVerifiedBearerToken(request, authHeader) ? authLimit : anonLimit;
         if (rateLimiter.allow(key, effectiveLimit, now)) {
             filterChain.doFilter(request, response);
             return;

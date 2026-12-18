@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postdesk.interceptor;
 
 import com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver;
+import com.cheeseocean.im.postdesk.filter.ApiIdempotencyProperties;
 import com.cheeseocean.im.postdesk.filter.RedisFixedWindowRateLimiter;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
@@ -9,7 +10,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -35,18 +36,29 @@ public class ApiIdempotencyInterceptor implements HandlerInterceptor {
 
     private final AccessTokenSessionResolver accessTokenSessionResolver;
     private final IdempotencyStore idempotencyStore;
-    private final boolean enabled;
-    private final Duration ttl;
+    private final ApiIdempotencyProperties properties;
 
+    @Autowired
     public ApiIdempotencyInterceptor(
             AccessTokenSessionResolver accessTokenSessionResolver,
             IdempotencyStore idempotencyStore,
-            @Value("${cheeseim.api.idempotency.enabled:true}") boolean enabled,
-            @Value("${cheeseim.api.idempotency.ttl-seconds:300}") long ttlSeconds) {
+            ApiIdempotencyProperties properties) {
         this.accessTokenSessionResolver = accessTokenSessionResolver;
         this.idempotencyStore = idempotencyStore;
-        this.enabled = enabled;
-        this.ttl = Duration.ofSeconds(Math.max(1L, ttlSeconds));
+        this.properties = properties;
+    }
+
+    ApiIdempotencyInterceptor(
+            AccessTokenSessionResolver accessTokenSessionResolver,
+            IdempotencyStore idempotencyStore,
+            boolean enabled,
+            long ttlSeconds) {
+        ApiIdempotencyProperties props = new ApiIdempotencyProperties();
+        props.setEnabled(enabled);
+        props.setTtlSeconds(ttlSeconds);
+        this.accessTokenSessionResolver = accessTokenSessionResolver;
+        this.idempotencyStore = idempotencyStore;
+        this.properties = props;
     }
 
     @Override
@@ -55,7 +67,7 @@ public class ApiIdempotencyInterceptor implements HandlerInterceptor {
             @NonNull HttpServletResponse response,
             @NonNull Object handler)
             throws IOException {
-        if (!enabled || !isWriteMethod(request.getMethod()) || !hasSessionPrincipal(handler)) {
+        if (!properties.isEnabled() || !isWriteMethod(request.getMethod()) || !hasSessionPrincipal(handler)) {
             return true;
         }
 
@@ -70,6 +82,7 @@ public class ApiIdempotencyInterceptor implements HandlerInterceptor {
                 request.getMethod(),
                 request.getRequestURI(),
                 RedisFixedWindowRateLimiter.sha256Hex(idempotencyKey));
+        Duration ttl = Duration.ofSeconds(Math.max(1L, properties.getTtlSeconds()));
         if (idempotencyStore.putIfAbsent(redisKey, ttl)) {
             request.setAttribute(ACQUIRED_KEY_ATTRIBUTE, redisKey);
             return true;

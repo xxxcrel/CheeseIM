@@ -1,5 +1,7 @@
 package com.cheeseocean.im.postbox.config;
 
+import com.cheeseocean.im.common.api.enums.RuntimeConfigGroupEnum;
+import com.cheeseocean.im.common.core.ops.RuntimeTunable;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -27,7 +29,18 @@ public class OfflinePushExecutorProperties {
     /** 批量消费编排池有界队列容量。 */
     private int batchQueueCapacity = 1_024;
     /** 单厂商最大并发在途调用数（舱壁隔离阈值）。 */
-    private int maxConcurrencyPerVendor = 128;
+    @RuntimeTunable(
+            group = RuntimeConfigGroupEnum.OFFLINE_PUSH,
+            description = "单离线推送厂商最大并发在途调用上限（舱壁隔离）",
+            min = 1,
+            max = 256)
+    private volatile int maxConcurrencyPerVendor = 128;
+
     /** 获取单厂商舱壁许可的最大等待时间（毫秒）。 */
-    private long vendorPermitAcquireTimeoutMs = 200L;
+    @RuntimeTunable(
+            group = RuntimeConfigGroupEnum.OFFLINE_PUSH,
+            description = "获取单厂商推送舱壁许可的最大等待毫秒数",
+            min = 10,
+            max = 5_000)
+    private volatile long vendorPermitAcquireTimeoutMs = 200L;
 }

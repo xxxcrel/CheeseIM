@@ -1,6 +1,8 @@
 package com.cheeseocean.im.postdepot.config;
 
+import com.cheeseocean.im.common.api.enums.RuntimeConfigGroupEnum;
 import com.cheeseocean.im.common.api.media.MediaType;
+import com.cheeseocean.im.common.core.ops.RuntimeTunable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.EnumMap;
@@ -141,11 +143,40 @@ public class MediaProperties {
     }
 
     public static class Upload {
-        private long maxImageBytes = 50L * 1024L * 1024L;
-        private long maxVoiceBytes = 50L * 1024L * 1024L;
-        private long maxVideoBytes = 1024L * 1024L * 1024L;
-        private long maxFileBytes = 10L * 1024L * 1024L * 1024L;
-        private long maxAvatarBytes = 10L * 1024L * 1024L;
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
+                description = "图片上传最大字节上限",
+                min = 1024L * 1024L,
+                max = 500L * 1024L * 1024L)
+        private volatile long maxImageBytes = 50L * 1024L * 1024L;
+
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
+                description = "语音上传最大字节上限",
+                min = 1024L * 1024L,
+                max = 500L * 1024L * 1024L)
+        private volatile long maxVoiceBytes = 50L * 1024L * 1024L;
+
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
+                description = "视频上传最大字节上限",
+                min = 10L * 1024L * 1024L,
+                max = 10L * 1024L * 1024L * 1024L)
+        private volatile long maxVideoBytes = 1024L * 1024L * 1024L;
+
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
+                description = "普通文件上传最大字节上限",
+                min = 10L * 1024L * 1024L,
+                max = 20L * 1024L * 1024L * 1024L)
+        private volatile long maxFileBytes = 10L * 1024L * 1024L * 1024L;
+
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
+                description = "头像上传最大字节上限",
+                min = 256L * 1024L,
+                max = 50L * 1024L * 1024L)
+        private volatile long maxAvatarBytes = 10L * 1024L * 1024L;
         private long multipartThresholdBytes = 10L * 1024L * 1024L;
         private long partSizeBytes = 8L * 1024L * 1024L;
         private int maxPartsPerGrantRequest = 20;
@@ -234,9 +265,19 @@ public class MediaProperties {
     }
 
     public static class Download {
-        private long urlExpirationSeconds = 600L;
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
+                description = "预签名下载授权 URL 有效期（秒）",
+                min = 60,
+                max = 86_400)
+        private volatile long urlExpirationSeconds = 600L;
         private int maxBatchSize = 50;
-        private boolean blockRevokedAttachments = true;
+
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
+                description = "消息撤回后是否立即拒绝签发关联附件下载链接",
+                confirmRequired = true)
+        private volatile boolean blockRevokedAttachments = true;
 
         public long getUrlExpirationSeconds() {
             return urlExpirationSeconds;
@@ -264,7 +305,10 @@ public class MediaProperties {
     }
 
     public static class Cleanup {
-        private boolean enabled = true;
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
+                description = "孤儿媒体对象清理任务开关")
+        private volatile boolean enabled = true;
         private long intervalMs = 60_000L;
         private long unreferencedGraceSeconds = 86_400L;
         private int batchSize = 100;
@@ -306,7 +350,10 @@ public class MediaProperties {
      * 异步媒体处理 Worker 配置（缩略图生成、指数退避重试与租约时长）。
      */
     public static class Worker {
-        private boolean enabled = true;
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
+                description = "异步缩略图加工 Worker 开关")
+        private volatile boolean enabled = true;
         private long pollIntervalMs = 5_000L;
         private int batchSize = 20;
         private long leaseMillis = 60_000L;
@@ -402,7 +449,10 @@ public class MediaProperties {
      * 数据库与对象存储一致性对账配置。
      */
     public static class Reconcile {
-        private boolean enabled = true;
+        @RuntimeTunable(
+                group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
+                description = "数据库与对象存储一致性周期对账任务开关")
+        private volatile boolean enabled = true;
         private long intervalMs = 300_000L;
         private int batchSize = 100;
 

@@ -14,7 +14,9 @@ import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
+import com.cheeseocean.im.common.core.ops.OpsEmergencyGuard;
 import com.cheeseocean.im.common.core.send.IngressMessagePublisher;
+import com.cheeseocean.im.common.core.send.MessageContentFilter;
 import com.cheeseocean.im.common.core.send.MessageSendPipeline;
 import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
@@ -69,7 +71,9 @@ public class LocalMessageSendService {
             QueueAdapter queueAdapter,
             MessageSendInboxStore messageSendInboxStore,
             ObjectProvider<MessageHistoryRepository> messageHistoryRepositoryProvider,
-            ServerProperties serverProperties) {
+            ServerProperties serverProperties,
+            ObjectProvider<MessageContentFilter> messageContentFilterProvider,
+            ObjectProvider<OpsEmergencyGuard> emergencyGuardProvider) {
         this(
                 new IngressMessagePublisher(queueAdapter),
                 messageSendInboxStore,
@@ -77,7 +81,9 @@ public class LocalMessageSendService {
                 createPreparePool(serverProperties),
                 createCompletionPool(serverProperties),
                 true,
-                serverProperties == null ? null : serverProperties.getSendPermissionCache());
+                serverProperties == null ? null : serverProperties.getSendPermissionCache(),
+                messageContentFilterProvider == null ? null : messageContentFilterProvider.getIfAvailable(),
+                emergencyGuardProvider == null ? null : emergencyGuardProvider.getIfAvailable());
     }
 
     public LocalMessageSendService(
@@ -85,7 +91,7 @@ public class LocalMessageSendService {
             MessageSendInboxStore messageSendInboxStore,
             MessageHistoryRepository messageHistoryRepository) {
         this(ingressMessagePublisher, messageSendInboxStore, messageHistoryRepository,
-                null, Runnable::run, false, null);
+                null, Runnable::run, false, null, null, null);
     }
 
     public LocalMessageSendService(
@@ -94,7 +100,7 @@ public class LocalMessageSendService {
             MessageHistoryRepository messageHistoryRepository,
             Executor completionExecutor) {
         this(ingressMessagePublisher, messageSendInboxStore, messageHistoryRepository,
-                null, completionExecutor, false, null);
+                null, completionExecutor, false, null, null, null);
     }
 
     private LocalMessageSendService(
@@ -104,7 +110,9 @@ public class LocalMessageSendService {
             Executor prepareExecutor,
             Executor completionExecutor,
             boolean ownsPools,
-            ServerProperties.SendPermissionCacheConfig permissionCacheConfig) {
+            ServerProperties.SendPermissionCacheConfig permissionCacheConfig,
+            MessageContentFilter messageContentFilter,
+            OpsEmergencyGuard emergencyGuard) {
         MessageSendPermissionService cachedPermissionProxy = createPermissionProxy(permissionCacheConfig);
         GroupMessageSendPermissionService cachedGroupPermissionProxy =
                 createGroupPermissionProxy(permissionCacheConfig);
@@ -113,7 +121,9 @@ public class LocalMessageSendService {
                 messageSendInboxStore,
                 messageHistoryRepository,
                 () -> cachedPermissionProxy,
-                () -> cachedGroupPermissionProxy);
+                () -> cachedGroupPermissionProxy,
+                messageContentFilter,
+                emergencyGuard);
         this.prepareExecutor = prepareExecutor;
         this.completionExecutor = completionExecutor != null ? completionExecutor : Runnable::run;
         this.ownedPreparePool = ownsPools && prepareExecutor instanceof ExecutorService pool ? pool : null;
