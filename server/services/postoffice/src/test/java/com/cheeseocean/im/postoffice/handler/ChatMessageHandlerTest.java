@@ -11,11 +11,13 @@ import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.rpc.MessageSender;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
+import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+
+import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -131,7 +133,7 @@ class ChatMessageHandlerTest {
         Message message = new Message();
         message.setClientMsgId("client-1");
         message.setReceiverId(receiverId);
-        message.setContent("hello".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        message.setContent("hello".getBytes(StandardCharsets.UTF_8));
         message.setContentType(ContentType.TEXT);
         message.setChatType(ChatType.PRIVATE);
         return message;

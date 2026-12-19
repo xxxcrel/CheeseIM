@@ -1,11 +1,17 @@
 package com.cheeseocean.im.postoffice.codec;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
+import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoEnvelopeMapper;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoAuthRequest;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoChatDeliveryAckCommand;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoChatReadCommand;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoChatRevokeCommand;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoChatTypingCommand;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
-import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.nio.ByteBuffer;
@@ -87,12 +93,12 @@ final class TcpEnvelopeCodecSupport {
                 .setRequestId(requestId == null ? "" : requestId);
         try {
             switch (msgType) {
-                case TCP_AUTH_REQ -> builder.setAuth(com.cheeseocean.im.common.api.protocol.proto.ProtoAuthRequest.parseFrom(data));
-                case TCP_SEND_MSG_REQ -> builder.setChatMessage(com.cheeseocean.im.common.api.protocol.proto.ProtoMessage.parseFrom(data));
-                case TCP_READ_MSG_REQ -> builder.setChatRead(com.cheeseocean.im.common.api.protocol.proto.ProtoChatReadCommand.parseFrom(data));
-                case TCP_REVOKE_MSG_REQ -> builder.setChatRevoke(com.cheeseocean.im.common.api.protocol.proto.ProtoChatRevokeCommand.parseFrom(data));
-                case TCP_TYPING_REQ -> builder.setChatTyping(com.cheeseocean.im.common.api.protocol.proto.ProtoChatTypingCommand.parseFrom(data));
-                case TCP_DELIVERY_ACK_REQ -> builder.setChatDeliveryAck(com.cheeseocean.im.common.api.protocol.proto.ProtoChatDeliveryAckCommand.parseFrom(data));
+                case TCP_AUTH_REQ -> builder.setAuth(ProtoAuthRequest.parseFrom(data));
+                case TCP_SEND_MSG_REQ -> builder.setChatMessage(ProtoMessage.parseFrom(data));
+                case TCP_READ_MSG_REQ -> builder.setChatRead(ProtoChatReadCommand.parseFrom(data));
+                case TCP_REVOKE_MSG_REQ -> builder.setChatRevoke(ProtoChatRevokeCommand.parseFrom(data));
+                case TCP_TYPING_REQ -> builder.setChatTyping(ProtoChatTypingCommand.parseFrom(data));
+                case TCP_DELIVERY_ACK_REQ -> builder.setChatDeliveryAck(ProtoChatDeliveryAckCommand.parseFrom(data));
                 default -> {
                 }
             }

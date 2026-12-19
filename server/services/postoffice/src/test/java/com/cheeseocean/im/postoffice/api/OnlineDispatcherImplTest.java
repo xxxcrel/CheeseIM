@@ -2,35 +2,43 @@ package com.cheeseocean.im.postoffice.api;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
+import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoServerEnvelope;
-import com.cheeseocean.im.common.api.enums.CommandType;
-import com.cheeseocean.im.postoffice.connection.ConnectionManager;
-import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.connection.ConnectionManager;
+import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.dedup.DeliveryDedupStore;
 import com.cheeseocean.im.postoffice.delivery.DeliveryWriteFinalizer;
-import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.buffer.ByteBufUtil;
+import io.netty.channel.ChannelPromise;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * @author xxxcrel
@@ -186,11 +194,11 @@ class OnlineDispatcherImplTest {
         UserConnection connection = new UserConnection("conn-async-1", "userB", 1, channel);
         when(manager.getConnection("conn-async-1")).thenReturn(connection);
         DeliveryDedupStore.Claim claim = DeliveryDedupStore.Claim.acquired("key-async", "token-async");
-        java.util.concurrent.CompletableFuture<DeliveryDedupStore.Claim> claimFuture = new java.util.concurrent.CompletableFuture<>();
+        CompletableFuture<DeliveryDedupStore.Claim> claimFuture = new CompletableFuture<>();
         when(manager.claimDeliveryAsync("srv-async", "userB", "conn-async-1")).thenReturn(claimFuture);
-        io.netty.channel.ChannelPromise promise = channel.newPromise();
+        ChannelPromise promise = channel.newPromise();
         when(manager.writeMessageToConnection(eq(connection), any(ServerEnvelope.class))).thenReturn(promise);
-        java.util.concurrent.CompletableFuture<Boolean> commitFuture = new java.util.concurrent.CompletableFuture<>();
+        CompletableFuture<Boolean> commitFuture = new CompletableFuture<>();
         when(manager.commitDeliveryAsync(claim)).thenReturn(commitFuture);
 
         OnlineDispatcherImpl dispatcher = dispatcher(manager);
@@ -209,7 +217,7 @@ class OnlineDispatcherImplTest {
         assertFalse(future.isDone());
 
         commitFuture.complete(true);
-        var resp = future.get(2, java.util.concurrent.TimeUnit.SECONDS);
+        var resp = future.get(2, TimeUnit.SECONDS);
 
         assertEquals(1, resp.getResults().size());
         assertEquals(true, resp.getResults().get(0).isSuccess());
@@ -219,7 +227,7 @@ class OnlineDispatcherImplTest {
 
     private static ConnectionManager connectionManager() {
         return new ConnectionManager(emptyProvider(), emptyProvider(), new NodeIdentityProvider("test-node"),
-                new com.cheeseocean.im.postoffice.config.ServerProperties(), emptyProvider(), emptyProvider());
+                new ServerProperties(), emptyProvider(), emptyProvider());
     }
 
     private static OnlineDispatcherImpl dispatcher(ConnectionManager connectionManager) {
@@ -267,14 +275,14 @@ class OnlineDispatcherImplTest {
 
     private static DispatchPayload payload(String serverMsgId, String content) {
         DispatchPayload payload = new DispatchPayload();
-        com.cheeseocean.im.common.api.dto.message.Message message = new com.cheeseocean.im.common.api.dto.message.Message();
+        Message message = new Message();
         message.setServerMsgId(serverMsgId);
-        message.setContent(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        message.setContentType(com.cheeseocean.im.common.api.enums.ContentType.TEXT);
-        message.setChatType(com.cheeseocean.im.common.api.enums.ChatType.PRIVATE);
+        message.setContent(content.getBytes(StandardCharsets.UTF_8));
+        message.setContentType(ContentType.TEXT);
+        message.setChatType(ChatType.PRIVATE);
         message.setSeq(1L);
         message.setSendTime(System.currentTimeMillis());
-        message.setAttributes(new java.util.HashMap<>());
+        message.setAttributes(new HashMap<>());
         payload.setMsg(message);
         return payload;
     }

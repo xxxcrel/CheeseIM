@@ -5,6 +5,7 @@ import io.lettuce.core.RedisNoScriptException;
 import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -150,7 +151,7 @@ class RedisDeliveryDedupStoreTest {
         // 重放投递在本地 L1 短路直接返回 DELIVERED，不再触发 Redis 往返。
         DeliveryDedupStore.Claim replay = store.claim("m-local", "u1", "c1");
         assertThat(replay.status()).isEqualTo(DeliveryDedupStore.ClaimStatus.DELIVERED);
-        org.mockito.Mockito.verify(redis, org.mockito.Mockito.times(2))
+        Mockito.verify(redis, Mockito.times(2))
                 .execute(any(RedisScript.class), any(List.class), any(Object[].class));
     }
 }

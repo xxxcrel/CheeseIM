@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postoffice.server;
 
+import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ConnectionState;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
@@ -48,7 +49,7 @@ class WsServerHandlerTest {
         byte[] payload = ProtoClientEnvelope.newBuilder()
                 .setCommand(CommandType.CHAT_SEND.getCode())
                 .setRequestId("ws-1")
-                .setChatMessage(ProtoMessageMapper.toProto(new com.cheeseocean.im.common.api.dto.message.Message()))
+                .setChatMessage(ProtoMessageMapper.toProto(new Message()))
                 .build().toByteArray();
 
         serverHandler.channelRead0(ctx, new BinaryWebSocketFrame(Unpooled.wrappedBuffer(payload)));

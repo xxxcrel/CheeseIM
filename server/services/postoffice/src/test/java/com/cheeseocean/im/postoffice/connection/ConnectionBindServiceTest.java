@@ -9,25 +9,28 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoAuthRequest;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseClaim;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.handler.AuthMessageHandler;
 import com.cheeseocean.im.postoffice.kickoff.NodeCommandPublisher;
-import com.cheeseocean.im.common.core.store.login.LoginLeaseClaim;
-import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
-import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import io.netty.channel.Channel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -117,7 +120,7 @@ class ConnectionBindServiceTest {
         ReentrantLock lock = registry.connectionLock(stale.getConnectionID());
         CountDownLatch started = new CountDownLatch(1);
         lock.lock();
-        java.util.concurrent.Future<Boolean> binding;
+        Future<Boolean> binding;
         UserConnection replacement;
         try {
             binding = executor.submit(() -> {
@@ -173,7 +176,7 @@ class ConnectionBindServiceTest {
         }).when(routes).register(any());
         var binding = executor.submit(() -> binder.bindAuthenticated(connection, session("session-1")));
         CountDownLatch removalStarted = new CountDownLatch(1);
-        java.util.concurrent.Future<Boolean> removal;
+        Future<Boolean> removal;
         try {
             assertTrue(routeEntered.await(5, TimeUnit.SECONDS));
             removal = executor.submit(() -> {
@@ -200,7 +203,7 @@ class ConnectionBindServiceTest {
         verify(leases, times(1)).claim(any(), any(), anyInt());
         verify(leases, times(1)).release(any());
         verify(routes, times(1)).register(any());
-        verify(routes, org.mockito.Mockito.atLeastOnce()).unregister("userA", "android-2", "conn-1");
+        verify(routes, Mockito.atLeastOnce()).unregister("userA", "android-2", "conn-1");
     }
 
     @ParameterizedTest
@@ -251,7 +254,7 @@ class ConnectionBindServiceTest {
         var result = handler.handle(connection, authEnvelope());
         assertFalse(result.isSuccess());
         assertTrue(result.isShouldClose());
-        assertEquals(403, ((java.util.Map<?, ?>) result.getResponseEnvelope().getBody()).get("code"));
+        assertEquals(403, ((Map<?, ?>) result.getResponseEnvelope().getBody()).get("code"));
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.cheeseocean.im.postoffice.send;
 
 import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
 import com.cheeseocean.im.common.api.dto.message.SendMessageResp;
+import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionRequest;
@@ -13,8 +14,8 @@ import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
-import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.ops.OpsEmergencyGuard;
+import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.IngressMessagePublisher;
 import com.cheeseocean.im.common.core.send.MessageContentFilter;
 import com.cheeseocean.im.common.core.send.MessageSendPipeline;
@@ -27,7 +28,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,11 +36,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 /**
  * 网关本地消息发送接入服务，直接嵌入 {@link MessageSendPipeline} 消除网关到接入层的跨进程 Dubbo 跳数。
@@ -216,14 +215,14 @@ public class LocalMessageSendService {
      */
     private static final class ShortTtlSingleChatPermissionProxy implements MessageSendPermissionService {
 
-        private final java.util.function.Supplier<MessageSendPermissionService> delegateSupplier;
+        private final Supplier<MessageSendPermissionService> delegateSupplier;
         private final long ttlMs;
         private final BoundedLocalCache<String, MessageSendPermissionResult> cache;
         private final ConcurrentHashMap<String, CompletableFuture<MessageSendPermissionResult>> inFlight =
                 new ConcurrentHashMap<>();
 
         private ShortTtlSingleChatPermissionProxy(
-                java.util.function.Supplier<MessageSendPermissionService> delegateSupplier,
+                Supplier<MessageSendPermissionService> delegateSupplier,
                 long ttlMs,
                 int maxEntries) {
             this.delegateSupplier = delegateSupplier;
@@ -284,12 +283,12 @@ public class LocalMessageSendService {
      */
     private static final class ShortTtlGroupChatPermissionProxy implements GroupMessageSendPermissionService {
 
-        private final java.util.function.Supplier<GroupMessageSendPermissionService> delegateSupplier;
+        private final Supplier<GroupMessageSendPermissionService> delegateSupplier;
         private final long ttlMs;
         private final BoundedLocalCache<String, CachedGroupPermission> cache;
 
         private ShortTtlGroupChatPermissionProxy(
-                java.util.function.Supplier<GroupMessageSendPermissionService> delegateSupplier,
+                Supplier<GroupMessageSendPermissionService> delegateSupplier,
                 long ttlMs,
                 int maxEntries) {
             this.delegateSupplier = delegateSupplier;
@@ -312,7 +311,7 @@ public class LocalMessageSendService {
             long now = System.currentTimeMillis();
             Map<String, GroupMessageSendPermissionDecision> resolved = new LinkedHashMap<>(senderIds.size());
             List<String> missedSenders = new ArrayList<>();
-            com.cheeseocean.im.common.api.enums.GroupTypeEnum cachedGroupType = null;
+            GroupTypeEnum cachedGroupType = null;
             long cachedMembershipVersion = 0L;
 
             for (String senderId : senderIds) {
@@ -367,7 +366,7 @@ public class LocalMessageSendService {
 
         private static GroupMessageSendPermissionResult buildResult(
                 String groupId,
-                com.cheeseocean.im.common.api.enums.GroupTypeEnum groupType,
+                GroupTypeEnum groupType,
                 long membershipVersion,
                 Map<String, GroupMessageSendPermissionDecision> decisions) {
             GroupMessageSendPermissionResult result = new GroupMessageSendPermissionResult();
@@ -383,7 +382,7 @@ public class LocalMessageSendService {
         }
 
         private record CachedGroupPermission(
-                com.cheeseocean.im.common.api.enums.GroupTypeEnum groupType,
+                GroupTypeEnum groupType,
                 long membershipVersion,
                 GroupMessageSendPermissionDecision decision) {
         }

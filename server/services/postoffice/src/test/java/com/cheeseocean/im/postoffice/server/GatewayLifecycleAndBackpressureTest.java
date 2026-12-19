@@ -7,6 +7,11 @@ import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import com.cheeseocean.im.common.core.store.login.LoginLease;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseClaim;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
+import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
@@ -14,19 +19,16 @@ import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
-import com.cheeseocean.im.common.core.store.login.LoginLease;
-import com.cheeseocean.im.common.core.store.login.LoginLeaseClaim;
-import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
-import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
-import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.local.LocalAddress;
 import io.netty.channel.local.LocalChannel;
@@ -166,9 +168,9 @@ class GatewayLifecycleAndBackpressureTest {
                     .handler(new ChannelInitializer<LocalChannel>() {
                         @Override
                         protected void initChannel(LocalChannel ch) {
-                            ch.pipeline().addLast(new io.netty.channel.SimpleChannelInboundHandler<ServerEnvelope>() {
+                            ch.pipeline().addLast(new SimpleChannelInboundHandler<ServerEnvelope>() {
                                 @Override
-                                protected void channelRead0(io.netty.channel.ChannelHandlerContext ctx, ServerEnvelope msg) {
+                                protected void channelRead0(ChannelHandlerContext ctx, ServerEnvelope msg) {
                                     if ("req-b-1".equals(msg.getRequestId())) {
                                         clientBResponse.set(msg);
                                         clientBReceived.countDown();

@@ -1,16 +1,20 @@
 package com.cheeseocean.im.postoffice.login;
 
+import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
-
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -70,7 +74,7 @@ class LoginLeaseHeartbeatBufferTest {
     @SuppressWarnings("unchecked")
     void renewDueShouldChunkLargeBatchesAt500Items() {
         LoginLeaseStore store = mock(LoginLeaseStore.class);
-        when(store.renewBatch(org.mockito.ArgumentMatchers.anyList())).thenReturn(java.util.Set.of());
+        when(store.renewBatch(ArgumentMatchers.anyList())).thenReturn(Set.of());
         ConnectionManager connectionManager = mock(ConnectionManager.class);
         ObjectProvider<LoginLeaseStore> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(store);
@@ -101,11 +105,11 @@ class LoginLeaseHeartbeatBufferTest {
         buffer.renewDueAt(triggerTime + 10_000L);
 
         // 4 分片并行批刷时，每片均按 <=500 切分且总计续租全部 1200 条到期项。
-        org.mockito.ArgumentCaptor<List<com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal>> captor =
-                org.mockito.ArgumentCaptor.forClass(List.class);
-        org.mockito.Mockito.verify(store, org.mockito.Mockito.atLeast(3)).renewBatch(captor.capture());
+        ArgumentCaptor<List<LoginLeaseRenewal>> captor =
+                ArgumentCaptor.forClass(List.class);
+        Mockito.verify(store, Mockito.atLeast(3)).renewBatch(captor.capture());
         int totalRenewed = 0;
-        for (List<com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal> chunk : captor.getAllValues()) {
+        for (List<LoginLeaseRenewal> chunk : captor.getAllValues()) {
             assertTrue(chunk != null && !chunk.isEmpty() && chunk.size() <= 500);
             totalRenewed += chunk.size();
         }

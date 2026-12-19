@@ -8,6 +8,7 @@ import com.cheeseocean.im.postoffice.connection.ConnectionBindService;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.AuthMessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
+import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
@@ -89,7 +90,7 @@ class AuthAdmissionLimiterTest {
         AuthAdmissionLimiter limiter = new AuthAdmissionLimiter(1, 1, clock::get);
         AuthMessageHandler handler = new AuthMessageHandler(bindService, authenticator, limiter);
 
-        io.netty.channel.embedded.EmbeddedChannel closedChannel = new io.netty.channel.embedded.EmbeddedChannel();
+        EmbeddedChannel closedChannel = new EmbeddedChannel();
         closedChannel.close();
         UserConnection connection = new UserConnection("conn-closed-1", null, 1, closedChannel);
 

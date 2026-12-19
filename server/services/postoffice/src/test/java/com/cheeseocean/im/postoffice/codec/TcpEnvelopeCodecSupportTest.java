@@ -3,8 +3,13 @@ package com.cheeseocean.im.postoffice.codec;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -55,21 +60,21 @@ class TcpEnvelopeCodecSupportTest {
 
     @Test
     void decoderShouldCloseChannelImmediatelyOnInvalidMagic() {
-        io.netty.channel.embedded.EmbeddedChannel channel =
-                new io.netty.channel.embedded.EmbeddedChannel(new TcpEnvelopeDecoder(1024));
+        EmbeddedChannel channel =
+                new EmbeddedChannel(new TcpEnvelopeDecoder(1024));
         byte[] garbage = new byte[64];
-        java.util.Arrays.fill(garbage, (byte) 0x55);
+        Arrays.fill(garbage, (byte) 0x55);
 
-        channel.writeInbound(io.netty.buffer.Unpooled.wrappedBuffer(garbage));
+        channel.writeInbound(Unpooled.wrappedBuffer(garbage));
 
         assertTrue(!channel.isActive());
     }
 
     @Test
     void decoderShouldSkipRemainingBytesAndCloseOnceOnUnknownMsgType() {
-        io.netty.channel.embedded.EmbeddedChannel channel =
-                new io.netty.channel.embedded.EmbeddedChannel(new TcpEnvelopeDecoder(8192));
-        java.nio.ByteBuffer frame = java.nio.ByteBuffer.allocate(TcpEnvelopeCodecSupport.HEADER_LENGTH + 4096);
+        EmbeddedChannel channel =
+                new EmbeddedChannel(new TcpEnvelopeDecoder(8192));
+        ByteBuffer frame = ByteBuffer.allocate(TcpEnvelopeCodecSupport.HEADER_LENGTH + 4096);
         frame.putShort(TcpEnvelopeCodecSupport.MAGIC);
         frame.put(TcpEnvelopeCodecSupport.VERSION);
         frame.put((byte) 127); // 未知 msgType
@@ -78,7 +83,7 @@ class TcpEnvelopeCodecSupportTest {
         frame.putLong(System.currentTimeMillis());
         frame.put(new byte[4096]);
 
-        io.netty.buffer.ByteBuf buf = io.netty.buffer.Unpooled.wrappedBuffer(frame.array());
+        ByteBuf buf = Unpooled.wrappedBuffer(frame.array());
         channel.writeInbound(buf);
 
         assertTrue(!channel.isActive());

@@ -29,8 +29,10 @@ import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
@@ -98,7 +100,7 @@ class GatewayPushServerTest {
         NodeIdentityProvider nodeIdentityProvider = mock(NodeIdentityProvider.class);
         when(nodeIdentityProvider.getNodeId()).thenReturn("node-test-1");
         @SuppressWarnings("unchecked")
-        ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redisProvider = mock(ObjectProvider.class);
+        ObjectProvider<StringRedisTemplate> redisProvider = mock(ObjectProvider.class);
         when(redisProvider.getIfAvailable()).thenReturn(null);
 
         server = new GatewayPushServer(
@@ -190,12 +192,12 @@ class GatewayPushServerTest {
         properties.setAuthToken("");
         transportSupport = new NettyTransportSupport(new ServerProperties());
         @SuppressWarnings("unchecked")
-        ObjectProvider<org.springframework.data.redis.core.StringRedisTemplate> redisProvider = mock(ObjectProvider.class);
+        ObjectProvider<StringRedisTemplate> redisProvider = mock(ObjectProvider.class);
         GatewayPushServer unauthServer = new GatewayPushServer(
                 properties, transportSupport, mock(OnlineDispatcher.class), mock(ConnectionManager.class),
                 mock(NodeIdentityProvider.class), redisProvider);
 
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, unauthServer::start);
+        Assertions.assertThrows(IllegalStateException.class, unauthServer::start);
     }
 
     private static DispatchMessageResp resp(DispatchResult... results) {
