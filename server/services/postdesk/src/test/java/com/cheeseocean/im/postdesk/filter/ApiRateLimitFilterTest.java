@@ -1,6 +1,9 @@
 package com.cheeseocean.im.postdesk.filter;
 
+import com.cheeseocean.im.common.core.auth.ImTokenService;
+import com.cheeseocean.im.common.core.constants.RedisKeys;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.mock.web.MockFilterChain;
@@ -10,6 +13,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -96,9 +100,9 @@ class ApiRateLimitFilterTest {
         filter.doFilter(req, resp, new MockFilterChain());
 
         assertEquals(200, resp.getStatus());
-        org.mockito.ArgumentCaptor<java.util.List<String>> keysCaptor = org.mockito.ArgumentCaptor.forClass(java.util.List.class);
+        ArgumentCaptor<List<String>> keysCaptor = ArgumentCaptor.forClass(List.class);
         verify(redisTemplate).execute(any(RedisScript.class), keysCaptor.capture(), any());
-        String expectedKey = com.cheeseocean.im.common.core.constants.RedisKeys.apiRateLimit(
+        String expectedKey = RedisKeys.apiRateLimit(
                 RedisFixedWindowRateLimiter.sha256Hex("203.0.113.9"), 2L);
         assertEquals(expectedKey, keysCaptor.getValue().get(0));
     }
@@ -107,8 +111,8 @@ class ApiRateLimitFilterTest {
     @Test
     void forgedBearerTokenFallsBackToAnonymousIpLimit() throws Exception {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        com.cheeseocean.im.common.core.auth.ImTokenService tokenService =
-                mock(com.cheeseocean.im.common.core.auth.ImTokenService.class);
+        ImTokenService tokenService =
+                mock(ImTokenService.class);
         when(tokenService.parseAndVerify("forged")).thenThrow(new IllegalArgumentException("bad sig"));
         Clock clock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
         ApiRateLimitFilter filter = new ApiRateLimitFilter(

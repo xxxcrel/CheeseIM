@@ -2,6 +2,7 @@ package com.cheeseocean.im.postdesk.filter;
 
 import com.cheeseocean.im.common.core.auth.ImTokenService;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,6 +18,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.List;
 
 /**
  * HTTP API 跨副本固定窗口限流。
@@ -179,10 +183,10 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             if (verified != null) {
                 // 缓存已验签 Token 主体供下游 AccessTokenSessionResolver 复用，消除单请求双次 HS256 验签。
                 request.setAttribute(
-                        com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver.REQUEST_PRE_VERIFIED_TOKEN_ATTRIBUTE,
+                        AccessTokenSessionResolver.REQUEST_PRE_VERIFIED_TOKEN_ATTRIBUTE,
                         verified);
                 request.setAttribute(
-                        com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver.REQUEST_PRE_VERIFIED_RAW_TOKEN_ATTRIBUTE,
+                        AccessTokenSessionResolver.REQUEST_PRE_VERIFIED_RAW_TOKEN_ATTRIBUTE,
                         rawToken);
                 return true;
             }
@@ -194,8 +198,8 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
 
     private String resolveClientAddress(HttpServletRequest request) {
         if (trustedProxyHops > 0) {
-            java.util.Enumeration<String> headerValues = request.getHeaders("X-Forwarded-For");
-            java.util.List<String> chain = new java.util.ArrayList<>();
+            Enumeration<String> headerValues = request.getHeaders("X-Forwarded-For");
+            List<String> chain = new ArrayList<>();
             if (headerValues != null) {
                 while (headerValues.hasMoreElements()) {
                     String value = headerValues.nextElement();

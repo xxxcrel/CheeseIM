@@ -1,5 +1,20 @@
 package com.cheeseocean.im.postdesk.config;
 
+import com.cheeseocean.im.common.api.connection.KickoffCommandService;
+import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
+import com.cheeseocean.im.common.api.conversation.ConversationService;
+import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
+import com.cheeseocean.im.common.api.conversation.ReadStateService;
+import com.cheeseocean.im.common.api.friend.FriendRelationService;
+import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
+import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
+import com.cheeseocean.im.common.api.media.MediaService;
+import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
+import com.cheeseocean.im.common.api.message.MessageMutationService;
+import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
+import com.cheeseocean.im.common.api.rpc.MessageSender;
+import com.cheeseocean.im.common.api.user.UserInfoService;
+import com.cheeseocean.im.common.api.user.UserSecurityService;
 import com.cheeseocean.im.postdesk.PostDesk;
 import com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver;
 import com.cheeseocean.im.postdesk.auth.ApiAuthenticationInterceptor;
@@ -18,21 +33,6 @@ import com.cheeseocean.im.postdesk.facade.FriendFacade;
 import com.cheeseocean.im.postdesk.facade.GroupFacade;
 import com.cheeseocean.im.postdesk.facade.MediaFacade;
 import com.cheeseocean.im.postdesk.facade.UserFacade;
-import com.cheeseocean.im.common.api.connection.KickoffCommandService;
-import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
-import com.cheeseocean.im.common.api.conversation.ConversationService;
-import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
-import com.cheeseocean.im.common.api.conversation.ReadStateService;
-import com.cheeseocean.im.common.api.friend.FriendRelationService;
-import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
-import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
-import com.cheeseocean.im.common.api.media.MediaService;
-import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
-import com.cheeseocean.im.common.api.message.MessageMutationService;
-import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
-import com.cheeseocean.im.common.api.rpc.MessageSender;
-import com.cheeseocean.im.common.api.user.UserInfoService;
-import com.cheeseocean.im.common.api.user.UserSecurityService;
 import org.apache.dubbo.config.ReferenceConfig;
 import org.apache.dubbo.config.spring.ReferenceBean;
 import org.apache.dubbo.config.spring.ServiceBean;
@@ -42,6 +42,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Modifier;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -150,7 +151,7 @@ class ApiServerConsumerContextTest {
     }
 
     private static Set<Class<?>> allContracts() {
-        Set<Class<?>> contracts = new java.util.HashSet<>(WRITE_CONTRACTS);
+        Set<Class<?>> contracts = new HashSet<>(WRITE_CONTRACTS);
         contracts.addAll(READ_CONTRACTS);
         return contracts;
     }

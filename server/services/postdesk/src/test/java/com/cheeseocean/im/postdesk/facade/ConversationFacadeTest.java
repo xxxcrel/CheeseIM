@@ -1,11 +1,5 @@
 package com.cheeseocean.im.postdesk.facade;
 
-import com.cheeseocean.im.postdesk.model.request.ListConversationsRequest;
-import com.cheeseocean.im.postdesk.model.request.PullMessagesRequest;
-import com.cheeseocean.im.postdesk.model.request.SeqRangeItemRequest;
-import com.cheeseocean.im.postdesk.model.response.ConversationIncrementalSyncResponse;
-import com.cheeseocean.im.postdesk.model.response.ConversationResponse;
-import com.cheeseocean.im.postdesk.model.response.PullMessagesResponse;
 import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.User;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
@@ -22,7 +16,14 @@ import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.user.UserInfoService;
+import com.cheeseocean.im.postdesk.model.request.ListConversationsRequest;
+import com.cheeseocean.im.postdesk.model.request.PullMessagesRequest;
+import com.cheeseocean.im.postdesk.model.request.SeqRangeItemRequest;
+import com.cheeseocean.im.postdesk.model.response.ConversationIncrementalSyncResponse;
+import com.cheeseocean.im.postdesk.model.response.ConversationResponse;
+import com.cheeseocean.im.postdesk.model.response.PullMessagesResponse;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 
 import java.util.List;
 import java.util.Map;
@@ -181,7 +182,7 @@ class ConversationFacadeTest {
         pulled.setMessagesByConversation(Map.of("g:g_arch", List.of(msg)));
         pulled.setEndSeqByConversation(Map.of("g:g_arch", 1L));
         pulled.setCompletedByConversation(Map.of("g:g_arch", true));
-        when(syncService.pullMessagesBySeqRanges(org.mockito.ArgumentMatchers.eq("u100"), org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.eq(40)))
+        when(syncService.pullMessagesBySeqRanges(ArgumentMatchers.eq("u100"), ArgumentMatchers.anyList(), ArgumentMatchers.eq(40)))
                 .thenReturn(pulled);
 
         User u300 = new User();
