@@ -1,21 +1,22 @@
 package com.cheeseocean.im.infra.state.route;
 
-import com.cheeseocean.im.common.core.store.route.RouteHeartbeat;
-
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.common.core.store.route.RouteHeartbeat;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lettuce.core.RedisFuture;
 import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.data.redis.connection.RedisClusterConnection;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -114,9 +115,9 @@ class RedisOnlineRouteServiceTest {
         service.register(snapshot);
 
         // 校验既没有调用 Lua 脚本，也没有访问 Redis HASH（提前 return 应跳过所有 IO）
-        verify(redisTemplate, org.mockito.Mockito.never())
+        verify(redisTemplate, Mockito.never())
                 .execute(anyLongScript(), anyList(), any(), any(), any(), any(), any());
-        org.mockito.Mockito.verifyNoInteractions(hashOps);
+        Mockito.verifyNoInteractions(hashOps);
     }
 
     @Test
@@ -376,10 +377,10 @@ class RedisOnlineRouteServiceTest {
         RouteSnapshot u1Route = route("u1", "ios-1", 999_999L);
         u1Route.setGatewayNode("gw-1");
         Map<byte[], byte[]> u1Hash = new LinkedHashMap<>();
-        u1Hash.put("route:ios-1".getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                mapper.writeValueAsString(u1Route).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        u1Hash.put("heartbeat:ios-1".getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                "999999".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        u1Hash.put("route:ios-1".getBytes(StandardCharsets.UTF_8),
+                mapper.writeValueAsString(u1Route).getBytes(StandardCharsets.UTF_8));
+        u1Hash.put("heartbeat:ios-1".getBytes(StandardCharsets.UTF_8),
+                "999999".getBytes(StandardCharsets.UTF_8));
         when(u1Future.get(anyLong(), any(TimeUnit.class))).thenReturn(u1Hash);
         when(u2Future.get(anyLong(), any(TimeUnit.class))).thenReturn(Map.of());
         when(clusterConn.getNativeConnection()).thenReturn(async);

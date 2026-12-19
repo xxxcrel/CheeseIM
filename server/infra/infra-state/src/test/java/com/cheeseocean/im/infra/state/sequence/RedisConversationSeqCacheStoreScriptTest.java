@@ -1,7 +1,9 @@
 package com.cheeseocean.im.infra.state.sequence;
 
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqCacheResult;
+import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqLockLostException;
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqRangeState;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisScriptingCommands;
@@ -92,8 +94,8 @@ class RedisConversationSeqCacheStoreScriptTest {
 
         RedisConversationSeqCacheStore store = new RedisConversationSeqCacheStore(redisTemplate, 3L, 60L);
 
-        org.junit.jupiter.api.Assertions.assertThrows(
-                com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqLockLostException.class,
+        Assertions.assertThrows(
+                ConversationSeqLockLostException.class,
                 () -> store.install("g:hot", "owner-stale", 105L, 210L, 100L));
     }
 }

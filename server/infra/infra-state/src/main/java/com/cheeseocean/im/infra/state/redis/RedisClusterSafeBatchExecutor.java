@@ -23,6 +23,7 @@ import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 
 /**
  * Redis Cluster 安全的批量执行器。
@@ -152,9 +153,9 @@ public final class RedisClusterSafeBatchExecutor {
 
     private static <R> R executeByMode(
             StringRedisTemplate redisTemplate,
-            java.util.function.Function<RedisClusterAsyncCommands<?, ?>, R> asyncFn,
-            java.util.function.Function<RedisClusterConnection, R> clusterSyncFn,
-            java.util.function.Function<RedisConnection, R> standaloneFn) {
+            Function<RedisClusterAsyncCommands<?, ?>, R> asyncFn,
+            Function<RedisClusterConnection, R> clusterSyncFn,
+            Function<RedisConnection, R> standaloneFn) {
         return redisTemplate.execute((RedisCallback<R>) connection -> {
             if (connection.getNativeConnection() instanceof RedisClusterAsyncCommands<?, ?> rawAsync) {
                 return asyncFn.apply(rawAsync);

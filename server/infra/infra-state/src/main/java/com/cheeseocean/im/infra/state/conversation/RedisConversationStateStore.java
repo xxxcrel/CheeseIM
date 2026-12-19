@@ -10,10 +10,14 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
 
 /**
  * 基于 Redis 的会话热水位状态存储。
@@ -422,13 +426,13 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     private Map<String, Long> batchGetLongs(
             List<String> conversationIds,
-            java.util.function.Function<String, String> keyBuilder) {
+            Function<String, String> keyBuilder) {
         if (conversationIds == null || conversationIds.isEmpty()) {
             return Map.of();
         }
         List<String> distinctIds = new ArrayList<>(conversationIds.size());
         List<String> keys = new ArrayList<>(conversationIds.size());
-        java.util.Set<String> seen = new java.util.HashSet<>(conversationIds.size());
+        Set<String> seen = new HashSet<>(conversationIds.size());
         for (String convId : conversationIds) {
             if (convId != null && seen.add(convId)) {
                 distinctIds.add(convId);
@@ -474,7 +478,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
     }
 
     @Override
-    public void invalidateUnreadBatch(java.util.Collection<String> userIds, String conversationId) {
+    public void invalidateUnreadBatch(Collection<String> userIds, String conversationId) {
         if (userIds == null || userIds.isEmpty() || conversationId == null || conversationId.isBlank()) {
             return;
         }

@@ -1,24 +1,24 @@
 package com.cheeseocean.im.infra.state.config;
 
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.infra.state.conversation.RedisConversationStateStore;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
-import com.cheeseocean.im.infra.state.delivery.RedisDeliveryStateStore;
-import com.cheeseocean.im.infra.state.idempotency.ingress.IngressMessageInboxProperties;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
-import com.cheeseocean.im.infra.state.idempotency.ingress.RedisIngressMessageInboxStore;
-import com.cheeseocean.im.infra.state.idempotency.message.MessageSendInboxProperties;
 import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
-import com.cheeseocean.im.infra.state.idempotency.message.RedisMessageSendInboxStore;
 import com.cheeseocean.im.common.core.store.lock.DistributedLeaseLock;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteHeartbeatWriter;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.common.core.store.typing.TypingStateStore;
-import com.cheeseocean.im.infra.state.typing.RedisTypingStateStore;
+import com.cheeseocean.im.infra.state.conversation.RedisConversationStateStore;
+import com.cheeseocean.im.infra.state.delivery.RedisDeliveryStateStore;
+import com.cheeseocean.im.infra.state.idempotency.ingress.IngressMessageInboxProperties;
+import com.cheeseocean.im.infra.state.idempotency.ingress.RedisIngressMessageInboxStore;
+import com.cheeseocean.im.infra.state.idempotency.message.MessageSendInboxProperties;
+import com.cheeseocean.im.infra.state.idempotency.message.RedisMessageSendInboxStore;
 import com.cheeseocean.im.infra.state.lock.RedisDistributedLeaseLock;
 import com.cheeseocean.im.infra.state.login.RedisLoginLeaseStore;
 import com.cheeseocean.im.infra.state.route.RedisOnlineRouteService;
+import com.cheeseocean.im.infra.state.typing.RedisTypingStateStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -29,6 +29,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.data.redis.core.StringRedisTemplate;
+
+import java.time.Duration;
 
 /**
  * Redis 状态存储自动装配。
@@ -62,7 +64,7 @@ public class StateStoreAutoConfigurer {
         return new RedisOnlineRouteService(
                 redisTemplate,
                 objectMapper,
-                java.time.Duration.ofSeconds(Math.max(30L, routeTtlSeconds)));
+                Duration.ofSeconds(Math.max(30L, routeTtlSeconds)));
     }
 
     @Bean

@@ -3,6 +3,7 @@ package com.cheeseocean.im.infra.state.auth;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.store.auth.TokenRevocationStore;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -68,9 +69,9 @@ class RedisTokenRevocationStoreTest {
         store.revokeDeviceBefore("u100", "dev-1", 34567L);
         verify(redisTemplate).execute(any(RedisScript.class), eq(List.of(key)), eq("dev:dev-1"), eq("34567"), eq("86400"));
 
-        org.mockito.ArgumentCaptor<RedisScript<Long>> scriptCaptor = org.mockito.ArgumentCaptor.forClass(RedisScript.class);
-        org.mockito.ArgumentCaptor<Object> expireCaptor = org.mockito.ArgumentCaptor.forClass(Object.class);
-        org.mockito.ArgumentCaptor<Object> nowCaptor = org.mockito.ArgumentCaptor.forClass(Object.class);
+        ArgumentCaptor<RedisScript<Long>> scriptCaptor = ArgumentCaptor.forClass(RedisScript.class);
+        ArgumentCaptor<Object> expireCaptor = ArgumentCaptor.forClass(Object.class);
+        ArgumentCaptor<Object> nowCaptor = ArgumentCaptor.forClass(Object.class);
         store.revokeJti("u100", "jti-99", 3600L);
         verify(redisTemplate).execute(
                 scriptCaptor.capture(),
