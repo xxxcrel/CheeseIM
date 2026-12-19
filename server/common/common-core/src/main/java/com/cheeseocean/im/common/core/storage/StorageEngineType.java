@@ -71,7 +71,7 @@ public enum StorageEngineType {
                                 + GLOBAL_TYPE_PROPERTY + "=" + global.code + ", "
                                 + candidate.propertyKey() + "=" + parsed.code);
             }
-            if (explicitDomainEngine != null && parsed != explicitDomainEngine) {
+            if (explicitDomainEngine != null && explicitDomain != null && parsed != explicitDomainEngine) {
                 throw new IllegalStateException(
                         "Heterogeneous online storage engines are not supported: "
                                 + explicitDomain.propertyKey() + "=" + explicitDomainEngine.code + ", "
