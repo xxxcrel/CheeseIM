@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.availability.AvailabilityChangeEvent;
 import org.springframework.boot.availability.ReadinessState;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -123,7 +124,7 @@ class LifecycleControllerOrderTest {
         @Bean
         LifecycleController lifecycleController(
                 NodeIdentityProvider identityProvider,
-                org.springframework.context.ApplicationEventPublisher publisher,
+                ApplicationEventPublisher publisher,
                 ObjectProvider<QueueListenerControl> queueControlProvider,
                 ObjectProvider<DrainParticipant> participantsProvider) {
             return new LifecycleController(identityProvider, publisher, queueControlProvider, participantsProvider);

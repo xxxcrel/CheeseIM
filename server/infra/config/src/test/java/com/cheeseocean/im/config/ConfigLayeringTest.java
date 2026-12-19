@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.ansi.AnsiOutput;
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
 import org.springframework.boot.env.YamlPropertySourceLoader;
@@ -210,7 +212,7 @@ class ConfigLayeringTest {
             system.beforeInitialize();
             system.initialize(new LoggingInitializationContext(env), "classpath:logback-spring.xml", null);
 
-            LoggerContext context = (LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
+            LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
             List<String> warnings = context.getStatusManager().getCopyOfStatusList().stream()
                     .filter(s -> s.getLevel() >= Status.WARN)
                     .map(Status::getMessage)
@@ -225,9 +227,8 @@ class ConfigLayeringTest {
                     .isEqualTo(Level.ERROR);
             assertThat(context.getLogger("postoffice").getAppender("POSTOFFICE_FILE")).isNotNull();
 
-            @SuppressWarnings("unchecked")
             ConsoleAppender<ILoggingEvent> console =
-                    (ConsoleAppender<ILoggingEvent>) context.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME).getAppender("CONSOLE");
+                    (ConsoleAppender<ILoggingEvent>) context.getLogger(Logger.ROOT_LOGGER_NAME).getAppender("CONSOLE");
             assertThat(console).isNotNull();
             Encoder<ILoggingEvent> encoder = console.getEncoder();
             LoggingEvent event = new LoggingEvent(

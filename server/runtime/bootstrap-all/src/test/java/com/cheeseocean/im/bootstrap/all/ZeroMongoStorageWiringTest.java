@@ -15,6 +15,7 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.health.contributor.Health;
 import org.springframework.boot.health.contributor.HealthIndicator;
 import org.springframework.boot.health.contributor.Status;
+import org.springframework.boot.test.context.assertj.AssertableApplicationContext;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 
@@ -156,14 +157,14 @@ class ZeroMongoStorageWiringTest {
     }
 
     private static void assertZeroMongoBeans(
-            org.springframework.boot.test.context.assertj.AssertableApplicationContext context) {
+            AssertableApplicationContext context) {
         assertThat(context.getBeanDefinitionNames())
                 .filteredOn(name -> !name.startsWith("zeroMongoStorageWiringTest."))
                 .noneMatch(name -> name.toLowerCase().contains("mongo"));
     }
 
     private static void assertAllJdbcStorageBeansActive(
-            org.springframework.boot.test.context.assertj.AssertableApplicationContext context) {
+            AssertableApplicationContext context) {
         assertThat(context).hasSingleBean(PersistenceTransactionExecutor.class);
         assertThat(context.getBean(PersistenceTransactionExecutor.class).isTransactionsEnabled()).isTrue();
         assertThat(context).hasSingleBean(UserRepository.class);
