@@ -1,22 +1,26 @@
 package com.cheeseocean.im.infra.queue.kafka;
 
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.DescribeTopicsResult;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.common.KafkaFuture;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.core.env.Environment;
-import org.apache.kafka.clients.admin.Admin;
 import org.springframework.kafka.core.KafkaAdmin;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
-import static org.mockito.ArgumentMatchers.anyCollection;
 
 /**
  * @author xxxcrel
@@ -52,11 +56,11 @@ class KafkaTopicConfigurationTest {
                 Long.class,
                 691_200L)).thenReturn(691_200L);
         Admin admin = mock(Admin.class);
-        org.apache.kafka.clients.admin.DescribeTopicsResult result =
-                mock(org.apache.kafka.clients.admin.DescribeTopicsResult.class);
+        DescribeTopicsResult result =
+                mock(DescribeTopicsResult.class);
         when(admin.describeTopics(anyCollection())).thenReturn(result);
         when(result.allTopicNames()).thenReturn(
-                org.apache.kafka.common.KafkaFuture.completedFuture(Map.of()));
+                KafkaFuture.completedFuture(Map.of()));
 
         assertThrows(IllegalStateException.class, () -> new KafkaTopicConfiguration()
                 .kafkaTopicContractValidator(properties, environment, admin)
@@ -68,14 +72,14 @@ class KafkaTopicConfigurationTest {
         KafkaTopicConfiguration configuration = new KafkaTopicConfiguration();
         KafkaTopicProperties properties = properties();
         Admin admin = mock(Admin.class);
-        org.apache.kafka.clients.admin.DescribeTopicsResult result =
-                mock(org.apache.kafka.clients.admin.DescribeTopicsResult.class);
-        Map<String, org.apache.kafka.clients.admin.TopicDescription> drifted = configuration
+        DescribeTopicsResult result =
+                mock(DescribeTopicsResult.class);
+        Map<String, TopicDescription> drifted = configuration
                 .topicDeclarations(properties).stream().collect(Collectors.toMap(NewTopic::name,
-                        topic -> new org.apache.kafka.clients.admin.TopicDescription(
-                                topic.name(), false, java.util.List.of())));
+                        topic -> new TopicDescription(
+                                topic.name(), false, List.of())));
         when(admin.describeTopics(anyCollection())).thenReturn(result);
-        when(result.allTopicNames()).thenReturn(org.apache.kafka.common.KafkaFuture.completedFuture(drifted));
+        when(result.allTopicNames()).thenReturn(KafkaFuture.completedFuture(drifted));
 
         assertThrows(IllegalStateException.class,
                 () -> configuration.validateActualTopics(admin, properties));

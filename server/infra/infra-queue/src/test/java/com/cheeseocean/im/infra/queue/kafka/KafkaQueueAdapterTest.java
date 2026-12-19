@@ -1,6 +1,7 @@
 package com.cheeseocean.im.infra.queue.kafka;
 
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
+import com.cheeseocean.im.common.core.queue.NonRetryableQueueFailure;
 import com.cheeseocean.im.infra.queue.config.QueueProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -13,11 +14,14 @@ import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
+import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.ProducerFactory;
+import org.springframework.kafka.listener.BatchListenerFailedException;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.DefaultErrorHandler;
@@ -73,7 +77,7 @@ class KafkaQueueAdapterTest {
         DefaultKafkaConsumerFactory<String, byte[]> single =
                 ReflectionTestUtils.invokeMethod(adapter, "consumerFactory", "group");
         DefaultKafkaConsumerFactory<String, byte[]> batch =
-                ReflectionTestUtils.invokeMethod(adapter, "consumerFactory", "group", 50);
+                ReflectionTestUtils.invokeMethod(adapter, "consumerFactory", "group", 50, 0L);
 
         assertThat(single).isNotNull();
         assertThat(batch).isNotNull();
@@ -229,7 +233,7 @@ class KafkaQueueAdapterTest {
     void shouldPublishFailedSingleRecordToDltBeforeRecovery() {
         KafkaTemplate<String, byte[]> template = mock();
         SendResult<String, byte[]> sendResult = mock();
-        when(template.send(org.mockito.ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
+        when(template.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
                 .thenReturn(CompletableFuture.completedFuture(sendResult));
         KafkaQueueAdapter adapter = adapter(template);
         DefaultErrorHandler handler = adapter.createErrorHandler(new FixedBackOff(0, 0));
@@ -250,7 +254,7 @@ class KafkaQueueAdapterTest {
     void shouldPublishEveryFailedBatchRecordToDlt() {
         KafkaTemplate<String, byte[]> template = mock();
         SendResult<String, byte[]> sendResult = mock();
-        when(template.send(org.mockito.ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
+        when(template.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
                 .thenReturn(CompletableFuture.completedFuture(sendResult));
         DefaultErrorHandler handler = adapter(template)
                 .createErrorHandler(new FixedBackOff(0, 0));
@@ -344,7 +348,7 @@ class KafkaQueueAdapterTest {
     void shouldIsolateSingleIndexedBatchFailureToDltWithoutPoisoningPrecedingHealthyRecords() {
         KafkaTemplate<String, byte[]> template = mock();
         SendResult<String, byte[]> sendResult = mock();
-        when(template.send(org.mockito.ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
+        when(template.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
                 .thenReturn(CompletableFuture.completedFuture(sendResult));
         DefaultErrorHandler handler = adapter(template)
                 .createErrorHandler(new FixedBackOff(0, 0));
@@ -358,13 +362,13 @@ class KafkaQueueAdapterTest {
         MessageListenerContainer container = mock();
         when(container.getContainerProperties()).thenReturn(new ContainerProperties("ingress"));
 
-        org.springframework.kafka.listener.BatchListenerFailedException indexedFailure =
-                new org.springframework.kafka.listener.BatchListenerFailedException("bad record at index 1", 1);
+        BatchListenerFailedException indexedFailure =
+                new BatchListenerFailedException("bad record at index 1", 1);
         Consumer<?, ?> consumer = mock(Consumer.class);
 
         // Spring Kafka 恢复单条失败记录（index=1）至 DLT 后，对后续未消费记录（offset=12）执行 seek 并抛出 Seek 信号。
         assertThatThrownBy(() -> handler.handleBatch(indexedFailure, batch, consumer, container, () -> { }))
-                .isInstanceOf(org.springframework.kafka.KafkaException.class);
+                .isInstanceOf(KafkaException.class);
 
         ArgumentCaptor<ProducerRecord<String, byte[]>> captor = ArgumentCaptor.captor();
         verify(template, times(1)).send(captor.capture());
@@ -377,7 +381,7 @@ class KafkaQueueAdapterTest {
     void shouldRouteNonRetryableFailureToDltImmediatelyWithoutBackoff() {
         KafkaTemplate<String, byte[]> template = mock();
         SendResult<String, byte[]> sendResult = mock();
-        when(template.send(org.mockito.ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
+        when(template.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
                 .thenReturn(CompletableFuture.completedFuture(sendResult));
         DefaultErrorHandler handler = adapter(template)
                 .createErrorHandler(new FixedBackOff(60_000L, 5L));
@@ -385,7 +389,7 @@ class KafkaQueueAdapterTest {
                 new ConsumerRecord<>("offline-push", 0, 7L, "u1", new byte[]{5});
 
         final class TerminalFailure extends RuntimeException
-                implements com.cheeseocean.im.common.core.queue.NonRetryableQueueFailure {
+                implements NonRetryableQueueFailure {
             TerminalFailure() {
                 super("terminal bad token");
             }

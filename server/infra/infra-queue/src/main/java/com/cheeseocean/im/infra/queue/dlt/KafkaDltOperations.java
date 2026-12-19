@@ -1,15 +1,14 @@
 package com.cheeseocean.im.infra.queue.dlt;
 
+import com.cheeseocean.im.common.api.enums.DltRedriveStatus;
+import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.queue.dlt.DltOperations;
 import com.cheeseocean.im.common.core.queue.dlt.DltPage;
 import com.cheeseocean.im.common.core.queue.dlt.DltRecordSummary;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveCommand;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveResult;
-
-import com.cheeseocean.im.common.api.enums.DltRedriveStatus;
-import com.cheeseocean.im.common.core.constants.TopicNames;
-import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
@@ -30,6 +29,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -238,7 +238,7 @@ public class KafkaDltOperations implements DltOperations {
 
     private KafkaConsumer<String, byte[]> newConsumer() {
         Map<String, Object> properties =
-                new java.util.HashMap<>(KafkaConfigBuilder.of(kafkaProperties).consumer().build());
+                new HashMap<>(KafkaConfigBuilder.of(kafkaProperties).consumer().build());
         properties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
         // DLT 同样由事务 producer 发布，运维查询及 redrive 不能看到已 abort 的记录。
         properties.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed");

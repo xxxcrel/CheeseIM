@@ -6,6 +6,9 @@ import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoHistoryEvent;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoOfflinePushEvent;
 import com.cheeseocean.im.common.core.concurrent.HashMix;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
@@ -600,15 +603,15 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         }
         if (payloadType == Message.class) {
             return (T) ProtoMessageMapper.fromProto(
-                    com.cheeseocean.im.common.api.protocol.proto.ProtoMessage.parseFrom(payload));
+                    ProtoMessage.parseFrom(payload));
         }
         if (payloadType == HistoryEvent.class) {
             return (T) ProtoHistoryEventMapper.fromProto(
-                    com.cheeseocean.im.common.api.protocol.proto.ProtoHistoryEvent.parseFrom(payload));
+                    ProtoHistoryEvent.parseFrom(payload));
         }
         if (payloadType == OfflinePushEvent.class) {
             return (T) ProtoOfflinePushEventMapper.fromProto(
-                    com.cheeseocean.im.common.api.protocol.proto.ProtoOfflinePushEvent.parseFrom(payload));
+                    ProtoOfflinePushEvent.parseFrom(payload));
         }
         return objectMapper.readValue(payload, payloadType);
     }

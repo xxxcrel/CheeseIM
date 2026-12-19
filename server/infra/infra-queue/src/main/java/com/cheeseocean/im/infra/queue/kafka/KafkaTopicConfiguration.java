@@ -1,26 +1,28 @@
 package com.cheeseocean.im.infra.queue.kafka;
 
 import com.cheeseocean.im.common.core.constants.TopicNames;
-import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.TopicConfig;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration;
+import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.kafka.core.KafkaAdmin;
-import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
-import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * Kafka 主 topic 和 DLT 契约。
@@ -48,7 +50,7 @@ public class KafkaTopicConfiguration {
 
     List<NewTopic> topicDeclarations(KafkaTopicProperties properties) {
         return TOPICS.stream()
-                .flatMap(topic -> java.util.stream.Stream.of(topic, topic + ".DLT"))
+                .flatMap(topic -> Stream.of(topic, topic + ".DLT"))
                 .map(topic -> topic(topic, properties))
                 .toList();
     }
@@ -89,9 +91,9 @@ public class KafkaTopicConfiguration {
 
     void validateActualTopics(Admin admin, KafkaTopicProperties properties) throws Exception {
         List<String> names = TOPICS.stream()
-                .flatMap(topic -> java.util.stream.Stream.of(topic, topic + ".DLT"))
+                .flatMap(topic -> Stream.of(topic, topic + ".DLT"))
                 .toList();
-        Map<String, org.apache.kafka.clients.admin.TopicDescription> descriptions =
+        Map<String, TopicDescription> descriptions =
                 admin.describeTopics(names).allTopicNames().get();
         for (String name : names) {
             var description = descriptions.get(name);

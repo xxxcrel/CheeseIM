@@ -1,5 +1,6 @@
 package com.cheeseocean.im.infra.queue.config;
 
+import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueMessageHandler;
 import com.cheeseocean.im.common.core.queue.Subscription;
@@ -46,9 +47,9 @@ class QueueListenerBeanPostProcessorTest {
             context.refresh();
 
             adapter.dispatchBatch("topic-b", List.of(
-                    new com.cheeseocean.im.common.core.queue.KeyedMessage<>("c1", new DemoPayload("v1")),
-                    new com.cheeseocean.im.common.core.queue.KeyedMessage<>("c1", new DemoPayload("v2")),
-                    new com.cheeseocean.im.common.core.queue.KeyedMessage<>("c2", new DemoPayload("v3"))));
+                    new KeyedMessage<>("c1", new DemoPayload("v1")),
+                    new KeyedMessage<>("c1", new DemoPayload("v2")),
+                    new KeyedMessage<>("c2", new DemoPayload("v3"))));
 
             assertThat(context.getBean(TestBatchConsumer.class).received())
                     .containsExactly(List.of("v1", "v2"), List.of("v3"));
@@ -66,9 +67,9 @@ class QueueListenerBeanPostProcessorTest {
             context.refresh();
 
             adapter.dispatchBatch("topic-full", List.of(
-                    new com.cheeseocean.im.common.core.queue.KeyedMessage<>("c1", new DemoPayload("v1")),
-                    new com.cheeseocean.im.common.core.queue.KeyedMessage<>("c2", new DemoPayload("v2")),
-                    new com.cheeseocean.im.common.core.queue.KeyedMessage<>("c3", new DemoPayload("v3"))));
+                    new KeyedMessage<>("c1", new DemoPayload("v1")),
+                    new KeyedMessage<>("c2", new DemoPayload("v2")),
+                    new KeyedMessage<>("c3", new DemoPayload("v3"))));
 
             assertThat(context.getBean(TestFullBatchConsumer.class).received())
                     .containsExactly(List.of("v1", "v2", "v3"));
@@ -97,7 +98,7 @@ class QueueListenerBeanPostProcessorTest {
         public <T> Subscription subscribeBatch(
                 String topic, String group, int concurrency, int batchSize,
                 long batchIntervalMs, Class<T> payloadType,
-                QueueMessageHandler<List<com.cheeseocean.im.common.core.queue.KeyedMessage<T>>> handler) {
+                QueueMessageHandler<List<KeyedMessage<T>>> handler) {
             subscriptions.add(new SubscriptionRequest(topic, group, concurrency, payloadType, handler));
             return () -> subscriptions.removeIf(subscription -> subscription.handler() == handler);
         }
@@ -113,12 +114,12 @@ class QueueListenerBeanPostProcessorTest {
             }
         }
 
-        void dispatchBatch(String topic, List<com.cheeseocean.im.common.core.queue.KeyedMessage<DemoPayload>> payloads) {
+        void dispatchBatch(String topic, List<KeyedMessage<DemoPayload>> payloads) {
             for (SubscriptionRequest subscription : subscriptions) {
                 if (subscription.topic().equals(topic)) {
                     @SuppressWarnings("unchecked")
-                    QueueMessageHandler<List<com.cheeseocean.im.common.core.queue.KeyedMessage<DemoPayload>>> handler =
-                            (QueueMessageHandler<List<com.cheeseocean.im.common.core.queue.KeyedMessage<DemoPayload>>>) subscription.handler();
+                    QueueMessageHandler<List<KeyedMessage<DemoPayload>>> handler =
+                            (QueueMessageHandler<List<KeyedMessage<DemoPayload>>>) subscription.handler();
                     handler.handle(payloads);
                 }
             }

@@ -1,22 +1,23 @@
 package com.cheeseocean.im.infra.queue.config;
 
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
-import com.cheeseocean.im.infra.queue.chronicle.ChronicleQueueAdapter;
-import com.cheeseocean.im.infra.queue.kafka.KafkaQueueAdapter;
 import com.cheeseocean.im.common.core.queue.dlt.DltOperations;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
+import com.cheeseocean.im.infra.queue.chronicle.ChronicleQueueAdapter;
 import com.cheeseocean.im.infra.queue.dlt.KafkaDltOperations;
+import com.cheeseocean.im.infra.queue.kafka.KafkaQueueAdapter;
+import com.cheeseocean.im.infra.queue.kafka.KafkaQueueConfiguration;
+import com.cheeseocean.im.infra.queue.kafka.KafkaTopicConfiguration;
 import com.cheeseocean.im.infra.queue.processor.QueueListenerBeanPostProcessor;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.context.annotation.Bean;
-import org.springframework.boot.autoconfigure.AutoConfiguration;
-import com.cheeseocean.im.infra.queue.kafka.KafkaQueueConfiguration;
-import com.cheeseocean.im.infra.queue.kafka.KafkaTopicConfiguration;
+import org.springframework.core.env.Environment;
 import org.springframework.kafka.core.KafkaTemplate;
 
 /**
@@ -60,7 +61,7 @@ public class QueueInfrastructureAutoConfiguration {
             KafkaTemplate<String, byte[]> byteKafkaTemplate,
             KafkaProperties kafkaProperties,
             DltRedriveAuditStore auditStore,
-            org.springframework.core.env.Environment environment) {
+            Environment environment) {
         return new KafkaDltOperations(
                 byteKafkaTemplate,
                 kafkaProperties,

@@ -1,5 +1,15 @@
 package com.cheeseocean.im.infra.queue.kafka;
 
+import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.event.HistoryEvent;
+import com.cheeseocean.im.common.api.event.OfflinePushEvent;
+import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
+import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
+import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoHistoryEvent;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoOfflinePushEvent;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.NonRetryableQueueFailure;
@@ -7,34 +17,43 @@ import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueMessageHandler;
 import com.cheeseocean.im.common.core.queue.Subscription;
 import com.cheeseocean.im.infra.queue.config.QueueProperties;
-import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.infra.queue.processor.InFlightTracker;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.CooperativeStickyAssignor;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
+import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.BatchListenerFailedException;
-import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
-import org.springframework.kafka.listener.DefaultErrorHandler;
-import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
-import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.BatchMessageListener;
+import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
+import org.springframework.kafka.listener.ContainerProperties;
+import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
+import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.kafka.listener.MessageListener;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.util.backoff.FixedBackOff;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -44,7 +63,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class KafkaQueueAdapter implements QueueAdapter {
 
-    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(KafkaQueueAdapter.class);
+    private static final Logger log = LoggerFactory.getLogger(KafkaQueueAdapter.class);
     private final KafkaTemplate<String, byte[]> kafkaTemplate;
     private final ObjectMapper objectMapper;
     private final KafkaProperties kafkaProperties;
@@ -100,7 +119,7 @@ public class KafkaQueueAdapter implements QueueAdapter {
             return sendFuture.handle((result, throwable) -> {
                 if (throwable != null) {
                     ImMetrics.queuePublish("kafka", topic, false, started);
-                    Throwable cause = throwable instanceof java.util.concurrent.CompletionException
+                    Throwable cause = throwable instanceof CompletionException
                             && throwable.getCause() != null
                             ? throwable.getCause()
                             : throwable;
@@ -139,11 +158,11 @@ public class KafkaQueueAdapter implements QueueAdapter {
     }
 
     private void publishAllAndAwait(
-            org.springframework.kafka.core.KafkaOperations<String, byte[]> operations,
+            KafkaOperations<String, byte[]> operations,
             String topic,
             List<KeyedMessage<byte[]>> messages) {
         List<CompletableFuture<SendResult<String, byte[]>>> sends = messages.stream()
-                .filter(java.util.Objects::nonNull)
+                .filter(Objects::nonNull)
                 .map(message -> operations.send(topic, message.key(), message.payload()))
                 .toList();
         for (CompletableFuture<SendResult<String, byte[]>> send : sends) {
@@ -176,7 +195,7 @@ public class KafkaQueueAdapter implements QueueAdapter {
         ContainerProperties containerProperties = new ContainerProperties(topic);
         containerProperties.setGroupId(group);
         configureReliableAcknowledgment(containerProperties);
-        containerProperties.setMessageListener((org.springframework.kafka.listener.MessageListener<String, byte[]>) record -> {
+        containerProperties.setMessageListener((MessageListener<String, byte[]>) record -> {
             inFlight.enter();
             try {
                 handler.handle(deserialize(record.value(), payloadType));
@@ -207,8 +226,8 @@ public class KafkaQueueAdapter implements QueueAdapter {
         properties.setMessageListener((BatchMessageListener<String, byte[]>) records -> {
             inFlight.enter();
             try {
-                List<KeyedMessage<T>> batch = new java.util.ArrayList<>(records.size());
-                List<Integer> originalIndices = new java.util.ArrayList<>(records.size());
+                List<KeyedMessage<T>> batch = new ArrayList<>(records.size());
+                List<Integer> originalIndices = new ArrayList<>(records.size());
                 for (int i = 0; i < records.size(); i++) {
                     ConsumerRecord<String, byte[]> record = records.get(i);
                     try {
@@ -337,31 +356,31 @@ public class KafkaQueueAdapter implements QueueAdapter {
         if (payloadType == byte[].class) {
             return (T) payload;
         }
-        if (payloadType == com.cheeseocean.im.common.api.dto.message.Message.class) {
-            return (T) com.cheeseocean.im.common.api.protocol.ProtoMessageMapper.fromProto(
-                    com.cheeseocean.im.common.api.protocol.proto.ProtoMessage.parseFrom(payload));
+        if (payloadType == Message.class) {
+            return (T) ProtoMessageMapper.fromProto(
+                    ProtoMessage.parseFrom(payload));
         }
-        if (payloadType == com.cheeseocean.im.common.api.event.HistoryEvent.class) {
-            return (T) com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper.fromProto(
-                    com.cheeseocean.im.common.api.protocol.proto.ProtoHistoryEvent.parseFrom(payload));
+        if (payloadType == HistoryEvent.class) {
+            return (T) ProtoHistoryEventMapper.fromProto(
+                    ProtoHistoryEvent.parseFrom(payload));
         }
-        if (payloadType == com.cheeseocean.im.common.api.event.OfflinePushEvent.class) {
-            return (T) com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper.fromProto(
-                    com.cheeseocean.im.common.api.protocol.proto.ProtoOfflinePushEvent.parseFrom(payload));
+        if (payloadType == OfflinePushEvent.class) {
+            return (T) ProtoOfflinePushEventMapper.fromProto(
+                    ProtoOfflinePushEvent.parseFrom(payload));
         }
         return objectMapper.readValue(payload, payloadType);
     }
 
     private void publishMalformedRecordToDlt(ConsumerRecord<String, byte[]> record, Exception cause) {
         TopicPartition dltDest = dltDestination(record, cause);
-        org.apache.kafka.clients.producer.ProducerRecord<String, byte[]> dltRecord =
-                new org.apache.kafka.clients.producer.ProducerRecord<>(
+        ProducerRecord<String, byte[]> dltRecord =
+                new ProducerRecord<>(
                         dltDest.topic(),
                         dltDest.partition() >= 0 ? dltDest.partition() : null,
                         record.key(),
                         record.value());
         try {
-            kafkaTemplate.send(dltRecord).get(10, java.util.concurrent.TimeUnit.SECONDS);
+            kafkaTemplate.send(dltRecord).get(10, TimeUnit.SECONDS);
             log.warn("Routed malformed batch record directly to DLT: topic={}, partition={}, offset={}",
                     record.topic(), record.partition(), record.offset(), cause);
         } catch (Exception dltException) {
@@ -383,10 +402,6 @@ public class KafkaQueueAdapter implements QueueAdapter {
         return consumerFactory(group, null, 0L);
     }
 
-    private ConsumerFactory<String, byte[]> consumerFactory(String group, Integer maxPollRecords) {
-        return consumerFactory(group, maxPollRecords, 0L);
-    }
-
     private ConsumerFactory<String, byte[]> consumerFactory(
             String group,
             Integer maxPollRecords,
@@ -398,7 +413,7 @@ public class KafkaQueueAdapter implements QueueAdapter {
         config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed");
         config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
         config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,
-                org.apache.kafka.common.serialization.ByteArrayDeserializer.class);
+                ByteArrayDeserializer.class);
         config.putIfAbsent(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "latest");
         // 滚动扩缩容期间使用协作粘性分配器，避免全组 Stop-The-World rebalance。
         config.putIfAbsent(ConsumerConfig.PARTITION_ASSIGNMENT_STRATEGY_CONFIG,
