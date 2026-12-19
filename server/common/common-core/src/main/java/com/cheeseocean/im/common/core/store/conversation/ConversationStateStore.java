@@ -1,5 +1,7 @@
 package com.cheeseocean.im.common.core.store.conversation;
 
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -70,7 +72,7 @@ public interface ConversationStateStore {
         if (conversationIds == null || conversationIds.isEmpty()) {
             return Map.of();
         }
-        Map<String, Long> result = new java.util.LinkedHashMap<>(conversationIds.size());
+        Map<String, Long> result = new LinkedHashMap<>(conversationIds.size());
         for (String conversationId : conversationIds) {
             if (conversationId != null) {
                 Long value = getConversationMaxSeq(conversationId);
@@ -140,7 +142,7 @@ public interface ConversationStateStore {
         if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
             return Map.of();
         }
-        Map<String, Long> result = new java.util.LinkedHashMap<>(conversationIds.size());
+        Map<String, Long> result = new LinkedHashMap<>(conversationIds.size());
         for (String conversationId : conversationIds) {
             if (conversationId != null) {
                 Long value = getUserMaxSeq(userId, conversationId);
@@ -163,7 +165,7 @@ public interface ConversationStateStore {
         if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
             return Map.of();
         }
-        Map<String, Long> result = new java.util.LinkedHashMap<>(conversationIds.size());
+        Map<String, Long> result = new LinkedHashMap<>(conversationIds.size());
         for (String conversationId : conversationIds) {
             if (conversationId != null) {
                 Long value = getUserReadSeq(userId, conversationId);
@@ -222,7 +224,7 @@ public interface ConversationStateStore {
         if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
             return Map.of();
         }
-        Map<String, Integer> result = new java.util.LinkedHashMap<>(conversationIds.size());
+        Map<String, Integer> result = new LinkedHashMap<>(conversationIds.size());
         for (String conversationId : conversationIds) {
             if (conversationId != null) {
                 Integer value = getUnreadOrNull(userId, conversationId);
@@ -250,7 +252,7 @@ public interface ConversationStateStore {
     }
 
     /** 批量失效同一会话下多个用户的热未读缓存键，减少大群撤回场景的逐键 Redis 往返。 */
-    default void invalidateUnreadBatch(java.util.Collection<String> userIds, String conversationId) {
+    default void invalidateUnreadBatch(Collection<String> userIds, String conversationId) {
         if (userIds == null || userIds.isEmpty() || conversationId == null || conversationId.isBlank()) {
             return;
         }

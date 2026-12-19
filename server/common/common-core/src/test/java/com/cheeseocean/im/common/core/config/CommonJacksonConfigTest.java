@@ -49,7 +49,7 @@ class CommonJacksonConfigTest {
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(CommonJacksonConfig.class)) {
             ObjectMapper objectMapper = context.getBean(ObjectMapper.class);
 
-            String json = objectMapper.writeValueAsString(Map.of("time", java.time.LocalDateTime.of(2026, 3, 22, 12, 34, 56)));
+            String json = objectMapper.writeValueAsString(Map.of("time", LocalDateTime.of(2026, 3, 22, 12, 34, 56)));
 
             assertTrue(json.contains("2026-03-22T12:34:56"));
         }

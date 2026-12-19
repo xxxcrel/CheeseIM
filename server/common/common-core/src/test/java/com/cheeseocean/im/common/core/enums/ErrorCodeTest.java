@@ -1,5 +1,6 @@
 package com.cheeseocean.im.common.core.enums;
 
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -12,11 +13,11 @@ class ErrorCodeTest {
 
     @Test
     void fromCodeShouldResolveMessageSendFailedErrorCode() {
-        assertEquals(com.cheeseocean.im.common.api.enums.ErrorCode.MSG_SEND_FAILED, com.cheeseocean.im.common.api.enums.ErrorCode.fromCode(com.cheeseocean.im.common.api.enums.ErrorCode.MSG_SEND_FAILED.getCode()));
+        assertEquals(ErrorCode.MSG_SEND_FAILED, ErrorCode.fromCode(ErrorCode.MSG_SEND_FAILED.getCode()));
     }
 
     @Test
     void fromCodeShouldRejectUnknownErrorCode() {
-        assertThrows(IllegalArgumentException.class, () -> com.cheeseocean.im.common.api.enums.ErrorCode.fromCode(999999));
+        assertThrows(IllegalArgumentException.class, () -> ErrorCode.fromCode(999999));
     }
 }

@@ -2,7 +2,9 @@ package com.cheeseocean.im.common.core.store.sequence.conversation;
 
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
@@ -91,7 +93,7 @@ class ConversationSeqAllocatorTest {
 
         ConversationSeqAllocator allocator = new ConversationSeqAllocator(cacheStore, rangeRepository, 50, 100, 10);
 
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+        Assertions.assertThrows(IllegalStateException.class,
                 () -> allocator.allocate("s:u1:u2", 1, 100L));
         verify(cacheStore).releaseLock("s:u1:u2", "owner-err");
     }
@@ -104,7 +106,7 @@ class ConversationSeqAllocatorTest {
                 new ConversationSeqCacheResult(ConversationSeqRangeState.EXHAUSTED, 95L, 100L, "owner-stale", 100L),
                 new ConversationSeqCacheResult(ConversationSeqRangeState.ALLOCATED, 200L, 700L, null, 101L));
         when(rangeRepository.allocate("g:hot", 110L)).thenReturn(100L);
-        org.mockito.Mockito.doThrow(new ConversationSeqLockLostException("g:hot"))
+        Mockito.doThrow(new ConversationSeqLockLostException("g:hot"))
                 .when(cacheStore).install("g:hot", "owner-stale", 105L, 210L, 100L);
 
         ConversationSeqAllocator allocator = new ConversationSeqAllocator(cacheStore, rangeRepository, 50, 100, 10);

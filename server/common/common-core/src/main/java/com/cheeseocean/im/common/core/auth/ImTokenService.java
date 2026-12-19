@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.exception.BusinessException;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jws;
 import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import io.jsonwebtoken.security.SignatureException;
@@ -137,8 +138,8 @@ public class ImTokenService {
         );
     }
 
-    private volatile io.jsonwebtoken.JwtParser currentParser;
-    private volatile io.jsonwebtoken.JwtParser previousParser;
+    private volatile JwtParser currentParser;
+    private volatile JwtParser previousParser;
 
     private Jws<Claims> parseWithKeyFallback(String token) {
         try {
@@ -157,8 +158,8 @@ public class ImTokenService {
         }
     }
 
-    private io.jsonwebtoken.JwtParser getOrCreateCurrentParser() {
-        io.jsonwebtoken.JwtParser parser = currentParser;
+    private JwtParser getOrCreateCurrentParser() {
+        JwtParser parser = currentParser;
         if (parser == null) {
             parser = buildParser(currentKey);
             currentParser = parser;
@@ -166,8 +167,8 @@ public class ImTokenService {
         return parser;
     }
 
-    private io.jsonwebtoken.JwtParser getOrCreatePreviousParser() {
-        io.jsonwebtoken.JwtParser parser = previousParser;
+    private JwtParser getOrCreatePreviousParser() {
+        JwtParser parser = previousParser;
         if (parser == null) {
             parser = buildParser(previousKey);
             previousParser = parser;
@@ -175,7 +176,7 @@ public class ImTokenService {
         return parser;
     }
 
-    private io.jsonwebtoken.JwtParser buildParser(SecretKey key) {
+    private JwtParser buildParser(SecretKey key) {
         return Jwts.parser()
                 .verifyWith(key)
                 .clockSkewSeconds(Math.max(0L, properties.getAllowedClockSkewSeconds()))

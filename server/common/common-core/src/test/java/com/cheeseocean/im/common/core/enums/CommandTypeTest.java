@@ -1,5 +1,6 @@
 package com.cheeseocean.im.common.core.enums;
 
+import com.cheeseocean.im.common.api.enums.CommandType;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -12,11 +13,11 @@ class CommandTypeTest {
 
     @Test
     void fromCodeShouldResolveChatSendCommandType() {
-        assertEquals(com.cheeseocean.im.common.api.enums.CommandType.CHAT_SEND, com.cheeseocean.im.common.api.enums.CommandType.fromCode(com.cheeseocean.im.common.api.enums.CommandType.CHAT_SEND.getCode()));
+        assertEquals(CommandType.CHAT_SEND, CommandType.fromCode(CommandType.CHAT_SEND.getCode()));
     }
 
     @Test
     void fromCodeShouldRejectUnknownCommandType() {
-        assertThrows(IllegalArgumentException.class, () -> com.cheeseocean.im.common.api.enums.CommandType.fromCode(999999));
+        assertThrows(IllegalArgumentException.class, () -> CommandType.fromCode(999999));
     }
 }

@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -78,7 +79,7 @@ public abstract class AbstractObjectStorageProviderContractTest {
         assertThat(plan.httpMethod()).isEqualTo("PUT");
         assertThat(plan.expiresAt()).isAfter(Instant.now().minusSeconds(1));
         long distinctLowerHeaders = plan.headers().keySet().stream()
-                .map(k -> k.toLowerCase(java.util.Locale.ROOT))
+                .map(k -> k.toLowerCase(Locale.ROOT))
                 .distinct()
                 .count();
         assertThat(distinctLowerHeaders).isEqualTo(plan.headers().size());

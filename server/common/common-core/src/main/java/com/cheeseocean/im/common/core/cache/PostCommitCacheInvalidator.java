@@ -8,9 +8,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
-
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -207,21 +207,21 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
         long now = clockMillis.getAsLong();
         int succeeded = 0;
         // 按 region 聚合就绪重试 key 批量失效，避免 10k 积压逐条同步删键耗费数小时。
-        Map<CacheRegion<?>, java.util.List<Map.Entry<TaskKey, PendingEviction>>> dueByRegion =
-                new java.util.LinkedHashMap<>();
+        Map<CacheRegion<?>, List<Map.Entry<TaskKey, PendingEviction>>> dueByRegion =
+                new LinkedHashMap<>();
         for (Map.Entry<TaskKey, PendingEviction> entry : pendingTasks.entrySet()) {
             PendingEviction task = entry.getValue();
             if (task == null || (!forceAll && now < task.nextRetryAtMillis)) {
                 continue;
             }
-            dueByRegion.computeIfAbsent(task.region, ignored -> new java.util.ArrayList<>()).add(entry);
+            dueByRegion.computeIfAbsent(task.region, ignored -> new ArrayList<>()).add(entry);
         }
-        for (Map.Entry<CacheRegion<?>, java.util.List<Map.Entry<TaskKey, PendingEviction>>> regionGroup
+        for (Map.Entry<CacheRegion<?>, List<Map.Entry<TaskKey, PendingEviction>>> regionGroup
                 : dueByRegion.entrySet()) {
             CacheRegion<?> region = regionGroup.getKey();
-            java.util.List<Map.Entry<TaskKey, PendingEviction>> entries = regionGroup.getValue();
+            List<Map.Entry<TaskKey, PendingEviction>> entries = regionGroup.getValue();
             if (entries.size() > 1) {
-                java.util.List<String> keys = new java.util.ArrayList<>(entries.size());
+                List<String> keys = new ArrayList<>(entries.size());
                 for (Map.Entry<TaskKey, PendingEviction> item : entries) {
                     keys.add(item.getKey().cacheKey);
                 }

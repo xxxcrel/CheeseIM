@@ -2,6 +2,7 @@ package com.cheeseocean.im.common.core.business.repository;
 
 import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -38,7 +39,7 @@ public interface ConversationControlEventRepository {
         if (events == null || events.isEmpty()) {
             return List.of();
         }
-        List<ConversationControlEvent> result = new java.util.ArrayList<>(events.size());
+        List<ConversationControlEvent> result = new ArrayList<>(events.size());
         for (ConversationControlEvent event : events) {
             ConversationControlEvent saved = append(event);
             if (saved != null) {
@@ -97,7 +98,7 @@ public interface ConversationControlEventRepository {
         if (candidates == null || candidates.isEmpty() || claimLeaseMillis <= 0L) {
             return List.of();
         }
-        List<ConversationControlEvent> claimed = new java.util.ArrayList<>(candidates.size());
+        List<ConversationControlEvent> claimed = new ArrayList<>(candidates.size());
         for (ConversationControlEvent candidate : candidates) {
             if (candidate == null || candidate.getEventId() == null) {
                 continue;

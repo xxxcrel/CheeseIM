@@ -1,5 +1,7 @@
 package com.cheeseocean.im.common.core.constants;
 
+import java.util.Set;
+
 /**
  * 全仓异步队列 Topic 名称常量。
  *
@@ -13,7 +15,7 @@ public final class TopicNames {
     public static final String GROUP_FANOUT = "group-fanout";
     public static final String OFFLINE_PUSH = "offlinepush";
 
-    private static final java.util.Set<String> MANAGED_TOPICS = java.util.Set.of(
+    private static final Set<String> MANAGED_TOPICS = Set.of(
             INGRESS,
             HISTORY,
             DELIVERY,
@@ -24,7 +26,7 @@ public final class TopicNames {
         return topic != null && MANAGED_TOPICS.contains(topic);
     }
 
-    public static java.util.Set<String> managedTopics() {
+    public static Set<String> managedTopics() {
         return MANAGED_TOPICS;
     }
 
