@@ -2,7 +2,6 @@ package com.cheeseocean.im.postoffice.server;
 
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInitializer;
@@ -39,21 +38,17 @@ public class WsServer implements CommandLineRunner, Server {
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
     private final ServerProperties serverProperties;
-    private final ConnectionManager connectionManager;
     private final WsServerHandler wsServerHandler;
     private final NettyTransportSupport transportSupport;
     private final OutboundBackpressureHandler sharedBackpressureHandler = new OutboundBackpressureHandler();
     private ServerProperties.WebSocketConfig websocketConfig;
     private ChannelFuture channelFuture;
-    private long startTime;
 
     public WsServer(
             ServerProperties serverProperties,
-            ConnectionManager connectionManager,
             WsServerHandler wsServerHandler,
             NettyTransportSupport transportSupport) {
         this.serverProperties = serverProperties;
-        this.connectionManager = connectionManager;
         this.wsServerHandler = wsServerHandler;
         this.transportSupport = transportSupport;
     }
@@ -94,7 +89,6 @@ public class WsServer implements CommandLineRunner, Server {
                 bootstrap.childOption(ChannelOption.SO_SNDBUF, websocketConfig.getSendBufferSize());
             }
 
-            startTime = System.currentTimeMillis();
             channelFuture = bootstrap.bind(websocketConfig.getPort()).sync();
 
             logger.info("WebSocket listening on {}://localhost:{}{} (transport={}, workers={}, maxConn={})",

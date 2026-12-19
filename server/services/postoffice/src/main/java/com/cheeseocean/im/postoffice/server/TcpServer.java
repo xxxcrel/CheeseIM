@@ -4,7 +4,6 @@ import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.codec.TcpEnvelopeDecoder;
 import com.cheeseocean.im.postoffice.codec.TcpEnvelopeEncoder;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInitializer;
@@ -16,12 +15,13 @@ import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
 import io.netty.handler.timeout.IdleStateHandler;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
-import jakarta.annotation.PreDestroy;
+import java.io.File;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -36,22 +36,18 @@ public class TcpServer implements CommandLineRunner, Server {
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
     private final ServerProperties serverProperties;
-    private final ConnectionManager connectionManager;
     private final TcpServerHandler tcpServerHandler;
     private final NettyTransportSupport transportSupport;
     private final TcpEnvelopeEncoder sharedTcpEncoder = new TcpEnvelopeEncoder();
     private final OutboundBackpressureHandler sharedBackpressureHandler = new OutboundBackpressureHandler();
     private ServerProperties.TcpConfig tcpConfig;
     private ChannelFuture channelFuture;
-    private long startTime;
 
     public TcpServer(
             ServerProperties serverProperties,
-            ConnectionManager connectionManager,
             TcpServerHandler tcpServerHandler,
             NettyTransportSupport transportSupport) {
         this.serverProperties = serverProperties;
-        this.connectionManager = connectionManager;
         this.tcpServerHandler = tcpServerHandler;
         this.transportSupport = transportSupport;
     }
@@ -92,7 +88,6 @@ public class TcpServer implements CommandLineRunner, Server {
                 bootstrap.childOption(ChannelOption.SO_SNDBUF, tcpConfig.getSendBufferSize());
             }
 
-            startTime = System.currentTimeMillis();
             channelFuture = bootstrap.bind(tcpConfig.getPort()).sync();
 
             logger.info("TCP listening on :{} (transport={}, ssl={}, workers={})",
@@ -154,7 +149,7 @@ public class TcpServer implements CommandLineRunner, Server {
                             sslConfig.getCertPath(),
                             sslConfig.getKeyPath());
                     sslContext = SslContextBuilder
-                            .forServer(new java.io.File(sslConfig.getCertPath()), new java.io.File(sslConfig.getKeyPath()))
+                            .forServer(new File(sslConfig.getCertPath()), new File(sslConfig.getKeyPath()))
                             .build();
                 }
 
