@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.core.business.repository.UserConversationReposi
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
 
 import java.util.List;
 import java.util.Set;
@@ -125,7 +126,7 @@ class ReadSeqPersistenceWriterTest {
 
         verify(offsetRepository).updateReadSeqBatch(
                 List.of(new UserConversationSyncPointRepository.ReadSeqUpdate("u1", "s:u1:u2", 5L)));
-        org.mockito.Mockito.verifyNoInteractions(stateRepository);
+        Mockito.verifyNoInteractions(stateRepository);
     }
 }
 

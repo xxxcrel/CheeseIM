@@ -7,15 +7,18 @@ import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
 import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
-import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
-import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentMatchers;
+import org.mockito.Mockito;
 
 import java.util.List;
 import java.util.Map;
@@ -174,7 +177,7 @@ class ConversationSyncServiceImplTest {
         PullMessages response = service.pullMessagesBySeqRanges("u100", List.of(range), 10);
 
         assertTrue(response.getMessagesByConversation().get(conversationId).isEmpty());
-        org.mockito.Mockito.verifyNoInteractions(historyQueryService);
+        Mockito.verifyNoInteractions(historyQueryService);
     }
 
     @ParameterizedTest
@@ -198,7 +201,7 @@ class ConversationSyncServiceImplTest {
 
         service.pullMessagesBySeqRanges("u100", List.of(range), 10);
 
-        org.mockito.Mockito.verify(history).pullMessagesBySeqRange(conversationId, 1L, 10L, 10);
+        Mockito.verify(history).pullMessagesBySeqRange(conversationId, 1L, 10L, 10);
     }
 
     @Test
@@ -229,7 +232,7 @@ class ConversationSyncServiceImplTest {
 
         assertTrue(update.isChanged());
         assertEquals(9L, update.getReadSeq());
-        org.mockito.Mockito.verify(readStateService).acknowledge("u100", "s:u100:u200", 9L);
+        Mockito.verify(readStateService).acknowledge("u100", "s:u100:u200", 9L);
     }
 
     @Test
@@ -254,7 +257,7 @@ class ConversationSyncServiceImplTest {
         var snapshots = service.getConversationReadSnapshots("u100", List.of("s:u100:u200"));
 
         assertEquals(3L, snapshots.get("s:u100:u200").getUnreadCount());
-        org.mockito.Mockito.verify(stateStore).warmUnreadState("u100", "s:u100:u200", 10L, 2L, 3);
+        Mockito.verify(stateStore).warmUnreadState("u100", "s:u100:u200", 10L, 2L, 3);
     }
 
     @Test
@@ -278,7 +281,7 @@ class ConversationSyncServiceImplTest {
         var snapshots = service.getConversationReadSnapshots("u100", List.of("s:u100:u200"));
 
         assertEquals(0L, snapshots.get("s:u100:u200").getUnreadCount());
-        org.mockito.Mockito.verifyNoInteractions(historyQueryService);
+        Mockito.verifyNoInteractions(historyQueryService);
     }
 
     @Test
@@ -297,8 +300,8 @@ class ConversationSyncServiceImplTest {
         when(stateStore.getUserMaxSeqBatch("u100", convIds))
                 .thenReturn(Map.of("s:u100:u200", 10L, "s:u100:u300", 9L));
         when(stateStore.getUnreadOrNullBatch("u100", convIds)).thenReturn(Map.of());
-        when(historyQueryService.countUnreadMessagesBatch(org.mockito.ArgumentMatchers.eq("u100"),
-                org.mockito.ArgumentMatchers.anyList()))
+        when(historyQueryService.countUnreadMessagesBatch(ArgumentMatchers.eq("u100"),
+                ArgumentMatchers.anyList()))
                 .thenReturn(Map.of("s:u100:u200", 4L, "s:u100:u300", 2L));
 
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
@@ -310,12 +313,12 @@ class ConversationSyncServiceImplTest {
 
         assertEquals(4L, snapshots.get("s:u100:u200").getUnreadCount());
         assertEquals(2L, snapshots.get("s:u100:u300").getUnreadCount());
-        org.mockito.Mockito.verify(historyQueryService, org.mockito.Mockito.times(1))
-                .countUnreadMessagesBatch(org.mockito.ArgumentMatchers.eq("u100"),
-                        org.mockito.ArgumentMatchers.argThat(list -> list.size() == 2));
-        org.mockito.Mockito.verify(historyQueryService, org.mockito.Mockito.never())
-                .countUnreadMessages(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
-                        org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong());
+        Mockito.verify(historyQueryService, Mockito.times(1))
+                .countUnreadMessagesBatch(ArgumentMatchers.eq("u100"),
+                        ArgumentMatchers.argThat(list -> list.size() == 2));
+        Mockito.verify(historyQueryService, Mockito.never())
+                .countUnreadMessages(ArgumentMatchers.anyString(), ArgumentMatchers.anyString(),
+                        ArgumentMatchers.anyLong(), ArgumentMatchers.anyLong());
     }
 
     @Test
@@ -328,8 +331,8 @@ class ConversationSyncServiceImplTest {
         when(conversationService.getConversations("u100", List.of("s:u100:u200")))
                 .thenReturn(List.of(conversation));
         when(stateStore.getUserMaxSeq("u100", "s:u100:u200")).thenReturn(100_000L);
-        com.cheeseocean.im.common.api.dto.message.SeqRangePage page =
-                new com.cheeseocean.im.common.api.dto.message.SeqRangePage();
+        SeqRangePage page =
+                new SeqRangePage();
         page.setMessages(List.of());
         page.setCoveredEndSeq(1600L);
         page.setNextBeginSeq(1601L);

@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.fasterxml.jackson.databind.JavaType;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.time.Duration;
 import java.util.Collection;
@@ -57,7 +58,7 @@ class UserServiceImplTest {
         verify(repo).updateFields("u100", Map.of("receiveOpt", ReceiveOption.DO_NOT_DISTURB.getCode()));
         assertEquals(ReceiveOption.DO_NOT_DISTURB.getCode(), service.getReceiveOptions("u100"));
         // 缓存已失效，二次读取会回源仓储
-        verify(repo, org.mockito.Mockito.times(2)).getGlobalReceiveOption("u100");
+        verify(repo, Mockito.times(2)).getGlobalReceiveOption("u100");
     }
 
     @Test

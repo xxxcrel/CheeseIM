@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
+import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionRequest;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
@@ -15,14 +16,14 @@ import com.cheeseocean.im.common.core.cache.CacheStore;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
 
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.time.Duration;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 群消息发送权限聚合实现。
@@ -223,7 +224,7 @@ public class GroupMessageSendPermissionServiceImpl implements GroupMessageSendPe
 
     private static Map<String, GroupSenderPermissionSnapshot> snapshots(
             List<String> senderIds,
-            com.cheeseocean.im.common.api.enums.GroupTypeEnum groupType,
+            GroupTypeEnum groupType,
             long membershipVersion,
             GroupSendPermissionCode permission,
             long muteEndTime) {
@@ -235,7 +236,7 @@ public class GroupMessageSendPermissionServiceImpl implements GroupMessageSendPe
     }
 
     private static GroupSenderPermissionSnapshot snapshot(
-            com.cheeseocean.im.common.api.enums.GroupTypeEnum groupType,
+            GroupTypeEnum groupType,
             long membershipVersion,
             GroupSendPermissionCode permission,
             long muteEndTime) {

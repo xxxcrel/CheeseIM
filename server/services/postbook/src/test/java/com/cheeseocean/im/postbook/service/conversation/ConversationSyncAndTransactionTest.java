@@ -1,12 +1,5 @@
 package com.cheeseocean.im.postbook.service.conversation;
 
-import com.cheeseocean.im.postbook.service.friend.FriendRealtimeNotifier;
-import com.cheeseocean.im.postbook.service.friend.FriendRelationServiceImpl;
-import com.cheeseocean.im.postbook.service.group.GroupMembershipCommandServiceImpl;
-import com.cheeseocean.im.postbook.service.group.GroupMembershipSnapshotInitializer;
-import com.cheeseocean.im.postbook.service.group.GroupPermissionMetadataCache;
-import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
-import com.cheeseocean.im.postbook.service.user.UserServiceImpl;
 import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
 import com.cheeseocean.im.common.api.business.domain.FriendRequest;
 import com.cheeseocean.im.common.api.business.domain.Group;
@@ -33,6 +26,14 @@ import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactio
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
+import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.postbook.service.friend.FriendRealtimeNotifier;
+import com.cheeseocean.im.postbook.service.friend.FriendRelationServiceImpl;
+import com.cheeseocean.im.postbook.service.group.GroupMembershipCommandServiceImpl;
+import com.cheeseocean.im.postbook.service.group.GroupMembershipSnapshotInitializer;
+import com.cheeseocean.im.postbook.service.group.GroupPermissionMetadataCache;
+import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
+import com.cheeseocean.im.postbook.service.user.UserServiceImpl;
 import org.junit.jupiter.api.Test;
 
 import java.lang.annotation.Annotation;
@@ -353,12 +354,12 @@ class ConversationSyncAndTransactionTest {
 
             // 3) UserServiceImpl
             CacheStore userStore = mock(CacheStore.class);
-            CacheRegion<Object> userInfo = namedRegion(com.cheeseocean.im.common.core.constants.RedisKeys.USER_INFO_PREFIX);
-            CacheRegion<Object> userOpt = namedRegion(com.cheeseocean.im.common.core.constants.RedisKeys.USER_RECEIVE_OPTIONS_PREFIX);
-            when(userStore.region(eq(com.cheeseocean.im.common.core.constants.RedisKeys.USER_INFO_PREFIX),
+            CacheRegion<Object> userInfo = namedRegion(RedisKeys.USER_INFO_PREFIX);
+            CacheRegion<Object> userOpt = namedRegion(RedisKeys.USER_RECEIVE_OPTIONS_PREFIX);
+            when(userStore.region(eq(RedisKeys.USER_INFO_PREFIX),
                     any(Class.class), any(Duration.class)))
                     .thenReturn((CacheRegion) userInfo);
-            when(userStore.region(eq(com.cheeseocean.im.common.core.constants.RedisKeys.USER_RECEIVE_OPTIONS_PREFIX),
+            when(userStore.region(eq(RedisKeys.USER_RECEIVE_OPTIONS_PREFIX),
                     any(Class.class), any(Duration.class)))
                     .thenReturn((CacheRegion) userOpt);
             doThrow(new RuntimeException("redis down")).when(userInfo).evict("u1");

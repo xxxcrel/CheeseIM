@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -140,7 +141,7 @@ final class ConversationControlEventPublisher {
             return false;
         }
         ServerEnvelope envelope = ServerEnvelope.of(commandType, deliveryId, body);
-        List<ControlNotificationReq> requests = new java.util.ArrayList<>(targetUserIds.size());
+        List<ControlNotificationReq> requests = new ArrayList<>(targetUserIds.size());
         for (String userId : targetUserIds) {
             if (userId != null && !userId.isBlank()) {
                 ControlNotificationReq request = new ControlNotificationReq();

@@ -9,6 +9,7 @@ import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
+import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -150,8 +152,8 @@ class ReadStateServiceImplTest {
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
         ConversationVersionLogRepository versionLogRepository = mock(ConversationVersionLogRepository.class);
-        com.cheeseocean.im.common.api.message.MessageHistoryQueryService historyQueryService =
-                mock(com.cheeseocean.im.common.api.message.MessageHistoryQueryService.class);
+        MessageHistoryQueryService historyQueryService =
+                mock(MessageHistoryQueryService.class);
         UserConversation conversation = privateConversation("s:u1:u2", "u2");
         when(conversationService.getConversation("u1", "s:u1:u2")).thenReturn(conversation);
         when(stateStore.getUserReadSeq("u1", "s:u1:u2")).thenReturn(2L);
@@ -179,8 +181,8 @@ class ReadStateServiceImplTest {
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
         ConversationVersionLogRepository versionLogRepository = mock(ConversationVersionLogRepository.class);
-        com.cheeseocean.im.common.api.message.MessageHistoryQueryService historyQueryService =
-                mock(com.cheeseocean.im.common.api.message.MessageHistoryQueryService.class);
+        MessageHistoryQueryService historyQueryService =
+                mock(MessageHistoryQueryService.class);
         UserConversation conversation = privateConversation("s:u1:u2", "u2");
         when(conversationService.getConversation("u1", "s:u1:u2")).thenReturn(conversation);
         when(stateStore.getUserReadSeq("u1", "s:u1:u2")).thenReturn(2L);
@@ -401,13 +403,13 @@ class ReadStateServiceImplTest {
         }
 
         @Override
-        public java.util.Optional<ConversationVersionLog> findLatest(String ownerUserId) {
-            return java.util.Optional.empty();
+        public Optional<ConversationVersionLog> findLatest(String ownerUserId) {
+            return Optional.empty();
         }
 
         @Override
-        public java.util.Optional<ConversationVersionLog> findEarliest(String ownerUserId, String versionId) {
-            return java.util.Optional.empty();
+        public Optional<ConversationVersionLog> findEarliest(String ownerUserId, String versionId) {
+            return Optional.empty();
         }
 
         @Override
@@ -461,8 +463,8 @@ class ReadStateServiceImplTest {
         }
 
         @Override
-        public java.util.Optional<ConversationControlEvent> claim(String eventId, long claimLeaseMillis) {
-            return java.util.Optional.empty();
+        public Optional<ConversationControlEvent> claim(String eventId, long claimLeaseMillis) {
+            return Optional.empty();
         }
 
         @Override

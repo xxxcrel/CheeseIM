@@ -6,8 +6,8 @@ import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
-import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
+import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 会话消息同步服务实现。
@@ -107,7 +108,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                 ranges.stream()
                         .map(SeqRangeRequest::getConversationId)
                         .filter(Objects::nonNull)
-                        .collect(java.util.stream.Collectors.toCollection(ArrayList::new))
+                        .collect(Collectors.toCollection(ArrayList::new))
         );
         Set<String> visibleIds = new LinkedHashSet<>(visibleList);
         Map<String, Long> maxSeqByConv = visibleList.isEmpty()

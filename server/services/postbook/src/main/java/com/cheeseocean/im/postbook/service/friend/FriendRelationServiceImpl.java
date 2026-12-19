@@ -4,14 +4,14 @@ import com.cheeseocean.im.common.api.business.domain.FriendRequest;
 import com.cheeseocean.im.common.api.business.domain.Friendship;
 import com.cheeseocean.im.common.api.enums.HandleResultEnum;
 import com.cheeseocean.im.common.api.friend.FriendRelationService;
-import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
-import com.cheeseocean.im.common.core.cache.CacheRegion;
-import com.cheeseocean.im.common.core.cache.CacheStore;
-import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.cheeseocean.im.common.core.business.repository.BlacklistRepository;
 import com.cheeseocean.im.common.core.business.repository.FriendRequestRepository;
 import com.cheeseocean.im.common.core.business.repository.FriendshipRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
+import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
+import com.cheeseocean.im.common.core.cache.CacheRegion;
+import com.cheeseocean.im.common.core.cache.CacheStore;
+import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -26,7 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
 /**
@@ -295,7 +295,7 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         if (blacklistLocalCacheTtlMs > 0L) {
             long now = System.currentTimeMillis();
             long jitter = blacklistLocalCacheTtlMs > 10L
-                    ? java.util.concurrent.ThreadLocalRandom.current().nextLong(blacklistLocalCacheTtlMs / 5L + 1L)
+                    ? ThreadLocalRandom.current().nextLong(blacklistLocalCacheTtlMs / 5L + 1L)
                     : 0L;
             blacklistLocalCache.put(key, result, blacklistLocalCacheTtlMs + jitter, now);
         }

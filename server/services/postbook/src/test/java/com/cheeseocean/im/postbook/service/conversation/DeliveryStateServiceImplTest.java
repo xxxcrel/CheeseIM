@@ -1,26 +1,29 @@
 package com.cheeseocean.im.postbook.service.conversation;
 
+import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.conversation.DeliverySeqUpdate;
 import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
+import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
+import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
+import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
-import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
-import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
+import org.mockito.Mockito;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import static org.mockito.ArgumentMatchers.argThat;
 
 /**
  * @author xxxcrel
@@ -86,7 +89,7 @@ class DeliveryStateServiceImplTest {
                 .thenReturn(new DeliveryStateStore.AdvanceResult(12L, false));
         ConversationControlEvent saved = new ConversationControlEvent();
         saved.setEventId("delivery-event-1");
-        when(controlEvents.appendPartitioned(org.mockito.ArgumentMatchers.any()))
+        when(controlEvents.appendPartitioned(ArgumentMatchers.any()))
                 .thenReturn(List.of(saved));
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
                 conversations, conversationState, deliveryState, writer,
@@ -125,7 +128,7 @@ class DeliveryStateServiceImplTest {
         when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 15L))
                 .thenReturn(new DeliveryStateStore.AdvanceResult(15L, true));
 
-        java.util.List<Runnable> queuedTasks = new java.util.ArrayList<>();
+        List<Runnable> queuedTasks = new ArrayList<>();
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
                 conversations, conversationState, deliveryState, writer,
                 mock(UserConversationSyncPointRepository.class), mock(ConversationSequenceRepository.class),
@@ -135,8 +138,8 @@ class DeliveryStateServiceImplTest {
 
         assertEquals(15L, result.getDeliveredSeq());
         assertEquals(1, queuedTasks.size());
-        org.mockito.Mockito.verifyNoInteractions(controlEvents);
+        Mockito.verifyNoInteractions(controlEvents);
         queuedTasks.get(0).run();
-        verify(controlEvents).appendPartitioned(org.mockito.ArgumentMatchers.any());
+        verify(controlEvents).appendPartitioned(ArgumentMatchers.any());
     }
 }
