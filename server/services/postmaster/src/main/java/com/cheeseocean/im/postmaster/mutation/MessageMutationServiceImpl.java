@@ -1,17 +1,19 @@
 package com.cheeseocean.im.postmaster.mutation;
 
-import com.cheeseocean.im.common.api.dto.message.MessageMutationResult;
 import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
-import com.cheeseocean.im.common.api.dto.message.MessageMutationSyncResult;
 import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
+import com.cheeseocean.im.common.api.dto.message.MessageMutationResult;
+import com.cheeseocean.im.common.api.dto.message.MessageMutationSyncResult;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.MessageMutationTypeEnum;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
-import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
+import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
+import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
+import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
@@ -19,27 +21,24 @@ import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
-import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
-import java.util.List;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 撤回 mutation 的服务端真相实现。

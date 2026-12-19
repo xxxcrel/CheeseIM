@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoServerEnvelope;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 
 import java.util.List;
 
@@ -36,7 +37,7 @@ class SuperGroupSeqNudgeServiceTest {
         page.setHasMore(false);
         when(membershipFacade.loadGroupMembersPage(eq("grp-1"), eq(5L), anyLong(), anyString(), anyString(), anyInt()))
                 .thenReturn(page);
-        when(dispatcher.dispatchBatch(org.mockito.ArgumentMatchers.anyList()))
+        when(dispatcher.dispatchBatch(ArgumentMatchers.anyList()))
                 .thenReturn(List.of(true, true));
 
         SuperGroupSeqNudgeService service = new SuperGroupSeqNudgeService(
@@ -70,7 +71,7 @@ class SuperGroupSeqNudgeServiceTest {
         page.setHasMore(false);
         when(membershipFacade.loadGroupMembersPage(eq("grp-cache"), eq(9L), anyLong(), anyString(), anyString(), anyInt()))
                 .thenReturn(page);
-        when(dispatcher.dispatchBatch(org.mockito.ArgumentMatchers.anyList()))
+        when(dispatcher.dispatchBatch(ArgumentMatchers.anyList()))
                 .thenReturn(List.of(true, true));
 
         SuperGroupSeqNudgeService service = new SuperGroupSeqNudgeService(
@@ -80,7 +81,7 @@ class SuperGroupSeqNudgeServiceTest {
         Thread.sleep(130L);
         service.nudgeIfDue("grp-cache", "g:grp-cache", 11L, 9L);
 
-        verify(dispatcher, times(2)).dispatchBatch(org.mockito.ArgumentMatchers.anyList());
+        verify(dispatcher, times(2)).dispatchBatch(ArgumentMatchers.anyList());
         verify(membershipFacade, times(1))
                 .loadGroupMembersPage(eq("grp-cache"), eq(9L), anyLong(), anyString(), anyString(), anyInt());
     }

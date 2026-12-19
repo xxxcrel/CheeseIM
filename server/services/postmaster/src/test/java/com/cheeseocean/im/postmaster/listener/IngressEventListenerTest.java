@@ -3,37 +3,45 @@ package com.cheeseocean.im.postmaster.listener;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
-import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.ChatType;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
+import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
+import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.cheeseocean.im.common.api.event.HistoryEvent;
+import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
+import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
+import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
-import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postmaster.sender.HistoryEventProducer;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.ConversationSeqService;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
+import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentCaptor.forClass;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -69,7 +77,7 @@ class IngressEventListenerTest {
 
         HistoryEvent history = ProtoHistoryEventMapper.parse(historyCaptor.getValue());
         Message delivery = ProtoMessageMapper.fromProto(
-                com.cheeseocean.im.common.api.protocol.proto.ProtoMessage.parseFrom(deliveries.get(0).payload()));
+                ProtoMessage.parseFrom(deliveries.get(0).payload()));
 
         assertEquals(1001L, history.getBeginSeq());
         assertEquals(1001L, history.getEndSeq());
@@ -89,7 +97,7 @@ class IngressEventListenerTest {
         IngressEventListener listener = new IngressEventListener(
                 new MessageProducer(queueAdapter), new HistoryEventProducer(queueAdapter),
                 mock(GroupMembershipFacade.class), conversationSeqService,
-                new DefaultMessagePolicyEngine(), new com.cheeseocean.im.postmaster.service.GroupFanoutPlanner(500, 10, 524288),
+                new DefaultMessagePolicyEngine(), new GroupFanoutPlanner(500, 10, 524288),
                 stateStore, writer, inboxStore());
 
         listener.handle(List.of(singleMessage()));
@@ -139,7 +147,7 @@ class IngressEventListenerTest {
         GroupMembershipFacade groupMembershipFacade = mock(GroupMembershipFacade.class);
         ConversationSeqService conversationSeqService = mock(ConversationSeqService.class);
         when(conversationSeqService.allocateBatch("g:crew", 1)).thenReturn(seqBatch(2002L, 2002L));
-        when(groupMembershipFacade.loadGroupType("crew")).thenReturn(com.cheeseocean.im.common.api.enums.GroupTypeEnum.NORMAL_GROUP);
+        when(groupMembershipFacade.loadGroupType("crew")).thenReturn(GroupTypeEnum.NORMAL_GROUP);
 
         IngressEventListener listener = listener(
                 queueAdapter, groupMembershipFacade, conversationSeqService);
@@ -147,7 +155,7 @@ class IngressEventListenerTest {
         listener.handle(List.of(groupMessage()));
 
         // history 仍是单条会话级 event
-        verify(queueAdapter).send(eq(TopicNames.HISTORY), eq("g:crew"), org.mockito.ArgumentMatchers.any(byte[].class));
+        verify(queueAdapter).send(eq(TopicNames.HISTORY), eq("g:crew"), ArgumentMatchers.any(byte[].class));
         ArgumentCaptor<byte[]> fanout = forClass(byte[].class);
         verify(queueAdapter).send(eq(TopicNames.GROUP_FANOUT), eq("g:crew"), fanout.capture());
         GroupFanoutEvent event = new ObjectMapper().readValue(fanout.getValue(), GroupFanoutEvent.class);
@@ -162,14 +170,14 @@ class IngressEventListenerTest {
         GroupMembershipFacade groupMembershipFacade = mock(GroupMembershipFacade.class);
         ConversationSeqService conversationSeqService = mock(ConversationSeqService.class);
         when(conversationSeqService.allocateBatch("g:crew", 1)).thenReturn(seqBatch(2002L, 2002L));
-        when(groupMembershipFacade.loadGroupType("crew")).thenReturn(com.cheeseocean.im.common.api.enums.GroupTypeEnum.SUPER_GROUP);
+        when(groupMembershipFacade.loadGroupType("crew")).thenReturn(GroupTypeEnum.SUPER_GROUP);
 
         IngressEventListener listener = listener(
                 queueAdapter, groupMembershipFacade, conversationSeqService);
 
         listener.handle(List.of(groupMessage()));
 
-        verify(queueAdapter).send(eq(TopicNames.HISTORY), eq("g:crew"), org.mockito.ArgumentMatchers.any(byte[].class));
+        verify(queueAdapter).send(eq(TopicNames.HISTORY), eq("g:crew"), ArgumentMatchers.any(byte[].class));
         verify(queueAdapter, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
         verify(groupMembershipFacade, never()).loadGroupMembers("crew");
     }
@@ -204,7 +212,7 @@ class IngressEventListenerTest {
 
         listener.handle(List.of(message));
 
-        verify(queueAdapter).send(eq(TopicNames.HISTORY), eq("s:userA:userB"), org.mockito.ArgumentMatchers.any(byte[].class));
+        verify(queueAdapter).send(eq(TopicNames.HISTORY), eq("s:userA:userB"), ArgumentMatchers.any(byte[].class));
         verify(queueAdapter, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
     }
 
@@ -231,7 +239,7 @@ class IngressEventListenerTest {
         GroupMembershipFacade groupMembershipFacade = mock(GroupMembershipFacade.class);
         ConversationSeqService conversationSeqService = mock(ConversationSeqService.class);
         ConversationService conversationService = mock(ConversationService.class);
-        when(groupMembershipFacade.loadGroupType("crew")).thenReturn(com.cheeseocean.im.common.api.enums.GroupTypeEnum.NORMAL_GROUP);
+        when(groupMembershipFacade.loadGroupType("crew")).thenReturn(GroupTypeEnum.NORMAL_GROUP);
         when(groupMembershipFacade.loadGroupMembers("crew")).thenReturn(List.of("u1", "u2", "u3"));
         when(conversationSeqService.allocateBatch("g:crew", 1)).thenReturn(seqBatch(1L, 1L));
 
@@ -243,7 +251,7 @@ class IngressEventListenerTest {
         ArgumentCaptor<byte[]> fanout = forClass(byte[].class);
         verify(queueAdapter).send(eq(TopicNames.GROUP_FANOUT), eq("g:crew"), fanout.capture());
         GroupFanoutEvent event = new ObjectMapper().readValue(fanout.getValue(), GroupFanoutEvent.class);
-        org.junit.jupiter.api.Assertions.assertTrue(event.isCreateConversation());
+        Assertions.assertTrue(event.isCreateConversation());
         verify(groupMembershipFacade, never()).loadGroupMembers("crew");
         verify(conversationService, never()).createGroupChatConversations(anyString(), anyString(), anyList());
     }
@@ -286,7 +294,7 @@ class IngressEventListenerTest {
         listener.handle(List.of(message));
 
         verify(conversationSeqService, never()).allocateBatch(eq("s:userA:userB"), anyInt());
-        verify(queueAdapter, never()).send(eq(TopicNames.HISTORY), eq("s:userA:userB"), org.mockito.ArgumentMatchers.any(byte[].class));
+        verify(queueAdapter, never()).send(eq(TopicNames.HISTORY), eq("s:userA:userB"), ArgumentMatchers.any(byte[].class));
         verify(queueAdapter, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
     }
 
@@ -305,7 +313,7 @@ class IngressEventListenerTest {
 
         List<KeyedMessage<byte[]>> deliveries = captureDeliveryBatch(queueAdapter);
         Message actual = ProtoMessageMapper.fromProto(
-                com.cheeseocean.im.common.api.protocol.proto.ProtoMessage.parseFrom(deliveries.get(0).payload()));
+                ProtoMessage.parseFrom(deliveries.get(0).payload()));
 
         assertArrayEquals("hello".getBytes(), actual.getContent());
         assertEquals(77L, actual.getSeq());
@@ -332,7 +340,7 @@ class IngressEventListenerTest {
         ConversationSeqService conversationSeqService = mock(ConversationSeqService.class);
         when(conversationSeqService.allocateBatch("g:crew", 1)).thenReturn(seqBatch(2002L, 2002L));
         when(groupMembershipFacade.loadGroupType("crew"))
-                .thenReturn(com.cheeseocean.im.common.api.enums.GroupTypeEnum.NORMAL_GROUP);
+                .thenReturn(GroupTypeEnum.NORMAL_GROUP);
         when(groupMembershipFacade.loadGroupMembers("crew"))
                 .thenThrow(new IllegalStateException("membership unavailable"));
 
@@ -340,7 +348,7 @@ class IngressEventListenerTest {
                 queueAdapter, groupMembershipFacade, conversationSeqService);
 
         listener.onMessage(List.of(groupMessage()));
-        verify(queueAdapter).send(eq(TopicNames.GROUP_FANOUT), eq("g:crew"), org.mockito.ArgumentMatchers.any(byte[].class));
+        verify(queueAdapter).send(eq(TopicNames.GROUP_FANOUT), eq("g:crew"), ArgumentMatchers.any(byte[].class));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -366,15 +374,15 @@ class IngressEventListenerTest {
         when(groupMembershipFacade.checkSendPermissions(anyString(), anyList())).thenAnswer(invocation -> {
             String groupId = invocation.getArgument(0);
             List<String> senderIds = invocation.getArgument(1);
-            com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult result =
-                    new com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult();
+            GroupMessageSendPermissionResult result =
+                    new GroupMessageSendPermissionResult();
             result.setGroupId(groupId);
             result.setGroupType(groupMembershipFacade.loadGroupType(groupId));
             result.setMembershipVersion(1L);
             result.setDecisions(senderIds.stream()
-                    .map(senderId -> com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision.of(
+                    .map(senderId -> GroupMessageSendPermissionDecision.of(
                             senderId,
-                            com.cheeseocean.im.common.api.enums.GroupSendPermissionCode.ALLOWED,
+                            GroupSendPermissionCode.ALLOWED,
                             0L))
                     .toList());
             return result;
@@ -385,7 +393,7 @@ class IngressEventListenerTest {
                 groupMembershipFacade,
                 conversationSeqService,
                 new DefaultMessagePolicyEngine(),
-                new com.cheeseocean.im.postmaster.service.GroupFanoutPlanner(500, 10, 524288),
+                new GroupFanoutPlanner(500, 10, 524288),
                 inboxStore(),
                 conversationService
         );

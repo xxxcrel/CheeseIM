@@ -5,16 +5,18 @@ import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
 import com.cheeseocean.im.common.core.constants.TopicNames;
-import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
+import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueProducer;
-import org.springframework.stereotype.Component;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * DELIVERY 队列生产者。
@@ -87,7 +89,7 @@ public class MessageProducer implements QueueProducer<Message> {
                         "Serialized group fanout event exceeds max-wire-bytes: " + payload.length);
             }
             return payload;
-        } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+        } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Failed to serialize group fanout event", exception);
         }
     }
@@ -123,7 +125,7 @@ public class MessageProducer implements QueueProducer<Message> {
             return;
         }
         List<ProtoMessage> protoTemplates = templates.stream()
-                .filter(java.util.Objects::nonNull)
+                .filter(Objects::nonNull)
                 .map(ProtoMessageMapper::toProto)
                 .toList();
         if (protoTemplates.isEmpty()) {

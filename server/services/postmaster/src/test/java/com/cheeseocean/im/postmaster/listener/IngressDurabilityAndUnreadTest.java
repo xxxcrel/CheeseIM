@@ -8,6 +8,8 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
+import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
+import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
@@ -20,6 +22,7 @@ import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
+import com.cheeseocean.im.postmaster.history.BlockHistoryPersistenceService;
 import com.cheeseocean.im.postmaster.mutation.MessageMutationServiceImpl;
 import com.cheeseocean.im.postmaster.sender.HistoryEventProducer;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
@@ -30,6 +33,7 @@ import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.LinkedHashMap;
@@ -174,7 +178,7 @@ class IngressDurabilityAndUnreadTest {
     void historyEventListenerShouldDistinguishParseErrorFromPersistenceFailure() {
         MessageHistoryRepository repository = mock(MessageHistoryRepository.class);
         HistoryEventListener listener = new HistoryEventListener(
-                new com.cheeseocean.im.postmaster.history.BlockHistoryPersistenceService(repository));
+                new BlockHistoryPersistenceService(repository));
 
         assertThrows(IllegalArgumentException.class, () -> listener.onMessage(new byte[]{1, 2, 3}));
 
@@ -195,7 +199,7 @@ class IngressDurabilityAndUnreadTest {
     void historyEventListenerOnBatchShouldPersistAllDecodedEventsInSingleBatchCall() {
         MessageHistoryRepository repository = mock(MessageHistoryRepository.class);
         HistoryEventListener listener = new HistoryEventListener(
-                new com.cheeseocean.im.postmaster.history.BlockHistoryPersistenceService(repository));
+                new BlockHistoryPersistenceService(repository));
 
         HistoryEvent first = new HistoryEvent();
         first.setConversationId("s:A:B");
@@ -217,7 +221,7 @@ class IngressDurabilityAndUnreadTest {
                 ProtoHistoryEventMapper.toProto(first).toByteArray(),
                 ProtoHistoryEventMapper.toProto(second).toByteArray()));
 
-        verify(repository).persistBatch(org.mockito.ArgumentMatchers.argThat(events -> events != null && events.size() == 2));
+        verify(repository).persistBatch(ArgumentMatchers.argThat(events -> events != null && events.size() == 2));
     }
 
     @Test
@@ -242,10 +246,10 @@ class IngressDurabilityAndUnreadTest {
 
         MessageMutationServiceImpl service = new MessageMutationServiceImpl(
                 historyRepository, 120L, membership, outbox, new ObjectMapper(), stateStore);
-        com.cheeseocean.im.common.api.permission.ConversationPermissionService permissionService =
-                mock(com.cheeseocean.im.common.api.permission.ConversationPermissionService.class);
+        ConversationPermissionService permissionService =
+                mock(ConversationPermissionService.class);
         when(permissionService.check(any()))
-                .thenReturn(com.cheeseocean.im.common.api.permission.PermissionCheckResult.allow());
+                .thenReturn(PermissionCheckResult.allow());
         ReflectionTestUtils.setField(service, "conversationPermissionService", permissionService);
         var result = service.revoke("A", "s:A:B", "srv-1", "typo");
 

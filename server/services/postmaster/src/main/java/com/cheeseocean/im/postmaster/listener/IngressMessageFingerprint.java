@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
 import com.google.protobuf.CodedOutputStream;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -32,7 +33,7 @@ final class IngressMessageFingerprint {
             canonical.writeTo(output);
             output.flush();
             return sha256(bytes.toByteArray());
-        } catch (java.io.IOException exception) {
+        } catch (IOException exception) {
             throw new IllegalStateException("Failed to serialize ingress fingerprint", exception);
         }
     }

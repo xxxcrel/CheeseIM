@@ -6,11 +6,14 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -33,7 +36,7 @@ class UserMaxSeqPersistenceWriterTest {
         ArgumentCaptor<List<UserConversationSyncPointRepository.MaxSeqUpdate>> updates =
                 ArgumentCaptor.forClass(List.class);
         verify(syncPointRepository).updateMaxSeqBatch(updates.capture());
-        org.assertj.core.api.Assertions.assertThat(updates.getValue()).containsExactlyInAnyOrder(
+        assertThat(updates.getValue()).containsExactlyInAnyOrder(
                 new UserConversationSyncPointRepository.MaxSeqUpdate("u1", "s:u1:u2", 12L),
                 new UserConversationSyncPointRepository.MaxSeqUpdate("u2", "s:u2:u3", 8L));
     }
@@ -83,9 +86,9 @@ class UserMaxSeqPersistenceWriterTest {
 
         writer.enqueue("u1", "c1", 9L);
 
-        verify(repository, org.mockito.Mockito.timeout(3000).atLeast(4))
+        verify(repository, timeout(3000).atLeast(4))
                 .updateMaxSeqBatch(anyList());
-        org.junit.jupiter.api.Assertions.assertTrue(writer.stats().retryScheduled() >= 3L);
+        assertTrue(writer.stats().retryScheduled() >= 3L);
         assertEquals(0L, writer.stats().exhaustedFailures());
         writer.shutdown();
     }

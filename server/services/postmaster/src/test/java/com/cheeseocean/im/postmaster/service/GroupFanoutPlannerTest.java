@@ -3,6 +3,7 @@ package com.cheeseocean.im.postmaster.service;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -14,7 +15,7 @@ class GroupFanoutPlannerTest {
     @Test
     void hotGroupShouldBeSplitIntoFanoutBatches() {
         GroupFanoutPlanner planner = new GroupFanoutPlanner(500, 10, 524288);
-        List<List<String>> batches = planner.partition(java.util.stream.IntStream.rangeClosed(1, 1201)
+        List<List<String>> batches = planner.partition(IntStream.rangeClosed(1, 1201)
                 .mapToObj(i -> "user-" + i)
                 .toList());
 

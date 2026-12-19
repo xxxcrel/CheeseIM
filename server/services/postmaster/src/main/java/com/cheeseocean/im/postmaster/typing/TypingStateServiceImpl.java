@@ -6,13 +6,13 @@ import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.TypingActionEnum;
-import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
+import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
+import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
-import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
-import com.cheeseocean.im.common.core.store.typing.TypingStateStore;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.store.typing.TypingStateStore;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
@@ -20,6 +20,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -104,7 +105,7 @@ public class TypingStateServiceImpl implements TypingStateService {
             return;
         }
         ServerEnvelope envelope = ServerEnvelope.of(CommandType.CHAT_TYPING, eventId, bodyOf(signal));
-        List<ControlNotificationReq> requests = new java.util.ArrayList<>(targetUserIds.size());
+        List<ControlNotificationReq> requests = new ArrayList<>(targetUserIds.size());
         for (String targetUserId : targetUserIds) {
             if (targetUserId == null || targetUserId.isBlank()) {
                 continue;

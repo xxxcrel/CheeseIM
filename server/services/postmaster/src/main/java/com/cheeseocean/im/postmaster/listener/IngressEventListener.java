@@ -2,24 +2,24 @@ package com.cheeseocean.im.postmaster.listener;
 
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.message.Message;
-import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
-import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
+import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
-import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
+import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
-import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
+import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
@@ -40,11 +40,17 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -220,7 +226,7 @@ public class IngressEventListener {
         if (msgs == null || msgs.isEmpty()) return;
 
         // 普通消息 READ_RECEIPT 已废弃；已读只能走 typed CHAT_READ。
-        java.util.IdentityHashMap<Message, Integer> originalIndexByMessage = new java.util.IdentityHashMap<>(msgs.size());
+        IdentityHashMap<Message, Integer> originalIndexByMessage = new IdentityHashMap<>(msgs.size());
         List<Message> acceptedMessages = new ArrayList<>(msgs.size());
         for (int i = 0; i < msgs.size(); i++) {
             Message msg = msgs.get(i);
@@ -760,7 +766,7 @@ public class IngressEventListener {
 
     private Map<String, Message> uniqueMessages(
             List<Message> messages,
-            java.util.IdentityHashMap<Message, Integer> originalIndexByMessage) {
+            IdentityHashMap<Message, Integer> originalIndexByMessage) {
         Map<String, Message> unique = new LinkedHashMap<>();
         Map<String, String> fingerprints = new LinkedHashMap<>();
         for (int i = 0; i < messages.size(); i++) {
@@ -783,7 +789,7 @@ public class IngressEventListener {
 
     private Map<String, GroupMessageSendPermissionResult> validateGroupSendPermissions(
             List<Message> messages,
-            java.util.IdentityHashMap<Message, Integer> originalIndexByMessage) {
+            IdentityHashMap<Message, Integer> originalIndexByMessage) {
         Map<String, Map<String, Integer>> senderFirstIndexByGroup = new LinkedHashMap<>();
         for (int i = 0; i < messages.size(); i++) {
             Message message = messages.get(i);
@@ -809,7 +815,7 @@ public class IngressEventListener {
             List<String> uniqueSenderIds = new ArrayList<>(senderIndices.keySet());
             Map<String, GroupMessageSendPermissionDecision> resolvedDecisions = new LinkedHashMap<>(uniqueSenderIds.size());
             List<String> missedSenders = new ArrayList<>();
-            com.cheeseocean.im.common.api.enums.GroupTypeEnum cachedGroupType = null;
+            GroupTypeEnum cachedGroupType = null;
             long cachedMembershipVersion = 0L;
             for (String senderId : uniqueSenderIds) {
                 CachedGroupSenderPermission cached = groupPermissionCache.getIfPresent(
@@ -884,7 +890,7 @@ public class IngressEventListener {
     }
 
     private record CachedGroupSenderPermission(
-            com.cheeseocean.im.common.api.enums.GroupTypeEnum groupType,
+            GroupTypeEnum groupType,
             long membershipVersion,
             GroupMessageSendPermissionDecision decision) {
     }
@@ -1020,13 +1026,13 @@ public class IngressEventListener {
             StringBuilder identity = new StringBuilder()
                     .append(groupId.length()).append(':').append(groupId);
             for (Message message : messages) {
-                String serverMsgId = message == null ? "" : java.util.Objects.toString(message.getServerMsgId(), "");
+                String serverMsgId = message == null ? "" : Objects.toString(message.getServerMsgId(), "");
                 identity.append('|').append(serverMsgId.length()).append(':').append(serverMsgId);
             }
-            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(identity.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            return java.util.HexFormat.of().formatHex(digest);
-        } catch (java.security.NoSuchAlgorithmException impossible) {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(identity.toString().getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException("SHA-256 is unavailable", impossible);
         }
     }
