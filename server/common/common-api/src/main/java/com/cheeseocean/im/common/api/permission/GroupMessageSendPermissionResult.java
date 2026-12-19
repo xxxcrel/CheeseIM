@@ -5,6 +5,7 @@ import lombok.Data;
 
 import java.io.Serializable;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 群消息发送权限聚合结果。
@@ -30,7 +31,7 @@ public class GroupMessageSendPermissionResult implements Serializable {
             return null;
         }
         return decisions.stream()
-                .filter(decision -> decision != null && java.util.Objects.equals(
+                .filter(decision -> decision != null && Objects.equals(
                         senderId, decision.getSenderId()))
                 .findFirst()
                 .orElse(null);

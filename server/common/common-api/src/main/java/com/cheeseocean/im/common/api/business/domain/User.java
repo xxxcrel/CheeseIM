@@ -1,6 +1,5 @@
 package com.cheeseocean.im.common.api.business.domain;
 
-import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import lombok.Data;
 
 import java.io.Serializable;
@@ -40,7 +39,7 @@ public class User implements Serializable {
     /**
      * 全局消息接收设置。
      * 0=正常接收，1=不收消息，2=收不提醒。
-     * 取值见 {@link ReceiveOption}。
+     * 取值见 {@link com.cheeseocean.im.common.api.enums.ReceiveOption}。
      */
     private int receiveOpt;
     /**

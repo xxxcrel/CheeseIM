@@ -8,6 +8,7 @@ import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -72,13 +73,13 @@ public class ServerEnvelope implements Serializable {
             long reconnectDelayMinMs,
             long reconnectDelayMaxMs,
             long deadlineInMs,
-            java.util.List<String> endpointHints) {
+            List<String> endpointHints) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("reason", reasonCode);
         body.put("reconnectDelayMinMs", reconnectDelayMinMs);
         body.put("reconnectDelayMaxMs", reconnectDelayMaxMs);
         body.put("deadlineInMs", deadlineInMs);
-        body.put("endpointHints", endpointHints == null ? java.util.List.of() : endpointHints);
+        body.put("endpointHints", endpointHints == null ? List.of() : endpointHints);
         return of(CommandType.SERVER_GOAWAY, requestId, body);
     }
 

@@ -3,6 +3,7 @@ package com.cheeseocean.im.common.api.protocol;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoHistoryEvent;
 
+import java.io.IOException;
 import java.util.stream.Collectors;
 
 /**
@@ -63,7 +64,7 @@ public final class ProtoHistoryEventMapper {
         return event;
     }
 
-    public static HistoryEvent parse(byte[] body) throws java.io.IOException {
+    public static HistoryEvent parse(byte[] body) throws IOException {
         return fromProto(ProtoHistoryEvent.parseFrom(body));
     }
 

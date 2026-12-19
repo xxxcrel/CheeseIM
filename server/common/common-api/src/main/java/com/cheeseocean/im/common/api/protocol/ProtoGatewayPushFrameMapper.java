@@ -3,6 +3,7 @@ package com.cheeseocean.im.common.api.protocol;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
 import com.cheeseocean.im.common.api.dto.dispatch.GatewayPushFrame;
+import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoDispatchMessageReq;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoDispatchPayload;
@@ -174,7 +175,7 @@ public final class ProtoGatewayPushFrameMapper {
     private static DispatchPayload fromProtoPayload(ProtoDispatchPayload proto) {
         DispatchPayload payload = new DispatchPayload();
         if (proto.hasMsg()) {
-            com.cheeseocean.im.common.api.dto.message.Message msg =
+            Message msg =
                     ProtoMessageMapper.fromProto(proto.getMsg());
             if (proto.getGatewayRecvAtMs() > 0L) {
                 msg.setGatewayRecvAtMs(proto.getGatewayRecvAtMs());

@@ -1,24 +1,27 @@
 package com.cheeseocean.im.common.api.protocol;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
+import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoAuthRequest;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoAuthResponse;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoChatSendAck;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoChatDeliveryNotify;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatReadNotify;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatRevokeNotify;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoChatTypingNotify;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoChatDeliveryNotify;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatSendAcceptedState;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoChatSendAck;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoChatTypingNotify;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoConnectResponse;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoErrorResponse;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoHeartbeatResponse;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoForceLogoutNotify;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoHeartbeatResponse;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoServerGoawayNotify;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -348,12 +351,12 @@ public final class ProtoEnvelopeMapper {
         return OBJECT_MAPPER.convertValue(body, DispatchPayload.class);
     }
 
-    public static ProtoAuthRequest parseAuthRequest(byte[] body) throws java.io.IOException {
+    public static ProtoAuthRequest parseAuthRequest(byte[] body) throws IOException {
         return ProtoAuthRequest.parseFrom(body);
     }
 
-    public static com.cheeseocean.im.common.api.dto.message.Message parseMessage(byte[] body) throws java.io.IOException {
-        return ProtoMessageMapper.fromProto(com.cheeseocean.im.common.api.protocol.proto.ProtoMessage.parseFrom(body));
+    public static Message parseMessage(byte[] body) throws IOException {
+        return ProtoMessageMapper.fromProto(ProtoMessage.parseFrom(body));
     }
 
     private static Object firstNonNull(Object first, Object second) {
