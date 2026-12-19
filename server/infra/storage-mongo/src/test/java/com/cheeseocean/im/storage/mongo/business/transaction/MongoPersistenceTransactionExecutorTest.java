@@ -2,7 +2,6 @@ package com.cheeseocean.im.storage.mongo.business.transaction;
 
 import com.mongodb.MongoException;
 import org.junit.jupiter.api.Test;
-import org.springframework.transaction.support.TransactionCallbackWithoutResult;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.concurrent.atomic.AtomicInteger;

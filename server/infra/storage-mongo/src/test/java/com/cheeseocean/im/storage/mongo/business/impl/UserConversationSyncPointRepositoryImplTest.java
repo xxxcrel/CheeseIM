@@ -1,8 +1,8 @@
 package com.cheeseocean.im.storage.mongo.business.impl;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
-import com.cheeseocean.im.storage.mongo.business.document.conversation.UserConversationSyncPointDoc;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
+import com.cheeseocean.im.storage.mongo.business.document.conversation.UserConversationSyncPointDoc;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -14,6 +14,7 @@ import org.springframework.data.mongodb.core.query.Update;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -37,7 +38,7 @@ class UserConversationSyncPointRepositoryImplTest {
         assertMethod(UserConversationSyncPointRepository.class, void.class, "updateReadSeq", String.class, String.class, long.class);
         assertMethod(UserConversationSyncPointRepository.class, long.class, "getReadSeq", String.class, String.class);
         assertMethod(UserConversationSyncPointRepository.class, Map.class, "getReadSeqMap", String.class, List.class);
-        assertMethod(UserConversationSyncPointRepository.class, java.util.Optional.class, "find", String.class, String.class);
+        assertMethod(UserConversationSyncPointRepository.class, Optional.class, "find", String.class, String.class);
         assertMethod(UserConversationSyncPointRepository.class, List.class, "findByIds", String.class, List.class);
         assertMethod(UserConversationSyncPointRepository.class, List.class, "findByUserId", String.class);
     }

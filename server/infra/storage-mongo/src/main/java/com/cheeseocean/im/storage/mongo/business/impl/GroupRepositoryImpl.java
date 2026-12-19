@@ -1,26 +1,27 @@
 package com.cheeseocean.im.storage.mongo.business.impl;
 
+import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.NeedVerificationEnum;
-import com.cheeseocean.im.common.api.business.domain.Group;
-import com.cheeseocean.im.storage.mongo.business.document.group.GroupDoc;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
+import com.cheeseocean.im.storage.mongo.business.document.group.GroupDoc;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.BulkOperations;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.util.StringUtils;
-import org.springframework.data.mongodb.core.FindAndModifyOptions;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * {@link GroupRepository} 的 MongoDB 实现。
@@ -172,7 +173,7 @@ public class GroupRepositoryImpl implements GroupRepository {
         if (StringUtils.hasText(keyword)) {
             criteria = new Criteria().andOperator(
                     criteria,
-                    Criteria.where("groupName").regex(java.util.regex.Pattern.quote(keyword), "i")
+                    Criteria.where("groupName").regex(Pattern.quote(keyword), "i")
             );
         }
         return Query.query(criteria);

@@ -1,8 +1,8 @@
 package com.cheeseocean.im.storage.mongo.business.impl;
 
 import com.cheeseocean.im.common.api.business.domain.User;
-import com.cheeseocean.im.storage.mongo.business.document.user.UserDoc;
 import com.cheeseocean.im.common.core.business.repository.UserRepository;
+import com.cheeseocean.im.storage.mongo.business.document.user.UserDoc;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.BulkOperations;
@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -99,7 +100,7 @@ public class UserRepositoryImpl implements UserRepository {
         if (!StringUtils.hasText(nickname)) {
             return new ArrayList<>();
         }
-        Query query = Query.query(Criteria.where("nickname").regex(java.util.regex.Pattern.quote(nickname), "i"));
+        Query query = Query.query(Criteria.where("nickname").regex(Pattern.quote(nickname), "i"));
         return mongoTemplate.find(query, UserDoc.class).stream()
                 .map(this::toDomain)
                 .collect(Collectors.toCollection(ArrayList::new));
@@ -176,7 +177,7 @@ public class UserRepositoryImpl implements UserRepository {
                     criteria,
                     new Criteria().orOperator(
                             Criteria.where("_id").is(keyword),
-                            Criteria.where("nickname").regex(java.util.regex.Pattern.quote(keyword), "i")
+                            Criteria.where("nickname").regex(Pattern.quote(keyword), "i")
                     )
             );
         }
@@ -226,7 +227,7 @@ public class UserRepositoryImpl implements UserRepository {
         }
         Criteria search = new Criteria().orOperator(
                 Criteria.where("_id").is(keyword),
-                Criteria.where("nickname").regex(java.util.regex.Pattern.quote(keyword), "i")
+                Criteria.where("nickname").regex(Pattern.quote(keyword), "i")
         );
         return Query.query(new Criteria().andOperator(base, search));
     }

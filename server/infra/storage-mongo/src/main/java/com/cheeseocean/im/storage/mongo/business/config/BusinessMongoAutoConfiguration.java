@@ -1,25 +1,28 @@
 package com.cheeseocean.im.storage.mongo.business.config;
 
-import com.cheeseocean.im.storage.mongo.business.transaction.MongoPersistenceTransactionExecutor;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import com.cheeseocean.im.common.core.storage.ConditionalOnStorageEngine;
 import com.cheeseocean.im.common.core.storage.StorageDomain;
 import com.cheeseocean.im.common.core.storage.StorageEngineType;
 import com.cheeseocean.im.common.core.storage.StorageHealthProbe;
 import com.cheeseocean.im.common.core.storage.StorageHealthStatus;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import com.cheeseocean.im.storage.mongo.business.transaction.MongoPersistenceTransactionExecutor;
+import com.mongodb.TransactionOptions;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.data.mongodb.autoconfigure.DataMongoAutoConfiguration;
 import org.springframework.boot.mongodb.autoconfigure.MongoAutoConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.FilterType;
 import org.springframework.core.env.Environment;
-import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.MongoDatabaseFactory;
+import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.concurrent.TimeUnit;
 
 /**
  * 业务域 Mongo 持久化适配器自动装配，注册 {@code common-core} 业务仓储实现与统一事务执行器。
@@ -57,8 +60,8 @@ public class BusinessMongoAutoConfiguration {
         if (!enabled) {
             return new MongoPersistenceTransactionExecutor(null, false);
         }
-        com.mongodb.TransactionOptions txOptions = com.mongodb.TransactionOptions.builder()
-                .maxCommitTime(5L, java.util.concurrent.TimeUnit.SECONDS)
+        TransactionOptions txOptions = TransactionOptions.builder()
+                .maxCommitTime(5L, TimeUnit.SECONDS)
                 .build();
         TransactionTemplate transactionTemplate =
                 new TransactionTemplate(new MongoTransactionManager(databaseFactory, txOptions));

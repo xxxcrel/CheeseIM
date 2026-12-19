@@ -1,8 +1,9 @@
 package com.cheeseocean.im.storage.mongo.business.impl;
 
 import com.cheeseocean.im.common.api.session.UserSecurityState;
-import com.cheeseocean.im.storage.mongo.business.document.user.UserSecurityStateDoc;
 import com.cheeseocean.im.common.core.business.repository.UserSecurityStateRepository;
+import com.cheeseocean.im.storage.mongo.business.document.user.UserSecurityStateDoc;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -88,7 +89,7 @@ public class UserSecurityStateRepositoryImpl implements UserSecurityStateReposit
                 .setOnInsert("updatedAt", now);
         try {
             mongoTemplate.upsert(query, update, UserSecurityStateDoc.class);
-        } catch (org.springframework.dao.DuplicateKeyException ignored) {
+        } catch (DuplicateKeyException ignored) {
             // 并发首次初始化命中唯一 _id 时文档已存在，直接进入后续原子 findAndModify。
         }
     }

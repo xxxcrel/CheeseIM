@@ -8,12 +8,23 @@ import com.cheeseocean.im.storage.mongo.business.document.conversation.Conversat
 import com.mongodb.client.result.UpdateResult;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.core.BulkOperations;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.index.CompoundIndexes;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -21,16 +32,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import org.springframework.dao.DuplicateKeyException;
-import org.springframework.data.mongodb.core.MongoTemplate;
-import org.springframework.data.mongodb.core.query.Query;
-import org.springframework.data.mongodb.core.query.Update;
-import org.springframework.data.mongodb.core.index.CompoundIndexes;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * @author xxxcrel
@@ -74,7 +80,7 @@ class ConversationControlEventRepositoryImplTest {
     void partitionEventIdShouldBeDeterministicAcrossTargetOrdering() {
         List<String> targets = usersInSameShard(3);
         List<String> reversed = new ArrayList<>(targets);
-        java.util.Collections.reverse(reversed);
+        Collections.reverse(reversed);
         List<String> canonical = new ArrayList<>(targets);
         canonical.sort(String::compareTo);
         reversed.sort(String::compareTo);
@@ -106,7 +112,7 @@ class ConversationControlEventRepositoryImplTest {
     @Test
     void appendPartitionedShouldResumeAfterPartialMongoFailureWithoutDuplicatingSavedPartition() {
         MongoTemplate mongo = mock(MongoTemplate.class);
-        Map<String, ConversationControlEventDoc> stored = new java.util.concurrent.ConcurrentHashMap<>();
+        Map<String, ConversationControlEventDoc> stored = new ConcurrentHashMap<>();
         AtomicLong cursor = new AtomicLong(10L);
         AtomicBoolean failSecondInsertOnce = new AtomicBoolean(true);
         AtomicLong eventInsertAttempts = new AtomicLong();
@@ -154,7 +160,7 @@ class ConversationControlEventRepositoryImplTest {
     @Test
     void nextCursorShouldReserveBatchPerShardAndInsertWithoutFindByIdOnFreshEvents() {
         MongoTemplate mongo = mock(MongoTemplate.class);
-        Map<String, ConversationControlEventDoc> stored = new java.util.concurrent.ConcurrentHashMap<>();
+        Map<String, ConversationControlEventDoc> stored = new ConcurrentHashMap<>();
         AtomicLong cursor = new AtomicLong(0L);
         when(mongo.findById(anyString(), eq(ConversationControlEventCursorDoc.class))).thenReturn(null);
         when(mongo.findAndModify(any(Query.class), any(Update.class), any(),
@@ -187,22 +193,22 @@ class ConversationControlEventRepositoryImplTest {
             prevCursor = saved.getCursor();
         }
 
-        org.mockito.Mockito.verify(mongo, org.mockito.Mockito.times(1))
+        Mockito.verify(mongo, Mockito.times(1))
                 .findById(eq(ConversationControlEventCursorDoc.GLOBAL_CURSOR_ID),
                         eq(ConversationControlEventCursorDoc.class));
-        org.mockito.Mockito.verify(mongo, org.mockito.Mockito.times(1))
+        Mockito.verify(mongo, Mockito.times(1))
                 .upsert(any(Query.class), any(Update.class), eq(ConversationControlEventCursorDoc.class));
-        org.mockito.Mockito.verify(mongo, org.mockito.Mockito.times(2))
+        Mockito.verify(mongo, Mockito.times(2))
                 .findAndModify(any(Query.class), any(Update.class), any(),
                         eq(ConversationControlEventCursorDoc.class));
-        org.mockito.Mockito.verify(mongo, org.mockito.Mockito.never())
+        Mockito.verify(mongo, Mockito.never())
                 .findById(anyString(), eq(ConversationControlEventDoc.class));
     }
 
     @Test
     void claimableIndexesShouldStartWithShardAndDeliveryState() {
         CompoundIndexes indexes = ConversationControlEventDoc.class.getAnnotation(CompoundIndexes.class);
-        List<String> definitions = java.util.Arrays.stream(indexes.value())
+        List<String> definitions = Arrays.stream(indexes.value())
                 .map(index -> index.def().replace(" ", ""))
                 .toList();
 
@@ -230,8 +236,8 @@ class ConversationControlEventRepositoryImplTest {
         winner.setTargetUserIds(List.of("u1"));
         winner.setPayload("{\"readSeq\":10}");
         winner.setDeliveryStateCode(ControlEventDeliveryStateEnum.PENDING.getCode());
-        winner.setCreatedAt(java.time.Instant.now());
-        winner.setExpiresAt(java.time.Instant.now().plusSeconds(60));
+        winner.setCreatedAt(Instant.now());
+        winner.setExpiresAt(Instant.now().plusSeconds(60));
 
         when(mongo.findById("read:u1:s:u1:u2:10", ConversationControlEventDoc.class))
                 .thenReturn(winner);
@@ -255,9 +261,9 @@ class ConversationControlEventRepositoryImplTest {
     @Test
     void appendBatchShouldUseSingleUnorderedBulkInsert() {
         MongoTemplate mongo = mock(MongoTemplate.class);
-        org.springframework.data.mongodb.core.BulkOperations bulkOps =
-                mock(org.springframework.data.mongodb.core.BulkOperations.class);
-        when(mongo.bulkOps(org.springframework.data.mongodb.core.BulkOperations.BulkMode.UNORDERED,
+        BulkOperations bulkOps =
+                mock(BulkOperations.class);
+        when(mongo.bulkOps(BulkOperations.BulkMode.UNORDERED,
                 ConversationControlEventDoc.class)).thenReturn(bulkOps);
         when(bulkOps.insert(any(List.class))).thenReturn(bulkOps);
         ConversationControlEventCursorDoc cursorDoc = new ConversationControlEventCursorDoc();
@@ -279,26 +285,8 @@ class ConversationControlEventRepositoryImplTest {
 
         assertEquals(2, saved.size());
         assertTrue(saved.get(1).getCursor() > saved.get(0).getCursor());
-        org.mockito.Mockito.verify(bulkOps, org.mockito.Mockito.times(1)).insert(any(List.class));
-        org.mockito.Mockito.verify(bulkOps, org.mockito.Mockito.times(1)).execute();
-    }
-
-    @SuppressWarnings("unchecked")
-    private static ConversationControlEventDoc eventDoc(Document updateObject) {
-        Document values = (Document) updateObject.get("$setOnInsert");
-        ConversationControlEventDoc doc = new ConversationControlEventDoc();
-        doc.setId(values.getString("_id"));
-        doc.setCursor(((Number) values.get("cursor")).longValue());
-        doc.setCursorShard(((Number) values.get("cursorShard")).intValue());
-        doc.setConversationId(values.getString("conversationId"));
-        doc.setTypeCode(((Number) values.get("typeCode")).intValue());
-        doc.setTargetUserIds((List<String>) values.get("targetUserIds"));
-        doc.setPayload(values.getString("payload"));
-        doc.setDeliveryStateCode(((Number) values.get("deliveryStateCode")).intValue());
-        doc.setDeliveryAttempt(((Number) values.get("deliveryAttempt")).intValue());
-        doc.setCreatedAt((java.time.Instant) values.get("createdAt"));
-        doc.setExpiresAt((java.time.Instant) values.get("expiresAt"));
-        return doc;
+        Mockito.verify(bulkOps, Mockito.times(1)).insert(any(List.class));
+        Mockito.verify(bulkOps, Mockito.times(1)).execute();
     }
 
     private static ConversationControlEvent event(List<String> targets) {

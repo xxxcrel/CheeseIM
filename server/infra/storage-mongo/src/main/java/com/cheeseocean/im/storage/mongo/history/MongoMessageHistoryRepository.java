@@ -37,7 +37,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * Mongo 历史存储 adapter，集中维护 collection、索引、批量写和模型转换语义。

@@ -10,6 +10,8 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -66,7 +68,7 @@ class ConversationControlEventFastPathTest {
                 .thenReturn(UpdateResult.acknowledged(2L, 2L, null));
 
         ConversationControlEventRepositoryImpl repository = new ConversationControlEventRepositoryImpl(mongoTemplate);
-        long modified = repository.markDeliveredDirectlyBatch(java.util.List.of("evt-1", "evt-2", "evt-1", " "));
+        long modified = repository.markDeliveredDirectlyBatch(List.of("evt-1", "evt-2", "evt-1", " "));
 
         assertEquals(2L, modified);
         ArgumentCaptor<Query> queryCaptor = ArgumentCaptor.forClass(Query.class);

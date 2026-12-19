@@ -1,18 +1,18 @@
 package com.cheeseocean.im.storage.mongo.business.config;
 
-import com.cheeseocean.im.storage.mongo.business.impl.UserConversationSyncPointRepositoryImpl;
+import com.cheeseocean.im.common.core.business.repository.UserRepository;
+import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import com.cheeseocean.im.storage.mongo.business.impl.BlacklistRepositoryImpl;
 import com.cheeseocean.im.storage.mongo.business.impl.FriendRequestRepositoryImpl;
 import com.cheeseocean.im.storage.mongo.business.impl.FriendshipRepositoryImpl;
-import com.cheeseocean.im.storage.mongo.business.impl.GroupRequestRepositoryImpl;
 import com.cheeseocean.im.storage.mongo.business.impl.GroupMemberRepositoryImpl;
 import com.cheeseocean.im.storage.mongo.business.impl.GroupRepositoryImpl;
+import com.cheeseocean.im.storage.mongo.business.impl.GroupRequestRepositoryImpl;
 import com.cheeseocean.im.storage.mongo.business.impl.UserConversationRepositoryImpl;
+import com.cheeseocean.im.storage.mongo.business.impl.UserConversationSyncPointRepositoryImpl;
 import com.cheeseocean.im.storage.mongo.business.impl.UserRepositoryImpl;
 import com.cheeseocean.im.storage.mongo.business.impl.UserSecurityStateRepositoryImpl;
 import com.cheeseocean.im.storage.mongo.business.transaction.MongoPersistenceTransactionExecutor;
-import com.cheeseocean.im.common.core.business.repository.UserRepository;
-import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -29,6 +29,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -110,8 +111,7 @@ class BusinessMongoAutoConfigurationTest {
         TransactionTemplate template = mock(TransactionTemplate.class);
         AtomicBoolean rollbackTriggered = new AtomicBoolean(false);
         doAnswer(invocation -> {
-            @SuppressWarnings("unchecked")
-            java.util.function.Consumer<TransactionStatus> callback = invocation.getArgument(0);
+            Consumer<TransactionStatus> callback = invocation.getArgument(0);
             try {
                 callback.accept(mock(TransactionStatus.class));
             } catch (RuntimeException ex) {

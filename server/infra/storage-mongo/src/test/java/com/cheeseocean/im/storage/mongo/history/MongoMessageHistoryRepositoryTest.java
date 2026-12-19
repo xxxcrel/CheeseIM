@@ -19,9 +19,11 @@ import com.mongodb.ServerAddress;
 import com.mongodb.bulk.BulkWriteError;
 import com.mongodb.bulk.BulkWriteResult;
 import org.bson.BsonDocument;
+import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.mockito.Mockito;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.BulkOperationException;
 import org.springframework.data.mongodb.core.BulkOperations;
@@ -32,6 +34,7 @@ import org.springframework.data.mongodb.core.query.Update;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -110,7 +113,7 @@ class MongoMessageHistoryRepositoryTest {
         order.verify(mappingBulk).execute();
 
         ArgumentCaptor<Update> mappingUpdates = ArgumentCaptor.forClass(Update.class);
-        verify(mappingBulk, org.mockito.Mockito.times(2)).upsert(any(Query.class), mappingUpdates.capture());
+        verify(mappingBulk, Mockito.times(2)).upsert(any(Query.class), mappingUpdates.capture());
         for (Update update : mappingUpdates.getAllValues()) {
             assertThat(update.getUpdateObject().containsKey("$setOnInsert")).isTrue();
             assertThat(update.getUpdateObject().containsKey("$set")).isFalse();
@@ -151,8 +154,8 @@ class MongoMessageHistoryRepositoryTest {
         order.verify(blockBulk).execute();
         order.verify(mappingBulk).execute();
         // s:u1:u2 的两条消息落在同一 blockNo=0 应合并为 1 条 upsert；加上 s:u3:u4 共 2 条 block upsert。
-        verify(blockBulk, org.mockito.Mockito.times(2)).upsert(any(Query.class), any(Update.class));
-        verify(mappingBulk, org.mockito.Mockito.times(3)).upsert(any(Query.class), any(Update.class));
+        verify(blockBulk, Mockito.times(2)).upsert(any(Query.class), any(Update.class));
+        verify(mappingBulk, Mockito.times(3)).upsert(any(Query.class), any(Update.class));
     }
 
     @Test
@@ -169,7 +172,7 @@ class MongoMessageHistoryRepositoryTest {
                         List.of(new BulkWriteError(11000, "dup", new BsonDocument(), 0)),
                         null,
                         new ServerAddress(),
-                        java.util.Set.of()));
+                        Set.of()));
         when(mappingBulk.execute()).thenThrow(duplicateOnly);
 
         MessageIdMappingDoc stored = new MessageIdMappingDoc();
@@ -230,8 +233,8 @@ class MongoMessageHistoryRepositoryTest {
 
         when(mongoTemplate.find(any(Query.class), eq(MessageBlockDoc.class))).thenAnswer(inv -> {
             Query query = inv.getArgument(0);
-            org.bson.Document doc = query.getQueryObject();
-            org.bson.Document range = (org.bson.Document) doc.get("blockNo");
+            Document doc = query.getQueryObject();
+            Document range = (Document) doc.get("blockNo");
             long gte = ((Number) range.get("$gte")).longValue();
             long lte = ((Number) range.get("$lte")).longValue();
             int limit = query.getLimit();

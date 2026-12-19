@@ -1,15 +1,17 @@
 package com.cheeseocean.im.storage.mongo.business.impl;
 
 import com.cheeseocean.im.common.api.enums.DltRedriveStatus;
-import com.cheeseocean.im.storage.mongo.business.document.queue.DltRedriveAuditDoc;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveCommand;
+import com.cheeseocean.im.storage.mongo.business.document.queue.DltRedriveAuditDoc;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+
+import java.util.Objects;
 
 /**
  * Mongo 实现的 DLT 重放租约与审计。
@@ -130,12 +132,12 @@ public class MongoDltRedriveAuditStore implements DltRedriveAuditStore {
         if (existing == null) {
             return;
         }
-        boolean same = java.util.Objects.equals(existing.getSourceTopic(), command.sourceTopic())
+        boolean same = Objects.equals(existing.getSourceTopic(), command.sourceTopic())
                 && existing.getPartition() == command.partition()
                 && existing.getDltOffset() == command.offset()
-                && java.util.Objects.equals(existing.getChecksum(), checksum)
-                && java.util.Objects.equals(existing.getOperatorId(), command.operatorId())
-                && java.util.Objects.equals(existing.getReason(), command.reason());
+                && Objects.equals(existing.getChecksum(), checksum)
+                && Objects.equals(existing.getOperatorId(), command.operatorId())
+                && Objects.equals(existing.getReason(), command.reason());
         if (!same) {
             throw new IllegalArgumentException(
                     "operationId is already bound to another DLT record");

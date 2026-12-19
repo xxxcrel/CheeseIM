@@ -1,9 +1,9 @@
 package com.cheeseocean.im.storage.mongo.business.impl;
 
-import com.cheeseocean.im.common.api.enums.GroupMemberRoleEnum;
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
-import com.cheeseocean.im.storage.mongo.business.document.group.GroupMemberDoc;
+import com.cheeseocean.im.common.api.enums.GroupMemberRoleEnum;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
+import com.cheeseocean.im.storage.mongo.business.document.group.GroupMemberDoc;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.BulkOperations;
@@ -13,10 +13,12 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -62,7 +64,7 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
         }
         return mongoTemplate.find(query, GroupMemberDoc.class).stream()
                 .map(this::toDomain)
-                .collect(Collectors.toCollection(java.util.ArrayList::new));
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     @Override
@@ -73,7 +75,7 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
         }
         return mongoTemplate.find(query, GroupMemberDoc.class).stream()
                 .map(this::toDomain)
-                .collect(Collectors.toCollection(java.util.ArrayList::new));
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     @Override
@@ -83,7 +85,7 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
         query.fields().include("groupId");
         return mongoTemplate.find(query, GroupMemberDoc.class).stream()
                 .map(GroupMemberDoc::getGroupId)
-                .collect(Collectors.toCollection(java.util.ArrayList::new));
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     @Override
@@ -98,7 +100,7 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
         query.fields().include("groupId");
         return mongoTemplate.find(query, GroupMemberDoc.class).stream()
                 .map(GroupMemberDoc::getGroupId)
-                .collect(Collectors.toCollection(java.util.ArrayList::new));
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     @Override
@@ -106,7 +108,7 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
         Query query = Query.query(Criteria.where("groupId").is(groupId).and("roleLevel").is(roleLevel));
         return mongoTemplate.find(query, GroupMemberDoc.class).stream()
                 .map(this::toDomain)
-                .collect(Collectors.toCollection(java.util.ArrayList::new));
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     @Override
@@ -115,7 +117,7 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
         query.fields().include("userId");
         return mongoTemplate.find(query, GroupMemberDoc.class).stream()
                 .map(GroupMemberDoc::getUserId)
-                .collect(Collectors.toCollection(java.util.ArrayList::new));
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     @Override
@@ -125,7 +127,7 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
         query.fields().include("userId");
         return mongoTemplate.find(query, GroupMemberDoc.class).stream()
                 .map(GroupMemberDoc::getUserId)
-                .collect(Collectors.toCollection(java.util.ArrayList::new));
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     @Override
@@ -135,14 +137,14 @@ public class GroupMemberRepositoryImpl implements GroupMemberRepository {
         if (StringUtils.hasText(keyword)) {
             criteria = new Criteria().andOperator(
                     criteria,
-                    Criteria.where("nickname").regex(java.util.regex.Pattern.quote(keyword), "i"));
+                    Criteria.where("nickname").regex(Pattern.quote(keyword), "i"));
         }
         Query query = Query.query(criteria)
                 .with(PageRequest.of(Math.max(0, offset) / pageSize(limit), pageSize(limit),
                         Sort.by(Sort.Order.desc("roleLevel"), Sort.Order.asc("joinTime"))));
         return mongoTemplate.find(query, GroupMemberDoc.class).stream()
                 .map(this::toDomain)
-                .collect(Collectors.toCollection(java.util.ArrayList::new));
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     @Override
