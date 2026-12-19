@@ -40,7 +40,7 @@ public class TypingStateServiceImpl implements TypingStateService {
     private static final int MAX_TTL_SECONDS = 5;
     private final GroupMembershipFacade groupMembershipFacade;
     private final TypingStateStore typingStateStore;
-    private final PostmasterTypingProperties typingProperties;
+    private final PostMasterTypingProperties typingProperties;
     private final int fallbackDefaultTtlSeconds;
     private final int fallbackMaxNormalGroupMembers;
 
@@ -54,7 +54,7 @@ public class TypingStateServiceImpl implements TypingStateService {
     public TypingStateServiceImpl(
             GroupMembershipFacade groupMembershipFacade,
             TypingStateStore typingStateStore,
-            ObjectProvider<PostmasterTypingProperties> typingPropertiesProvider,
+            ObjectProvider<PostMasterTypingProperties> typingPropertiesProvider,
             @Value("${cheeseim.typing.default-ttl-seconds:4}") int defaultTtlSeconds,
             @Value("${cheeseim.typing.max-normal-group-members:100}") int maxNormalGroupMembers) {
         this.groupMembershipFacade = groupMembershipFacade;

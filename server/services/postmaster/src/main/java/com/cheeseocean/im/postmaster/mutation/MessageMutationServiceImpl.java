@@ -59,7 +59,7 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     private static final String REVOKED_SUFFIX = ":REVOKED";
 
     private final MessageHistoryRepository messageHistoryRepository;
-    private final PostmasterMessageMutationProperties mutationProperties;
+    private final PostMasterMessageMutationProperties mutationProperties;
     private final long fallbackRevokeWindowMillis;
     private final GroupMembershipFacade groupMembershipFacade;
     private final ConversationControlEventRepository controlEventRepository;
@@ -76,7 +76,7 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     @Autowired
     public MessageMutationServiceImpl(
             MessageHistoryRepository messageHistoryRepository,
-            ObjectProvider<PostmasterMessageMutationProperties> mutationPropertiesProvider,
+            ObjectProvider<PostMasterMessageMutationProperties> mutationPropertiesProvider,
             @Value("${cheeseim.message-mutation.revoke-window-seconds:120}") long revokeWindowSeconds,
             GroupMembershipFacade groupMembershipFacade,
             ConversationControlEventRepository controlEventRepository,

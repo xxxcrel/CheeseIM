@@ -24,7 +24,7 @@ description: 包裹仓（媒体与对象存储管理服务）：预签名直传�
 
 ## 模块边界与装配
 
-- **入口类**：`com.cheeseocean.im.postdepot.Postdepot`
+- **入口类**：`com.cheeseocean.im.postdepot.PostDepot`
 - **默认端口**：HTTP `18086`（内部）/ Management `19086` / Dubbo `20886`
 - **存储域**：`cheeseim.storage.enabled-domains: business`（`im_media_object` / `im_media_upload_session` 表）
 - **对象存储 SPI**：编译期仅依赖 `common-core` `ObjectStorageProvider` 端口，运行期经 `runtimeOnly` 装配 `object-storage-s3` 或 `object-storage-local`（由 `verifyObjectStorageArchitectureBoundary` 门禁强制校验）。

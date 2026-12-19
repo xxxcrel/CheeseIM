@@ -16,11 +16,11 @@ import java.util.Map;
  * @author xxxcrel
  */
 @Component
-public class PostboxDiagnosticsProvider implements OpsDiagnosticsProvider {
+public class PostBoxDiagnosticsProvider implements OpsDiagnosticsProvider {
 
     private final DeviceTokenServiceImpl deviceTokenService;
 
-    public PostboxDiagnosticsProvider(ObjectProvider<DeviceTokenServiceImpl> deviceTokenServiceProvider) {
+    public PostBoxDiagnosticsProvider(ObjectProvider<DeviceTokenServiceImpl> deviceTokenServiceProvider) {
         this.deviceTokenService = deviceTokenServiceProvider.getIfAvailable();
     }
 

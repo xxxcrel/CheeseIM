@@ -24,7 +24,7 @@ description: Parcel depot (media & object storage service) providing presigned d
 
 ## Module Boundaries & Wiring
 
-- **Entrypoint**: `com.cheeseocean.im.postdepot.Postdepot`
+- **Entrypoint**: `com.cheeseocean.im.postdepot.PostDepot`
 - **Default Ports**: HTTP `18086` (internal) / Management `19086` / Dubbo `20886`
 - **Storage Domain**: `cheeseim.storage.enabled-domains: business` (`im_media_object` / `im_media_upload_session`)
 - **Object Storage SPI**: Compiles only against `common-core`'s `ObjectStorageProvider` port; `object-storage-s3` and `object-storage-local` are wired via `runtimeOnly` and enforced by `verifyObjectStorageArchitectureBoundary`.

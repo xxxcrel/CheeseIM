@@ -28,7 +28,7 @@ import static org.mockito.Mockito.when;
 /**
  * @author xxxcrel
  */
-class OfflinePostmanEventListenerTest {
+class OfflinePostManEventListenerTest {
 
     @Test
     void offlinePushListenerShouldPropagateMalformedPayloadToQueueErrorHandler() {

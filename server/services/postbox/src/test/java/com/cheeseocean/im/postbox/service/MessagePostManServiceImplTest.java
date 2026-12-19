@@ -27,7 +27,7 @@ import static org.mockito.Mockito.when;
 /**
  * @author xxxcrel
  */
-class MessagePostmanServiceImplTest {
+class MessagePostManServiceImplTest {
 
     @Test
     void shouldNotPushWhenAnotherDeviceAlreadyConfirmedReceipt() {

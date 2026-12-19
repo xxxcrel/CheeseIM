@@ -29,5 +29,5 @@ dependencies {
 }
 
 springBoot {
-    mainClass = 'com.cheeseocean.im.postdesk.Postdesk'
+    mainClass = 'com.cheeseocean.im.postdesk.PostDesk'
 }

@@ -17,11 +17,11 @@ import java.util.Map;
  * @author xxxcrel
  */
 @Component
-public class PostmanDiagnosticsProvider implements OpsDiagnosticsProvider {
+public class PostManDiagnosticsProvider implements OpsDiagnosticsProvider {
 
     private final OnlineRouteService onlineRouteService;
 
-    public PostmanDiagnosticsProvider(ObjectProvider<OnlineRouteService> onlineRouteServiceProvider) {
+    public PostManDiagnosticsProvider(ObjectProvider<OnlineRouteService> onlineRouteServiceProvider) {
         this.onlineRouteService = onlineRouteServiceProvider.getIfAvailable();
     }
 

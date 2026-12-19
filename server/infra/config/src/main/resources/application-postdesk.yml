@@ -26,7 +26,7 @@ management:
 
 cheeseim:
   state:
-    # Postdesk 只显式装配幂等 Redis adapter，不加载 session/conversation/seq 等完整状态运行时。
+    # PostDesk 只显式装配幂等 Redis adapter，不加载 session/conversation/seq 等完整状态运行时。
     auto-config-enabled: false
 
 dubbo:

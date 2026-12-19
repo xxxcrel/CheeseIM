@@ -1,6 +1,6 @@
 package com.cheeseocean.im.postdesk.config;
 
-import com.cheeseocean.im.postdesk.Postdesk;
+import com.cheeseocean.im.postdesk.PostDesk;
 import com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver;
 import com.cheeseocean.im.postdesk.auth.ApiAuthenticationInterceptor;
 import com.cheeseocean.im.postdesk.auth.CurrentPrincipalArgumentResolver;
@@ -72,7 +72,7 @@ class ApiServerConsumerContextTest {
     void consumerOnlyContextShouldWireAllHttpDependenciesWithUniqueReferencesAndSafeWriteRetries() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         new WebApplicationContextRunner()
-                .withUserConfiguration(Postdesk.class)
+                .withUserConfiguration(PostDesk.class)
                 .withBean(StringRedisTemplate.class, () -> redisTemplate)
                 .withPropertyValues(
                         "cheeseim.state.auto-config-enabled=false",

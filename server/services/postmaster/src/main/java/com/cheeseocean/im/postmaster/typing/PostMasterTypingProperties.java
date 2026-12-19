@@ -14,7 +14,7 @@ import org.springframework.stereotype.Component;
 @Data
 @Component
 @ConfigurationProperties(prefix = "cheeseim.typing")
-public class PostmasterTypingProperties {
+public class PostMasterTypingProperties {
 
     @RuntimeTunable(
             group = RuntimeConfigGroupEnum.CHAT_AND_MESSAGE,

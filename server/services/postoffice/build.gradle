@@ -26,3 +26,7 @@ dependencies {
     testImplementation project(':postbox')
     testImplementation project(':postmaster')
 }
+
+springBoot {
+    mainClass = 'com.cheeseocean.im.postoffice.PostOffice'
+}

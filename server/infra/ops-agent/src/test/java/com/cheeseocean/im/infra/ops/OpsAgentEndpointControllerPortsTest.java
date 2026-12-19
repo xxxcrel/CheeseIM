@@ -37,7 +37,7 @@ class OpsAgentEndpointControllerPortsTest {
     }
 
     @Test
-    void collectsStandalonePostofficeCustomPortsIncludingDubbo() {
+    void collectsStandalonePostOfficeCustomPortsIncludingDubbo() {
         MockEnvironment env = new MockEnvironment()
                 .withProperty("server.port", "-1")
                 .withProperty("cheeseim.postoffice.websocket.port", "6147")

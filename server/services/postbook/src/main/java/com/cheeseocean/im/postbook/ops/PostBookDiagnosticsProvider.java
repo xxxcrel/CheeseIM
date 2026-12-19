@@ -18,12 +18,12 @@ import java.util.Optional;
  * @author xxxcrel
  */
 @Component
-public class PostbookDiagnosticsProvider implements OpsDiagnosticsProvider {
+public class PostBookDiagnosticsProvider implements OpsDiagnosticsProvider {
 
     private final UserSecurityStateRepository userSecurityStateRepository;
     private final ConversationSequenceRepository conversationSequenceRepository;
 
-    public PostbookDiagnosticsProvider(
+    public PostBookDiagnosticsProvider(
             ObjectProvider<UserSecurityStateRepository> userSecurityStateRepositoryProvider,
             ObjectProvider<ConversationSequenceRepository> conversationSequenceRepositoryProvider) {
         this.userSecurityStateRepository = userSecurityStateRepositoryProvider.getIfAvailable();

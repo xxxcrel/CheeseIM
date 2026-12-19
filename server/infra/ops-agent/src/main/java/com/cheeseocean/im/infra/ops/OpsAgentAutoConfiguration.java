@@ -46,7 +46,7 @@ public class OpsAgentAutoConfiguration {
     @ConditionalOnMissingBean(NodeIdentityProvider.class)
     public NodeIdentityProvider nodeIdentityProvider(
             @Value("${cheeseim.node.id:}") String globalNodeId,
-            @Value("${cheeseim.postoffice.node-id:}") String legacyPostofficeNodeId,
+            @Value("${cheeseim.postoffice.node-id:}") String legacyPostOfficeNodeId,
             @Value("${spring.application.name:cheese-im-all-in-one}") String applicationName,
             @Value("${cheeseim.cluster.id:default}") String clusterId,
             @Value("${spring.profiles.active:}") String activeProfiles,
@@ -59,7 +59,7 @@ public class OpsAgentAutoConfiguration {
         String gitSha = gitProperties != null ? gitProperties.getShortCommitId() : "unknown";
         return new NodeIdentityProvider(
                 globalNodeId,
-                legacyPostofficeNodeId,
+                legacyPostOfficeNodeId,
                 applicationName,
                 clusterId,
                 version,

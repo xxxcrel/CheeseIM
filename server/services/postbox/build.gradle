@@ -31,3 +31,7 @@ dependencies {
 
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 }
+
+springBoot {
+    mainClass = 'com.cheeseocean.im.postbox.PostBox'
+}

@@ -14,7 +14,7 @@ import org.springframework.context.annotation.Configuration;
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(AttachmentTokenProperties.class)
-public class PostofficeMediaConfiguration {
+public class PostOfficeMediaConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(AttachmentTokenSigner.class)

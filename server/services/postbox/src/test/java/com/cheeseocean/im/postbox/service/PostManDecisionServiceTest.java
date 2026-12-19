@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 /**
  * @author xxxcrel
  */
-class PostmanDecisionServiceTest {
+class PostManDecisionServiceTest {
 
     @Test
     void shouldNotPushWhenAnotherDeviceAlreadyConfirmedReceipt() {

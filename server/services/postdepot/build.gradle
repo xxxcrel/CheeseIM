@@ -28,3 +28,7 @@ dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testImplementation 'org.assertj:assertj-core'
 }
+
+springBoot {
+    mainClass = 'com.cheeseocean.im.postdepot.PostDepot'
+}

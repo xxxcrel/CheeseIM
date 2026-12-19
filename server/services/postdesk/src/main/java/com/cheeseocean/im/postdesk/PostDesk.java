@@ -7,7 +7,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import java.util.Map;
 
 /**
- * CheeseIM Postdesk（前台柜台 / HTTP API 入口）独立生产启动类。
+ * CheeseIM PostDesk（前台柜台 / HTTP API 入口）独立生产启动类。
  *
  * <p>只扫描 HTTP adapter，自身不装配 Mongo、Kafka、Chronicle 或 RocksDB。
  * 领域操作均经 common-api Dubbo 契约调用对应服务。</p>
@@ -16,10 +16,10 @@ import java.util.Map;
  */
 @SpringBootApplication(scanBasePackages = "com.cheeseocean.im.postdesk")
 @EnableDubboConfig
-public class Postdesk {
+public class PostDesk {
 
     public static void main(String[] args) {
-        SpringApplication application = new SpringApplication(Postdesk.class);
+        SpringApplication application = new SpringApplication(PostDesk.class);
         application.setDefaultProperties(Map.of(
                 "spring.config.name", "application-postdesk",
                 "cheeseim.runtime.mode", "cluster"));

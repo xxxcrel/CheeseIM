@@ -42,7 +42,7 @@
   "home.arch.service.postbook": { "message": "Directory & ledger: users, friends, blacklist, groups, incremental conversation sync, and real-time permission checks" },
   "home.arch.service.postdepot": { "message": "Parcel depot: S3 / Local object storage, presigned direct upload/download, conversation authz, and async thumbnail processing" },
   "home.arch.service.postoffice": { "message": "Main hall: Netty TCP/WS gateway, isolated authExecutor pools, and 600s online route maintenance" },
-  "home.arch.service.postmaster": { "message": "Postmaster: segmented seq allocator, INGRESS batching, micro-batch HISTORY persistence, and tiered group fanout" },
+  "home.arch.service.postmaster": { "message": "PostMaster: segmented seq allocator, INGRESS batching, micro-batch HISTORY persistence, and tiered group fanout" },
   "home.arch.service.postman": { "message": "Carrier: internal multiplexed direct push, AIMD circuit breaker, control-event repair, and offline handoff" },
   "home.arch.service.postbox": { "message": "Mailbox: zero-DB offline push service, pure Redis lease state machine, and APNs / FCM / OEM routing" },
   "home.portals.heading": { "message": "Start by Role" },

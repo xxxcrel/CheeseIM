@@ -31,7 +31,7 @@ class NodeIdentityProviderTest {
     }
 
     @Test
-    void rejectsMissingNodeIdForPostofficeInClusterMode() {
+    void rejectsMissingNodeIdForPostOfficeInClusterMode() {
         assertThrows(IllegalStateException.class, () -> new NodeIdentityProvider(
                 " ", " ", "cheese-im-postoffice", "default", "1.0.0", "sha1", "postoffice,cluster", "cluster"));
     }

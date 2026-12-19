@@ -1,6 +1,7 @@
 # postbook/ARCH.md — 名录账簿（业务域）事实快照
 
 > 用户 / 好友 / 黑名单 / 群 / 会话 / 同步点。缓存统一经 common-core `CacheStore`。核心机制设计见 [docs/DESIGN.md](docs/DESIGN.md)。
+> 独立启动类 `PostBook` 加载 `application-postbook.yml`。
 
 ## 1. 子包
 

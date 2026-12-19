@@ -19,12 +19,12 @@ import java.util.Map;
  * @author xxxcrel
  */
 @Component
-public class PostmasterDiagnosticsProvider implements OpsDiagnosticsProvider {
+public class PostMasterDiagnosticsProvider implements OpsDiagnosticsProvider {
 
     private final ConversationSequenceRepository sequenceRepository;
     private final MessageHistoryRepository historyRepository;
 
-    public PostmasterDiagnosticsProvider(
+    public PostMasterDiagnosticsProvider(
             ObjectProvider<ConversationSequenceRepository> sequenceRepositoryProvider,
             ObjectProvider<MessageHistoryRepository> historyRepositoryProvider) {
         this.sequenceRepository = sequenceRepositoryProvider.getIfAvailable();

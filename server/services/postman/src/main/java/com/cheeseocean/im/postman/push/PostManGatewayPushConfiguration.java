@@ -21,7 +21,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  */
 @Configuration
 @EnableConfigurationProperties(GatewayPushClientProperties.class)
-public class PostmanGatewayPushConfiguration {
+public class PostManGatewayPushConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(GatewayPushTransport.class)

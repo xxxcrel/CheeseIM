@@ -16,11 +16,11 @@ import java.util.Optional;
  * @author xxxcrel
  */
 @Component
-public class PostdepotDiagnosticsProvider implements OpsDiagnosticsProvider {
+public class PostDepotDiagnosticsProvider implements OpsDiagnosticsProvider {
 
     private final MediaRepository mediaRepository;
 
-    public PostdepotDiagnosticsProvider(ObjectProvider<MediaRepository> mediaRepositoryProvider) {
+    public PostDepotDiagnosticsProvider(ObjectProvider<MediaRepository> mediaRepositoryProvider) {
         this.mediaRepository = mediaRepositoryProvider.getIfAvailable();
     }
 

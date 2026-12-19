@@ -27,7 +27,7 @@ public class NodeIdentityProvider {
 
     public NodeIdentityProvider(
             String configuredNodeId,
-            String legacyPostofficeNodeId,
+            String legacyPostOfficeNodeId,
             String applicationName,
             String clusterId,
             String version,
@@ -35,7 +35,7 @@ public class NodeIdentityProvider {
             String activeProfiles,
             String runtimeMode) {
         OpsModuleEnum module = OpsModuleEnum.fromApplicationName(applicationName);
-        String resolvedId = resolveNodeId(configuredNodeId, legacyPostofficeNodeId, module, activeProfiles, runtimeMode);
+        String resolvedId = resolveNodeId(configuredNodeId, legacyPostOfficeNodeId, module, activeProfiles, runtimeMode);
         String resolvedClusterId = hasText(clusterId) ? clusterId.trim() : "default";
         String resolvedVersion = hasText(version) ? version.trim() : "dev";
         String resolvedGitSha = hasText(gitSha) ? gitSha.trim() : "unknown";
@@ -58,15 +58,15 @@ public class NodeIdentityProvider {
 
     private static String resolveNodeId(
             String configuredNodeId,
-            String legacyPostofficeNodeId,
+            String legacyPostOfficeNodeId,
             OpsModuleEnum module,
             String activeProfiles,
             String runtimeMode) {
         if (hasText(configuredNodeId)) {
             return configuredNodeId.trim();
         }
-        if (hasText(legacyPostofficeNodeId)) {
-            return legacyPostofficeNodeId.trim();
+        if (hasText(legacyPostOfficeNodeId)) {
+            return legacyPostOfficeNodeId.trim();
         }
         boolean clusterMode = containsClusterProfile(activeProfiles)
                 || "cluster".equalsIgnoreCase(trim(runtimeMode));

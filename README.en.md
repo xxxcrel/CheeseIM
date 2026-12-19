@@ -123,7 +123,7 @@ CheeseOps is a standalone operations console decoupled from core messaging traff
 | `postbook` | Directory & ledger: users, friends, blacklists, groups, incremental conversation sync & real-time access control | [`ARCH`](server/services/postbook/ARCH.md) · [`DESIGN`](server/services/postbook/docs/DESIGN.md) |
 | `postdepot` | Parcel depot: object storage abstraction (S3 / local), presigned direct upload/download, media authorization & async thumbnails | [`ARCH`](server/services/postdepot/ARCH.md) · [`DESIGN`](server/docs/architecture/MEDIA_STORAGE.md) |
 | `postoffice` | Main hall: high-throughput TCP / WebSocket gateway, online route registry & async message ingress | [`ARCH`](server/services/postoffice/ARCH.md) · [`DESIGN`](server/services/postoffice/docs/DESIGN.md) |
-| `postmaster` | Postmaster: global conversation ordering, message orchestration, micro-batch history persistence & group fanout | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
+| `postmaster` | PostMaster: global conversation ordering, message orchestration, micro-batch history persistence & group fanout | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
 | `postman` | Carrier: intranet targeted direct push, adaptive circuit breaking, control-event reconciliation & offline push routing | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
 | `postbox` | Mailbox: stateless offline push service, distributed lease scheduling & isolated multi-vendor push channels | [`ARCH`](server/services/postbox/ARCH.md) · [`DESIGN`](server/services/postbox/docs/DESIGN.md) |
 

@@ -45,10 +45,10 @@
 flowchart TB
     Client["IM Client (Web / Desk / Box / Go SDK)"]
     API["postdesk (:18079 HTTP)"]
-    Postoffice["postoffice (:5148 TCP / :5147 WS)"]
+    PostOffice["postoffice (:5148 TCP / :5147 WS)"]
     Media["postdepot (Media Control & Async Worker)"]
-    Postmaster["postmaster (Seq / History / Attachment Ref)"]
-    Postbook["postbook (ConversationPermissionService)"]
+    PostMaster["postmaster (Seq / History / Attachment Ref)"]
+    PostBook["postbook (ConversationPermissionService)"]
 
     subgraph Core["common-core"]
         SPI["ObjectStorageProvider SPI"]
@@ -77,12 +77,12 @@ flowchart TB
     S3 --> RGW
 
     Client -->|"2. Direct PUT / Multipart"| RGW
-    Client -->|"3. CHAT_SEND (attachmentId + attachmentToken)"| Postoffice
-    Postoffice -->|"INGRESS"| Postmaster
-    Postmaster -->|"History + im_attachment_metadata"| DB
+    Client -->|"3. CHAT_SEND (attachmentId + attachmentToken)"| PostOffice
+    PostOffice -->|"INGRESS"| PostMaster
+    PostMaster -->|"History + im_attachment_metadata"| DB
 
-    Media -->|"Lookup Attachment & Revoke"| Postmaster
-    Media -->|"Realtime Permission Check"| Postbook
+    Media -->|"Lookup Attachment & Revoke"| PostMaster
+    Media -->|"Realtime Permission Check"| PostBook
     Client -->|"4. Presigned GET"| CDN
     CDN --> RGW
 ```

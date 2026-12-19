@@ -19,3 +19,7 @@ dependencies {
     implementation 'com.fasterxml.jackson.core:jackson-databind'
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 }
+
+springBoot {
+    mainClass = 'com.cheeseocean.im.postmaster.PostMaster'
+}

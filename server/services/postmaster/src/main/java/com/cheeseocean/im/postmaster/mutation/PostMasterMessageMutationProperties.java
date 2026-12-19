@@ -14,7 +14,7 @@ import org.springframework.stereotype.Component;
 @Data
 @Component
 @ConfigurationProperties(prefix = "cheeseim.message-mutation")
-public class PostmasterMessageMutationProperties {
+public class PostMasterMessageMutationProperties {
 
     @RuntimeTunable(
             group = RuntimeConfigGroupEnum.CHAT_AND_MESSAGE,
