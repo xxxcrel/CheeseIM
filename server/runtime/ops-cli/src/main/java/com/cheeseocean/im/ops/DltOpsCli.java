@@ -3,6 +3,7 @@ package com.cheeseocean.im.ops;
 import com.cheeseocean.im.common.core.config.CommonJacksonConfig;
 import com.cheeseocean.im.common.core.queue.dlt.DltOperations;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveCommand;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
@@ -85,7 +86,7 @@ public class DltOpsCli {
                 return;
             }
             throw new IllegalArgumentException(usage());
-        } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+        } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Failed to serialize DLT operation result", exception);
         }
     }
