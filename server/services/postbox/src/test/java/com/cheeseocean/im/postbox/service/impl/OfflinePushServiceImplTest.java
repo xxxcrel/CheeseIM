@@ -17,8 +17,14 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -206,15 +212,15 @@ class OfflinePushServiceImplTest {
         PushStateStore pushStateStore = mock(PushStateStore.class);
         when(pushStateStore.claimDailyQuota(anyString(), anyInt())).thenReturn(true);
 
-        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
-        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
         PushProvider slowProvider = mock(PushProvider.class);
         when(slowProvider.isAvailable()).thenReturn(true);
         when(slowProvider.getProviderName()).thenReturn("SlowVendor");
         when(slowProvider.supportsPlatform(PlatformType.ANDROID)).thenReturn(true);
         when(slowProvider.sendPush(any(PushMessage.class))).thenAnswer(inv -> {
             entered.countDown();
-            release.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            release.await(2, TimeUnit.SECONDS);
             return PushProvider.PushResult.success("slow-ok", "SLOW");
         });
 
@@ -225,7 +231,7 @@ class OfflinePushServiceImplTest {
         when(apnsProvider.sendPush(any(PushMessage.class)))
                 .thenReturn(PushProvider.PushResult.success("apns-ok", "APNS"));
 
-        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        ExecutorService pool = Executors.newFixedThreadPool(4);
         try {
             OfflinePushServiceImpl service = new OfflinePushServiceImpl(
                     List.of(slowProvider, apnsProvider),
@@ -238,9 +244,9 @@ class OfflinePushServiceImplTest {
                     1,
                     30L);
 
-            java.util.concurrent.Future<OfflinePushResult> firstSlow =
+            Future<OfflinePushResult> firstSlow =
                     pool.submit(() -> service.pushMessageToUser(message(), "u-slow-1"));
-            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
 
             // 慢厂商并发舱壁为 1 时，第二个请求快速被拒，健康厂商 APNs 不受阻塞。
             OfflinePushResult secondSlow = service.pushMessageToUser(message(), "u-slow-2");
@@ -249,7 +255,7 @@ class OfflinePushServiceImplTest {
 
             assertEquals(List.of("u-slow-2"), secondSlow.getFailedUsers());
             assertEquals(List.of("u-fast"), fastResult.getSuccessUsers());
-            assertEquals(List.of("u-slow-1"), firstSlow.get(2, java.util.concurrent.TimeUnit.SECONDS).getSuccessUsers());
+            assertEquals(List.of("u-slow-1"), firstSlow.get(2, TimeUnit.SECONDS).getSuccessUsers());
         } finally {
             pool.shutdownNow();
         }
@@ -260,7 +266,7 @@ class OfflinePushServiceImplTest {
     void multiDeviceUserShouldDispatchAllDevicesAndEvictInvalidSecondaryToken() {
         DeviceTokenServiceImpl tokenService = mock(DeviceTokenServiceImpl.class);
         when(tokenService.findUserDeviceTokenEntries("user-multi"))
-                .thenReturn(java.util.Optional.of(List.of(
+                .thenReturn(Optional.of(List.of(
                         new DeviceTokenServiceImpl.DeviceTokenEntry(PlatformType.IOS.getCode(), "ios-tok", "APNs"),
                         new DeviceTokenServiceImpl.DeviceTokenEntry(PlatformType.ANDROID.getCode(), "mi-dead-tok", "Xiaomi"))));
 

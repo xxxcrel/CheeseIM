@@ -1,17 +1,23 @@
 package com.cheeseocean.im.postbox.service;
 
+import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.dto.push.OfflinePushReq;
 import com.cheeseocean.im.common.api.dto.push.PushResult;
 import com.cheeseocean.im.common.api.enums.ChatType;
-import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.DeliveryState;
+import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.postbox.entity.OfflinePushResult;
 import com.cheeseocean.im.postbox.entity.PushAttempt;
 import com.cheeseocean.im.postbox.service.impl.MessagePushServiceImpl;
 import com.cheeseocean.im.postbox.state.PushStateStore;
 import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -50,7 +56,7 @@ class MessagePostManServiceImplTest {
     void sameServerMsgIdShouldNotCreateDuplicatePushAttempt() {
         OfflinePushService offlinePushService = mock(OfflinePushService.class);
         when(offlinePushService.pushMessageToUser(any(), eq("userB"), any()))
-                .thenReturn(OfflinePushResult.success(java.util.List.of("userB")));
+                .thenReturn(OfflinePushResult.success(List.of("userB")));
 
         MessagePushServiceImpl service = service(offlinePushService, new PushDecisionService());
 
@@ -70,7 +76,7 @@ class MessagePostManServiceImplTest {
     void cancelPendingShouldMarkAttemptCancelled() {
         OfflinePushService offlinePushService = mock(OfflinePushService.class);
         when(offlinePushService.pushMessageToUser(any(), eq("userB"), any()))
-                .thenReturn(OfflinePushResult.success(java.util.List.of("userB")));
+                .thenReturn(OfflinePushResult.success(List.of("userB")));
 
         MessagePushServiceImpl service = service(offlinePushService, new PushDecisionService());
 
@@ -89,7 +95,7 @@ class MessagePostManServiceImplTest {
     void offlinePushEventShouldMapIntoExistingPushFlow() {
         OfflinePushService offlinePushService = mock(OfflinePushService.class);
         when(offlinePushService.pushMessageToUser(any(), eq("userB"), any()))
-                .thenReturn(OfflinePushResult.success(java.util.List.of("userB")));
+                .thenReturn(OfflinePushResult.success(List.of("userB")));
 
         MessagePushServiceImpl service = service(offlinePushService, new PushDecisionService());
 
@@ -107,7 +113,7 @@ class MessagePostManServiceImplTest {
         PushResult result = service.pushOffline(task);
 
         assertTrue(result.isSuccess());
-        var messageCaptor = forClass(com.cheeseocean.im.common.api.dto.message.Message.class);
+        var messageCaptor = forClass(Message.class);
         verify(offlinePushService).pushMessageToUser(messageCaptor.capture(), eq("userB"), any());
         MessageOptions options = messageCaptor.getValue().getOptions();
         assertTrue(options != null && Boolean.TRUE.equals(options.getNotification()));
@@ -124,8 +130,8 @@ class MessagePostManServiceImplTest {
     }
 
     private static final class InMemoryPushStateStore implements PushStateStore {
-        private final java.util.Map<String, PushAttempt> attempts = new java.util.HashMap<>();
-        private final java.util.Map<String, DeliveryState> states = new java.util.HashMap<>();
+        private final Map<String, PushAttempt> attempts = new HashMap<>();
+        private final Map<String, DeliveryState> states = new HashMap<>();
 
         @Override
         public synchronized PushClaim claimPush(String serverMsgId, String userId) {
@@ -151,12 +157,12 @@ class MessagePostManServiceImplTest {
         }
 
         @Override
-        public java.util.Optional<PushAttempt> findAttempt(String serverMsgId, String userId) {
-            return java.util.Optional.ofNullable(attempts.get(key(serverMsgId, userId)));
+        public Optional<PushAttempt> findAttempt(String serverMsgId, String userId) {
+            return Optional.ofNullable(attempts.get(key(serverMsgId, userId)));
         }
 
         @Override
-        public java.util.Optional<PushAttempt> findAnyAttempt(String serverMsgId) {
+        public Optional<PushAttempt> findAnyAttempt(String serverMsgId) {
             return attempts.values().stream().filter(attempt -> attempt.getServerMsgId().equals(serverMsgId)).findFirst();
         }
 

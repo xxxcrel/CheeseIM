@@ -10,17 +10,18 @@ import cn.jpush.api.push.model.Platform;
 import cn.jpush.api.push.model.PushPayload;
 import cn.jpush.api.push.model.audience.Audience;
 import cn.jpush.api.push.model.notification.AndroidNotification;
+import cn.jpush.api.push.model.notification.IosAlert;
 import cn.jpush.api.push.model.notification.IosNotification;
 import cn.jpush.api.push.model.notification.Notification;
 import com.cheeseocean.im.common.api.enums.PlatformType;
-import com.cheeseocean.im.postbox.entity.PushMessage;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.postbox.entity.PushMessage;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import java.util.Map;
 
 /**
@@ -176,7 +177,7 @@ public class JPushProvider implements PushProvider {
             String iosTitle = pushMessage.getTitle() != null ? pushMessage.getTitle().trim() : "";
             String iosBody = pushMessage.getContent() != null ? pushMessage.getContent().trim() : "";
             if (!iosTitle.isEmpty() && !iosBody.isEmpty()) {
-                iosBuilder.setAlert(cn.jpush.api.push.model.notification.IosAlert.newBuilder()
+                iosBuilder.setAlert(IosAlert.newBuilder()
                         .setTitleAndBody(iosTitle, null, iosBody)
                         .build());
             } else if (!iosTitle.isEmpty()) {

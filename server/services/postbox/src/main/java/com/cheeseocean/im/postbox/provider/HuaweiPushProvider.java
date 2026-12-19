@@ -3,6 +3,7 @@ package com.cheeseocean.im.postbox.provider;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postbox.entity.PushMessage;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
@@ -188,7 +189,7 @@ public class HuaweiPushProvider implements PushProvider {
         if (!data.isEmpty()) {
             try {
                 message.put("data", objectMapper.writeValueAsString(data));
-            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            } catch (JsonProcessingException e) {
                 throw new IllegalStateException("Failed to serialize Huawei push payload", e);
             }
         }

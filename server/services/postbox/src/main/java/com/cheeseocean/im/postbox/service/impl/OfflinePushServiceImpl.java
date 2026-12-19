@@ -29,8 +29,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
@@ -428,7 +430,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("等待离线推送批次时被中断", exception);
-        } catch (java.util.concurrent.ExecutionException exception) {
+        } catch (ExecutionException exception) {
             throw new IllegalStateException("离线推送批次执行失败", exception.getCause());
         }
     }
@@ -632,7 +634,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
 
     private List<PushMessage> createPushMessagesForUser(String userID, String title, String content, Message originalMessage) {
         List<PushMessage> pushMessages = new ArrayList<>();
-        java.util.Optional<List<DeviceTokenServiceImpl.DeviceTokenEntry>> optionalEntries =
+        Optional<List<DeviceTokenServiceImpl.DeviceTokenEntry>> optionalEntries =
                 deviceTokenService.findUserDeviceTokenEntries(userID);
         if (optionalEntries != null && optionalEntries.isPresent()) {
             List<DeviceTokenServiceImpl.DeviceTokenEntry> entries = optionalEntries.get();

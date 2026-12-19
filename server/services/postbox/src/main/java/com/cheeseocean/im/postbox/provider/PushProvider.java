@@ -4,6 +4,9 @@ import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.postbox.entity.PushMessage;
 import lombok.Data;
 
+import java.net.SocketTimeoutException;
+import java.util.concurrent.TimeoutException;
+
 /**
  * 第三方离线推送通道接口（APNs / FCM / Huawei / Xiaomi / JPush）。
  *
@@ -104,8 +107,8 @@ public interface PushProvider {
             String message = prefix + (exception == null ? "unknown" : exception.getMessage());
             Throwable cursor = exception;
             while (cursor != null) {
-                if (cursor instanceof java.net.SocketTimeoutException
-                        || cursor instanceof java.util.concurrent.TimeoutException
+                if (cursor instanceof SocketTimeoutException
+                        || cursor instanceof TimeoutException
                         || cursor instanceof InterruptedException) {
                     return ambiguousFailure(message, platformCode);
                 }

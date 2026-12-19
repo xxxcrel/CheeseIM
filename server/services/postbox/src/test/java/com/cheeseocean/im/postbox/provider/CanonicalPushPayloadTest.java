@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.enums.DeliveryState;
 import com.cheeseocean.im.common.api.enums.OfflinePushTriggerReason;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
@@ -22,6 +23,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestClient;
 
 import java.nio.charset.StandardCharsets;
@@ -293,7 +295,7 @@ class CanonicalPushPayloadTest {
             String userId,
             Integer platformId,
             Message message) {
-        return org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+        return ReflectionTestUtils.invokeMethod(
                 service, "createPushMessageForPlatform", userId, platformId, "title", "body", message);
     }
 
@@ -329,7 +331,7 @@ class CanonicalPushPayloadTest {
         @Override
         public PushClaim claimPush(String serverMsgId, String userId) {
             return new PushClaim(new PushAttempt(serverMsgId, userId),
-                    com.cheeseocean.im.common.api.enums.DeliveryState.INBOXED, false, ClaimStatus.CLAIMED);
+                    DeliveryState.INBOXED, false, ClaimStatus.CLAIMED);
         }
 
         @Override
@@ -339,7 +341,7 @@ class CanonicalPushPayloadTest {
         @Override
         public void recordDeliveryState(
                 String serverMsgId, String userId,
-                com.cheeseocean.im.common.api.enums.DeliveryState state) {
+                DeliveryState state) {
         }
 
         @Override

@@ -3,8 +3,12 @@ package com.cheeseocean.im.postbox.config;
 import org.junit.jupiter.api.Test;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -46,15 +50,15 @@ class OfflinePushExecutorConfigurationTest {
         ThreadPoolTaskExecutor batchExecutor = (ThreadPoolTaskExecutor) configuration.offlinePushBatchExecutor(properties);
         ThreadPoolTaskExecutor vendorExecutor = (ThreadPoolTaskExecutor) configuration.offlinePushExecutor(properties);
         try {
-            java.util.List<java.util.concurrent.CompletableFuture<Void>> parents = new java.util.ArrayList<>();
+            List<CompletableFuture<Void>> parents = new ArrayList<>();
             for (int i = 0; i < 10; i++) {
-                parents.add(java.util.concurrent.CompletableFuture.runAsync(() -> {
-                    java.util.concurrent.CompletableFuture.runAsync(() -> {
+                parents.add(CompletableFuture.runAsync(() -> {
+                    CompletableFuture.runAsync(() -> {
                     }, vendorExecutor).join();
                 }, batchExecutor));
             }
-            java.util.concurrent.CompletableFuture.allOf(parents.toArray(new java.util.concurrent.CompletableFuture<?>[0]))
-                    .get(2, java.util.concurrent.TimeUnit.SECONDS);
+            CompletableFuture.allOf(parents.toArray(new CompletableFuture<?>[0]))
+                    .get(2, TimeUnit.SECONDS);
         } finally {
             batchExecutor.shutdown();
             vendorExecutor.shutdown();

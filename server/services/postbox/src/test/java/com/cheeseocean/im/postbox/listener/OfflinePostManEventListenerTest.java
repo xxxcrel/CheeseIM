@@ -13,6 +13,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -99,7 +100,7 @@ class OfflinePostManEventListenerTest {
             ObjectProvider<OnlineRouteService> routeProvider = mock(ObjectProvider.class);
             when(routeProvider.getIfAvailable()).thenReturn(onlineRouteService);
             @SuppressWarnings("unchecked")
-            ObjectProvider<java.util.concurrent.Executor> executorProvider = mock(ObjectProvider.class);
+            ObjectProvider<Executor> executorProvider = mock(ObjectProvider.class);
             when(executorProvider.getIfAvailable()).thenReturn(pool);
 
             OfflinePushEventListener listener = new OfflinePushEventListener(
