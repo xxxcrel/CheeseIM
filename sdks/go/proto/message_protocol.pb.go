@@ -2449,6 +2449,83 @@ func (x *ProtoForceLogoutNotify) GetOccurredAt() int64 {
 	return 0
 }
 
+// 服务端平滑迁移通知：客户端在随机延迟窗口内先关闭旧连接再无退避重连至健康网关，保持登录会话与本地状态。
+type ProtoServerGoawayNotify struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Reason              int32                  `protobuf:"varint,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	ReconnectDelayMinMs int64                  `protobuf:"varint,2,opt,name=reconnect_delay_min_ms,json=reconnectDelayMinMs,proto3" json:"reconnect_delay_min_ms,omitempty"`
+	ReconnectDelayMaxMs int64                  `protobuf:"varint,3,opt,name=reconnect_delay_max_ms,json=reconnectDelayMaxMs,proto3" json:"reconnect_delay_max_ms,omitempty"`
+	DeadlineInMs        int64                  `protobuf:"varint,4,opt,name=deadline_in_ms,json=deadlineInMs,proto3" json:"deadline_in_ms,omitempty"`
+	EndpointHints       []string               `protobuf:"bytes,5,rep,name=endpoint_hints,json=endpointHints,proto3" json:"endpoint_hints,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *ProtoServerGoawayNotify) Reset() {
+	*x = ProtoServerGoawayNotify{}
+	mi := &file_message_protocol_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProtoServerGoawayNotify) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProtoServerGoawayNotify) ProtoMessage() {}
+
+func (x *ProtoServerGoawayNotify) ProtoReflect() protoreflect.Message {
+	mi := &file_message_protocol_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProtoServerGoawayNotify.ProtoReflect.Descriptor instead.
+func (*ProtoServerGoawayNotify) Descriptor() ([]byte, []int) {
+	return file_message_protocol_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *ProtoServerGoawayNotify) GetReason() int32 {
+	if x != nil {
+		return x.Reason
+	}
+	return 0
+}
+
+func (x *ProtoServerGoawayNotify) GetReconnectDelayMinMs() int64 {
+	if x != nil {
+		return x.ReconnectDelayMinMs
+	}
+	return 0
+}
+
+func (x *ProtoServerGoawayNotify) GetReconnectDelayMaxMs() int64 {
+	if x != nil {
+		return x.ReconnectDelayMaxMs
+	}
+	return 0
+}
+
+func (x *ProtoServerGoawayNotify) GetDeadlineInMs() int64 {
+	if x != nil {
+		return x.DeadlineInMs
+	}
+	return 0
+}
+
+func (x *ProtoServerGoawayNotify) GetEndpointHints() []string {
+	if x != nil {
+		return x.EndpointHints
+	}
+	return nil
+}
+
 type ProtoClientEnvelope struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Command   int32                  `protobuf:"varint,1,opt,name=command,proto3" json:"command,omitempty"`
@@ -2468,7 +2545,7 @@ type ProtoClientEnvelope struct {
 
 func (x *ProtoClientEnvelope) Reset() {
 	*x = ProtoClientEnvelope{}
-	mi := &file_message_protocol_proto_msgTypes[29]
+	mi := &file_message_protocol_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2480,7 +2557,7 @@ func (x *ProtoClientEnvelope) String() string {
 func (*ProtoClientEnvelope) ProtoMessage() {}
 
 func (x *ProtoClientEnvelope) ProtoReflect() protoreflect.Message {
-	mi := &file_message_protocol_proto_msgTypes[29]
+	mi := &file_message_protocol_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2493,7 +2570,7 @@ func (x *ProtoClientEnvelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProtoClientEnvelope.ProtoReflect.Descriptor instead.
 func (*ProtoClientEnvelope) Descriptor() ([]byte, []int) {
-	return file_message_protocol_proto_rawDescGZIP(), []int{29}
+	return file_message_protocol_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ProtoClientEnvelope) GetCommand() int32 {
@@ -2628,6 +2705,7 @@ type ProtoServerEnvelope struct {
 	//	*ProtoServerEnvelope_ForceLogout
 	//	*ProtoServerEnvelope_ChatTypingNotify
 	//	*ProtoServerEnvelope_ChatDeliveryNotify
+	//	*ProtoServerEnvelope_ServerGoaway
 	Payload       isProtoServerEnvelope_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2635,7 +2713,7 @@ type ProtoServerEnvelope struct {
 
 func (x *ProtoServerEnvelope) Reset() {
 	*x = ProtoServerEnvelope{}
-	mi := &file_message_protocol_proto_msgTypes[30]
+	mi := &file_message_protocol_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2647,7 +2725,7 @@ func (x *ProtoServerEnvelope) String() string {
 func (*ProtoServerEnvelope) ProtoMessage() {}
 
 func (x *ProtoServerEnvelope) ProtoReflect() protoreflect.Message {
-	mi := &file_message_protocol_proto_msgTypes[30]
+	mi := &file_message_protocol_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2660,7 +2738,7 @@ func (x *ProtoServerEnvelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProtoServerEnvelope.ProtoReflect.Descriptor instead.
 func (*ProtoServerEnvelope) Descriptor() ([]byte, []int) {
-	return file_message_protocol_proto_rawDescGZIP(), []int{30}
+	return file_message_protocol_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ProtoServerEnvelope) GetCommand() int32 {
@@ -2783,6 +2861,15 @@ func (x *ProtoServerEnvelope) GetChatDeliveryNotify() *ProtoChatDeliveryNotify {
 	return nil
 }
 
+func (x *ProtoServerEnvelope) GetServerGoaway() *ProtoServerGoawayNotify {
+	if x != nil {
+		if x, ok := x.Payload.(*ProtoServerEnvelope_ServerGoaway); ok {
+			return x.ServerGoaway
+		}
+	}
+	return nil
+}
+
 type isProtoServerEnvelope_Payload interface {
 	isProtoServerEnvelope_Payload()
 }
@@ -2831,6 +2918,10 @@ type ProtoServerEnvelope_ChatDeliveryNotify struct {
 	ChatDeliveryNotify *ProtoChatDeliveryNotify `protobuf:"bytes,19,opt,name=chat_delivery_notify,json=chatDeliveryNotify,proto3,oneof"`
 }
 
+type ProtoServerEnvelope_ServerGoaway struct {
+	ServerGoaway *ProtoServerGoawayNotify `protobuf:"bytes,20,opt,name=server_goaway,json=serverGoaway,proto3,oneof"`
+}
+
 func (*ProtoServerEnvelope_Connect) isProtoServerEnvelope_Payload() {}
 
 func (*ProtoServerEnvelope_Auth) isProtoServerEnvelope_Payload() {}
@@ -2852,6 +2943,8 @@ func (*ProtoServerEnvelope_ForceLogout) isProtoServerEnvelope_Payload() {}
 func (*ProtoServerEnvelope_ChatTypingNotify) isProtoServerEnvelope_Payload() {}
 
 func (*ProtoServerEnvelope_ChatDeliveryNotify) isProtoServerEnvelope_Payload() {}
+
+func (*ProtoServerEnvelope_ServerGoaway) isProtoServerEnvelope_Payload() {}
 
 var File_message_protocol_proto protoreflect.FileDescriptor
 
@@ -3114,7 +3207,13 @@ const file_message_protocol_proto_rawDesc = "" +
 	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x1b\n" +
 	"\tdevice_id\x18\x03 \x01(\tR\bdeviceId\x12\x1f\n" +
 	"\voccurred_at\x18\x04 \x01(\x03R\n" +
-	"occurredAt\"\x9c\x04\n" +
+	"occurredAt\"\xe8\x01\n" +
+	"\x17ProtoServerGoawayNotify\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\x05R\x06reason\x123\n" +
+	"\x16reconnect_delay_min_ms\x18\x02 \x01(\x03R\x13reconnectDelayMinMs\x123\n" +
+	"\x16reconnect_delay_max_ms\x18\x03 \x01(\x03R\x13reconnectDelayMaxMs\x12$\n" +
+	"\x0edeadline_in_ms\x18\x04 \x01(\x03R\fdeadlineInMs\x12%\n" +
+	"\x0eendpoint_hints\x18\x05 \x03(\tR\rendpointHints\"\x9c\x04\n" +
 	"\x13ProtoClientEnvelope\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\x05R\acommand\x12\x1d\n" +
 	"\n" +
@@ -3128,7 +3227,7 @@ const file_message_protocol_proto_rawDesc = "" +
 	"\vchat_typing\x18\x0e \x01(\v2).cheeseim.protocol.ProtoChatTypingCommandH\x00R\n" +
 	"chatTyping\x12\\\n" +
 	"\x11chat_delivery_ack\x18\x0f \x01(\v2..cheeseim.protocol.ProtoChatDeliveryAckCommandH\x00R\x0fchatDeliveryAckB\t\n" +
-	"\apayload\"\xad\a\n" +
+	"\apayload\"\x80\b\n" +
 	"\x13ProtoServerEnvelope\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\x05R\acommand\x12\x1d\n" +
 	"\n" +
@@ -3144,7 +3243,8 @@ const file_message_protocol_proto_rawDesc = "" +
 	"\x12chat_revoke_notify\x18\x10 \x01(\v2(.cheeseim.protocol.ProtoChatRevokeNotifyH\x00R\x10chatRevokeNotify\x12N\n" +
 	"\fforce_logout\x18\x11 \x01(\v2).cheeseim.protocol.ProtoForceLogoutNotifyH\x00R\vforceLogout\x12X\n" +
 	"\x12chat_typing_notify\x18\x12 \x01(\v2(.cheeseim.protocol.ProtoChatTypingNotifyH\x00R\x10chatTypingNotify\x12^\n" +
-	"\x14chat_delivery_notify\x18\x13 \x01(\v2*.cheeseim.protocol.ProtoChatDeliveryNotifyH\x00R\x12chatDeliveryNotifyB\t\n" +
+	"\x14chat_delivery_notify\x18\x13 \x01(\v2*.cheeseim.protocol.ProtoChatDeliveryNotifyH\x00R\x12chatDeliveryNotify\x12Q\n" +
+	"\rserver_goaway\x18\x14 \x01(\v2*.cheeseim.protocol.ProtoServerGoawayNotifyH\x00R\fserverGoawayB\t\n" +
 	"\apayload*e\n" +
 	"\x1aProtoChatSendAcceptedState\x12(\n" +
 	"$CHAT_SEND_ACCEPTED_STATE_UNSPECIFIED\x10\x00\x12\x1d\n" +
@@ -3164,7 +3264,7 @@ func file_message_protocol_proto_rawDescGZIP() []byte {
 }
 
 var file_message_protocol_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_message_protocol_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
+var file_message_protocol_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
 var file_message_protocol_proto_goTypes = []any{
 	(ProtoChatSendAcceptedState)(0),         // 0: cheeseim.protocol.ProtoChatSendAcceptedState
 	(*ProtoMessageOptions)(nil),             // 1: cheeseim.protocol.ProtoMessageOptions
@@ -3196,19 +3296,20 @@ var file_message_protocol_proto_goTypes = []any{
 	(*ProtoChatTypingCommand)(nil),          // 27: cheeseim.protocol.ProtoChatTypingCommand
 	(*ProtoChatTypingNotify)(nil),           // 28: cheeseim.protocol.ProtoChatTypingNotify
 	(*ProtoForceLogoutNotify)(nil),          // 29: cheeseim.protocol.ProtoForceLogoutNotify
-	(*ProtoClientEnvelope)(nil),             // 30: cheeseim.protocol.ProtoClientEnvelope
-	(*ProtoServerEnvelope)(nil),             // 31: cheeseim.protocol.ProtoServerEnvelope
-	nil,                                     // 32: cheeseim.protocol.ProtoOfflinePushInfo.PushExtrasEntry
-	nil,                                     // 33: cheeseim.protocol.ProtoMessage.AttributesEntry
-	nil,                                     // 34: cheeseim.protocol.ProtoOfflinePushEvent.AttributesEntry
+	(*ProtoServerGoawayNotify)(nil),         // 30: cheeseim.protocol.ProtoServerGoawayNotify
+	(*ProtoClientEnvelope)(nil),             // 31: cheeseim.protocol.ProtoClientEnvelope
+	(*ProtoServerEnvelope)(nil),             // 32: cheeseim.protocol.ProtoServerEnvelope
+	nil,                                     // 33: cheeseim.protocol.ProtoOfflinePushInfo.PushExtrasEntry
+	nil,                                     // 34: cheeseim.protocol.ProtoMessage.AttributesEntry
+	nil,                                     // 35: cheeseim.protocol.ProtoOfflinePushEvent.AttributesEntry
 }
 var file_message_protocol_proto_depIdxs = []int32{
-	32, // 0: cheeseim.protocol.ProtoOfflinePushInfo.push_extras:type_name -> cheeseim.protocol.ProtoOfflinePushInfo.PushExtrasEntry
-	33, // 1: cheeseim.protocol.ProtoMessage.attributes:type_name -> cheeseim.protocol.ProtoMessage.AttributesEntry
+	33, // 0: cheeseim.protocol.ProtoOfflinePushInfo.push_extras:type_name -> cheeseim.protocol.ProtoOfflinePushInfo.PushExtrasEntry
+	34, // 1: cheeseim.protocol.ProtoMessage.attributes:type_name -> cheeseim.protocol.ProtoMessage.AttributesEntry
 	1,  // 2: cheeseim.protocol.ProtoMessage.options:type_name -> cheeseim.protocol.ProtoMessageOptions
 	2,  // 3: cheeseim.protocol.ProtoMessage.offline_push_info:type_name -> cheeseim.protocol.ProtoOfflinePushInfo
 	3,  // 4: cheeseim.protocol.ProtoHistoryEvent.messages:type_name -> cheeseim.protocol.ProtoMessage
-	34, // 5: cheeseim.protocol.ProtoOfflinePushEvent.attributes:type_name -> cheeseim.protocol.ProtoOfflinePushEvent.AttributesEntry
+	35, // 5: cheeseim.protocol.ProtoOfflinePushEvent.attributes:type_name -> cheeseim.protocol.ProtoOfflinePushEvent.AttributesEntry
 	11, // 6: cheeseim.protocol.ProtoConversationSyncResult.insert:type_name -> cheeseim.protocol.ProtoConversation
 	11, // 7: cheeseim.protocol.ProtoConversationSyncResult.update:type_name -> cheeseim.protocol.ProtoConversation
 	0,  // 8: cheeseim.protocol.ProtoChatSendAck.accepted_state:type_name -> cheeseim.protocol.ProtoChatSendAcceptedState
@@ -3229,11 +3330,12 @@ var file_message_protocol_proto_depIdxs = []int32{
 	29, // 23: cheeseim.protocol.ProtoServerEnvelope.force_logout:type_name -> cheeseim.protocol.ProtoForceLogoutNotify
 	28, // 24: cheeseim.protocol.ProtoServerEnvelope.chat_typing_notify:type_name -> cheeseim.protocol.ProtoChatTypingNotify
 	22, // 25: cheeseim.protocol.ProtoServerEnvelope.chat_delivery_notify:type_name -> cheeseim.protocol.ProtoChatDeliveryNotify
-	26, // [26:26] is the sub-list for method output_type
-	26, // [26:26] is the sub-list for method input_type
-	26, // [26:26] is the sub-list for extension type_name
-	26, // [26:26] is the sub-list for extension extendee
-	0,  // [0:26] is the sub-list for field type_name
+	30, // 26: cheeseim.protocol.ProtoServerEnvelope.server_goaway:type_name -> cheeseim.protocol.ProtoServerGoawayNotify
+	27, // [27:27] is the sub-list for method output_type
+	27, // [27:27] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_message_protocol_proto_init() }
@@ -3244,7 +3346,7 @@ func file_message_protocol_proto_init() {
 	file_message_protocol_proto_msgTypes[0].OneofWrappers = []any{}
 	file_message_protocol_proto_msgTypes[1].OneofWrappers = []any{}
 	file_message_protocol_proto_msgTypes[13].OneofWrappers = []any{}
-	file_message_protocol_proto_msgTypes[29].OneofWrappers = []any{
+	file_message_protocol_proto_msgTypes[30].OneofWrappers = []any{
 		(*ProtoClientEnvelope_Auth)(nil),
 		(*ProtoClientEnvelope_ChatMessage)(nil),
 		(*ProtoClientEnvelope_ChatRead)(nil),
@@ -3252,7 +3354,7 @@ func file_message_protocol_proto_init() {
 		(*ProtoClientEnvelope_ChatTyping)(nil),
 		(*ProtoClientEnvelope_ChatDeliveryAck)(nil),
 	}
-	file_message_protocol_proto_msgTypes[30].OneofWrappers = []any{
+	file_message_protocol_proto_msgTypes[31].OneofWrappers = []any{
 		(*ProtoServerEnvelope_Connect)(nil),
 		(*ProtoServerEnvelope_Auth)(nil),
 		(*ProtoServerEnvelope_Heartbeat)(nil),
@@ -3264,6 +3366,7 @@ func file_message_protocol_proto_init() {
 		(*ProtoServerEnvelope_ForceLogout)(nil),
 		(*ProtoServerEnvelope_ChatTypingNotify)(nil),
 		(*ProtoServerEnvelope_ChatDeliveryNotify)(nil),
+		(*ProtoServerEnvelope_ServerGoaway)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -3271,7 +3374,7 @@ func file_message_protocol_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_message_protocol_proto_rawDesc), len(file_message_protocol_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   34,
+			NumMessages:   35,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
