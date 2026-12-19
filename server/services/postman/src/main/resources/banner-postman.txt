@@ -1,6 +1,7 @@
 ${AnsiColor.BRIGHT_YELLOW}
-  █▀▀█ █  █ █▀▀▀ █▀▀▀ █▀▀▀ █▀▀▀ ▀▀█▀▀ █▀▄▀█     █▀▀█ █▀▀█ █▀▀▀ ▀▀█▀▀ █▀▄▀█ ▄▀▀▄ █▄ █
-  █    █▀▀█ █▀▀▀ █▀▀▀ ▀▀▀█ █▀▀▀   █   █ ▀ █ ▀▀▀ █▀▀▀ █  █ ▀▀▀█   █   █ ▀ █ █▀▀█ █ ▀█
-  ▀▀▀▀ ▀  ▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀▀ ▀   ▀     ▀    ▀▀▀▀ ▀▀▀▀   ▀   ▀   ▀ ▀  ▀ ▀  ▀
-${AnsiColor.DEFAULT}
-  CheeseIM PostMan: Intranet Real-Time Delivery Service
+  █▀▀█ █▀▀█ █▀▀▀ ▀▀█▀▀ █▀▄▀█ ▄▀▀▄ █▄ █
+  █▀▀▀ █  █ ▀▀▀█   █   █ ▀ █ █▀▀█ █ ▀█
+  ▀    ▀▀▀▀ ▀▀▀▀   ▀   ▀   ▀ ▀  ▀ ▀  ▀
+${AnsiColor.BRIGHT_CYAN}                             CheeseIM™${AnsiColor.DEFAULT}
+
+  PostMan: Intranet Real-Time Delivery Service

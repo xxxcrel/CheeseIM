@@ -1,6 +1,7 @@
 ${AnsiColor.BRIGHT_YELLOW}
-  █▀▀█ █  █ █▀▀▀ █▀▀▀ █▀▀▀ █▀▀▀ ▀▀█▀▀ █▀▄▀█     █▀▀█ █▀▀█ █▀▀▀ ▀▀█▀▀ █▀▄▀█ ▄▀▀▄ █▀▀▀ ▀▀█▀▀ █▀▀▀ █▀▀▄
-  █    █▀▀█ █▀▀▀ █▀▀▀ ▀▀▀█ █▀▀▀   █   █ ▀ █ ▀▀▀ █▀▀▀ █  █ ▀▀▀█   █   █ ▀ █ █▀▀█ ▀▀▀█   █   █▀▀▀ █▀▀▄
-  ▀▀▀▀ ▀  ▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀▀ ▀   ▀     ▀    ▀▀▀▀ ▀▀▀▀   ▀   ▀   ▀ ▀  ▀ ▀▀▀▀   ▀   ▀▀▀▀ ▀  ▀
-${AnsiColor.DEFAULT}
-  CheeseIM PostMaster: Sequence, History & Fanout Engine
+  █▀▀█ █▀▀█ █▀▀▀ ▀▀█▀▀ █▀▄▀█ ▄▀▀▄ █▀▀▀ ▀▀█▀▀ █▀▀▀ █▀▀▄
+  █▀▀▀ █  █ ▀▀▀█   █   █ ▀ █ █▀▀█ ▀▀▀█   █   █▀▀▀ █▀▀▄
+  ▀    ▀▀▀▀ ▀▀▀▀   ▀   ▀   ▀ ▀  ▀ ▀▀▀▀   ▀   ▀▀▀▀ ▀  ▀
+${AnsiColor.BRIGHT_CYAN}                                             CheeseIM™${AnsiColor.DEFAULT}
+
+  PostMaster: Sequence, History & Fanout Engine
