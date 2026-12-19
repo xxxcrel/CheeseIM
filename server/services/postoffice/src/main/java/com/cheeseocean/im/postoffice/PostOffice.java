@@ -7,7 +7,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import java.util.Map;
 
 /**
- * CheeseIM PostOffice 启动类
+ * CheeseIM PostOffice（邮局大厅 / TCP & WebSocket 长连接网关）独立启动类。
  *
  * @author xxxcrel
  */
@@ -17,7 +17,9 @@ public class PostOffice {
 
     public static void main(String[] args) {
         SpringApplication application = new SpringApplication(PostOffice.class);
-        application.setDefaultProperties(Map.of("spring.config.name", "application-postoffice"));
+        application.setDefaultProperties(Map.of(
+                "spring.config.name", "application-postoffice",
+                "spring.banner.location", "classpath:banner-postoffice.txt"));
         application.run(args);
     }
 }

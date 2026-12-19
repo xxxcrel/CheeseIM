@@ -11,6 +11,8 @@ spring:
 spring:
   application:
     name: cheese-im-postdesk
+  banner:
+    location: classpath:banner-postdesk.txt
 
 server:
   port: ${CHEESEIM_POSTDESK_PORT:18079}

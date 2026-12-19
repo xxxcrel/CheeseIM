@@ -17,7 +17,9 @@ public class PostBook {
 
     public static void main(String[] args) {
         SpringApplication application = new SpringApplication(PostBook.class);
-        application.setDefaultProperties(Map.of("spring.config.name", "application-postbook"));
+        application.setDefaultProperties(Map.of(
+                "spring.config.name", "application-postbook",
+                "spring.banner.location", "classpath:banner-postbook.txt"));
         application.run(args);
     }
 }

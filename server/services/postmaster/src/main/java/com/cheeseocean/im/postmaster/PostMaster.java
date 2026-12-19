@@ -7,8 +7,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import java.util.Map;
 
 /**
- * PostMaster服务启动类
- * 接收 ingress 事件、编排消息持久化并发布 delivery 事件。
+ * CheeseIM PostMaster（邮局局长 / 定序、历史与群扩散服务）独立启动类。
  *
  * @author xxxcrel
  */
@@ -18,7 +17,9 @@ public class PostMaster {
 
     public static void main(String[] args) {
         SpringApplication application = new SpringApplication(PostMaster.class);
-        application.setDefaultProperties(Map.of("spring.config.name", "application-postmaster"));
+        application.setDefaultProperties(Map.of(
+                "spring.config.name", "application-postmaster",
+                "spring.banner.location", "classpath:banner-postmaster.txt"));
         application.run(args);
     }
 }

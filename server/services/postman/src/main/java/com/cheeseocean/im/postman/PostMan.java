@@ -20,7 +20,9 @@ public class PostMan {
 
     public static void main(String[] args) {
         SpringApplication application = new SpringApplication(PostMan.class);
-        application.setDefaultProperties(Map.of("spring.config.name", "application-postman"));
+        application.setDefaultProperties(Map.of(
+                "spring.config.name", "application-postman",
+                "spring.banner.location", "classpath:banner-postman.txt"));
         application.run(args);
     }
 }

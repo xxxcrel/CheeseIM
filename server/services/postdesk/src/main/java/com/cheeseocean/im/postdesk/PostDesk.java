@@ -22,6 +22,7 @@ public class PostDesk {
         SpringApplication application = new SpringApplication(PostDesk.class);
         application.setDefaultProperties(Map.of(
                 "spring.config.name", "application-postdesk",
+                "spring.banner.location", "classpath:banner-postdesk.txt",
                 "cheeseim.runtime.mode", "cluster"));
         application.run(args);
     }

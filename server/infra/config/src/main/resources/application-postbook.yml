@@ -11,6 +11,8 @@ spring:
 spring:
   application:
     name: cheese-im-postbook
+  banner:
+    location: classpath:banner-postbook.txt
 
 server:
   port: ${CHEESEIM_POSTBOOK_PORT:18085}

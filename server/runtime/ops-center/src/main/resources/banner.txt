@@ -1,0 +1,6 @@
+${AnsiColor.BRIGHT_YELLOW}
+  █▀▀█ █  █ █▀▀▀ █▀▀▀ █▀▀▀ █▀▀▀ █▀▀█ █▀▀█ █▀▀▀
+  █    █▀▀█ █▀▀▀ █▀▀▀ ▀▀▀█ █▀▀▀ █  █ █▀▀▀ ▀▀▀█
+  ▀▀▀▀ ▀  ▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀    ▀▀▀▀
+${AnsiColor.DEFAULT}
+  CheeseOps: Operations & Control Center

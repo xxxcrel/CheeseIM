@@ -10,6 +10,8 @@ spring:
 spring:
   application:
     name: cheese-im-postbox
+  banner:
+    location: classpath:banner-postbox.txt
 
 server:
   port: -1

@@ -19,7 +19,9 @@ public class PostDepot {
 
     public static void main(String[] args) {
         SpringApplication application = new SpringApplication(PostDepot.class);
-        application.setDefaultProperties(Map.of("spring.config.name", "application-postdepot"));
+        application.setDefaultProperties(Map.of(
+                "spring.config.name", "application-postdepot",
+                "spring.banner.location", "classpath:banner-postdepot.txt"));
         application.run(args);
     }
 }

@@ -13,6 +13,8 @@ spring:
 spring:
   application:
     name: cheese-im-postdepot
+  banner:
+    location: classpath:banner-postdepot.txt
 
 server:
   port: ${CHEESEIM_POSTDEPOT_PORT:18086}

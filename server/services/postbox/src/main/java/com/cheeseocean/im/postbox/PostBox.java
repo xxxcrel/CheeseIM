@@ -22,7 +22,9 @@ public class PostBox {
 
     public static void main(String[] args) {
         SpringApplication application = new SpringApplication(PostBox.class);
-        application.setDefaultProperties(Map.of("spring.config.name", "application-postbox"));
+        application.setDefaultProperties(Map.of(
+                "spring.config.name", "application-postbox",
+                "spring.banner.location", "classpath:banner-postbox.txt"));
         application.run(args);
     }
 }

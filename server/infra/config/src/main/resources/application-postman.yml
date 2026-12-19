@@ -12,6 +12,8 @@ spring:
 spring:
   application:
     name: cheese-im-postman
+  banner:
+    location: classpath:banner-postman.txt
 
 server:
   port: -1

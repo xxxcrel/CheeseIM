@@ -13,6 +13,8 @@ spring:
 spring:
   application:
     name: cheese-im-postoffice
+  banner:
+    location: classpath:banner-postoffice.txt
 
 server:
   port: -1
