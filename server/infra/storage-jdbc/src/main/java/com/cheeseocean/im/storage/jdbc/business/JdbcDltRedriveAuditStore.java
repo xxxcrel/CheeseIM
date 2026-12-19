@@ -5,7 +5,6 @@ import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveCommand;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImDltRedriveAuditRecord;
 import org.jooq.DSLContext;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Objects;

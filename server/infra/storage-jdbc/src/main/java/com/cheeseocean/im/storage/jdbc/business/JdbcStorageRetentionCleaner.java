@@ -2,6 +2,8 @@ package com.cheeseocean.im.storage.jdbc.business;
 
 import com.cheeseocean.im.storage.jdbc.history.JdbcMessageHistoryRepository;
 
+import java.util.function.IntSupplier;
+
 /**
  * 关系型存储过期数据清理入口，替代 Mongo TTL 索引按有界批次清理已完成扇出任务、旧版本日志、过期控制事件与过期历史映射。
  *
@@ -170,7 +172,7 @@ public class JdbcStorageRetentionCleaner {
         return nowNanos + Math.max(1L, remainingNanos / Math.max(1, remainingTables));
     }
 
-    private static int drainTable(java.util.function.IntSupplier batchDeleter, int batchSize, long deadlineNanos) {
+    private static int drainTable(IntSupplier batchDeleter, int batchSize, long deadlineNanos) {
         int total = 0;
         while (System.nanoTime() < deadlineNanos) {
             int deleted = batchDeleter.getAsInt();

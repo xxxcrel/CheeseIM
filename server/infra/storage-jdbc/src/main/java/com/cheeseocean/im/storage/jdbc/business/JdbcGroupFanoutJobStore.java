@@ -4,7 +4,6 @@ import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStatus;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImGroupFanoutJobRecord;
 import org.jooq.DSLContext;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;

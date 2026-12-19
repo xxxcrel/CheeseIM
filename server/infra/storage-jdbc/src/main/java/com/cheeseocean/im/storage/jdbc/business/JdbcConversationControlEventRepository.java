@@ -25,7 +25,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.TreeMap;
 import java.util.UUID;
 
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONTROL_EVENT;

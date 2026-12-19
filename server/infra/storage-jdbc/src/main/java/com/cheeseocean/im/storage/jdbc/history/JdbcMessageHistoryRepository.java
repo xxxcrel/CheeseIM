@@ -24,7 +24,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jooq.BatchBindStep;
 import org.jooq.DSLContext;
 import org.jooq.Query;
-import org.jooq.Record2;
+import org.jooq.Record3;
+import org.jooq.Row2;
+import org.jooq.Row3;
 import org.jooq.impl.DSL;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -261,18 +263,18 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         }
         Map<String, String> storedServerMsgIds = new HashMap<>(suspects.size());
         for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(suspects, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-            List<org.jooq.Row2<String, Long>> tupleKeys = new ArrayList<>(chunk.size());
+            List<Row2<String, Long>> tupleKeys = new ArrayList<>(chunk.size());
             for (PendingMessage entry : chunk) {
                 tupleKeys.add(DSL.row(entry.conversationId(), entry.message().getSeq()));
             }
-            List<org.jooq.Record3<String, Long, String>> rows = dsl.select(
+            List<Record3<String, Long, String>> rows = dsl.select(
                             IM_MESSAGE_HISTORY.CONVERSATION_ID,
                             IM_MESSAGE_HISTORY.SEQ,
                             IM_MESSAGE_HISTORY.SERVER_MSG_ID)
                     .from(IM_MESSAGE_HISTORY)
                     .where(DSL.row(IM_MESSAGE_HISTORY.CONVERSATION_ID, IM_MESSAGE_HISTORY.SEQ).in(tupleKeys))
                     .fetch();
-            for (org.jooq.Record3<String, Long, String> row : rows) {
+            for (Record3<String, Long, String> row : rows) {
                 storedServerMsgIds.put(row.value1() + '\0' + row.value2(), row.value3());
             }
         }
@@ -335,7 +337,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         }
         Map<String, MessageIdMapping> storedById = new HashMap<>(suspects.size());
         for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(suspects, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-            List<org.jooq.Row3<String, String, String>> tupleKeys = new ArrayList<>(chunk.size());
+            List<Row3<String, String, String>> tupleKeys = new ArrayList<>(chunk.size());
             for (PendingMessage entry : chunk) {
                 tupleKeys.add(DSL.row(
                         entry.conversationId(),
@@ -821,7 +823,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     public int deleteExpiredMappings(long cutoffEpochMillis, int batchLimit) {
         int limit = Math.max(1, batchLimit);
         Integer deleted = transactionTemplate.execute(status -> {
-            List<org.jooq.Record3<String, String, String>> expired = dsl.select(
+            List<Record3<String, String, String>> expired = dsl.select(
                             IM_MESSAGE_ID_MAPPING.CONVERSATION_ID,
                             IM_MESSAGE_ID_MAPPING.SENDER_ID,
                             IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID)
@@ -834,8 +836,8 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
             if (expired.isEmpty()) {
                 return 0;
             }
-            List<org.jooq.Row3<String, String, String>> keys = new ArrayList<>(expired.size());
-            for (org.jooq.Record3<String, String, String> row : expired) {
+            List<Row3<String, String, String>> keys = new ArrayList<>(expired.size());
+            for (Record3<String, String, String> row : expired) {
                 keys.add(DSL.row(row.value1(), row.value2(), row.value3()));
             }
             return dsl.deleteFrom(IM_MESSAGE_ID_MAPPING)
