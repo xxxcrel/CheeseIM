@@ -1,7 +1,6 @@
 package com.cheeseocean.im.postdepot.service;
 
 import com.cheeseocean.im.common.api.media.MediaObjectStatus;
-import com.cheeseocean.im.common.api.media.MediaType;
 import com.cheeseocean.im.common.api.media.MediaVariantStatus;
 import com.cheeseocean.im.common.api.message.AttachmentAccessInfo;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
@@ -101,7 +100,7 @@ public class MediaReconciliationService {
     }
 
     /**
-     * 清理超过宽限期且未在消息历史中建立附件引用的孤儿聊天附件（严格跳过 {@link MediaType#AVATAR}）。
+     * 清理超过宽限期且未在消息历史中建立附件引用的孤儿聊天附件（严格跳过 {@link com.cheeseocean.im.common.api.media.MediaType#AVATAR}）。
      * 当 {@link MessageHistoryQueryService} 不可用或调用异常时严格 Fail-Closed，不删除任何对象。
      */
     public int purgeUnreferencedChatAttachments(long nowMillis) {
