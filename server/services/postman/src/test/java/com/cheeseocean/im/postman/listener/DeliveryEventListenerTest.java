@@ -12,24 +12,20 @@ import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
-import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
-import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
+import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.data.redis.core.HashOperations;
-import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -195,7 +191,7 @@ class DeliveryEventListenerTest {
         listener.handle(message(true));
 
         ArgumentCaptor<DispatchMessageReq> captor = ArgumentCaptor.forClass(DispatchMessageReq.class);
-        verify(onlineDispatcher, org.mockito.Mockito.times(2)).dispatchMessage(captor.capture());
+        verify(onlineDispatcher, Mockito.times(2)).dispatchMessage(captor.capture());
         List<String> targetUsers = captor.getAllValues().stream().map(DispatchMessageReq::getUserId).toList();
         assertEquals(List.of("userB", "userA"), targetUsers);
         assertEquals(12L, captor.getAllValues().get(1).getPayload().getMsg().getSeq());
@@ -218,7 +214,7 @@ class DeliveryEventListenerTest {
                 routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
         listener.handle(message(true));
 
-        verify(onlineDispatcher, org.mockito.Mockito.times(1)).dispatchMessage(any(DispatchMessageReq.class));
+        verify(onlineDispatcher, Mockito.times(1)).dispatchMessage(any(DispatchMessageReq.class));
         verify(queueAdapter, never()).send(eq(TopicNames.OFFLINE_PUSH), eq("userA"), any(byte[].class));
     }
 
@@ -242,7 +238,7 @@ class DeliveryEventListenerTest {
                 routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
         listener.handle(groupMsg);
 
-        verify(onlineDispatcher, org.mockito.Mockito.times(1)).dispatchMessage(any(DispatchMessageReq.class));
+        verify(onlineDispatcher, Mockito.times(1)).dispatchMessage(any(DispatchMessageReq.class));
         verify(routeQueryRpc, never()).findByUser("userA");
     }
 

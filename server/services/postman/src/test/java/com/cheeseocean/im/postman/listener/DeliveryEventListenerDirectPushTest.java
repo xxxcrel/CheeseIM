@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postman.listener;
 
+import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
@@ -7,14 +8,24 @@ import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
+import com.cheeseocean.im.common.core.queue.QueueAdapter;
+import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -151,23 +162,23 @@ class DeliveryEventListenerDirectPushTest {
     @Test
     void batchDeliveryShouldBatchLookupRoutesAndPublishOfflineFallbacksInBatch() {
         OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
-        com.cheeseocean.im.common.core.store.route.OnlineRouteService routeReader =
-                mock(com.cheeseocean.im.common.core.store.route.OnlineRouteService.class);
-        com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport directPush =
-                mock(com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport.class);
+        OnlineRouteService routeReader =
+                mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush =
+                mock(AsyncGatewayPushTransport.class);
         OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
 
-        when(routeReader.findByUsers(any())).thenReturn(java.util.Map.of(
+        when(routeReader.findByUsers(any())).thenReturn(Map.of(
                 "u2", List.of(route("u2", "c1", "gw-1")),
                 "u3", List.of(),
                 "u4", List.of(route("u4", "c4", "gw-1"))));
         when(directPush.isAvailable()).thenReturn(true);
         when(directPush.pushDeliveryAsync(eq("gw-1"), any())).thenAnswer(inv -> {
-            com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq req = inv.getArgument(1);
+            DispatchMessageReq req = inv.getArgument(1);
             if ("u4".equals(req.getUserId())) {
-                return java.util.concurrent.CompletableFuture.completedFuture(GatewayPushResult.noConn());
+                return CompletableFuture.completedFuture(GatewayPushResult.noConn());
             }
-            return java.util.concurrent.CompletableFuture.completedFuture(GatewayPushResult.delivered());
+            return CompletableFuture.completedFuture(GatewayPushResult.delivered());
         });
 
         DeliveryEventListener listener = new DeliveryEventListener(
@@ -181,7 +192,7 @@ class DeliveryEventListenerDirectPushTest {
         listener.onBatch(List.of(message("m1", "u2"), message("m2", "u3"), message("m3", "u4")));
 
         verify(routeReader).findByUsers(any());
-        verify(offlineProducer).publishBatch(org.mockito.ArgumentMatchers.argThat(events ->
+        verify(offlineProducer).publishBatch(ArgumentMatchers.argThat(events ->
                 events != null && events.size() == 2));
         verify(offlineProducer, never()).publish(any(), any());
     }
@@ -189,22 +200,22 @@ class DeliveryEventListenerDirectPushTest {
     @Test
     void partialFailureRequeueShouldStopAfterMaxAttemptsAndFallbackToOfflinePush() {
         OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
-        com.cheeseocean.im.common.core.store.route.OnlineRouteService routeReader =
-                mock(com.cheeseocean.im.common.core.store.route.OnlineRouteService.class);
-        com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport directPush =
-                mock(com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport.class);
+        OnlineRouteService routeReader =
+                mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush =
+                mock(AsyncGatewayPushTransport.class);
         OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
-        com.cheeseocean.im.common.core.queue.QueueAdapter queueAdapter =
-                mock(com.cheeseocean.im.common.core.queue.QueueAdapter.class);
+        QueueAdapter queueAdapter =
+                mock(QueueAdapter.class);
 
-        when(routeReader.findByUsers(any())).thenReturn(java.util.Map.of(
+        when(routeReader.findByUsers(any())).thenReturn(Map.of(
                 "u-ok", List.of(route("u-ok", "c1", "gw-1")),
                 "u-fail", List.of(route("u-fail", "c2", "gw-2"))));
         when(directPush.isAvailable()).thenReturn(true);
         when(directPush.pushDeliveryAsync(eq("gw-1"), any()))
-                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(GatewayPushResult.delivered()));
+                .thenReturn(CompletableFuture.completedFuture(GatewayPushResult.delivered()));
         when(directPush.pushDeliveryAsync(eq("gw-2"), any()))
-                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(GatewayPushResult.fallback("timeout")));
+                .thenReturn(CompletableFuture.completedFuture(GatewayPushResult.fallback("timeout")));
 
         DeliveryEventListener listener = new DeliveryEventListener(
                 routeQuery,
@@ -217,7 +228,7 @@ class DeliveryEventListenerDirectPushTest {
 
         // 达到最大重投上限（3 次）的消息不再重投回 DELIVERY，转为离线推送兜底。
         Message exhaustedMsg = message("m-exhausted", "u-fail");
-        exhaustedMsg.setAttributes(new java.util.HashMap<>(java.util.Map.of("_cheeseim_delivery_retry_count", "3")));
+        exhaustedMsg.setAttributes(new HashMap<>(Map.of("_cheeseim_delivery_retry_count", "3")));
 
         listener.onBatch(List.of(message("m-ok", "u-ok"), exhaustedMsg));
 
@@ -229,22 +240,22 @@ class DeliveryEventListenerDirectPushTest {
     @Test
     void partialFailureRequeueShouldFailBatchWhenQueuePublishFailsAndStripInternalAttrOnDelivery() {
         OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
-        com.cheeseocean.im.common.core.store.route.OnlineRouteService routeReader =
-                mock(com.cheeseocean.im.common.core.store.route.OnlineRouteService.class);
-        com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport directPush =
-                mock(com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport.class);
+        OnlineRouteService routeReader =
+                mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush =
+                mock(AsyncGatewayPushTransport.class);
         OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
-        com.cheeseocean.im.common.core.queue.QueueAdapter queueAdapter =
-                mock(com.cheeseocean.im.common.core.queue.QueueAdapter.class);
+        QueueAdapter queueAdapter =
+                mock(QueueAdapter.class);
 
-        when(routeReader.findByUsers(any())).thenReturn(java.util.Map.of(
+        when(routeReader.findByUsers(any())).thenReturn(Map.of(
                 "u-fail", List.of(route("u-fail", "c2", "gw-2"))));
         when(directPush.isAvailable()).thenReturn(true);
-        org.mockito.ArgumentCaptor<com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq> reqCaptor =
-                org.mockito.ArgumentCaptor.forClass(com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq.class);
+        ArgumentCaptor<DispatchMessageReq> reqCaptor =
+                ArgumentCaptor.forClass(DispatchMessageReq.class);
         when(directPush.pushDeliveryAsync(eq("gw-2"), reqCaptor.capture()))
-                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(GatewayPushResult.fallback("timeout")));
-        org.mockito.Mockito.doThrow(new IllegalStateException("broker down"))
+                .thenReturn(CompletableFuture.completedFuture(GatewayPushResult.fallback("timeout")));
+        Mockito.doThrow(new IllegalStateException("broker down"))
                 .when(queueAdapter).send(any(), any(), any());
 
         DeliveryEventListener listener = new DeliveryEventListener(
@@ -257,7 +268,7 @@ class DeliveryEventListenerDirectPushTest {
                 provider(queueAdapter));
 
         Message retriedMsg = message("m-retry-1", "u-fail");
-        retriedMsg.setAttributes(new java.util.HashMap<>(java.util.Map.of(
+        retriedMsg.setAttributes(new HashMap<>(Map.of(
                 "_cheeseim_delivery_retry_count", "1",
                 "customKey", "customVal")));
 
@@ -265,8 +276,8 @@ class DeliveryEventListenerDirectPushTest {
         assertThrows(IllegalStateException.class, () -> listener.onBatch(List.of(retriedMsg)));
         // 投递给客户端的载荷不得泄露内部重试计数属性。
         var dispatchedAttrs = reqCaptor.getValue().getPayload().getMsg().getAttributes();
-        org.junit.jupiter.api.Assertions.assertFalse(dispatchedAttrs.containsKey("_cheeseim_delivery_retry_count"));
-        org.junit.jupiter.api.Assertions.assertEquals("customVal", dispatchedAttrs.get("customKey"));
+        Assertions.assertFalse(dispatchedAttrs.containsKey("_cheeseim_delivery_retry_count"));
+        Assertions.assertEquals("customVal", dispatchedAttrs.get("customKey"));
     }
 
     private static RouteSnapshot route(String userId, String connId, String nodeId) {
