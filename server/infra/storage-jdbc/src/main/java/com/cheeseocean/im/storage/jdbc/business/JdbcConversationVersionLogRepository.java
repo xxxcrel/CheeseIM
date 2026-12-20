@@ -50,26 +50,40 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
     }
 
     /**
-     * 单事务分块批量追加多用户版本日志：按 {@code owner_user_id} 升序防死锁，将 500 人建群由 2,000 次串行 SQL 收敛为批写。
+     * 跨会话多用户批量追加版本日志：全局按 {@code owner_user_id} 升序分片并在同一事务内执行。
+     *
+     * <p>每个分片先按升序幂等初始化缺失游标（避免 MySQL InnoDB 缺行 {@code FOR UPDATE} 间隙锁死锁），
+     * 再显式通过 {@code SELECT ... WHERE owner_user_id IN (...) ORDER BY owner_user_id ASC FOR UPDATE}
+     * 按确定性升序锁齐并读取当前版本（不依赖 SQL {@code IN} 参数顺序），最后统一单批次更新游标与写入日志。</p>
      */
     @Override
-    public void appendBatch(
-            List<String> ownerUserIds,
-            String conversationId,
-            ConversationVersionOperation operation) {
-        if (ownerUserIds == null || ownerUserIds.isEmpty()
-                || JdbcSqlSupport.isBlank(conversationId) || operation == null) {
+    public void appendBatch(List<VersionLogEntry> entries) {
+        if (entries == null || entries.isEmpty()) {
             return;
         }
-        List<String> sortedOwners = new ArrayList<>(JdbcSqlSupport.distinctNonBlank(ownerUserIds));
-        if (sortedOwners.isEmpty()) {
+        Map<String, List<VersionLogEntry>> byOwner = new LinkedHashMap<>();
+        for (VersionLogEntry entry : entries) {
+            if (entry == null
+                    || JdbcSqlSupport.isBlank(entry.ownerUserId())
+                    || JdbcSqlSupport.isBlank(entry.conversationId())
+                    || entry.operation() == null) {
+                continue;
+            }
+            byOwner.computeIfAbsent(entry.ownerUserId(), ignored -> new ArrayList<>()).add(entry);
+        }
+        if (byOwner.isEmpty()) {
             return;
         }
+        if (byOwner.size() == 1) {
+            List<VersionLogEntry> singleOwnerEntries = byOwner.values().iterator().next();
+            if (singleOwnerEntries.size() == 1) {
+                VersionLogEntry single = singleOwnerEntries.get(0);
+                append(single.ownerUserId(), single.conversationId(), single.operation());
+                return;
+            }
+        }
+        List<String> sortedOwners = new ArrayList<>(byOwner.keySet());
         sortedOwners.sort(String::compareTo);
-        if (sortedOwners.size() == 1) {
-            append(sortedOwners.get(0), conversationId, operation);
-            return;
-        }
         Query insertCursorTemplate = JooqSupport.insertIgnore(
                 dsl,
                 dsl.insertInto(
@@ -80,6 +94,10 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                                 IM_CONVERSATION_VERSION_CURSOR.UPDATED_AT)
                         .values((String) null, (String) null, (Long) null, (Long) null),
                 IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID);
+        Query updateCursorTemplate = dsl.update(IM_CONVERSATION_VERSION_CURSOR)
+                .set(IM_CONVERSATION_VERSION_CURSOR.VERSION, (Long) null)
+                .set(IM_CONVERSATION_VERSION_CURSOR.UPDATED_AT, (Long) null)
+                .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.eq((String) null));
         Query insertLogTemplate = JooqSupport.insertIgnore(
                 dsl,
                 dsl.insertInto(
@@ -97,55 +115,64 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                                 (String) null, (String) null, (String) null, (Long) null),
                 IM_CONVERSATION_VERSION_LOG.LOG_ID);
         long now = System.currentTimeMillis();
-        for (List<String> chunk : JdbcSqlSupport.chunked(sortedOwners, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-            JdbcSqlSupport.executeWithDeadlockRetry(() ->
-                    transactionTemplate.executeWithoutResult(status -> {
+        // 全部分片收口至同一可重试事务边界：跨分片失败整批回滚，死锁与并发首次游标初始化冲突仅在顶层完整回滚后重跑。
+        JdbcSqlSupport.executeWithUpsertRetry(() ->
+                transactionTemplate.executeWithoutResult(status -> {
+                    for (List<String> chunk : JdbcSqlSupport.chunked(sortedOwners, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
                         BatchBindStep cursorInit = dsl.batch(insertCursorTemplate);
                         for (String owner : chunk) {
                             cursorInit.bind(owner, UUID.randomUUID().toString(), 0L, now);
                         }
                         cursorInit.execute();
 
-                        dsl.update(IM_CONVERSATION_VERSION_CURSOR)
-                                .set(
-                                        IM_CONVERSATION_VERSION_CURSOR.VERSION,
-                                        IM_CONVERSATION_VERSION_CURSOR.VERSION.plus(1L))
-                                .set(IM_CONVERSATION_VERSION_CURSOR.UPDATED_AT, now)
-                                .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.in(chunk))
-                                .execute();
-
                         Map<String, ImConversationVersionCursorRecord> cursors = new LinkedHashMap<>(chunk.size());
                         for (ImConversationVersionCursorRecord rec : dsl.selectFrom(IM_CONVERSATION_VERSION_CURSOR)
                                 .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.in(chunk))
+                                .orderBy(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.asc())
+                                .forUpdate()
                                 .fetch()) {
                             cursors.put(rec.getOwnerUserId(), rec);
                         }
 
+                        BatchBindStep cursorUpdates = dsl.batch(updateCursorTemplate);
                         BatchBindStep logBatch = dsl.batch(insertLogTemplate);
-                        int bound = 0;
+                        int updatedCount = 0;
+                        int boundLogs = 0;
                         for (String owner : chunk) {
                             ImConversationVersionCursorRecord rec = cursors.get(owner);
                             if (rec == null) {
-                                continue;
+                                throw new IllegalStateException(
+                                        "Conversation version cursor missing after lock: " + owner);
                             }
-                            long nextVersion = JooqSupport.longOrZero(rec.getVersion());
-                            String logId = owner + ":" + rec.getVersionId() + ":" + nextVersion;
-                            logBatch.bind(
-                                    logId,
-                                    owner,
-                                    rec.getVersionId(),
-                                    nextVersion,
-                                    conversationId,
-                                    operation.name(),
-                                    null,
-                                    now);
-                            bound++;
+                            List<VersionLogEntry> ownerEntries = byOwner.get(owner);
+                            long baseVersion = JooqSupport.longOrZero(rec.getVersion());
+                            long endVersion = baseVersion + ownerEntries.size();
+                            cursorUpdates.bind(endVersion, now, owner);
+                            updatedCount++;
+                            for (int i = 0; i < ownerEntries.size(); i++) {
+                                VersionLogEntry item = ownerEntries.get(i);
+                                long nextVersion = baseVersion + i + 1L;
+                                String logId = owner + ":" + rec.getVersionId() + ":" + nextVersion;
+                                logBatch.bind(
+                                        logId,
+                                        owner,
+                                        rec.getVersionId(),
+                                        nextVersion,
+                                        item.conversationId(),
+                                        item.operation().name(),
+                                        null,
+                                        now);
+                                boundLogs++;
+                            }
                         }
-                        if (bound > 0) {
+                        if (updatedCount > 0) {
+                            cursorUpdates.execute();
+                        }
+                        if (boundLogs > 0) {
                             logBatch.execute();
                         }
-                    }));
-        }
+                    }
+                }));
     }
 
     @Override
@@ -158,7 +185,7 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
             return null;
         }
         String normalizedKey = JdbcSqlSupport.isBlank(idempotencyKey) ? null : idempotencyKey;
-        return JdbcSqlSupport.executeWithDeadlockRetry(() ->
+        return JdbcSqlSupport.executeWithUpsertRetry(() ->
                 transactionTemplate.execute(status -> {
                     long now = System.currentTimeMillis();
                     ImConversationVersionCursorRecord cursor = lockOrInitializeCursor(ownerUserId, now);

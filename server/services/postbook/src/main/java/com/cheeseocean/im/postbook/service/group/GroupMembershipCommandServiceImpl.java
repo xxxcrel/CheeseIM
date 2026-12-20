@@ -16,9 +16,10 @@ import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochReposi
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
+import com.cheeseocean.im.common.core.util.ConversationIdUtil;
+import com.cheeseocean.im.postbook.service.conversation.ConversationSettingsMutationService;
+import com.cheeseocean.im.postbook.service.conversation.ConversationViewCache;
 import org.apache.dubbo.config.annotation.DubboService;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -26,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -33,8 +35,9 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * 群成员关系统一写入口。
  *
- * <p>生产 cluster profile 在一个 Mongo 事务内更新当前态、历史 epoch 和群版本。
- * all-in-one 为降低本地环境门槛仍可无事务运行，但不得作为生产部署方式。</p>
+ * <p>在同一本地持久化事务内原子维护群元信息、当前成员、历史 {@code group_member_epoch}、
+ * {@code membershipVersion} 及普通群（{@code NORMAL_GROUP}）初始/新增成员会话视图与 {@code INSERT} 版本日志；
+ * {@code SUPER_GROUP} 维持读扩散，禁止全成员视图写扩散。提交后再执行权限缓存与会话视图缓存失效。</p>
  *
  * @author xxxcrel
  */
@@ -48,10 +51,11 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
     private final GroupMembershipSnapshotInitializer snapshotInitializer;
     private final PersistenceTransactionExecutor transactionExecutor;
     private final GroupPermissionMetadataCache permissionMetadataCache;
+    private final ConversationSettingsMutationService conversationMutationService;
+    private final ConversationViewCache conversationViewCache;
     private final GroupRealtimeNotifier groupRealtimeNotifier;
     private final int normalGroupMaxMembers;
 
-    @Autowired
     public GroupMembershipCommandServiceImpl(
             GroupRepository groupRepository,
             GroupMemberRepository groupMemberRepository,
@@ -59,62 +63,22 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
             GroupMembershipSnapshotInitializer snapshotInitializer,
             PersistenceTransactionExecutor transactionExecutor,
             GroupPermissionMetadataCache permissionMetadataCache,
-            ObjectProvider<GroupRealtimeNotifier> groupRealtimeNotifierProvider,
-            @Value("${cheeseim.business.group.normal-max-members:500}") int normalGroupMaxMembers) {
-        this(
-                groupRepository,
-                groupMemberRepository,
-                groupMemberEpochRepository,
-                snapshotInitializer,
-                transactionExecutor,
-                permissionMetadataCache,
-                groupRealtimeNotifierProvider == null ? null : groupRealtimeNotifierProvider.getIfAvailable(),
-                normalGroupMaxMembers
-        );
-    }
-
-    public GroupMembershipCommandServiceImpl(
-            GroupRepository groupRepository,
-            GroupMemberRepository groupMemberRepository,
-            GroupMemberEpochRepository groupMemberEpochRepository,
-            GroupMembershipSnapshotInitializer snapshotInitializer,
-            PersistenceTransactionExecutor transactionExecutor,
-            GroupPermissionMetadataCache permissionMetadataCache,
+            ConversationSettingsMutationService conversationMutationService,
+            ConversationViewCache conversationViewCache,
             GroupRealtimeNotifier groupRealtimeNotifier,
-            int normalGroupMaxMembers) {
-        this.groupRepository = groupRepository;
-        this.groupMemberRepository = groupMemberRepository;
-        this.groupMemberEpochRepository = groupMemberEpochRepository;
-        this.snapshotInitializer = snapshotInitializer;
-        this.transactionExecutor = transactionExecutor;
-        this.permissionMetadataCache = permissionMetadataCache;
-        this.groupRealtimeNotifier = groupRealtimeNotifier;
+            @Value("${cheeseim.business.group.normal-max-members:500}") int normalGroupMaxMembers) {
+        this.groupRepository = Objects.requireNonNull(groupRepository, "groupRepository");
+        this.groupMemberRepository = Objects.requireNonNull(groupMemberRepository, "groupMemberRepository");
+        this.groupMemberEpochRepository = Objects.requireNonNull(
+                groupMemberEpochRepository, "groupMemberEpochRepository");
+        this.snapshotInitializer = Objects.requireNonNull(snapshotInitializer, "snapshotInitializer");
+        this.transactionExecutor = Objects.requireNonNull(transactionExecutor, "transactionExecutor");
+        this.permissionMetadataCache = Objects.requireNonNull(permissionMetadataCache, "permissionMetadataCache");
+        this.conversationMutationService = Objects.requireNonNull(
+                conversationMutationService, "conversationMutationService");
+        this.conversationViewCache = Objects.requireNonNull(conversationViewCache, "conversationViewCache");
+        this.groupRealtimeNotifier = Objects.requireNonNull(groupRealtimeNotifier, "groupRealtimeNotifier");
         this.normalGroupMaxMembers = Math.max(10, normalGroupMaxMembers);
-    }
-
-    public GroupMembershipCommandServiceImpl(
-            GroupRepository groupRepository,
-            GroupMemberRepository groupMemberRepository,
-            GroupMemberEpochRepository groupMemberEpochRepository,
-            GroupMembershipSnapshotInitializer snapshotInitializer,
-            PersistenceTransactionExecutor transactionExecutor,
-            GroupPermissionMetadataCache permissionMetadataCache,
-            int normalGroupMaxMembers) {
-        this(groupRepository, groupMemberRepository, groupMemberEpochRepository,
-                snapshotInitializer, transactionExecutor, permissionMetadataCache,
-                (GroupRealtimeNotifier) null, normalGroupMaxMembers);
-    }
-
-    public GroupMembershipCommandServiceImpl(
-            GroupRepository groupRepository,
-            GroupMemberRepository groupMemberRepository,
-            GroupMemberEpochRepository groupMemberEpochRepository,
-            GroupMembershipSnapshotInitializer snapshotInitializer,
-            PersistenceTransactionExecutor transactionExecutor,
-            GroupPermissionMetadataCache permissionMetadataCache) {
-        this(groupRepository, groupMemberRepository, groupMemberEpochRepository,
-                snapshotInitializer, transactionExecutor, permissionMetadataCache,
-                (GroupRealtimeNotifier) null, 500);
     }
 
     @Override
@@ -149,7 +113,9 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         if (group.getGroupType() == GroupTypeEnum.NORMAL_GROUP && memberList.size() > normalGroupMaxMembers) {
             group.setGroupType(GroupTypeEnum.SUPER_GROUP);
         }
+        ConversationViewCache.EvictPlan evictPlan = new ConversationViewCache.EvictPlan();
         transactionExecutor.execute(() -> {
+            evictPlan.clear();
             groupRepository.saveAll(List.of(group));
             if (!memberList.isEmpty()) {
                 List<GroupMemberEpoch> epochs = memberList.stream()
@@ -157,9 +123,16 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
                         .toList();
                 groupMemberEpochRepository.openAll(epochs);
                 groupMemberRepository.saveAll(memberList);
+                // 普通群在建群同一本地事务内原子创建初始成员会话视图与 INSERT 日志；超级群维持读扩散不建全员视图。
+                if (group.getGroupType() == GroupTypeEnum.NORMAL_GROUP) {
+                    List<String> memberUserIds = memberList.stream().map(GroupMember::getUserId).toList();
+                    conversationMutationService.createGroupConversationsInCurrentTransaction(
+                            groupId, ConversationIdUtil.group(groupId), memberUserIds, evictPlan);
+                }
             }
         });
         permissionMetadataCache.evict(groupId);
+        conversationViewCache.evictAfterCommit(evictPlan);
         return group;
     }
 
@@ -433,7 +406,9 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         List<GroupMember> candidates = requested.values().stream().toList();
         AtomicLong version = new AtomicLong();
         AtomicReference<List<GroupMember>> changed = new AtomicReference<>(List.of());
+        ConversationViewCache.EvictPlan evictPlan = new ConversationViewCache.EvictPlan();
         transactionExecutor.execute(() -> {
+            evictPlan.clear();
             Map<String, GroupMember> pending = new LinkedHashMap<>();
             candidates.forEach(member -> pending.put(member.getUserId(), member));
             groupMemberRepository.find(groupId, pending.keySet().stream().toList())
@@ -441,6 +416,7 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
             List<GroupMember> additions = pending.values().stream().toList();
             if (additions.isEmpty()) {
                 version.set(currentVersion(groupId));
+                changed.set(List.of());
                 return;
             }
             long nextVersion = requireNextVersion(groupId);
@@ -449,9 +425,19 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
                     .toList();
             groupMemberEpochRepository.openAll(epochs);
             groupMemberRepository.saveAll(additions);
-            if (group.getGroupType() == GroupTypeEnum.NORMAL_GROUP
+            GroupTypeEnum effectiveType = group.getGroupType() == null
+                    ? GroupTypeEnum.NORMAL_GROUP
+                    : group.getGroupType();
+            if (effectiveType == GroupTypeEnum.NORMAL_GROUP
                     && groupMemberRepository.countByGroupId(groupId) > normalGroupMaxMembers) {
                 groupRepository.updateFields(groupId, Map.of("groupType", GroupTypeEnum.SUPER_GROUP.getCode()));
+                effectiveType = GroupTypeEnum.SUPER_GROUP;
+            }
+            // 普通群新增成员在同一本地事务内原子补建群会话视图与 INSERT 日志；升格或原本为超级群时禁止全员写扩散。
+            if (effectiveType == GroupTypeEnum.NORMAL_GROUP) {
+                List<String> addedUserIds = additions.stream().map(GroupMember::getUserId).toList();
+                conversationMutationService.createGroupConversationsInCurrentTransaction(
+                        groupId, ConversationIdUtil.group(groupId), addedUserIds, evictPlan);
             }
             changed.set(additions);
             version.set(nextVersion);
@@ -462,6 +448,7 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
                 changed.get().stream().map(GroupMember::getUserId).toList());
         if (!result.getChangedUserIds().isEmpty()) {
             permissionMetadataCache.evict(groupId);
+            conversationViewCache.evictAfterCommit(evictPlan);
         }
         return result;
     }

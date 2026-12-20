@@ -13,7 +13,7 @@
 - `SqlDialect` SPI：收口 PostgreSQL / MySQL 的 `jooqDialect()`、默认驱动类、DDL 资源路径与 Hikari 驱动超时/批写参数；
 - `StorageJdbcProperties`、`StorageJdbcDataSourceFactory`、`StorageJdbcRuntime`、`BusinessJdbcContext`、`JdbcStorageHealthProbe`：统一 HikariDataSource、连接池参数、可选建表初始化、同引擎同库连接池复用，以及基于 `SELECT 1` 的统一 `storage` 就绪探针；
 - `JdbcMessageHistoryRepository`：面向 `(conversation_id, seq)` 按行布局的历史消息、附件元数据、消息映射与撤回变更统一实现；
-- `JdbcPersistenceTransactionExecutor`：基于 `TransactionTemplate` 的关系型事务执行器（`isTransactionsEnabled() == true`）；
+- `JdbcPersistenceTransactionExecutor`：基于 `TransactionTemplate` 的关系型事务执行器（`isTransactionsEnabled() == true`），仅在顶层非嵌套事务边界对可重试死锁（SQLState `40P01` / `40001`、MySQL `1213` / `1205`）执行完整事务回滚后有界重试，严禁在已进入 `rollback-only` 的嵌套事务内局部重跑；
 - `business/`（18 个全量业务域 JDBC 仓储、`JdbcStorageRetentionCleaner` 与 `JdbcStorageRetentionScheduler`）：
   - 基础与账号域：`JdbcUserRepository`、`JdbcUserSecurityStateRepository`、`JdbcBlacklistRepository`、`JdbcFriendshipRepository`、`JdbcFriendRequestRepository`、`JdbcGroupRepository`、`JdbcGroupRequestRepository`、`JdbcConversationSequenceRepository`、`JdbcDltRedriveAuditStore`；
   - 群成员与会话域：`JdbcGroupMemberRepository`、`JdbcGroupMemberEpochRepository`、`JdbcUserConversationRepository`、`JdbcConversationDeliveryPreferenceRepository`；
@@ -41,7 +41,9 @@ postbook / postdepot / postmaster / postman / postbox / ops-cli
 
 - 历史消息：`persistBatch` 在开启事务前完成 JSON 序列化，在单一本地事务内按各表主键升序分块经参数化 `dsl.batch(template)` 依次写入 `im_message_history` → `im_attachment_metadata` → `im_message_id_mapping`；同时校验 `(conversation_id, seq)` 与 `(conversation_id, sender_id, client_msg_id)` 冲突，一致则幂等收敛，不一致抛 `DataIntegrityViolationException` 触发整批回滚；
 - 历史查询：`findMessagesBySeqRange` 采用 `LIMIT (limit + 1)` 单次范围扫；`countUnreadMessages` 通过 `LEFT JOIN im_message_mutation` 排除自身发送、`need_unread_count = FALSE`、槽位 `REVOKED` 与撤回 overlay；
-- 热点水位：`JdbcUserConversationSyncPointRepository` 与 `JdbcDeviceConversationDeliveryRepository` 先按主键排序合并批次并经 jOOQ 单语句 `GREATEST` upsert 原子推进，保证单调递增与死锁免疫；
-- 序列与租约：`JdbcConversationSequenceRepository`、`JdbcGroupFanoutJobStore`、`JdbcConversationVersionLogRepository` 通过 `FOR UPDATE` / `FOR SHARE` 行锁与代次（`generation`）/幂等键保障并发互斥，并对可重试死锁（SQLState `40001` / `40P01`）做有界退避重试；
+- 热点水位：`JdbcUserConversationSyncPointRepository` 与 `JdbcDeviceConversationDeliveryRepository` 先按主键排序合并批次并经 jOOQ 单语句 `GREATEST` upsert 原子推进（`max_seq` / `read_seq` / `min_seq` / `deleted_seq` 互不覆盖），保证单调递增与死锁免疫；`lockByKeys` 按 `(user_id, conversation_id)` 升序补齐缺失行并执行 `ORDER BY user_id ASC, conversation_id ASC FOR UPDATE`；`findMissingViewCandidates` 通过单表反连接 `LEFT JOIN im_user_conversation` 返回可自愈候选；
+- 会话视图条件插入：`JdbcUserConversationRepository.createIfAbsent`/`createIfAbsentBatch` 在 PostgreSQL 上使用 `ON CONFLICT (owner_user_id, conversation_id) DO NOTHING [RETURNING owner_user_id, conversation_id]` 规避 `reWriteBatchedInserts` 返回 `SUCCESS_NO_INFO` 且不污染外层事务；在 MySQL 与 H2 上按主键升序分片插入并在命中唯一冲突（SQLState `23505` / MySQL `1062`）时仅退化该分片为逐行唯一插入，消除 `CLIENT_FOUND_ROWS` 歧义；
+- 版本日志并发与锁序：`JdbcConversationVersionLogRepository.appendBatch(List<VersionLogEntry>)` 将全部分片收口至同一可重试本地事务（顶层 `executeWithUpsertRetry`），按全局 `owner_user_id` 升序分片先幂等初始化游标再显式 `SELECT ... ORDER BY owner_user_id ASC FOR UPDATE` 锁定，随后统一批量更新游标与插入日志，消除单/多增量拆分导致的反序锁竞争；
+- 序列与租约：`JdbcConversationSequenceRepository`、`JdbcGroupFanoutJobStore` 通过 `FOR UPDATE` / `FOR SHARE` 行锁与代次（`generation`）/幂等键保障并发互斥，并对可重试死锁（SQLState `40001` / `40P01`、MySQL `1213` / `1205`）做有界退避重试；
 - 控制事件 outbox：`JdbcConversationControlEventRepository` 主表存 `im_control_event`、目标用户拆至 `im_control_event_target(target_user_id, cursor_val, event_id)`，64 分片游标经独立 `REQUIRES_NEW` 事务预留号段，并在提交成功后才推进内存游标段；支持 `claimBatch`（单事务 `FOR UPDATE SKIP LOCKED`）与 `markDeliveredBatch` 批处理。
 - 撤回表主键：`im_message_mutation` 主键为 `(conversation_id, mutation_id)`（辅以 `idx_im_msg_mutation_id`），原生兼容 Citus 按 `conversation_id` 共置分布。

@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postmaster.listener;
 
 import com.cheeseocean.im.common.api.conversation.ConversationService;
+import com.cheeseocean.im.common.api.dto.conversation.EnsureSingleConversationRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
@@ -412,7 +413,10 @@ public class IngressEventListener {
             historyEventProducer.publishBatch(allHistoryEvents);
         }
 
-        // Stage 4: 热水位推进、会话最大 seq 写入与冷会话创建
+        // Stage 4a: 会话视图维护（严格位于 HISTORY 确认之后、热水位暴露与 DELIVERY/completeBatch 之前）
+        Map<String, String> viewReadyTokens = ensureConversationsIfNeeded(batches, groupPermissions);
+
+        // Stage 4b: 热水位推进与会话最大 seq 写入
         List<ConversationStateStore.UserMaxSeqAdvance> userAdvances = new ArrayList<>();
         Map<UserConvKey, PendingUserAdvance> mergedUserAdvances = new LinkedHashMap<>();
         Map<String, Long> convMaxSeqs = new LinkedHashMap<>();
@@ -463,17 +467,6 @@ public class IngressEventListener {
                 conversationStateStore.setConversationMaxSeqBatch(convMaxSeqs);
             }
         }
-        for (RunBatch batch : batches) {
-            if (batch.storageMsgList.isEmpty() || batch.seqBatch == null) {
-                continue;
-            }
-            EventCtx msgSample = batch.storageMsgList.get(0);
-            createConversationIfNeeded(
-                    msgSample.msg(),
-                    msgSample.convId(),
-                    batch.seqBatch.newConversation(),
-                    groupPermissions);
-        }
 
         // Stage 5: 瞬时消息、单聊/通知 DELIVERY 与 GROUP_FANOUT 发布，完成后一次 completeBatch
         List<KeyedMessage<Message>> allDeliveries = new ArrayList<>();
@@ -502,14 +495,17 @@ public class IngressEventListener {
                     allDeliveries.add(new KeyedMessage<>(p.convId(), p.msg()));
                 }
             }
-            boolean createGroupConversation = (batch.seqBatch != null && batch.seqBatch.newConversation())
-                    || (batch.notificationSeqBatch != null && batch.notificationSeqBatch.newConversation());
             groupDeliveries.forEach((groupId, messages) -> {
                 GroupMessageSendPermissionResult permission = requireGroupPermission(groupPermissions, groupId);
+                String groupConvId = orderedStorage.get(0).convId();
+                boolean createGroupConversation = permission.getGroupType() == GroupTypeEnum.NORMAL_GROUP
+                        && (permission.getMembershipVersion() <= 0L
+                                || !ConversationStateStore.groupViewReadyValue(permission.getMembershipVersion())
+                                        .equals(viewReadyTokens.get(groupConvId)));
                 collectGroupFanoutJobs(
                         allFanoutJobs,
                         groupId,
-                        orderedStorage.get(0).convId(),
+                        groupConvId,
                         messages,
                         permission.getGroupType(),
                         permission.getMembershipVersion(),
@@ -622,8 +618,7 @@ public class IngressEventListener {
         long beginSeq = messages.stream().mapToLong(ctx -> ctx.msg().getSeq()).min().orElseThrow();
         long endSeq = messages.stream().mapToLong(ctx -> ctx.msg().getSeq()).max().orElseThrow();
         long lastMaxSeq = Math.max(0L, beginSeq - 1L);
-        boolean newConversation = messages.stream().anyMatch(ctx -> ctx.msg().getSeq() == 1L);
-        return new SeqAssignmentResult(beginSeq, endSeq, lastMaxSeq, newConversation);
+        return new SeqAssignmentResult(beginSeq, endSeq, lastMaxSeq);
     }
 
     private void collectDirectUserState(
@@ -732,9 +727,8 @@ public class IngressEventListener {
         event.setJobId(groupFanoutJobId(groupId, groupMessages));
         event.setGroupId(groupId);
         event.setConversationId(conversationId);
-        // newConversation 是首次分配时的瞬时结果；seq=1 是 inbox 重放后仍稳定的首会话事实。
-        event.setCreateConversation(createConversation
-                || groupMessages.stream().anyMatch(message -> message != null && message.getSeq() == 1L));
+        // 群视图创建责任与 seq=1 解耦，由会话视图就绪态决定并在 fanout worker 全部成员页完成后收敛。
+        event.setCreateConversation(createConversation);
         event.setMembershipVersion(membershipVersion);
         event.setMessages(groupMessages);
         return event;
@@ -1091,30 +1085,135 @@ public class IngressEventListener {
         target.add(new KeyedMessage<>(historyEvent.getConversationId(), historyEvent));
     }
 
-    private void createConversationIfNeeded(
-            Message sample,
-            String conversationId,
-            boolean newConversation,
+    /**
+     * 批量校验并保障本批需要维护会话视图的规范会话：
+     * 热会话命中 Redis {@code conv:view_ready} 时零 Dubbo RPC 跳过；
+     * 未就绪的 {@code PRIVATE} 会话合并为单次批量 RPC 交由 {@code postbook} 幂等补建，
+     * 仅对确认全参与者就绪的会话执行 CAS 标记；{@code NORMAL_GROUP} 返回令牌供 Stage 5 写入 fanout 任务，
+     * {@code SUPER_GROUP}、{@code NOTIFICATION} 与瞬时消息不触发视图创建。
+     */
+    private Map<String, String> ensureConversationsIfNeeded(
+            List<RunBatch> batches,
             Map<String, GroupMessageSendPermissionResult> groupPermissions) {
-        if (!newConversation) {
-            return;
-        }
-        if (sample.getChatType() != null && sample.getChatType() == ChatType.GROUP) {
-            GroupTypeEnum groupType = requireGroupPermission(
-                    groupPermissions, sample.getGroupId()).getGroupType();
-            if (groupType == GroupTypeEnum.SUPER_GROUP) {
-                // 超级群走读扩散，不能在首条消息时枚举全量成员创建用户会话。
-                return;
+        Map<String, EnsureSingleConversationRequest> privateByConv = new LinkedHashMap<>();
+        Set<String> checkConvIds = new LinkedHashSet<>();
+        for (RunBatch batch : batches) {
+            if (!batch.storageMsgList.isEmpty() && batch.seqBatch != null) {
+                EventCtx sample = batch.storageMsgList.get(0);
+                if (sample.msg().getChatType() == ChatType.PRIVATE) {
+                    String convId = sample.convId();
+                    long triggerSeq = batch.seqBatch.endSeq();
+                    EnsureSingleConversationRequest existing = privateByConv.get(convId);
+                    if (existing == null) {
+                        EnsureSingleConversationRequest req = new EnsureSingleConversationRequest();
+                        req.setSenderId(sample.msg().getSenderId());
+                        req.setReceiverId(sample.msg().getReceiverId());
+                        req.setConversationId(convId);
+                        req.setConversationType(ChatType.PRIVATE.getCode());
+                        req.setTriggerSeq(triggerSeq);
+                        privateByConv.put(convId, req);
+                    } else if (triggerSeq > existing.getTriggerSeq()) {
+                        existing.setTriggerSeq(triggerSeq);
+                    }
+                    checkConvIds.add(convId);
+                }
             }
-            // 普通群成员枚举与首会话创建由 GROUP_FANOUT worker 完成，避免阻塞 ingress。
+            collectNormalGroupConversationIds(batch.storageMsgList, groupPermissions, checkConvIds);
+            collectNormalGroupConversationIds(batch.storageNotificationList, groupPermissions, checkConvIds);
+        }
+        if (checkConvIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> viewReadyTokens = conversationStateStore == null
+                ? Map.of()
+                : safeTokens(conversationStateStore.getConversationViewReadyTokens(checkConvIds));
+
+        if (!privateByConv.isEmpty()) {
+            List<EnsureSingleConversationRequest> unconfirmed = new ArrayList<>(privateByConv.size());
+            List<String> coldMissingIds = new ArrayList<>();
+            Map<String, String> expectedTokens = new LinkedHashMap<>(privateByConv.size());
+            for (EnsureSingleConversationRequest req : privateByConv.values()) {
+                String convId = req.getConversationId();
+                String token = viewReadyTokens.get(convId);
+                if (!ConversationStateStore.VIEW_READY_VALUE.equals(token)) {
+                    unconfirmed.add(req);
+                    if (token == null) {
+                        coldMissingIds.add(convId);
+                    } else {
+                        expectedTokens.put(convId, token);
+                    }
+                }
+            }
+            if (!unconfirmed.isEmpty()) {
+                Set<String> probeFailedIds = Set.of();
+                if (!coldMissingIds.isEmpty() && conversationStateStore != null) {
+                    try {
+                        // 冷未命中在调用 postbook 前原子占位非空探针 P:<uuid>，消除删除失效令牌淘汰后的 null->R ABA 风险。
+                        Map<String, String> claimed = safeTokens(
+                                conversationStateStore.claimConversationViewProbeTokensIfAbsent(coldMissingIds));
+                        expectedTokens.putAll(claimed);
+                    } catch (RuntimeException ex) {
+                        probeFailedIds = new LinkedHashSet<>(coldMissingIds);
+                        log.warn("占位单聊视图就绪冷探针失败，本次仅补建视图不回写就绪标记: conversations={}",
+                                coldMissingIds.size(), ex);
+                    }
+                }
+                if (conversationService == null) {
+                    throw new IllegalStateException("ConversationService is unavailable for ingress conversation creation");
+                }
+                Set<String> confirmed = conversationService.ensureSingleChatConversations(unconfirmed);
+                if (confirmed != null && !confirmed.isEmpty() && conversationStateStore != null) {
+                    List<ConversationStateStore.ViewReadyCasUpdate> casUpdates = new ArrayList<>(confirmed.size());
+                    for (String convId : confirmed) {
+                        if (!privateByConv.containsKey(convId) || probeFailedIds.contains(convId)) {
+                            continue;
+                        }
+                        String expected = expectedTokens.get(convId);
+                        // 观测到删除进行中令牌 DEL:* 时严禁尝试回写就绪态。
+                        if (expected != null && expected.startsWith(ConversationStateStore.VIEW_DELETE_PENDING_PREFIX)) {
+                            continue;
+                        }
+                        casUpdates.add(new ConversationStateStore.ViewReadyCasUpdate(
+                                convId, expected, ConversationStateStore.VIEW_READY_VALUE));
+                    }
+                    if (!casUpdates.isEmpty()) {
+                        try {
+                            conversationStateStore.markConversationViewsReadyIfUnchanged(casUpdates);
+                        } catch (RuntimeException ex) {
+                            log.warn("写入会话视图就绪缓存失败，后续消息将继续幂等确认: conversations={}",
+                                    casUpdates.size(), ex);
+                        }
+                    }
+                }
+            }
+        }
+        return viewReadyTokens;
+    }
+
+    private void collectNormalGroupConversationIds(
+            List<EventCtx> entries,
+            Map<String, GroupMessageSendPermissionResult> groupPermissions,
+            Set<String> target) {
+        if (entries == null || entries.isEmpty()) {
             return;
         }
-        conversationService.createSingleChatConversation(
-                sample.getSenderId(),
-                sample.getReceiverId(),
-                conversationId,
-                sample.getChatType() == null ? 0 : sample.getChatType().getCode()
-        );
+        for (EventCtx ctx : entries) {
+            if (!ctx.decision().sendDelivery() || ctx.msg().getChatType() != ChatType.GROUP) {
+                continue;
+            }
+            String groupId = ctx.msg().getGroupId();
+            if (groupId == null || groupId.isBlank()) {
+                continue;
+            }
+            GroupMessageSendPermissionResult permission = requireGroupPermission(groupPermissions, groupId);
+            if (permission.getGroupType() == GroupTypeEnum.NORMAL_GROUP) {
+                target.add(ctx.convId());
+            }
+        }
+    }
+
+    private static Map<String, String> safeTokens(Map<String, String> tokens) {
+        return tokens == null ? Map.of() : tokens;
     }
 
     private GroupMessageSendPermissionResult requireGroupPermission(
@@ -1199,8 +1298,7 @@ public class IngressEventListener {
     private record SeqAssignmentResult(
             long beginSeq,
             long endSeq,
-            long lastMaxSeq,
-            boolean newConversation) {
+            long lastMaxSeq) {
     }
 
     private record UserConvKey(String userId, String conversationId) {

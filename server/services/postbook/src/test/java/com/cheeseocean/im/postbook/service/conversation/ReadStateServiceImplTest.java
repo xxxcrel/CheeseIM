@@ -381,6 +381,18 @@ class ReadStateServiceImplTest {
         }
 
         @Override
+        public void appendBatch(List<VersionLogEntry> entries) {
+            if (entries == null) {
+                return;
+            }
+            for (VersionLogEntry entry : entries) {
+                if (entry != null) {
+                    append(entry.ownerUserId(), entry.conversationId(), entry.operation());
+                }
+            }
+        }
+
+        @Override
         public ConversationVersionLog appendIdempotent(
                 String ownerUserId, String conversationId,
                 ConversationVersionOperation operation, String idempotencyKey) {

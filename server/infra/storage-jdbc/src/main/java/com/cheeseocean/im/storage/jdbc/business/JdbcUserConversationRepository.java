@@ -8,15 +8,22 @@ import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImUserConversationRec
 import org.jooq.BatchBindStep;
 import org.jooq.DSLContext;
 import org.jooq.Field;
+import org.jooq.InsertValuesStep14;
 import org.jooq.Query;
+import org.jooq.Record2;
+import org.jooq.Row2;
+import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_USER_CONVERSATION;
 
@@ -46,7 +53,6 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
 
     private final DSLContext dsl;
     private final Query upsertTemplate;
-    private final Query insertIgnoreTemplate;
     private final Query resetUnreadTemplate;
 
     public JdbcUserConversationRepository(DSLContext dsl) {
@@ -81,26 +87,6 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
                 .set(IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE, DSL.excluded(IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE))
                 .set(IM_USER_CONVERSATION.LATEST_CLEANUP_TIME, DSL.excluded(IM_USER_CONVERSATION.LATEST_CLEANUP_TIME))
                 .set(IM_USER_CONVERSATION.UPDATED_AT, DSL.excluded(IM_USER_CONVERSATION.UPDATED_AT));
-        this.insertIgnoreTemplate = JooqSupport.insertIgnore(
-                dsl,
-                dsl.insertInto(
-                                IM_USER_CONVERSATION,
-                                IM_USER_CONVERSATION.OWNER_USER_ID,
-                                IM_USER_CONVERSATION.CONVERSATION_ID,
-                                IM_USER_CONVERSATION.CONVERSATION_TYPE,
-                                IM_USER_CONVERSATION.TARGET_ID,
-                                IM_USER_CONVERSATION.RECEIVE_OPT,
-                                IM_USER_CONVERSATION.UNREAD_COUNT,
-                                IM_USER_CONVERSATION.PINNED,
-                                IM_USER_CONVERSATION.ATTACHED_INFO,
-                                IM_USER_CONVERSATION.GROUP_AT_TYPE,
-                                IM_USER_CONVERSATION.AUTO_CLEANUP,
-                                IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE,
-                                IM_USER_CONVERSATION.LATEST_CLEANUP_TIME,
-                                IM_USER_CONVERSATION.CREATED_AT,
-                                IM_USER_CONVERSATION.UPDATED_AT)
-                        .values((String) null, null, null, null, null, null, null, null, null, null, null, null, null, null),
-                IM_USER_CONVERSATION.OWNER_USER_ID);
         this.resetUnreadTemplate = dsl.update(IM_USER_CONVERSATION)
                 .set(IM_USER_CONVERSATION.UNREAD_COUNT, 0)
                 .set(IM_USER_CONVERSATION.UPDATED_AT, (Long) null)
@@ -109,89 +95,184 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
     }
 
     @Override
-    public void createIfAbsent(UserConversation conversation) {
+    public boolean createIfAbsent(UserConversation conversation) {
         if (conversation == null
                 || JdbcSqlSupport.isBlank(conversation.getOwnerUserId())
                 || JdbcSqlSupport.isBlank(conversation.getConversationId())) {
-            return;
+            return false;
         }
-        long now = effectiveTimestamp(conversation.getCreatedAt(), conversation.getUpdatedAt());
-        long createdAt = conversation.getCreatedAt() > 0L ? conversation.getCreatedAt() : now;
-        long updatedAt = conversation.getUpdatedAt() > 0L ? conversation.getUpdatedAt() : now;
-        JooqSupport.insertIgnore(
-                        dsl,
-                        dsl.insertInto(
-                                        IM_USER_CONVERSATION,
-                                        IM_USER_CONVERSATION.OWNER_USER_ID,
-                                        IM_USER_CONVERSATION.CONVERSATION_ID,
-                                        IM_USER_CONVERSATION.CONVERSATION_TYPE,
-                                        IM_USER_CONVERSATION.TARGET_ID,
-                                        IM_USER_CONVERSATION.RECEIVE_OPT,
-                                        IM_USER_CONVERSATION.UNREAD_COUNT,
-                                        IM_USER_CONVERSATION.PINNED,
-                                        IM_USER_CONVERSATION.ATTACHED_INFO,
-                                        IM_USER_CONVERSATION.GROUP_AT_TYPE,
-                                        IM_USER_CONVERSATION.AUTO_CLEANUP,
-                                        IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE,
-                                        IM_USER_CONVERSATION.LATEST_CLEANUP_TIME,
-                                        IM_USER_CONVERSATION.CREATED_AT,
-                                        IM_USER_CONVERSATION.UPDATED_AT)
-                                .values(
-                                        conversation.getOwnerUserId(),
-                                        conversation.getConversationId(),
-                                        conversation.getChatType(),
-                                        conversation.getTargetId(),
-                                        conversation.getReceiveOpt(),
-                                        conversation.getUnreadCount(),
-                                        conversation.isPinned(),
-                                        conversation.getAttachedInfo(),
-                                        conversation.getGroupAtType(),
-                                        conversation.isAutoCleanup(),
-                                        conversation.getCleanupCycle(),
-                                        conversation.getLatestCleanupTime(),
-                                        createdAt,
-                                        updatedAt),
-                        IM_USER_CONVERSATION.OWNER_USER_ID)
-                .execute();
+        InsertValuesStep14<ImUserConversationRecord, String, String, Integer, String, Integer, Integer,
+                Boolean, String, Integer, Boolean, Long, Long, Long, Long> insert = newInsertStep();
+        appendValues(insert, conversation);
+        if (dsl.family() == SQLDialect.POSTGRES) {
+            return insert.onConflict(IM_USER_CONVERSATION.OWNER_USER_ID, IM_USER_CONVERSATION.CONVERSATION_ID)
+                    .doNothing()
+                    .execute() > 0;
+        }
+        // MySQL 存在 CLIENT_FOUND_ROWS=1 时 ON DUPLICATE KEY UPDATE pk=pk 返回 1 的歧义，
+        // 且 H2 与 MySQL 在捕获主键冲突时均不污染当前事务，因此直接插入并按唯一冲突判定。
+        try {
+            insert.execute();
+            return true;
+        } catch (RuntimeException ex) {
+            if (JdbcSqlSupport.isDuplicateKey(ex)) {
+                return false;
+            }
+            throw ex;
+        }
     }
 
     @Override
-    public void createIfAbsentBatch(List<UserConversation> conversations) {
+    public List<ConversationKey> createIfAbsentBatch(List<UserConversation> conversations) {
         if (conversations == null || conversations.isEmpty()) {
-            return;
+            return List.of();
         }
-        List<UserConversation> valid = new ArrayList<>(conversations.stream()
-                .filter(c -> c != null
-                        && !JdbcSqlSupport.isBlank(c.getOwnerUserId())
-                        && !JdbcSqlSupport.isBlank(c.getConversationId()))
-                .toList());
-        if (valid.isEmpty()) {
-            return;
+        Map<ConversationKey, UserConversation> deduped = new LinkedHashMap<>(conversations.size());
+        for (UserConversation conversation : conversations) {
+            if (conversation == null
+                    || JdbcSqlSupport.isBlank(conversation.getOwnerUserId())
+                    || JdbcSqlSupport.isBlank(conversation.getConversationId())) {
+                continue;
+            }
+            deduped.putIfAbsent(
+                    new ConversationKey(conversation.getOwnerUserId(), conversation.getConversationId()),
+                    conversation);
         }
-        valid.sort(Comparator.comparing(UserConversation::getOwnerUserId)
+        if (deduped.isEmpty()) {
+            return List.of();
+        }
+        List<UserConversation> sorted = new ArrayList<>(deduped.values());
+        sorted.sort(Comparator.comparing(UserConversation::getOwnerUserId)
                 .thenComparing(UserConversation::getConversationId));
-        BatchBindStep batch = dsl.batch(insertIgnoreTemplate);
-        for (UserConversation conversation : valid) {
-            long now = effectiveTimestamp(conversation.getCreatedAt(), conversation.getUpdatedAt());
-            long createdAt = conversation.getCreatedAt() > 0L ? conversation.getCreatedAt() : now;
-            long updatedAt = conversation.getUpdatedAt() > 0L ? conversation.getUpdatedAt() : now;
-            batch.bind(
-                    conversation.getOwnerUserId(),
-                    conversation.getConversationId(),
-                    conversation.getChatType(),
-                    conversation.getTargetId(),
-                    conversation.getReceiveOpt(),
-                    conversation.getUnreadCount(),
-                    conversation.isPinned(),
-                    conversation.getAttachedInfo(),
-                    conversation.getGroupAtType(),
-                    conversation.isAutoCleanup(),
-                    conversation.getCleanupCycle(),
-                    conversation.getLatestCleanupTime(),
-                    createdAt,
-                    updatedAt);
+        List<ConversationKey> inserted = new ArrayList<>(sorted.size());
+        for (List<UserConversation> chunk : JdbcSqlSupport.chunked(sorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            if (chunk.size() == 1) {
+                UserConversation single = chunk.get(0);
+                if (createIfAbsent(single)) {
+                    inserted.add(new ConversationKey(single.getOwnerUserId(), single.getConversationId()));
+                }
+                continue;
+            }
+            InsertValuesStep14<ImUserConversationRecord, String, String, Integer, String, Integer, Integer,
+                    Boolean, String, Integer, Boolean, Long, Long, Long, Long> multi = newInsertStep();
+            for (UserConversation conversation : chunk) {
+                appendValues(multi, conversation);
+            }
+            if (dsl.family() == SQLDialect.POSTGRES) {
+                // 原生 ON CONFLICT DO NOTHING RETURNING 原子返回真实新插主键，规避 reWriteBatchedInserts 返回 -2。
+                List<Record2<String, String>> rows = multi
+                        .onConflict(IM_USER_CONVERSATION.OWNER_USER_ID, IM_USER_CONVERSATION.CONVERSATION_ID)
+                        .doNothing()
+                        .returningResult(
+                                IM_USER_CONVERSATION.OWNER_USER_ID,
+                                IM_USER_CONVERSATION.CONVERSATION_ID)
+                        .fetch();
+                for (Record2<String, String> row : rows) {
+                    inserted.add(new ConversationKey(row.value1(), row.value2()));
+                }
+            } else {
+                try {
+                    multi.execute();
+                    for (UserConversation conversation : chunk) {
+                        inserted.add(new ConversationKey(
+                                conversation.getOwnerUserId(), conversation.getConversationId()));
+                    }
+                } catch (RuntimeException ex) {
+                    if (!JdbcSqlSupport.isDuplicateKey(ex)) {
+                        throw ex;
+                    }
+                    // 并发冲突仅退化该分片为逐行唯一插入，精确筛出本事务新插记录。
+                    for (UserConversation conversation : chunk) {
+                        if (createIfAbsent(conversation)) {
+                            inserted.add(new ConversationKey(
+                                    conversation.getOwnerUserId(), conversation.getConversationId()));
+                        }
+                    }
+                }
+            }
         }
-        batch.execute();
+        return inserted;
+    }
+
+    @Override
+    public Set<ConversationKey> findExistingKeys(Collection<ConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return Set.of();
+        }
+        Set<ConversationKey> unique = new LinkedHashSet<>(keys.size());
+        for (ConversationKey key : keys) {
+            if (key != null
+                    && !JdbcSqlSupport.isBlank(key.ownerUserId())
+                    && !JdbcSqlSupport.isBlank(key.conversationId())) {
+                unique.add(key);
+            }
+        }
+        if (unique.isEmpty()) {
+            return Set.of();
+        }
+        Set<ConversationKey> existing = new LinkedHashSet<>(unique.size());
+        for (List<ConversationKey> chunk : JdbcSqlSupport.chunked(unique, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            List<Row2<String, String>> tuples = new ArrayList<>(chunk.size());
+            for (ConversationKey key : chunk) {
+                tuples.add(DSL.row(key.ownerUserId(), key.conversationId()));
+            }
+            for (Record2<String, String> row : dsl.select(
+                            IM_USER_CONVERSATION.OWNER_USER_ID,
+                            IM_USER_CONVERSATION.CONVERSATION_ID)
+                    .from(IM_USER_CONVERSATION)
+                    .where(DSL.row(
+                                    IM_USER_CONVERSATION.OWNER_USER_ID,
+                                    IM_USER_CONVERSATION.CONVERSATION_ID)
+                            .in(tuples))
+                    .fetch()) {
+                existing.add(new ConversationKey(row.value1(), row.value2()));
+            }
+        }
+        return existing;
+    }
+
+    private InsertValuesStep14<ImUserConversationRecord, String, String, Integer, String, Integer, Integer,
+            Boolean, String, Integer, Boolean, Long, Long, Long, Long> newInsertStep() {
+        return dsl.insertInto(
+                IM_USER_CONVERSATION,
+                IM_USER_CONVERSATION.OWNER_USER_ID,
+                IM_USER_CONVERSATION.CONVERSATION_ID,
+                IM_USER_CONVERSATION.CONVERSATION_TYPE,
+                IM_USER_CONVERSATION.TARGET_ID,
+                IM_USER_CONVERSATION.RECEIVE_OPT,
+                IM_USER_CONVERSATION.UNREAD_COUNT,
+                IM_USER_CONVERSATION.PINNED,
+                IM_USER_CONVERSATION.ATTACHED_INFO,
+                IM_USER_CONVERSATION.GROUP_AT_TYPE,
+                IM_USER_CONVERSATION.AUTO_CLEANUP,
+                IM_USER_CONVERSATION.AUTO_CLEANUP_CYCLE,
+                IM_USER_CONVERSATION.LATEST_CLEANUP_TIME,
+                IM_USER_CONVERSATION.CREATED_AT,
+                IM_USER_CONVERSATION.UPDATED_AT);
+    }
+
+    private void appendValues(
+            InsertValuesStep14<ImUserConversationRecord, String, String, Integer, String, Integer, Integer,
+                    Boolean, String, Integer, Boolean, Long, Long, Long, Long> insert,
+            UserConversation conversation) {
+        long now = effectiveTimestamp(conversation.getCreatedAt(), conversation.getUpdatedAt());
+        long createdAt = conversation.getCreatedAt() > 0L ? conversation.getCreatedAt() : now;
+        long updatedAt = conversation.getUpdatedAt() > 0L ? conversation.getUpdatedAt() : now;
+        insert.values(
+                conversation.getOwnerUserId(),
+                conversation.getConversationId(),
+                conversation.getChatType(),
+                conversation.getTargetId(),
+                conversation.getReceiveOpt(),
+                conversation.getUnreadCount(),
+                conversation.isPinned(),
+                conversation.getAttachedInfo(),
+                conversation.getGroupAtType(),
+                conversation.isAutoCleanup(),
+                conversation.getCleanupCycle(),
+                conversation.getLatestCleanupTime(),
+                createdAt,
+                updatedAt);
     }
 
     @Override

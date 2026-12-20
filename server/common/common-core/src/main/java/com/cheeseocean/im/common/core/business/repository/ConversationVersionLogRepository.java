@@ -3,6 +3,8 @@ package com.cheeseocean.im.common.core.business.repository;
 import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 
@@ -19,17 +21,39 @@ public interface ConversationVersionLogRepository {
     ConversationVersionLog append(String ownerUserId, String conversationId, ConversationVersionOperation operation);
 
     /**
-     * 为多个用户批量追加同一会话的变更日志（如大群建会话），降低逐人串行写入放大。
+     * 批量追加多用户多会话版本日志的条目载体。
+     */
+    record VersionLogEntry(
+            String ownerUserId,
+            String conversationId,
+            ConversationVersionOperation operation) {
+    }
+
+    /**
+     * 批量追加跨会话多用户变更日志（按确定性 owner 顺序原子分配版本区间，支持同批同一用户连续递增版本）。
+     */
+    void appendBatch(List<VersionLogEntry> entries);
+
+    /**
+     * 为多个用户批量追加同一会话的变更日志（如普通群建会话），统一委托至 {@link #appendBatch(List)}。
      */
     default void appendBatch(
             List<String> ownerUserIds,
             String conversationId,
             ConversationVersionOperation operation) {
-        if (ownerUserIds == null || ownerUserIds.isEmpty()) {
+        if (ownerUserIds == null || ownerUserIds.isEmpty()
+                || conversationId == null || conversationId.isBlank()
+                || operation == null) {
             return;
         }
-        for (String ownerUserId : ownerUserIds) {
-            append(ownerUserId, conversationId, operation);
+        List<VersionLogEntry> entries = new ArrayList<>(ownerUserIds.size());
+        for (String ownerUserId : new LinkedHashSet<>(ownerUserIds)) {
+            if (ownerUserId != null && !ownerUserId.isBlank()) {
+                entries.add(new VersionLogEntry(ownerUserId, conversationId, operation));
+            }
+        }
+        if (!entries.isEmpty()) {
+            appendBatch(entries);
         }
     }
 

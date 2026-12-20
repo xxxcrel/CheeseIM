@@ -11,7 +11,7 @@
 - **游标与日志分离**：`conversation_version_cursor` 持久保存用户当前 `(versionId, version, updatedAt)` 锚点（永不过期）；`conversation_version_log` 保存 30 天内的变更流（`INSERT / UPDATE / DELETE / READ_STATE_UPDATED`），按 `(ownerUserId, idempotencyKey)` 保证重复写入不递增版本号。
 - **写放大治理**：
   - 单条写入热路径直接执行原子 `findAndModify($inc)`（省去常态 `findById` 探测 RTT），仅首次冷用户回退初始化游标；
-  - 群建会话 `ConversationSettingsMutationService.createGroupChatConversations` 经 `createIfAbsentBatch` 批量建会话后，统一调用 `ConversationVersionLogRepository.appendBatch` 批量推进所有成员游标并写入日志，消除 500 人建群单事务 O(N) 串行往返。
+  - 普通群建群及新增成员时，由 `GroupMembershipCommandServiceImpl` 在同一本地事务内直接调用 `ConversationSettingsMutationService.createGroupConversationsInCurrentTransaction` 经 `createIfAbsentBatch` 批量建会话并统一调用 `ConversationVersionLogRepository.appendBatch(List<VersionLogEntry>)` 批量推进成员游标与写入日志，消除跨 RPC 故障窗口及 500 人建群单事务 O(N) 串行往返。
 - **增量同步与防放大边界**：
   - `ConversationVersionSyncCoordinator` 校验客户端 `(versionId, version, idHash)`：命中连续窗口则仅下发增量 `insert/update/delete` 与 `readStateChangedConversationIds`，否则回退全量快照；
   - `ConversationSyncServiceImpl.resolveVisibleConversationIds` 直接调用单次 `getAllConversations` 消除重复 `findInGroups` 双查；冷未读回算合并为单次 `countUnreadMessagesBatch`（单次 ≤ 20 会话，禁 Dubbo 重试）；`pullMessagesBySeqRanges` 强制 50 会话 / 1,000 条上限与 `retries=0`。

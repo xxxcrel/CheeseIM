@@ -15,10 +15,12 @@ import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPr
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
+import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
+import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -66,8 +68,19 @@ class ConversationAuthorizationTest {
             Supplier<UserConversation> loader = invocation.getArgument(1);
             return loader.get();
         });
-        conversations = new ConversationServiceImpl(views, logs, preferences, cache,
-                new ConversationPermissionServiceImpl(members));
+        conversations = new ConversationServiceImpl(
+                views,
+                logs,
+                preferences,
+                mock(UserConversationSyncPointRepository.class),
+                mock(GroupRepository.class),
+                mock(ConversationStateStore.class),
+                cache,
+                new ConversationPermissionServiceImpl(members),
+                Runnable::run,
+                PostCommitCacheInvalidator.manual(),
+                System::currentTimeMillis,
+                ConversationServiceImpl.DEFAULT_LATE_COMMIT_GRACE_MILLIS);
     }
 
     @Test

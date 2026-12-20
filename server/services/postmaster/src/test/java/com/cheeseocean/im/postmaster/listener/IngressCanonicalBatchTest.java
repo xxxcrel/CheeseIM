@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postmaster.listener;
 
 import com.cheeseocean.im.common.api.conversation.ConversationService;
+import com.cheeseocean.im.common.api.dto.conversation.EnsureSingleConversationRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.ChatType;
@@ -93,7 +94,13 @@ class IngressCanonicalBatchTest {
         assertEquals(1L, chat.getSeq());
         assertEquals(1L, notification.getSeq());
         f.inbox.assertCompleted(chat, notification);
-        verify(f.conversations).createSingleChatConversation("A", "B", "s:A:B", ChatType.PRIVATE.getCode());
+        EnsureSingleConversationRequest expectedEnsure = new EnsureSingleConversationRequest();
+        expectedEnsure.setSenderId("A");
+        expectedEnsure.setReceiverId("B");
+        expectedEnsure.setConversationId("s:A:B");
+        expectedEnsure.setConversationType(ChatType.PRIVATE.getCode());
+        expectedEnsure.setTriggerSeq(1L);
+        verify(f.conversations).ensureSingleChatConversations(List.of(expectedEnsure));
         verify(f.state).advanceUserMaxSeq("A", "s:A:B", 1L, 1L, List.of());
         verify(f.state).advanceUserMaxSeq("B", "s:A:B", 1L, 1L, List.of(1L));
         verify(f.state, never()).advanceUserMaxSeq(anyString(), eq("n:B"), anyLong(), anyLong(), anyList());
@@ -153,7 +160,7 @@ class IngressCanonicalBatchTest {
         ReflectionTestUtils.setField(worker, "conversationService", f.conversations);
         f.fanouts.forEach(worker::handle);
         for (String convId : List.of("g:crew", "ng:crew")) {
-            verify(f.conversations).createGroupChatConversations("crew", convId, List.of("A", "B"));
+            verify(f.conversations).ensureGroupChatConversations("crew", convId, List.of("A", "B"), 1L);
             verify(f.state).advanceUserMaxSeqBatch(List.of(
                     new ConversationStateStore.UserMaxSeqAdvance("A", convId, 1L, 0, 1L, List.of()),
                     new ConversationStateStore.UserMaxSeqAdvance("B", convId, 1L, 1, 1L, List.of(1L))));

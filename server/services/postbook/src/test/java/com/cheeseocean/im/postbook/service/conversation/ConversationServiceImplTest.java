@@ -8,9 +8,13 @@ import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
+import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
+import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
+import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
+import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -68,8 +72,15 @@ class ConversationServiceImplTest {
                 stateRepository,
                 mock(ConversationVersionLogRepository.class),
                 mock(ConversationDeliveryPreferenceRepository.class),
+                mock(UserConversationSyncPointRepository.class),
+                mock(GroupRepository.class),
+                mock(ConversationStateStore.class),
                 cacheStore,
-                new ConversationPermissionServiceImpl(groupMemberRepository));
+                new ConversationPermissionServiceImpl(groupMemberRepository),
+                Runnable::run,
+                PostCommitCacheInvalidator.manual(),
+                System::currentTimeMillis,
+                ConversationServiceImpl.DEFAULT_LATE_COMMIT_GRACE_MILLIS);
         return new Fixtures(service, stateRepository, groupMemberRepository);
     }
 

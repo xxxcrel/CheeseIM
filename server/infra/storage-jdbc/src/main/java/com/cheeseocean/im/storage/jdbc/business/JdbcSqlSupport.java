@@ -189,7 +189,8 @@ public final class JdbcSqlSupport {
             if (cursor instanceof DuplicateKeyException) {
                 return true;
             }
-            if (cursor instanceof SQLException sqlEx && "23505".equals(sqlEx.getSQLState())) {
+            if (cursor instanceof SQLException sqlEx
+                    && ("23505".equals(sqlEx.getSQLState()) || sqlEx.getErrorCode() == 1062)) {
                 return true;
             }
             cursor = cursor.getCause();

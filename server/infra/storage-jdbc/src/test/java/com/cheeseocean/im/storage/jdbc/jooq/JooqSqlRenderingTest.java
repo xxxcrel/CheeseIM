@@ -14,6 +14,7 @@ import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_FRIENDSHIP;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_GROUP;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_GROUP_MEMBER_EPOCH;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_MESSAGE_HISTORY;
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_USER_CONVERSATION;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_USER_CONVERSATION_SYNC_POINT;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -174,5 +175,23 @@ class JooqSqlRenderingTest {
                 .containsIgnoringCase("on duplicate key update")
                 .containsIgnoringCase("im_friendship.remark = excluded.remark")
                 .doesNotContainIgnoringCase("created_at = excluded.created_at");
+
+        String pgReturningInsert = pg.render(
+                pg.insertInto(
+                                IM_USER_CONVERSATION,
+                                IM_USER_CONVERSATION.OWNER_USER_ID,
+                                IM_USER_CONVERSATION.CONVERSATION_ID)
+                        .values("u1", "s:u1:u2")
+                        .values("u2", "s:u1:u2")
+                        .onConflict(
+                                IM_USER_CONVERSATION.OWNER_USER_ID,
+                                IM_USER_CONVERSATION.CONVERSATION_ID)
+                        .doNothing()
+                        .returningResult(
+                                IM_USER_CONVERSATION.OWNER_USER_ID,
+                                IM_USER_CONVERSATION.CONVERSATION_ID));
+        assertThat(pgReturningInsert)
+                .containsIgnoringCase("on conflict (owner_user_id, conversation_id) do nothing")
+                .containsIgnoringCase("returning");
     }
 }

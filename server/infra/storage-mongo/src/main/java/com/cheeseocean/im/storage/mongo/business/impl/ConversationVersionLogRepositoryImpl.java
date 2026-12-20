@@ -17,17 +17,19 @@ import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
  * {@link ConversationVersionLogRepository} 的 MongoDB 实现。
+ *
+ * <p>批量追加通过按 {@code ownerUserId} 升序执行单文档原子 {@code findAndModify($inc, returnNew=true)}
+ * 申请互不重叠的版本区间，再一次性批量插入版本日志；彻底消除先 bulk {@code $inc} 后独立 {@code find}
+ * 导致的同 owner 并发覆盖与版本空洞。日志完整性依赖外层多文档事务（{@code cluster} 副本集开启）。</p>
  *
  * @author xxxcrel
  */
@@ -46,102 +48,59 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
     }
 
     @Override
-    public void appendBatch(
-            List<String> ownerUserIds,
-            String conversationId,
-            ConversationVersionOperation operation) {
-        if (ownerUserIds == null || ownerUserIds.isEmpty() || isBlank(conversationId) || operation == null) {
+    public void appendBatch(List<VersionLogEntry> entries) {
+        if (entries == null || entries.isEmpty()) {
             return;
         }
-        List<String> validOwners = ownerUserIds.stream()
-                .filter(id -> !isBlank(id))
-                .distinct()
-                .toList();
-        if (validOwners.isEmpty()) {
-            return;
-        }
-        if (validOwners.size() == 1) {
-            appendInternal(validOwners.get(0), conversationId, operation, null);
-            return;
-        }
-        Instant now = Instant.now();
-        List<ConversationVersionCursorDoc> existingCursors = mongoTemplate.find(
-                Query.query(Criteria.where("_id").in(validOwners)),
-                ConversationVersionCursorDoc.class);
-        Set<String> existingIds = new HashSet<>(existingCursors.size());
-        for (ConversationVersionCursorDoc doc : existingCursors) {
-            if (doc != null && !isBlank(doc.getOwnerUserId())) {
-                existingIds.add(doc.getOwnerUserId());
-            }
-        }
-        List<String> missingOwners = new ArrayList<>();
-        for (String ownerId : validOwners) {
-            if (!existingIds.contains(ownerId)) {
-                missingOwners.add(ownerId);
-            }
-        }
-        if (!missingOwners.isEmpty()) {
-            BulkOperations initBulk = mongoTemplate.bulkOps(
-                    BulkOperations.BulkMode.UNORDERED, ConversationVersionCursorDoc.class);
-            for (String ownerId : missingOwners) {
-                initBulk.upsert(
-                        Query.query(Criteria.where("_id").is(ownerId)),
-                        new Update()
-                                .setOnInsert("_id", ownerId)
-                                .setOnInsert("versionId", UUID.randomUUID().toString())
-                                .setOnInsert("version", 0L)
-                                .setOnInsert("updatedAt", now));
-            }
-            initBulk.execute();
-        }
-        BulkOperations incBulk = mongoTemplate.bulkOps(
-                BulkOperations.BulkMode.UNORDERED, ConversationVersionCursorDoc.class);
-        for (String ownerId : validOwners) {
-            incBulk.updateOne(
-                    Query.query(Criteria.where("_id").is(ownerId)),
-                    new Update().inc("version", 1L).set("updatedAt", now));
-        }
-        incBulk.execute();
-        List<ConversationVersionCursorDoc> updatedCursors = mongoTemplate.find(
-                Query.query(Criteria.where("_id").in(validOwners)),
-                ConversationVersionCursorDoc.class);
-        Map<String, ConversationVersionCursorDoc> cursorByOwner = new HashMap<>(updatedCursors.size());
-        for (ConversationVersionCursorDoc doc : updatedCursors) {
-            if (doc != null && !isBlank(doc.getOwnerUserId())) {
-                cursorByOwner.put(doc.getOwnerUserId(), doc);
-            }
-        }
-        List<ConversationVersionLogDoc> logs = new ArrayList<>(validOwners.size());
-        for (String ownerId : validOwners) {
-            ConversationVersionCursorDoc cursor = cursorByOwner.get(ownerId);
-            if (cursor == null || cursor.getVersion() == null || isBlank(cursor.getVersionId())) {
+        Map<String, List<VersionLogEntry>> byOwner = new LinkedHashMap<>();
+        for (VersionLogEntry entry : entries) {
+            if (entry == null
+                    || isBlank(entry.ownerUserId())
+                    || isBlank(entry.conversationId())
+                    || entry.operation() == null) {
                 continue;
             }
-            ConversationVersionLogDoc doc = new ConversationVersionLogDoc();
-            doc.setId(ownerId + ":" + cursor.getVersionId() + ":" + cursor.getVersion());
-            doc.setOwnerUserId(ownerId);
-            doc.setConversationId(conversationId);
-            doc.setVersionId(cursor.getVersionId());
-            doc.setVersion(cursor.getVersion());
-            doc.setOperation(operation);
-            doc.setCreatedAt(now);
-            logs.add(doc);
+            byOwner.computeIfAbsent(entry.ownerUserId(), ignored -> new ArrayList<>()).add(entry);
+        }
+        if (byOwner.isEmpty()) {
+            return;
+        }
+        if (byOwner.size() == 1) {
+            List<VersionLogEntry> singleOwner = byOwner.values().iterator().next();
+            if (singleOwner.size() == 1) {
+                VersionLogEntry single = singleOwner.get(0);
+                appendInternal(single.ownerUserId(), single.conversationId(), single.operation(), null);
+                return;
+            }
+        }
+        List<String> sortedOwners = new ArrayList<>(byOwner.keySet());
+        sortedOwners.sort(String::compareTo);
+        Instant now = Instant.now();
+        List<ConversationVersionLogDoc> logs = new ArrayList<>(entries.size());
+        for (String ownerId : sortedOwners) {
+            List<VersionLogEntry> ownerEntries = byOwner.get(ownerId);
+            ConversationVersionCursorDoc cursor = allocateVersionRange(ownerId, ownerEntries.size(), now);
+            long endVersion = cursor.getVersion();
+            long startVersion = endVersion - ownerEntries.size() + 1L;
+            for (int i = 0; i < ownerEntries.size(); i++) {
+                VersionLogEntry item = ownerEntries.get(i);
+                long version = startVersion + i;
+                ConversationVersionLogDoc doc = new ConversationVersionLogDoc();
+                doc.setId(ownerId + ":" + cursor.getVersionId() + ":" + version);
+                doc.setOwnerUserId(ownerId);
+                doc.setConversationId(item.conversationId());
+                doc.setVersionId(cursor.getVersionId());
+                doc.setVersion(version);
+                doc.setOperation(item.operation());
+                doc.setCreatedAt(now);
+                logs.add(doc);
+            }
         }
         if (!logs.isEmpty()) {
             BulkOperations logBulk = mongoTemplate.bulkOps(
-                    BulkOperations.BulkMode.UNORDERED, ConversationVersionLogDoc.class);
+                    BulkOperations.BulkMode.ORDERED, ConversationVersionLogDoc.class);
             for (ConversationVersionLogDoc logDoc : logs) {
-                logBulk.upsert(
-                        Query.query(Criteria.where("_id").is(logDoc.getId())
-                                .and("ownerUserId").is(logDoc.getOwnerUserId())
-                                .and("versionId").is(logDoc.getVersionId())),
-                        new Update()
-                                .setOnInsert("ownerUserId", logDoc.getOwnerUserId())
-                                .setOnInsert("conversationId", logDoc.getConversationId())
-                                .setOnInsert("versionId", logDoc.getVersionId())
-                                .setOnInsert("version", logDoc.getVersion())
-                                .setOnInsert("operation", logDoc.getOperation())
-                                .setOnInsert("createdAt", logDoc.getCreatedAt()));
+                logBulk.insert(logDoc);
             }
             logBulk.execute();
         }
@@ -175,27 +134,7 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
             return null;
         }
         Instant now = Instant.now();
-        // 热路径直接原子递增已有 cursor，消除常态下多余的 findById RTT；仅在首次缺失时回退初始化。
-        ConversationVersionCursorDoc cursor = mongoTemplate.findAndModify(
-                Query.query(Criteria.where("_id").is(ownerUserId)),
-                new Update()
-                        .inc("version", 1L)
-                        .set("updatedAt", now),
-                FindAndModifyOptions.options().returnNew(true),
-                ConversationVersionCursorDoc.class);
-        if (cursor == null) {
-            ensureVersionCursor(ownerUserId);
-            cursor = mongoTemplate.findAndModify(
-                    Query.query(Criteria.where("_id").is(ownerUserId)),
-                    new Update()
-                            .inc("version", 1L)
-                            .set("updatedAt", now),
-                    FindAndModifyOptions.options().returnNew(true),
-                    ConversationVersionCursorDoc.class);
-        }
-        if (cursor == null || cursor.getVersion() == null || isBlank(cursor.getVersionId())) {
-            throw new IllegalStateException("Conversation version cursor allocation failed");
-        }
+        ConversationVersionCursorDoc cursor = allocateVersionRange(ownerUserId, 1L, now);
         String versionId = cursor.getVersionId();
         long nextVersion = cursor.getVersion();
 
@@ -222,6 +161,31 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
             }
             throw ex;
         }
+    }
+
+    private ConversationVersionCursorDoc allocateVersionRange(String ownerUserId, long delta, Instant now) {
+        // 热路径单次原子 findAndModify 递增区间，仅首次缺失时初始化游标后再原子申请，确保并发区间互不重叠。
+        ConversationVersionCursorDoc cursor = mongoTemplate.findAndModify(
+                Query.query(Criteria.where("_id").is(ownerUserId)),
+                new Update()
+                        .inc("version", delta)
+                        .set("updatedAt", now),
+                FindAndModifyOptions.options().returnNew(true),
+                ConversationVersionCursorDoc.class);
+        if (cursor == null) {
+            ensureVersionCursor(ownerUserId);
+            cursor = mongoTemplate.findAndModify(
+                    Query.query(Criteria.where("_id").is(ownerUserId)),
+                    new Update()
+                            .inc("version", delta)
+                            .set("updatedAt", now),
+                    FindAndModifyOptions.options().returnNew(true),
+                    ConversationVersionCursorDoc.class);
+        }
+        if (cursor == null || cursor.getVersion() == null || isBlank(cursor.getVersionId())) {
+            throw new IllegalStateException("Conversation version cursor allocation failed: " + ownerUserId);
+        }
+        return cursor;
     }
 
     private void ensureVersionCursor(String ownerUserId) {

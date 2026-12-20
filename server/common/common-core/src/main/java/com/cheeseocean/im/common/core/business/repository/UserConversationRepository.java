@@ -2,38 +2,37 @@ package com.cheeseocean.im.common.core.business.repository;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 用户-会话业务状态仓储抽象接口。
  *
  * <p>管理 {@link UserConversation} 的持久化，
  * 仅涵盖业务配置类字段（置顶、免打扰、草稿等）以及少量兼容性展示字段。
- * 序列号同步字段（maxSeq / minSeq / readSeq）由偏移量仓储负责。
+ * 序列号同步字段（readSeq / maxSeq / minSeq / deletedSeq）由偏移量仓储负责。</p>
  *
  * @author xxxcrel
  */
 public interface UserConversationRepository {
 
     /**
-     * 若会话记录不存在则插入，已存在则忽略（幂等）。
+     * 原子条件插入单条会话视图：仅在记录原本不存在且本次底层唯一约束确认真正插入时返回 {@code true}；
+     * 已存在时忽略且不覆盖用户个性化配置，返回 {@code false}。
      */
-    void createIfAbsent(UserConversation conversation);
+    boolean createIfAbsent(UserConversation conversation);
 
     /**
-     * 批量幂等插入缺失的会话记录，已存在时忽略（不覆盖用户个性化配置）。
+     * 批量原子条件插入会话视图：已存在时忽略（不覆盖用户个性化配置），仅返回本次原子写入真正新插入的主键集合。
      */
-    default void createIfAbsentBatch(List<UserConversation> conversations) {
-        if (conversations == null || conversations.isEmpty()) {
-            return;
-        }
-        for (UserConversation conversation : conversations) {
-            if (conversation != null) {
-                createIfAbsent(conversation);
-            }
-        }
-    }
+    List<ConversationKey> createIfAbsentBatch(List<UserConversation> conversations);
+
+    /**
+     * 批量检查多个不同 {@code (ownerUserId, conversationId)} 视图键的存在性，返回已存在的键集合。
+     */
+    Set<ConversationKey> findExistingKeys(Collection<ConversationKey> keys);
 
     /** 批量保存会话业务状态。 */
     void saveAll(List<UserConversation> conversations);

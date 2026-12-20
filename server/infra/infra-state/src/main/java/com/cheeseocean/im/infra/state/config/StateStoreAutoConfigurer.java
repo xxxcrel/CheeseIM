@@ -102,7 +102,10 @@ public class StateStoreAutoConfigurer {
     public ConversationStateStore redisConversationStateStore(
             StringRedisTemplate redisTemplate,
             StateStoreProperties properties) {
-        return new RedisConversationStateStore(redisTemplate, properties.getConversation().getTtlSeconds());
+        return new RedisConversationStateStore(
+                redisTemplate,
+                properties.getConversation().getTtlSeconds(),
+                properties.getConversation().getViewReadyTtlSeconds());
     }
 
     @Bean

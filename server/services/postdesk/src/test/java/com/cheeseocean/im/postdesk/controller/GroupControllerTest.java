@@ -58,7 +58,7 @@ class GroupControllerTest {
         groupMembershipCommandService = mock(GroupMembershipCommandService.class);
         userInfoService = mock(UserInfoService.class);
         GroupFacade groupFacade = new GroupFacade(
-                groupMembershipQueryService, groupMembershipCommandService, conversationService, userInfoService);
+                groupMembershipQueryService, groupMembershipCommandService, userInfoService);
         GroupController controller = new GroupController(groupMembershipQueryService, conversationService, groupFacade);
         AccessTokenSessionResolver resolver = mock(AccessTokenSessionResolver.class);
         when(resolver.resolve("Bearer token")).thenReturn(session("userB"));

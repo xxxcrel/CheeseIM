@@ -29,8 +29,8 @@
 4. `DefaultMessagePolicyEngine.decide` 输出每条消息的策略位，逐条计算 canonical conversationId：普通 PRIVATE → `s:`，纯 NOTIFICATION → 接收方 `n:`；notification flag 的 PRIVATE → 接收方 `n:`，GROUP → `ng:`，普通 GROUP → `g:`；
 5. 先按 canonical 会话分桶，再按 `(chatType, notification 决策位)` 切分连续执行语义段；整批一次性调用 `messageHistoryRepository.findMappingsByServerMessageIds` 预取需持久化且未绑定 seq 的已落盘映射，避免按会话逐查数据库；
 6. 仅为 inbox 尚未绑定 seq 且预取映射中无既有 `serverMsgId` 映射的持久化消息批量申请 seq；若 Redis ingress inbox 已过期但主存储已持久化则直接复用原 seq，并在任何外部副作用前固定；
-7. 先发布 `TopicNames.HISTORY` 事件（多事件经 `HistoryEventProducer.publishBatch` 合并提交），再更新用户/会话热状态、创建首会话并发布 delivery 或群 fanout 任务；HISTORY 发布失败时不暴露未持久化消息水位或在线投递；
-8. 普通群首会话创建交给独立 fanout worker；超级群不枚举全量成员创建用户会话；
+7. 先发布 `TopicNames.HISTORY` 事件（多事件经 `HistoryEventProducer.publishBatch` 合并提交），再维护会话视图（严格先于热水位暴露与投递），最后更新用户/会话热状态并发布 delivery 或群 fanout 任务；HISTORY 或建会话失败时不暴露未完成消息水位或在线投递；
+8. 会话视图维护与 `seq == 1` 解耦：经 `ConversationStateStore` 批查 `conv:view_ready:{conversationId}` 令牌（默认独立 TTL 600s），热单聊命中 `R`、普通群命中当前版本 `R:<membershipVersion>` 时零 Dubbo RPC 跳过；未就绪单聊在冷未命中时先原子占位短 TTL 探针 `P:<uuid>`（防删除令牌淘汰后的 `null -> R` ABA），再合并单次批量 `ConversationService.ensureSingleChatConversations`（强制 `triggerSeq > 0`，按 `max(deletedSeq, minSeq)` 阻断旧重放），确认后仅在未观测 `DEL:*` 时按期望令牌 CAS 写入 `R`；未就绪普通群（`g:` 与 `ng:` 独立计态）在 `GroupFanoutEvent` 携带 `createConversation=true` 交由 fanout worker 自首页起全页确认后 CAS 写入 `R:<membershipVersion>`（Lua 阻断 `DEL:*` 与低版本覆盖高版本，分页断点续跑禁止标就绪）；`SUPER_GROUP`、`NOTIFICATION`（`n:`）与瞬时消息不触发视图创建；热单聊极短 TOCTOU 窗口下若被删侧漏建视图且此后无新消息，由客户端重连 `syncConversations` 依据持久 `sync_point.max_seq > deleted_seq` 自愈；
 9. delivery 发布分两路（经 `QueueAdapter.sendBatch`），持久化群 fanout 任务携带本执行段 canonical conversationId（`g:` 或 `ng:`），保留 `g:{groupId}` fanout key 和 `g:{groupId}:{memberId}` delivery key：
    - 群聊（`ChatType.GROUP`）根据权限聚合返回的 `GroupTypeEnum` 选择
      - `NORMAL_GROUP`：ingress 只发布按 groupId 分区的 `GROUP_FANOUT` 紧凑任务；独立 worker 查询成员、
@@ -61,7 +61,7 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 - `GroupFanoutPlanner.deliveryKey(groupId, memberId)` 产出 `g:{groupId}:{memberId}` 形式 partition key，保证同成员在同一群内消息落同一 Kafka 分区、按序投递
 - `IngressEventListener` 对 NORMAL_GROUP 发布 `GroupFanoutEvent`，不再查询成员或执行 O(N) 水位更新
 - 普通群/群通知分别发布同质的 `g:`/`ng:` 任务，history、seq allocator、fanout worker 会话创建和成员水位均使用对应 canonical 身份；fanout topic/key/JSON shape 与下游 Protobuf 不变
-- `GroupFanoutEventListener` 按事件携带的 `membershipVersion` 从 `group_member_epoch` 做 `(joinedVersion,userId,epochId)` keyset 分页，并对 `(groupId, membershipVersion, cursor, pageSize)` 不可变成员页快照提供进程内短 TTL 缓存；`MessageProducer.publishForTargets` 跨消息合并成员切片按 1000 条有界批次提交 `DELIVERY` 队列，减少 broker 阻塞次数。
+- `GroupFanoutEventListener` 按事件携带的 `membershipVersion` 从 `group_member_epoch` 做 `(joinedVersion,userId,epochId)` keyset 分页，并对 `(groupId, membershipVersion, cursor, pageSize)` 不可变成员页快照提供进程内短 TTL 缓存；携带 `createConversation=true` 时冷未命中先占位 `P:<uuid>`，按成员页调用 `ConversationService.ensureGroupChatConversations(groupId, conversationId, members, maxSeq)` 幂等补建缺失视图，仅在自首页起全部成员页完成（分页断点续跑除外）且无抑制缺失侧时 CAS 标记 `conv:view_ready = R:<membershipVersion>`；`MessageProducer.publishForTargets` 跨消息合并成员切片按 1000 条有界批次提交 `DELIVERY` 队列，减少 broker 阻塞次数。
 - SUPER_GROUP 不发布 fanout job，仅持久化
 - `GroupFanoutPlanner.fanoutKey(groupId)` 保证同群任务有序；worker concurrency 可独立配置
 - `MessageProducer.publishForTargets` 通过 protobuf builder 替换 `receiverId`，按成员切片批量发送，避免 Java 侧深拷贝 `Message`
@@ -81,7 +81,7 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 
 - postmaster 不接客户端，不直接做在线投递（在线投递在 postman + postoffice）
 - postmaster 通过 Dubbo 调用 `postbook` 的 `ConversationService`（创建会话、查询）
-- 同步链路当前对 ingress 内已经有 1 次 `createConversationIfNeeded` Dubbo，新代码**不要**在 ingress 同步链路再加 Dubbo 调用
+- 同步链路 `IngressEventListener` 仅对未就绪单聊按会话合并后发起 1 次批量 `ensureSingleChatConversations` Dubbo（热会话零 RPC），禁止逐消息或新增额外同步 RPC
 
 ## 8. 改动评估 checklist
 
@@ -94,7 +94,7 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 
 ## 9. 核心一致性测试覆盖
 
-`listener/IngressCanonicalBatchTest.java`、`IngressDurabilityAndUnreadTest.java` 与 `history/HistoryQuery*Test.java` 使用真实 Protobuf/JSON 编码、严格 owner/终态的内存 inbox 和精确发布故障注入，覆盖：
+`listener/IngressCanonicalBatchTest.java`、`IngressCrossConversationBatchTest.java`、`IngressDurabilityAndUnreadTest.java`、`IngressP001AcceptanceTest.java`、`IngressP002ConversationCreationTest.java`、`P002GroupAndDeleteIndependentAuditTest.java`、`P002Round2GroupAndPerfTest.java` 与 `history/HistoryQuery*Test.java` 使用真实 Protobuf/JSON 编码、严格 owner/终态的内存 inbox 和精确发布故障注入，覆盖：
 
 - 同生产 queue key 的 PRIVATE + NOTIFICATION、双向 NOTIFICATION、普通 GROUP + notification flag 群通知的归属、序列顺序与状态更新分流；
 - 过滤 `null`/遗留 `READ_RECEIPT` 与重复消息（含同一 Java 对象实例与独立反序列化副本）后的原始下标定位、冲突前序先完成 HISTORY/DELIVERY/inbox 再精准隔离、后项释放重放、更早确定性错误优先以及前序系统失败不产生可提交索引；

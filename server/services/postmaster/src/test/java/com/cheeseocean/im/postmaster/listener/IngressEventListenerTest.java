@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postmaster.listener;
 
 import com.cheeseocean.im.common.api.conversation.ConversationService;
+import com.cheeseocean.im.common.api.dto.conversation.EnsureSingleConversationRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.ChatType;
@@ -32,6 +33,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -99,6 +101,7 @@ class IngressEventListenerTest {
                 mock(GroupMembershipFacade.class), conversationSeqService,
                 new DefaultMessagePolicyEngine(), new GroupFanoutPlanner(500, 10, 524288),
                 stateStore, writer, inboxStore());
+        ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
         listener.handle(List.of(singleMessage()));
 
@@ -229,8 +232,13 @@ class IngressEventListenerTest {
 
         listener.handle(List.of(singleMessage()));
 
-        verify(conversationService).createSingleChatConversation(
-                "userA", "userB", "s:userA:userB", ChatType.PRIVATE.getCode());
+        EnsureSingleConversationRequest expected = new EnsureSingleConversationRequest();
+        expected.setSenderId("userA");
+        expected.setReceiverId("userB");
+        expected.setConversationId("s:userA:userB");
+        expected.setConversationType(ChatType.PRIVATE.getCode());
+        expected.setTriggerSeq(1L);
+        verify(conversationService).ensureSingleChatConversations(List.of(expected));
     }
 
     @Test
@@ -253,7 +261,7 @@ class IngressEventListenerTest {
         GroupFanoutEvent event = new ObjectMapper().readValue(fanout.getValue(), GroupFanoutEvent.class);
         Assertions.assertTrue(event.isCreateConversation());
         verify(groupMembershipFacade, never()).loadGroupMembers("crew");
-        verify(conversationService, never()).createGroupChatConversations(anyString(), anyString(), anyList());
+        verify(conversationService, never()).ensureGroupChatConversations(anyString(), anyString(), anyList(), org.mockito.ArgumentMatchers.anyLong());
     }
 
     @Test

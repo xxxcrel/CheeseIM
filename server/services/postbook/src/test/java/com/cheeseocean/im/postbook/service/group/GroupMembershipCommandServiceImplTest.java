@@ -12,6 +12,8 @@ import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochReposi
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.notification.NotificationSender;
+import com.cheeseocean.im.postbook.service.conversation.ConversationSettingsMutationService;
+import com.cheeseocean.im.postbook.service.conversation.ConversationViewCache;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -57,7 +59,8 @@ class GroupMembershipCommandServiceImplTest {
         when(memberRepo.findMemberUserIds("g_alpha")).thenReturn(List.of("u1", "u2", "u2", "u3"));
 
         GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
-                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, notifier, 500);
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache,
+                mock(ConversationSettingsMutationService.class), mock(ConversationViewCache.class), notifier, 500);
 
         service.dismissGroup("g_alpha");
 
@@ -98,7 +101,8 @@ class GroupMembershipCommandServiceImplTest {
         when(groupRepo.findById("g_done")).thenReturn(Optional.of(group));
 
         GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
-                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, notifier, 500);
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache,
+                mock(ConversationSettingsMutationService.class), mock(ConversationViewCache.class), notifier, 500);
 
         service.dismissGroup("g_done");
 
@@ -135,7 +139,9 @@ class GroupMembershipCommandServiceImplTest {
                 .thenReturn(Optional.of(member("g_perm", "admin1", GroupMemberRoleEnum.ADMIN)));
 
         GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
-                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache,
+                mock(ConversationSettingsMutationService.class), mock(ConversationViewCache.class),
+                mock(GroupRealtimeNotifier.class), 500);
 
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.dismissGroup("g_perm", "admin1"));
@@ -159,7 +165,9 @@ class GroupMembershipCommandServiceImplTest {
                 .thenReturn(List.of(member("g_kick", "owner1", GroupMemberRoleEnum.OWNER)));
 
         GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
-                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache,
+                mock(ConversationSettingsMutationService.class), mock(ConversationViewCache.class),
+                mock(GroupRealtimeNotifier.class), 500);
 
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.kickMembers("g_kick", "admin1", List.of("owner1")));
@@ -181,7 +189,9 @@ class GroupMembershipCommandServiceImplTest {
                 .thenReturn(Optional.of(member("g_leave", "owner1", GroupMemberRoleEnum.OWNER)));
 
         GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
-                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache,
+                mock(ConversationSettingsMutationService.class), mock(ConversationViewCache.class),
+                mock(GroupRealtimeNotifier.class), 500);
 
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.leaveGroup("g_leave", "owner1"));
@@ -204,7 +214,9 @@ class GroupMembershipCommandServiceImplTest {
                 .thenReturn(Optional.of(member("g_info", "admin1", GroupMemberRoleEnum.ADMIN)));
 
         GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
-                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache,
+                mock(ConversationSettingsMutationService.class), mock(ConversationViewCache.class),
+                mock(GroupRealtimeNotifier.class), 500);
 
         GroupInfoUpdate update = new GroupInfoUpdate();
         update.setGroupName("新群名");
@@ -234,7 +246,9 @@ class GroupMembershipCommandServiceImplTest {
                 .thenReturn(Optional.of(member("g_mute", "admin1", GroupMemberRoleEnum.ADMIN)));
 
         GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
-                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache,
+                mock(ConversationSettingsMutationService.class), mock(ConversationViewCache.class),
+                mock(GroupRealtimeNotifier.class), 500);
 
         long muteUntil = System.currentTimeMillis() + 600_000L;
         service.muteMember("g_mute", "owner1", "admin1", muteUntil);
@@ -260,7 +274,9 @@ class GroupMembershipCommandServiceImplTest {
                 .thenReturn(Optional.of(member("g_xfer", "mem1", GroupMemberRoleEnum.MEMBER)));
 
         GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
-                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache, 500);
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache,
+                mock(ConversationSettingsMutationService.class), mock(ConversationViewCache.class),
+                mock(GroupRealtimeNotifier.class), 500);
 
         service.transferOwnership("g_xfer", "owner1", "mem1");
 

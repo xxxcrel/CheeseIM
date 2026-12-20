@@ -30,6 +30,8 @@ public class UserConversationSyncPointDoc {
     private long readSeq;
     /** 用户当前已同步到的最大序列号。 */
     private long maxSeq;
-    /** 用户当前可见的最小序列号。 */
+    /** 用户历史可见下界（清空历史截止序列号）。 */
     private long minSeq;
+    /** 用户主动删除会话的消息边界（单调递增）。 */
+    private long deletedSeq;
 }

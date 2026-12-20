@@ -51,8 +51,5 @@ public class ConversationSeqService {
         public long lastMaxSeq() {
             return range.startInclusive() - 1;
         }
-        public boolean isNewConversation() {
-            return range.startInclusive() == 1L;
-        }
     }
 }

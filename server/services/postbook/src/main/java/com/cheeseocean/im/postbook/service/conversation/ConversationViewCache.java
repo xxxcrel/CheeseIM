@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
+import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -32,7 +33,8 @@ import java.util.stream.Collectors;
  *
  * @author xxxcrel
  */
-final class ConversationViewCache {
+@Component
+public final class ConversationViewCache {
 
     private static final Duration CACHE_TTL = Duration.ofHours(12);
     private static final Duration NOT_RECEIVE_TTL = Duration.ofSeconds(30);
@@ -48,15 +50,17 @@ final class ConversationViewCache {
     private final CacheRegion<List<String>> notNotifyConversationIdsCache;
     private final CacheRegion<List<String>> conversationNotReceiveUserIdsCache;
 
-    ConversationViewCache(
+    public ConversationViewCache(
             UserConversationRepository stateRepository,
             ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
             CacheStore cacheStore,
             ConversationPermissionServiceImpl accessPermissionService,
             PostCommitCacheInvalidator cacheInvalidator) {
-        this.stateRepository = stateRepository;
-        this.deliveryPreferenceRepository = deliveryPreferenceRepository;
-        this.accessPermissionService = accessPermissionService;
+        this.stateRepository = Objects.requireNonNull(stateRepository, "stateRepository");
+        this.deliveryPreferenceRepository = Objects.requireNonNull(
+                deliveryPreferenceRepository, "deliveryPreferenceRepository");
+        Objects.requireNonNull(cacheStore, "cacheStore");
+        this.accessPermissionService = Objects.requireNonNull(accessPermissionService, "accessPermissionService");
         this.cacheInvalidator = Objects.requireNonNull(cacheInvalidator, "cacheInvalidator");
         this.conversationDetailCache = cacheStore.region("im:conv:detail:", UserConversation.class, CACHE_TTL);
         this.conversationIdsCache = cacheStore.listRegion("im:conv:ids:", String.class, CACHE_TTL);
@@ -214,7 +218,7 @@ final class ConversationViewCache {
         return result;
     }
 
-    void evictAfterCommit(EvictPlan plan) {
+    public void evictAfterCommit(EvictPlan plan) {
         if (plan == null || plan.isEmpty()) {
             return;
         }
@@ -225,6 +229,11 @@ final class ConversationViewCache {
                 .evictAll(notNotifyConversationIdsCache, plan.notNotifyUsers)
                 .evictAll(conversationNotReceiveUserIdsCache, plan.notReceiveConversationIds)
                 .execute();
+    }
+
+    /** 复用统一 {@link PostCommitCacheInvalidator} 隔离执行自定义提交后缓存/状态失效并挂入有界退避重试。 */
+    public void evictRegionAfterCommit(CacheRegion<?> region, String key) {
+        cacheInvalidator.evict(region, key);
     }
 
     private List<UserConversation> loadAuthorizedConversations(String ownerUserId, List<String> authorizedIds) {
@@ -305,34 +314,43 @@ final class ConversationViewCache {
     }
 
     /** 一次写操作涉及的缓存失效集合。 */
-    static final class EvictPlan {
+    public static final class EvictPlan {
         private final Set<String> detailKeys = new LinkedHashSet<>();
         private final Set<String> conversationIdsUsers = new LinkedHashSet<>();
         private final Set<String> pinnedUsers = new LinkedHashSet<>();
         private final Set<String> notNotifyUsers = new LinkedHashSet<>();
         private final Set<String> notReceiveConversationIds = new LinkedHashSet<>();
 
-        void addDetail(String ownerUserId, String conversationId) {
+        public void addDetail(String ownerUserId, String conversationId) {
             detailKeys.add(ownerUserId + ":" + conversationId);
         }
 
-        void addConversationIdsUser(String userId) {
+        public void addConversationIdsUser(String userId) {
             conversationIdsUsers.add(userId);
         }
 
-        void addPinnedUser(String userId) {
+        public void addPinnedUser(String userId) {
             pinnedUsers.add(userId);
         }
 
-        void addNotNotifyUser(String userId) {
+        public void addNotNotifyUser(String userId) {
             notNotifyUsers.add(userId);
         }
 
-        void addNotReceiveConversation(String conversationId) {
+        public void addNotReceiveConversation(String conversationId) {
             notReceiveConversationIds.add(conversationId);
         }
 
-        boolean isEmpty() {
+        /** 死锁重试开启新事务前清空上一轮未提交计划，避免失效集合残留。 */
+        public void clear() {
+            detailKeys.clear();
+            conversationIdsUsers.clear();
+            pinnedUsers.clear();
+            notNotifyUsers.clear();
+            notReceiveConversationIds.clear();
+        }
+
+        public boolean isEmpty() {
             return detailKeys.isEmpty()
                     && conversationIdsUsers.isEmpty()
                     && pinnedUsers.isEmpty()

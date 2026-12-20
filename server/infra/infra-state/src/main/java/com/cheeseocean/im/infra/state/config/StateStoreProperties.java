@@ -20,7 +20,10 @@ public class StateStoreProperties {
     @Data
     public static class Conversation {
 
-        /** 默认 7 天过期，设为 <=0 时关闭过期。 */
+        /** 常规热水位（uc:* / conv:maxSeq / conv:durableSeq）默认 7 天过期，设为 <=0 时关闭过期。 */
         private long ttlSeconds = 604_800L;
+
+        /** 会话视图就绪缓存（conv:view_ready:*）独立短 TTL（默认 600 秒），限制极端故障下陈旧 R 驻留时长。 */
+        private long viewReadyTtlSeconds = 600L;
     }
 }

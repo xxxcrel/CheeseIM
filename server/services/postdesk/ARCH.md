@@ -30,8 +30,11 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 | Facade | 文件 | 说明 |
 | --- | --- | --- |
 | `FriendFacade` | | 友链编排 |
+| `GroupFacade` | `GroupFacade.java` | 群生命周期编排；建群、邀请、审批加入统一委托 `GroupMembershipCommandService` 单次 RPC，由 `postbook` 在群成员本地事务内维护普通群会话视图，不再执行跨 RPC 二段建会话 |
 | `ConversationFacade` / `ConversationDisplayEnricher` | `ConversationFacade.java`<br>`ConversationDisplayEnricher.java` | `ConversationFacade` 编排 `ConversationService` + `ConversationSyncService` + `MessageHistoryQueryService`（`postmaster` 提供）；`ConversationDisplayEnricher` 负责群/单聊/通知展示元信息、预览文案与时间戳批量丰富（单聊对端昵称经 `UserInfoService.getUsersInfo` 批量查询） |
 | `UserFacade` | | 用户设置 |
+
+`ServerAdminController` 建群接口同样只调用 `GroupMembershipCommandService.createGroup`（不再注入或调用 `ConversationService`），防止 `SUPER_GROUP` 建群误触发全员会话视图写入。
 
 ## 3. 鉴权与 Principal
 

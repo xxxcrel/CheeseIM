@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
 import com.cheeseocean.im.common.api.dto.message.SendMessageResp;
 import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
+import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
 import com.cheeseocean.im.common.api.rpc.MessageSender;
 import com.cheeseocean.im.common.api.session.UserSecurityState;
@@ -16,14 +17,20 @@ import com.cheeseocean.im.common.api.user.UserSecurityService;
 import com.cheeseocean.im.common.core.auth.ImTokenProperties;
 import com.cheeseocean.im.common.core.auth.ImTokenService;
 import com.cheeseocean.im.common.core.store.auth.TokenRevocationStore;
+import com.cheeseocean.im.postdesk.facade.GroupFacade;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.lang.reflect.Field;
 import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -46,7 +53,6 @@ class ServerAdminControllerTest {
     private UserInfoService userInfoService;
     private UserSecurityService userSecurityService;
     private GroupMembershipCommandService groupCommandService;
-    private ConversationService conversationService;
     private MessageSender messageSender;
     private KickoffCommandService kickoffCommandService;
     private MockMvc mockMvc;
@@ -61,7 +67,6 @@ class ServerAdminControllerTest {
         userInfoService = mock(UserInfoService.class);
         userSecurityService = mock(UserSecurityService.class);
         groupCommandService = mock(GroupMembershipCommandService.class);
-        conversationService = mock(ConversationService.class);
         messageSender = mock(MessageSender.class);
         kickoffCommandService = mock(KickoffCommandService.class);
         ObjectProvider<TokenRevocationStore> revProvider = mock(ObjectProvider.class);
@@ -69,7 +74,7 @@ class ServerAdminControllerTest {
 
         ServerAdminController controller = new ServerAdminController(
                 tokenService, revProvider, userInfoService, userSecurityService,
-                groupCommandService, conversationService, messageSender, kickoffCommandService);
+                groupCommandService, messageSender, kickoffCommandService);
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new ApiExceptionHandler())
                 .build();
@@ -141,7 +146,7 @@ class ServerAdminControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.groupId").value("g_order_1"));
 
-        verify(conversationService).createGroupChatConversations(eq("g_order_1"), eq("g:g_order_1"), eq(List.of("u1", "u2")));
+        verify(groupCommandService).createGroup(any(Group.class), anyList());
 
         SendMessageResp resp = new SendMessageResp();
         resp.setServerMsgId("srv-1");
@@ -154,5 +159,36 @@ class ServerAdminControllerTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.serverMsgId").value("srv-1"));
+    }
+
+    @Test
+    void createSuperGroupShouldNotDependOnConversationServiceOrTriggerViewDiffusion() throws Exception {
+        Group created = new Group();
+        created.setGroupId("sg_live_1");
+        created.setGroupName("万人直播超级群");
+        created.setGroupType(GroupTypeEnum.SUPER_GROUP);
+        created.setMembershipVersion(1L);
+        when(groupCommandService.createGroup(any(Group.class), anyList())).thenReturn(created);
+
+        mockMvc.perform(post("/api/server/groups")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"groupId":"sg_live_1","groupName":"万人直播超级群","creatorUserId":"u1","memberUserIds":["u1","u2","u3"],"groupType":3}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.groupId").value("sg_live_1"));
+
+        ArgumentCaptor<Group> groupCaptor = ArgumentCaptor.forClass(Group.class);
+        verify(groupCommandService).createGroup(groupCaptor.capture(), anyList());
+        assertEquals(GroupTypeEnum.SUPER_GROUP, groupCaptor.getValue().getGroupType());
+
+        for (Field field : ServerAdminController.class.getDeclaredFields()) {
+            assertFalse(ConversationService.class.isAssignableFrom(field.getType()),
+                    "ServerAdminController 不得保留 ConversationService 二段建群会话依赖");
+        }
+        for (Field field : GroupFacade.class.getDeclaredFields()) {
+            assertFalse(ConversationService.class.isAssignableFrom(field.getType()),
+                    "GroupFacade 不得保留跨 RPC 二段建群会话依赖");
+        }
     }
 }

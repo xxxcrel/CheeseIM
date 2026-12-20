@@ -97,6 +97,9 @@ cheeseim:
       nudge-threads: ${CHEESEIM_DELIVERY_SUPER_GROUP_NUDGE_THREADS:16}
   delivery-state:
     redis-ttl-seconds: ${CHEESEIM_DELIVERY_STATE_REDIS_TTL_SECONDS:604800}
+  state:
+    conversation:
+      view-ready-ttl-seconds: ${CHEESEIM_STATE_CONVERSATION_VIEW_READY_TTL_SECONDS:600}
   storage:
     postgres:
       rewrite-batched-inserts: ${POSTGRES_REWRITE_BATCHED_INSERTS:true}

@@ -7,8 +7,14 @@ import java.io.Serializable;
 /**
  * 用户-会话同步位点领域对象。
  *
- * <p>记录单个用户在某条会话中的读写水位线，用于计算未读数和支持增量拉取。
- * readSeq/maxSeq/minSeq 默认值必须为 0L，不允许 null。
+ * <p>记录单个用户在某条会话中的四个正交序列水位线，默认值均为 0L：
+ * <ul>
+ *     <li>{@code readSeq}：用户已读进度（单调推进）；</li>
+ *     <li>{@code maxSeq}：用户最高消息进度（单调推进，已下发/记录给该用户的最新 seq）；</li>
+ *     <li>{@code minSeq}：用户历史可见下界（清空历史推进的不可见水位，拉取历史从 {@code minSeq + 1} 起）；</li>
+ *     <li>{@code deletedSeq}：用户主动删除会话的消息边界（单调推进，仅按该用户自身可证明进度写入，
+ *         消息序号 {@code <= max(deletedSeq, minSeq)} 不得复活已删除会话）。</li>
+ * </ul>
  *
  * @author xxxcrel
  */
@@ -38,10 +44,15 @@ public class UserConversationSyncPoint implements Serializable {
      */
     private long maxSeq = 0L;
     /**
-     * 用户可见的最小序列号（被加入会话时的消息起始位点）。
+     * 用户历史可见下界（清空历史截止序列号，历史查询从 {@code minSeq + 1} 起可见）。
      * 默认值 0L。
      */
     private long minSeq = 0L;
+    /**
+     * 用户主动删除会话的消息边界（单调递增，删除前的旧重放不得复活会话）。
+     * 默认值 0L。
+     */
+    private long deletedSeq = 0L;
 
     // ── 领域方法 ─────────────────────────────────────────────────────────────
 

@@ -3,7 +3,6 @@ package com.cheeseocean.im.postdesk.controller;
 import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.connection.KickoffCommandService;
-import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
 import com.cheeseocean.im.common.api.dto.message.SendMessageResp;
@@ -25,7 +24,6 @@ import com.cheeseocean.im.common.api.user.UserInfoService;
 import com.cheeseocean.im.common.api.user.UserSecurityService;
 import com.cheeseocean.im.common.core.auth.ImTokenService;
 import com.cheeseocean.im.common.core.store.auth.TokenRevocationStore;
-import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -60,7 +58,6 @@ public class ServerAdminController {
     private final UserInfoService userInfoService;
     private final UserSecurityService userSecurityService;
     private final GroupMembershipCommandService groupMembershipCommandService;
-    private final ConversationService conversationService;
     private final MessageSender messageSender;
     private final KickoffCommandService kickoffCommandService;
 
@@ -70,7 +67,6 @@ public class ServerAdminController {
             UserInfoService userInfoService,
             UserSecurityService userSecurityService,
             GroupMembershipCommandService groupMembershipCommandService,
-            ConversationService conversationService,
             MessageSender messageSender,
             KickoffCommandService kickoffCommandService) {
         this.imTokenService = imTokenService;
@@ -78,7 +74,6 @@ public class ServerAdminController {
         this.userInfoService = userInfoService;
         this.userSecurityService = userSecurityService;
         this.groupMembershipCommandService = groupMembershipCommandService;
-        this.conversationService = conversationService;
         this.messageSender = messageSender;
         this.kickoffCommandService = kickoffCommandService;
     }
@@ -255,12 +250,6 @@ public class ServerAdminController {
             members.add(member);
         }
         Group created = groupMembershipCommandService.createGroup(group, members);
-        if (!memberUserIds.isEmpty()) {
-            conversationService.createGroupChatConversations(
-                    created.getGroupId(),
-                    ConversationIdUtil.group(created.getGroupId()),
-                    memberUserIds);
-        }
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("groupId", created.getGroupId());
         resp.put("groupName", created.getGroupName());
@@ -288,14 +277,7 @@ public class ServerAdminController {
             member.setRoleLevel(GroupMemberRoleEnum.MEMBER);
             members.add(member);
         }
-        GroupMembershipChangeResult result = groupMembershipCommandService.addMembers(groupId, members);
-        if (result != null && result.getChangedUserIds() != null && !result.getChangedUserIds().isEmpty()) {
-            conversationService.createGroupChatConversations(
-                    groupId,
-                    ConversationIdUtil.group(groupId),
-                    result.getChangedUserIds());
-        }
-        return result;
+        return groupMembershipCommandService.addMembers(groupId, members);
     }
 
     /** 业务批量移除群成员。 */

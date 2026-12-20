@@ -2,6 +2,7 @@ package com.cheeseocean.im.common.core.business.repository;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -10,9 +11,9 @@ import java.util.Optional;
  * 用户-会话同步位点仓储抽象接口。
  *
  * <p>管理 {@link UserConversationSyncPoint} 的持久化，
- * 存储每位用户在每个会话中的三个序列水位（maxSeq / minSeq / readSeq）。
+ * 存储每位用户在每个会话中的四个正交序列水位（{@code readSeq} / {@code maxSeq} / {@code minSeq} / {@code deletedSeq}）。
  *
- * <p>该仓储是已读回执（read receipt）和多端同步的核心写路径，
+ * <p>该仓储是已读回执（read receipt）、消息删除边界和多端同步的核心写路径，
  * 故意与业务属性表分离，
  * 以减小文档体积、降低高频写入带来的并发竞争。
  *
@@ -78,9 +79,20 @@ public interface UserConversationSyncPointRepository {
 
     /**
      * 更新历史消息可见下界（minSeq）。
-     * 由消息清理任务调用，推进不可见水位线。
+     * 由消息清理任务调用，推进不可见水位线；不得覆盖 {@code deletedSeq}。
      */
     void updateMinSeq(String userId, String conversationId, long minSeq);
+
+    /** 查询用户在指定会话中主动删除会话时的消息边界（deletedSeq）。 */
+    long getDeletedSeq(String userId, String conversationId);
+
+    /**
+     * 单调推进用户主动删除会话的消息边界（deletedSeq）。
+     *
+     * <p>实现必须使用单调最大语义（{@code GREATEST} / {@code $max}），确保重试不回退，
+     * 且不得修改 {@code maxSeq} / {@code readSeq} / {@code minSeq}。</p>
+     */
+    void updateDeletedSeq(String userId, String conversationId, long deletedSeq);
 
     /** 查询用户在指定会话中的已读序列号。 */
     long getReadSeq(String userId, String conversationId);
@@ -101,6 +113,26 @@ public interface UserConversationSyncPointRepository {
      * 不存在的会话直接跳过。
      */
     List<UserConversationSyncPoint> findByIds(String userId, List<String> conversationIds);
+
+    /**
+     * 批量查询多个不同 {@code (userId, conversationId)} 的同步位点记录，缺失键直接跳过。
+     */
+    List<UserConversationSyncPoint> findByKeys(Collection<UserConversationRepository.ConversationKey> keys);
+
+    /**
+     * 在当前事务内按 {@code (userId, conversationId)} 升序锁定并返回同步位点（当前读），
+     * 用于将消息驱动补建视图与并发删除会话串行化，避免先检查后插入导致的旧重放复活。
+     *
+     * <p>关系型存储确保缺失键以零值行占位后执行 {@code ORDER BY user_id ASC, conversation_id ASC FOR UPDATE}。</p>
+     */
+    List<UserConversationSyncPoint> lockByKeys(Collection<UserConversationRepository.ConversationKey> keys);
+
+    /**
+     * 查询指定用户可能缺失会话视图的同步位点候选：
+     * 包括持久化已满足 {@code maxSeq > max(deletedSeq, minSeq)} 且视图缺失的会话，
+     * 以及 {@code deletedSeq > 0} 且视图缺失的会话（供同步路径复核热 {@code uc:max} 应对异步刷库窗口）。
+     */
+    List<UserConversationSyncPoint> findMissingViewCandidates(String userId, int limit);
 
     /**
      * 查询用户在所有会话中的偏移量列表。

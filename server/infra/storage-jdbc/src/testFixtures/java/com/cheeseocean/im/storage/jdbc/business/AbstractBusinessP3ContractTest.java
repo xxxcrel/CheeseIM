@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
+import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
@@ -22,8 +23,10 @@ import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.storage.jdbc.transaction.JdbcPersistenceTransactionExecutor;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -34,6 +37,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImDeviceConversationDelivery.IM_DEVICE_CONVERSATION_DELIVERY;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -179,6 +183,103 @@ public abstract class AbstractBusinessP3ContractTest {
 
         convRepo.delete("u1", "g:g1");
         assertThat(convRepo.findOne("u1", "g:g1")).isNull();
+    }
+
+    @Test
+    void userConversationConditionalInsertShouldReportExactCreatedKeysUnderConcurrency() throws Exception {
+        UserConversationRepository convRepo = new JdbcUserConversationRepository(dsl());
+        UserConversationSyncPointRepository syncRepo =
+                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
+        ConversationVersionLogRepository versionRepo =
+                new JdbcConversationVersionLogRepository(dsl(), transactionTemplate());
+
+        UserConversation initial = conversation("u1", "s:u1:u2", 1, "u2", ReceiveOption.RECEIVE.getCode(), 1_000L);
+        initial.setPinned(true);
+        initial.setAttachedInfo("{\"draft\":\"hello\"}");
+        assertThat(convRepo.createIfAbsent(initial)).isTrue();
+        assertThat(convRepo.createIfAbsent(
+                conversation("u1", "s:u1:u2", 1, "u2", ReceiveOption.BLOCK.getCode(), 2_000L))).isFalse();
+        assertThat(convRepo.findOne("u1", "s:u1:u2")).satisfies(saved -> {
+            assertThat(saved.isPinned()).isTrue();
+            assertThat(saved.getAttachedInfo()).isEqualTo("{\"draft\":\"hello\"}");
+            assertThat(saved.getReceiveOpt()).isEqualTo(ReceiveOption.RECEIVE.getCode());
+        });
+
+        List<UserConversationRepository.ConversationKey> batchInserted = convRepo.createIfAbsentBatch(List.of(
+                conversation("u1", "s:u1:u2", 1, "u2", ReceiveOption.BLOCK.getCode(), 3_000L),
+                conversation("u2", "s:u1:u2", 1, "u1", ReceiveOption.RECEIVE.getCode(), 3_000L),
+                conversation("u3", "g:crew", 2, "crew", ReceiveOption.RECEIVE.getCode(), 3_000L)));
+        assertThat(batchInserted).containsExactlyInAnyOrder(
+                new UserConversationRepository.ConversationKey("u2", "s:u1:u2"),
+                new UserConversationRepository.ConversationKey("u3", "g:crew"));
+
+        Set<UserConversationRepository.ConversationKey> existingKeys = convRepo.findExistingKeys(List.of(
+                new UserConversationRepository.ConversationKey("u1", "s:u1:u2"),
+                new UserConversationRepository.ConversationKey("u2", "s:u1:u2"),
+                new UserConversationRepository.ConversationKey("u9", "s:u1:u9")));
+        assertThat(existingKeys).containsExactlyInAnyOrder(
+                new UserConversationRepository.ConversationKey("u1", "s:u1:u2"),
+                new UserConversationRepository.ConversationKey("u2", "s:u1:u2"));
+
+        syncRepo.updateMaxSeq("u1", "s:u1:u2", 15L);
+        syncRepo.updateMinSeq("u2", "s:u1:u2", 8L);
+        syncRepo.updateDeletedSeq("u2", "s:u1:u2", 12L);
+        syncRepo.updateDeletedSeq("u2", "s:u1:u2", 9L);
+        syncRepo.updateMaxSeq("u2", "s:u1:u2", 20L);
+        assertThat(syncRepo.getDeletedSeq("u2", "s:u1:u2")).isEqualTo(12L);
+        assertThat(syncRepo.getMaxSeq("u2", "s:u1:u2")).isEqualTo(20L);
+        assertThat(syncRepo.findByKeys(List.of(
+                new UserConversationRepository.ConversationKey("u1", "s:u1:u2"),
+                new UserConversationRepository.ConversationKey("u2", "s:u1:u2"),
+                new UserConversationRepository.ConversationKey("u9", "s:u1:u9"))))
+                .hasSize(2);
+
+        // 同批同用户新增多条会话时，版本日志应连续单调递增。
+        versionRepo.appendBatch(List.of(
+                new ConversationVersionLogRepository.VersionLogEntry("u_batch", "s:u_batch:u1", ConversationVersionOperation.INSERT),
+                new ConversationVersionLogRepository.VersionLogEntry("u_batch", "s:u_batch:u2", ConversationVersionOperation.INSERT),
+                new ConversationVersionLogRepository.VersionLogEntry("u_other", "s:u_other:u1", ConversationVersionOperation.INSERT)));
+        String batchVersionId = versionRepo.findAnchor("u_batch").orElseThrow().versionId();
+        assertThat(versionRepo.findAfter("u_batch", batchVersionId, 0L, 10))
+                .extracting(ConversationVersionLog::getVersion)
+                .containsExactly(1L, 2L);
+        assertThat(versionRepo.findAnchor("u_other")).get()
+                .extracting(ConversationVersionLogRepository.ConversationVersionAnchor::version)
+                .isEqualTo(1L);
+
+        // 多线程并发竞争插入同一组主键，恰好有且仅有一次返回 true / 出现在 insertedKeys 中。
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        try {
+            List<Callable<Integer>> singleTasks = new ArrayList<>();
+            for (int t = 0; t < 8; t++) {
+                singleTasks.add(() -> convRepo.createIfAbsent(
+                        conversation("race_u", "s:race_u:peer", 1, "peer", ReceiveOption.RECEIVE.getCode(), 5_000L))
+                        ? 1 : 0);
+            }
+            int singleCreated = 0;
+            for (Future<Integer> future : pool.invokeAll(singleTasks)) {
+                singleCreated += future.get();
+            }
+            assertThat(singleCreated).isEqualTo(1);
+
+            List<Callable<List<UserConversationRepository.ConversationKey>>> batchTasks = new ArrayList<>();
+            for (int t = 0; t < 8; t++) {
+                batchTasks.add(() -> convRepo.createIfAbsentBatch(List.of(
+                        conversation("m1", "g:race_group", 2, "race_group", ReceiveOption.RECEIVE.getCode(), 6_000L),
+                        conversation("m2", "g:race_group", 2, "race_group", ReceiveOption.RECEIVE.getCode(), 6_000L),
+                        conversation("m3", "g:race_group", 2, "race_group", ReceiveOption.RECEIVE.getCode(), 6_000L))));
+            }
+            List<UserConversationRepository.ConversationKey> allInserted = new ArrayList<>();
+            for (Future<List<UserConversationRepository.ConversationKey>> future : pool.invokeAll(batchTasks)) {
+                allInserted.addAll(future.get());
+            }
+            assertThat(allInserted).containsExactlyInAnyOrder(
+                    new UserConversationRepository.ConversationKey("m1", "g:race_group"),
+                    new UserConversationRepository.ConversationKey("m2", "g:race_group"),
+                    new UserConversationRepository.ConversationKey("m3", "g:race_group"));
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -403,6 +504,99 @@ public abstract class AbstractBusinessP3ContractTest {
         assertThat(repo.append(shortLived)).isNotNull();
         JdbcStorageRetentionCleaner.CleanupSummary summary = cleaner.cleanOnce(now + 10_000L, 60_000L);
         assertThat(summary.deletedControlEvents()).isEqualTo(1);
+    }
+
+    @Test
+    void syncPointLockFindMissingAndFullTransactionDeadlockRetryContract() throws Exception {
+        UserConversationRepository convRepo = new JdbcUserConversationRepository(dsl());
+        UserConversationSyncPointRepository syncRepo =
+                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
+        ConversationVersionLogRepository versionRepo =
+                new JdbcConversationVersionLogRepository(dsl(), transactionTemplate());
+        PersistenceTransactionExecutor tx = new JdbcPersistenceTransactionExecutor(transactionTemplate());
+
+        // 1. deleted_seq 单调且不被 max_seq/read_seq/min_seq 覆盖；findMissingViewCandidates 反连接精准返回缺失候选。
+        convRepo.createIfAbsent(conversation("u_heal", "s:u_heal:present", 1, "present", ReceiveOption.RECEIVE.getCode(), 1_000L));
+        syncRepo.updateMaxSeq("u_heal", "s:u_heal:present", 50L);
+        syncRepo.updateMaxSeq("u_heal", "s:u_heal:missing_active", 102L);
+        syncRepo.updateDeletedSeq("u_heal", "s:u_heal:missing_active", 101L);
+        syncRepo.updateMaxSeq("u_heal", "s:u_heal:missing_deleted", 80L);
+        syncRepo.updateDeletedSeq("u_heal", "s:u_heal:missing_deleted", 80L);
+        syncRepo.updateMinSeq("u_heal", "s:u_heal:missing_active", 10L);
+        syncRepo.updateReadSeq("u_heal", "s:u_heal:missing_active", 90L);
+
+        assertThat(syncRepo.getDeletedSeq("u_heal", "s:u_heal:missing_active")).isEqualTo(101L);
+        List<UserConversationSyncPoint> candidates = syncRepo.findMissingViewCandidates("u_heal", 10);
+        assertThat(candidates)
+                .extracting(UserConversationSyncPoint::getConversationId)
+                .containsExactly("s:u_heal:missing_active", "s:u_heal:missing_deleted");
+
+        // 2. lockByKeys 在事务内自动初始化缺失同步位点并按升序锁定。
+        tx.execute(() -> {
+            List<UserConversationSyncPoint> locked = syncRepo.lockByKeys(List.of(
+                    new UserConversationRepository.ConversationKey("u_lock_z", "s:u_lock_a:u_lock_z"),
+                    new UserConversationRepository.ConversationKey("u_lock_a", "s:u_lock_a:u_lock_z")));
+            assertThat(locked)
+                    .extracting(UserConversationSyncPoint::getUserId)
+                    .containsExactly("u_lock_a", "u_lock_z");
+        });
+
+        // 3. 顶层死锁（PG 40P01 / MySQL 1213）整事务重跑恢复，嵌套事务中严禁在 rollback-only 事务内局部重试。
+        AtomicInteger topAttempts = new AtomicInteger();
+        tx.execute(() -> {
+            convRepo.createIfAbsent(conversation("u_retry", "s:u_retry:p1", 1, "p1", ReceiveOption.RECEIVE.getCode(), 1_000L));
+            if (topAttempts.incrementAndGet() == 1) {
+                throw new DeadlockLoserDataAccessException(
+                        "simulated deadlock", new SQLException("deadlock detected", "40P01", 1213));
+            }
+        });
+        assertThat(topAttempts.get()).isEqualTo(2);
+        assertThat(convRepo.findOne("u_retry", "s:u_retry:p1")).isNotNull();
+
+        AtomicInteger nestedAttempts = new AtomicInteger();
+        assertThatThrownBy(() -> tx.execute(() -> tx.execute(() -> {
+            nestedAttempts.incrementAndGet();
+            throw new DeadlockLoserDataAccessException(
+                    "simulated nested deadlock", new SQLException("deadlock detected", "40P01", 1213));
+        }))).isInstanceOf(DeadlockLoserDataAccessException.class);
+        // 外层事务在捕获异常后整体重试（共 3 次，每次嵌套仅 1 次，不会在同一次嵌套事务内局部重跑导致 N*N）。
+        assertThat(nestedAttempts.get()).isEqualTo(3);
+
+        // 4. 并发反序增量（u1:2, u9:1 与 u1:1, u9:2）多线程提交，版本日志无缺口、无重复。
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            List<Callable<Void>> tasks = new ArrayList<>();
+            for (int i = 0; i < 6; i++) {
+                final int idx = i;
+                tasks.add(() -> {
+                    if (idx % 2 == 0) {
+                        versionRepo.appendBatch(List.of(
+                                new ConversationVersionLogRepository.VersionLogEntry("conc_u1", "s:a:" + idx, ConversationVersionOperation.INSERT),
+                                new ConversationVersionLogRepository.VersionLogEntry("conc_u1", "s:b:" + idx, ConversationVersionOperation.INSERT),
+                                new ConversationVersionLogRepository.VersionLogEntry("conc_u9", "s:c:" + idx, ConversationVersionOperation.INSERT)));
+                    } else {
+                        versionRepo.appendBatch(List.of(
+                                new ConversationVersionLogRepository.VersionLogEntry("conc_u9", "s:d:" + idx, ConversationVersionOperation.INSERT),
+                                new ConversationVersionLogRepository.VersionLogEntry("conc_u9", "s:e:" + idx, ConversationVersionOperation.INSERT),
+                                new ConversationVersionLogRepository.VersionLogEntry("conc_u1", "s:f:" + idx, ConversationVersionOperation.INSERT)));
+                    }
+                    return null;
+                });
+            }
+            for (Future<Void> future : pool.invokeAll(tasks)) {
+                future.get();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        String u1Vid = versionRepo.findAnchor("conc_u1").orElseThrow().versionId();
+        String u9Vid = versionRepo.findAnchor("conc_u9").orElseThrow().versionId();
+        assertThat(versionRepo.findAfter("conc_u1", u1Vid, 0L, 50))
+                .extracting(ConversationVersionLog::getVersion)
+                .containsExactly(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L);
+        assertThat(versionRepo.findAfter("conc_u9", u9Vid, 0L, 50))
+                .extracting(ConversationVersionLog::getVersion)
+                .containsExactly(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L);
     }
 
     private static GroupMember member(

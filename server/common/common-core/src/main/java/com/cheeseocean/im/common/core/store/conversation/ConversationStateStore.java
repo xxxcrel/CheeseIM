@@ -12,6 +12,32 @@ import java.util.Map;
  */
 public interface ConversationStateStore {
 
+    /** 单聊会话参与者视图已确认就绪的标准标记值。 */
+    String VIEW_READY_VALUE = "R";
+    /** 普通群按成员版本确认就绪的标记前缀（格式 {@code R:<membershipVersion>}）。 */
+    String VIEW_READY_GROUP_PREFIX = "R:";
+    /** 删除事务进行中预占位令牌前缀（禁止并发 ensure 写入就绪态）。 */
+    String VIEW_DELETE_PENDING_PREFIX = "DEL:";
+    /** 删除事务提交后的失效令牌前缀。 */
+    String VIEW_DELETED_PREFIX = "D:";
+    /** 冷未命中核验探针令牌前缀（消除失效令牌淘汰后的 null->R ABA 风险）。 */
+    String VIEW_PENDING_PROBE_PREFIX = "P:";
+
+    /** 构造普通群指定成员版本的视图就绪标记值（{@code R:<membershipVersion>}）。 */
+    static String groupViewReadyValue(long membershipVersion) {
+        if (membershipVersion <= 0L) {
+            throw new IllegalArgumentException("membershipVersion must be positive: " + membershipVersion);
+        }
+        return VIEW_READY_GROUP_PREFIX + membershipVersion;
+    }
+
+    /** 批量 CAS 写入会话视图就绪标记的入参项。 */
+    record ViewReadyCasUpdate(
+            String conversationId,
+            String expectedToken,
+            String readyValue) {
+    }
+
     /** 已读状态原子推进结果。 */
     record ReadState(long readSeq, int unread, boolean changed) {
     }
@@ -264,4 +290,105 @@ public interface ConversationStateStore {
     }
 
     void setUnread(String userId, String conversationId, int unreadCount);
+
+    /**
+     * 查询会话视图就绪令牌：单聊 {@link #VIEW_READY_VALUE}、普通群 {@code R:<membershipVersion>}
+     * 表示对应视图已就绪；{@code null}、{@code P:*}、{@code DEL:*} 或 {@code D:*} 表示需要经 {@code postbook} 核验补建。
+     */
+    default String getConversationViewReadyToken(String conversationId) {
+        return null;
+    }
+
+    /**
+     * 批量查询多个会话的视图就绪令牌；缺失键不出现在返回 Map 中。
+     */
+    default Map<String, String> getConversationViewReadyTokens(Collection<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> result = new LinkedHashMap<>(conversationIds.size());
+        for (String conversationId : conversationIds) {
+            if (conversationId != null && !conversationId.isBlank()) {
+                String token = getConversationViewReadyToken(conversationId);
+                if (token != null) {
+                    result.put(conversationId, token);
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 冷未命中时原子占位非空探针令牌 {@code P:<uuid>} 并返回键中实际令牌（若已有值则原样返回），
+     * 确保后续 CAS 始终携带非空期望令牌，消除失效令牌被淘汰后延迟 CAS 引发的 ABA 风险。
+     */
+    default String claimConversationViewProbeTokenIfAbsent(String conversationId) {
+        return getConversationViewReadyToken(conversationId);
+    }
+
+    /**
+     * 批量为冷未命中会话原子占位非空探针令牌。
+     */
+    default Map<String, String> claimConversationViewProbeTokensIfAbsent(Collection<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> result = new LinkedHashMap<>(conversationIds.size());
+        for (String conversationId : conversationIds) {
+            if (conversationId != null && !conversationId.isBlank()) {
+                String token = claimConversationViewProbeTokenIfAbsent(conversationId);
+                if (token != null) {
+                    result.put(conversationId, token);
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 仅在当前令牌等于 {@code expectedToken}、非 {@code DEL:*} 删除进行态且不降级群成员版本时，
+     * 原子写入指定就绪标记（单聊 {@link #VIEW_READY_VALUE} / 普通群 {@code R:<membershipVersion>}）。
+     */
+    default boolean markConversationViewReadyIfUnchanged(
+            String conversationId,
+            String expectedToken,
+            String readyValue) {
+        return false;
+    }
+
+    /**
+     * 单聊便捷重载：按期望令牌 CAS 写入 {@link #VIEW_READY_VALUE}。
+     */
+    default boolean markConversationViewReadyIfUnchanged(String conversationId, String expectedToken) {
+        return markConversationViewReadyIfUnchanged(conversationId, expectedToken, VIEW_READY_VALUE);
+    }
+
+    /**
+     * 批量按期望令牌与目标就绪值 CAS 写入多个会话的视图就绪标记。
+     */
+    default void markConversationViewsReadyIfUnchanged(List<ViewReadyCasUpdate> updates) {
+        if (updates == null || updates.isEmpty()) {
+            return;
+        }
+        for (ViewReadyCasUpdate update : updates) {
+            if (update != null && update.conversationId() != null && !update.conversationId().isBlank()) {
+                markConversationViewReadyIfUnchanged(
+                        update.conversationId(), update.expectedToken(), update.readyValue());
+            }
+        }
+    }
+
+    /**
+     * 删除事务开始前预写短 TTL 删除进行中令牌 {@code DEL:<uuid>}，
+     * 阻止删除期间并发 ensure 写回就绪标记并消除提交后进程崩溃留存陈旧 {@code R} 的窗口。
+     */
+    default void markConversationViewDeletePending(String conversationId) {
+    }
+
+    /**
+     * 删除会话提交后写入唯一失效令牌 {@code D:<uuid>}，
+     * 解除删除进行中阻断并促使删后新消息核验补建缺失侧。
+     */
+    default void invalidateConversationViewReady(String conversationId) {
+    }
 }

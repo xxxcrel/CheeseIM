@@ -2,9 +2,11 @@ package com.cheeseocean.im.common.api.conversation;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationIncrementalSyncResult;
+import com.cheeseocean.im.common.api.dto.conversation.EnsureSingleConversationRequest;
 import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * 会话统一服务接口。
@@ -73,14 +75,27 @@ public interface ConversationService {
     List<String> getOfflinePushUserIds(String conversationId, List<String> candidateUserIds);
 
     /**
-     * 创建单聊或通知会话。
+     * 批量保障消息驱动的单聊会话视图存在（按触发序号区分新消息与删后/清空旧重放）。
+     *
+     * <p>所有有效请求的 {@code triggerSeq} 必须严格大于 0；非正值直接拒绝，防止绕过删除与清空边界。</p>
+     *
+     * @return 所有必需参与者视图均已确认就绪的会话 ID 集合
      */
-    void createSingleChatConversation(String senderId, String recvId, String conversationId, int conversationType);
+    Set<String> ensureSingleChatConversations(List<EnsureSingleConversationRequest> requests);
 
     /**
-     * 为群成员批量创建群会话。
+     * 按触发消息序号为普通群成员页幂等补建群会话视图（旧消息重放不复活已删除会话）。
+     *
+     * <p>{@code triggerSeq} 必须严格大于 0；显式建群与新增成员的初始视图维护收口在
+     * {@code postbook} 群成员领域事务内，不经本消息驱动契约绕过。</p>
+     *
+     * @return 本页全部成员均确认拥有会话视图时返回 {@code true}
      */
-    void createGroupChatConversations(String groupId, String conversationId, List<String> userIds);
+    boolean ensureGroupChatConversations(
+            String groupId,
+            String conversationId,
+            List<String> userIds,
+            long triggerSeq);
 
     /**
      * 批量设置会话配置。

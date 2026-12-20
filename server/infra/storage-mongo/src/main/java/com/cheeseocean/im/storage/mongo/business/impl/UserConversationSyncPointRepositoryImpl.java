@@ -1,21 +1,29 @@
 package com.cheeseocean.im.storage.mongo.business.impl;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
+import com.cheeseocean.im.storage.mongo.business.document.conversation.UserConversationDoc;
 import com.cheeseocean.im.storage.mongo.business.document.conversation.UserConversationSyncPointDoc;
+import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
-import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.BulkOperations;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -62,6 +70,7 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
                     .setOnInsert("conversationId", update.conversationId())
                     .setOnInsert("maxSeq", 0L)
                     .setOnInsert("minSeq", 0L)
+                    .setOnInsert("deletedSeq", 0L)
                     .max("readSeq", update.readSeq());
             bulk.upsert(query, mongoUpdate);
             accepted++;
@@ -108,6 +117,7 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
                     .setOnInsert("conversationId", update.conversationId())
                     .setOnInsert("minSeq", 0L)
                     .setOnInsert("readSeq", 0L)
+                    .setOnInsert("deletedSeq", 0L)
                     .max("maxSeq", update.maxSeq());
             bulk.upsert(query, mongoUpdate);
             accepted++;
@@ -129,7 +139,49 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
         if (minSeq < 0L) {
             throw new IllegalArgumentException("minSeq must not be negative: " + minSeq);
         }
-        upsertSeqField(userId, conversationId, "minSeq", minSeq, "maxSeq", 0L, "readSeq", 0L);
+        String id = docId(userId, conversationId);
+        Query query = Query.query(Criteria.where("_id").is(id)
+                .and("userId").is(userId)
+                .and("conversationId").is(conversationId));
+        Update update = new Update()
+                .setOnInsert("_id", id)
+                .setOnInsert("userId", userId)
+                .setOnInsert("conversationId", conversationId)
+                .setOnInsert("maxSeq", 0L)
+                .setOnInsert("readSeq", 0L)
+                .setOnInsert("deletedSeq", 0L)
+                .set("minSeq", minSeq);
+        mongoTemplate.upsert(query, update, UserConversationSyncPointDoc.class);
+    }
+
+    @Override
+    public long getDeletedSeq(String userId, String conversationId) {
+        return find(userId, conversationId)
+                .map(UserConversationSyncPoint::getDeletedSeq)
+                .orElse(0L);
+    }
+
+    @Override
+    public void updateDeletedSeq(String userId, String conversationId, long deletedSeq) {
+        if (userId == null || userId.isBlank() || conversationId == null || conversationId.isBlank()) {
+            return;
+        }
+        if (deletedSeq < 0L) {
+            throw new IllegalArgumentException("deletedSeq must not be negative: " + deletedSeq);
+        }
+        String id = docId(userId, conversationId);
+        Query query = Query.query(Criteria.where("_id").is(id)
+                .and("userId").is(userId)
+                .and("conversationId").is(conversationId));
+        Update update = new Update()
+                .setOnInsert("_id", id)
+                .setOnInsert("userId", userId)
+                .setOnInsert("conversationId", conversationId)
+                .setOnInsert("readSeq", 0L)
+                .setOnInsert("maxSeq", 0L)
+                .setOnInsert("minSeq", 0L)
+                .max("deletedSeq", deletedSeq);
+        mongoTemplate.upsert(query, update, UserConversationSyncPointDoc.class);
     }
 
     @Override
@@ -196,6 +248,110 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
     }
 
     @Override
+    public List<UserConversationSyncPoint> findByKeys(Collection<UserConversationRepository.ConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<String> docIds = new ArrayList<>(keys.size());
+        Set<String> seen = new LinkedHashSet<>(keys.size());
+        for (UserConversationRepository.ConversationKey key : keys) {
+            if (key == null
+                    || key.ownerUserId() == null || key.ownerUserId().isBlank()
+                    || key.conversationId() == null || key.conversationId().isBlank()) {
+                continue;
+            }
+            String id = docId(key.ownerUserId(), key.conversationId());
+            if (seen.add(id)) {
+                docIds.add(id);
+            }
+        }
+        if (docIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Query query = Query.query(Criteria.where("_id").in(docIds));
+        return mongoTemplate.find(query, UserConversationSyncPointDoc.class).stream()
+                .map(this::toDomain)
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    @Override
+    public List<UserConversationSyncPoint> lockByKeys(Collection<UserConversationRepository.ConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Set<UserConversationRepository.ConversationKey> unique = new LinkedHashSet<>(keys.size());
+        for (UserConversationRepository.ConversationKey key : keys) {
+            if (key != null
+                    && key.ownerUserId() != null && !key.ownerUserId().isBlank()
+                    && key.conversationId() != null && !key.conversationId().isBlank()) {
+                unique.add(key);
+            }
+        }
+        if (unique.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<UserConversationRepository.ConversationKey> sorted = new ArrayList<>(unique);
+        sorted.sort(Comparator.comparing(UserConversationRepository.ConversationKey::ownerUserId)
+                .thenComparing(UserConversationRepository.ConversationKey::conversationId));
+        List<UserConversationSyncPoint> result = new ArrayList<>(sorted.size());
+        for (UserConversationRepository.ConversationKey key : sorted) {
+            UserConversationSyncPointDoc locked = lockSingleKey(key.ownerUserId(), key.conversationId());
+            if (locked != null) {
+                result.add(toDomain(locked));
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public List<UserConversationSyncPoint> findMissingViewCandidates(String userId, int limit) {
+        if (userId == null || userId.isBlank()) {
+            return new ArrayList<>();
+        }
+        int effectiveLimit = limit <= 0 ? 200 : Math.min(limit, 1_000);
+        List<UserConversationSyncPointDoc> allPoints = mongoTemplate.find(
+                Query.query(Criteria.where("userId").is(userId)),
+                UserConversationSyncPointDoc.class);
+        List<UserConversationSyncPointDoc> relevant = new ArrayList<>();
+        List<String> candidateDocIds = new ArrayList<>();
+        for (UserConversationSyncPointDoc doc : allPoints) {
+            if (doc == null || doc.getConversationId() == null || doc.getConversationId().isBlank()) {
+                continue;
+            }
+            boolean activeAboveFloor = doc.getMaxSeq() > Math.max(doc.getDeletedSeq(), doc.getMinSeq());
+            if (activeAboveFloor || doc.getDeletedSeq() > 0L) {
+                relevant.add(doc);
+                candidateDocIds.add(docId(userId, doc.getConversationId()));
+            }
+        }
+        if (relevant.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Query existingViewsQuery = Query.query(Criteria.where("_id").in(candidateDocIds)
+                .and("ownerUserId").is(userId));
+        existingViewsQuery.fields().include("conversationId");
+        Set<String> existingConvIds = new HashSet<>();
+        for (UserConversationDoc view : mongoTemplate.find(existingViewsQuery, UserConversationDoc.class)) {
+            if (view != null && view.getConversationId() != null) {
+                existingConvIds.add(view.getConversationId());
+            }
+        }
+        List<UserConversationSyncPoint> missing = new ArrayList<>();
+        for (UserConversationSyncPointDoc doc : relevant) {
+            if (!existingConvIds.contains(doc.getConversationId())) {
+                missing.add(toDomain(doc));
+            }
+        }
+        missing.sort(Comparator.comparingInt((UserConversationSyncPoint sp) ->
+                        sp.getMaxSeq() > Math.max(sp.getDeletedSeq(), sp.getMinSeq()) ? 0 : 1)
+                .thenComparing(UserConversationSyncPoint::getConversationId));
+        if (missing.size() > effectiveLimit) {
+            return new ArrayList<>(missing.subList(0, effectiveLimit));
+        }
+        return missing;
+    }
+
+    @Override
     public List<UserConversationSyncPoint> findByUserId(String userId) {
         Query query = Query.query(Criteria.where("userId").is(userId));
         return mongoTemplate.find(query, UserConversationSyncPointDoc.class).stream()
@@ -203,17 +359,8 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
                 .collect(Collectors.toCollection(ArrayList::new));
     }
 
-    private void upsertSeqField(
-            String userId,
-            String conversationId,
-            String seqField,
-            long seq,
-            String companionFieldA,
-            long companionValueA,
-            String companionFieldB,
-            long companionValueB) {
+    private UserConversationSyncPointDoc lockSingleKey(String userId, String conversationId) {
         String id = docId(userId, conversationId);
-        // 任何单一水位写入都顺手补齐其余默认字段，保证文档结构稳定。
         Query query = Query.query(Criteria.where("_id").is(id)
                 .and("userId").is(userId)
                 .and("conversationId").is(conversationId));
@@ -221,10 +368,17 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
                 .setOnInsert("_id", id)
                 .setOnInsert("userId", userId)
                 .setOnInsert("conversationId", conversationId)
-                .setOnInsert(companionFieldA, companionValueA)
-                .setOnInsert(companionFieldB, companionValueB)
-                .set(seqField, seq);
-        mongoTemplate.upsert(query, update, UserConversationSyncPointDoc.class);
+                .setOnInsert("readSeq", 0L)
+                .setOnInsert("maxSeq", 0L)
+                .setOnInsert("minSeq", 0L)
+                .max("deletedSeq", 0L);
+        FindAndModifyOptions options = FindAndModifyOptions.options().upsert(true).returnNew(true);
+        try {
+            return mongoTemplate.findAndModify(query, update, options, UserConversationSyncPointDoc.class);
+        } catch (DuplicateKeyException ignored) {
+            return mongoTemplate.findAndModify(query, update,
+                    FindAndModifyOptions.options().returnNew(true), UserConversationSyncPointDoc.class);
+        }
     }
 
     private UserConversationSyncPoint toDomain(UserConversationSyncPointDoc doc) {
@@ -235,6 +389,7 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
         syncPoint.setReadSeq(doc.getReadSeq());
         syncPoint.setMaxSeq(doc.getMaxSeq());
         syncPoint.setMinSeq(doc.getMinSeq());
+        syncPoint.setDeletedSeq(doc.getDeletedSeq());
         return syncPoint;
     }
 

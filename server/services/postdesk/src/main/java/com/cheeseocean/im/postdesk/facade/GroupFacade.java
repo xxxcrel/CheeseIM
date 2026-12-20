@@ -3,7 +3,6 @@ package com.cheeseocean.im.postdesk.facade;
 import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.business.domain.User;
-import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.GroupMemberRoleEnum;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
@@ -14,7 +13,6 @@ import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.user.UserInfoService;
-import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.postdesk.model.request.CreateGroupRequest;
 import com.cheeseocean.im.postdesk.model.request.MuteGroupMemberRequest;
 import com.cheeseocean.im.postdesk.model.request.UpdateGroupRequest;
@@ -42,17 +40,14 @@ public class GroupFacade {
 
     private final GroupMembershipQueryService groupMembershipQueryService;
     private final GroupMembershipCommandService groupMembershipCommandService;
-    private final ConversationService conversationService;
     private final UserInfoService userInfoService;
 
     public GroupFacade(
             GroupMembershipQueryService groupMembershipQueryService,
             GroupMembershipCommandService groupMembershipCommandService,
-            ConversationService conversationService,
             UserInfoService userInfoService) {
         this.groupMembershipQueryService = groupMembershipQueryService;
         this.groupMembershipCommandService = groupMembershipCommandService;
-        this.conversationService = conversationService;
         this.userInfoService = userInfoService;
     }
 
@@ -97,14 +92,9 @@ public class GroupFacade {
         }
 
         Group created = groupMembershipCommandService.createGroup(group, initialMembers);
-        List<String> memberIdList = new ArrayList<>(uniqueMemberIds);
-        conversationService.createGroupChatConversations(
-                created.getGroupId(),
-                ConversationIdUtil.group(created.getGroupId()),
-                memberIdList);
 
         GroupMember ownerRecord = initialMembers.get(0);
-        return toDetailResponse(created, ownerRecord, creatorUserId, memberIdList.size());
+        return toDetailResponse(created, ownerRecord, creatorUserId, uniqueMemberIds.size());
     }
 
     /** 查询群详细资料与当前登录用户的群内角色（仅群成员可查看）。 */
@@ -203,14 +193,7 @@ public class GroupFacade {
             member.setRoleLevel(GroupMemberRoleEnum.MEMBER);
             members.add(member);
         }
-        GroupMembershipChangeResult result = groupMembershipCommandService.inviteMembers(groupId, operatorUserId, members);
-        if (result != null && result.getChangedUserIds() != null && !result.getChangedUserIds().isEmpty()) {
-            conversationService.createGroupChatConversations(
-                    groupId,
-                    ConversationIdUtil.group(groupId),
-                    result.getChangedUserIds());
-        }
-        return result;
+        return groupMembershipCommandService.inviteMembers(groupId, operatorUserId, members);
     }
 
     /** 按权限层级批量或单个移除群成员。 */

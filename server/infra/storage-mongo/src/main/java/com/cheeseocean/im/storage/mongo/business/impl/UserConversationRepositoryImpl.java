@@ -4,6 +4,10 @@ import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.storage.mongo.business.document.conversation.UserConversationDoc;
 import com.cheeseocean.im.common.core.business.repository.RepositoryLimits;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
+import com.mongodb.bulk.BulkWriteResult;
+import com.mongodb.bulk.BulkWriteUpsert;
+import com.mongodb.client.result.UpdateResult;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.BulkOperationException;
 import org.springframework.data.mongodb.core.BulkOperations;
@@ -12,11 +16,15 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
-import java.util.ArrayList;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -33,7 +41,12 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
     }
 
     @Override
-    public void createIfAbsent(UserConversation conversation) {
+    public boolean createIfAbsent(UserConversation conversation) {
+        if (conversation == null
+                || isBlank(conversation.getOwnerUserId())
+                || isBlank(conversation.getConversationId())) {
+            return false;
+        }
         // 只在首次建会话时写入默认状态，避免覆盖用户后续的个性化配置。
         String id = docId(conversation.getOwnerUserId(), conversation.getConversationId());
         Instant now = now(conversation.getCreatedAt(), conversation.getUpdatedAt());
@@ -55,22 +68,36 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
                 .setOnInsert("latestCleanupTime", conversation.getLatestCleanupTime())
                 .setOnInsert("createdAt", now)
                 .setOnInsert("updatedAt", now);
-        mongoTemplate.upsert(query, update, UserConversationDoc.class);
+        try {
+            UpdateResult result = mongoTemplate.upsert(query, update, UserConversationDoc.class);
+            return result.getUpsertedId() != null;
+        } catch (DuplicateKeyException ignored) {
+            return false;
+        }
     }
 
     @Override
-    public void createIfAbsentBatch(List<UserConversation> conversations) {
+    public List<ConversationKey> createIfAbsentBatch(List<UserConversation> conversations) {
         if (conversations == null || conversations.isEmpty()) {
-            return;
+            return List.of();
         }
-        BulkOperations bulkOps = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, UserConversationDoc.class);
-        int accepted = 0;
+        Map<ConversationKey, UserConversation> deduped = new LinkedHashMap<>(conversations.size());
         for (UserConversation conversation : conversations) {
             if (conversation == null
                     || isBlank(conversation.getOwnerUserId())
                     || isBlank(conversation.getConversationId())) {
                 continue;
             }
+            deduped.putIfAbsent(
+                    new ConversationKey(conversation.getOwnerUserId(), conversation.getConversationId()),
+                    conversation);
+        }
+        if (deduped.isEmpty()) {
+            return List.of();
+        }
+        List<UserConversation> valid = new ArrayList<>(deduped.values());
+        BulkOperations bulkOps = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, UserConversationDoc.class);
+        for (UserConversation conversation : valid) {
             String id = docId(conversation.getOwnerUserId(), conversation.getConversationId());
             Instant now = now(conversation.getCreatedAt(), conversation.getUpdatedAt());
             Update update = new Update()
@@ -90,18 +117,58 @@ public class UserConversationRepositoryImpl implements UserConversationRepositor
                     .setOnInsert("createdAt", now)
                     .setOnInsert("updatedAt", now);
             bulkOps.upsert(identity(conversation.getOwnerUserId(), conversation.getConversationId()), update);
-            accepted++;
         }
-        if (accepted == 0) {
-            return;
-        }
+        BulkWriteResult result;
         try {
-            bulkOps.execute();
+            result = bulkOps.execute();
         } catch (BulkOperationException ex) {
             if (!isAllDuplicateKeyErrors(ex)) {
                 throw ex;
             }
+            result = ex.getResult();
         }
+        if (result == null || result.getUpserts() == null || result.getUpserts().isEmpty()) {
+            return List.of();
+        }
+        List<ConversationKey> inserted = new ArrayList<>(result.getUpserts().size());
+        for (BulkWriteUpsert upsert : result.getUpserts()) {
+            int index = upsert.getIndex();
+            if (index >= 0 && index < valid.size()) {
+                UserConversation created = valid.get(index);
+                inserted.add(new ConversationKey(created.getOwnerUserId(), created.getConversationId()));
+            }
+        }
+        return inserted;
+    }
+
+    @Override
+    public Set<ConversationKey> findExistingKeys(Collection<ConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return Set.of();
+        }
+        List<String> docIds = new ArrayList<>(keys.size());
+        Set<String> seen = new LinkedHashSet<>(keys.size());
+        for (ConversationKey key : keys) {
+            if (key == null || isBlank(key.ownerUserId()) || isBlank(key.conversationId())) {
+                continue;
+            }
+            String id = docId(key.ownerUserId(), key.conversationId());
+            if (seen.add(id)) {
+                docIds.add(id);
+            }
+        }
+        if (docIds.isEmpty()) {
+            return Set.of();
+        }
+        Query query = Query.query(Criteria.where("_id").in(docIds));
+        query.fields().include("ownerUserId").include("conversationId");
+        Set<ConversationKey> existing = new LinkedHashSet<>();
+        for (UserConversationDoc doc : mongoTemplate.find(query, UserConversationDoc.class)) {
+            if (doc != null && !isBlank(doc.getOwnerUserId()) && !isBlank(doc.getConversationId())) {
+                existing.add(new ConversationKey(doc.getOwnerUserId(), doc.getConversationId()));
+            }
+        }
+        return existing;
     }
 
     @Override

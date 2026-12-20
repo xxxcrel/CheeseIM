@@ -1,21 +1,27 @@
 package com.cheeseocean.im.postbook.service.conversation;
 
-import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationIncrementalSyncResult;
+import com.cheeseocean.im.common.api.dto.conversation.EnsureSingleConversationRequest;
 import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
 import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
+import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
+import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
+import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.function.LongSupplier;
 
 /**
@@ -24,7 +30,7 @@ import java.util.function.LongSupplier;
  * <p>对外维持唯一 {@link ConversationService} Dubbo 契约，内部职责拆分为
  * {@link ConversationViewCache}（视图查询与缓存失效）、
  * {@link ConversationVersionSyncCoordinator}（版本增量/全量同步）与
- * {@link ConversationSettingsMutationService}（创建、授权预检配置更新与删除）。</p>
+ * {@link ConversationSettingsMutationService}（消息驱动补建、授权预检配置更新、删除与同步自愈）。</p>
  *
  * @author xxxcrel
  */
@@ -41,59 +47,78 @@ public class ConversationServiceImpl implements ConversationService {
 
     @Autowired
     public ConversationServiceImpl(
+            ConversationViewCache viewCache,
+            ConversationSettingsMutationService settingsMutationService,
             UserConversationRepository stateRepository,
             ConversationVersionLogRepository versionLogRepository,
-            ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
-            CacheStore cacheStore,
-            ConversationPermissionServiceImpl accessPermissionService,
-            PersistenceTransactionExecutor transactionExecutor,
-            PostCommitCacheInvalidator cacheInvalidator) {
-        this(stateRepository, versionLogRepository, deliveryPreferenceRepository, cacheStore,
-                accessPermissionService, transactionExecutor, cacheInvalidator,
-                System::currentTimeMillis, DEFAULT_LATE_COMMIT_GRACE_MILLIS);
-    }
-
-    public ConversationServiceImpl(
-            UserConversationRepository stateRepository,
-            ConversationVersionLogRepository versionLogRepository,
-            ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
-            CacheStore cacheStore,
             ConversationPermissionServiceImpl accessPermissionService) {
-        this(stateRepository, versionLogRepository, deliveryPreferenceRepository, cacheStore,
-                accessPermissionService, Runnable::run, PostCommitCacheInvalidator.manual(),
-                System::currentTimeMillis, DEFAULT_LATE_COMMIT_GRACE_MILLIS);
+        this(
+                viewCache,
+                settingsMutationService,
+                stateRepository,
+                versionLogRepository,
+                accessPermissionService,
+                System::currentTimeMillis,
+                DEFAULT_LATE_COMMIT_GRACE_MILLIS);
     }
 
     ConversationServiceImpl(
             UserConversationRepository stateRepository,
             ConversationVersionLogRepository versionLogRepository,
             ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            GroupRepository groupRepository,
+            ConversationStateStore conversationStateStore,
             CacheStore cacheStore,
             ConversationPermissionServiceImpl accessPermissionService,
             PersistenceTransactionExecutor transactionExecutor,
             PostCommitCacheInvalidator cacheInvalidator,
             LongSupplier clockMillis,
             long lateCommitGraceMillis) {
-        this.viewCache = new ConversationViewCache(
+        ConversationViewCache localViewCache = new ConversationViewCache(
                 stateRepository,
                 deliveryPreferenceRepository,
                 cacheStore,
                 accessPermissionService,
                 cacheInvalidator);
+        ConversationSettingsMutationService localMutationService = new ConversationSettingsMutationService(
+                stateRepository,
+                versionLogRepository,
+                deliveryPreferenceRepository,
+                syncPointRepository,
+                groupRepository,
+                conversationStateStore,
+                accessPermissionService,
+                transactionExecutor,
+                localViewCache);
+        this.viewCache = localViewCache;
+        this.settingsMutationService = localMutationService;
         this.versionSyncCoordinator = new ConversationVersionSyncCoordinator(
                 stateRepository,
                 versionLogRepository,
                 accessPermissionService,
-                viewCache,
+                localViewCache,
                 clockMillis,
                 lateCommitGraceMillis);
-        this.settingsMutationService = new ConversationSettingsMutationService(
-                stateRepository,
-                versionLogRepository,
-                deliveryPreferenceRepository,
-                accessPermissionService,
-                transactionExecutor,
-                viewCache);
+    }
+
+    private ConversationServiceImpl(
+            ConversationViewCache viewCache,
+            ConversationSettingsMutationService settingsMutationService,
+            UserConversationRepository stateRepository,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationPermissionServiceImpl accessPermissionService,
+            LongSupplier clockMillis,
+            long lateCommitGraceMillis) {
+        this.viewCache = Objects.requireNonNull(viewCache, "viewCache");
+        this.settingsMutationService = Objects.requireNonNull(settingsMutationService, "settingsMutationService");
+        this.versionSyncCoordinator = new ConversationVersionSyncCoordinator(
+                Objects.requireNonNull(stateRepository, "stateRepository"),
+                Objects.requireNonNull(versionLogRepository, "versionLogRepository"),
+                Objects.requireNonNull(accessPermissionService, "accessPermissionService"),
+                this.viewCache,
+                Objects.requireNonNull(clockMillis, "clockMillis"),
+                lateCommitGraceMillis);
     }
 
     @Override
@@ -137,6 +162,8 @@ public class ConversationServiceImpl implements ConversationService {
             String versionId,
             long version,
             long idHash) {
+        // 先基于持久化同步点事实自愈因陈旧 Redis 就绪标记漏建的视图，使当次同步立即可见。
+        settingsMutationService.reconcileMissingViewsForUser(ownerUserId);
         return versionSyncCoordinator.syncConversations(ownerUserId, versionId, version, idHash);
     }
 
@@ -151,17 +178,17 @@ public class ConversationServiceImpl implements ConversationService {
     }
 
     @Override
-    public void createSingleChatConversation(
-            String senderId,
-            String recvId,
-            String conversationId,
-            int conversationType) {
-        settingsMutationService.createSingleChatConversation(senderId, recvId, conversationId, conversationType);
+    public Set<String> ensureSingleChatConversations(List<EnsureSingleConversationRequest> requests) {
+        return settingsMutationService.ensureSingleChatConversations(requests);
     }
 
     @Override
-    public void createGroupChatConversations(String groupId, String conversationId, List<String> userIds) {
-        settingsMutationService.createGroupChatConversations(groupId, conversationId, userIds);
+    public boolean ensureGroupChatConversations(
+            String groupId,
+            String conversationId,
+            List<String> userIds,
+            long triggerSeq) {
+        return settingsMutationService.ensureGroupChatConversations(groupId, conversationId, userIds, triggerSeq);
     }
 
     @Override

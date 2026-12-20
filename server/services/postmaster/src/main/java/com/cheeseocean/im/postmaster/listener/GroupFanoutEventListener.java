@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
@@ -19,6 +20,7 @@ import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.dubbo.config.annotation.DubboReference;
+import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -34,6 +36,7 @@ import java.util.UUID;
 @Component
 public class GroupFanoutEventListener {
 
+    private static final Logger log = CommonLoggers.POSTMASTER;
     private static final long MEMBER_PAGE_CACHE_TTL_MS = 30_000L;
     private static final int MEMBER_PAGE_CACHE_MAX_ENTRIES = 10_000;
 
@@ -122,6 +125,10 @@ public class GroupFanoutEventListener {
             throw new IllegalStateException(
                     "Group membership version is required: jobId=" + event.getJobId());
         }
+        String targetViewReadyValue = ConversationStateStore.groupViewReadyValue(event.getMembershipVersion());
+        String expectedViewReadyToken = event.isCreateConversation()
+                ? resolveGroupExpectedReadyToken(event.getConversationId())
+                : null;
         GroupMemberPage firstPage = loadMemberPageCached(
                 event.getGroupId(),
                 event.getMembershipVersion(),
@@ -130,7 +137,10 @@ public class GroupFanoutEventListener {
                 "",
                 memberPageSize);
         if (firstPage == null || !firstPage.isHasMore()) {
-            processPage(event, messages, minSeq, maxSeq, firstPage);
+            boolean pageReady = processPage(event, messages, minSeq, maxSeq, firstPage);
+            if (event.isCreateConversation() && pageReady) {
+                markViewReadySafely(event.getConversationId(), expectedViewReadyToken, targetViewReadyValue);
+            }
             return;
         }
         String ownerToken = UUID.randomUUID().toString();
@@ -146,6 +156,7 @@ public class GroupFanoutEventListener {
             throw new IllegalStateException(
                     "Group fanout job has no persisted membership version: " + event.getJobId());
         }
+        String claimReadyValue = ConversationStateStore.groupViewReadyValue(claim.membershipVersion());
         try {
             long afterJoinedVersion = claim.joinedVersion();
             String afterUserId = claim.userId();
@@ -157,6 +168,8 @@ public class GroupFanoutEventListener {
                             && nullSafe(afterEpochId).isEmpty()
                             ? firstPage
                             : null;
+            boolean startedFromBeginning = prefetchedPage != null;
+            boolean allPagesReady = true;
             while (true) {
                 GroupMemberPage page = prefetchedPage;
                 prefetchedPage = null;
@@ -175,11 +188,17 @@ public class GroupFanoutEventListener {
                         throw new IllegalStateException("Group member page cannot be empty when hasMore=true");
                     }
                     requireCompleted(event.getJobId(), ownerToken, claim.generation());
+                    if (event.isCreateConversation() && startedFromBeginning && allPagesReady) {
+                        markViewReadySafely(event.getConversationId(), expectedViewReadyToken, claimReadyValue);
+                    }
                     return;
                 }
-                processPage(event, messages, minSeq, maxSeq, page);
+                allPagesReady &= processPage(event, messages, minSeq, maxSeq, page);
                 if (!page.isHasMore()) {
                     requireCompleted(event.getJobId(), ownerToken, claim.generation());
+                    if (event.isCreateConversation() && startedFromBeginning && allPagesReady) {
+                        markViewReadySafely(event.getConversationId(), expectedViewReadyToken, claimReadyValue);
+                    }
                     return;
                 }
                 if (!cursorAdvanced(
@@ -213,7 +232,7 @@ public class GroupFanoutEventListener {
         }
     }
 
-    private void processPage(
+    private boolean processPage(
             GroupFanoutEvent event,
             List<Message> messages,
             long minSeq,
@@ -224,14 +243,57 @@ public class GroupFanoutEventListener {
             if (page != null && page.isHasMore()) {
                 throw new IllegalStateException("Group member page cannot be empty when hasMore=true");
             }
-            return;
+            return false;
         }
+        boolean pageReady = true;
         if (event.isCreateConversation()) {
-            conversationService.createGroupChatConversations(
-                    event.getGroupId(), event.getConversationId(), members);
+            if (conversationService == null) {
+                throw new IllegalStateException("ConversationService is unavailable for group conversation creation");
+            }
+            pageReady = conversationService.ensureGroupChatConversations(
+                    event.getGroupId(), event.getConversationId(), members, maxSeq);
         }
         for (List<String> batch : planner.partition(members)) {
             fanoutBatch(event, messages, minSeq, maxSeq, batch);
+        }
+        return pageReady;
+    }
+
+    private static final String PROBE_CLAIM_FAILED_SENTINEL = "__PROBE_CLAIM_FAILED__";
+
+    private String resolveGroupExpectedReadyToken(String conversationId) {
+        if (conversationStateStore == null || conversationId == null || conversationId.isBlank()) {
+            return null;
+        }
+        try {
+            String token = conversationStateStore.getConversationViewReadyToken(conversationId);
+            if (token != null) {
+                return token;
+            }
+            return conversationStateStore.claimConversationViewProbeTokenIfAbsent(conversationId);
+        } catch (RuntimeException ex) {
+            log.warn("读取或占位群会话视图就绪探针失败，本次仅幂等确认不回写就绪标记: conversationId={}",
+                    conversationId, ex);
+            return PROBE_CLAIM_FAILED_SENTINEL;
+        }
+    }
+
+    private void markViewReadySafely(String conversationId, String expectedToken, String readyValue) {
+        if (conversationStateStore == null || conversationId == null || conversationId.isBlank()
+                || readyValue == null || readyValue.isBlank()) {
+            return;
+        }
+        if (PROBE_CLAIM_FAILED_SENTINEL.equals(expectedToken)) {
+            return;
+        }
+        if (expectedToken != null && expectedToken.startsWith(ConversationStateStore.VIEW_DELETE_PENDING_PREFIX)) {
+            return;
+        }
+        try {
+            conversationStateStore.markConversationViewReadyIfUnchanged(conversationId, expectedToken, readyValue);
+        } catch (RuntimeException ex) {
+            log.warn("写入群会话视图就绪缓存失败，后续消息将继续幂等确认: conversationId={} readyValue={}",
+                    conversationId, readyValue, ex);
         }
     }
 

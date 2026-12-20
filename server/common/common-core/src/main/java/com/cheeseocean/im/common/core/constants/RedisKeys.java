@@ -129,6 +129,11 @@ public final class RedisKeys {
         return "conv:durableSeq:" + conversationId;
     }
 
+    /** 会话参与者视图就绪标记（{@code R} 表示已确认就绪，{@code D:<token>} 表示删除失效）。 */
+    public static String convViewReady(String conversationId) {
+        return "conv:view_ready:" + conversationId;
+    }
+
     public static String userReadSeq(String userId, String conversationId) {
         return "uc:read:{" + hashTag("uc", userId, conversationId) + "}";
     }

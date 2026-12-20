@@ -21,17 +21,20 @@ import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochReposi
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
+import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.business.repository.UserRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postbook.service.friend.FriendRealtimeNotifier;
 import com.cheeseocean.im.postbook.service.friend.FriendRelationServiceImpl;
 import com.cheeseocean.im.postbook.service.group.GroupMembershipCommandServiceImpl;
 import com.cheeseocean.im.postbook.service.group.GroupMembershipSnapshotInitializer;
 import com.cheeseocean.im.postbook.service.group.GroupPermissionMetadataCache;
+import com.cheeseocean.im.postbook.service.group.GroupRealtimeNotifier;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
 import com.cheeseocean.im.postbook.service.user.UserServiceImpl;
 import org.junit.jupiter.api.Test;
@@ -344,8 +347,16 @@ class ConversationSyncAndTransactionTest {
             when(initializer.ensureInitialized(group)).thenReturn(1L);
 
             GroupMembershipCommandServiceImpl groupService = new GroupMembershipCommandServiceImpl(
-                    groupRepo, memberRepo, mock(GroupMemberEpochRepository.class),
-                    initializer, Runnable::run, new GroupPermissionMetadataCache(groupStore, invalidator));
+                    groupRepo,
+                    memberRepo,
+                    mock(GroupMemberEpochRepository.class),
+                    initializer,
+                    Runnable::run,
+                    new GroupPermissionMetadataCache(groupStore, invalidator),
+                    mock(ConversationSettingsMutationService.class),
+                    mock(ConversationViewCache.class),
+                    mock(GroupRealtimeNotifier.class),
+                    500);
             GroupMember added = new GroupMember();
             added.setGroupId("g1");
             added.setUserId("u3");
@@ -440,8 +451,18 @@ class ConversationSyncAndTransactionTest {
             this.invalidator = new PostCommitCacheInvalidator(32, 3, 500L, 2_000L, clock::get, false);
             ConversationPermissionServiceImpl permission = new ConversationPermissionServiceImpl(groupMembers);
             this.service = new ConversationServiceImpl(
-                    views, versionLogs, preferences, cacheStore, permission, tx, invalidator,
-                    clock::get, lateCommitGraceMillis);
+                    views,
+                    versionLogs,
+                    preferences,
+                    mock(UserConversationSyncPointRepository.class),
+                    mock(GroupRepository.class),
+                    mock(ConversationStateStore.class),
+                    cacheStore,
+                    permission,
+                    tx,
+                    invalidator,
+                    clock::get,
+                    lateCommitGraceMillis);
         }
     }
 }

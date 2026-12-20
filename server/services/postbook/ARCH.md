@@ -37,7 +37,7 @@
 
 - `Group.groupType`：`NORMAL_GROUP(2)` 写扩散 / `SUPER_GROUP(3)` 读扩散
 - 群成员主键 `(groupId, userId)`，角色 owner/admin/member
-- 群成员关系写入统一走 `GroupMembershipCommandService`：在单一持久化事务内更新当前成员、`group_member_epoch` 与 `Group.membershipVersion`；存量群首次使用前建立版本 1 基线
+- 群成员关系写入统一走 `GroupMembershipCommandService`：在单一持久化事务内更新当前成员、`group_member_epoch` 与 `Group.membershipVersion`，并由内部 Spring 协作者 `ConversationSettingsMutationService.createGroupConversationsInCurrentTransaction` 对 `NORMAL_GROUP` 原子补建初始/新增成员会话视图与 `INSERT` 版本日志（无同服务 Dubbo 自调用，不覆盖已有成员配置）；`SUPER_GROUP` 及超限升格群禁止建全员视图；存量群首次使用前建立版本 1 基线
 - 禁言 `muteEndTime`，`isMuted()` 即时计算
 
 ## 3. 同步模型
@@ -54,7 +54,7 @@
 - **群发送权限聚合**：`GroupMessageSendPermissionServiceImpl` 一次群点查 + 一次 sender 批量成员查询，返回群状态、成员/禁言结论与 groupType；`postoffice` 单 sender 与 `postmaster` 同群批 sender 共用该契约。
 - 群发送权限使用 L1（3s + ±20% 抖动）+ single-flight 合并回源 + 30 秒 Redis L2 快照缓存，并缓存不存在群/非成员拒绝结果；发送者 key 含 `membershipVersion`，同群 key 使用共同 hash tag。成员 mutation 精确失效 L1 与 L2 群元数据，旧版本 sender key 自然隔离。
 - `GroupMembershipCommandServiceImpl` 强制普通群（`NORMAL_GROUP`）写扩散成员上限（默认 `500`，`cheeseim.business.group.normal-max-members`），建群或加人超限时在同事务内自动升级为读扩散 `SUPER_GROUP`。
-- `ConversationSettingsMutationService.createGroupChatConversations` 经 `UserConversationRepository.createIfAbsentBatch` 批量建会话并调用 `ConversationVersionLogRepository.appendBatch` 批量推进版本日志，消除 500 人建群 O(N) 串行事务往返。
+- `ConversationSettingsMutationService` 统一承载显式建群/入群事务内建视图（`createGroupConversationsInCurrentTransaction`）、消息驱动的 `ensureSingleChatConversations`/`ensureGroupChatConversations`（强制校验 `triggerSeq > 0`，先按 `findExistingKeys`/`findExistingOwnerUserIds` 跳过已存在视图，缺失侧按 `triggerSeq > max(deletedSeq, minSeq)` 阻断旧重放，并在写事务内先调用 `syncPointRepository.lockByKeys` 锁定当前读串行化并发删除与创建，经 `createIfAbsent`/`createIfAbsentBatch` 仅对原子新插记录写入一次 `INSERT` 版本日志）、用户删除（`deleteConversation` 仅采信用户自身热/持久进度单调写 `deleted_seq`，绝不读取全局 `conv:maxSeq` 且绝不修改 `max_seq`；事务前预写 `DEL:*` 阻断并发回写、回滚时 `finally` 清理，提交后经 `PostCommitCacheInvalidator` 写入 `D:*` 并有界退避重试）及同步入口自愈（`reconcileMissingViewsForUser`，在 `syncConversations` 依据持久 `max_seq > max(deleted_seq, min_seq)` 或刷库前热 `uc:max` 经实时权限与普通群校验后补建因陈旧 Redis 就绪标记漏建的视图）。
 - `ConversationSyncServiceImpl.pullMessagesBySeqRanges` 强制单次上限 50 会话 / 1000 条消息且关闭 `MessageHistoryQueryService` 自动重试（`retries=0`），防止重连风暴与 8MB Dubbo 帧超限；`ReadStateServiceImpl` 的在线已读控制事件保留期收敛为 7 天。
 - 会话当前态按 owner 存在 `conversation`；conversation 维度的非默认投递偏好单独写入 `conversation_delivery_preference`，离线推送禁止回退扫描 owner 当前态集合。
 - `ConversationPermissionServiceImpl` 在 `postbook` 导出：`s:` 必须是规范参与者，`n:` 只归收件人，`g:`/`ng:` 要求当前群成员；不缓存正授权，群仓储失败拒绝。当前契约不定义入群前历史窗口。

@@ -198,6 +198,7 @@ CREATE TABLE IF NOT EXISTS im_user_conversation_sync_point (
     read_seq        BIGINT       NOT NULL DEFAULT 0,
     max_seq         BIGINT       NOT NULL DEFAULT 0,
     min_seq         BIGINT       NOT NULL DEFAULT 0,
+    deleted_seq     BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, conversation_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
