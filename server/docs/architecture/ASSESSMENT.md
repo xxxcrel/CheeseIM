@@ -52,24 +52,28 @@ flowchart LR
 | 能力域 | 核心实现与不变量 |
 | --- | --- |
 | **分段会话 `seq`** | `ConversationSeqAllocator`（Redis Lua 状态机 `ALLOCATED/MISS/EXHAUSTED/LOCKED` + 存储层原子递增长段，集群默认单聊 100 / 群聊 500）；允许空洞，禁止重复与回退 |
-| **可扩展存储与 `durableSeq`** | 主实现为 PostgreSQL（`storage-jdbc` + `storage-postgres`），通过 `cheeseim.storage.type` + `enabled-domains` SPI 扩展支持 MySQL 8.0+ / MongoDB 与关系型物理拆库；落盘单调推进 `conv:durableSeq`，`HistoryQueryService` 按 `durableSeq` 钳制防止异步落盘读跳消息 |
+| **可扩展存储与 `durableSeq`** | PostgreSQL 主实现通过 `storage-jdbc` + `storage-postgres` 提供，`cheeseim.storage.type` + `enabled-domains` 支持 MySQL 8.0+、MongoDB 与关系型物理拆库。历史落盘按最大序号推进 `conv:durableSeq`，可限制尾部超前读取，仍需处理[中间序号迟到](MILLION_DAU_REMEDIATION.md#p0-05) |
 | **群扩散分层与超大群通知** | `NORMAL_GROUP` 上限 500（超限事务内自动升 `SUPER_GROUP`），走 `GROUP_FANOUT` + `group_member_epoch` 不可变页缓存与 1,000 条合批写扩散；`SUPER_GROUP` 走读扩散 + `SuperGroupSeqNudgeService` 节流与游标轮转提示 |
 | **统一二进制协议与连接隔离** | TCP/WS 共享 `message_protocol.proto`；`LocalConnectionRegistry` 1024 分片锁 + 锁外远端 I/O；`BusinessMessageExecutor` 三池隔离（独立 `authExecutor` 隔离重连风暴、`statusExecutor` 隔离状态命令、按连接分片有序池保序 `CHAT_SEND`）；在线路由 TTL 600s + `RouteHeartbeatBuffer` 分片抖动批刷 |
 | **无状态鉴权、限流与权限分离** | HS256 IM Token（双密钥轮换）+ Redis `HMGET` 单 RTT 撤销校验；`ApiRateLimitFilter` 验签后才放宽共享出口 IP 限额；`postdesk` 全部 Dubbo 引用禁自动重试并对只读热查询设 `actives=100`；`ConversationPermissionServiceImpl` 保持实时 fail-closed 零正授权缓存，`GroupMessageSendPermissionServiceImpl` 与 `IngressEventListener` 提供短 TTL 发送权限 L1/L2 缓存 |
 | **会话同步、高水位与控制流** | `ConversationVersionCursor` + `appendBatch` 批量版本日志；`ReadSeq`/`DeliverySeq`/`UserMaxSeq` 走 Redis Lua + `ShardedAsyncBatchWriter` 微批合写（单 writer 停机上限 5s 匹配 30s 优雅停机）；活跃群部分已读免扫历史库；`ControlEventDeliveryScheduler` 16 桶并发批量 `claimBatch`/`markDeliveredBatch` 并复用预加载路由 |
-| **直连推流与离线信箱舱壁** | `NettyGatewayPushTransport`（4 连接池、无锁 CAS 建连、64 条二进制合帧、断链与超时 AIMD 分离熔断）；`DeliveryEventListener` 失败按原会话/群分区键异步指数退避重投；`postbox` 独立双池 + 单厂商 `Semaphore(24)` 舱壁 + `AMBIGUOUS` 15s 租约与 Kafka 4s×5 重试对齐 + 失效 Token 自动摘除 |
+| **直连推流与离线信箱舱壁** | `NettyGatewayPushTransport` 支持多连接、64 条二进制合帧与断链、超时分离熔断。`DeliveryEventListener` 将可重试失败项按目标键重新追加到投递队列，重试项可能晚于后续消息到达。`postbox` 使用独立双池，按厂商限制并发，处理结果不确定的尝试并摘除失效 Token |
 | **队列与构建门禁** | Kafka 集群 `64/128` 分区、`CooperativeStickyAssignor`、`BatchMessageProcessingException(index)` 单条入 `.DLT`、`IdGenerator` 混入 Pod 熵；Gradle 依赖图、包所有权与边界门禁 |
 
 ---
 
 ## 三、百万 DAU 容量模型与生产拓扑基线
 
+**验收状态**　下表为高在线率规划目标。副本范围取自 [Helm 百万 DAU 配置](../../../distro/helm/cheeseim/values-million-dau.yaml)，[部署模板](../../../distro/helm/cheeseim/templates/deployment.yaml#L12)对开启 HPA 的服务省略固定副本数。实际容量需按部署时的有效配置验收。
+
+**优先整改**　批次冲突可能跳过未处理的正常记录，序号空洞可能影响首次会话创建，超级群可见进度可能受旧个人水位限制。先验证消息身份、迟到历史与设备对账，再分别验证高在线和高扇出场景。详见[百万 DAU 整改与验收计划](MILLION_DAU_REMEDIATION.md)。
+
 | 维度 | 百万 DAU 目标 | 集群基线配置 |
 | --- | --- | --- |
-| 日活 / 峰值在线 | 100 万 DAU / 20–30 万 PCU（26–39 万长连接） | `postoffice` `StatefulSet` 12 副本起步（HPA 10–24，单节点 10 万连接上限） |
-| 消息上行 / 投递 | 2k–5k msg/s 上行 / 1w–5w delivery/s | `postmaster` 8 副本（`ingress`/`history`/`group-fanout` 64 分区，`concurrency=8`）；`postman` 12–16 副本（`delivery` 128 分区，`concurrency=8`） |
-| 离线推送 | 3k–15k push/s（~30% 离线） | `postbox` 6–8 副本（`offlinepush` 64 分区，`concurrency=8`，单厂商并发上限 24） |
-| 控制面与业务 | 5w/s 重连风暴 / 1w–3w 控制事件/s | `postdesk` 6–16 副本；`postbook` 8–16 副本；`postdepot` 4–12 副本；`ControlEventDeliveryScheduler` 16 桶并发批处理 |
+| 日活 / 峰值在线 | 100 万 DAU / 20–30 万 PCU（26–39 万长连接） | `postoffice` `StatefulSet` 12 副本，HPA 关闭，单节点接入上限配置为 10 万 |
+| 消息上行 / 投递 | 2k–5k msg/s 上行 / 1w–5w delivery/s | `postmaster` 6–8 副本（`ingress`/`history`/`group-fanout` 各 64 分区），`postman` 8–16 副本（`delivery` 128 分区），集群配置中各监听器默认并发 8 |
+| 离线推送 | 3k–15k push/s（~30% 离线） | `postbox` 4–8 副本（`offlinepush` 64 分区，监听器并发 8），[每实例单厂商默认 64 个许可](../../infra/config/src/main/resources/modules/postbox.yml#L17) |
+| 控制面与业务 | 5w/s 重连风暴 / 1w–3w 控制事件/s | `postdesk` 6–16 副本，`postbook` 6–16 副本，`postdepot` 4–12 副本，`ControlEventDeliveryScheduler` 16 桶并发批处理 |
 | Redis Cluster | 28–38 GB 活跃内存（`uc:*` ~18 GB + 送达/路由/去重） | 建议 64–96 GB 级 Redis Cluster（6–8 主分片 × 16 GB，全仓零 `CROSSSLOT`） |
 | 数据库与代理 | 日增 5,000 万条消息 / 月增 15 亿行 | PostgreSQL 前置 PgBouncer Transaction Pooling + 32 路分区或 Citus（见 [STORAGE.md](STORAGE.md)）；扩展存储引擎按对应分片/分区基线部署 |
 

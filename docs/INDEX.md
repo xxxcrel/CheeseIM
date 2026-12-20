@@ -26,6 +26,10 @@
 | 路径 | 说明 |
 | --- | --- |
 | `server/docs/architecture/ASSESSMENT.md` | 服务端架构全景、七服务边界、百万 DAU 容量模型与千万级增量演进路径 |
+| [`server/docs/architecture/MILLION_DAU_REMEDIATION.md`](../server/docs/architecture/MILLION_DAU_REMEDIATION.md) | 百万 DAU 整改与验收计划（实施中），含消息可靠性、容量治理、故障演练、存量修复与灰度回退 |
+| [`server/docs/architecture/P0_01_ACCEPTANCE_REVIEW.md`](../server/docs/architecture/P0_01_ACCEPTANCE_REVIEW.md) | P0-01 独立代码审查与验收报告（含业务 16 场景、真实嵌入式 KRaft Kafka 位点验证、过度设计与性能审查） |
+| [`server/docs/architecture/P0_02_IMPLEMENTATION.md`](../server/docs/architecture/P0_02_IMPLEMENTATION.md) | P0-02 专项整改实施与回归文档（`seq > 1` 建会话、存储条件幂等、删清重放边界与百万 DAU 调用对照） |
+| [`server/docs/architecture/P0_02_ACCEPTANCE_REVIEW.md`](../server/docs/architecture/P0_02_ACCEPTANCE_REVIEW.md) | P0-02 首次上线独立验收与过度设计审查报告（D1–D6 实测探针证据、接口/Repository/Schema 收敛与全仓调用方评估） |
 | `server/docs/architecture/STORAGE.md` | 存储扩展架构（SPI 与端口边界）、PostgreSQL 主实现（分区/Citus/PgBouncer）及 MySQL/Mongo 扩展 |
 | `server/docs/architecture/MEDIA_STORAGE.md` | 媒体与对象存储架构设计（`ObjectStorageProvider` SPI、`postdepot`、零 RPC 网关验签与下载鉴权） |
 | `server/docs/architecture/OPS_CENTER.md` | 运维管理中心架构设计（开发期版：`ops-center` / `ops-agent` / `CheeseOps`、`SERVER_GOAWAY` 无损排空、`@RuntimeTunable` 动态配置、过滤引擎、分段耗时观测与 DLT 治理） |
@@ -42,9 +46,9 @@
 | `postbook` | `server/services/postbook/ARCH.md` | `server/services/postbook/docs/DESIGN.md` | 名录账簿：用户、好友、黑名单、群、会话增量同步、送达/已读高水位与权限分离模型 |
 | `postdepot` | `server/services/postdepot/ARCH.md` | `server/docs/architecture/MEDIA_STORAGE.md` | 包裹仓：对象存储封装（S3 / Local）、预签名直传直下、会话访问鉴权、缩略图异步加工与孤儿清理 |
 | `postoffice` | `server/services/postoffice/ARCH.md` | `server/services/postoffice/docs/DESIGN.md` | TCP/WS 网关、三池隔离（独立 `authExecutor`）、在线路由（600s TTL）与本地异步发送 |
-| `postbox` | `server/services/postbox/ARCH.md` | `server/services/postbox/docs/DESIGN.md` | 独立离线推送服务（零 DB 依赖、纯 Redis 状态机、单厂商 24 并发舱壁与 OEM 路由） |
+| `postbox` | `server/services/postbox/ARCH.md` | `server/services/postbox/docs/DESIGN.md` | 独立离线推送服务（零 DB 依赖、纯 Redis 状态机、按厂商隔离并发与 OEM 路由） |
 | `postmaster` | `server/services/postmaster/ARCH.md` | `server/services/postmaster/docs/DESIGN.md` | 分段 `seq`、`INGRESS` 五段批处理、`durableSeq`、普通群写扩散与超级群游标轮转提示 |
-| `postman` | `server/services/postman/ARCH.md` | `server/services/postman/docs/DESIGN.md` | 纯内网多通道合帧直推、AIMD 分离熔断、控制事件分片批补偿与退避保序重投 |
+| `postman` | `server/services/postman/ARCH.md` | `server/services/postman/docs/DESIGN.md` | 纯内网多通道合帧直推、AIMD 分离熔断、控制事件分片批补偿与失败目标定向重投 |
 | `common-api` | `server/common/common-api/ARCH.md` | — | 跨模块领域模型、RPC 契约、事件、枚举与 Protobuf 源 |
 | `common-core` | `server/common/common-core/ARCH.md` | — | 共享 port/model、序列状态机与核心不变量 |
 | `infra-queue` | `server/infra/infra-queue/ARCH.md` | `server/infra/infra-queue/docs/DESIGN.md` | Kafka（`CooperativeStickyAssignor`）/ Chronicle 队列运行时、单条毒消息隔离与 `.DLT` |
