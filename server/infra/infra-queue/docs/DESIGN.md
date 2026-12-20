@@ -30,19 +30,26 @@
 
 ---
 
-## 三、批消费单条毒消息隔离与 `.DLT` 快路径
+## 三、批消费单条毒消息隔离、位点保护与 `.DLT`
 
 ```mermaid
 flowchart TD
-    Poll["Kafka 批量 Poll (N 条)"] --> Deser["逐条反序列化"]
-    Deser -->|单条坏字节| DirectDLT["同步直发 <topic>.DLT 同分区\n(failIfSendResultIsError=true)"]
-    Deser -->|健康记录| Biz["业务 Batch Listener 处理"]
-    Biz -->|单条业务异常| Ex["抛出 BatchMessageProcessingException(failedIndex)"]
-    Ex --> Map["KafkaQueueAdapter 转为\nBatchListenerFailedException(mappedIndex)"]
-    Map --> EH["DefaultErrorHandler"]
-    EH -->|NonRetryableQueueFailure| FastDLT["0 退避直达 <topic>.DLT\n提交前序健康 offset"]
-    EH -->|可重试异常| Retry["按配置 FixedBackOff 重试单条\n耗尽后转 <topic>.DLT"]
+    Poll["Kafka 批量 Poll (N 条)"] --> Deser["按序解码（遇首个确定性坏载荷截断）"]
+    Deser -->|健康前缀非空| Biz["业务 Batch Listener 处理前缀"]
+    Biz -->|直接抛出合法 BatchMessageProcessingException| Map["绑定原 ConsumerRecord 的\nBatchListenerFailedException"]
+    Biz -->|非 INGRESS 单条终态 NonRetryableQueueFailure| Map
+    Biz -->|系统异常 / 越界 / 交错未完成 / 原生绕过| Unindexed["无索引或 BatchFailureMappingException"]
+    Biz -->|前缀成功且存在截断坏载荷| MalErr["绑定坏记录的\nBatchListenerFailedException"]
+    Deser -->|首条即确定性坏载荷| MalErr
+    Map --> EH["INGRESS: IngressBatchErrorHandler\n其他主题: DefaultErrorHandler"]
+    MalErr --> EH
+    Unindexed --> EH
+    EH -->|确定性坏记录且 VerifiedDeadLetterPublishingRecoverer ACK 成功| Isolate["提交前序与坏记录位点\n安全回拨后续记录重放"]
+    EH -->|INGRESS 系统/映射/DLT 失败耗尽有界重试| Pause["逐分区校验归属安全回拨\ncontainer.pausePartition 暂停受影响分区\n抛出 IngressBatchConsumptionPausedException"]
+    EH -->|非 INGRESS 批/单条耗尽重试| LegacyDLT["沿用 DefaultErrorHandler 转入 <topic>.DLT"]
 ```
 
-- **绝不连坐健康前缀**：无论反序列化坏包还是批内单条业务异常，均仅隔离对应索引的毒消息，前序健康记录正常提交 offset，不触发整批 499 条消息被拖入 `.DLT`。
+- **严格索引映射与统一 DLT 隔离**：负索引在 `BatchMessageProcessingException` 构造期拒绝；解码遇首个确定性坏载荷即截断，先完成正常前缀再以 `BatchListenerFailedException` 统一经 `VerifiedDeadLetterPublishingRecoverer` 隔离，消除前置直发 DLT 导致的健康记录连坐与重复 DLT；`QueueListenerBeanPostProcessor` 与 `KafkaQueueAdapter` 不解包外层 cause 链、不截断越界下标、不在分组失败时猜测首条，并阻断原生 `BatchListenerFailedException` 绕过映射；非 `INGRESS` 单条批次直接抛出终态 `NonRetryableQueueFailure` 时定位唯一记录保留 0 退避直达 DLT。
+- **DLT 确认先于越过**：所有确定性坏记录与坏载荷均由 `VerifiedDeadLetterPublishingRecoverer` 定向发送至 `<topic>.DLT` 同分区并强校验 broker ACK 目标一致；未获得有效 ACK 时不得推进位点。
+- **`INGRESS` 位点保护、重平衡安全与分区级暂停恢复**：`IngressBatchErrorHandler` 固定 `isAckAfterHandle=false`，对无索引系统异常、映射异常、DLT 发布失败及可重试单条耗尽执行有界重试；休眠期间发生重平衡撤销或重分配本批分区时立即退出旧批次重试并仅对仍持有分区安全回拨，休眠结束时精确恢复非外部暂停的当前已分配分区（含新分配分区，不解除运维主动暂停）；重试耗尽后仅对受影响分区调用 `container.pausePartition(tp)`（不影响同容器健康分区），通过 `ImMetrics.ingressPartitionPaused` 上报低基数指标，经 `QueueListenerControl.list` 可见且支持 `QueueListenerControl.resume` 从精确恢复位点继续消费；若仍持有分区回拨失败则停止受影响子容器强制从 Broker 位点重载。
 - **优雅启停排空**：`QueueListenerBeanPostProcessor` 实现 `SmartLifecycle`，在停机阶段先停止拉取新消息、等待在途批次处理与 `syncCommits=true` 同步提交完成后再退出，避免重复消费与半提交。

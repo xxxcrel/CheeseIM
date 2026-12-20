@@ -9,6 +9,7 @@ import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoHistoryEvent;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoOfflinePushEvent;
+import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
@@ -17,17 +18,17 @@ import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueMessageHandler;
 import com.cheeseocean.im.common.core.queue.Subscription;
 import com.cheeseocean.im.infra.queue.config.QueueProperties;
+import com.cheeseocean.im.infra.queue.processor.BatchFailureMappingException;
 import com.cheeseocean.im.infra.queue.processor.InFlightTracker;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.InvalidProtocolBufferException;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.CooperativeStickyAssignor;
-import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.kafka.core.ConsumerFactory;
@@ -36,9 +37,9 @@ import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.BatchListenerFailedException;
 import org.springframework.kafka.listener.BatchMessageListener;
+import org.springframework.kafka.listener.CommonErrorHandler;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.ContainerProperties;
-import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.listener.MessageListener;
 import org.springframework.kafka.support.SendResult;
@@ -46,14 +47,16 @@ import org.springframework.util.backoff.FixedBackOff;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -63,7 +66,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class KafkaQueueAdapter implements QueueAdapter {
 
-    private static final Logger log = LoggerFactory.getLogger(KafkaQueueAdapter.class);
+    private static final int LOW_LATENCY_FETCH_MIN_BYTES = 4 * 1024;
+    private static final int BATCH_FETCH_MIN_BYTES = 32 * 1024;
+    private static final int MAX_BATCH_FETCH_WAIT_MS = 500;
+
     private final KafkaTemplate<String, byte[]> kafkaTemplate;
     private final ObjectMapper objectMapper;
     private final KafkaProperties kafkaProperties;
@@ -210,7 +216,7 @@ public class KafkaQueueAdapter implements QueueAdapter {
         configureFailureHandling(container);
         container.setConcurrency(Math.max(1, concurrency));
         container.start();
-        return new KafkaControlledSubscription(group, topic, container, inFlight);
+        return new KafkaControlledSubscription(group, topic, container, inFlight, null);
     }
 
     @Override
@@ -226,35 +232,43 @@ public class KafkaQueueAdapter implements QueueAdapter {
         properties.setMessageListener((BatchMessageListener<String, byte[]>) records -> {
             inFlight.enter();
             try {
+                if (records == null || records.isEmpty()) {
+                    return;
+                }
+                // 按原始顺序解码：遇到首个确定性载荷损坏即截断，先完成正常前缀，再经统一 DLT 恢复器隔离坏记录。
                 List<KeyedMessage<T>> batch = new ArrayList<>(records.size());
-                List<Integer> originalIndices = new ArrayList<>(records.size());
+                ConsumerRecord<String, byte[]> malformedRecord = null;
+                Exception malformedCause = null;
                 for (int i = 0; i < records.size(); i++) {
                     ConsumerRecord<String, byte[]> record = records.get(i);
                     try {
                         batch.add(new KeyedMessage<>(record.key(), deserialize(record.value(), payloadType)));
-                        originalIndices.add(i);
                     } catch (Exception e) {
-                        // 单条反序列化失败直接旁路发送至 .DLT，避免在 handler 未执行前抛 BatchListenerFailedException 误提交前序记录。
-                        publishMalformedRecordToDlt(record, e);
+                        if (!isDeterministicMalformedPayloadException(e)) {
+                            throw new IllegalStateException(
+                                    "Unexpected error while decoding Kafka queue batch: topic=" + topic
+                                            + ", group=" + group
+                                            + ", partition=" + record.partition()
+                                            + ", offset=" + record.offset(),
+                                    e);
+                        }
+                        malformedRecord = record;
+                        malformedCause = e;
+                        break;
                     }
                 }
-                if (batch.isEmpty()) {
-                    return;
+                if (!batch.isEmpty()) {
+                    invokeBatchHandler(topic, group, records, batch, handler);
                 }
-                try {
-                    handler.handle(batch);
-                } catch (BatchListenerFailedException e) {
-                    throw e;
-                } catch (Exception e) {
-                    BatchMessageProcessingException indexed = BatchMessageProcessingException.unwrap(e);
-                    if (indexed != null) {
-                        int localIndex = indexed.getFailedIndex();
-                        int mappedIndex = (localIndex >= 0 && localIndex < originalIndices.size())
-                                ? originalIndices.get(localIndex)
-                                : Math.min(Math.max(0, localIndex), Math.max(0, records.size() - 1));
-                        throw new BatchListenerFailedException(indexed.getMessage(), indexed, mappedIndex);
-                    }
-                    throw new IllegalStateException("Failed to process Kafka queue batch", e);
+                if (malformedRecord != null) {
+                    MalformedPayloadException malformedFailure = new MalformedPayloadException(
+                            "Malformed Kafka queue payload: topic=" + topic
+                                    + ", group=" + group
+                                    + ", partition=" + malformedRecord.partition()
+                                    + ", offset=" + malformedRecord.offset(),
+                            malformedCause);
+                    throw new BatchListenerFailedException(
+                            malformedFailure.getMessage(), malformedFailure, malformedRecord);
                 }
             } finally {
                 inFlight.exit();
@@ -262,10 +276,58 @@ public class KafkaQueueAdapter implements QueueAdapter {
         });
         ConcurrentMessageListenerContainer<String, byte[]> container =
                 new ConcurrentMessageListenerContainer<>(consumerFactory(group, batchSize, batchIntervalMs), properties);
-        configureFailureHandling(container);
+        CommonErrorHandler errorHandler = createBatchErrorHandler(topic, group);
+        container.setCommonErrorHandler(errorHandler);
         container.setConcurrency(Math.max(1, concurrency));
         container.start();
-        return new KafkaControlledSubscription(group, topic, container, inFlight);
+        IngressBatchErrorHandler ingressErrorHandler =
+                errorHandler instanceof IngressBatchErrorHandler ingress ? ingress : null;
+        return new KafkaControlledSubscription(group, topic, container, inFlight, ingressErrorHandler);
+    }
+
+    private <T> void invokeBatchHandler(
+            String topic,
+            String group,
+            List<ConsumerRecord<String, byte[]>> records,
+            List<KeyedMessage<T>> batch,
+            QueueMessageHandler<List<KeyedMessage<T>>> handler) {
+        try {
+            handler.handle(batch);
+        } catch (BatchMessageProcessingException indexed) {
+            int localIndex = indexed.getFailedIndex();
+            if (localIndex < 0 || localIndex >= batch.size()) {
+                throw new BatchFailureMappingException(
+                        "Batch failedIndex out of bounds: localIndex=" + localIndex
+                                + ", businessBatchSize=" + batch.size()
+                                + ", rawBatchSize=" + records.size()
+                                + ", topic=" + topic
+                                + ", group=" + group
+                                + ", detail=" + indexed.getMessage());
+            }
+            if (containsBatchListenerFailedException(indexed.getCause())) {
+                throw new BatchFailureMappingException(
+                        "BatchMessageProcessingException cause must not contain native BatchListenerFailedException: "
+                                + "topic=" + topic + ", group=" + group + ", localIndex=" + localIndex);
+            }
+            throw new BatchListenerFailedException(indexed.getMessage(), indexed, records.get(localIndex));
+        } catch (Exception e) {
+            if (containsBatchListenerFailedException(e)) {
+                throw new BatchFailureMappingException(
+                        "Native BatchListenerFailedException bypass is forbidden; report BatchMessageProcessingException instead: "
+                                + "topic=" + topic + ", group=" + group + ", detail=" + e.getMessage());
+            }
+            if (e instanceof BatchFailureMappingException mappingException) {
+                throw mappingException;
+            }
+            // 非 INGRESS 单条批次明确抛出终态不可重试异常时，直接定位唯一记录以保留 0 退避快路径（兼容 OFFLINE_PUSH）。
+            if (!TopicNames.INGRESS.equals(topic)
+                    && batch.size() == 1
+                    && isNonRetryableFailure(e)) {
+                throw new BatchListenerFailedException(e.getMessage(), e, records.get(0));
+            }
+            throw new IllegalStateException(
+                    "Failed to process Kafka queue batch: topic=" + topic + ", group=" + group, e);
+        }
     }
 
     private static final class KafkaControlledSubscription implements Subscription {
@@ -274,17 +336,20 @@ public class KafkaQueueAdapter implements QueueAdapter {
         private final String topic;
         private final ConcurrentMessageListenerContainer<String, byte[]> container;
         private final InFlightTracker inFlight;
+        private final IngressBatchErrorHandler ingressErrorHandler;
         private final AtomicBoolean paused = new AtomicBoolean(false);
 
         private KafkaControlledSubscription(
                 String listenerId,
                 String topic,
                 ConcurrentMessageListenerContainer<String, byte[]> container,
-                InFlightTracker inFlight) {
+                InFlightTracker inFlight,
+                IngressBatchErrorHandler ingressErrorHandler) {
             this.listenerId = listenerId;
             this.topic = topic;
             this.container = container;
             this.inFlight = inFlight;
+            this.ingressErrorHandler = ingressErrorHandler;
         }
 
         @Override
@@ -321,14 +386,19 @@ public class KafkaQueueAdapter implements QueueAdapter {
 
         @Override
         public void resume() {
-            if (paused.compareAndSet(true, false)) {
-                container.resume();
+            paused.set(false);
+            if (ingressErrorHandler != null) {
+                ingressErrorHandler.resumePausedPartitions(container);
             }
+            container.resume();
         }
 
         @Override
         public boolean isPaused() {
-            return paused.get() || container.isPauseRequested();
+            return paused.get()
+                    || container.isPauseRequested()
+                    || container.isContainerPaused()
+                    || (ingressErrorHandler != null && ingressErrorHandler.hasActivePausedPartitions(container));
         }
 
         @Override
@@ -356,6 +426,9 @@ public class KafkaQueueAdapter implements QueueAdapter {
         if (payloadType == byte[].class) {
             return (T) payload;
         }
+        if (payload == null) {
+            throw new InvalidProtocolBufferException("Null Kafka queue payload for " + payloadType.getSimpleName());
+        }
         if (payloadType == Message.class) {
             return (T) ProtoMessageMapper.fromProto(
                     ProtoMessage.parseFrom(payload));
@@ -371,38 +444,17 @@ public class KafkaQueueAdapter implements QueueAdapter {
         return objectMapper.readValue(payload, payloadType);
     }
 
-    private void publishMalformedRecordToDlt(ConsumerRecord<String, byte[]> record, Exception cause) {
-        TopicPartition dltDest = dltDestination(record, cause);
-        ProducerRecord<String, byte[]> dltRecord =
-                new ProducerRecord<>(
-                        dltDest.topic(),
-                        dltDest.partition() >= 0 ? dltDest.partition() : null,
-                        record.key(),
-                        record.value());
-        try {
-            kafkaTemplate.send(dltRecord).get(10, TimeUnit.SECONDS);
-            log.warn("Routed malformed batch record directly to DLT: topic={}, partition={}, offset={}",
-                    record.topic(), record.partition(), record.offset(), cause);
-        } catch (Exception dltException) {
-            if (dltException instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            throw new IllegalStateException(
-                    "Failed to publish malformed Kafka record to DLT: topic=" + record.topic()
-                            + ", offset=" + record.offset(),
-                    dltException);
-        }
+    private static boolean isDeterministicMalformedPayloadException(Throwable throwable) {
+        return throwable instanceof InvalidProtocolBufferException
+                || throwable instanceof JsonProcessingException
+                || throwable instanceof IllegalArgumentException;
     }
 
-    private static final int LOW_LATENCY_FETCH_MIN_BYTES = 4 * 1024;
-    private static final int BATCH_FETCH_MIN_BYTES = 32 * 1024;
-    private static final int MAX_BATCH_FETCH_WAIT_MS = 500;
-
-    private ConsumerFactory<String, byte[]> consumerFactory(String group) {
+    ConsumerFactory<String, byte[]> consumerFactory(String group) {
         return consumerFactory(group, null, 0L);
     }
 
-    private ConsumerFactory<String, byte[]> consumerFactory(
+    ConsumerFactory<String, byte[]> consumerFactory(
             String group,
             Integer maxPollRecords,
             long batchIntervalMs) {
@@ -450,20 +502,32 @@ public class KafkaQueueAdapter implements QueueAdapter {
         container.setCommonErrorHandler(createErrorHandler());
     }
 
+    void configureBatchFailureHandling(
+            ConcurrentMessageListenerContainer<String, byte[]> container,
+            String topic,
+            String group) {
+        container.setCommonErrorHandler(createBatchErrorHandler(topic, group));
+    }
+
+    CommonErrorHandler createBatchErrorHandler(String topic, String group) {
+        FixedBackOff backOff = configuredConsumerBackOff();
+        if (TopicNames.INGRESS.equals(topic)) {
+            return createIngressBatchErrorHandler(topic, group, backOff);
+        }
+        return createBatchDefaultErrorHandler(backOff);
+    }
+
+    IngressBatchErrorHandler createIngressBatchErrorHandler(String topic, String group, FixedBackOff backOff) {
+        return new IngressBatchErrorHandler(topic, group, createDeadLetterRecoverer(), backOff);
+    }
+
     DefaultErrorHandler createErrorHandler() {
-        QueueProperties.Consumer consumer = queueProperties.getConsumer();
-        return createErrorHandler(new FixedBackOff(
-                consumer.getRetryIntervalMillis(),
-                Math.max(0, consumer.getMaxAttempts() - 1L)));
+        return createErrorHandler(configuredConsumerBackOff());
     }
 
     DefaultErrorHandler createErrorHandler(FixedBackOff backOff) {
-        DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
-                kafkaTemplate, this::dltDestination);
-        // DLT broker ACK 失败时继续抛出，不能在毒消息尚未可靠落入 DLT 时推进原 topic offset。
-        recoverer.setFailIfSendResultIsError(true);
         DefaultErrorHandler errorHandler = new DefaultErrorHandler(
-                recoverer, backOff);
+                createDeadLetterRecoverer(), backOff);
         errorHandler.setBackOffFunction((record, exception) ->
                 isNonRetryableFailure(exception) ? new FixedBackOff(0L, 0L) : null);
         errorHandler.setAckAfterHandle(true);
@@ -471,9 +535,48 @@ public class KafkaQueueAdapter implements QueueAdapter {
         return errorHandler;
     }
 
+    DefaultErrorHandler createBatchDefaultErrorHandler(FixedBackOff backOff) {
+        DefaultErrorHandler errorHandler = new DefaultErrorHandler(
+                createDeadLetterRecoverer(), backOff);
+        errorHandler.setBackOffFunction((record, exception) -> {
+            BatchListenerFailedException batchFailure =
+                    IngressBatchErrorHandler.extractDirectBatchListenerFailedException(exception);
+            return batchFailure != null && isNonRetryableFailure(batchFailure)
+                    ? new FixedBackOff(0L, 0L)
+                    : null;
+        });
+        errorHandler.setAckAfterHandle(true);
+        errorHandler.setCommitRecovered(true);
+        return errorHandler;
+    }
+
+    private FixedBackOff configuredConsumerBackOff() {
+        QueueProperties.Consumer consumer = queueProperties.getConsumer();
+        return new FixedBackOff(
+                consumer.getRetryIntervalMillis(),
+                Math.max(0, consumer.getMaxAttempts() - 1L));
+    }
+
+    private VerifiedDeadLetterPublishingRecoverer createDeadLetterRecoverer() {
+        return new VerifiedDeadLetterPublishingRecoverer(kafkaTemplate, this::dltDestination);
+    }
+
+    private static boolean containsBatchListenerFailedException(Throwable throwable) {
+        Throwable cursor = throwable;
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cursor != null && visited.add(cursor)) {
+            if (cursor instanceof BatchListenerFailedException) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
     private static boolean isNonRetryableFailure(Throwable throwable) {
         Throwable cursor = throwable;
-        while (cursor != null) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cursor != null && visited.add(cursor)) {
             if (cursor instanceof NonRetryableQueueFailure failure && failure.isNonRetryable()) {
                 return true;
             }
@@ -483,6 +586,26 @@ public class KafkaQueueAdapter implements QueueAdapter {
     }
 
     TopicPartition dltDestination(ConsumerRecord<?, ?> record, Exception exception) {
+        if (record == null || record.topic() == null || record.topic().isBlank() || record.partition() < 0) {
+            throw new IllegalArgumentException(
+                    "Cannot resolve DLT destination without valid source topic and non-negative partition: " + record);
+        }
         return new TopicPartition(record.topic() + ".DLT", record.partition());
+    }
+
+    /**
+     * 仅表示经确定性解码失败认定的坏载荷异常，供统一 DLT 恢复器立即隔离。
+     */
+    private static final class MalformedPayloadException extends IllegalArgumentException
+            implements NonRetryableQueueFailure {
+
+        private MalformedPayloadException(String message, Throwable cause) {
+            super(message, cause);
+        }
+
+        @Override
+        public boolean isNonRetryable() {
+            return true;
+        }
     }
 }

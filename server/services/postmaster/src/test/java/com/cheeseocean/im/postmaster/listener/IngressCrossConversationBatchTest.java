@@ -18,6 +18,7 @@ import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
+import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
@@ -35,11 +36,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -169,6 +172,92 @@ class IngressCrossConversationBatchTest {
         verify(f.queue, times(1)).sendBatch(eq(TopicNames.GROUP_FANOUT), anyList());
         assertEquals(2, f.fanouts.size());
         assertTrue(f.fanouts.stream().allMatch(GroupFanoutEvent::isCreateConversation));
+    }
+
+    @Test
+    void shouldCompleteMultiConversationPrefixInSingleBatchBeforeReportingConflictAndAllowTrailingReplay() {
+        Fixture f = new Fixture();
+        long now = System.currentTimeMillis();
+        Message origB = message("conflict-b", ChatType.PRIVATE, "u5", "u6", false, now);
+        f.listener.onMessage(List.of(origB));
+
+        Message legacy = message("legacy-read", ChatType.PRIVATE, "u1", "u2", false, now);
+        legacy.setContentType(ContentType.READ_RECEIPT);
+        Message m1 = message("m1", ChatType.PRIVATE, "u1", "u2", false, now);
+        Message m1Copy = message("m1", ChatType.PRIVATE, "u1", "u2", false, now);
+        Message m2 = message("m2", ChatType.PRIVATE, "u3", "u4", false, now);
+        Message conflictingB = message("conflict-b", ChatType.PRIVATE, "u5", "u6", false, now);
+        conflictingB.setContent("tampered".getBytes());
+        Message m3 = message("m3", ChatType.PRIVATE, "u7", "u8", false, now);
+
+        List<Message> batch = Arrays.asList(null, legacy, m1, m1Copy, m2, conflictingB, m3);
+        BatchMessageProcessingException failure = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> f.listener.onMessage(batch));
+
+        assertEquals(5, failure.getFailedIndex());
+        assertTrue(failure.isNonRetryable());
+        // m1 与 m2 跨会话前缀在单次整批流水线中一并完成，不再拆批或递归重入。
+        verify(f.seqs, times(1)).allocateBatch(anyMap());
+        verify(f.queue, times(1)).sendBatch(eq(TopicNames.HISTORY), anyList());
+        verify(f.state, times(1)).advanceUserMaxSeqBatch(anyList());
+        assertEquals(1L, m1.getSeq());
+        assertEquals(1L, m2.getSeq());
+        f.inbox.assertCompleted(origB, m1, m2);
+        f.inbox.assertReleased(m3, 0L);
+        assertEquals(List.of("conflict-b", "m1", "m2"),
+                f.deliveries.stream().map(d -> d.payload().getServerMsgId()).toList());
+
+        f.listener.onMessage(List.of(m3));
+        f.inbox.assertCompleted(origB, m1, m2, m3);
+        assertEquals(List.of("conflict-b", "m1", "m2", "m3"),
+                f.deliveries.stream().map(d -> d.payload().getServerMsgId()).toList());
+    }
+
+    @Test
+    void shouldPropagateSystemExceptionWithoutIndexWhenCrossConversationPrefixHistoryFailsBeforeConflict() {
+        Fixture f = new Fixture();
+        long now = System.currentTimeMillis();
+        Message origB = message("conflict-b", ChatType.PRIVATE, "u5", "u6", false, now);
+        f.listener.onMessage(List.of(origB));
+
+        Message m1 = message("m1", ChatType.PRIVATE, "u1", "u2", false, now);
+        Message m2 = message("m2", ChatType.PRIVATE, "u3", "u4", false, now);
+        Message conflictingB = message("conflict-b", ChatType.PRIVATE, "u5", "u6", false, now);
+        conflictingB.setContent("tampered".getBytes());
+        Message m3 = message("m3", ChatType.PRIVATE, "u7", "u8", false, now);
+
+        f.failHistoryBatch = true;
+        RuntimeException systemFailure = assertThrows(
+                IllegalStateException.class,
+                () -> f.listener.onMessage(List.of(m1, m2, conflictingB, m3)));
+
+        assertNull(BatchMessageProcessingException.unwrap(systemFailure));
+        f.inbox.assertReleased(m1, 1L);
+        f.inbox.assertReleased(m2, 1L);
+        f.inbox.assertReleased(m3, 0L);
+        assertEquals(List.of("conflict-b"),
+                f.deliveries.stream().map(d -> d.payload().getServerMsgId()).toList());
+
+        f.failHistoryBatch = false;
+        Message replayM1 = message("m1", ChatType.PRIVATE, "u1", "u2", false, now);
+        Message replayM2 = message("m2", ChatType.PRIVATE, "u3", "u4", false, now);
+        BatchMessageProcessingException conflictFailure = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> f.listener.onMessage(List.of(replayM1, replayM2, conflictingB, m3)));
+
+        assertEquals(2, conflictFailure.getFailedIndex());
+        assertTrue(conflictFailure.isNonRetryable());
+        assertEquals(1L, replayM1.getSeq());
+        assertEquals(1L, replayM2.getSeq());
+        verify(f.seqs, times(1)).allocateBatch(anyMap());
+        f.inbox.assertCompleted(origB, replayM1, replayM2);
+        f.inbox.assertReleased(m3, 0L);
+        assertEquals(List.of("conflict-b", "m1", "m2"),
+                f.deliveries.stream().map(d -> d.payload().getServerMsgId()).toList());
+
+        f.listener.onMessage(List.of(m3));
+        f.inbox.assertCompleted(origB, replayM1, replayM2, m3);
     }
 
     private static Message message(

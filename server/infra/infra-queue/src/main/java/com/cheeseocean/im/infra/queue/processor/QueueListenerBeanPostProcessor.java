@@ -279,7 +279,20 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
                         for (KeyedMessage<?> message : messages) {
                             payloads.add(message.payload());
                         }
-                        ReflectionUtils.invokeMethod(method, bean, payloads);
+                        try {
+                            ReflectionUtils.invokeMethod(method, bean, payloads);
+                        } catch (BatchMessageProcessingException exception) {
+                            int failedIndex = exception.getFailedIndex();
+                            if (failedIndex < 0 || failedIndex >= payloads.size()) {
+                                throw new BatchFailureMappingException(
+                                        "Invalid batch failedIndex=" + failedIndex
+                                                + " for batchSize=" + payloads.size()
+                                                + ", topic=" + listener.topic()
+                                                + ", group=" + listener.group()
+                                                + ", detail=" + exception.getMessage());
+                            }
+                            throw exception;
+                        }
                         return;
                     }
                     Map<String, List<Object>> grouped = new LinkedHashMap<>();
@@ -299,25 +312,40 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
                             for (int idx : originalIndices) {
                                 processed[idx] = true;
                             }
-                        } catch (RuntimeException exception) {
-                            BatchMessageProcessingException inner = BatchMessageProcessingException.unwrap(exception);
-                            int candidateIdx;
-                            if (inner != null) {
-                                int localIdx = inner.getFailedIndex();
-                                candidateIdx = (localIdx >= 0 && localIdx < originalIndices.size())
-                                        ? originalIndices.get(localIdx)
-                                        : originalIndices.get(0);
-                            } else {
-                                candidateIdx = originalIndices.get(0);
+                        } catch (BatchMessageProcessingException exception) {
+                            int localIdx = exception.getFailedIndex();
+                            if (localIdx < 0 || localIdx >= originalIndices.size()) {
+                                throw new BatchFailureMappingException(
+                                        "Invalid grouped batch failedIndex=" + localIdx
+                                                + " for groupSize=" + originalIndices.size()
+                                                + ", key=" + entry.getKey()
+                                                + ", topic=" + listener.topic()
+                                                + ", group=" + listener.group()
+                                                + ", detail=" + exception.getMessage());
                             }
-                            // 仅当 candidateIdx 之前的全部原始下标都已完成时，才允许向 Spring Kafka 上报精准失败下标。
-                            if (allPriorProcessed(processed, candidateIdx)) {
-                                throw new BatchMessageProcessingException(
-                                        candidateIdx,
-                                        inner != null ? inner.getMessage() : "Batch group listener failed for key=" + entry.getKey(),
-                                        inner != null ? inner : exception);
+                            // 业务契约保证同组 [0, localIdx) 已有处理依据；叠加已完成分组后校验全局前序。
+                            for (int i = 0; i < localIdx; i++) {
+                                processed[originalIndices.get(i)] = true;
                             }
-                            throw exception;
+                            int candidateIdx = originalIndices.get(localIdx);
+                            if (!allPriorProcessed(processed, candidateIdx)) {
+                                throw new BatchFailureMappingException(
+                                        "Cannot isolate interleaved grouped batch failure at originalIndex=" + candidateIdx
+                                                + " (localIndex=" + localIdx
+                                                + ", key=" + entry.getKey()
+                                                + ", topic=" + listener.topic()
+                                                + ", group=" + listener.group()
+                                                + "): unprocessed prior records exist");
+                            }
+                            Throwable rootCause = exception.getCause() instanceof BatchMessageProcessingException
+                                    ? null
+                                    : exception.getCause();
+                            if (exception.isNonRetryable()) {
+                                throw BatchMessageProcessingException.nonRetryable(
+                                        candidateIdx, exception.getMessage(), rootCause);
+                            }
+                            throw new BatchMessageProcessingException(
+                                    candidateIdx, exception.getMessage(), rootCause);
                         }
                     }
                 }

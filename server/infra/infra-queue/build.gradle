@@ -6,6 +6,10 @@ dependencies {
     implementation 'com.fasterxml.jackson.core:jackson-databind'
     implementation 'com.google.protobuf:protobuf-java'
     implementation "net.openhft:chronicle-queue:${chronicleQueueVersion}"
+
+    // 仅在测试运行时为 Kafka 4.x EmbeddedKafkaKraftBroker 提供标准 log4j-api -> SLF4J 桥接，不引入 log4j-core。
+    testRuntimeOnly 'org.apache.logging.log4j:log4j-api'
+    testRuntimeOnly 'org.apache.logging.log4j:log4j-to-slf4j'
 }
 
 bootJar {

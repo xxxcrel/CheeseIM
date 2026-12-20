@@ -553,7 +553,11 @@ subprojects {
         
         // 排除冲突依赖（Spring Framework 7 已移除 spring-jcl，改用 commons-logging 1.3+ 桥接 SLF4J，不再排除 commons-logging）
         exclude group: 'org.apache.logging.log4j', module: 'log4j-core'
-        exclude group: 'org.apache.logging.log4j', module: 'log4j-api'
+        if (project.path != ':infra-queue') {
+            exclude group: 'org.apache.logging.log4j', module: 'log4j-api'
+        } else if (name in ['compileClasspath', 'runtimeClasspath', 'compileOnly', 'annotationProcessor', 'apiElements', 'runtimeElements']) {
+            exclude group: 'org.apache.logging.log4j', module: 'log4j-api'
+        }
         exclude group: 'log4j', module: 'log4j'
         exclude group: 'org.slf4j', module: 'slf4j-log4j12'
     }

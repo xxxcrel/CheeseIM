@@ -9,6 +9,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.producer.MockProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
@@ -232,9 +233,7 @@ class KafkaQueueAdapterTest {
     @Test
     void shouldPublishFailedSingleRecordToDltBeforeRecovery() {
         KafkaTemplate<String, byte[]> template = mock();
-        SendResult<String, byte[]> sendResult = mock();
-        when(template.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
-                .thenReturn(CompletableFuture.completedFuture(sendResult));
+        stubAckedDltSend(template);
         KafkaQueueAdapter adapter = adapter(template);
         DefaultErrorHandler handler = adapter.createErrorHandler(new FixedBackOff(0, 0));
         ConsumerRecord<String, byte[]> record =
@@ -253,9 +252,7 @@ class KafkaQueueAdapterTest {
     @Test
     void shouldPublishEveryFailedBatchRecordToDlt() {
         KafkaTemplate<String, byte[]> template = mock();
-        SendResult<String, byte[]> sendResult = mock();
-        when(template.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
-                .thenReturn(CompletableFuture.completedFuture(sendResult));
+        stubAckedDltSend(template);
         DefaultErrorHandler handler = adapter(template)
                 .createErrorHandler(new FixedBackOff(0, 0));
         TopicPartition partition = new TopicPartition("delivery", 0);
@@ -347,9 +344,7 @@ class KafkaQueueAdapterTest {
     @Test
     void shouldIsolateSingleIndexedBatchFailureToDltWithoutPoisoningPrecedingHealthyRecords() {
         KafkaTemplate<String, byte[]> template = mock();
-        SendResult<String, byte[]> sendResult = mock();
-        when(template.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
-                .thenReturn(CompletableFuture.completedFuture(sendResult));
+        stubAckedDltSend(template);
         DefaultErrorHandler handler = adapter(template)
                 .createErrorHandler(new FixedBackOff(0, 0));
         TopicPartition partition = new TopicPartition("ingress", 0);
@@ -380,9 +375,7 @@ class KafkaQueueAdapterTest {
     @Test
     void shouldRouteNonRetryableFailureToDltImmediatelyWithoutBackoff() {
         KafkaTemplate<String, byte[]> template = mock();
-        SendResult<String, byte[]> sendResult = mock();
-        when(template.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
-                .thenReturn(CompletableFuture.completedFuture(sendResult));
+        stubAckedDltSend(template);
         DefaultErrorHandler handler = adapter(template)
                 .createErrorHandler(new FixedBackOff(60_000L, 5L));
         ConsumerRecord<String, byte[]> record =
@@ -416,5 +409,15 @@ class KafkaQueueAdapterTest {
             return callback.doInOperations(template);
         }).when(template).executeInTransaction(any());
         return new KafkaQueueAdapter(template, new ObjectMapper(), new KafkaProperties());
+    }
+
+    private static void stubAckedDltSend(KafkaTemplate<String, byte[]> template) {
+        when(template.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any())).thenAnswer(invocation -> {
+            ProducerRecord<String, byte[]> out = invocation.getArgument(0);
+            int partition = out.partition() == null ? 0 : out.partition();
+            RecordMetadata metadata = new RecordMetadata(
+                    new TopicPartition(out.topic(), partition), 0L, 0, 0L, 0, 0);
+            return CompletableFuture.completedFuture(new SendResult<>(out, metadata));
+        });
     }
 }

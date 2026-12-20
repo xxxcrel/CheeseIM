@@ -17,6 +17,7 @@ import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
@@ -38,10 +39,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -327,20 +330,388 @@ class IngressCanonicalBatchTest {
     }
 
     @Test
-    void acquiredSiblingsAreReleasedWhenClaimBatchFindsConflictingPayload() {
+    void precedingHealthyRecordCompletesBeforeConflictIndexAndTrailingSiblingReleasesAndReplays() {
         Fixture f = new Fixture();
         Message original = message("notification", ChatType.NOTIFICATION, "A", "B", true);
         f.listener.onMessage(List.of(original));
+        Message sibling = message("sibling", ChatType.PRIVATE, "A", "B", false);
         Message conflicting = message("notification", ChatType.NOTIFICATION, "A", "B", true);
         conflicting.setContent("changed".getBytes());
-        Message sibling = message("sibling", ChatType.PRIVATE, "A", "B", false);
+        Message trailing = message("trailing", ChatType.PRIVATE, "C", "D", false);
 
-        assertThrows(IllegalStateException.class, () -> f.listener.onMessage(List.of(sibling, conflicting)));
+        BatchMessageProcessingException failure = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> f.listener.onMessage(List.of(sibling, conflicting, trailing)));
 
-        f.inbox.assertReleased(sibling, 0L);
-        f.inbox.assertCompleted(original);
-        f.listener.onMessage(List.of(sibling));
-        f.inbox.assertCompleted(sibling);
+        assertEquals(1, failure.getFailedIndex());
+        assertTrue(failure.isNonRetryable());
+        assertEquals(Map.of("notification", "n:B", "sibling", "s:A:B"), f.historyOwners());
+        assertEquals(Map.of("notification", "n:B", "sibling", "s:A:B"), f.deliveryOwners());
+        assertEquals(1L, sibling.getSeq());
+        f.inbox.assertCompleted(original, sibling);
+        f.inbox.assertReleased(trailing, 0L);
+        verify(f.inbox, times(2)).claimBatch(anyList(), anyString(), anyLong());
+
+        f.listener.onMessage(List.of(trailing));
+        assertEquals(Map.of("notification", "n:B", "sibling", "s:A:B", "trailing", "s:C:D"), f.historyOwners());
+        assertEquals(Map.of("notification", "n:B", "sibling", "s:A:B", "trailing", "s:C:D"), f.deliveryOwners());
+        f.inbox.assertCompleted(original, sibling, trailing);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void nullLegacyReceiptAndDuplicateMessagePreserveOriginalConflictIndex(boolean sameJavaInstance) {
+        Fixture f = new Fixture();
+        Message originalB = message("msg-b", ChatType.NOTIFICATION, "A", "B", true);
+        f.listener.onMessage(List.of(originalB));
+
+        Message legacy = message("legacy", ChatType.PRIVATE, "A", "B", false);
+        legacy.setContentType(ContentType.READ_RECEIPT);
+        Message msgA = message("msg-a", ChatType.PRIVATE, "A", "B", false);
+        Message duplicateA = sameJavaInstance ? msgA : message("msg-a", ChatType.PRIVATE, "A", "B", false);
+        Message conflictingB = message("msg-b", ChatType.NOTIFICATION, "A", "B", true);
+        conflictingB.setContent("tampered-b".getBytes());
+        Message msgC = message("msg-c", ChatType.PRIVATE, "C", "D", false);
+
+        List<Message> batch = Arrays.asList(null, legacy, msgA, duplicateA, conflictingB, msgC);
+        BatchMessageProcessingException failure = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> f.listener.onMessage(batch));
+
+        assertEquals(4, failure.getFailedIndex());
+        assertTrue(failure.isNonRetryable());
+        assertFalse(f.inbox.states.containsKey(inboxKey(legacy)));
+        assertEquals(Map.of("msg-b", "n:B", "msg-a", "s:A:B"), f.historyOwners());
+        assertEquals(Map.of("msg-b", "n:B", "msg-a", "s:A:B"), f.deliveryOwners());
+        assertEquals(1L, f.deliveries.stream()
+                .filter(d -> "msg-a".equals(d.payload().getServerMsgId()))
+                .count());
+        f.inbox.assertCompleted(originalB, msgA);
+        f.inbox.assertReleased(msgC, 0L);
+
+        f.listener.onMessage(List.of(msgC));
+        assertEquals(Map.of("msg-b", "n:B", "msg-a", "s:A:B", "msg-c", "s:C:D"), f.historyOwners());
+        assertEquals(Map.of("msg-b", "n:B", "msg-a", "s:A:B", "msg-c", "s:C:D"), f.deliveryOwners());
+        f.inbox.assertCompleted(originalB, msgA, msgC);
+    }
+
+    @Test
+    void repeatedSameJavaObjectFailingReportsFirstOriginalIndexAcrossPhases() {
+        // 1. 群权限拒绝：同一 Java 对象连续出现两次时，必须报告首次下标 1，而不是被覆盖的 2。
+        Fixture permFixture = new Fixture();
+        when(permFixture.membership.checkSendPermissions(eq("crew"), anyList())).thenAnswer(call -> {
+            GroupMessageSendPermissionResult result = new GroupMessageSendPermissionResult();
+            result.setGroupId("crew");
+            result.setGroupType(GroupTypeEnum.NORMAL_GROUP);
+            result.setMembershipVersion(7L);
+            List<String> senders = call.getArgument(1);
+            result.setDecisions(senders.stream()
+                    .map(sender -> GroupMessageSendPermissionDecision.of(
+                            sender,
+                            "muted".equals(sender)
+                                    ? GroupSendPermissionCode.MEMBER_MUTED
+                                    : GroupSendPermissionCode.ALLOWED,
+                            0L))
+                    .toList());
+            return result;
+        });
+        Message healthy = message("healthy", ChatType.PRIVATE, "A", "B", false);
+        Message deniedSameObj = message("denied-group", ChatType.GROUP, "muted", null, false);
+        Message trailing = message("after-denied", ChatType.PRIVATE, "C", "D", false);
+
+        BatchMessageProcessingException permFailure = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> permFixture.listener.onMessage(List.of(healthy, deniedSameObj, deniedSameObj, trailing)));
+
+        assertEquals(1, permFailure.getFailedIndex());
+        assertTrue(permFailure.isNonRetryable());
+        assertEquals(Map.of("healthy", "s:A:B"), permFixture.historyOwners());
+        assertEquals(Map.of("healthy", "s:A:B"), permFixture.deliveryOwners());
+        permFixture.inbox.assertCompleted(healthy);
+        permFixture.inbox.assertReleased(deniedSameObj, 0L);
+        permFixture.inbox.assertReleased(trailing, 0L);
+        verify(permFixture.inbox, times(1)).claimBatch(anyList(), anyString(), anyLong());
+        verify(permFixture.membership, times(1)).checkSendPermissions(eq("crew"), anyList());
+
+        // 2. 缺失 serverMsgId：同一 Java 对象在 0 和 1 重复出现时，必须报告 0。
+        Fixture invalidFixture = new Fixture();
+        Message missingIdSameObj = message("temp-id", ChatType.PRIVATE, "A", "B", false);
+        missingIdSameObj.setServerMsgId(" ");
+        BatchMessageProcessingException invalidFailure = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> invalidFixture.listener.onMessage(List.of(missingIdSameObj, missingIdSameObj)));
+
+        assertEquals(0, invalidFailure.getFailedIndex());
+        assertTrue(invalidFailure.isNonRetryable());
+        assertEquals(0, invalidFixture.publications);
+        verify(invalidFixture.inbox, never()).claimBatch(anyList(), anyString(), anyLong());
+
+        // 3. inbox 冲突：同一 Java 对象在 1 和 2 重复出现时，必须先完成前序 0 并报告 1。
+        Fixture conflictFixture = new Fixture();
+        Message orig = message("dup-conflict", ChatType.NOTIFICATION, "A", "B", true);
+        conflictFixture.listener.onMessage(List.of(orig));
+        Message prefix = message("prefix-ok", ChatType.PRIVATE, "A", "B", false);
+        Message conflictSameObj = message("dup-conflict", ChatType.NOTIFICATION, "A", "B", true);
+        conflictSameObj.setContent("conflict-body".getBytes());
+
+        BatchMessageProcessingException conflictFailure = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> conflictFixture.listener.onMessage(List.of(prefix, conflictSameObj, conflictSameObj)));
+
+        assertEquals(1, conflictFailure.getFailedIndex());
+        assertTrue(conflictFailure.isNonRetryable());
+        conflictFixture.inbox.assertCompleted(orig, prefix);
+        assertEquals(Map.of("dup-conflict", "n:B", "prefix-ok", "s:A:B"), conflictFixture.deliveryOwners());
+    }
+
+    @Test
+    void earlierDeterministicFailureTakesPrecedenceWithoutRecursiveReSlicing() {
+        // 1. 群权限拒绝(1) 早于 inbox 冲突(2) 与批内缺失 serverMsgId(3)
+        Fixture f1 = new Fixture();
+        Message orig = message("conflict-later", ChatType.NOTIFICATION, "A", "B", true);
+        f1.listener.onMessage(List.of(orig));
+        when(f1.membership.checkSendPermissions(eq("crew"), anyList())).thenAnswer(call -> {
+            GroupMessageSendPermissionResult result = new GroupMessageSendPermissionResult();
+            result.setGroupId("crew");
+            result.setGroupType(GroupTypeEnum.NORMAL_GROUP);
+            result.setMembershipVersion(7L);
+            List<String> senders = call.getArgument(1);
+            result.setDecisions(senders.stream()
+                    .map(sender -> GroupMessageSendPermissionDecision.of(
+                            sender,
+                            "kicked".equals(sender)
+                                    ? GroupSendPermissionCode.NOT_MEMBER
+                                    : GroupSendPermissionCode.ALLOWED,
+                            0L))
+                    .toList());
+            return result;
+        });
+
+        Message msgA = message("msg-a", ChatType.PRIVATE, "A", "B", false);
+        Message deniedGroup = message("msg-g", ChatType.GROUP, "kicked", null, false);
+        Message conflictLater = message("conflict-later", ChatType.NOTIFICATION, "A", "B", true);
+        conflictLater.setContent("different".getBytes());
+        Message missingId = message("missing-id", ChatType.PRIVATE, "C", "D", false);
+        missingId.setServerMsgId("");
+
+        BatchMessageProcessingException failure1 = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> f1.listener.onMessage(List.of(msgA, deniedGroup, conflictLater, missingId)));
+
+        assertEquals(1, failure1.getFailedIndex());
+        assertTrue(failure1.isNonRetryable());
+        f1.inbox.assertCompleted(orig, msgA);
+        f1.inbox.assertReleased(deniedGroup, 0L);
+        assertEquals(Map.of("conflict-later", "n:B", "msg-a", "s:A:B"), f1.historyOwners());
+        assertTrue(f1.fanouts.isEmpty());
+        verify(f1.inbox, times(2)).claimBatch(anyList(), anyString(), anyLong());
+        verify(f1.membership, times(1)).checkSendPermissions(eq("crew"), anyList());
+
+        // 2. inbox 冲突(0) 早于缺失 serverMsgId(2)，健康中项(1) 不得提前发布且租约必须释放
+        Fixture f2 = new Fixture();
+        Message origFirst = message("first-id", ChatType.NOTIFICATION, "A", "B", true);
+        f2.listener.onMessage(List.of(origFirst));
+        Message conflictFirst = message("first-id", ChatType.NOTIFICATION, "A", "B", true);
+        conflictFirst.setContent("modified-first".getBytes());
+        Message middleHealthy = message("middle-ok", ChatType.PRIVATE, "A", "B", false);
+        Message badLater = message("bad-later", ChatType.PRIVATE, "C", "D", false);
+        badLater.setServerMsgId(null);
+
+        BatchMessageProcessingException failure2 = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> f2.listener.onMessage(List.of(conflictFirst, middleHealthy, badLater)));
+
+        assertEquals(0, failure2.getFailedIndex());
+        assertTrue(failure2.isNonRetryable());
+        f2.inbox.assertReleased(middleHealthy, 0L);
+        assertEquals(Map.of("first-id", "n:B"), f2.historyOwners());
+        assertEquals(Map.of("first-id", "n:B"), f2.deliveryOwners());
+    }
+
+    @Test
+    void inBatchConflictingDuplicateCompletesPrefixBeforeReportingConflictingIndex() {
+        Fixture f = new Fixture();
+        Message msgA = message("same-id", ChatType.PRIVATE, "A", "B", false);
+        Message msgB = message("msg-b", ChatType.PRIVATE, "C", "D", false);
+        Message conflictingA = message("same-id", ChatType.PRIVATE, "A", "B", false);
+        conflictingA.setContent("conflicting-body".getBytes());
+        Message msgC = message("msg-c", ChatType.PRIVATE, "E", "F", false);
+
+        BatchMessageProcessingException failure = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> f.listener.onMessage(List.of(msgA, msgB, conflictingA, msgC)));
+
+        assertEquals(2, failure.getFailedIndex());
+        assertTrue(failure.isNonRetryable());
+        assertEquals(Map.of("same-id", "s:A:B", "msg-b", "s:C:D"), f.historyOwners());
+        assertEquals(Map.of("same-id", "s:A:B", "msg-b", "s:C:D"), f.deliveryOwners());
+        f.inbox.assertCompleted(msgA, msgB);
+        assertFalse(f.inbox.states.containsKey(inboxKey(msgC)));
+        verify(f.inbox, times(1)).claimBatch(anyList(), anyString(), anyLong());
+
+        f.listener.onMessage(List.of(msgC));
+        f.inbox.assertCompleted(msgA, msgB, msgC);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"history", "delivery"})
+    void precedingPublishFailurePropagatesSystemExceptionWithoutCommittableIndexAndReplaysCleanly(String failureStage) {
+        Fixture f = new Fixture();
+        Message originalB = message("msg-b", ChatType.NOTIFICATION, "A", "B", true);
+        f.listener.onMessage(List.of(originalB));
+
+        Message msgA = message("msg-a", ChatType.PRIVATE, "A", "B", false);
+        Message conflictingB = message("msg-b", ChatType.NOTIFICATION, "A", "B", true);
+        conflictingB.setContent("changed-b".getBytes());
+        Message msgC = message("msg-c", ChatType.PRIVATE, "C", "D", false);
+
+        f.failTopic = failureStage.equals("history") ? TopicNames.HISTORY : TopicNames.DELIVERY;
+        f.failKey = "s:A:B";
+
+        RuntimeException systemFailure = assertThrows(
+                IllegalStateException.class,
+                () -> f.listener.onMessage(List.of(msgA, conflictingB, msgC)));
+
+        assertNull(BatchMessageProcessingException.unwrap(systemFailure));
+        f.inbox.assertReleased(msgA, 1L);
+        f.inbox.assertReleased(msgC, 0L);
+        f.inbox.assertCompleted(originalB);
+
+        // 故障恢复后整批重放：A 复用原 seq=1 并完成 HISTORY/DELIVERY/inbox，再精准隔离 B(1)，最后 C 重放成功。
+        f.failTopic = null;
+        Message replayA = message("msg-a", ChatType.PRIVATE, "A", "B", false);
+        BatchMessageProcessingException conflictFailure = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> f.listener.onMessage(List.of(replayA, conflictingB, msgC)));
+
+        assertEquals(1, conflictFailure.getFailedIndex());
+        assertTrue(conflictFailure.isNonRetryable());
+        assertEquals(1L, replayA.getSeq());
+        verify(f.seqs, times(1)).allocateBatch("s:A:B", 1);
+        assertEquals(Map.of("msg-b", "n:B", "msg-a", "s:A:B"), f.historyOwners());
+        assertEquals(Map.of("msg-b", "n:B", "msg-a", "s:A:B"), f.deliveryOwners());
+        f.inbox.assertCompleted(originalB, replayA);
+        f.inbox.assertReleased(msgC, 0L);
+
+        f.listener.onMessage(List.of(msgC));
+        assertEquals(Map.of("msg-b", "n:B", "msg-a", "s:A:B", "msg-c", "s:C:D"), f.historyOwners());
+        assertEquals(Map.of("msg-b", "n:B", "msg-a", "s:A:B", "msg-c", "s:C:D"), f.deliveryOwners());
+        f.inbox.assertCompleted(originalB, replayA, msgC);
+    }
+
+    @Test
+    void uncertainPrefixLeaseOrPermissionSystemFailureDoesNotReportLaterConflictIndex() {
+        // 1. 群权限 RPC 异常属于系统失败，不得提前暴露后续冲突下标。
+        Fixture rpcFixture = new Fixture();
+        Message originalB = message("msg-b", ChatType.NOTIFICATION, "A", "B", true);
+        rpcFixture.listener.onMessage(List.of(originalB));
+        Message groupA = message("group-a", ChatType.GROUP, "A", null, false);
+        Message conflictingB = message("msg-b", ChatType.NOTIFICATION, "A", "B", true);
+        conflictingB.setContent("conflict".getBytes());
+        when(rpcFixture.membership.checkSendPermissions(eq("crew"), anyList()))
+                .thenThrow(new IllegalStateException("postbook rpc unavailable"));
+
+        RuntimeException rpcFailure = assertThrows(
+                IllegalStateException.class,
+                () -> rpcFixture.listener.onMessage(List.of(groupA, conflictingB)));
+
+        assertNull(BatchMessageProcessingException.unwrap(rpcFailure));
+        rpcFixture.inbox.assertReleased(groupA, 0L);
+        assertEquals(Map.of("msg-b", "n:B"), rpcFixture.historyOwners());
+
+        // 2. 前序存在 IN_PROGRESS 活跃租约时，必须等待前序确认完成/获取后才能上报后续冲突下标。
+        Fixture leaseFixture = new Fixture();
+        Message origB = message("lease-b", ChatType.NOTIFICATION, "A", "B", true);
+        leaseFixture.listener.onMessage(List.of(origB));
+        Message msgA = message("lease-a", ChatType.PRIVATE, "A", "B", false);
+        Message conflictB = message("lease-b", ChatType.NOTIFICATION, "A", "B", true);
+        conflictB.setContent("conflict-lease-b".getBytes());
+        Message msgC = message("lease-c", ChatType.PRIVATE, "C", "D", false);
+
+        AtomicInteger attempts = new AtomicInteger();
+        doAnswer(call -> {
+            List<IngressMessageInboxStore.ClaimRequest> requests = call.getArgument(0);
+            String owner = call.getArgument(1);
+            long now = call.getArgument(2);
+            if (attempts.getAndIncrement() == 0) {
+                List<IngressMessageInboxStore.Claim> raw =
+                        (List<IngressMessageInboxStore.Claim>) call.callRealMethod();
+                // 模拟 lease-a 正由其他节点持有租约，随后释放/完成。
+                leaseFixture.inbox.releaseBatch(List.of(inboxKey(msgA)), owner);
+                List<IngressMessageInboxStore.Claim> simulated = new ArrayList<>(raw);
+                simulated.set(0, new IngressMessageInboxStore.Claim(
+                        inboxKey(msgA),
+                        IngressMessageInboxStore.ClaimStatus.IN_PROGRESS,
+                        0L,
+                        now + 10L));
+                return simulated;
+            }
+            return call.callRealMethod();
+        }).when(leaseFixture.inbox).claimBatch(anyList(), anyString(), anyLong());
+
+        BatchMessageProcessingException leaseConflict = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> leaseFixture.listener.onMessage(List.of(msgA, conflictB, msgC)));
+
+        assertEquals(1, leaseConflict.getFailedIndex());
+        assertTrue(leaseConflict.isNonRetryable());
+        assertEquals(2, attempts.get());
+        leaseFixture.inbox.assertCompleted(origB, msgA);
+        leaseFixture.inbox.assertReleased(msgC, 0L);
+        assertEquals(Map.of("lease-b", "n:B", "lease-a", "s:A:B"), leaseFixture.deliveryOwners());
+
+        // 3. 前序 IN_PROGRESS 等待中断导致租约状态不确定时，按系统异常上抛，不得上报后续缺失 serverMsgId 的下标。
+        Fixture interruptedFixture = new Fixture();
+        Message prefixWait = message("wait-a", ChatType.PRIVATE, "A", "B", false);
+        Message missingIdLater = message("wait-b", ChatType.PRIVATE, "C", "D", false);
+        missingIdLater.setServerMsgId("");
+        doAnswer(call -> {
+            long now = call.getArgument(2);
+            Thread.currentThread().interrupt();
+            return List.of(new IngressMessageInboxStore.Claim(
+                    inboxKey(prefixWait),
+                    IngressMessageInboxStore.ClaimStatus.IN_PROGRESS,
+                    0L,
+                    now + 5_000L));
+        }).when(interruptedFixture.inbox).claimBatch(anyList(), anyString(), anyLong());
+
+        try {
+            RuntimeException interruptedFailure = assertThrows(
+                    IllegalStateException.class,
+                    () -> interruptedFixture.listener.onMessage(List.of(prefixWait, missingIdLater)));
+            assertNull(BatchMessageProcessingException.unwrap(interruptedFailure));
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertEquals(0, interruptedFixture.publications);
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void completedPrefixAllowsIsolatingConflictWithoutRepublishingPrefix() {
+        Fixture f = new Fixture();
+        Message msgA = message("already-done-a", ChatType.PRIVATE, "A", "B", false);
+        Message originalB = message("orig-b", ChatType.NOTIFICATION, "A", "B", true);
+        f.listener.onMessage(List.of(msgA, originalB));
+        int publicationsAfterSeed = f.publications;
+
+        Message replayA = message("already-done-a", ChatType.PRIVATE, "A", "B", false);
+        Message conflictingB = message("orig-b", ChatType.NOTIFICATION, "A", "B", true);
+        conflictingB.setContent("conflicting-b".getBytes());
+        Message trailingC = message("trailing-c", ChatType.PRIVATE, "C", "D", false);
+
+        BatchMessageProcessingException failure = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> f.listener.onMessage(List.of(replayA, conflictingB, trailingC)));
+
+        assertEquals(1, failure.getFailedIndex());
+        assertTrue(failure.isNonRetryable());
+        assertEquals(publicationsAfterSeed, f.publications);
+        f.inbox.assertCompleted(msgA, originalB);
+        f.inbox.assertReleased(trailingC, 0L);
+
+        f.listener.onMessage(List.of(trailingC));
+        f.inbox.assertCompleted(msgA, originalB, trailingC);
     }
 
     @ParameterizedTest

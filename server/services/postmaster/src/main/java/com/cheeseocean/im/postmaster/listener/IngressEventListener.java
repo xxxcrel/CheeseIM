@@ -46,11 +46,12 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -221,109 +222,130 @@ public class IngressEventListener {
     }
 
     // 包级可见，供测试直接调用。
-    // 同一个 queue key 可能包含单聊、不同接收方的通知及群通知，需逐条计算 canonical 身份。
+    // 同一个 queue key 可能包含单聊、不同接收方的通知及群通知，需逐条计算 canonical 身份；
+    // 全程携带入口原始位置，确保前序全部完成或确认跳过后，才对外抛出确定性失败下标。
     void handle(List<Message> msgs) {
-        if (msgs == null || msgs.isEmpty()) return;
+        if (msgs == null || msgs.isEmpty()) {
+            return;
+        }
 
         // 普通消息 READ_RECEIPT 已废弃；已读只能走 typed CHAT_READ。
-        IdentityHashMap<Message, Integer> originalIndexByMessage = new IdentityHashMap<>(msgs.size());
-        List<Message> acceptedMessages = new ArrayList<>(msgs.size());
+        List<IndexedMessage> accepted = new ArrayList<>(msgs.size());
+        int discardedLegacyReadReceipts = 0;
         for (int i = 0; i < msgs.size(); i++) {
             Message msg = msgs.get(i);
-            if (msg != null && msg.getContentType() != ContentType.READ_RECEIPT) {
-                originalIndexByMessage.put(msg, i);
-                acceptedMessages.add(msg);
+            if (msg == null) {
+                continue;
             }
+            if (msg.getContentType() == ContentType.READ_RECEIPT) {
+                discardedLegacyReadReceipts++;
+                continue;
+            }
+            accepted.add(new IndexedMessage(i, msg));
         }
-        if (acceptedMessages.size() != msgs.size()) {
-            log.warn("Discarded legacy READ_RECEIPT ingress messages, discarded={}",
-                    msgs.size() - acceptedMessages.size());
+        if (discardedLegacyReadReceipts > 0) {
+            log.warn("Discarded legacy READ_RECEIPT ingress messages, discarded={}", discardedLegacyReadReceipts);
         }
-        if (acceptedMessages.isEmpty()) {
+        if (accepted.isEmpty()) {
             return;
         }
         long ingressNowMs = System.currentTimeMillis();
-        for (Message accepted : acceptedMessages) {
-            long originTs = accepted.getGatewayRecvAtMs() > 0L
-                    ? accepted.getGatewayRecvAtMs()
-                    : (accepted.getCreateTime() == null ? 0L : accepted.getCreateTime());
+        for (IndexedMessage item : accepted) {
+            Message msg = item.message();
+            long originTs = msg.getGatewayRecvAtMs() > 0L
+                    ? msg.getGatewayRecvAtMs()
+                    : (msg.getCreateTime() == null ? 0L : msg.getCreateTime());
             if (originTs > 0L) {
                 ImMetrics.messageStageDeltaMs(OpsConstants.STAGE_INGRESS_QUEUE_WAIT, ingressNowMs - originTs);
             }
         }
 
-        Map<String, Message> uniqueMessages;
-        try {
-            uniqueMessages = uniqueMessages(acceptedMessages, originalIndexByMessage);
-        } catch (BatchMessageProcessingException invalidRecord) {
-            int failedOrigIdx = invalidRecord.getFailedIndex();
-            if (failedOrigIdx > 0) {
-                // 先将前序健康记录处理完毕，再抛精准索引异常，防止 Spring Kafka 误提交未处理的前序 offset。
-                handle(msgs.subList(0, failedOrigIdx));
+        PreparedBatch prepared = prepareUniqueBatch(accepted);
+        if (prepared.uniqueEntries().isEmpty()) {
+            if (prepared.earliestFailure() != null) {
+                throw prepared.earliestFailure().toException();
             }
-            throw invalidRecord;
-        }
-        String ownerToken = IdGenerator.generateUUID();
-        List<IngressMessageInboxStore.Claim> claims = acquireClaims(uniqueMessages, ownerToken);
-        Map<String, IngressMessageInboxStore.Claim> claimByKey = claims.stream()
-                .collect(Collectors.toMap(
-                        IngressMessageInboxStore.Claim::key,
-                        claim -> claim,
-                        (left, right) -> left,
-                        LinkedHashMap::new));
-        List<Message> processingMessages = uniqueMessages.entrySet().stream()
-                .filter(entry -> claimByKey.get(entry.getKey()).status()
-                        == IngressMessageInboxStore.ClaimStatus.ACQUIRED)
-                .map(Map.Entry::getValue)
-                .toList();
-        if (processingMessages.isEmpty()) {
             return;
         }
-        List<String> pendingKeys = new ArrayList<>(processingMessages.stream()
-                .map(this::inboxKey)
-                .toList());
+
+        String ownerToken = IdGenerator.generateUUID();
+        ClaimOutcome claimOutcome = acquireClaims(
+                prepared.uniqueEntries(), ownerToken, prepared.earliestFailure());
+        DeterministicFailure earliestFailure = claimOutcome.earliestFailure();
+        List<ClaimedIngressEntry> processingEntries = claimOutcome.acquiredEntries();
+        if (processingEntries.isEmpty()) {
+            if (earliestFailure != null) {
+                throw earliestFailure.toException();
+            }
+            return;
+        }
+
+        Set<String> pendingKeys = new LinkedHashSet<>(processingEntries.size());
+        for (ClaimedIngressEntry entry : processingEntries) {
+            pendingKeys.add(entry.inboxKey());
+        }
         try {
-            Map<String, GroupMessageSendPermissionResult> groupPermissions =
-                    validateGroupSendPermissions(processingMessages, originalIndexByMessage);
-            long orchestrateStart = ImMetrics.startTimer();
-            handleClaimed(processingMessages, claimByKey, groupPermissions, ownerToken, pendingKeys);
-            ImMetrics.messageStageLatency(OpsConstants.STAGE_POSTMASTER_ORCHESTRATE, System.nanoTime() - orchestrateStart);
-        } catch (BatchMessageProcessingException deniedRecord) {
-            try {
-                ingressMessageInboxStore.releaseBatch(pendingKeys, ownerToken);
-            } catch (RuntimeException releaseFailure) {
-                deniedRecord.addSuppressed(releaseFailure);
+            GroupPermissionOutcome permissionOutcome = validateGroupSendPermissions(processingEntries);
+            if (permissionOutcome.earliestFailure() != null) {
+                earliestFailure = earlierFailure(earliestFailure, permissionOutcome.earliestFailure());
+                int cutoff = earliestFailure.originalIndex();
+                List<ClaimedIngressEntry> prefixEntries = new ArrayList<>(processingEntries.size());
+                List<String> suffixKeys = new ArrayList<>();
+                for (ClaimedIngressEntry entry : processingEntries) {
+                    if (entry.firstOriginalIndex() < cutoff) {
+                        prefixEntries.add(entry);
+                    } else {
+                        suffixKeys.add(entry.inboxKey());
+                    }
+                }
+                if (!suffixKeys.isEmpty()) {
+                    for (String key : suffixKeys) {
+                        pendingKeys.remove(key);
+                    }
+                    ingressMessageInboxStore.releaseBatch(suffixKeys, ownerToken);
+                }
+                processingEntries = prefixEntries;
             }
-            int failedOrigIdx = deniedRecord.getFailedIndex();
-            if (failedOrigIdx > 0) {
-                // 权限拒绝位于批次中部时，先完整处理前序健康消息再向容器上报精准失败下标。
-                handle(msgs.subList(0, failedOrigIdx));
+            if (!processingEntries.isEmpty()) {
+                long orchestrateStart = ImMetrics.startTimer();
+                handleClaimed(
+                        processingEntries,
+                        permissionOutcome.permissions(),
+                        ownerToken,
+                        pendingKeys);
+                ImMetrics.messageStageLatency(
+                        OpsConstants.STAGE_POSTMASTER_ORCHESTRATE, System.nanoTime() - orchestrateStart);
             }
-            throw deniedRecord;
         } catch (RuntimeException exception) {
-            try {
-                ingressMessageInboxStore.releaseBatch(pendingKeys, ownerToken);
-            } catch (RuntimeException releaseFailure) {
-                exception.addSuppressed(releaseFailure);
+            if (!pendingKeys.isEmpty()) {
+                try {
+                    ingressMessageInboxStore.releaseBatch(new ArrayList<>(pendingKeys), ownerToken);
+                } catch (RuntimeException releaseFailure) {
+                    if (releaseFailure != exception) {
+                        exception.addSuppressed(releaseFailure);
+                    }
+                }
             }
             throw exception;
+        }
+        if (earliestFailure != null) {
+            throw earliestFailure.toException();
         }
     }
 
     private void handleClaimed(
-            List<Message> acceptedMessages,
-            Map<String, IngressMessageInboxStore.Claim> claimByKey,
+            List<ClaimedIngressEntry> processingEntries,
             Map<String, GroupMessageSendPermissionResult> groupPermissions,
             String ownerToken,
-            List<String> pendingKeys) {
+            Set<String> pendingKeys) {
         Map<String, List<List<EventCtx>>> groups = new LinkedHashMap<>();
-        for (Message msg : acceptedMessages) {
+        for (ClaimedIngressEntry entry : processingEntries) {
+            Message msg = entry.message();
             MessageRouteDecision d = messagePolicyEngine.decide(msg);
             String convId = d.notification()
                     ? ConversationIdUtil.buildNotificationConversationId(msg)
                     : ConversationIdUtil.buildConversationId(msg);
-            String key = inboxKey(msg);
-            IngressMessageInboxStore.Claim claim = claimByKey.get(key);
+            String key = entry.inboxKey();
             // PRIVATE + notification flag 与纯 NOTIFICATION 即使同属 n:，也不能互相决定创建/状态语义。
             ExecutionKey executionKey = new ExecutionKey(convId, msg.getChatType(), d.notification());
             List<List<EventCtx>> runs = groups.computeIfAbsent(convId, ignored -> new ArrayList<>());
@@ -333,7 +355,7 @@ public class IngressEventListener {
                 lastRun = new ArrayList<>();
                 runs.add(lastRun);
             }
-            lastRun.add(new EventCtx(msg, convId, d, key, claim.assignedSeq()));
+            lastRun.add(new EventCtx(msg, convId, d, key, entry.assignedSeq()));
         }
         List<List<EventCtx>> runs = groups.values().stream().flatMap(List::stream).toList();
         // 仅对超过新鲜窗口（或无 sendTime）的消息回查已落盘 Mongo 映射，避免新消息无条件触发 Mongo 读。
@@ -355,7 +377,7 @@ public class IngressEventListener {
             List<List<EventCtx>> runs,
             Map<String, GroupMessageSendPermissionResult> groupPermissions,
             String ownerToken,
-            List<String> pendingKeys,
+            Set<String> pendingKeys,
             Map<String, MessageIdMapping> prefetchedMappings) {
         List<RunBatch> batches = new ArrayList<>(runs.size());
         for (List<EventCtx> group : runs) {
@@ -505,7 +527,9 @@ public class IngressEventListener {
             messageProducer.publishGroupFanoutBatch(allFanoutJobs);
         }
         ingressMessageInboxStore.completeBatch(allCompletedKeys, ownerToken);
-        pendingKeys.removeAll(allCompletedKeys);
+        for (String completedKey : allCompletedKeys) {
+            pendingKeys.remove(completedKey);
+        }
     }
 
     private void bindStableSeqsAcrossRuns(
@@ -764,54 +788,63 @@ public class IngressEventListener {
         return ageMillis >= mongoMappingSkipWindowMs || ageMillis < -FUTURE_CLOCK_SKEW_TOLERANCE_MS;
     }
 
-    private Map<String, Message> uniqueMessages(
-            List<Message> messages,
-            IdentityHashMap<Message, Integer> originalIndexByMessage) {
-        Map<String, Message> unique = new LinkedHashMap<>();
-        Map<String, String> fingerprints = new LinkedHashMap<>();
-        for (int i = 0; i < messages.size(); i++) {
-            Message message = messages.get(i);
-            int origIdx = originalIndexByMessage.getOrDefault(message, i);
+    /**
+     * 按入口升序去重并记录首次原始位置；遇到首个确定性格式错误或批内载荷冲突即截断后续，
+     * 由调用方先完成前序再统一上报最早失败下标。
+     */
+    private PreparedBatch prepareUniqueBatch(List<IndexedMessage> accepted) {
+        Map<String, UniqueIngressEntry> uniqueByKey = new LinkedHashMap<>(accepted.size());
+        DeterministicFailure earliestFailure = null;
+        for (IndexedMessage item : accepted) {
+            int origIdx = item.originalIndex();
+            Message message = item.message();
             if (message.getServerMsgId() == null || message.getServerMsgId().isBlank()) {
-                throw BatchMessageProcessingException.nonRetryable(origIdx, "Ingress message requires serverMsgId");
+                earliestFailure = new DeterministicFailure(origIdx, "Ingress message requires serverMsgId");
+                break;
             }
             String key = inboxKey(message);
             String fingerprint = IngressMessageFingerprint.payload(message);
-            String previous = fingerprints.putIfAbsent(key, fingerprint);
-            if (previous != null && !previous.equals(fingerprint)) {
-                throw BatchMessageProcessingException.nonRetryable(
-                        origIdx, "Duplicate serverMsgId carries conflicting ingress payload");
+            UniqueIngressEntry existing = uniqueByKey.get(key);
+            if (existing != null) {
+                if (!existing.payloadFingerprint().equals(fingerprint)) {
+                    earliestFailure = new DeterministicFailure(
+                            origIdx, "Duplicate serverMsgId carries conflicting ingress payload");
+                    break;
+                }
+                continue;
             }
-            unique.putIfAbsent(key, message);
+            if (message.getChatType() == ChatType.GROUP
+                    && (message.getGroupId() == null || message.getGroupId().isBlank()
+                    || message.getSenderId() == null || message.getSenderId().isBlank())) {
+                earliestFailure = new DeterministicFailure(origIdx, "Group ingress requires groupId and senderId");
+                break;
+            }
+            uniqueByKey.put(key, new UniqueIngressEntry(key, fingerprint, message, origIdx));
         }
-        return unique;
+        return new PreparedBatch(new ArrayList<>(uniqueByKey.values()), earliestFailure);
     }
 
-    private Map<String, GroupMessageSendPermissionResult> validateGroupSendPermissions(
-            List<Message> messages,
-            IdentityHashMap<Message, Integer> originalIndexByMessage) {
+    private GroupPermissionOutcome validateGroupSendPermissions(List<ClaimedIngressEntry> entries) {
         Map<String, Map<String, Integer>> senderFirstIndexByGroup = new LinkedHashMap<>();
-        for (int i = 0; i < messages.size(); i++) {
-            Message message = messages.get(i);
+        DeterministicFailure earliestDenied = null;
+        for (ClaimedIngressEntry entry : entries) {
+            Message message = entry.message();
             if (message.getChatType() != ChatType.GROUP) {
                 continue;
             }
-            int origIdx = originalIndexByMessage.getOrDefault(message, i);
-            if (message.getGroupId() == null || message.getGroupId().isBlank()
-                    || message.getSenderId() == null || message.getSenderId().isBlank()) {
-                throw BatchMessageProcessingException.nonRetryable(origIdx, "Group ingress requires groupId and senderId");
-            }
             senderFirstIndexByGroup
                     .computeIfAbsent(message.getGroupId(), ignored -> new LinkedHashMap<>())
-                    .putIfAbsent(message.getSenderId(), origIdx);
+                    .putIfAbsent(message.getSenderId(), entry.firstOriginalIndex());
         }
         Map<String, GroupMessageSendPermissionResult> results = new LinkedHashMap<>();
-        int earliestDeniedIdx = Integer.MAX_VALUE;
-        String earliestDeniedReason = null;
         long now = System.currentTimeMillis();
         for (Map.Entry<String, Map<String, Integer>> groupEntry : senderFirstIndexByGroup.entrySet()) {
             String groupId = groupEntry.getKey();
             Map<String, Integer> senderIndices = groupEntry.getValue();
+            int groupMinOrigIdx = senderIndices.values().iterator().next();
+            if (earliestDenied != null && groupMinOrigIdx >= earliestDenied.originalIndex()) {
+                continue;
+            }
             List<String> uniqueSenderIds = new ArrayList<>(senderIndices.keySet());
             Map<String, GroupMessageSendPermissionDecision> resolvedDecisions = new LinkedHashMap<>(uniqueSenderIds.size());
             List<String> missedSenders = new ArrayList<>();
@@ -868,21 +901,19 @@ public class IngressEventListener {
             for (String senderId : uniqueSenderIds) {
                 GroupMessageSendPermissionDecision decision = result.decisionFor(senderId);
                 if (decision == null || !decision.isAllowed()) {
-                    int failedIndex = senderIndices.getOrDefault(senderId, 0);
-                    if (failedIndex < earliestDeniedIdx) {
-                        earliestDeniedIdx = failedIndex;
-                        earliestDeniedReason = "Group ingress sender is not allowed: groupId="
-                                + groupId + ", senderId=" + senderId + ", permission="
-                                + (decision == null ? "MISSING" : decision.permission().name());
-                    }
+                    int failedIndex = senderIndices.get(senderId);
+                    earliestDenied = earlierFailure(
+                            earliestDenied,
+                            new DeterministicFailure(
+                                    failedIndex,
+                                    "Group ingress sender is not allowed: groupId="
+                                            + groupId + ", senderId=" + senderId + ", permission="
+                                            + (decision == null ? "MISSING" : decision.permission().name())));
                 }
             }
             results.put(groupId, result);
         }
-        if (earliestDeniedReason != null) {
-            throw BatchMessageProcessingException.nonRetryable(earliestDeniedIdx, earliestDeniedReason);
-        }
-        return results;
+        return new GroupPermissionOutcome(results, earliestDenied);
     }
 
     private static String groupPermissionCacheKey(String groupId, String senderId) {
@@ -895,22 +926,34 @@ public class IngressEventListener {
             GroupMessageSendPermissionDecision decision) {
     }
 
-    private List<IngressMessageInboxStore.Claim> acquireClaims(
-            Map<String, Message> messages,
-            String ownerToken) {
-        List<IngressMessageInboxStore.ClaimRequest> requests = messages.entrySet().stream()
-                .map(entry -> new IngressMessageInboxStore.ClaimRequest(
-                        entry.getKey(),
-                        IngressMessageFingerprint.payload(entry.getValue())))
-                .toList();
-        List<String> requestedKeys = new ArrayList<>(messages.keySet());
+    /**
+     * 批量 claim 收件箱租约。出现 CONFLICT 时记录首个冲突的原始位置、释放冲突项及之后的已获租约，
+     * 并在确认冲突前序无活跃 IN_PROGRESS 租约后返回待执行前缀；任意存储/契约异常按系统失败上抛。
+     */
+    private ClaimOutcome acquireClaims(
+            List<UniqueIngressEntry> initialEntries,
+            String ownerToken,
+            DeterministicFailure initialFailure) {
+        List<UniqueIngressEntry> activeEntries = initialEntries;
+        DeterministicFailure earliestFailure = initialFailure;
         long deadlineMillis = System.currentTimeMillis() + MAX_INBOX_LEASE_WAIT_MS;
+        List<String> keysToReleaseOnError = List.of();
         try {
-            while (true) {
+            while (!activeEntries.isEmpty()) {
+                int activeSize = activeEntries.size();
+                List<IngressMessageInboxStore.ClaimRequest> requests = new ArrayList<>(activeSize);
+                List<String> requestedKeys = new ArrayList<>(activeSize);
+                for (UniqueIngressEntry entry : activeEntries) {
+                    requests.add(new IngressMessageInboxStore.ClaimRequest(
+                            entry.inboxKey(),
+                            entry.payloadFingerprint()));
+                    requestedKeys.add(entry.inboxKey());
+                }
+                keysToReleaseOnError = requestedKeys;
                 long now = System.currentTimeMillis();
                 List<IngressMessageInboxStore.Claim> claims =
                         ingressMessageInboxStore.claimBatch(requests, ownerToken, now);
-                if (claims == null || claims.size() != requests.size()) {
+                if (claims == null || claims.size() != activeSize) {
                     throw new IllegalStateException("Ingress inbox returned incomplete claim batch");
                 }
                 for (int i = 0; i < claims.size(); i++) {
@@ -919,40 +962,103 @@ public class IngressEventListener {
                         throw new IllegalStateException("Ingress inbox returned mismatched claim identity");
                     }
                 }
+                int conflictPos = -1;
                 for (int i = 0; i < claims.size(); i++) {
                     if (claims.get(i).status() == IngressMessageInboxStore.ClaimStatus.CONFLICT) {
-                        throw BatchMessageProcessingException.nonRetryable(
-                                i, "Stable serverMsgId carries conflicting ingress payload");
+                        conflictPos = i;
+                        break;
                     }
                 }
-                long earliestLease = claims.stream()
-                        .filter(claim -> claim.status() == IngressMessageInboxStore.ClaimStatus.IN_PROGRESS)
-                        .mapToLong(IngressMessageInboxStore.Claim::leaseUntil)
-                        .min()
-                        .orElse(0L);
-                if (earliestLease == 0L) {
-                    return claims;
+                int prefixLimit = conflictPos >= 0 ? conflictPos : claims.size();
+                if (conflictPos >= 0) {
+                    earliestFailure = earlierFailure(
+                            earliestFailure,
+                            new DeterministicFailure(
+                                    activeEntries.get(conflictPos).firstOriginalIndex(),
+                                    "Stable serverMsgId carries conflicting ingress payload"));
                 }
-                List<String> acquiredKeys = claims.stream()
-                        .filter(claim -> claim.status() == IngressMessageInboxStore.ClaimStatus.ACQUIRED)
-                        .map(IngressMessageInboxStore.Claim::key)
-                        .toList();
-                ingressMessageInboxStore.releaseBatch(acquiredKeys, ownerToken);
+                boolean hasInProgress = false;
+                long earliestLease = Long.MAX_VALUE;
+                for (int i = 0; i < prefixLimit; i++) {
+                    IngressMessageInboxStore.Claim claim = claims.get(i);
+                    if (claim.status() == IngressMessageInboxStore.ClaimStatus.IN_PROGRESS) {
+                        hasInProgress = true;
+                        earliestLease = Math.min(earliestLease, claim.leaseUntil());
+                    }
+                }
+                if (!hasInProgress) {
+                    List<ClaimedIngressEntry> acquiredPrefix = new ArrayList<>(prefixLimit);
+                    List<String> prefixAcquiredKeys = new ArrayList<>(prefixLimit);
+                    for (int i = 0; i < prefixLimit; i++) {
+                        IngressMessageInboxStore.Claim claim = claims.get(i);
+                        if (claim.status() == IngressMessageInboxStore.ClaimStatus.ACQUIRED) {
+                            UniqueIngressEntry entry = activeEntries.get(i);
+                            acquiredPrefix.add(new ClaimedIngressEntry(
+                                    entry.inboxKey(),
+                                    entry.message(),
+                                    entry.firstOriginalIndex(),
+                                    claim.assignedSeq()));
+                            prefixAcquiredKeys.add(entry.inboxKey());
+                        }
+                    }
+                    List<String> trailingAcquiredKeys = new ArrayList<>();
+                    for (int i = prefixLimit; i < claims.size(); i++) {
+                        if (claims.get(i).status() == IngressMessageInboxStore.ClaimStatus.ACQUIRED) {
+                            trailingAcquiredKeys.add(claims.get(i).key());
+                        }
+                    }
+                    // 若释放尾项失败，仅对尚未释放的前序已获租约兜底释放，避免重复释放尾项或自抑制异常。
+                    keysToReleaseOnError = prefixAcquiredKeys;
+                    if (!trailingAcquiredKeys.isEmpty()) {
+                        ingressMessageInboxStore.releaseBatch(trailingAcquiredKeys, ownerToken);
+                    }
+                    return new ClaimOutcome(acquiredPrefix, earliestFailure);
+                }
+                List<String> acquiredKeys = new ArrayList<>();
+                for (IngressMessageInboxStore.Claim claim : claims) {
+                    if (claim.status() == IngressMessageInboxStore.ClaimStatus.ACQUIRED) {
+                        acquiredKeys.add(claim.key());
+                    }
+                }
+                keysToReleaseOnError = List.of();
+                if (!acquiredKeys.isEmpty()) {
+                    ingressMessageInboxStore.releaseBatch(acquiredKeys, ownerToken);
+                }
                 long remainingBudget = deadlineMillis - System.currentTimeMillis();
                 if (remainingBudget <= 0L) {
                     throw new IllegalStateException("Timed out waiting for ingress inbox lease");
                 }
-                waitForLease(Math.min(earliestLease - now, remainingBudget));
+                if (conflictPos >= 0) {
+                    activeEntries = new ArrayList<>(activeEntries.subList(0, conflictPos));
+                }
+                waitForLease(Math.min(Math.max(1L, earliestLease - now), remainingBudget));
             }
+            return new ClaimOutcome(List.of(), earliestFailure);
         } catch (RuntimeException exception) {
-            // claimBatch 可能部分取得租约后才失败/发现冲突；release 仅作用于当前 owner。
-            try {
-                ingressMessageInboxStore.releaseBatch(requestedKeys, ownerToken);
-            } catch (RuntimeException releaseFailure) {
-                exception.addSuppressed(releaseFailure);
+            if (!keysToReleaseOnError.isEmpty()) {
+                // claimBatch 可能部分取得租约后才失败；release 仅作用于当前 owner。
+                try {
+                    ingressMessageInboxStore.releaseBatch(keysToReleaseOnError, ownerToken);
+                } catch (RuntimeException releaseFailure) {
+                    if (releaseFailure != exception) {
+                        exception.addSuppressed(releaseFailure);
+                    }
+                }
             }
             throw exception;
         }
+    }
+
+    private static DeterministicFailure earlierFailure(
+            DeterministicFailure current,
+            DeterministicFailure candidate) {
+        if (candidate == null) {
+            return current;
+        }
+        if (current == null || candidate.originalIndex() < current.originalIndex()) {
+            return candidate;
+        }
+        return current;
     }
 
     private void waitForLease(long remainingMillis) {
@@ -1035,6 +1141,44 @@ public class IngressEventListener {
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException("SHA-256 is unavailable", impossible);
         }
+    }
+
+    private record IndexedMessage(int originalIndex, Message message) {
+    }
+
+    private record UniqueIngressEntry(
+            String inboxKey,
+            String payloadFingerprint,
+            Message message,
+            int firstOriginalIndex) {
+    }
+
+    private record ClaimedIngressEntry(
+            String inboxKey,
+            Message message,
+            int firstOriginalIndex,
+            long assignedSeq) {
+    }
+
+    private record DeterministicFailure(int originalIndex, String reason) {
+        BatchMessageProcessingException toException() {
+            return BatchMessageProcessingException.nonRetryable(originalIndex, reason);
+        }
+    }
+
+    private record PreparedBatch(
+            List<UniqueIngressEntry> uniqueEntries,
+            DeterministicFailure earliestFailure) {
+    }
+
+    private record ClaimOutcome(
+            List<ClaimedIngressEntry> acquiredEntries,
+            DeterministicFailure earliestFailure) {
+    }
+
+    private record GroupPermissionOutcome(
+            Map<String, GroupMessageSendPermissionResult> permissions,
+            DeterministicFailure earliestFailure) {
     }
 
     /**

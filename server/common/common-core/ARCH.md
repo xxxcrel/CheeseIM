@@ -70,6 +70,8 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - `spring.kafka.consumer` 只管理 Kafka transport；本项目不使用 `@KafkaListener`，
   因此 `spring.kafka.listener.*` 不会成为 QueueAdapter 的配置入口
 - 消费：`@QueueListener`，批量 `batch=true, batchSize=500` 优先
+- `ImMetrics` 暴露 `cheeseim.queue.ingress.pause` 计数器（低基数标签 `topic`/`reason`）与 `cheeseim.queue.ingress.paused.partitions` 水位指标，用于观测 `INGRESS` 故障保护触发的分区级暂停与恢复状态
+- 批消费单条失败契约：`BatchMessageProcessingException` 构造期拒绝负索引（不归零），`failedIndex` 严格指向当前业务监听器收到的业务批次下标且仅在 `[0, failedIndex)` 均有处理依据时上报；`unwrap` 仅提取直接抛出实例，不沿外层包装异常 cause 链解出旧索引
 - DLT 运维只接受 `TopicNames` 管理的 source topic；查询使用 assign + seek，不加入 group、不提交 offset；
   redrive 先校验精确 offset/checksum，再取得业务存储审计租约，broker ACK 后完成审计。
 - `dlt_redrive_audit` 默认长期保留；operationId 与记录身份、operator、reason 永久绑定。

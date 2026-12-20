@@ -1,12 +1,16 @@
 package com.cheeseocean.im.common.core.queue;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+
 /**
  * 批量消费场景下的单条失败索引异常。
  *
- * <p>继承 {@link IllegalStateException} 并实现 {@link NonRetryableQueueFailure}；队列适配器（如 Kafka）
- * 捕获后转换为批内精准索引失败异常（{@code BatchListenerFailedException}），避免单条毒消息或权限拒绝
- * 连坐整批健康记录进入 DLT。永久性异常（如非法载荷、权限拒绝）标记 {@code nonRetryable=true}，
- * 直达 {@code .DLT} 而不阻塞分区空转重试。</p>
+ * <p>{@code failedIndex} 必须为非负整数，且严格指向交给当前业务监听器的业务批次下标；
+ * 仅当 {@code [0, failedIndex)} 内全部业务记录已有明确处理依据（已完成、已确认幂等重复或按规则忽略）时才允许上报。
+ * 永久性确定失败（如非法载荷、权限拒绝、指纹冲突）标记 {@code nonRetryable=true}，
+ * 由队列适配器在 DLT 发布得到确认后隔离该记录；禁止负索引归零，亦禁止从外层包装异常的 cause 链解出旧索引。</p>
  *
  * @author xxxcrel
  */
@@ -29,7 +33,10 @@ public class BatchMessageProcessingException extends IllegalStateException imple
             Throwable cause,
             boolean nonRetryable) {
         super(message, cause);
-        this.failedIndex = Math.max(0, failedIndex);
+        if (failedIndex < 0) {
+            throw new IllegalArgumentException("Batch failedIndex must be non-negative: " + failedIndex);
+        }
+        this.failedIndex = failedIndex;
         this.nonRetryable = nonRetryable;
     }
 
@@ -52,7 +59,8 @@ public class BatchMessageProcessingException extends IllegalStateException imple
 
     private static boolean isCauseNonRetryable(Throwable cause) {
         Throwable cursor = cause;
-        while (cursor != null) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cursor != null && visited.add(cursor)) {
             if (cursor instanceof NonRetryableQueueFailure failure && failure.isNonRetryable()) {
                 return true;
             }
@@ -62,16 +70,9 @@ public class BatchMessageProcessingException extends IllegalStateException imple
     }
 
     /**
-     * 从异常因果链中提取首个 {@link BatchMessageProcessingException}，未命中返回 null。
+     * 仅返回直接抛出的 {@link BatchMessageProcessingException}，不从外层包装异常的 cause 链解出旧索引。
      */
     public static BatchMessageProcessingException unwrap(Throwable throwable) {
-        Throwable cursor = throwable;
-        while (cursor != null) {
-            if (cursor instanceof BatchMessageProcessingException batchException) {
-                return batchException;
-            }
-            cursor = cursor.getCause();
-        }
-        return null;
+        return throwable instanceof BatchMessageProcessingException batchException ? batchException : null;
     }
 }

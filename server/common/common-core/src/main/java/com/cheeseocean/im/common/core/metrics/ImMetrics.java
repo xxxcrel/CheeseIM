@@ -50,6 +50,26 @@ public final class ImMetrics {
                 "backend", backend, "topic", topic);
     }
 
+    /**
+     * 记录 {@code INGRESS} 批消费故障保护触发的分区暂停次数与当前受保护暂停分区数。
+     *
+     * <p>{@code topic} 与 {@code reason} 仅允许低基数固定枚举值。</p>
+     */
+    public static void ingressPartitionPaused(String topic, String reason, int pausedPartitionCount) {
+        count("cheeseim.queue.ingress.pause", "topic", topic, "reason", reason);
+        ingressPausedPartitions(topic, pausedPartitionCount);
+    }
+
+    /**
+     * 更新 {@code INGRESS} 批消费当前处于故障保护暂停状态的分区数。
+     */
+    public static void ingressPausedPartitions(String topic, int pausedPartitionCount) {
+        setGauge("queue:ingress:paused_partitions:" + topic,
+                "cheeseim.queue.ingress.paused.partitions",
+                Math.max(0L, pausedPartitionCount),
+                "topic", topic);
+    }
+
     public static void ingressBatch(boolean success, int size, long startedAtNanos) {
         count("cheeseim.ingress.batch", "result", result(success));
         count("cheeseim.ingress.messages", Math.max(0, size), "result", result(success));

@@ -23,9 +23,9 @@
 
 ## 2. Ingress 处理流程（`IngressEventListener.handle`）
 
-1. 生产 ingress 按 `ConversationIdUtil.buildQueueKey` 分区，`IngressEventListener` 声明 `groupByKey=false` 整批接收；PRIVATE/NOTIFICATION 共用排序后的双方 key，GROUP 共用 groupId。该 key 不是领域会话身份，内部按 canonical 身份重新分桶；
-2. 以稳定 `serverMsgId` claim ingress inbox：已完成消息跳过、冲突消息拒绝、活跃租约等待恢复；
-3. 群消息按 `(groupId, unique senderIds)` 一次防御性权限查询；拒绝非成员/禁言/异常群，并复用返回的 groupType；
+1. 生产 ingress 按 `ConversationIdUtil.buildQueueKey` 分区，`IngressEventListener` 声明 `groupByKey=false` 整批接收；PRIVATE/NOTIFICATION 共用排序后的双方 key，GROUP 共用 groupId。该 key 不是领域会话身份，内部按 canonical 身份重新分桶；入口即为每条消息绑定原始业务下标，经过 `null`、遗留 `READ_RECEIPT` 过滤与按 `serverMsgId` 单遍去重（记录首次原始位置并缓存载荷指纹，不依赖对象身份映射，不重复计算指纹）后仍保留原业务位置；
+2. 以稳定 `serverMsgId` 批量 claim ingress inbox：已完成消息跳过、冲突消息定位首次原始位置并释放冲突项及之后的已获租约（尾项释放失败仅兜底释放前序未释放租约并防异常自抑制）、冲突前序存在活跃租约时等待其恢复后再决策；已获租约键以 `LinkedHashSet` 按 O(n) 维护待释放集合；
+3. 群消息按 `(groupId, unique senderIds)` 一次防御性权限查询；拒绝非成员/禁言/异常群并复用返回的 groupType；若权限拒绝早于后续冲突，收敛到更早原始位置并释放其后租约，不递归重切批；
 4. `DefaultMessagePolicyEngine.decide` 输出每条消息的策略位，逐条计算 canonical conversationId：普通 PRIVATE → `s:`，纯 NOTIFICATION → 接收方 `n:`；notification flag 的 PRIVATE → 接收方 `n:`，GROUP → `ng:`，普通 GROUP → `g:`；
 5. 先按 canonical 会话分桶，再按 `(chatType, notification 决策位)` 切分连续执行语义段；整批一次性调用 `messageHistoryRepository.findMappingsByServerMessageIds` 预取需持久化且未绑定 seq 的已落盘映射，避免按会话逐查数据库；
 6. 仅为 inbox 尚未绑定 seq 且预取映射中无既有 `serverMsgId` 映射的持久化消息批量申请 seq；若 Redis ingress inbox 已过期但主存储已持久化则直接复用原 seq，并在任何外部副作用前固定；
@@ -38,7 +38,7 @@
      - `SUPER_GROUP`：不走 `DELIVERY` 写扩散，仅持久化（**读扩散**），辅以 `SuperGroupSeqNudgeService` 按群节流与游标轮转在线推送轻量 `SEQ_NUDGE`，客户端按 seq 拉取
      - 群不存在、权限拒绝或 Dubbo 异常：防御性权限检查失败，不放行
    - 非群聊（单聊/通知）聚合为 `MessageProducer.publishBatch`，同 key 顺序不变
-10. 每个执行段的 HISTORY/DELIVERY/GROUP_FANOUT 全部取得发布 ACK 后完成该段 inbox；瞬时/关闭投递的段按其实际副作用完成，遗留 READ_RECEIPT 在 claim 前过滤。后续段失败只释放尚未完成的全部 claimed inbox（包括尚未执行的段），已绑定 seq 保留；同段部分发布失败释放整段，允许下游幂等重放。claim 过程中冲突、部分返回或异常也按当前 owner 释放，不能泄漏已取得的兄弟消息租约；清理异常以 suppressed 保留，原发布失败继续上抛。
+10. 每个执行段的 HISTORY/DELIVERY/GROUP_FANOUT 全部取得发布 ACK 后完成该段 inbox；瞬时/关闭投递的段按其实际副作用完成，遗留 READ_RECEIPT 与 `null` 项在 claim 前过滤。结构校验失败、批内/inbox 冲突与群权限拒绝统一收口到同一确定性失败出口：更早原始位置的确定性错误优先，只有该位置之前的全部记录均已完成副作用与 inbox、确认幂等 `COMPLETED` 或按规则忽略后，才对外抛出 `BatchMessageProcessingException.nonRetryable(originalIndex, ...)`；任意前序发布、存储、权限 RPC 或活跃租约等待失败均释放未完成租约（按当前 `ownerToken` 释放并保留已绑定 seq）并按系统异常上抛，不产生可提交索引；清理异常以 suppressed 保留，原失败继续上抛。
 
 Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批量网络往返。进程在副作用完成后、inbox 完成前崩溃时仍可能重复发布相同 `serverMsgId + seq`，但不会再分配第二个 seq；历史存储幂等 upsert 和 postoffice delivery dedup 负责承受下游重放。
 
@@ -97,7 +97,8 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 `listener/IngressCanonicalBatchTest.java`、`IngressDurabilityAndUnreadTest.java` 与 `history/HistoryQuery*Test.java` 使用真实 Protobuf/JSON 编码、严格 owner/终态的内存 inbox 和精确发布故障注入，覆盖：
 
 - 同生产 queue key 的 PRIVATE + NOTIFICATION、双向 NOTIFICATION、普通 GROUP + notification flag 群通知的归属、序列顺序与状态更新分流；
-- 批次重放、后续会话失败释放、群 fanout 分片失败、claim 冲突清理与 seq 复用；
+- 过滤 `null`/遗留 `READ_RECEIPT` 与重复消息（含同一 Java 对象实例与独立反序列化副本）后的原始下标定位、冲突前序先完成 HISTORY/DELIVERY/inbox 再精准隔离、后项释放重放、更早确定性错误优先以及前序系统失败不产生可提交索引；
+- 批次重放、后续会话失败释放、群 fanout 分片失败、claim 异常处理与 seq 复用；
 - `HistoryEventListener.onBatch` 批量落盘、精确未读累加/冷恢复与撤回失效热未读。
 
 验证命令：`./gradlew :postmaster:test`。
