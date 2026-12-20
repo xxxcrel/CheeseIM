@@ -27,6 +27,29 @@ CREATE TABLE IF NOT EXISTS im_message_history (
     PRIMARY KEY (conversation_id, seq)
 );
 
+COMMENT ON TABLE im_message_history IS '会话消息历史';
+COMMENT ON COLUMN im_message_history.conversation_id IS '会话ID';
+COMMENT ON COLUMN im_message_history.seq IS '会话内消息序号';
+COMMENT ON COLUMN im_message_history.client_msg_id IS '客户端消息ID';
+COMMENT ON COLUMN im_message_history.server_msg_id IS '服务端消息ID';
+COMMENT ON COLUMN im_message_history.sender_id IS '发送人ID';
+COMMENT ON COLUMN im_message_history.sender_name IS '发送人名称';
+COMMENT ON COLUMN im_message_history.receiver_id IS '接收人ID';
+COMMENT ON COLUMN im_message_history.group_id IS '群ID';
+COMMENT ON COLUMN im_message_history.session_type IS '会话类型';
+COMMENT ON COLUMN im_message_history.content_type IS '内容类型';
+COMMENT ON COLUMN im_message_history.content IS '消息正文';
+COMMENT ON COLUMN im_message_history.send_time IS '发送时间';
+COMMENT ON COLUMN im_message_history.create_time IS '消息创建时间';
+COMMENT ON COLUMN im_message_history.status IS '消息状态';
+COMMENT ON COLUMN im_message_history.platform_type IS '发送端平台';
+COMMENT ON COLUMN im_message_history.unique_id IS '外部业务唯一标识';
+COMMENT ON COLUMN im_message_history.source IS '消息来源';
+COMMENT ON COLUMN im_message_history.need_unread_count IS '是否计入未读';
+COMMENT ON COLUMN im_message_history.options_json IS '消息选项';
+COMMENT ON COLUMN im_message_history.attributes_json IS '扩展属性';
+COMMENT ON COLUMN im_message_history.created_at IS '入库时间';
+
 CREATE INDEX IF NOT EXISTS idx_im_msg_history_created
     ON im_message_history (created_at);
 
@@ -40,6 +63,15 @@ CREATE TABLE IF NOT EXISTS im_message_id_mapping (
     created_at      BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (conversation_id, sender_id, client_msg_id)
 );
+
+COMMENT ON TABLE im_message_id_mapping IS '客户端消息与服务端消息的幂等映射';
+COMMENT ON COLUMN im_message_id_mapping.conversation_id IS '会话ID';
+COMMENT ON COLUMN im_message_id_mapping.sender_id IS '发送人ID';
+COMMENT ON COLUMN im_message_id_mapping.client_msg_id IS '客户端消息ID';
+COMMENT ON COLUMN im_message_id_mapping.server_msg_id IS '服务端消息ID';
+COMMENT ON COLUMN im_message_id_mapping.seq IS '会话内消息序号';
+COMMENT ON COLUMN im_message_id_mapping.send_time IS '发送时间';
+COMMENT ON COLUMN im_message_id_mapping.created_at IS '入库时间';
 
 CREATE INDEX IF NOT EXISTS idx_im_msg_mapping_server_msg_id
     ON im_message_id_mapping (server_msg_id);
@@ -63,6 +95,17 @@ CREATE TABLE IF NOT EXISTS im_attachment_metadata (
     PRIMARY KEY (attachment_id)
 );
 
+COMMENT ON TABLE im_attachment_metadata IS '消息附件索引';
+COMMENT ON COLUMN im_attachment_metadata.attachment_id IS '附件ID';
+COMMENT ON COLUMN im_attachment_metadata.conversation_id IS '会话ID';
+COMMENT ON COLUMN im_attachment_metadata.server_msg_id IS '服务端消息ID';
+COMMENT ON COLUMN im_attachment_metadata.client_msg_id IS '客户端消息ID';
+COMMENT ON COLUMN im_attachment_metadata.seq IS '会话内消息序号';
+COMMENT ON COLUMN im_attachment_metadata.sender_id IS '发送人ID';
+COMMENT ON COLUMN im_attachment_metadata.content_type IS '内容类型';
+COMMENT ON COLUMN im_attachment_metadata.send_time IS '发送时间';
+COMMENT ON COLUMN im_attachment_metadata.created_at IS '入库时间';
+
 CREATE INDEX IF NOT EXISTS idx_im_attachment_conv_created
     ON im_attachment_metadata (conversation_id, created_at);
 
@@ -83,6 +126,19 @@ CREATE TABLE IF NOT EXISTS im_message_mutation (
     created_at         BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (conversation_id, mutation_id)
 );
+
+COMMENT ON TABLE im_message_mutation IS '消息变更记录';
+COMMENT ON COLUMN im_message_mutation.mutation_id IS '变更ID';
+COMMENT ON COLUMN im_message_mutation.server_msg_id IS '服务端消息ID';
+COMMENT ON COLUMN im_message_mutation.conversation_id IS '会话ID';
+COMMENT ON COLUMN im_message_mutation.mutation_type IS '变更类型';
+COMMENT ON COLUMN im_message_mutation.operator_user_id IS '操作人ID';
+COMMENT ON COLUMN im_message_mutation.operator_name IS '操作人名称';
+COMMENT ON COLUMN im_message_mutation.target_sender_id IS '原发送人ID';
+COMMENT ON COLUMN im_message_mutation.target_sender_name IS '原发送人名称';
+COMMENT ON COLUMN im_message_mutation.reason IS '变更原因';
+COMMENT ON COLUMN im_message_mutation.mutation_version IS '变更版本号';
+COMMENT ON COLUMN im_message_mutation.created_at IS '变更时间';
 
 CREATE INDEX IF NOT EXISTS idx_im_msg_mutation_id
     ON im_message_mutation (mutation_id);
