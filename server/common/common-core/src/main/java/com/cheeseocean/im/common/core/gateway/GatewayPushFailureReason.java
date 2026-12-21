@@ -74,22 +74,4 @@ public enum GatewayPushFailureReason {
         }
         return null;
     }
-
-    /**
-     * 将历史 fallback 字符串明细映射为类型化失败原因，仅用于兼容旧构造入口。
-     */
-    public static GatewayPushFailureReason fromFallbackDetail(String detail) {
-        if (detail == null || detail.isBlank()) {
-            return TRANSPORT_ERROR;
-        }
-        String normalized = detail.trim();
-        GatewayPushFailureReason exact = fromCode(normalized);
-        if (exact != null && exact != NONE) {
-            return exact;
-        }
-        if ("missing_batch_item".equals(normalized) || "null_result".equals(normalized)) {
-            return EMPTY_RESPONSE;
-        }
-        return TRANSPORT_ERROR;
-    }
 }

@@ -21,14 +21,7 @@ public record GatewayPushResult(
     public GatewayPushResult {
         failureReason = failureReason != null
                 ? failureReason
-                : inferFailureReason(status, transportReachable, detail);
-    }
-
-    /**
-     * 兼容 3 参构造入口，自动按状态与明细推导类型化 {@link GatewayPushFailureReason}。
-     */
-    public GatewayPushResult(GatewayPushStatus status, boolean transportReachable, String detail) {
-        this(status, transportReachable, inferFailureReason(status, transportReachable, detail), detail);
+                : inferFailureReason(status, transportReachable);
     }
 
     public static GatewayPushResult delivered() {
@@ -62,14 +55,6 @@ public record GatewayPushResult(
         return new GatewayPushResult(GatewayPushStatus.FAILED, false, resolved, resolvedDetail);
     }
 
-    public static GatewayPushResult fallback(String reason) {
-        return new GatewayPushResult(
-                GatewayPushStatus.FAILED,
-                false,
-                GatewayPushFailureReason.fromFallbackDetail(reason),
-                reason);
-    }
-
     public boolean isDelivered() {
         return transportReachable && status == GatewayPushStatus.DELIVERED;
     }
@@ -89,10 +74,9 @@ public record GatewayPushResult(
 
     private static GatewayPushFailureReason inferFailureReason(
             GatewayPushStatus status,
-            boolean transportReachable,
-            String detail) {
+            boolean transportReachable) {
         if (!transportReachable) {
-            return GatewayPushFailureReason.fromFallbackDetail(detail);
+            return GatewayPushFailureReason.TRANSPORT_ERROR;
         }
         if (status == null || status == GatewayPushStatus.DELIVERED
                 || status == GatewayPushStatus.NO_CONN
