@@ -45,6 +45,8 @@
 
 ## 受理与端到端样本
 
+`postmaster_orchestrate` 包含持久消息的 `history_persist`。后者覆盖 `commitBatch` 的事务内定序和写入，不能重复累加。受理正常但在线延迟上升时，联合检查 INGRESS 积压、历史库锁等待和投递队列等待。详见[分段耗时](../server/docs/architecture/OPS_CENTER.md#72-消息分段耗时)。
+
 - `gatewayRecvAtMs` 由服务器在网关解码后、排队前采集，发送管线补充缺失时间。INGRESS、DELIVERY 使用内部 `queue.proto` 的 `ProtoQueueMessage`（`ProtoMessage msg`、`int64 gateway_recv_at_ms`、`int64 membership_version`、`string payload_fingerprint`），GROUP_FANOUT 使用 JSON 原字段，网关直推帧使用已有字段。缺失或非正数时间计入缺失样本。客户端协议与发送指纹独立于该字段。
 
 - 合法请求受理率覆盖进入 `MessageSendPipeline` 的请求，以 `accepted` 为分子，分母包含 `accepted`、`timeout`、`queue_failed`、`internal_error`、`rejected`。网关在进入发送管线前拒绝的请求通过客户端请求结果单独核账。无合法请求样本时受理率无值。全部合法请求失败时受理率为 0。

@@ -33,7 +33,7 @@ Chart path: `distro/helm/cheeseim/` (bundled with `values.yaml` and the `values-
 ### Core Deployment Constraints
 
 - **Workload Topology**:
-  - `postoffice` runs as a **StatefulSet**, using its stable Pod ordinal name as `CHEESEIM_POSTOFFICE_NODE_ID` so `postman` can reliably route internal direct pushes per node; configured with Guaranteed QoS and CPU-only HPA scale-down disabled.
+  - `postoffice` runs as a **StatefulSet**, using its stable Pod ordinal name as `CHEESEIM_NODE_ID` so `postman` can reliably route internal direct pushes per node; configured with Guaranteed QoS and CPU-only HPA scale-down disabled.
   - The remaining 5 services run as **Deployments**, with HPA configured (including a `600s` scaleDown stabilization window) and `pdb.minAvailable < hpa.minReplicas` enforced to avoid rolling-maintenance deadlocks.
 - **Probe Boundaries**:
   - Liveness checks only the process itself (`/actuator/health/liveness`);

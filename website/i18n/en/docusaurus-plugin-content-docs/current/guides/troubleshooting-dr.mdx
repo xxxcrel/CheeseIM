@@ -15,8 +15,8 @@ This page provides a quick-reference checklist for diagnosing common production 
 | --- | --- |
 | `/api/server/**` returns `401 / 403` | Verify `CHEESEIM_SERVER_API_SECRET` is injected (fail-closed by default when unset) along with the `X-CheeseIM-Server-Secret` header and IP allowlist |
 | TCP / WS connection authentication fails | Confirm `postdesk` and `postoffice` share the exact same `CHEESEIM_TOKEN_SECRET`; check the Redis revocation hash to see if the user was banned or kicked |
-| Cluster startup fails with Kafka Topic contract validation error | Run `distro/create-im-topics.sh` first to pre-create all 10 primary/DLT topics and verify partition counts and replication factors |
-| Online messages mistakenly fall back to offline push | Verify `postoffice`'s `CHEESEIM_POSTOFFICE_NODE_ID` is stable, NetworkPolicy allows the internal direct-push channel, and `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` matches on both sides |
+| Cluster startup fails with Kafka Topic contract validation error | Run `distro/create-im-topics.sh` first to pre-create all 8 primary/DLT topics and verify partition counts and replication factors |
+| Online messages mistakenly fall back to offline push | Verify `postoffice`'s `CHEESEIM_NODE_ID` is stable, NetworkPolicy allows the internal direct-push channel, and `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` matches on both sides |
 | `prepared statement already exists` under PgBouncer | Ensure the `cluster` profile is active and `POSTGRES_PREPARE_THRESHOLD=0` is in effect |
 
 ## Handling Kafka `.DLT` Dead Letter Topics
@@ -31,9 +31,9 @@ When a single poison message in a batch (malformed payload, business state confl
 
 | Middleware | Failure Impact | Recovery Guarantees & Boundaries |
 | --- | --- | --- |
-| **PostgreSQL (Primary Storage)** | History writes, conversation sync, and sequence block reservation stalled | Primary-standby streaming replication + WAL archive Point-in-Time Recovery (PITR); after failover, `ConversationSeqAllocator` safely resumes above `durableMaxSeq` |
-| **Redis** | Online routing, rate-limiting, and dedup caches invalidated | Sentinel / Cluster automatic primary failover; even after a full cold flush of Redis, conversation `seq` never regresses thanks to storage-backed block reservation, and history queries are guarded by cold-Redis tail protection |
-| **Kafka** | Async message backlog builds up or ingress `BROKER_ACCEPTED` returns errors | `acks=all` + `replication-factor=3` + `min.insync.replicas=2`; ingress returns explicit errors with zero false positives during outages, and consumers catch up smoothly upon recovery |
+| **PostgreSQL** | History commits and sync stall | Restore split databases to the same point in time. Check messages and mappings against pre-failure sequence bounds. Keep writes paused if sequence reuse is possible |
+| **Redis** | Routes, leases, hot watermarks and short-lived deduplication state may be lost | Use an empty namespace for point-in-time recovery. Rebuild connections and device registrations. Assess duplicate push risk before replay |
+| **Kafka** | Acceptance timeout or consumer lag | Check publication results, offsets and DLT records. Retry with the original `clientMsgId` if acceptance is uncertain |
 | **Consul** | New service discovery and metadata sync blocked | Multi-node Raft cluster; existing Dubbo consumers keep local service directory caches for short-term continuity |
 
 ## Related Documentation

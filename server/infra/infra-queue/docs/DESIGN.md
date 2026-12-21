@@ -8,12 +8,11 @@
 
 `QueueAdapter` 屏蔽底层传输差异，通过 `cheeseim.queue.type` 切换：
 - **`chronicle`（默认，仅单机 `all-in-one`）**：本地 8 分片文件队列，经 `HashMix.shardIndex` 按 key 路由 + `LockSupport` 唤醒，零外部依赖，禁止生产使用。
-- **`kafka`（集群生产）**：统一声明 5 个业务主主题与 5 个 `.DLT` 死信主题（共 10 个 topic），`application-cluster.yml` 强制 `auto-create-enabled=false` 并在启动期通过 `KafkaTopicConfiguration` 强校验实际分区与副本契约（`replication-factor=3, min.insync.replicas=2, retention=7d`）。
+- **`kafka`（集群生产）**：统一声明 4 个业务主主题与 4 个 `.DLT` 死信主题（共 8 个 topic），`profiles/cluster.yml` 强制 `auto-create-enabled=false` 并在启动期通过 `KafkaTopicConfiguration` 强校验实际分区与副本契约（`replication-factor=3, min.insync.replicas=2, retention=7d`）。
 
 | 主主题 | 集群默认分区 | 分区 Key 策略 | 载荷格式 | 消费组 / 批大小 / 集群并发 |
 | --- | ---: | --- | --- | --- |
-| `ingress` | 64 | 单聊 `min(u1,u2):max(u1,u2)`；群聊 `groupId` | Protobuf | `postmaster-ingress` / 500 / 8 |
-| `history` | 64 | `conversationId` | Protobuf | `postmaster-history` / 200 / 8 |
+| `ingress` | 64 | `buildIngressPartitionKey` 按规范会话 ID 分区，瞬时消息缺少规范键时回退 `buildQueueKey` | Protobuf | `postmaster-ingress` / 500 / 8 |
 | `group-fanout` | 64 | `g:{groupId}` | JSON（上限 768 KiB） | `postmaster-group-fanout` / 32 / 8 |
 | `delivery` | 128 | 单聊会话键；群聊 `g:{groupId}:{memberId}` | Protobuf | `push-delivery` / 200 / 8 |
 | `offlinepush` | 64 | `userId` | Protobuf | `push-offline` / 100 / 8 |

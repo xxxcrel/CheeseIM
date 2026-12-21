@@ -32,7 +32,7 @@ description: 核心配置文件叠加顺序、各服务监听通道划分以及�
 | `cheeseim.postoffice.route.ttl-seconds` | `600` | 在线路由 TTL（远大于 300s 空闲超时） |
 | `cheeseim.postoffice.business.auth-threads` / `auth-queue-capacity` | `64` / `8000` | 独立 `authExecutor` 并发与队列上限 |
 | `cheeseim.postoffice.login-lease.enforce` | `true` | 集群强制启用登录租约保护 |
-| `cheeseim.conversation-seq.single-reserve-size` / `group-reserve-size` | `100` / `500` | 会话号段单次预留步长 |
+| `CHEESEIM_NODE_ID` | 集群网关必填 | `postoffice` 使用稳定节点 ID，Helm 通过 Pod 名注入 |
 | `cheeseim.delivery.group-fanout.batch-size` / `member-page-size` | `500` / `500` | 对齐普通群 500 人上限，全员走单页内存快路径 |
 | `cheeseim.delivery.super-group.nudge-threads` | `16` | 超级大群水位提示异步池线程数 |
 | `cheeseim.push.executor.max-concurrency-per-vendor` | `64` | `postbox` 单厂商并发信号量舱壁 |

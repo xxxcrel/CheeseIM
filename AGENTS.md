@@ -22,7 +22,7 @@
 CheeseIM 是**多语言混合 Monorepo**，三块独立工程：
 
 ```
-server/      Java 25 + Spring Boot 4 + Dubbo 3 + Gradle 多模块（20 个子模块）
+server/      Java 25 + Spring Boot 4 + Dubbo 3 + Gradle 多模块（23 个子模块）
 sdks/go      通用 IM Client SDK（Go 1.26.0）
 sdks/ts      通用 IM Client SDK（TypeScript / ESM，支持 Browser & Node.js，包名 @cheeseim/sdk）
 apps/        CheeseBox（Go TUI）、CheeseDesk（Go Core + Wails v3 全平台桌面端）、CheeseWeb（React 19 Web 端）、CheeseOps（React 19 运维管理控制台）与共享 UI 包 shared/cheese-ui（@cheeseim/ui）
@@ -160,7 +160,7 @@ cd apps/CheeseBox && go test ./... && go run ./cmd/cheesebox
 
 ### 11.1 派工与执行
 
-1. **一轮一张执行单**。复用现有计划，记录基线、目标、非目标、任务依赖、写入范围、验收和交接。消息链路当前入口为 [S2/S3 执行单](server/docs/architecture/MESSAGE_CONVERGENCE_PLAN.md)。后续无关任务不继承它的具体改造范围。
+1. **一轮一张执行单**。复用现有计划，记录基线、目标、非目标、任务依赖、写入范围、验收和交接。消息链路以[架构评估](server/docs/architecture/ASSESSMENT.md)为准，已完成的执行单仅保留交付证据。
 2. **先冻结最小契约，再分开写**。派工只发任务编号、必要文档锚点、可改文件、输入输出、禁改项和完成条件。默认同时 1–2 名开发，按独立写入面调整。有依赖的任务串行。一个文件同时只有一名写入者，公共接口和执行单分别指定唯一维护者。
 3. **代码优先**。开发同步修改回归用例。小阶段只读 `git diff -- <范围>`、检查新增文件、调用点和 `git diff --check`。不逐阶段启动编译、测试、服务或压测，不重复派发检查任务。代码生成确为后续编辑依赖时按需执行。阶段完成记为「已改待验」。
 4. **集中复核与验证**。写入合并后冻结测试范围，先一次跨模块差异复核，再集中编译、测试与门禁。失败按根因合并，开发修复后复跑受影响集合。共享契约、事务或装配变化须覆盖依赖方。仅当影响无法界定时重跑整套。测试未执行、跳过或受阻均须明确，不能据静态检查判定行为通过。
@@ -175,3 +175,4 @@ cd apps/CheeseBox && go test ./... && go run ./cmd/cheesebox
 ## 12. 勘误记录
 
 - 2026-12-21　修正 `server/services/postmaster/ARCH.md` 第 4 节。当前入站在 HISTORY 发布确认并准备会话后登记 pending，依据 `IngressEventListener.java` 第 437–483 行。
+- 2026-12-21　上一条记录适用于旧链路。`IngressEventListener` 在 `commitBatch` 返回后编排投递，独立 HISTORY 队列和 pending 登记已移除。子模块数按 `server/settings.gradle` 的 23 项 include 统计。

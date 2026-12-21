@@ -15,8 +15,8 @@ description: 常见启动与链路问题排查、Kafka DLT 受控重放流程以
 | --- | --- |
 | `/api/server/**` 返回 `401 / 403` | 检查 `CHEESEIM_SERVER_API_SECRET` 是否注入（未配置默认 fail-closed）以及请求头 `X-CheeseIM-Server-Secret` / IP 白名单 |
 | TCP / WS 建连鉴权失败 | 确认 `postdesk` 与 `postoffice` 使用同一 `CHEESEIM_TOKEN_SECRET`；检查 Redis 撤销 Hash 中是否被封禁或踢线 |
-| 集群启动报 Kafka Topic 契约校验失败 | 先运行 `distro/create-im-topics.sh` 预创建 10 个主/DLT Topic 并核对分区与副本数 |
-| 在线消息误走离线推送 | 核对 `postoffice` 的 `CHEESEIM_POSTOFFICE_NODE_ID` 是否稳定、内网直推通道的 NetworkPolicy 是否放行以及 `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` 两端一致 |
+| 集群启动报 Kafka Topic 契约校验失败 | 先运行 `distro/create-im-topics.sh` 预创建 8 个主/DLT Topic 并核对分区与副本数 |
+| 在线消息误走离线推送 | 核对 `postoffice` 的 `CHEESEIM_NODE_ID` 是否稳定、内网直推通道的 NetworkPolicy 是否放行以及 `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` 两端一致 |
 | PgBouncer 下报 prepared statement already exists | 确认激活 `cluster` profile 且 `POSTGRES_PREPARE_THRESHOLD=0` 生效 |
 
 ## Kafka `.DLT` 死信队列处置
@@ -31,9 +31,9 @@ description: 常见启动与链路问题排查、Kafka DLT 受控重放流程以
 
 | 中间件 | 故障影响 | 恢复保障与边界 |
 | --- | --- | --- |
-| **PostgreSQL（主存储）** | 历史写入、会话同步与号段预留受阻 | 主备流复制 + WAL 归档时间点恢复（PITR）；切主后 `ConversationSeqAllocator` 从 `durableMaxSeq` 之上安全续号 |
-| **Redis** | 在线路由、限流与去重缓存失效 | Sentinel / Cluster 主从自动切换；即使 Redis 全量冷清空，会话 `seq` 仍由存储层预留兜底不回退，历史查询受冷 Redis 尾保护 |
-| **Kafka** | 异步消息积压或入口 `BROKER_ACCEPTED` 报错 | `acks=all` + `replication-factor=3` + `min.insync.replicas=2`；宕机期入口显式报错无假成功，恢复后平滑消费追平 |
+| **PostgreSQL** | 历史事务与会话同步受阻 | 拆库时按同一时间点恢复业务库与历史库。核对消息、映射与灾前已提交序号上界，无法排除复用时保持停写 |
+| **Redis** | 路由、租约、热水位与短期去重状态丢失 | 跨时间点恢复使用空命名空间，重建连接与设备令牌。回放前核对重复推送风险 |
+| **Kafka** | 受理超时或消费积压 | 核对发布结果、消费位点和 DLT。受理结果不确定时以原 `clientMsgId` 重试，避免重复创建消息 |
 | **Consul** | 新服务发现与元数据同步受阻 | 多节点 Raft 集群；已有 Dubbo 消费者保留本地服务目录缓存维持短时可用 |
 
 ## 相关文档

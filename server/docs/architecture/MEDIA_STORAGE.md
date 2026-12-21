@@ -196,7 +196,7 @@ public record ObjectStorageCapabilities(
 
 ### 4.1 兼容性与多消息引用策略
 
-现有 [schema-history.sql](../../../distro/postgres/schema-history.sql) 中 `im_attachment_metadata` 定义为 `PRIMARY KEY (attachment_id)` 且写入采用 `INSERT IGNORE`。据此明确第一阶段兼容契约：
+现有 [schema-history.sql](../../../distro/postgres/schema-history.sql) 中 `im_attachment_metadata` 定义为 `PRIMARY KEY (attachment_id)` 且写入经 `JooqSupport.insertIgnore` 按方言处理主键冲突。据此明确第一阶段兼容契约：
 
 1. 第一阶段保持 `mediaId == attachmentId`，兼容现有 `im_attachment_metadata` 写入链路与 `ProtoMessage` 载荷结构。
 2. **禁止跨会话直接复用同一 `attachmentId`**：单次上传产生的 `mediaId` 仅绑定至一条发送消息；转发或秒传时须生成新的 `attachmentId`（或在 Phase 2 将 `im_attachment_metadata` 升级为复合主键 `(attachment_id, conversation_id, server_msg_id)` 后再开放一物多引）。
@@ -308,7 +308,7 @@ sequenceDiagram
 
     C->>PO: TCP/WS CHAT_SEND (IMAGE/FILE + attachmentToken)
     Note over PO: Local HMAC verify attachmentToken (0 RPC)<br/>check ownerId / mediaId / contentType / exp
-    PO->>PM: INGRESS -> seq + HISTORY + im_attachment_metadata
+    PO->>PM: INGRESS -> commitBatch (seq + message + mapping + im_attachment_metadata)
     PO-->>C: CHAT_SEND_ACK
 ```
 

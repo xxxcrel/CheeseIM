@@ -14,7 +14,7 @@ CheeseIM consolidates all storage implementations into four `server/infra/storag
 | Module | Role | Core Technology & Scope |
 | --- | --- | --- |
 | `storage-jdbc` | Shared relational core | jOOQ DDL code generation, all business and history JDBC Repository implementations, `SqlDialect` SPI, retention cleanup scheduler, and shared TCK test suite |
-| `storage-postgres` | **Primary implementation** | `PostgresSqlDialect`, monotonic `ON CONFLICT DO UPDATE ... WHERE` upserts, DDL for 25 tables (21 business + history/mapping, etc.), 32-way partitioning, and Citus co-location scripts |
+| `storage-postgres` | **Primary implementation** | `PostgresSqlDialect`, monotonic `ON CONFLICT DO UPDATE ... WHERE` upserts, DDL for 30 tables (25 business + 5 history), 32-way partitioning, and Citus co-location scripts |
 | `storage-mysql` | Extension implementation | `MySqlDialect`, `ON DUPLICATE KEY UPDATE` batch write adapter, and 32-way KEY partitioning scripts |
 | `storage-mongo` | Extension implementation | Dual-domain MongoDB Repositories (business collections + chunked history collections) and sharding initialization scripts |
 

@@ -130,7 +130,7 @@ CheeseOps is a standalone operations console decoupled from core messaging traff
 ### Key Design Highlights
 
 - **Decoupled End-to-End Receipt Semantics**: Built on a binary Protobuf protocol with server-enforced sender identity, cleanly separating **broker acceptance**, **device delivery**, and **user read** receipts.
-- **Strict Conversation Ordering & Micro-Batch Persistence**: Guarantees strictly monotonic per-conversation sequence numbers via distributed range reservation, paired with cross-conversation micro-batch writes for low latency and high throughput.
+- **Strict Conversation Ordering & Micro-Batch Persistence**: A single history transaction assigns per-conversation sequence numbers and commits messages, identity mappings and attachment metadata across conversations.
 - **Tiered Group Fanout**: Normal groups use async paginated write fanout for immediacy, while super-groups switch to read-on-pull with throttled cursor sync to eliminate hot-group write amplification.
 - **Targeted Direct Push & Multi-Vendor Offline Push**: Dispatches in-process with zero overhead in single-process mode and uses multiplexed framed direct push with adaptive circuit breaking in clusters; offline messages route to major vendor push channels (APNs / FCM / Huawei / Xiaomi / JPush).
 - **Pluggable Multi-Engine Storage**: Uses PostgreSQL as the primary storage engine while adapting MySQL and MongoDB through a unified storage abstraction, supporting separate business and history databases; see [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md), [STORAGE.md](server/docs/architecture/STORAGE.md), and [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md).
@@ -159,26 +159,23 @@ sequenceDiagram
         G-->>S: Send ACK (accepted)
     and Asynchronous processing
         Q-->>M: Batch consume ingress
-        M->>M: Idempotency check & monotonic seq allocation
-        M->>Q: Publish history event
+        M->>DB: commitBatch (identity, seq, message, mapping, attachment metadata)
+        DB-->>M: Committed snapshot
+        M->>M: Prepare conversation and update watermarks
         M->>Q: Publish delivery event
-        par Targeted online delivery
-            Q-->>P: Batch consume delivery
-            P->>R: Batch lookup online routes
+        Q-->>P: Batch consume delivery
+        P->>R: Batch lookup online routes
+        alt Recipient online
             P->>G: Intranet multiplexed direct push
             G-->>Recv: Deliver message (Protobuf)
-            opt Recipient offline / unreachable
-                P->>Q: Batch publish offline push
-                Q-->>B: Dispatch to multi-vendor push channels
-            end
-        and Batch history persistence
-            Q-->>M: Batch consume history
-            M->>DB: Cross-conversation batch write
+        else Eligible for offline push
+            P->>Q: Batch publish offline push
+            Q-->>B: Dispatch to multi-vendor push channels
         end
     end
 ```
 
-History persistence is owned by `postmaster`; broker ACK, batch history persistence, and online delivery execute asynchronously. See [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) and [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md) for queue semantics.
+For a persistent direct message, the send ACK confirms queue acceptance. `postmaster` commits history before publishing delivery. Device delivery and read receipts are separate confirmations. See [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) and [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md) for queue semantics.
 
 </details>
 

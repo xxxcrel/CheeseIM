@@ -1,8 +1,10 @@
 # 消息链路收敛执行单 · S3 身份与 S2 历史提交
 
+> 过程记录 · 发送身份与历史事务交付及复测记录。现行设计见[架构评估](../ASSESSMENT.md)。
+
 **本轮目标**　一个版本内完成从发送到补拉的纵向重构。保留七服务、异步受理与批量能力。每个持久身份只由历史事务决定一次 seq 和消息快照。删除独立历史队列、提前绑号和为异步落库缺口维护的状态。开发期无旧版迁移、双写、混部和兼容开关。
 
-**阅读顺序**　先看下表，再读所接任务卡及其上游契约。依据见[实测](BENCHMARKS.md#pg-contention)、[取舍](CONVERGENCE.md#s23)、[验收标准](MILLION_DAU_REMEDIATION.md#acceptance)和[团队规则](../../../AGENTS.md#11-ai-开发团队与架构管理)。本单管理本轮代码顺序与交接。原评估中的阶段门槛集中在整轮验收，不逐卡执行。
+**阅读顺序**　先看下表，再读所接任务卡及其上游契约。依据见[实测](../BENCHMARKS.md#pg-contention)、[取舍](CONVERGENCE.md#s23)、[验收标准](MILLION_DAU_REMEDIATION.md#acceptance)和[团队规则](../../../../AGENTS.md#11-ai-开发团队与架构管理)。本单管理本轮代码顺序与交接。原评估中的阶段门槛集中在整轮验收，不逐卡执行。
 
 ## 1. 当前交接点
 
@@ -69,23 +71,23 @@ postbook    权限区间与删除下界 → postmaster 查询已提交历史 →
 
 ### A1 · 一套身份和分区规则
 
-- [MessageSendPipeline.prepareSend](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendPipeline.java#L197) 在静态选项归一化后、动态离线策略改写前计算规范身份和指纹。抽取现有会话判定供发布、入站与恢复共用。身份为规范会话、发送人、clientMsgId。保留 deterministicServerMsgId、首次时间与发送租约。审计系统通知的 ID 生成，承诺历史却无稳定身份时在受理前拒绝。
+- [MessageSendPipeline.prepareSend](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendPipeline.java#L197) 在静态选项归一化后、动态离线策略改写前计算规范身份和指纹。抽取现有会话判定供发布、入站与恢复共用。身份为规范会话、发送人、clientMsgId。保留 deterministicServerMsgId、首次时间与发送租约。审计系统通知的 ID 生成，承诺历史却无稳定身份时在受理前拒绝。
 - 由 `MessageSendFingerprint` 唯一规定业务字段。正文、附件引用、静态选项、attributes 参与，网关时间、状态、seq、动态推送结果和服务端群版本不参与。检查动态改写后能否重建首次输入。不能重建时仅在 `queue.proto` 的 `ProtoQueueMessage` 和内部映射传入原始指纹，覆盖同步、异步、重放、DLT。客户端不提供可信指纹。不要改 `message_protocol.proto`。
-- [IngressMessagePublisher](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/IngressMessagePublisher.java#L28) 两种发送路径共用持久身份分区。普通单聊双向同键，群按群，个人通知按接收人，群通知按群通知会话。显式通知与 PRIVATE + notification 一致。分开检查 postman 对 `buildQueueKey` 的复用，禁止顺带改错 DELIVERY 重投键。临时消息沿用其既有语义。
+- [IngressMessagePublisher](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/IngressMessagePublisher.java#L28) 两种发送路径共用持久身份分区。普通单聊双向同键，群按群，个人通知按接收人，群通知按群通知会话。显式通知与 PRIVATE + notification 一致。分开检查 postman 对 `buildQueueKey` 的复用，禁止顺带改错 DELIVERY 重投键。临时消息沿用其既有语义。
 - 改 `tryRecoverFromDurableMapping` 与消费端复用同一指纹比较，避免只比正文。无历史仓储的拆分网关不新增同步 RPC。回归落在 `P004MessageIdentityAndIdempotencyTest`、`IngressMessagePublisherTest`。交接给 B、C 的内容为指纹来源、规范键函数和消费端解码位置。
 
 ### A2 · 把原子提交收口到历史仓储
 
-- 在 [MessageHistoryRepository](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/history/MessageHistoryRepository.java#L42) 替换接受已分号 HistoryEvent 的写入口。建议签名为 `List<CommittedMessage> commitBatch(List<PendingMessage> inputs)`。名称与现有 JDBC 内部类型冲突时区分命名。只用现有领域值和最小记录，禁止暴露 JDBC、Mongo、Kafka 类型。禁止默认逐条循环或空实现。
+- 在 [MessageHistoryRepository](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/history/MessageHistoryRepository.java#L42) 替换接受已分号 HistoryEvent 的写入口。建议签名为 `List<CommittedMessage> commitBatch(List<PendingMessage> inputs)`。名称与现有 JDBC 内部类型冲突时区分命名。只用现有领域值和最小记录，禁止暴露 JDBC、Mongo、Kafka 类型。禁止默认逐条循环或空实现。
 - 输入保留原始下标、规范会话、原指纹和未分号消息（含首次候选群版本）。输出按输入关联，带首次写入或重放标记、已提交身份和原快照。相同身份同指纹只分一次号。冲突携带**首个冲突原下标**，整笔回滚。业务拒绝、已撤回、映射缺槽位和技术异常不能一律等同于首次写入。
 - `MessageIdMapping` 增加原始指纹，时间、seq 与原群版本优先取既有映射和 `MessageSlot`。映射和槽位不一致时阻止重新分号并报告数据异常。映射已保留而正文按规则过期时返回明确的过期结果，禁止重新发布。未确定可靠的过期判断前不得把缺槽位视为过期。
-- [ConversationSeqAllocator](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) 只负责依据事务已锁定的旧上界和新身份数计算每会话区间，检查溢出和无新增的批次。锁与持久化由同一历史适配器负责。禁止再从业务库申请号段，禁止上层拿号后另调写库。读上界、min_seq、诊断保留只读语义。将原号段测试替换为区间、批内重复、顺序、上界溢出断言。
+- [ConversationSeqAllocator](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) 只负责依据事务已锁定的旧上界和新身份数计算每会话区间，检查溢出和无新增的批次。锁与持久化由同一历史适配器负责。禁止再从业务库申请号段，禁止上层拿号后另调写库。读上界、min_seq、诊断保留只读语义。将原号段测试替换为区间、批内重复、顺序、上界溢出断言。
 
 ### B1 · PostgreSQL 与 MySQL 共用事务契约
 
 1. 移动 `distro/{postgres,mysql}/schema-business.sql` 的序列表到各自 `schema-history.sql` 与 `schema-history-partitioned.sql`，同步 PG 的表参数、注释、映射指纹、测试 DDL。保留 min_seq。max_seq 改为已提交上界。PG 普通 DDL 是 jOOQ 生成源，不手改生成文件。确认分区表的主键仍含会话键。
 2. 从 `JdbcBusinessRepositoryConfiguration` 移除业务写序列的装配。沿 `HistoryPostgresAutoConfiguration`、`HistoryMysqlAutoConfiguration` 核对历史 DSL、连接和事务管理器，尤其是业务与历史 URL 分离时。不能因本机共用连接池就假定事务相同。
-3. [JdbcMessageHistoryRepository](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java#L118) 先在事务外准备静态数据。单物理库事务内按会话升序批量补缺行并锁定，批查去重身份，命中才批取原槽位。锁内复核候选，不用缓存结果替代。按输入顺序分配每个会话的新身份，批量更新上界与写历史、附件、映射，检查影响行数。复用现有 100/200 分块。不可逐条往返、跨事务重试一半或持锁调用远程服务。
+3. [JdbcMessageHistoryRepository](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java#L118) 先在事务外准备静态数据。单物理库事务内按会话升序批量补缺行并锁定，批查去重身份，命中才批取原槽位。锁内复核候选，不用缓存结果替代。按输入顺序分配每个会话的新身份，批量更新上界与写历史、附件、映射，检查影响行数。复用现有 100/200 分块。不可逐条往返、跨事务重试一半或持锁调用远程服务。
 4. 在 `findMappingsByClientIdentities` 保留入参去重与结果映射。PG 用参数绑定的 VALUES JOIN，MySQL 用已支持的批查方言。现有 serverMsgId 查询保留给真实查询方，不在新消息路径重复查询两次。重试以整笔事务为单位，复用现有死锁重试预算。多个物理库按原序切成可独立提交的段，失败后复用前段已提交身份。
 5. `JdbcStorageRetentionCleaner` 所有清理入口对齐。映射不能早于仍可见历史和承诺重放窗口失效。现有 90 天只是默认值。结合可识别的首次受理时间和重放期限判定，无法证明安全时保留映射并记录增长成本。清理历史不回退序列。
 6. 更新 `AbstractMessageHistoryRepositoryContractTest`、`PostgresMessageHistoryContractTest`、`MysqlMessageHistoryContractTest`，从 `AbstractBusinessP2ContractTest` 迁移相关责任。断言分库、并发首次写、反序会话、冲突回滚、批内去重、附件异常与提交未知。真实数据库测试与离线单测分离。
@@ -98,7 +100,7 @@ postbook    权限区间与删除下界 → postmaster 查询已提交历史 →
 
 ### C1 · 在入站完成持久化与重放
 
-1. [IngressEventListener.onMessage](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L212) 保留原始下标、结构校验、批内折叠、claim、最早错误选择和按 owner 释放。用 A1 的规则替换 `IngressMessageFingerprint` 的独立定义。按 `MessageRouteDecision` 区分历史、投递和通知，瞬时消息不分号。回执和不投递路径按实际副作用完成。
+1. [IngressEventListener.onMessage](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L212) 保留原始下标、结构校验、批内折叠、claim、最早错误选择和按 owner 释放。用 A1 的规则替换 `IngressMessageFingerprint` 的独立定义。按 `MessageRouteDecision` 区分历史、投递和通知，瞬时消息不分号。回执和不投递路径按实际副作用完成。
 2. 对需要鉴权的消息，在事务外批量取得候选权限。**已提交重放不得被今天的发送权限当成新发拒绝。** 复用既有映射预查或对拒绝候选批查已提交身份，把首次发送的拒绝与恢复已提交事实分开。授权未知时不扩大发送范围。正常首次写不新增逐条查库。事务内再次核准真实身份，以提交结果为准。
 3. 在 `handleClaimed/handleRuns` 用 A2 取代 `bindStableSeqsAcrossRuns`、`collectMissingForSeq`、`addHistoryEvent`、HISTORY 发布与 `registerPendingHistoryCommitments`。合并重复的 `reconcilePersistedIdentities` 与跳过窗口逻辑。事务失败没有发布资格。确定性冲突整批回滚后重做健康前缀，后缀不提前完成。原 `BatchMessageProcessingException` 下标与 P0-01 保持一致。
 4. 只从已提交结果构建视图、未读与投递。首次群版本随历史槽位落库。恢复时不得调用 `stampGroupMembershipVersions` 覆盖旧版本。检查 `collectGroupFanoutJobs`、`buildGroupFanoutEvent`、`GroupFanoutEventListener` 与 `GroupFanoutPlanner`。按群和原版本拆批，取消息原成员范围与现行授权交集。会话最大 seq 与该条版本成对推进。重组批次可能改变 `groupFanoutJobId`，不能只靠批次 ID 防重。
@@ -107,8 +109,8 @@ postbook    权限区间与删除下界 → postmaster 查询已提交历史 →
 
 ### C2 · 已提交历史与授权同步
 
-- [HistoryQueryService](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java#L258) 去掉 durableSeq、minPending 与缺失缓存猜测。已提交上界和查询页来自同一可靠读视图，不能用快缓存上界跨过慢副本。不得因为最高已提交序号较大而把截断页标为完成。区分上界、最后可见消息和真实扫描终点，空权限集拒绝，空可见页按实际覆盖范围推进。
-- [ConversationSyncServiceImpl](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java#L355) 删除过滤查询为空时的无过滤回退。空响应或依赖失败按可重试失败处理，不推进游标。与 `ConversationVisibilityResolver`、`ReadStateServiceImpl`、`DeliveryStateServiceImpl` 一起核对成员区间、max(minSeq, deletedSeq)、撤回、读点、送达与未读。缓存全失或最后一条提示丢失仍能通过已有同步发现。
+- [HistoryQueryService](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java#L258) 去掉 durableSeq、minPending 与缺失缓存猜测。已提交上界和查询页来自同一可靠读视图，不能用快缓存上界跨过慢副本。不得因为最高已提交序号较大而把截断页标为完成。区分上界、最后可见消息和真实扫描终点，空权限集拒绝，空可见页按实际覆盖范围推进。
+- [ConversationSyncServiceImpl](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java#L355) 删除过滤查询为空时的无过滤回退。空响应或依赖失败按可重试失败处理，不推进游标。与 `ConversationVisibilityResolver`、`ReadStateServiceImpl`、`DeliveryStateServiceImpl` 一起核对成员区间、max(minSeq, deletedSeq)、撤回、读点、送达与未读。缓存全失或最后一条提示丢失仍能通过已有同步发现。
 - 检查 `ConversationSequenceRepository` 每个引用。上述服务有仅作构造参数的引用，随测试调用方清掉。实际诊断读取见 `PostBookDiagnosticsProvider`、`PostMasterDiagnosticsProvider`。由持有历史存储的模块报告上界，postbook 无此数据源时标明诊断不可用或复用现有查询能力。禁止为无效形参把整个历史库装进 postbook。
 - 把 `P005HistoryGapRecoveryTest`、`P005DeleteAndLateHistoryTest` 改为提交前不可见、提交后可发现、无迟到低号、删后不复活、越权不回退。保留 `P003SuperGroupHistoryAndIngressTest` 对读扩散的约束。将 `BlockHistoryPersistenceService` 内仍承担的转换、校验移至明确的所有者后删除旧写入口。
 

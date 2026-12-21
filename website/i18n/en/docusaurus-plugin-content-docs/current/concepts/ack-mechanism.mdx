@@ -19,7 +19,7 @@ Cleanly separating the four acknowledgment semantics—"gateway acceptance", "do
 
 | Command Type | Direction | Protocol Payload | Semantics |
 | --- | --- | --- | --- |
-| `CHAT_SEND_ACK` | Server → Sender | `ProtoChatSendAck` | Gateway has durably enqueued the message into `INGRESS` (`BROKER_ACCEPTED`), returning the `serverMsgId` to `clientMsgId` mapping |
+| `CHAT_SEND_ACK` | Server → Sender | `ProtoChatSendAck` | Gateway has durably enqueued the message into `INGRESS` (`CHAT_SEND_BROKER_ACCEPTED`), returning the `serverMsgId` to `clientMsgId` mapping |
 | `CHAT_RECV` | Server → Recipient | `ProtoMessage` | Server pushes a new message downstream to an online recipient (delivery payload, not an acknowledgment signal) |
 | `CHAT_DELIVERY` | Recipient → Server / Server → Sender | `ProtoChatDeliveryAckCommand` / `ProtoChatDeliveryNotify` | Recipient device confirms the highest contiguous `maxDeliveredSeq` persisted locally; server records the high watermark and notifies the sender |
 | `CHAT_READ` | Reader → Server / Server → Both Parties | `ProtoChatReadCommand` / `ProtoChatReadNotify` | User has read up to `readSeq`, clearing unread counts and syncing to the user's other devices as well as the peer in direct chats |

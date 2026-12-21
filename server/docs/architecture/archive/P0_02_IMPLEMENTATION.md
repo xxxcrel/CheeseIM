@@ -1,5 +1,7 @@
 # CheeseIM Server P0-02 专项整改实施报告
 
+> 过程记录 · 会话创建与删除重放专项实施。现行设计见[架构评估](../ASSESSMENT.md)。
+
 | 项目 | 内容 |
 | --- | --- |
 | 整改项 | [MILLION_DAU_REMEDIATION.md](MILLION_DAU_REMEDIATION.md#p0-02) — P0-02 首条有效序号大于 1 时仍创建会话 |
@@ -130,26 +132,26 @@ ConversationServiceImpl.deleteConversation(ownerUserId, conversationId)
 
 | 模块 | 文件 | 职责变更 |
 | --- | --- | --- |
-| `common-api` | [EnsureSingleConversationRequest.java](../../common/common-api/src/main/java/com/cheeseocean/im/common/api/dto/conversation/EnsureSingleConversationRequest.java) | 新增消息驱动单聊会话保障 DTO（携带 `triggerSeq`） |
-| `common-api` | [ConversationService.java](../../common/common-api/src/main/java/com/cheeseocean/im/common/api/conversation/ConversationService.java) | 保留既有方法，新增默认兼容的 `ensureSingleChatConversations` 与 `ensureGroupChatConversations` |
-| `common-core` | [RedisKeys.java](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/constants/RedisKeys.java) | 新增 `convViewReady(conversationId)` 键契约（`conv:view_ready:{convId}`） |
-| `common-core` | [ConversationStateStore.java](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/conversation/ConversationStateStore.java) | 新增 `VIEW_READY_VALUE` 与视图就绪令牌批查、CAS 标记、失效默认契约 |
-| `common-core` | [UserConversationRepository.java](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/business/repository/UserConversationRepository.java) | 保留 `void createIfAbsent/Batch`，新增精确返回新插结果的 `insertIfAbsent`、`insertIfAbsentBatch` 与批量存在检查 `findExistingKeys` |
-| `common-core` | [UserConversationSyncPointRepository.java](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/business/repository/UserConversationSyncPointRepository.java) | 新增多键批量同步位点查询 `findByKeys` |
-| `common-core` | [ConversationVersionLogRepository.java](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/business/repository/ConversationVersionLogRepository.java) | 新增跨会话批量版本日志条目 `VersionLogEntry` 与 `appendBatchEntries` |
-| `infra-state` | [RedisConversationStateStore.java](../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/conversation/RedisConversationStateStore.java) | 实现 `conv:view_ready` 集群安全批查、单 key CAS Lua 批写与 `D:<uuid>` 失效写入 |
-| `storage-jdbc` | [JdbcSqlSupport.java](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcSqlSupport.java) | `isDuplicateKey` 同步识别 MySQL 错误码 `1062` 与 SQLState `23505` |
-| `storage-jdbc` | [JdbcUserConversationRepository.java](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcUserConversationRepository.java) | 实现方言安全原子条件插入（PG `ON CONFLICT DO NOTHING RETURNING`，MySQL/H2 唯一冲突捕获与分片降级）与 `findExistingKeys` |
-| `storage-jdbc` | [JdbcUserConversationSyncPointRepository.java](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcUserConversationSyncPointRepository.java) | 实现 tuple `IN` 分片 `findByKeys` |
-| `storage-jdbc` | [JdbcConversationVersionLogRepository.java](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcConversationVersionLogRepository.java) | 实现 `appendBatchEntries`（支持单用户同批多条会话连续版本分配）并统一 `appendBatch` |
-| `storage-mongo` | [UserConversationRepositoryImpl.java](../../infra/storage-mongo/src/main/java/com/cheeseocean/im/storage/mongo/business/impl/UserConversationRepositoryImpl.java) | 实现基于 `UpdateResult.getUpsertedId()` 与 `BulkWriteResult.getUpserts()` 的精确条件插入及 `findExistingKeys` |
-| `storage-mongo` | [UserConversationSyncPointRepositoryImpl.java](../../infra/storage-mongo/src/main/java/com/cheeseocean/im/storage/mongo/business/impl/UserConversationSyncPointRepositoryImpl.java) | 实现 `_id IN (...)` 批量 `findByKeys` |
-| `storage-mongo` | [ConversationVersionLogRepositoryImpl.java](../../infra/storage-mongo/src/main/java/com/cheeseocean/im/storage/mongo/business/impl/ConversationVersionLogRepositoryImpl.java) | 实现多会话批量版本日志 `appendBatchEntries` 并统一 `appendBatch` |
-| `postbook` | [ConversationServiceImpl.java](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationServiceImpl.java) | 注入 `UserConversationSyncPointRepository` 与 `ConversationStateStore`，委托 `ensure*` 能力 |
-| `postbook` | [ConversationSettingsMutationService.java](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java) | 消除先读后写双写日志、按 `ownerUserId` 升序防死锁、实现 `ensureSingleChatConversations`/`ensureGroupChatConversations` 与删后水位快照/就绪失效 |
-| `postmaster` | [IngressEventListener.java](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) | 移除 `seq == 1` 建会话判定，调整 Stage 4a 位于 HISTORY 后与热水位/DELIVERY 前，按会话合并批调 `ensureSingleChatConversations` 并按就绪令牌驱动 `GroupFanoutEvent.createConversation` |
-| `postmaster` | [GroupFanoutEventListener.java](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/GroupFanoutEventListener.java) | 调用 `ensureGroupChatConversations(..., maxSeq)`，仅在首页起全部成员页完成且全员就绪时 CAS 标记 `conv:view_ready` |
-| `postmaster` | [ConversationSeqService.java](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/ConversationSeqService.java) | 移除未调用的 `SeqBatch.isNewConversation()`（原 `startInclusive == 1L`） |
+| `common-api` | [EnsureSingleConversationRequest.java](../../../common/common-api/src/main/java/com/cheeseocean/im/common/api/dto/conversation/EnsureSingleConversationRequest.java) | 新增消息驱动单聊会话保障 DTO（携带 `triggerSeq`） |
+| `common-api` | [ConversationService.java](../../../common/common-api/src/main/java/com/cheeseocean/im/common/api/conversation/ConversationService.java) | 保留既有方法，新增默认兼容的 `ensureSingleChatConversations` 与 `ensureGroupChatConversations` |
+| `common-core` | [RedisKeys.java](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/constants/RedisKeys.java) | 新增 `convViewReady(conversationId)` 键契约（`conv:view_ready:{convId}`） |
+| `common-core` | [ConversationStateStore.java](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/conversation/ConversationStateStore.java) | 新增 `VIEW_READY_VALUE` 与视图就绪令牌批查、CAS 标记、失效默认契约 |
+| `common-core` | [UserConversationRepository.java](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/business/repository/UserConversationRepository.java) | 保留 `void createIfAbsent/Batch`，新增精确返回新插结果的 `insertIfAbsent`、`insertIfAbsentBatch` 与批量存在检查 `findExistingKeys` |
+| `common-core` | [UserConversationSyncPointRepository.java](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/business/repository/UserConversationSyncPointRepository.java) | 新增多键批量同步位点查询 `findByKeys` |
+| `common-core` | [ConversationVersionLogRepository.java](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/business/repository/ConversationVersionLogRepository.java) | 新增跨会话批量版本日志条目 `VersionLogEntry` 与 `appendBatchEntries` |
+| `infra-state` | [RedisConversationStateStore.java](../../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/conversation/RedisConversationStateStore.java) | 实现 `conv:view_ready` 集群安全批查、单 key CAS Lua 批写与 `D:<uuid>` 失效写入 |
+| `storage-jdbc` | [JdbcSqlSupport.java](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcSqlSupport.java) | `isDuplicateKey` 同步识别 MySQL 错误码 `1062` 与 SQLState `23505` |
+| `storage-jdbc` | [JdbcUserConversationRepository.java](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcUserConversationRepository.java) | 实现方言安全原子条件插入（PG `ON CONFLICT DO NOTHING RETURNING`，MySQL/H2 唯一冲突捕获与分片降级）与 `findExistingKeys` |
+| `storage-jdbc` | [JdbcUserConversationSyncPointRepository.java](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcUserConversationSyncPointRepository.java) | 实现 tuple `IN` 分片 `findByKeys` |
+| `storage-jdbc` | [JdbcConversationVersionLogRepository.java](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcConversationVersionLogRepository.java) | 实现 `appendBatchEntries`（支持单用户同批多条会话连续版本分配）并统一 `appendBatch` |
+| `storage-mongo` | [UserConversationRepositoryImpl.java](../../../infra/storage-mongo/src/main/java/com/cheeseocean/im/storage/mongo/business/impl/UserConversationRepositoryImpl.java) | 实现基于 `UpdateResult.getUpsertedId()` 与 `BulkWriteResult.getUpserts()` 的精确条件插入及 `findExistingKeys` |
+| `storage-mongo` | [UserConversationSyncPointRepositoryImpl.java](../../../infra/storage-mongo/src/main/java/com/cheeseocean/im/storage/mongo/business/impl/UserConversationSyncPointRepositoryImpl.java) | 实现 `_id IN (...)` 批量 `findByKeys` |
+| `storage-mongo` | [ConversationVersionLogRepositoryImpl.java](../../../infra/storage-mongo/src/main/java/com/cheeseocean/im/storage/mongo/business/impl/ConversationVersionLogRepositoryImpl.java) | 实现多会话批量版本日志 `appendBatchEntries` 并统一 `appendBatch` |
+| `postbook` | [ConversationServiceImpl.java](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationServiceImpl.java) | 注入 `UserConversationSyncPointRepository` 与 `ConversationStateStore`，委托 `ensure*` 能力 |
+| `postbook` | [ConversationSettingsMutationService.java](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java) | 消除先读后写双写日志、按 `ownerUserId` 升序防死锁、实现 `ensureSingleChatConversations`/`ensureGroupChatConversations` 与删后水位快照/就绪失效 |
+| `postmaster` | [IngressEventListener.java](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) | 移除 `seq == 1` 建会话判定，调整 Stage 4a 位于 HISTORY 后与热水位/DELIVERY 前，按会话合并批调 `ensureSingleChatConversations` 并按就绪令牌驱动 `GroupFanoutEvent.createConversation` |
+| `postmaster` | [GroupFanoutEventListener.java](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/GroupFanoutEventListener.java) | 调用 `ensureGroupChatConversations(..., maxSeq)`，仅在首页起全部成员页完成且全员就绪时 CAS 标记 `conv:view_ready` |
+| `postmaster` | ConversationSeqService.java（原 `server/services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/ConversationSeqService.java`） | 移除未调用的 `SeqBatch.isNewConversation()`（原 `startInclusive == 1L`） |
 
 ---
 

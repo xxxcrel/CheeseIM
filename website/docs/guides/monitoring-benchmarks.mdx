@@ -10,7 +10,7 @@ description: Micrometer 低基数指标目录、已实测的单机 1w TCP 压测
 </Intro>
 
 <Pitfall title="数据口径声明">
-以下实测数据均来自单机或同机多 JVM 实测环境，用于验证正确性守恒、GC/内存表现与同口径优化收益，**不代表已经完成多机十万/百万连接真实集群压测**。
+下表保留各次测试的原始版本与拓扑。单机和同机多 JVM 数据仅适用于原场景。当前历史事务链路仍需在多机环境验证热点竞争、数据库降速恢复与端到端延迟。
 </Pitfall>
 
 ## 核心 Micrometer 指标（`/actuator/prometheus`）
@@ -27,7 +27,7 @@ description: Micrometer 低基数指标目录、已实测的单机 1w TCP 压测
 | `cheeseim.offline.push` / `.latency` | `provider`, `result` | 各厂商离线推送成功率、超时与舱壁拒绝 |
 | `cheeseim.supergroup.nudge` | `result` | 超级大群轻量水位提示派发与异常计数 |
 | `cheeseim.cache.invalidation.backlog.depth` | — | 提交后缓存失效补偿队列深度 |
-| `cheeseim.message.stage.latency` | `stage`, `chat_type` | 全链路 10 段细粒度消息流转耗时直方图（鉴权 / 接入 / 队列排队 / 定序 / 落库 / 路由 / 直推 / E2E） |
+| `cheeseim.message.stage.latency` | `stage`, `chat_type` | `postmaster_orchestrate` 包含 `history_persist`。联合检查入站积压与历史事务耗时，避免重复累加 |
 | `cheeseim.content.filter` | `action`, `rule_type` | 网关消息内容过滤命中计数（`BLOCK` / `MARK`） |
 
 仓库同时在 `distro/prometheus/` 与 `distro/grafana/` 预置了业务送达率与分段耗时 Recording Rules、6 条运维告警规则以及 `cheeseim-ops-overview.json` 总览面板，并可配合 [CheeseOps 运维控制台](/docs/applications/cheese-ops) 使用。

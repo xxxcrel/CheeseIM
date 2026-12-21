@@ -19,7 +19,7 @@ description: 区分 CHAT_SEND_ACK、CHAT_RECV、CHAT_DELIVERY 与 CHAT_READ 的�
 
 | 命令类型 | 方向 | 协议载荷 | 语义说明 |
 | --- | --- | --- | --- |
-| `CHAT_SEND_ACK` | 服务端 → 发送方 | `ProtoChatSendAck` | 网关已将消息可靠写入 `INGRESS` 队列（`BROKER_ACCEPTED`），返回 `serverMsgId` 与 `clientMsgId` 映射 |
+| `CHAT_SEND_ACK` | 服务端 → 发送方 | `ProtoChatSendAck` | 网关已将消息可靠写入 `INGRESS` 队列（`CHAT_SEND_BROKER_ACCEPTED`），返回 `serverMsgId` 与 `clientMsgId` 映射 |
 | `CHAT_RECV` | 服务端 → 接收方 | `ProtoMessage` | 服务端向在线接收方下发新消息（下行投递，不是确认信号） |
 | `CHAT_DELIVERY` | 接收方 → 服务端 / 服务端 → 发送方 | `ProtoChatDeliveryAckCommand` / `ProtoChatDeliveryNotify` | 接收方设备确认已本地落盘的最大连续 `maxDeliveredSeq`；服务端记录高水位并通知发送方 |
 | `CHAT_READ` | 阅读方 → 服务端 / 服务端 → 双方 | `ProtoChatReadCommand` / `ProtoChatReadNotify` | 用户已阅读至指定 `readSeq`，推进未读清零并同步至己方多端及单聊对端 |

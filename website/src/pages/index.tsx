@@ -211,7 +211,7 @@ export default function Home(): React.JSX.Element {
                 description={translate({
                   id: 'home.portal.server.desc',
                   message:
-                    '深入探索 Java 25 + Spring Boot 4 + Dubbo 3 七大微服务、分段 seq 定序、微批历史持久化与可插拔 PostgreSQL 存储层。',
+                    '深入探索 Java 25 + Spring Boot 4 + Dubbo 3 七大微服务、事务内定序、历史批量提交与可插拔 PostgreSQL 存储层。',
                 })}
                 to="/docs/server/overview"
                 linkLabel={translate({ id: 'home.portal.server.link', message: '探索服务端架构 →' })}

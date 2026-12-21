@@ -23,7 +23,7 @@ CheeseIM 用直观的「邮局（Postal）」领域隐喻统一拆分整个服�
 | **名录账簿** | `postbook` | 维护通邮名录与账本：用户、好友、黑名单、群组、会话增量同步、送达/已读高水位与零缓存实时权限校验 | 业务存储 + Redis |
 | **包裹仓** | `postdepot` | 大件媒体与附件仓储加工中心：S3 / Local 对象存储预签名直传直下、Magic Bytes 校验、会话访问鉴权、异步缩略图与孤儿清理 | 业务存储 + 对象存储 + Redis |
 | **邮局大厅** | `postoffice` | 面对用户的长连接网关（TCP/WS）：受理鉴权、维护在线路由、接收寄件（`CHAT_SEND`）并投递到户（`CHAT_RECV`） | Redis（**零 DB 依赖**） |
-| **分拣与档案局** | `postmaster` | 消费 `INGRESS`：幂等去重、为每条信件盖上单调邮戳（`seq`）、微批写入历史档案（`HISTORY`）并做普通群分拣写扩散 | PostgreSQL / 存储层 + Redis |
+| **分拣与档案局** | `postmaster` | 消费 `INGRESS`，在历史事务内定序并持久化消息，提交后编排投递与群扩散 | 历史库、业务库与 Redis |
 | **内网邮差** | `postman` | 消费 `DELIVERY`：批量查询收件人在哪座邮局（`RouteSnapshot.gatewayNode`），走内网合帧直推；联系不到时转交信箱 | Redis + 业务存储（控制事件补偿） |
 | **离线信箱** | `postbox` | 消费 `OFFLINE_PUSH`：对离线用户按多端设备与厂商（APNs / FCM / 华为 / 小米 / 极光）发离线提醒 | 纯 Redis（**零 DB 依赖**） |
 
@@ -36,7 +36,7 @@ flowchart LR
     PD -.Dubbo.-> PDP["postdepot\n(包裹仓)"]
     C1 -->|TCP / WS| PO1["postoffice\n(邮局大厅收件)"]
     PO1 -->|INGRESS| PM["postmaster\n(定序盖戳 + 存档 + 群分拣)"]
-    PM -->|HISTORY| DB["历史存储"]
+    PM -->|commitBatch| DB["历史存储"]
     PM -->|DELIVERY| PN["postman\n(查路由 + 直推投递)"]
     PN -->|在线直推| PO2["postoffice\n(派送到户)"]
     PO2 --> C2["在线收件人"]

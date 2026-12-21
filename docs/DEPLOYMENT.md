@@ -84,7 +84,7 @@ cluster profile 不提供任何中间件的 `localhost` 默认值，部署时必
 | `REDIS_PASSWORD` | Redis 认证（如启用） |
 | `CHEESEIM_TOKEN_SECRET` | IM Token HS256 主签名密钥（≥32 字节），仅注入 `postdesk` 与 `postoffice`；轮换期配合 `CHEESEIM_TOKEN_PREVIOUS_SECRET` |
 | `CHEESEIM_SERVER_API_SECRET` | `/api/server/**` S2S 管理面共享密钥（≥32 字节），仅注入 `postdesk`；未配置默认 fail-closed；可选 `CHEESEIM_SERVER_API_PREVIOUS_SECRET` 与 `CHEESEIM_SERVER_API_ALLOWED_IPS` |
-| `CHEESEIM_POSTOFFICE_NODE_ID` | postoffice 稳定节点 ID；cluster 下必填，重启不得变化 |
+| `CHEESEIM_NODE_ID` | postoffice 稳定节点 ID；cluster 下必填，重启不得变化 |
 
 集群默认 `CHEESEIM_QUEUE_TYPE=kafka`。仅可选择一个 Redis profile：`redis-sentinel` 或 `redis-cluster`。
 
@@ -161,7 +161,7 @@ Prometheus 和运维网访问。Kafka readiness 仍需专用 AdminClient health 
 
 ## 7. Kubernetes / Helm
 
-[`distro/helm/cheeseim`](../distro/helm/cheeseim/README.md) 提供六服务 Chart。它只部署应用，
+[`distro/helm/cheeseim`](../distro/helm/cheeseim/README.md) 提供七服务 Chart。它只部署应用，
 不在同一 Chart 搭建 PostgreSQL、Redis、Kafka 或 Consul，也不创建任何 Secret。
 
 关键约束：
@@ -198,5 +198,5 @@ Redis 恢复使用空集群或新 namespace，禁止整体回灌与数据库/Kaf
 避免陈旧路由、已读/送达水位或过期消费 inbox 状态错乱。
 
 Kafka retention 只提供重放窗口，不等于备份；生产需保留 topic/consumer offset 时间线并按业务 RPO
-部署跨区域复制。每季度在隔离环境完成 PITR、空 Redis 重建、Kafka offset、六服务灰度恢复和 k6 smoke，
+部署跨区域复制。每季度在隔离环境完成 PITR、空 Redis 重建、Kafka offset、七服务灰度恢复和 k6 smoke，
 保存实际 RPO/RTO 证据。

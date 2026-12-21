@@ -1,5 +1,7 @@
 # CheeseIM P0-01 独立代码审查与验收报告
 
+> 过程记录 · 入站消费位点专项验收。现行设计见[架构评估](../ASSESSMENT.md)。
+
 | 项目 | 内容 |
 | --- | --- |
 | 验收对象 | P0-01（防止批量消费跳过正常消息）当前工作树全部改动 |
@@ -33,22 +35,22 @@
 
 | 类别 | 文件 | 变更 | 行数统计 |
 | --- | --- | --- | --- |
-| 生产代码 | [BatchMessageProcessingException.java](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/queue/BatchMessageProcessingException.java) | 修改 | 78 行（+24/-7） |
-| 生产代码 | [BatchFailureMappingException.java](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/processor/BatchFailureMappingException.java) | 新增（未跟踪） | 15 行 |
-| 生产代码 | [DltPublishFailureException.java](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/DltPublishFailureException.java) | 新增（未跟踪） | 44 行 |
-| 生产代码 | [IngressBatchConsumptionPausedException.java](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchConsumptionPausedException.java) | 新增（未跟踪） | 96 行 |
-| 生产代码 | [IngressBatchErrorHandler.java](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java) | 新增（未跟踪） | 648 行 |
-| 生产代码 | [VerifiedDeadLetterPublishingRecoverer.java](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/VerifiedDeadLetterPublishingRecoverer.java) | 新增（未跟踪） | 90 行 |
-| 生产代码 | [KafkaQueueAdapter.java](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java) | 修改 | 673 行（+221/-36） |
-| 生产代码 | [QueueListenerBeanPostProcessor.java](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/processor/QueueListenerBeanPostProcessor.java) | 修改 | 375 行（+46/-18） |
-| 生产代码 | [IngressEventListener.java](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) | 修改 | 1,228 行（+256/-124） |
-| 测试代码 | [BatchMessageProcessingExceptionTest.java](../../common/common-core/src/test/java/com/cheeseocean/im/common/core/queue/BatchMessageProcessingExceptionTest.java) | 新增（未跟踪） | 63 行 |
-| 测试代码 | [QueueListenerBeanPostProcessorTest.java](../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/config/QueueListenerBeanPostProcessorTest.java) | 修改 | 447 行（+270） |
-| 测试代码 | [KafkaQueueAdapterP001Test.java](../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Test.java) | 新增（未跟踪） | 947 行 |
-| 测试代码 | [KafkaQueueAdapterLiveContainerP001Test.java](../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterLiveContainerP001Test.java) | 新增（未跟踪） | 647 行 |
-| 测试代码 | [IngressCanonicalBatchTest.java](../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressCanonicalBatchTest.java) | 修改 | +376/-9 |
-| 测试代码 | [IngressCrossConversationBatchTest.java](../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressCrossConversationBatchTest.java) | 修改 | +89 |
-| 独立验收测试 | [IngressP001AcceptanceTest.java](../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressP001AcceptanceTest.java) | 本轮新增 | 569 行 |
+| 生产代码 | [BatchMessageProcessingException.java](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/queue/BatchMessageProcessingException.java) | 修改 | 78 行（+24/-7） |
+| 生产代码 | [BatchFailureMappingException.java](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/processor/BatchFailureMappingException.java) | 新增（未跟踪） | 15 行 |
+| 生产代码 | DltPublishFailureException.java（原 `server/infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/DltPublishFailureException.java`） | 新增（未跟踪） | 44 行 |
+| 生产代码 | [IngressBatchConsumptionPausedException.java](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchConsumptionPausedException.java) | 新增（未跟踪） | 96 行 |
+| 生产代码 | [IngressBatchErrorHandler.java](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java) | 新增（未跟踪） | 648 行 |
+| 生产代码 | [VerifiedDeadLetterPublishingRecoverer.java](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/VerifiedDeadLetterPublishingRecoverer.java) | 新增（未跟踪） | 90 行 |
+| 生产代码 | [KafkaQueueAdapter.java](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java) | 修改 | 673 行（+221/-36） |
+| 生产代码 | [QueueListenerBeanPostProcessor.java](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/processor/QueueListenerBeanPostProcessor.java) | 修改 | 375 行（+46/-18） |
+| 生产代码 | [IngressEventListener.java](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) | 修改 | 1,228 行（+256/-124） |
+| 测试代码 | [BatchMessageProcessingExceptionTest.java](../../../common/common-core/src/test/java/com/cheeseocean/im/common/core/queue/BatchMessageProcessingExceptionTest.java) | 新增（未跟踪） | 63 行 |
+| 测试代码 | [QueueListenerBeanPostProcessorTest.java](../../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/config/QueueListenerBeanPostProcessorTest.java) | 修改 | 447 行（+270） |
+| 测试代码 | [KafkaQueueAdapterP001Test.java](../../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Test.java) | 新增（未跟踪） | 947 行 |
+| 测试代码 | [KafkaQueueAdapterLiveContainerP001Test.java](../../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterLiveContainerP001Test.java) | 新增（未跟踪） | 647 行 |
+| 测试代码 | [IngressCanonicalBatchTest.java](../../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressCanonicalBatchTest.java) | 修改 | +376/-9 |
+| 测试代码 | [IngressCrossConversationBatchTest.java](../../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressCrossConversationBatchTest.java) | 修改 | +89 |
+| 独立验收测试 | [IngressP001AcceptanceTest.java](../../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressP001AcceptanceTest.java) | 本轮新增 | 569 行 |
 | 模块文档 | `common-core/ARCH.md`、`infra-queue/ARCH.md`、`infra-queue/docs/DESIGN.md`、`postmaster/ARCH.md` | 修改 | +40/-11 |
 
 - 生产代码净增：5 个未跟踪新类（893 行）+ 4 个核心类净增 362 行，合计约 **1,255 行净增生产代码**，其中仅 `IngressBatchErrorHandler` 单类占 648 行（约 52%）。
@@ -86,14 +88,14 @@
 
 ## 4. 业务正确性验收结果（16 个场景）
 
-测试入口：[IngressP001AcceptanceTest.java](../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressP001AcceptanceTest.java)（使用真实 `IngressEventListener`、严格 `ownerToken`/终态/租约校验的内存 `StrictStatefulInbox` 与真实 Protobuf/JSON 编解码）。
+测试入口：[IngressP001AcceptanceTest.java](../../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressP001AcceptanceTest.java)（使用真实 `IngressEventListener`、严格 `ownerToken`/终态/租约校验的内存 `StrictStatefulInbox` 与真实 Protobuf/JSON 编解码）。
 
 | 编号 | 场景 | 结果 | 关键核对证据（HISTORY / DELIVERY / inbox / seq / 未读 / 下标 / 重放） |
 | --- | --- | --- | --- |
 | 01 | `[A, B, C]`，B 与已有 inbox 指纹冲突 | 通过 | `failedIndex=1`（nonRetryable）；A 完成 HISTORY/DELIVERY（seq=2）、u2 未读 `[1,2]`、`inbox(A)=COMPLETED`；C 释放（seq=0）；重放 C 后 seq=3、u2 未读 `[1,2,3]`；`crossConv=false/true` 均通过 |
 | 02 | `[A, A, B]`，B 冲突 | 通过 | `failedIndex=2`；A 仅发布 1 次 HISTORY/DELIVERY（seq=2），未读仅增加 1 次 |
 | 03 | `[null, 旧回执, A, A, B, C]`，B 冲突 | 通过 | `failedIndex=4`；旧回执未入 inbox；A 仅发布 1 次（seq=1），C 释放（seq=0）后重放完成 |
-| 04 | 同一个 Java `Message` 实例重复出现 | 通过 | `[a1, a1, conflictB]` 报 `failedIndex=2`；[IngressCanonicalBatchTest.java](../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressCanonicalBatchTest.java) 另验证同实例在权限拒绝/缺失 ID/冲突阶段均报首次下标且 `claimBatch` 仅 1 次 |
+| 04 | 同一个 Java `Message` 实例重复出现 | 通过 | `[a1, a1, conflictB]` 报 `failedIndex=2`；[IngressCanonicalBatchTest.java](../../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressCanonicalBatchTest.java) 另验证同实例在权限拒绝/缺失 ID/冲突阶段均报首次下标且 `claimBatch` 仅 1 次 |
 | 05 | 独立反序列化的相同业务消息重复出现 | 通过 | `[a1, a2, conflictB]` 报 `failedIndex=2`，HISTORY/DELIVERY/未读均仅 1 份 |
 | 06 | A 已完成，B 冲突 | 通过 | `failedIndex=1`；A 无重复 HISTORY/DELIVERY 发布；C 释放并重放成功 |
 | 07 | A 持有其他 owner 有效租约，B 冲突 | 通过 | `claimBatch` 首轮返 `IN_PROGRESS`，断言另一 owner 租约未被当前节点误释放；另一 owner 完成 A 后次轮精准报 `failedIndex=1`，C 释放并重放 |
@@ -177,7 +179,7 @@
 ### 风险项 #5（P1-运维与容量）：`concurrency > 1` 时单分区故障触发整容器级暂停，连坐同节点全部健康分区
 
 - **严重等级**：P1（百万 DAU 可用性风险）
-- **文件路径及行号**：[IngressBatchErrorHandler.java:434](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L434)（`container.pause()`）
+- **文件路径及行号**：[IngressBatchErrorHandler.java:434](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L434)（`container.pause()`）
 - **触发条件**：`postmaster` 实例配置 `concurrency > 1`（集群 profile 按 64 分区多并发消费），单一分区因 DLT/映射/可重试异常耗尽重试。
 - **实际后果**：Spring Kafka 传入 `handleBatch` 的 `container` 是父级 `ConcurrentMessageListenerContainer`（`thisOrParentContainer`），调用 `container.pause()` 会一次性暂停该 Pod 全部并发线程与全部已分配分区，且保持消费组成员心跳不触发重平衡，导致同 Pod 上十余个健康分区全部停摆。
 - **复现证据**：真实 KRaft Broker（C07，`concurrency=2`）：`p0` 耗尽后，发往健康分区 `p1/p2` 的新消息 1.5s 内 0 条被消费，位点完全冻结。
@@ -187,7 +189,7 @@
 ### 风险项 #6（P2）：`IngressEventListener.acquireClaims` 释放异常二次调用与自抑制风险
 
 - **严重等级**：P2
-- **文件路径及行号**：[IngressEventListener.java:933-975](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L933-L975)
+- **文件路径及行号**：[IngressEventListener.java:933-975](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L933-L975)
 - **触发条件**：`acquireClaims` 发现冲突后调用 `releaseBatch(trailingAcquiredKeys, ownerToken)` 抛异常，进入 `catch` 后再次调用 `releaseBatch(currentRequestedKeys, ownerToken)`。
 - **实际后果**：在 Redis 不可用时额外多打一次必败的 pipeline，且若异常对象被复用，`exception.addSuppressed(releaseFailure)` 抛出 `IllegalArgumentException: Self-suppression not permitted` 掩盖原始异常。
 - **复现证据**：`IngressP001AcceptanceTest` 场景 14 首次运行实测抛出 `java.lang.IllegalArgumentException: Self-suppression not permitted`。
@@ -197,7 +199,7 @@
 ### 风险项 #7（P2）：`EmbeddedKafkaKraftBroker` 在 Gradle 离线单测中被全局 `log4j-api` 排除阻断
 
 - **严重等级**：P2（测试基建缺口）
-- **文件路径及行号**：[server/build.gradle:543-544](../../build.gradle#L543-L544)
+- **文件路径及行号**：[server/build.gradle:543-544](../../../build.gradle#L543-L544)
 - **触发条件**：在 `:infra-queue:test` 中直接使用项目已引入的 `spring-kafka-test` `EmbeddedKafkaKraftBroker`。
 - **实际后果**：Kafka 4.4.0 `LoggingController.<clinit>` 调用 `org.apache.logging.log4j.LogManager.getLogger` 抛出 `NoClassDefFoundError`，导致仓库 CI 无法运行 C 层真实 Broker 回归，只能退回 `MockConsumer`。
 - **复现证据**：在 `:infra-queue:test` 启动 `EmbeddedKafkaKraftBroker` 时 `LoggingController.<clinit>` 直接报错 `java.lang.NoClassDefFoundError: org/apache/logging/log4j/LogManager`。
@@ -269,7 +271,7 @@
 
 - `git diff --check`：通过（0 处空白/格式问题）。
 - `cd server && ./gradlew --offline compileJava`：通过，全部架构边界门禁（`verifyQueueArchitectureBoundary`、`verifyHistoryArchitectureBoundary`、`verifyBusinessStorageArchitectureBoundary`、`verifyStateArchitectureBoundary`、`verifyCodeConventions`）通过。
-- 六模块单测强制重跑与 JUnit XML 统计（含本轮新增 [IngressP001AcceptanceTest.java](../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressP001AcceptanceTest.java)）：
+- 六模块单测强制重跑与 JUnit XML 统计（含本轮新增 [IngressP001AcceptanceTest.java](../../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/IngressP001AcceptanceTest.java)）：
 
 | 模块 | 测试套件数 | 用例总数 | Failures | Errors | Skipped |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -301,9 +303,9 @@
 
 - **严重等级**：P0（阻断合并）
 - **文件路径及行号**：
-  - [IngressBatchErrorHandler.java:412-436](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L412-L436)（`pauseContainerWithError`）
-  - [IngressBatchErrorHandler.java:633-637](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L633-L637)（`seekPartitions`）
-  - [IngressBatchErrorHandler.java:190-204,250-262](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L190-L204)（`commitOffsets` 失败分支）
+  - [IngressBatchErrorHandler.java:412-436](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L412-L436)（`pauseContainerWithError`）
+  - [IngressBatchErrorHandler.java:633-637](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L633-L637)（`seekPartitions`）
+  - [IngressBatchErrorHandler.java:190-204,250-262](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L190-L204)（`commitOffsets` 失败分支）
 - **触发条件**：消费者同时持有多个分区，在 `sleepWithConsumerHeartbeat`（执行 `consumer.poll(0)`）或 `commitSync` 抛出 `CommitFailedException` 时发生协作重平衡，导致批次中部分分区被撤销、其余分区仍归当前消费者持有。
 - **实际后果**：`seekPartitions` 按迭代顺序对已撤销分区调用 `consumer.seek(tp, offset)`，抛出 `IllegalStateException: No current assignment for partition ...`，直接中断循环——后续保留分区未执行回拨且 `container.pause()` 未被调用。容器继续运行并从内存高游标拉取下一条记录提交，**造成保留分区上未处理的正常消息永久丢失且无任何 DLT 记录**。
 - **复现证据**：
@@ -319,8 +321,8 @@
 
 - **严重等级**：P0（阻断合并）
 - **文件路径及行号**：
-  - [IngressBatchErrorHandler.java:108-123](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L108-L123)（`onPartitionsAssigned`）
-  - [IngressBatchErrorHandler.java:438-493](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L438-L493)（`sleepWithConsumerHeartbeat`）
+  - [IngressBatchErrorHandler.java:108-123](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L108-L123)（`onPartitionsAssigned`）
+  - [IngressBatchErrorHandler.java:438-493](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L438-L493)（`sleepWithConsumerHeartbeat`）
 - **触发条件**：消费者处于重试休眠（`retryingThreads` 为 `TRUE`）期间，同组其他副本重启/缩容触发协作重平衡，向当前消费者新分配分区（如 `ingress-0`、`ingress-1`）；随后当前批次重试成功。
 - **实际后果**：`onPartitionsAssigned` 在休眠期将 `consumer.assignment()`（含新分区）全部 `consumer.pause(...)`，但 `sleepWithConsumerHeartbeat` 的 `finally` 仅遍历休眠前快照 `toPause` 执行 `consumer.resume`，导致新分配分区在重试成功后**永久停留在 `KafkaConsumer.paused()` 集合中不再拉取消息**；同时 `container.isPaused()` 为 `false`，控制面与监控无法察觉容器已部分假死。
 - **复现证据**：
@@ -333,8 +335,8 @@
 
 - **严重等级**：P0（阻断合并）
 - **文件路径及行号**：
-  - [KafkaQueueAdapter.java:229-243](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L229-L243)
-  - [KafkaQueueAdapter.java:385-491](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L385-L491)（`publishMalformedRecordToDlt`）
+  - [KafkaQueueAdapter.java:229-243](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L229-L243)
+  - [KafkaQueueAdapter.java:385-491](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L385-L491)（`publishMalformedRecordToDlt`）
 - **触发条件**：
   1. 非 `INGRESS` 主题（如 `DELIVERY`）批次为 `[healthyA, malformed]`，`publishMalformedRecordToDlt` 在 `handler.handle` 之前因 DLT 瞬时故障失败，随后在 `FallbackBatchErrorHandler` 执行整批恢复时 DLT 恢复。
   2. `INGRESS` 多分区批次 `[p1:(ok, bad, ok), p0:(malformed, ok)]` 或同分区 `[A, malformed, C]` 中前序失败/重试。
@@ -351,8 +353,8 @@
 
 - **严重等级**：P1（高危回归）
 - **文件路径及行号**：
-  - [KafkaQueueAdapter.java:591-603](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L591-L603)（`createBatchDefaultErrorHandler`）
-  - 关联消费方：[OfflinePushEventListener.java:85-88,218-224](../../services/postbox/src/main/java/com/cheeseocean/im/postbox/listener/OfflinePushEventListener.java#L85-L88)
+  - [KafkaQueueAdapter.java:591-603](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L591-L603)（`createBatchDefaultErrorHandler`）
+  - 关联消费方：[OfflinePushEventListener.java:85-88,218-224](../../../services/postbox/src/main/java/com/cheeseocean/im/postbox/listener/OfflinePushEventListener.java#L85-L88)
 - **触发条件**：`OFFLINE_PUSH`（`batch=true`）拉取到 1 条记录并触发 `OfflinePushDeliveryException(TERMINAL_FAILED)`（实现 `NonRetryableQueueFailure`，非 `BatchMessageProcessingException`）。
 - **实际后果**：`KafkaQueueAdapter.subscribeBatch` 将该异常包装为 `IllegalStateException`（无 `BatchListenerFailedException`），新 `createBatchDefaultErrorHandler` 的 `BackOffFunction` 仅在 `batchFailure != null` 时返回 0 退避，导致原本 0 退避直达 `offlinepush.DLT` 的失效 token/终态失败退化为全量重试退避（默认 5 次），阻塞离线推送消费线程。
 - **复现证据**：探针 C10：`extraRetryInvocations=3`（配置 `maxAttempts=4`，HEAD 预期 `0`）。
@@ -394,10 +396,10 @@
 ### 14.1 架构选型与问题根因修复方案
 
 #### 1) 嵌入式 KRaft Kafka 测试环境打通（问题 #7）
-- **根因**：[server/build.gradle:554-560](../../build.gradle#L554-L560) 在 `configurations.all` 中全局排除 `org.apache.logging.log4j:log4j-api`，Gradle 将父配置排除规则沿 `implementation`/`runtimeOnly` 继承至 `testRuntimeClasspath`，导致 Kafka 4.4.0 `LoggingController.<clinit>` 启动 `EmbeddedKafkaKraftBroker` 抛出 `NoClassDefFoundError`。
+- **根因**：[server/build.gradle:554-560](../../../build.gradle#L554-L560) 在 `configurations.all` 中全局排除 `org.apache.logging.log4j:log4j-api`，Gradle 将父配置排除规则沿 `implementation`/`runtimeOnly` 继承至 `testRuntimeClasspath`，导致 Kafka 4.4.0 `LoggingController.<clinit>` 启动 `EmbeddedKafkaKraftBroker` 抛出 `NoClassDefFoundError`。
 - **修复**：
   - `server/build.gradle` 保持全局排除 `log4j-core`、`log4j`、`slf4j-log4j12`，对除 `:infra-queue` 外的所有模块维持 `configurations.all` 排除 `log4j-api`，对 `:infra-queue` 仅在 `compileClasspath`/`runtimeClasspath`/`compileOnly`/`annotationProcessor`/`apiElements`/`runtimeElements` 排除 `log4j-api`。
-  - [infra-queue/build.gradle](../../infra/infra-queue/build.gradle) 仅在 `testRuntimeOnly` 引入标准 `org.apache.logging.log4j:log4j-api` 与 `org.apache.logging.log4j:log4j-to-slf4j`（由 Spring Boot 4 BOM 管理为 `2.26.1`，不引入 `log4j-core`，不伪造第三方日志 API）。
+  - [infra-queue/build.gradle](../../../infra/infra-queue/build.gradle) 仅在 `testRuntimeOnly` 引入标准 `org.apache.logging.log4j:log4j-api` 与 `org.apache.logging.log4j:log4j-to-slf4j`（由 Spring Boot 4 BOM 管理为 `2.26.1`，不引入 `log4j-core`，不伪造第三方日志 API）。
   - 生产依赖核验：`:infra-queue`、`:postmaster`、`:postman`、`:postbox`、`:postoffice` 的 `runtimeClasspath` 均无任何 `log4j` 依赖。
 
 #### 2) `IngressBatchErrorHandler` 方案对比与选型
@@ -415,12 +417,12 @@
 
 | 缺陷 | 根因 | 实际修复 | 代码定位 |
 | --- | --- | --- | --- |
-| **C12（重平衡撤销分区丢消息 / C11 `CommitFailedException`）** | `seekPartitions` 不检查 `consumer.assignment()` 且无逐分区隔离；休眠期分区被撤销或撤销后重分配时未中断旧批次重试；`commitOffsets` 失败未过滤已撤销分区 | 引入线程级 `RetryWindow`：在 `clearThreadState()`（`onPartitionsRevoked` 回调）与 `onPartitionsAssigned` 命中批内分区时标记 `ownershipChanged` 并记录 `reassignedBatchPartitions`，`conditionalSleepWithPoll` 立即退出休眠且不再执行旧批次业务/DLT/提交；`safeSeekStillOwned` 仅对仍合法持有且未重分配分区逐个 `seek`；若仍持有分区 `seek` 失败，记录 `seekFailures`、暂停受影响分区并调用受影响子容器 `stopAbnormally` 强制重载位点；`commitOffsets` 仅提交当前持有分区 | [IngressBatchErrorHandler.java:93-147,557-748](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L93-L147) |
-| **C13（重平衡新分配分区永久暂停）** | `onPartitionsAssigned` 在休眠期暂停 `consumer.assignment()`，但 `finally` 仅恢复休眠前快照 `toPause`，遗漏新分配分区 | `sleepWithConsumerHeartbeat` 的 `finally` 在 `!container.isPauseRequested()` 时遍历 `consumer.assignment()`，仅恢复当前处于 `consumer.paused()` 且满足 `!container.isPartitionPauseRequested(tp) && !prePaused.contains(tp)` 的分区，既恢复新分配分区又不误解除运维主动暂停 | [IngressBatchErrorHandler.java:684-748](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L684-L748) |
-| **C14 / C02 / C06（前置直发 DLT 拖累健康记录与重复 DLT）** | `KafkaQueueAdapter.subscribeBatch` 在 `handler.handle` 前即调用 `publishMalformedRecordToDlt`，造成前序重试重复写 DLT 以及非 `INGRESS` DLT 瞬时失败恢复时连坐健康记录进 DLT | 删除 `publishMalformedRecordToDlt`、`sendDltRecordAndAwaitAck`、`copyMalformedDltHeaders`、`originalIndices` 与 `DltPublishFailureException`。按序解码遇首个确定性坏载荷（仅 `InvalidProtocolBufferException`/`JsonProcessingException`/`IllegalArgumentException`/空载荷）即截断：先执行正常前缀 `invokeBatchHandler`，前缀失败优先处理，前缀成功后再对坏记录抛出绑定原 `ConsumerRecord` 且实现 `NonRetryableQueueFailure` 的 `BatchListenerFailedException`，全部统一由 `VerifiedDeadLetterPublishingRecoverer` 隔离与 ACK 校验 | [KafkaQueueAdapter.java:214-315,571-583](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L214-L315) |
-| **C10（`OFFLINE_PUSH` 单条终态失败退避回归）** | `OfflinePushEventListener.onBatch(size==1)` 走 `onMessage` 抛出无索引 `OfflinePushDeliveryException(TERMINAL_FAILED)`，被包装为 `IllegalStateException` 失去 0 退避 | 在 `KafkaQueueAdapter.invokeBatchHandler` 中，仅对 `!TopicNames.INGRESS.equals(topic) && batch.size() == 1 && isNonRetryableFailure(e)`（排除 `BatchFailureMappingException` 与原生 `BatchListenerFailedException`）包装为 `BatchListenerFailedException(e.getMessage(), e, records.get(0))`；`createBatchDefaultErrorHandler` 维持 `batchFailure != null && isNonRetryableFailure` 才返回 `FixedBackOff(0, 0)`，保障单条终态 0 退避、临时错误有界重试、无索引多条批次不误隔离健康记录 | [KafkaQueueAdapter.java:301-306,527-537](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L301-L306) |
-| **C07（整容器暂停连坐健康分区）** | `IngressBatchErrorHandler` 调用父容器 `container.pause()` 冻结同 Pod 全部并发线程与健康分区 | 改为仅对受影响且仍持有的分区调用 Spring Kafka 原生 `container.pausePartition(tp)`（确定性 DLT 失败与可重试单条耗尽仅暂停 `failedTp` 并回拨健康尾分区；无索引系统失败暂停本批所涉分区）；通过 `KafkaControlledSubscription.isPaused()` 与 `resume()` 复用现有 `QueueListenerControl` 实现控制面发现与精确恢复，并经 `ImMetrics.ingressPartitionPaused` / `ingressPausedPartitions` 暴露低基数计数与水位 | [IngressBatchErrorHandler.java:152-173,557-612](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L152-L173)、[KafkaQueueAdapter.java:359-374](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L359-L374)、[ImMetrics.java:53-70](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/metrics/ImMetrics.java#L53-L70) |
-| **`IngressEventListener` 冗余、O(n²) 与自抑制（问题 #6）** | `UniqueIngressEntry.originalIndices` 只写未读、`claimByKey` 冗余 Map、`validateGroupSendPermissions` 重复判空、`pendingKeys` 使用 `ArrayList.removeAll` O(n²)、`acquireClaims` 尾项释放失败重复释放且未防异常自抑制 | 删除 `UniqueIngressEntry.originalIndices`、`claimByKey`（由 `ClaimedIngressEntry` 直接携带 `assignedSeq`）与重复空值校验；`pendingKeys` 改为 `LinkedHashSet` 按键逐项 O(n) 移除；`acquireClaims` 释放尾项前将兜底释放集合收窄为 `prefixAcquiredKeys` 并在 `addSuppressed` 前判断 `releaseFailure != exception` | [IngressEventListener.java:270-360,795-845,940-1055,1140-1180](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L270-L360) |
+| **C12（重平衡撤销分区丢消息 / C11 `CommitFailedException`）** | `seekPartitions` 不检查 `consumer.assignment()` 且无逐分区隔离；休眠期分区被撤销或撤销后重分配时未中断旧批次重试；`commitOffsets` 失败未过滤已撤销分区 | 引入线程级 `RetryWindow`：在 `clearThreadState()`（`onPartitionsRevoked` 回调）与 `onPartitionsAssigned` 命中批内分区时标记 `ownershipChanged` 并记录 `reassignedBatchPartitions`，`conditionalSleepWithPoll` 立即退出休眠且不再执行旧批次业务/DLT/提交；`safeSeekStillOwned` 仅对仍合法持有且未重分配分区逐个 `seek`；若仍持有分区 `seek` 失败，记录 `seekFailures`、暂停受影响分区并调用受影响子容器 `stopAbnormally` 强制重载位点；`commitOffsets` 仅提交当前持有分区 | [IngressBatchErrorHandler.java:93-147,557-748](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L93-L147) |
+| **C13（重平衡新分配分区永久暂停）** | `onPartitionsAssigned` 在休眠期暂停 `consumer.assignment()`，但 `finally` 仅恢复休眠前快照 `toPause`，遗漏新分配分区 | `sleepWithConsumerHeartbeat` 的 `finally` 在 `!container.isPauseRequested()` 时遍历 `consumer.assignment()`，仅恢复当前处于 `consumer.paused()` 且满足 `!container.isPartitionPauseRequested(tp) && !prePaused.contains(tp)` 的分区，既恢复新分配分区又不误解除运维主动暂停 | [IngressBatchErrorHandler.java:684-748](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L684-L748) |
+| **C14 / C02 / C06（前置直发 DLT 拖累健康记录与重复 DLT）** | `KafkaQueueAdapter.subscribeBatch` 在 `handler.handle` 前即调用 `publishMalformedRecordToDlt`，造成前序重试重复写 DLT 以及非 `INGRESS` DLT 瞬时失败恢复时连坐健康记录进 DLT | 删除 `publishMalformedRecordToDlt`、`sendDltRecordAndAwaitAck`、`copyMalformedDltHeaders`、`originalIndices` 与 `DltPublishFailureException`。按序解码遇首个确定性坏载荷（仅 `InvalidProtocolBufferException`/`JsonProcessingException`/`IllegalArgumentException`/空载荷）即截断：先执行正常前缀 `invokeBatchHandler`，前缀失败优先处理，前缀成功后再对坏记录抛出绑定原 `ConsumerRecord` 且实现 `NonRetryableQueueFailure` 的 `BatchListenerFailedException`，全部统一由 `VerifiedDeadLetterPublishingRecoverer` 隔离与 ACK 校验 | [KafkaQueueAdapter.java:214-315,571-583](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L214-L315) |
+| **C10（`OFFLINE_PUSH` 单条终态失败退避回归）** | `OfflinePushEventListener.onBatch(size==1)` 走 `onMessage` 抛出无索引 `OfflinePushDeliveryException(TERMINAL_FAILED)`，被包装为 `IllegalStateException` 失去 0 退避 | 在 `KafkaQueueAdapter.invokeBatchHandler` 中，仅对 `!TopicNames.INGRESS.equals(topic) && batch.size() == 1 && isNonRetryableFailure(e)`（排除 `BatchFailureMappingException` 与原生 `BatchListenerFailedException`）包装为 `BatchListenerFailedException(e.getMessage(), e, records.get(0))`；`createBatchDefaultErrorHandler` 维持 `batchFailure != null && isNonRetryableFailure` 才返回 `FixedBackOff(0, 0)`，保障单条终态 0 退避、临时错误有界重试、无索引多条批次不误隔离健康记录 | [KafkaQueueAdapter.java:301-306,527-537](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L301-L306) |
+| **C07（整容器暂停连坐健康分区）** | `IngressBatchErrorHandler` 调用父容器 `container.pause()` 冻结同 Pod 全部并发线程与健康分区 | 改为仅对受影响且仍持有的分区调用 Spring Kafka 原生 `container.pausePartition(tp)`（确定性 DLT 失败与可重试单条耗尽仅暂停 `failedTp` 并回拨健康尾分区；无索引系统失败暂停本批所涉分区）；通过 `KafkaControlledSubscription.isPaused()` 与 `resume()` 复用现有 `QueueListenerControl` 实现控制面发现与精确恢复，并经 `ImMetrics.ingressPartitionPaused` / `ingressPausedPartitions` 暴露低基数计数与水位 | [IngressBatchErrorHandler.java:152-173,557-612](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L152-L173)、[KafkaQueueAdapter.java:359-374](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L359-L374)、[ImMetrics.java:53-70](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/metrics/ImMetrics.java#L53-L70) |
+| **`IngressEventListener` 冗余、O(n²) 与自抑制（问题 #6）** | `UniqueIngressEntry.originalIndices` 只写未读、`claimByKey` 冗余 Map、`validateGroupSendPermissions` 重复判空、`pendingKeys` 使用 `ArrayList.removeAll` O(n²)、`acquireClaims` 尾项释放失败重复释放且未防异常自抑制 | 删除 `UniqueIngressEntry.originalIndices`、`claimByKey`（由 `ClaimedIngressEntry` 直接携带 `assignedSeq`）与重复空值校验；`pendingKeys` 改为 `LinkedHashSet` 按键逐项 O(n) 移除；`acquireClaims` 释放尾项前将兜底释放集合收窄为 `prefixAcquiredKeys` 并在 `addSuppressed` 前判断 `releaseFailure != exception` | [IngressEventListener.java:270-360,795-845,940-1055,1140-1180](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L270-L360) |
 
 ---
 
@@ -541,7 +543,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 复验对象 | P0-01 第二轮整改后当前工作树全部生产代码、依赖配置与测试 |
-| 复验方式 | 源码与 Spring Kafka 4.2.0 字节码逐行审计 + 独立新增 C 层真实 KRaft Broker 探针（[KafkaQueueAdapterP001Round2IndependentAuditTest.java](../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Round2IndependentAuditTest.java)） + 3 轮重平衡稳定性验证 + 六模块全量回归 |
+| 复验方式 | 源码与 Spring Kafka 4.2.0 字节码逐行审计 + 独立新增 C 层真实 KRaft Broker 探针（[KafkaQueueAdapterP001Round2IndependentAuditTest.java](../../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Round2IndependentAuditTest.java)） + 3 轮重平衡稳定性验证 + 六模块全量回归 |
 | 最终结论 | **C. 不通过** |
 | 是否可进入 P0-02 | **否**（存在 1 项真实 Broker 可稳定复现的**永久分区暂停**阻断缺陷，须完成最小修复并重验后放行） |
 
@@ -549,13 +551,13 @@
 
 | 编号 | 原问题 | 实际修复方式 | 复验输入 | 实测结果 | 判定 | 剩余风险 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **C12** | 重平衡撤销部分分区时 `seekPartitions` 抛 `IllegalStateException` 跳过保留分区回拨与暂停，8 条消息丢 2 条 | [IngressBatchErrorHandler.java:638-682](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L638-L682) 改为 `safeSeekStillOwned` 过滤 `consumer.assignment()` 并逐分区隔离 `seek` 异常；仍持有分区 `seek` 失败时暂停分区并调用受影响子容器 `stopAbnormally`；[IngressBatchErrorHandler.java:488-520](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L488-L520) 重试休眠返回所有权变更后立即退出不执行旧批次 | 1) 既有 `KafkaQueueAdapterEmbeddedBrokerP001Test.c12`（4 分区、2 消费者、8 条消息）；2) 独立严格探针 `auditProbe2`（显式断言 `c1` 首批覆盖全部 4 分区、`c2` 撤销严格真子集、撤销后 0 次陈旧 4 分区重放）；3) 独立探针 `auditProbe3`（DLT 重试休眠期间真实重平衡撤销分区） | 连续 3 轮全绿：`auditProbe2` 实测 `c1BatchSizes=[4, 2, 2, 2]`、`staleFullBatchAfterRevoke=0`、`c1Processed=4`、`c2Processed=4`，4 分区 Broker 位点全部精确至 `baseOffsets[p]+2`，4 个 DLT 分区均为 0；`auditProbe3` 全部 5 条健康消息完成且 `ingress.DLT-0` 仅含 1 条 `k-p0-bad` | **通过** | `IngressBatchErrorHandler.clearThreadState()` 注释错误假定 Spring Kafka `onPartitionsRevoked` 会调用该方法（见 §15.3）；`recoverDeterministicRecordToDlt` / `handleRetryableIndexedRecord` 的 `RetryWindow` 仅观察 `Set.of(failedTp)`，若尾分区先被撤销后重分配回同一线程可能触发一次可幂等吸收的尾分区回拨 |
-| **C13** | 重试休眠期重平衡分配新分区后，新分区永久处于 `KafkaConsumer.paused()` 饥饿状态且 `container.isPaused()==false` | [IngressBatchErrorHandler.java:725-744](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L725-L744) 的 `finally` 改为遍历 `consumer.assignment()`，对 `currentlyPaused.contains(tp) && !container.isPartitionPauseRequested(tp) && !prePaused.contains(tp)` 执行 `consumer.resume` | 1) 既有 `c13`（休眠前外部 `pausePartition` + 缩容接管新分区）；2) 独立探针 `auditProbe1`（`p0` 处于 `sleepWithConsumerHeartbeat` 期间对同消费者活跃兄弟分区 `p1` 调用 `container.pausePartition(p1)`，随后 `resumePartition(p1)` 并发送新消息）；3) 独立探针 `auditProbe1b`（`p0` 重试休眠期间对 `p0` 自身调用 `pausePartition(p0)`，随后恢复故障并 `resumePartition(p0)`）；4) 独立探针 `auditProbe1c`（休眠期整容器 `control.pause()` + `control.resume()`） | 既有 `c13` 与 `auditProbe1c` 通过；但 **`auditProbe1` 与 `auditProbe1b` 在真实 KRaft Broker 上 100% 复现永久分区暂停**：`auditProbe1` 输出 `p1Resumed=false, isPartitionPauseRequested(p1)=false, isPartitionPaused(p1)=false, committedP1=2, expectedP1=3`；`auditProbe1b` 输出 `p0Resumed=false, isPartitionPauseRequested(p0)=false, isPartitionPaused(p0)=false, committedP0=7, expectedP0=8` | **失败（阻断）** | **P0 阻断**：`sleepWithConsumerHeartbeat` 直接调用 `consumer.pause` 且 `finally` 以 `!container.isPartitionPauseRequested(tp)` 跳过 `resume`，导致 `ListenerConsumer.pausedPartitions` 失同步，分区永久停止消费且控制面与容器均报告未暂停（详见证据 §15.5） |
-| **C14** | 非 `INGRESS`（`DELIVERY`）批次 `[healthyA, malformed]` 前置写 DLT 瞬时失败恢复时，将未进入业务 `handler` 的 `healthyA` 拖入 `delivery.DLT` | [KafkaQueueAdapter.java:229-265](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L229-L265) 删除 `publishMalformedRecordToDlt` 与 `DltPublishFailureException`，按序解码至首个确定性坏载荷后先执行前缀 `invokeBatchHandler`，再经 `BatchListenerFailedException` 统一走 `VerifiedDeadLetterPublishingRecoverer` | 既有 `c14`（`DELIVERY` `[deliv-healthy-A, malformed]`，DLT 前 2 次失败第 3 次成功） | `delivery-0` Broker 位点精确推进至 `base+2`，`handlerReceived=["deliv-healthy-A"]`，`delivery.DLT-0` 仅含 `["k-malformed"]` 且身份头为 `delivery/0/(base+1)`，0 健康记录入 DLT | **通过** | 仅覆盖 `InvalidProtocolBufferException`/`JsonProcessingException`/`IllegalArgumentException`/空载荷 4 类确定性解码错误；其余异常走系统错误路径 |
+| **C12** | 重平衡撤销部分分区时 `seekPartitions` 抛 `IllegalStateException` 跳过保留分区回拨与暂停，8 条消息丢 2 条 | [IngressBatchErrorHandler.java:638-682](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L638-L682) 改为 `safeSeekStillOwned` 过滤 `consumer.assignment()` 并逐分区隔离 `seek` 异常；仍持有分区 `seek` 失败时暂停分区并调用受影响子容器 `stopAbnormally`；[IngressBatchErrorHandler.java:488-520](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L488-L520) 重试休眠返回所有权变更后立即退出不执行旧批次 | 1) 既有 `KafkaQueueAdapterEmbeddedBrokerP001Test.c12`（4 分区、2 消费者、8 条消息）；2) 独立严格探针 `auditProbe2`（显式断言 `c1` 首批覆盖全部 4 分区、`c2` 撤销严格真子集、撤销后 0 次陈旧 4 分区重放）；3) 独立探针 `auditProbe3`（DLT 重试休眠期间真实重平衡撤销分区） | 连续 3 轮全绿：`auditProbe2` 实测 `c1BatchSizes=[4, 2, 2, 2]`、`staleFullBatchAfterRevoke=0`、`c1Processed=4`、`c2Processed=4`，4 分区 Broker 位点全部精确至 `baseOffsets[p]+2`，4 个 DLT 分区均为 0；`auditProbe3` 全部 5 条健康消息完成且 `ingress.DLT-0` 仅含 1 条 `k-p0-bad` | **通过** | `IngressBatchErrorHandler.clearThreadState()` 注释错误假定 Spring Kafka `onPartitionsRevoked` 会调用该方法（见 §15.3）；`recoverDeterministicRecordToDlt` / `handleRetryableIndexedRecord` 的 `RetryWindow` 仅观察 `Set.of(failedTp)`，若尾分区先被撤销后重分配回同一线程可能触发一次可幂等吸收的尾分区回拨 |
+| **C13** | 重试休眠期重平衡分配新分区后，新分区永久处于 `KafkaConsumer.paused()` 饥饿状态且 `container.isPaused()==false` | [IngressBatchErrorHandler.java:725-744](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L725-L744) 的 `finally` 改为遍历 `consumer.assignment()`，对 `currentlyPaused.contains(tp) && !container.isPartitionPauseRequested(tp) && !prePaused.contains(tp)` 执行 `consumer.resume` | 1) 既有 `c13`（休眠前外部 `pausePartition` + 缩容接管新分区）；2) 独立探针 `auditProbe1`（`p0` 处于 `sleepWithConsumerHeartbeat` 期间对同消费者活跃兄弟分区 `p1` 调用 `container.pausePartition(p1)`，随后 `resumePartition(p1)` 并发送新消息）；3) 独立探针 `auditProbe1b`（`p0` 重试休眠期间对 `p0` 自身调用 `pausePartition(p0)`，随后恢复故障并 `resumePartition(p0)`）；4) 独立探针 `auditProbe1c`（休眠期整容器 `control.pause()` + `control.resume()`） | 既有 `c13` 与 `auditProbe1c` 通过；但 **`auditProbe1` 与 `auditProbe1b` 在真实 KRaft Broker 上 100% 复现永久分区暂停**：`auditProbe1` 输出 `p1Resumed=false, isPartitionPauseRequested(p1)=false, isPartitionPaused(p1)=false, committedP1=2, expectedP1=3`；`auditProbe1b` 输出 `p0Resumed=false, isPartitionPauseRequested(p0)=false, isPartitionPaused(p0)=false, committedP0=7, expectedP0=8` | **失败（阻断）** | **P0 阻断**：`sleepWithConsumerHeartbeat` 直接调用 `consumer.pause` 且 `finally` 以 `!container.isPartitionPauseRequested(tp)` 跳过 `resume`，导致 `ListenerConsumer.pausedPartitions` 失同步，分区永久停止消费且控制面与容器均报告未暂停（详见证据 §15.5） |
+| **C14** | 非 `INGRESS`（`DELIVERY`）批次 `[healthyA, malformed]` 前置写 DLT 瞬时失败恢复时，将未进入业务 `handler` 的 `healthyA` 拖入 `delivery.DLT` | [KafkaQueueAdapter.java:229-265](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L229-L265) 删除 `publishMalformedRecordToDlt` 与 `DltPublishFailureException`，按序解码至首个确定性坏载荷后先执行前缀 `invokeBatchHandler`，再经 `BatchListenerFailedException` 统一走 `VerifiedDeadLetterPublishingRecoverer` | 既有 `c14`（`DELIVERY` `[deliv-healthy-A, malformed]`，DLT 前 2 次失败第 3 次成功） | `delivery-0` Broker 位点精确推进至 `base+2`，`handlerReceived=["deliv-healthy-A"]`，`delivery.DLT-0` 仅含 `["k-malformed"]` 且身份头为 `delivery/0/(base+1)`，0 健康记录入 DLT | **通过** | 仅覆盖 `InvalidProtocolBufferException`/`JsonProcessingException`/`IllegalArgumentException`/空载荷 4 类确定性解码错误；其余异常走系统错误路径 |
 | **C02 / C06** | 前序失败重试或多分区坏字节混合导致单条损坏记录被重复写入 `.DLT`（2–3 份） | 同 C14 统一前缀截断与 `VerifiedDeadLetterPublishingRecoverer` 单路径隔离，删除 `originalIndices` 映射表 | 1) 既有 `c02`（2 分区混合坏字节与业务冲突）、`c06`（`[A重试2次, mal1(首DLT失败), mal2, B冲突, C]`）与 `consecutiveLeadingMalformedRecords`；2) 独立探针 `auditProbe4`（真实 `@QueueListener(groupByKey=true)` 交错分组失败 `[k1:A, k2:B, k1:C(fail), k-mal, k1:D]`） | `c02`：`dlt0=["k-mal-p0","k-p0-bad"]`、`dlt1=["k-p1-bad"]` 均严格单份；`c06`：`processed=["c06-A","c06-C"]`、`dlt=["k-mal-1","k-mal-2","k-b-conflict"]` 均严格单份；`auditProbe4` 交错分组触发 `BATCH_INDEX_MAPPING_FAILED` 保持位点 `base` 且 0 DLT，恢复后位点至 `base+5` 且 `dlt=["k-mal"]` 单份 | **通过** | 常规前序重试零重复 DLT；仅在 DLT Broker ACK 成功后 `commitSync` 失败/崩溃场景（C04）产生合法 at-least-once 重放并保持一致 `DLT_ORIGINAL_TOPIC/PARTITION/OFFSET` 身份头 |
-| **C10** | `OFFLINE_PUSH` 单条批次直接抛出 `OfflinePushDeliveryException(TERMINAL_FAILED)` 丧失 0 退避快路径，退化为全量重试 | [KafkaQueueAdapter.java:301-306](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L301-L306) 对 `!INGRESS && batch.size()==1 && isNonRetryableFailure(e)`（排除 `BatchFailureMappingException` 与原生 `BatchListenerFailedException`）绑定 `records.get(0)` 抛 `BatchListenerFailedException` | 1) 既有 `c10`（单条终态、临时错误、独立消费组 2 条无索引批次）；2) 独立探针 `auditProbe5`（真实 `@QueueListener` + `QueueListenerBeanPostProcessor` 链路，覆盖单条终态、2 条批次带索引 `BatchMessageProcessingException(1, ..., Terminal)` 与 `BatchFailureMappingException`） | 单条终态 `singleTerminalCalls==1`（0 额外重试）直达 `offlinepush.DLT`；2 条带索引终态 `indexedBatchTerminalCalls==1` 且第 1 条提交、第 2 条直达 DLT；`BatchFailureMappingException` 重试 3 次（未被误分类为 0 退避永久坏消息）；多条无索引终态不 0 退避 | **通过** | `OFFLINE_PUSH` 业务监听器 `OfflinePushEventListener.onBatch` 契约与 `KafkaQueueAdapter` 一致；无跨主题回归 |
-| **C07** | 单分区故障调用父容器 `container.pause()` 冻结整 Pod 全部并发线程与健康分区 | [IngressBatchErrorHandler.java:580-585](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L580-L585) 改用 `container.pausePartition(tp)` 并记录 `errorPausedPartitions`；[KafkaQueueAdapter.java:359-374](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L359-L374) 联动 `QueueListenerControl` 与 `ImMetrics` | 1) 既有 `c07`（`concurrency=2`，`p0` 故障暂停期间向 `p1/p2/p3` 发消息，`control.resume` 恢复）；2) 独立探针 `auditProbe8`（`app1` 故障暂停后 `app2` 扩缩容接管并处理 `ingress-2/3`，随后 `app2` 关闭分区回迁 `app1`） | `c07`：`p0` 暂停停在 `b0` 且 `control.paused()==true`，健康分区 `p1/p2/p3` 实时推进至 `b+1`，`control.resume` 恢复 `p0`；`auditProbe8`：`app2` 成功接管并提交 `ingress-2/3`，但 `app1` 在失去所有权期间仍保持 `app1PauseRequestedForMoved0=true` 与 `app1ControlPaused=true`，回迁后 `autoRepausedOnReturn=true`，需调用 `app1.control().resume` 解除 | **通过（含 P2 运维风险）** | 1) P2：故障分区迁移至其他 Pod 处理完毕后，旧 Pod 仍保留 `requestedPartitionPauses` 与 `errorPausedPartitions`（gauge 与 `control.isPaused()` 持续告警，分区回迁时自动再暂停，但可经 `control.resume` 恢复）；2) 受限于 §15.5 阻断项，重试休眠期外部并发触发 `pausePartition` 会导致永久暂停 |
-| **C04** | DLT Broker ACK 成功后 `commitSync` 失败的恢复与业务幂等 | [IngressBatchErrorHandler.java:354-366](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L354-L366) 捕获 `commitOffsets` 异常后回拨 `remainingRecoveryOffsets` 并暂停 `failedTp` | 1) 既有 `c04`（同 `groupId` 重启新消费者恢复）；2) 独立探针 `auditProbe7`（同一消费者经 `control.resume()` 原地恢复） | 两种恢复路径下，暂停期真实 Broker 位点均停在 `base+1`（不越过 B）；恢复后推进至 `base+3`，`executions=["A","C"]` 零业务重复，at-least-once DLT 记录均携带一致 `ingress/0/(base+1)` 身份头 | **通过** | 无额外阻断风险；与 §1.1 第 2/4 条一致 |
+| **C10** | `OFFLINE_PUSH` 单条批次直接抛出 `OfflinePushDeliveryException(TERMINAL_FAILED)` 丧失 0 退避快路径，退化为全量重试 | [KafkaQueueAdapter.java:301-306](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L301-L306) 对 `!INGRESS && batch.size()==1 && isNonRetryableFailure(e)`（排除 `BatchFailureMappingException` 与原生 `BatchListenerFailedException`）绑定 `records.get(0)` 抛 `BatchListenerFailedException` | 1) 既有 `c10`（单条终态、临时错误、独立消费组 2 条无索引批次）；2) 独立探针 `auditProbe5`（真实 `@QueueListener` + `QueueListenerBeanPostProcessor` 链路，覆盖单条终态、2 条批次带索引 `BatchMessageProcessingException(1, ..., Terminal)` 与 `BatchFailureMappingException`） | 单条终态 `singleTerminalCalls==1`（0 额外重试）直达 `offlinepush.DLT`；2 条带索引终态 `indexedBatchTerminalCalls==1` 且第 1 条提交、第 2 条直达 DLT；`BatchFailureMappingException` 重试 3 次（未被误分类为 0 退避永久坏消息）；多条无索引终态不 0 退避 | **通过** | `OFFLINE_PUSH` 业务监听器 `OfflinePushEventListener.onBatch` 契约与 `KafkaQueueAdapter` 一致；无跨主题回归 |
+| **C07** | 单分区故障调用父容器 `container.pause()` 冻结整 Pod 全部并发线程与健康分区 | [IngressBatchErrorHandler.java:580-585](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L580-L585) 改用 `container.pausePartition(tp)` 并记录 `errorPausedPartitions`；[KafkaQueueAdapter.java:359-374](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L359-L374) 联动 `QueueListenerControl` 与 `ImMetrics` | 1) 既有 `c07`（`concurrency=2`，`p0` 故障暂停期间向 `p1/p2/p3` 发消息，`control.resume` 恢复）；2) 独立探针 `auditProbe8`（`app1` 故障暂停后 `app2` 扩缩容接管并处理 `ingress-2/3`，随后 `app2` 关闭分区回迁 `app1`） | `c07`：`p0` 暂停停在 `b0` 且 `control.paused()==true`，健康分区 `p1/p2/p3` 实时推进至 `b+1`，`control.resume` 恢复 `p0`；`auditProbe8`：`app2` 成功接管并提交 `ingress-2/3`，但 `app1` 在失去所有权期间仍保持 `app1PauseRequestedForMoved0=true` 与 `app1ControlPaused=true`，回迁后 `autoRepausedOnReturn=true`，需调用 `app1.control().resume` 解除 | **通过（含 P2 运维风险）** | 1) P2：故障分区迁移至其他 Pod 处理完毕后，旧 Pod 仍保留 `requestedPartitionPauses` 与 `errorPausedPartitions`（gauge 与 `control.isPaused()` 持续告警，分区回迁时自动再暂停，但可经 `control.resume` 恢复）；2) 受限于 §15.5 阻断项，重试休眠期外部并发触发 `pausePartition` 会导致永久暂停 |
+| **C04** | DLT Broker ACK 成功后 `commitSync` 失败的恢复与业务幂等 | [IngressBatchErrorHandler.java:354-366](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L354-L366) 捕获 `commitOffsets` 异常后回拨 `remainingRecoveryOffsets` 并暂停 `failedTp` | 1) 既有 `c04`（同 `groupId` 重启新消费者恢复）；2) 独立探针 `auditProbe7`（同一消费者经 `control.resume()` 原地恢复） | 两种恢复路径下，暂停期真实 Broker 位点均停在 `base+1`（不越过 B）；恢复后推进至 `base+3`，`executions=["A","C"]` 零业务重复，at-least-once DLT 记录均携带一致 `ingress/0/(base+1)` 身份头 | **通过** | 无额外阻断风险；与 §1.1 第 2/4 条一致 |
 
 ---
 
@@ -563,7 +565,7 @@
 
 1. **既有测试真实性与盲区核查**：
    - `KafkaQueueAdapterEmbeddedBrokerP001Test`（12 项）均使用真实 `EmbeddedKafkaKraftBroker`（Kafka 4.4.0）与 `AdminClient.listConsumerGroupOffsets` 查询 Broker 实际提交位点，未发现跳过测试、放宽位点断言或以 `MockConsumer` 冒充 Broker 位点的情况。
-   - 核查出既有测试集的 **3 处覆盖盲区** 并已在 [KafkaQueueAdapterP001Round2IndependentAuditTest.java](../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Round2IndependentAuditTest.java) 补测：
+   - 核查出既有测试集的 **3 处覆盖盲区** 并已在 [KafkaQueueAdapterP001Round2IndependentAuditTest.java](../../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Round2IndependentAuditTest.java) 补测：
      - **盲区 1（C12 触发强度）**：既有 `c12` 未断言 `c1` 首次失败批实际包含全部 4 个分区，也未断言重平衡后 `c1` 对陈旧 4 分区批次的执行次数为 0；独立 `auditProbe2` 实测确认 `c1BatchSizes=[4, 2, 2, 2]` 且 `staleFullBatchAfterRevoke=0`，`auditProbe3` 补充验证了 DLT 重试休眠期重平衡，均通过。
      - **盲区 2（装配链路缺失）**：既有 12 项全部直接调用 `adapter.subscribeBatch`，绕过了 `@QueueListener` + `QueueListenerBeanPostProcessor` 反射分发、`groupByKey=true` 及单条消费链路；独立 `auditProbe4`、`auditProbe5`、`auditProbe6` 走完整注解装配链路在真实 Broker 上验证通过。
      - **盲区 3（C13 并发时序）**：既有 `c13` 仅在进入重试休眠**之前**调用 `container.pausePartition(externallyPausedTp)`（此时 `ListenerConsumer.pausePartitionsIfNecessary()` 已将其登记进 `pausedPartitions`），未覆盖在重试休眠**期间**调用 `container.pausePartition(tp)` 的竞态；独立 `auditProbe1` 与 `auditProbe1b` 暴露了该场景下的 100% 永久分区暂停缺陷。
@@ -578,9 +580,9 @@
 
 | 审查维度 | 实测结论与源码/字节码依据 |
 | --- | --- |
-| **重复 Kafka 状态管理收敛** | **未彻底收敛（引发本轮阻断缺陷）**。`KafkaQueueAdapter`（673→611 行）与 `DltPublishFailureException` 删除达标；但 `IngressBatchErrorHandler` 从第一轮 648 行增至 **1,019 行（+57%）**，并行维护 `activeRetries`、`retryStates`、`errorPausedPartitions`、`lastPauseException` 4 套状态。经 `javap` 核查 `spring-kafka-4.2.0.jar`：`ListenerConsumerRebalanceListener.onPartitionsRevoked` **从未调用** `commonErrorHandler.clearThreadState()`（仅在消费者关闭时调用），[IngressBatchErrorHandler.java:96-103](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L96-L103) 的设计注释与 [KafkaQueueAdapterP001Test.java:332](../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Test.java#L332) 手工调用 `clearThreadState()` 模拟撤销的桩逻辑与框架实际行为不符；更关键的是，`sleepWithConsumerHeartbeat` 绕过 `ListenerConsumer.pausedPartitions` 直接操控 `consumer.pause/resume`，直接制造了 `auditProbe1`/`auditProbe1b` 永久暂停故障。 |
+| **重复 Kafka 状态管理收敛** | **未彻底收敛（引发本轮阻断缺陷）**。`KafkaQueueAdapter`（673→611 行）与 `DltPublishFailureException` 删除达标；但 `IngressBatchErrorHandler` 从第一轮 648 行增至 **1,019 行（+57%）**，并行维护 `activeRetries`、`retryStates`、`errorPausedPartitions`、`lastPauseException` 4 套状态。经 `javap` 核查 `spring-kafka-4.2.0.jar`：`ListenerConsumerRebalanceListener.onPartitionsRevoked` **从未调用** `commonErrorHandler.clearThreadState()`（仅在消费者关闭时调用），[IngressBatchErrorHandler.java:96-103](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L96-L103) 的设计注释与 [KafkaQueueAdapterP001Test.java:332](../../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Test.java#L332) 手工调用 `clearThreadState()` 模拟撤销的桩逻辑与框架实际行为不符；更关键的是，`sleepWithConsumerHeartbeat` 绕过 `ListenerConsumer.pausedPartitions` 直接操控 `consumer.pause/resume`，直接制造了 `auditProbe1`/`auditProbe1b` 永久暂停故障。 |
 | **正常热路径 RPC / Redis / Kafka 成本** | **通过，无退化**。`IngressP001AcceptanceTest` 实测批大小 `1 / 50 / 200 / 500` 均保持 `claimCalls=1, bindCalls=1, completeCalls=1, historyCalls=1, deliveryCalls=1`（均值 `0.445 / 3.414 / 7.696 / 10.331 ms`）；单次指纹计算保留；无额外同步 RPC、Redis 或 Kafka 往返。 |
-| **`postmaster` 租约释放、自抑制与复杂度** | **通过**。[IngressEventListener.java:273-315,969-1010](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L273-L315) 已删除 `UniqueIngressEntry.originalIndices`、`ClaimOutcome.claimByKey` 及 `validateGroupSendPermissions` 重复判空；`pendingKeys` 改为 `LinkedHashSet` 消除 `ArrayList.removeAll` O(n²)；`acquireClaims` 释放尾项前将兜底集合收窄为 `prefixAcquiredKeys` 并校验 `releaseFailure != exception`，`scenario14` 验证共用同一异常实例时 0 自抑制且仅 2 次无重叠 `releaseBatch` 调用。 |
+| **`postmaster` 租约释放、自抑制与复杂度** | **通过**。[IngressEventListener.java:273-315,969-1010](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L273-L315) 已删除 `UniqueIngressEntry.originalIndices`、`ClaimOutcome.claimByKey` 及 `validateGroupSendPermissions` 重复判空；`pendingKeys` 改为 `LinkedHashSet` 消除 `ArrayList.removeAll` O(n²)；`acquireClaims` 释放尾项前将兜底集合收窄为 `prefixAcquiredKeys` 并校验 `releaseFailure != exception`，`scenario14` 验证共用同一异常实例时 0 自抑制且仅 2 次无重叠 `releaseBatch` 调用。 |
 | **测试依赖对生产运行环境的影响** | **通过，零污染**。对 `:infra-queue`、`:postmaster`、`:postbox`、`:postman`、`:postoffice`、`:bootstrap-all` 6 个模块执行 `./gradlew --offline ...:dependencies --configuration runtimeClasspath` 核验，`log4j` 匹配数为 **0**；仅 `:infra-queue:testRuntimeClasspath` 含标准 `org.apache.logging.log4j:log4j-api:2.26.1` 与 `log4j-to-slf4j:2.26.1`（无 `log4j-core`，无自造 API）。 |
 | **跨主题、单条消费与 Chronicle 兼容性** | **通过**。`ChronicleQueueAdapter` 与 `postoffice`/`postman`/`postbox` 生产源码零改动；真实 Broker `auditProbe5`（`OFFLINE_PUSH`）、`c14`（`DELIVERY`）、`auditProbe6`（`@QueueListener(batch=false)` 单条消费）与三下游服务全部单测通过。 |
 
@@ -609,7 +611,7 @@
 #### 阻断项 #1（P0-阻断）：重试休眠期间触发 `container.pausePartition(tp)` 后分区永久暂停且状态不可见
 
 - **严重等级**：P0（阻断合并，命中“永久暂停”硬红线）
-- **文件路径及行号**：[IngressBatchErrorHandler.java:725-744](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L725-L744)（`sleepWithConsumerHeartbeat` `finally` 块）
+- **文件路径及行号**：[IngressBatchErrorHandler.java:725-744](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L725-L744)（`sleepWithConsumerHeartbeat` `finally` 块）
 - **触发条件**：
   1. 消费线程持有分区（如 `p0`、`p1`）并进入 `sleepWithConsumerHeartbeat`（该方法直接调用 `consumer.pause(toPause)`，未将分区加入 Spring Kafka `ListenerConsumer.pausedPartitions`）；
   2. 在休眠期间，运维/控制面调用 `container.pausePartition(p1)` 或 `container.pausePartition(p0)`（亦可在 `concurrency > 1` 场景下，因同容器另一子线程发生会话超时/`CommitFailedException` 并对已迁至当前线程的分区调用父容器 `container.pausePartition(tp)` 触发）；
@@ -620,18 +622,18 @@
   - `IngressBatchErrorHandler.java:734` 在 `finally` 中判断 `!container.isPartitionPauseRequested(tp)`，跳过对 `tp` 的 `consumer.resume`，使 `tp` 留在 `consumer.paused()` 中却永远无法进入 `ListenerConsumer.pausedPartitions`，后续 `resumePartition(tp)` 永久失效。
 - **实际后果**：`tp` 永久停止拉取新消息，且 `container.isPartitionPauseRequested(tp)`、`container.isPartitionPaused(tp)` 与 `QueueListenerControl.isPaused()` 均为 `false`，仅重启进程可恢复。
 - **复现证据**：
-  - [KafkaQueueAdapterP001Round2IndependentAuditTest.java:149-206](../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Round2IndependentAuditTest.java#L149-L206)（`auditProbe1`）：`p1Resumed=false, isPartitionPauseRequested(p1)=false, isPartitionPaused(p1)=false, committedP1=2, expectedP1=3`。
-  - [KafkaQueueAdapterP001Round2IndependentAuditTest.java:208-266](../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Round2IndependentAuditTest.java#L208-L266)（`auditProbe1b`）：`p0Resumed=false, isPartitionPauseRequested(p0)=false, isPartitionPaused(p0)=false, committedP0=7, expectedP0=8`。
+  - [KafkaQueueAdapterP001Round2IndependentAuditTest.java:149-206](../../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Round2IndependentAuditTest.java#L149-L206)（`auditProbe1`）：`p1Resumed=false, isPartitionPauseRequested(p1)=false, isPartitionPaused(p1)=false, committedP1=2, expectedP1=3`。
+  - [KafkaQueueAdapterP001Round2IndependentAuditTest.java:208-266](../../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Round2IndependentAuditTest.java#L208-L266)（`auditProbe1b`）：`p0Resumed=false, isPartitionPauseRequested(p0)=false, isPartitionPaused(p0)=false, committedP0=7, expectedP0=8`。
 - **最小修复方案**：
-  - 在 [IngressBatchErrorHandler.java:732-736](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L732-L736) 将 `!container.isPartitionPauseRequested(tp)` 改为 `!container.isPartitionPaused(tp)`（经字节码核实 `KafkaMessageListenerContainer.isPartitionPaused(tp)` 等价于 `ListenerConsumer.pausedPartitions.contains(tp)`）：
+  - 在 [IngressBatchErrorHandler.java:732-736](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L732-L736) 将 `!container.isPartitionPauseRequested(tp)` 改为 `!container.isPartitionPaused(tp)`（经字节码核实 `KafkaMessageListenerContainer.isPartitionPaused(tp)` 等价于 `ListenerConsumer.pausedPartitions.contains(tp)`）：
     - 休眠前已暂停或重平衡 `repauseIfNeeded` 已登记到 `pausedPartitions` 的分区保持暂停；
     - 休眠期间由 `sleepWithConsumerHeartbeat` 临时暂停且尚未进入 `pausedPartitions` 的分区在 `finally` 先归还 `consumer.resume`，随后 `ListenerConsumer.pollAndInvoke()` 在下一次 `doPoll()` 之前由 `pausePartitionsIfNecessary()` 原子完成 `consumer.pause` 与 `pausedPartitions.add`，从而保证零消息泄漏且 `resumePartition` 可 100% 恢复。
 - **对应回归测试**：修复后直接重跑 `KafkaQueueAdapterP001Round2IndependentAuditTest`（10/10 全绿）及 `KafkaQueueAdapterEmbeddedBrokerP001Test`（12/12 全绿，含既有 `c13`）。
 
 #### 非阻断改进项（P2，建议随阻断项一并收敛）
 
-1. **修正 `clearThreadState()` 错误契约假设与尾分区重分配跟踪**：删除 [IngressBatchErrorHandler.java:96-103](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L96-L103) 中关于 `onPartitionsRevoked` 调用 `clearThreadState()` 的不实注释，调整 `KafkaQueueAdapterP001Test` 对应模拟，并将 `recoverDeterministicRecordToDlt` / `handleRetryableIndexedRecord` 传入 `sleepWithConsumerHeartbeat` 的重分配观察集合扩展为 `remainingRecoveryOffsets.keySet()`。
-2. **收紧 `VerifiedDeadLetterPublishingRecoverer` 空元数据校验**：[VerifiedDeadLetterPublishingRecoverer.java:65](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/VerifiedDeadLetterPublishingRecoverer.java#L65) 将 `metadata != null && (...)` 改为 `metadata == null || (...)` 时抛 `KafkaException`。
+1. **修正 `clearThreadState()` 错误契约假设与尾分区重分配跟踪**：删除 [IngressBatchErrorHandler.java:96-103](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L96-L103) 中关于 `onPartitionsRevoked` 调用 `clearThreadState()` 的不实注释，调整 `KafkaQueueAdapterP001Test` 对应模拟，并将 `recoverDeterministicRecordToDlt` / `handleRetryableIndexedRecord` 传入 `sleepWithConsumerHeartbeat` 的重分配观察集合扩展为 `remainingRecoveryOffsets.keySet()`。
+2. **收紧 `VerifiedDeadLetterPublishingRecoverer` 空元数据校验**：[VerifiedDeadLetterPublishingRecoverer.java:65](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/VerifiedDeadLetterPublishingRecoverer.java#L65) 将 `metadata != null && (...)` 改为 `metadata == null || (...)` 时抛 `KafkaException`。
 3. **收敛 `errorPausedPartitions` 残余与准生产集群待验项**：在分区已脱离当前容器分配或外部直接 `resumePartition` 后同步收敛 `ImMetrics` 暂停分区水位；并在准生产环境补测 §6 所列多 Broker 切主、真实 Redis Cluster + PostgreSQL、2PC 事务发送及 24h 长稳场景。
 
 ### 15.6 最终裁定
@@ -658,8 +660,8 @@
 
 | 生产文件 | 修改前行数 | 修改后行数 | 净变化 | 修改内容 |
 | --- | ---: | ---: | ---: | --- |
-| [IngressBatchErrorHandler.java](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java) | 1,019 | 1,027 | **+8 行** | 1) [第 743 行](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L743) 将 `!container.isPartitionPauseRequested(tp)` 改为 `!container.isPartitionPaused(tp)` 并补中文职责注释；2) [第 99 行](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L99) 修正 `clearThreadState()` 注释以匹配 Spring Kafka 4.2.0 实际生命周期；3) 既有 `RetryWindow` 记录 `recoveryPartitions`（`recoveryOffsets.keySet()`），`onPartitionsAssigned` 与 `recoverDeterministicRecordToDlt` 局部累计重分配分区，防止已重分配尾分区被回拨到旧 offset |
-| [VerifiedDeadLetterPublishingRecoverer.java](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/VerifiedDeadLetterPublishingRecoverer.java) | 90 | 93 | **+3 行** | [第 65-75 行](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/VerifiedDeadLetterPublishingRecoverer.java#L65-L75) 收紧 `RecordMetadata` 校验：`metadata == null` 视为无法确认 broker ACK 并抛 `KafkaException` |
+| [IngressBatchErrorHandler.java](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java) | 1,019 | 1,027 | **+8 行** | 1) [第 743 行](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L743) 将 `!container.isPartitionPauseRequested(tp)` 改为 `!container.isPartitionPaused(tp)` 并补中文职责注释；2) [第 99 行](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L99) 修正 `clearThreadState()` 注释以匹配 Spring Kafka 4.2.0 实际生命周期；3) 既有 `RetryWindow` 记录 `recoveryPartitions`（`recoveryOffsets.keySet()`），`onPartitionsAssigned` 与 `recoverDeterministicRecordToDlt` 局部累计重分配分区，防止已重分配尾分区被回拨到旧 offset |
+| [VerifiedDeadLetterPublishingRecoverer.java](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/VerifiedDeadLetterPublishingRecoverer.java) | 90 | 93 | **+3 行** | [第 65-75 行](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/VerifiedDeadLetterPublishingRecoverer.java#L65-L75) 收紧 `RecordMetadata` 校验：`metadata == null` 视为无法确认 broker ACK 并抛 `KafkaException` |
 
 - `IngressBatchErrorHandler` 实例级状态字段数量不变（仍为原有 4 个字段），未增加任何新的状态管理职责。
 
@@ -716,8 +718,8 @@
 
 ### 16.5 非阻断随修项处理情况
 
-1. **`clearThreadState()` 注释与模拟测试对齐**：修正 [IngressBatchErrorHandler.java:99](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L99) 注释，移除 [KafkaQueueAdapterP001Test.java:312](../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Test.java#L312) 手工调用 `clearThreadState()` 模拟 `onPartitionsRevoked` 的不实桩代码，确认仅靠 `onPartitionsAssigned` 即可正确拦截同分区撤销重分配。
-2. **`VerifiedDeadLetterPublishingRecoverer` 空 `RecordMetadata` 校验**：新增 `verifiedDeadLetterRecovererShouldRejectNullRecordMetadataWithoutAdvancingSourceOffset` 先复现红测，修复后确认 `metadata == null` 抛出 `KafkaException`、`IngressBatchErrorHandler` 暂停 `p0` 且零 `commitSync`；同步修正 [KafkaQueueAdapterTest.java](../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterTest.java#L412-L420) 中 4 处未桩 `RecordMetadata` 的既有 `mock(SendResult)`，不降低任何断言标准。
+1. **`clearThreadState()` 注释与模拟测试对齐**：修正 [IngressBatchErrorHandler.java:99](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L99) 注释，移除 [KafkaQueueAdapterP001Test.java:312](../../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterP001Test.java#L312) 手工调用 `clearThreadState()` 模拟 `onPartitionsRevoked` 的不实桩代码，确认仅靠 `onPartitionsAssigned` 即可正确拦截同分区撤销重分配。
+2. **`VerifiedDeadLetterPublishingRecoverer` 空 `RecordMetadata` 校验**：新增 `verifiedDeadLetterRecovererShouldRejectNullRecordMetadataWithoutAdvancingSourceOffset` 先复现红测，修复后确认 `metadata == null` 抛出 `KafkaException`、`IngressBatchErrorHandler` 暂停 `p0` 且零 `commitSync`；同步修正 [KafkaQueueAdapterTest.java](../../../infra/infra-queue/src/test/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapterTest.java#L412-L420) 中 4 处未桩 `RecordMetadata` 的既有 `mock(SendResult)`，不降低任何断言标准。
 3. **尾分区重分配观察集合**：新增 `reassignedTrailingPartitionDuringDltRetrySleepMustNotBeSeekedBackToStaleOffset` 先复现红测（修复前 `consumer.seek(p1, 20L)` 被误调），在 `RetryWindow` 纳入 `recoveryOffsets.keySet()` 并在 `recoverDeterministicRecordToDlt` 透传 `reassigned` 后转绿。
 
 ### 16.6 剩余技术债与 P0-01 最终放行结论

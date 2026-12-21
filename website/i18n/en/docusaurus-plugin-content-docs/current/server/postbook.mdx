@@ -21,7 +21,7 @@ description: Core business service managing users, friends, blacklist, groups, i
 ## Storage & Dependency Boundaries
 
 - `cheeseim.storage.enabled-domains: business` (connects only to the business database; never writes message history chunks directly)
-- History queries go through `HistoryQueryService` bounded by `durableSeq`, automatically preserving tail consistency under cold-Redis scenarios
+- `HistoryQueryService` caps history queries at `findCommittedMaxSeq` in the same read view and applies deletion and membership visibility limits.
 - Exposes Dubbo RPC and internal management probes (listener ports configurable; `readiness` checks `readinessState,storage,redis`)
 
 ## Related Documentation

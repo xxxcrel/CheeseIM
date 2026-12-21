@@ -16,12 +16,12 @@ CheeseIM switches storage engines globally via `CHEESEIM_STORAGE_TYPE`. **Postgr
 ```bash
 export CHEESEIM_STORAGE_TYPE=postgres
 
-# Business database (21 tables)
+# Business database (25 tables)
 export CHEESEIM_POSTGRES_URL='jdbc:postgresql://pgbouncer-biz:6432/cheese_im_biz'
 export CHEESEIM_POSTGRES_USERNAME=cheeseim
 export CHEESEIM_POSTGRES_PASSWORD='<secret>'
 
-# Optional: physically split history database (im_message_history + im_message_id_mapping, read/written only by postmaster)
+# Optional separate history database. Apply all five history tables.
 export CHEESEIM_HISTORY_POSTGRES_URL='jdbc:postgresql://pgbouncer-hist:6432/cheese_im_hist'
 export CHEESEIM_HISTORY_POSTGRES_USERNAME=cheeseim
 export CHEESEIM_HISTORY_POSTGRES_PASSWORD='<secret>'
@@ -44,6 +44,8 @@ export CHEESEIM_HISTORY_POSTGRES_PASSWORD='<secret>'
 2. Set `CHEESEIM_STORAGE_TYPE=mysql` along with `CHEESEIM_MYSQL_URL` and credentials.
 
 ### MongoDB
+
+History commits require multi-document transactions. Configure a single-node deployment as a replica set.
 
 1. Deploy a replica set or sharded cluster (run `distro/mongo/enable-im-sharding.js` for sharding);
 2. Set `CHEESEIM_STORAGE_TYPE=mongo` and `MONGODB_URI` (supports per-module overrides via `*_MONGODB_URI`).

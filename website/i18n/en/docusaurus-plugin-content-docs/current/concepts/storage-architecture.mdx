@@ -11,7 +11,7 @@ CheeseIM follows a "Unified Storage SPI + Primary PostgreSQL Implementation + Ph
 
 <YouWillLearn>
 - How the domain layer stays fully decoupled from `jOOQ` / JDBC / MongoDB
-- The physical split between the business domain (21 tables) and the history domain (message history + ID mapping tables)
+- Physical separation of business storage (25 tables) and history storage (5 tables)
 - Key engineering optimizations in the primary PostgreSQL implementation and how to switch to MySQL / MongoDB
 </YouWillLearn>
 
@@ -34,7 +34,7 @@ Each service declares only the storage domains it needs via `cheeseim.storage.en
 | --- | --- | --- |
 | `postbook` | `business` | Connects only to the business database (users, friends, blocklist, groups, conversations, control events, read state, etc.) |
 | `postdepot` | `business` | Media object metadata, multipart upload sessions, and async media tasks (binary payloads live in S3 / Local object storage) |
-| `postmaster` | `business,history` | Reads/writes both the business DB (sequence ranges, group fanout jobs) and the history DB (message history, ID mapping) |
+| `postmaster` | `business,history` | Business storage holds fanout jobs and user sync points. History storage holds sequence bounds, messages, mappings, attachment metadata and mutations |
 | `postman` | `business` | Only reads/writes control-event outbox and compensation records |
 | `postdesk` / `postoffice` / `postbox` | `none` | **Zero database dependency**; relies strictly on Redis and RPC/queues |
 

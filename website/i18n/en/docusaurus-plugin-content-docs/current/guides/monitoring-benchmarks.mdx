@@ -10,7 +10,7 @@ This page summarizes CheeseIM's core Prometheus/Micrometer observability metrics
 </Intro>
 
 <Pitfall title="Measurement Scope Disclaimer">
-All measured numbers below come from single-host or co-located multi-JVM test environments used to validate message conservation, GC/memory behavior, and apples-to-apples optimization gains. They **do not represent completed multi-node 100k/1M-connection production cluster load tests**.
+Each result applies to the version and topology tested. The current history transaction path still needs multi-host measurements for hot conversations, recovery after database slowdowns and end-to-end latency.
 </Pitfall>
 
 ## Core Micrometer Metrics (`/actuator/prometheus`)
@@ -27,7 +27,7 @@ All critical-path metrics are consolidated in `ImMetrics`, and high-cardinality 
 | `cheeseim.offline.push` / `.latency` | `provider`, `result` | Per-provider offline push success rate, timeouts, and bulkhead rejections |
 | `cheeseim.supergroup.nudge` | `result` | Supergroup lightweight watermark nudge dispatches and error counts |
 | `cheeseim.cache.invalidation.backlog.depth` | — | Post-commit cache invalidation compensation queue depth |
-| `cheeseim.message.stage.latency` | `stage`, `chat_type` | 10-stage message pipeline latency histogram (auth, prepare, ingress, queue wait, seq, history, route, direct push, E2E) |
+| `cheeseim.message.stage.latency` | `stage`, `chat_type` | `postmaster_orchestrate` includes `history_persist`. Compare ingress lag with commit latency and avoid double-counting |
 | `cheeseim.content.filter` | `action`, `rule_type` | Gateway content filter match counters (`BLOCK` / `MARK`) |
 
 Prebuilt Prometheus recording & alert rules (`distro/prometheus/`) and the Grafana operations overview dashboard (`distro/grafana/cheeseim-ops-overview.json`) pair directly with the [CheeseOps Console](/docs/applications/cheese-ops).

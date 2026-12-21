@@ -15,11 +15,11 @@
 server/
 ├── common/
 │   ├── common-api        跨模块契约：领域模型 + Protobuf + 事件 + 枚举
-│   ├── common-core       共享 port/model + CacheStore + 序列状态机 + 节点身份 + 无状态发送管线 + 网关直连推流客户端（不依赖 Mongo/Kafka/Redis adapter）
+│   ├── common-core       共享 port/model + CacheStore + 无状态会话序号计算器 + 节点身份 + 无状态发送管线 + 网关直连推流客户端（不依赖 Mongo/Kafka/Redis adapter）
 │   └── ops-api           ops-agent 与 ops-center 之间的内网管理 wire DTO
 ├── infra/
 │   ├── infra-queue       队列运行时：Kafka/Chronicle adapter + listener 装配 + DLT 实现
-│   ├── infra-state       状态运行时：Redis adapter + Cache/State/seq 装配
+│   ├── infra-state       状态运行时：Redis adapter + Cache/State 装配
 │   ├── storage-jdbc      关系型存储共享内核：jOOQ DDL 代码生成与 DSL + `SqlDialect` SPI + 通用 JDBC 实现 + 共享 TCK
 │   ├── storage-postgres  PostgreSQL 主存储适配器：PostgresSqlDialect + pgjdbc + 自动装配
 │   ├── storage-mysql     MySQL 8.0+ 扩展方言适配器：MysqlSqlDialect + mysql-connector-j + 自动装配
@@ -180,7 +180,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
   由统一 topic 契约声明；cluster 强制校验，生产默认不授予应用 DDL 权限，由 migration 预创建。
   全局默认 12 分区，`profiles/cluster.yml` 默认按主题覆盖为 `ingress`/`group-fanout`/`offlinepush` 64 分区、`delivery` 128 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
 - 集群默认关闭 2PC 事务（`transactional-send=false`）走幂等 producer + `acks=all`，支持非阻塞 `sendAsync`；需强事务语义时可显式开启，`transaction-id-prefix` 必须包含节点唯一部分，多副本不得共用固定 prefix。
-- Topic 命名集中在 `TopicNames`；`buildQueueKey` 用 `ConversationIdUtil`，保证同会话同一 Kafka 分区。
+- Topic 命名集中在 `TopicNames`；INGRESS 按 `ConversationIdUtil.buildIngressPartitionKey` 路由，普通群 DELIVERY 按成员拆键。
 - 消费者用 `@QueueListener`，批量消费 `batch=true` 优先。
 
 ### 8.2 缓存（`CacheStore` / `CacheRegion`）
@@ -188,7 +188,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - 业务缓存只可经 `CacheStore` 创建类型固定的 `CacheRegion`；底层统一 `StringRedisTemplate` + 显式 JSON 类型。
 - **写操作**：先 DB 后缓存，缓存删除放在 `@Transactional` 的 `afterCommit`，保证不脏读。
 - 默认只使用 Redis 远端缓存；具备明确一致性与有界容量边界的短 TTL 热点本地缓存统一复用 `common-core` `BoundedLocalCache`（禁止手写无界 `ConcurrentHashMap` 缓存）。
-- `TokenRevocationStore`、`OnlineRouteService`、`LoginLeaseStore`、`ConversationStateStore`、`IdempotencyStore`、seq Lua 等原子状态仍使用专用 Store，不得套入通用缓存。
+- `TokenRevocationStore`、`OnlineRouteService`、`LoginLeaseStore`、`ConversationStateStore`、`IdempotencyStore` 等原子状态仍使用专用 Store，不得套入通用缓存。
 
 ## 9. 配置矩阵（端口/中间件事实）
 
@@ -242,7 +242,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - `./gradlew :{模块}:test`：单模块测试，禁止硬连真实数据库或 Redis。
 - 存储契约测试使用 H2（PostgreSQL/MySQL 模式）或 Mockito mock（Mongo 扩展模块使用嵌入式 `mongo-java-server`）。
 - 队列测试用 `ChronicleQueueAdapter` 的内存实现或 mock `QueueAdapter`。
-- 单测覆盖：seq 分配状态机、ConversationIdUtil、策略引擎、Converter；这些是纯逻辑无 IO 的重点。
+- 单测覆盖：会话序号批量分配、ConversationIdUtil、策略引擎、Converter；这些是纯逻辑无 IO 的重点。
 
 ## 12. 代码风格补丁
 

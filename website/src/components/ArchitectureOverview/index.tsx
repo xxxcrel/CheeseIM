@@ -32,7 +32,7 @@ const SERVICES = [
   {
     name: 'postmaster',
     descId: 'home.arch.service.postmaster',
-    desc: '邮局局长：分段 seq 分配、INGRESS 批处理、HISTORY 微批落库与群聊分级扩散',
+    desc: '邮局局长：INGRESS 批处理、历史事务定序与提交与群聊分级扩散',
     to: '/docs/server/postmaster',
   },
   {

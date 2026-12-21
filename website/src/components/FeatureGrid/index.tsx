@@ -45,7 +45,7 @@ const FEATURES: FeatureItem[] = [
     title: '单调定序与增量同步',
     descId: 'home.feature.seq.desc',
     description:
-      '通过 ConversationSeqAllocator（Redis Lua + 存储层号段预留）保证会话 seq 严格单调递增，配合增量会话同步、按 seq 区间补洞与控制事件游标补偿。',
+      '会话序号与消息历史在同一事务内提交，配合增量会话同步、按 seq 区间补洞与控制事件游标补偿。',
     status: 'validated',
   },
   {

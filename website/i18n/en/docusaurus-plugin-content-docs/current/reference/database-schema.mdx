@@ -1,6 +1,6 @@
 ---
 title: Database Schema Reference
-description: Directory of the 21 PostgreSQL primary business tables along with history message partitioning and Citus sharding scripts.
+description: Directory of the 25 PostgreSQL primary business tables along with history message partitioning and Citus sharding scripts.
 ---
 
 # Database Schema Reference <StatusBadge status="validated" />
@@ -13,8 +13,8 @@ CheeseIM uses PostgreSQL as its primary storage engine. All DDL definitions live
 
 | Script Path | Scale & Purpose |
 | --- | --- |
-| `distro/postgres/schema-business.sql` | All **21 business tables**, composite primary keys/indexes, and HOT `fillfactor` tuning on high-churn tables |
-| `distro/postgres/schema-history.sql` | Single-table message history (`im_message_history` + `im_message_id_mapping`), suitable for local and small-to-medium deployments |
+| `distro/postgres/schema-business.sql` | All **25 business tables**, composite primary keys/indexes, and HOT `fillfactor` tuning on high-churn tables |
+| `distro/postgres/schema-history.sql` | Five history tables for messages, ID mappings, attachment metadata, mutations and per-conversation sequence bounds |
 | `distro/postgres/schema-history-partitioned.sql` | Declarative **32-way HASH-partitioned** message history schema for high-throughput production workloads |
 | `distro/postgres/citus-sharding.sql` | Citus horizontal sharding script co-located by `conversation_id` (queries such as `countUnreadMessages` include the same equality predicate to guarantee local joins) |
 | `distro/postgres/pgbouncer.ini` | Production-grade PgBouncer Transaction Pooling configuration template |
@@ -24,7 +24,7 @@ CheeseIM uses PostgreSQL as its primary storage engine. All DDL definitions live
 1. **Users & Social Graph**: User profiles and global settings, bidirectional friendships and friend request workflows, and blacklists.
 2. **Groups & Member Snapshots**: Group metadata and membership tables versioned by `(group_id, membership_version)` (supporting regular-group write fanout and supergroup cursor pagination).
 3. **Conversations & Sync State**: Per-user conversation metadata (`im_user_conversation`), conversation version changelogs, sync checkpoints, device delivery high-watermarks (`im_device_conversation_delivery`), user read high-watermarks, and the control-event outbox.
-4. **Message Ordering & History**: Conversation sequence blocks (`im_conversation_sequence`), regular-group fanout jobs (`im_group_fanout_job`), message history (`im_message_history`), and client/server message ID mapping (`im_message_id_mapping`).
+4. **Message Ordering & History**: Committed conversation sequence bounds (`im_conversation_sequence`), regular-group fanout jobs (`im_group_fanout_job`), message history (`im_message_history`), and client/server message ID mapping (`im_message_id_mapping`).
 
 ## Extended Storage Scripts
 

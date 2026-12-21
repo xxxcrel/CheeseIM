@@ -42,8 +42,8 @@ The CheeseIM server uses a 20-module layered Gradle architecture enforced by 6 b
 
 ## Capacity Positioning & Honest Baselines
 
-- **Architectural Target**: All seven services and infrastructure layers are engineered for million-DAU throughput and isolation (including dedicated `authExecutor`, segmented `seq`, micro-batched persistence, batched direct push, AIMD circuit breaking, PostgreSQL 32-way partitioning / Citus, and production Helm manifests).
-- **Measured Baselines**: Single-host 10k TCP persistent connections (PostgreSQL 17 `all-in-one` and Mongo 7-service topology) and distributed dual-gateway Chaos fault-injection tests have been completed and verified; see evidence in [Monitoring, Benchmarks & Baselines](/docs/guides/monitoring-benchmarks).
+- **Architectural Target**: All seven services and infrastructure layers are engineered for million-DAU throughput and isolation (including dedicated `authExecutor`, transactional sequencing and batch commits, batched direct push, AIMD circuit breaking, PostgreSQL 32-way partitioning / Citus, and production Helm manifests).
+- **Measured Baselines**: Single-host 10k TCP persistent connections (PostgreSQL 17 `all-in-one` and historical six-service MongoDB topology) and distributed dual-gateway Chaos fault-injection tests have been completed and verified; see evidence in [Monitoring, Benchmarks & Baselines](/docs/guides/monitoring-benchmarks).
 - **Pending Multi-Node Verification**: 100k–1M real multi-node Linux Epoll persistent connection load tests, large-group mixed workloads, and vendor offline push latency jitter tests must be executed independently on target clusters—**single-host numbers are never linearly extrapolated**.
 
 <Recap>

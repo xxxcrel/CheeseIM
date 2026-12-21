@@ -23,7 +23,7 @@ description: Netty TCP/WS 长连接网关：三池隔离、无状态鉴权、600
 
 ## 部署与资源特性
 
-- Kubernetes 中以 **StatefulSet** 部署，使用稳定 Pod 序数作为 `CHEESEIM_POSTOFFICE_NODE_ID`，确保 `postman` 按节点名直推可路由。
+- Kubernetes 中以 **StatefulSet** 部署，使用稳定 Pod 序数作为 `CHEESEIM_NODE_ID`，确保 `postman` 按节点名直推可路由。
 - 生产 Helm 清单配置 Guaranteed QoS，禁用仅按 CPU 的自动缩容，避免长连接网关抖动引发重连雪崩。
 - 通道与探针：独立暴露 WebSocket、TCP、内网直推与管理探针通道（监听端口均可配置）；零 DB 依赖，`readiness` 仅查 `readinessState,redis`。
 

@@ -42,8 +42,8 @@ CheeseIM 服务端采用 Gradle 17 模块分层设计，通过构建期 6 项架
 
 ## 容量定位与诚实口径
 
-- **架构目标**：七服务与基础设施按百万 DAU 吞吐与隔离要求完成设计（含独立 `authExecutor`、分段 `seq`、微批落库、合帧直推、AIMD 熔断、PostgreSQL 32 路分区/Citus 与 Helm 生产清单）。
-- **已实测基线**：已完成单机 1w TCP 长连接（PostgreSQL 17 `all-in-one` 与 Mongo 6 微服务）及分布式双网关 Chaos 故障注入实测，详见证据见 [监控、压测与基线](/docs/guides/monitoring-benchmarks)。
+- **架构目标**：七服务与基础设施按百万 DAU 吞吐与隔离要求完成设计（含独立 `authExecutor`、事务内定序与批量提交、合帧直推、AIMD 熔断、PostgreSQL 32 路分区/Citus 与 Helm 生产清单）。
+- **已实测基线**：已完成单机 1w TCP 长连接（PostgreSQL 17 `all-in-one` 与 Mongo 6 微服务）及分布式双网关 Chaos 故障注入实测，证据见 [监控、压测与基线](/docs/guides/monitoring-benchmarks)。
 - **待多机验证项**：十万至百万级真实多机 Linux Epoll 长连接压测、大群混合流量与厂商离线慢抖压测需在目标集群环境独立补齐，**不以单机数据线性外推**。
 
 <Recap>

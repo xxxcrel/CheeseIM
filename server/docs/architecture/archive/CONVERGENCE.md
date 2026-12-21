@@ -1,5 +1,7 @@
 # CheeseIM Server 架构与并发机制收敛方案
 
+> 过程记录 · 收敛方案与对照实验。现行设计见[架构评估](../ASSESSMENT.md)。
+
 第 1 至 5 节评审基线为 `40fd51e5`。第 6 节基于 `23d834d7` 验证 [S2 与 S3 的候选方案](#s23)，尚未切换运行链路。本轮实现顺序、文件归属与进度见 [S3/S2 交付执行单](MESSAGE_CONVERGENCE_PLAN.md)。整体容量标准见[百万 DAU 整改与验收计划](MILLION_DAU_REMEDIATION.md)。本方案记录取舍、责任边界与验证方法。
 
 **开发期范围**　项目尚未正式上线，本方案及整改计划各项均可直接调整内部协议、存储结构与服务契约，无需保留历史版本兼容路径、迁移或混部方案。涉及共享契约时同步更新服务、SDK 和客户端。同版本的重放、故障恢复与安全性仍须完整验收。
@@ -12,12 +14,12 @@
 | --- | --- | --- |
 | postoffice、postmaster、postman 分工 | 长连接驻留、消息编排、跨节点扩散的资源峰值不同 | 保留按网关合帧和慢节点隔离。出现持续资源争用后再评估拆分进程 |
 | postdesk、postbook、postbox、postdepot 分工 | HTTP 聚合、关系事务、厂商限额、媒体加工各有独立故障来源 | 厂商调用和媒体加工继续隔离。联调沿用 bootstrap-all |
-| [网关有界执行器](../../services/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/BusinessMessageExecutor.java#L39) | 重连、状态回执可能挤占聊天处理能力 | 保留认证、状态、按连接分片的业务队列。按分片积压、拒绝率和聊天尾延迟调参 |
-| [会话号段分配](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java#L69) | 热会话需要降低存储争用，切换后序号不能重复或回退 | 保留唯一分配路径。允许未使用空号，单独验证迟到历史 |
+| [网关有界执行器](../../../services/postoffice/src/main/java/com/cheeseocean/im/postoffice/server/BusinessMessageExecutor.java#L39) | 重连、状态回执可能挤占聊天处理能力 | 保留认证、状态、按连接分片的业务队列。按分片积压、拒绝率和聊天尾延迟调参 |
+| [会话号段分配](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java#L69) | 热会话需要降低存储争用，切换后序号不能重复或回退 | 保留唯一分配路径。允许未使用空号，单独验证迟到历史 |
 | 普通群写扩散、超级群读扩散 | 逐成员写入成本随群规模和发言频率相乘 | 保留分层。用群活跃度、成员数、设备数和单聊受影响程度复核 500 人阈值 |
 | 存储契约与适配器 | 不同引擎的唯一约束、事务和批写行为有差异 | PostgreSQL 优先完成生产验收。MySQL、MongoDB 保留契约回归，各自验证容量 |
 
-服务拓扑见[架构评估](ASSESSMENT.md)。新增队列、缓存层、独立进程或存储引擎前，先记录当前瓶颈、简化方案的对照结果及新增故障恢复责任。
+服务拓扑见[架构评估](../ASSESSMENT.md)。新增队列、缓存层、独立进程或存储引擎前，先记录当前瓶颈、简化方案的对照结果及新增故障恢复责任。
 
 ## 2. 先确定每份状态能证明什么
 
@@ -29,7 +31,7 @@
 | durableSeq | 已落库消息的最大序号 | 所有更小序号都已完成 | 区分未使用空号和迟到消息，验证旧游标补偿 |
 | 网关直推结果、离线厂商响应 | 对应通道的处理结果 | 用户所有设备已收取或已读 | 按目标设备核对接收、补拉和已读进度 |
 
-[发送入口](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendPipeline.java#L326)在 Broker ACK 后标记受理。[入站编排](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L411)依次发布历史事件、准备会话、推进水位并发布投递或扩散事件。历史写入异步完成，发布顺序不保证各下游完成顺序。
+[发送入口](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendPipeline.java#L326)在 Broker ACK 后标记受理。[入站编排](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L411)依次发布历史事件、准备会话、推进水位并发布投递或扩散事件。历史写入异步完成，发布顺序不保证各下游完成顺序。
 
 **重放验收**覆盖 ACK 后受理标记失败、绑定序号后发布失败、历史发布后建会话失败、投递发布后位点提交失败。每处分别测试立即重放和缓存过期后重放。按同一业务身份核对受理、历史、会话、目标设备和隔离记录。允许重复传输，禁止产生第二份可见消息或无记录地消失。关联 [P0-04](MILLION_DAU_REMEDIATION.md#p0-04) 与 [P0-06](MILLION_DAU_REMEDIATION.md#p0-06)。
 
@@ -37,25 +39,25 @@
 
 ### 3.1 有界扫描必须能继续前进
 
-基线的[会话补建](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L515)先取 200 个候选，再过滤权限。若前 200 个持续不可访问，固定读取首页会反复跳过后面的合法单聊。
+基线的[会话补建](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L515)先取 200 个候选，再过滤权限。若前 200 个持续不可访问，固定读取首页会反复跳过后面的合法单聊。
 
 [P0-02](MILLION_DAU_REMEDIATION.md#p0-02) 回归分别放置 199、200、201 个不可访问群，再放置一个缺失视图的合法单聊。停止新消息，重复同步直到扫描完成。验证单次工作量有界、跨请求可续扫、合法视图最终出现，退群和已删除会话不被错误恢复。
 
 ### 3.2 最大落库序号与安全同步位置分开验证
 
-[历史写入](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/BlockHistoryPersistenceService.java#L81)按批次最大序号推进水位，[历史查询](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java#L171)据此限制拉取上界。该限制能挡住尾部超前读取，无法单独证明中间没有迟到消息。
+历史写入（原 `server/services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/BlockHistoryPersistenceService.java#L81`）按批次最大序号推进水位，[历史查询](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java#L171)据此限制拉取上界。该限制能挡住尾部超前读取，无法单独证明中间没有迟到消息。
 
 [P0-05](MILLION_DAU_REMEDIATION.md#p0-05) 使用两组相同的初始可见序号 101、103、104。第一组的 102 永不使用，客户端应能继续同步。第二组在客户端推进到 104 后写入 102，旧游标应能发现并补齐一次。两组均覆盖断线重连、重复补拉和删除边界。
 
 ### 3.3 群权限由一套版本规则决定
 
-[postbook](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/group/GroupMessageSendPermissionServiceImpl.java#L88)按成员版本构造权限缓存键。[postmaster](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L845)另按群和发送人缓存允许结果 3 秒，合并命中与回源结果时取最大版本。A 在版本 10 的允许结果可能与 B 在版本 11 的结果一起标记为版本 11。源码可确认混用路径，实际权限影响取决于授权生效时点。
+[postbook](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/group/GroupMessageSendPermissionServiceImpl.java#L88)按成员版本构造权限缓存键。[postmaster](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L845)另按群和发送人缓存允许结果 3 秒，合并命中与回源结果时取最大版本。A 在版本 10 的允许结果可能与 B 在版本 11 的结果一起标记为版本 11。源码可确认混用路径，实际权限影响取决于授权生效时点。
 
 [P0-07](MILLION_DAU_REMEDIATION.md#p0-07) 先确定受理后、消费前发生禁言、退群或解散时的业务规则。由 postbook 统一解释版本和授权，禁止用最大版本替旧决策背书。对照关闭消费侧正授权缓存与同版本复用两种方案，记录权限结果、回源次数和入站 P99。覆盖全命中、部分命中、跨节点失效及重放。
 
 ### 3.4 超级群提示不能承担唯一发现责任
 
-[超级群轮转提示](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/SuperGroupSeqNudgeService.java#L126)默认每轮最多 20 页，每页 200 人。10 万成员即使没有重复扫描，完整覆盖也至少需要 25 轮。这个下界不保证后续轮次一定发生。
+[超级群轮转提示](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/SuperGroupSeqNudgeService.java#L126)默认每轮最多 20 页，每页 200 人。10 万成员即使没有重复扫描，完整覆盖也至少需要 25 轮。这个下界不保证后续轮次一定发生。
 
 [P0-03](MILLION_DAU_REMEDIATION.md#p0-03) 与 [P1-01](MILLION_DAU_REMEDIATION.md#p1-01) 分别验证可见水位和主动发现。只发一条消息后停发，丢弃尾部成员提示并重启提示节点，检查持续在线和重连设备能否通过同步发现消息。核对单查、批查、补拉、已读上限，并记录最长发现时间。
 
@@ -63,16 +65,16 @@
 
 | 模块 | 基线行为与风险 | 收敛动作 | 验收证据 |
 | --- | --- | --- | --- |
-| infra-queue | [入站错误处理器](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L561)同时操作 Consumer、容器暂停和自有重试状态 | 保留安全提交、未知失败保护、死信确认。分别列明临时暂停、运维暂停、故障暂停由谁恢复，逐项验证框架能否接管 | 复用 [P0-01 故障用例](P0_01_ACCEPTANCE_REVIEW.md)对比逐分区位点、处理集合和死信身份，覆盖暂停期间重平衡和恢复后饥饿 |
+| infra-queue | [入站错误处理器](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java#L561)同时操作 Consumer、容器暂停和自有重试状态 | 保留安全提交、未知失败保护、死信确认。分别列明临时暂停、运维暂停、故障暂停由谁恢复，逐项验证框架能否接管 | 复用 [P0-01 故障用例](P0_01_ACCEPTANCE_REVIEW.md)对比逐分区位点、处理集合和死信身份，覆盖暂停期间重平衡和恢复后饥饿 |
 | postmaster | 同一入站编排管理租约、批次位置、身份恢复和多次发布 | 保留一个编排入口。优先归并重复的位置转换、租约释放和失败定位，按独立故障点提取逻辑 | 同一输入的事件顺序、键、序号、失败下标与重放结果可对照 |
-| common-core | [直推并发检查](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/NettyGatewayPushTransport.java#L265)与计数递增之间存在异步建连窗口，峰值可能越过检查值 | 明确软阈值或硬上限。需要硬上限时原子占用许可，明确半开探测预算，统一失败和超时释放 | 固定阈值，阻塞建连后并发提交再同时放行。记录峰值、拒绝和恢复后残留，验证断链与超时竞争只释放一次 |
-| postman | [局部重投](../../services/postman/src/main/java/com/cheeseocean/im/postman/listener/DeliveryEventListener.java#L473)解析错误文本决定次数，直接写回 DELIVERY。已有退避计算未接入该路径 | 使用明确的失败类型。按目标统计直推、定向重投和整批回放，分清可重试失败与离线通知条件 | 单节点故障混入健康节点，对比每目标尝试次数、健康节点 P99、重复通知和积压排空时间，另测重投发布失败 |
+| common-core | [直推并发检查](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/NettyGatewayPushTransport.java#L265)与计数递增之间存在异步建连窗口，峰值可能越过检查值 | 明确软阈值或硬上限。需要硬上限时原子占用许可，明确半开探测预算，统一失败和超时释放 | 固定阈值，阻塞建连后并发提交再同时放行。记录峰值、拒绝和恢复后残留，验证断链与超时竞争只释放一次 |
+| postman | [局部重投](../../../services/postman/src/main/java/com/cheeseocean/im/postman/listener/DeliveryEventListener.java#L473)解析错误文本决定次数，直接写回 DELIVERY。已有退避计算未接入该路径 | 使用明确的失败类型。按目标统计直推、定向重投和整批回放，分清可重试失败与离线通知条件 | 单节点故障混入健康节点，对比每目标尝试次数、健康节点 P99、重复通知和积压排空时间，另测重投发布失败 |
 
 错误处理器简化沿用 [P2-01](MILLION_DAU_REMEDIATION.md#p2-01)，投递治理沿用 [P1-02](MILLION_DAU_REMEDIATION.md#p1-02)。行为修复与等价重构分开提交。先复现目标问题，再改变一个控制点，保留可独立回退的提交边界。
 
 ## 5. 用同口径对照决定是否保留优化
 
-[历史压测](BENCHMARKS.md)中，PG17 单机 1 万 TCP、500 至 2,000 条/s 阶梯的累计 ACK P99 为 100 ms，累计端到端 P99 为 14.1 s。两者衡量不同阶段。该结果支持继续定位排队，无法单独归因于某个组件，也不能外推到多机生产容量。
+[历史压测](../BENCHMARKS.md)中，PG17 单机 1 万 TCP、500 至 2,000 条/s 阶梯的累计 ACK P99 为 100 ms，累计端到端 P99 为 14.1 s。两者衡量不同阶段。该结果支持继续定位排队，无法单独归因于某个组件，也不能外推到多机生产容量。
 
 1. **固定输入。** 记录代码版本、有效配置、硬件、冷热状态、群规模与活跃度、设备分布、在线率、故障时间线和恢复窗口。使用同一负载回放基线与候选方案。
 2. **先核账。** 分别统计请求、受理、唯一历史消息、应收设备、实时接收、补拉恢复和隔离结果。区分测试窗口内到达与停发后排空，单列不可解释差异。
@@ -92,12 +94,12 @@
 | 对象 | 验证方法与结果 | 设计结论 |
 | --- | --- | --- |
 | 现有入站与历史 | JDK 25 离线重跑 `IngressEventListenerTest` 14 项、`P004IngressAndHistoryIdempotencyTest` 6 项、`P005HistoryGapRecoveryTest` 3 项，23 项通过 | 作为行为基线，保留原始下标、前序完成、确定性冲突隔离与系统失败重试断言 |
-| 异步缺口 | [IngressEventListener](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L437) 先发布历史，随后在第 483 行登记 pending。消费者可能先清除再被登记。用模拟状态调用 [HistoryQueryService](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java#L258)，已提交上界 104、残留 pending 102，查询 102–104 得到 coveredEndSeq=101、completed=false，未读库 | 直接把 publish 换成 persist 会固定触发相同顺序。写入、登记和查询必须一起改 |
+| 异步缺口 | [IngressEventListener](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L437) 先发布历史，随后在第 483 行登记 pending。消费者可能先清除再被登记。用模拟状态调用 [HistoryQueryService](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java#L258)，已提交上界 104、残留 pending 102，查询 102–104 得到 coveredEndSeq=101、completed=false，未读库 | 直接把 publish 换成 persist 会固定触发相同顺序。写入、登记和查询必须一起改 |
 | 分号 | 两个真实 `ConversationSeqAllocator` 实例使用模拟缓存，节点 A 发出 101，回拨缓存后节点 B 再次发出 101 | 节点内已见上界无法证明跨节点安全。未模拟实际 Redis 主从切换 |
-| 发送指纹 | 对同一条消息只改 attributes.tag，调用 [MessageSendFingerprint](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendFingerprint.java#L32)，入口指纹变化，matchesPersistedPayload 仍返回 true | 入口、入站和落库后复核需要同一份原始业务指纹 |
+| 发送指纹 | 对同一条消息只改 attributes.tag，调用 [MessageSendFingerprint](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendFingerprint.java#L32)，入口指纹变化，matchesPersistedPayload 仍返回 true | 入口、入站和落库后复核需要同一份原始业务指纹 |
 | 候选事务 | JDK 25，H2 2.5.252 和远端 PostgreSQL 16.13 分别使用两个写连接、一个读连接，独立简化模型各 11 项断言通过。分离写入时高号先可见，改为会话行锁后同键重放复用原号、异键等待、未提交数据不可见、回滚同时撤销分号和历史、异正文拒绝 | 仅验证单会话调度与回滚。尚未覆盖项目适配器、多会话批次、多写者持续竞争与集群容量 |
 
-**当前事务缺口**　[业务库](../../../distro/postgres/schema-business.sql#L196)的 max_seq 是预留号段上界。[历史库](../../../distro/postgres/schema-history.sql#L28)已有历史主键 (conversation_id, seq) 与映射主键 (conversation_id, sender_id, client_msg_id)。[JDBC 历史写入](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java#L182)在同一事务写历史、附件和映射，未包含分号。MongoMessageHistoryRepository 分步执行批写。仅等待历史写成功，无法排除早已分配的低号在高号之后提交。
+**当前事务缺口**　[业务库](../../../../distro/postgres/schema-business.sql#L196)的 max_seq 是预留号段上界。[历史库](../../../../distro/postgres/schema-history.sql#L28)已有历史主键 (conversation_id, seq) 与映射主键 (conversation_id, sender_id, client_msg_id)。[JDBC 历史写入](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java#L182)在同一事务写历史、附件和映射，未包含分号。MongoMessageHistoryRepository 分步执行批写。仅等待历史写成功，无法排除早已分配的低号在高号之后提交。
 
 ### 6.2 每个阶段只决定一件事
 
@@ -148,7 +150,7 @@
 
 ### 6.5 批量分号与批量持久化对照
 
-**保留批量能力作为切换条件。** 当前 [ConversationSeqAllocator.allocateBatch](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java#L124) 按会话聚合，Redis 热路径每个会话一次 Lua，跨会话合并发送。当前 [JdbcMessageHistoryRepository.persistBatch](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java#L182) 在一次事务内按历史 100 条、映射 200 条分块。新方案不能把一批消息拆成逐条查重、逐会话等待网络返回或逐条提交。
+**保留批量能力作为切换条件。** 当前 [ConversationSeqAllocator.allocateBatch](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java#L124) 按会话聚合，Redis 热路径每个会话一次 Lua，跨会话合并发送。当前 [JdbcMessageHistoryRepository.persistBatch](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java#L182) 在一次事务内按历史 100 条、映射 200 条分块。新方案不能把一批消息拆成逐条查重、逐会话等待网络返回或逐条提交。
 
 | 对照组 | 分号 | 历史与映射 | 隔离的成本 |
 | --- | --- | --- | --- |
@@ -161,15 +163,15 @@
 | G | Redis 预热号段，按会话流水线执行 Lua | 多行写，整批提交 | E 与 G 比较不查重的分号路径 |
 | H | 与 F 相同的身份批查，再执行 G | 多行写，整批提交 | F 与 H 比较相同查重条件下的两条路径 |
 
-首轮固定每批 100 条，比较同一会话与 100 个不同会话。前者分号更新可由 100 次降至 1 次，后者仍要更新 100 行，只可能节省往返。记录每批耗时 P99、分号与写入耗时、提交耗时、吞吐和数据核账。微基准见[性能账本](BENCHMARKS.md#batch-write)。
+首轮固定每批 100 条，比较同一会话与 100 个不同会话。前者分号更新可由 100 次降至 1 次，后者仍要更新 100 行，只可能节省往返。记录每批耗时 P99、分号与写入耗时、提交耗时、吞吐和数据核账。微基准见[性能账本](../BENCHMARKS.md#batch-write)。
 
 **实际链路放行**　用相同输入分别运行现有 Redis 号段 + HISTORY 批写与候选 F。按每批 1、10、50、100、200、500 条记录实际成批率，覆盖 1、10、最多每条不同的会话数，分别测单写者与多写者竞争。首轮只测新消息，复测加入同键重放、附件和跨会话混合。Redis 热命中、换段与冷启动分开统计。比较从 INGRESS 取出至历史可读的全程，包含攒批等待、排队、锁等待、映射查重、提交和重试。按同一设备核账口径复核第 6.4 节。若只有满批吞吐达标而低流量等待或热点 P99 超标，禁止切换。优先沿用现有批量参数，达到目标后不增加自适应调度器。
 
-**本轮决策**　[远端 PostgreSQL 与 Redis 批量实测](BENCHMARKS.md#batch-write)支持继续验证 PG 本地事务。优先在现有 JDBC 仓储内对照三元组 IN 与 VALUES JOIN，复用会话锁读出的旧上界。查重输入先去重，核对大表、已存在身份和混合重放。此后再做多写者与真实消费链路对照。单连接满批结果不足以放行删除 Redis 号段或 HISTORY。
+**本轮决策**　[远端 PostgreSQL 与 Redis 批量实测](../BENCHMARKS.md#batch-write)支持继续验证 PG 本地事务。优先在现有 JDBC 仓储内对照三元组 IN 与 VALUES JOIN，复用会话锁读出的旧上界。查重输入先去重，核对大表、已存在身份和混合重放。此后再做多写者与真实消费链路对照。单连接满批结果不足以放行删除 Redis 号段或 HISTORY。
 
 ### 6.6 多写者验证后的取舍
 
-[并发与百万行查重实测](BENCHMARKS.md#pg-contention)支持沿用现有 INGRESS 按会话分区，令不同会话并行。同一会话继续批量提交，在历史库用有序行锁保障正确性。每批 100 条时，从 1 到 8 写者，独立会话吞吐提升约 4.1 倍，同一热点吞吐下降约 47%。拒绝以提高同一会话写并发来消化积压。接受热点局部排队，先核对真实分区和成批率，不增加应用层锁或调度器。
+[并发与百万行查重实测](../BENCHMARKS.md#pg-contention)支持沿用现有 INGRESS 按会话分区，令不同会话并行。同一会话继续批量提交，在历史库用有序行锁保障正确性。每批 100 条时，从 1 到 8 写者，独立会话吞吐提升约 4.1 倍，同一热点吞吐下降约 47%。拒绝以提高同一会话写并发来消化积压。接受热点局部排队，先核对真实分区和成批率，不增加应用层锁或调度器。
 
 1. **分区**　普通群复用 groupId。验证多个发送人向同一接收人发个人通知时，是否按同一持久会话顺序消费。发现分区分散时，优先统一现有键计算。验证通知、普通消息和同版本重放均可恢复。
 2. **查重**　PostgreSQL 候选沿用三元组去重与批查，优先比较 VALUES JOIN。百万行查询均值改善约 7.5%–19.2%，不承诺所有 P99 改善。无需新索引、缓存或全局计划配置。

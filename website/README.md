@@ -23,7 +23,7 @@ npm run serve        # 预览构建产物
 | --- | --- |
 | 快速开始与联调 | `README.md`、`docs/CLIENT_RUNBOOK.md`、`distro/docker/run-cheesebox-e2e.sh` |
 | 核心概念与架构 | `server/docs/architecture/ASSESSMENT.md`、`server/docs/architecture/STORAGE.md`、`docs/PROTOCOL.md` |
-| 六大服务端与基础层 | `server/services/*/ARCH.md` + `docs/DESIGN.md`、`server/infra/*/ARCH.md` + `docs/DESIGN.md`、`server/runtime/*/ARCH.md` |
+| 七大服务端与基础层 | `server/services/*/ARCH.md` + `docs/DESIGN.md`、`server/infra/*/ARCH.md` + `docs/DESIGN.md`、`server/runtime/*/ARCH.md` |
 | Go SDK 接入与参考 | `sdks/go/client/client.go`、`sdks/go/engine/engine.go`、`sdks/go/types/types.go`、`sdks/go/AGENTS.md` |
 | 多端应用（Apps） | `apps/CheeseWeb/arch.md`、`apps/CheeseDesk/arch.md`、`apps/CheeseBox/arch.md`、`apps/shared/cheese-ui/DESIGN_SYSTEM.md` |
 | 部署、监控、压测与灾备 | `docs/DEPLOYMENT.md`、`docs/OBSERVABILITY.md`、`server/docs/architecture/BENCHMARKS.md`、`docs/DLT_RUNBOOK.md`、`docs/DISASTER_RECOVERY.md`、`distro/helm/cheeseim/README.md` |

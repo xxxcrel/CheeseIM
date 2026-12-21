@@ -23,7 +23,7 @@ description: Netty TCP/WS persistent-connection gateway with three-pool isolatio
 
 ## Deployment & Resource Characteristics
 
-- Deployed in Kubernetes as a **StatefulSet**, using the stable Pod ordinal as `CHEESEIM_POSTOFFICE_NODE_ID` so `postman` can route direct pushes by node name.
+- Deployed in Kubernetes as a **StatefulSet**, using the stable Pod ordinal as `CHEESEIM_NODE_ID` so `postman` can route direct pushes by node name.
 - Production Helm manifests configure Guaranteed QoS and disable CPU-only scale-in to prevent gateway churn from triggering reconnect avalanches.
 - Channels & probes: Separately exposes WebSocket, TCP, internal direct-push, and management probe listeners (all ports configurable); zero DB dependency, with readiness checking only `readinessState,redis`.
 

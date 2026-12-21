@@ -11,7 +11,7 @@ CheeseIM 采用「统一存储 SPI + PostgreSQL 主实现 + 业务/历史物理�
 
 <YouWillLearn>
 - 领域层如何与 `jOOQ` / JDBC / MongoDB 彻底解耦
-- 业务域（21 表）与历史域（消息历史 + 映射表）的拆库边界
+- 业务域（25 张表）与历史域（5 张表）的拆库边界
 - PostgreSQL 主实现的关键工程优化与 MySQL / MongoDB 扩展方式
 </YouWillLearn>
 
@@ -34,7 +34,7 @@ flowchart TB
 | --- | --- | --- |
 | `postbook` | `business` | 仅连接业务库（用户、好友、黑名单、群、会话、控制事件、读状态等） |
 | `postdepot` | `business` | 媒体对象元数据、分片上传会话与异步媒体任务（对象字节由 S3 / Local 对象存储承载） |
-| `postmaster` | `business,history` | 读写业务库（号段、群扩散作业）与历史库（消息历史、ID 映射） |
+| `postmaster` | `business,history` | 业务库管理群扩散作业与用户同步点，历史库管理定序、消息、映射、附件元数据与撤回记录 |
 | `postman` | `business` | 仅控制事件出箱与补偿读/写 |
 | `postdesk` / `postoffice` / `postbox` | `none` | **零数据库依赖**，仅依赖 Redis 与 RPC/队列 |
 

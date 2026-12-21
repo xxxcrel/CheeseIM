@@ -9,7 +9,7 @@ description: Required environment variables for the cluster profile, Kafka topic
 When layering the `cluster` profile (`--spring.profiles.active=cluster,redis-cluster` or `cluster,redis-sentinel`), all `localhost` defaults are completely stripped, and every middleware endpoint and secret must be injected explicitly via environment variables.
 </Intro>
 
-## Step 1: Pre-create Kafka Topics (10 Primary/DLT Topics)
+## Step 1: Pre-create Kafka Topics (8 Primary/DLT Topics)
 
 Application Pods do not have Kafka DDL permissions by default, and production keeps `KAFKA_TOPICS_AUTO_CREATE_ENABLED=false`. Run the provisioning script before initial deployment:
 
@@ -22,7 +22,7 @@ Application Pods do not have Kafka DDL permissions by default, and production ke
 ```
 
 Default partition contract:
-- `ingress` / `history` / `group-fanout` / `offlinepush`: **64** partitions (`.DLT` inherits automatically)
+- `ingress` / `group-fanout` / `offlinepush`: **64** partitions (`.DLT` inherits automatically)
 - `delivery`: **128** partitions (`.DLT` inherits automatically)
 
 On startup, services strictly validate that actual topics match the contract and will never silently mutate partition counts or replication settings.
@@ -42,7 +42,7 @@ On startup, services strictly validate that actual topics match the contract and
 | `KAFKA_BOOTSTRAP_SERVERS` | Queue-connected services | Kafka broker list (cluster defaults to `KAFKA_TRANSACTIONAL_SEND=false`, idempotent Producer + `acks=all`) |
 | `CONSUL_SERVER_ADDR` | All 6 services | Service registry, config center, and Dubbo metadata center |
 | `REDIS_CLUSTER_NODES` or `REDIS_SENTINEL_*` | All 6 services | Choose one matching `redis-cluster` / `redis-sentinel` profile (Lettuce adaptive topology refresh enabled by default) |
-| `CHEESEIM_TOKEN_SECRET` | `postdesk` / `postoffice` only | ≥32-byte HS256 master secret for IM tokens |
+| `CHEESEIM_TOKEN_SECRET` | `postdesk` / Required for `postoffice` | ≥32-byte HS256 master secret for IM tokens |
 | `CHEESEIM_SERVER_API_SECRET` | `postdesk` only | ≥32-byte S2S secret for `/api/server/**` (fail-closed by default when unset) |
-| `CHEESEIM_POSTOFFICE_NODE_ID` | `postoffice` only | Stable node ID (use Pod name under StatefulSet; must not change across restarts) |
+| `CHEESEIM_NODE_ID` | Required for `postoffice` | Stable node ID (use Pod name under StatefulSet; must not change across restarts) |
 | `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` | `postoffice` / `postman` | Auth token for the internal direct-push channel |

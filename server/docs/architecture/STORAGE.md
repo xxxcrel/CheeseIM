@@ -23,6 +23,12 @@ services/* · ops-cli
    - **关系型方言**：新建薄方言模块依赖 `storage-jdbc`，实现 `SqlDialect` SPI 与 `@ConditionalOnStorageEngine` 自动装配，继承 `storage-jdbc` `testFixtures` TCK 验证行为等价。
    - **非关系型引擎**：直接依赖 `common-core`，实现全量业务仓储、`MessageHistoryRepository`、`PersistenceTransactionExecutor` 与 `StorageHealthProbe`。
 
+### 历史事务边界
+
+`MessageHistoryRepository.commitBatch` 在历史域中核对 `(conversationId, senderId, clientMsgId)` 与载荷指纹。关系库按会话升序锁定序列表行，MongoDB 通过副本集事务内的序列文档写入检测并发冲突。`ConversationSeqAllocator` 仅为新身份计算序号，上界、消息、附件元数据与身份映射一起提交。同指纹重放沿用原提交结果。
+
+业务域会话视图、Redis 热水位和队列发布在提交后推进。即使两个域共用数据源，也不能依靠历史回滚撤销这些副作用。恢复流程见[消息确认与故障恢复](ASSESSMENT.md#二消息确认与故障恢复)。
+
 ### 服务持久化域矩阵
 
 | 服务 / 进程 | `enabled-domains` | 持久化职责 |
@@ -63,7 +69,7 @@ services/* · ops-cli
 
 ---
 
-## 四、演进预留点
+## 四、扩展约束
 
-1. **读写分离**：在 `StorageJdbcDataSourceFactory` 接入只读副本路由，隔离重连全量同步与历史翻页读流量。
-2. **冷历史归档**：超期不可变历史分区按时间范围导出至对象存储（Parquet/S3/OSS），校验后 `DROP PARTITION` 回收在线存储。
+- 引入只读副本前，验证重连时的复制延迟与读视图一致性。分页上界和消息必须来自同一读视图。
+- 当前历史表按会话散列分区，一个分区含不同时间的消息。按时间归档不能直接删除整个散列分区，清理还需覆盖可见历史和幂等重放窗口。

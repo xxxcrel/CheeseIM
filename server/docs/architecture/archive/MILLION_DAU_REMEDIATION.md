@@ -1,5 +1,7 @@
 # CheeseIM Server 百万 DAU 整改与验收计划
 
+> 过程记录 · 原链路整改计划与验收矩阵，集群容量仍待验收。现行设计见[架构评估](../ASSESSMENT.md)。
+
 [责任与批次](#work) · [可靠性整改](#reliability) · [容量治理](#capacity) · [验收矩阵](#acceptance) · [故障与修复](#recovery) · [灰度与回退](#release)
 
 | 项目 | 内容 |
@@ -89,7 +91,7 @@ P0 按用户可见结果验收。候选方案需要单独说明触发条件。�
 
 ### P0-01　防止批量消费跳过正常消息
 
-**基线故障（ca5e8e1c）。** [入站监听器](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) 在跨批指纹冲突时上报去重后的位置，且未执行正常前序。[Kafka 适配器](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java) 只能还原反序列化过滤造成的位置变化。下表记录修复前观察。
+**基线故障（ca5e8e1c）。** [入站监听器](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) 在跨批指纹冲突时上报去重后的位置，且未执行正常前序。[Kafka 适配器](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java) 只能还原反序列化过滤造成的位置变化。下表记录修复前观察。
 
 | 输入 | 基线观察 | 修复后必须成立 |
 | --- | --- | --- |
@@ -145,16 +147,16 @@ P0 按用户可见结果验收。候选方案需要单独说明触发条件。�
 
 | 基线证据 | 改动 | 反例与通过条件 |
 | --- | --- | --- |
-| [MessageSendPipeline 第 109 行](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendPipeline.java#L109) 的同步入口记录结果，异步入口两次成功计数仍为 0，同一注册表同步发送一次变为 1 | 把同步、异步、立即返回、准备阶段异常、回调拒绝、发布异常统一到一次最终计量。分开请求尝试与首次业务受理 | 两次异步成功加一次同步成功的请求计数为 3。重试复用结果不增加首次受理数，拒绝与超时独立计量 |
-| [ProtoMessageMapper 第 28 行](../../common/common-api/src/main/java/com/cheeseocean/im/common/api/protocol/ProtoMessageMapper.java#L28) 往返后 gatewayRecvAtMs 从正数变为 0，[OnlineDispatcherImpl 第 125 行](../../services/postoffice/src/main/java/com/cheeseocean/im/postoffice/api/OnlineDispatcherImpl.java#L125) 跳过样本 | 使用内部 queue.proto 的 ProtoQueueMessage 封装消息与 gateway_recv_at_ms，供 INGRESS、DELIVERY 使用，HISTORY 通过 ProtoQueueHistoryEvent 嵌套传递。GROUP_FANOUT 保留 JSON 字段，网关直推使用已有字段。保留原始时间，不用重试时间覆盖，排除指纹漂移 | 覆盖单聊、普通群、多端、重投和同版本多实例。样本缺失、时间倒退与成功耗时分开计量。无有效样本时不能展示达标 |
-| [WS 负载器](../../perf/k6/ws-im.js#L145) 把唯一收到的消息计入同一计数，[汇总脚本](../../perf/k6/verify-summary.mjs#L13) 对合成 150% 送达率仍返回成功 | 按服务端 ID、应收用户、预期设备做集合差。对端、自身同步、回显和重复拆开。单聊单设备、多人群、多端分别计算分母 | 单聊单设备受理 100、收到 150 必须失败。收错人但总数相等、漏一条同时多一条、零样本、重复 ACK 也必须失败 |
-| [TCP 负载器](../../perf/tcp-loadgen/runner.go#L576) 使用连接级最大序号 | 将确认进度按设备和会话维护，分开收到、发送回执与服务端处理回执 | 会话 A 收到 100 后，会话 B 收到 1 仍正常确认。乱序不能掩盖缺失，也不能用已发 ACK 冒充已处理 |
+| [MessageSendPipeline 第 109 行](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendPipeline.java#L109) 的同步入口记录结果，异步入口两次成功计数仍为 0，同一注册表同步发送一次变为 1 | 把同步、异步、立即返回、准备阶段异常、回调拒绝、发布异常统一到一次最终计量。分开请求尝试与首次业务受理 | 两次异步成功加一次同步成功的请求计数为 3。重试复用结果不增加首次受理数，拒绝与超时独立计量 |
+| [ProtoMessageMapper 第 28 行](../../../common/common-api/src/main/java/com/cheeseocean/im/common/api/protocol/ProtoMessageMapper.java#L28) 往返后 gatewayRecvAtMs 从正数变为 0，[OnlineDispatcherImpl 第 125 行](../../../services/postoffice/src/main/java/com/cheeseocean/im/postoffice/api/OnlineDispatcherImpl.java#L125) 跳过样本 | 使用内部 queue.proto 的 ProtoQueueMessage 封装消息与 gateway_recv_at_ms，供 INGRESS、DELIVERY 使用，HISTORY 通过 ProtoQueueHistoryEvent 嵌套传递。GROUP_FANOUT 保留 JSON 字段，网关直推使用已有字段。保留原始时间，不用重试时间覆盖，排除指纹漂移 | 覆盖单聊、普通群、多端、重投和同版本多实例。样本缺失、时间倒退与成功耗时分开计量。无有效样本时不能展示达标 |
+| [WS 负载器](../../../perf/k6/ws-im.js#L145) 把唯一收到的消息计入同一计数，[汇总脚本](../../../perf/k6/verify-summary.mjs#L13) 对合成 150% 送达率仍返回成功 | 按服务端 ID、应收用户、预期设备做集合差。对端、自身同步、回显和重复拆开。单聊单设备、多人群、多端分别计算分母 | 单聊单设备受理 100、收到 150 必须失败。收错人但总数相等、漏一条同时多一条、零样本、重复 ACK 也必须失败 |
+| [TCP 负载器](../../../perf/tcp-loadgen/runner.go#L576) 使用连接级最大序号 | 将确认进度按设备和会话维护，分开收到、发送回执与服务端处理回执 | 会话 A 收到 100 后，会话 B 收到 1 仍正常确认。乱序不能掩盖缺失，也不能用已发 ACK 冒充已处理 |
 
-**首批交付。** 修正进入发送管线的请求计数、首次业务受理计数、空样本判定和压测租户的设备集合对账。WS 采集设备级明细，通过汇总及身份核账验证；TCP 固定单聊设备对在排空后核账，并检查各设备会话已发回执和处理回执水位。两种压测入口及复跑命令见 [压测验证手册](../../perf/README.md)。逐条设备明细限定在隔离测试中。后续仍需验证原始时间字段贯穿队列、重投和网关直推的真实采样覆盖。
+**首批交付。** 修正进入发送管线的请求计数、首次业务受理计数、空样本判定和压测租户的设备集合对账。WS 采集设备级明细，通过汇总及身份核账验证；TCP 固定单聊设备对在排空后核账，并检查各设备会话已发回执和处理回执水位。两种压测入口及复跑命令见 [压测验证手册](../../../perf/README.md)。逐条设备明细限定在隔离测试中。后续仍需验证原始时间字段贯穿队列、重投和网关直推的真实采样覆盖。
 
 **采样协议。** 网关受理耗时从接收合法请求到返回入队确认。服务端近似延迟截止网关写出，真实在线延迟截止预期接收设备解码成功。历史可拉耗时从受理到授权查询首次可取。跨机时间先校准，记录时钟偏差。按场景报告应有、实有、缺失、失败、超时和分位数。生产指标仅使用有限维度，业务 ID 留在隔离对账明细内，禁止记录令牌和正文。
 
-**可复跑的旧版反例。** 在 `server/` 下执行以下命令，旧版输出 `deliveryRatio = 1.5` 且退出码为 0。新版验证器拒绝缺少设备明细的输入。含完整设备明细的异常及合法对照组运行命令见 [压测验证手册](../../perf/README.md)。
+**可复跑的旧版反例。** 在 `server/` 下执行以下命令，旧版输出 `deliveryRatio = 1.5` 且退出码为 0。新版验证器拒绝缺少设备明细的输入。含完整设备明细的异常及合法对照组运行命令见 [压测验证手册](../../../perf/README.md)。
 
 ```bash
 fixture_dir=$(mktemp -d)
@@ -164,15 +166,15 @@ JSON
 node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 ```
 
-**上线顺序。** 按统一口径核账，更新 [Recording Rules](../../../distro/prometheus/cheeseim-recording-rules.yml) 与 [告警规则](../../../distro/prometheus/cheeseim-alert-rules.yml) 的数据源和无样本告警，同步验收看板。指标异常时保留原始测量，暂停使用异常指标放行，修正后重新验收。
+**上线顺序。** 按统一口径核账，更新 [Recording Rules](../../../../distro/prometheus/cheeseim-recording-rules.yml) 与 [告警规则](../../../../distro/prometheus/cheeseim-alert-rules.yml) 的数据源和无样本告警，同步验收看板。指标异常时保留原始测量，暂停使用异常指标放行，修正后重新验收。
 
 <a id="p0-03"></a>
 
 ### P0-03　统一超级群可见水位、单查与批查
 
-**状态：本地实现与回归已通过，待集群实测。** 已删除旧 `ConversationSeqResolver`，由 [ConversationVisibilityResolver](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationVisibilityResolver.java) 统一承接单查、批查、补拉、已读与送达可见水位解析（单查直接委托批查），全面移除读取路径对 `ConversationSequenceRepository.getMaxSeq` 预留号段上界的回退；新增 `conv:pubState:<convId>` 与超级群同槽 `advanceReadSeqOnly`；历史表新增 `membership_version` 并由 `HistoryQueryService` / JDBC / Mongo 统一应用 `minSeq` 与多区间 `visibleVersionRanges` 过滤（缺开放 epoch 时 fail-closed），同时放行无持久化 `UserConversation` 行的活跃超级群成员。
+**状态：本地实现与回归已通过，待集群实测。** 已删除旧 `ConversationSeqResolver`，由 [ConversationVisibilityResolver](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationVisibilityResolver.java) 统一承接单查、批查、补拉、已读与送达可见水位解析（单查直接委托批查），全面移除读取路径对 `ConversationSequenceRepository.getMaxSeq` 预留号段上界的回退；新增 `conv:pubState:<convId>` 与超级群同槽 `advanceReadSeqOnly`；历史表新增 `membership_version` 并由 `HistoryQueryService` / JDBC / Mongo 统一应用 `minSeq` 与多区间 `visibleVersionRanges` 过滤（缺开放 epoch 时 fail-closed），同时放行无持久化 `UserConversation` 行的活跃超级群成员。
 
-**证据。** [GroupMembershipCommandServiceImpl 第 452 行](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/group/GroupMembershipCommandServiceImpl.java#L452) 在超过普通群人数阈值时升级群类型。[IngressEventListener 第 679 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L679) 对超级群发送提示后跳过逐成员写入。[ConversationSeqResolver 第 29 行](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSeqResolver.java#L29) 和 [ConversationSyncServiceImpl 第 332 行](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java#L332) 在缓存缺失时的数据源优先级不同。[RedisConversationStateStore 第 116 行](../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/conversation/RedisConversationStateStore.java#L116) 的未读回填也可留下旧个人水位。
+**证据。** [GroupMembershipCommandServiceImpl 第 452 行](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/group/GroupMembershipCommandServiceImpl.java#L452) 在超过普通群人数阈值时升级群类型。[IngressEventListener 第 679 行](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L679) 对超级群发送提示后跳过逐成员写入。ConversationSeqResolver 第 29 行（原 `server/services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSeqResolver.java#L29`） 和 [ConversationSyncServiceImpl 第 332 行](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java#L332) 在缓存缺失时的数据源优先级不同。[RedisConversationStateStore 第 116 行](../../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/conversation/RedisConversationStateStore.java#L116) 的未读回填也可留下旧个人水位。
 
 | 前置状态 | 当前行为 | 回归要求 |
 | --- | --- | --- |
@@ -195,9 +197,9 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P0-04　跨越缓存过期与重放窗口保持稳定消息身份
 
-**状态：本地实现与回归已通过，待集群实测。** 已在 [MessageSendFingerprint](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendFingerprint.java) 与 [MessageSendPipeline](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendPipeline.java) 落地基于规范三元组 `(senderId, canonicalConversationId, clientMsgId)` 的确定性 `serverMsgId`（零新增同步 Dubbo RPC，并修正通知型私聊 canonical 会话计算）；[IngressMessageFingerprint](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressMessageFingerprint.java) 排除 `sendTime`/`createTime`/`status`/`seq` 与动态 `needOfflinePush` 消除重放误报冲突；[IngressEventListener](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) 将 `mongo-mapping-skip-window-ms` 默认收敛为 `0`，在定序前按 `serverMsgId` 与业务三元组批量回查已落盘映射并核对正文（一致复原原 ID/时间/seq，异内容按 P0-01 精准隔离）；新增领域异常 [HistoryIdentityConflictException](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/history/HistoryIdentityConflictException.java)，由 [HistoryEventListener](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/HistoryEventListener.java) 在批写冲突回滚后按原始下标缩批隔离坏事件而不连坐健康前序，瞬态数据库错误保持可重试。
+**状态：本地实现与回归已通过，待集群实测。** 已在 [MessageSendFingerprint](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendFingerprint.java) 与 [MessageSendPipeline](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendPipeline.java) 落地基于规范三元组 `(senderId, canonicalConversationId, clientMsgId)` 的确定性 `serverMsgId`（零新增同步 Dubbo RPC，并修正通知型私聊 canonical 会话计算）；IngressMessageFingerprint（原 `server/services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressMessageFingerprint.java`） 排除 `sendTime`/`createTime`/`status`/`seq` 与动态 `needOfflinePush` 消除重放误报冲突；[IngressEventListener](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) 将 `mongo-mapping-skip-window-ms` 默认收敛为 `0`，在定序前按 `serverMsgId` 与业务三元组批量回查已落盘映射并核对正文（一致复原原 ID/时间/seq，异内容按 P0-01 精准隔离）；新增领域异常 [HistoryIdentityConflictException](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/history/HistoryIdentityConflictException.java)，由 HistoryEventListener（原 `server/services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/HistoryEventListener.java`） 在批写冲突回滚后按原始下标缩批隔离坏事件而不连坐健康前序，瞬态数据库错误保持可重试。
 
-**证据。** [集群配置](../../infra/config/src/main/resources/profiles/cluster.yml#L86)中发送与入站收件箱默认均为 900 秒，设备投递去重 120 秒。[Kafka 配置](../../infra/config/src/main/resources/shared/kafka-topics.yml#L16)默认保留 7 天，[JdbcStorageRetentionCleaner 第 18 行](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcStorageRetentionCleaner.java#L18) 的 ID 映射窗口为 90 天。拆分网关未装配历史仓储时，[MessageSendPipeline 第 370 行](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendPipeline.java#L370) 跳过持久映射恢复。模拟同一业务请求两次收件箱未命中，两次均受理且返回不同服务端 ID。[JdbcMessageHistoryRepository 第 359 行](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java#L359) 对映射冲突抛错，事务回滚可影响同批正常消息。
+**证据。** [集群配置](../../../infra/config/src/main/resources/profiles/cluster.yml#L86)中发送与入站收件箱默认均为 900 秒，设备投递去重 120 秒。[Kafka 配置](../../../infra/config/src/main/resources/shared/kafka-topics.yml#L16)默认保留 7 天，[JdbcStorageRetentionCleaner 第 18 行](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcStorageRetentionCleaner.java#L18) 的 ID 映射窗口为 90 天。拆分网关未装配历史仓储时，[MessageSendPipeline 第 370 行](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/send/MessageSendPipeline.java#L370) 跳过持久映射恢复。模拟同一业务请求两次收件箱未命中，两次均受理且返回不同服务端 ID。[JdbcMessageHistoryRepository 第 359 行](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java#L359) 对映射冲突抛错，事务回滚可影响同批正常消息。
 
 **建议设计与决策点。**
 
@@ -221,14 +223,14 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P0-05　区分未使用空号与迟到历史，补齐旧游标
 
-**状态：本地实现与回归已通过，待集群实测。** 通过 `conv:pendingHistory:<convId>`（单 key ZSET Lua）仅追踪已提交至 `HISTORY` 队列的承诺 seq，保留 `ConversationSeqAllocator` 唯一分配路径与未使用空号跨越能力；[HistoryQueryService](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java) 结合 `durableSeq` 与 `minPendingHistorySeq - 1` 钳制安全拉取上界并在存在更小在途消息时返回 `completed=false`；[BlockHistoryPersistenceService](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/BlockHistoryPersistenceService.java) 在落盘后移除 pending 项并检测 `seq < priorDurableSeq` 的越游标迟到补写，幂等写入 `ControlEventTypeEnum.HISTORY_GAP_REPAIRED`（经既有 `/control-events` 游标同步，不改 `message_protocol.proto`、不发重复响铃推送）并失效非发送方热未读；[ConversationVisibilityResolver](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationVisibilityResolver.java) 与 [ConversationPermissionServiceImpl](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/permission/ConversationPermissionServiceImpl.java) 统一按 `max(minSeq, deletedSeq)` 拦截删除/清空后的迟到内容复活。
+**状态：本地实现与回归已通过，待集群实测。** 通过 `conv:pendingHistory:<convId>`（单 key ZSET Lua）仅追踪已提交至 `HISTORY` 队列的承诺 seq，保留 `ConversationSeqAllocator` 唯一分配路径与未使用空号跨越能力；[HistoryQueryService](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java) 结合 `durableSeq` 与 `minPendingHistorySeq - 1` 钳制安全拉取上界并在存在更小在途消息时返回 `completed=false`；BlockHistoryPersistenceService（原 `server/services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/BlockHistoryPersistenceService.java`） 在落盘后移除 pending 项并检测 `seq < priorDurableSeq` 的越游标迟到补写，幂等写入 `ControlEventTypeEnum.HISTORY_GAP_REPAIRED`（经既有 `/control-events` 游标同步，不改 `message_protocol.proto`、不发重复响铃推送）并失效非发送方热未读；[ConversationVisibilityResolver](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationVisibilityResolver.java) 与 [ConversationPermissionServiceImpl](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/permission/ConversationPermissionServiceImpl.java) 统一按 `max(minSeq, deletedSeq)` 拦截删除/清空后的迟到内容复活。
 
-**证据。** [BlockHistoryPersistenceService 第 57 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/BlockHistoryPersistenceService.java#L57) 按已持久化的最大序号更新 durableSeq。[JdbcMessageHistoryRepository 第 400 行](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java#L400) 在未超过分页限制时将查询终点视为已覆盖。H2 实验写入 101、103 后查询得到两条、覆盖至 103、完成为真。补写 102 后从 104 继续得到零条，重读旧范围才得到三条。该实验验证迟到条件下的游标行为，触发条件包括隔离后重放或乱序修复。
+**证据。** BlockHistoryPersistenceService 第 57 行（原 `server/services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/BlockHistoryPersistenceService.java#L57`） 按已持久化的最大序号更新 durableSeq。[JdbcMessageHistoryRepository 第 400 行](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java#L400) 在未超过分页限制时将查询终点视为已覆盖。H2 实验写入 101、103 后查询得到两条、覆盖至 103、完成为真。补写 102 后从 104 继续得到零条，重读旧范围才得到三条。该实验验证迟到条件下的游标行为，触发条件包括隔离后重放或乱序修复。
 
 **实施。**
 
 1. 保留序号分配空洞。仅对有稳定消息身份、已分配且承诺持久化的消息追踪历史责任。禁止按整数逐号补洞，也禁止把最大落库序号当作所有承诺消息都已落库的证明。
-2. 短暂积压时，[HistoryQueryService 第 172 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java#L172) 对受影响范围返回最后能证明已覆盖的位置与未完成标志。若无法判断完整性，保留可重试游标。对已知未分配或明确废弃的空号正常跨越。
+2. 短暂积压时，[HistoryQueryService 第 172 行](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java#L172) 对受影响范围返回最后能证明已覆盖的位置与未完成标志。若无法判断完整性，保留可重试游标。对已知未分配或明确废弃的空号正常跨越。
 3. 对已越过旧游标的修复，先实测现有会话增量和 SDK 补拉能否让离线设备在约定时间内找回 102。若用户仍漏收，优先复用已有控制事件传递可幂等消费的重读范围。仅当现有协议无法表达离线追赶时才评审扩展。
 4. 补写正文后重新应用撤回覆盖与权限边界，失效受影响成员的未读缓存。按服务端 ID 去重，禁止重复响铃或重发已读消息的离线通知。保留原事件、落库和修复结果关联。
 5. 定期按会话与时间窗核对已受理、应持久化、已落库、已明确拒绝、尚待修复集合。持久化承诺未消除前不得将死信计作已恢复。
@@ -239,11 +241,11 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P0-07　验证成员权限版本与 Redis 切换安全性
 
-**状态：本地实现与回归已通过，待集群切主故障演练。** 已移除 [IngressEventListener](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) 中未受失效通知控制的独立 3 秒 `groupPermissionCache` 及跨版本 `Math.max` 合并（每批同群聚合后直接走 `postbook` 权威版本化缓存）；[LocalMessageSendService](../../services/postoffice/src/main/java/com/cheeseocean/im/postoffice/send/LocalMessageSendService.java) 网关短 TTL 代理在检测到版本不一致时作废旧缓存并整组重查，消除跨版本混用；[ConversationSeqAllocator](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) 保留唯一分配路径并新增进程内单调高水位围栏，检测到 Redis 异步切主 `CURR` 回退时调用 [RedisConversationSeqCacheStore](../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/sequence/RedisConversationSeqCacheStore.java) 的 `discardUntrustedSegment`（按 `LAST <= maxLast` 单 key Lua 围栏删除）强制回源持久化真相源重扩；同时加固 `installLua()` 在 `EXISTS == 0` 丢锁或 `CURR/LAST` 回退时一律返回冲突（`ConversationSeqLockLostException`），禁止盲写陈旧号段。真实多节点 Redis Sentinel/Cluster 切主与并发压测演练待集群环境执行。
+**状态：本地实现与回归已通过，待集群切主故障演练。** 已移除 [IngressEventListener](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) 中未受失效通知控制的独立 3 秒 `groupPermissionCache` 及跨版本 `Math.max` 合并（每批同群聚合后直接走 `postbook` 权威版本化缓存）；[LocalMessageSendService](../../../services/postoffice/src/main/java/com/cheeseocean/im/postoffice/send/LocalMessageSendService.java) 网关短 TTL 代理在检测到版本不一致时作废旧缓存并整组重查，消除跨版本混用；[ConversationSeqAllocator](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) 保留唯一分配路径并新增进程内单调高水位围栏，检测到 Redis 异步切主 `CURR` 回退时调用 RedisConversationSeqCacheStore（原 `server/infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/sequence/RedisConversationSeqCacheStore.java`） 的 `discardUntrustedSegment`（按 `LAST <= maxLast` 单 key Lua 围栏删除）强制回源持久化真相源重扩；同时加固 `installLua()` 在 `EXISTS == 0` 丢锁或 `CURR/LAST` 回退时一律返回冲突（`ConversationSeqLockLostException`），禁止盲写陈旧号段。真实多节点 Redis Sentinel/Cluster 切主与并发压测演练待集群环境执行。
 
-**权限。** [LocalMessageSendService 第 299 行](../../services/postoffice/src/main/java/com/cheeseocean/im/postoffice/send/LocalMessageSendService.java#L299) 缓存允许决策，[IngressEventListener 第 879 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L879) 还有独立群权限缓存。同发送者短间隔第二条消息已复现复用旧成员版本，尚未证明实际越权。以权限变更提交点为边界，明确发送资格和接收成员快照的生效规则。群类型、版本、成员资格与禁言状态必须来自一致快照。混合版本批次按版本拆分或整组重新校验。退群、踢人、拉黑、封禁的失效通知要能覆盖网关与编排端。版本不明时不得复用旧允许结果。热缓存、失效通知丢失及并发多发送者三种场景都要验证。
+**权限。** [LocalMessageSendService 第 299 行](../../../services/postoffice/src/main/java/com/cheeseocean/im/postoffice/send/LocalMessageSendService.java#L299) 缓存允许决策，[IngressEventListener 第 879 行](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L879) 还有独立群权限缓存。同发送者短间隔第二条消息已复现复用旧成员版本，尚未证明实际越权。以权限变更提交点为边界，明确发送资格和接收成员快照的生效规则。群类型、版本、成员资格与禁言状态必须来自一致快照。混合版本批次按版本拆分或整组重新校验。退群、踢人、拉黑、封禁的失效通知要能覆盖网关与编排端。版本不明时不得复用旧允许结果。热缓存、失效通知丢失及并发多发送者三种场景都要验证。
 
-**序号。** [ConversationSeqAllocator 第 216 行](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java#L216) 从仓储预留号段，[RedisConversationSeqCacheStore 第 238 行](../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/sequence/RedisConversationSeqCacheStore.java#L238) 在缓存段内推进。缓存完全丢失与切主后恢复旧 CURR 是两个不同故障。隔离环境分别注入全丢键、旧段回退、锁过期、旧节点恢复、并发扩段，核对同一会话中不同消息不得取得同一序号。若旧段可能被重用，在现有分配器内部引入可验证的代际隔离或废弃不可信尾段。禁止新增第二条序号分配路径。
+**序号。** [ConversationSeqAllocator 第 216 行](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java#L216) 从仓储预留号段，RedisConversationSeqCacheStore 第 238 行（原 `server/infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/sequence/RedisConversationSeqCacheStore.java#L238`） 在缓存段内推进。缓存完全丢失与切主后恢复旧 CURR 是两个不同故障。隔离环境分别注入全丢键、旧段回退、锁过期、旧节点恢复、并发扩段，核对同一会话中不同消息不得取得同一序号。若旧段可能被重用，在现有分配器内部引入可验证的代际隔离或废弃不可信尾段。禁止新增第二条序号分配路径。
 
 **验收与止损。** 验收记录要包含权限变更前后版本、发送者和收件集合、已分配范围、可见消息以及切换时序。出现已撤权限仍生效、越权收取、序号重用或回退时，立即隔离受影响群或分片，暂停向其签发新序号，保留原始证据并核实最高已对外发布位置。不能用清空全部缓存或手工调低上界恢复。
 
@@ -255,17 +257,17 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P1-01　控制普通群写放大，保证超级群尾部成员可发现
 
-**状态：本地收敛与发现测试已落地，待集群压测验证阈值。** [SuperGroupSeqNudgeService](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/SuperGroupSeqNudgeService.java) 改为按群合并最新 `(maxSeq, membershipVersion)` 并经受控调度器按节流窗自动续跑余页（单条消息后静默亦可逐步覆盖全部尾部在线成员，节流窗内新序号不再被静默丢弃），同时通过 [P101SuperGroupTailDiscoveryTest](../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P101SuperGroupTailDiscoveryTest.java) 验证 10 万成员超级群提示全丢且节点重启后尾部授权成员仍可通过全量水位同步发现并拉取；[MessageProducer](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/sender/MessageProducer.java) 与 [ImMetrics](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/metrics/ImMetrics.java) 新增低基数写放大计量 `cheeseim.group.fanout.records` / `cheeseim.group.fanout.bytes`，为后续实测复核 500 人阈值与热群单聊延迟影响提供基线。
+**状态：本地收敛与发现测试已落地，待集群压测验证阈值。** [SuperGroupSeqNudgeService](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/SuperGroupSeqNudgeService.java) 改为按群合并最新 `(maxSeq, membershipVersion)` 并经受控调度器按节流窗自动续跑余页（单条消息后静默亦可逐步覆盖全部尾部在线成员，节流窗内新序号不再被静默丢弃），同时通过 [P101SuperGroupTailDiscoveryTest](../../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P101SuperGroupTailDiscoveryTest.java) 验证 10 万成员超级群提示全丢且节点重启后尾部授权成员仍可通过全量水位同步发现并拉取；[MessageProducer](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/sender/MessageProducer.java) 与 [ImMetrics](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/metrics/ImMetrics.java) 新增低基数写放大计量 `cheeseim.group.fanout.records` / `cheeseim.group.fanout.bytes`，为后续实测复核 500 人阈值与热群单聊延迟影响提供基线。
 
-**成本基线。** [MessageProducer 第 123 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/sender/MessageProducer.java#L123) 对模板消息和成员做双重循环。模拟队列实验输入 50 条各含 1 KiB 正文的消息、500 名成员，得到 25,000 条投递记录、26,485,500 字节 Protobuf 负载和 25 次批发送。该数值是编码结果，不含压缩、协议帧和物理副本。[KafkaQueueAdapter 第 149 行](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L149) 在每批等待 Broker 确认。若每批等待 5 ms，25 批累计约 125 ms，实际延迟需分段打点。
+**成本基线。** [MessageProducer 第 123 行](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/sender/MessageProducer.java#L123) 对模板消息和成员做双重循环。模拟队列实验输入 50 条各含 1 KiB 正文的消息、500 名成员，得到 25,000 条投递记录、26,485,500 字节 Protobuf 负载和 25 次批发送。该数值是编码结果，不含压缩、协议帧和物理副本。[KafkaQueueAdapter 第 149 行](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L149) 在每批等待 Broker 确认。若每批等待 5 ms，25 批累计约 125 ms，实际延迟需分段打点。
 
 **实施顺序。**
 
 1. 记录每批消息数、不同群数、成员页大小、实际生成字节、等待确认耗时、每条消息对应的 Redis 操作数和数据库更新行数。按群规模区间统计，单独记录最热分区与单聊 P99。
-2. 对 [IngressEventListener 第 879 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L879) 中未命中的权限查询，先测冷群数与串行耗时。若串行查询拖慢入口，再试验按群批查，限制并发并遵守 P0-07 的快照约束。号段未命中同样统计逐会话等待，不另建分配器。
+2. 对 [IngressEventListener 第 879 行](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L879) 中未命中的权限查询，先测冷群数与串行耗时。若串行查询拖慢入口，再试验按群批查，限制并发并遵守 P0-07 的快照约束。号段未命中同样统计逐会话等待，不另建分配器。
 3. 按目标人数与编码字节限制单个群占用的工作量，为单聊保留处理份额。受理前可明确限流，受理后必须可靠排队或产生可恢复的失败记录。禁止用丢正文换取低延迟。
 4. 保留小群逐成员投递。先拆分编码 CPU、Broker 字节、确认等待和网关排队时间。只有正文重复编码或传输成为瓶颈时才试验按网关共享正文。若瓶颈在成员状态写入，单独试验进度合并。若主要耗时来自慢网关，优先验证 P1-02。压测对比每百万条入口消息的总字节、CPU、未读更新数和故障重放量。策略切换需有版本、生效序号和滞回条件，确保边界消息只有一条权威处理路径。
-5. [SuperGroupSeqNudgeService 第 111 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/SuperGroupSeqNudgeService.java#L111) 按来消息触发，默认每轮最多 20 页、每页 200 人。万人群只发一条时最多提示 4,000 个目标，后续可能没有新触发。消息发布进度须能被会话增量或主动查询发现。按版本合并待提示的最高序号，必要时续跑余页，限制扫描和并发。提示失败不得影响历史可读。
+5. [SuperGroupSeqNudgeService 第 111 行](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/SuperGroupSeqNudgeService.java#L111) 按来消息触发，默认每轮最多 20 页、每页 200 人。万人群只发一条时最多提示 4,000 个目标，后续可能没有新触发。消息发布进度须能被会话增量或主动查询发现。按版本合并待提示的最高序号，必要时续跑余页，限制扫描和并发。提示失败不得影响历史可读。
 
 **验收。** 固定测试 A 为单一 500 人群连续发送并叠加单聊，测试 B 为万人群只发一条后静默。分别注入成员变更、扇出发布一半后重启、提示队列饱和。单聊达到第 4 节目标，正常成员的应收集合完整，离线设备下次同步可发现，发送者不增加自身未读。优化无收益或出现错收时，按策略版本停止新群切换，旧任务按原版本排空。
 
@@ -273,29 +275,29 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P1-02　隔离慢网关、约束重投与离线通知
 
-**状态：本地并发、重试与抑制收敛已通过，待集群慢网关压测验证。** [NettyGatewayPushTransport](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/NettyGatewayPushTransport.java) 在发起异步建连前即通过 CAS 原子预占单节点在途许可，并以单次释放守卫消除超时/断连竞态下的许可泄漏与冷建连突增超发，同时取消小上限静默抬升至 64；新增类型化 [GatewayPushFailureReason](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/GatewayPushFailureReason.java) 注入 [GatewayPushResult](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/GatewayPushResult.java)，[DeliveryEventListener](../../services/postman/src/main/java/com/cheeseocean/im/postman/listener/DeliveryEventListener.java) 彻底移除 `endsWith(":circuit_open")` 等字符串解析分支，统一按类型化失败原因、最大次数、10s 累计重投时限与 50~400ms 有界退避执行定向重投或离线兜底，并对多端部分成功/失败记录 `cheeseim.delivery.retry{action=partial_node_gap}`；[OfflinePushEventListener](../../services/postbox/src/main/java/com/cheeseocean/im/postbox/listener/OfflinePushEventListener.java) 新增批内 `(serverMsgId, userId)` 去重避免同批重复事件并发抢占租约触发 `IN_FLIGHT` 误杀整批，并补齐 `batch_dedup` / `online_suppressed` 指标；[OfflinePushServiceImpl](../../services/postbox/src/main/java/com/cheeseocean/im/postbox/service/impl/OfflinePushServiceImpl.java) 的按厂商舱壁隔离与失败归还日配额已通过反例回归。慢网关 500ms 延迟与真实厂商配额压测待集群环境验证。
+**状态：本地并发、重试与抑制收敛已通过，待集群慢网关压测验证。** [NettyGatewayPushTransport](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/NettyGatewayPushTransport.java) 在发起异步建连前即通过 CAS 原子预占单节点在途许可，并以单次释放守卫消除超时/断连竞态下的许可泄漏与冷建连突增超发，同时取消小上限静默抬升至 64；新增类型化 [GatewayPushFailureReason](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/GatewayPushFailureReason.java) 注入 [GatewayPushResult](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/GatewayPushResult.java)，[DeliveryEventListener](../../../services/postman/src/main/java/com/cheeseocean/im/postman/listener/DeliveryEventListener.java) 彻底移除 `endsWith(":circuit_open")` 等字符串解析分支，统一按类型化失败原因、最大次数、10s 累计重投时限与 50~400ms 有界退避执行定向重投或离线兜底，并对多端部分成功/失败记录 `cheeseim.delivery.retry{action=partial_node_gap}`；[OfflinePushEventListener](../../../services/postbox/src/main/java/com/cheeseocean/im/postbox/listener/OfflinePushEventListener.java) 新增批内 `(serverMsgId, userId)` 去重避免同批重复事件并发抢占租约触发 `IN_FLIGHT` 误杀整批，并补齐 `batch_dedup` / `online_suppressed` 指标；[OfflinePushServiceImpl](../../../services/postbox/src/main/java/com/cheeseocean/im/postbox/service/impl/OfflinePushServiceImpl.java) 的按厂商舱壁隔离与失败归还日配额已通过反例回归。慢网关 500ms 延迟与真实厂商配额压测待集群环境验证。
 
 | 环节 | 风险与改法 | 验证与回退 |
 | --- | --- | --- |
-| 在线路由 | [DeliveryEventListener 第 245 行](../../services/postman/src/main/java/com/cheeseocean/im/postman/listener/DeliveryEventListener.java#L245) 先按节点发起请求，再等待结果。限制单节点在途数、等待时间和待发字节。保留按 gatewayNode 直推及既有降级路径 | 一个网关延迟 500 ms 或持续不可写时，对照健康节点 P99、超时和消费积压。回退时先停止新增并发，再排空已发送请求 |
-| 定向重投 | [DeliveryEventListener 第 466 行](../../services/postman/src/main/java/com/cheeseocean/im/postman/listener/DeliveryEventListener.java#L466) 将失败项重新追加，后续消息可能先到。明确可重试原因、次数、累计时限、退避与最终去向。重投沿用消息身份和业务分区键 | 强制 seq 10 首次失败、11 成功、10 重试成功。接收端最终无遗漏、重复展示和未读翻倍。不得假定同分区键自动恢复原顺序 |
+| 在线路由 | [DeliveryEventListener 第 245 行](../../../services/postman/src/main/java/com/cheeseocean/im/postman/listener/DeliveryEventListener.java#L245) 先按节点发起请求，再等待结果。限制单节点在途数、等待时间和待发字节。保留按 gatewayNode 直推及既有降级路径 | 一个网关延迟 500 ms 或持续不可写时，对照健康节点 P99、超时和消费积压。回退时先停止新增并发，再排空已发送请求 |
+| 定向重投 | [DeliveryEventListener 第 466 行](../../../services/postman/src/main/java/com/cheeseocean/im/postman/listener/DeliveryEventListener.java#L466) 将失败项重新追加，后续消息可能先到。明确可重试原因、次数、累计时限、退避与最终去向。重投沿用消息身份和业务分区键 | 强制 seq 10 首次失败、11 成功、10 重试成功。接收端最终无遗漏、重复展示和未读翻倍。不得假定同分区键自动恢复原顺序 |
 | 多端 | 记录每台设备的结果，区分“任一设备成功”和“所有预期设备完成同步”。一台成功不得覆盖另一台缺口的恢复责任 | 双设备分别在线、慢写、断线重连，按设备对账。已送达设备不因其他设备失败重复提醒 |
-| 离线推送 | [OfflinePushEventListener 第 117 行](../../services/postbox/src/main/java/com/cheeseocean/im/postbox/listener/OfflinePushEventListener.java#L117) 复查路由，[OfflinePushServiceImpl 第 282 行](../../services/postbox/src/main/java/com/cheeseocean/im/postbox/service/impl/OfflinePushServiceImpl.java#L282) 按厂商限并发。普通群可按用户与会话合并通知，单聊和提及独立预算。发出前复核已读、撤回、静音及上线状态 | 使用模拟厂商注入超时、配额拒绝和迟到成功。分别计量候选、策略抑制、实际请求、厂商接受、设备到达。停用合并前核对待发摘要，避免重复通知 |
+| 离线推送 | [OfflinePushEventListener 第 117 行](../../../services/postbox/src/main/java/com/cheeseocean/im/postbox/listener/OfflinePushEventListener.java#L117) 复查路由，[OfflinePushServiceImpl 第 282 行](../../../services/postbox/src/main/java/com/cheeseocean/im/postbox/service/impl/OfflinePushServiceImpl.java#L282) 按厂商限并发。普通群可按用户与会话合并通知，单聊和提及独立预算。发出前复核已读、撤回、静音及上线状态 | 使用模拟厂商注入超时、配额拒绝和迟到成功。分别计量候选、策略抑制、实际请求、厂商接受、设备到达。停用合并前核对待发摘要，避免重复通知 |
 
-**容量换算。** 若每秒 116,667 条投递中有 80% 无在线路由且开启通知，每秒约 93,333 条离线候选。按[单厂商每实例 64 个许可](../../infra/config/src/main/resources/modules/postbox.yml#L17)、4 个副本、平均占用 200 ms 计算，单厂商理想上界约 1,280 次调用/秒。必须实测候选转设备请求的比例、厂商分布和实际配额，不可将两个速率直接相减作为积压量。
+**容量换算。** 若每秒 116,667 条投递中有 80% 无在线路由且开启通知，每秒约 93,333 条离线候选。按[单厂商每实例 64 个许可](../../../infra/config/src/main/resources/modules/postbox.yml#L17)、4 个副本、平均占用 200 ms 计算，单厂商理想上界约 1,280 次调用/秒。必须实测候选转设备请求的比例、厂商分布和实际配额，不可将两个速率直接相减作为积压量。
 
 <a id="p1-03"></a>
 
 ### P1-03　限制重连时的补拉与未读重算
 
-**状态：本地分页、字节预算、批量未读聚合与冷校准治理已通过，待真实 PostgreSQL 执行计划与重连风暴压测验证。** [ConversationFacade](../../services/postdesk/src/main/java/com/cheeseocean/im/postdesk/facade/ConversationFacade.java) 消除显式 `conversationIds > 200` 与 `pullMessages > 50` 区间的静默截断（超限显式拒收或透传标记 `completed=false`），同时新增可向后兼容的游标分页接口 `/max-seqs/page` 与 `/read-snapshots/page`（全会话按活跃时间降序优先恢复，显式 ID 保留调用方优先级）；[ConversationSyncServiceImpl](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java) 与 [HistoryQueryService](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java) 在 50 会话 / 500 条基础上补充 2 MiB 单次响应总字节预算与 `cheeseim.sync.pull` 指标；[JdbcMessageHistoryRepository](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java) 实现 `countUnreadMessagesBatch` 单次范围集合聚合 SQL 替代逐会话串行查询；[ConversationReadSnapshot](../../common/common-api/src/main/java/com/cheeseocean/im/common/api/dto/conversation/ConversationReadSnapshot.java) 新增 `unreadPendingCalibration` 显式标记超 20 冷会话预算或扫描期间发生清空/群版本漂移的待校准快照，拒绝脏写热缓存。SDK 接入分页端点、真实 PostgreSQL 执行计划与重连风暴压测待后续专项验收。
+**状态：本地分页、字节预算、批量未读聚合与冷校准治理已通过，待真实 PostgreSQL 执行计划与重连风暴压测验证。** [ConversationFacade](../../../services/postdesk/src/main/java/com/cheeseocean/im/postdesk/facade/ConversationFacade.java) 消除显式 `conversationIds > 200` 与 `pullMessages > 50` 区间的静默截断（超限显式拒收或透传标记 `completed=false`），同时新增可向后兼容的游标分页接口 `/max-seqs/page` 与 `/read-snapshots/page`（全会话按活跃时间降序优先恢复，显式 ID 保留调用方优先级）；[ConversationSyncServiceImpl](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java) 与 [HistoryQueryService](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java) 在 50 会话 / 500 条基础上补充 2 MiB 单次响应总字节预算与 `cheeseim.sync.pull` 指标；[JdbcMessageHistoryRepository](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java) 实现 `countUnreadMessagesBatch` 单次范围集合聚合 SQL 替代逐会话串行查询；[ConversationReadSnapshot](../../../common/common-api/src/main/java/com/cheeseocean/im/common/api/dto/conversation/ConversationReadSnapshot.java) 新增 `unreadPendingCalibration` 显式标记超 20 冷会话预算或扫描期间发生清空/群版本漂移的待校准快照，拒绝脏写热缓存。SDK 接入分页端点、真实 PostgreSQL 执行计划与重连风暴压测待后续专项验收。
 
-**入口。** [ConversationFacade 第 181 行](../../services/postdesk/src/main/java/com/cheeseocean/im/postdesk/facade/ConversationFacade.java#L181) 对显式 ID 列表取前 200 个，省略列表可进入 [ConversationSyncServiceImpl 第 436 行](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java#L436) 的全会话分支。[HistoryQueryService 第 126 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java#L126) 在一次 RPC 内逐会话查询。若每秒恢复 1,200 台设备，每台拉取 20 个有效会话，未触及总条数上限时仅历史范围查询就可能达到每秒 24,000 次。
+**入口。** [ConversationFacade 第 181 行](../../../services/postdesk/src/main/java/com/cheeseocean/im/postdesk/facade/ConversationFacade.java#L181) 对显式 ID 列表取前 200 个，省略列表可进入 [ConversationSyncServiceImpl 第 436 行](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java#L436) 的全会话分支。[HistoryQueryService 第 126 行](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java#L126) 在一次 RPC 内逐会话查询。若每秒恢复 1,200 台设备，每台拉取 20 个有效会话，未触及总条数上限时仅历史范围查询就可能达到每秒 24,000 次。
 
 1. 先恢复当前会话和近期活跃会话，其余分页推进。显式和省略 ID 两种请求都需要可继续的游标，不能静默截断后标记完成。同步更新当前服务端与 SDK 的分页契约，验证末页和断点续拉。
 2. 保留现有每次至多 50 个会话、合计 500 条的保护，补充响应总字节、每用户并发与全局数据库预算。网关认证、同步、正常发送分开限流，恢复采用带抖动的分批重连。
 3. 对比按范围集合查询与有界并发，基于真实 PostgreSQL 执行计划选型。保留每个会话的权限、上下界、顺序、独立条数限制和撤回覆盖。超预算的范围必须返回可继续的位置。
-4. [ConversationSyncServiceImpl 第 252 行](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java#L252) 的冷未读重算预算为 20 个会话，超出后使用序号差值。按空洞、自发消息、免计未读、撤回构造大于 20 个冷会话的样本。未完成重算时保留待校准状态，避免将差值写为精确结果。回填时校验读取时的已读、最高序号和版本是否仍有效。
+4. [ConversationSyncServiceImpl 第 252 行](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java#L252) 的冷未读重算预算为 20 个会话，超出后使用序号差值。按空洞、自发消息、免计未读、撤回构造大于 20 个冷会话的样本。未完成重算时保留待校准状态，避免将差值写为精确结果。回填时校验读取时的已读、最高序号和版本是否仍有效。
 
 **验收与回退。** 覆盖 0、1、20、21、50、200、5,000 会话，区分冷缓存与热缓存。记录每设备 SQL 数、最大响应字节、连接池排队、未读校准时间及全部页面完成率。恢复后与权威历史对账一致。新查询计划恶化时降回受限串行读取，保留游标并优先服务前台会话。
 
@@ -303,9 +305,9 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P1-04　减少崩溃丢失的个人进度，核算长期资源
 
-**状态：本地异步持久化容错与权威恢复收敛已通过，待真实中间件长期资源与分区清理压测验收。** [ShardedAsyncBatchWriter](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/concurrent/ShardedAsyncBatchWriter.java) 修复了停机后入队静默落入死队列、停机最终落盘及重试耗尽时单条毒记录连坐丢弃同批健康记录、以及 `localRetryBuffers` 最老积压时长观测盲区三类问题，并收紧二级/本地重试缓冲上限与支持 `shutdown(Duration)` 透传至 [UserMaxSeqPersistenceWriter](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/UserMaxSeqPersistenceWriter.java)、[ReadSeqPersistenceWriter](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ReadSeqPersistenceWriter.java) 与 [DeliverySeqPersistenceWriter](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/DeliverySeqPersistenceWriter.java)；同时通过 [P104CrashRecoveryAndAuthorityTest](../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P104CrashRecoveryAndAuthorityTest.java) 固化三类个人进度崩溃丢缓冲+清热缓存后的权威恢复路径（`maxSeq` 由持久历史+成员区间重建，`readSeq` 与 `deliveredSeq` 由持久同步/送达表+幂等 ACK 重放恢复且跨设备不串用）。Kafka/PostgreSQL 分区清理速率、PgBouncer 连接池峰值与 Redis 内存预算待真实环境压测核算。
+**状态：本地异步持久化容错与权威恢复收敛已通过，待真实中间件长期资源与分区清理压测验收。** [ShardedAsyncBatchWriter](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/concurrent/ShardedAsyncBatchWriter.java) 修复了停机后入队静默落入死队列、停机最终落盘及重试耗尽时单条毒记录连坐丢弃同批健康记录、以及 `localRetryBuffers` 最老积压时长观测盲区三类问题，并收紧二级/本地重试缓冲上限与支持 `shutdown(Duration)` 透传至 [UserMaxSeqPersistenceWriter](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/UserMaxSeqPersistenceWriter.java)、[ReadSeqPersistenceWriter](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ReadSeqPersistenceWriter.java) 与 [DeliverySeqPersistenceWriter](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/DeliverySeqPersistenceWriter.java)；同时通过 [P104CrashRecoveryAndAuthorityTest](../../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P104CrashRecoveryAndAuthorityTest.java) 固化三类个人进度崩溃丢缓冲+清热缓存后的权威恢复路径（`maxSeq` 由持久历史+成员区间重建，`readSeq` 与 `deliveredSeq` 由持久同步/送达表+幂等 ACK 重放恢复且跨设备不串用）。Kafka/PostgreSQL 分区清理速率、PgBouncer 连接池峰值与 Redis 内存预算待真实环境压测核算。
 
-**异步落库。** [UserMaxSeqPersistenceWriter 第 50 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/UserMaxSeqPersistenceWriter.java#L50) 以用户与会话合并最高序号。[ShardedAsyncBatchWriter 第 126 行](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/concurrent/ShardedAsyncBatchWriter.java#L126) 分配主队列、回退队列和本地缓冲，重试耗尽与停机最终写失败存在丢弃分支。默认 8 个 worker，每个主队列与回退队列各 5 万项，合计最多 80 万排队项，尚未计本地重试。队列大小不能代替可恢复性。
+**异步落库。** [UserMaxSeqPersistenceWriter 第 50 行](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/UserMaxSeqPersistenceWriter.java#L50) 以用户与会话合并最高序号。[ShardedAsyncBatchWriter 第 126 行](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/concurrent/ShardedAsyncBatchWriter.java#L126) 分配主队列、回退队列和本地缓冲，重试耗尽与停机最终写失败存在丢弃分支。默认 8 个 worker，每个主队列与回退队列各 5 万项，合计最多 80 万排队项，尚未计本地重试。队列大小不能代替可恢复性。
 
 - 对最高序号、已读、设备送达分别指定权威恢复来源。正文可证明消息存在，不能证明用户读过。个人最高可见进度按历史与当时成员区间重建，已读与送达需保存可重放确认依据。
 - 记录最老未落库年龄、待写条数和字节、同步回退次数、重试耗尽、重建差异与完成时间。内存队列满时受控减速，禁止在 Netty 事件循环执行阻塞式补写。
@@ -314,8 +316,8 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 | 资源 | 计算起点 | 验证项与处置 |
 | --- | --- | --- |
 | Kafka | 场景 B 每天约 10.08 亿条 DELIVERY。按 1 KiB/条、7 天、3 副本折算约 21.68 TB 未压缩载荷 | 分 topic 记录实际压缩率、磁盘、复制流量、最热分区年龄与恢复读带宽。容量预算包括死信、索引和重放空间 |
-| PostgreSQL 历史与映射 | 每天 6,000 万条，90 天约 54 亿条映射。若正文也留 90 天且平均 1 KiB，正文约 5.53 TB | 映射与正文保留期分别审批。以接近目标数据量的[分区表](../../../distro/postgres/schema-history-partitioned.sql)验证索引、WAL、清理、备份与恢复。构造已到期数据，稳定清理速率要高于到期新增速率 |
-| 连接池 | [每业务池 32](../../infra/config/src/main/resources/base/storage.yml#L17)，四个业务库服务按 HPA 合计 24～52 个实例，池上限总和 768～1,664。独立历史池按同值另加 192～256 | 测真实活动连接和等待，计入滚动升级峰值。校验 [PgBouncer](../../../distro/postgres/pgbouncer.ini) 后端预算与数据库并发能力。未留余量时禁止只增加副本 |
+| PostgreSQL 历史与映射 | 每天 6,000 万条，90 天约 54 亿条映射。若正文也留 90 天且平均 1 KiB，正文约 5.53 TB | 映射与正文保留期分别审批。以接近目标数据量的[分区表](../../../../distro/postgres/schema-history-partitioned.sql)验证索引、WAL、清理、备份与恢复。构造已到期数据，稳定清理速率要高于到期新增速率 |
+| 连接池 | [每业务池 32](../../../infra/config/src/main/resources/base/storage.yml#L17)，四个业务库服务按 HPA 合计 24～52 个实例，池上限总和 768～1,664。独立历史池按同值另加 192～256 | 测真实活动连接和等待，计入滚动升级峰值。校验 [PgBouncer](../../../../distro/postgres/pgbouncer.ini) 后端预算与数据库并发能力。未留余量时禁止只增加副本 |
 | Redis | 逐类抽样路由、租约、序号、幂等、未读、去重与推送状态的实际键大小、基数与 TTL | 按最热主节点计算内存、命令量和 Lua 时间，叠加副本、碎片与切主余量。隔离测试中验证业务状态不会因缓存淘汰失去恢复依据 |
 | 网关与媒体 | 连接、在途发送、排队消息、堆外缓冲和媒体任务分别预算 | 分别测空闲和活跃连接的 RSS、堆外内存、文件描述符、慢写与 GC。并发 S3 上传授权、下载授权和缩略图积压时，检查鉴权、历史及数据库池等待 |
 
@@ -323,7 +325,7 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P2　控制重复机制和代码复杂度
 
-**状态：代码结构收敛（等价重构）已完成，P2-01 `IngressBatchErrorHandler` 独立推进。** [ConversationSeqAllocator](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) 及其缓存接口已消除具体存储引擎（`Mongo`）命名并收敛为号段预留语义；[IngressEventListener](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) 保留单一编排入口，将权限与持久身份阶段重复的截断释放逻辑、异常租约兜底释放与客户端业务身份构造收敛为单一内部辅助方法（零行为变更，全部既有测试等价回归通过）。
+**状态：代码结构收敛（等价重构）已完成，P2-01 `IngressBatchErrorHandler` 独立推进。** [ConversationSeqAllocator](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) 及其缓存接口已消除具体存储引擎（`Mongo`）命名并收敛为号段预留语义；[IngressEventListener](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) 保留单一编排入口，将权限与持久身份阶段重复的截断释放逻辑、异常租约兜底释放与客户端业务身份构造收敛为单一内部辅助方法（零行为变更，全部既有测试等价回归通过）。
 
 - 保留网关、编排、投递、厂商推送的职责边界。先按工作负载隔离读写资源和消费并发。只有持续压测证明争用且独立扩容收益明确时，才评审新进程或新队列。
 - 保留 `IngressEventListener` 一个编排入口。出现重复的位置转换、租约释放责任不清或无法独立注入发布故障时，按具体问题提取逻辑，以回归测试验证行为。将 `DeliveryEventListener` 中依赖字符串详情的重试决策改为明确结果类型。跨进程枚举沿用稳定 code、desc 与 fromCode。
@@ -338,9 +340,9 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 **状态**　已完成简化并通过真实嵌入式 KRaft Broker 全量回归（`:infra-queue:test` + `:postmaster:test` + 全套架构边界门禁）。主责模块为 `infra-queue`，以 [P0-01](#p0-01) 放行版本为行为基线独立提交重构：
 1. 将消费线程封闭的 `activeRetries` 与 `retryStates` 两张跨线程 `ConcurrentHashMap<Thread, ...>` 合并为单一 `ThreadLocal<ThreadRetryContext>`，并在 `clearThreadState` / `clearThreadStateFor` 及休眠 `finally` 自动回收，消除线程退出残留；
 2. 明确区分三类暂停边界（临时重试保活暂停 / 运维暂停 / 故障保护暂停），并在 `hasActivePausedPartitions` 对外部直接 `container.resumePartition` 恢复的分区自愈清理 `errorPausedPartitions`、`lastPauseException` 与暂停分区计数指标（保留重平衡迁移分区的保护语义，通过 `auditProbe8`）；
-3. 抽离无状态位点、所有权与安全回拨协作者 [IngressOffsetGuard](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressOffsetGuard.java)，保留全部有故障用例支撑的入站策略（前序提交校验、未知失败保护、DLT 确认、C04/C07/C12/C13/C14 与 `auditProbe1..9` 全部行为不变）。
+3. 抽离无状态位点、所有权与安全回拨协作者 [IngressOffsetGuard](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressOffsetGuard.java)，保留全部有故障用例支撑的入站策略（前序提交校验、未知失败保护、DLT 确认、C04/C07/C12/C13/C14 与 `auditProbe1..9` 全部行为不变）。
 
-**问题依据**　[第二轮独立复验第 15 节](P0_01_ACCEPTANCE_REVIEW.md)记录了 C13 的暂停恢复竞态。重试期间直接调用 `consumer.pause`，可能使 Spring Kafka 跳过分区暂停登记，导致控制面已请求恢复而分区仍停滞。[错误处理器](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java)还分别维护重试窗口、逐分区重试进度、故障暂停集合和最近暂停异常。分区撤销、重新分配和线程退出时，这些状态的清理时机需要逐项核对。
+**问题依据**　[第二轮独立复验第 15 节](P0_01_ACCEPTANCE_REVIEW.md)记录了 C13 的暂停恢复竞态。重试期间直接调用 `consumer.pause`，可能使 Spring Kafka 跳过分区暂停登记，导致控制面已请求恢复而分区仍停滞。[错误处理器](../../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java)还分别维护重试窗口、逐分区重试进度、故障暂停集合和最近暂停异常。分区撤销、重新分配和线程退出时，这些状态的清理时机需要逐项核对。
 
 **整改范围**
 
@@ -367,9 +369,9 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 | B 混合社交 | 60 | 20% | 80 | 6,944 | 116,667 | 首轮主验收，按约 7,000 入口、12 万目标投递/秒规划 |
 | C 高活跃社区 | 60 | 20% | 300 | 6,944 | 422,222 | 独立容量结论。若 C 未通过，发布范围不得覆盖该流量分布 |
 
-首轮按峰值在线率 12%、人均在线设备 1.2 计算为 14.4 万连接，测试取整到 15 万，30 秒一次心跳约 5,000 次/秒。另按[架构评估的高在线目标](ASSESSMENT.md)单测 26 万、39 万连接和每秒 5 万次重连。低在线高扇出与高在线低扇出应各自测量。若产品要求两者同时出现，追加组合测试，禁止按独立结果外推。
+首轮按峰值在线率 12%、人均在线设备 1.2 计算为 14.4 万连接，测试取整到 15 万，30 秒一次心跳约 5,000 次/秒。另按[架构评估的高在线目标](../ASSESSMENT.md)单测 26 万、39 万连接和每秒 5 万次重连。低在线高扇出与高在线低扇出应各自测量。若产品要求两者同时出现，追加组合测试，禁止按独立结果外推。
 
-**部署取值。** 按[百万 DAU 覆盖配置](../../../distro/helm/cheeseim/values-million-dau.yaml)及[部署模板](../../../distro/helm/cheeseim/templates/deployment.yaml#L12)，网关 12 副本固定，开启 HPA 的服务以实际运行副本为准。postman 最少 8 实例、每实例 8 个消费线程时，B 平均每线程需完成约 1,823 条/秒。平均批量为 50 条时，整个消费循环预算约 27 ms，满批 200 条时约 110 ms。按实测批量和最慢分区复算，不能将最大批量当成均值。[HPA 模板](../../../distro/helm/cheeseim/templates/hpa.yaml)仅使用 CPU，需同时观察积压年龄、外部等待和可利用分区数。
+**部署取值。** 按[百万 DAU 覆盖配置](../../../../distro/helm/cheeseim/values-million-dau.yaml)及[部署模板](../../../../distro/helm/cheeseim/templates/deployment.yaml#L12)，网关 12 副本固定，开启 HPA 的服务以实际运行副本为准。postman 最少 8 实例、每实例 8 个消费线程时，B 平均每线程需完成约 1,823 条/秒。平均批量为 50 条时，整个消费循环预算约 27 ms，满批 200 条时约 110 ms。按实测批量和最慢分区复算，不能将最大批量当成均值。[HPA 模板](../../../../distro/helm/cheeseim/templates/hpa.yaml)仅使用 CPU，需同时观察积压年龄、外部等待和可利用分区数。
 
 ### 4.2 执行矩阵
 
@@ -421,8 +423,8 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 1. **限定范围。** 记录故障时间窗、版本、租户、分区与 offset 区间、受影响会话及权限版本，优先在原始记录过期前保全核账证据。缺少可验证来源时列为未决，禁止推断已恢复。
 2. **只读预演。** 生成脱敏差异清单，分别标记入口未处理、重复身份、历史缺口、会话视图缺失、个人水位过旧、未读不符。逐类统计，不把合法号段空洞认作丢消息。
 3. **先修事实，再修视图。** 先确定业务身份和原序号，恢复缺失历史及变更覆盖，再恢复授权会话视图、个人可见进度和未读。已有历史仅缺视图时，不重走消息发送和通知链路。
-4. **小批执行。** 修复任务包含唯一批次号、预期旧值、目标值、原因与检查点。并发出现新值时重新计算，禁止无条件覆盖。死信仅按 [DLT 运维手册](../../../docs/DLT_RUNBOOK.md) 由 ops-cli 受控单条重放。跳过的正常记录另按原始来源核对，不直接重置整个消费组。
-5. **复核与中止。** 相同输入再运行一遍应无新增变更。出现权限不明、重复推送、水位回退或差异增长时立即停批，保留已完成清单。对已对外可见数据使用补偿操作，禁止回退序号、批量删历史或清空整库缓存。灾备恢复按[恢复手册](../../../docs/DISASTER_RECOVERY.md)执行。
+4. **小批执行。** 修复任务包含唯一批次号、预期旧值、目标值、原因与检查点。并发出现新值时重新计算，禁止无条件覆盖。死信仅按 [DLT 运维手册](../../../../docs/DLT_RUNBOOK.md) 由 ops-cli 受控单条重放。跳过的正常记录另按原始来源核对，不直接重置整个消费组。
+5. **复核与中止。** 相同输入再运行一遍应无新增变更。出现权限不明、重复推送、水位回退或差异增长时立即停批，保留已完成清单。对已对外可见数据使用补偿操作，禁止回退序号、批量删历史或清空整库缓存。灾备恢复按[恢复手册](../../../../docs/DISASTER_RECOVERY.md)执行。
 
 <a id="release"></a>
 
@@ -461,4 +463,4 @@ cd server
 | 恢复证据 | 故障时序、停止条件、恢复配置、未决数据量、恢复耗时、重放后的重复与遗漏 |
 | 发布决定 | 通过的业务分布与容量边界、未通过的场景、遗留风险和再次验收条件 |
 
-**完成条件。** 所有 P0 均有修复或排除风险的实验证据，目标场景的 P1 已达标，测试差异已核清，灰度与故障恢复演练完成。容量结论随版本、配置和业务分布归档到 [BENCHMARKS.md](BENCHMARKS.md)，同步更新[架构评估](ASSESSMENT.md)和[观测口径](../../../docs/OBSERVABILITY.md)。
+**完成条件。** 所有 P0 均有修复或排除风险的实验证据，目标场景的 P1 已达标，测试差异已核清，灰度与故障恢复演练完成。容量结论随版本、配置和业务分布归档到 [BENCHMARKS.md](../BENCHMARKS.md)，同步更新[架构评估](../ASSESSMENT.md)和[观测口径](../../../../docs/OBSERVABILITY.md)。

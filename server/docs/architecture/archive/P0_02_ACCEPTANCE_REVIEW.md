@@ -1,5 +1,7 @@
 # CheeseIM Server P0-02 首次上线独立验收与过度设计审查报告
 
+> 过程记录 · 会话恢复与续扫专项复验。现行设计见[架构评估](../ASSESSMENT.md)。
+
 | 项目 | 内容 |
 | --- | --- |
 | 验收对象 | [MILLION_DAU_REMEDIATION.md](MILLION_DAU_REMEDIATION.md#p0-02) — P0-02 首条有效序号大于 1 时仍创建会话 |
@@ -42,18 +44,18 @@
 ### D1 [P0 阻断] — 普通群邀请/加人后建会话 RPC 失败时，无版本 `conv:view_ready="R"` 导致新成员长期缺失会话视图
 
 - **文件路径及行号**：
-  - [IngressEventListener.java](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L480-L482)
-  - [IngressEventListener.java](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L1120-L1165)
-  - [GroupFanoutEventListener.java](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/GroupFanoutEventListener.java#L128-L210)
-  - [GroupFacade.java](../../services/postdesk/src/main/java/com/cheeseocean/im/postdesk/facade/GroupFacade.java#L206-L213)
-  - [ServerAdminController.java](../../services/postdesk/src/main/java/com/cheeseocean/im/postdesk/controller/ServerAdminController.java#L291-L297)
-  - [GroupMembershipCommandServiceImpl.java](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/group/GroupMembershipCommandServiceImpl.java#L426-L468)
+  - [IngressEventListener.java](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L480-L482)
+  - [IngressEventListener.java](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L1120-L1165)
+  - [GroupFanoutEventListener.java](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/GroupFanoutEventListener.java#L128-L210)
+  - [GroupFacade.java](../../../services/postdesk/src/main/java/com/cheeseocean/im/postdesk/facade/GroupFacade.java#L206-L213)
+  - [ServerAdminController.java](../../../services/postdesk/src/main/java/com/cheeseocean/im/postdesk/controller/ServerAdminController.java#L291-L297)
+  - [GroupMembershipCommandServiceImpl.java](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/group/GroupMembershipCommandServiceImpl.java#L426-L468)
 - **触发条件**：
   1. 普通群 `g:crew`（`membershipVersion=1`，成员 `u1, u2`）发过消息后，Redis `conv:view_ready:g:crew` 写入无版本常量 `"R"`（默认 TTL 7 天）。
   2. `GroupFacade.inviteMembers` 或 `ServerAdminController.addGroupMembers` 先调用 `groupMembershipCommandService` 提交成员变更（`u3` 入群，`membershipVersion=2`），随后跨进程发起第二次非事务 RPC `conversationService.createGroupChatConversations` 失败、超时或 `postdesk` 进程中断。
   3. 之后 `u2` 发送 `membershipVersion=2` 的新群消息。
 - **实际后果**：`IngressEventListener` 命中无版本 `"R"`，构造 `GroupFanoutEvent(membershipVersion=2, createConversation=false)`；`GroupFanoutEventListener` 跳过 `ensureGroupChatConversations`，直接向 `u3` 投递 `DELIVERY`。新成员 `u3` 持续收到群消息，但服务端会话列表长达 7 天缺少 `g:crew`。
-- **复现证据**：独立探针 [P002GroupAndDeleteIndependentAuditTest.java](../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/P002GroupAndDeleteIndependentAuditTest.java#L68-L324) 执行 `probeD1NormalGroupNewMemberMustNotBeStarvedWhenInviteCreateRpcFailsAndViewReadyIsR`：
+- **复现证据**：独立探针 [P002GroupAndDeleteIndependentAuditTest.java](../../../services/postmaster/src/test/java/com/cheeseocean/im/postmaster/listener/P002GroupAndDeleteIndependentAuditTest.java#L68-L324) 执行 `probeD1NormalGroupNewMemberMustNotBeStarvedWhenInviteCreateRpcFailsAndViewReadyIsR`：
   - `secondFanout.getMembershipVersion() == 2L` 通过；
   - `u3Delivered == true`（`u3` 收到 `DELIVERY`）通过；
   - 断言 `views.get("u3\0g:crew") != null` **失败**（实际为 `null`）。
@@ -64,10 +66,10 @@
 ### D2 [P0 阻断] — `deleteConversation` 读取全局 `conv:maxSeq` 污染用户 `sync_point.max_seq` 并抑制在途新群消息补建视图
 
 - **文件路径及行号**：
-  - [ConversationSettingsMutationService.java](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L360-L377)
-  - [ConversationSettingsMutationService.java](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L449-L469)
-  - [IngressEventListener.java](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L445-L451)
-  - [GroupFanoutEventListener.java](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/GroupFanoutEventListener.java#L247-L255)
+  - [ConversationSettingsMutationService.java](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L360-L377)
+  - [ConversationSettingsMutationService.java](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L449-L469)
+  - [IngressEventListener.java](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L445-L451)
+  - [GroupFanoutEventListener.java](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/GroupFanoutEventListener.java#L247-L255)
 - **触发条件**：
   1. 普通群 `g:crew` 中 `u2` 实收水位为 `seq=1`（`sync_point.max_seq=1`，`uc:max=1`）。
   2. `u1` 发送 `seq=2`；`IngressEventListener` Stage 4b 先推进全局 `conv:maxSeq(g:crew)=2` 并向 `GROUP_FANOUT` 发布异步任务（尚未被 fanout worker 消费）。
@@ -76,7 +78,7 @@
 - **实际后果**：
   1. `u2` 尚未收到的全局 `conv:maxSeq=2` 被错误写入 `u2` 的个人 `sync_point.max_seq`，直接污染 `ConversationSeqResolver`、`ConversationSyncServiceImpl` 与未读语义；
   2. `ensureGroupChatConversations` 以 `floorSeq = max(maxSeq, minSeq) = 2 >= triggerSeq(2)` 误判在途新消息为“删除前旧重放”，**抑制重建 `u2` 视图**并立即将 `seq=2` 投递给 `u2`，导致用户收到新消息但服务端无会话视图。
-- **复现证据**：独立探针 [P002GreenfieldIndependentAuditTest.java](../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P002GreenfieldIndependentAuditTest.java#L40-L72) 执行 `probeD2DeleteConversationMustNotReadGlobalConvMaxSeqOrSuppressInFlightGroupMessage`，三项断言同时失败：
+- **复现证据**：独立探针 [P002GreenfieldIndependentAuditTest.java](../../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P002GreenfieldIndependentAuditTest.java#L40-L72) 执行 `probeD2DeleteConversationMustNotReadGlobalConvMaxSeqOrSuppressInFlightGroupMessage`，三项断言同时失败：
   - `syncPoints.getMaxSeq("u2", "g:crew")` 期望 `1`，实际 `2`；
   - `ensureGroupChatConversations(..., 2L)` 期望 `true`，实际 `false`；
   - `convRepo.findOne("u2", "g:crew")` 期望非空，实际 `null`。
@@ -85,15 +87,15 @@
 ### D3 [P0 阻断] — 删除会话后 Redis 失效失败（或提交后崩溃）导致陈旧 `"R"` 残留最长 7 天，删后新消息无法恢复视图
 
 - **文件路径及行号**：
-  - [ConversationSettingsMutationService.java](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L378-L380)
-  - [ConversationSettingsMutationService.java](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L472-L480)
-  - [RedisConversationStateStore.java](../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/conversation/RedisConversationStateStore.java#L30)
-  - [RedisConversationStateStore.java](../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/conversation/RedisConversationStateStore.java#L588-L638)
+  - [ConversationSettingsMutationService.java](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L378-L380)
+  - [ConversationSettingsMutationService.java](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L472-L480)
+  - [RedisConversationStateStore.java](../../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/conversation/RedisConversationStateStore.java#L30)
+  - [RedisConversationStateStore.java](../../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/conversation/RedisConversationStateStore.java#L588-L638)
 - **触发条件**：直接命中 [MILLION_DAU_REMEDIATION.md](MILLION_DAU_REMEDIATION.md#p0-02) 第 4 条验收项（“注入进程中断、删除后 Redis 失效失败”）。`deleteConversation` 数据库事务提交成功后，`invalidateViewReadyAfterCommit` 调用 `conversationStateStore.invalidateConversationViewReady` 遇到 Redis 超时/异常，或 `postbook` 进程在事务提交后、Redis 调用前崩溃。
 - **实际后果**：
-  1. `invalidateViewReadyAfterCommit` 绕过了同服务已有的 [PostCommitCacheInvalidator](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/cache/PostCommitCacheInvalidator.java#L41)，仅 `catch + log.warn` 静默丢弃失效请求，无任何重试补偿；
+  1. `invalidateViewReadyAfterCommit` 绕过了同服务已有的 [PostCommitCacheInvalidator](../../../common/common-core/src/main/java/com/cheeseocean/im/common/core/cache/PostCommitCacheInvalidator.java#L41)，仅 `catch + log.warn` 静默丢弃失效请求，无任何重试补偿；
   2. `conv:view_ready` 复用 `RedisConversationStateStore.DEFAULT_TTL_SECONDS = 604_800L`（7 天），导致陈旧 `"R"` 最长驻留 7 天，期间所有发往该会话的新消息在 `Ingress` 命中 `"R"` 跳过 `postbook`，被删除侧收到新消息却最长 7 天无法在会话列表恢复会话。
-- **复现证据**：独立探针 [P002GreenfieldIndependentAuditTest.java](../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P002GreenfieldIndependentAuditTest.java#L75-L108) 执行 `probeD3DeleteConversationRedisInvalidationFailureMustSchedulePostCommitRetry`：
+- **复现证据**：独立探针 [P002GreenfieldIndependentAuditTest.java](../../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P002GreenfieldIndependentAuditTest.java#L75-L108) 执行 `probeD3DeleteConversationRedisInvalidationFailureMustSchedulePostCommitRetry`：
   - 日志输出 `WARN postbook -- 提交后失效会话视图就绪标记失败: conversationId=s:u1:u2`；
   - 调用 `invalidator.drainAllNow()` 后 `viewReady` 仍为 `"R"`，断言 `assertNotEquals("R", viewReady.get())` **失败**。
 - **最小修复方案**：
@@ -104,41 +106,41 @@
 ### D4 [P1 阻断] — `JdbcConversationVersionLogRepository.appendBatchEntries` 破坏升序行锁顺序，并发跨会话建会话存在 AB-BA 死锁且外层事务 0 重试
 
 - **文件路径及行号**：
-  - [JdbcConversationVersionLogRepository.java](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcConversationVersionLogRepository.java#L128-L165)
-  - [JdbcSqlSupport.java](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcSqlSupport.java#L132-L141)
-  - [ConversationSettingsMutationService.java](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L172-L196)
+  - [JdbcConversationVersionLogRepository.java](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcConversationVersionLogRepository.java#L128-L165)
+  - [JdbcSqlSupport.java](../../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/business/JdbcSqlSupport.java#L132-L141)
+  - [ConversationSettingsMutationService.java](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L172-L196)
 - **触发条件**：跨会话批量建会话调用 `appendBatchEntries`。方法虽对 `sortedOwners` 排序，但在分片内按 `byOwner.get(owner).size() == 1` 拆分为 `singleDeltaOwners` 与 `multiDeltaOwners`，先对 `singleDeltaOwners` 批量执行 `UPDATE ... WHERE owner_user_id IN (...)`，再对 `multiDeltaOwners` 逐个 `UPDATE`。并发批次 1 `{u1: 2条, u9: 1条}` 锁序为 `u9 -> u1`，批次 2 `{u1: 1条, u9: 2条}` 锁序为 `u1 -> u9`。此外 PostgreSQL 的 `UPDATE ... WHERE IN` 在未使用 `ORDER BY ... FOR UPDATE` 预锁时本身不保证按主键升序加锁。
 - **实际后果**：并发跨会话建会话触发 `im_conversation_version_cursor` AB-BA 死锁（SQLState `40P01` / `40001`）；由于调用位于 `ConversationSettingsMutationService` 外层 `transactionExecutor.execute(...)` 活跃事务内，`JdbcSqlSupport.executeWithDeadlockRetry` 检查 `TransactionSynchronizationManager.isActualTransactionActive() == true` 后直接放弃重试，整批建会话事务中止。
-- **复现证据**：独立探针 [P002VersionLogLockOrderAuditTest.java](../../infra/storage-postgres/src/test/java/com/cheeseocean/im/storage/postgres/P002VersionLogLockOrderAuditTest.java#L86-L101) 在 H2 PostgreSQL 模式挂载 jOOQ `ExecuteListener` 实测：
+- **复现证据**：独立探针 [P002VersionLogLockOrderAuditTest.java](../../../infra/storage-postgres/src/test/java/com/cheeseocean/im/storage/postgres/P002VersionLogLockOrderAuditTest.java#L86-L101) 在 H2 PostgreSQL 模式挂载 jOOQ `ExecuteListener` 实测：
   - 传入 `{u1: 2条, u9: 1条}`，实际游标加锁顺序为 `[u9, u1]`，期望 `[u1, u9]`，断言 **失败**。
 - **最小修复方案**：分片内先执行 `SELECT owner_user_id, version_id, version FROM im_conversation_version_cursor WHERE owner_user_id IN (chunk) ORDER BY owner_user_id ASC FOR UPDATE` 按严格升序一次性锁齐并读取游标，再按分片顺序执行批更新与批插入（同时省去原先 `UPDATE` 后再次 `SELECT` 的一次 SQL 往返）。
 
 ### D5 [P1] — MongoDB `ConversationVersionLogRepositoryImpl.appendBatchEntries` 非原子 `$inc` + 分离 `find` 在同 owner 并发批写时丢日志并产生永久版本空洞
 
 - **文件路径及行号**：
-  - [ConversationVersionLogRepositoryImpl.java](../../infra/storage-mongo/src/main/java/com/cheeseocean/im/storage/mongo/business/impl/ConversationVersionLogRepositoryImpl.java#L118-L174)
+  - [ConversationVersionLogRepositoryImpl.java](../../../infra/storage-mongo/src/main/java/com/cheeseocean/im/storage/mongo/business/impl/ConversationVersionLogRepositoryImpl.java#L118-L174)
 - **触发条件**：两个并发 `ensureSingleChatConversations` / `ensureGroupChatConversations` 批次共享同一 `ownerId`（如 `u1` 同时出现在 `s:u1:u2` 与 `s:u1:u3` 两个并发批次中）。双方均先执行 `incBulk`（游标 `0 -> 1 -> 2`），随后各自执行 `mongoTemplate.find(_id IN validOwners)` 均读到 `version=2`。
 - **实际后果**：双方均以 `startVersion = 2 - 1 + 1 = 2` 生成相同 `_id = u1:vid:2`；随后 `$setOnInsert` 静默丢弃第二条会话的 `INSERT` 日志，且 `version = 1` 永久缺失形成版本空洞，导致 `u1` 的会话增量同步被空洞打断并反复回退全量。
-- **复现证据**：独立探针 [P002MongoVersionLogAuditTest.java](../../infra/storage-mongo/src/test/java/com/cheeseocean/im/storage/mongo/business/impl/P002MongoVersionLogAuditTest.java#L41-L183) 执行 `probeD5ConcurrentAppendBatchEntriesForSameOwnerMustNotDropLogOrCreateVersionHole`：
+- **复现证据**：独立探针 [P002MongoVersionLogAuditTest.java](../../../infra/storage-mongo/src/test/java/com/cheeseocean/im/storage/mongo/business/impl/P002MongoVersionLogAuditTest.java#L41-L183) 执行 `probeD5ConcurrentAppendBatchEntriesForSameOwnerMustNotDropLogOrCreateVersionHole`：
   - `u1` 实际落库版本集合为 `[2]`（期望 `[1, 2]`），版本 `1` 永久丢失，断言 **失败**。
 - **最小修复方案**：MongoDB 游标分配必须原子返回本次增量后的新值（对每个 owner 使用 `findAndModify($inc: delta, returnNew=true)` 并在客户端分批并行或有序执行，严禁先 bulk `$inc` 再分离 `find`），再对返回的精确区间 `[endVersion - delta + 1, endVersion]` 批量写入日志。
 
 ### D6 [P1] — `triggerSeq <= 0L` 魔法值采用 fail-open 语义，误传 0 静默绕过删除/清空防复活保护
 
 - **文件路径及行号**：
-  - [ConversationSettingsMutationService.java](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L216-L217)
-  - [ConversationSettingsMutationService.java](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L256)
-  - [ConversationSettingsMutationService.java](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L445-L447)
+  - [ConversationSettingsMutationService.java](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L216-L217)
+  - [ConversationSettingsMutationService.java](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L256)
+  - [ConversationSettingsMutationService.java](../../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSettingsMutationService.java#L445-L447)
 - **触发条件**：`isAllowedByWatermark` 写作 `return triggerSeq <= 0L || triggerSeq > floorSeq;`；`createGroupChatConversations` 直接转发 `ensureGroupChatConversations(..., 0L)`。任何调用方构造 `EnsureSingleConversationRequest` 漏设 `triggerSeq`（Java 默认 `0L`）或误传非正值时，均绕过水位校验。
 - **实际后果**：违反根 `AGENTS.md §3 #1`（禁止新增魔法值），且 fail-open 语义会在调用方缺省字段时静默复活用户已删除会话。
-- **复现证据**：独立探针 [P002GreenfieldIndependentAuditTest.java](../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P002GreenfieldIndependentAuditTest.java#L111-L133) 执行 `probeD6ZeroTriggerSeqMustFailClosedInsteadOfResurrectingDeletedConversation`：
+- **复现证据**：独立探针 [P002GreenfieldIndependentAuditTest.java](../../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P002GreenfieldIndependentAuditTest.java#L111-L133) 执行 `probeD6ZeroTriggerSeqMustFailClosedInsteadOfResurrectingDeletedConversation`：
   - `EnsureSingleConversationRequest(triggerSeq=0L)` 未抛 `IllegalArgumentException`，且已删除的 `u2` 会话被复活，断言 **失败**。
 - **最小修复方案**：删除 `triggerSeq = 0L` 魔法哨兵；消息驱动接口 `ensureSingleChatConversations` / `ensureGroupChatConversations` 严格校验 `triggerSeq > 0L`（非法直接抛 `IllegalArgumentException`），显式成员动作（建群/加人）走独立内部枚举或独立方法入口（不与消息水位混用 `0L`）。
 
 ### D7 [P2 非阻断观测] — 热会话毫秒级删除竞态窗口与 `ServerAdminController` 超级群建会话既有问题
 
-1. **热会话 1ms 删除 TOCTOU 窗口**（[IngressEventListener.java](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L405-L498)）：热会话命中 `"R"` 跳过 `postbook` 后、在 Stage 5 交付前毫秒内用户恰好删除会话，则该条在途消息交付时服务端未重建视图；下一条新消息会命中 `D:<uuid>` 并立即重建，且客户端收到实时推送时本地 `syncEngine.ts:1007` 会补建本地会话记录。属于无锁 cache-aside 的固有权衡，无需引入分布式锁，但必须在 `postmaster/ARCH.md` 明示边界。
-2. **`ServerAdminController.createGroup` 既有行为**（[ServerAdminController.java](../../services/postdesk/src/main/java/com/cheeseocean/im/postdesk/controller/ServerAdminController.java#L257-L263)）：管理接口创建 `SUPER_GROUP` 时未区分群类型即调用 `createGroupChatConversations`，若第二轮将建群初始视图创建收敛至 `postbook` 内部，可顺带仅对 `NORMAL_GROUP` 执行。
+1. **热会话 1ms 删除 TOCTOU 窗口**（[IngressEventListener.java](../../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L405-L498)）：热会话命中 `"R"` 跳过 `postbook` 后、在 Stage 5 交付前毫秒内用户恰好删除会话，则该条在途消息交付时服务端未重建视图；下一条新消息会命中 `D:<uuid>` 并立即重建，且客户端收到实时推送时本地 `syncEngine.ts:1007` 会补建本地会话记录。属于无锁 cache-aside 的固有权衡，无需引入分布式锁，但必须在 `postmaster/ARCH.md` 明示边界。
+2. **`ServerAdminController.createGroup` 既有行为**（[ServerAdminController.java](../../../services/postdesk/src/main/java/com/cheeseocean/im/postdesk/controller/ServerAdminController.java#L257-L263)）：管理接口创建 `SUPER_GROUP` 时未区分群类型即调用 `createGroupChatConversations`，若第二轮将建群初始视图创建收敛至 `postbook` 内部，可顺带仅对 `NORMAL_GROUP` 执行。
 
 ---
 
@@ -148,7 +150,7 @@
 
 | 审查项 | 现状与来源 | 审查结论 | 依据与收敛动作 |
 | --- | --- | --- | --- |
-| 1. `ConversationService` 新增 `default` 方法是否仍有必要 | [ConversationService.java](../../common/common-api/src/main/java/com/cheeseocean/im/common/api/conversation/ConversationService.java#L88-L124) 给 `ensureSingleChatConversations` 和 `ensureGroupChatConversations` 写了降级调用旧方法的 `default` 实现 | **删除 `default` 实现，改为抽象方法** | 全仓唯一实现是 `ConversationServiceImpl`；无跨版本混部需求；`default` 体还会导致 Mockito 未打桩测试静默走降级分支掩盖缺失断言 |
+| 1. `ConversationService` 新增 `default` 方法是否仍有必要 | [ConversationService.java](../../../common/common-api/src/main/java/com/cheeseocean/im/common/api/conversation/ConversationService.java#L88-L124) 给 `ensureSingleChatConversations` 和 `ensureGroupChatConversations` 写了降级调用旧方法的 `default` 实现 | **删除 `default` 实现，改为抽象方法** | 全仓唯一实现是 `ConversationServiceImpl`；无跨版本混部需求；`default` 体还会导致 Mockito 未打桩测试静默走降级分支掩盖缺失断言 |
 | 2. 是否存在仅为兼容旧版本保留的重复接口 | `ConversationService` 并存 4 个创建方法：`createSingleChatConversation`、`ensureSingleChatConversations`、`createGroupChatConversations`、`ensureGroupChatConversations` | **删除 `createSingleChatConversation`；收敛群创建接口** | ① `createSingleChatConversation` 在全仓 `src/main` **0 处调用**，纯属旧接口残留，连同 `ConversationSettingsMutationService:77-94` 独立写循环一并删除；② `createGroupChatConversations` 仅在 `GroupFacade`（2 处）与 `ServerAdminController`（2 处）作为 `groupMembershipCommandService` 后的非事务第二 RPC 调用，首次上线应将其下沉至 `postbook` `GroupMembershipCommandServiceImpl`（`NORMAL_GROUP` 同事务建视图 + 提交后失效 `conv:view_ready`），若管理面仍需保留显式补建，方法名与参数应清晰区分于消息驱动 `ensureGroupChatConversations` |
 | 3. `triggerSeq=0` 是否仅为兼容旧调用路径引入 | `ConversationSettingsMutationService:217` 调用 `ensureGroupChatConversations(..., 0L)` 且 `isAllowedByWatermark` 对 `<= 0L` 返回 `true` | **删除** | 纯属为合并旧 `createGroupChatConversations` 引入的 fail-open 魔法值（D6）。拆分显式成员入群与消息驱动触发后彻底消失，消息驱动侧强校验 `triggerSeq > 0L` |
 | 4. Repository 是否存在可直接统一的重复方法 | ① `UserConversationRepository` 并存 `void createIfAbsent` + `default boolean insertIfAbsent`、`default void createIfAbsentBatch` + `default List<ConversationKey> insertIfAbsentBatch`；② `ConversationVersionLogRepository` 并存 `default void appendBatch(owners, convId, op)` + `default void appendBatchEntries(List<VersionLogEntry>)` | **直接统一为无冗余抽象契约** | 全仓仅 `Jdbc*` 与 `Mongo` 两套实现，无外部消费者：① `UserConversationRepository` 统一为抽象方法 `boolean createIfAbsent(UserConversation)` 与 `List<ConversationKey> createIfAbsentBatch(List<UserConversation>)`，**删除**接口上非原子的“先 `findOne` 再 `createIfAbsent`” `default` 实现；② `ConversationVersionLogRepository` 统一为 `void appendBatch(List<VersionLogEntry>)`（或保留无歧义重载 `appendBatch(List<String>, String, Operation)` 委托至前者），消除 `appendBatchEntries` 双重命名；③ `findExistingOwnerUserIds` 可**保留**（利用 `idx_im_user_conv_conv_owner` 单会话 500 人覆盖索引，较通用 `findExistingKeys` tuple `IN` 更优） |
@@ -157,7 +159,7 @@
 
 ### 4.6 初始化 Schema 演进方案对比（S1 vs S2）
 
-首次上线可直接修改 [distro/postgres/schema-business.sql](../../../distro/postgres/schema-business.sql)、[distro/mysql/schema-business.sql](../../../distro/mysql/schema-business.sql) 与 Mongo 文档模型，消除用 `sync_point.max_seq` 充当删除水位的语义混用：
+首次上线可直接修改 [distro/postgres/schema-business.sql](../../../../distro/postgres/schema-business.sql)、[distro/mysql/schema-business.sql](../../../../distro/mysql/schema-business.sql) 与 Mongo 文档模型，消除用 `sync_point.max_seq` 充当删除水位的语义混用：
 
 | 维度 | 方案 S1：`im_user_conversation` 软删除（`deleted BOOLEAN` + `deleted_seq BIGINT`） | 方案 S2（**推荐**）：`im_user_conversation_sync_point` 新增 `deleted_seq BIGINT NOT NULL DEFAULT 0`，保持 `im_user_conversation` 物理删除 |
 | --- | --- | --- |

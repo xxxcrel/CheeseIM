@@ -16,12 +16,12 @@ CheeseIM 通过 `CHEESEIM_STORAGE_TYPE` 全局切换存储引擎，推荐以 **P
 ```bash
 export CHEESEIM_STORAGE_TYPE=postgres
 
-# 业务库（21 张表）
+# 业务库（25 张表）
 export CHEESEIM_POSTGRES_URL='jdbc:postgresql://pgbouncer-biz:6432/cheese_im_biz'
 export CHEESEIM_POSTGRES_USERNAME=cheeseim
 export CHEESEIM_POSTGRES_PASSWORD='<secret>'
 
-# 可选：物理拆分历史库（im_message_history + im_message_id_mapping，仅 postmaster 读写）
+# 可选：物理拆分历史库，完整导入历史域 5 张表
 export CHEESEIM_HISTORY_POSTGRES_URL='jdbc:postgresql://pgbouncer-hist:6432/cheese_im_hist'
 export CHEESEIM_HISTORY_POSTGRES_USERNAME=cheeseim
 export CHEESEIM_HISTORY_POSTGRES_PASSWORD='<secret>'
@@ -44,6 +44,8 @@ export CHEESEIM_HISTORY_POSTGRES_PASSWORD='<secret>'
 2. 设置 `CHEESEIM_STORAGE_TYPE=mysql` 与 `CHEESEIM_MYSQL_URL` / 凭据。
 
 ### MongoDB
+
+历史写入依赖多文档事务。独立单节点实例需配置为副本集。
 
 1. 副本集或分片集群（分片执行 `distro/mongo/enable-im-sharding.js`）；
 2. 设置 `CHEESEIM_STORAGE_TYPE=mongo` 与 `MONGODB_URI`（支持按模块覆盖 `*_MONGODB_URI`）。

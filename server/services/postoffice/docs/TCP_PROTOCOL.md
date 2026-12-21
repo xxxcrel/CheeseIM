@@ -42,7 +42,7 @@ CheeseIM 的 TCP 与 WebSocket 长连接协议统一使用 Protobuf envelope。�
 | `connect` | 建连响应。 |
 | `auth` | 认证结果。 |
 | `heartbeat` | 心跳响应。 |
-| `chat_send_ack` | broker 已可靠接收消息的 ACK；`accepted_state=BROKER_ACCEPTED`，不代表历史已持久化或接收设备已送达。 |
+| `chat_send_ack` | broker 已可靠接收消息的 ACK；`accepted_state=CHAT_SEND_BROKER_ACCEPTED`，不代表历史已持久化或接收设备已送达。 |
 | `chat_message` | 服务端投递给客户端的消息。 |
 | `error` | 协议或业务错误。 |
 | `chat_read_notify` | 已读高水位变更通知。通过 control-event outbox 可靠补偿，客户端可按 cursor 补齐。 |

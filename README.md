@@ -130,7 +130,7 @@ CheeseOps 是独立运行的运维管理控制台，与核心消息服务解耦�
 ### 核心设计亮点
 
 - **端到端回执语义解耦**：基于二进制 Protobuf 协议并在服务端强制校验发送方身份，将**受理回执**、**设备送达回执**与**用户已读回执**三阶段语义彻底分离。
-- **严格会话定序与微批持久化**：通过分布式号段预留保障单会话消息序列号严格单调递增，并采用跨会话微批聚合写入，兼顾低延迟与高吞吐。
+- **严格会话定序与微批持久化**：在历史库本地事务内按会话定序，跨会话批量提交消息、幂等映射与附件元数据。
 - **普通群与超大群分级扩散**：普通群采用异步分页写扩散保障实时性，超大群切换为读扩散与节流游标同步，避免热点群写放大。
 - **定向直推与多厂商离线推送**：单进程模式下进程内零开销直投，集群模式下通过内网长连接合帧直推并具备自适应熔断；离线消息自动汇聚至多厂商推送通道（APNs / FCM / 华为 / 小米 / 极光）。
 - **可插拔多引擎存储**：默认以 PostgreSQL 作为主存储方案，通过统一存储抽象适配 MySQL 与 MongoDB，支持业务库与消息历史库分离部署；架构评估、存储规范与压测基线见 [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md)、[STORAGE.md](server/docs/architecture/STORAGE.md) 与 [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md)。
@@ -159,26 +159,23 @@ sequenceDiagram
         G-->>S: Send ACK (accepted)
     and Asynchronous processing
         Q-->>M: Batch consume ingress
-        M->>M: Idempotency check & monotonic seq allocation
-        M->>Q: Publish history event
+        M->>DB: commitBatch (identity, seq, message, mapping, attachment metadata)
+        DB-->>M: Committed snapshot
+        M->>M: Prepare conversation and update watermarks
         M->>Q: Publish delivery event
-        par Targeted online delivery
-            Q-->>P: Batch consume delivery
-            P->>R: Batch lookup online routes
+        Q-->>P: Batch consume delivery
+        P->>R: Batch lookup online routes
+        alt Recipient online
             P->>G: Intranet multiplexed direct push
             G-->>Recv: Deliver message (Protobuf)
-            opt Recipient offline / unreachable
-                P->>Q: Batch publish offline push
-                Q-->>B: Dispatch to multi-vendor push channels
-            end
-        and Batch history persistence
-            Q-->>M: Batch consume history
-            M->>DB: Cross-conversation batch write
+        else Eligible for offline push
+            P->>Q: Batch publish offline push
+            Q-->>B: Dispatch to multi-vendor push channels
         end
     end
 ```
 
-历史持久化消费归属 `postmaster`，发送受理回执、历史批量落库与在线投递三条路径异步解耦。队列语义见 [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) 与 [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md)。
+图示为持久化单聊。发送 ACK 表示队列已受理。`postmaster` 提交历史事务后才发布投递事件，设备送达与已读各自确认。队列语义见 [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) 与 [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md)。
 
 </details>
 

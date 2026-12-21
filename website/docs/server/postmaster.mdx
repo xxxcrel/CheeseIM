@@ -3,30 +3,23 @@ title: postmaster
 description: 消息定序、批量历史落库与群聊分级扩散中心。
 ---
 
-# postmaster <StatusBadge status="validated" />
+# postmaster <StatusBadge status="implemented" />
 
 <Intro>
-`postmaster` 是 CheeseIM 消息主链路的核心处理引擎，负责消费 `INGRESS`、`HISTORY` 与 `GROUP_FANOUT` 三类队列，完成会话定序、跨会话微批落盘、普通群写扩散与超级群水位提示。
+`postmaster` 消费 `INGRESS` 和 `GROUP_FANOUT`。它负责历史事务、历史查询和群扩散。在线投递由 `postman` 执行。
 </Intro>
 
-## 核心职责
+## 从入站到投递
 
-1. **INGRESS 五段批处理**：
-   - 消费按 `conversationId` 分区的消息批次；
-   - 批量认领 Redis Inbox 幂等租约（默认 15s），冲突或已处理条目走精确隔离而非整批打入死信；
-   - 通过 `ConversationSeqAllocator` 为每条新消息分配严格递增 `seq`；
-   - 并行产出 `HISTORY` 持久化批次与 `DELIVERY`（单聊）/ `GROUP_FANOUT`（普通群）投递事件。
-2. **HISTORY 跨会话微批落库**：
-   - 聚合多会话消息为单条多行 `INSERT ... ON CONFLICT DO NOTHING` 写入历史与 ID 映射表，减少数据库往返与 WAL 放大；
-   - 持久化完成后单调推进会话 `durableSeq`。
-3. **群聊分级扩散**：
-   - **普通群（`NORMAL_GROUP`，上限 500 人）**：`member-page-size` 与 `batch-size` 默认配置为 `500`，全员命中单页内存直发快路径，免去作业表状态写入。
-   - **超级群（`SUPER_GROUP`）**：走读扩散，通过 `SuperGroupSeqNudgeService` 按群节流窗口（默认 2000ms）+ 游标轮转 + 30s 不可变 `(groupId, membershipVersion, cursor)` 本地分页缓存向在线成员派发轻量 `SEQ_NUDGE`（16 线程异步池 + `cheeseim.supergroup.nudge` 指标）。
+1. 批量认领 inbox，复核群发送权限。持久消息进入 `commitBatch`，瞬时消息按策略跳过历史写入。
+2. 在历史事务内核对身份与指纹，按会话定序并提交消息、上界、映射和附件元数据。
+3. 提交后准备单聊会话、更新热水位并发布 `DELIVERY`。普通群发布 `GROUP_FANOUT`，由独立消费者按原成员版本与现行权限分页生成投递。超级群采用读扩散和 `SEQ_NUDGE` 提示。
+4. 对需要发布的批次，收到下游队列确认后才完成对应 inbox。若提交后进程中断，重放恢复原消息快照、序号和成员版本。
 
 ## 依赖与探针
 
 - 存储域：`cheeseim.storage.enabled-domains: business,history`
-- 队列监听组：`postmaster-ingress`、`postmaster-history`、`postmaster-group-fanout`
+- 队列监听组：`postmaster-ingress`、`postmaster-group-fanout`
 - Dubbo 与管理探针端口均可配置，`readiness` 检查 `readinessState,storage,redis`
 
 ## 相关文档

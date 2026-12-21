@@ -23,7 +23,7 @@ CheeseIM applies a cohesive "Postal" domain metaphor across the entire server ar
 | **Directory & Ledger** | `postbook` | Social directory & conversation ledger: users, friends, blacklist, groups, incremental conversation sync, delivery/read watermarks, and zero-cache real-time ACLs | Business Storage + Redis |
 | **Parcel Depot** | `postdepot` | Rich-media & attachment warehouse: S3 / Local presigned direct upload & download, magic-bytes verification, conversation authz, async thumbnails, and orphan cleanup | Business Storage + Object Storage + Redis |
 | **Post Office Hall** | `postoffice` | User-facing persistent connection gateway (TCP/WS): handles authentication, maintains online routing, accepts outbound mail (`CHAT_SEND`), and delivers inbound mail (`CHAT_RECV`) | Redis (**zero DB dependency**) |
-| **Sorting & Archives Office** | `postmaster` | Consumes `INGRESS`: performs idempotent deduplication, stamps each message with a monotonic `seq`, micro-batches writes to historical archives (`HISTORY`), and runs write-fanout for normal groups | PostgreSQL / Storage Layer + Redis |
+| **Sorting and archives** | `postmaster` | Consumes `INGRESS`, sequences and stores persistent messages in one transaction, then schedules delivery and fanout | History and business stores, Redis |
 | **Intranet PostMan** | `postman` | Consumes `DELIVERY`: batch-queries which post office hosts each recipient (`RouteSnapshot.gatewayNode`) and dispatches batched frames directly over the intranet; hands off to the mailbox when unreachable | Redis + Business Storage (control event compensation) |
 | **Offline Mailbox** | `postbox` | Consumes `OFFLINE_PUSH`: dispatches offline push notifications for offline users across registered devices and vendors (APNs / FCM / Huawei / Xiaomi / JPush) | Redis only (**zero DB dependency**) |
 
@@ -36,7 +36,7 @@ flowchart LR
     PD -.Dubbo.-> PDP["postdepot\n(Parcel Depot)"]
     C1 -->|TCP / WS| PO1["postoffice\n(Hall Intake)"]
     PO1 -->|INGRESS| PM["postmaster\n(Sequencing + Archive + Group Fanout)"]
-    PM -->|HISTORY| DB["History Storage"]
+    PM -->|commitBatch| DB["History Storage"]
     PM -->|DELIVERY| PN["postman\n(Route Lookup + Direct Push)"]
     PN -->|Online Direct Push| PO2["postoffice\n(Last-Mile Delivery)"]
     PO2 --> C2["Online Recipient"]

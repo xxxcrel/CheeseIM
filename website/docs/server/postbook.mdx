@@ -21,7 +21,7 @@ description: 核心业务服务：用户、好友、黑名单、群组、会话�
 ## 存储与依赖边界
 
 - `cheeseim.storage.enabled-domains: business`（仅连接业务库，不直接写入历史消息块）
-- 历史查询经 `HistoryQueryService` 按 `durableSeq` 上界校验，冷 Redis 场景自动保护尾部一致性
+- `HistoryQueryService` 使用同一读视图的 `findCommittedMaxSeq` 限定历史查询上界，并按删除边界和成员可见区间过滤。
 - 暴露 Dubbo RPC 与内部管理探针（监听端口按配置指定，`readiness` 检查 `readinessState,storage,redis`）
 
 ## 相关文档

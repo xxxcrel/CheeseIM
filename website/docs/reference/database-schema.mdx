@@ -1,6 +1,6 @@
 ---
 title: 数据库 Schema 参考
-description: PostgreSQL 主存储 21 张业务表与历史消息分区/Citus 分布脚本目录。
+description: PostgreSQL 主存储 25 张业务表与历史消息分区/Citus 分布脚本目录。
 ---
 
 # 数据库 Schema 参考 <StatusBadge status="validated" />
@@ -13,8 +13,8 @@ CheeseIM 主存储采用 PostgreSQL，所有 DDL 均以可审阅 SQL 脚本沉�
 
 | 脚本路径 | 规模与用途 |
 | --- | --- |
-| `distro/postgres/schema-business.sql` | 全量 **21 张业务表**、联合主键/索引及高频更新表 HOT `fillfactor` 调优 |
-| `distro/postgres/schema-history.sql` | 单表模式消息历史（`im_message_history` + `im_message_id_mapping`），适合本地与中小规模部署 |
+| `distro/postgres/schema-business.sql` | 全量 **25 张业务表**、联合主键/索引及高频更新表 HOT `fillfactor` 调优 |
+| `distro/postgres/schema-history.sql` | 历史域 5 张表，包含消息、ID 映射、附件元数据、撤回变更与会话序号上界 |
 | `distro/postgres/schema-history-partitioned.sql` | 声明式 **32 路 HASH 分区**消息历史脚本，面向高吞吐生产环境 |
 | `distro/postgres/citus-sharding.sql` | Citus 水平分片脚本，按 `conversation_id` 共置分布（`countUnreadMessages` 等查询携带同列等值条件保障本地 Join） |
 | `distro/postgres/pgbouncer.ini` | 生产级 PgBouncer Transaction Pooling 配置模板 |
@@ -24,7 +24,7 @@ CheeseIM 主存储采用 PostgreSQL，所有 DDL 均以可审阅 SQL 脚本沉�
 1. **用户与社交关系**：用户资料与全局设置、双向好友与申请流转、黑名单。
 2. **群组与成员快照**：群基本信息、按 `(group_id, membership_version)` 版本化的群成员表（支撑普通群写扩散与超级群游标分页）。
 3. **会话与同步状态**：用户会话元数据（`im_user_conversation`）、会话版本变更日志、同步点、设备送达高水位（`im_device_conversation_delivery`）、用户已读高水位与控制事件出箱。
-4. **消息定序与历史**：会话号段表（`im_conversation_sequence`）、普通群扩散作业表（`im_group_fanout_job`）、消息历史表（`im_message_history`）与客户端/服务端消息 ID 映射表（`im_message_id_mapping`）。
+4. **消息定序与历史**：会话序号上界表（`im_conversation_sequence`）、普通群扩散作业表（`im_group_fanout_job`）、消息历史表（`im_message_history`）与客户端/服务端消息 ID 映射表（`im_message_id_mapping`）。
 
 ## 扩展存储脚本清单
 
