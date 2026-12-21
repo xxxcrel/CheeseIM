@@ -13,7 +13,7 @@ class NodeIdentityProviderTest {
     @Test
     void usesExplicitNodeIdWhenConfigured() {
         NodeIdentityProvider provider = new NodeIdentityProvider(
-                "gw-01", "", "cheese-im-postoffice", "prod", "1.0.0", "abc1234", "cluster", "cluster");
+                "gw-01", "cheese-im-postoffice", "prod", "1.0.0", "abc1234", "cluster", "cluster");
         assertEquals("gw-01", provider.getNodeId());
         assertEquals(OpsModuleEnum.POSTOFFICE, provider.getIdentity().module());
         assertEquals("prod", provider.getIdentity().clusterId());
@@ -22,9 +22,9 @@ class NodeIdentityProviderTest {
     @Test
     void generatesUniqueRandomSuffixOnSameHostWhenUnconfigured() {
         NodeIdentityProvider first = new NodeIdentityProvider(
-                "", "", "cheese-im-postbook", "default", "1.0.0", "sha1", "standalone", "standalone");
+                "", "cheese-im-postbook", "default", "1.0.0", "sha1", "standalone", "standalone");
         NodeIdentityProvider second = new NodeIdentityProvider(
-                "", "", "cheese-im-postbook", "default", "1.0.0", "sha1", "standalone", "standalone");
+                "", "cheese-im-postbook", "default", "1.0.0", "sha1", "standalone", "standalone");
         assertNotEquals(first.getNodeId(), second.getNodeId());
         assertTrue(first.getNodeId().contains("-"));
         assertEquals(OpsModuleEnum.POSTBOOK, first.getIdentity().module());
@@ -33,6 +33,6 @@ class NodeIdentityProviderTest {
     @Test
     void rejectsMissingNodeIdForPostOfficeInClusterMode() {
         assertThrows(IllegalStateException.class, () -> new NodeIdentityProvider(
-                " ", " ", "cheese-im-postoffice", "default", "1.0.0", "sha1", "postoffice,cluster", "cluster"));
+                " ", "cheese-im-postoffice", "default", "1.0.0", "sha1", "postoffice,cluster", "cluster"));
     }
 }

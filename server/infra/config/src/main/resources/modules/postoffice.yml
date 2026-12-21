@@ -1,8 +1,6 @@
 # postoffice 领域参数（不含进程级端口/应用名/探针，可安全并入 all-in-one）
 cheeseim:
   postoffice:
-    # 节点唯一标识。all-in-one 可留空；cluster 必须显式设置且重启后保持稳定。
-    node-id: ${CHEESEIM_POSTOFFICE_NODE_ID:}
     direct-push:
       enabled: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ENABLED:true}
       host: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_HOST:0.0.0.0}

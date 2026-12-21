@@ -80,13 +80,11 @@ start_service() {
   local app_args=(
     --cheeseim.queue.data-dir="${CHEESEIM_QUEUE_DATA_DIR}"
     --cheeseim.storage.type="${CHEESEIM_STORAGE_TYPE}"
-    --cheeseim.storage.business.type="${CHEESEIM_BUSINESS_STORAGE_TYPE}"
-    --cheeseim.storage.history.type="${CHEESEIM_HISTORY_STORAGE_TYPE}"
     --spring.data.redis.host="${SPRING_DATA_REDIS_HOST}"
     --spring.data.redis.port="${SPRING_DATA_REDIS_PORT}"
     --cheeseim.postoffice.websocket.enabled="${CHEESEIM_POSTOFFICE_WEBSOCKET_ENABLED}"
   )
-  if [[ "${CHEESEIM_STORAGE_TYPE}" == "postgres" || "${CHEESEIM_BUSINESS_STORAGE_TYPE}" == "postgres" || "${CHEESEIM_HISTORY_STORAGE_TYPE}" == "postgres" ]]; then
+  if [[ "${CHEESEIM_STORAGE_TYPE}" == "postgres" ]]; then
     app_args+=(
       --cheeseim.storage.postgres.url="${CHEESEIM_POSTGRES_URL}"
       --cheeseim.storage.postgres.username="${CHEESEIM_POSTGRES_USERNAME}"
@@ -96,7 +94,7 @@ start_service() {
       --cheeseim.storage.postgres.schema-init-enabled="${CHEESEIM_POSTGRES_SCHEMA_INIT_ENABLED}"
     )
   fi
-  if [[ "${CHEESEIM_STORAGE_TYPE}" == "mongo" || "${CHEESEIM_BUSINESS_STORAGE_TYPE}" == "mongo" || "${CHEESEIM_HISTORY_STORAGE_TYPE}" == "mongo" ]]; then
+  if [[ "${CHEESEIM_STORAGE_TYPE}" == "mongo" ]]; then
     export SPRING_MONGODB_URI="${MONGODB_URI}"
     app_args+=(--spring.mongodb.uri="${MONGODB_URI}")
   fi

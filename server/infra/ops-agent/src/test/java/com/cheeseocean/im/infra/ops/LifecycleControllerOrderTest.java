@@ -52,7 +52,7 @@ class LifecycleControllerOrderTest {
         @Bean
         NodeIdentityProvider nodeIdentityProvider() {
             return new NodeIdentityProvider(
-                    "test-node-1", "", "cheese-im-postmaster", "default", "1.0.0", "sha", "standalone", "standalone");
+                    "test-node-1", "cheese-im-postmaster", "default", "1.0.0", "sha", "standalone", "standalone");
         }
 
         @Bean

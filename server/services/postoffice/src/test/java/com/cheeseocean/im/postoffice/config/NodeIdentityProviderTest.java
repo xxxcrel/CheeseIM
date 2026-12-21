@@ -18,14 +18,14 @@ class NodeIdentityProviderTest {
 
     @Test
     void shouldUseConfiguredNodeIdWhenSet() {
-        NodeIdentityProvider provider = new NodeIdentityProvider("my-custom-node", "cluster");
+        NodeIdentityProvider provider = provider("my-custom-node", "cluster", "");
         assertEquals("my-custom-node", provider.getNodeId());
     }
 
     @Test
     void shouldGenerateHostnameWithRandomSuffixWhenConfiguredIdIsNull() {
-        NodeIdentityProvider first = new NodeIdentityProvider(null, "all");
-        NodeIdentityProvider second = new NodeIdentityProvider(null, "all");
+        NodeIdentityProvider first = provider(null, "all", "");
+        NodeIdentityProvider second = provider(null, "all", "");
         String nodeId = first.getNodeId();
         assertNotNull(nodeId);
         assertFalse(nodeId.isBlank());
@@ -35,7 +35,7 @@ class NodeIdentityProviderTest {
 
     @Test
     void shouldGenerateUuidWhenConfiguredIdIsBlank() {
-        NodeIdentityProvider provider = new NodeIdentityProvider("", "postoffice");
+        NodeIdentityProvider provider = provider("", "postoffice", "");
         String nodeId = provider.getNodeId();
         assertNotNull(nodeId);
         assertFalse(nodeId.isBlank());
@@ -43,7 +43,7 @@ class NodeIdentityProviderTest {
 
     @Test
     void shouldReturnConsistentNodeId() {
-        NodeIdentityProvider provider = new NodeIdentityProvider("consistent-node", "postoffice,cluster");
+        NodeIdentityProvider provider = provider("consistent-node", "postoffice,cluster", "");
         assertEquals(provider.getNodeId(), provider.getNodeId());
         assertEquals(provider.getNodeId(), provider.getNodeId());
     }
@@ -51,16 +51,25 @@ class NodeIdentityProviderTest {
     @Test
     void shouldRejectRandomNodeIdInClusterProfile() {
         IllegalStateException exception = assertThrows(IllegalStateException.class,
-                () -> new NodeIdentityProvider(" ", "postoffice, cluster"));
+                () -> provider(" ", "postoffice, cluster", ""));
 
-        assertTrue(exception.getMessage().contains("CHEESEIM_POSTOFFICE_NODE_ID"));
+        assertTrue(exception.getMessage().contains("CHEESEIM_NODE_ID"));
     }
 
     @Test
     void shouldRejectRandomNodeIdInClusterRuntimeMode() {
         IllegalStateException exception = assertThrows(IllegalStateException.class,
-                () -> new NodeIdentityProvider(" ", "postoffice", " cluster "));
+                () -> provider(" ", "postoffice", " cluster "));
 
-        assertTrue(exception.getMessage().contains("CHEESEIM_POSTOFFICE_NODE_ID"));
+        assertTrue(exception.getMessage().contains("CHEESEIM_NODE_ID"));
+    }
+
+    private static NodeIdentityProvider provider(String configuredNodeId, String activeProfiles, String runtimeMode) {
+        return new NodeIdentityProvider(
+                configuredNodeId,
+                "cheese-im-postoffice",
+                "default",
+                activeProfiles,
+                runtimeMode);
     }
 }

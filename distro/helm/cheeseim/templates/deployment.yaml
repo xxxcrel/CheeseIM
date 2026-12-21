@@ -106,7 +106,7 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
-            - name: CHEESEIM_POSTOFFICE_NODE_ID
+            - name: CHEESEIM_NODE_ID
               value: "$(POD_NAME)"
             - name: CHEESEIM_POSTOFFICE_DIRECT_PUSH_ADVERTISE_HOST
               value: "$(POD_IP)"

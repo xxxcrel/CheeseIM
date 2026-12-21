@@ -35,7 +35,7 @@ bash server/perf/tcp-1w/01-wsl-tune.sh
   ```
 - **仅微服务模式额外需要（Consul `:8500` + Kafka `:9092`）**：
   - Consul 单机多服务需设置 `limits.http_max_conns_per_client = 4000`。
-  - Kafka 预建 12 个主题（12 分区、单机 RF=1）：
+  - Kafka 预建 8 个主题（4 主主题 + 4 DLT，12 分区、单机 RF=1）：
     ```bash
     ./distro/create-im-topics.sh \
       --bootstrap-server 127.0.0.1:9092 \

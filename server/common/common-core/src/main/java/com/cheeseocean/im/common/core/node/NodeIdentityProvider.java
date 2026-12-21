@@ -11,7 +11,7 @@ import java.util.Locale;
  *
  * <p>节点 ID 优先级：
  * <ol>
- *   <li>显式配置 {@code CHEESEIM_NODE_ID}（或兼容项 {@code cheeseim.postoffice.node-id}）</li>
+ *   <li>显式配置 {@code CHEESEIM_NODE_ID}（{@code cheeseim.node.id}）</li>
  *   <li>未显式配置时，自动生成 {@code {sanitizedHostname}-{6位Base36随机熵}}，避免同机多实例冲突</li>
  * </ol>
  * 在 {@code cluster} 模式下，{@code postoffice} 仍强制要求显式配置稳定节点 ID。</p>
@@ -27,7 +27,6 @@ public class NodeIdentityProvider {
 
     public NodeIdentityProvider(
             String configuredNodeId,
-            String legacyPostOfficeNodeId,
             String applicationName,
             String clusterId,
             String version,
@@ -35,7 +34,7 @@ public class NodeIdentityProvider {
             String activeProfiles,
             String runtimeMode) {
         OpsModuleEnum module = OpsModuleEnum.fromApplicationName(applicationName);
-        String resolvedId = resolveNodeId(configuredNodeId, legacyPostOfficeNodeId, module, activeProfiles, runtimeMode);
+        String resolvedId = resolveNodeId(configuredNodeId, module, activeProfiles, runtimeMode);
         String resolvedClusterId = hasText(clusterId) ? clusterId.trim() : "default";
         String resolvedVersion = hasText(version) ? version.trim() : "dev";
         String resolvedGitSha = hasText(gitSha) ? gitSha.trim() : "unknown";
@@ -58,21 +57,17 @@ public class NodeIdentityProvider {
 
     private static String resolveNodeId(
             String configuredNodeId,
-            String legacyPostOfficeNodeId,
             OpsModuleEnum module,
             String activeProfiles,
             String runtimeMode) {
         if (hasText(configuredNodeId)) {
             return configuredNodeId.trim();
         }
-        if (hasText(legacyPostOfficeNodeId)) {
-            return legacyPostOfficeNodeId.trim();
-        }
         boolean clusterMode = containsClusterProfile(activeProfiles)
                 || "cluster".equalsIgnoreCase(trim(runtimeMode));
         if (clusterMode && module == OpsModuleEnum.POSTOFFICE) {
             throw new IllegalStateException(
-                    "cluster 模式必须配置稳定的 CHEESEIM_NODE_ID（或 CHEESEIM_POSTOFFICE_NODE_ID）");
+                    "cluster 模式必须配置稳定的 CHEESEIM_NODE_ID");
         }
         return sanitizeHostname(resolveLocalHostname()) + "-" + randomBase36(6);
     }
