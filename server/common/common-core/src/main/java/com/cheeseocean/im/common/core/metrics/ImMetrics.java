@@ -143,6 +143,22 @@ public final class ImMetrics {
     }
 
     /**
+     * 记录普通群写扩散实际生成的投递记录数与编码字节数，用于评估写放大成本与 500 人分界阈值。
+     */
+    public static void groupFanoutAmplification(long records, long encodedBytes) {
+        if (records > 0L) {
+            Counter.builder("cheeseim.group.fanout.records")
+                    .register(Metrics.globalRegistry)
+                    .increment(records);
+        }
+        if (encodedBytes > 0L) {
+            Counter.builder("cheeseim.group.fanout.bytes")
+                    .register(Metrics.globalRegistry)
+                    .increment(encodedBytes);
+        }
+    }
+
+    /**
      * 记录厂商离线推送调用结果与延迟。provider/result 仅允许低基数枚举值。
      */
     public static void offlinePush(String provider, String result, long startedAtNanos) {

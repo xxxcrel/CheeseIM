@@ -24,18 +24,23 @@ import org.springframework.stereotype.Component;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
  * 超级大群（{@code SUPER_GROUP}）读扩散轻量水位提示服务。
  *
- * <p>按群粒度时间窗节流（默认 2000ms）并限制单次最多扫描页数，构造标准 {@link DispatchPayload} 封装的
- * {@link ContentType#SEQ_NUDGE} 消息经 {@link ControlNotificationDispatcher#dispatchBatch} 仅向在线成员推送，
- * 不写历史、不写成员未读、不进入 {@code DELIVERY} 队列且不触发离线推送。</p>
+ * <p>按群粒度合并待提示的最高序号与成员版本，按时间窗（默认 2000ms）与单轮页数上限（默认 20 页）
+ * 受控续跑余页，确保超大群仅发送单条消息后静默也能逐步覆盖尾部在线成员；提示仅作在线加速，
+ * 提示丢失或节点重启后，授权成员仍可通过会话水位查询与拉取发现完整消息。</p>
  */
 @Component
 public class SuperGroupSeqNudgeService {
@@ -58,8 +63,14 @@ public class SuperGroupSeqNudgeService {
     // (groupId, membershipVersion, cursor, pageSize) 对应不可变成员快照，短 TTL 缓存避免高频 nudge 重复打穿 DB。
     private final BoundedLocalCache<String, GroupMemberPage> memberPageCache =
             new BoundedLocalCache<>(MEMBER_PAGE_CACHE_MAX_ENTRIES);
+    /** 待提示的按群合并最新目标（高水位 + 成员版本），有界防止异常群数导致内存无界增长。 */
+    private final ConcurrentHashMap<String, PendingNudge> pendingNudges = new ConcurrentHashMap<>();
+    /** 已安排延迟续跑的群集合，保证同一群至多存在一个延迟续跑任务。 */
+    private final Set<String> scheduledContinuations = ConcurrentHashMap.newKeySet();
     private final Executor executor;
     private final ExecutorService ownedExecutor;
+    private final ScheduledExecutorService continuationScheduler;
+    private final ScheduledExecutorService ownedScheduler;
 
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher controlNotificationDispatcher;
@@ -87,6 +98,10 @@ public class SuperGroupSeqNudgeService {
                 new ThreadPoolExecutor.DiscardOldestPolicy());
         this.executor = pool;
         this.ownedExecutor = pool;
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(
+                new DaemonThreadFactory("super-group-nudge-sched-"));
+        this.continuationScheduler = scheduler;
+        this.ownedScheduler = scheduler;
     }
 
     SuperGroupSeqNudgeService(
@@ -96,6 +111,18 @@ public class SuperGroupSeqNudgeService {
             long nudgeIntervalMillis,
             int maxPagesPerNudge,
             Executor executor) {
+        this(groupMembershipFacade, controlNotificationDispatcher, enabled,
+                nudgeIntervalMillis, maxPagesPerNudge, executor, null);
+    }
+
+    SuperGroupSeqNudgeService(
+            GroupMembershipFacade groupMembershipFacade,
+            ControlNotificationDispatcher controlNotificationDispatcher,
+            boolean enabled,
+            long nudgeIntervalMillis,
+            int maxPagesPerNudge,
+            Executor executor,
+            ScheduledExecutorService continuationScheduler) {
         this.groupMembershipFacade = groupMembershipFacade;
         this.controlNotificationDispatcher = controlNotificationDispatcher;
         this.enabled = enabled;
@@ -103,10 +130,13 @@ public class SuperGroupSeqNudgeService {
         this.maxPagesPerNudge = Math.max(1, maxPagesPerNudge);
         this.executor = executor;
         this.ownedExecutor = null;
+        this.continuationScheduler = continuationScheduler;
+        this.ownedScheduler = null;
     }
 
     /**
-     * 若当前超级大群超过节流窗口，则异步向在线成员发送一次轻量 {@code SEQ_NUDGE} 水位提示。
+     * 按群合并最新待提示的最高序号与成员版本；超出节流窗口立即执行一轮有界页扫描，
+     * 节流窗口内则记录待合并目标并在窗口到期后由受控续跑器补发，避免单条消息或突发末尾水位丢失。
      */
     public void nudgeIfDue(String groupId, String conversationId, long maxSeq, long membershipVersion) {
         if (!enabled || groupId == null || groupId.isBlank()
@@ -115,22 +145,79 @@ public class SuperGroupSeqNudgeService {
                 || controlNotificationDispatcher == null) {
             return;
         }
+        if (pendingNudges.size() >= MAX_TRACKED_GROUPS && !pendingNudges.containsKey(groupId)) {
+            ImMetrics.superGroupNudge("capacity_dropped");
+            return;
+        }
+        pendingNudges.compute(groupId, (ignored, existing) -> mergePending(existing, conversationId, maxSeq, membershipVersion));
+
         long now = System.currentTimeMillis();
         if (Boolean.TRUE.equals(nudgeThrottleCache.getIfPresent(groupId, now))) {
+            scheduleContinuationIfAvailable(groupId);
             return;
         }
         nudgeThrottleCache.put(groupId, Boolean.TRUE, nudgeIntervalMillis, now);
-        executor.execute(() -> dispatchNudgePages(groupId, conversationId, maxSeq, membershipVersion));
+        submitNudgeSlice(groupId);
     }
 
-    private void dispatchNudgePages(String groupId, String conversationId, long maxSeq, long membershipVersion) {
+    private static PendingNudge mergePending(
+            PendingNudge existing,
+            String conversationId,
+            long maxSeq,
+            long membershipVersion) {
+        if (existing == null) {
+            return new PendingNudge(conversationId, maxSeq, membershipVersion);
+        }
+        long nextSeq = Math.max(existing.maxSeq(), maxSeq);
+        long nextVersion = Math.max(existing.membershipVersion(), membershipVersion);
+        return new PendingNudge(conversationId, nextSeq, nextVersion);
+    }
+
+    private void submitNudgeSlice(String groupId) {
+        try {
+            executor.execute(() -> dispatchNudgePages(groupId));
+        } catch (RejectedExecutionException exception) {
+            ImMetrics.superGroupNudge("rejected");
+        }
+    }
+
+    private void scheduleContinuationIfAvailable(String groupId) {
+        if (continuationScheduler == null || continuationScheduler.isShutdown()) {
+            return;
+        }
+        if (!scheduledContinuations.add(groupId)) {
+            return;
+        }
+        try {
+            continuationScheduler.schedule(() -> {
+                scheduledContinuations.remove(groupId);
+                if (!pendingNudges.containsKey(groupId)) {
+                    return;
+                }
+                nudgeThrottleCache.put(groupId, Boolean.TRUE, nudgeIntervalMillis, System.currentTimeMillis());
+                submitNudgeSlice(groupId);
+            }, nudgeIntervalMillis, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException exception) {
+            scheduledContinuations.remove(groupId);
+            ImMetrics.superGroupNudge("rejected");
+        }
+    }
+
+    private void dispatchNudgePages(String groupId) {
+        PendingNudge target = pendingNudges.get(groupId);
+        if (target == null) {
+            return;
+        }
+        String conversationId = target.conversationId();
+        long maxSeq = target.maxSeq();
+        long membershipVersion = target.membershipVersion();
         try {
             long now = System.currentTimeMillis();
             NudgeCursor saved = nudgeCursorCache.getIfPresent(groupId, now);
             long afterJoinedVersion = Long.MIN_VALUE;
             String afterUserId = "";
             String afterEpochId = "";
-            // 超过单轮最大页数的超大群通过游标轮转向后推进，避免第 2001+ 成员永久收不到水位提示。
+            // 超过单轮最大页数的超大群通过游标轮转向后推进，避免尾部成员永久收不到水位提示。
             if (saved != null && saved.membershipVersion() == membershipVersion) {
                 afterJoinedVersion = saved.afterJoinedVersion();
                 afterUserId = saved.afterUserId();
@@ -171,12 +258,18 @@ public class SuperGroupSeqNudgeService {
             }
             if (reachedEnd) {
                 nudgeCursorCache.invalidate(groupId);
+                // 仅当处理期间未有更高水位或新版本到达时才清除待提示状态；否则续跑覆盖新水位。
+                boolean cleared = pendingNudges.remove(groupId, target);
+                if (!cleared && pendingNudges.containsKey(groupId)) {
+                    scheduleContinuationIfAvailable(groupId);
+                }
             } else {
                 nudgeCursorCache.put(
                         groupId,
                         new NudgeCursor(membershipVersion, afterJoinedVersion, afterUserId, afterEpochId),
                         CURSOR_TTL_MILLIS,
                         System.currentTimeMillis());
+                scheduleContinuationIfAvailable(groupId);
             }
         } catch (RuntimeException exception) {
             ImMetrics.superGroupNudge("error");
@@ -204,6 +297,12 @@ public class SuperGroupSeqNudgeService {
             memberPageCache.put(cacheKey, loaded, MEMBER_PAGE_CACHE_TTL_MS, now);
         }
         return loaded;
+    }
+
+    private record PendingNudge(
+            String conversationId,
+            long maxSeq,
+            long membershipVersion) {
     }
 
     private record NudgeCursor(
@@ -241,6 +340,9 @@ public class SuperGroupSeqNudgeService {
 
     @PreDestroy
     public void shutdown() {
+        if (ownedScheduler != null) {
+            ownedScheduler.shutdownNow();
+        }
         if (ownedExecutor != null) {
             ownedExecutor.shutdown();
         }

@@ -17,7 +17,7 @@
 | `BlockHistoryPersistenceService` | `history/BlockHistoryPersistenceService.java` | 委托 `MessageHistoryRepository` 批量幂等落盘消息历史、附件元数据与 ID 映射，并推进 `durableSeq` |
 | `DefaultMessagePolicyEngine` | `service/DefaultMessagePolicyEngine.java` | 仅输出实际消费的 `persistHistory`/`notification`/`sendDelivery` |
 | `GroupFanoutPlanner` | `service/GroupFanoutPlanner.java` | 群扩散规划器：成员切片 + delivery key 生成（`g:{groupId}:{memberId}`） |
-| `SuperGroupSeqNudgeService` | `service/SuperGroupSeqNudgeService.java` | 超级群按群节流的轻量级在线 seq 提示服务（配合 `BoundedLocalCache` 控制窗口频次，支持分页游标轮转覆盖超过单轮页上限的超大群成员） |
+| `SuperGroupSeqNudgeService` | `service/SuperGroupSeqNudgeService.java` | 超级群按群合并待提示最高序号与成员版本、按窗口受控续跑余页的轻量在线 seq 提示服务（单条消息静默后自动受控续跑至尾部成员，提示丢失或节点重启由会话主动水位同步兜底） |
 | `UserMaxSeqPersistenceWriter` | `service/UserMaxSeqPersistenceWriter.java` | 用户 maxSeq 异步批量写主存储（按 userId 分桶多线程 drain + 单桶聚合最大水位，workerCount/queueCapacity 可配） |
 | `MessageMutationServiceImpl` | `mutation/MessageMutationServiceImpl.java` | 按 serverMsgId 点查原消息，校验发送者/会话/两分钟窗口，幂等 upsert `message_mutation(REVOKED)`；撤回控制事件保留 7 天并经 `appendPartitioned -> appendBatch` 单次批写、`invalidateUnreadBatch` 批删热未读与 `dispatchBatch` 合并在线通知（>16 人大群异步派发）；按 `createdAt + mutationId` 复合游标提供离线增量同步并校验会话成员权限 |
 

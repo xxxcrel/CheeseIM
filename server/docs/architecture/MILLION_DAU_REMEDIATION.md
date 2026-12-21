@@ -255,6 +255,8 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P1-01　控制普通群写放大，保证超级群尾部成员可发现
 
+**状态：本地收敛与发现测试已落地，待集群压测验证阈值。** [SuperGroupSeqNudgeService](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/SuperGroupSeqNudgeService.java) 改为按群合并最新 `(maxSeq, membershipVersion)` 并经受控调度器按节流窗自动续跑余页（单条消息后静默亦可逐步覆盖全部尾部在线成员，节流窗内新序号不再被静默丢弃），同时通过 [P101SuperGroupTailDiscoveryTest](../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P101SuperGroupTailDiscoveryTest.java) 验证 10 万成员超级群提示全丢且节点重启后尾部授权成员仍可通过全量水位同步发现并拉取；[MessageProducer](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/sender/MessageProducer.java) 与 [ImMetrics](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/metrics/ImMetrics.java) 新增低基数写放大计量 `cheeseim.group.fanout.records` / `cheeseim.group.fanout.bytes`，为后续实测复核 500 人阈值与热群单聊延迟影响提供基线。
+
 **成本基线。** [MessageProducer 第 123 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/sender/MessageProducer.java#L123) 对模板消息和成员做双重循环。模拟队列实验输入 50 条各含 1 KiB 正文的消息、500 名成员，得到 25,000 条投递记录、26,485,500 字节 Protobuf 负载和 25 次批发送。该数值是编码结果，不含压缩、协议帧和物理副本。[KafkaQueueAdapter 第 149 行](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/KafkaQueueAdapter.java#L149) 在每批等待 Broker 确认。若每批等待 5 ms，25 批累计约 125 ms，实际延迟需分段打点。
 
 **实施顺序。**

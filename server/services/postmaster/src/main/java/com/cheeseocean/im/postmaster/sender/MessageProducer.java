@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoQueueMessage;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueProducer;
@@ -133,6 +134,8 @@ public class MessageProducer implements QueueProducer<Message> {
         }
         int initialCapacity = Math.min(MAX_FANOUT_SEND_BATCH, protoTemplates.size() * targets.size());
         List<KeyedMessage<byte[]>> payloads = new ArrayList<>(initialCapacity);
+        long totalRecords = 0L;
+        long totalBytes = 0L;
         for (ProtoQueueMessage template : protoTemplates) {
             for (KeyedMessage<String> target : targets) {
                 if (target == null) {
@@ -142,7 +145,10 @@ public class MessageProducer implements QueueProducer<Message> {
                         .setMsg(template.getMsg().toBuilder()
                                 .setReceiverId(target.payload() == null ? "" : target.payload()))
                         .build();
-                payloads.add(new KeyedMessage<>(target.key(), copy.toByteArray()));
+                byte[] encoded = copy.toByteArray();
+                totalRecords++;
+                totalBytes += encoded.length;
+                payloads.add(new KeyedMessage<>(target.key(), encoded));
                 if (payloads.size() >= MAX_FANOUT_SEND_BATCH) {
                     queueAdapter.sendBatch(TopicNames.DELIVERY, payloads);
                     payloads.clear();
@@ -152,5 +158,6 @@ public class MessageProducer implements QueueProducer<Message> {
         if (!payloads.isEmpty()) {
             queueAdapter.sendBatch(TopicNames.DELIVERY, payloads);
         }
+        ImMetrics.groupFanoutAmplification(totalRecords, totalBytes);
     }
 }
