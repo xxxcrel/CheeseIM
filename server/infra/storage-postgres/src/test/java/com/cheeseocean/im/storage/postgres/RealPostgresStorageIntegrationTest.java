@@ -136,6 +136,54 @@ class RealPostgresStorageIntegrationTest {
                     new JdbcConversationSequenceRepository(dsl, tx);
             JdbcUserConversationSyncPointRepository syncRepo =
                     new JdbcUserConversationSyncPointRepository(dsl, tx);
+            // S01：真实适配器原始页、首写竞争、回绕及事务回滚。
+            String repairUser = "repair-" + tag;
+            List<UserConversationSyncPointRepository.MaxSeqUpdate> repairs = new ArrayList<>();
+            for (int i = 0; i < 601; i++) {
+                repairs.add(new UserConversationSyncPointRepository.MaxSeqUpdate(
+                        repairUser, "g:%04d".formatted(i), 10L));
+            }
+            repairs.add(new UserConversationSyncPointRepository.MaxSeqUpdate(repairUser, "s:tail", 10L));
+            syncRepo.updateMaxSeqBatch(repairs);
+            String after = null;
+            int scanned = 0;
+            for (int page = 0; page < 4; page++) {
+                var points = syncRepo.findViewRepairPage(repairUser, after, 200);
+                assertThat(points).hasSize(page < 3 ? 200 : 2);
+                scanned += points.size();
+                after = points.getLast().getConversationId();
+            }
+            assertThat(scanned).isEqualTo(602);
+            assertThat(after).isEqualTo("s:tail");
+            assertThat(syncRepo.findViewRepairPage(repairUser, after, 200)).isEmpty();
+            var initialRepair = syncRepo.findViewRepairCheckpoint(repairUser);
+            try (ExecutorService repairPool = Executors.newFixedThreadPool(2)) {
+                List<Callable<Boolean>> races = List.of(
+                        () -> syncRepo.compareAndSetViewRepairCheckpoint(repairUser, initialRepair, "g:0199", false),
+                        () -> syncRepo.compareAndSetViewRepairCheckpoint(repairUser, initialRepair, "g:0399", false));
+                int winners = 0;
+                for (Future<Boolean> result : repairPool.invokeAll(races)) {
+                    if (result.get()) {
+                        winners++;
+                    }
+                }
+                assertThat(winners).isEqualTo(1);
+            }
+            var advancedRepair = syncRepo.findViewRepairCheckpoint(repairUser);
+            assertThat(syncRepo.compareAndSetViewRepairCheckpoint(repairUser, advancedRepair, null, true)).isTrue();
+            var wrappedRepair = syncRepo.findViewRepairCheckpoint(repairUser);
+            assertThat(wrappedRepair).isEqualTo(
+                    new UserConversationSyncPointRepository.ViewRepairCheckpoint(1L, null, 2L));
+            assertThat(syncRepo.compareAndSetViewRepairCheckpoint(repairUser, initialRepair, "g:stale", false)).isFalse();
+            assertThat(syncRepo.compareAndSetViewRepairCheckpoint(repairUser, advancedRepair, "g:stale", false)).isFalse();
+            assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
+                assertThat(syncRepo.compareAndSetViewRepairCheckpoint(repairUser, wrappedRepair, "g:rollback", false)).isTrue();
+                throw new IllegalStateException("rollback repair checkpoint");
+            })).isInstanceOf(IllegalStateException.class);
+            assertThat(syncRepo.findViewRepairCheckpoint(repairUser)).isEqualTo(wrappedRepair);
+            syncRepo.updateMaxSeq(repairUser, "g:0000a", 11L);
+            assertThat(syncRepo.findViewRepairPage(repairUser, null, 200))
+                    .extracting(point -> point.getConversationId()).contains("g:0000a");
             JdbcDeviceConversationDeliveryRepository deliveryRepo =
                     new JdbcDeviceConversationDeliveryRepository(dsl, tx);
             JdbcGroupFanoutJobStore fanoutStore =
