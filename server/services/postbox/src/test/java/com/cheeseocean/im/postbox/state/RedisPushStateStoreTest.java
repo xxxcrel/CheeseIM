@@ -17,7 +17,6 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -27,7 +26,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 验证 {@link RedisPushStateStore} 的单 key Lua 租约状态机、ownerToken 围栏、模糊结果保留去重与旧格式兼容。
+ * 验证 {@link RedisPushStateStore} 的单 key Lua 租约状态机、ownerToken 围栏与模糊结果保留去重。
  *
  * @author xxxcrel
  */
@@ -138,7 +137,7 @@ class RedisPushStateStoreTest {
     }
 
     @Test
-    void parseAttemptShouldSupportBothV2AndLegacyFormat() {
+    void parseAttemptShouldParseV2AndRejectNonV2Format() {
         RedisPushStateStore store = new RedisPushStateStore(
                 mock(StringRedisTemplate.class), 86400L, 30_000L, 3,
                 Clock.fixed(FIXED_TIME, ZoneOffset.UTC), () -> "owner-1");
@@ -153,13 +152,7 @@ class RedisPushStateStoreTest {
         assertEquals("vendor timeout", v2.get().getLastError());
         assertFalse(v2.get().isCancelled());
 
-        Optional<PushAttempt> legacyActive = store.parseAttempt("msg-1", "user-1", "1700000000000|0");
-        assertTrue(legacyActive.isPresent());
-        assertFalse(legacyActive.get().isCancelled());
-        assertNull(legacyActive.get().getLastError());
-
-        Optional<PushAttempt> legacyCancelled = store.parseAttempt("msg-1", "user-1", "1700000000000|1");
-        assertTrue(legacyCancelled.isPresent());
-        assertTrue(legacyCancelled.get().isCancelled());
+        assertTrue(store.parseAttempt("msg-1", "user-1", "1700000000000|0").isEmpty());
+        assertTrue(store.parseAttempt("msg-1", "user-1", "1700000000000|1").isEmpty());
     }
 }

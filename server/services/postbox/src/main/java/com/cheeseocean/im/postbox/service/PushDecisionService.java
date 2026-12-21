@@ -38,7 +38,6 @@ public class PushDecisionService {
             case ALREADY_SUCCEEDED -> new PushDecision(false, null, "already-succeeded", PushOutcomeType.SUPPRESSED);
             case SKIPPED -> new PushDecision(false, null, "skipped", PushOutcomeType.SUPPRESSED);
             case CANCELLED -> new PushDecision(false, null, "cancelled", PushOutcomeType.SUPPRESSED);
-            case LEGACY_CLAIMED -> new PushDecision(false, null, "duplicate-attempt", PushOutcomeType.SUPPRESSED);
             case IN_FLIGHT -> new PushDecision(false, null, "attempt-in-flight", PushOutcomeType.RETRYABLE_FAILED);
             case AMBIGUOUS_ACTIVE -> new PushDecision(false, null, "ambiguous-in-flight", PushOutcomeType.AMBIGUOUS);
             case TERMINAL_FAILED -> new PushDecision(false, null, "terminal-failed", PushOutcomeType.TERMINAL_FAILED);

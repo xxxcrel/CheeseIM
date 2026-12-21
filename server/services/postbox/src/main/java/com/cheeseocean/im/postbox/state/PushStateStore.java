@@ -115,8 +115,7 @@ public interface PushStateStore {
         TERMINAL_FAILED("已处于最终失败终态"),
         EXHAUSTED("重试次数已耗尽"),
         SKIPPED("业务跳过终态"),
-        CANCELLED("已取消"),
-        LEGACY_CLAIMED("旧格式已占坑");
+        CANCELLED("已取消");
 
         private final String desc;
 

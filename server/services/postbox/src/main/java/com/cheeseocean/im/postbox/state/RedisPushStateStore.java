@@ -24,8 +24,7 @@ import java.util.function.Supplier;
  * 基于 Redis 单 key Lua 的离线推送租约状态存储。
  *
  * <p>每个 {@code serverMsgId} 使用一个 HASH 维护 {@code state:{userId}} 与 {@code attempt:{userId}}，
- * 保证 claim、租约过期恢复、ownerToken 围栏提交、上限收敛与已确认/已读抑制均在同一 Redis key 内原子完成，
- * 同时兼容 v1 格式（{@code createdAt|0} / {@code createdAt|1}）字段读取。</p>
+ * 保证 claim、租约过期恢复、ownerToken 围栏提交、上限收敛与已确认/已读抑制均在同一 Redis key 内原子完成。</p>
  *
  * @author xxxcrel
  */
@@ -299,42 +298,29 @@ public class RedisPushStateStore implements PushStateStore {
     }
 
     Optional<PushAttempt> parseAttempt(String serverMsgId, String userId, String value) {
-        if (value == null || value.isBlank()) {
+        if (value == null || value.isBlank() || !value.startsWith(FORMAT_VERSION + "|")) {
             return Optional.empty();
         }
-        if (value.startsWith(FORMAT_VERSION + "|")) {
-            String[] parts = value.split("\\|", 7);
-            if (parts.length < 7) {
-                return Optional.empty();
-            }
-            try {
-                Instant createdAt = Instant.ofEpochMilli(Long.parseLong(parts[1]));
-                PushAttemptState state = PushAttemptState.fromCode(parts[2]);
-                int count = Integer.parseInt(parts[3]);
-                long leaseUntil = Long.parseLong(parts[4]);
-                String owner = parts[5];
-                String lastError = parts[6].isEmpty() ? null : parts[6];
-                return Optional.of(new PushAttempt(
-                        serverMsgId,
-                        userId,
-                        createdAt,
-                        state == null ? PushAttemptState.CLAIMED : state,
-                        count,
-                        leaseUntil,
-                        owner,
-                        lastError));
-            } catch (NumberFormatException ignored) {
-                return Optional.empty();
-            }
+        String[] parts = value.split("\\|", 7);
+        if (parts.length < 7) {
+            return Optional.empty();
         }
-        String[] parts = value.split("\\|", -1);
         try {
-            boolean cancelled = parts.length > 1 && "1".equals(parts[1]);
+            Instant createdAt = Instant.ofEpochMilli(Long.parseLong(parts[1]));
+            PushAttemptState state = PushAttemptState.fromCode(parts[2]);
+            int count = Integer.parseInt(parts[3]);
+            long leaseUntil = Long.parseLong(parts[4]);
+            String owner = parts[5];
+            String lastError = parts[6].isEmpty() ? null : parts[6];
             return Optional.of(new PushAttempt(
                     serverMsgId,
                     userId,
-                    Instant.ofEpochMilli(Long.parseLong(parts[0])),
-                    cancelled));
+                    createdAt,
+                    state == null ? PushAttemptState.CLAIMED : state,
+                    count,
+                    leaseUntil,
+                    owner,
+                    lastError));
         } catch (NumberFormatException ignored) {
             return Optional.empty();
         }
@@ -418,12 +404,9 @@ public class RedisPushStateStore implements PushStateStore {
                 local v, createdAt, attemptState, countStr, leaseUntilStr, owner, lastErr =
                     string.match(raw, '^(v2)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|(.*)$')
                 if not v then
-                    local sep = string.find(raw, '|')
-                    local cancelled = sep and string.sub(raw, sep + 1) == '1'
-                    if cancelled then
-                        return {0, deliveryState, 'CANCELLED', 1, '', 0, ''}
-                    end
-                    return {0, deliveryState, 'LEGACY_CLAIMED', 1, '', 0, ''}
+                    redis.call('HSET', KEYS[1], ARGV[1], 'v2|' .. ARGV[3] .. '|CLAIMED|1|' .. ARGV[8] .. '|' .. ARGV[9] .. '|')
+                    redis.call('EXPIRE', KEYS[1], ARGV[4])
+                    return {1, deliveryState, 'CLAIMED', 1, ARGV[9], tonumber(ARGV[8]), ARGV[3]}
                 end
                 local count = tonumber(countStr) or 0
                 local leaseUntil = tonumber(leaseUntilStr) or 0
@@ -468,7 +451,7 @@ public class RedisPushStateStore implements PushStateStore {
                 local v, createdAt, attemptState, countStr, leaseUntilStr, owner, lastErr =
                     string.match(raw, '^(v2)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|(.*)$')
                 if not v then
-                    return {0, 'LEGACY'}
+                    return {0, 'INVALID'}
                 end
                 if owner ~= ARGV[3] then
                     return {0, 'OWNER_MISMATCH'}
@@ -500,16 +483,10 @@ public class RedisPushStateStore implements PushStateStore {
     private String cancelAttemptLua() {
         return """
                 local current = redis.call('HGET', KEYS[1], ARGV[1])
-                if current then
-                    local v, createdAt, attemptState, countStr, leaseUntilStr, owner =
-                        string.match(current, '^(v2)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|')
-                    if v then
-                        redis.call('HSET', KEYS[1], ARGV[1], 'v2|' .. createdAt .. '|CANCELLED|' .. countStr .. '|0|' .. owner .. '|cancelled')
-                    else
-                        local separator = string.find(current, '|')
-                        local legacyCreatedAt = separator and string.sub(current, 1, separator - 1) or ARGV[2]
-                        redis.call('HSET', KEYS[1], ARGV[1], 'v2|' .. legacyCreatedAt .. '|CANCELLED|1|0||cancelled')
-                    end
+                local v, createdAt, attemptState, countStr, leaseUntilStr, owner =
+                    current and string.match(current, '^(v2)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|') or nil
+                if v then
+                    redis.call('HSET', KEYS[1], ARGV[1], 'v2|' .. createdAt .. '|CANCELLED|' .. countStr .. '|0|' .. owner .. '|cancelled')
                 else
                     redis.call('HSET', KEYS[1], ARGV[1], 'v2|' .. ARGV[2] .. '|CANCELLED|0|0||cancelled')
                 end
