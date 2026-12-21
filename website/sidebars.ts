@@ -24,6 +24,8 @@ const sidebars: SidebarsConfig = {
         'concepts/message-lifecycle',
         'concepts/message-sequence',
         'concepts/ack-mechanism',
+        'concepts/read-receipt-flow',
+        'concepts/typing-indicator-flow',
         'concepts/authentication',
         'concepts/storage-architecture',
       ],

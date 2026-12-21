@@ -1,0 +1,215 @@
+---
+title: Read Receipt Flow Design (CHAT_READ)
+description: End-to-end architecture of CheeseIM's typed CHAT_READ command, covering gateway isolation, Redis hot watermarks, write-behind persistence, control-event outbox, direct online push, and offline convergence.
+---
+
+# Read Receipt Flow Design (CHAT_READ) <StatusBadge status="validated" />
+
+<Intro>
+In CheeseIM, read receipts are never sent as regular chat messages. They flow through a dedicated, strongly typed control command (`CommandType.CHAT_READ = 33`) that bypasses Kafka `INGRESS`, sequence allocation, and message history storage. `ReadStateService` in `postbook` serves as the single authoritative state owner, delivering low-latency Redis updates, high-throughput write-behind persistence, and multi-device eventual consistency.
+</Intro>
+
+<YouWillLearn>
+- Why `CHAT_READ` is decoupled from the normal message-sending pipeline
+- The complete end-to-end sequence from client acknowledgment to peer and multi-device sync
+- How direct chats, normal groups, and super groups differ in unread calibration and notification targets
+- How write-behind batching, deterministic outbox idempotency, and cursor/snapshot sync prevent state loss
+- Best practices and common pitfalls for client integration
+</YouWillLearn>
+
+## Why Read Receipts Bypass the Message Pipeline
+
+| Aspect | Normal Message (`CHAT_SEND`) | Read Receipt (`CHAT_READ`) |
+| --- | --- | --- |
+| Wire Payload | `ProtoMessage` | `ProtoChatReadCommand` / `ProtoChatReadNotify` |
+| Gateway Pool | Per-connection hashed single-thread shard (FIFO) | Dedicated concurrent `statusExecutor` pool (no head-of-line blocking) |
+| Core Path | `postoffice` → Kafka `INGRESS` → `postmaster` sequencing & history | `postoffice` / `postdesk` → Dubbo → `postbook` `ReadStateService` |
+| Seq & History | Allocates a new `seq` and writes to history storage | **No `seq`, no history write**; monotonically advances `readSeq` |
+| Offline Fallback | Triggers vendor offline push (`postbox`) | **No offline push**; relies on outbox compensation + HTTP cursor/snapshot sync |
+
+Read watermarks are **monotonic** and **coalescing**—scrolling past 50 messages only requires preserving the highest `readSeq`. Separating them into a typed control path keeps conversation sequence spaces clean and allows aggressive folding in Redis and write-behind buffers.
+
+## End-to-End Flowchart
+
+```mermaid
+flowchart TD
+    C["Client (TCP/WS ProtoChatReadCommand or HTTP PUT /read-seq)"] --> E1{"Entry Point"}
+    E1 -->|TCP/WS| PO["postoffice: ChatReadMessageHandler\n(Dedicated statusExecutor pool)"]
+    E1 -->|HTTP| PD["postdesk: ConversationFacade"]
+    PO -->|Dubbo retries=0| PB["postbook: ReadStateServiceImpl.acknowledge"]
+    PD -->|Dubbo retries=0| PB
+
+    PB --> V["1. Authorization & Visible Range Check\n(ConversationVisibilityResolver)"]
+    V --> R["2. Redis Monotonic Hot Update\n(ConversationStateStore)"]
+    R --> W1["3. Async Batched DB Persistence\n(ReadSeqPersistenceWriter)"]
+    R --> W2["4. Async Version Log + Outbox + Fast Push\n(ReadStateAsyncEventWriter)"]
+
+    W1 --> DB1["im_user_conversation_sync_point\n(+ reset unread snapshot when caught up)"]
+    W2 --> DB2["version_log + conversation_control_event\n(Key read:userId:convId:readSeq, 7d TTL)"]
+    W2 -->|dispatchBatch| PM["postman: ControlNotificationDispatcherImpl"]
+    PM -->|GatewayPushTransport direct push| PO2["postoffice → Online Peers ProtoChatReadNotify"]
+    PM -->|Once all accepted| D["ControlEventDeliveredBatchWriter marks DELIVERED"]
+
+    DB2 -->|PENDING retries| SCH["postman: ControlEventDeliveryScheduler\n(64 shards concurrent poll, max 3 attempts)"]
+    SCH --> PM
+    DB2 -.->|Cursor sync within 7d| HTTP1["postdesk: GET /control-events"]
+    DB1 -.->|Snapshot alignment| HTTP2["postdesk: GET /read-snapshots"]
+```
+
+## End-to-End Sequence
+
+```mermaid
+sequenceDiagram
+    participant C as Reader Client
+    participant PO as postoffice (statusExecutor)
+    participant PD as postdesk (HTTP)
+    participant PB as postbook (ReadStateServiceImpl)
+    participant R as Redis (ConversationStateStore)
+    participant DB as Primary Storage (PostgreSQL)
+    participant PM as postman (ControlNotificationDispatcher)
+    participant Peer as Own Other Devices / Direct Peer
+
+    alt Persistent Connection (TCP/WS)
+        C->>PO: CHAT_READ (ProtoChatReadCommand: conversationId, readSeq)
+        PO->>PB: Dubbo retries=0: acknowledge(userId, conversationId, readSeq)
+    else HTTP Control Plane
+        C->>PD: PUT /api/im/conversations/{conversationId}/read-seq
+        PD->>PB: Dubbo retries=0: acknowledge(userId, conversationId, readSeq)
+    end
+
+    PB->>PB: 1. Check authorization & visible upper bound publishedMaxSeq
+    PB->>R: 2. Monotonically advance hot readSeq & unread count
+    PB-->>PO: Return latest ReadSeqUpdate
+    PO-->>C: CHAT_READ response (ProtoChatReadNotify)
+
+    par 3. Write-Behind Persistence (ReadSeqPersistenceWriter)
+        PB->>DB: Coalesce max readSeq per user shard → batch upsert sync_point (reset unread snapshot when caught up)
+    and 4. Async Version Log, Outbox & Fast Push (ReadStateAsyncEventWriter)
+        PB->>DB: Idempotent version_log + batched conversation_control_event (7-day TTL)
+        PB->>PM: Dubbo dispatchBatch (coalesced online notifications)
+        PM->>PO: GatewayPushTransport direct push to target nodes
+        PO-->>Peer: CHAT_READ (ProtoChatReadNotify)
+        PM-->>PB: Batch-mark Outbox DELIVERED once all targets accept
+    end
+
+    Note over DB,PM: Failed fast-path stays PENDING → ControlEventDeliveryScheduler sharded retries (up to 3)
+    Note over C,DB: Offline reconnect → GET /control-events (within 7d) or GET /read-snapshots
+```
+
+## Protocol & HTTP Contract
+
+### Protobuf Wire Messages
+
+Defined in `server/common/common-api/src/main/proto/message_protocol.proto`:
+
+```protobuf
+// Upstream command: ProtoClientEnvelope.chat_read (command = 33)
+message ProtoChatReadCommand {
+  string conversation_id = 1;
+  int64 read_seq = 2;
+  string device_id = 3;
+  string op_id = 4;
+}
+
+// Downstream response & push: ProtoServerEnvelope.chat_read_notify (command = 33)
+message ProtoChatReadNotify {
+  string conversation_id = 1;
+  string reader_id = 2;
+  int64 read_seq = 3;
+  int64 updated_at = 4;
+}
+```
+
+### HTTP Endpoints (`postdesk`)
+
+| Endpoint | Purpose |
+| --- | --- |
+| `PUT /api/im/conversations/{conversationId}/read-seq` | HTTP read-watermark update sharing `ReadStateService.acknowledge` |
+| `GET /api/im/conversations/control-events?cursor=0&limit=100` | Cursor-based pull of `READ_ADVANCED` control events within the 7-day retention window |
+| `GET /api/im/conversations/read-snapshots` (and `/read-snapshots/page`) | Authoritative `readSeq` and unread snapshot sync for long-offline or cold-start devices |
+
+## Five Server-Side Stages
+
+### 1. Gateway Ingress & Thread-Pool Isolation (`postoffice`)
+
+- `BusinessMessageExecutor` routes `CHAT_READ` frames to the dedicated concurrent **`statusExecutor`** pool so synchronous status RPCs cannot cause head-of-line blocking on `CHAT_SEND` shards.
+- `ChatReadMessageHandler` validates connection authentication, session liveness (`ConnectionSessionGuard`), and basic command fields (`conversationId` non-blank, `readSeq >= 0`), invokes `ReadStateService.acknowledge` with `retries = 0`, and writes the resulting `ProtoChatReadNotify` response back to the sender.
+
+### 2. Authority Check & Hot Watermark Advancement (`postbook`)
+
+`ReadStateServiceImpl.acknowledge` enforces domain invariants:
+
+1. **Authorization & Upper Bound**: `ConversationVisibilityResolver` verifies conversation membership and resolves `publishedMaxSeq`, preventing a client from advancing `readSeq` beyond committed history.
+2. **Conversation-Type Routing in Redis**:
+   - **Super Groups (`SUPER_GROUP`)**: Calls `advanceReadSeqOnly` to update only `readSeq`, avoiding per-member hot unread maintenance.
+   - **Direct Chats (`PRIVATE`)**: Calls `advanceReadState`. On a **partial read** (`knownReadSeq < target < knownMaxSeq`), it queries `messageHistoryQueryService.countUnreadMessages` to calibrate exact remaining unread messages; if history lookup is temporarily unavailable, the unread cache is invalidated for later snapshot recalculation without blocking the read ACK.
+   - **Normal Groups (`GROUP`)**: Skips synchronous history scans on partial reads, relying on `maxSeq - readSeq` estimation and on-demand snapshot calibration to protect history storage in busy groups.
+
+### 3. Write-Behind Persistence (`ReadSeqPersistenceWriter`)
+
+- Whenever `state.readSeq() > 0` (including duplicate ACKs at the same watermark), the update is enqueued into `ReadSeqPersistenceWriter` (backed by `ShardedAsyncBatchWriter`, sharded by `userId`).
+- Repeated updates for the same `(userId, conversationId)` merge in memory to keep only the highest `readSeq`, then flush in batches to `im_user_conversation_sync_point`.
+- Only when **`state.readSeq() >= knownMaxSeq && state.unread() == 0`** (fully caught up) does the writer reset the unread snapshot on `im_user_conversation`.
+- When bounded queues saturate, writes fall back synchronously; graceful shutdown drains buffered entries via `DrainParticipant`.
+
+### 4. Idempotent Version Log, Outbox & Online Fast Path (`ReadStateAsyncEventWriter`)
+
+Every read watermark derives a deterministic idempotency key:
+
+```text
+readEventId = "read:" + readerUserId + ":" + conversationId + ":" + readSeq
+```
+
+- **Crash-Safe Replay**: If a previous request updated Redis before failing to persist version logs or outbox rows, retrying with `requestedReadSeq >= state.readSeq()` safely completes the missing records under the same `readEventId`. Stale out-of-order ACKs (`requestedReadSeq < state.readSeq()`) immediately return `unchanged`.
+- **Notification Scope**:
+  - **Direct chats**: `[readerUserId, peerUserId]`—syncs the reader's other online devices and notifies the peer to render the read receipt.
+  - **Group chats**: `[readerUserId]` only—clears unread counts across the reader's own devices without fanning out read receipts to the entire group.
+- **Batched Async Execution**: `ReadStateAsyncEventWriter` folds rapid ACKs per `(readerUserId, conversationId)` to the highest `readSeq`, then:
+  1. Idempotently appends `conversation_version_log` (`READ_STATE_UPDATED`);
+  2. Persists `conversation_control_event` outbox rows (`READ_ADVANCED`, 7-day TTL) via single-transaction `appendBatch` for small target sets (`<= 200`), falling back to per-item isolated writes on batch failure;
+  3. Sends one coalesced `ControlNotificationDispatcher.dispatchBatch` RPC to `postman`, which pushes `ProtoChatReadNotify` directly to target `postoffice` nodes via `GatewayPushTransport`;
+  4. Batch-marks fully accepted outbox rows as `DELIVERED` through `ControlEventDeliveredBatchWriter`.
+
+### 5. Compensation & Offline Convergence (`postman` + `postdesk`)
+
+- **Short-Term Online Retries**: Outbox entries whose fast-path push failed remain `PENDING`. `ControlEventDeliveryScheduler` partitions 64 `cursorShard`s into concurrent polling buckets, each guarded by a per-bucket Redis lock (up to 3 attempts by default, with `1 → 2 → 4 → 7` tick idle backoff).
+- **Offline Recovery**: Read control events never trigger `postbox` offline push. Reconnecting clients recover state via:
+  - `GET /api/im/conversations/control-events` for events within 7 days;
+  - `GET /api/im/conversations/read-snapshots` for authoritative full alignment after long offline periods or cold starts.
+
+<DeepDive title="Key Configuration Properties & Metrics">
+
+| Property | Service | Default | Description |
+| --- | --- | --- | --- |
+| `cheeseim.business.read-seq-writer.worker-count` | `postbook` | `4` | Sharded worker count for write-behind `readSeq` persistence |
+| `cheeseim.business.read-seq-writer.queue-capacity-per-worker` | `postbook` | `10000` | Per-shard queue capacity before synchronous fallback |
+| `cheeseim.business.read-event-writer.workers` | `postbook` | `4` | Async worker count for version log and outbox flushing |
+| `cheeseim.business.read-event-writer.queue-capacity-per-worker` | `postbook` | `4096` | Per-shard event queue capacity |
+| `cheeseim.business.read-event-writer.batch-size` | `postbook` | `64` | Maximum read event tasks per batch flush |
+| `cheeseim.control-event.delivery.poll-interval-ms` | `postman` | `1000` | Outbox compensation polling interval (ms) |
+| `cheeseim.control-event.delivery.poll-buckets` | `postman` | `8` | Concurrent polling buckets across 64 cursor shards |
+| `cheeseim.control-event.delivery.batch-size` | `postman` | `100` | Max claimable outbox rows per bucket poll |
+| `cheeseim.control-event.delivery.max-attempts` | `postman` | `3` | Max online compensation attempts per control event |
+
+Metrics: `ImMetrics.readAdvance(result)` tracks `invalid`, `not_found`, `unchanged`, and `advanced`.
+
+</DeepDive>
+
+## Client Integration Notes
+
+- **TypeScript SDK (`@cheeseim/sdk`)**: Send watermarks with `wsClient.sendReadWatermark(conversationId, readSeq)` and subscribe to `onChatReadNotify` to update multi-device unread badges and peer read markers.
+- **Go SDK (`sdks/go`)**: Call `AckReadSeq(ctx, accessToken, conversationID, readSeq)` over HTTP or handle downstream `ProtoChatReadNotify` envelopes on the TCP stream.
+
+<Pitfall title="Three Common Client Pitfalls">
+
+1. **Do not auto-ack reads in background or unfocused tabs**: Only emit `CHAT_READ` when the conversation is active, visible, and focused—otherwise unread counts clear prematurely and peers receive false read receipts.
+2. **Coalesce by high watermark**: Send only the highest contiguous visible `readSeq` after rendering a batch rather than one command per message.
+3. **Never disguise read receipts as regular chat messages**: Legacy `ContentType.READ_RECEIPT(2004)` has been completely removed; always use typed `CHAT_READ` or `PUT /read-seq`.
+
+</Pitfall>
+
+<Recap>
+- `ReadStateServiceImpl` in `postbook` is the single authority for `CHAT_READ`, completely separate from message history and sequence allocation.
+- Hot updates execute on `statusExecutor` + Redis; database writes and multi-device fanout are batched asynchronously by `ReadSeqPersistenceWriter` and `ReadStateAsyncEventWriter`.
+- Deterministic idempotency keys, sharded outbox compensation, and `/control-events` + `/read-snapshots` endpoints guarantee reliable recovery across crashes and offline periods.
+</Recap>

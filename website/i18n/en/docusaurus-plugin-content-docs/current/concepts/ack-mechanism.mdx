@@ -47,10 +47,11 @@ To prevent message loss if an app crashes or gets killed by the OS, `docs/PROTOC
 Sending `CHAT_DELIVERY` the moment raw TCP bytes arrive in client memory can cause the server to believe the device has safely stored the message—and skip offline fallback—if the app crashes immediately afterward. Always follow the sequence: "commit local transaction → call `AckDeliveredWithOperationID`".
 </Pitfall>
 
-## Revoke & Typing Indicators
+## Detailed Flows: Read Receipts, Revoke & Typing
 
+- **Read Receipts (`CHAT_READ`)**: Dedicated typed control pipeline owned by `postbook` with multi-device sync and offline recovery; see [Read Receipt Flow Design (CHAT_READ)](./read-receipt-flow.mdx).
 - **Revoke (`CHAT_REVOKE`)**: Controlled by a server-configurable revoke window (default `120s`). Revoking generates a control event and updates the history tombstone, prompting clients to render a revoked placeholder.
-- **Typing (`CHAT_TYPING`)**: Purely in-memory best-effort ephemeral state—never written to storage or sent to offline push. TTL is bounded server-side (default `4s`), and typing broadcasts are automatically disabled in normal groups exceeding 100 members.
+- **Typing (`CHAT_TYPING`)**: Purely in-memory best-effort ephemeral state—never written to storage or sent to offline push. TTL is bounded server-side (default `4s`), and typing broadcasts are automatically disabled in normal groups exceeding 100 members; see [Typing Indicator Flow Design (CHAT_TYPING)](./typing-indicator-flow.mdx).
 
 <Recap>
 - `CHAT_SEND_ACK` confirms enqueueing, `CHAT_RECV` delivers the message, `CHAT_DELIVERY` confirms durable device storage, and `CHAT_READ` advances the read high watermark.

@@ -1,0 +1,176 @@
+---
+title: Typing Indicator Flow Design (CHAT_TYPING)
+description: End-to-end architecture of CheeseIM's ephemeral CHAT_TYPING control signal, covering gateway isolation, group-size guardrails, Redis Lua atomic throttling, best-effort online fanout, and expiration convergence.
+---
+
+# Typing Indicator Flow Design (CHAT_TYPING) <StatusBadge status="validated" />
+
+<Intro>
+The typing indicator (`CommandType.CHAT_TYPING = 36`) is CheeseIM's lightest ephemeral control signal: it performs **zero database writes, zero outbox rows, zero Kafka publishes, zero sequence allocations, zero offline pushes, and zero retries**. It relies purely on short-TTL Redis Lua throttling and direct gateway push, letting clients auto-expire indicators via server-computed `expires_at`.
+</Intro>
+
+<YouWillLearn>
+- How `CHAT_TYPING` differs from persistent messages and read receipts in durability and delivery guarantees
+- The complete end-to-end sequence from keystroke to peer UI expiration
+- How group-size limits and super-group disablement prevent broadcast storms
+- How Redis Lua `SET NX EX` / `DEL` atomically throttles rapid typing events
+- Client-side throttling and expiration best practices
+</YouWillLearn>
+
+## Boundary Comparison: Messages vs. Read Receipts vs. Typing
+
+| Aspect | Normal Message (`CHAT_SEND`) | Read Receipt (`CHAT_READ`) | Typing (`CHAT_TYPING`) |
+| --- | --- | --- | --- |
+| Lifetime | Permanent / retention history | Persistent watermark + 7-day outbox | **3–5 second ephemeral state** |
+| Database Storage | History + ID mapping | `sync_point` + `version_log` + outbox | **Zero database writes** |
+| Cache State | Inbox + conversation seq | Redis hot watermark & unread count | Short-TTL Redis throttle key only |
+| Offline Behavior | Vendor offline push + history pull | Cursor / snapshot sync on reconnect | **Dropped; no offline semantics** |
+| Failure Recovery | Kafka retry + DLT | Outbox sharded retries + idempotent replay | **No retries; auto-hides at `expires_at`** |
+
+## End-to-End Flowchart
+
+```mermaid
+flowchart TD
+    C["Client (TCP/WS ProtoChatTypingCommand\naction=START/STOP, ttl_seconds)"] --> PO["postoffice: ChatTypingMessageHandler\n(Dedicated statusExecutor pool)"]
+    PO -->|Dubbo retries=0| PM["postmaster: TypingStateServiceImpl.publish"]
+    PM --> P1["1. Membership Check\n(postbook: ConversationPermissionService)"]
+    P1 --> P2["2. Target Resolution & Guardrails\nDirect→Peer / Normal Group (≤100)→Others / Super Group Disabled"]
+    P2 --> R["3. Redis Lua Atomic Throttle & Clear\nkey: typing:state:{convId}:senderId (TTL 3–5s)"]
+    R -->|START acquired NX EX or STOP deleted key| D["postman: ControlNotificationDispatcher\n(dispatch / dispatchBatch)"]
+    R -->|Duplicate START in TTL or idle STOP| S["Suppress broadcast (still ACK sender)"]
+    D -->|GatewayPushTransport direct push| PO2["postoffice → Online Targets ProtoChatTypingNotify\n(with server-computed expires_at)"]
+```
+
+## End-to-End Sequence
+
+```mermaid
+sequenceDiagram
+    participant C as Typing Client
+    participant PO as postoffice (statusExecutor)
+    participant PM as postmaster (TypingStateServiceImpl)
+    participant PB as postbook (Permissions & Group Members)
+    participant R as Redis (RedisTypingStateStore)
+    participant DISP as postman (ControlNotificationDispatcher)
+    participant Peer as Online Target Client
+
+    C->>PO: CHAT_TYPING (ProtoChatTypingCommand: conversationId, action=START/STOP, ttlSeconds)
+    PO->>PM: Dubbo retries=0: publish(senderId, conversationId, action, ttlSeconds)
+
+    PM->>PB: 1. ConversationPermissionService.check(senderId, conversationId)
+    alt Not a member
+        PM-->>PO: null (metrics: rejected)
+        PO-->>C: ERROR 403
+    end
+
+    PM->>PB: 2. Resolve targets (normal group checked against <= 100 members)
+    alt Super group / oversized normal group / notification conversation
+        PM-->>PO: null (metrics: disabled)
+        PO-->>C: ERROR 403
+    end
+
+    PM->>PM: 3. Clamp TTL ∈ [3s, 5s] and compute expiresAt
+    PM->>R: 4. Execute Lua script (key: typing:state:{conversationId}:senderId)
+    alt START acquired SET NX EX or STOP deleted an active key
+        PM->>DISP: 5. dispatch / dispatchBatch (no DB, no compensation)
+        DISP->>PO: GatewayPushTransport direct push to target nodes
+        PO-->>Peer: CHAT_TYPING (ProtoChatTypingNotify: expiresAt)
+        Note over Peer: Display indicator and auto-hide once expiresAt elapses
+    else Duplicate START within TTL or idle STOP
+        PM->>PM: Suppress broadcast (metrics: suppressed)
+    end
+
+    PM-->>PO: Return TypingSignal (with expiresAt)
+    PO-->>C: CHAT_TYPING response (ProtoChatTypingNotify)
+```
+
+## Protocol Contract
+
+Defined in `server/common/common-api/src/main/proto/message_protocol.proto`:
+
+```protobuf
+// Upstream command: ProtoClientEnvelope.chat_typing (command = 36)
+message ProtoChatTypingCommand {
+  string conversation_id = 1;
+  int32 action = 2;       // 1 = START, 2 = STOP
+  int32 ttl_seconds = 3;  // Client hint, strictly clamped server-side to [3, 5]
+}
+
+// Downstream response & push: ProtoServerEnvelope.chat_typing_notify (command = 36)
+message ProtoChatTypingNotify {
+  string conversation_id = 1;
+  string sender_id = 2;
+  int32 action = 3;       // 1 = START, 2 = STOP
+  int64 expires_at = 4;   // Server-computed expiration epoch (ms); equals now on STOP
+}
+```
+
+## Four Server-Side Stages
+
+### 1. Gateway Ingress & Pool Isolation (`postoffice`)
+
+- Like `CHAT_READ`, `CHAT_TYPING` is dispatched by `BusinessMessageExecutor` onto the concurrent `statusExecutor` pool so rapid typing signals never contend with ordered `CHAT_SEND` shards.
+- `ChatTypingMessageHandler` checks authentication, session liveness, valid `TypingActionEnum` (`START=1` / `STOP=2`), and non-blank `conversationId`, then invokes `TypingStateService.publish` with `retries = 0`. It never converts a typing signal into a regular `ChatMessage`.
+
+### 2. Membership Verification & Large-Group Guardrails (`postmaster`)
+
+`TypingStateServiceImpl.publish` enforces authorization and fanout caps:
+
+1. **Membership Check**: Queries `ConversationPermissionService.check` in `postbook`; unauthorized senders are rejected immediately (`403`).
+2. **Target Resolution & Guardrails**:
+   - **Direct chats (`s:{u1}:{u2}`)**: Notifies only the peer (never echoed back to the sender).
+   - **Normal groups (`g:{groupId}`)**: Checks `GroupTypeEnum` and loads members via `GroupMembershipFacade`. If the group exceeds `maxNormalGroupMembers` (default `100`), typing broadcasts are disabled (`null` → `403`) to avoid route-lookup and push amplification; otherwise all other group members are notified.
+   - **Super groups (`SUPER_GROUP`) and notification channels (`n:` / `ng:`)**: Disabled outright without loading members.
+
+### 3. TTL Clamping & Redis Lua Atomic Throttling (`infra-state`)
+
+- **Server-Clamped TTL**: Client-provided `ttl_seconds` is strictly clamped to **`[3, 5]` seconds** (defaulting to `4` seconds when omitted or `<= 0`). `START` sets `expiresAt = now + effectiveTtl * 1000`; `STOP` sets `expiresAt = now`.
+- **Redis Lua State Transition**: `RedisTypingStateStore` updates `typing:state:{<conversationId>}:<senderId>` (hash-tagged by `conversationId` for Redis Cluster slot locality):
+
+```lua
+if ARGV[1] == 'START' then
+    local accepted = redis.call('SET', KEYS[1], '1', 'NX', 'EX', tonumber(ARGV[2]))
+    if accepted then return 1 else return 0 end
+end
+return redis.call('DEL', KEYS[1])
+```
+
+- **`START`**: Atomically acquires the key with `SET NX EX` and returns `1` only on transition from idle to typing. Repeated `START` commands inside the TTL window return `0` and are suppressed (`suppressed` metric).
+- **`STOP`**: Runs `DEL` and broadcasts only when an active key was actually removed (`1`), preventing redundant stop notifications.
+
+### 4. Best-Effort Online Fanout & Expiration Convergence (`postman` → `postoffice`)
+
+- Only when Redis reports a real state transition does `TypingStateServiceImpl` invoke `ControlNotificationDispatcher` (`dispatch` for single target, `dispatchBatch` for group members) to push `ProtoChatTypingNotify` directly through `GatewayPushTransport`.
+- Push failures or offline targets are silently ignored—no outbox persistence, no retries, and no offline push.
+- Even if a `STOP` packet is lost, receiving clients automatically clear the indicator once `expires_at` passes.
+
+<DeepDive title="Runtime Tunables & Metrics">
+
+`PostMasterTypingProperties` binds `cheeseim.typing.*` with `@RuntimeTunable`, allowing live updates from `ops-center` without restarts:
+
+| Property | Service | Default | Range | Description |
+| --- | --- | --- | --- | --- |
+| `cheeseim.typing.default-ttl-seconds` | `postmaster` | `4` | `3–5` | Default typing indicator TTL in seconds |
+| `cheeseim.typing.max-normal-group-members` | `postmaster` | `100` | `1–500` | Maximum normal-group size allowed to broadcast typing indicators |
+
+Metrics: `cheeseim.typing.signal` with `result` tag (`rejected` / `disabled` / `dispatched` / `suppressed`).
+
+</DeepDive>
+
+## Client Integration Notes
+
+- **Go SDK (`sdks/go`)**: `Engine.SendTyping(conversationID, action)` deduplicates `START` within a client-side throttle window, sends `STOP` immediately, and automatically emits `TypingActionStop` when sending a text or media message.
+- **TypeScript SDK (`@cheeseim/sdk`)**: Emit via `syncEngine.sendTyping(conversationId, starting)` or `wsClient.sendTyping(conversationId, action, ttlSeconds)`, and consume updates via `onChatTypingNotify`.
+
+<Pitfall title="Three Client Implementation Rules">
+
+1. **Never assume `STOP` will always arrive**: Always start a local timer based on `expires_at` when receiving `START`, so dropped packets or sudden disconnects never leave a stuck indicator.
+2. **Send `STOP` immediately after sending a message**: Clearing the typing state alongside message submission prevents a lingering 3–5 second indicator after the message has already arrived.
+3. **Throttle on the client too**: Even though Redis `SET NX EX` protects the backend, throttling `onInput` locally every 2–3 seconds avoids wasting mobile bandwidth and gateway CPU.
+
+</Pitfall>
+
+<Recap>
+- `CHAT_TYPING` flows through `postoffice(statusExecutor)` → `postmaster(TypingStateServiceImpl)` → `Redis(SET NX EX / DEL)` → `postman` direct push, with zero database, queue, or offline-push overhead.
+- Group-size caps (`<= 100` by default, super groups disabled), strict `3–5s` TTL clamping, and Redis Lua atomic deduplication keep fanout bounded.
+- Receiving clients converge reliably via server-assigned `expires_at` timestamps.
+</Recap>

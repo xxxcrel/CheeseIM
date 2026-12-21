@@ -1,0 +1,217 @@
+---
+title: 已读回执流程设计（CHAT_READ）
+description: 端到端解析 CheeseIM 强类型已读命令 CHAT_READ 的网关隔离、Redis 热水位、异步落库、控制事件 Outbox、在线直推与离线自愈机制。
+---
+
+# 已读回执流程设计（CHAT_READ） <StatusBadge status="validated" />
+
+<Intro>
+在 CheeseIM 中，已读回执不是普通聊天消息，而是一条独立的强类型控制命令链路（`CommandType.CHAT_READ = 33`）。它绕过 Kafka `INGRESS`、消息定序与历史表，由 `postbook` 的 `ReadStateService` 作为唯一权威状态裁决者，实现低延迟热推进、高吞吐写后落库与多端最终一致。
+</Intro>
+
+<YouWillLearn>
+- 为什么已读回执独立于普通消息发送链路
+- `CHAT_READ` 从客户端发起到多端与对端感知的完整时序
+- 单聊、普通群与超级群在未读校准和通知目标上的差异
+- 写后缓冲、控制事件 Outbox 与离线游标/快照如何保证崩溃不丢状态
+- 客户端正确接入已读上报的最佳实践与常见误区
+</YouWillLearn>
+
+## 为什么不走普通消息链路
+
+| 维度 | 普通消息（`CHAT_SEND`） | 已读回执（`CHAT_READ`） |
+| --- | --- | --- |
+| 协议载荷 | `ProtoMessage` | `ProtoChatReadCommand` / `ProtoChatReadNotify` |
+| 网关执行池 | 连接哈希单线程分片池（保证 FIFO） | 独立并发池 `statusExecutor`（防队头阻塞） |
+| 核心路径 | `postoffice` → Kafka `INGRESS` → `postmaster` 分号落历史 | `postoffice` / `postdesk` → Dubbo → `postbook` `ReadStateService` |
+| 序号与历史 | 分配新 `seq`，写入消息历史表 | **不分配 `seq`，不写消息历史表**，单调推进 `readSeq` |
+| 离线兜底 | 触发厂商离线推送（`postbox`） | **不触发离线推送**，通过 Outbox 补偿与 HTTP 游标/快照对齐 |
+
+已读具有**单调性**和**高覆盖性**（用户连续滑动 50 条消息只需保留最高 `readSeq`）。将其剥离为独立控制命令后，既不会污染会话 `seq` 空间，也能在内存缓冲与 Redis 层对高频 ACK 做合并降噪。
+
+## 端到端流程图
+
+```mermaid
+flowchart TD
+    C["客户端 (TCP/WS ProtoChatReadCommand 或 HTTP PUT /read-seq)"] --> E1{"接入入口"}
+    E1 -->|TCP/WS| PO["postoffice: ChatReadMessageHandler\n(独立 statusExecutor 并发池)"]
+    E1 -->|HTTP| PD["postdesk: ConversationFacade"]
+    PO -->|Dubbo retries=0| PB["postbook: ReadStateServiceImpl.acknowledge"]
+    PD -->|Dubbo retries=0| PB
+
+    PB --> V["1. 权限与可见范围校验\n(ConversationVisibilityResolver)"]
+    V --> R["2. Redis 单调推进热状态\n(ConversationStateStore)"]
+    R --> W1["3. 异步合批落主库\n(ReadSeqPersistenceWriter)"]
+    R --> W2["4. 异步版本日志 + Outbox + 在线快推\n(ReadStateAsyncEventWriter)"]
+
+    W1 --> DB1["im_user_conversation_sync_point\n(+ 已追平时清零会话未读快照)"]
+    W2 --> DB2["version_log + conversation_control_event\n(幂等键 read:userId:convId:readSeq, 保留7天)"]
+    W2 -->|dispatchBatch| PM["postman: ControlNotificationDispatcherImpl"]
+    PM -->|GatewayPushTransport 直推| PO2["postoffice → 在线端 ProtoChatReadNotify"]
+    PM -->|全部受理后| D["ControlEventDeliveredBatchWriter 标记 DELIVERED"]
+
+    DB2 -->|PENDING 补偿| SCH["postman: ControlEventDeliveryScheduler\n(64 分片并发轮询, 最多重试 3 次)"]
+    SCH --> PM
+    DB2 -.->|7天内短离线游标补齐| HTTP1["postdesk: GET /control-events"]
+    DB1 -.->|长离线/冷启动快照对齐| HTTP2["postdesk: GET /read-snapshots"]
+```
+
+## 端到端时序图
+
+```mermaid
+sequenceDiagram
+    participant C as 阅读方 Client
+    participant PO as postoffice (statusExecutor)
+    participant PD as postdesk (HTTP)
+    participant PB as postbook (ReadStateServiceImpl)
+    participant R as Redis (ConversationStateStore)
+    participant DB as 主存储 (PostgreSQL)
+    participant PM as postman (ControlNotificationDispatcher)
+    participant Peer as 己方其他端 / 单聊对端
+
+    alt 长连接主入口 (TCP/WS)
+        C->>PO: CHAT_READ (ProtoChatReadCommand: conversationId, readSeq)
+        PO->>PB: Dubbo retries=0: acknowledge(userId, conversationId, readSeq)
+    else HTTP 控制面入口
+        C->>PD: PUT /api/im/conversations/{conversationId}/read-seq
+        PD->>PB: Dubbo retries=0: acknowledge(userId, conversationId, readSeq)
+    end
+
+    PB->>PB: 1. 校验会话授权与可见上界 publishedMaxSeq
+    PB->>R: 2. 单调推进热 readSeq 与未读数
+    PB-->>PO: 返回最新 ReadSeqUpdate
+    PO-->>C: CHAT_READ 响应 (ProtoChatReadNotify)
+
+    par 3. 写后缓冲落主库 (ReadSeqPersistenceWriter)
+        PB->>DB: 按 userId 分桶合并最大 readSeq → 批写 sync_point（追平时清零会话未读快照）
+    and 4. 异步日志、Outbox 与在线快推 (ReadStateAsyncEventWriter)
+        PB->>DB: 幂等写 version_log + 批写 conversation_control_event (7天TTL)
+        PB->>PM: Dubbo dispatchBatch (合并多用户在线通知)
+        PM->>PO: GatewayPushTransport 直推在线节点
+        PO-->>Peer: CHAT_READ (ProtoChatReadNotify)
+        PM-->>PB: 全部受理后批量标记 Outbox DELIVERED
+    end
+
+    Note over DB,PM: 快推失败保留 PENDING → ControlEventDeliveryScheduler 分片轮询补偿 (最多3次)
+    Note over C,DB: 离线端重连 → 7天内拉 GET /control-events，超期拉 GET /read-snapshots 对齐
+```
+
+## 协议与 HTTP 接口契约
+
+### 长连接 Protobuf 定义
+
+定义位于 `server/common/common-api/src/main/proto/message_protocol.proto`：
+
+```protobuf
+// 上行命令：ProtoClientEnvelope.chat_read (command = 33)
+message ProtoChatReadCommand {
+  string conversation_id = 1;
+  int64 read_seq = 2;
+  string device_id = 3;
+  string op_id = 4;
+}
+
+// 下行响应与通知：ProtoServerEnvelope.chat_read_notify (command = 33)
+message ProtoChatReadNotify {
+  string conversation_id = 1;
+  string reader_id = 2;
+  int64 read_seq = 3;
+  int64 updated_at = 4;
+}
+```
+
+### HTTP 控制面接口（`postdesk`）
+
+| 接口 | 用途 |
+| --- | --- |
+| `PUT /api/im/conversations/{conversationId}/read-seq` | HTTP 上报已读位点，内部与长连接共用 `ReadStateService.acknowledge` |
+| `GET /api/im/conversations/control-events?cursor=0&limit=100` | 短离线端按游标拉取 7 天内的 `READ_ADVANCED` 等控制事件 |
+| `GET /api/im/conversations/read-snapshots`（及 `/read-snapshots/page`） | 长离线或冷启动端直接拉取权威 `readSeq` 与未读数快照 |
+
+## 服务端五步拆解
+
+### 1. 网关接入与并发池隔离（`postoffice`）
+
+- 客户端发送 `CHAT_READ` 帧后，`BusinessMessageExecutor` 将其路由到独立的 **`statusExecutor` 并发池**，与按连接哈希串行执行的 `CHAT_SEND` / `CHAT_REVOKE` 隔离，避免同步状态 RPC 造成发送消息队头阻塞。
+- `ChatReadMessageHandler` 仅负责三件事：校验连接认证与会话活跃态（`ConnectionSessionGuard`）、解析 `ProtoChatReadCommand` 基础参数（`conversationId` 非空、`readSeq >= 0`）、以 `retries = 0` 调用 `ReadStateService.acknowledge` 并将结果回写当前连接。
+
+### 2. 权威裁决与 Redis 热状态推进（`postbook`）
+
+`ReadStateServiceImpl.acknowledge` 执行完整的领域规则：
+
+1. **权限与可见上界校验**：通过 `ConversationVisibilityResolver` 确认用户对该会话具备访问权限，并读取已提交的 `publishedMaxSeq`，防止客户端伪造超前 `readSeq` 覆盖未来消息。
+2. **按会话形态分流推进 Redis**：
+   - **超级群（`SUPER_GROUP`）**：调用 `advanceReadSeqOnly`，仅推进用户的 `readSeq`，不维护逐成员热未读计数。
+   - **单聊（`PRIVATE`）**：调用 `advanceReadState` 推进 `readSeq` 并更新热未读；当发生**部分已读**（`knownReadSeq < target < knownMaxSeq`）时，尝试调用 `messageHistoryQueryService.countUnreadMessages` 精确校准剩余未读（排除自己发的消息等）。若历史查询短时不可用，则失效未读缓存，待下次快照按历史回算，不阻塞主流程。
+   - **普通群（`GROUP`）**：部分已读时跳过同步扫描历史块，交由 `maxSeq - readSeq` 估算与按需快照回算，防止活跃大群的频繁已读打穿历史存储。
+
+### 3. 写后缓冲落主库（`ReadSeqPersistenceWriter`）
+
+Redis 在热路径同步完成水位推进后，持久层走**写后缓冲（Write-Behind）**：
+
+- 只要 `state.readSeq() > 0`（含同水位重复 ACK），都会入队 `ReadSeqPersistenceWriter`（底层为 `ShardedAsyncBatchWriter`，按 `userId` 分桶）。
+- 同一 `(userId, conversationId)` 在缓冲队列中发生高频更新时自动合并，仅保留最大 `readSeq`，批量写入 `im_user_conversation_sync_point`。
+- 只有当 **`state.readSeq() >= knownMaxSeq && state.unread() == 0`**（确认已追平）时，才同步清零 `im_user_conversation` 的未读快照，避免部分已读误清空未读数。
+- 当有界队列满载时自动回退为同步落库，且实现 `DrainParticipant` 接口，优雅停机时会排空缓冲。
+
+### 4. 幂等日志、Outbox 与在线快路径派发（`ReadStateAsyncEventWriter`）
+
+为了避免“Redis 推进成功但下游事件落库失败”造成多端不同步，`ReadStateServiceImpl` 为每个已读水位构造确定性幂等键：
+
+```text
+readEventId = "read:" + readerUserId + ":" + conversationId + ":" + readSeq
+```
+
+- **幂等重试规则**：如果上次处理在落库前中断，客户端重发 `requestedReadSeq >= state.readSeq()` 时，即使热状态 `changed == false`，服务端仍会用同一 `readEventId` 幂等补齐缺失日志与 Outbox；更旧的乱序 ACK（`requestedReadSeq < state.readSeq()`）则直接忽略返回 `unchanged`。
+- **通知目标边界**：
+  - **单聊**：`[readerUserId, peerUserId]`——既同步阅读者自己的其他在线设备清未读，也通知对端展示“已读”状态。
+  - **群聊**：仅 `[readerUserId]`——只同步阅读者己方多端，不做全群已读广播。
+- **异步合批执行**：`ReadStateAsyncEventWriter` 按 `(readerUserId, conversationId)` 折叠连续已读，仅保留最高水位，然后批量执行：
+  1. 幂等追加 `conversation_version_log`（操作类型 `READ_STATE_UPDATED`）；
+  2. 将小目标（`<= 200`）控制事件合并走 `controlEventRepository.appendBatch` 单事务批写 `conversation_control_event`（类型 `READ_ADVANCED`，7 天 TTL），批写异常时自动回退单条隔离写入不连坐其他用户；
+  3. 将整批目标聚合为单次 `ControlNotificationDispatcher.dispatchBatch` RPC 发往 `postman`，再经 `GatewayPushTransport` 直推目标网关向在线客户端下发 `ProtoChatReadNotify`；
+  4. 某条 Outbox 的所有目标均受理成功后，经 `ControlEventDeliveredBatchWriter` 批量标记为 `DELIVERED`。
+
+### 5. 失败补偿与离线自愈（`postman` + `postdesk`）
+
+- **短时在线补偿**：快路径推送失败、部分目标未受理或标记失败的 Outbox 记录保持 `PENDING`。`postman` 的 `ControlEventDeliveryScheduler` 将 64 个 `cursorShard` 划为多个分片桶，每桶独立抢占 Redis 分布式锁并发轮询重试（默认最多 3 次，空扫时按 `1 → 2 → 4 → 7` 周期指数退避）。
+- **离线/重连收敛**：已读控制事件不进入 `postbox` 离线推送。离线设备重连后：
+  - **7 天内短离线**：通过 `GET /api/im/conversations/control-events` 按游标拉取 `READ_ADVANCED` 事件；
+  - **超期或冷启动**：通过 `GET /api/im/conversations/read-snapshots` 直接拉取持久化的最终 `readSeq` 与未读数快照，保证最终一致。
+
+<DeepDive title="关键配置项与监控指标">
+
+| 配置项 | 所属服务 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `cheeseim.business.read-seq-writer.worker-count` | `postbook` | `4` | `readSeq` 写后缓冲分桶工作线程数 |
+| `cheeseim.business.read-seq-writer.queue-capacity-per-worker` | `postbook` | `10000` | 单桶队列容量，满载后同步回退落库 |
+| `cheeseim.business.read-event-writer.workers` | `postbook` | `4` | 已读版本日志与 Outbox 异步写入线程数 |
+| `cheeseim.business.read-event-writer.queue-capacity-per-worker` | `postbook` | `4096` | 单桶事件缓冲容量 |
+| `cheeseim.business.read-event-writer.batch-size` | `postbook` | `64` | 单次批处理最大已读任务数 |
+| `cheeseim.control-event.delivery.poll-interval-ms` | `postman` | `1000` | Outbox 补偿轮询间隔（毫秒） |
+| `cheeseim.control-event.delivery.poll-buckets` | `postman` | `8` | 64 个 `cursorShard` 的并发轮询桶数 |
+| `cheeseim.control-event.delivery.batch-size` | `postman` | `100` | 单桶单次拉取候选事件数 |
+| `cheeseim.control-event.delivery.max-attempts` | `postman` | `3` | 单条控制事件最大在线补偿投递次数 |
+
+核心观测指标：`ImMetrics.readAdvance(result)` 统计已读推进结果（`invalid` / `not_found` / `unchanged` / `advanced`）。
+
+</DeepDive>
+
+## 客户端接入指南
+
+- **TypeScript SDK（`@cheeseim/sdk`）**：长连接使用 `wsClient.sendReadWatermark(conversationId, readSeq)` 上报，监听 `onChatReadNotify` 更新己方多端未读数或单聊对端“已读”标记。
+- **Go SDK（`sdks/go`）**：HTTP 控制面提供 `AckReadSeq(ctx, accessToken, conversationID, readSeq)`，长连接解码 `ProtoChatReadNotify` 驱动本地状态收敛。
+
+<Pitfall title="客户端上报已读的三个常见误区">
+
+1. **不要在后台标签页或未聚焦窗口自动上报已读**：仅当用户正停留在目标会话且页面/窗口可见并处于聚焦状态时才上报 `readSeq`，否则会提前清零未读并误通知对端。
+2. **按高水位合并上报，不要逐条上报**：渲染一批消息后只上报当前可见的最大连续 `readSeq`，减少无效网络往返。
+3. **不要伪装普通消息发送已读**：旧 `ContentType.READ_RECEIPT(2004)` 已彻底移除，所有已读必须使用强类型 `CHAT_READ` 命令或 HTTP `/read-seq` 接口。
+
+</Pitfall>
+
+<Recap>
+- `CHAT_READ` 由 `postbook` 的 `ReadStateServiceImpl` 统一裁决，独立于消息历史与 `seq` 分配链路。
+- 热路径走 `statusExecutor` + Redis 单调推进，持久层与多端通知分别由 `ReadSeqPersistenceWriter` 和 `ReadStateAsyncEventWriter` 异步合批完成。
+- 失败与离线收敛依托确定性幂等键、7 天 Outbox 分片补偿以及 `/control-events` + `/read-snapshots` 双层拉取兜底。
+</Recap>

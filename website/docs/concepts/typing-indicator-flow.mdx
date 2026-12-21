@@ -1,0 +1,176 @@
+---
+title: 输入中状态流程设计（CHAT_TYPING）
+description: 端到端解析 CheeseIM 纯瞬时输入中信号 CHAT_TYPING 的网关隔离、大群保护、Redis Lua 原子节流、尽力在线分发与过期自收敛机制。
+---
+
+# 输入中状态流程设计（CHAT_TYPING） <StatusBadge status="validated" />
+
+<Intro>
+输入中状态（`CommandType.CHAT_TYPING = 36`）是 CheeseIM 中最轻量的瞬时在线控制信号：它**不写数据库、不写 Outbox、不进 Kafka、不分配 `seq`、不触发离线推送，也不做失败补偿**，全程仅依赖 Redis 短 TTL 原子节流与网关直推完成秒级送达，并由客户端依据服务端下发的 `expires_at` 自动收敛。
+</Intro>
+
+<YouWillLearn>
+- `CHAT_TYPING` 与普通消息、已读回执在持久化与可靠性上的边界差异
+- 从客户端键入到对端显示/隐藏“正在输入”的完整端到端时序
+- 普通群上限控制与超级群禁用的防风暴策略
+- Redis Lua `SET NX EX` / `DEL` 如何原子抑制高频重复上报
+- 客户端双端节流与超时自动隐藏的正确实现方式
+</YouWillLearn>
+
+## 与消息和已读回执的边界对比
+
+| 维度 | 普通消息（`CHAT_SEND`） | 已读回执（`CHAT_READ`） | 输入中（`CHAT_TYPING`） |
+| --- | --- | --- | --- |
+| 生命周期 | 永久/保留期历史 | 持久化水位 + 7 天控制事件 | **3–5 秒瞬时态** |
+| 持久化存储 | 消息历史 + 映射表 | `sync_point` + `version_log` + Outbox | **零数据库写入** |
+| 状态缓存 | Inbox + 会话水位 | Redis 热水位与未读计数 | 仅 Redis 短 TTL 节流键 |
+| 离线处理 | 厂商离线推送 + 历史拉取 | 游标/快照重连同步 | **直接丢弃，无离线语义** |
+| 失败恢复 | Kafka 重试 + DLT | Outbox 分片补偿 + 幂等重放 | **不重试，靠 `expires_at` 自动隐藏** |
+
+## 端到端流程图
+
+```mermaid
+flowchart TD
+    C["客户端 (TCP/WS ProtoChatTypingCommand\naction=START/STOP, ttl_seconds)"] --> PO["postoffice: ChatTypingMessageHandler\n(独立 statusExecutor 并发池)"]
+    PO -->|Dubbo retries=0| PM["postmaster: TypingStateServiceImpl.publish"]
+    PM --> P1["1. 会话成员校验\n(postbook: ConversationPermissionService)"]
+    P1 --> P2["2. 目标解析与大群拦截\n单聊→对端 / 普通群(≤100人)→其余成员 / 超级群禁用"]
+    P2 --> R["3. Redis Lua 原子节流与清态\nkey: typing:state:{convId}:senderId (TTL 3–5s)"]
+    R -->|START 首次占位成功 或 STOP 实际删键成功| D["postman: ControlNotificationDispatcher\n(dispatch / dispatchBatch)"]
+    R -->|TTL 内重复 START 或无态 STOP| S["直接抑制广播 (仍给发送端返回成功)"]
+    D -->|GatewayPushTransport 直推| PO2["postoffice → 在线目标 ProtoChatTypingNotify\n(含服务端计算的 expires_at)"]
+```
+
+## 端到端时序图
+
+```mermaid
+sequenceDiagram
+    participant C as 输入方 Client
+    participant PO as postoffice (statusExecutor)
+    participant PM as postmaster (TypingStateServiceImpl)
+    participant PB as postbook (权限与群成员)
+    participant R as Redis (RedisTypingStateStore)
+    participant DISP as postman (ControlNotificationDispatcher)
+    participant Peer as 在线目标 Client
+
+    C->>PO: CHAT_TYPING (ProtoChatTypingCommand: conversationId, action=START/STOP, ttlSeconds)
+    PO->>PM: Dubbo retries=0: publish(senderId, conversationId, action, ttlSeconds)
+
+    PM->>PB: 1. ConversationPermissionService.check(senderId, conversationId)
+    alt 非会话成员
+        PM-->>PO: null (metrics: rejected)
+        PO-->>C: ERROR 403 无会话访问权限
+    end
+
+    PM->>PB: 2. 解析通知目标（群聊校验类型与成员数 ≤ 100）
+    alt 超级群 / 普通群超人数上限 / 通知会话
+        PM-->>PO: null (metrics: disabled)
+        PO-->>C: ERROR 403
+    end
+
+    PM->>PM: 3. 钳制 TTL ∈ [3s, 5s] 并计算 expiresAt
+    PM->>R: 4. 执行 Lua 脚本 (key: typing:state:{conversationId}:senderId)
+    alt START 且 SET NX EX 成功，或 STOP 且 DEL 命中
+        PM->>DISP: 5. dispatch / dispatchBatch (不落库、不补偿)
+        DISP->>PO: GatewayPushTransport 直推在线节点
+        PO-->>Peer: CHAT_TYPING (ProtoChatTypingNotify: expiresAt)
+        Note over Peer: 展示“对方正在输入”，到达 expiresAt 自动隐藏
+    else TTL 内重复 START 或无态 STOP
+        PM->>PM: 抑制广播 (metrics: suppressed)
+    end
+
+    PM-->>PO: 返回 TypingSignal (含 expiresAt)
+    PO-->>C: CHAT_TYPING 响应 (ProtoChatTypingNotify)
+```
+
+## 协议契约
+
+定义位于 `server/common/common-api/src/main/proto/message_protocol.proto`：
+
+```protobuf
+// 上行命令：ProtoClientEnvelope.chat_typing (command = 36)
+message ProtoChatTypingCommand {
+  string conversation_id = 1;
+  int32 action = 2;       // 1 = START, 2 = STOP
+  int32 ttl_seconds = 3;  // 客户端建议秒数，服务端强钳制在 [3, 5]
+}
+
+// 下行响应与通知：ProtoServerEnvelope.chat_typing_notify (command = 36)
+message ProtoChatTypingNotify {
+  string conversation_id = 1;
+  string sender_id = 2;
+  int32 action = 3;       // 1 = START, 2 = STOP
+  int64 expires_at = 4;   // 服务端计算的过期时间戳（毫秒），STOP 时为当前时间
+}
+```
+
+## 服务端四步拆解
+
+### 1. 网关接入与并发池隔离（`postoffice`）
+
+- 与 `CHAT_READ` 一致，`CHAT_TYPING` 由 `BusinessMessageExecutor` 分发至独立并发池 `statusExecutor`，高频输入事件不会挤占 `CHAT_SEND` 的有序分片线程。
+- `ChatTypingMessageHandler` 校验连接认证、活跃会话、`TypingActionEnum`（`START=1` / `STOP=2`）与非空 `conversationId` 后，以 `retries = 0` 调用 `TypingStateService.publish`，绝不将其转换为普通 `ChatMessage`。
+
+### 2. 成员校验与大群防风暴保护（`postmaster`）
+
+`TypingStateServiceImpl.publish` 负责权限校验与目标裁剪：
+
+1. **会话成员校验**：调用 `postbook` 的 `ConversationPermissionService.check`，非会话成员直接返回 `null`（网关回 `403`）。
+2. **通知目标与规模硬限制**：
+   - **单聊（`s:{u1}:{u2}`）**：仅通知对端用户（不回推给发送者自己）。
+   - **普通群（`g:{groupId}`）**：通过 `GroupMembershipFacade` 校验群类型并加载成员列表；若成员数超过 `maxNormalGroupMembers`（默认 `100`），直接禁用并返回 `null`，避免大群输入态引发在线路由查询与推流放大；满足上限时通知除发送者外的其余成员。
+   - **超级群（`SUPER_GROUP`）与通知会话（`n:` / `ng:`）**：直接禁用，不加载群成员列表。
+
+### 3. TTL 钳制与 Redis Lua 原子节流（`infra-state`）
+
+- **服务端 TTL 权威钳制**：无论客户端传入多少 `ttl_seconds`，服务端都将其钳制在 **`[3, 5]` 秒**之间（未传或 `<= 0` 时取默认值 `4` 秒）。`START` 的 `expiresAt = now + effectiveTtl * 1000`，`STOP` 的 `expiresAt = now`。
+- **Redis Lua 原子状态机**：`RedisTypingStateStore` 操作带哈希标签的键 `typing:state:{<conversationId>}:<senderId>`（确保 Redis Cluster 下同会话键同槽）：
+
+```lua
+if ARGV[1] == 'START' then
+    local accepted = redis.call('SET', KEYS[1], '1', 'NX', 'EX', tonumber(ARGV[2]))
+    if accepted then return 1 else return 0 end
+end
+return redis.call('DEL', KEYS[1])
+```
+
+- **`START`**：仅在键不存在时以 `NX EX` 原子占位成功并返回 `1`，触发下游通知；TTL 窗口内的重复 `START` 返回 `0`，被直接抑制（记录 `suppressed` 指标），防止用户每次敲击键盘都触发一次全链路推送。
+- **`STOP`**：执行 `DEL`，仅当键原本存在（返回 `1`）时才推送停止通知，避免无状态时重复空推。
+
+### 4. 尽力在线分发与零补偿收敛（`postman` → `postoffice`）
+
+- 仅当 Redis 状态跃迁返回 `true` 时，`TypingStateServiceImpl` 才调用 `postman` 的 `ControlNotificationDispatcher`（单目标走 `dispatch`，多目标走 `dispatchBatch`）经 `GatewayPushTransport` 直推目标用户所在网关节点，下发 `ProtoChatTypingNotify`。
+- 推送过程中任意网络抖动或目标离线均**静默忽略**，不落 Outbox、不重试、不触发离线推送。
+- 若网络丢包导致接收方漏收 `STOP`，客户端依据 `START` 帧携带的 `expires_at` 到期后自动隐藏“对方正在输入”。
+
+<DeepDive title="运行时动态配置与监控指标">
+
+`PostMasterTypingProperties` 绑定 `cheeseim.typing.*` 并标注 `@RuntimeTunable`，支持通过 `ops-center` 热调整，无需重启节点：
+
+| 配置项 | 所属服务 | 默认值 | 允许范围 | 说明 |
+| --- | --- | --- | --- | --- |
+| `cheeseim.typing.default-ttl-seconds` | `postmaster` | `4` | `3–5` | 未指定时的输入态默认有效秒数 |
+| `cheeseim.typing.max-normal-group-members` | `postmaster` | `100` | `1–500` | 允许广播输入态的普通群最大成员数 |
+
+核心观测指标：`cheeseim.typing.signal`（tag `result` 取值 `rejected` / `disabled` / `dispatched` / `suppressed`）。
+
+</DeepDive>
+
+## 客户端接入指南
+
+- **Go SDK（`sdks/go`）**：`Engine.SendTyping(conversationID, action)` 内置客户端侧节流（`START` 在节流窗口内自动去重，`STOP` 立即尽力发送），并在发送文本或媒体消息时自动补发一次 `TypingActionStop`。
+- **TypeScript SDK（`@cheeseim/sdk`）**：通过 `syncEngine.sendTyping(conversationId, starting)` 或底层 `wsClient.sendTyping(conversationId, action, ttlSeconds)` 发送，通过 `onChatTypingNotify` 监听对端输入状态。
+
+<Pitfall title="客户端处理输入中状态的三个要点">
+
+1. **不要依赖一定能收到 `STOP`**：接收端收到 `START` 后必须以 `expires_at` 启动本地定时器，到期自动清除展示，防止对端断网或丢包导致“正在输入”永久卡死。
+2. **发送消息后顺手发一次 `STOP`**：用户发出正式消息时主动发一次 `STOP`，让对端立刻消除输入态，避免多等 3–5 秒才消失。
+3. **客户端也应做本地节流**：虽然服务端已有 Redis `SET NX EX` 兜底，但客户端在输入框 `onInput` 上按 2–3 秒窗口节流能显著减少无意义的弱网帧与网关校验开销。
+
+</Pitfall>
+
+<Recap>
+- `CHAT_TYPING` 是纯瞬时控制信号，走 `postoffice(statusExecutor)` → `postmaster(TypingStateServiceImpl)` → `Redis(SET NX EX / DEL)` → `postman` 网关直推，全程零落库、零队列、零离线推送。
+- 通过单聊/小群范围裁剪（默认 `<= 100` 人、超级群禁用）、TTL 强钳制（`3–5s`）与 Redis Lua 原子节流防止广播风暴。
+- 接收端以服务端 `expires_at` 作为兜底收敛时钟，确保丢包场景下 UI 状态依然准确。
+</Recap>

@@ -47,10 +47,11 @@ stateDiagram-v2
 在客户端内存里刚收到 TCP 字节流就立刻回发 `CHAT_DELIVERY`，会导致应用崩溃后服务端误以为该设备已送达、进而跳过离线补推。始终遵循「本地事务提交 → 发送 `AckDeliveredWithOperationID`」顺序。
 </Pitfall>
 
-## 撤回与输入中状态
+## 撤回、已读与输入中详细设计
 
+- **已读回执（`CHAT_READ`）**：独立强类型控制链路，由 `postbook` 权威裁决并支持多端同步与离线自愈，详见 [已读回执流程设计（CHAT_READ）](./read-receipt-flow.mdx)。
 - **撤回（`CHAT_REVOKE`）**：受服务端可配置撤回时间窗控制（默认 `120s`），撤回后生成控制事件并更新历史 Tombstone，客户端将消息渲染为撤回占位。
-- **输入中（`CHAT_TYPING`）**：纯内存 Best-Effort 临时态，不写库不进离线推送，TTL 由服务端收敛（默认 `4s`），普通群超过 100 人自动关闭输入中广播。
+- **输入中（`CHAT_TYPING`）**：纯内存 Best-Effort 临时态，不写库不进离线推送，TTL 由服务端收敛（默认 `4s`），普通群超过 100 人自动关闭输入中广播，详见 [输入中状态流程设计（CHAT_TYPING）](./typing-indicator-flow.mdx)。
 
 <Recap>
 - `CHAT_SEND_ACK` 确认入队，`CHAT_RECV` 下发消息，`CHAT_DELIVERY` 确认设备落盘，`CHAT_READ` 推进已读高水位。
