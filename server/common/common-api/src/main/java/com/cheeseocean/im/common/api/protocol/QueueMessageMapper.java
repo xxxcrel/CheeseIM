@@ -13,11 +13,14 @@ public final class QueueMessageMapper {
     }
 
     public static ProtoQueueMessage toProto(Message message) {
-        return ProtoQueueMessage.newBuilder()
+        ProtoQueueMessage.Builder builder = ProtoQueueMessage.newBuilder()
                 .setMsg(ProtoMessageMapper.toProto(message))
                 .setGatewayRecvAtMs(message.getGatewayRecvAtMs())
-                .setMembershipVersion(message.getMembershipVersion())
-                .build();
+                .setMembershipVersion(message.getMembershipVersion());
+        if (message.getPayloadFingerprint() != null && !message.getPayloadFingerprint().isBlank()) {
+            builder.setPayloadFingerprint(message.getPayloadFingerprint());
+        }
+        return builder.build();
     }
 
     public static Message fromProto(ProtoQueueMessage proto) {
@@ -27,6 +30,9 @@ public final class QueueMessageMapper {
         Message message = ProtoMessageMapper.fromProto(proto.getMsg());
         message.setGatewayRecvAtMs(proto.getGatewayRecvAtMs());
         message.setMembershipVersion(proto.getMembershipVersion());
+        if (!proto.getPayloadFingerprint().isEmpty()) {
+            message.setPayloadFingerprint(proto.getPayloadFingerprint());
+        }
         return message;
     }
 

@@ -7,14 +7,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 验证同构在线存储引擎解析、跨内核异构 fail-fast 与进程存储域声明语义。
+ * 验证全局在线存储引擎解析与进程存储域声明语义。
  *
  * @author xxxcrel
  */
 class StorageEngineTypeTest {
 
     @Test
-    void resolveShouldEnforceSingleOnlineEngineAndRejectHeterogeneousConfig() {
+    void resolveShouldUseGlobalStorageTypeAndDefaultToMongo() {
         MockEnvironment empty = new MockEnvironment();
         assertThat(StorageEngineType.resolve(empty)).isEqualTo(StorageEngineType.MONGO);
         assertThat(StorageEngineType.resolve(empty, StorageDomain.HISTORY)).isEqualTo(StorageEngineType.MONGO);
@@ -26,24 +26,9 @@ class StorageEngineTypeTest {
         assertThat(StorageEngineType.resolve(globalPg, StorageDomain.HISTORY)).isEqualTo(StorageEngineType.POSTGRES);
         assertThat(StorageEngineType.resolve(globalPg, StorageDomain.BUSINESS)).isEqualTo(StorageEngineType.POSTGRES);
 
-        MockEnvironment consistentDomain = new MockEnvironment()
-                .withProperty("cheeseim.storage.type", "mysql")
-                .withProperty("cheeseim.storage.history.type", "mysql");
-        assertThat(StorageEngineType.resolve(consistentDomain)).isEqualTo(StorageEngineType.MYSQL);
-
-        MockEnvironment conflictGlobalAndDomain = new MockEnvironment()
-                .withProperty("cheeseim.storage.type", "postgres")
-                .withProperty("cheeseim.storage.history.type", "mysql");
-        assertThatThrownBy(() -> StorageEngineType.resolve(conflictGlobalAndDomain))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Heterogeneous online storage engines");
-
-        MockEnvironment conflictDomains = new MockEnvironment()
-                .withProperty("cheeseim.storage.business.type", "postgres")
-                .withProperty("cheeseim.storage.history.type", "mongo");
-        assertThatThrownBy(() -> StorageEngineType.resolve(conflictDomains))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Heterogeneous online storage engines");
+        MockEnvironment globalMysql = new MockEnvironment()
+                .withProperty("cheeseim.storage.type", "mysql");
+        assertThat(StorageEngineType.resolve(globalMysql)).isEqualTo(StorageEngineType.MYSQL);
     }
 
     @Test

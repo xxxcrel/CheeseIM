@@ -1,9 +1,8 @@
 package com.cheeseocean.im.storage.mongo.business.impl;
 
 import com.cheeseocean.im.common.api.business.domain.ConversationSequence;
-import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationSequenceDoc;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
-import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationSequenceDoc;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -14,7 +13,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * {@link ConversationSequenceRepository} 的 MongoDB 实现。
+ * {@link ConversationSequenceRepository} 的 MongoDB 只读与可见下界仓储实现。
+ *
+ * <p>会话 {@code maxSeq} 分配由 {@code MongoMessageHistoryRepository#commitBatch} 在历史多文档事务内完成，
+ * 此实现仅保留只读诊断查询与 {@code minSeq} 更新。</p>
  *
  * @author xxxcrel
  */
@@ -24,35 +26,6 @@ public class ConversationSequenceRepositoryImpl implements ConversationSequenceR
 
     public ConversationSequenceRepositoryImpl(MongoTemplate mongoTemplate) {
         this.mongoTemplate = mongoTemplate;
-    }
-
-    @Override
-    public long allocate(String conversationId, long size) {
-        if (conversationId == null || conversationId.isBlank()) {
-            throw new IllegalArgumentException("conversationId required");
-        }
-        if (size <= 0L) {
-            throw new IllegalArgumentException("size must be positive: " + size);
-        }
-        // 通过 findAndModify + inc 保证会话级 seq 分配原子递增。
-        Query query = Query.query(Criteria.where("_id").is(conversationId));
-        Update update = new Update()
-                .setOnInsert("_id", conversationId)
-                .setOnInsert("conversationId", conversationId)
-                .setOnInsert("minSeq", 0L)
-                .inc("maxSeq", size);
-        ConversationSequenceDoc doc = mongoTemplate.findAndModify(
-                query,
-                update,
-                FindAndModifyOptions.options().returnNew(false).upsert(true),
-                ConversationSequenceDoc.class
-        );
-        return doc == null ? 0L : doc.getMaxSeq();
-    }
-
-    @Override
-    public void setMaxSeq(String conversationId, long seq) {
-        upsertSeq(conversationId, "maxSeq", seq, "minSeq", 0L);
     }
 
     @Override
@@ -97,6 +70,9 @@ public class ConversationSequenceRepositoryImpl implements ConversationSequenceR
 
     @Override
     public ConversationSequence find(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return null;
+        }
         Query query = Query.query(Criteria.where("_id").is(conversationId));
         ConversationSequenceDoc doc = mongoTemplate.findOne(query, ConversationSequenceDoc.class);
         if (doc == null) {
@@ -110,12 +86,19 @@ public class ConversationSequenceRepositoryImpl implements ConversationSequenceR
     }
 
     private void upsertSeq(String conversationId, String seqField, long seq, String defaultField, long defaultValue) {
-        // maxSeq/minSeq 分开维护，但首次写入时要保证另一侧字段存在。
+        if (conversationId == null || conversationId.isBlank()) {
+            throw new IllegalArgumentException("conversationId required");
+        }
+        if (seq < 0L) {
+            throw new IllegalArgumentException(seqField + " must be non-negative: " + seq);
+        }
+        // maxSeq/minSeq 分开维护，但首次写入时要保证另一侧字段及 lockVersion 存在。
         Query query = Query.query(Criteria.where("_id").is(conversationId));
         Update update = new Update()
                 .setOnInsert("_id", conversationId)
                 .setOnInsert("conversationId", conversationId)
                 .setOnInsert(defaultField, defaultValue)
+                .setOnInsert("lockVersion", 0L)
                 .set(seqField, seq);
         mongoTemplate.upsert(query, update, ConversationSequenceDoc.class);
     }

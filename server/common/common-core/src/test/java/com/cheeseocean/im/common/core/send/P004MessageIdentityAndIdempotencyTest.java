@@ -27,7 +27,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -164,6 +168,161 @@ class P004MessageIdentityAndIdempotencyTest {
         SendMessageResp conflictResp = pipeline.sendMessage(tamperedReq);
         assertFalse(conflictResp.isAccepted());
         assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT.getCode(), conflictResp.getErrorCode());
+    }
+
+    @Test
+    void modifiedAttributesWithSameIdentityShouldRejectAsConflictInInboxAndDurableMapping() {
+        InMemorySendInboxStore inboxStore = new InMemorySendInboxStore();
+        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
+        MessageSendPermissionService permissionService = allowAllPermissionService();
+        MessageSendPipeline pipeline = new MessageSendPipeline(
+                publisher, inboxStore, historyRepo, () -> permissionService, null);
+
+        SendMessageReq firstReq = privateReq("u1", "u2", "cli-attr-1", "hello");
+        firstReq.getMsg().setAttributes(Map.of("tag", "v1"));
+        SendMessageResp firstResp = pipeline.sendMessage(firstReq);
+        assertTrue(firstResp.isAccepted());
+        String originalFingerprint = firstReq.getMsg().getPayloadFingerprint();
+        assertNotNull(originalFingerprint);
+
+        // send-inbox 命中时改 attributes 必须触发冲突
+        SendMessageReq inboxTampered = privateReq("u1", "u2", "cli-attr-1", "hello");
+        inboxTampered.getMsg().setAttributes(Map.of("tag", "v2"));
+        SendMessageResp inboxConflict = pipeline.sendMessage(inboxTampered);
+        assertFalse(inboxConflict.isAccepted());
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT.getCode(), inboxConflict.getErrorCode());
+
+        // send-inbox 过期后，持久映射带 payloadFingerprint 时改 attributes 必须触发冲突
+        inboxStore.clearAll();
+        MessageIdMapping mappingWithFingerprint = new MessageIdMapping();
+        mappingWithFingerprint.setConversationId("s:u1:u2");
+        mappingWithFingerprint.setSenderId("u1");
+        mappingWithFingerprint.setClientMsgId("cli-attr-1");
+        mappingWithFingerprint.setServerMsgId(firstResp.getServerMsgId());
+        mappingWithFingerprint.setSeq(10L);
+        mappingWithFingerprint.setSendTime(1_000_000L);
+        mappingWithFingerprint.setPayloadFingerprint(originalFingerprint);
+        when(historyRepo.findMappingByClientMessageId("s:u1:u2", "u1", "cli-attr-1"))
+                .thenReturn(mappingWithFingerprint);
+
+        SendMessageReq durableFpTampered = privateReq("u1", "u2", "cli-attr-1", "hello");
+        durableFpTampered.getMsg().setAttributes(Map.of("tag", "v2"));
+        SendMessageResp durableFpConflict = pipeline.sendMessage(durableFpTampered);
+        assertFalse(durableFpConflict.isAccepted());
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT.getCode(), durableFpConflict.getErrorCode());
+
+        // 持久映射无 payloadFingerprint 时回退 MessageSlot 也必须校验 attributes
+        inboxStore.clearAll();
+        MessageIdMapping legacyMapping = new MessageIdMapping();
+        legacyMapping.setConversationId("s:u1:u2");
+        legacyMapping.setSenderId("u1");
+        legacyMapping.setClientMsgId("cli-attr-1");
+        legacyMapping.setServerMsgId(firstResp.getServerMsgId());
+        legacyMapping.setSeq(10L);
+        legacyMapping.setSendTime(1_000_000L);
+        MessageSlot slot = new MessageSlot();
+        slot.setSeq(10L);
+        slot.setSessionType(ChatType.PRIVATE.getCode());
+        slot.setContentType(ContentType.TEXT.getCode());
+        slot.setReceiverId("u2");
+        slot.setContent("hello".getBytes(StandardCharsets.UTF_8));
+        slot.setAttributes(Map.of("tag", "v1"));
+        when(historyRepo.findMappingByClientMessageId("s:u1:u2", "u1", "cli-attr-1"))
+                .thenReturn(legacyMapping);
+        when(historyRepo.findSlot("s:u1:u2", 10L)).thenReturn(slot);
+
+        SendMessageReq legacyTampered = privateReq("u1", "u2", "cli-attr-1", "hello");
+        legacyTampered.getMsg().setAttributes(Map.of("tag", "v2"));
+        SendMessageResp legacyConflict = pipeline.sendMessage(legacyTampered);
+        assertFalse(legacyConflict.isAccepted());
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT.getCode(), legacyConflict.getErrorCode());
+    }
+
+    @Test
+    void dynamicDndRewriteShouldPreserveOriginalStaticPayloadFingerprintAcrossRetry() {
+        InMemorySendInboxStore inboxStore = new InMemorySendInboxStore();
+        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
+        MessageSendPermissionService dndPermission = mock(MessageSendPermissionService.class);
+        MessageSendPermissionResult dndResult = new MessageSendPermissionResult();
+        dndResult.setBlockedByReceiver(false);
+        dndResult.setGlobalReceiveOption(ReceiveOption.DO_NOT_DISTURB.getCode());
+        dndResult.setConversationReceiveOption(ReceiveOption.RECEIVE.getCode());
+        when(dndPermission.check(any())).thenReturn(dndResult);
+
+        MessageSendPipeline pipeline = new MessageSendPipeline(
+                publisher, inboxStore, historyRepo, () -> dndPermission, null);
+
+        SendMessageReq firstReq = privateReq("u1", "u2", "cli-dnd-1", "hello");
+        firstReq.getMsg().setPayloadFingerprint("spoofed-client-fingerprint");
+        firstReq.getMsg().setMembershipVersion(999L);
+        SendMessageResp firstResp = pipeline.sendMessage(firstReq);
+        assertTrue(firstResp.isAccepted());
+        assertFalse(firstReq.getMsg().getOptions().getNeedOfflinePush());
+        assertEquals(0L, firstReq.getMsg().getMembershipVersion());
+
+        Message expectedStaticMsg = privateReq("u1", "u2", "cli-dnd-1", "hello").getMsg();
+        MessageOptionPolicy.fillDefaultOptions(expectedStaticMsg);
+        String expectedStaticFingerprint = MessageSendFingerprint.payload(expectedStaticMsg);
+        assertEquals(expectedStaticFingerprint, firstReq.getMsg().getPayloadFingerprint());
+        assertEquals("s:u1:u2", firstReq.getMsg().getConversationId());
+
+        // send-inbox 过期后同静态载荷重试（含服务端 DND 覆盖前原始选项）应成功恢复而不冲突
+        inboxStore.clearAll();
+        MessageIdMapping mapping = new MessageIdMapping();
+        mapping.setConversationId("s:u1:u2");
+        mapping.setSenderId("u1");
+        mapping.setClientMsgId("cli-dnd-1");
+        mapping.setServerMsgId(firstResp.getServerMsgId());
+        mapping.setSeq(21L);
+        mapping.setSendTime(2_000_000L);
+        mapping.setPayloadFingerprint(firstReq.getMsg().getPayloadFingerprint());
+        when(historyRepo.findMappingByClientMessageId("s:u1:u2", "u1", "cli-dnd-1"))
+                .thenReturn(mapping);
+
+        SendMessageReq retryReq = privateReq("u1", "u2", "cli-dnd-1", "hello");
+        SendMessageResp retryResp = pipeline.sendMessage(retryReq);
+        assertTrue(retryResp.isAccepted());
+        assertEquals(firstResp.getServerMsgId(), retryResp.getServerMsgId());
+    }
+
+    @Test
+    void missingRoutingOrIdentityShouldRejectWithInvalidParamBeforeClaim() {
+        MessageSendInboxStore inboxStore = mock(MessageSendInboxStore.class);
+        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        MessageSendPipeline pipeline = new MessageSendPipeline(
+                publisher, inboxStore, null, null, null);
+
+        Message missingReceiver = new Message();
+        missingReceiver.setSenderId("u1");
+        missingReceiver.setClientMsgId("cli-bad-1");
+        missingReceiver.setChatType(ChatType.PRIVATE);
+        missingReceiver.setContentType(ContentType.TEXT);
+        SendMessageResp missingReceiverResp = pipeline.sendMessage(new SendMessageReq(missingReceiver));
+        assertFalse(missingReceiverResp.isAccepted());
+        assertEquals(ErrorCode.INVALID_PARAM.getCode(), missingReceiverResp.getErrorCode());
+
+        Message missingGroup = new Message();
+        missingGroup.setSenderId("u1");
+        missingGroup.setClientMsgId("cli-bad-2");
+        missingGroup.setChatType(ChatType.GROUP);
+        missingGroup.setContentType(ContentType.TEXT);
+        SendMessageResp missingGroupResp = pipeline.sendMessage(new SendMessageReq(missingGroup));
+        assertFalse(missingGroupResp.isAccepted());
+        assertEquals(ErrorCode.INVALID_PARAM.getCode(), missingGroupResp.getErrorCode());
+
+        Message missingChatType = new Message();
+        missingChatType.setSenderId("u1");
+        missingChatType.setReceiverId("u2");
+        missingChatType.setClientMsgId("cli-bad-3");
+        missingChatType.setContentType(ContentType.TEXT);
+        SendMessageResp missingChatTypeResp = pipeline.sendMessage(new SendMessageReq(missingChatType));
+        assertFalse(missingChatTypeResp.isAccepted());
+        assertEquals(ErrorCode.INVALID_PARAM.getCode(), missingChatTypeResp.getErrorCode());
+
+        verify(inboxStore, never()).claim(anyString(), anyString(), anyString(), anyString(), anyLong());
+        verify(inboxStore, never()).claim(anyString(), anyString(), anyString(), anyString(), anyLong(), any());
     }
 
     private static SendMessageReq privateReq(String senderId, String receiverId, String clientMsgId, String text) {

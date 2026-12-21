@@ -265,7 +265,9 @@ class OnlineDispatcherImplTest {
     }
 
     private static ConnectionManager connectionManager() {
-        return new ConnectionManager(emptyProvider(), emptyProvider(), new NodeIdentityProvider("test-node"),
+        NodeIdentityProvider nodeIdentity = new NodeIdentityProvider(
+                "test-node", "cheese-im-postoffice", "default", "", "");
+        return new ConnectionManager(emptyProvider(), emptyProvider(), nodeIdentity,
                 new ServerProperties(), emptyProvider(), emptyProvider());
     }
 

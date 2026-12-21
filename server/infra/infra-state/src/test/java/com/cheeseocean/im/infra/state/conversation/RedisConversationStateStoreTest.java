@@ -44,11 +44,11 @@ class RedisConversationStateStoreTest {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 3600L);
 
-        store.advanceUserMaxSeq("u1", "g:crew", 11L, 1);
+        store.advanceUserMaxSeq("u1", "g:crew", 11L, 1L, List.of(11L));
 
         verify(redisTemplate).execute(any(), eq(List.of(
                         RedisKeys.userMaxSeq("u1", "g:crew"), RedisKeys.userUnread("u1", "g:crew"))),
-                eq("11"), eq("1"), eq("3600"));
+                eq("11"), eq("3600"), eq("1"), eq("11"));
     }
 
     @Test
@@ -69,8 +69,8 @@ class RedisConversationStateStoreTest {
 
         RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 3600L);
         store.advanceUserMaxSeqBatch(List.of(
-                new ConversationStateStore.UserMaxSeqAdvance("u1", "g:crew", 11L, 1),
-                new ConversationStateStore.UserMaxSeqAdvance("u2", "g:crew", 11L, 1)));
+                new ConversationStateStore.UserMaxSeqAdvance("u1", "g:crew", 11L, 1L, List.of(11L)),
+                new ConversationStateStore.UserMaxSeqAdvance("u2", "g:crew", 11L, 1L, List.of(11L))));
 
         verify(clusterConn, never()).openPipeline();
         verify(async, times(2)).evalsha(any(String.class), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class));
@@ -317,27 +317,6 @@ class RedisConversationStateStoreTest {
                 "超级群已读推进必须清理遗留 uc:max");
         assertTrue(readOnlyScript.getScriptAsString().contains("redis.call('DEL', unreadKey)"),
                 "超级群已读推进必须清理遗留 uc:unread");
-    }
-
-    @Test
-    @SuppressWarnings("unchecked")
-    void pendingHistorySeqsShouldRegisterCompleteAndQueryLowestPendingSeq() {
-        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        org.springframework.data.redis.core.ZSetOperations<String, String> zsetOps =
-                mock(org.springframework.data.redis.core.ZSetOperations.class);
-        when(redisTemplate.opsForZSet()).thenReturn(zsetOps);
-        when(zsetOps.range(RedisKeys.convPendingHistorySeqs("s:u1:u2"), 0, 0))
-                .thenReturn(java.util.Set.of("102"));
-
-        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 604_800L, 600L);
-        store.registerPendingHistorySeqsBatch(Map.of("s:u1:u2", List.of(101L, 102L, 103L)));
-        assertEquals(102L, store.getMinPendingHistorySeq("s:u1:u2"));
-
-        store.completePendingHistorySeqsBatch(Map.of("s:u1:u2", List.of(101L, 103L)));
-        verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.convPendingHistorySeqs("s:u1:u2"))),
-                eq("604800"), eq("101"), eq("102"), eq("103"));
-        verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.convPendingHistorySeqs("s:u1:u2"))),
-                eq("101"), eq("103"));
     }
 }
 

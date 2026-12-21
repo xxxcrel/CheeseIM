@@ -69,27 +69,6 @@ public class RedisConversationStateStore implements ConversationStateStore {
             end
             return curSeq
             """, Long.class);
-    private static final DefaultRedisScript<Long> ADVANCE_USER_MAX_SCRIPT = new DefaultRedisScript<>("""
-            local current = tonumber(redis.call('GET', KEYS[1])) or 0
-            local requested = tonumber(ARGV[1]) or 0
-            local ttlSeconds = tonumber(ARGV[3]) or 0
-            if requested <= current then
-                if ttlSeconds > 0 then
-                    redis.call('EXPIRE', KEYS[1], ttlSeconds)
-                end
-                return current
-            end
-            redis.call('SET', KEYS[1], requested)
-            local unreadDelta = tonumber(ARGV[2]) or 0
-            if unreadDelta > 0 then redis.call('INCRBY', KEYS[2], unreadDelta) end
-            if ttlSeconds > 0 then
-                redis.call('EXPIRE', KEYS[1], ttlSeconds)
-                if unreadDelta > 0 then
-                    redis.call('EXPIRE', KEYS[2], ttlSeconds)
-                end
-            end
-            return requested
-            """, Long.class);
     private static final DefaultRedisScript<Long> ADVANCE_USER_MAX_SEQ_AWARE_SCRIPT = new DefaultRedisScript<>("""
             local maxKey = KEYS[1]
             local unreadKey = KEYS[2]
@@ -136,7 +115,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
             end
             return requested
             """, Long.class);
-    private static final DefaultRedisScript<Long> ADVANCE_DURABLE_SEQ_SCRIPT = new DefaultRedisScript<>("""
+    private static final DefaultRedisScript<Long> ADVANCE_MAX_SEQ_SCRIPT = new DefaultRedisScript<>("""
             local current = tonumber(redis.call('GET', KEYS[1])) or 0
             local requested = tonumber(ARGV[1]) or 0
             local ttlSeconds = tonumber(ARGV[2]) or 0
@@ -148,32 +127,6 @@ public class RedisConversationStateStore implements ConversationStateStore {
                 redis.call('EXPIRE', KEYS[1], ttlSeconds)
             end
             return current
-            """, Long.class);
-    private static final DefaultRedisScript<Long> REGISTER_PENDING_HISTORY_SEQS_SCRIPT = new DefaultRedisScript<>("""
-            local key = KEYS[1]
-            local ttlSeconds = tonumber(ARGV[1]) or 0
-            local added = 0
-            for i = 2, #ARGV do
-                local seq = tonumber(ARGV[i])
-                if seq ~= nil and seq > 0 then
-                    added = added + redis.call('ZADD', key, seq, tostring(seq))
-                end
-            end
-            if ttlSeconds > 0 then
-                redis.call('EXPIRE', key, ttlSeconds)
-            end
-            return added
-            """, Long.class);
-    private static final DefaultRedisScript<Long> COMPLETE_PENDING_HISTORY_SEQS_SCRIPT = new DefaultRedisScript<>("""
-            local key = KEYS[1]
-            local removed = 0
-            for i = 1, #ARGV do
-                local seq = ARGV[i]
-                if seq ~= nil and seq ~= '' then
-                    removed = removed + redis.call('ZREM', key, seq)
-                end
-            end
-            return removed
             """, Long.class);
     private static final DefaultRedisScript<Long> WARM_UNREAD_STATE_SCRIPT = new DefaultRedisScript<>("""
             local readKey = KEYS[1]
@@ -292,7 +245,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
         }
         // 使用单调递增 Lua 推进会话最大水位，防止 DLT 重放或延迟乱序覆盖回退 conv:maxSeq。
         redisTemplate.execute(
-                ADVANCE_DURABLE_SEQ_SCRIPT,
+                ADVANCE_MAX_SEQ_SCRIPT,
                 List.of(RedisKeys.convMaxSeq(conversationId)),
                 String.valueOf(seq),
                 String.valueOf(Math.max(0L, ttlSeconds)));
@@ -321,7 +274,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
         }
         if (!invocations.isEmpty()) {
             RedisClusterSafeBatchExecutor.executeLuaBatch(
-                    redisTemplate, ADVANCE_DURABLE_SEQ_SCRIPT, ReturnType.INTEGER, invocations);
+                    redisTemplate, ADVANCE_MAX_SEQ_SCRIPT, ReturnType.INTEGER, invocations);
         }
     }
 
@@ -434,141 +387,8 @@ public class RedisConversationStateStore implements ConversationStateStore {
     }
 
     @Override
-    public Map<String, Long> getConversationDurableSeqBatch(List<String> conversationIds) {
-        return batchGetLongs(conversationIds, RedisKeys::convDurableSeq);
-    }
-
-    @Override
-    public void advanceConversationDurableSeqBatch(Map<String, Long> durableSeqByConversation) {
-        if (durableSeqByConversation == null || durableSeqByConversation.isEmpty()) {
-            return;
-        }
-        String ttlArg = String.valueOf(Math.max(0L, ttlSeconds));
-        List<LuaInvocation> invocations = new ArrayList<>(durableSeqByConversation.size());
-        for (Map.Entry<String, Long> entry : durableSeqByConversation.entrySet()) {
-            if (entry.getKey() != null && !entry.getKey().isBlank()
-                    && entry.getValue() != null && entry.getValue() > 0L) {
-                invocations.add(new LuaInvocation(
-                        List.of(RedisKeys.convDurableSeq(entry.getKey())),
-                        List.of(String.valueOf(entry.getValue()), ttlArg)));
-            }
-        }
-        if (invocations.isEmpty()) {
-            return;
-        }
-        if (invocations.size() == 1) {
-            LuaInvocation single = invocations.get(0);
-            redisTemplate.execute(ADVANCE_DURABLE_SEQ_SCRIPT, single.keys(), single.args().toArray(Object[]::new));
-            return;
-        }
-        RedisClusterSafeBatchExecutor.executeLuaBatch(
-                redisTemplate, ADVANCE_DURABLE_SEQ_SCRIPT, ReturnType.INTEGER, invocations);
-    }
-
-    @Override
-    public Long getConversationDurableSeq(String conversationId) {
-        if (conversationId == null || conversationId.isBlank()) {
-            return null;
-        }
-        return parseLong(redisTemplate.opsForValue().get(RedisKeys.convDurableSeq(conversationId)));
-    }
-
-    @Override
-    public void registerPendingHistorySeqsBatch(Map<String, List<Long>> seqsByConversation) {
-        if (seqsByConversation == null || seqsByConversation.isEmpty()) {
-            return;
-        }
-        String ttlArg = String.valueOf(Math.max(0L, ttlSeconds));
-        List<LuaInvocation> invocations = new ArrayList<>(seqsByConversation.size());
-        for (Map.Entry<String, List<Long>> entry : seqsByConversation.entrySet()) {
-            if (entry.getKey() == null || entry.getKey().isBlank()
-                    || entry.getValue() == null || entry.getValue().isEmpty()) {
-                continue;
-            }
-            List<String> args = new ArrayList<>(entry.getValue().size() + 1);
-            args.add(ttlArg);
-            for (Long seq : entry.getValue()) {
-                if (seq != null && seq > 0L) {
-                    args.add(String.valueOf(seq));
-                }
-            }
-            if (args.size() > 1) {
-                invocations.add(new LuaInvocation(
-                        List.of(RedisKeys.convPendingHistorySeqs(entry.getKey())), args));
-            }
-        }
-        if (invocations.isEmpty()) {
-            return;
-        }
-        if (invocations.size() == 1) {
-            LuaInvocation single = invocations.get(0);
-            redisTemplate.execute(
-                    REGISTER_PENDING_HISTORY_SEQS_SCRIPT, single.keys(), single.args().toArray(Object[]::new));
-            return;
-        }
-        RedisClusterSafeBatchExecutor.executeLuaBatch(
-                redisTemplate, REGISTER_PENDING_HISTORY_SEQS_SCRIPT, ReturnType.INTEGER, invocations);
-    }
-
-    @Override
-    public void completePendingHistorySeqsBatch(Map<String, List<Long>> seqsByConversation) {
-        if (seqsByConversation == null || seqsByConversation.isEmpty()) {
-            return;
-        }
-        List<LuaInvocation> invocations = new ArrayList<>(seqsByConversation.size());
-        for (Map.Entry<String, List<Long>> entry : seqsByConversation.entrySet()) {
-            if (entry.getKey() == null || entry.getKey().isBlank()
-                    || entry.getValue() == null || entry.getValue().isEmpty()) {
-                continue;
-            }
-            List<String> args = new ArrayList<>(entry.getValue().size());
-            for (Long seq : entry.getValue()) {
-                if (seq != null && seq > 0L) {
-                    args.add(String.valueOf(seq));
-                }
-            }
-            if (!args.isEmpty()) {
-                invocations.add(new LuaInvocation(
-                        List.of(RedisKeys.convPendingHistorySeqs(entry.getKey())), args));
-            }
-        }
-        if (invocations.isEmpty()) {
-            return;
-        }
-        if (invocations.size() == 1) {
-            LuaInvocation single = invocations.get(0);
-            redisTemplate.execute(
-                    COMPLETE_PENDING_HISTORY_SEQS_SCRIPT, single.keys(), single.args().toArray(Object[]::new));
-            return;
-        }
-        RedisClusterSafeBatchExecutor.executeLuaBatch(
-                redisTemplate, COMPLETE_PENDING_HISTORY_SEQS_SCRIPT, ReturnType.INTEGER, invocations);
-    }
-
-    @Override
-    public Long getMinPendingHistorySeq(String conversationId) {
-        if (conversationId == null || conversationId.isBlank()) {
-            return null;
-        }
-        Set<String> minSet = redisTemplate.opsForZSet().range(RedisKeys.convPendingHistorySeqs(conversationId), 0, 0);
-        if (minSet == null || minSet.isEmpty()) {
-            return null;
-        }
-        return parseLong(minSet.iterator().next());
-    }
-
-    @Override
     public void setUserMaxSeq(String userId, String conversationId, long seq) {
         setWithOptionalTtl(RedisKeys.userMaxSeq(userId, conversationId), String.valueOf(seq));
-    }
-
-    @Override
-    public void advanceUserMaxSeq(String userId, String conversationId, long maxSeq, int unreadDelta) {
-        redisTemplate.execute(ADVANCE_USER_MAX_SCRIPT, List.of(
-                        RedisKeys.userMaxSeq(userId, conversationId), RedisKeys.userUnread(userId, conversationId)),
-                String.valueOf(maxSeq),
-                String.valueOf(Math.max(0, unreadDelta)),
-                String.valueOf(Math.max(0L, ttlSeconds)));
     }
 
     @Override
@@ -590,9 +410,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
         if (updates == null || updates.isEmpty()) {
             return;
         }
-        String ttlArg = String.valueOf(Math.max(0L, ttlSeconds));
-        List<LuaInvocation> legacyInvocations = new ArrayList<>();
-        List<LuaInvocation> seqAwareInvocations = new ArrayList<>();
+        List<LuaInvocation> invocations = new ArrayList<>(updates.size());
         for (UserMaxSeqAdvance update : updates) {
             if (update == null || update.userId() == null || update.conversationId() == null) {
                 continue;
@@ -600,26 +418,13 @@ public class RedisConversationStateStore implements ConversationStateStore {
             List<String> keys = List.of(
                     RedisKeys.userMaxSeq(update.userId(), update.conversationId()),
                     RedisKeys.userUnread(update.userId(), update.conversationId()));
-            if (update.minBatchSeq() > 0L) {
-                seqAwareInvocations.add(new LuaInvocation(
-                        keys,
-                        seqAwareAdvanceArgs(update.maxSeq(), update.minBatchSeq(), update.unreadSeqs())));
-            } else {
-                legacyInvocations.add(new LuaInvocation(
-                        keys,
-                        List.of(
-                                String.valueOf(update.maxSeq()),
-                                String.valueOf(Math.max(0, update.unreadDelta())),
-                                ttlArg)));
-            }
+            invocations.add(new LuaInvocation(
+                    keys,
+                    seqAwareAdvanceArgs(update.maxSeq(), update.minBatchSeq(), update.unreadSeqs())));
         }
-        if (!legacyInvocations.isEmpty()) {
+        if (!invocations.isEmpty()) {
             RedisClusterSafeBatchExecutor.executeLuaBatch(
-                    redisTemplate, ADVANCE_USER_MAX_SCRIPT, ReturnType.INTEGER, legacyInvocations);
-        }
-        if (!seqAwareInvocations.isEmpty()) {
-            RedisClusterSafeBatchExecutor.executeLuaBatch(
-                    redisTemplate, ADVANCE_USER_MAX_SEQ_AWARE_SCRIPT, ReturnType.INTEGER, seqAwareInvocations);
+                    redisTemplate, ADVANCE_USER_MAX_SEQ_AWARE_SCRIPT, ReturnType.INTEGER, invocations);
         }
     }
 

@@ -61,4 +61,19 @@ class HistoryQueryAuthorizationTest {
 
         verifyNoInteractions(history);
     }
+
+    @Test
+    void emptyVisibleVersionRangesShouldFailClosedWithoutReadingHistory() {
+        MessageHistoryRepository history = mock(MessageHistoryRepository.class);
+        ConversationPermissionService permission = mock(ConversationPermissionService.class);
+        when(permission.check(any())).thenReturn(PermissionCheckResult.allow(0L, List.of()));
+        HistoryQueryService service = new HistoryQueryService(history, mock(MessagePreviewResolver.class));
+        ReflectionTestUtils.setField(service, "conversationPermissionService", permission);
+        SessionPrincipal session = new SessionPrincipal();
+        session.setUserId("A");
+
+        assertThat(service.getConversationMessages(session, "g:crew", 10)).isEmpty();
+
+        verifyNoInteractions(history);
+    }
 }

@@ -6,6 +6,8 @@ import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
+import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
@@ -21,8 +23,8 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -32,7 +34,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * P0-05 边界测试：验证删除/清空会话后迟到消息（如 deletedSeq=104 后迟到 102）不得恢复为可见内容。
+ * P0-05 边界测试：验证删除/清空会话后迟到消息（如 deletedSeq=104 后迟到 102）不得恢复为可见内容、
+ * 历史页返回 null 时可重试失败而不降级无过滤查询、以及冷缓存/丢提示场景正常同步恢复最新消息。
  *
  * @author xxxcrel
  */
@@ -65,7 +68,7 @@ class P005DeleteAndLateHistoryTest {
         when(stateStore.getUserMaxSeqBatch("u1", List.of("s:u1:u2"))).thenReturn(Map.of("s:u1:u2", 105L));
 
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
-                conversationService, null, syncPointRepo, stateStore, historyQueryService, readStateService);
+                conversationService, syncPointRepo, stateStore, historyQueryService, readStateService);
 
         // 客户端收到修复通知后尝试补拉 [102, 102]
         SeqRangeRequest req = new SeqRangeRequest();
@@ -91,5 +94,74 @@ class P005DeleteAndLateHistoryTest {
         PermissionCheckResult perm = permissionService.check(permReq);
         assertTrue(perm.isAllowed());
         assertEquals(104L, perm.getMinSeq(), "权限可见下界必须综合 minSeq 与 deletedSeq");
+    }
+
+    @Test
+    void nullFilteredHistoryPageShouldFailRetryablyWithoutUnfilteredFallbackOrCursorAdvance() {
+        ConversationService conversationService = mock(ConversationService.class);
+        UserConversationSyncPointRepository syncPointRepo = mock(UserConversationSyncPointRepository.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+
+        UserConversation uc = new UserConversation();
+        uc.setOwnerUserId("u1");
+        uc.setConversationId("s:u1:u2");
+        when(conversationService.getConversations("u1", List.of("s:u1:u2"))).thenReturn(List.of(uc));
+        when(stateStore.getUserMaxSeq("u1", "s:u1:u2")).thenReturn(110L);
+        when(historyQueryService.pullMessagesPageBySeqRange("s:u1:u2", 105L, 110L, 100)).thenReturn(null);
+
+        ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
+                conversationService, syncPointRepo, stateStore, historyQueryService, mock(ReadStateService.class));
+
+        SeqRangeRequest req = new SeqRangeRequest();
+        req.setConversationId("s:u1:u2");
+        req.setBeginSeq(105L);
+        req.setEndSeq(110L);
+
+        assertThrows(IllegalStateException.class, () -> syncService.pullMessagesBySeqRanges("u1", List.of(req), 100));
+        verify(historyQueryService, never()).pullMessagesBySeqRange(anyString(), anyLong(), anyLong(), anyInt());
+    }
+
+    @Test
+    void coldCacheAndLostNudgeShouldStillDiscoverAndPullLatestVisibleMessageViaNormalSync() {
+        ConversationService conversationService = mock(ConversationService.class);
+        UserConversationSyncPointRepository syncPointRepo = mock(UserConversationSyncPointRepository.class);
+        ConversationStateStore coldRedis = mock(ConversationStateStore.class);
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+
+        UserConversation uc = new UserConversation();
+        uc.setOwnerUserId("u1");
+        uc.setConversationId("s:u1:u2");
+        when(conversationService.getAllConversations("u1")).thenReturn(List.of(uc));
+        when(conversationService.getConversations("u1", List.of("s:u1:u2"))).thenReturn(List.of(uc));
+        when(coldRedis.getUserMaxSeq("u1", "s:u1:u2")).thenReturn(null);
+        when(coldRedis.getConversationPublished("s:u1:u2")).thenReturn(null);
+        when(syncPointRepo.getMaxSeq("u1", "s:u1:u2")).thenReturn(0L);
+        when(historyQueryService.findMaxPersistedSeq("s:u1:u2", null)).thenReturn(108L);
+
+        Message msg108 = new Message();
+        msg108.setSeq(108L);
+        msg108.setServerMsgId("srv-108");
+        SeqRangePage page = new SeqRangePage();
+        page.setMessages(List.of(msg108));
+        page.setCoveredEndSeq(108L);
+        page.setNextBeginSeq(109L);
+        page.setCompleted(true);
+        when(historyQueryService.pullMessagesPageBySeqRange("s:u1:u2", 108L, 108L, 100)).thenReturn(page);
+
+        ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
+                conversationService, syncPointRepo, coldRedis, historyQueryService, mock(ReadStateService.class));
+
+        Map<String, Long> maxSeqs = syncService.getConversationMaxSeqs("u1", List.of());
+        assertEquals(108L, maxSeqs.get("s:u1:u2"));
+
+        SeqRangeRequest req = new SeqRangeRequest();
+        req.setConversationId("s:u1:u2");
+        req.setBeginSeq(108L);
+        req.setEndSeq(108L);
+        PullMessages pulled = syncService.pullMessagesBySeqRanges("u1", List.of(req), 100);
+        assertEquals(List.of(108L), pulled.getMessagesByConversation().get("s:u1:u2").stream()
+                .map(Message::getSeq).toList());
+        assertEquals(Boolean.TRUE, pulled.getCompletedByConversation().get("s:u1:u2"));
     }
 }

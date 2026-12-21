@@ -16,16 +16,16 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecisi
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.history.HistoryCommitInput;
+import com.cheeseocean.im.common.core.history.HistoryCommitResult;
+import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
-import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
-import com.cheeseocean.im.postmaster.sender.HistoryEventProducer;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
-import com.cheeseocean.im.postmaster.service.ConversationSeqService;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
@@ -70,7 +70,6 @@ class P002GroupAndDeleteIndependentAuditTest {
     void probeD1NormalGroupNewMemberMustNotBeStarvedWhenInviteCreateRpcFailsAndViewReadyIsR() {
         QueueAdapter queue = mock(QueueAdapter.class);
         GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
-        ConversationSeqService seqService = mock(ConversationSeqService.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
         GroupFanoutJobStore fanoutJobStore = mock(GroupFanoutJobStore.class);
@@ -99,7 +98,8 @@ class P002GroupAndDeleteIndependentAuditTest {
             }
 
             @Override
-            public void advanceUserMaxSeq(String userId, String conversationId, long maxSeq, int unreadDelta) {
+            public void advanceUserMaxSeq(
+                    String userId, String conversationId, long maxSeq, long minBatchSeq, List<Long> unreadSeqs) {
             }
 
             @Override
@@ -211,23 +211,11 @@ class P002GroupAndDeleteIndependentAuditTest {
                 });
 
         IngressMessageInboxStore inbox = new IngressMessageInboxStore() {
-            private final Map<String, Long> seqs = new ConcurrentHashMap<>();
-
             @Override
             public List<Claim> claimBatch(List<ClaimRequest> requests, String ownerToken, long nowMillis) {
                 return requests.stream()
-                        .map(r -> new Claim(r.key(), ClaimStatus.ACQUIRED, seqs.getOrDefault(r.key(), 0L), nowMillis + 30_000L))
+                        .map(r -> new Claim(r.key(), ClaimStatus.ACQUIRED, nowMillis + 30_000L))
                         .toList();
-            }
-
-            @Override
-            public Map<String, Long> bindSequences(List<SequenceBinding> bindings, String ownerToken) {
-                Map<String, Long> out = new LinkedHashMap<>();
-                for (SequenceBinding b : bindings) {
-                    seqs.putIfAbsent(b.key(), b.proposedSeq());
-                    out.put(b.key(), seqs.get(b.key()));
-                }
-                return out;
             }
 
             @Override
@@ -239,12 +227,27 @@ class P002GroupAndDeleteIndependentAuditTest {
             }
         };
 
-        when(seqService.allocateBatch(anyString(), anyInt())).thenAnswer(inv -> {
-            int count = inv.getArgument(1);
-            long start = seqCounter.getAndAdd(count) + 1L;
-            return new ConversationSeqService.SeqBatch(new SequenceRange(start, start + count - 1L));
+        when(historyRepository.commitBatch(anyList())).thenAnswer(inv -> {
+            List<HistoryCommitInput> inputs = inv.getArgument(0);
+            List<HistoryCommitResult> results = new ArrayList<>(inputs.size());
+            for (HistoryCommitInput input : inputs) {
+                long seq = seqCounter.incrementAndGet();
+                Message msg = input.message();
+                results.add(new HistoryCommitResult(
+                        input.originalIndex(),
+                        input.conversationId(),
+                        msg.getSenderId(),
+                        msg.getClientMsgId(),
+                        msg.getServerMsgId(),
+                        seq,
+                        msg.getSendTime() == null ? 0L : msg.getSendTime(),
+                        input.candidateMembershipVersion(),
+                        input.payloadFingerprint(),
+                        HistoryCommitStatus.NEWLY_COMMITTED,
+                        null));
+            }
+            return results;
         });
-        when(historyRepository.findMappingsByServerMessageIds(anyList())).thenReturn(Map.of());
         when(membership.checkSendPermissions(anyString(), anyList())).thenAnswer(inv -> {
             String groupId = inv.getArgument(0);
             List<String> senders = inv.getArgument(1);
@@ -284,17 +287,14 @@ class P002GroupAndDeleteIndependentAuditTest {
 
         IngressEventListener ingress = new IngressEventListener(
                 new MessageProducer(queue),
-                new HistoryEventProducer(queue),
                 membership,
-                seqService,
                 new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 50, 524288),
                 stateStore,
                 writer,
                 inbox,
                 historyRepository,
-                true,
-                300_000L);
+                true);
         ReflectionTestUtils.setField(ingress, "conversationService", conversationService);
 
         GroupFanoutEventListener fanoutWorker = new GroupFanoutEventListener(

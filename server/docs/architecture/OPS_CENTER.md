@@ -142,7 +142,7 @@ bootstrap-all→ runtimeOnly: 追加 ops-agent
 
 `NodeIdentityProvider` 下沉至 `common-core`（`com.cheeseocean.im.common.core.node`）：
 - **`nodeId` 生成规则（防同机多实例冲突）**：
-  1. 若显式配置 `CHEESEIM_NODE_ID`（或兼容旧项 `cheeseim.postoffice.node-id`），原样采用（K8s StatefulSet 通过 Downward API 注入 Pod 名，`cluster` profile 强制要求显式配置）；
+  1. 若显式配置 `CHEESEIM_NODE_ID`（`cheeseim.node.id`），原样采用（K8s StatefulSet 通过 Downward API 注入 Pod 名，`cluster` profile 强制要求显式配置）；
   2. 未显式配置时，**一律采用 `{sanitizedHostname}-{6位Base36启动随机熵}`**，禁止裸用 `HOSTNAME`，确保开发机同机启动多个同类 JVM 时 Consul Service ID 与 Kafka `group.instance.id` 绝不互相覆盖。
 - **`NodeIdentity` 字段**：`nodeId`、`OpsModuleEnum module`、`clusterId`（默认 `default`，仅作内存身份属性，不入表主键）、`version`、`gitSha`、`startedAtMs`。
 

@@ -163,7 +163,7 @@ class BusinessMongoAutoConfigurationTest {
             assertTrue(context.getBeansOfType(PersistenceTransactionExecutor.class).isEmpty());
         });
 
-        runner.withPropertyValues("cheeseim.storage.business.type=mysql").run(context -> {
+        runner.withPropertyValues("cheeseim.storage.type=mysql").run(context -> {
             assertTrue(context.getBeansOfType(UserRepository.class).isEmpty());
             assertTrue(context.getBeansOfType(PersistenceTransactionExecutor.class).isEmpty());
         });

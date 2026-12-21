@@ -21,11 +21,8 @@ import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
-import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -61,28 +58,15 @@ public class HistoryQueryService implements MessageHistoryQueryService {
 
     private final MessageHistoryRepository messageHistoryRepository;
     private final MessagePreviewResolver messagePreviewResolver;
-    private final ConversationStateStore conversationStateStore;
 
     @DubboReference(check = false)
     private ConversationPermissionService conversationPermissionService;
-
-    @Autowired
-    public HistoryQueryService(
-            MessageHistoryRepository messageHistoryRepository,
-            MessagePreviewResolver messagePreviewResolver,
-            ObjectProvider<ConversationStateStore> conversationStateStoreProvider) {
-        this.messageHistoryRepository = messageHistoryRepository;
-        this.messagePreviewResolver = messagePreviewResolver;
-        this.conversationStateStore = conversationStateStoreProvider == null
-                ? null : conversationStateStoreProvider.getIfAvailable();
-    }
 
     public HistoryQueryService(
             MessageHistoryRepository messageHistoryRepository,
             MessagePreviewResolver messagePreviewResolver) {
         this.messageHistoryRepository = messageHistoryRepository;
         this.messagePreviewResolver = messagePreviewResolver;
-        this.conversationStateStore = null;
     }
 
     /**
@@ -94,9 +78,12 @@ public class HistoryQueryService implements MessageHistoryQueryService {
         if (permission == null || !permission.isAllowed()) {
             return new ArrayList<>();
         }
+        List<MemberVersionRange> versionRanges = permission.getVisibleVersionRanges();
+        if (versionRanges != null && versionRanges.isEmpty()) {
+            return new ArrayList<>();
+        }
         int effectiveLimit = effectiveHistoryLimit(limit);
         long minSeq = Math.max(0L, permission.getMinSeq());
-        List<MemberVersionRange> versionRanges = permission.getVisibleVersionRanges();
         List<MessageSlot> fetched = (minSeq > 0L || versionRanges != null)
                 ? messageHistoryRepository.findRecentMessages(conversationId, effectiveLimit, minSeq, versionRanges)
                 : messageHistoryRepository.findRecentMessages(conversationId, effectiveLimit);
@@ -128,14 +115,6 @@ public class HistoryQueryService implements MessageHistoryQueryService {
     @Override
     public List<Message> pullMessagesBySeqRange(String conversationId, long beginSeq, long endSeq, int limit) {
         return pullMessagesPageBySeqRange(conversationId, beginSeq, endSeq, limit).getMessages();
-    }
-
-    @Override
-    public Map<String, SeqRangePage> pullMessagesPagesBatch(
-            List<SeqRangeRequest> ranges,
-            int limitPerConversation,
-            int maxTotalMessages) {
-        return pullMessagesPagesBatch(ranges, limitPerConversation, maxTotalMessages, DEFAULT_MAX_TOTAL_PULLED_BYTES);
     }
 
     @Override
@@ -241,6 +220,7 @@ public class HistoryQueryService implements MessageHistoryQueryService {
         if (conversationId == null || conversationId.isBlank()
                 || beginSeq <= 0L || endSeq <= 0L || endSeq < beginSeq) {
             long covered = Math.max(0L, beginSeq - 1L);
+            page.setMessages(new ArrayList<>());
             page.setCoveredEndSeq(covered);
             page.setNextBeginSeq(Math.max(1L, beginSeq));
             page.setCompleted(true);
@@ -255,20 +235,10 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             return page;
         }
 
-        // 结合最大已落盘水位 durableSeq 与最小在途待落盘 seq 计算连续安全上界：
-        // - 未使用空号不在 pending 集合中，可正常跨越并完成；
-        // - 仍处于 HISTORY 异步通道中的更小承诺 seq 会将安全上界钳制至 minPendingSeq - 1 并标记 completed=false。
-        Long durableSeq = resolveDurableSeq(conversationId);
-        Long minPendingSeq = resolveMinPendingHistorySeq(conversationId);
-        Long safeDurableFrontier = (durableSeq != null && durableSeq > 0L) ? durableSeq : null;
-        if (minPendingSeq != null && minPendingSeq > 0L) {
-            long pendingSafeBound = Math.max(0L, minPendingSeq - 1L);
-            safeDurableFrontier = safeDurableFrontier == null
-                    ? pendingSafeBound
-                    : Math.min(safeDurableFrontier, pendingSafeBound);
-        }
-        boolean clampedByDurableSeq = safeDurableFrontier != null && endSeq > safeDurableFrontier;
-        long queryEndSeq = clampedByDurableSeq ? safeDurableFrontier : endSeq;
+        // 从同一历史存储读取已提交 max_seq 作为一致读视图上界，避免快缓存越过慢从库或未提交消息尾段。
+        long committedMaxSeq = Math.max(0L, messageHistoryRepository.findCommittedMaxSeq(conversationId));
+        boolean clampedByCommittedSeq = endSeq > committedMaxSeq;
+        long queryEndSeq = clampedByCommittedSeq ? committedMaxSeq : endSeq;
         if (queryEndSeq < beginSeq) {
             long covered = Math.max(0L, beginSeq - 1L);
             page.setMessages(new ArrayList<>());
@@ -284,7 +254,10 @@ public class HistoryQueryService implements MessageHistoryQueryService {
                 ? messageHistoryRepository.findMessagesBySeqRange(conversationId, beginSeq, queryEndSeq, effectiveLimit)
                 : messageHistoryRepository.findMessagesBySeqRange(
                         conversationId, beginSeq, queryEndSeq, effectiveLimit, visibleVersionRanges);
-        List<MessageSlot> slots = slice == null || slice.messages() == null ? List.of() : slice.messages();
+        if (slice == null) {
+            throw new IllegalStateException("History repository returned null range slice: conversationId=" + conversationId);
+        }
+        List<MessageSlot> slots = slice.messages() == null ? List.of() : slice.messages();
         List<Message> messages = new ArrayList<>(Math.min(slots.size(), effectiveLimit));
         boolean truncatedByLimit = false;
         for (MessageSlot slot : slots) {
@@ -302,82 +275,22 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             messages.add(toMessage(slot));
         }
 
-        // 冷启动/新会话场景 durableSeq 尚未写入时，若 Redis maxSeq 已有消息但历史存储查得空页，
-        // 拒绝返回 completed=true，避免客户端在异步历史落盘窗口内永久跳过首段消息。
-        if (durableSeq == null && messages.isEmpty() && hasPendingUndurableMaxSeq(conversationId, beginSeq)) {
-            long covered = Math.max(0L, beginSeq - 1L);
-            page.setMessages(messages);
-            page.setCoveredEndSeq(covered);
-            page.setNextBeginSeq(beginSeq);
-            page.setCompleted(false);
-            page.setScannedBlocks(slice == null ? 0 : Math.max(0, slice.scannedUnits()));
-            return page;
-        }
-
         long coveredEndSeq;
         boolean completed;
         if (truncatedByLimit && !messages.isEmpty()) {
             coveredEndSeq = messages.get(messages.size() - 1).getSeq();
-            completed = !clampedByDurableSeq && coveredEndSeq >= endSeq;
-        } else if (slice == null) {
-            coveredEndSeq = queryEndSeq;
-            completed = !clampedByDurableSeq;
+            completed = false;
         } else {
             coveredEndSeq = Math.min(queryEndSeq, Math.max(beginSeq - 1L, slice.coveredEndSeq()));
-            completed = !clampedByDurableSeq && (slice.completed() || coveredEndSeq >= endSeq);
-        }
-        // 冷 Redis 缺少 durableSeq 时，即使前段查到部分消息，只要 Redis maxSeq 高于本次已覆盖上界，
-        // 仍将 coveredEndSeq 收敛至实际返回末条并标记 completed=false，防止跳过仍在 HISTORY 队列中的尾段消息。
-        if (durableSeq == null && completed) {
-            long lastObservedSeq = messages.isEmpty()
-                    ? Math.max(0L, beginSeq - 1L)
-                    : messages.get(messages.size() - 1).getSeq();
-            if (lastObservedSeq < endSeq && hasPendingUndurableMaxSeq(conversationId, lastObservedSeq + 1L)) {
-                coveredEndSeq = lastObservedSeq;
-                completed = false;
-            }
+            completed = !clampedByCommittedSeq && slice.completed() && coveredEndSeq >= endSeq;
         }
         applyMutations(messages);
         page.setMessages(messages);
         page.setCoveredEndSeq(coveredEndSeq);
         page.setNextBeginSeq(coveredEndSeq + 1L);
         page.setCompleted(completed);
-        page.setScannedBlocks(slice == null ? 0 : Math.max(0, slice.scannedUnits()));
+        page.setScannedBlocks(Math.max(0, slice.scannedUnits()));
         return page;
-    }
-
-    private Long resolveDurableSeq(String conversationId) {
-        if (conversationStateStore == null) {
-            return null;
-        }
-        try {
-            return conversationStateStore.getConversationDurableSeq(conversationId);
-        } catch (RuntimeException ignored) {
-            return null;
-        }
-    }
-
-    private Long resolveMinPendingHistorySeq(String conversationId) {
-        if (conversationStateStore == null) {
-            return null;
-        }
-        try {
-            return conversationStateStore.getMinPendingHistorySeq(conversationId);
-        } catch (RuntimeException ignored) {
-            return null;
-        }
-    }
-
-    private boolean hasPendingUndurableMaxSeq(String conversationId, long beginSeq) {
-        if (conversationStateStore == null) {
-            return false;
-        }
-        try {
-            Long maxSeq = conversationStateStore.getConversationMaxSeq(conversationId);
-            return maxSeq != null && maxSeq >= beginSeq;
-        } catch (RuntimeException ignored) {
-            return false;
-        }
     }
 
     @Override

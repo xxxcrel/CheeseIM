@@ -1,8 +1,6 @@
 package com.cheeseocean.im.postbook.ops;
 
-import com.cheeseocean.im.common.api.business.domain.ConversationSequence;
 import com.cheeseocean.im.common.api.session.UserSecurityState;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.UserSecurityStateRepository;
 import com.cheeseocean.im.common.core.ops.OpsDiagnosticsProvider;
 import org.springframework.beans.factory.ObjectProvider;
@@ -13,7 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * {@code postbook} 只读实体诊断提供者（用户安全水位与会话主库序列范围，零明文泄漏）。
+ * {@code postbook} 只读实体诊断提供者（用户安全水位，零明文泄漏；会话序列诊断归口 {@code postmaster} 历史域）。
  *
  * @author xxxcrel
  */
@@ -21,13 +19,11 @@ import java.util.Optional;
 public class PostBookDiagnosticsProvider implements OpsDiagnosticsProvider {
 
     private final UserSecurityStateRepository userSecurityStateRepository;
-    private final ConversationSequenceRepository conversationSequenceRepository;
 
     public PostBookDiagnosticsProvider(
-            ObjectProvider<UserSecurityStateRepository> userSecurityStateRepositoryProvider,
-            ObjectProvider<ConversationSequenceRepository> conversationSequenceRepositoryProvider) {
-        this.userSecurityStateRepository = userSecurityStateRepositoryProvider.getIfAvailable();
-        this.conversationSequenceRepository = conversationSequenceRepositoryProvider.getIfAvailable();
+            ObjectProvider<UserSecurityStateRepository> userSecurityStateRepositoryProvider) {
+        this.userSecurityStateRepository = userSecurityStateRepositoryProvider == null
+                ? null : userSecurityStateRepositoryProvider.getIfAvailable();
     }
 
     @Override
@@ -51,16 +47,6 @@ public class PostBookDiagnosticsProvider implements OpsDiagnosticsProvider {
 
     @Override
     public Map<String, Object> diagnoseConversation(String conversationId) {
-        if (conversationSequenceRepository == null) {
-            return Map.of();
-        }
-        ConversationSequence seq = conversationSequenceRepository.find(conversationId);
-        if (seq == null) {
-            return Map.of("sequenceRowExists", false);
-        }
-        Map<String, Object> info = new LinkedHashMap<>();
-        info.put("minSeq", seq.getMinSeq());
-        info.put("maxSeq", seq.getMaxSeq());
-        return Map.of("sequenceRow", info);
+        return Map.of("sequenceDiagnosticsAvailable", false, "reason", "owned_by_postmaster_history");
     }
 }

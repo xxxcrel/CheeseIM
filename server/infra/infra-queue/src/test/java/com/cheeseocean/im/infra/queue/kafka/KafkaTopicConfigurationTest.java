@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyCollection;
@@ -32,7 +33,7 @@ class KafkaTopicConfigurationTest {
         KafkaTopicProperties properties = properties();
         NewTopic[] topics = new KafkaTopicConfiguration().topicDeclarations(properties).toArray(NewTopic[]::new);
 
-        assertEquals(10, topics.length);
+        assertEquals(8, topics.length);
         assertTrue(Arrays.stream(topics).noneMatch(topic -> topic.name().startsWith("delivery-outcome")));
         assertTrue(Arrays.stream(topics).anyMatch(topic -> topic.name().equals("ingress.DLT")));
         assertTrue(Arrays.stream(topics).allMatch(topic -> topic.numPartitions() == 12));
@@ -99,8 +100,10 @@ class KafkaTopicConfigurationTest {
         assertEquals(64, declared.get("ingress.DLT"));
         assertEquals(128, declared.get("delivery"));
         assertEquals(128, declared.get("delivery.DLT"));
-        assertEquals(12, declared.get("history"));
-        assertEquals(12, declared.get("history.DLT"));
+        assertEquals(12, declared.get("offlinepush"));
+        assertEquals(12, declared.get("offlinepush.DLT"));
+        assertFalse(declared.containsKey("history"));
+        assertFalse(declared.containsKey("history.DLT"));
     }
 
     private static KafkaTopicProperties properties() {

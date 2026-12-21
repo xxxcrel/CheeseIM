@@ -6,13 +6,13 @@ import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
+import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
@@ -181,11 +181,10 @@ class ConversationAuthorizationTest {
         assertThat(conversations.getPinnedConversationIds("attacker")).isEmpty();
         assertThat(conversations.getNotNotifyConversationIds("attacker")).isEmpty();
 
-        ConversationSequenceRepository sequence = mock(ConversationSequenceRepository.class);
         UserConversationSyncPointRepository syncPoint = mock(UserConversationSyncPointRepository.class);
         ConversationStateStore hot = mock(ConversationStateStore.class);
         MessageHistoryQueryService history = mock(MessageHistoryQueryService.class);
-        ConversationSyncServiceImpl sync = new ConversationSyncServiceImpl(conversations, sequence, syncPoint, hot,
+        ConversationSyncServiceImpl sync = new ConversationSyncServiceImpl(conversations, syncPoint, hot,
                 history, mock(ReadStateService.class));
 
         assertThat(sync.getConversationMaxSeqs("attacker", List.of())).isEmpty();
@@ -194,7 +193,7 @@ class ConversationAuthorizationTest {
         assertThat(sync.pullMessagesBySeqRanges("attacker", List.of(range("s:A:B")), 10)
                 .getMessagesByConversation().get("s:A:B")).isEmpty();
 
-        verifyNoInteractions(sequence, syncPoint, hot, history);
+        verifyNoInteractions(syncPoint, hot, history);
         verify(views, never()).findByIds(anyString(), anyList());
         verify(detail, never()).getOrLoad(anyString(), any());
     }
@@ -263,14 +262,19 @@ class ConversationAuthorizationTest {
         ConversationStateStore hot = mock(ConversationStateStore.class);
         when(hot.getUserMaxSeq("A", "s:A:B")).thenReturn(10L);
         MessageHistoryQueryService history = mock(MessageHistoryQueryService.class);
-        when(history.pullMessagesBySeqRange("s:A:B", 1, 10, 10)).thenReturn(List.of());
+        SeqRangePage emptyPage = new SeqRangePage();
+        emptyPage.setMessages(List.of());
+        emptyPage.setCoveredEndSeq(10L);
+        emptyPage.setNextBeginSeq(11L);
+        emptyPage.setCompleted(true);
+        when(history.pullMessagesPageBySeqRange("s:A:B", 1, 10, 10)).thenReturn(emptyPage);
         ConversationSyncServiceImpl sync = new ConversationSyncServiceImpl(conversations,
-                mock(ConversationSequenceRepository.class), mock(UserConversationSyncPointRepository.class), hot,
+                mock(UserConversationSyncPointRepository.class), hot,
                 history, mock(ReadStateService.class));
 
         sync.pullMessagesBySeqRanges("A", List.of(range("s:A:B")), 10);
 
-        verify(history).pullMessagesBySeqRange("s:A:B", 1, 10, 10);
+        verify(history).pullMessagesPageBySeqRange("s:A:B", 1, 10, 10);
     }
 
     private SetConversationRequest settings(String conversationId) {

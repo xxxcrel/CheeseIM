@@ -77,12 +77,8 @@ public enum ContentType implements IEnum {
     GROUP_MEMBER_CHANGED(308, "群成员变更"),
 
     // ========== 系统消息/通知 ==========
-    /** 已读回执。 */
-    READ_RECEIPT(2004, "已读回执"),
     /** 撤回通知。 */
     REVOKE_NOTIFY(2005, "撤回通知"),
-    /** 正在输入提示。 */
-    TYPING(4002, "正在输入"),
     /** 系统通知。 */
     SYSTEM_NOTIFY(7001, "系统通知"),
     /** 强制下线通知。 */

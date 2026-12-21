@@ -53,13 +53,13 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 | `postdepot` | 包裹仓：媒体对象生命周期、上传会话、预签名直传直下、会话鉴权、缩略图异步加工与孤儿清理 | 不代理生产大文件字节流、不直接 import 具体对象存储 SDK |
 | `postoffice` | 网关接入 + 本地发送接入（`MessageSendPipeline`）+ 在线路由 + 连接管理 + 踢下线 | 不做消息存储、不做 seq 分配、不引入 DB 依赖 |
 | `postbox` | 独立离线推送（信箱）服务：`OFFLINE_PUSH` 消费 + 推送租约状态机 + 日配额 + 5 厂商 SDK | 不处理在线直推、不持有消息历史、不引入 DB 依赖 |
-| `postmaster` | seq 分配（`ConversationSeqService`）+ 历史读写归口 + `MessageSender` 导出 + delivery/fanout 编排 | 不接客户端、不做最终在线投递 |
+| `postmaster` | 邮局局长：历史事务内 seq 分配（`MessageHistoryRepository.commitBatch`）+ 历史读写归口 + `MessageSender` 导出 + delivery/fanout 编排 | 不接客户端、不做最终在线投递 |
 | `postman` | 纯内网在线投递执行（`GatewayPushServer` 直连推流）+ 在线控制通知补偿 + `OFFLINE_PUSH` 发布 | 不分配 seq、不写历史、不直连外部厂商 SDK |
 | `common-api` | 领域模型（`domain/`）+ Protobuf（`proto/` + 生成 `protocol/`）+ 事件（`event/`）+ 枚举 + DTO | **不写业务逻辑**、**不依赖存储框架类型** |
-| `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 序列/会话状态机 + 无状态发送管线 + `OfflinePushEventFactory` + 网关直连推流客户端 | 不依赖任何具体存储/队列/状态驱动实现 |
-| `infra-queue` | Kafka/Chronicle adapter、listener runtime、topic 校验与 Kafka DLT 实现 | 不放业务 listener；不被 feature 源码直接 import |
-| `infra-state` | Redis 状态、typed cache、幂等 inbox、seq cache 与自动装配 | 不放业务编排；不引入本地嵌入式状态回退 |
-| `storage-jdbc` | 关系型共享内核（基于 `distro/postgres/` DDL 生成的 jOOQ 类型安全表模型、`SqlDialect` SPI、历史与全量 18 业务仓储实现、保留期清理调度、事务执行器、数据源复用与 TCK） | 不引入具体驱动；不引入 `spring-boot-starter-jdbc` / `spring-boot-starter-jooq`；不向业务层泄漏 `org.jooq.*` |
+| `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 无状态 `ConversationSeqAllocator` + 无状态发送管线 + `OfflinePushEventFactory` + 网关直连推流客户端 | 不依赖任何具体存储/队列/状态驱动实现 |
+| `infra-queue` | Kafka/Chronicle adapter、listener runtime、topic 校验（4 主 + 4 DLT）与 Kafka DLT 实现 | 不放业务 listener；不被 feature 源码直接 import |
+| `infra-state` | Redis 状态、typed cache、幂等 inbox 与自动装配 | 不放业务编排；不引入本地嵌入式状态回退 |
+| `storage-jdbc` | 关系型共享内核（基于 `distro/postgres/` DDL 生成的 jOOQ 类型安全表模型、`SqlDialect` SPI、历史事务定序与全量业务仓储实现、保留期清理调度、事务执行器、数据源复用与 TCK） | 不引入具体驱动；不引入 `spring-boot-starter-jdbc` / `spring-boot-starter-jooq`；不向业务层泄漏 `org.jooq.*` |
 | `storage-postgres` | **PostgreSQL 主实现**：方言、历史/业务 DDL（`distro/postgres/`）、驱动与 `@ConditionalOnStorageEngine(POSTGRES)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
 | `storage-mysql` | MySQL 8.0+ 扩展方言、DDL（`distro/mysql/`）、驱动与 `@ConditionalOnStorageEngine(MYSQL)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
 | `storage-mongo` | MongoDB 扩展双域适配器（`BusinessMongoAutoConfiguration` / `HistoryMongoAutoConfiguration`，受 `enabled-domains` 门控） | 不放领域服务或历史业务规则；不向 feature 暴露 Document/BSON/MongoTemplate |
@@ -163,11 +163,10 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 
 ## 7. 序列与状态机（重点）
 
-- 会话 seq **必须**走 `ConversationSeqAllocator`（`common-core/.../store/sequence/conversation/`）：
-  - Redis Lua 状态机（ALLOCATED/MISS/EXHAUSTED/LOCKED）+ 主存储原子号段预分配。
-  - 启动时 `ConversationSeqAllocatorConfigurer` 在 `CLUSTER` 模式强制 Redis 守卫。
-  - 允许 seq 空洞，禁止 seq 重复/回退。
-- **禁止**用通用自增器 / `INCRBY` 替代会话 seq。
+- 会话 seq **必须**经无状态 `ConversationSeqAllocator`（`common-core/.../store/sequence/conversation/`）在历史存储本地事务内分配：
+  - 由 `MessageHistoryRepository.commitBatch` 在同一历史事务内按会话升序锁定序列表行（关系库 `im_conversation_sequence` / Mongo `conversation_sequence`），核对身份并由 `ConversationSeqAllocator.assignBatchSeqs` 依据已提交上界批量分配，与消息历史、附件和带 `payloadFingerprint` 的幂等映射原子提交。
+  - 允许事务回滚或确定性冲突导致未使用空号，严禁 seq 重复、回退或提前对外暴露未提交号。
+- **禁止**用通用自增器 / `INCRBY`、独立 Redis 号段或业务库另开写入通道替代历史事务内定序。
 - 会话 seq 只有这一条分配路径；禁止新增通用或本地序列分配器。
 
 ## 8. 队列与缓存
@@ -177,9 +176,9 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - 后端切换：`cheeseim.queue.type=chronicle`（默认，单机文件）→ `=kafka`（集群）。
 - **Chronicle 仅 dev/单机**，禁止生产使用。
 - 集群部署用 `profiles/cluster.yml` 通过环境变量启用 `cheeseim.queue.type=kafka` 与 `spring.kafka.bootstrap-servers`，默认 all-in-one 仍保持 Chronicle。
-- Kafka 主 topic（`ingress` / `history` / `delivery` / `group-fanout` / `offlinepush`）及各自 `.DLT`（共 10 个 topic）
+- Kafka 主 topic（`ingress` / `delivery` / `group-fanout` / `offlinepush`）及各自 `.DLT`（共 8 个 topic）
   由统一 topic 契约声明；cluster 强制校验，生产默认不授予应用 DDL 权限，由 migration 预创建。
-  全局默认 12 分区，`profiles/cluster.yml` 默认按主题覆盖为 `ingress`/`history`/`group-fanout`/`offlinepush` 64 分区、`delivery` 128 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
+  全局默认 12 分区，`profiles/cluster.yml` 默认按主题覆盖为 `ingress`/`group-fanout`/`offlinepush` 64 分区、`delivery` 128 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
 - 集群默认关闭 2PC 事务（`transactional-send=false`）走幂等 producer + `acks=all`，支持非阻塞 `sendAsync`；需强事务语义时可显式开启，`transaction-id-prefix` 必须包含节点唯一部分，多副本不得共用固定 prefix。
 - Topic 命名集中在 `TopicNames`；`buildQueueKey` 用 `ConversationIdUtil`，保证同会话同一 Kafka 分区。
 - 消费者用 `@QueueListener`，批量消费 `batch=true` 优先。
@@ -210,7 +209,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - `all-in-one`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖。持久化以 PostgreSQL 为主实现（`CHEESEIM_STORAGE_TYPE=postgres`），可通过 `CHEESEIM_STORAGE_TYPE=mysql|mongo` 切换扩展存储适配器。
 - 分模块 standalone：Consul 注册 + 配置中心 + Dubbo 远程；保留既有 `localhost:8500` 便捷默认，仅用于本地单机拆模块联调。
 - 无状态 HS256 IM Token 密钥由 `CHEESEIM_TOKEN_SECRET`（至少 32 字节，支持 `CHEESEIM_TOKEN_PREVIOUS_SECRET` 平滑轮换）注入 `postdesk` 与 `postoffice`；S2S 管理面密钥 `CHEESEIM_SERVER_API_SECRET` 仅注入 `postdesk`；附件发送令牌密钥 `CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET` 注入 `postdepot` 与 `postoffice`。撤销态统一经 Redis `TokenRevocationStore`（`cheese_im:auth:rev:{<userId>}`）单次校验。
-- 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`profiles/cluster.yml` 不提供 `localhost` 默认值，必须通过对应存储凭据（PostgreSQL 为 `CHEESEIM_STORAGE_TYPE=postgres` + `CHEESEIM_POSTGRES_URL`，扩展存储使用 `CHEESEIM_MYSQL_URL` 或 `MONGODB_URI`）以及 `KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`、`cheeseim.conversation-seq.deployment-mode=cluster`。非 Mongo 模式下 `StorageMongoAutoConfigurationFilter` 自动过滤全部 Spring Boot Mongo 自动配置。
+- 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`profiles/cluster.yml` 不提供 `localhost` 默认值，必须通过对应存储凭据（PostgreSQL 为 `CHEESEIM_STORAGE_TYPE=postgres` + `CHEESEIM_POSTGRES_URL`，扩展存储使用 `CHEESEIM_MYSQL_URL` 或 `MONGODB_URI`）以及 `KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`。非 Mongo 模式下 `StorageMongoAutoConfigurationFilter` 自动过滤全部 Spring Boot Mongo 自动配置。
 - Redis Cluster profile 强制使用 database 0；Cluster 不支持 SELECT，命名空间隔离必须依赖 key 前缀/ACL。
 - 全局多端策略通过 `CHEESEIM_POSTOFFICE_LOGIN_LEASE_ENFORCE` 启用。发布时必须先升级所有 postoffice
   并 drain 旧连接，再集中设为 true；混部期间禁止开启。
@@ -236,6 +235,8 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - TCP/WS 当前均使用 typed Protobuf envelope，WS 为 Binary Frame；新代码禁止重新引入 JSON 客户端命令路径。
 
 ## 11. 测试
+
+大重构遵循[根规范第 11 节](../AGENTS.md#11-ai-开发团队与架构管理)。各卡同步改实现与回归用例，整轮接线后由 Tester 合并执行本节命令和受影响门禁。小卡仅检查差异、符号引用和遗漏文件，不能标为行为已验证。
 
 - `./gradlew compileJava`：编译校验。
 - `./gradlew :{模块}:test`：单模块测试，禁止硬连真实数据库或 Redis。

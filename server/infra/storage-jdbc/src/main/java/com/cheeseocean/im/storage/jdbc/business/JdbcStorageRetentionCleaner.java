@@ -21,12 +21,13 @@ public class JdbcStorageRetentionCleaner {
     private final JdbcConversationVersionLogRepository versionLogRepository;
     private final JdbcConversationControlEventRepository controlEventRepository;
     private final JdbcMessageHistoryRepository historyRepository;
+    private final long mappingRetentionMillis;
 
     public JdbcStorageRetentionCleaner(
             JdbcGroupFanoutJobStore groupFanoutJobStore,
             JdbcConversationVersionLogRepository versionLogRepository,
             JdbcConversationControlEventRepository controlEventRepository) {
-        this(groupFanoutJobStore, versionLogRepository, controlEventRepository, null);
+        this(groupFanoutJobStore, versionLogRepository, controlEventRepository, null, DEFAULT_MAPPING_RETENTION_MILLIS);
     }
 
     public JdbcStorageRetentionCleaner(
@@ -34,10 +35,25 @@ public class JdbcStorageRetentionCleaner {
             JdbcConversationVersionLogRepository versionLogRepository,
             JdbcConversationControlEventRepository controlEventRepository,
             JdbcMessageHistoryRepository historyRepository) {
+        this(
+                groupFanoutJobStore,
+                versionLogRepository,
+                controlEventRepository,
+                historyRepository,
+                DEFAULT_MAPPING_RETENTION_MILLIS);
+    }
+
+    public JdbcStorageRetentionCleaner(
+            JdbcGroupFanoutJobStore groupFanoutJobStore,
+            JdbcConversationVersionLogRepository versionLogRepository,
+            JdbcConversationControlEventRepository controlEventRepository,
+            JdbcMessageHistoryRepository historyRepository,
+            long mappingRetentionMillis) {
         this.groupFanoutJobStore = groupFanoutJobStore;
         this.versionLogRepository = versionLogRepository;
         this.controlEventRepository = controlEventRepository;
         this.historyRepository = historyRepository;
+        this.mappingRetentionMillis = Math.max(0L, mappingRetentionMillis);
     }
 
     public boolean hasHistoryRepository() {
@@ -48,12 +64,12 @@ public class JdbcStorageRetentionCleaner {
      * 仅清理历史域过期幂等映射（供持有 history 域的节点独立抢锁执行，避免被无历史域节点饿死）。
      */
     public int cleanHistoryMappingsWithinBudget(long nowMillis, int batchSize, long maxDurationMillis) {
-        if (historyRepository == null) {
+        long mappingCutoff = resolveMappingCutoff(nowMillis);
+        if (mappingCutoff <= 0L) {
             return 0;
         }
         int limit = Math.max(1, batchSize);
         long deadlineNanos = System.nanoTime() + Math.max(100L, maxDurationMillis) * 1_000_000L;
-        long mappingCutoff = nowMillis - DEFAULT_MAPPING_RETENTION_MILLIS;
         return drainTable(
                 () -> historyRepository.deleteExpiredMappings(mappingCutoff, limit),
                 limit,
@@ -110,9 +126,10 @@ public class JdbcStorageRetentionCleaner {
         int deletedControlEvents = controlEventRepository == null
                 ? 0
                 : controlEventRepository.deleteExpired(nowMillis, limit);
-        int deletedMappings = historyRepository == null
+        long mappingCutoff = resolveMappingCutoff(nowMillis);
+        int deletedMappings = mappingCutoff <= 0L
                 ? 0
-                : historyRepository.deleteExpiredMappings(nowMillis - DEFAULT_MAPPING_RETENTION_MILLIS, limit);
+                : historyRepository.deleteExpiredMappings(mappingCutoff, limit);
         return new CleanupSummary(deletedFanoutJobs, deletedVersionLogs, deletedControlEvents, deletedMappings);
     }
 
@@ -130,7 +147,8 @@ public class JdbcStorageRetentionCleaner {
         long nowNanos = System.nanoTime();
         long overallDeadlineNanos = nowNanos + Math.max(100L, maxDurationMillis) * 1_000_000L;
         long versionCutoff = nowMillis - Math.max(0L, versionLogRetentionMillis);
-        int tables = historyRepository == null ? 3 : 4;
+        long mappingCutoff = resolveMappingCutoff(nowMillis);
+        int tables = mappingCutoff > 0L ? 4 : 3;
 
         long fanoutDeadline = tableDeadlineNanos(overallDeadlineNanos, tables);
         int totalFanout = drainTable(
@@ -144,7 +162,7 @@ public class JdbcStorageRetentionCleaner {
                 limit,
                 versionDeadline);
 
-        long controlDeadline = historyRepository == null
+        long controlDeadline = mappingCutoff <= 0L
                 ? overallDeadlineNanos
                 : tableDeadlineNanos(overallDeadlineNanos, 2);
         int totalControlEvents = drainTable(
@@ -153,14 +171,21 @@ public class JdbcStorageRetentionCleaner {
                 controlDeadline);
 
         int totalMappings = 0;
-        if (historyRepository != null) {
-            long mappingCutoff = nowMillis - DEFAULT_MAPPING_RETENTION_MILLIS;
+        if (mappingCutoff > 0L) {
             totalMappings = drainTable(
                     () -> historyRepository.deleteExpiredMappings(mappingCutoff, limit),
                     limit,
                     overallDeadlineNanos);
         }
         return new CleanupSummary(totalFanout, totalVersionLogs, totalControlEvents, totalMappings);
+    }
+
+    private long resolveMappingCutoff(long nowMillis) {
+        if (historyRepository == null || mappingRetentionMillis <= 0L) {
+            return 0L;
+        }
+        long cutoff = nowMillis - mappingRetentionMillis;
+        return cutoff > 0L ? cutoff : 0L;
     }
 
     private static long tableDeadlineNanos(long overallDeadlineNanos, int remainingTables) {

@@ -31,9 +31,6 @@ public class MessagePreviewResolver {
                         : "对方撤回了一条消息";
                 return new Preview(text, MessagePreviewType.REVOKE);
             }
-            if (contentType == ContentType.READ_RECEIPT.getCode()) {
-                return new Preview("[已读回执]", MessagePreviewType.READ_RECEIPT);
-            }
             ContentType resolvedType = tryResolveContentType(contentType);
             if (resolvedType != null && resolvedType.hasAttachment()) {
                 byte[] rawBytes = MediaContentPreviewUtil.toUtf8Bytes(slot.getContent());

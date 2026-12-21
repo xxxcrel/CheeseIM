@@ -1,7 +1,5 @@
 package com.cheeseocean.im.postmaster.ops;
 
-import com.cheeseocean.im.common.api.business.domain.ConversationSequence;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
@@ -14,35 +12,31 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * {@code postmaster} 只读会话与消息映射诊断提供者（仅返回序列号与撤回态，不返回消息正文）。
+ * {@code postmaster} 只读会话已提交序列与消息映射诊断提供者（仅返回序列号与撤回态，不返回消息正文）。
  *
  * @author xxxcrel
  */
 @Component
 public class PostMasterDiagnosticsProvider implements OpsDiagnosticsProvider {
 
-    private final ConversationSequenceRepository sequenceRepository;
     private final MessageHistoryRepository historyRepository;
 
     public PostMasterDiagnosticsProvider(
-            ObjectProvider<ConversationSequenceRepository> sequenceRepositoryProvider,
             ObjectProvider<MessageHistoryRepository> historyRepositoryProvider) {
-        this.sequenceRepository = sequenceRepositoryProvider.getIfAvailable();
-        this.historyRepository = historyRepositoryProvider.getIfAvailable();
+        this.historyRepository = historyRepositoryProvider == null
+                ? null : historyRepositoryProvider.getIfAvailable();
     }
 
     @Override
     public Map<String, Object> diagnoseConversation(String conversationId) {
-        if (sequenceRepository == null) {
+        if (historyRepository == null || conversationId == null || conversationId.isBlank()) {
             return Map.of();
         }
-        ConversationSequence seq = sequenceRepository.find(conversationId);
-        if (seq == null) {
-            return Map.of("primaryMaxSeq", 0L);
-        }
+        long minSeq = Math.max(0L, historyRepository.findMinSeq(conversationId));
+        long maxSeq = Math.max(0L, historyRepository.findCommittedMaxSeq(conversationId));
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("primaryMinSeq", seq.getMinSeq());
-        out.put("primaryMaxSeq", seq.getMaxSeq());
+        out.put("primaryMinSeq", minSeq);
+        out.put("primaryMaxSeq", maxSeq);
         return out;
     }
 

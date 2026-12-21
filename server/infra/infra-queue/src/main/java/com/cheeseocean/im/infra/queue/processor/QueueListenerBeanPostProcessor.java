@@ -134,13 +134,6 @@ public class QueueListenerBeanPostProcessor implements BeanPostProcessor, Applic
         return LIFECYCLE_PHASE;
     }
 
-    /**
-     * 兼容历史直接调用 {@code destroy()} 的单测与手工生命周期管理。
-     */
-    public void destroy() {
-        stop();
-    }
-
     @Override
     public synchronized List<ListenerSnapshot> list() {
         List<ListenerSnapshot> snapshots = new ArrayList<>(subscriptions.size());

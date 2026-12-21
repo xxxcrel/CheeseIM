@@ -4,14 +4,13 @@ package com.cheeseocean.im.storage.jdbc.config;
  * 关系型存储数据源、超时与连接池公共配置基类。
  *
  * <p>{@code url} 为引擎共享地址；当历史库需要与业务库同构物理拆库时，可通过嵌套 {@code history.*}
- *（或兼容字段 {@code historyUrl}）单独指定地址、凭据与连接池规格。</p>
+ * 单独指定地址、凭据与连接池规格。</p>
  *
  * @author xxxcrel
  */
 public class StorageJdbcProperties {
 
     private String url;
-    private String historyUrl;
     private String username;
     private String password;
     private String driverClassName;
@@ -38,14 +37,7 @@ public class StorageJdbcProperties {
 
     public String effectiveHistoryUrl() {
         String nested = history != null ? trimToNull(history.getUrl()) : null;
-        if (nested != null) {
-            return nested;
-        }
-        String legacy = trimToNull(historyUrl);
-        if (legacy != null) {
-            return legacy;
-        }
-        return trimToNull(url);
+        return nested != null ? nested : trimToNull(url);
     }
 
     /**
@@ -53,9 +45,6 @@ public class StorageJdbcProperties {
      */
     public boolean hasDedicatedHistoryUrl() {
         String candidate = history != null ? trimToNull(history.getUrl()) : null;
-        if (candidate == null) {
-            candidate = trimToNull(historyUrl);
-        }
         if (candidate == null) {
             return false;
         }
@@ -102,14 +91,6 @@ public class StorageJdbcProperties {
 
     public void setUrl(String url) {
         this.url = url;
-    }
-
-    public String getHistoryUrl() {
-        return historyUrl;
-    }
-
-    public void setHistoryUrl(String historyUrl) {
-        this.historyUrl = historyUrl;
     }
 
     public String getUsername() {

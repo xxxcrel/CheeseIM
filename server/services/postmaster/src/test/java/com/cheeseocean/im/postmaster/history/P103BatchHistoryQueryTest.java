@@ -30,6 +30,7 @@ class P103BatchHistoryQueryTest {
     @Test
     void pullMessagesPagesBatchShouldRespectByteBudgetAndDeferTailConversations() {
         MessageHistoryRepository repo = mock(MessageHistoryRepository.class);
+        when(repo.findCommittedMaxSeq("s:u1:c1")).thenReturn(10L);
         when(repo.findRevokedMutations(anyList())).thenReturn(List.of());
         when(repo.findMessagesBySeqRange("s:u1:c1", 1L, 10L, 10))
                 .thenReturn(new MessageHistoryRepository.MessageRangeSlice(

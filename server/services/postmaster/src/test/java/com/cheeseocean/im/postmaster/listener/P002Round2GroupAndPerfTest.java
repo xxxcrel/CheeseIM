@@ -18,16 +18,16 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.history.HistoryCommitInput;
+import com.cheeseocean.im.common.core.history.HistoryCommitResult;
+import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
-import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
-import com.cheeseocean.im.postmaster.sender.HistoryEventProducer;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
-import com.cheeseocean.im.postmaster.service.ConversationSeqService;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
@@ -439,7 +439,6 @@ class P002Round2GroupAndPerfTest {
     private static final class Harness {
         final QueueAdapter queue = mock(QueueAdapter.class);
         final GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
-        final ConversationSeqService seqService = mock(ConversationSeqService.class);
         final UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         final MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
         final GroupFanoutJobStore fanoutJobStore = mock(GroupFanoutJobStore.class);
@@ -475,25 +474,28 @@ class P002Round2GroupAndPerfTest {
                 return null;
             }).when(queue).sendBatch(anyString(), anyList());
 
-            when(seqService.allocateBatch(anyString(), anyInt())).thenAnswer(inv -> {
-                String convId = inv.getArgument(0);
-                int count = inv.getArgument(1);
-                AtomicLong counter = nextSeqByConv.computeIfAbsent(convId, ignored -> new AtomicLong(0L));
-                long end = counter.addAndGet(count);
-                long start = end - count + 1L;
-                return new ConversationSeqService.SeqBatch(new SequenceRange(start, end));
-            });
-            when(seqService.allocateBatch(anyMap())).thenAnswer(inv -> {
-                Map<String, Integer> counts = inv.getArgument(0);
-                Map<String, ConversationSeqService.SeqBatch> out = new LinkedHashMap<>();
-                for (Map.Entry<String, Integer> e : counts.entrySet()) {
-                    AtomicLong counter = nextSeqByConv.computeIfAbsent(e.getKey(), ignored -> new AtomicLong(0L));
-                    long end = counter.addAndGet(e.getValue());
-                    long start = end - e.getValue() + 1L;
-                    out.put(e.getKey(), new ConversationSeqService.SeqBatch(
-                            new SequenceRange(start, end)));
+            when(historyRepository.commitBatch(anyList())).thenAnswer(inv -> {
+                List<HistoryCommitInput> inputs = inv.getArgument(0);
+                List<HistoryCommitResult> results = new ArrayList<>(inputs.size());
+                for (HistoryCommitInput input : inputs) {
+                    AtomicLong counter = nextSeqByConv.computeIfAbsent(
+                            input.conversationId(), ignored -> new AtomicLong(0L));
+                    long seq = counter.incrementAndGet();
+                    Message msg = input.message();
+                    results.add(new HistoryCommitResult(
+                            input.originalIndex(),
+                            input.conversationId(),
+                            msg.getSenderId(),
+                            msg.getClientMsgId(),
+                            msg.getServerMsgId(),
+                            seq,
+                            msg.getSendTime() == null ? 0L : msg.getSendTime(),
+                            input.candidateMembershipVersion(),
+                            input.payloadFingerprint(),
+                            HistoryCommitStatus.NEWLY_COMMITTED,
+                            null));
                 }
-                return out;
+                return results;
             });
 
             when(membership.checkSendPermissions(anyString(), anyList())).thenAnswer(inv -> {
@@ -545,22 +547,18 @@ class P002Round2GroupAndPerfTest {
                     .thenReturn(true);
 
             IngressMessageInboxStore inbox = new SimpleInboxStore();
-            HistoryEventProducer historyProducer = new HistoryEventProducer(queue);
             MessageProducer messageProducer = new MessageProducer(queue);
             GroupFanoutPlanner planner = new GroupFanoutPlanner(Math.min(200, memberPageSize), 50, 524_288);
             this.ingressListener = new IngressEventListener(
                     messageProducer,
-                    historyProducer,
                     membership,
-                    seqService,
                     new DefaultMessagePolicyEngine(),
                     planner,
                     stateStore,
                     writer,
                     inbox,
                     historyRepository,
-                    true,
-                    300_000L);
+                    true);
             ReflectionTestUtils.setField(this.ingressListener, "conversationService", conversationService);
 
             this.fanoutListener = new GroupFanoutEventListener(
@@ -588,25 +586,13 @@ class P002Round2GroupAndPerfTest {
     }
 
     private static final class SimpleInboxStore implements IngressMessageInboxStore {
-        private final Map<String, Long> seqByKey = new ConcurrentHashMap<>();
-
         @Override
         public List<Claim> claimBatch(List<ClaimRequest> requests, String ownerToken, long nowMillis) {
             List<Claim> claims = new ArrayList<>(requests.size());
             for (ClaimRequest req : requests) {
-                claims.add(new Claim(req.key(), ClaimStatus.ACQUIRED, seqByKey.getOrDefault(req.key(), 0L), nowMillis + 60_000L));
+                claims.add(new Claim(req.key(), ClaimStatus.ACQUIRED, nowMillis + 60_000L));
             }
             return claims;
-        }
-
-        @Override
-        public Map<String, Long> bindSequences(List<SequenceBinding> bindings, String ownerToken) {
-            Map<String, Long> out = new LinkedHashMap<>();
-            for (SequenceBinding b : bindings) {
-                long seq = seqByKey.computeIfAbsent(b.key(), ignored -> b.proposedSeq());
-                out.put(b.key(), seq);
-            }
-            return out;
         }
 
         @Override
@@ -638,7 +624,8 @@ class P002Round2GroupAndPerfTest {
         }
 
         @Override
-        public void advanceUserMaxSeq(String userId, String conversationId, long maxSeq, int unreadDelta) {
+        public void advanceUserMaxSeq(
+                String userId, String conversationId, long maxSeq, long minBatchSeq, List<Long> unreadSeqs) {
         }
 
         @Override

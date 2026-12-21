@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentCaptor.forClass;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -50,7 +51,6 @@ class NotificationSenderTest {
         assertEquals(ContentType.SYSTEM_NOTIFY, req.getMsg().getContentType());
         assertEquals(MessageSource.SYSTEM, req.getMsg().getSource());
         assertEquals(PlatformType.UNKNOWN, req.getMsg().getPlatformType());
-        assertEquals(false, req.getMsg().getOptions().getNeedConversation());
         assertEquals(false, req.getMsg().getOptions().getNeedUnreadCount());
         assertEquals(true, req.getMsg().getOptions().getNeedOfflinePush());
         assertEquals("System notifications", req.getMsg().getOfflinePushInfo().getTitle());
@@ -131,9 +131,53 @@ class NotificationSenderTest {
         assertEquals(ChatType.NOTIFICATION, req.getMsg().getChatType());
         assertEquals(ContentType.GROUP_DISMISSED, req.getMsg().getContentType());
         assertEquals(true, req.getMsg().getOptions().getNotification());
-        assertEquals(false, req.getMsg().getOptions().getNeedConversation());
         assertEquals(false, req.getMsg().getOptions().getNeedUnreadCount());
         assertEquals(true, req.getMsg().getOptions().getNeedOnlinePush());
         assertEquals("g_100", req.getMsg().getAttributes().get("groupId"));
+    }
+
+    @Test
+    void sendShouldRejectBlankSenderIdBeforeCallingMessageSender() {
+        MessageSender messageSender = mock(MessageSender.class);
+        NotificationSender sender = new NotificationSender(ObjectMapperFactory.createDefaultMapper());
+        ReflectionTestUtils.setField(sender, "messageSender", messageSender);
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> sender.sendToUser(" ", "u100", ContentType.SYSTEM_NOTIFY, Map.of("ok", true))
+        );
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> sender.send(null, null, "g1", ContentType.SYSTEM_NOTIFY, ChatType.GROUP, Map.of("ok", true))
+        );
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> sender.send("system", " ", null, ContentType.SYSTEM_NOTIFY, ChatType.NOTIFICATION, Map.of("ok", true))
+        );
+        verify(messageSender, never()).sendMessage(any());
+    }
+
+    @Test
+    void sendWithExplicitClientMsgIdShouldPreserveDeterministicId() {
+        MessageSender messageSender = mock(MessageSender.class);
+        when(messageSender.sendMessage(any())).thenReturn(new SendMessageResp());
+
+        NotificationSender sender = new NotificationSender(ObjectMapperFactory.createDefaultMapper());
+        ReflectionTestUtils.setField(sender, "messageSender", messageSender);
+
+        sender.send(
+                "system",
+                "u100",
+                null,
+                ContentType.SYSTEM_NOTIFY,
+                ChatType.NOTIFICATION,
+                Map.of("event", "audit"),
+                Map.of("k", "v"),
+                "notify-fixed-1"
+        );
+
+        var reqCaptor = forClass(SendMessageReq.class);
+        verify(messageSender).sendMessage(reqCaptor.capture());
+        assertEquals("notify-fixed-1", reqCaptor.getValue().getMsg().getClientMsgId());
     }
 }

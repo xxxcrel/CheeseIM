@@ -4,19 +4,26 @@ import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
+import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.MessageMutationTypeEnum;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
+import com.cheeseocean.im.common.core.history.HistoryCommitInput;
+import com.cheeseocean.im.common.core.history.HistoryCommitResult;
+import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
 import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
+import com.cheeseocean.im.common.core.history.HistoryIntegrityException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
+import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqAllocator;
 import com.cheeseocean.im.storage.jdbc.business.JdbcSqlSupport;
 import com.cheeseocean.im.storage.jdbc.business.JooqSupport;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.ImMessageHistory;
+import com.cheeseocean.im.storage.jdbc.jooq.tables.ImMessageIdMapping;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.ImMessageMutation;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImAttachmentMetadataRecord;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImMessageHistoryRecord;
@@ -32,9 +39,13 @@ import org.jooq.Query;
 import org.jooq.Record3;
 import org.jooq.Row2;
 import org.jooq.Row3;
+import org.jooq.SQLDialect;
+import org.jooq.Table;
 import org.jooq.impl.DSL;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -47,8 +58,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 
 import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImAttachmentMetadata.IM_ATTACHMENT_METADATA;
+import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImConversationSequence.IM_CONVERSATION_SEQUENCE;
 import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImMessageHistory.IM_MESSAGE_HISTORY;
 import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImMessageIdMapping.IM_MESSAGE_ID_MAPPING;
 import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImMessageMutation.IM_MESSAGE_MUTATION;
@@ -71,6 +84,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
 
     public static final int MAX_PAGE_LIMIT = 500;
     private static final int HISTORY_WRITE_CHUNK_SIZE = 100;
+    private static final int MAX_COMMIT_RETRIES = 3;
     private static final String REVOKED_SUFFIX = ":REVOKED";
     private static final TypeReference<Map<String, String>> STRING_MAP_TYPE = new TypeReference<>() {
     };
@@ -78,15 +92,36 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     private final DSLContext dsl;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
+    private final ConversationSeqAllocator conversationSeqAllocator;
+    private final long historyRetentionMillis;
     private final Query insertAttachmentIgnoreTemplate;
 
     public JdbcMessageHistoryRepository(
             DSLContext dsl,
             TransactionTemplate transactionTemplate,
             ObjectMapper objectMapper) {
+        this(dsl, transactionTemplate, objectMapper, new ConversationSeqAllocator(), 0L);
+    }
+
+    public JdbcMessageHistoryRepository(
+            DSLContext dsl,
+            TransactionTemplate transactionTemplate,
+            ObjectMapper objectMapper,
+            ConversationSeqAllocator conversationSeqAllocator) {
+        this(dsl, transactionTemplate, objectMapper, conversationSeqAllocator, 0L);
+    }
+
+    public JdbcMessageHistoryRepository(
+            DSLContext dsl,
+            TransactionTemplate transactionTemplate,
+            ObjectMapper objectMapper,
+            ConversationSeqAllocator conversationSeqAllocator,
+            long historyRetentionMillis) {
         this.dsl = Objects.requireNonNull(dsl, "dsl");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
+        this.conversationSeqAllocator = Objects.requireNonNull(conversationSeqAllocator, "conversationSeqAllocator");
+        this.historyRetentionMillis = Math.max(0L, historyRetentionMillis);
         this.insertAttachmentIgnoreTemplate = JooqSupport.insertIgnore(
                 dsl,
                 dsl.insertInto(
@@ -107,99 +142,455 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     @Override
-    public void persist(HistoryEvent event) {
-        if (event == null) {
-            return;
+    public List<HistoryCommitResult> commitBatch(List<HistoryCommitInput> inputs) {
+        if (inputs == null || inputs.isEmpty()) {
+            return List.of();
         }
-        persistBatch(List.of(event));
+        List<PreparedCommitItem> prepared = new ArrayList<>(inputs.size());
+        Map<ClientMessageIdentity, PreparedCommitItem> firstOccurrenceByIdentity =
+                new LinkedHashMap<>(inputs.size());
+        for (int i = 0; i < inputs.size(); i++) {
+            HistoryCommitInput input = inputs.get(i);
+            if (input == null) {
+                throw new IllegalArgumentException("HistoryCommitInput must not be null at index " + i);
+            }
+            Message message = input.message();
+            String conversationId = input.conversationId();
+            String senderId = message.getSenderId();
+            String clientMsgId = message.getClientMsgId();
+            String serverMsgId = JdbcSqlSupport.isBlank(message.getServerMsgId())
+                    ? MessageSendFingerprint.deterministicServerMsgId(senderId, conversationId, clientMsgId)
+                    : message.getServerMsgId();
+            String mappingId = mappingId(conversationId, senderId, clientMsgId);
+            ClientMessageIdentity identity = input.identity();
+            PreparedCommitItem first = firstOccurrenceByIdentity.get(identity);
+            if (first != null) {
+                if (!Objects.equals(first.input().payloadFingerprint(), input.payloadFingerprint())
+                        || !Objects.equals(first.serverMsgId(), serverMsgId)) {
+                    throw new HistoryIdentityConflictException(
+                            input.originalIndex(),
+                            "Conflicting payloadFingerprint in batch for mappingId=" + mappingId);
+                }
+            }
+            String attachmentId = (message.getContentType() != null && message.getContentType().hasAttachment())
+                    ? extractAttachmentId(conversationId, clientMsgId, message.getContent())
+                    : null;
+            String optionsJson = serializeOptions(message.getOptions());
+            String attributesJson = serializeAttributes(message.getAttributes());
+            PreparedCommitItem item = new PreparedCommitItem(
+                    i,
+                    input,
+                    identity,
+                    mappingId,
+                    serverMsgId,
+                    attachmentId,
+                    optionsJson,
+                    attributesJson);
+            prepared.add(item);
+            firstOccurrenceByIdentity.putIfAbsent(identity, item);
+        }
+
+        return executeCommitWithRetry(() ->
+                transactionTemplate.execute(status -> commitBatchInTransaction(prepared, firstOccurrenceByIdentity)));
     }
 
-    @Override
-    public void persistBatch(List<HistoryEvent> events) {
-        if (events == null || events.isEmpty()) {
-            return;
-        }
-        List<PendingMessage> pending = new ArrayList<>();
-        for (HistoryEvent event : events) {
-            if (event == null) {
-                continue;
-            }
-            List<Message> messages = event.getMessages();
-            if (messages == null || messages.isEmpty()) {
-                continue;
-            }
-            String conversationId = event.getConversationId();
-            if (JdbcSqlSupport.isBlank(conversationId)) {
-                throw new IllegalArgumentException("HistoryEvent requires conversationId");
-            }
-            for (Message message : messages) {
-                if (message == null) {
-                    continue;
-                }
-                if (message.getSeq() == null || message.getSeq() <= 0L) {
-                    throw new IllegalArgumentException("Message requires positive seq: conversationId=" + conversationId);
-                }
-                if (JdbcSqlSupport.isBlank(message.getServerMsgId())) {
-                    throw new IllegalArgumentException("Message requires non-blank serverMsgId: conversationId=" + conversationId);
-                }
-                // 校验三元组非空并提前在事务外完成 JSON 序列化，缩短数据库锁持有时间。
-                String mappingId = mappingId(conversationId, message.getSenderId(), message.getClientMsgId());
-                String attachmentId = (message.getContentType() != null && message.getContentType().hasAttachment())
-                        ? extractAttachmentId(conversationId, message.getSeq(), message.getContent())
-                        : null;
-                String optionsJson = serializeOptions(message.getOptions());
-                String attributesJson = serializeAttributes(message.getAttributes());
-                pending.add(new PendingMessage(
-                        conversationId,
-                        mappingId,
-                        attachmentId,
-                        optionsJson,
-                        attributesJson,
-                        message));
-            }
-        }
-        if (pending.isEmpty()) {
-            return;
-        }
-
-        List<PendingMessage> historySorted = new ArrayList<>(pending);
-        historySorted.sort(Comparator.comparing(PendingMessage::conversationId)
-                .thenComparingLong(entry -> entry.message().getSeq()));
-
-        List<PendingMessage> attachmentsSorted = pending.stream()
-                .filter(entry -> entry.attachmentId() != null)
-                .sorted(Comparator.comparing(PendingMessage::attachmentId))
+    private List<HistoryCommitResult> commitBatchInTransaction(
+            List<PreparedCommitItem> prepared,
+            Map<ClientMessageIdentity, PreparedCommitItem> firstOccurrenceByIdentity) {
+        long nowMillis = System.currentTimeMillis();
+        List<String> sortedConversationIds = prepared.stream()
+                .map(item -> item.input().conversationId())
+                .distinct()
+                .sorted(String::compareTo)
                 .toList();
 
-        List<PendingMessage> mappingsSorted = new ArrayList<>(pending);
-        mappingsSorted.sort(Comparator.comparing(PendingMessage::conversationId)
-                .thenComparing(entry -> entry.message().getSenderId())
-                .thenComparing(entry -> entry.message().getClientMsgId()));
+        ensureSequenceRowsLocked(sortedConversationIds);
+        Map<String, Long> lockedMaxSeqByConversation = lockSequenceRows(sortedConversationIds);
 
-        long nowMillis = System.currentTimeMillis();
+        Map<ClientMessageIdentity, MessageIdMapping> existingMappings =
+                findMappingsByClientIdentities(firstOccurrenceByIdentity.keySet());
 
-        JdbcSqlSupport.executeWithDeadlockRetry(() ->
-                transactionTemplate.executeWithoutResult(status -> {
-                    for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(historySorted, HISTORY_WRITE_CHUNK_SIZE)) {
-                        int inserted = insertHistoryBatch(chunk, nowMillis);
-                        if (inserted != chunk.size()) {
-                            verifyHistoryConflicts(chunk);
-                        }
+        Set<ConversationSeqKey> hitSlotKeys = new LinkedHashSet<>();
+        List<String> hitServerMsgIds = new ArrayList<>();
+        for (MessageIdMapping mapping : existingMappings.values()) {
+            if (mapping == null) {
+                continue;
+            }
+            if (mapping.getSeq() != null && mapping.getSeq() > 0L
+                    && !JdbcSqlSupport.isBlank(mapping.getConversationId())) {
+                hitSlotKeys.add(new ConversationSeqKey(mapping.getConversationId(), mapping.getSeq()));
+            }
+            if (!JdbcSqlSupport.isBlank(mapping.getServerMsgId())) {
+                hitServerMsgIds.add(mapping.getServerMsgId());
+            }
+        }
+        Map<ConversationSeqKey, MessageSlot> existingSlots =
+                hitSlotKeys.isEmpty() ? Map.of() : findSlotsBatch(hitSlotKeys);
+        Set<String> revokedServerMsgIds = loadRevokedServerMsgIds(hitServerMsgIds);
+
+        HistoryCommitResult[] results = new HistoryCommitResult[prepared.size()];
+        List<PreparedCommitItem> newItemsFirstInBatch = new ArrayList<>();
+        List<PreparedCommitItem> allNewItems = new ArrayList<>();
+        List<ConversationSeqAllocator.BatchAllocationItem> newCandidatesInOrder = new ArrayList<>();
+        Set<ClientMessageIdentity> seenNewIdentities = new LinkedHashSet<>();
+
+        for (PreparedCommitItem item : prepared) {
+            HistoryCommitInput input = item.input();
+            MessageIdMapping existing = existingMappings.get(item.identity());
+            if (existing != null) {
+                MessageSlot slot = (existing.getSeq() != null && existing.getSeq() > 0L)
+                        ? existingSlots.get(new ConversationSeqKey(existing.getConversationId(), existing.getSeq()))
+                        : null;
+                boolean hasStoredFingerprint = !JdbcSqlSupport.isBlank(existing.getPayloadFingerprint());
+                if ((hasStoredFingerprint || slot != null)
+                        && !MessageSendFingerprint.matchesPersisted(
+                                input.payloadFingerprint(), input.message(), existing, slot)) {
+                    throw new HistoryIdentityConflictException(
+                            input.originalIndex(),
+                            "Conflicting payloadFingerprint for mappingId=" + item.mappingId());
+                }
+                if (existing.getSeq() == null
+                        || existing.getSeq() <= 0L
+                        || JdbcSqlSupport.isBlank(existing.getServerMsgId())) {
+                    throw new HistoryIntegrityException(
+                            input.originalIndex(),
+                            input.conversationId(),
+                            input.message().getClientMsgId(),
+                            "Corrupt mapping missing seq or serverMsgId for mappingId=" + item.mappingId());
+                }
+                if (slot == null) {
+                    if (isProvablyExpired(existing, nowMillis)) {
+                        long sendTime = existing.getSendTime() != null ? existing.getSendTime() : 0L;
+                        String fingerprint = hasStoredFingerprint
+                                ? existing.getPayloadFingerprint()
+                                : input.payloadFingerprint();
+                        results[item.batchPosition()] = new HistoryCommitResult(
+                                input.originalIndex(),
+                                input.conversationId(),
+                                input.message().getSenderId(),
+                                input.message().getClientMsgId(),
+                                existing.getServerMsgId(),
+                                existing.getSeq(),
+                                sendTime,
+                                0L,
+                                fingerprint,
+                                HistoryCommitStatus.REPLAYED_EXPIRED,
+                                null);
+                        continue;
                     }
-                    if (!attachmentsSorted.isEmpty()) {
-                        for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(
-                                attachmentsSorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-                            insertAttachmentBatch(chunk, nowMillis);
-                        }
-                    }
-                    for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(
-                            mappingsSorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-                        int inserted = insertMappingBatch(chunk, nowMillis);
-                        if (inserted != chunk.size()) {
-                            verifyMappingConflicts(chunk);
-                        }
-                    }
-                }));
+                    throw new HistoryIntegrityException(
+                            input.originalIndex(),
+                            input.conversationId(),
+                            input.message().getClientMsgId(),
+                            "Missing history slot for existing mappingId=" + item.mappingId());
+                }
+                if (!existing.getSeq().equals(slot.getSeq())
+                        || !Objects.equals(existing.getServerMsgId(), slot.getServerMsgId())) {
+                    throw new HistoryIntegrityException(
+                            input.originalIndex(),
+                            input.conversationId(),
+                            input.message().getClientMsgId(),
+                            "Mapping and slot mismatch for mappingId=" + item.mappingId());
+                }
+                boolean revoked = revokedServerMsgIds.contains(existing.getServerMsgId())
+                        || Objects.equals(slot.getStatus(), MessageStatus.REVOKED.getCode());
+                HistoryCommitStatus status = revoked
+                        ? HistoryCommitStatus.REPLAYED_REVOKED
+                        : HistoryCommitStatus.REPLAYED_EXISTING;
+                long sendTime = slot.getSendTime() != null
+                        ? slot.getSendTime()
+                        : (existing.getSendTime() != null ? existing.getSendTime() : 0L);
+                String fingerprint = hasStoredFingerprint
+                        ? existing.getPayloadFingerprint()
+                        : input.payloadFingerprint();
+                results[item.batchPosition()] = new HistoryCommitResult(
+                        input.originalIndex(),
+                        input.conversationId(),
+                        input.message().getSenderId(),
+                        input.message().getClientMsgId(),
+                        existing.getServerMsgId(),
+                        existing.getSeq(),
+                        sendTime,
+                        Math.max(0L, slot.getMembershipVersion()),
+                        fingerprint,
+                        status,
+                        slot);
+            } else {
+                if (input.replayOnly()) {
+                    throw new HistoryIdentityConflictException(
+                            input.originalIndex(), "Replay-only message has no committed mapping");
+                }
+                if (input.message().getChatType() == ChatType.GROUP
+                        && input.candidateMembershipVersion() <= 0L) {
+                    throw new IllegalStateException("Group membership version is unavailable for new history write");
+                }
+                allNewItems.add(item);
+                newCandidatesInOrder.add(
+                        new ConversationSeqAllocator.BatchAllocationItem(input.conversationId(), item.mappingId()));
+                if (seenNewIdentities.add(item.identity())) {
+                    newItemsFirstInBatch.add(item);
+                }
+            }
+        }
+
+        if (!newCandidatesInOrder.isEmpty()) {
+            ConversationSeqAllocator.BatchAllocationPlan plan =
+                    conversationSeqAllocator.assignBatchSeqs(lockedMaxSeqByConversation, newCandidatesInOrder);
+            updateSequenceMaxSeqBatch(plan.newMaxSeqByConversation());
+
+            List<NewCommitRow> newRows = new ArrayList<>(newItemsFirstInBatch.size());
+            Map<ClientMessageIdentity, NewCommitRow> newRowsByIdentity =
+                    new LinkedHashMap<>(newItemsFirstInBatch.size());
+            for (PreparedCommitItem item : newItemsFirstInBatch) {
+                var allocItem = new ConversationSeqAllocator.BatchAllocationItem(
+                        item.input().conversationId(), item.mappingId());
+                Long assignedSeq = plan.assignedSeqByItem().get(allocItem);
+                if (assignedSeq == null || assignedSeq <= 0L) {
+                    throw new IllegalStateException(
+                            "Missing allocated seq for mappingId=" + item.mappingId());
+                }
+                MessageSlot snapshot = buildSnapshotSlot(item, assignedSeq);
+                NewCommitRow row = new NewCommitRow(item, assignedSeq, snapshot);
+                newRows.add(row);
+                newRowsByIdentity.put(item.identity(), row);
+            }
+
+            List<NewCommitRow> historySorted = new ArrayList<>(newRows);
+            historySorted.sort(Comparator.comparing((NewCommitRow row) -> row.item().input().conversationId())
+                    .thenComparingLong(NewCommitRow::seq));
+            for (List<NewCommitRow> chunk : JdbcSqlSupport.chunked(historySorted, HISTORY_WRITE_CHUNK_SIZE)) {
+                int inserted = insertHistoryBatch(chunk, nowMillis);
+                if (inserted != chunk.size()) {
+                    verifyHistoryConflicts(chunk);
+                }
+            }
+
+            List<NewCommitRow> attachmentsSorted = newRows.stream()
+                    .filter(row -> row.item().attachmentId() != null)
+                    .sorted(Comparator.comparing(row -> row.item().attachmentId()))
+                    .toList();
+            if (!attachmentsSorted.isEmpty()) {
+                for (List<NewCommitRow> chunk : JdbcSqlSupport.chunked(
+                        attachmentsSorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+                    insertAttachmentBatch(chunk, nowMillis);
+                }
+            }
+
+            List<NewCommitRow> mappingsSorted = new ArrayList<>(newRows);
+            mappingsSorted.sort(Comparator.comparing((NewCommitRow row) -> row.item().input().conversationId())
+                    .thenComparing(row -> row.item().input().message().getSenderId())
+                    .thenComparing(row -> row.item().input().message().getClientMsgId()));
+            for (List<NewCommitRow> chunk : JdbcSqlSupport.chunked(
+                    mappingsSorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+                int inserted = insertMappingBatch(chunk, nowMillis);
+                if (inserted != chunk.size()) {
+                    verifyMappingConflicts(chunk);
+                }
+            }
+
+            Set<ClientMessageIdentity> emittedNewlyCommitted = new LinkedHashSet<>(newItemsFirstInBatch.size());
+            for (PreparedCommitItem item : allNewItems) {
+                HistoryCommitInput input = item.input();
+                NewCommitRow row = newRowsByIdentity.get(item.identity());
+                HistoryCommitStatus status = emittedNewlyCommitted.add(item.identity())
+                        ? HistoryCommitStatus.NEWLY_COMMITTED
+                        : HistoryCommitStatus.REPLAYED_EXISTING;
+                long sendTime = input.message().getSendTime() != null ? input.message().getSendTime() : 0L;
+                results[item.batchPosition()] = new HistoryCommitResult(
+                        input.originalIndex(),
+                        input.conversationId(),
+                        input.message().getSenderId(),
+                        input.message().getClientMsgId(),
+                        row.item().serverMsgId(),
+                        row.seq(),
+                        sendTime,
+                        row.snapshot().getMembershipVersion(),
+                        input.payloadFingerprint(),
+                        status,
+                        row.snapshot());
+            }
+        }
+        return List.of(results);
+    }
+
+    private void ensureSequenceRowsLocked(List<String> sortedConversationIds) {
+        for (List<String> chunk : JdbcSqlSupport.chunked(
+                sortedConversationIds, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            var insertStep = dsl.insertInto(
+                    IM_CONVERSATION_SEQUENCE,
+                    IM_CONVERSATION_SEQUENCE.CONVERSATION_ID,
+                    IM_CONVERSATION_SEQUENCE.MAX_SEQ,
+                    IM_CONVERSATION_SEQUENCE.MIN_SEQ);
+            for (String conversationId : chunk) {
+                insertStep = insertStep.values(conversationId, 0L, 0L);
+            }
+            try {
+                JooqSupport.insertIgnore(dsl, insertStep, IM_CONVERSATION_SEQUENCE.CONVERSATION_ID).execute();
+            } catch (RuntimeException ex) {
+                // H2 内存契约测试下并发初始化同一会话行可能抛出 23505，交由外层事务整批回滚重试。
+                if (dsl.family() == SQLDialect.H2 && JdbcSqlSupport.isDuplicateKey(ex)) {
+                    throw new SequenceRowInitRaceException(ex);
+                }
+                throw ex;
+            }
+        }
+    }
+
+    private Map<String, Long> lockSequenceRows(List<String> sortedConversationIds) {
+        Map<String, Long> lockedMaxSeqByConversation = new LinkedHashMap<>(sortedConversationIds.size());
+        for (List<String> chunk : JdbcSqlSupport.chunked(
+                sortedConversationIds, JdbcSqlSupport.IN_CLAUSE_CHUNK_SIZE)) {
+            dsl.select(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID, IM_CONVERSATION_SEQUENCE.MAX_SEQ)
+                    .from(IM_CONVERSATION_SEQUENCE)
+                    .where(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID.in(chunk))
+                    .orderBy(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID.asc())
+                    .forUpdate()
+                    .fetch()
+                    .forEach(record -> lockedMaxSeqByConversation.put(
+                            record.value1(),
+                            JooqSupport.longOrZero(record.value2())));
+        }
+        for (String conversationId : sortedConversationIds) {
+            if (!lockedMaxSeqByConversation.containsKey(conversationId)) {
+                throw new IllegalStateException("Conversation sequence row missing after lock: " + conversationId);
+            }
+        }
+        return lockedMaxSeqByConversation;
+    }
+
+    private void updateSequenceMaxSeqBatch(Map<String, Long> newMaxSeqByConversation) {
+        if (newMaxSeqByConversation == null || newMaxSeqByConversation.isEmpty()) {
+            return;
+        }
+        List<Map.Entry<String, Long>> sortedUpdates = newMaxSeqByConversation.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey(String::compareTo))
+                .toList();
+        Query updateTemplate = dsl.update(IM_CONVERSATION_SEQUENCE)
+                .set(IM_CONVERSATION_SEQUENCE.MAX_SEQ, (Long) null)
+                .where(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID.eq((String) null));
+        for (List<Map.Entry<String, Long>> chunk : JdbcSqlSupport.chunked(
+                sortedUpdates, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            BatchBindStep batch = dsl.batch(updateTemplate);
+            for (Map.Entry<String, Long> entry : chunk) {
+                batch.bind(entry.getValue(), entry.getKey());
+            }
+            int[] affected = batch.execute();
+            if (affected == null || affected.length != chunk.size()) {
+                throw new IllegalStateException("Unexpected im_conversation_sequence batch update count");
+            }
+            for (int i = 0; i < affected.length; i++) {
+                int count = affected[i];
+                if (count != 1 && count != Statement.SUCCESS_NO_INFO) {
+                    throw new IllegalStateException(
+                            "Unexpected im_conversation_sequence update affected rows=" + count
+                                    + " for conversationId=" + chunk.get(i).getKey());
+                }
+            }
+        }
+    }
+
+    private Set<String> loadRevokedServerMsgIds(List<String> serverMsgIds) {
+        if (serverMsgIds.isEmpty()) {
+            return Set.of();
+        }
+        List<MessageMutation> mutations = findRevokedMutations(serverMsgIds);
+        if (mutations.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> revoked = new HashSet<>(mutations.size());
+        for (MessageMutation mutation : mutations) {
+            if (mutation != null
+                    && !JdbcSqlSupport.isBlank(mutation.getServerMsgId())
+                    && Objects.equals(mutation.getMutationType(), MessageMutationTypeEnum.REVOKED.getCode())) {
+                revoked.add(mutation.getServerMsgId());
+            }
+        }
+        return revoked;
+    }
+
+    private boolean isProvablyExpired(MessageIdMapping mapping, long nowMillis) {
+        if (historyRetentionMillis <= 0L || mapping.getCreatedAt() == null) {
+            return false;
+        }
+        long createdAge = nowMillis - mapping.getCreatedAt().toEpochMilli();
+        if (createdAge <= historyRetentionMillis) {
+            return false;
+        }
+        Long sendTime = mapping.getSendTime();
+        return sendTime == null || sendTime <= 0L || (nowMillis - sendTime) > historyRetentionMillis;
+    }
+
+    private MessageSlot buildSnapshotSlot(PreparedCommitItem item, long seq) {
+        HistoryCommitInput input = item.input();
+        Message message = input.message();
+        MessageSlot slot = new MessageSlot();
+        slot.setSeq(seq);
+        slot.setClientMsgId(message.getClientMsgId());
+        slot.setServerMsgId(item.serverMsgId());
+        slot.setSenderId(message.getSenderId());
+        slot.setSenderName(message.getSenderNickName());
+        slot.setReceiverId(message.getReceiverId());
+        slot.setGroupId(message.getGroupId());
+        slot.setSessionType(message.getChatType() == null ? null : message.getChatType().getCode());
+        slot.setContentType(message.getContentType() == null ? null : message.getContentType().getCode());
+        slot.setContent(message.getContent());
+        slot.setSendTime(message.getSendTime());
+        slot.setCreateTime(message.getCreateTime());
+        slot.setStatus(message.getStatus() == null ? null : message.getStatus().getCode());
+        slot.setPlatformType(message.getPlatformType() == null ? null : message.getPlatformType().getCode());
+        slot.setUniqueId(message.getUniqueId());
+        slot.setSource(message.getSource() == null ? null : message.getSource().getCode());
+        slot.setMembershipVersion(Math.max(0L, input.candidateMembershipVersion()));
+        slot.setOptions(copyOptions(message.getOptions()));
+        slot.setAttributes(message.getAttributes() == null
+                ? new HashMap<>()
+                : new HashMap<>(message.getAttributes()));
+        return slot;
+    }
+
+    private static MessageOptions copyOptions(MessageOptions source) {
+        MessageOptions copy = new MessageOptions();
+        if (source == null) {
+            return copy;
+        }
+        copy.setNeedHistory(source.getNeedHistory());
+        copy.setNeedUnreadCount(source.getNeedUnreadCount());
+        copy.setNeedOnlinePush(source.getNeedOnlinePush());
+        copy.setNeedOfflinePush(source.getNeedOfflinePush());
+        copy.setNotification(source.getNotification());
+        return copy;
+    }
+
+    private <T> T executeCommitWithRetry(java.util.function.Supplier<T> action) {
+        int attempt = 0;
+        while (true) {
+            try {
+                return action.get();
+            } catch (SequenceRowInitRaceException ex) {
+                attempt++;
+                if (attempt >= MAX_COMMIT_RETRIES || TransactionSynchronizationManager.isActualTransactionActive()) {
+                    throw ex;
+                }
+                sleepCommitBackoff(attempt);
+            } catch (RuntimeException ex) {
+                attempt++;
+                if (attempt >= MAX_COMMIT_RETRIES
+                        || TransactionSynchronizationManager.isActualTransactionActive()
+                        || !JdbcSqlSupport.isRetryableDeadlock(ex)) {
+                    throw ex;
+                }
+                sleepCommitBackoff(attempt);
+            }
+        }
+    }
+
+    private static void sleepCommitBackoff(int attempt) {
+        long sleepMs = ThreadLocalRandom.current().nextLong(5L * attempt, 15L * attempt + 1L);
+        try {
+            Thread.sleep(sleepMs);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
@@ -207,7 +598,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
      * 正常无冲突批 {@code inserted == pending.size()} 时彻底跳过回表校验，消除 {@code reWriteBatchedInserts=true}
      * 返回 {@code SUCCESS_NO_INFO} 引发的 100% 全批回查与 32 分区扫描。
      */
-    private int insertHistoryBatch(List<PendingMessage> pending, long nowMillis) {
+    private int insertHistoryBatch(List<NewCommitRow> pending, long nowMillis) {
         var insertStep = dsl.insertInto(
                 IM_MESSAGE_HISTORY,
                 IM_MESSAGE_HISTORY.CONVERSATION_ID,
@@ -232,15 +623,17 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                 IM_MESSAGE_HISTORY.OPTIONS_JSON,
                 IM_MESSAGE_HISTORY.ATTRIBUTES_JSON,
                 IM_MESSAGE_HISTORY.CREATED_AT);
-        for (PendingMessage entry : pending) {
-            Message message = entry.message();
+        for (NewCommitRow row : pending) {
+            PreparedCommitItem item = row.item();
+            HistoryCommitInput input = item.input();
+            Message message = input.message();
             boolean needUnread = message.getOptions() == null
                     || !Boolean.FALSE.equals(message.getOptions().getNeedUnreadCount());
             insertStep = insertStep.values(
-                    entry.conversationId(),
-                    message.getSeq(),
+                    input.conversationId(),
+                    row.seq(),
                     message.getClientMsgId(),
-                    message.getServerMsgId(),
+                    item.serverMsgId(),
                     message.getSenderId(),
                     message.getSenderNickName(),
                     message.getReceiverId(),
@@ -255,23 +648,23 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                     message.getUniqueId(),
                     message.getSource() == null ? null : message.getSource().getCode(),
                     needUnread,
-                    Math.max(0L, message.getMembershipVersion()),
-                    entry.optionsJson(),
-                    entry.attributesJson(),
+                    Math.max(0L, input.candidateMembershipVersion()),
+                    item.optionsJson(),
+                    item.attributesJson(),
                     nowMillis);
         }
         return JooqSupport.insertIgnore(dsl, insertStep, IM_MESSAGE_HISTORY.CONVERSATION_ID).execute();
     }
 
-    private void verifyHistoryConflicts(List<PendingMessage> suspects) {
+    private void verifyHistoryConflicts(List<NewCommitRow> suspects) {
         if (suspects.isEmpty()) {
             return;
         }
         Map<String, String> storedServerMsgIds = new HashMap<>(suspects.size());
-        for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(suspects, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+        for (List<NewCommitRow> chunk : JdbcSqlSupport.chunked(suspects, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
             List<Row2<String, Long>> tupleKeys = new ArrayList<>(chunk.size());
-            for (PendingMessage entry : chunk) {
-                tupleKeys.add(DSL.row(entry.conversationId(), entry.message().getSeq()));
+            for (NewCommitRow row : chunk) {
+                tupleKeys.add(DSL.row(row.item().input().conversationId(), row.seq()));
             }
             List<Record3<String, Long, String>> rows = dsl.select(
                             IM_MESSAGE_HISTORY.CONVERSATION_ID,
@@ -284,27 +677,47 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                 storedServerMsgIds.put(row.value1() + '\0' + row.value2(), row.value3());
             }
         }
-        for (PendingMessage entry : suspects) {
-            String key = entry.conversationId() + '\0' + entry.message().getSeq();
+        List<NewCommitRow> byOriginalIndex = new ArrayList<>(suspects);
+        byOriginalIndex.sort(Comparator.comparingInt(row -> row.item().input().originalIndex()));
+        for (NewCommitRow row : byOriginalIndex) {
+            HistoryCommitInput input = row.item().input();
+            String key = input.conversationId() + '\0' + row.seq();
             String storedServerMsgId = storedServerMsgIds.get(key);
-            if (!Objects.equals(storedServerMsgId, entry.message().getServerMsgId())) {
-                throw new HistoryIdentityConflictException(
-                        "Conflicting im_message_history identity for conversationId=" + entry.conversationId()
-                                + ", seq=" + entry.message().getSeq());
+            if (storedServerMsgId == null) {
+                continue;
             }
+            if (!Objects.equals(storedServerMsgId, row.item().serverMsgId())) {
+                throw new HistoryIdentityConflictException(
+                        input.originalIndex(),
+                        "Conflicting im_message_history identity for conversationId=" + input.conversationId()
+                                + ", seq=" + row.seq());
+            }
+            throw new HistoryIntegrityException(
+                    input.originalIndex(),
+                    input.conversationId(),
+                    input.message().getClientMsgId(),
+                    "Unexpected existing im_message_history row without mapping for conversationId="
+                            + input.conversationId() + ", seq=" + row.seq());
         }
+        throw new HistoryIntegrityException(
+                byOriginalIndex.get(0).item().input().originalIndex(),
+                byOriginalIndex.get(0).item().input().conversationId(),
+                byOriginalIndex.get(0).item().input().message().getClientMsgId(),
+                "im_message_history insert count mismatch");
     }
 
-    private void insertAttachmentBatch(List<PendingMessage> attachments, long nowMillis) {
+    private void insertAttachmentBatch(List<NewCommitRow> attachments, long nowMillis) {
         BatchBindStep batch = dsl.batch(insertAttachmentIgnoreTemplate);
-        for (PendingMessage entry : attachments) {
-            Message message = entry.message();
+        for (NewCommitRow row : attachments) {
+            PreparedCommitItem item = row.item();
+            HistoryCommitInput input = item.input();
+            Message message = input.message();
             batch.bind(
-                    entry.attachmentId(),
-                    entry.conversationId(),
-                    message.getServerMsgId(),
+                    item.attachmentId(),
+                    input.conversationId(),
+                    item.serverMsgId(),
                     message.getClientMsgId(),
-                    message.getSeq(),
+                    row.seq(),
                     message.getSenderId(),
                     message.getContentType() == null ? null : message.getContentType().getCode(),
                     message.getSendTime(),
@@ -313,7 +726,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         batch.execute();
     }
 
-    private int insertMappingBatch(List<PendingMessage> pending, long nowMillis) {
+    private int insertMappingBatch(List<NewCommitRow> pending, long nowMillis) {
         var insertStep = dsl.insertInto(
                 IM_MESSAGE_ID_MAPPING,
                 IM_MESSAGE_ID_MAPPING.CONVERSATION_ID,
@@ -322,33 +735,38 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                 IM_MESSAGE_ID_MAPPING.SERVER_MSG_ID,
                 IM_MESSAGE_ID_MAPPING.SEQ,
                 IM_MESSAGE_ID_MAPPING.SEND_TIME,
+                IM_MESSAGE_ID_MAPPING.PAYLOAD_FINGERPRINT,
                 IM_MESSAGE_ID_MAPPING.CREATED_AT);
-        for (PendingMessage entry : pending) {
-            Message message = entry.message();
+        for (NewCommitRow row : pending) {
+            PreparedCommitItem item = row.item();
+            HistoryCommitInput input = item.input();
+            Message message = input.message();
             insertStep = insertStep.values(
-                    entry.conversationId(),
+                    input.conversationId(),
                     message.getSenderId(),
                     message.getClientMsgId(),
-                    message.getServerMsgId(),
-                    message.getSeq(),
+                    item.serverMsgId(),
+                    row.seq(),
                     message.getSendTime(),
+                    input.payloadFingerprint(),
                     nowMillis);
         }
         return JooqSupport.insertIgnore(dsl, insertStep, IM_MESSAGE_ID_MAPPING.CONVERSATION_ID).execute();
     }
 
-    private void verifyMappingConflicts(List<PendingMessage> suspects) {
+    private void verifyMappingConflicts(List<NewCommitRow> suspects) {
         if (suspects.isEmpty()) {
             return;
         }
         Map<String, MessageIdMapping> storedById = new HashMap<>(suspects.size());
-        for (List<PendingMessage> chunk : JdbcSqlSupport.chunked(suspects, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+        for (List<NewCommitRow> chunk : JdbcSqlSupport.chunked(suspects, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
             List<Row3<String, String, String>> tupleKeys = new ArrayList<>(chunk.size());
-            for (PendingMessage entry : chunk) {
+            for (NewCommitRow row : chunk) {
+                HistoryCommitInput input = row.item().input();
                 tupleKeys.add(DSL.row(
-                        entry.conversationId(),
-                        entry.message().getSenderId(),
-                        entry.message().getClientMsgId()));
+                        input.conversationId(),
+                        input.message().getSenderId(),
+                        input.message().getClientMsgId()));
             }
             List<MessageIdMapping> rows = dsl.selectFrom(IM_MESSAGE_ID_MAPPING)
                     .where(DSL.row(
@@ -362,16 +780,99 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                 }
             }
         }
-        for (PendingMessage entry : suspects) {
-            Message incoming = entry.message();
-            MessageIdMapping stored = storedById.get(entry.mappingId());
-            if (stored == null
-                    || !Objects.equals(stored.getServerMsgId(), incoming.getServerMsgId())
-                    || !Objects.equals(stored.getSeq(), incoming.getSeq())) {
-                throw new HistoryIdentityConflictException(
-                        "Conflicting message_id_mapping identity for mappingId=" + entry.mappingId());
+        List<NewCommitRow> byOriginalIndex = new ArrayList<>(suspects);
+        byOriginalIndex.sort(Comparator.comparingInt(row -> row.item().input().originalIndex()));
+        for (NewCommitRow row : byOriginalIndex) {
+            HistoryCommitInput input = row.item().input();
+            MessageIdMapping stored = storedById.get(row.item().mappingId());
+            if (stored == null) {
+                continue;
             }
+            if (!Objects.equals(stored.getServerMsgId(), row.item().serverMsgId())
+                    || !Objects.equals(stored.getSeq(), row.seq())
+                    || (!JdbcSqlSupport.isBlank(stored.getPayloadFingerprint())
+                            && !Objects.equals(stored.getPayloadFingerprint(), input.payloadFingerprint()))) {
+                throw new HistoryIdentityConflictException(
+                        input.originalIndex(),
+                        "Conflicting message_id_mapping identity for mappingId=" + row.item().mappingId());
+            }
+            throw new HistoryIntegrityException(
+                    input.originalIndex(),
+                    input.conversationId(),
+                    input.message().getClientMsgId(),
+                    "Unexpected existing message_id_mapping without pre-lock hit for mappingId="
+                            + row.item().mappingId());
         }
+        throw new HistoryIntegrityException(
+                byOriginalIndex.get(0).item().input().originalIndex(),
+                byOriginalIndex.get(0).item().input().conversationId(),
+                byOriginalIndex.get(0).item().input().message().getClientMsgId(),
+                "im_message_id_mapping insert count mismatch");
+    }
+
+    @Override
+    public long findCommittedMaxSeq(String conversationId) {
+        if (JdbcSqlSupport.isBlank(conversationId)) {
+            return 0L;
+        }
+        Long maxSeq = dsl.select(IM_CONVERSATION_SEQUENCE.MAX_SEQ)
+                .from(IM_CONVERSATION_SEQUENCE)
+                .where(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID.eq(conversationId))
+                .fetchOne(IM_CONVERSATION_SEQUENCE.MAX_SEQ);
+        return JooqSupport.longOrZero(maxSeq);
+    }
+
+    @Override
+    public Map<String, Long> findCommittedMaxSeqBatch(Collection<String> conversationIds) {
+        List<String> validIds = JdbcSqlSupport.distinctNonBlank(conversationIds);
+        if (validIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> result = new LinkedHashMap<>(validIds.size());
+        for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
+            dsl.select(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID, IM_CONVERSATION_SEQUENCE.MAX_SEQ)
+                    .from(IM_CONVERSATION_SEQUENCE)
+                    .where(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID.in(chunk))
+                    .and(IM_CONVERSATION_SEQUENCE.MAX_SEQ.gt(0L))
+                    .fetch()
+                    .forEach(record -> result.put(
+                            record.value1(),
+                            JooqSupport.longOrZero(record.value2())));
+        }
+        return result;
+    }
+
+    @Override
+    public long findMinSeq(String conversationId) {
+        if (JdbcSqlSupport.isBlank(conversationId)) {
+            return 0L;
+        }
+        Long minSeq = dsl.select(IM_CONVERSATION_SEQUENCE.MIN_SEQ)
+                .from(IM_CONVERSATION_SEQUENCE)
+                .where(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID.eq(conversationId))
+                .fetchOne(IM_CONVERSATION_SEQUENCE.MIN_SEQ);
+        return JooqSupport.longOrZero(minSeq);
+    }
+
+    @Override
+    public void setMinSeq(String conversationId, long minSeq) {
+        if (JdbcSqlSupport.isBlank(conversationId)) {
+            return;
+        }
+        if (minSeq < 0L) {
+            throw new IllegalArgumentException("minSeq must not be negative: " + minSeq);
+        }
+        JdbcSqlSupport.executeWithUpsertRetry(() -> transactionTemplate.executeWithoutResult(status ->
+                dsl.insertInto(
+                                IM_CONVERSATION_SEQUENCE,
+                                IM_CONVERSATION_SEQUENCE.CONVERSATION_ID,
+                                IM_CONVERSATION_SEQUENCE.MAX_SEQ,
+                                IM_CONVERSATION_SEQUENCE.MIN_SEQ)
+                        .values(conversationId, 0L, minSeq)
+                        .onConflict(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID)
+                        .doUpdate()
+                        .set(IM_CONVERSATION_SEQUENCE.MIN_SEQ, DSL.excluded(IM_CONVERSATION_SEQUENCE.MIN_SEQ))
+                        .execute()));
     }
 
     public static String mappingId(String conversationId, String senderId, String clientMsgId) {
@@ -579,16 +1080,38 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         }
         Map<ClientMessageIdentity, MessageIdMapping> result = new LinkedHashMap<>(valid.size());
         for (List<ClientMessageIdentity> chunk : JdbcSqlSupport.chunked(valid)) {
-            List<Row3<String, String, String>> tupleKeys = new ArrayList<>(chunk.size());
-            for (ClientMessageIdentity id : chunk) {
-                tupleKeys.add(DSL.row(id.conversationId(), id.senderId(), id.clientMsgId()));
+            List<MessageIdMapping> rows;
+            if (dsl.family() == SQLDialect.POSTGRES) {
+                @SuppressWarnings("unchecked")
+                Row3<String, String, String>[] tupleRows = new Row3[chunk.size()];
+                for (int i = 0; i < chunk.size(); i++) {
+                    ClientMessageIdentity id = chunk.get(i);
+                    tupleRows[i] = DSL.row(id.conversationId(), id.senderId(), id.clientMsgId());
+                }
+                Table<Record3<String, String, String>> keysTable = DSL.values(tupleRows)
+                        .as("k", "conversation_id", "sender_id", "client_msg_id");
+                rows = dsl.select(IM_MESSAGE_ID_MAPPING.fields())
+                        .from(IM_MESSAGE_ID_MAPPING)
+                        .join(keysTable)
+                        .on(IM_MESSAGE_ID_MAPPING.CONVERSATION_ID.eq(
+                                        keysTable.field("conversation_id", String.class))
+                                .and(IM_MESSAGE_ID_MAPPING.SENDER_ID.eq(
+                                        keysTable.field("sender_id", String.class)))
+                                .and(IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID.eq(
+                                        keysTable.field("client_msg_id", String.class))))
+                        .fetch(record -> mapMapping(record.into(IM_MESSAGE_ID_MAPPING)));
+            } else {
+                List<Row3<String, String, String>> tupleKeys = new ArrayList<>(chunk.size());
+                for (ClientMessageIdentity id : chunk) {
+                    tupleKeys.add(DSL.row(id.conversationId(), id.senderId(), id.clientMsgId()));
+                }
+                rows = dsl.selectFrom(IM_MESSAGE_ID_MAPPING)
+                        .where(DSL.row(
+                                IM_MESSAGE_ID_MAPPING.CONVERSATION_ID,
+                                IM_MESSAGE_ID_MAPPING.SENDER_ID,
+                                IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID).in(tupleKeys))
+                        .fetch(JdbcMessageHistoryRepository::mapMapping);
             }
-            List<MessageIdMapping> rows = dsl.selectFrom(IM_MESSAGE_ID_MAPPING)
-                    .where(DSL.row(
-                            IM_MESSAGE_ID_MAPPING.CONVERSATION_ID,
-                            IM_MESSAGE_ID_MAPPING.SENDER_ID,
-                            IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID).in(tupleKeys))
-                    .fetch(JdbcMessageHistoryRepository::mapMapping);
             for (MessageIdMapping row : rows) {
                 if (row != null && row.getConversationId() != null
                         && row.getSenderId() != null && row.getClientMsgId() != null) {
@@ -994,6 +1517,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         mapping.setSeq(record.getSeq());
         mapping.setSenderId(senderId);
         mapping.setSendTime(record.getSendTime());
+        mapping.setPayloadFingerprint(record.getPayloadFingerprint());
         Long createdAtMillis = record.getCreatedAt();
         mapping.setCreatedAt(createdAtMillis == null ? null : Instant.ofEpochMilli(createdAtMillis));
         return mapping;
@@ -1031,7 +1555,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         return mutation;
     }
 
-    private String extractAttachmentId(String conversationId, long seq, byte[] content) {
+    private String extractAttachmentId(String conversationId, String clientMsgId, byte[] content) {
         if (content == null || content.length == 0) {
             return null;
         }
@@ -1040,8 +1564,8 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
             return id == null || id.isBlank() ? null : id;
         } catch (Exception ex) {
             CommonLoggers.POSTMASTER.warn(
-                    "Failed to extract attachmentId from message content: conversationId={}, seq={}",
-                    conversationId, seq, ex);
+                    "Failed to extract attachmentId from message content: conversationId={}, clientMsgId={}",
+                    conversationId, clientMsgId, ex);
             return null;
         }
     }
@@ -1062,13 +1586,10 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
 
     private static boolean isEmptyOptions(MessageOptions options) {
         return options.getNeedHistory() == null
-                && options.getNeedConversation() == null
                 && options.getNeedUnreadCount() == null
                 && options.getNeedOnlinePush() == null
                 && options.getNeedOfflinePush() == null
-                && options.getSenderSync() == null
-                && options.getNotification() == null
-                && options.getNeedLastMessage() == null;
+                && options.getNotification() == null;
     }
 
     private String writeJson(Object value) {
@@ -1108,19 +1629,33 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     /**
-     * 按时间水位分批清理过期的客户端消息 ID 幂等映射，防止非时间分区部署下映射表无限膨胀。
+     * 按时间水位分批清理过期的客户端消息 ID 幂等映射，仅删除已无可见历史正文且超过保留窗口的映射，
+     * 且不回退 {@code im_conversation_sequence.max_seq}。
      */
     public int deleteExpiredMappings(long cutoffEpochMillis, int batchLimit) {
+        if (cutoffEpochMillis <= 0L) {
+            return 0;
+        }
         int limit = Math.max(1, batchLimit);
+        ImMessageIdMapping m = IM_MESSAGE_ID_MAPPING.as("m");
+        ImMessageHistory h = IM_MESSAGE_HISTORY.as("h");
         Integer deleted = transactionTemplate.execute(status -> {
             List<Record3<String, String, String>> expired = dsl.select(
-                            IM_MESSAGE_ID_MAPPING.CONVERSATION_ID,
-                            IM_MESSAGE_ID_MAPPING.SENDER_ID,
-                            IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID)
-                    .from(IM_MESSAGE_ID_MAPPING)
-                    .where(IM_MESSAGE_ID_MAPPING.CREATED_AT.gt(0L)
-                            .and(IM_MESSAGE_ID_MAPPING.CREATED_AT.lt(cutoffEpochMillis)))
-                    .orderBy(IM_MESSAGE_ID_MAPPING.CREATED_AT.asc())
+                            m.CONVERSATION_ID,
+                            m.SENDER_ID,
+                            m.CLIENT_MSG_ID)
+                    .from(m)
+                    .where(m.CREATED_AT.gt(0L))
+                    .and(m.CREATED_AT.lt(cutoffEpochMillis))
+                    .and(m.SEND_TIME.isNull()
+                            .or(m.SEND_TIME.le(0L))
+                            .or(m.SEND_TIME.lt(cutoffEpochMillis)))
+                    .and(DSL.notExists(
+                            DSL.selectOne()
+                                    .from(h)
+                                    .where(h.CONVERSATION_ID.eq(m.CONVERSATION_ID))
+                                    .and(h.SEQ.eq(m.SEQ))))
+                    .orderBy(m.CREATED_AT.asc())
                     .limit(limit)
                     .fetch();
             if (expired.isEmpty()) {
@@ -1141,12 +1676,26 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         return deleted == null ? 0 : deleted;
     }
 
-    private record PendingMessage(
-            String conversationId,
+    private record PreparedCommitItem(
+            int batchPosition,
+            HistoryCommitInput input,
+            ClientMessageIdentity identity,
             String mappingId,
+            String serverMsgId,
             String attachmentId,
             String optionsJson,
-            String attributesJson,
-            Message message) {
+            String attributesJson) {
+    }
+
+    private record NewCommitRow(
+            PreparedCommitItem item,
+            long seq,
+            MessageSlot snapshot) {
+    }
+
+    private static final class SequenceRowInitRaceException extends RuntimeException {
+        private SequenceRowInitRaceException(Throwable cause) {
+            super(cause);
+        }
     }
 }

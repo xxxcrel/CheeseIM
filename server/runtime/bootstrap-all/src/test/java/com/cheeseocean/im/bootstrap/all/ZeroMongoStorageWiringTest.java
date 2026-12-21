@@ -49,7 +49,6 @@ class ZeroMongoStorageWiringTest {
             "com.cheeseocean.im.infra.state.config.IdempotencyStoreAutoConfiguration",
             "com.cheeseocean.im.infra.state.config.ImTokenAuthAutoConfiguration",
             "com.cheeseocean.im.infra.state.cache.config.CacheAutoConfigurer",
-            "com.cheeseocean.im.infra.state.sequence.ConversationSeqAllocatorConfigurer",
             "com.cheeseocean.im.infra.queue.kafka.KafkaQueueConfiguration",
             "com.cheeseocean.im.infra.queue.kafka.KafkaTopicConfiguration",
             "com.cheeseocean.im.infra.queue.config.QueueInfrastructureAutoConfiguration"

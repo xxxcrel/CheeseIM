@@ -5,6 +5,8 @@
 
 ---
 
+**本轮重构**　[S3/S2 执行单](MESSAGE_CONVERGENCE_PLAN.md) 已完成发送身份收敛与历史本地事务原子提交切换：`INGRESS` 消费直接在同一历史事务内锁定序列表并原子提交消息历史、附件与映射，已移除独立 `HISTORY` 队列及 Redis 号段缓存。历史压测基线数据与此前独立验收结论均按原版本口径保留。
+
 ## 一、七服务拓扑与职责边界
 
 ```mermaid
@@ -12,8 +14,8 @@ flowchart LR
     Client["Client (TCP/WS/HTTP)"] -->|HTTP JSON| API["postdesk\n前台柜台 / 鉴权 / 限流"]
     Client -->|TCP:5148 / WS:5147\nBinary Protobuf| PO["postoffice\n长连接网关 / 路由 / 本地发送"]
     PO -->|INGRESS| K1[("Kafka / Chronicle")]
-    K1 --> PM["postmaster\nseq / 历史 / 群扇出"]
-    PM -->|HISTORY| DB[("PostgreSQL (Pluggable Storage)")]
+    K1 --> PM["postmaster\n历史事务定序 / 群扇出"]
+    PM -->|history tx| DB[("PostgreSQL (Pluggable Storage)")]
     PM -->|DELIVERY / GROUP_FANOUT| K2[("Kafka / Chronicle")]
     K2 --> PMN["postman\n纯内网在线投递 / 控制事件补偿"]
     PMN -->|DirectPush:5149\nBinary Protobuf| PO
@@ -39,7 +41,7 @@ flowchart LR
 | `postbook` | 名录账簿：用户、好友、黑名单、群、会话同步、送达/已读高水位与访问/发送权限 | `business` | [postbook/docs/DESIGN.md](../../services/postbook/docs/DESIGN.md) |
 | `postdepot` | 包裹仓：对象存储封装（S3 / Local）、预签名直传直下、会话访问鉴权、缩略图异步加工与孤儿清理 | `business` + ObjectStorage | [MEDIA_STORAGE.md](MEDIA_STORAGE.md) |
 | `postoffice` | 邮局大厅：TCP/WS 长连接网关、本地发送接入、在线路由、登录租约、直连推流接收端（`:5149`） | 无（Redis + Queue） | [postoffice/docs/DESIGN.md](../../services/postoffice/docs/DESIGN.md) |
-| `postmaster` | 邮局局长：分段 `seq` 分配、`INGRESS` 五段批处理、历史持久化与查询、群写/读扩散分级、撤回叠加层 | `business,history` | [postmaster/docs/DESIGN.md](../../services/postmaster/docs/DESIGN.md) |
+| `postmaster` | 邮局局长：`INGRESS` 跨会话批处理、历史事务内批量定序提交（`commitBatch`）、已提交读视图查询、群写/读扩散分级、撤回叠加层 | `business,history` | [postmaster/docs/DESIGN.md](../../services/postmaster/docs/DESIGN.md) |
 | `postman` | 邮递员：纯内网在线投递、多通道合帧直连推流、控制事件分片批补偿、`OFFLINE_PUSH` 生产 | `business` | [postman/docs/DESIGN.md](../../services/postman/docs/DESIGN.md) |
 | `postbox` | 信箱：独立离线推送服务、纯 Redis 租约状态机、五厂商并发舱壁与设备 Token 治理 | 无（Redis + Queue） | [postbox/docs/DESIGN.md](../../services/postbox/docs/DESIGN.md) |
 | `infra-state` | Redis Cluster 状态运行时、零 `CROSSSLOT` 批处理、类型化缓存与集群启动守卫 | — | [infra-state/docs/DESIGN.md](../../infra/infra-state/docs/DESIGN.md) |
@@ -51,8 +53,8 @@ flowchart LR
 
 | 能力域 | 核心实现与不变量 |
 | --- | --- |
-| **分段会话 `seq`** | `ConversationSeqAllocator`（Redis Lua 状态机 `ALLOCATED/MISS/EXHAUSTED/LOCKED` + 存储层原子递增长段，集群默认单聊 100 / 群聊 500）；允许空洞，禁止重复与回退 |
-| **可扩展存储与 `durableSeq`** | PostgreSQL 主实现通过 `storage-jdbc` + `storage-postgres` 提供，`cheeseim.storage.type` + `enabled-domains` 支持 MySQL 8.0+、MongoDB 与关系型物理拆库。历史落盘按最大序号推进 `conv:durableSeq`，可限制尾部超前读取，仍需处理[中间序号迟到](MILLION_DAU_REMEDIATION.md#p0-05) |
+| **历史事务内原子 `seq` 与提交** | `IngressEventListener` 调用 `MessageHistoryRepository.commitBatch`，在历史库本地事务内按会话升序锁定 `im_conversation_sequence`（或 Mongo `conversation_sequence`），经无状态 `ConversationSeqAllocator` 依据已提交上界批量分号并同事务提交消息历史、附件与带 `payload_fingerprint` 的幂等映射；允许未提交空洞，禁止重复、回退与提前暴露 |
+| **可扩展存储与一致读视图** | PostgreSQL 主实现通过 `storage-jdbc` + `storage-postgres` 提供，`cheeseim.storage.type` + `enabled-domains` 支持 MySQL 8.0+、MongoDB（副本集多文档事务）与关系型物理拆库。`HistoryQueryService` 依据同一历史读视图的 `findCommittedMaxSeq` 钳制分页上界，消除异步落盘滞后与伪缺口猜测 |
 | **群扩散分层与超大群通知** | `NORMAL_GROUP` 上限 500（超限事务内自动升 `SUPER_GROUP`），走 `GROUP_FANOUT` + `group_member_epoch` 不可变页缓存与 1,000 条合批写扩散；`SUPER_GROUP` 走读扩散 + `SuperGroupSeqNudgeService` 节流与游标轮转提示 |
 | **统一二进制协议与连接隔离** | TCP/WS 共享 `message_protocol.proto`；`LocalConnectionRegistry` 1024 分片锁 + 锁外远端 I/O；`BusinessMessageExecutor` 三池隔离（独立 `authExecutor` 隔离重连风暴、`statusExecutor` 隔离状态命令、按连接分片有序池保序 `CHAT_SEND`）；在线路由 TTL 600s + `RouteHeartbeatBuffer` 分片抖动批刷 |
 | **无状态鉴权、限流与权限分离** | HS256 IM Token（双密钥轮换）+ Redis `HMGET` 单 RTT 撤销校验；`ApiRateLimitFilter` 验签后才放宽共享出口 IP 限额；`postdesk` 全部 Dubbo 引用禁自动重试并对只读热查询设 `actives=100`；`ConversationPermissionServiceImpl` 保持实时 fail-closed 零正授权缓存，`GroupMessageSendPermissionServiceImpl` 与 `IngressEventListener` 提供短 TTL 发送权限 L1/L2 缓存 |
@@ -66,14 +68,14 @@ flowchart LR
 
 **验收状态**　下表为高在线率规划目标。副本范围取自 [Helm 百万 DAU 配置](../../../distro/helm/cheeseim/values-million-dau.yaml)，[部署模板](../../../distro/helm/cheeseim/templates/deployment.yaml#L12)对开启 HPA 的服务省略固定副本数。实际容量需按部署时的有效配置验收。
 
-**优先整改**　P0-01 入站消费位点与 P0-02 会话创建/恢复已通过专项验收；[第三轮独立复验](P0_02_ACCEPTANCE_REVIEW.md) §11 解除 S01 候选饥饿阻断。原始同步点 keyset 与持久 CAS 续扫替代动态优先级提案，单请求至多 400 项/200 补建，仍有全轮扫描与检查点成本；专项通过不代表生产容量通过。下一项为 P0-06（受理计数、延迟与设备对账，实施中），其后依次 P0-03 → P0-04 → P0-05 → P0-07。详见[百万 DAU 整改与验收计划](MILLION_DAU_REMEDIATION.md#work)。
+**优先整改**　P0-01 入站消费位点与 P0-02 会话创建/恢复已通过专项验收；[第三轮独立复验](P0_02_ACCEPTANCE_REVIEW.md) §11 解除 S01 候选饥饿阻断。原始同步点 keyset 与持久 CAS 续扫替代动态优先级提案，单请求至多 400 项/200 补建，仍有全轮扫描与检查点成本；专项通过不代表生产容量通过。P0-06、P0-03、P0-04、P0-05、P0-07 在原链路的本地结果与集群待验项分别记录。详见[百万 DAU 整改与验收计划](MILLION_DAU_REMEDIATION.md#work)。
 
 P0-06 网关接收时间通过内部 queue.proto 封装传递，客户端协议及发送指纹独立于内部元数据。已有本地回归，实际集群采样与对账待验收。编码和采集边界见 [观测指标](../../../docs/OBSERVABILITY.md#受理与端到端样本)。
 
 | 维度 | 百万 DAU 目标 | 集群基线配置 |
 | --- | --- | --- |
 | 日活 / 峰值在线 | 100 万 DAU / 20–30 万 PCU（26–39 万长连接） | `postoffice` `StatefulSet` 12 副本，HPA 关闭，单节点接入上限配置为 10 万 |
-| 消息上行 / 投递 | 2k–5k msg/s 上行 / 1w–5w delivery/s | `postmaster` 6–8 副本（`ingress`/`history`/`group-fanout` 各 64 分区），`postman` 8–16 副本（`delivery` 128 分区），集群配置中各监听器默认并发 8 |
+| 消息上行 / 投递 | 2k–5k msg/s 上行 / 1w–5w delivery/s | `postmaster` 6–8 副本（`ingress`/`group-fanout` 各 64 分区），`postman` 8–16 副本（`delivery` 128 分区），集群配置中各监听器默认并发 8 |
 | 离线推送 | 3k–15k push/s（~30% 离线） | `postbox` 4–8 副本（`offlinepush` 64 分区，监听器并发 8），[每实例单厂商默认 64 个许可](../../infra/config/src/main/resources/modules/postbox.yml#L17) |
 | 控制面与业务 | 5w/s 重连风暴 / 1w–3w 控制事件/s | `postdesk` 6–16 副本，`postbook` 6–16 副本，`postdepot` 4–12 副本，`ControlEventDeliveryScheduler` 16 桶并发批处理 |
 | Redis Cluster | 28–38 GB 活跃内存（`uc:*` ~18 GB + 送达/路由/去重） | 建议 64–96 GB 级 Redis Cluster（6–8 主分片 × 16 GB，全仓零 `CROSSSLOT`） |

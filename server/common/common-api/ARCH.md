@@ -13,14 +13,14 @@
 | `dto/message/` | `Message` + `MessageOptions` + `OfflinePushInfo`（1:1 映射 `ProtoMessage`）；`SendMessageResp` 含稳定错误码 | 与 proto 同步 |
 | `permission/` | 单聊与群发送权限聚合契约；群权限支持同群多 sender 批查 | 稳定 |
 | `dto/dispatch/` | `DispatchPayload`（聊天消息或 typed `ServerEnvelope` 控制通知，含统一 deliveryId） | 稳定 |
-| `event/` | 活跃事件含 `OfflinePushEvent` / `HistoryEvent` / `GroupFanoutEvent` / `FriendRelationEvent`；`DeliveryEvent` / `ConversationSettingsEvent` / `UserSettingsEvent` 为无仓库内生产引用的兼容保留模型 | 删除公共模型前评估外部消费者 |
+| `event/` | 活跃事件含 `OfflinePushEvent` / `GroupFanoutEvent` / `FriendRelationEvent`；`DeliveryEvent` / `ConversationSettingsEvent` / `UserSettingsEvent` 为无仓库内生产引用的兼容保留模型 | 删除公共模型前评估外部消费者 |
 | `enums/` | `CommandType` `ChatType` `ContentType` `MessageStatus` `MessageSource` `PlatformType` `ConversationKind` `ConversationAction` `ConversationVersionOperation` `ReceiveOption` `DeliveryState` `SessionStatus` `ConnectionState` `DispatchResultCode` 等 | 稳定但会扩 |
 | `protocol/proto/` | `protoc` 生成的 Java 代码，**不要手改** | 不可手改 |
 | `proto/` | `message_protocol.proto` 源文件 | 改需评估 + 重生成 |
 
 ## 2. Protobuf 协议（权威）
 
-- 客户端协议：`src/main/proto/message_protocol.proto`；内部队列协议：`src/main/proto/queue.proto`，包 `cheeseim.protocol`。
+- 客户端协议：`src/main/proto/message_protocol.proto`；内部队列协议：`src/main/proto/queue.proto`（含 `ProtoQueueMessage`），包 `cheeseim.protocol`。
 - 两个顶层 envelope：`ProtoClientEnvelope`（C→S）、`ProtoServerEnvelope`（S→C），均用 `oneof payload`。
 - Java `ServerEnvelope.of` 是控制通知进入 Dubbo 的统一边界，会把 `Map.of/List.of` 递归归一化为稳定集合实现；禁止绕过该入口把 JDK 内部 `CollSer` 带入严格序列化链路。
 - `CHAT_READ(33)` / `CHAT_REVOKE(34)` / `FORCE_LOGOUT(35)` / `CHAT_TYPING(36)` / `CHAT_DELIVERY(37)` 已有类型化 payload。`CHAT_DELIVERY` 使用 `(userId, deviceId, conversationId) -> deliveredSeq` 高水位批量确认，禁止逐消息回执；网关 channel write 不代表客户端送达。
@@ -38,15 +38,14 @@
 | 通知 NOTIFICATION | `n:{recvUserId}` | 同上 |
 | 通知-群 | `ng:{groupId}` | `groupId` |
 
-群会话唯一使用 `g:{groupId}`；禁止引入其它群会话前缀。
+群会话唯一使用 `g:{groupId}`；禁止引入其它群会话前缀。`INGRESS` 队列通过 `ConversationIdUtil.buildIngressPartitionKey` 按规范持久身份（`s:`/`g:`/`n:`/`ng:`）分区路由。
 
 ## 4. 领域对象不变量
 
 - 领域类全部 `Serializable` + Lombok `@Data`，**禁止 import `org.springframework.data.*`**（根 AGENTS 第 3 条）。
 - `Message.seq` 是 server-filled，客户端发送时留空。
-- `MessageOptions` 八位 `Boolean` 与 `ProtoMessageOptions` 1:1。
-- 其中 `needConversation/senderSync/needLastMessage` 仅兼容保留，不提供独立策略控制；
-  `needHistory/needOnlinePush/notification` 由 ingress 消费，`needUnreadCount` 由 `postmaster` 热未读与历史存储适配器（`storage-mongo` / `storage-jdbc`）冷重算执行，`needOfflinePush` 由发送管线覆写、`postman` 门控并由 `postbox` 执行离线推送。
+- `MessageOptions` 五位 `Boolean` 与 `ProtoMessageOptions` 1:1（`message_protocol.proto` 中原 tag 2/6/8 已 `reserved`）。
+- `needHistory/needOnlinePush/notification` 由 ingress 消费，`needUnreadCount` 由 `postmaster` 热未读与历史存储适配器（`storage-mongo` / `storage-jdbc`）冷重算执行，`needOfflinePush` 由发送管线覆写、`postman` 门控并由 `postbox` 执行离线推送。
 - 枚举新值一律加在末尾，受 Protobuf 兼容性约束。
 - `KickoffCommand.connectionId` 存在时必须精确踢指定连接，消费方不得在目标缺失时降级扩大到 device/session/user。
 - `RouteSnapshot.platformId` 使用 `PlatformType.code`，用于跨节点 admission；禁止用展示名作为稳定策略字段。
@@ -55,11 +54,10 @@
 
 ## 5. 事件载荷不变量
 
-- `QueueMessageMapper` 使用 `ProtoQueueMessage` 封装 `ProtoMessage`、`gatewayRecvAtMs` 和 `membershipVersion`，历史队列使用 `ProtoQueueHistoryEvent`。客户端消息与发送指纹使用 `ProtoMessageMapper`。
+- `QueueMessageMapper` 使用 `ProtoQueueMessage` 封装 `ProtoMessage`、`gatewayRecvAtMs`、`membershipVersion` 与 `payloadFingerprint`。客户端消息与发送指纹使用 `ProtoMessageMapper`。
 - 生产 delivery 队列携带 `ProtoQueueMessage`；普通群 fanout 已按成员重写 receiverId。
   `DeliveryEvent` 旧 POJO 不代表当前队列载荷，空 targetUserIds 不构成运行时读扩散信号。
 - `OfflinePushEvent.sessionType` / `contentType` 暂用 `Integer`，是历史遗留，新增请保持一致。
-- `HistoryEvent.lastMaxSeq` 用于 sync 增量；`beginSeq`/`endSeq` 标识块范围。
 - `ReadStateService` 是所有已读入口的唯一共享契约；`ConversationSyncService.ackReadSeq` 暂保留兼容，新增入口禁止绕过前者复制推进逻辑。
 - `DeliveryStateService` 是设备送达 ACK 唯一共享契约；Redis Lua 单调推进热水位，Mongo write-behind 只保存聚合后的设备会话高水位。
 - `DispatchResultCode` 是 postoffice 与直连投递调用方共享的稳定分类；`SOCKET_WRITTEN` 只表示 ChannelFuture 成功，不能替代客户端 `CHAT_DELIVERY` ACK。

@@ -56,7 +56,7 @@ class ConnectionManagerConcurrencyTest {
         manager = new ConnectionManager(
                 provider(routeService),
                 provider(null),
-                new NodeIdentityProvider("node-a"),
+                new NodeIdentityProvider("node-a", "cheese-im-postoffice", "default", "", ""),
                 properties,
                 provider(null),
                 provider(null));

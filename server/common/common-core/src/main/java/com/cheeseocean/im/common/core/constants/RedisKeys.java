@@ -129,19 +129,6 @@ public final class RedisKeys {
         return "conv:pubState:" + conversationId;
     }
 
-    /** 会话已持久化落库的最大历史消息 seq 水位，用于防止异步落库滞后导致客户端静默跳过消息。 */
-    public static String convDurableSeq(String conversationId) {
-        return "conv:durableSeq:" + conversationId;
-    }
-
-    /**
-     * 会话已提交至 HISTORY 队列但尚未完成持久化落盘的承诺 seq 集合（ZSET，score=seq）。
-     * 用于区分未使用空号与在途未落盘缺口，防止历史异步写入乱序导致拉取游标跳过未落盘消息。
-     */
-    public static String convPendingHistorySeqs(String conversationId) {
-        return "conv:pendingHistory:" + conversationId;
-    }
-
     /** 会话参与者视图就绪标记（{@code R} 表示已确认就绪，{@code D:<token>} 表示删除失效）。 */
     public static String convViewReady(String conversationId) {
         return "conv:view_ready:" + conversationId;

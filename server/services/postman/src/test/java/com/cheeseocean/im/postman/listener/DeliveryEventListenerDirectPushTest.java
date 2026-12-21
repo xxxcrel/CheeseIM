@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
+import com.cheeseocean.im.common.core.gateway.GatewayPushFailureReason;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
@@ -97,7 +98,7 @@ class DeliveryEventListenerDirectPushTest {
         when(routeQuery.findByUser("u2")).thenReturn(List.of(route("u2", "c1", "gw-dead")));
         when(directPush.isAvailable()).thenReturn(true);
         when(directPush.pushDelivery(eq("gw-dead"), any()))
-                .thenReturn(GatewayPushResult.fallback(GatewayPushResult.DETAIL_ENDPOINT_MISSING));
+                .thenReturn(GatewayPushResult.fallback(GatewayPushFailureReason.ENDPOINT_MISSING));
 
         DeliveryEventListener listener = new DeliveryEventListener(
                 routeQuery,
@@ -120,7 +121,8 @@ class DeliveryEventListenerDirectPushTest {
 
         when(routeQuery.findByUser("u2")).thenReturn(List.of(route("u2", "c1", "gw-1")));
         when(directPush.isAvailable()).thenReturn(true);
-        when(directPush.pushDelivery(eq("gw-1"), any())).thenReturn(GatewayPushResult.fallback("timeout"));
+        when(directPush.pushDelivery(eq("gw-1"), any()))
+                .thenReturn(GatewayPushResult.fallback(GatewayPushFailureReason.TIMEOUT));
 
         DeliveryEventListener listener = new DeliveryEventListener(
                 routeQuery,
@@ -144,7 +146,8 @@ class DeliveryEventListenerDirectPushTest {
                 route("u2", "c1", "gw-1"),
                 route("u2", "c2", "gw-2")));
         when(directPush.isAvailable()).thenReturn(true);
-        when(directPush.pushDelivery(eq("gw-1"), any())).thenReturn(GatewayPushResult.fallback("timeout"));
+        when(directPush.pushDelivery(eq("gw-1"), any()))
+                .thenReturn(GatewayPushResult.fallback(GatewayPushFailureReason.TIMEOUT));
         when(directPush.pushDelivery(eq("gw-2"), any())).thenReturn(GatewayPushResult.delivered());
 
         DeliveryEventListener listener = new DeliveryEventListener(
@@ -216,7 +219,8 @@ class DeliveryEventListenerDirectPushTest {
         when(directPush.pushDeliveryAsync(eq("gw-1"), any()))
                 .thenReturn(CompletableFuture.completedFuture(GatewayPushResult.delivered()));
         when(directPush.pushDeliveryAsync(eq("gw-2"), any()))
-                .thenReturn(CompletableFuture.completedFuture(GatewayPushResult.fallback("timeout")));
+                .thenReturn(CompletableFuture.completedFuture(
+                        GatewayPushResult.fallback(GatewayPushFailureReason.TIMEOUT)));
 
         DeliveryEventListener listener = new DeliveryEventListener(
                 routeQuery,
@@ -255,7 +259,8 @@ class DeliveryEventListenerDirectPushTest {
         ArgumentCaptor<DispatchMessageReq> reqCaptor =
                 ArgumentCaptor.forClass(DispatchMessageReq.class);
         when(directPush.pushDeliveryAsync(eq("gw-2"), reqCaptor.capture()))
-                .thenReturn(CompletableFuture.completedFuture(GatewayPushResult.fallback("timeout")));
+                .thenReturn(CompletableFuture.completedFuture(
+                        GatewayPushResult.fallback(GatewayPushFailureReason.TIMEOUT)));
         Mockito.doThrow(new IllegalStateException("broker down"))
                 .when(queueAdapter).send(any(), any(), any());
 

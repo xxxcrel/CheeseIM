@@ -124,7 +124,23 @@ public class NotificationSender {
             ChatType chatType,
             Object payload,
             Map<String, String> attributes) {
-        Message message = buildMessage(sendUserId, recvUserId, groupId, contentType, chatType, payload, attributes);
+        return send(sendUserId, recvUserId, groupId, contentType, chatType, payload, attributes, null);
+    }
+
+    /**
+     * 按显式会话类型、业务通知类型与幂等客户端消息 ID 发送通知。
+     */
+    public SendMessageResp send(
+            String sendUserId,
+            String recvUserId,
+            String groupId,
+            ContentType contentType,
+            ChatType chatType,
+            Object payload,
+            Map<String, String> attributes,
+            String clientMsgId) {
+        Message message = buildMessage(
+                sendUserId, recvUserId, groupId, contentType, chatType, payload, attributes, clientMsgId);
         return messageSender.sendMessage(new SendMessageReq(message));
     }
 
@@ -138,12 +154,13 @@ public class NotificationSender {
             ContentType contentType,
             ChatType chatType,
             Object payload,
-            Map<String, String> attributes) {
-        validateRouting(recvUserId, groupId, chatType);
+            Map<String, String> attributes,
+            String clientMsgId) {
+        validateRouting(sendUserId, recvUserId, groupId, chatType);
         NotificationRule rule    = NotificationRules.get(contentType);
         Message          message = new Message();
         long             now     = System.currentTimeMillis();
-        message.setClientMsgId(IdGenerator.generateMsgId());
+        message.setClientMsgId(StringUtils.hasText(clientMsgId) ? clientMsgId : IdGenerator.generateMsgId());
         message.setSenderId(sendUserId);
         message.setReceiverId(recvUserId);
         message.setGroupId(groupId);
@@ -171,9 +188,16 @@ public class NotificationSender {
     }
 
     private void validateRouting(
+            String sendUserId,
             String recvUserId,
             String groupId,
             ChatType chatType) {
+        if (!StringUtils.hasText(sendUserId)) {
+            throw new IllegalArgumentException("sendUserId required for notification message");
+        }
+        if (chatType == null) {
+            throw new IllegalArgumentException("chatType required for notification message");
+        }
         if (chatType == ChatType.GROUP) {
             if (!StringUtils.hasText(groupId)) {
                 throw new IllegalArgumentException("groupId required for group notification");
@@ -193,13 +217,10 @@ public class NotificationSender {
         boolean        sendAsMessage = rule.sendAsMessage();
         boolean        reliable      = rule.reliabilityLevel() != NotificationReliabilityLevel.UNRELIABLE;
         options.setNeedHistory(reliable);
-        options.setNeedConversation(sendAsMessage);
         options.setNeedUnreadCount(sendAsMessage && rule.unreadCount());
         options.setNeedOnlinePush(rule.onlinePush());
         options.setNeedOfflinePush(rule.offlinePush());
-        options.setSenderSync(actualChatType == ChatType.PRIVATE && sendAsMessage);
         options.setNotification(actualChatType == ChatType.NOTIFICATION || !sendAsMessage);
-        options.setNeedLastMessage(sendAsMessage);
         return options;
     }
 

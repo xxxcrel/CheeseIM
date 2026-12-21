@@ -32,4 +32,6 @@ public class ConversationSequenceDoc {
     private long maxSeq;
     /** 当前会话历史消息仍可见的最小序列号。 */
     private long minSeq;
+    /** 事务内写锁版本号，用于触发同会话并发提交时的写冲突检测。 */
+    private long lockVersion;
 }

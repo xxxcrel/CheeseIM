@@ -51,16 +51,11 @@ public interface ConversationStateStore {
             String userId,
             String conversationId,
             long maxSeq,
-            int unreadDelta,
             long minBatchSeq,
             List<Long> unreadSeqs) {
 
         public UserMaxSeqAdvance {
             unreadSeqs = unreadSeqs == null ? List.of() : List.copyOf(unreadSeqs);
-        }
-
-        public UserMaxSeqAdvance(String userId, String conversationId, long maxSeq, int unreadDelta) {
-            this(userId, conversationId, maxSeq, unreadDelta, 0L, List.of());
         }
     }
 
@@ -136,57 +131,6 @@ public interface ConversationStateStore {
     }
 
     /**
-     * 单调推进多个会话的已持久化历史 seq 水位（仅当新 seq 大于当前值时推进）。
-     */
-    default void advanceConversationDurableSeqBatch(Map<String, Long> durableSeqByConversation) {
-    }
-
-    /**
-     * 查询会话当前已持久化落库的最大 seq；未记录时返回 null。
-     */
-    default Long getConversationDurableSeq(String conversationId) {
-        return null;
-    }
-
-    /**
-     * 登记已提交至 HISTORY 队列、承诺持久化但尚未落库的 seq 集合，用于将未使用空号与在途未落盘缺口严格分离。
-     */
-    default void registerPendingHistorySeqsBatch(Map<String, List<Long>> seqsByConversation) {
-    }
-
-    /**
-     * 在历史落库提交后移除对应已持久化 seq，推进连续安全历史前沿。
-     */
-    default void completePendingHistorySeqsBatch(Map<String, List<Long>> seqsByConversation) {
-    }
-
-    /**
-     * 查询会话当前仍未落盘的最小承诺历史 seq；无在途缺口或不可用时返回 {@code null}。
-     */
-    default Long getMinPendingHistorySeq(String conversationId) {
-        return null;
-    }
-
-    /**
-     * 批量查询多个会话已持久化落库的最大 seq；缺失会话不出现在返回 Map 中。
-     */
-    default Map<String, Long> getConversationDurableSeqBatch(List<String> conversationIds) {
-        if (conversationIds == null || conversationIds.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, Long> result = new LinkedHashMap<>(conversationIds.size());
-        for (String conversationId : conversationIds) {
-            if (conversationId != null) {
-                Long durable = getConversationDurableSeq(conversationId);
-                if (durable != null && durable > 0L) {
-                    result.put(conversationId, durable);
-                }
-            }
-        }
-        return result;
-    }
-
-    /**
      * 批量查询多个会话的最大序号；默认逐条回退，Redis 实现走集群安全跨槽并发批量读。
      */
     default Map<String, Long> getConversationMaxSeqBatch(List<String> conversationIds) {
@@ -207,23 +151,18 @@ public interface ConversationStateStore {
 
     void setUserMaxSeq(String userId, String conversationId, long seq);
 
-    /** 原子推进用户 maxSeq，并按本批真实接收消息数增加未读。 */
-    void advanceUserMaxSeq(String userId, String conversationId, long maxSeq, int unreadDelta);
-
     /**
      * 按本批精确未读消息 seq 集合原子推进用户 maxSeq 与热未读数。
      *
      * <p>仅对大于当前 {@code uc:max} 的 seq 计数，避免部分批次重放重复累加；
      * 热未读键缺失且非首个会话批次（{@code minBatchSeq > 1}）时不凭空从 0 累加，留待读路径从持久化历史冷恢复。</p>
      */
-    default void advanceUserMaxSeq(
+    void advanceUserMaxSeq(
             String userId,
             String conversationId,
             long maxSeq,
             long minBatchSeq,
-            List<Long> unreadSeqs) {
-        advanceUserMaxSeq(userId, conversationId, maxSeq, unreadSeqs == null ? 0 : unreadSeqs.size());
-    }
+            List<Long> unreadSeqs);
 
     /**
      * 批量原子推进多个用户的 maxSeq 与未读增量。
@@ -236,20 +175,12 @@ public interface ConversationStateStore {
         }
         for (UserMaxSeqAdvance update : updates) {
             if (update != null) {
-                if (update.minBatchSeq() > 0L) {
-                    advanceUserMaxSeq(
-                            update.userId(),
-                            update.conversationId(),
-                            update.maxSeq(),
-                            update.minBatchSeq(),
-                            update.unreadSeqs());
-                } else {
-                    advanceUserMaxSeq(
-                            update.userId(),
-                            update.conversationId(),
-                            update.maxSeq(),
-                            update.unreadDelta());
-                }
+                advanceUserMaxSeq(
+                        update.userId(),
+                        update.conversationId(),
+                        update.maxSeq(),
+                        update.minBatchSeq(),
+                        update.unreadSeqs());
             }
         }
     }

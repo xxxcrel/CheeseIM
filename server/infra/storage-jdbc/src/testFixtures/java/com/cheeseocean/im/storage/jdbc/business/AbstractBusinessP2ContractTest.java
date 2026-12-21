@@ -1,7 +1,6 @@
 package com.cheeseocean.im.storage.jdbc.business;
 
 import com.cheeseocean.im.common.api.business.domain.Blacklist;
-import com.cheeseocean.im.common.api.business.domain.ConversationSequence;
 import com.cheeseocean.im.common.api.business.domain.FriendRequest;
 import com.cheeseocean.im.common.api.business.domain.Friendship;
 import com.cheeseocean.im.common.api.business.domain.Group;
@@ -13,7 +12,6 @@ import com.cheeseocean.im.common.api.enums.HandleResultEnum;
 import com.cheeseocean.im.common.api.enums.NeedVerificationEnum;
 import com.cheeseocean.im.common.api.session.UserSecurityState;
 import com.cheeseocean.im.common.core.business.repository.BlacklistRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.FriendRequestRepository;
 import com.cheeseocean.im.common.core.business.repository.FriendshipRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
@@ -26,15 +24,8 @@ import org.jooq.DSLContext;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -225,50 +216,6 @@ public abstract class AbstractBusinessP2ContractTest {
         assertThat(groupRequests.countUnhandled(List.of("g1"), 500L)).isEqualTo(0L);
         groupRequests.delete("u1", "g1");
         assertThat(groupRequests.findByUserAndGroup("u1", "g1")).isEmpty();
-    }
-
-    @Test
-    void conversationSequenceShouldAllocateDisjointSegmentsUnderConcurrency() throws Exception {
-        ConversationSequenceRepository repo =
-                new JdbcConversationSequenceRepository(dsl(), transactionTemplate());
-
-        assertThat(repo.allocate("s:u1:u2", 50L)).isEqualTo(0L);
-        assertThat(repo.allocate("s:u1:u2", 50L)).isEqualTo(50L);
-        assertThat(repo.getMaxSeq("s:u1:u2")).isEqualTo(100L);
-
-        repo.setMinSeq("s:u1:u2", 10L);
-        assertThat(repo.getMinSeq("s:u1:u2")).isEqualTo(10L);
-        repo.setMaxSeq("g:crew", 250L);
-        ConversationSequence seq = repo.find("g:crew");
-        assertThat(seq).isNotNull();
-        assertThat(seq.getMaxSeq()).isEqualTo(250L);
-        assertThat(seq.getMinSeq()).isEqualTo(0L);
-        assertThat(repo.getMaxSeqBatch(List.of("s:u1:u2", "g:crew", "missing")))
-                .containsExactlyInAnyOrderEntriesOf(Map.of("s:u1:u2", 100L, "g:crew", 250L));
-
-        int threads = 8;
-        int roundsPerThread = 15;
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
-        try {
-            List<Callable<List<Long>>> tasks = new ArrayList<>();
-            for (int t = 0; t < threads; t++) {
-                tasks.add(() -> {
-                    List<Long> starts = new ArrayList<>(roundsPerThread);
-                    for (int r = 0; r < roundsPerThread; r++) {
-                        starts.add(repo.allocate("g:hot", 100L));
-                    }
-                    return starts;
-                });
-            }
-            Set<Long> allStarts = new HashSet<>();
-            for (Future<List<Long>> future : pool.invokeAll(tasks)) {
-                allStarts.addAll(future.get());
-            }
-            assertThat(allStarts).hasSize(threads * roundsPerThread);
-            assertThat(repo.getMaxSeq("g:hot")).isEqualTo((long) threads * roundsPerThread * 100L);
-        } finally {
-            pool.shutdownNow();
-        }
     }
 
     @Test

@@ -14,6 +14,7 @@ import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
+import com.cheeseocean.im.common.core.gateway.GatewayPushFailureReason;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
@@ -269,7 +270,8 @@ class DeliveryEventListenerTest {
         AtomicInteger attempts = new AtomicInteger();
         when(directPush.pushDeliveryAsync(eq("node-a"), any(DispatchMessageReq.class)))
                 .thenAnswer(invocation -> attempts.incrementAndGet() == 1
-                        ? CompletableFuture.completedFuture(GatewayPushResult.fallback("circuit_open"))
+                        ? CompletableFuture.completedFuture(
+                                GatewayPushResult.fallback(GatewayPushFailureReason.CIRCUIT_OPEN))
                         : CompletableFuture.completedFuture(GatewayPushResult.delivered()));
 
         AtomicLong sleptMs = new AtomicLong();

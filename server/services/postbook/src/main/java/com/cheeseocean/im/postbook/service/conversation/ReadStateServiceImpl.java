@@ -11,7 +11,6 @@ import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
@@ -76,7 +75,6 @@ public class ReadStateServiceImpl implements ReadStateService {
     }
 
     ReadStateServiceImpl(ConversationService conversationService,
-            ConversationSequenceRepository conversationSequenceRepository,
             UserConversationSyncPointRepository syncPointRepository,
             ConversationStateStore conversationStateStore,
             ReadSeqPersistenceWriter readSeqPersistenceWriter,
@@ -91,7 +89,6 @@ public class ReadStateServiceImpl implements ReadStateService {
     }
 
     ReadStateServiceImpl(ConversationService conversationService,
-            ConversationSequenceRepository conversationSequenceRepository,
             UserConversationSyncPointRepository syncPointRepository,
             ConversationStateStore conversationStateStore,
             ReadSeqPersistenceWriter readSeqPersistenceWriter,
@@ -107,7 +104,6 @@ public class ReadStateServiceImpl implements ReadStateService {
     }
 
     ReadStateServiceImpl(ConversationService conversationService,
-            ConversationSequenceRepository conversationSequenceRepository,
             UserConversationSyncPointRepository syncPointRepository,
             ConversationStateStore conversationStateStore,
             ReadSeqPersistenceWriter readSeqPersistenceWriter,
@@ -148,7 +144,6 @@ public class ReadStateServiceImpl implements ReadStateService {
     }
 
     ReadStateServiceImpl(ConversationService conversationService,
-            ConversationSequenceRepository conversationSequenceRepository,
             UserConversationSyncPointRepository syncPointRepository,
             ConversationStateStore conversationStateStore,
             ReadSeqPersistenceWriter readSeqPersistenceWriter,

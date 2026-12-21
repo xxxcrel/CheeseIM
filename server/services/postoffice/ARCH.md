@@ -13,7 +13,7 @@
 
 TCP/WS 共用 `ProtoClientEnvelope` / `ProtoServerEnvelope`；异步在线投递同样经 `ProtoEnvelopeMapper` 编码为 Binary Frame，不再存在 JSON 命令体分支。
 
-TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前限制 envelope body，并按内容类型限制 content：文本 16 KiB、自定义 64 KiB、富媒体 metadata 32 KiB、其他 32 KiB。所有阈值在 `modules/postoffice.yml` 可通过环境变量覆盖。旧普通消息 `READ_RECEIPT` 明确拒绝，已读只允许 typed `CHAT_READ`。
+TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前限制 envelope body，并按内容类型限制 content：文本 16 KiB、自定义 64 KiB、富媒体 metadata 32 KiB、其他 32 KiB。所有阈值在 `modules/postoffice.yml` 可通过环境变量覆盖。已读只允许 typed `CHAT_READ`。
 
 `CHAT_SEND` 只允许 TEXT/IMAGE/VOICE/VIDEO/FILE/LOCATION/CUSTOM。网关覆盖 sender/source/platform，并清除 options/serverMsgId/time/status/seq 等服务端字段；客户端不能伪装 SYSTEM/ADMIN、系统通知或改变历史/投递策略。`ChatMessageHandler` 实现 `AsyncMessageHandler`，优先经进程内 `LocalMessageSendService`（包装 `common-core` `MessageSendPipeline.sendMessageAsync`）完成 send-inbox 幂等、单跳 `business` 权限聚合与 `QueueAdapter.sendAsync` 非阻塞发布；broker ACK 后于独立有界 `postoffice-send-completion-*` 线程池执行 `markAccepted`/`release`，再切回通道 EventLoop 回写 `CHAT_SEND_ACK` / `ERROR`，保持 `postoffice` 零数据库依赖。网关接收时间由服务端采集，经 INGRESS 内部队列的 ProtoQueueMessage 传递。单连接在途异步发送受 `max-inflight-sends-per-conn`（默认 16）限制，超限直接返回 429。
 

@@ -7,27 +7,22 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 会话级序列范围仓储抽象接口。
+ * 会话级序列只读诊断与可见下界仓储接口。
  *
- * <p>用于维护会话全局消息序列分配与可见下界。
+ * <p>{@code maxSeq} 表示历史事务已提交的序号上界（只读语义）；所有会话 seq 分配均在
+ * {@link com.cheeseocean.im.common.core.history.MessageHistoryRepository#commitBatch} 的历史库本地事务内
+ * 通过 {@link com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqAllocator} 完成，
+ * 禁止再从业务库预留或分配号段。</p>
  *
  * @author xxxcrel
  */
 public interface ConversationSequenceRepository {
 
-    /**
-     * 为会话分配一段连续 seq，返回分配前的起始 seq。
-     */
-    long allocate(String conversationId, long size);
-
-    /** 更新会话当前最大 seq。 */
-    void setMaxSeq(String conversationId, long seq);
-
-    /** 查询会话当前最大 seq。 */
+    /** 查询会话当前已提交最大 seq。 */
     long getMaxSeq(String conversationId);
 
     /**
-     * 批量查询多个会话当前最大 seq，缺失会话不出现在返回 Map 中。
+     * 批量查询多个会话当前已提交最大 seq，缺失会话不出现在返回 Map 中。
      */
     default Map<String, Long> getMaxSeqBatch(List<String> conversationIds) {
         if (conversationIds == null || conversationIds.isEmpty()) {
@@ -45,12 +40,12 @@ public interface ConversationSequenceRepository {
         return result;
     }
 
-    /** 更新会话当前最小 seq。 */
+    /** 更新会话当前最小可见 seq。 */
     void setMinSeq(String conversationId, long seq);
 
-    /** 查询会话当前最小 seq。 */
+    /** 查询会话当前最小可见 seq。 */
     long getMinSeq(String conversationId);
 
-    /** 查询会话范围记录，不存在时返回 null。 */
+    /** 查询会话序列范围记录，不存在时返回 null。 */
     ConversationSequence find(String conversationId);
 }

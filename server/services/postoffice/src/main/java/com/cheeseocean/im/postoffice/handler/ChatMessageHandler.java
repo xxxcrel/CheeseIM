@@ -268,9 +268,6 @@ public class ChatMessageHandler implements AsyncMessageHandler {
         if (message.getContentType() == null) {
             return "消息类型无效";
         }
-        if (message.getContentType() == ContentType.READ_RECEIPT) {
-            return "普通消息已读回执已废弃，请使用 CHAT_READ";
-        }
         if (!isClientSendableContent(message.getContentType())) {
             return "客户端不能发送该消息类型";
         }

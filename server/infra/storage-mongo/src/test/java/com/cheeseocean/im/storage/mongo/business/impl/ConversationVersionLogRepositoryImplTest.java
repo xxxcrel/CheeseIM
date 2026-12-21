@@ -85,8 +85,6 @@ class ConversationVersionLogRepositoryImplTest {
 
         when(mongo.findById(eq("u1"), eq(ConversationVersionCursorDoc.class)))
                 .thenAnswer(inv -> cursors.get("u1"));
-        when(mongo.findOne(any(Query.class), eq(ConversationVersionLogDoc.class)))
-                .thenReturn(null);
         when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationVersionCursorDoc.class)))
                 .thenAnswer(inv -> {
                     Update update = inv.getArgument(1);
@@ -212,6 +210,11 @@ class ConversationVersionLogRepositoryImplTest {
         assertTrue(latest.isPresent());
         assertEquals("epoch-2", latest.get().getVersionId());
         assertEquals(1L, latest.get().getVersion());
+
+        when(mongo.findById("u-missing", ConversationVersionCursorDoc.class)).thenReturn(null);
+        assertTrue(repository.findAnchor("u-missing").isEmpty());
+        assertTrue(repository.findLatest("u-missing").isEmpty());
+        verify(mongo, times(1)).findOne(any(Query.class), eq(ConversationVersionLogDoc.class));
     }
 
     private static void assertMethod(Class<?> type, Class<?> returnType, String name, Class<?>... parameterTypes)

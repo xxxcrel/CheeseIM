@@ -2,34 +2,45 @@ package com.cheeseocean.im.storage.mongo.history;
 
 import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.dto.message.MessageOptions;
+import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
+import com.cheeseocean.im.common.core.history.HistoryCommitInput;
+import com.cheeseocean.im.common.core.history.HistoryCommitResult;
+import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
 import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
+import com.cheeseocean.im.common.core.history.HistoryIntegrityException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
+import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
+import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqAllocator;
+import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqAllocator.BatchAllocationItem;
+import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqAllocator.BatchAllocationPlan;
 import com.cheeseocean.im.common.core.util.BlockIndexUtil;
+import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationSequenceDoc;
 import com.cheeseocean.im.storage.mongo.history.document.AttachmentMetadataDoc;
 import com.cheeseocean.im.storage.mongo.history.document.MessageBlockDoc;
 import com.cheeseocean.im.storage.mongo.history.document.MessageIdMappingDoc;
 import com.cheeseocean.im.storage.mongo.history.document.MessageMutationDoc;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.mongodb.bulk.BulkWriteError;
+import com.mongodb.MongoException;
 import org.bson.types.Binary;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.mongodb.BulkOperationException;
 import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -39,15 +50,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Mongo 历史存储 adapter，集中维护 collection、索引、批量写和模型转换语义。
+ * Mongo 历史存储 adapter，集中维护 collection、索引、多文档事务原子提交与模型转换语义。
  *
  * @author xxxcrel
  */
 public class MongoMessageHistoryRepository implements MessageHistoryRepository {
 
-    private static final int DUPLICATE_KEY_ERROR_CODE = 11000;
+    private static final int WRITE_CONFLICT_ERROR_CODE = 112;
+    private static final int MAX_TRANSACTION_ATTEMPTS = 5;
+    private static final long BASE_RETRY_BACKOFF_MS = 10L;
     private static final int UNREAD_SCAN_PAGE_BLOCKS = 64;
     static final int MAX_PAGE_LIMIT = 500;
     static final int MAX_RECENT_BLOCK_WINDOWS = 16;
@@ -55,64 +69,506 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
 
     private final MongoTemplate mongoTemplate;
     private final ObjectMapper objectMapper;
+    private final TransactionOperations transactionOperations;
+    private final ConversationSeqAllocator conversationSeqAllocator;
+    private final long historyRetentionMillis;
 
     public MongoMessageHistoryRepository(MongoTemplate mongoTemplate, ObjectMapper objectMapper) {
-        this.mongoTemplate = mongoTemplate;
-        this.objectMapper = objectMapper;
+        this(mongoTemplate, objectMapper, null, new ConversationSeqAllocator(), 0L);
+    }
+
+    public MongoMessageHistoryRepository(
+            MongoTemplate mongoTemplate,
+            ObjectMapper objectMapper,
+            TransactionOperations transactionOperations,
+            ConversationSeqAllocator conversationSeqAllocator) {
+        this(mongoTemplate, objectMapper, transactionOperations, conversationSeqAllocator, 0L);
+    }
+
+    public MongoMessageHistoryRepository(
+            MongoTemplate mongoTemplate,
+            ObjectMapper objectMapper,
+            TransactionOperations transactionOperations,
+            ConversationSeqAllocator conversationSeqAllocator,
+            long historyRetentionMillis) {
+        this.mongoTemplate = Objects.requireNonNull(mongoTemplate, "mongoTemplate");
+        this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
+        this.transactionOperations = transactionOperations;
+        this.conversationSeqAllocator = conversationSeqAllocator == null
+                ? new ConversationSeqAllocator()
+                : conversationSeqAllocator;
+        this.historyRetentionMillis = Math.max(0L, historyRetentionMillis);
     }
 
     @Override
-    public void persist(HistoryEvent event) {
-        if (event == null) {
-            return;
+    public List<HistoryCommitResult> commitBatch(List<HistoryCommitInput> inputs) {
+        if (transactionOperations == null) {
+            throw new IllegalStateException(
+                    "MongoDB atomic history commit requires replica-set multi-document transactions");
         }
-        persistBatch(List.of(event));
+        if (inputs == null || inputs.isEmpty()) {
+            return List.of();
+        }
+        PreparedBatch prepared = prepareBatch(inputs);
+        int attempt = 0;
+        while (true) {
+            attempt++;
+            try {
+                List<HistoryCommitResult> committed = transactionOperations.execute(
+                        status -> executeCommitInTransaction(prepared));
+                return committed == null ? List.of() : committed;
+            } catch (RuntimeException ex) {
+                if (attempt >= MAX_TRANSACTION_ATTEMPTS || !isRetryableTransactionError(ex)) {
+                    throw ex;
+                }
+                sleepRetryBackoff(attempt);
+            }
+        }
     }
 
     @Override
-    public void persistBatch(List<HistoryEvent> events) {
-        if (events == null || events.isEmpty()) {
-            return;
+    public long findCommittedMaxSeq(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return 0L;
         }
-        Map<BlockKey, List<Message>> byBlock = new LinkedHashMap<>();
-        Map<String, List<Message>> messagesByConversation = new LinkedHashMap<>();
-        for (HistoryEvent event : events) {
-            if (event == null) {
-                continue;
-            }
-            List<Message> messages = event.getMessages();
-            if (messages == null || messages.isEmpty()) {
-                continue;
-            }
-            String conversationId = event.getConversationId();
-            if (conversationId == null || conversationId.isBlank()) {
-                throw new IllegalArgumentException("HistoryEvent requires conversationId");
-            }
-            List<Message> convMessages = messagesByConversation.computeIfAbsent(
-                    conversationId, ignored -> new ArrayList<>());
-            for (Message message : messages) {
-                if (message == null) {
+        ConversationSequenceDoc doc = mongoTemplate.findOne(
+                Query.query(Criteria.where("_id").is(conversationId)),
+                ConversationSequenceDoc.class);
+        return doc == null ? 0L : Math.max(0L, doc.getMaxSeq());
+    }
+
+    @Override
+    public Map<String, Long> findCommittedMaxSeqBatch(Collection<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> validIds = conversationIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (validIds.isEmpty()) {
+            return Map.of();
+        }
+        List<ConversationSequenceDoc> docs = mongoTemplate.find(
+                Query.query(Criteria.where("_id").in(validIds)),
+                ConversationSequenceDoc.class);
+        Map<String, Long> results = new LinkedHashMap<>(validIds.size());
+        if (docs != null) {
+            for (ConversationSequenceDoc doc : docs) {
+                if (doc == null || doc.getMaxSeq() <= 0L) {
                     continue;
                 }
-                convMessages.add(message);
-                BlockKey blockKey = new BlockKey(conversationId, BlockIndexUtil.blockNo(message.getSeq()));
-                byBlock.computeIfAbsent(blockKey, ignored -> new ArrayList<>()).add(message);
+                String conversationId = doc.getConversationId() != null && !doc.getConversationId().isBlank()
+                        ? doc.getConversationId()
+                        : doc.getId();
+                if (conversationId != null && !conversationId.isBlank()) {
+                    results.put(conversationId, doc.getMaxSeq());
+                }
             }
         }
-        if (byBlock.isEmpty()) {
-            return;
+        return results;
+    }
+
+    @Override
+    public long findMinSeq(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return 0L;
+        }
+        ConversationSequenceDoc doc = mongoTemplate.findOne(
+                Query.query(Criteria.where("_id").is(conversationId)),
+                ConversationSequenceDoc.class);
+        return doc == null ? 0L : Math.max(0L, doc.getMinSeq());
+    }
+
+    @Override
+    public void setMinSeq(String conversationId, long minSeq) {
+        if (conversationId == null || conversationId.isBlank()) {
+            throw new IllegalArgumentException("conversationId must not be blank");
+        }
+        if (minSeq < 0L) {
+            throw new IllegalArgumentException("minSeq must be non-negative: " + minSeq);
+        }
+        mongoTemplate.upsert(
+                Query.query(Criteria.where("_id").is(conversationId)),
+                new Update()
+                        .setOnInsert("_id", conversationId)
+                        .setOnInsert("conversationId", conversationId)
+                        .setOnInsert("maxSeq", 0L)
+                        .setOnInsert("lockVersion", 0L)
+                        .set("minSeq", minSeq),
+                ConversationSequenceDoc.class);
+    }
+
+    private PreparedBatch prepareBatch(List<HistoryCommitInput> inputs) {
+        List<PreparedItem> items = new ArrayList<>(inputs.size());
+        Map<ClientMessageIdentity, String> seenFingerprints = new LinkedHashMap<>(inputs.size());
+        Set<String> conversationIds = new LinkedHashSet<>();
+        for (HistoryCommitInput input : inputs) {
+            if (input == null) {
+                throw new IllegalArgumentException("HistoryCommitInput must not be null");
+            }
+            ClientMessageIdentity identity = input.identity();
+            String firstFingerprint = seenFingerprints.get(identity);
+            if (firstFingerprint == null) {
+                seenFingerprints.put(identity, input.payloadFingerprint());
+            } else if (!Objects.equals(firstFingerprint, input.payloadFingerprint())) {
+                throw new HistoryIdentityConflictException(
+                        input.originalIndex(),
+                        "Conflicting payloadFingerprint in batch for identity=" + identity);
+            }
+            Message message = input.message();
+            String mappingId = mappingId(
+                    input.conversationId(),
+                    message.getSenderId(),
+                    message.getClientMsgId());
+            String attachmentId = (message.getContentType() != null && message.getContentType().hasAttachment())
+                    ? attachmentId(message.getContent())
+                    : null;
+            items.add(new PreparedItem(input, identity, mappingId, attachmentId));
+            conversationIds.add(input.conversationId());
+        }
+        List<String> sortedConversationIds = conversationIds.stream()
+                .sorted(String::compareTo)
+                .toList();
+        return new PreparedBatch(items, sortedConversationIds);
+    }
+
+    private List<HistoryCommitResult> executeCommitInTransaction(PreparedBatch prepared) {
+        long nowMillis = System.currentTimeMillis();
+        Instant now = Instant.ofEpochMilli(nowMillis);
+
+        // 按升序会话标识锁定 conversation_sequence，触发并发写入写冲突保护并避免死锁。
+        Map<String, Long> lockedMaxSeqByConversation =
+                new LinkedHashMap<>(prepared.sortedConversationIds().size());
+        for (String conversationId : prepared.sortedConversationIds()) {
+            Query lockQuery = Query.query(Criteria.where("_id").is(conversationId));
+            Update lockUpdate = new Update()
+                    .setOnInsert("_id", conversationId)
+                    .setOnInsert("conversationId", conversationId)
+                    .setOnInsert("maxSeq", 0L)
+                    .setOnInsert("minSeq", 0L)
+                    .inc("lockVersion", 1L);
+            ConversationSequenceDoc seqDoc = mongoTemplate.findAndModify(
+                    lockQuery,
+                    lockUpdate,
+                    FindAndModifyOptions.options().upsert(true).returnNew(true),
+                    ConversationSequenceDoc.class);
+            long lockedMaxSeq = seqDoc == null ? 0L : Math.max(0L, seqDoc.getMaxSeq());
+            lockedMaxSeqByConversation.put(conversationId, lockedMaxSeq);
         }
 
-        BulkOperations blocks = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED,
-                MessageBlockDoc.class);
-        BulkOperations mappings = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED,
-                MessageIdMappingDoc.class);
-        BulkOperations attachments = null;
-        Instant now = Instant.now();
+        // 在同一事务内批量查询既有映射，仅对命中的身份批查历史槽位与撤回状态。
+        Map<ClientMessageIdentity, MessageIdMapping> existingMappings =
+                fetchMappingsInTransaction(prepared.sortedConversationIds(), prepared.items());
+        Set<ConversationSeqKey> hitSlotKeys = new LinkedHashSet<>();
+        List<String> hitServerMsgIds = new ArrayList<>();
+        for (MessageIdMapping mapping : existingMappings.values()) {
+            if (mapping == null) {
+                continue;
+            }
+            if (mapping.getSeq() != null && mapping.getSeq() > 0L && mapping.getConversationId() != null) {
+                hitSlotKeys.add(new ConversationSeqKey(mapping.getConversationId(), mapping.getSeq()));
+            }
+            if (mapping.getServerMsgId() != null && !mapping.getServerMsgId().isBlank()) {
+                hitServerMsgIds.add(mapping.getServerMsgId());
+            }
+        }
+        Map<ConversationSeqKey, MessageSlot> hitSlots = hitSlotKeys.isEmpty()
+                ? Map.of()
+                : findSlotsBatch(hitSlotKeys);
+        Set<String> revokedServerMsgIds = new HashSet<>();
+        if (!hitServerMsgIds.isEmpty()) {
+            List<MessageMutation> mutations = findRevokedMutations(hitServerMsgIds);
+            if (mutations != null) {
+                for (MessageMutation mutation : mutations) {
+                    if (mutation != null && mutation.getServerMsgId() != null) {
+                        revokedServerMsgIds.add(mutation.getServerMsgId());
+                    }
+                }
+            }
+        }
 
-        for (Map.Entry<BlockKey, List<Message>> entry : byBlock.entrySet()) {
-            String conversationId = entry.getKey().conversationId();
-            long blockNo = entry.getKey().blockNo();
+        HistoryCommitResult[] results = new HistoryCommitResult[prepared.items().size()];
+        List<BatchAllocationItem> newAllocationItems = new ArrayList<>();
+        Map<BatchAllocationItem, PreparedItem> firstNewItemByAllocKey = new LinkedHashMap<>();
+        List<Integer> newItemPositions = new ArrayList<>();
+
+        for (int i = 0; i < prepared.items().size(); i++) {
+            PreparedItem item = prepared.items().get(i);
+            MessageIdMapping existing = existingMappings.get(item.identity());
+            if (existing != null) {
+                results[i] = verifyAndBuildReplayResult(
+                        item, existing, hitSlots, revokedServerMsgIds, nowMillis);
+            } else {
+                if (item.input().replayOnly()) {
+                    throw new HistoryIdentityConflictException(
+                            item.input().originalIndex(),
+                            "Replay-only history identity is missing its committed mapping=" + item.identity());
+                }
+                if (item.input().message().getChatType() == ChatType.GROUP
+                        && item.input().candidateMembershipVersion() <= 0L) {
+                    throw new IllegalStateException(
+                            "New group history message requires a positive membership version; retry after membership state is available");
+                }
+                BatchAllocationItem allocItem = new BatchAllocationItem(
+                        item.input().conversationId(),
+                        item.mappingId());
+                newAllocationItems.add(allocItem);
+                firstNewItemByAllocKey.putIfAbsent(allocItem, item);
+                newItemPositions.add(i);
+            }
+        }
+
+        if (!newAllocationItems.isEmpty()) {
+            BatchAllocationPlan plan = conversationSeqAllocator.assignBatchSeqs(
+                    lockedMaxSeqByConversation, newAllocationItems);
+            Map<BatchAllocationItem, NewMessageSnapshot> committedNewSnapshots =
+                    persistNewMessagesInTransaction(
+                            prepared.sortedConversationIds(),
+                            firstNewItemByAllocKey,
+                            plan,
+                            now,
+                            nowMillis);
+
+            Set<BatchAllocationItem> emittedFirstOccurrence = new HashSet<>(firstNewItemByAllocKey.size());
+            for (int idx = 0; idx < newItemPositions.size(); idx++) {
+                int pos = newItemPositions.get(idx);
+                BatchAllocationItem allocItem = newAllocationItems.get(idx);
+                PreparedItem item = prepared.items().get(pos);
+                NewMessageSnapshot snapshot = committedNewSnapshots.get(allocItem);
+                HistoryCommitStatus status = emittedFirstOccurrence.add(allocItem)
+                        ? HistoryCommitStatus.NEWLY_COMMITTED
+                        : HistoryCommitStatus.REPLAYED_EXISTING;
+                results[pos] = new HistoryCommitResult(
+                        item.input().originalIndex(),
+                        item.input().conversationId(),
+                        item.input().message().getSenderId(),
+                        item.input().message().getClientMsgId(),
+                        snapshot.serverMsgId(),
+                        snapshot.seq(),
+                        snapshot.sendTime(),
+                        snapshot.slot().getMembershipVersion(),
+                        item.input().payloadFingerprint(),
+                        status,
+                        snapshot.slot());
+            }
+        }
+
+        return Arrays.asList(results);
+    }
+
+    private Map<ClientMessageIdentity, MessageIdMapping> fetchMappingsInTransaction(
+            List<String> sortedConversationIds,
+            List<PreparedItem> items) {
+        Map<String, ClientMessageIdentity> identityByMappingId = new LinkedHashMap<>(items.size());
+        Set<ClientMessageIdentity> targetIdentities = new LinkedHashSet<>(items.size());
+        for (PreparedItem item : items) {
+            identityByMappingId.putIfAbsent(item.mappingId(), item.identity());
+            targetIdentities.add(item.identity());
+        }
+        List<MessageIdMappingDoc> fetched = mongoTemplate.find(
+                Query.query(Criteria.where("_id").in(identityByMappingId.keySet())
+                        .and("conversationId").in(sortedConversationIds)),
+                MessageIdMappingDoc.class);
+        Map<ClientMessageIdentity, MessageIdMapping> result = new LinkedHashMap<>(targetIdentities.size());
+        if (fetched != null) {
+            for (MessageIdMappingDoc doc : fetched) {
+                if (doc == null) {
+                    continue;
+                }
+                MessageIdMapping model = toModel(doc);
+                ClientMessageIdentity identity = doc.getId() != null
+                        ? identityByMappingId.get(doc.getId())
+                        : null;
+                if (identity == null && doc.getConversationId() != null
+                        && doc.getSenderId() != null && doc.getClientMsgId() != null) {
+                    ClientMessageIdentity tuple = new ClientMessageIdentity(
+                            doc.getConversationId(), doc.getSenderId(), doc.getClientMsgId());
+                    if (targetIdentities.contains(tuple)) {
+                        identity = tuple;
+                    }
+                }
+                if (identity != null && Objects.equals(identity.conversationId(), doc.getConversationId())) {
+                    result.putIfAbsent(identity, model);
+                }
+            }
+        }
+        return result;
+    }
+
+    private HistoryCommitResult verifyAndBuildReplayResult(
+            PreparedItem item,
+            MessageIdMapping existing,
+            Map<ConversationSeqKey, MessageSlot> hitSlots,
+            Set<String> revokedServerMsgIds,
+            long nowMillis) {
+        HistoryCommitInput input = item.input();
+        Message incoming = input.message();
+        if (existing.getSeq() == null || existing.getSeq() <= 0L
+                || existing.getServerMsgId() == null || existing.getServerMsgId().isBlank()) {
+            throw new HistoryIntegrityException(
+                    input.originalIndex(),
+                    input.conversationId(),
+                    incoming.getClientMsgId(),
+                    "Persisted message_id_mapping missing valid seq or serverMsgId");
+        }
+        MessageSlot slot = hitSlots.get(new ConversationSeqKey(input.conversationId(), existing.getSeq()));
+        if (slot != null) {
+            if (!Objects.equals(existing.getServerMsgId(), slot.getServerMsgId())
+                    || !Objects.equals(existing.getSeq(), slot.getSeq())
+                    || (slot.getSenderId() != null && !Objects.equals(existing.getSenderId(), slot.getSenderId()))
+                    || (slot.getClientMsgId() != null
+                    && !Objects.equals(existing.getClientMsgId(), slot.getClientMsgId()))) {
+                throw new HistoryIntegrityException(
+                        input.originalIndex(),
+                        input.conversationId(),
+                        incoming.getClientMsgId(),
+                        "Persisted message_id_mapping conflicts with message_block slot for seq=" + existing.getSeq());
+            }
+            if (!MessageSendFingerprint.matchesPersisted(input.payloadFingerprint(), incoming, existing, slot)) {
+                throw new HistoryIdentityConflictException(
+                        input.originalIndex(),
+                        "Conflicting payload for existing message identity=" + item.identity());
+            }
+            boolean revoked = revokedServerMsgIds.contains(existing.getServerMsgId())
+                    || Objects.equals(slot.getStatus(), MessageStatus.REVOKED.getCode());
+            long sendTime = slot.getSendTime() != null
+                    ? slot.getSendTime()
+                    : (existing.getSendTime() != null ? existing.getSendTime() : safeSendTime(incoming, nowMillis));
+            String fingerprint = resolvePersistedFingerprint(
+                    existing.getPayloadFingerprint(), input.payloadFingerprint());
+            return new HistoryCommitResult(
+                    input.originalIndex(),
+                    input.conversationId(),
+                    incoming.getSenderId(),
+                    incoming.getClientMsgId(),
+                    existing.getServerMsgId(),
+                    existing.getSeq(),
+                    sendTime,
+                    Math.max(0L, slot.getMembershipVersion()),
+                    fingerprint,
+                    revoked ? HistoryCommitStatus.REPLAYED_REVOKED : HistoryCommitStatus.REPLAYED_EXISTING,
+                    slot);
+        }
+
+        // 槽位缺失：先核对已保存指纹，再按明确保留期判断是否可证明已过期，严禁猜测过期或重新分号。
+        if (existing.getPayloadFingerprint() != null && !existing.getPayloadFingerprint().isBlank()
+                && !Objects.equals(input.payloadFingerprint(), existing.getPayloadFingerprint())) {
+            throw new HistoryIdentityConflictException(
+                    input.originalIndex(),
+                    "Conflicting payloadFingerprint for existing message identity=" + item.identity());
+        }
+        if (isProvablyRetentionExpired(existing, nowMillis)) {
+            long sendTime = existing.getSendTime() != null
+                    ? existing.getSendTime()
+                    : safeSendTime(incoming, nowMillis);
+            String fingerprint = resolvePersistedFingerprint(
+                    existing.getPayloadFingerprint(), input.payloadFingerprint());
+            return new HistoryCommitResult(
+                    input.originalIndex(),
+                    input.conversationId(),
+                    incoming.getSenderId(),
+                    incoming.getClientMsgId(),
+                    existing.getServerMsgId(),
+                    existing.getSeq(),
+                    sendTime,
+                    0L,
+                    fingerprint,
+                    HistoryCommitStatus.REPLAYED_EXPIRED,
+                    null);
+        }
+        throw new HistoryIntegrityException(
+                input.originalIndex(),
+                input.conversationId(),
+                incoming.getClientMsgId(),
+                "Missing message_block slot for mapping serverMsgId=" + existing.getServerMsgId()
+                        + ", seq=" + existing.getSeq());
+    }
+
+    private Map<BatchAllocationItem, NewMessageSnapshot> persistNewMessagesInTransaction(
+            List<String> sortedConversationIds,
+            Map<BatchAllocationItem, PreparedItem> firstNewItemByAllocKey,
+            BatchAllocationPlan plan,
+            Instant now,
+            long nowMillis) {
+        Map<BatchAllocationItem, NewMessageSnapshot> snapshots =
+                new LinkedHashMap<>(firstNewItemByAllocKey.size());
+        Map<BlockKey, Map<Integer, MessageSlot>> slotsByBlock = new LinkedHashMap<>();
+        Map<String, AttachmentPending> attachmentsById = new LinkedHashMap<>();
+        List<MappingPending> mappingsToWrite = new ArrayList<>(firstNewItemByAllocKey.size());
+
+        for (Map.Entry<BatchAllocationItem, PreparedItem> entry : firstNewItemByAllocKey.entrySet()) {
+            BatchAllocationItem allocKey = entry.getKey();
+            PreparedItem item = entry.getValue();
+            HistoryCommitInput input = item.input();
+            Message message = input.message();
+            long seq = plan.assignedSeqByItem().get(allocKey);
+            String serverMsgId = resolveServerMsgId(input.conversationId(), message);
+            long sendTime = safeSendTime(message, nowMillis);
+            long createTime = message.getCreateTime() != null && message.getCreateTime() > 0L
+                    ? message.getCreateTime()
+                    : nowMillis;
+            MessageSlot slot = buildSlot(
+                    message,
+                    serverMsgId,
+                    seq,
+                    sendTime,
+                    createTime,
+                    input.candidateMembershipVersion());
+            snapshots.put(allocKey, new NewMessageSnapshot(serverMsgId, seq, sendTime, slot));
+
+            BlockKey blockKey = new BlockKey(input.conversationId(), BlockIndexUtil.blockNo(seq));
+            slotsByBlock.computeIfAbsent(blockKey, ignored -> new LinkedHashMap<>())
+                    .putIfAbsent(BlockIndexUtil.index(seq), slot);
+
+            if (item.attachmentId() != null) {
+                attachmentsById.putIfAbsent(item.attachmentId(), new AttachmentPending(
+                        item.attachmentId(),
+                        input.conversationId(),
+                        serverMsgId,
+                        message.getClientMsgId(),
+                        seq,
+                        message.getSenderId(),
+                        message.getContentType().getCode(),
+                        sendTime));
+            }
+            mappingsToWrite.add(new MappingPending(
+                    item.mappingId(),
+                    input.conversationId(),
+                    message.getClientMsgId(),
+                    serverMsgId,
+                    seq,
+                    message.getSenderId(),
+                    sendTime,
+                    input.payloadFingerprint()));
+        }
+
+        // 1. 按会话升序批量更新 conversation_sequence.maxSeq。
+        BulkOperations seqBulk = mongoTemplate.bulkOps(
+                BulkOperations.BulkMode.ORDERED, ConversationSequenceDoc.class);
+        boolean hasSeqUpdates = false;
+        for (String conversationId : sortedConversationIds) {
+            Long newMaxSeq = plan.newMaxSeqByConversation().get(conversationId);
+            if (newMaxSeq == null) {
+                continue;
+            }
+            seqBulk.updateOne(
+                    Query.query(Criteria.where("_id").is(conversationId)),
+                    new Update()
+                            .set("maxSeq", newMaxSeq)
+                            .inc("lockVersion", 1L));
+            hasSeqUpdates = true;
+        }
+        if (hasSeqUpdates) {
+            seqBulk.execute();
+        }
+
+        // 2. 批量写入 message_block 槽位（支持跨块写入，块内按 slotIndex 去重）。
+        BulkOperations blockBulk = mongoTemplate.bulkOps(
+                BulkOperations.BulkMode.UNORDERED, MessageBlockDoc.class);
+        for (Map.Entry<BlockKey, Map<Integer, MessageSlot>> blockEntry : slotsByBlock.entrySet()) {
+            String conversationId = blockEntry.getKey().conversationId();
+            long blockNo = blockEntry.getKey().blockNo();
             long start = blockNo * BlockIndexUtil.BLOCK_SIZE + 1L;
             Update update = new Update()
                     .setOnInsert("_id", conversationId + ":" + blockNo)
@@ -120,63 +576,116 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                     .setOnInsert("blockNo", blockNo)
                     .setOnInsert("createdAt", now)
                     .setOnInsert("startSeq", start)
-                    .setOnInsert("endSeq", start + BlockIndexUtil.BLOCK_SIZE - 1)
+                    .setOnInsert("endSeq", start + BlockIndexUtil.BLOCK_SIZE - 1L)
                     .set("updatedAt", now);
-            // 批内同 seq 重放去重后再组装 Update.set，避免 Spring Data Update 对同槽位重复 set 抛异常进入 DLT。
-            Map<Integer, Message> dedupedBySlot = new LinkedHashMap<>(entry.getValue().size());
-            for (Message message : entry.getValue()) {
-                dedupedBySlot.putIfAbsent(BlockIndexUtil.index(message.getSeq()), message);
-            }
-            dedupedBySlot.forEach((slotIndex, message) -> update.set("messages." + slotIndex, slot(message)));
-            blocks.upsert(Query.query(Criteria.where("_id")
+            blockEntry.getValue().forEach((slotIndex, slot) -> update.set("messages." + slotIndex, slot));
+            blockBulk.upsert(Query.query(Criteria.where("_id")
                     .is(conversationId + ":" + blockNo)
                     .and("conversationId").is(conversationId)), update);
         }
+        blockBulk.execute();
 
-        for (Map.Entry<String, List<Message>> entry : messagesByConversation.entrySet()) {
-            String conversationId = entry.getKey();
-            for (Message message : entry.getValue()) {
-                // clientMsgId 只在发送者范围内稳定，映射身份必须与发送 inbox 保持同一作用域；
-                // upsert 携带 conversationId 匹配 {conversationId: "hashed"} 分片键，实现单分片强唯一。
-                String mappingId = mappingId(conversationId, message.getSenderId(), message.getClientMsgId());
-                mappings.upsert(Query.query(Criteria.where("_id").is(mappingId)
-                                .and("conversationId").is(conversationId)),
+        // 3. 批量写入 attachment_metadata（如有附件）。
+        if (!attachmentsById.isEmpty()) {
+            BulkOperations attachmentBulk = mongoTemplate.bulkOps(
+                    BulkOperations.BulkMode.UNORDERED, AttachmentMetadataDoc.class);
+            for (AttachmentPending att : attachmentsById.values()) {
+                attachmentBulk.upsert(
+                        Query.query(Criteria.where("_id").is(att.attachmentId())),
                         new Update()
                                 .setOnInsert("createdAt", now)
-                                .setOnInsert("conversationId", conversationId)
-                                .setOnInsert("clientMsgId", message.getClientMsgId())
-                                .setOnInsert("serverMsgId", message.getServerMsgId())
-                                .setOnInsert("seq", message.getSeq())
-                                .setOnInsert("senderId", message.getSenderId())
-                                .setOnInsert("sendTime", message.getSendTime()));
-                if (message.getContentType() != null && message.getContentType().hasAttachment()) {
-                    String attachmentId = attachmentId(message.getContent());
-                    if (attachmentId != null) {
-                        if (attachments == null) {
-                            attachments = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED,
-                                    AttachmentMetadataDoc.class);
-                        }
-                        attachments.upsert(Query.query(Criteria.where("_id").is(attachmentId)),
-                                new Update()
-                                        .setOnInsert("createdAt", now)
-                                        .setOnInsert("conversationId", conversationId)
-                                        .setOnInsert("serverMsgId", message.getServerMsgId())
-                                        .setOnInsert("clientMsgId", message.getClientMsgId())
-                                        .setOnInsert("seq", message.getSeq())
-                                        .setOnInsert("senderId", message.getSenderId())
-                                        .setOnInsert("contentType", message.getContentType().getCode())
-                                        .setOnInsert("sendTime", message.getSendTime()));
-                    }
-                }
+                                .setOnInsert("conversationId", att.conversationId())
+                                .setOnInsert("serverMsgId", att.serverMsgId())
+                                .setOnInsert("clientMsgId", att.clientMsgId())
+                                .setOnInsert("seq", att.seq())
+                                .setOnInsert("senderId", att.senderId())
+                                .setOnInsert("contentType", att.contentType())
+                                .setOnInsert("sendTime", att.sendTime()));
             }
+            attachmentBulk.execute();
         }
-        // 先写 message_block 与附件元数据，再写 mapping：
-        // 避免 block 失败留下幽灵 mapping，也避免单条 mapping 冲突阻断同批健康消息落块。
-        blocks.execute();
-        if (attachments != null) {
-            attachments.execute();
+
+        // 4. 批量写入 message_id_mapping（携带规范载荷指纹）。
+        BulkOperations mappingBulk = mongoTemplate.bulkOps(
+                BulkOperations.BulkMode.UNORDERED, MessageIdMappingDoc.class);
+        for (MappingPending mapping : mappingsToWrite) {
+            mappingBulk.upsert(
+                    Query.query(Criteria.where("_id").is(mapping.mappingId())
+                            .and("conversationId").is(mapping.conversationId())),
+                    new Update()
+                            .setOnInsert("createdAt", now)
+                            .setOnInsert("conversationId", mapping.conversationId())
+                            .setOnInsert("clientMsgId", mapping.clientMsgId())
+                            .setOnInsert("serverMsgId", mapping.serverMsgId())
+                            .setOnInsert("seq", mapping.seq())
+                            .setOnInsert("senderId", mapping.senderId())
+                            .setOnInsert("sendTime", mapping.sendTime())
+                            .setOnInsert("payloadFingerprint", mapping.payloadFingerprint()));
         }
-        executeMappingsBatchIdempotently(messagesByConversation, mappings);
+        mappingBulk.execute();
+
+        return snapshots;
+    }
+
+    private boolean isProvablyRetentionExpired(MessageIdMapping mapping, long nowMillis) {
+        if (historyRetentionMillis <= 0L) {
+            return false;
+        }
+        long timestampMillis;
+        if (mapping.getCreatedAt() != null) {
+            timestampMillis = mapping.getCreatedAt().toEpochMilli();
+        } else if (mapping.getSendTime() != null && mapping.getSendTime() > 0L) {
+            timestampMillis = mapping.getSendTime();
+        } else {
+            return false;
+        }
+        return nowMillis - timestampMillis >= historyRetentionMillis;
+    }
+
+    private static String resolveServerMsgId(String conversationId, Message message) {
+        if (message.getServerMsgId() != null && !message.getServerMsgId().isBlank()) {
+            return message.getServerMsgId();
+        }
+        return MessageSendFingerprint.deterministicServerMsgId(
+                message.getSenderId(),
+                conversationId,
+                message.getClientMsgId());
+    }
+
+    private static long safeSendTime(Message message, long fallbackNowMillis) {
+        return message.getSendTime() != null && message.getSendTime() > 0L
+                ? message.getSendTime()
+                : fallbackNowMillis;
+    }
+
+    private static String resolvePersistedFingerprint(String storedFingerprint, String incomingFingerprint) {
+        return (storedFingerprint != null && !storedFingerprint.isBlank())
+                ? storedFingerprint
+                : incomingFingerprint;
+    }
+
+    static boolean isRetryableTransactionError(Throwable throwable) {
+        Throwable cursor = throwable;
+        while (cursor != null) {
+            if (cursor instanceof MongoException mongoException
+                    && (mongoException.getCode() == WRITE_CONFLICT_ERROR_CODE
+                    || mongoException.hasErrorLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL)
+                    || mongoException.hasErrorLabel(MongoException.UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL))) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
+    private static void sleepRetryBackoff(int attempt) {
+        long base = BASE_RETRY_BACKOFF_MS << Math.min(attempt - 1, 3);
+        long jitter = ThreadLocalRandom.current().nextLong(base / 2L + 1L);
+        try {
+            Thread.sleep(base + jitter);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     static String mappingId(String conversationId, String senderId, String clientMsgId) {
@@ -194,83 +703,48 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                 + ":" + clientMsgId.length() + ":" + clientMsgId;
     }
 
-    private void executeMappingsBatchIdempotently(
-            Map<String, List<Message>> messagesByConversation,
-            BulkOperations mappings) {
-        try {
-            mappings.execute();
-        } catch (BulkOperationException ex) {
-            if (!isDuplicateKeyOnly(ex)) {
-                throw ex;
-            }
-            if (!allBatchMappingsMatchStoredIdentity(messagesByConversation)) {
-                throw new HistoryIdentityConflictException("Conflicting message_id_mapping identity", ex);
-            }
-        } catch (DuplicateKeyException ex) {
-            if (!allBatchMappingsMatchStoredIdentity(messagesByConversation)) {
-                throw new HistoryIdentityConflictException("Conflicting message_id_mapping identity", ex);
-            }
-        }
-    }
-
-    private boolean isDuplicateKeyOnly(BulkOperationException ex) {
-        List<BulkWriteError> errors = ex.getErrors();
-        if (errors == null || errors.isEmpty()) {
-            return false;
-        }
-        for (BulkWriteError error : errors) {
-            if (error == null || error.getCode() != DUPLICATE_KEY_ERROR_CODE) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private boolean allBatchMappingsMatchStoredIdentity(Map<String, List<Message>> messagesByConversation) {
-        for (Map.Entry<String, List<Message>> entry : messagesByConversation.entrySet()) {
-            if (!allMappingsMatchStoredIdentity(entry.getKey(), entry.getValue())) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private boolean allMappingsMatchStoredIdentity(String conversationId, List<Message> messages) {
-        if (messages == null || messages.isEmpty()) {
-            return true;
-        }
-        // 单次 _id $in 批查替代逐条 findOne，缺失条目仅对旧 ID 形态回退点查，消除 O(2N) 串行 RTT。
-        List<String> expectedIds = new ArrayList<>(messages.size());
-        for (Message message : messages) {
-            expectedIds.add(mappingId(conversationId, message.getSenderId(), message.getClientMsgId()));
-        }
-        List<MessageIdMappingDoc> fetched = mongoTemplate.find(
-                Query.query(Criteria.where("_id").in(expectedIds).and("conversationId").is(conversationId)),
-                MessageIdMappingDoc.class);
-        Map<String, MessageIdMappingDoc> byId = new LinkedHashMap<>(fetched == null ? 0 : fetched.size());
-        if (fetched != null) {
-            for (MessageIdMappingDoc doc : fetched) {
-                if (doc != null && doc.getId() != null) {
-                    byId.put(doc.getId(), doc);
-                }
-            }
-        }
-        for (int i = 0; i < messages.size(); i++) {
-            Message message = messages.get(i);
-            MessageIdMappingDoc doc = byId.get(expectedIds.get(i));
-            MessageIdMapping existing = doc != null
-                    ? toModel(doc)
-                    : findMappingByClientMessageId(conversationId, message.getSenderId(), message.getClientMsgId());
-            if (existing == null
-                    || !Objects.equals(existing.getServerMsgId(), message.getServerMsgId())
-                    || !Objects.equals(existing.getSeq(), message.getSeq())) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     private record BlockKey(String conversationId, long blockNo) {
+    }
+
+    private record PreparedBatch(
+            List<PreparedItem> items,
+            List<String> sortedConversationIds) {
+    }
+
+    private record PreparedItem(
+            HistoryCommitInput input,
+            ClientMessageIdentity identity,
+            String mappingId,
+            String attachmentId) {
+    }
+
+    private record NewMessageSnapshot(
+            String serverMsgId,
+            long seq,
+            long sendTime,
+            MessageSlot slot) {
+    }
+
+    private record AttachmentPending(
+            String attachmentId,
+            String conversationId,
+            String serverMsgId,
+            String clientMsgId,
+            long seq,
+            String senderId,
+            Integer contentType,
+            long sendTime) {
+    }
+
+    private record MappingPending(
+            String mappingId,
+            String conversationId,
+            String clientMsgId,
+            String serverMsgId,
+            long seq,
+            String senderId,
+            long sendTime,
+            String payloadFingerprint) {
     }
 
     @Override
@@ -530,16 +1004,7 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                 Query.query(Criteria.where("_id").is(mappingId(conversationId, senderId, clientMsgId))
                         .and("conversationId").is(conversationId)),
                 MessageIdMappingDoc.class);
-        if (byId != null) {
-            return toModel(byId);
-        }
-        // 兼容历史遗留无 senderId 后缀 _id 文档，按完整三元组过滤确保不会跨发送者命中。
-        MessageIdMappingDoc byTuple = mongoTemplate.findOne(
-                Query.query(Criteria.where("conversationId").is(conversationId)
-                        .and("senderId").is(senderId)
-                        .and("clientMsgId").is(clientMsgId)),
-                MessageIdMappingDoc.class);
-        return toModel(byTuple);
+        return toModel(byId);
     }
 
     @Override
@@ -597,7 +1062,8 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
             return Map.of();
         }
         List<MessageBlockDoc> blocks = mongoTemplate.find(
-                Query.query(Criteria.where("_id").in(blockIds)),
+                Query.query(Criteria.where("_id").in(blockIds)
+                        .and("conversationId").in(seqsByConv.keySet())),
                 MessageBlockDoc.class);
         Map<ConversationSeqKey, MessageSlot> result = new LinkedHashMap<>();
         if (blocks != null) {
@@ -611,7 +1077,9 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                 }
                 for (MessageSlot slot : block.getMessages()) {
                     if (slot != null && slot.getSeq() != null && wanted.contains(slot.getSeq())) {
-                        result.put(new ConversationSeqKey(block.getConversationId(), slot.getSeq()), slot);
+                        result.put(
+                                new ConversationSeqKey(block.getConversationId(), slot.getSeq()),
+                                normalizeSlot(slot));
                     }
                 }
             }
@@ -893,6 +1361,7 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         model.setSeq(document.getSeq());
         model.setSenderId(document.getSenderId());
         model.setSendTime(document.getSendTime());
+        model.setPayloadFingerprint(document.getPayloadFingerprint());
         model.setCreatedAt(document.getCreatedAt());
         return model;
     }
@@ -946,11 +1415,17 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         }
     }
 
-    private MessageSlot slot(Message message) {
+    private MessageSlot buildSlot(
+            Message message,
+            String serverMsgId,
+            long seq,
+            long sendTime,
+            long createTime,
+            long membershipVersion) {
         MessageSlot slot = new MessageSlot();
-        slot.setSeq(message.getSeq());
+        slot.setSeq(seq);
         slot.setClientMsgId(message.getClientMsgId());
-        slot.setServerMsgId(message.getServerMsgId());
+        slot.setServerMsgId(serverMsgId);
         slot.setSenderId(message.getSenderId());
         slot.setSenderName(message.getSenderNickName());
         slot.setReceiverId(message.getReceiverId());
@@ -958,14 +1433,16 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         slot.setSessionType(message.getChatType() == null ? null : message.getChatType().getCode());
         slot.setContentType(message.getContentType() == null ? null : message.getContentType().getCode());
         slot.setContent(message.getContent());
-        slot.setSendTime(message.getSendTime());
-        slot.setCreateTime(message.getCreateTime());
-        slot.setStatus(message.getStatus() == null ? null : message.getStatus().getCode());
+        slot.setSendTime(sendTime);
+        slot.setCreateTime(createTime);
+        slot.setStatus(message.getStatus() == null
+                ? MessageStatus.ACCEPTED.getCode()
+                : message.getStatus().getCode());
         slot.setPlatformType(message.getPlatformType() == null ? null : message.getPlatformType().getCode());
         slot.setUniqueId(message.getUniqueId());
         slot.setSource(message.getSource() == null ? null : message.getSource().getCode());
-        slot.setMembershipVersion(Math.max(0L, message.getMembershipVersion()));
-        slot.setOptions(message.getOptions());
+        slot.setMembershipVersion(Math.max(0L, membershipVersion));
+        slot.setOptions(message.getOptions() == null ? new MessageOptions() : message.getOptions());
         slot.setAttributes(message.getAttributes());
         return slot;
     }

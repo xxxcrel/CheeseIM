@@ -73,19 +73,6 @@ public final class NotificationRules {
                         null
                 )
         );
-        rules.put(
-                ContentType.READ_RECEIPT,
-                new NotificationRule(
-                        ContentType.READ_RECEIPT,
-                        ChatType.PRIVATE,
-                        false,
-                        NotificationReliabilityLevel.UNRELIABLE,
-                        false,
-                        true,
-                        false,
-                        null
-                )
-        );
         rules.putAll(createFriendDefaults());
         rules.putAll(createGroupDefaults());
         return rules;

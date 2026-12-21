@@ -250,11 +250,6 @@ public class ControlEventDeliveryScheduler {
         List<ControlNotificationReq> allRequests = new ArrayList<>(claimedEvents.size());
         List<ConversationControlEvent> toMarkDelivered = new ArrayList<>(claimedEvents.size());
         for (ConversationControlEvent event : claimedEvents) {
-            if (event.getType() == ControlEventTypeEnum.HISTORY_GAP_REPAIRED) {
-                // 历史缺口修复提示仅通过 /control-events 游标拉取收敛，不主动触发在线响铃或额外长连接帧。
-                toMarkDelivered.add(event);
-                continue;
-            }
             List<String> targetUserIds = event.getTargetUserIds();
             if (targetUserIds == null || targetUserIds.isEmpty()) {
                 toMarkDelivered.add(event);
@@ -414,8 +409,6 @@ public class ControlEventDeliveryScheduler {
             // ProtoChatTypingNotify；START 与 STOP 均由 action 与 expiresAt 表达。
             case TYPING_STARTED, TYPING_STOPPED -> CommandType.CHAT_TYPING;
             case DELIVERY_ADVANCED -> CommandType.CHAT_DELIVERY;
-            case HISTORY_GAP_REPAIRED -> throw new IllegalStateException(
-                    "HISTORY_GAP_REPAIRED is pull-synced via /control-events and must not be pushed as a wire frame");
         };
         Map<String, Object> payload = event.getPayload() == null || event.getPayload().isBlank()
                 ? Map.of()

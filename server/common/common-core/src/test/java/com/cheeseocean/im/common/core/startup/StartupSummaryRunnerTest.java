@@ -26,7 +26,7 @@ class StartupSummaryRunnerTest {
     @Test
     void postofficeStandaloneShouldIncludeGatewayEndpointsAndSkipDisabledHttpPort() {
         NodeIdentityProvider nodeIdentity = new NodeIdentityProvider(
-                "po-node-1", null, "cheese-im-postoffice", "default", "1.0.0", "abc", "", "standalone");
+                "po-node-1", "cheese-im-postoffice", "default", "1.0.0", "abc", "", "standalone");
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
 
         contextRunner

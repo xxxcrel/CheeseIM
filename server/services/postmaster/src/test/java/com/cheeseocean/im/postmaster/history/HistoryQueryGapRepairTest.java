@@ -34,6 +34,7 @@ class HistoryQueryGapRepairTest {
     @Test
     void hugeSeqRangeWithSparseSlicesShouldPaginateMonotonicallyWithoutSkipping() {
         MessageHistoryRepository repository = mock(MessageHistoryRepository.class);
+        when(repository.findCommittedMaxSeq("s:u1:u2")).thenReturn(1_000_000L);
         when(repository.findMessagesBySeqRange(eq("s:u1:u2"), anyLong(), anyLong(), anyInt()))
                 .thenAnswer(inv -> {
                     long beginSeq = inv.getArgument(1);
@@ -87,6 +88,7 @@ class HistoryQueryGapRepairTest {
 
         AtomicInteger capturedLimit = new AtomicInteger();
         MessageHistoryRepository repository = mock(MessageHistoryRepository.class);
+        when(repository.findCommittedMaxSeq("s:u1:u2")).thenReturn(250L);
         when(repository.findMessagesBySeqRange(eq("s:u1:u2"), eq(1L), eq(250L), anyInt()))
                 .thenAnswer(inv -> {
                     int limit = inv.getArgument(3);

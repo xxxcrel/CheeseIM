@@ -18,5 +18,7 @@ public class MessageIdMapping {
     private Long seq;
     private String senderId;
     private Long sendTime;
+    /** 首次受理规范业务载荷指纹，用于重放一致性校验。 */
+    private String payloadFingerprint;
     private Instant createdAt;
 }

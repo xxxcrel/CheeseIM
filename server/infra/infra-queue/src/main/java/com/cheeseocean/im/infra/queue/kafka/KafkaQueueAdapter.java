@@ -1,9 +1,7 @@
 package com.cheeseocean.im.infra.queue.kafka;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
-import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoOfflinePushEvent;
@@ -414,7 +412,7 @@ public class KafkaQueueAdapter implements QueueAdapter {
      * 与 {@link com.cheeseocean.im.infra.queue.chronicle.ChronicleQueueAdapter} 对齐的反序列化策略：
      * <ul>
      *   <li>{@code byte[]}：透传原始字节，由消费侧自行解析 Protobuf</li>
-     *   <li>{@link com.cheeseocean.im.common.api.dto.message.Message} / {@link com.cheeseocean.im.common.api.event.HistoryEvent} /
+     *   <li>{@link com.cheeseocean.im.common.api.dto.message.Message} /
      *       {@link com.cheeseocean.im.common.api.event.OfflinePushEvent}：原生 Protobuf 反序列化</li>
      *   <li>其它类型：Jackson JSON 反序列化</li>
      * </ul>
@@ -429,9 +427,6 @@ public class KafkaQueueAdapter implements QueueAdapter {
         }
         if (payloadType == Message.class) {
             return (T) QueueMessageMapper.parse(payload);
-        }
-        if (payloadType == HistoryEvent.class) {
-            return (T) ProtoHistoryEventMapper.parse(payload);
         }
         if (payloadType == OfflinePushEvent.class) {
             return (T) ProtoOfflinePushEventMapper.fromProto(

@@ -196,12 +196,14 @@ public class MessageSendPipeline {
 
     private PreparedSend prepareSend(SendMessageReq req) {
         Message msg = req == null ? null : req.getMsg();
-        if (msg == null || msg.getContentType() == ContentType.TYPING) {
-            // 输入中只能走 CHAT_TYPING 控制命令，禁止混入 ingress/history/seq 主链路。
-            return PreparedSend.immediate(rejectedResp(msg == null ? new Message() : msg, ErrorCode.INVALID_PARAM));
+        if (msg == null) {
+            return PreparedSend.immediate(rejectedResp(new Message(), ErrorCode.INVALID_PARAM));
         }
+        msg.setPayloadFingerprint(null);
+        msg.setMembershipVersion(0L);
         if (msg.getClientMsgId() == null || msg.getClientMsgId().isBlank()
-                || msg.getSenderId() == null || msg.getSenderId().isBlank()) {
+                || msg.getSenderId() == null || msg.getSenderId().isBlank()
+                || msg.getChatType() == null) {
             return PreparedSend.immediate(rejectedResp(msg, ErrorCode.INVALID_PARAM));
         }
         if (emergencyGuard != null) {
@@ -216,12 +218,16 @@ public class MessageSendPipeline {
             msg.setGatewayRecvAtMs(System.currentTimeMillis());
         }
         MessageOptions options = MessageOptionPolicy.fillDefaultOptions(msg);
-        String conversationId = Boolean.TRUE.equals(options.getNotification())
-                ? ConversationIdUtil.buildNotificationConversationId(msg)
-                : ConversationIdUtil.buildConversationId(
-                        msg.getChatType(), msg.getSenderId(), msg.getReceiverId(), msg.getGroupId());
-        // 只归一化客户端静态选项；动态权限对 needOfflinePush 的改写不能改变重试身份。
+        String conversationId;
+        try {
+            conversationId = ConversationIdUtil.buildCanonicalConversationId(msg);
+        } catch (IllegalArgumentException exception) {
+            return PreparedSend.immediate(rejectedResp(msg, ErrorCode.INVALID_PARAM));
+        }
+        // 只归一化客户端静态选项；动态权限对 needOfflinePush 的改写不能改变重试身份，并将原始指纹透传至队列。
         String payloadFingerprint = MessageSendFingerprint.payload(msg);
+        msg.setPayloadFingerprint(payloadFingerprint);
+        msg.setConversationId(conversationId);
         String identityHash = MessageSendFingerprint.identity(
                 msg.getSenderId(),
                 conversationId,
@@ -391,9 +397,17 @@ public class MessageSendPipeline {
         if (existing == null || existing.getServerMsgId() == null || existing.getServerMsgId().isBlank()) {
             return null;
         }
-        if (existing.getSeq() != null && existing.getSeq() > 0L) {
+        boolean hasStoredFingerprint = existing.getPayloadFingerprint() != null
+                && !existing.getPayloadFingerprint().isBlank();
+        if (hasStoredFingerprint) {
+            if (!MessageSendFingerprint.matchesPersisted(payloadFingerprint, msg, existing, null)) {
+                messageSendInboxStore.release(inboxKey, ownerToken);
+                msg.setServerMsgId(null);
+                return rejectedResp(msg, ErrorCode.IDEMPOTENCY_CONFLICT);
+            }
+        } else if (existing.getSeq() != null && existing.getSeq() > 0L) {
             MessageSlot slot = messageHistoryRepository.findSlot(conversationId, existing.getSeq());
-            if (slot != null && !MessageSendFingerprint.matchesPersistedPayload(msg, slot)) {
+            if (slot != null && !MessageSendFingerprint.matchesPersisted(payloadFingerprint, msg, existing, slot)) {
                 messageSendInboxStore.release(inboxKey, ownerToken);
                 msg.setServerMsgId(null);
                 return rejectedResp(msg, ErrorCode.IDEMPOTENCY_CONFLICT);
@@ -522,7 +536,7 @@ public class MessageSendPipeline {
         }
 
         ReceiveOption convOpt = ReceiveOption.fromCode(permission.getConversationReceiveOption());
-        if (convOpt == ReceiveOption.BLOCK && !MessageOptionPolicy.isReadReceipt(req.getContentType())) {
+        if (convOpt == ReceiveOption.BLOCK) {
             return rejectedResp(req);
         }
         if (convOpt == ReceiveOption.DO_NOT_DISTURB) {

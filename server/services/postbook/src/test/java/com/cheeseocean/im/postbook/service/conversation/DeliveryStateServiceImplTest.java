@@ -7,7 +7,6 @@ import com.cheeseocean.im.common.api.dto.conversation.DeliverySeqUpdate;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
@@ -43,7 +42,7 @@ class DeliveryStateServiceImplTest {
         when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 12L))
                 .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true));
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(conversations, conversationState, deliveryState, writer,
-                mock(UserConversationSyncPointRepository.class), mock(ConversationSequenceRepository.class), null, null);
+                mock(UserConversationSyncPointRepository.class), null, null);
 
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 99L, "op-1");
 
@@ -64,7 +63,7 @@ class DeliveryStateServiceImplTest {
         when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 7L))
                 .thenReturn(new DeliveryStateStore.AdvanceResult(7L, true));
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(conversations, conversationState, deliveryState,
-                mock(DeliverySeqPersistenceWriter.class), syncPoints, mock(ConversationSequenceRepository.class), null, null);
+                mock(DeliverySeqPersistenceWriter.class), syncPoints, null, null);
 
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 99L, "op-2");
 
@@ -93,7 +92,7 @@ class DeliveryStateServiceImplTest {
                 .thenReturn(List.of(saved));
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
                 conversations, conversationState, deliveryState, writer,
-                mock(UserConversationSyncPointRepository.class), mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class),
                 controlEvents, new ObjectMapper());
 
         long before = System.currentTimeMillis();
@@ -131,7 +130,7 @@ class DeliveryStateServiceImplTest {
         List<Runnable> queuedTasks = new ArrayList<>();
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
                 conversations, conversationState, deliveryState, writer,
-                mock(UserConversationSyncPointRepository.class), mock(ConversationSequenceRepository.class),
+                mock(UserConversationSyncPointRepository.class),
                 controlEvents, new ObjectMapper(), 7L, queuedTasks::add, false);
 
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 15L, "op-async");

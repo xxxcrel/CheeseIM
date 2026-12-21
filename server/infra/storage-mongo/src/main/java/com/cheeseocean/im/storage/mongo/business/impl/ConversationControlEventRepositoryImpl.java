@@ -33,7 +33,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -54,8 +53,6 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
     private final MongoTemplate mongoTemplate;
     private final int cursorReserveBatch;
     private final AtomicInteger claimScanStart = new AtomicInteger();
-    /** 已完成旧全局游标迁移引导的分片集合，热路径免重复读 GLOBAL_CURSOR_ID 与 setOnInsert upsert。 */
-    private final Set<Integer> initializedCursorShards = ConcurrentHashMap.newKeySet();
     /** 按分片本地预留的游标号段，避免每条控制事件都触发一次 Mongo findAndModify。 */
     private final ShardCursorRange[] shardCursorRanges = new ShardCursorRange[CURSOR_SHARD_COUNT];
 
@@ -528,16 +525,6 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
             }
             String cursorId = ConversationControlEventCursorDoc.shardCursorId(shardId);
             Query query = Query.query(Criteria.where("_id").is(cursorId));
-            long legacyCursor = 0L;
-            if (!initializedCursorShards.contains(shardId)) {
-                ConversationControlEventCursorDoc legacy = mongoTemplate.findById(
-                        ConversationControlEventCursorDoc.GLOBAL_CURSOR_ID, ConversationControlEventCursorDoc.class);
-                legacyCursor = legacy == null ? 0L : Math.max(legacy.getCursor(), 0L);
-                mongoTemplate.upsert(query, new Update()
-                        .setOnInsert("_id", cursorId)
-                        .setOnInsert("cursor", legacyCursor), ConversationControlEventCursorDoc.class);
-                initializedCursorShards.add(shardId);
-            }
             Update update = new Update().inc("cursor", (long) cursorReserveBatch);
             ConversationControlEventCursorDoc cursorDoc = mongoTemplate.findAndModify(
                     query,
@@ -546,7 +533,7 @@ public class ConversationControlEventRepositoryImpl implements ConversationContr
                     ConversationControlEventCursorDoc.class
             );
             long endInclusive = cursorDoc == null
-                    ? legacyCursor + cursorReserveBatch
+                    ? cursorReserveBatch
                     : cursorDoc.getCursor();
             long startInclusive = endInclusive - cursorReserveBatch + 1L;
             range.next = startInclusive + 1L;

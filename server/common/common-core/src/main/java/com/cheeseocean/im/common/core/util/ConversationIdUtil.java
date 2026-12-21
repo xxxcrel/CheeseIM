@@ -17,6 +17,52 @@ public final class ConversationIdUtil {
         return buildConversationId(message.getChatType(), message.getSenderId(), message.getReceiverId(), message.getGroupId());
     }
 
+    /**
+     * 严格基于消息业务路由字段派生规范会话 ID（s:/g:/n:/ng:），不采信入参预置的 {@code conversationId}。
+     */
+    public static String buildCanonicalConversationId(Message message) {
+        if (message == null || message.getChatType() == null) {
+            throw new IllegalArgumentException("chatType required");
+        }
+        ChatType chatType = message.getChatType();
+        String canonical = deriveCanonicalConversationId(
+                chatType,
+                isNotificationMessage(message, chatType),
+                message.getSenderId(),
+                message.getReceiverId(),
+                message.getGroupId());
+        if (canonical == null) {
+            throw new IllegalArgumentException("missing required routing id for chatType=" + chatType);
+        }
+        return canonical;
+    }
+
+    /**
+     * 计算 INGRESS 队列规范持久身份分区键（s:/g:/n:/ng:）。
+     *
+     * <p>瞬态消息（{@code needHistory == false}）在可构造规范会话时仍复用同一规范键，
+     * 仅在缺少持久路由字段时回退到 {@link #buildQueueKey}。</p>
+     */
+    public static String buildIngressPartitionKey(Message message) {
+        if (message == null) {
+            throw new IllegalArgumentException("message required");
+        }
+        boolean transientMessage = message.getOptions() != null
+                && Boolean.FALSE.equals(message.getOptions().getNeedHistory());
+        if (!transientMessage) {
+            return buildCanonicalConversationId(message);
+        }
+        try {
+            return buildCanonicalConversationId(message);
+        } catch (IllegalArgumentException ignored) {
+            return buildQueueKey(
+                    message.getChatType(),
+                    message.getSenderId(),
+                    message.getReceiverId(),
+                    message.getGroupId());
+        }
+    }
+
     public static String buildConversationId(ChatType chatType, String senderId, String receiverId, String groupId) {
         if (chatType == null) {
             throw new IllegalArgumentException("chatType required");
@@ -108,10 +154,25 @@ public final class ConversationIdUtil {
         if (chatType == null) {
             return null;
         }
-        boolean notification = chatType == ChatType.NOTIFICATION
+        return deriveCanonicalConversationId(
+                chatType,
+                isNotificationMessage(message, chatType),
+                message.getSenderId(),
+                firstNonBlank(message.getReceiverId(), fallbackReceiverId),
+                message.getGroupId());
+    }
+
+    private static boolean isNotificationMessage(Message message, ChatType chatType) {
+        return chatType == ChatType.NOTIFICATION
                 || (message.getOptions() != null && Boolean.TRUE.equals(message.getOptions().getNotification()));
-        String receiverId = firstNonBlank(message.getReceiverId(), fallbackReceiverId);
-        String groupId = message.getGroupId();
+    }
+
+    private static String deriveCanonicalConversationId(
+            ChatType chatType,
+            boolean notification,
+            String senderId,
+            String receiverId,
+            String groupId) {
         if (notification) {
             if (chatType == ChatType.GROUP) {
                 return isBlank(groupId) ? null : "ng:" + groupId;
@@ -119,9 +180,9 @@ public final class ConversationIdUtil {
             return isBlank(receiverId) ? null : notification(receiverId);
         }
         return switch (chatType) {
-            case PRIVATE -> (isBlank(message.getSenderId()) || isBlank(receiverId))
+            case PRIVATE -> (isBlank(senderId) || isBlank(receiverId))
                     ? null
-                    : single(message.getSenderId(), receiverId);
+                    : single(senderId, receiverId);
             case GROUP -> isBlank(groupId) ? null : group(groupId);
             case NOTIFICATION -> isBlank(receiverId) ? null : notification(receiverId);
         };

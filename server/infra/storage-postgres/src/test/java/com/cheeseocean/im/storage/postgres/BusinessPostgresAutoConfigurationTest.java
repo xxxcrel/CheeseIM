@@ -1,5 +1,11 @@
 package com.cheeseocean.im.storage.postgres;
 
+import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.enums.MessageSource;
+import com.cheeseocean.im.common.api.enums.MessageStatus;
+import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.core.business.repository.BlacklistRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
@@ -17,10 +23,16 @@ import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPo
 import com.cheeseocean.im.common.core.business.repository.UserRepository;
 import com.cheeseocean.im.common.core.business.repository.UserSecurityStateRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
+import com.cheeseocean.im.common.core.history.HistoryCommitInput;
+import com.cheeseocean.im.common.core.history.HistoryCommitResult;
+import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
+import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
+import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqAllocator;
 import com.cheeseocean.im.storage.jdbc.business.JdbcStorageRetentionCleaner;
+import com.cheeseocean.im.storage.jdbc.config.BusinessJdbcContext;
 import com.cheeseocean.im.storage.jdbc.config.StorageJdbcRuntime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -28,6 +40,8 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -92,6 +106,7 @@ class BusinessPostgresAutoConfigurationTest {
                     assertThat(context).hasSingleBean(ConversationVersionLogRepository.class);
                     assertThat(context).hasSingleBean(ConversationControlEventRepository.class);
                     assertThat(context).hasSingleBean(JdbcStorageRetentionCleaner.class);
+                    assertThat(context.getBean(JdbcStorageRetentionCleaner.class).hasHistoryRepository()).isTrue();
                     assertThat(context).hasSingleBean(MessageHistoryRepository.class);
 
                     DataSource businessDs = context.getBean(
@@ -116,7 +131,7 @@ class BusinessPostgresAutoConfigurationTest {
                         "cheeseim.storage.type=postgres",
                         "cheeseim.storage.postgres.url=jdbc:h2:mem:" + bizDb
                                 + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
-                        "cheeseim.storage.postgres.history-url=jdbc:h2:mem:" + histDb
+                        "cheeseim.storage.postgres.history.url=jdbc:h2:mem:" + histDb
                                 + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
                         "cheeseim.storage.postgres.driver-class-name=org.h2.Driver",
                         "cheeseim.storage.postgres.username=sa",
@@ -129,6 +144,40 @@ class BusinessPostgresAutoConfigurationTest {
                             HistoryPostgresAutoConfiguration.RUNTIME_BEAN, StorageJdbcRuntime.class);
                     assertThat(historyRuntime.dataSource()).isNotSameAs(businessDs);
                     assertThat(historyRuntime.isOwned()).isTrue();
+
+                    BusinessJdbcContext businessContext = context.getBean(BusinessJdbcContext.class);
+                    Integer bizSeqTables = businessContext.jdbcTemplate().queryForObject(
+                            "SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = 'im_conversation_sequence'",
+                            Integer.class);
+                    Integer histSeqTables = historyRuntime.jdbcTemplate().queryForObject(
+                            "SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = 'im_conversation_sequence'",
+                            Integer.class);
+                    assertThat(bizSeqTables).isZero();
+                    assertThat(histSeqTables).isEqualTo(1);
+
+                    MessageHistoryRepository historyRepo = context.getBean(MessageHistoryRepository.class);
+                    ConversationSequenceRepository seqRepo = context.getBean(ConversationSequenceRepository.class);
+                    Message msg = new Message();
+                    msg.setSenderId("u1");
+                    msg.setReceiverId("u2");
+                    msg.setClientMsgId("c-split-1");
+                    msg.setChatType(ChatType.PRIVATE);
+                    msg.setContentType(ContentType.TEXT);
+                    msg.setContent("split".getBytes(StandardCharsets.UTF_8));
+                    msg.setSendTime(1_000L);
+                    msg.setCreateTime(1_000L);
+                    msg.setStatus(MessageStatus.ACCEPTED);
+                    msg.setPlatformType(PlatformType.OSX);
+                    msg.setSource(MessageSource.USER);
+                    String fp = MessageSendFingerprint.payload(msg);
+                    List<HistoryCommitResult> committed = historyRepo.commitBatch(
+                            List.of(new HistoryCommitInput(0, "s:u1:u2", fp, msg, 0L, false)));
+                    assertThat(committed).hasSize(1);
+                    assertThat(committed.get(0).status()).isEqualTo(HistoryCommitStatus.NEWLY_COMMITTED);
+                    assertThat(committed.get(0).seq()).isEqualTo(1L);
+                    assertThat(historyRepo.findCommittedMaxSeq("s:u1:u2")).isEqualTo(1L);
+                    assertThat(seqRepo.getMaxSeq("s:u1:u2")).isEqualTo(1L);
+                    assertThat(context.getBean(JdbcStorageRetentionCleaner.class).hasHistoryRepository()).isTrue();
                 });
     }
 
@@ -150,7 +199,10 @@ class BusinessPostgresAutoConfigurationTest {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasSingleBean(UserRepository.class);
                     assertThat(context).doesNotHaveBean(MessageHistoryRepository.class);
+                    assertThat(context).doesNotHaveBean(ConversationSequenceRepository.class);
+                    assertThat(context).doesNotHaveBean(ConversationSeqAllocator.class);
                     assertThat(context).doesNotHaveBean(HistoryPostgresAutoConfiguration.RUNTIME_BEAN);
+                    assertThat(context.getBean(JdbcStorageRetentionCleaner.class).hasHistoryRepository()).isFalse();
                 });
     }
 

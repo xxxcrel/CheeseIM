@@ -13,7 +13,6 @@ import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
@@ -93,7 +92,6 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
 
     ConversationSyncServiceImpl(
             ConversationService conversationService,
-            ConversationSequenceRepository conversationSequenceRepository,
             UserConversationSyncPointRepository syncPointRepository,
             ConversationStateStore conversationStateStore,
             MessageHistoryQueryService messageHistoryQueryService,
@@ -254,12 +252,16 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             return response;
         }
 
+        if (messageHistoryQueryService == null) {
+            throw new IllegalStateException("MessageHistoryQueryService is unavailable");
+        }
         // 多会话优先合并为单次批量 Dubbo RPC，并叠加消息条数与响应字节双预算保护。
-        Map<String, SeqRangePage> batchPages = effectiveRanges.size() > 1
-                ? messageHistoryQueryService.pullMessagesPagesBatch(
-                        effectiveRanges, effectiveLimit, MAX_TOTAL_PULLED_MESSAGES, maxTotalPulledBytes)
-                : null;
-        if (batchPages != null) {
+        if (effectiveRanges.size() > 1) {
+            Map<String, SeqRangePage> batchPages = messageHistoryQueryService.pullMessagesPagesBatch(
+                    effectiveRanges, effectiveLimit, MAX_TOTAL_PULLED_MESSAGES, maxTotalPulledBytes);
+            if (batchPages == null) {
+                throw new IllegalStateException("History query service returned null batch pages");
+            }
             int totalMessages = 0;
             int totalBytes = 0;
             boolean truncatedByBytes = false;
@@ -344,28 +346,13 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                             effective.getEndSeq(),
                             perConvLimit,
                             versionRanges);
-            List<Message> rawMessages;
-            long returnedEndSeq;
-            boolean completed;
-            if (page != null) {
-                rawMessages = page.getMessages() == null ? new ArrayList<>() : page.getMessages();
-                returnedEndSeq = page.getCoveredEndSeq();
-                completed = page.isCompleted();
-            } else {
-                rawMessages = messageHistoryQueryService.pullMessagesBySeqRange(
-                        conversationId,
-                        effective.getBeginSeq(),
-                        effective.getEndSeq(),
-                        perConvLimit
-                );
-                if (rawMessages == null) {
-                    rawMessages = new ArrayList<>();
-                }
-                returnedEndSeq = rawMessages.isEmpty()
-                        ? Math.max(0L, effective.getBeginSeq() - 1L)
-                        : rawMessages.get(rawMessages.size() - 1).getSeq();
-                completed = returnedEndSeq >= effective.getEndSeq() || rawMessages.size() < perConvLimit;
+            if (page == null) {
+                throw new IllegalStateException(
+                        "History query service returned null page: conversationId=" + conversationId);
             }
+            List<Message> rawMessages = page.getMessages() == null ? new ArrayList<>() : page.getMessages();
+            long returnedEndSeq = page.getCoveredEndSeq();
+            boolean completed = page.isCompleted();
 
             List<Message> messages = new ArrayList<>(rawMessages.size());
             boolean convTruncatedByBytes = false;

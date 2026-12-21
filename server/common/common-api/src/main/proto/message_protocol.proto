@@ -7,14 +7,12 @@ option java_package = "com.cheeseocean.im.common.api.protocol.proto";
 option java_outer_classname = "MessageProtocolProto";
 
 message ProtoMessageOptions {
+  reserved 2, 6, 8;
   optional bool need_history = 1;
-  optional bool need_conversation = 2;
   optional bool need_unread_count = 3;
   optional bool need_online_push = 4;
   optional bool need_offline_push = 5;
-  optional bool sender_sync = 6;
   optional bool notification = 7;
-  optional bool need_last_message = 8;
 }
 
 message ProtoOfflinePushInfo {

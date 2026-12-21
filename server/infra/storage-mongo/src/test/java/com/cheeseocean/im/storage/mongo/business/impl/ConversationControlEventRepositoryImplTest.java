@@ -5,7 +5,6 @@ import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationControlEventCursorDoc;
 import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationControlEventDoc;
-import com.mongodb.client.result.UpdateResult;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -116,7 +115,6 @@ class ConversationControlEventRepositoryImplTest {
         AtomicLong cursor = new AtomicLong(10L);
         AtomicBoolean failSecondInsertOnce = new AtomicBoolean(true);
         AtomicLong eventInsertAttempts = new AtomicLong();
-        when(mongo.findById(anyString(), eq(ConversationControlEventCursorDoc.class))).thenReturn(null);
         when(mongo.findAndModify(any(Query.class), any(Update.class), any(),
                 eq(ConversationControlEventCursorDoc.class))).thenAnswer(invocation -> {
             Update update = invocation.getArgument(1);
@@ -127,8 +125,6 @@ class ConversationControlEventRepositoryImplTest {
         });
         when(mongo.findById(anyString(), eq(ConversationControlEventDoc.class)))
                 .thenAnswer(invocation -> stored.get(invocation.getArgument(0)));
-        when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventCursorDoc.class)))
-                .thenReturn(mock(UpdateResult.class));
         when(mongo.insert(any(ConversationControlEventDoc.class)))
                 .thenAnswer(invocation -> {
                     if (eventInsertAttempts.incrementAndGet() == 2L && failSecondInsertOnce.getAndSet(false)) {
@@ -162,7 +158,6 @@ class ConversationControlEventRepositoryImplTest {
         MongoTemplate mongo = mock(MongoTemplate.class);
         Map<String, ConversationControlEventDoc> stored = new ConcurrentHashMap<>();
         AtomicLong cursor = new AtomicLong(0L);
-        when(mongo.findById(anyString(), eq(ConversationControlEventCursorDoc.class))).thenReturn(null);
         when(mongo.findAndModify(any(Query.class), any(Update.class), any(),
                 eq(ConversationControlEventCursorDoc.class))).thenAnswer(invocation -> {
             Update update = invocation.getArgument(1);
@@ -171,8 +166,6 @@ class ConversationControlEventRepositoryImplTest {
             doc.setCursor(cursor.addAndGet(delta));
             return doc;
         });
-        when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventCursorDoc.class)))
-                .thenReturn(mock(UpdateResult.class));
         when(mongo.insert(any(ConversationControlEventDoc.class)))
                 .thenAnswer(invocation -> {
                     ConversationControlEventDoc doc = invocation.getArgument(0);
@@ -193,10 +186,9 @@ class ConversationControlEventRepositoryImplTest {
             prevCursor = saved.getCursor();
         }
 
-        Mockito.verify(mongo, Mockito.times(1))
-                .findById(eq(ConversationControlEventCursorDoc.GLOBAL_CURSOR_ID),
-                        eq(ConversationControlEventCursorDoc.class));
-        Mockito.verify(mongo, Mockito.times(1))
+        Mockito.verify(mongo, Mockito.never())
+                .findById(anyString(), eq(ConversationControlEventCursorDoc.class));
+        Mockito.verify(mongo, Mockito.never())
                 .upsert(any(Query.class), any(Update.class), eq(ConversationControlEventCursorDoc.class));
         Mockito.verify(mongo, Mockito.times(2))
                 .findAndModify(any(Query.class), any(Update.class), any(),
@@ -223,7 +215,6 @@ class ConversationControlEventRepositoryImplTest {
         MongoTemplate mongo = mock(MongoTemplate.class);
         ConversationControlEventCursorDoc cursorDoc = new ConversationControlEventCursorDoc();
         cursorDoc.setCursor(42L);
-        when(mongo.findById(anyString(), eq(ConversationControlEventCursorDoc.class))).thenReturn(cursorDoc);
         when(mongo.findAndModify(any(Query.class), any(Update.class), any(),
                 eq(ConversationControlEventCursorDoc.class))).thenReturn(cursorDoc);
 
@@ -268,9 +259,6 @@ class ConversationControlEventRepositoryImplTest {
         when(bulkOps.insert(any(List.class))).thenReturn(bulkOps);
         ConversationControlEventCursorDoc cursorDoc = new ConversationControlEventCursorDoc();
         cursorDoc.setCursor(256L);
-        when(mongo.findById(anyString(), eq(ConversationControlEventCursorDoc.class))).thenReturn(null);
-        when(mongo.upsert(any(Query.class), any(Update.class), eq(ConversationControlEventCursorDoc.class)))
-                .thenReturn(mock(UpdateResult.class));
         when(mongo.findAndModify(any(Query.class), any(Update.class), any(),
                 eq(ConversationControlEventCursorDoc.class))).thenReturn(cursorDoc);
 

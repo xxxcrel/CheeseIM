@@ -278,7 +278,9 @@ class ConnectionBindServiceTest {
         properties.getLoginLease().setEnforce(enforceLease);
         when(leases.claim(any(), any(), anyInt())).thenReturn(
                 new LoginLeaseClaim(LoginLeaseClaim.Status.ACCEPTED, 1, List.of()));
-        manager = new ConnectionManager(provider(routes), provider(null), new NodeIdentityProvider("test-node"),
+        NodeIdentityProvider nodeIdentity = new NodeIdentityProvider(
+                "test-node", "cheese-im-postoffice", "default", "", "");
+        manager = new ConnectionManager(provider(routes), provider(null), nodeIdentity,
                 properties, provider(leases), provider(publisher));
         binder = new ConnectionBindService(manager);
     }

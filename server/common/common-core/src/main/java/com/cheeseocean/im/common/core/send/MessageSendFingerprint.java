@@ -3,6 +3,7 @@ package com.cheeseocean.im.common.core.send;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
+import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.google.protobuf.CodedOutputStream;
 
@@ -13,7 +14,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HexFormat;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -29,14 +32,21 @@ public final class MessageSendFingerprint {
     private MessageSendFingerprint() {
     }
 
+    /**
+     * 计算规范业务载荷 SHA-256 指纹；仅涵盖业务正文、附件引用、静态选项与属性，排除服务端派生字段及动态推送策略改写。
+     */
     public static String payload(Message message) {
-        ProtoMessage canonical = ProtoMessageMapper.toProto(message).toBuilder()
+        ProtoMessage.Builder builder = ProtoMessageMapper.toProto(message).toBuilder()
                 .clearServerMsgId()
                 .clearSendTime()
                 .clearCreateTime()
                 .clearStatus()
-                .clearSeq()
-                .build();
+                .clearSeq();
+        if (builder.hasOptions()) {
+            // 动态权限/免打扰策略会改写 needOfflinePush，排除该运行时投递位以保证重放与死信恢复指纹一致。
+            builder.setOptions(builder.getOptions().toBuilder().clearNeedOfflinePush().build());
+        }
+        ProtoMessage canonical = builder.build();
         try {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream(canonical.getSerializedSize());
             CodedOutputStream output = CodedOutputStream.newInstance(bytes);
@@ -47,6 +57,26 @@ public final class MessageSendFingerprint {
         } catch (IOException exception) {
             throw new IllegalStateException("Failed to serialize message fingerprint", exception);
         }
+    }
+
+    /**
+     * 优先复用消息携带的原始业务指纹，缺失时回退按当前规范载荷重新计算。
+     */
+    public static String resolvePayloadFingerprint(Message message) {
+        if (message != null && message.getPayloadFingerprint() != null && !message.getPayloadFingerprint().isBlank()) {
+            return message.getPayloadFingerprint();
+        }
+        return payload(message);
+    }
+
+    /**
+     * 计算 {@code serverMsgId} 的 SHA-256 十六进制摘要，用于入站去重键构造。
+     */
+    public static String serverMessageIdHash(String serverMsgId) {
+        if (serverMsgId == null) {
+            throw new IllegalArgumentException("serverMsgId required");
+        }
+        return sha256(serverMsgId.getBytes(StandardCharsets.UTF_8));
     }
 
     public static String identity(String senderId, String conversationId, String clientMsgId) {
@@ -71,6 +101,24 @@ public final class MessageSendFingerprint {
     }
 
     /**
+     * 优先按持久化映射的原始指纹校验重放一致性；无指纹时回退比对已持久化历史槽位载荷。
+     */
+    public static boolean matchesPersisted(
+            String incomingFingerprint,
+            Message incoming,
+            MessageIdMapping mapping,
+            MessageSlot slot) {
+        if (mapping != null && mapping.getPayloadFingerprint() != null && !mapping.getPayloadFingerprint().isBlank()) {
+            String candidateFingerprint = incomingFingerprint;
+            if (candidateFingerprint == null || candidateFingerprint.isBlank()) {
+                candidateFingerprint = incoming == null ? null : resolvePayloadFingerprint(incoming);
+            }
+            return Objects.equals(candidateFingerprint, mapping.getPayloadFingerprint());
+        }
+        return slot != null && matchesPersistedPayload(incoming, slot);
+    }
+
+    /**
      * 校验重放消息的规范业务载荷是否与已持久化历史槽位一致，忽略网关时间戳与动态推送策略差异。
      */
     public static boolean matchesPersistedPayload(Message incoming, MessageSlot persisted) {
@@ -82,12 +130,17 @@ public final class MessageSendFingerprint {
         if (!Objects.equals(incomingChatType, persisted.getSessionType())
                 || !Objects.equals(incomingContentType, persisted.getContentType())
                 || !Objects.equals(normalizeBlank(incoming.getReceiverId()), normalizeBlank(persisted.getReceiverId()))
-                || !Objects.equals(normalizeBlank(incoming.getGroupId()), normalizeBlank(persisted.getGroupId()))) {
+                || !Objects.equals(normalizeBlank(incoming.getGroupId()), normalizeBlank(persisted.getGroupId()))
+                || !Objects.equals(normalizeAttributes(incoming.getAttributes()), normalizeAttributes(persisted.getAttributes()))) {
             return false;
         }
         byte[] persistedContent = toBytes(persisted.getContent());
         byte[] incomingContent = incoming.getContent() == null ? new byte[0] : incoming.getContent();
         return Arrays.equals(incomingContent, persistedContent);
+    }
+
+    private static Map<String, String> normalizeAttributes(Map<String, String> attributes) {
+        return attributes == null || attributes.isEmpty() ? Collections.emptyMap() : attributes;
     }
 
     private static byte[] toBytes(Object value) {

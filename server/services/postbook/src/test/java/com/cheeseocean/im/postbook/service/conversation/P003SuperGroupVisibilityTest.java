@@ -44,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -274,6 +275,50 @@ class P003SuperGroupVisibilityTest {
         Map<String, Long> batch = syncService.getConversationMaxSeqs(userId, List.of(superConv, emptySuperConv));
         assertEquals(101L, batch.get(superConv));
         assertEquals(0L, batch.get(emptySuperConv));
+    }
+
+    @Test
+    void mixedColdBatchUsesOneFilteredHistoryQueryAndKeepsPersonalDeleteBoundary() {
+        String userId = "u1";
+        String personalConv = "s:u1:u2";
+        String superConv = "g:versioned-super";
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        when(stateStore.getUserMaxSeqBatch(eq(userId), anyList())).thenReturn(Map.of());
+        when(stateStore.getConversationPublishedBatch(anyList())).thenReturn(Map.of());
+
+        UserConversationSyncPoint personalPoint = new UserConversationSyncPoint();
+        personalPoint.setUserId(userId);
+        personalPoint.setConversationId(personalConv);
+        personalPoint.setMaxSeq(100L);
+        personalPoint.setDeletedSeq(105L);
+        UserConversationSyncPointRepository syncPoints = mock(UserConversationSyncPointRepository.class);
+        when(syncPoints.findByIds(eq(userId), anyList())).thenReturn(List.of(personalPoint));
+
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        Group group = group("versioned-super", GroupTypeEnum.SUPER_GROUP, 3L);
+        when(groupRepo.findByIds(anyList())).thenReturn(List.of(group));
+        GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
+        when(epochRepo.findForUser(eq(userId), anyList()))
+                .thenReturn(List.of(epoch("versioned-super", userId, 2L, Long.MAX_VALUE)));
+
+        MessageHistoryQueryService historyQuery = mock(MessageHistoryQueryService.class);
+        when(historyQuery.findMaxPersistedSeqBatch(anyList()))
+                .thenReturn(Map.of(personalConv, 101L, superConv, 102L));
+
+        ConversationVisibilityResolver resolver = new ConversationVisibilityResolver(
+                stateStore, syncPoints, groupRepo, mock(GroupMemberRepository.class), epochRepo);
+        Map<String, ConversationVisibilityResolver.VisibleConversationRange> ranges =
+                resolver.resolveBatch(userId, List.of(personalConv, superConv), historyQuery);
+
+        assertEquals(101L, ranges.get(personalConv).publishedMaxSeq());
+        assertEquals(105L, ranges.get(personalConv).minSeq(), "删除边界仍限制个人历史拉取下界");
+        assertEquals(102L, ranges.get(superConv).publishedMaxSeq());
+        verify(historyQuery).findMaxPersistedSeqBatch(argThat(requests -> requests.size() == 2
+                && requests.stream().anyMatch(request -> request.getConversationId().equals(personalConv))
+                && requests.stream().anyMatch(request -> request.getConversationId().equals(superConv)
+                        && request.getVisibleVersionRanges().equals(List.of(
+                                new MemberVersionRange(2L, Long.MAX_VALUE))))));
+        verify(historyQuery, never()).findMaxPersistedSeq(anyString(), any());
     }
 
     @Test

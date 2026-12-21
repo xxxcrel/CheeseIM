@@ -1,6 +1,8 @@
 package com.cheeseocean.im.storage.mysql;
 
+import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqAllocator;
 import com.cheeseocean.im.storage.jdbc.history.JdbcMessageHistoryRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -49,20 +51,17 @@ class HistoryMysqlAutoConfigurationTest {
                         "cheeseim.storage.mysql.schema-init-enabled=true")
                 .run(context -> {
                     assertThat(context).hasSingleBean(MessageHistoryRepository.class);
+                    assertThat(context).hasSingleBean(ConversationSeqAllocator.class);
+                    assertThat(context).hasSingleBean(ConversationSequenceRepository.class);
                     assertThat(context.getBean(MessageHistoryRepository.class))
                             .isInstanceOf(JdbcMessageHistoryRepository.class);
                     assertThat(context.getBean(MessageHistoryRepository.class)
                             .findRecentMessages("s:u1:u2", 10)).isEmpty();
+                    ConversationSequenceRepository seqRepo = context.getBean(ConversationSequenceRepository.class);
+                    seqRepo.setMinSeq("s:u1:u2", 5L);
+                    assertThat(seqRepo.getMinSeq("s:u1:u2")).isEqualTo(5L);
+                    assertThat(seqRepo.getMaxSeq("s:u1:u2")).isZero();
                 });
-    }
-
-    @Test
-    void shouldFailFastOnHeterogeneousEngineConfiguration() {
-        contextRunner
-                .withPropertyValues(
-                        "cheeseim.storage.type=mongo",
-                        "cheeseim.storage.history.type=mysql")
-                .run(context -> assertThat(context).hasFailed());
     }
 
     @Test

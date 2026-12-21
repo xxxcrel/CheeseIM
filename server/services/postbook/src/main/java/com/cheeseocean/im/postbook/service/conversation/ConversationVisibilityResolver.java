@@ -446,13 +446,23 @@ final class ConversationVisibilityResolver {
         Map<String, Long> hotUserMaxByConv = loadHotUserMax(userId, personalConvIds);
         Map<String, Long> resolvedMaxSeq = new HashMap<>(authorizedIds.size());
         List<String> needPublishedProgressIds = new ArrayList<>(superGroupConvIds);
+        List<SeqRangeRequest> historyFallbackRequests = new ArrayList<>();
 
         for (String convId : personalConvIds) {
-            long hotUserMax = Math.max(0L, hotUserMaxByConv.getOrDefault(convId, 0L));
+            Long cachedUserMax = hotUserMaxByConv.get(convId);
+            long hotUserMax = cachedUserMax == null ? 0L : Math.max(0L, cachedUserMax);
             long persistedUserMax = readPersistedUserMax(userId, convId, syncPointsByConv, personalConvIds.size() == 1);
             long personalMax = Math.max(hotUserMax, persistedUserMax);
             if (personalMax > 0L) {
                 resolvedMaxSeq.put(convId, personalMax);
+                // 有持久个人位点但缺热缓存时，位点只能证明已知下界；历史中可能已有更晚提交消息。
+                // 用一次批量可见历史查询补齐冷缓存尾部，绝不以无授权的全局发布上界代替。
+                if (hotUserMax <= 0L && persistedUserMax > 0L && historyQueryService != null) {
+                    SeqRangeRequest request = new SeqRangeRequest();
+                    request.setConversationId(convId);
+                    request.setVisibleVersionRanges(versionRangesByConv.get(convId));
+                    historyFallbackRequests.add(request);
+                }
             } else {
                 needPublishedProgressIds.add(convId);
             }
@@ -461,7 +471,6 @@ final class ConversationVisibilityResolver {
         // 4. 超级群（及个人热/持久均缺失的会话）读取群级/会话级热发布进度，按成员版本区间核验归属。
         Map<String, ConversationStateStore.PublishedProgress> publishedByConv =
                 loadConversationPublished(needPublishedProgressIds);
-        List<SeqRangeRequest> historyFallbackRequests = new ArrayList<>();
 
         for (String convId : needPublishedProgressIds) {
             List<MemberVersionRange> ranges = versionRangesByConv.get(convId);
@@ -482,7 +491,7 @@ final class ConversationVisibilityResolver {
             Map<String, Long> persistedHistoryMax = loadPersistedHistoryMax(historyQueryService, historyFallbackRequests);
             for (SeqRangeRequest req : historyFallbackRequests) {
                 long persistedMax = Math.max(0L, persistedHistoryMax.getOrDefault(req.getConversationId(), 0L));
-                resolvedMaxSeq.put(req.getConversationId(), persistedMax);
+                resolvedMaxSeq.merge(req.getConversationId(), persistedMax, Math::max);
             }
         }
 

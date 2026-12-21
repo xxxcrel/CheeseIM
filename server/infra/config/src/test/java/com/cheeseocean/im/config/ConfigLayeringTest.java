@@ -103,6 +103,9 @@ class ConfigLayeringTest {
                 .isEqualTo("readinessState,storage,redis");
         assertThat(env.getProperty("cheeseim.storage.type")).isEqualTo("postgres");
         assertThat(env.getProperty("cheeseim.storage.enabled-domains")).isEqualTo("business,history");
+        assertThat(env.containsProperty("cheeseim.storage.postgres.history.url")).isTrue();
+        assertThat(env.getProperty("cheeseim.queue.listeners.postmaster-history.concurrency")).isNull();
+        assertThat(env.getProperty("cheeseim.conversation-seq.deployment-mode")).isNull();
         assertThat(env.getProperty("cheeseim.object-storage.enabled")).isEqualTo("true");
         assertThat(env.getProperty("cheeseim.object-storage.providers.primary.bucket")).isEqualTo("cheeseim-media");
         assertThat(env.getProperty("cheeseim.queue.type")).isEqualTo("chronicle");
@@ -172,8 +175,18 @@ class ConfigLayeringTest {
 
         ConfigurableEnvironment postmaster = loadEnvironment("application-postmaster", List.of("cluster"), clusterEnv);
         assertThat(postmaster.getProperty("cheeseim.queue.consumer.retry-interval-millis")).isEqualTo("1000");
+        assertThat(postmaster.getProperty("cheeseim.storage.enabled-domains")).isEqualTo("business,history");
         assertThat(postmaster.getProperty("cheeseim.storage.postgres.prepare-threshold")).isEqualTo("0");
         assertThat(postmaster.getProperty("cheeseim.queue.listeners.postmaster-ingress.concurrency")).isEqualTo("8");
+        assertThat(postmaster.getProperty("cheeseim.queue.listeners.postmaster-history.concurrency")).isNull();
+        assertThat(postmaster.getProperty("cheeseim.conversation-seq.deployment-mode")).isNull();
+        assertThat(postmaster.getProperty("cheeseim.conversation-seq.single-reserve-size")).isNull();
+        assertThat(postmaster.getProperty("cheeseim.conversation-seq.group-reserve-size")).isNull();
+        assertThat(postmaster.getProperty("cheeseim.queue.kafka.topics.topic-partitions.ingress")).isEqualTo("64");
+        assertThat(postmaster.getProperty("cheeseim.queue.kafka.topics.topic-partitions.delivery")).isEqualTo("128");
+        assertThat(postmaster.getProperty("cheeseim.queue.kafka.topics.topic-partitions.group-fanout")).isEqualTo("64");
+        assertThat(postmaster.getProperty("cheeseim.queue.kafka.topics.topic-partitions.offlinepush")).isEqualTo("64");
+        assertThat(postmaster.getProperty("cheeseim.queue.kafka.topics.topic-partitions.history")).isNull();
 
         ConfigurableEnvironment postdepot = loadEnvironment("application-postdepot", List.of("cluster"), clusterEnv);
         assertThat(postdepot.getProperty("cheeseim.object-storage.enabled")).isEqualTo("true");
@@ -193,7 +206,11 @@ class ConfigLayeringTest {
         assertThat(ops.getProperty("cheeseim.storage.enabled-domains")).isEqualTo("business");
         assertThat(ops.getProperty("cheeseim.queue.type")).isEqualTo("kafka");
         assertThat(ops.getProperty("cheeseim.queue.kafka.topics.auto-create-enabled")).isEqualTo("false");
+        assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.ingress")).isEqualTo("64");
         assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.delivery")).isEqualTo("128");
+        assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.group-fanout")).isEqualTo("64");
+        assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.offlinepush")).isEqualTo("64");
+        assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.history")).isNull();
         assertThat(ops.getProperty("cheeseim.queue.dlt.operations.enabled")).isEqualTo("true");
     }
 

@@ -2,8 +2,11 @@ package com.cheeseocean.im.postmaster.listener;
 
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
+import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
+import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
@@ -137,8 +140,8 @@ public class GroupFanoutEventListener {
                 "",
                 memberPageSize);
         if (firstPage == null || !firstPage.isHasMore()) {
-            boolean pageReady = processPage(event, messages, minSeq, maxSeq, firstPage);
-            if (event.isCreateConversation() && pageReady) {
+            PageOutcome outcome = processPage(event, messages, minSeq, maxSeq, firstPage);
+            if (event.isCreateConversation() && outcome.allMembersReadyForEventVersion()) {
                 markViewReadySafely(event.getConversationId(), expectedViewReadyToken, targetViewReadyValue);
             }
             return;
@@ -193,7 +196,8 @@ public class GroupFanoutEventListener {
                     }
                     return;
                 }
-                allPagesReady &= processPage(event, messages, minSeq, maxSeq, page);
+                allPagesReady &= processPage(event, messages, minSeq, maxSeq, page)
+                        .allMembersReadyForEventVersion();
                 if (!page.isHasMore()) {
                     requireCompleted(event.getJobId(), ownerToken, claim.generation());
                     if (event.isCreateConversation() && startedFromBeginning && allPagesReady) {
@@ -232,7 +236,7 @@ public class GroupFanoutEventListener {
         }
     }
 
-    private boolean processPage(
+    private PageOutcome processPage(
             GroupFanoutEvent event,
             List<Message> messages,
             long minSeq,
@@ -243,7 +247,27 @@ public class GroupFanoutEventListener {
             if (page != null && page.isHasMore()) {
                 throw new IllegalStateException("Group member page cannot be empty when hasMore=true");
             }
-            return false;
+            return new PageOutcome(false);
+        }
+        // 取消息原成员版本页与当前群成员授权的交集：剔除已退群/解散成员，严禁扩大到后续新入群成员。
+        GroupMessageSendPermissionResult permissionResult =
+                groupMembershipFacade.checkSendPermissions(event.getGroupId(), members);
+        if (permissionResult == null || permissionResult.getDecisions() == null) {
+            throw new IllegalStateException(
+                    "Group authorization provider returned incomplete result: groupId=" + event.getGroupId());
+        }
+        List<String> authorizedMembers = new ArrayList<>(members.size());
+        for (String memberId : members) {
+            if (memberId == null || memberId.isBlank()) {
+                continue;
+            }
+            GroupMessageSendPermissionDecision decision = permissionResult.decisionFor(memberId);
+            if (decision != null && isAuthorizedToReceive(decision.permission())) {
+                authorizedMembers.add(memberId);
+            }
+        }
+        if (authorizedMembers.isEmpty()) {
+            return new PageOutcome(false);
         }
         boolean pageReady = true;
         if (event.isCreateConversation()) {
@@ -251,12 +275,21 @@ public class GroupFanoutEventListener {
                 throw new IllegalStateException("ConversationService is unavailable for group conversation creation");
             }
             pageReady = conversationService.ensureGroupChatConversations(
-                    event.getGroupId(), event.getConversationId(), members, maxSeq);
+                    event.getGroupId(), event.getConversationId(), authorizedMembers, maxSeq);
         }
-        for (List<String> batch : planner.partition(members)) {
+        for (List<String> batch : planner.partition(authorizedMembers)) {
             fanoutBatch(event, messages, minSeq, maxSeq, batch);
         }
-        return pageReady;
+        boolean sameMembershipVersion = permissionResult.getMembershipVersion() <= 0L
+                || permissionResult.getMembershipVersion() == event.getMembershipVersion();
+        return new PageOutcome(pageReady && sameMembershipVersion && authorizedMembers.size() == members.size());
+    }
+
+    private static boolean isAuthorizedToReceive(GroupSendPermissionCode code) {
+        return code == GroupSendPermissionCode.ALLOWED || code == GroupSendPermissionCode.MEMBER_MUTED;
+    }
+
+    private record PageOutcome(boolean allMembersReadyForEventVersion) {
     }
 
     private static final String PROBE_CLAIM_FAILED_SENTINEL = "__PROBE_CLAIM_FAILED__";
@@ -349,7 +382,7 @@ public class GroupFanoutEventListener {
                     .sorted()
                     .toList();
             advances.add(new ConversationStateStore.UserMaxSeqAdvance(
-                    memberId, event.getConversationId(), maxSeq, unreadSeqs.size(), minSeq, unreadSeqs));
+                    memberId, event.getConversationId(), maxSeq, minSeq, unreadSeqs));
         }
         messageProducer.publishForTargets(messages, targets);
         // 整批推进成员热 maxSeq 与按 seq 去重的未读增量，减少逐成员 Redis 往返。

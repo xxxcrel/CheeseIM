@@ -5,7 +5,10 @@ import com.cheeseocean.im.storage.jdbc.business.JooqSupport;
 import com.cheeseocean.im.storage.jdbc.config.StorageJdbcDataSourceFactory;
 import org.jooq.DSLContext;
 import org.jooq.Query;
+import org.jooq.Record3;
+import org.jooq.Row3;
 import org.jooq.SQLDialect;
+import org.jooq.Table;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +17,7 @@ import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_FRIENDSHIP;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_GROUP;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_GROUP_MEMBER_EPOCH;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_MESSAGE_HISTORY;
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_MESSAGE_ID_MAPPING;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_USER_CONVERSATION;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_USER_CONVERSATION_SYNC_POINT;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -125,21 +129,33 @@ class JooqSqlRenderingTest {
                 .containsIgnoringCase("merge into")
                 .containsIgnoringCase("greatest");
 
-        String pgAdd = pg.render(
-                pg.insertInto(
-                                IM_CONVERSATION_SEQUENCE,
-                                IM_CONVERSATION_SEQUENCE.CONVERSATION_ID,
-                                IM_CONVERSATION_SEQUENCE.MAX_SEQ,
-                                IM_CONVERSATION_SEQUENCE.MIN_SEQ)
-                        .values((String) null, null, null)
-                        .onConflict(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID)
-                        .doUpdate()
-                        .set(
-                                IM_CONVERSATION_SEQUENCE.MAX_SEQ,
-                                IM_CONVERSATION_SEQUENCE.MAX_SEQ.plus(DSL.excluded(IM_CONVERSATION_SEQUENCE.MAX_SEQ))));
-        assertThat(pgAdd)
-                .containsIgnoringCase("on conflict")
-                .containsIgnoringCase("excluded.max_seq");
+        String pgSeqLock = pg.render(
+                pg.select(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID, IM_CONVERSATION_SEQUENCE.MAX_SEQ)
+                        .from(IM_CONVERSATION_SEQUENCE)
+                        .where(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID.in("s:u1:u2", "g:crew"))
+                        .orderBy(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID.asc())
+                        .forUpdate());
+        assertThat(pgSeqLock)
+                .containsIgnoringCase("order by im_conversation_sequence.conversation_id asc")
+                .containsIgnoringCase("for update");
+
+        @SuppressWarnings("unchecked")
+        Row3<String, String, String>[] rows = new Row3[] {
+                DSL.row("s:u1:u2", "u1", "c1"),
+                DSL.row("g:crew", "u2", "c2")
+        };
+        Table<Record3<String, String, String>> keysTable = DSL.values(rows)
+                .as("k", "conversation_id", "sender_id", "client_msg_id");
+        String pgValuesJoin = pg.render(
+                pg.select(IM_MESSAGE_ID_MAPPING.fields())
+                        .from(IM_MESSAGE_ID_MAPPING)
+                        .join(keysTable)
+                        .on(IM_MESSAGE_ID_MAPPING.CONVERSATION_ID.eq(keysTable.field("conversation_id", String.class))
+                                .and(IM_MESSAGE_ID_MAPPING.SENDER_ID.eq(keysTable.field("sender_id", String.class)))
+                                .and(IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID.eq(keysTable.field("client_msg_id", String.class)))));
+        assertThat(pgValuesJoin)
+                .containsIgnoringCase("values (?, ?, ?)")
+                .containsIgnoringCase("im_message_id_mapping.payload_fingerprint");
 
         String tupleSql = pg.render(
                 pg.selectFrom(IM_GROUP_MEMBER_EPOCH)

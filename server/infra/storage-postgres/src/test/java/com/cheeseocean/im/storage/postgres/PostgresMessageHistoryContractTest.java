@@ -1,6 +1,7 @@
 package com.cheeseocean.im.storage.postgres;
 
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqAllocator;
 import com.cheeseocean.im.storage.jdbc.config.StorageJdbcDataSourceFactory;
 import com.cheeseocean.im.storage.jdbc.history.AbstractMessageHistoryRepositoryContractTest;
 import com.cheeseocean.im.storage.jdbc.history.JdbcMessageHistoryRepository;
@@ -23,7 +24,9 @@ import java.util.UUID;
 class PostgresMessageHistoryContractTest extends AbstractMessageHistoryRepositoryContractTest {
 
     private HikariDataSource dataSource;
-    private MessageHistoryRepository repository;
+    private DSLContext dsl;
+    private TransactionTemplate transactionTemplate;
+    private JdbcMessageHistoryRepository repository;
 
     @BeforeEach
     void setUp() {
@@ -33,12 +36,13 @@ class PostgresMessageHistoryContractTest extends AbstractMessageHistoryRepositor
         config.setDriverClassName("org.h2.Driver");
         config.setUsername("sa");
         config.setPassword("");
+        config.setMaximumPoolSize(16);
         dataSource = new HikariDataSource(config);
         StorageJdbcDataSourceFactory.initializeSchema(
                 dataSource, PostgresSqlDialect.INSTANCE.historySchemaLocation());
-        DSLContext dsl = StorageJdbcDataSourceFactory.createDslContext(dataSource, PostgresSqlDialect.INSTANCE, 10);
-        TransactionTemplate transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
-        repository = new JdbcMessageHistoryRepository(dsl, transactionTemplate, new ObjectMapper());
+        dsl = StorageJdbcDataSourceFactory.createDslContext(dataSource, PostgresSqlDialect.INSTANCE, 10);
+        transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        repository = createRepository(0L);
     }
 
     @AfterEach
@@ -51,5 +55,25 @@ class PostgresMessageHistoryContractTest extends AbstractMessageHistoryRepositor
     @Override
     protected MessageHistoryRepository repository() {
         return repository;
+    }
+
+    @Override
+    protected DSLContext dsl() {
+        return dsl;
+    }
+
+    @Override
+    protected TransactionTemplate transactionTemplate() {
+        return transactionTemplate;
+    }
+
+    @Override
+    protected JdbcMessageHistoryRepository createRepository(long historyRetentionMillis) {
+        return new JdbcMessageHistoryRepository(
+                dsl,
+                transactionTemplate,
+                new ObjectMapper(),
+                new ConversationSeqAllocator(),
+                historyRetentionMillis);
     }
 }

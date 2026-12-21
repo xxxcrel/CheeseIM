@@ -9,7 +9,6 @@ import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
@@ -116,7 +115,6 @@ class P104CrashRecoveryAndAuthorityTest {
         ReadSeqPersistenceWriter readWriter = new ReadSeqPersistenceWriter(syncPointRepo, convRepo, 1, 8, false);
         ReadStateServiceImpl readService = new ReadStateServiceImpl(
                 conversationService,
-                mock(ConversationSequenceRepository.class),
                 syncPointRepo,
                 stateStore,
                 readWriter,
@@ -164,7 +162,6 @@ class P104CrashRecoveryAndAuthorityTest {
                 deliveryStateStore,
                 deliveryWriter,
                 mock(UserConversationSyncPointRepository.class),
-                mock(ConversationSequenceRepository.class),
                 mock(ConversationControlEventRepository.class),
                 new ObjectMapper());
 

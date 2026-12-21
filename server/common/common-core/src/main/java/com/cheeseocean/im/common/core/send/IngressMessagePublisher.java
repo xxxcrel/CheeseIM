@@ -22,20 +22,18 @@ public class IngressMessagePublisher {
     }
 
     /**
-     * 单聊与通知共享同一分区 key，进入同一消费批次由 postmaster 按 canonical 身份分流。
+     * 按规范持久身份分区 key 写入 {@link TopicNames#INGRESS}。
      */
     public void publish(Message message) {
-        String key = ConversationIdUtil.buildQueueKey(
-                message.getChatType(), message.getSenderId(), message.getReceiverId(), message.getGroupId());
+        String key = ConversationIdUtil.buildIngressPartitionKey(message);
         queueAdapter.send(TopicNames.INGRESS, key, QueueMessageMapper.toProto(message).toByteArray());
     }
 
     /**
-     * 异步写入 {@link TopicNames#INGRESS}，待 broker ACK 后完成 Future，不阻塞调用方分片线程。
+     * 异步按规范持久身份分区 key 写入 {@link TopicNames#INGRESS}，待 broker ACK 后完成 Future，不阻塞调用方分片线程。
      */
     public CompletableFuture<Void> publishAsync(Message message) {
-        String key = ConversationIdUtil.buildQueueKey(
-                message.getChatType(), message.getSenderId(), message.getReceiverId(), message.getGroupId());
+        String key = ConversationIdUtil.buildIngressPartitionKey(message);
         return queueAdapter.sendAsync(TopicNames.INGRESS, key, QueueMessageMapper.toProto(message).toByteArray());
     }
 }

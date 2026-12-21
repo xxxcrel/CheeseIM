@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postoffice.kickoff;
 
 import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
+import com.cheeseocean.im.common.core.gateway.GatewayPushFailureReason;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import org.junit.jupiter.api.Test;
@@ -38,7 +39,8 @@ class NodeCommandPublisherTest {
         KickoffCommand command = new KickoffCommand();
         command.setUserId("u1");
         when(transport.isAvailable()).thenReturn(true);
-        when(transport.pushKickoff("gw-2", command)).thenReturn(GatewayPushResult.fallback("timeout"));
+        when(transport.pushKickoff("gw-2", command))
+                .thenReturn(GatewayPushResult.fallback(GatewayPushFailureReason.TIMEOUT));
 
         NodeCommandPublisher publisher = new NodeCommandPublisher(provider(transport));
         assertFalse(publisher.publishKickoff("gw-2", command));

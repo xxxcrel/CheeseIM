@@ -15,10 +15,10 @@ import java.util.Objects;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONVERSATION_SEQUENCE;
 
 /**
- * {@link ConversationSequenceRepository} 的 jOOQ 关系型共享实现。
+ * {@link ConversationSequenceRepository} 的 jOOQ 关系型历史库只读与下界实现。
  *
- * <p>{@link #allocate(String, long)} 热路径直接执行单语句 {@code UPDATE max_seq = max_seq + ?}
- * 获取排他行锁，仅冷路径首次创建会话时执行单语句原子累加 upsert，消除 MySQL InnoDB S→X 锁升级死锁。</p>
+ * <p>会话序号 {@code max_seq} 的递增分配已收敛至 {@code JdbcMessageHistoryRepository#commitBatch}
+ * 的历史库本地事务内；本仓储仅提供历史库序列表的只读诊断查询与 {@code min_seq} 清理下界更新。</p>
  *
  * @author xxxcrel
  */
@@ -30,65 +30,6 @@ public class JdbcConversationSequenceRepository implements ConversationSequenceR
     public JdbcConversationSequenceRepository(DSLContext dsl, TransactionTemplate transactionTemplate) {
         this.dsl = Objects.requireNonNull(dsl, "dsl");
         this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate");
-    }
-
-    @Override
-    public long allocate(String conversationId, long size) {
-        if (JdbcSqlSupport.isBlank(conversationId)) {
-            throw new IllegalArgumentException("conversationId required");
-        }
-        if (size <= 0L) {
-            throw new IllegalArgumentException("size must be positive: " + size);
-        }
-        return JdbcSqlSupport.executeWithUpsertRetry(() -> {
-            Long start = transactionTemplate.execute(status -> {
-                int updated = dsl.update(IM_CONVERSATION_SEQUENCE)
-                        .set(IM_CONVERSATION_SEQUENCE.MAX_SEQ, IM_CONVERSATION_SEQUENCE.MAX_SEQ.plus(size))
-                        .where(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID.eq(conversationId))
-                        .execute();
-                if (updated == 0) {
-                    dsl.insertInto(
-                                    IM_CONVERSATION_SEQUENCE,
-                                    IM_CONVERSATION_SEQUENCE.CONVERSATION_ID,
-                                    IM_CONVERSATION_SEQUENCE.MAX_SEQ,
-                                    IM_CONVERSATION_SEQUENCE.MIN_SEQ)
-                            .values(conversationId, size, 0L)
-                            .onConflict(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID)
-                            .doUpdate()
-                            .set(
-                                    IM_CONVERSATION_SEQUENCE.MAX_SEQ,
-                                    IM_CONVERSATION_SEQUENCE.MAX_SEQ.plus(
-                                            DSL.excluded(IM_CONVERSATION_SEQUENCE.MAX_SEQ)))
-                            .execute();
-                }
-                Long after = dsl.select(IM_CONVERSATION_SEQUENCE.MAX_SEQ)
-                        .from(IM_CONVERSATION_SEQUENCE)
-                        .where(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID.eq(conversationId))
-                        .fetchOne(IM_CONVERSATION_SEQUENCE.MAX_SEQ);
-                return (after == null ? size : after) - size;
-            });
-            return start == null ? 0L : start;
-        });
-    }
-
-    @Override
-    public void setMaxSeq(String conversationId, long seq) {
-        if (JdbcSqlSupport.isBlank(conversationId)) {
-            return;
-        }
-        if (seq < 0L) {
-            throw new IllegalArgumentException("maxSeq must not be negative: " + seq);
-        }
-        dsl.insertInto(
-                        IM_CONVERSATION_SEQUENCE,
-                        IM_CONVERSATION_SEQUENCE.CONVERSATION_ID,
-                        IM_CONVERSATION_SEQUENCE.MAX_SEQ,
-                        IM_CONVERSATION_SEQUENCE.MIN_SEQ)
-                .values(conversationId, seq, 0L)
-                .onConflict(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID)
-                .doUpdate()
-                .set(IM_CONVERSATION_SEQUENCE.MAX_SEQ, DSL.excluded(IM_CONVERSATION_SEQUENCE.MAX_SEQ))
-                .execute();
     }
 
     @Override
@@ -125,16 +66,17 @@ public class JdbcConversationSequenceRepository implements ConversationSequenceR
         if (seq < 0L) {
             throw new IllegalArgumentException("minSeq must not be negative: " + seq);
         }
-        dsl.insertInto(
-                        IM_CONVERSATION_SEQUENCE,
-                        IM_CONVERSATION_SEQUENCE.CONVERSATION_ID,
-                        IM_CONVERSATION_SEQUENCE.MAX_SEQ,
-                        IM_CONVERSATION_SEQUENCE.MIN_SEQ)
-                .values(conversationId, 0L, seq)
-                .onConflict(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID)
-                .doUpdate()
-                .set(IM_CONVERSATION_SEQUENCE.MIN_SEQ, DSL.excluded(IM_CONVERSATION_SEQUENCE.MIN_SEQ))
-                .execute();
+        JdbcSqlSupport.executeWithUpsertRetry(() -> transactionTemplate.executeWithoutResult(status ->
+                dsl.insertInto(
+                                IM_CONVERSATION_SEQUENCE,
+                                IM_CONVERSATION_SEQUENCE.CONVERSATION_ID,
+                                IM_CONVERSATION_SEQUENCE.MAX_SEQ,
+                                IM_CONVERSATION_SEQUENCE.MIN_SEQ)
+                        .values(conversationId, 0L, seq)
+                        .onConflict(IM_CONVERSATION_SEQUENCE.CONVERSATION_ID)
+                        .doUpdate()
+                        .set(IM_CONVERSATION_SEQUENCE.MIN_SEQ, DSL.excluded(IM_CONVERSATION_SEQUENCE.MIN_SEQ))
+                        .execute()));
     }
 
     @Override

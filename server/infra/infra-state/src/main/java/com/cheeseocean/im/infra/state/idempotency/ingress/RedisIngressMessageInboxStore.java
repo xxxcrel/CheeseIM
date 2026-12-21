@@ -10,9 +10,7 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -27,8 +25,6 @@ public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
 
     private static final DefaultRedisScript<List<?>> CLAIM_SCRIPT =
             RedisClusterSafeBatchExecutor.listScript(claimLua());
-    private static final DefaultRedisScript<Long> BIND_SEQ_SCRIPT =
-            new DefaultRedisScript<>(bindSeqLua(), Long.class);
     private static final DefaultRedisScript<Long> COMPLETE_SCRIPT =
             new DefaultRedisScript<>(completeLua(), Long.class);
     private static final DefaultRedisScript<Long> RELEASE_SCRIPT =
@@ -70,44 +66,15 @@ public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
         List<Claim> claims = new ArrayList<>(requests.size());
         for (int index = 0; index < requests.size(); index++) {
             Object item = raw.get(index);
-            if (!(item instanceof List<?> values) || values.size() < 3) {
+            if (!(item instanceof List<?> values) || values.size() < 2) {
                 throw new IllegalStateException("Ingress inbox claim returned invalid pipeline item");
             }
             claims.add(new Claim(
                     requests.get(index).key(),
                     ClaimStatus.valueOf(text(values.get(0))),
-                    number(values.get(1)),
-                    number(values.get(2))));
+                    number(values.get(1))));
         }
         return claims;
-    }
-
-    @Override
-    public Map<String, Long> bindSequences(
-            List<SequenceBinding> bindings,
-            String ownerToken) {
-        if (bindings == null || bindings.isEmpty()) {
-            return Map.of();
-        }
-        List<LuaInvocation> invocations = new ArrayList<>(bindings.size());
-        String ttlArg = Long.toString(ttlSeconds);
-        for (SequenceBinding binding : bindings) {
-            invocations.add(new LuaInvocation(
-                    Collections.singletonList(binding.key()),
-                    List.of(ownerToken, Long.toString(binding.proposedSeq()), ttlArg)));
-        }
-        List<Object> raw = RedisClusterSafeBatchExecutor.executeLuaBatch(
-                redisTemplate, BIND_SEQ_SCRIPT, ReturnType.INTEGER, invocations);
-        requireResultCount(raw, bindings.size(), "bind seq");
-        Map<String, Long> result = new LinkedHashMap<>();
-        for (int index = 0; index < bindings.size(); index++) {
-            long stableSeq = number(raw.get(index));
-            if (stableSeq <= 0L) {
-                throw new IllegalStateException("Ingress inbox lost active lease while binding seq");
-            }
-            result.put(bindings.get(index).key(), stableSeq);
-        }
-        return result;
     }
 
     @Override
@@ -176,43 +143,24 @@ public class RedisIngressMessageInboxStore implements IngressMessageInboxStore {
                         'fingerprint', fingerprint,
                         'status', 'PROCESSING',
                         'owner', owner,
-                        'leaseUntil', leaseUntil,
-                        'assignedSeq', 0)
+                        'leaseUntil', leaseUntil)
                     redis.call('EXPIRE', key, ttlSeconds)
-                    return {'ACQUIRED', '0', tostring(leaseUntil)}
+                    return {'ACQUIRED', tostring(leaseUntil)}
                 end
-                local assignedSeq = redis.call('HGET', key, 'assignedSeq') or '0'
                 local storedLeaseUntil = tonumber(redis.call('HGET', key, 'leaseUntil') or '0')
                 if redis.call('HGET', key, 'fingerprint') ~= fingerprint then
-                    return {'CONFLICT', assignedSeq, tostring(storedLeaseUntil)}
+                    return {'CONFLICT', tostring(storedLeaseUntil)}
                 end
                 if redis.call('HGET', key, 'status') == 'COMPLETED' then
                     redis.call('EXPIRE', key, ttlSeconds)
-                    return {'COMPLETED', assignedSeq, '0'}
+                    return {'COMPLETED', '0'}
                 end
                 if redis.call('HGET', key, 'owner') == owner or storedLeaseUntil <= now then
                     redis.call('HSET', key, 'owner', owner, 'leaseUntil', leaseUntil)
                     redis.call('EXPIRE', key, ttlSeconds)
-                    return {'ACQUIRED', assignedSeq, tostring(leaseUntil)}
+                    return {'ACQUIRED', tostring(leaseUntil)}
                 end
-                return {'IN_PROGRESS', assignedSeq, tostring(storedLeaseUntil)}
-                """;
-    }
-
-    private static String bindSeqLua() {
-        return """
-                local key = KEYS[1]
-                if redis.call('EXISTS', key) == 0 then return -1 end
-                if redis.call('HGET', key, 'status') ~= 'PROCESSING' then return -1 end
-                if redis.call('HGET', key, 'owner') ~= ARGV[1] then return -1 end
-                local assignedSeq = tonumber(redis.call('HGET', key, 'assignedSeq') or '0')
-                if assignedSeq == 0 then
-                    assignedSeq = tonumber(ARGV[2])
-                    if assignedSeq <= 0 then return -1 end
-                    redis.call('HSET', key, 'assignedSeq', assignedSeq)
-                end
-                redis.call('EXPIRE', key, tonumber(ARGV[3]))
-                return assignedSeq
+                return {'IN_PROGRESS', tostring(storedLeaseUntil)}
                 """;
     }
 

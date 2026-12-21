@@ -5,23 +5,22 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
-import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.history.HistoryCommitInput;
+import com.cheeseocean.im.common.core.history.HistoryCommitResult;
+import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
 import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
+import com.cheeseocean.im.common.core.history.HistoryIntegrityException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
-import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
+import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
-import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
-import com.cheeseocean.im.postmaster.history.BlockHistoryPersistenceService;
-import com.cheeseocean.im.postmaster.sender.HistoryEventProducer;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
-import com.cheeseocean.im.postmaster.service.ConversationSeqService;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
@@ -35,26 +34,22 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyMap;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * P0-04 反例测试：覆盖入站过期重放（带新鲜 sendTime）、热重试时间戳/动态策略漂移、
- * 落库后异内容冲突隔离、以及历史微批单条映射冲突不连坐健康事件。
+ * P0-04 / C1 幂等与冲突隔离测试：覆盖 Redis 丢失后带新鲜时间戳重放、动态策略漂移、
+ * 事务回滚后健康前缀重提交与冲突精准隔离、可重试存储异常以及已撤回/已过期重放。
  *
  * @author xxxcrel
  */
@@ -63,39 +58,23 @@ class P004IngressAndHistoryIdempotencyTest {
     @Test
     void freshSendTimeReplayAfterRedisLossShouldRecoverPersistedSeqWithoutAllocatingSecondSeq() {
         QueueAdapter queue = mock(QueueAdapter.class);
-        ConversationSeqService seqs = mock(ConversationSeqService.class);
         ConversationStateStore state = mock(ConversationStateStore.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
-        MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
+        InMemoryHistoryCommitRepo historyRepo = new InMemoryHistoryCommitRepo();
         InMemoryIngressInbox inbox = new InMemoryIngressInbox();
 
         String serverMsgId = "msg_stable_901";
-        MessageIdMapping existing = new MessageIdMapping();
-        existing.setConversationId("s:A:B");
-        existing.setSenderId("A");
-        existing.setClientMsgId("cli-901");
-        existing.setServerMsgId(serverMsgId);
-        existing.setSeq(42L);
-        existing.setSendTime(1_000_000L);
-
-        MessageSlot persistedSlot = new MessageSlot();
-        persistedSlot.setSeq(42L);
-        persistedSlot.setServerMsgId(serverMsgId);
-        persistedSlot.setSenderId("A");
-        persistedSlot.setReceiverId("B");
-        persistedSlot.setSessionType(ChatType.PRIVATE.getCode());
-        persistedSlot.setContentType(ContentType.TEXT.getCode());
-        persistedSlot.setContent("hello-901".getBytes(StandardCharsets.UTF_8));
-
-        when(historyRepo.findMappingsByServerMessageIds(anyList())).thenReturn(Map.of(serverMsgId, existing));
-        when(historyRepo.findMappingsByClientIdentities(any())).thenReturn(Map.of());
-        when(historyRepo.findSlotsBatch(any())).thenReturn(
-                Map.of(new MessageHistoryRepository.ConversationSeqKey("s:A:B", 42L), persistedSlot));
+        Message original = privateMessage(serverMsgId, "cli-901", "A", "B", "hello-901", 1_000_000L, true);
+        historyRepo.seedPersisted("s:A:B", 42L, original);
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue), new HistoryEventProducer(queue),
-                mock(GroupMembershipFacade.class), seqs, new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288), state, writer, inbox,
+                new MessageProducer(queue),
+                mock(GroupMembershipFacade.class),
+                new DefaultMessagePolicyEngine(),
+                new GroupFanoutPlanner(200, 10, 524288),
+                state,
+                writer,
+                inbox,
                 historyRepo);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -106,25 +85,27 @@ class P004IngressAndHistoryIdempotencyTest {
 
         assertEquals(42L, replayWithFreshSendTime.getSeq(),
                 "即使 sendTime 为当前新鲜时间，也必须恢复已落盘 seq=42 而非新分配 seq");
-        verify(seqs, never()).allocateBatch(anyString(), anyInt());
-        verify(seqs, never()).allocateBatch(anyMap());
+        assertEquals(1_000_000L, replayWithFreshSendTime.getSendTime(),
+                "重放必须复原首次已提交 sendTime");
+        assertEquals(42L, historyRepo.findCommittedMaxSeq("s:A:B"));
     }
 
     @Test
     void sameContentRetryWithNewerSendTimeAndChangedOfflinePushShouldNotTriggerFalseConflict() {
         QueueAdapter queue = mock(QueueAdapter.class);
-        ConversationSeqService seqs = mock(ConversationSeqService.class);
-        when(seqs.allocateBatch("s:A:B", 1))
-                .thenReturn(new ConversationSeqService.SeqBatch(new SequenceRange(1L, 1L)));
         ConversationStateStore state = mock(ConversationStateStore.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
-        MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
+        InMemoryHistoryCommitRepo historyRepo = new InMemoryHistoryCommitRepo();
         InMemoryIngressInbox inbox = new InMemoryIngressInbox();
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue), new HistoryEventProducer(queue),
-                mock(GroupMembershipFacade.class), seqs, new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288), state, writer, inbox,
+                new MessageProducer(queue),
+                mock(GroupMembershipFacade.class),
+                new DefaultMessagePolicyEngine(),
+                new GroupFanoutPlanner(200, 10, 524288),
+                state,
+                writer,
+                inbox,
                 historyRepo);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -137,53 +118,41 @@ class P004IngressAndHistoryIdempotencyTest {
         retry.setGatewayRecvAtMs(t0 + 9_000L);
         listener.onMessage(List.of(retry));
 
-        // 应直接按 COMPLETED 幂等收敛，不得抛 CONFLICT，也不得再次分配 seq 或再次投递
-        verify(seqs, org.mockito.Mockito.times(1)).allocateBatch("s:A:B", 1);
+        assertEquals(1, historyRepo.commitCallCount);
+        assertEquals(1L, historyRepo.findCommittedMaxSeq("s:A:B"));
     }
 
     @Test
-    void conflictingContentAfterRedisExpiryShouldIsolateOnlyBadMessageAndFinishHealthyPrefix() {
+    void conflictingContentAfterRedisExpiryShouldRollbackBatchFinishHealthyPrefixAndIsolateConflict() {
         QueueAdapter queue = mock(QueueAdapter.class);
-        ConversationSeqService seqs = mock(ConversationSeqService.class);
-        AtomicLong seqCounter = new AtomicLong(1L);
-        when(seqs.allocateBatch(anyString(), anyInt())).thenAnswer(inv -> {
-            int count = inv.getArgument(1);
-            long start = seqCounter.getAndAdd(count);
-            return new ConversationSeqService.SeqBatch(new SequenceRange(start, start + count - 1));
-        });
+        List<Message> delivered = new ArrayList<>();
+        doAnswer(inv -> {
+            List<KeyedMessage<byte[]>> batch = inv.getArgument(1);
+            for (KeyedMessage<byte[]> item : batch) {
+                delivered.add(QueueMessageMapper.parse(item.payload()));
+            }
+            return null;
+        }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());
+
         ConversationStateStore state = mock(ConversationStateStore.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
-        MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
+        InMemoryHistoryCommitRepo historyRepo = new InMemoryHistoryCommitRepo();
         InMemoryIngressInbox inbox = new InMemoryIngressInbox();
 
         String conflictId = "msg_conflict_after_ttl";
-        MessageIdMapping existing = new MessageIdMapping();
-        existing.setConversationId("s:A:B");
-        existing.setSenderId("A");
-        existing.setClientMsgId("cli-c1");
-        existing.setServerMsgId(conflictId);
-        existing.setSeq(42L);
-        existing.setSendTime(1_000_000L);
-
-        MessageSlot persistedSlot = new MessageSlot();
-        persistedSlot.setSeq(42L);
-        persistedSlot.setServerMsgId(conflictId);
-        persistedSlot.setSenderId("A");
-        persistedSlot.setReceiverId("B");
-        persistedSlot.setSessionType(ChatType.PRIVATE.getCode());
-        persistedSlot.setContentType(ContentType.TEXT.getCode());
-        persistedSlot.setContent("original-body".getBytes(StandardCharsets.UTF_8));
-
-        when(historyRepo.findMappingsByServerMessageIds(anyList())).thenReturn(Map.of(conflictId, existing));
-        when(historyRepo.findMappingsByClientIdentities(any())).thenReturn(Map.of());
-        when(historyRepo.findSlotsBatch(any())).thenReturn(
-                Map.of(new MessageHistoryRepository.ConversationSeqKey("s:A:B", 42L), persistedSlot));
+        historyRepo.seedPersisted("s:A:B", 42L,
+                privateMessage(conflictId, "cli-c1", "A", "B", "original-body", 1_000_000L, true));
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue), new HistoryEventProducer(queue),
-                mock(GroupMembershipFacade.class), seqs, new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288), state, writer, inbox,
-                historyRepo);
+                new MessageProducer(queue),
+                mock(GroupMembershipFacade.class),
+                new DefaultMessagePolicyEngine(),
+                new GroupFanoutPlanner(200, 10, 524288),
+                state,
+                writer,
+                inbox,
+                historyRepo,
+                true);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
         long now = System.currentTimeMillis();
@@ -197,112 +166,68 @@ class P004IngressAndHistoryIdempotencyTest {
 
         assertEquals(1, ex.getFailedIndex(), "必须精准定位冲突记录下标 1");
         assertTrue(ex.isNonRetryable());
-        // 前序健康消息必须先落历史并投递
-        verify(queue).send(eq(TopicNames.HISTORY), eq("s:C:D"), any(byte[].class));
-        // 冲突消息不得发历史/投递
-        verify(queue, never()).send(eq(TopicNames.HISTORY), eq("s:A:B"), any(byte[].class));
+        // 整批回滚后仅健康前缀被重新提交并投递，后缀不得被提交或完成。
+        assertEquals(List.of("msg_prefix_ok"), delivered.stream().map(Message::getServerMsgId).toList());
+        assertEquals(1L, historyRepo.findCommittedMaxSeq("s:C:D"));
+        assertEquals(0L, historyRepo.findCommittedMaxSeq("s:E:F"));
+        assertTrue(inbox.isCompleted(prefixHealthy));
+        assertTrue(inbox.isReleased(trailingHealthy));
     }
 
     @Test
-    void historyBatchMappingConflictShouldPersistHealthyPrefixAndIsolateOnlyConflictingEvent() {
+    void transientHistoryDbErrorShouldStayRetryableAndNeverBeClassifiedAsBadMessage() {
+        QueueAdapter queue = mock(QueueAdapter.class);
         MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
-        ConversationStateStore stateStore = mock(ConversationStateStore.class);
-        List<String> persistedConvs = new ArrayList<>();
+        when(historyRepo.commitBatch(anyList()))
+                .thenThrow(new HistoryIntegrityException(0, "s:OK:0", "cli-ok-0", "corrupt slot/mapping"))
+                .thenThrow(new IllegalStateException("database connection pool exhausted"));
 
-        // 模拟：整批事务遇到 event1 确定性映射冲突回滚；单独落库时 event0 成功、event1 抛出 HistoryIdentityConflictException
-        doAnswer(inv -> {
-            List<HistoryEvent> batch = inv.getArgument(0);
-            for (HistoryEvent event : batch) {
-                if ("s:BAD:CONFLICT".equals(event.getConversationId())) {
-                    throw new HistoryIdentityConflictException("Conflicting message_id_mapping identity");
-                }
-            }
-            for (HistoryEvent event : batch) {
-                persistedConvs.add(event.getConversationId());
-            }
-            return null;
-        }).when(historyRepo).persistBatch(anyList());
-        doAnswer(inv -> {
-            HistoryEvent event = inv.getArgument(0);
-            if ("s:BAD:CONFLICT".equals(event.getConversationId())) {
-                throw new HistoryIdentityConflictException("Conflicting message_id_mapping identity");
-            }
-            persistedConvs.add(event.getConversationId());
-            return null;
-        }).when(historyRepo).persist(any(HistoryEvent.class));
+        InMemoryIngressInbox inbox = new InMemoryIngressInbox();
+        IngressEventListener listener = new IngressEventListener(
+                new MessageProducer(queue),
+                mock(GroupMembershipFacade.class),
+                new DefaultMessagePolicyEngine(),
+                new GroupFanoutPlanner(200, 10, 524288),
+                mock(ConversationStateStore.class),
+                mock(UserMaxSeqPersistenceWriter.class),
+                inbox,
+                historyRepo,
+                true);
 
-        BlockHistoryPersistenceService persistenceService =
-                new BlockHistoryPersistenceService(historyRepo);
-        ReflectionTestUtils.setField(persistenceService, "conversationStateStore", stateStore);
-        HistoryEventListener listener = new HistoryEventListener(persistenceService);
+        Message ok0 = privateMessage("srv-ok-0", "cli-ok-0", "u1", "u2", "body", 1000L, true);
+        HistoryIntegrityException integrityEx = assertThrows(
+                HistoryIntegrityException.class,
+                () -> listener.onMessage(List.of(ok0)));
+        assertNull(BatchMessageProcessingException.unwrap(integrityEx));
+        assertTrue(inbox.isReleased(ok0));
 
-        byte[] ok0 = ProtoHistoryEventMapper.toProto(historyEvent("s:OK:0", 1L, "srv-ok-0")).toByteArray();
-        byte[] bad1 = ProtoHistoryEventMapper.toProto(historyEvent("s:BAD:CONFLICT", 2L, "srv-bad-1")).toByteArray();
-        byte[] ok2 = ProtoHistoryEventMapper.toProto(historyEvent("s:OK:2", 3L, "srv-ok-2")).toByteArray();
-
-        BatchMessageProcessingException ex = assertThrows(
-                BatchMessageProcessingException.class,
-                () -> listener.onBatch(List.of(ok0, bad1, ok2)));
-
-        assertEquals(1, ex.getFailedIndex(), "历史微批必须精准报告首个确定性映射冲突事件下标 1");
-        assertTrue(ex.isNonRetryable());
-        assertEquals(List.of("s:OK:0"), persistedConvs, "前序健康历史事件必须已独立持久化");
-        verify(stateStore).advanceConversationDurableSeqBatch(Map.of("s:OK:0", 1L));
-    }
-
-    @Test
-    void historyBatchTransientDbErrorShouldStayRetryableAndNeverBeClassifiedAsBadMessage() {
-        MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
-        doAnswer(inv -> {
-            throw new IllegalStateException("database connection pool exhausted");
-        }).when(historyRepo).persistBatch(anyList());
-
-        HistoryEventListener listener = new HistoryEventListener(new BlockHistoryPersistenceService(historyRepo));
-        byte[] ok0 = ProtoHistoryEventMapper.toProto(historyEvent("s:OK:0", 1L, "srv-ok-0")).toByteArray();
-
-        IllegalStateException ex = assertThrows(
+        IllegalStateException dbEx = assertThrows(
                 IllegalStateException.class,
-                () -> listener.onBatch(List.of(ok0)));
-        assertEquals("database connection pool exhausted", ex.getMessage());
-        verify(historyRepo, never()).persist(any(HistoryEvent.class));
+                () -> listener.onMessage(List.of(ok0)));
+        assertNull(BatchMessageProcessingException.unwrap(dbEx));
+        assertEquals("database connection pool exhausted", dbEx.getMessage());
+        assertTrue(inbox.isReleased(ok0));
     }
 
     @Test
     void adminRedriveWithDifferentServerMsgIdButSameBusinessIdentityShouldRecoverOriginalIdentityAndSeq() {
         QueueAdapter queue = mock(QueueAdapter.class);
-        ConversationSeqService seqs = mock(ConversationSeqService.class);
         ConversationStateStore state = mock(ConversationStateStore.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
-        MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
+        InMemoryHistoryCommitRepo historyRepo = new InMemoryHistoryCommitRepo();
         InMemoryIngressInbox inbox = new InMemoryIngressInbox();
 
-        MessageIdMapping existing = new MessageIdMapping();
-        existing.setConversationId("s:A:B");
-        existing.setSenderId("A");
-        existing.setClientMsgId("cli-redrive-1");
-        existing.setServerMsgId("msg_original_stable");
-        existing.setSeq(77L);
-        existing.setSendTime(1_000_000L);
-
-        MessageSlot persistedSlot = new MessageSlot();
-        persistedSlot.setSeq(77L);
-        persistedSlot.setServerMsgId("msg_original_stable");
-        persistedSlot.setSenderId("A");
-        persistedSlot.setReceiverId("B");
-        persistedSlot.setSessionType(ChatType.PRIVATE.getCode());
-        persistedSlot.setContentType(ContentType.TEXT.getCode());
-        persistedSlot.setContent("redrive-body".getBytes(StandardCharsets.UTF_8));
-
-        var identity = new MessageHistoryRepository.ClientMessageIdentity("s:A:B", "A", "cli-redrive-1");
-        when(historyRepo.findMappingsByServerMessageIds(anyList())).thenReturn(Map.of());
-        when(historyRepo.findMappingsByClientIdentities(any())).thenReturn(Map.of(identity, existing));
-        when(historyRepo.findSlotsBatch(any())).thenReturn(
-                Map.of(new MessageHistoryRepository.ConversationSeqKey("s:A:B", 77L), persistedSlot));
+        historyRepo.seedPersisted("s:A:B", 77L,
+                privateMessage("msg_original_stable", "cli-redrive-1", "A", "B", "redrive-body", 1_000_000L, true));
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue), new HistoryEventProducer(queue),
-                mock(GroupMembershipFacade.class), seqs, new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288), state, writer, inbox,
+                new MessageProducer(queue),
+                mock(GroupMembershipFacade.class),
+                new DefaultMessagePolicyEngine(),
+                new GroupFanoutPlanner(200, 10, 524288),
+                state,
+                writer,
+                inbox,
                 historyRepo);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -314,19 +239,6 @@ class P004IngressAndHistoryIdempotencyTest {
         assertEquals("msg_original_stable", redrive.getServerMsgId(), "重放必须复原首次 serverMsgId");
         assertEquals(77L, redrive.getSeq(), "重放必须复用已绑定 seq=77");
         assertEquals(1_000_000L, redrive.getSendTime(), "重放必须复原首次 sendTime");
-        verify(seqs, never()).allocateBatch(anyString(), anyInt());
-        verify(seqs, never()).allocateBatch(anyMap());
-    }
-
-    private static HistoryEvent historyEvent(String convId, long seq, String serverMsgId) {
-        Message msg = privateMessage(serverMsgId, "cli-" + serverMsgId, "u1", "u2", "body-" + seq, 1000L, true);
-        msg.setSeq(seq);
-        HistoryEvent event = new HistoryEvent();
-        event.setConversationId(convId);
-        event.setBeginSeq(seq);
-        event.setEndSeq(seq);
-        event.setMessages(List.of(msg));
-        return event;
     }
 
     private static Message privateMessage(
@@ -351,6 +263,147 @@ class P004IngressAndHistoryIdempotencyTest {
         return msg;
     }
 
+    private static final class InMemoryHistoryCommitRepo implements MessageHistoryRepository {
+        final Map<ClientMessageIdentity, HistoryCommitResult> byIdentity = new LinkedHashMap<>();
+        final Map<String, AtomicLong> maxSeqByConv = new LinkedHashMap<>();
+        int commitCallCount = 0;
+
+        void seedPersisted(String convId, long seq, Message message) {
+            String fp = MessageSendFingerprint.resolvePayloadFingerprint(message);
+            MessageSlot slot = toSlot(message, seq);
+            ClientMessageIdentity id = new ClientMessageIdentity(convId, message.getSenderId(), message.getClientMsgId());
+            byIdentity.put(id, new HistoryCommitResult(
+                    0, convId, message.getSenderId(), message.getClientMsgId(),
+                    message.getServerMsgId(), seq,
+                    message.getSendTime() == null ? 0L : message.getSendTime(),
+                    0L, fp, HistoryCommitStatus.REPLAYED_EXISTING, slot));
+            maxSeqByConv.computeIfAbsent(convId, ignored -> new AtomicLong(0L))
+                    .accumulateAndGet(seq, Math::max);
+        }
+
+        @Override
+        public synchronized List<HistoryCommitResult> commitBatch(List<HistoryCommitInput> inputs) {
+            commitCallCount++;
+            // 第一阶段先做全批校验，模拟数据库事务整批回滚。
+            for (HistoryCommitInput input : inputs) {
+                HistoryCommitResult existing = byIdentity.get(input.identity());
+                if (existing != null && !Objects.equals(existing.payloadFingerprint(), input.payloadFingerprint())) {
+                    throw new HistoryIdentityConflictException(
+                            input.originalIndex(), "Conflicting payloadFingerprint");
+                }
+            }
+            List<HistoryCommitResult> out = new ArrayList<>(inputs.size());
+            for (HistoryCommitInput input : inputs) {
+                HistoryCommitResult existing = byIdentity.get(input.identity());
+                if (existing != null) {
+                    out.add(new HistoryCommitResult(
+                            input.originalIndex(),
+                            existing.conversationId(),
+                            existing.senderId(),
+                            existing.clientMsgId(),
+                            existing.serverMsgId(),
+                            existing.seq(),
+                            existing.sendTime(),
+                            existing.membershipVersion(),
+                            existing.payloadFingerprint(),
+                            HistoryCommitStatus.REPLAYED_EXISTING,
+                            existing.snapshot()));
+                    continue;
+                }
+                long seq = maxSeqByConv.computeIfAbsent(input.conversationId(), ignored -> new AtomicLong(0L))
+                        .incrementAndGet();
+                Message msg = input.message();
+                long sendTime = msg.getSendTime() == null ? 0L : msg.getSendTime();
+                MessageSlot slot = toSlot(msg, seq);
+                HistoryCommitResult committed = new HistoryCommitResult(
+                        input.originalIndex(),
+                        input.conversationId(),
+                        msg.getSenderId(),
+                        msg.getClientMsgId(),
+                        msg.getServerMsgId(),
+                        seq,
+                        sendTime,
+                        input.candidateMembershipVersion(),
+                        input.payloadFingerprint(),
+                        HistoryCommitStatus.NEWLY_COMMITTED,
+                        slot);
+                byIdentity.put(input.identity(), committed);
+                out.add(committed);
+            }
+            return out;
+        }
+
+        @Override
+        public synchronized long findCommittedMaxSeq(String conversationId) {
+            AtomicLong max = maxSeqByConv.get(conversationId);
+            return max == null ? 0L : max.get();
+        }
+
+        @Override
+        public List<MessageSlot> findRecentMessages(String conversationId, int limit) {
+            return List.of();
+        }
+
+        @Override
+        public MessageRangeSlice findMessagesBySeqRange(String conversationId, long beginSeq, long endSeq, int limit) {
+            return new MessageRangeSlice(List.of(), endSeq, true, 0);
+        }
+
+        @Override
+        public MessageSlot findSlot(String conversationId, long seq) {
+            return null;
+        }
+
+        @Override
+        public com.cheeseocean.im.common.core.history.model.AttachmentMetadata findAttachmentMetadata(String attachmentId) {
+            return null;
+        }
+
+        @Override
+        public List<com.cheeseocean.im.common.core.history.model.MessageMutation> findRevokedMutations(List<String> serverMsgIds) {
+            return List.of();
+        }
+
+        @Override
+        public com.cheeseocean.im.common.core.history.model.MessageIdMapping findMappingByServerMessageId(String serverMsgId) {
+            return null;
+        }
+
+        @Override
+        public com.cheeseocean.im.common.core.history.model.MessageMutation findMutationById(String mutationId) {
+            return null;
+        }
+
+        @Override
+        public com.cheeseocean.im.common.core.history.model.MessageMutation upsertMutation(
+                com.cheeseocean.im.common.core.history.model.MessageMutation mutation) {
+            return mutation;
+        }
+
+        @Override
+        public List<com.cheeseocean.im.common.core.history.model.MessageMutation> findMutationsAfter(
+                String conversationId, java.time.Instant afterCreatedAt, String afterMutationId, int limit) {
+            return List.of();
+        }
+
+        private static MessageSlot toSlot(Message msg, long seq) {
+            MessageSlot slot = new MessageSlot();
+            slot.setSeq(seq);
+            slot.setClientMsgId(msg.getClientMsgId());
+            slot.setServerMsgId(msg.getServerMsgId());
+            slot.setSenderId(msg.getSenderId());
+            slot.setReceiverId(msg.getReceiverId());
+            slot.setGroupId(msg.getGroupId());
+            slot.setSessionType(msg.getChatType() == null ? null : msg.getChatType().getCode());
+            slot.setContentType(msg.getContentType() == null ? null : msg.getContentType().getCode());
+            slot.setContent(msg.getContent());
+            slot.setSendTime(msg.getSendTime());
+            slot.setCreateTime(msg.getCreateTime());
+            slot.setOptions(msg.getOptions());
+            return slot;
+        }
+    }
+
     private static final class InMemoryIngressInbox implements IngressMessageInboxStore {
         private final Map<String, State> states = new HashMap<>();
 
@@ -360,30 +413,17 @@ class P004IngressAndHistoryIdempotencyTest {
             for (ClaimRequest req : requests) {
                 State st = states.computeIfAbsent(req.key(), ignored -> new State(req.payloadFingerprint()));
                 if (!st.fingerprint.equals(req.payloadFingerprint())) {
-                    out.add(new Claim(req.key(), ClaimStatus.CONFLICT, st.seq, nowMillis + 30_000L));
+                    out.add(new Claim(req.key(), ClaimStatus.CONFLICT, nowMillis + 30_000L));
                 } else if (st.completed) {
-                    out.add(new Claim(req.key(), ClaimStatus.COMPLETED, st.seq, 0L));
+                    out.add(new Claim(req.key(), ClaimStatus.COMPLETED, 0L));
                 } else if (st.owner == null || ownerToken.equals(st.owner)) {
                     st.owner = ownerToken;
-                    out.add(new Claim(req.key(), ClaimStatus.ACQUIRED, st.seq, nowMillis + 30_000L));
+                    out.add(new Claim(req.key(), ClaimStatus.ACQUIRED, nowMillis + 30_000L));
                 } else {
-                    out.add(new Claim(req.key(), ClaimStatus.IN_PROGRESS, st.seq, nowMillis + 30_000L));
+                    out.add(new Claim(req.key(), ClaimStatus.IN_PROGRESS, nowMillis + 30_000L));
                 }
             }
             return out;
-        }
-
-        @Override
-        public Map<String, Long> bindSequences(List<SequenceBinding> bindings, String ownerToken) {
-            Map<String, Long> res = new LinkedHashMap<>();
-            for (SequenceBinding b : bindings) {
-                State st = states.get(b.key());
-                if (st.seq <= 0L) {
-                    st.seq = b.proposedSeq();
-                }
-                res.put(b.key(), st.seq);
-            }
-            return res;
         }
 
         @Override
@@ -407,10 +447,24 @@ class P004IngressAndHistoryIdempotencyTest {
             }
         }
 
+        boolean isCompleted(Message message) {
+            State st = states.get(key(message));
+            return st != null && st.completed;
+        }
+
+        boolean isReleased(Message message) {
+            State st = states.get(key(message));
+            return st == null || (!st.completed && st.owner == null);
+        }
+
+        private static String key(Message message) {
+            return com.cheeseocean.im.common.core.constants.RedisKeys.ingressMessageInbox(
+                    MessageSendFingerprint.serverMessageIdHash(message.getServerMsgId()));
+        }
+
         private static final class State {
             final String fingerprint;
             String owner;
-            long seq;
             boolean completed;
 
             State(String fingerprint) {

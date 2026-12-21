@@ -9,42 +9,38 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.MessagePreviewType;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
-import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.history.HistoryCommitInput;
+import com.cheeseocean.im.common.core.history.HistoryCommitResult;
+import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
-import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
 import com.cheeseocean.im.postmaster.listener.IngressEventListener;
-import com.cheeseocean.im.postmaster.sender.HistoryEventProducer;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
-import com.cheeseocean.im.postmaster.service.ConversationSeqService;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -92,17 +88,13 @@ class P003SuperGroupHistoryAndIngressTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
-    void pullMessagesPageWithVersionRangesShouldKeepIncompleteWhenDurableSeqLagsBehindPublished() {
+    void pullMessagesPageWithVersionRangesShouldKeepIncompleteWhenCommittedMaxSeqLagsBehindRequestedEndSeq() {
         MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
-        ConversationStateStore stateStore = mock(ConversationStateStore.class);
-        ObjectProvider<ConversationStateStore> provider = mock(ObjectProvider.class);
-        when(provider.getIfAvailable()).thenReturn(stateStore);
-        when(stateStore.getConversationDurableSeq("g:super")).thenReturn(100L);
+        when(historyRepo.findCommittedMaxSeq("g:super")).thenReturn(100L);
 
         List<MemberVersionRange> ranges = List.of(new MemberVersionRange(1L, Long.MAX_VALUE));
         HistoryQueryService service = new HistoryQueryService(
-                historyRepo, mock(MessagePreviewResolver.class), provider);
+                historyRepo, mock(MessagePreviewResolver.class));
 
         SeqRangePage page = service.pullMessagesPageBySeqRange("g:super", 101L, 101L, 50, ranges);
 
@@ -110,7 +102,8 @@ class P003SuperGroupHistoryAndIngressTest {
         assertEquals(100L, page.getCoveredEndSeq());
         assertEquals(101L, page.getNextBeginSeq());
         assertFalse(page.isCompleted());
-        verifyNoInteractions(historyRepo);
+        verify(historyRepo).findCommittedMaxSeq("g:super");
+        verify(historyRepo, never()).findMessagesBySeqRange(anyString(), anyLong(), anyLong(), anyInt(), anyList());
     }
 
     @Test
@@ -133,6 +126,7 @@ class P003SuperGroupHistoryAndIngressTest {
         List<MemberVersionRange> ranges = List.of(
                 new MemberVersionRange(1L, 2L),
                 new MemberVersionRange(4L, Long.MAX_VALUE));
+        when(historyRepo.findCommittedMaxSeq("g:super")).thenReturn(103L);
         when(historyRepo.findMessagesBySeqRange("g:super", 100L, 103L, 50, ranges))
                 .thenReturn(new MessageHistoryRepository.MessageRangeSlice(
                         List.of(groupSlot(100L, 1L), groupSlot(103L, 4L)), 103L, true, 1));
@@ -149,7 +143,8 @@ class P003SuperGroupHistoryAndIngressTest {
     }
 
     @Test
-    void ingressSuperGroupMessageShouldStampMembershipVersionAndAdvancePublishedProgress() throws Exception {
+    @SuppressWarnings("unchecked")
+    void ingressSuperGroupMessageShouldStampMembershipVersionAndAdvancePublishedProgress() {
         QueueAdapter queue = mock(QueueAdapter.class);
         GroupMembershipFacade groupFacade = mock(GroupMembershipFacade.class);
         GroupMessageSendPermissionResult permResult = new GroupMessageSendPermissionResult();
@@ -160,9 +155,25 @@ class P003SuperGroupHistoryAndIngressTest {
                 GroupMessageSendPermissionDecision.of("u1", GroupSendPermissionCode.ALLOWED, 0L)));
         when(groupFacade.checkSendPermissions("super", List.of("u1"))).thenReturn(permResult);
 
-        ConversationSeqService seqs = mock(ConversationSeqService.class);
-        when(seqs.allocateBatch("g:super", 1))
-                .thenReturn(new ConversationSeqService.SeqBatch(new SequenceRange(101L, 101L)));
+        MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
+        when(historyRepo.commitBatch(anyList())).thenAnswer(inv -> {
+            List<HistoryCommitInput> inputs = inv.getArgument(0);
+            HistoryCommitInput input = inputs.get(0);
+            Message m = input.message();
+            return List.of(new HistoryCommitResult(
+                    input.originalIndex(),
+                    input.conversationId(),
+                    m.getSenderId(),
+                    m.getClientMsgId(),
+                    m.getServerMsgId(),
+                    101L,
+                    m.getSendTime() == null ? 0L : m.getSendTime(),
+                    input.candidateMembershipVersion(),
+                    input.payloadFingerprint(),
+                    HistoryCommitStatus.NEWLY_COMMITTED,
+                    null));
+        });
+
         ConversationStateStore state = mock(ConversationStateStore.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         IngressMessageInboxStore inbox = mock(IngressMessageInboxStore.class);
@@ -171,21 +182,15 @@ class P003SuperGroupHistoryAndIngressTest {
             long leaseUntil = inv.<Long>getArgument(2) + 30_000L;
             return requests.stream()
                     .map(req -> new IngressMessageInboxStore.Claim(
-                            req.key(), IngressMessageInboxStore.ClaimStatus.ACQUIRED, 0L, leaseUntil))
+                            req.key(), IngressMessageInboxStore.ClaimStatus.ACQUIRED, leaseUntil))
                     .toList();
-        });
-        when(inbox.bindSequences(anyList(), anyString())).thenAnswer(inv -> {
-            List<IngressMessageInboxStore.SequenceBinding> bindings = inv.getArgument(0);
-            Map<String, Long> result = new LinkedHashMap<>();
-            bindings.forEach(b -> result.put(b.key(), b.proposedSeq()));
-            return result;
         });
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue), new HistoryEventProducer(queue),
-                groupFacade, seqs, new DefaultMessagePolicyEngine(),
+                new MessageProducer(queue),
+                groupFacade, new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 10, 524288), state, writer, inbox,
-                mock(MessageHistoryRepository.class));
+                historyRepo);
 
         Message msg = new Message();
         msg.setServerMsgId("srv-sg-101");
@@ -199,12 +204,14 @@ class P003SuperGroupHistoryAndIngressTest {
 
         listener.onMessage(List.of(msg));
 
-        ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
-        verify(queue).send(eq(TopicNames.HISTORY), eq("g:super"), payloadCaptor.capture());
-        HistoryEvent persistedEvent = ProtoHistoryEventMapper.parse(payloadCaptor.getValue());
-        assertEquals(1, persistedEvent.getMessages().size());
-        assertEquals(101L, persistedEvent.getMessages().get(0).getSeq());
-        assertEquals(7L, persistedEvent.getMessages().get(0).getMembershipVersion());
+        ArgumentCaptor<List<HistoryCommitInput>> commitCaptor = ArgumentCaptor.forClass((Class) List.class);
+        verify(historyRepo).commitBatch(commitCaptor.capture());
+        List<HistoryCommitInput> committedInputs = commitCaptor.getValue();
+        assertEquals(1, committedInputs.size());
+        assertEquals("g:super", committedInputs.get(0).conversationId());
+        assertEquals(7L, committedInputs.get(0).candidateMembershipVersion());
+        assertEquals(101L, msg.getSeq());
+        assertEquals(7L, msg.getMembershipVersion());
 
         verify(state).advanceConversationPublished("g:super", 101L, 7L);
         verify(queue, never()).send(eq(TopicNames.GROUP_FANOUT), anyString(), any());

@@ -12,9 +12,13 @@ import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.api.enums.MessageSource;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.enums.PlatformType;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
+import com.cheeseocean.im.common.core.history.HistoryCommitInput;
+import com.cheeseocean.im.common.core.history.HistoryCommitResult;
+import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
+import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
+import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.storage.jdbc.business.JdbcConversationControlEventRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcConversationSequenceRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcConversationVersionLogRepository;
@@ -30,7 +34,6 @@ import com.zaxxer.hikari.HikariDataSource;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -79,28 +82,33 @@ class RealPostgresStorageIntegrationTest {
 
             String tag = "it_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
 
-            // 1. History persistBatch under reWriteBatchedInserts=true: idempotent + null BYTEA + seq conflict rollback
+            // 1. History commitBatch under reWriteBatchedInserts=true: idempotent + null BYTEA + fingerprint conflict rollback
             JdbcMessageHistoryRepository historyRepo = new JdbcMessageHistoryRepository(
                     dsl, tx, new ObjectMapper());
             String convId = "g:" + tag;
-            Message m1 = buildMessage("u1", "c1", "srv-" + tag + "-1", 1L, "hello".getBytes(StandardCharsets.UTF_8));
-            Message m2 = buildMessage("u2", "c2", "srv-" + tag + "-2", 2L, null);
-            HistoryEvent ev = new HistoryEvent();
-            ev.setConversationId(convId);
-            ev.setMessages(List.of(m1, m2));
-            historyRepo.persistBatch(List.of(ev));
-            historyRepo.persistBatch(List.of(ev));
+            Message m1 = buildMessage("u1", "c1", "srv-" + tag + "-1", "hello".getBytes(StandardCharsets.UTF_8));
+            Message m2 = buildMessage("u2", "c2", "srv-" + tag + "-2", null);
+            List<HistoryCommitInput> firstInputs = List.of(
+                    new HistoryCommitInput(0, convId, MessageSendFingerprint.payload(m1), m1, 1L, false),
+                    new HistoryCommitInput(1, convId, MessageSendFingerprint.payload(m2), m2, 1L, false));
+            List<HistoryCommitResult> committed = historyRepo.commitBatch(firstInputs);
+            assertThat(committed).hasSize(2);
+            assertThat(committed.get(0).status()).isEqualTo(HistoryCommitStatus.NEWLY_COMMITTED);
+            assertThat(committed.get(1).status()).isEqualTo(HistoryCommitStatus.NEWLY_COMMITTED);
+            List<HistoryCommitResult> replayed = historyRepo.commitBatch(firstInputs);
+            assertThat(replayed).extracting(HistoryCommitResult::status)
+                    .containsExactly(HistoryCommitStatus.REPLAYED_EXISTING, HistoryCommitStatus.REPLAYED_EXISTING);
             assertThat(historyRepo.findRecentMessages(convId, 10)).hasSize(2);
             assertThat(historyRepo.findSlot(convId, 2L).getContent()).isNull();
 
-            Message seqConflict = buildMessage("u3", "c3", "srv-" + tag + "-conflict", 1L,
-                    "overwrite".getBytes(StandardCharsets.UTF_8));
-            HistoryEvent conflictEv = new HistoryEvent();
-            conflictEv.setConversationId(convId);
-            conflictEv.setMessages(List.of(seqConflict));
-            assertThatThrownBy(() -> historyRepo.persistBatch(List.of(conflictEv)))
-                    .isInstanceOf(DataIntegrityViolationException.class);
-            assertThat(historyRepo.findMappingByClientMessageId(convId, "u3", "c3")).isNull();
+            Message conflictMsg = buildMessage("u1", "c1", "srv-" + tag + "-1",
+                    "tampered".getBytes(StandardCharsets.UTF_8));
+            assertThatThrownBy(() -> historyRepo.commitBatch(List.of(
+                    new HistoryCommitInput(4, convId, MessageSendFingerprint.payload(conflictMsg), conflictMsg, 1L, false))))
+                    .isInstanceOf(HistoryIdentityConflictException.class)
+                    .satisfies(ex -> assertThat(((HistoryIdentityConflictException) ex).getOriginalIndex())
+                            .isEqualTo(4));
+            assertThat(historyRepo.findCommittedMaxSeq(convId)).isEqualTo(2L);
 
             // 2. ControlEvent appendBatch under reWriteBatchedInserts=true + REQUIRES_NEW cursor isolation
             JdbcConversationControlEventRepository controlRepo =
@@ -193,16 +201,34 @@ class RealPostgresStorageIntegrationTest {
 
             ExecutorService pool = Executors.newFixedThreadPool(16);
             try {
-                List<Callable<Long>> seqTasks = new ArrayList<>();
+                String stressConvId = "g:stress_" + tag;
+                List<Callable<List<Long>>> seqTasks = new ArrayList<>();
                 for (int i = 0; i < 32; i++) {
-                    seqTasks.add(() -> seqRepo.allocate(convId, 10L));
+                    final int worker = i;
+                    seqTasks.add(() -> {
+                        List<HistoryCommitInput> batch = new ArrayList<>(5);
+                        for (int j = 0; j < 5; j++) {
+                            String clientId = "c-" + worker + "-" + j;
+                            Message msg = buildMessage(
+                                    "u" + worker,
+                                    clientId,
+                                    "srv-" + tag + "-" + worker + "-" + j,
+                                    ("body-" + worker + "-" + j).getBytes(StandardCharsets.UTF_8));
+                            batch.add(new HistoryCommitInput(
+                                    j, stressConvId, MessageSendFingerprint.payload(msg), msg, 1L, false));
+                        }
+                        return historyRepo.commitBatch(batch).stream()
+                                .map(HistoryCommitResult::seq)
+                                .toList();
+                    });
                 }
-                Set<Long> starts = new HashSet<>();
-                for (Future<Long> f : pool.invokeAll(seqTasks)) {
-                    starts.add(f.get());
+                Set<Long> allocatedSeqs = new HashSet<>();
+                for (Future<List<Long>> f : pool.invokeAll(seqTasks)) {
+                    allocatedSeqs.addAll(f.get());
                 }
-                assertThat(starts).hasSize(32);
-                assertThat(seqRepo.getMaxSeq(convId)).isEqualTo(320L);
+                assertThat(allocatedSeqs).hasSize(160);
+                assertThat(historyRepo.findCommittedMaxSeq(stressConvId)).isEqualTo(160L);
+                assertThat(seqRepo.getMaxSeq(stressConvId)).isEqualTo(160L);
 
                 List<Callable<Void>> hotTasks = new ArrayList<>();
                 for (int i = 1; i <= 32; i++) {
@@ -254,19 +280,17 @@ class RealPostgresStorageIntegrationTest {
             String senderId,
             String clientMsgId,
             String serverMsgId,
-            long seq,
             byte[] content) {
         Message message = new Message();
         message.setSenderId(senderId);
         message.setSenderNickName(senderId);
         message.setClientMsgId(clientMsgId);
         message.setServerMsgId(serverMsgId);
-        message.setSeq(seq);
         message.setChatType(ChatType.GROUP);
         message.setContentType(ContentType.TEXT);
         message.setContent(content);
-        message.setSendTime(1_000L + seq);
-        message.setCreateTime(1_000L + seq);
+        message.setSendTime(1_000L);
+        message.setCreateTime(1_000L);
         message.setStatus(MessageStatus.ACCEPTED);
         message.setPlatformType(PlatformType.OSX);
         message.setSource(MessageSource.USER);

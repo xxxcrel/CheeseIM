@@ -65,11 +65,11 @@ class ChatMessageHandlerTest {
     }
 
     @Test
-    void legacyReadReceiptShouldBeRejectedWithoutSending() {
+    void nonSendableContentTypeShouldBeRejectedWithoutSending() {
         MessageSender sender = mock(MessageSender.class);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         Message message = message("user-2");
-        message.setContentType(ContentType.READ_RECEIPT);
+        message.setContentType(ContentType.SYSTEM_NOTIFY);
 
         MessageHandler.HandleResult result = handler(sender, guard).handle(connection(), envelope(message));
 

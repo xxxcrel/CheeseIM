@@ -10,7 +10,6 @@ import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
@@ -84,7 +83,6 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             DeliveryStateStore deliveryStateStore,
             DeliverySeqPersistenceWriter persistenceWriter,
             UserConversationSyncPointRepository syncPointRepository,
-            ConversationSequenceRepository sequenceRepository,
             ConversationControlEventRepository controlEventRepository,
             ObjectMapper objectMapper,
             long controlEventTtlDays) {
@@ -100,7 +98,6 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             DeliveryStateStore deliveryStateStore,
             DeliverySeqPersistenceWriter persistenceWriter,
             UserConversationSyncPointRepository syncPointRepository,
-            ConversationSequenceRepository sequenceRepository,
             ConversationControlEventRepository controlEventRepository,
             ObjectMapper objectMapper) {
         this(conversationService, deliveryStateStore, persistenceWriter, controlEventRepository,
@@ -115,7 +112,6 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             DeliveryStateStore deliveryStateStore,
             DeliverySeqPersistenceWriter persistenceWriter,
             UserConversationSyncPointRepository syncPointRepository,
-            ConversationSequenceRepository sequenceRepository,
             ConversationControlEventRepository controlEventRepository,
             ObjectMapper objectMapper,
             long controlEventTtlDays,

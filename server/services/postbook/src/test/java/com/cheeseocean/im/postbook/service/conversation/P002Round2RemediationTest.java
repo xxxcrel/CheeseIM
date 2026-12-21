@@ -1840,7 +1840,8 @@ class P002Round2RemediationTest {
         }
 
         @Override
-        public void advanceUserMaxSeq(String userId, String conversationId, long maxSeq, int unreadDelta) {
+        public void advanceUserMaxSeq(
+                String userId, String conversationId, long maxSeq, long minBatchSeq, List<Long> unreadSeqs) {
             userMaxSeq.merge(userId + "\0" + conversationId, maxSeq, Math::max);
         }
 

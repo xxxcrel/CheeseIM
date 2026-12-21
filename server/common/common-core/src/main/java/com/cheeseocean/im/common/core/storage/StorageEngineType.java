@@ -5,8 +5,7 @@ import org.springframework.core.env.Environment;
 /**
  * 支持的在线持久化存储引擎枚举。
  *
- * <p>在线存储遵循整站同构原则，统一由 {@code cheeseim.storage.type} 决定（默认 {@code mongo}）；
- * 若遗留域级属性与全局或另一域冲突则启动期 fail-fast，拒绝跨内核运行期混搭。</p>
+ * <p>在线存储遵循整站同构原则，统一由 {@code cheeseim.storage.type} 决定（默认 {@code mongo}）。</p>
  *
  * @author xxxcrel
  */
@@ -48,43 +47,15 @@ public enum StorageEngineType {
     }
 
     /**
-     * 解析当前环境全局生效的单一在线存储引擎；检测到跨内核异构配置时立即抛异常。
+     * 解析当前环境全局生效的单一在线存储引擎。
      */
     public static StorageEngineType resolve(Environment environment) {
         if (environment == null) {
             return MONGO;
         }
         String globalRaw = environment.getProperty(GLOBAL_TYPE_PROPERTY);
-        StorageEngineType global = (globalRaw != null && !globalRaw.isBlank()) ? fromCode(globalRaw) : null;
-
-        StorageEngineType explicitDomainEngine = null;
-        StorageDomain explicitDomain = null;
-        for (StorageDomain candidate : StorageDomain.values()) {
-            String raw = environment.getProperty(candidate.propertyKey());
-            if (raw == null || raw.isBlank()) {
-                continue;
-            }
-            StorageEngineType parsed = fromCode(raw);
-            if (global != null && parsed != global) {
-                throw new IllegalStateException(
-                        "Heterogeneous online storage engines are not supported: "
-                                + GLOBAL_TYPE_PROPERTY + "=" + global.code + ", "
-                                + candidate.propertyKey() + "=" + parsed.code);
-            }
-            if (explicitDomainEngine != null && explicitDomain != null && parsed != explicitDomainEngine) {
-                throw new IllegalStateException(
-                        "Heterogeneous online storage engines are not supported: "
-                                + explicitDomain.propertyKey() + "=" + explicitDomainEngine.code + ", "
-                                + candidate.propertyKey() + "=" + parsed.code);
-            }
-            explicitDomainEngine = parsed;
-            explicitDomain = candidate;
-        }
-        if (global != null) {
-            return global;
-        }
-        if (explicitDomainEngine != null) {
-            return explicitDomainEngine;
+        if (globalRaw != null && !globalRaw.isBlank()) {
+            return fromCode(globalRaw);
         }
         return MONGO;
     }

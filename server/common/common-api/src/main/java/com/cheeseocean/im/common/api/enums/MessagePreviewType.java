@@ -18,8 +18,6 @@ public enum MessagePreviewType implements IEnum {
     VIDEO("视频"),
     /** 文件预览。 */
     FILE("文件"),
-    /** 已读回执预览。 */
-    READ_RECEIPT("已读回执"),
     /** 撤回消息预览。 */
     REVOKE("撤回"),
     /** 系统消息预览。 */

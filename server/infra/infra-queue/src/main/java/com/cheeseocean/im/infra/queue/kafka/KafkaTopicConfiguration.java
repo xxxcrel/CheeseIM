@@ -38,7 +38,7 @@ import java.util.stream.Stream;
 public class KafkaTopicConfiguration {
 
     private static final List<String> TOPICS = List.of(
-            TopicNames.INGRESS, TopicNames.HISTORY, TopicNames.DELIVERY,
+            TopicNames.INGRESS, TopicNames.DELIVERY,
             TopicNames.GROUP_FANOUT, TopicNames.OFFLINE_PUSH);
 
     @Bean

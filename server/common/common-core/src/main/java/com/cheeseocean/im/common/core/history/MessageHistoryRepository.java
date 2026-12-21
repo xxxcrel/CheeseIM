@@ -2,7 +2,6 @@ package com.cheeseocean.im.common.core.history;
 
 import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
@@ -39,21 +38,81 @@ public interface MessageHistoryRepository {
             int scannedUnits) {
     }
 
-    void persist(HistoryEvent event);
+    /**
+     * 在历史存储本地事务内原子提交一批候选消息的 seq 分配、消息槽位、附件元数据与幂等映射。
+     *
+     * <p>契约约束：
+     * <ul>
+     *   <li>若底层使用单一物理历史库，整个批次必须在同一数据库事务内原子完成；若跨多个物理库分片，
+     *       须按原输入顺序切分为可独立提交的段分别原子提交，失败段之后不得越序提交。</li>
+     *   <li>返回结果严格按 {@link HistoryCommitInput#originalIndex()} 对齐输入顺序；批内出现相同规范身份
+     *       （{@code conversationId + senderId + clientMsgId}）且 {@code payloadFingerprint} 一致时，
+     *       至多分号并落库一次。</li>
+     *   <li>若批内或库内已有映射与当前 {@code payloadFingerprint} 冲突，或 {@code (conversationId, seq)} /
+     *       映射身份绑定了不一致的 {@code serverMsgId} 或 {@code seq}，必须回滚整笔事务并抛出携带
+     *       <strong>首个冲突 {@code originalIndex}</strong> 的 {@link HistoryIdentityConflictException}。</li>
+     *   <li>命中既有已提交映射时：若原消息已撤回则返回 {@link HistoryCommitStatus#REPLAYED_REVOKED}；
+     *       若历史正文已按明确保留期规则可证明过期则返回 {@link HistoryCommitStatus#REPLAYED_EXPIRED}；
+     *       若映射存在但槽位缺失且无法证明过期，或映射与槽位不一致，必须抛出 {@link HistoryIntegrityException}，
+     *       严禁重新分配 seq 或猜测过期。</li>
+     *   <li>{@link HistoryCommitInput#replayOnly()} 为真时只能恢复已存在映射；映射缺失按原始下标确定性拒绝，
+     *       不得分配序号或写入历史、附件、映射及相关状态。首次写入群消息必须携带正数候选群版本；版本缺失按可重试系统故障处理。</li>
+     *   <li>数据库连接失败、超时、死锁重试耗尽等技术故障必须抛出技术性运行时异常，不得包装为
+     *       {@link HistoryIdentityConflictException}。</li>
+     * </ul></p>
+     *
+     * @param inputs 按原始输入顺序排列的待提交候选消息列表
+     * @return 与输入一一对应且按原序排列的提交结果列表
+     */
+    List<HistoryCommitResult> commitBatch(List<HistoryCommitInput> inputs);
 
     /**
-     * 批量持久化多个历史事件；默认逐条委托给 {@link #persist(HistoryEvent)}，
-     * 具体存储实现可覆盖此方法合并跨会话批量写往返并保持幂等语义。
+     * 从历史域序列表读取会话当前已提交最大 seq；不存在记录时返回 {@code 0}。
+     *
+     * <p>存储适配器必须覆写此方法直接读取历史域序列表，不得回退扫描历史消息表最大行，
+     * 避免历史清理导致已提交上界回退。</p>
      */
-    default void persistBatch(List<HistoryEvent> events) {
-        if (events == null || events.isEmpty()) {
-            return;
+    default long findCommittedMaxSeq(String conversationId) {
+        return 0L;
+    }
+
+    /**
+     * 批量从历史域序列表读取多个会话的已提交最大 seq，缺失或为 {@code 0} 的会话不出现在返回 Map 中。
+     *
+     * <p>存储适配器必须覆写此方法直接批量读取历史域序列表。</p>
+     */
+    default Map<String, Long> findCommittedMaxSeqBatch(Collection<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
         }
-        for (HistoryEvent event : events) {
-            if (event != null) {
-                persist(event);
+        Map<String, Long> results = new LinkedHashMap<>(conversationIds.size());
+        for (String conversationId : conversationIds) {
+            if (conversationId == null || conversationId.isBlank()) {
+                continue;
+            }
+            long maxSeq = findCommittedMaxSeq(conversationId);
+            if (maxSeq > 0L) {
+                results.put(conversationId, maxSeq);
             }
         }
+        return results;
+    }
+
+    /**
+     * 从历史域序列表读取会话全局清理下界 {@code minSeq}；不存在记录时返回 {@code 0}。
+     *
+     * <p>存储适配器必须覆写此方法直接读取历史域序列表。</p>
+     */
+    default long findMinSeq(String conversationId) {
+        return 0L;
+    }
+
+    /**
+     * 在历史域序列表更新会话全局可见下界 {@code minSeq}。
+     *
+     * <p>存储适配器必须覆写此方法直接写入历史域序列表。</p>
+     */
+    default void setMinSeq(String conversationId, long minSeq) {
     }
 
     /**

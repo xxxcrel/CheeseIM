@@ -140,9 +140,6 @@ public final class ProtoMessageMapper {
         if (options.getNeedHistory() != null) {
             builder.setNeedHistory(options.getNeedHistory());
         }
-        if (options.getNeedConversation() != null) {
-            builder.setNeedConversation(options.getNeedConversation());
-        }
         if (options.getNeedUnreadCount() != null) {
             builder.setNeedUnreadCount(options.getNeedUnreadCount());
         }
@@ -152,14 +149,8 @@ public final class ProtoMessageMapper {
         if (options.getNeedOfflinePush() != null) {
             builder.setNeedOfflinePush(options.getNeedOfflinePush());
         }
-        if (options.getSenderSync() != null) {
-            builder.setSenderSync(options.getSenderSync());
-        }
         if (options.getNotification() != null) {
             builder.setNotification(options.getNotification());
-        }
-        if (options.getNeedLastMessage() != null) {
-            builder.setNeedLastMessage(options.getNeedLastMessage());
         }
         return builder.build();
     }
@@ -168,9 +159,6 @@ public final class ProtoMessageMapper {
         MessageOptions options = new MessageOptions();
         if (proto.hasNeedHistory()) {
             options.setNeedHistory(proto.getNeedHistory());
-        }
-        if (proto.hasNeedConversation()) {
-            options.setNeedConversation(proto.getNeedConversation());
         }
         if (proto.hasNeedUnreadCount()) {
             options.setNeedUnreadCount(proto.getNeedUnreadCount());
@@ -181,14 +169,8 @@ public final class ProtoMessageMapper {
         if (proto.hasNeedOfflinePush()) {
             options.setNeedOfflinePush(proto.getNeedOfflinePush());
         }
-        if (proto.hasSenderSync()) {
-            options.setSenderSync(proto.getSenderSync());
-        }
         if (proto.hasNotification()) {
             options.setNotification(proto.getNotification());
-        }
-        if (proto.hasNeedLastMessage()) {
-            options.setNeedLastMessage(proto.getNeedLastMessage());
         }
         return options;
     }

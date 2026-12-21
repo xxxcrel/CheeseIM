@@ -1,9 +1,7 @@
 package com.cheeseocean.im.infra.queue.chronicle;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
-import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoOfflinePushEvent;
@@ -601,9 +599,6 @@ public class ChronicleQueueAdapter implements QueueAdapter {
         }
         if (payloadType == Message.class) {
             return (T) QueueMessageMapper.parse(payload);
-        }
-        if (payloadType == HistoryEvent.class) {
-            return (T) ProtoHistoryEventMapper.parse(payload);
         }
         if (payloadType == OfflinePushEvent.class) {
             return (T) ProtoOfflinePushEventMapper.fromProto(

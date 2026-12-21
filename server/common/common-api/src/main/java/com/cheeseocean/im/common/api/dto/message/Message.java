@@ -115,4 +115,8 @@ public class Message implements Serializable {
      * 上行网关收帧毫秒时间戳（T1），用于目标端计算端到端近似耗时 {@code e2e_online_approx}。
      */
     private long gatewayRecvAtMs;
+    /**
+     * 服务端基于动态策略改写前的规范业务载荷派生的指纹（客户端传入不可信，仅内部队列与历史校验使用）。
+     */
+    private String payloadFingerprint;
 }

@@ -192,23 +192,14 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
         if (mongoTemplate.findById(ownerUserId, ConversationVersionCursorDoc.class) != null) {
             return;
         }
-        Optional<ConversationVersionLog> latest = findLegacyLatest(ownerUserId);
-        String versionId = latest.map(ConversationVersionLog::getVersionId)
-                .filter(value -> !value.isBlank())
-                .orElseGet(() -> UUID.randomUUID().toString());
-        long version = latest.map(ConversationVersionLog::getVersion).orElse(0L);
-        Instant updatedAt = latest.map(ConversationVersionLog::getCreatedAt)
-                .filter(ts -> ts > 0L)
-                .map(Instant::ofEpochMilli)
-                .orElseGet(Instant::now);
-        // setOnInsert 配合捕获并发 E11000，使首次初始化只保留一个单调锚点并兼容升级前已有版本日志。
+        // setOnInsert 配合捕获并发 E11000，使首次初始化只保留一个单调锚点。
         try {
             mongoTemplate.upsert(
                     Query.query(Criteria.where("_id").is(ownerUserId)),
                     new Update()
-                            .setOnInsert("versionId", versionId)
-                            .setOnInsert("version", version)
-                            .setOnInsert("updatedAt", updatedAt),
+                            .setOnInsert("versionId", UUID.randomUUID().toString())
+                            .setOnInsert("version", 0L)
+                            .setOnInsert("updatedAt", Instant.now()),
                     ConversationVersionCursorDoc.class);
         } catch (DuplicateKeyException ignored) {
             // 并发首次初始化已由另一写者完成。
@@ -221,16 +212,12 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
             return Optional.empty();
         }
         ConversationVersionCursorDoc cursor = mongoTemplate.findById(ownerUserId, ConversationVersionCursorDoc.class);
-        if (cursor != null && !isBlank(cursor.getVersionId())) {
-            long version = cursor.getVersion() == null ? 0L : cursor.getVersion();
-            long updatedAtMillis = cursor.getUpdatedAt() == null ? 0L : cursor.getUpdatedAt().toEpochMilli();
-            return Optional.of(new ConversationVersionAnchor(ownerUserId, cursor.getVersionId(), version, updatedAtMillis));
+        if (cursor == null || isBlank(cursor.getVersionId())) {
+            return Optional.empty();
         }
-        return findLegacyLatest(ownerUserId).map(log -> new ConversationVersionAnchor(
-                log.getOwnerUserId(),
-                log.getVersionId(),
-                log.getVersion(),
-                log.getCreatedAt()));
+        long version = cursor.getVersion() == null ? 0L : cursor.getVersion();
+        long updatedAtMillis = cursor.getUpdatedAt() == null ? 0L : cursor.getUpdatedAt().toEpochMilli();
+        return Optional.of(new ConversationVersionAnchor(ownerUserId, cursor.getVersionId(), version, updatedAtMillis));
     }
 
     @Override
@@ -239,22 +226,14 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
             return Optional.empty();
         }
         ConversationVersionCursorDoc cursor = mongoTemplate.findById(ownerUserId, ConversationVersionCursorDoc.class);
-        if (cursor != null && !isBlank(cursor.getVersionId())) {
-            Query scoped = Query.query(Criteria.where("ownerUserId").is(ownerUserId)
-                            .and("versionId").is(cursor.getVersionId()))
-                    .with(Sort.by(Sort.Direction.DESC, "version"))
-                    .limit(1);
-            return Optional.ofNullable(mongoTemplate.findOne(scoped, ConversationVersionLogDoc.class))
-                    .map(this::toDomain);
+        if (cursor == null || isBlank(cursor.getVersionId())) {
+            return Optional.empty();
         }
-        return findLegacyLatest(ownerUserId);
-    }
-
-    private Optional<ConversationVersionLog> findLegacyLatest(String ownerUserId) {
-        Query query = Query.query(Criteria.where("ownerUserId").is(ownerUserId))
+        Query scoped = Query.query(Criteria.where("ownerUserId").is(ownerUserId)
+                        .and("versionId").is(cursor.getVersionId()))
                 .with(Sort.by(Sort.Direction.DESC, "version"))
                 .limit(1);
-        return Optional.ofNullable(mongoTemplate.findOne(query, ConversationVersionLogDoc.class))
+        return Optional.ofNullable(mongoTemplate.findOne(scoped, ConversationVersionLogDoc.class))
                 .map(this::toDomain);
     }
 

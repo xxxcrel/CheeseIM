@@ -33,10 +33,6 @@ public enum StorageDomain {
         return desc;
     }
 
-    public String propertyKey() {
-        return "cheeseim.storage." + code + ".type";
-    }
-
     public static StorageDomain fromCode(String code) {
         if (code == null || code.isBlank()) {
             throw new IllegalArgumentException("StorageDomain code must not be blank");

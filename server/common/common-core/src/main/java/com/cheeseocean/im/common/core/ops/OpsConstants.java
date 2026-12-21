@@ -66,7 +66,6 @@ public final class OpsConstants {
 
     // --- 队列监听消费组名 ---
     public static final String GROUP_POSTMASTER_INGRESS = "postmaster-ingress";
-    public static final String GROUP_POSTMASTER_HISTORY = "postmaster-history";
     public static final String GROUP_POSTMASTER_GROUP_FANOUT = "postmaster-group-fanout";
     public static final String GROUP_PUSH_DELIVERY = "push-delivery";
     public static final String GROUP_PUSH_OFFLINE = "push-offline";

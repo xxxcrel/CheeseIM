@@ -12,7 +12,6 @@ import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
@@ -47,7 +46,6 @@ class ReadStateServiceImplTest {
     @Test
     void acknowledgeShouldClampToMaxSeqWriteVersionLogAndReturnPrivateTargets() {
         ConversationService conversationService = mock(ConversationService.class);
-        ConversationSequenceRepository sequenceRepository = mock(ConversationSequenceRepository.class);
         UserConversationSyncPointRepository syncPointRepository = mock(UserConversationSyncPointRepository.class);
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
@@ -62,7 +60,7 @@ class ReadStateServiceImplTest {
         when(stateStore.advanceReadState("u1", "s:u1:u2", 99L, 3L, 10L))
                 .thenReturn(new ConversationStateStore.ReadState(10L, 0, true));
 
-        ReadStateServiceImpl service = new ReadStateServiceImpl(conversationService, sequenceRepository,
+        ReadStateServiceImpl service = new ReadStateServiceImpl(conversationService,
                 syncPointRepository, stateStore, writer, versionLogRepository);
 
         ReadSeqUpdate result = service.acknowledge("u1", "s:u1:u2", 99L);
@@ -81,7 +79,7 @@ class ReadStateServiceImplTest {
         ConversationService conversationService = mock(ConversationService.class);
         when(conversationService.getConversation("u1", "s:u1:u2")).thenReturn(null);
         ReadStateServiceImpl service = new ReadStateServiceImpl(conversationService,
-                mock(ConversationSequenceRepository.class), mock(UserConversationSyncPointRepository.class),
+                mock(UserConversationSyncPointRepository.class),
                 mock(ConversationStateStore.class), mock(ReadSeqPersistenceWriter.class),
                 mock(ConversationVersionLogRepository.class));
 
@@ -104,7 +102,7 @@ class ReadStateServiceImplTest {
         when(stateStore.advanceReadState("u1", "g:crew", 6L, 7L, 10L))
                 .thenReturn(new ConversationStateStore.ReadState(7L, 3, false));
         ReadStateServiceImpl service = new ReadStateServiceImpl(conversationService,
-                mock(ConversationSequenceRepository.class), mock(UserConversationSyncPointRepository.class),
+                mock(UserConversationSyncPointRepository.class),
                 stateStore, writer, versionLogRepository, outbox, new ObjectMapper(), null);
 
         ReadSeqUpdate result = service.acknowledge("u1", "g:crew", 6L);
@@ -134,7 +132,7 @@ class ReadStateServiceImplTest {
         when(stateStore.advanceReadState("u1", "g:crew", 10L, 3L, 10L))
                 .thenReturn(new ConversationStateStore.ReadState(10L, 1, true));
         ReadStateServiceImpl service = new ReadStateServiceImpl(conversationService,
-                mock(ConversationSequenceRepository.class), mock(UserConversationSyncPointRepository.class),
+                mock(UserConversationSyncPointRepository.class),
                 stateStore, writer, versionLogRepository);
 
         ReadSeqUpdate result = service.acknowledge("u1", "g:crew", 10L);
@@ -163,7 +161,7 @@ class ReadStateServiceImplTest {
                 .thenReturn(new ConversationStateStore.ReadState(6L, 1, true));
 
         ReadStateServiceImpl service = new ReadStateServiceImpl(
-                conversationService, mock(ConversationSequenceRepository.class),
+                conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
                 versionLogRepository, null, null, null, historyQueryService);
 
@@ -193,7 +191,7 @@ class ReadStateServiceImplTest {
                 .thenReturn(new ConversationStateStore.ReadState(6L, 0, true));
 
         ReadStateServiceImpl service = new ReadStateServiceImpl(
-                conversationService, mock(ConversationSequenceRepository.class),
+                conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
                 versionLogRepository, null, null, null, historyQueryService);
 
@@ -227,7 +225,7 @@ class ReadStateServiceImplTest {
 
         versionLogRepo.failNext.set(true);
         ReadStateServiceImpl service = new ReadStateServiceImpl(
-                conversationService, mock(ConversationSequenceRepository.class),
+                conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
                 versionLogRepo, outbox, new ObjectMapper(), dispatcher);
 
@@ -268,7 +266,7 @@ class ReadStateServiceImplTest {
 
         outbox.failNext.set(true);
         ReadStateServiceImpl service = new ReadStateServiceImpl(
-                conversationService, mock(ConversationSequenceRepository.class),
+                conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
                 versionLogRepo, outbox, new ObjectMapper(), dispatcher);
 
@@ -316,7 +314,7 @@ class ReadStateServiceImplTest {
                 .thenReturn(new ConversationStateStore.ReadState(10L, 0, false));
 
         ReadStateServiceImpl service = new ReadStateServiceImpl(
-                conversationService, mock(ConversationSequenceRepository.class),
+                conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
                 versionLogRepo, outbox, new ObjectMapper(), dispatcher);
 
@@ -352,7 +350,7 @@ class ReadStateServiceImplTest {
                 .thenReturn(new ConversationStateStore.ReadState(10L, 0, true));
 
         ReadStateServiceImpl service = new ReadStateServiceImpl(
-                conversationService, mock(ConversationSequenceRepository.class),
+                conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
                 versionLogRepo, outbox, deliveredBatchWriter, new ObjectMapper(), dispatcher, null);
 

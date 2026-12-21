@@ -3,15 +3,21 @@ package com.cheeseocean.im.postmaster.listener;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.conversation.EnsureSingleConversationRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
+import com.cheeseocean.im.common.api.enums.MessageSource;
+import com.cheeseocean.im.common.api.enums.MessageStatus;
+import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.history.HistoryCommitInput;
+import com.cheeseocean.im.common.core.history.HistoryCommitResult;
+import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
@@ -26,9 +32,7 @@ import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.common.core.util.IdGenerator;
-import com.cheeseocean.im.postmaster.sender.HistoryEventProducer;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
-import com.cheeseocean.im.postmaster.service.ConversationSeqService;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.MessagePolicyEngine;
@@ -48,6 +52,8 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -55,10 +61,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Collectors;
+import java.util.function.IntFunction;
 
 /**
- * {@code INGRESS} 队列批量消费者，负责群权限聚合、定序、发布历史与投递事件。
+ * {@code INGRESS} 队列批量消费者，负责群权限聚合、历史库事务内原子定序落盘与投递事件编排。
  *
  * @author xxxcrel
  */
@@ -66,15 +72,10 @@ import java.util.stream.Collectors;
 public class IngressEventListener {
 
     private static final Logger log = CommonLoggers.POSTMASTER;
-    /** 默认 0 表示始终在定序前批查持久映射，防止发送/入站缓存过期或 Redis 切主后带新鲜 sendTime 的重放重复定序。 */
-    private static final long DEFAULT_PERSISTED_MAPPING_SKIP_WINDOW_MS = 0L;
-    private static final long FUTURE_CLOCK_SKEW_TOLERANCE_MS = 60_000L;
     private static final long MAX_INBOX_LEASE_WAIT_MS = 5_000L;
 
     private final MessageProducer messageProducer;
-    private final HistoryEventProducer historyEventProducer;
     private final GroupMembershipFacade groupMembershipFacade;
-    private final ConversationSeqService conversationSeqService;
     private final MessagePolicyEngine messagePolicyEngine;
     private final GroupFanoutPlanner groupFanoutPlanner;
     private final ConversationStateStore conversationStateStore;
@@ -83,16 +84,16 @@ public class IngressEventListener {
     private final MessageHistoryRepository messageHistoryRepository;
     private final SuperGroupSeqNudgeService superGroupSeqNudgeService;
     private final boolean crossConversationBatchEnabled;
-    private final long persistedMappingSkipWindowMs;
     @DubboReference(check = false, retries = 0)
     private ConversationService conversationService;
 
+    /**
+     * Spring 主注入构造器。
+     */
     @Autowired
     public IngressEventListener(
             MessageProducer messageProducer,
-            HistoryEventProducer historyEventProducer,
             GroupMembershipFacade groupMembershipFacade,
-            ConversationSeqService conversationSeqService,
             MessagePolicyEngine messagePolicyEngine,
             GroupFanoutPlanner groupFanoutPlanner,
             ConversationStateStore conversationStateStore,
@@ -101,40 +102,73 @@ public class IngressEventListener {
             MessageHistoryRepository messageHistoryRepository,
             ObjectProvider<SuperGroupSeqNudgeService> superGroupSeqNudgeServiceProvider,
             @Value("${cheeseim.postmaster.ingress.cross-conversation-batch-enabled:true}")
-            boolean crossConversationBatchEnabled,
-            @Value("${cheeseim.postmaster.ingress.mongo-mapping-skip-window-ms:0}")
-            long persistedMappingSkipWindowMs) {
-        this(messageProducer, historyEventProducer, groupMembershipFacade, conversationSeqService,
-                messagePolicyEngine, groupFanoutPlanner, conversationStateStore, userMaxSeqPersistenceWriter,
-                ingressMessageInboxStore, messageHistoryRepository,
+            boolean crossConversationBatchEnabled) {
+        this(
+                messageProducer,
+                groupMembershipFacade,
+                messagePolicyEngine,
+                groupFanoutPlanner,
+                conversationStateStore,
+                userMaxSeqPersistenceWriter,
+                ingressMessageInboxStore,
+                messageHistoryRepository,
                 superGroupSeqNudgeServiceProvider == null ? null : superGroupSeqNudgeServiceProvider.getIfAvailable(),
-                crossConversationBatchEnabled, persistedMappingSkipWindowMs);
+                crossConversationBatchEnabled);
     }
 
+    /**
+     * 测试与显式装配构造器，允许指定是否启用跨会话合批处理。
+     */
     public IngressEventListener(
             MessageProducer messageProducer,
-            HistoryEventProducer historyEventProducer,
             GroupMembershipFacade groupMembershipFacade,
-            ConversationSeqService conversationSeqService,
             MessagePolicyEngine messagePolicyEngine,
             GroupFanoutPlanner groupFanoutPlanner,
             ConversationStateStore conversationStateStore,
             UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
             IngressMessageInboxStore ingressMessageInboxStore,
             MessageHistoryRepository messageHistoryRepository,
-            boolean crossConversationBatchEnabled,
-            long persistedMappingSkipWindowMs) {
-        this(messageProducer, historyEventProducer, groupMembershipFacade, conversationSeqService,
-                messagePolicyEngine, groupFanoutPlanner, conversationStateStore, userMaxSeqPersistenceWriter,
-                ingressMessageInboxStore, messageHistoryRepository, (SuperGroupSeqNudgeService) null,
-                crossConversationBatchEnabled, persistedMappingSkipWindowMs);
+            boolean crossConversationBatchEnabled) {
+        this(
+                messageProducer,
+                groupMembershipFacade,
+                messagePolicyEngine,
+                groupFanoutPlanner,
+                conversationStateStore,
+                userMaxSeqPersistenceWriter,
+                ingressMessageInboxStore,
+                messageHistoryRepository,
+                (SuperGroupSeqNudgeService) null,
+                crossConversationBatchEnabled);
+    }
+
+    /**
+     * 测试便捷构造器，默认按逐运行段执行。
+     */
+    public IngressEventListener(
+            MessageProducer messageProducer,
+            GroupMembershipFacade groupMembershipFacade,
+            MessagePolicyEngine messagePolicyEngine,
+            GroupFanoutPlanner groupFanoutPlanner,
+            ConversationStateStore conversationStateStore,
+            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
+            IngressMessageInboxStore ingressMessageInboxStore,
+            MessageHistoryRepository messageHistoryRepository) {
+        this(
+                messageProducer,
+                groupMembershipFacade,
+                messagePolicyEngine,
+                groupFanoutPlanner,
+                conversationStateStore,
+                userMaxSeqPersistenceWriter,
+                ingressMessageInboxStore,
+                messageHistoryRepository,
+                false);
     }
 
     private IngressEventListener(
             MessageProducer messageProducer,
-            HistoryEventProducer historyEventProducer,
             GroupMembershipFacade groupMembershipFacade,
-            ConversationSeqService conversationSeqService,
             MessagePolicyEngine messagePolicyEngine,
             GroupFanoutPlanner groupFanoutPlanner,
             ConversationStateStore conversationStateStore,
@@ -142,12 +176,9 @@ public class IngressEventListener {
             IngressMessageInboxStore ingressMessageInboxStore,
             MessageHistoryRepository messageHistoryRepository,
             SuperGroupSeqNudgeService superGroupSeqNudgeService,
-            boolean crossConversationBatchEnabled,
-            long persistedMappingSkipWindowMs) {
+            boolean crossConversationBatchEnabled) {
         this.messageProducer = messageProducer;
-        this.historyEventProducer = historyEventProducer;
         this.groupMembershipFacade = groupMembershipFacade;
-        this.conversationSeqService = conversationSeqService;
         this.messagePolicyEngine = messagePolicyEngine;
         this.groupFanoutPlanner = groupFanoutPlanner;
         this.conversationStateStore = conversationStateStore;
@@ -156,56 +187,33 @@ public class IngressEventListener {
         this.messageHistoryRepository = messageHistoryRepository;
         this.superGroupSeqNudgeService = superGroupSeqNudgeService;
         this.crossConversationBatchEnabled = crossConversationBatchEnabled;
-        this.persistedMappingSkipWindowMs = Math.max(0L, persistedMappingSkipWindowMs);
     }
 
-    public IngressEventListener(
+    // 包级可见，供测试注入 ConversationService（生产路径由 @DubboReference 注入字段）。
+    IngressEventListener(
             MessageProducer messageProducer,
-            HistoryEventProducer historyEventProducer,
             GroupMembershipFacade groupMembershipFacade,
-            ConversationSeqService conversationSeqService,
-            MessagePolicyEngine messagePolicyEngine,
-            GroupFanoutPlanner groupFanoutPlanner,
-            ConversationStateStore conversationStateStore,
-            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
-            IngressMessageInboxStore ingressMessageInboxStore,
-            MessageHistoryRepository messageHistoryRepository) {
-        this(messageProducer, historyEventProducer, groupMembershipFacade,
-                conversationSeqService, messagePolicyEngine, groupFanoutPlanner,
-                conversationStateStore, userMaxSeqPersistenceWriter, ingressMessageInboxStore,
-                messageHistoryRepository, false, DEFAULT_PERSISTED_MAPPING_SKIP_WINDOW_MS);
-    }
-
-    public IngressEventListener(
-            MessageProducer messageProducer,
-            HistoryEventProducer historyEventProducer,
-            GroupMembershipFacade groupMembershipFacade,
-            ConversationSeqService conversationSeqService,
-            MessagePolicyEngine messagePolicyEngine,
-            GroupFanoutPlanner groupFanoutPlanner,
-            ConversationStateStore conversationStateStore,
-            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
-            IngressMessageInboxStore ingressMessageInboxStore) {
-        this(messageProducer, historyEventProducer, groupMembershipFacade,
-                conversationSeqService, messagePolicyEngine, groupFanoutPlanner,
-                conversationStateStore, userMaxSeqPersistenceWriter, ingressMessageInboxStore, null);
-    }
-
-    // 包级可见，供测试注入 ConversationService（生产路径由 @DubboReference 注入字段）
-    IngressEventListener(MessageProducer messageProducer,
-            HistoryEventProducer historyEventProducer,
-            GroupMembershipFacade groupMembershipFacade,
-            ConversationSeqService conversationSeqService,
             MessagePolicyEngine messagePolicyEngine,
             GroupFanoutPlanner groupFanoutPlanner,
             IngressMessageInboxStore ingressMessageInboxStore,
+            MessageHistoryRepository messageHistoryRepository,
             ConversationService conversationService) {
-        this(messageProducer, historyEventProducer, groupMembershipFacade,
-                conversationSeqService, messagePolicyEngine, groupFanoutPlanner, null, null,
-                ingressMessageInboxStore, null);
+        this(
+                messageProducer,
+                groupMembershipFacade,
+                messagePolicyEngine,
+                groupFanoutPlanner,
+                null,
+                null,
+                ingressMessageInboxStore,
+                messageHistoryRepository,
+                false);
         this.conversationService = conversationService;
     }
 
+    /**
+     * 消费 {@code INGRESS} 批次，按规范会话身份分流并在历史库本地事务内完成定序与持久化。
+     */
     // 队列 key 只保证分区顺序，不能代表批次内每条消息的领域会话身份；
     // 内部已按 canonical 会话分组并批量 claim inbox，设为 groupByKey=false 避免框架把整批拆碎成单条调用。
     @QueueListener(topic = TopicNames.INGRESS, group = "postmaster-ingress", concurrency = 1, batch = true, batchSize = 500, batchIntervalMs = 5, groupByKey = false)
@@ -228,22 +236,13 @@ public class IngressEventListener {
             return;
         }
 
-        // 普通消息 READ_RECEIPT 已废弃；已读只能走 typed CHAT_READ。
         List<IndexedMessage> accepted = new ArrayList<>(msgs.size());
-        int discardedLegacyReadReceipts = 0;
         for (int i = 0; i < msgs.size(); i++) {
             Message msg = msgs.get(i);
             if (msg == null) {
                 continue;
             }
-            if (msg.getContentType() == ContentType.READ_RECEIPT) {
-                discardedLegacyReadReceipts++;
-                continue;
-            }
             accepted.add(new IndexedMessage(i, msg));
-        }
-        if (discardedLegacyReadReceipts > 0) {
-            log.warn("Discarded legacy READ_RECEIPT ingress messages, discarded={}", discardedLegacyReadReceipts);
         }
         if (accepted.isEmpty()) {
             return;
@@ -291,23 +290,15 @@ public class IngressEventListener {
                         processingEntries, earliestFailure.originalIndex(), pendingKeys, ownerToken);
             }
             if (!processingEntries.isEmpty()) {
-                PersistedIdentityOutcome persistedOutcome = reconcilePersistedIdentities(processingEntries);
-                if (persistedOutcome.earliestFailure() != null) {
-                    earliestFailure = earlierFailure(earliestFailure, persistedOutcome.earliestFailure());
-                    processingEntries = trimEntriesBeforeCutoffAndReleaseSuffix(
-                            processingEntries, earliestFailure.originalIndex(), pendingKeys, ownerToken);
-                }
-                if (!processingEntries.isEmpty()) {
-                    long orchestrateStart = ImMetrics.startTimer();
-                    handleClaimed(
-                            processingEntries,
-                            permissionOutcome.permissions(),
-                            persistedOutcome.recoveredMappingsByInboxKey(),
-                            ownerToken,
-                            pendingKeys);
-                    ImMetrics.messageStageLatency(
-                            OpsConstants.STAGE_POSTMASTER_ORCHESTRATE, System.nanoTime() - orchestrateStart);
-                }
+                long orchestrateStart = ImMetrics.startTimer();
+                handleClaimed(
+                        processingEntries,
+                        permissionOutcome.permissions(),
+                        permissionOutcome.replayOnlyInboxKeys(),
+                        ownerToken,
+                        pendingKeys);
+                ImMetrics.messageStageLatency(
+                        OpsConstants.STAGE_POSTMASTER_ORCHESTRATE, System.nanoTime() - orchestrateStart);
             }
         } catch (RuntimeException exception) {
             releaseLeasesQuietly(pendingKeys, ownerToken, exception);
@@ -362,17 +353,16 @@ public class IngressEventListener {
     private void handleClaimed(
             List<ClaimedIngressEntry> processingEntries,
             Map<String, GroupMessageSendPermissionResult> groupPermissions,
-            Map<String, MessageIdMapping> prefetchedMappings,
+            Set<String> replayOnlyInboxKeys,
             String ownerToken,
             Set<String> pendingKeys) {
         Map<String, List<List<EventCtx>>> groups = new LinkedHashMap<>();
         for (ClaimedIngressEntry entry : processingEntries) {
             Message msg = entry.message();
-            MessageRouteDecision d = messagePolicyEngine.decide(msg);
-            String convId = canonicalConversationId(msg, d);
-            String key = entry.inboxKey();
+            MessageRouteDecision decision = entry.decision();
+            String convId = entry.conversationId();
             // PRIVATE + notification flag 与纯 NOTIFICATION 即使同属 n:，也不能互相决定创建/状态语义。
-            ExecutionKey executionKey = new ExecutionKey(convId, msg.getChatType(), d.notification());
+            ExecutionKey executionKey = new ExecutionKey(convId, msg.getChatType(), decision.notification());
             List<List<EventCtx>> runs = groups.computeIfAbsent(convId, ignored -> new ArrayList<>());
             List<EventCtx> lastRun = runs.isEmpty() ? null : runs.get(runs.size() - 1);
             // 同 canonical 下只合并连续相同语义，避免 A/B/A 语义交错被重排为 A/A/B。
@@ -380,29 +370,60 @@ public class IngressEventListener {
                 lastRun = new ArrayList<>();
                 runs.add(lastRun);
             }
-            lastRun.add(new EventCtx(msg, convId, d, key, entry.assignedSeq()));
+            boolean replayOnly = replayOnlyInboxKeys != null && replayOnlyInboxKeys.contains(entry.inboxKey());
+            lastRun.add(new EventCtx(
+                    msg,
+                    convId,
+                    decision,
+                    entry.inboxKey(),
+                    entry.firstOriginalIndex(),
+                    entry.payloadFingerprint(),
+                    replayOnly));
         }
         List<List<EventCtx>> runs = groups.values().stream().flatMap(List::stream).toList();
-        Map<String, MessageIdMapping> safeMappings = prefetchedMappings == null ? Map.of() : prefetchedMappings;
         if (crossConversationBatchEnabled && runs.size() > 1) {
-            handleRuns(runs, groupPermissions, ownerToken, pendingKeys, safeMappings);
+            handleRuns(runs, groupPermissions, ownerToken, pendingKeys);
             return;
         }
-        for (List<EventCtx> group : runs) {
-            handleRuns(List.of(group), groupPermissions, ownerToken, pendingKeys, safeMappings);
+        executeSequentialRuns(runs, groupPermissions, ownerToken, pendingKeys);
+    }
+
+    private void executeSequentialRuns(
+            List<List<EventCtx>> runs,
+            Map<String, GroupMessageSendPermissionResult> groupPermissions,
+            String ownerToken,
+            Set<String> pendingKeys) {
+        for (int i = 0; i < runs.size(); i++) {
+            List<EventCtx> group = runs.get(i);
+            try {
+                handleRuns(List.of(group), groupPermissions, ownerToken, pendingKeys);
+            } catch (BatchMessageProcessingException conflictEx) {
+                int conflictIndex = conflictEx.getFailedIndex();
+                List<List<EventCtx>> earlierRemaining = new ArrayList<>();
+                for (int j = i + 1; j < runs.size(); j++) {
+                    List<EventCtx> prefix = new ArrayList<>();
+                    for (EventCtx ctx : runs.get(j)) {
+                        if (ctx.originalIndex() < conflictIndex) {
+                            prefix.add(ctx);
+                        }
+                    }
+                    if (!prefix.isEmpty()) {
+                        earlierRemaining.add(prefix);
+                    }
+                }
+                if (!earlierRemaining.isEmpty()) {
+                    executeSequentialRuns(earlierRemaining, groupPermissions, ownerToken, pendingKeys);
+                }
+                throw conflictEx;
+            }
         }
     }
 
-    /**
-     * 统一五段式批处理管线：将单组或跨会话整批的 seq 分配、inbox 绑定、HISTORY 发布、热水位推进、
-     * DELIVERY/GROUP_FANOUT 发布与 completeBatch 收口至单一实现，严守 R06/R07/R08 不变量。
-     */
     private void handleRuns(
             List<List<EventCtx>> runs,
             Map<String, GroupMessageSendPermissionResult> groupPermissions,
             String ownerToken,
-            Set<String> pendingKeys,
-            Map<String, MessageIdMapping> prefetchedMappings) {
+            Set<String> pendingKeys) {
         List<RunBatch> batches = new ArrayList<>(runs.size());
         for (List<EventCtx> group : runs) {
             List<EventCtx> storageMsgList = new ArrayList<>();
@@ -419,68 +440,163 @@ public class IngressEventListener {
             }
             batches.add(new RunBatch(group, storageMsgList, storageNotificationList, transientList));
         }
+        processRunBatches(batches, groupPermissions, ownerToken, pendingKeys);
+    }
 
-        // Stage 2: 聚合 seq 分配与一次 bindSequences
-        bindStableSeqsAcrossRuns(batches, ownerToken, prefetchedMappings);
-
-        // 为群消息写入本次权威成员版本，供历史查询与超级群退群重入按成员区间精确过滤。
-        stampGroupMembershipVersions(batches, groupPermissions);
-
-        // Stage 3: HISTORY 优先发布并取得 broker ACK（严格先于水位与投递暴露）
-        List<KeyedMessage<HistoryEvent>> allHistoryEvents = new ArrayList<>();
+    /**
+     * 统一提交与投递管线：
+     * <ol>
+     *   <li>在历史存储本地事务内原子完成 seq 分配、消息槽位与映射落库，并恢复重放快照与原始群版本；</li>
+     *   <li>遇到 {@link HistoryIdentityConflictException} 时整批已回滚，先完成严格早于冲突原始下标的健康前缀，再精准抛出冲突下标；</li>
+     *   <li>已撤回/已过期重放跳过视图创建、未读递增与投递，但仍包含在 {@code completeBatch} 中正常收口；</li>
+     *   <li>先维护会话视图，再推进热水位（按 maxSeq 与对应群版本成对推进），最后按 {@code (groupId, convId, membershipVersion)} 拆分群扩散任务并在取得发布 ACK 后完成 inbox。</li>
+     * </ol>
+     */
+    private void processRunBatches(
+            List<RunBatch> batches,
+            Map<String, GroupMessageSendPermissionResult> groupPermissions,
+            String ownerToken,
+            Set<String> pendingKeys) {
+        List<EventCtx> orderedPersistent = new ArrayList<>();
         for (RunBatch batch : batches) {
-            addHistoryEvent(allHistoryEvents, batch.storageMsgList, batch.seqBatch);
-            addHistoryEvent(allHistoryEvents, batch.storageNotificationList, batch.notificationSeqBatch);
+            orderedPersistent.addAll(batch.storageMsgList);
+            orderedPersistent.addAll(batch.storageNotificationList);
         }
-        if (allHistoryEvents.size() == 1) {
-            KeyedMessage<HistoryEvent> single = allHistoryEvents.get(0);
-            historyEventProducer.publish(single.key(), single.payload());
-        } else if (!allHistoryEvents.isEmpty()) {
-            historyEventProducer.publishBatch(allHistoryEvents);
+        orderedPersistent.sort(Comparator.comparingInt(EventCtx::originalIndex));
+
+        Set<Integer> suppressedOriginalIndices = Set.of();
+        if (!orderedPersistent.isEmpty()) {
+            if (messageHistoryRepository == null) {
+                throw new IllegalStateException("MessageHistoryRepository is not configured");
+            }
+            List<HistoryCommitInput> commitInputs = new ArrayList<>(orderedPersistent.size());
+            for (EventCtx ctx : orderedPersistent) {
+                Message msg = ctx.msg();
+                msg.setConversationId(ctx.convId());
+                if (isBlank(msg.getServerMsgId())) {
+                    msg.setServerMsgId(MessageSendFingerprint.deterministicServerMsgId(
+                            msg.getSenderId(), ctx.convId(), msg.getClientMsgId()));
+                }
+                long candidateMembershipVersion = 0L;
+                if (msg.getChatType() == ChatType.GROUP && !ctx.replayOnly()) {
+                    GroupMessageSendPermissionResult permission =
+                            requireGroupPermission(groupPermissions, msg.getGroupId());
+                    candidateMembershipVersion = Math.max(0L, permission.getMembershipVersion());
+                }
+                commitInputs.add(new HistoryCommitInput(
+                        ctx.originalIndex(),
+                        ctx.convId(),
+                        ctx.payloadFingerprint(),
+                        msg,
+                        candidateMembershipVersion,
+                        ctx.replayOnly()));
+            }
+
+            long commitStart = ImMetrics.startTimer();
+            List<HistoryCommitResult> commitResults;
+            try {
+                commitResults = messageHistoryRepository.commitBatch(commitInputs);
+            } catch (HistoryIdentityConflictException conflictEx) {
+                int conflictOriginalIndex = conflictEx.getOriginalIndex() >= 0
+                        ? conflictEx.getOriginalIndex()
+                        : commitInputs.get(0).originalIndex();
+                List<RunBatch> prefixBatches = filterBatchesBeforeIndex(batches, conflictOriginalIndex);
+                if (!prefixBatches.isEmpty()) {
+                    processRunBatches(prefixBatches, groupPermissions, ownerToken, pendingKeys);
+                }
+                releaseSuffixKeys(batches, conflictOriginalIndex, pendingKeys, ownerToken);
+                throw BatchMessageProcessingException.nonRetryable(
+                        conflictOriginalIndex, conflictEx.getMessage(), conflictEx);
+            }
+            ImMetrics.messageStageLatency(OpsConstants.STAGE_HISTORY_PERSIST, System.nanoTime() - commitStart);
+
+            if (commitResults == null || commitResults.size() != commitInputs.size()) {
+                throw new IllegalStateException("MessageHistoryRepository.commitBatch returned incomplete results");
+            }
+            Map<Integer, HistoryCommitResult> resultsByOriginalIndex = new HashMap<>(commitResults.size());
+            for (HistoryCommitResult result : commitResults) {
+                if (result != null) {
+                    resultsByOriginalIndex.put(result.originalIndex(), result);
+                }
+            }
+            Set<Integer> suppressed = new HashSet<>();
+            for (int i = 0; i < orderedPersistent.size(); i++) {
+                EventCtx ctx = orderedPersistent.get(i);
+                HistoryCommitResult result = resultsByOriginalIndex.get(ctx.originalIndex());
+                if (result == null) {
+                    result = commitResults.get(i);
+                }
+                if (result == null || result.originalIndex() != ctx.originalIndex()) {
+                    throw new IllegalStateException(
+                            "MessageHistoryRepository.commitBatch result misaligned at originalIndex="
+                                    + ctx.originalIndex());
+                }
+                if (ctx.replayOnly() && result.isNewlyCommitted()) {
+                    throw new IllegalStateException(
+                            "Unauthorized group replay candidate unexpectedly committed as NEWLY_COMMITTED: originalIndex="
+                                    + ctx.originalIndex());
+                }
+                applyCommitResult(ctx.msg(), result);
+                if (result.isRevoked() || result.isExpired()) {
+                    suppressed.add(ctx.originalIndex());
+                }
+            }
+            suppressedOriginalIndices = suppressed;
         }
 
-        // Stage 4a: 会话视图维护（严格位于 HISTORY 确认之后、热水位暴露与 DELIVERY/completeBatch 之前）
-        Map<String, String> viewReadyTokens = ensureConversationsIfNeeded(batches, groupPermissions);
+        List<RunBatch> activeBatches = new ArrayList<>(batches.size());
+        for (RunBatch batch : batches) {
+            List<EventCtx> activeMsgs = filterAndSortActive(batch.storageMsgList, suppressedOriginalIndices);
+            List<EventCtx> activeNotifications = filterAndSortActive(
+                    batch.storageNotificationList, suppressedOriginalIndices);
+            RunBatch activeBatch = new RunBatch(batch.group, activeMsgs, activeNotifications, batch.transientList);
+            if (!activeMsgs.isEmpty()) {
+                activeBatch.seqBatch = computeSeqRange(activeMsgs);
+            }
+            if (!activeNotifications.isEmpty()) {
+                activeBatch.notificationSeqBatch = computeSeqRange(activeNotifications);
+            }
+            activeBatches.add(activeBatch);
+        }
 
-        // Stage 4b: 在取得 HISTORY broker ACK 后、暴露新水位之前登记在途承诺历史 seq，再推进用户与会话热水位
+        // Stage 4a: 会话视图维护（严格位于历史提交之后、热水位暴露与投递之前）
+        Map<String, String> viewReadyTokens = ensureConversationsIfNeeded(activeBatches, groupPermissions);
+
+        // Stage 4b: 推进用户与会话热水位（群会话将 maxSeq 与该条消息自身的 membershipVersion 成对推进）
         List<ConversationStateStore.UserMaxSeqAdvance> userAdvances = new ArrayList<>();
         Map<UserConvKey, PendingUserAdvance> mergedUserAdvances = new LinkedHashMap<>();
         Map<String, ConversationStateStore.PublishedProgress> convPublished = new LinkedHashMap<>();
-        Map<String, List<Long>> pendingHistorySeqsByConv = new LinkedHashMap<>();
         boolean hasVersionedGroupPublish = false;
-        for (RunBatch batch : batches) {
+        for (RunBatch batch : activeBatches) {
             if (batch.storageMsgList.isEmpty() || batch.seqBatch == null) {
                 continue;
             }
-            EventCtx msgSample = batch.storageMsgList.get(0);
-            List<Long> convPendingSeqs = pendingHistorySeqsByConv.computeIfAbsent(
-                    msgSample.convId(), ignored -> new ArrayList<>());
-            for (EventCtx ctx : batch.storageMsgList) {
-                if (ctx.msg() != null && ctx.msg().getSeq() != null && ctx.msg().getSeq() > 0L) {
-                    convPendingSeqs.add(ctx.msg().getSeq());
-                }
-            }
             long currentMaxSeq = batch.seqBatch.endSeq();
-            long membershipVersion = msgSample.msg().getChatType() == ChatType.GROUP
-                    ? Math.max(0L, msgSample.msg().getMembershipVersion())
-                    : 0L;
-            if (membershipVersion > 0L) {
-                hasVersionedGroupPublish = true;
-            }
             collectDirectUserState(batch.storageMsgList, batch.seqBatch.beginSeq(), currentMaxSeq, mergedUserAdvances);
-            ConversationStateStore.PublishedProgress candidate =
-                    new ConversationStateStore.PublishedProgress(currentMaxSeq, membershipVersion);
-            convPublished.merge(msgSample.convId(), candidate, (left, right) -> {
-                if (right.seq() > left.seq()) {
-                    return right;
+            for (EventCtx ctx : batch.storageMsgList) {
+                Message msg = ctx.msg();
+                if (msg == null || msg.getSeq() == null || msg.getSeq() <= 0L) {
+                    continue;
                 }
-                if (right.seq() == left.seq() && right.membershipVersion() > left.membershipVersion()) {
-                    return right;
+                long membershipVersion = msg.getChatType() == ChatType.GROUP
+                        ? Math.max(0L, msg.getMembershipVersion())
+                        : 0L;
+                if (membershipVersion > 0L) {
+                    hasVersionedGroupPublish = true;
                 }
-                return left;
-            });
+                ConversationStateStore.PublishedProgress candidate =
+                        new ConversationStateStore.PublishedProgress(msg.getSeq(), membershipVersion);
+                convPublished.merge(ctx.convId(), candidate, (left, right) -> {
+                    if (right.seq() > left.seq()) {
+                        return right;
+                    }
+                    if (right.seq() == left.seq() && right.membershipVersion() > left.membershipVersion()) {
+                        return right;
+                    }
+                    return left;
+                });
+            }
         }
-        registerPendingHistoryCommitments(pendingHistorySeqsByConv);
         if (conversationStateStore != null && userMaxSeqPersistenceWriter != null && !mergedUserAdvances.isEmpty()) {
             for (Map.Entry<UserConvKey, PendingUserAdvance> entry : mergedUserAdvances.entrySet()) {
                 UserConvKey key = entry.getKey();
@@ -490,11 +606,10 @@ public class IngressEventListener {
                         key.userId(),
                         key.conversationId(),
                         pending.maxSeq,
-                        sortedUnread.size(),
                         pending.minBatchSeq,
                         sortedUnread));
             }
-            if (runs.size() == 1) {
+            if (activeBatches.size() == 1) {
                 for (ConversationStateStore.UserMaxSeqAdvance advance : userAdvances) {
                     conversationStateStore.advanceUserMaxSeq(
                             advance.userId(),
@@ -534,39 +649,45 @@ public class IngressEventListener {
             }
         }
 
-        // Stage 5: 瞬时消息、单聊/通知 DELIVERY 与 GROUP_FANOUT 发布，完成后一次 completeBatch
+        // Stage 5: 瞬时消息、单聊/通知 DELIVERY 与按 (groupId, convId, membershipVersion) 拆分的 GROUP_FANOUT 发布
         List<KeyedMessage<Message>> allDeliveries = new ArrayList<>();
         List<KeyedMessage<GroupFanoutEvent>> allFanoutJobs = new ArrayList<>();
         List<String> allCompletedKeys = new ArrayList<>();
-        for (RunBatch batch : batches) {
+        for (RunBatch batch : activeBatches) {
             for (EventCtx ctx : batch.transientList) {
                 if (ctx.decision().sendDelivery()) {
                     allDeliveries.add(new KeyedMessage<>(ctx.convId(), ctx.msg()));
                 }
             }
-            Map<String, List<Message>> groupDeliveries = new LinkedHashMap<>();
+            Map<GroupVersionKey, List<Message>> groupDeliveries = new LinkedHashMap<>();
             List<EventCtx> orderedStorage = new ArrayList<>(
                     batch.storageMsgList.size() + batch.storageNotificationList.size());
             orderedStorage.addAll(batch.storageMsgList);
             orderedStorage.addAll(batch.storageNotificationList);
-            for (EventCtx p : orderedStorage) {
-                if (!p.decision().sendDelivery()) {
+            for (EventCtx ctx : orderedStorage) {
+                if (!ctx.decision().sendDelivery()) {
                     continue;
                 }
-                if (p.msg().getChatType() == ChatType.GROUP) {
-                    String groupId = p.msg().getGroupId();
-                    groupDeliveries.computeIfAbsent(groupId == null ? "" : groupId,
-                            ignored -> new ArrayList<>()).add(p.msg());
+                Message msg = ctx.msg();
+                if (msg.getChatType() == ChatType.GROUP) {
+                    String groupId = msg.getGroupId() == null ? "" : msg.getGroupId();
+                    long committedVersion = Math.max(0L, msg.getMembershipVersion());
+                    groupDeliveries.computeIfAbsent(
+                                    new GroupVersionKey(groupId, ctx.convId(), committedVersion),
+                                    ignored -> new ArrayList<>())
+                            .add(msg);
                 } else {
-                    allDeliveries.add(new KeyedMessage<>(p.convId(), p.msg()));
+                    allDeliveries.add(new KeyedMessage<>(ctx.convId(), msg));
                 }
             }
-            groupDeliveries.forEach((groupId, messages) -> {
+            groupDeliveries.forEach((groupVersionKey, messages) -> {
+                String groupId = groupVersionKey.groupId();
+                String groupConvId = groupVersionKey.conversationId();
+                long committedVersion = groupVersionKey.membershipVersion();
                 GroupMessageSendPermissionResult permission = requireGroupPermission(groupPermissions, groupId);
-                String groupConvId = orderedStorage.get(0).convId();
                 boolean createGroupConversation = permission.getGroupType() == GroupTypeEnum.NORMAL_GROUP
-                        && (permission.getMembershipVersion() <= 0L
-                                || !ConversationStateStore.groupViewReadyValue(permission.getMembershipVersion())
+                        && (committedVersion <= 0L
+                                || !ConversationStateStore.groupViewReadyValue(committedVersion)
                                         .equals(viewReadyTokens.get(groupConvId)));
                 collectGroupFanoutJobs(
                         allFanoutJobs,
@@ -574,7 +695,7 @@ public class IngressEventListener {
                         groupConvId,
                         messages,
                         permission.getGroupType(),
-                        permission.getMembershipVersion(),
+                        committedVersion,
                         createGroupConversation);
             });
             for (EventCtx ctx : batch.group) {
@@ -594,130 +715,166 @@ public class IngressEventListener {
         }
     }
 
-    private void bindStableSeqsAcrossRuns(
+    private void releaseSuffixKeys(
             List<RunBatch> batches,
-            String ownerToken,
-            Map<String, MessageIdMapping> prefetchedMappings) {
-        Map<String, Integer> countByConv = new LinkedHashMap<>();
-        List<EventCtx> allMissing = new ArrayList<>();
-        List<EventCtx> allRecovered = new ArrayList<>();
-        List<EventCtx> allUnpersisted = new ArrayList<>();
+            int cutoffOriginalIndex,
+            Set<String> pendingKeys,
+            String ownerToken) {
+        List<String> suffixKeys = new ArrayList<>();
         for (RunBatch batch : batches) {
-            collectMissingForSeq(batch.storageMsgList, prefetchedMappings, countByConv, allMissing, allRecovered, allUnpersisted);
-            collectMissingForSeq(batch.storageNotificationList, prefetchedMappings, countByConv, allMissing, allRecovered, allUnpersisted);
-        }
-        if (!allMissing.isEmpty()) {
-            long seqStart = ImMetrics.startTimer();
-            Map<String, ConversationSeqService.SeqBatch> batchAllocated =
-                    countByConv.size() > 1 ? conversationSeqService.allocateBatch(countByConv) : Map.of();
-            Map<String, Long> nextSeqByConv = new LinkedHashMap<>(countByConv.size());
-            for (Map.Entry<String, Integer> entry : countByConv.entrySet()) {
-                String convId = entry.getKey();
-                ConversationSeqService.SeqBatch allocated =
-                        batchAllocated != null ? batchAllocated.get(convId) : null;
-                if (allocated == null) {
-                    allocated = conversationSeqService.allocateBatch(convId, entry.getValue());
+            for (EventCtx ctx : batch.group) {
+                if (ctx.originalIndex() >= cutoffOriginalIndex && pendingKeys.remove(ctx.inboxKey())) {
+                    suffixKeys.add(ctx.inboxKey());
                 }
-                nextSeqByConv.put(convId, allocated.range().startInclusive());
-            }
-            ImMetrics.messageStageLatency(OpsConstants.STAGE_SEQ_ALLOCATE, System.nanoTime() - seqStart);
-            List<IngressMessageInboxStore.SequenceBinding> bindings = new ArrayList<>(allMissing.size());
-            for (EventCtx ctx : allRecovered) {
-                MessageIdMapping mapping = prefetchedMappings.get(ctx.inboxKey());
-                bindings.add(new IngressMessageInboxStore.SequenceBinding(ctx.inboxKey(), mapping.getSeq()));
-            }
-            for (EventCtx ctx : allUnpersisted) {
-                long proposedSeq = nextSeqByConv.get(ctx.convId());
-                nextSeqByConv.put(ctx.convId(), proposedSeq + 1L);
-                bindings.add(new IngressMessageInboxStore.SequenceBinding(ctx.inboxKey(), proposedSeq));
-            }
-            Map<String, Long> stableSequences = ingressMessageInboxStore.bindSequences(bindings, ownerToken);
-            for (EventCtx ctx : allMissing) {
-                Long stableSeq = stableSequences.get(ctx.inboxKey());
-                if (stableSeq == null || stableSeq <= 0L) {
-                    throw new IllegalStateException("Ingress inbox did not return stable seq");
-                }
-                ctx.msg().setSeq(stableSeq);
             }
         }
-        for (RunBatch batch : batches) {
-            if (!batch.storageMsgList.isEmpty()) {
-                batch.seqBatch = finalizeSeqAssignment(batch.storageMsgList);
-            }
-            if (!batch.storageNotificationList.isEmpty()) {
-                batch.notificationSeqBatch = finalizeSeqAssignment(batch.storageNotificationList);
-            }
+        if (!suffixKeys.isEmpty()) {
+            ingressMessageInboxStore.releaseBatch(suffixKeys, ownerToken);
         }
     }
 
-    private void collectMissingForSeq(
-            List<EventCtx> messages,
-            Map<String, MessageIdMapping> prefetchedMappings,
-            Map<String, Integer> countByConv,
-            List<EventCtx> allMissing,
-            List<EventCtx> allRecovered,
-            List<EventCtx> allUnpersisted) {
-        if (messages == null || messages.isEmpty()) {
-            return;
-        }
-        for (EventCtx ctx : messages) {
-            if (ctx.assignedSeq() > 0L) {
-                ctx.msg().setSeq(ctx.assignedSeq());
+    private List<RunBatch> filterBatchesBeforeIndex(List<RunBatch> batches, int cutoffOriginalIndex) {
+        List<RunBatch> filtered = new ArrayList<>(batches.size());
+        for (RunBatch batch : batches) {
+            List<EventCtx> group = filterBeforeIndex(batch.group, cutoffOriginalIndex);
+            if (group.isEmpty()) {
                 continue;
             }
-            allMissing.add(ctx);
-            MessageIdMapping mapping = prefetchedMappings == null ? null : prefetchedMappings.get(ctx.inboxKey());
-            if (mapping != null
-                    && mapping.getSeq() != null
-                    && mapping.getSeq() > 0L
-                    && ctx.convId().equals(mapping.getConversationId())) {
-                allRecovered.add(ctx);
-            } else {
-                allUnpersisted.add(ctx);
-                countByConv.merge(ctx.convId(), 1, Integer::sum);
+            filtered.add(new RunBatch(
+                    group,
+                    filterBeforeIndex(batch.storageMsgList, cutoffOriginalIndex),
+                    filterBeforeIndex(batch.storageNotificationList, cutoffOriginalIndex),
+                    filterBeforeIndex(batch.transientList, cutoffOriginalIndex)));
+        }
+        return filtered;
+    }
+
+    private List<EventCtx> filterBeforeIndex(List<EventCtx> items, int cutoffOriginalIndex) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        List<EventCtx> prefix = new ArrayList<>(items.size());
+        for (EventCtx ctx : items) {
+            if (ctx.originalIndex() < cutoffOriginalIndex) {
+                prefix.add(ctx);
             }
+        }
+        return prefix;
+    }
+
+    private List<EventCtx> filterAndSortActive(List<EventCtx> items, Set<Integer> suppressedOriginalIndices) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        List<EventCtx> active = new ArrayList<>(items.size());
+        for (EventCtx ctx : items) {
+            if (!suppressedOriginalIndices.contains(ctx.originalIndex())) {
+                active.add(ctx);
+            }
+        }
+        if (active.size() > 1) {
+            active.sort(Comparator.comparingLong(ctx -> ctx.msg().getSeq()));
+        }
+        return active;
+    }
+
+    private void applyCommitResult(Message msg, HistoryCommitResult result) {
+        msg.setServerMsgId(result.serverMsgId());
+        msg.setSeq(result.seq());
+        if (result.sendTime() > 0L) {
+            msg.setSendTime(result.sendTime());
+            msg.setCreateTime(result.sendTime());
+        }
+        msg.setConversationId(result.conversationId());
+        msg.setMembershipVersion(result.membershipVersion());
+        if (result.isReplayed() && result.snapshot() != null) {
+            restoreSnapshot(msg, result.snapshot());
         }
     }
 
-    private SeqAssignmentResult finalizeSeqAssignment(List<EventCtx> messages) {
-        messages.sort(Comparator.comparingLong(ctx -> ctx.msg().getSeq()));
+    private void restoreSnapshot(Message msg, MessageSlot snapshot) {
+        if (snapshot.getSenderName() != null) {
+            msg.setSenderNickName(snapshot.getSenderName());
+        }
+        String receiverId = !isBlank(snapshot.getReceiverId()) ? snapshot.getReceiverId() : snapshot.getRecvId();
+        if (!isBlank(receiverId)) {
+            msg.setReceiverId(receiverId);
+        }
+        if (!isBlank(snapshot.getGroupId())) {
+            msg.setGroupId(snapshot.getGroupId());
+        }
+        if (snapshot.getSessionType() != null) {
+            ChatType chatType = fromCode(snapshot.getSessionType(), ChatType::fromCode);
+            if (chatType != null) {
+                msg.setChatType(chatType);
+            }
+        }
+        if (snapshot.getContentType() != null) {
+            ContentType contentType = fromCode(snapshot.getContentType(), ContentType::fromCode);
+            if (contentType != null) {
+                msg.setContentType(contentType);
+            }
+        }
+        if (snapshot.getContent() instanceof byte[] bytes) {
+            msg.setContent(bytes);
+        } else if (snapshot.getContent() instanceof String text) {
+            msg.setContent(text.getBytes(StandardCharsets.UTF_8));
+        }
+        if (snapshot.getStatus() != null) {
+            MessageStatus status = fromCode(snapshot.getStatus(), MessageStatus::fromCode);
+            if (status != null) {
+                msg.setStatus(status);
+            }
+        }
+        if (snapshot.getPlatformType() != null) {
+            PlatformType platformType = fromCode(snapshot.getPlatformType(), PlatformType::fromCode);
+            if (platformType != null) {
+                msg.setPlatformType(platformType);
+            }
+        }
+        if (snapshot.getUniqueId() != null) {
+            msg.setUniqueId(snapshot.getUniqueId());
+        }
+        if (snapshot.getSource() != null) {
+            MessageSource source = fromCode(snapshot.getSource(), MessageSource::fromCode);
+            if (source != null) {
+                msg.setSource(source);
+            }
+        }
+        if (snapshot.getOptions() != null) {
+            msg.setOptions(copyOptions(snapshot.getOptions()));
+        }
+        if (snapshot.getAttributes() != null) {
+            msg.setAttributes(new LinkedHashMap<>(snapshot.getAttributes()));
+        }
+    }
+
+    private static MessageOptions copyOptions(MessageOptions source) {
+        MessageOptions copy = new MessageOptions();
+        copy.setNeedHistory(source.getNeedHistory());
+        copy.setNeedUnreadCount(source.getNeedUnreadCount());
+        copy.setNeedOnlinePush(source.getNeedOnlinePush());
+        copy.setNeedOfflinePush(source.getNeedOfflinePush());
+        copy.setNotification(source.getNotification());
+        return copy;
+    }
+
+    private static <T> T fromCode(Integer code, IntFunction<T> mapper) {
+        if (code == null) {
+            return null;
+        }
+        try {
+            return mapper.apply(code);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    private SeqAssignmentResult computeSeqRange(List<EventCtx> messages) {
         long beginSeq = messages.stream().mapToLong(ctx -> ctx.msg().getSeq()).min().orElseThrow();
         long endSeq = messages.stream().mapToLong(ctx -> ctx.msg().getSeq()).max().orElseThrow();
         long lastMaxSeq = Math.max(0L, beginSeq - 1L);
         return new SeqAssignmentResult(beginSeq, endSeq, lastMaxSeq);
-    }
-
-    private void stampGroupMembershipVersions(
-            List<RunBatch> batches,
-            Map<String, GroupMessageSendPermissionResult> groupPermissions) {
-        if (batches == null || batches.isEmpty() || groupPermissions == null || groupPermissions.isEmpty()) {
-            return;
-        }
-        for (RunBatch batch : batches) {
-            stampGroupEventsMembershipVersions(batch.storageMsgList, groupPermissions);
-            stampGroupEventsMembershipVersions(batch.storageNotificationList, groupPermissions);
-        }
-    }
-
-    private void stampGroupEventsMembershipVersions(
-            List<EventCtx> events,
-            Map<String, GroupMessageSendPermissionResult> groupPermissions) {
-        if (events == null || events.isEmpty()) {
-            return;
-        }
-        for (EventCtx ctx : events) {
-            if (ctx.msg().getChatType() != ChatType.GROUP) {
-                continue;
-            }
-            String groupId = ctx.msg().getGroupId();
-            if (groupId == null || groupId.isBlank()) {
-                continue;
-            }
-            GroupMessageSendPermissionResult permission = groupPermissions.get(groupId);
-            if (permission != null && permission.getMembershipVersion() > 0L) {
-                ctx.msg().setMembershipVersion(permission.getMembershipVersion());
-            }
-        }
     }
 
     private void collectDirectUserState(
@@ -823,7 +980,7 @@ public class IngressEventListener {
             long membershipVersion,
             boolean createConversation) {
         GroupFanoutEvent event = new GroupFanoutEvent();
-        event.setJobId(groupFanoutJobId(groupId, groupMessages));
+        event.setJobId(groupFanoutJobId(groupId, conversationId, membershipVersion, groupMessages));
         event.setGroupId(groupId);
         event.setConversationId(conversationId);
         // 群视图创建责任与 seq=1 解耦，由会话视图就绪态决定并在 fanout worker 全部成员页完成后收敛。
@@ -838,171 +995,26 @@ public class IngressEventListener {
                 && (message.getOptions() == null || !Boolean.FALSE.equals(message.getOptions().getNeedUnreadCount()));
     }
 
-    /**
-     * 在分配 seq 之前，按 {@code serverMsgId} 与业务三元组 {@code (canonicalConversationId, senderId, clientMsgId)}
-     * 批量预取已持久化映射并核对正文：一致则复原原 {@code serverMsgId}/时间戳/seq，不一致则作为确定性冲突隔离。
-     */
-    private PersistedIdentityOutcome reconcilePersistedIdentities(List<ClaimedIngressEntry> entries) {
-        if (messageHistoryRepository == null || entries == null || entries.isEmpty()) {
-            return new PersistedIdentityOutcome(Map.of(), null);
-        }
-        long now = System.currentTimeMillis();
-        List<ClaimedIngressEntry> candidates = new ArrayList<>(entries.size());
-        Map<String, String> convIdByInboxKey = new LinkedHashMap<>(entries.size());
-        List<String> serverMsgIds = new ArrayList<>();
-        for (ClaimedIngressEntry entry : entries) {
-            Message msg = entry.message();
-            MessageRouteDecision decision = messagePolicyEngine.decide(msg);
-            if (!decision.persistHistory() || entry.assignedSeq() > 0L) {
-                continue;
-            }
-            if (!shouldCheckPersistedMapping(msg, now)) {
-                continue;
-            }
-            String convId = canonicalConversationId(msg, decision);
-            convIdByInboxKey.put(entry.inboxKey(), convId);
-            candidates.add(entry);
-            String serverMsgId = msg.getServerMsgId();
-            if (serverMsgId != null && !serverMsgId.isBlank()) {
-                serverMsgIds.add(serverMsgId);
-            }
-        }
-        if (candidates.isEmpty()) {
-            return new PersistedIdentityOutcome(Map.of(), null);
-        }
-
-        Map<String, MessageIdMapping> byServerId = serverMsgIds.isEmpty()
-                ? Map.of()
-                : safeMap(messageHistoryRepository.findMappingsByServerMessageIds(serverMsgIds));
-
-        List<MessageHistoryRepository.ClientMessageIdentity> unmatchedClientIds = new ArrayList<>();
-        for (ClaimedIngressEntry entry : candidates) {
-            Message msg = entry.message();
-            String convId = convIdByInboxKey.get(entry.inboxKey());
-            MessageIdMapping matched = msg.getServerMsgId() == null ? null : byServerId.get(msg.getServerMsgId());
-            if (matched != null && matched.getSeq() != null && matched.getSeq() > 0L
-                    && convId.equals(matched.getConversationId())) {
-                continue;
-            }
-            MessageHistoryRepository.ClientMessageIdentity clientId = buildClientIdentity(convId, msg);
-            if (clientId != null) {
-                unmatchedClientIds.add(clientId);
-            }
-        }
-        Map<MessageHistoryRepository.ClientMessageIdentity, MessageIdMapping> byClientIdentity =
-                unmatchedClientIds.isEmpty()
-                        ? Map.of()
-                        : safeMap(messageHistoryRepository.findMappingsByClientIdentities(unmatchedClientIds));
-
-        Map<String, MessageIdMapping> matchedByInboxKey = new LinkedHashMap<>();
-        List<MessageHistoryRepository.ConversationSeqKey> slotKeys = new ArrayList<>();
-        for (ClaimedIngressEntry entry : candidates) {
-            Message msg = entry.message();
-            String convId = convIdByInboxKey.get(entry.inboxKey());
-            MessageHistoryRepository.ClientMessageIdentity clientId = buildClientIdentity(convId, msg);
-            MessageIdMapping mapping = clientId == null ? null : byClientIdentity.get(clientId);
-            if (mapping == null && msg.getServerMsgId() != null) {
-                mapping = byServerId.get(msg.getServerMsgId());
-            }
-            if (mapping != null && mapping.getSeq() != null && mapping.getSeq() > 0L
-                    && convId.equals(mapping.getConversationId())) {
-                matchedByInboxKey.put(entry.inboxKey(), mapping);
-                slotKeys.add(new MessageHistoryRepository.ConversationSeqKey(convId, mapping.getSeq()));
-            }
-        }
-        if (matchedByInboxKey.isEmpty()) {
-            return new PersistedIdentityOutcome(Map.of(), null);
-        }
-
-        Map<MessageHistoryRepository.ConversationSeqKey, MessageSlot> slotsByKey =
-                safeMap(messageHistoryRepository.findSlotsBatch(slotKeys));
-        Map<String, MessageIdMapping> validRecovered = new LinkedHashMap<>(matchedByInboxKey.size());
-        DeterministicFailure earliestConflict = null;
-        for (ClaimedIngressEntry entry : candidates) {
-            MessageIdMapping mapping = matchedByInboxKey.get(entry.inboxKey());
-            if (mapping == null) {
-                continue;
-            }
-            Message msg = entry.message();
-            String convId = convIdByInboxKey.get(entry.inboxKey());
-            MessageSlot persistedSlot = slotsByKey.get(
-                    new MessageHistoryRepository.ConversationSeqKey(convId, mapping.getSeq()));
-            if (persistedSlot != null && !MessageSendFingerprint.matchesPersistedPayload(msg, persistedSlot)) {
-                earliestConflict = earlierFailure(
-                        earliestConflict,
-                        new DeterministicFailure(
-                                entry.firstOriginalIndex(),
-                                "Conflicting ingress payload against persisted message identity: conversationId="
-                                        + convId + ", serverMsgId=" + mapping.getServerMsgId()));
-                continue;
-            }
-            if (mapping.getServerMsgId() != null && !mapping.getServerMsgId().isBlank()) {
-                msg.setServerMsgId(mapping.getServerMsgId());
-            }
-            if (mapping.getSendTime() != null && mapping.getSendTime() > 0L) {
-                msg.setSendTime(mapping.getSendTime());
-                msg.setCreateTime(mapping.getSendTime());
-            }
-            validRecovered.put(entry.inboxKey(), mapping);
-        }
-        return new PersistedIdentityOutcome(validRecovered, earliestConflict);
-    }
-
     private static <K, V> Map<K, V> safeMap(Map<K, V> map) {
         return map == null ? Map.of() : map;
     }
 
-    private String canonicalConversationId(Message msg, MessageRouteDecision decision) {
-        return decision.notification()
-                ? ConversationIdUtil.buildNotificationConversationId(msg)
-                : ConversationIdUtil.buildConversationId(msg);
-    }
-
-    private MessageHistoryRepository.ClientMessageIdentity tryBuildClientIdentity(Message message) {
-        if (message == null || message.getChatType() == null) {
-            return null;
+    private static String buildFallbackTransientConversationId(Message msg, MessageRouteDecision decision) {
+        if (decision.notification()) {
+            return ConversationIdUtil.buildNotificationConversationId(msg);
         }
-        if (message.getChatType() == ChatType.GROUP
-                && (message.getGroupId() == null || message.getGroupId().isBlank())) {
-            return null;
-        }
-        if (message.getChatType() == ChatType.PRIVATE
-                && (message.getReceiverId() == null || message.getReceiverId().isBlank())) {
-            return null;
-        }
-        if (message.getChatType() == ChatType.NOTIFICATION
-                && (message.getReceiverId() == null || message.getReceiverId().isBlank())) {
-            return null;
-        }
-        MessageRouteDecision decision = messagePolicyEngine.decide(message);
-        return buildClientIdentity(canonicalConversationId(message, decision), message);
+        return ConversationIdUtil.buildConversationId(msg);
     }
 
     private static MessageHistoryRepository.ClientMessageIdentity buildClientIdentity(String convId, Message message) {
-        if (convId == null || convId.isBlank()
+        if (isBlank(convId)
                 || message == null
-                || message.getSenderId() == null || message.getSenderId().isBlank()
-                || message.getClientMsgId() == null || message.getClientMsgId().isBlank()) {
+                || isBlank(message.getSenderId())
+                || isBlank(message.getClientMsgId())) {
             return null;
         }
         return new MessageHistoryRepository.ClientMessageIdentity(
                 convId, message.getSenderId(), message.getClientMsgId());
-    }
-
-    /**
-     * 当配置显式开启跳过窗口（{@code > 0}）时，仅对超出窗口或无 {@code sendTime} 的消息回查持久映射；
-     * 默认 {@code 0} 始终批查持久映射，彻底消除 Redis 过期/切主后带新鲜 {@code sendTime} 重放引发的双重定序。
-     */
-    private boolean shouldCheckPersistedMapping(Message message, long nowMillis) {
-        if (persistedMappingSkipWindowMs <= 0L || message == null) {
-            return true;
-        }
-        Long sendTime = message.getSendTime();
-        if (sendTime == null || sendTime <= 0L) {
-            return true;
-        }
-        long ageMillis = nowMillis - sendTime;
-        return ageMillis >= persistedMappingSkipWindowMs || ageMillis < -FUTURE_CLOCK_SKEW_TOLERANCE_MS;
     }
 
     /**
@@ -1018,19 +1030,36 @@ public class IngressEventListener {
         for (IndexedMessage item : accepted) {
             int origIdx = item.originalIndex();
             Message message = item.message();
-            if (message.getServerMsgId() == null || message.getServerMsgId().isBlank()) {
+            if (isBlank(message.getServerMsgId())) {
                 earliestFailure = new DeterministicFailure(origIdx, "Ingress message requires serverMsgId");
                 break;
             }
             if (message.getChatType() == ChatType.GROUP
-                    && (message.getGroupId() == null || message.getGroupId().isBlank()
-                    || message.getSenderId() == null || message.getSenderId().isBlank())) {
+                    && (isBlank(message.getGroupId()) || isBlank(message.getSenderId()))) {
                 earliestFailure = new DeterministicFailure(origIdx, "Group ingress requires groupId and senderId");
                 break;
             }
+            MessageRouteDecision decision = messagePolicyEngine.decide(message);
+            if (decision.persistHistory()
+                    && (isBlank(message.getSenderId()) || isBlank(message.getClientMsgId()))) {
+                earliestFailure = new DeterministicFailure(
+                        origIdx, "Persistent ingress message requires senderId and clientMsgId");
+                break;
+            }
+            String convId;
+            try {
+                convId = ConversationIdUtil.buildCanonicalConversationId(message);
+            } catch (IllegalArgumentException ex) {
+                if (!decision.persistHistory() && message.getChatType() != null) {
+                    convId = buildFallbackTransientConversationId(message, decision);
+                } else {
+                    earliestFailure = new DeterministicFailure(origIdx, ex.getMessage());
+                    break;
+                }
+            }
             String key = inboxKey(message);
-            String fingerprint = IngressMessageFingerprint.payload(message);
-            MessageHistoryRepository.ClientMessageIdentity clientIdentity = tryBuildClientIdentity(message);
+            String fingerprint = MessageSendFingerprint.resolvePayloadFingerprint(message);
+            MessageHistoryRepository.ClientMessageIdentity clientIdentity = buildClientIdentity(convId, message);
             UniqueIngressEntry existing = uniqueByKey.get(key);
             if (existing == null && clientIdentity != null) {
                 existing = uniqueByClientId.get(clientIdentity);
@@ -1043,7 +1072,7 @@ public class IngressEventListener {
                 }
                 continue;
             }
-            UniqueIngressEntry created = new UniqueIngressEntry(key, fingerprint, message, origIdx);
+            UniqueIngressEntry created = new UniqueIngressEntry(key, fingerprint, convId, decision, message, origIdx);
             uniqueByKey.put(key, created);
             if (clientIdentity != null) {
                 uniqueByClientId.put(clientIdentity, created);
@@ -1052,50 +1081,107 @@ public class IngressEventListener {
         return new PreparedBatch(new ArrayList<>(uniqueByKey.values()), earliestFailure);
     }
 
+    /**
+     * 批量校验群消息发送权限。
+     *
+     * <p>对被当前群权限拒绝的持久化消息，按规范业务三元组回查历史映射：
+     * 已提交的同指纹重放标记为 {@code replayOnly} 放行进入 {@code commitBatch} 恢复原快照与原版本；
+     * 指纹冲突或无历史映射的新非法发送按最早原始下标拒绝。</p>
+     */
     private GroupPermissionOutcome validateGroupSendPermissions(List<ClaimedIngressEntry> entries) {
-        Map<String, Map<String, Integer>> senderFirstIndexByGroup = new LinkedHashMap<>();
+        Map<String, List<ClaimedIngressEntry>> entriesByGroup = new LinkedHashMap<>();
         DeterministicFailure earliestDenied = null;
         for (ClaimedIngressEntry entry : entries) {
             Message message = entry.message();
             if (message.getChatType() != ChatType.GROUP) {
                 continue;
             }
-            senderFirstIndexByGroup
-                    .computeIfAbsent(message.getGroupId(), ignored -> new LinkedHashMap<>())
-                    .putIfAbsent(message.getSenderId(), entry.firstOriginalIndex());
+            entriesByGroup.computeIfAbsent(message.getGroupId(), ignored -> new ArrayList<>()).add(entry);
         }
         Map<String, GroupMessageSendPermissionResult> results = new LinkedHashMap<>();
-        for (Map.Entry<String, Map<String, Integer>> groupEntry : senderFirstIndexByGroup.entrySet()) {
+        Set<String> replayOnlyInboxKeys = new LinkedHashSet<>();
+        for (Map.Entry<String, List<ClaimedIngressEntry>> groupEntry : entriesByGroup.entrySet()) {
             String groupId = groupEntry.getKey();
-            Map<String, Integer> senderIndices = groupEntry.getValue();
-            int groupMinOrigIdx = senderIndices.values().iterator().next();
+            List<ClaimedIngressEntry> groupEntries = groupEntry.getValue();
+            int groupMinOrigIdx = groupEntries.get(0).firstOriginalIndex();
             if (earliestDenied != null && groupMinOrigIdx >= earliestDenied.originalIndex()) {
                 continue;
             }
-            List<String> uniqueSenderIds = new ArrayList<>(senderIndices.keySet());
-            // 群发送授权统一由 postbook 版本化权威缓存裁决，消费侧不再维护独立未失效的正授权缓存，
-            // 防止禁言/踢人/解散后误放行或用 Math.max 合并不同版本的授权结果。
+            Set<String> uniqueSenders = new LinkedHashSet<>(groupEntries.size());
+            for (ClaimedIngressEntry entry : groupEntries) {
+                uniqueSenders.add(entry.message().getSenderId());
+            }
+            List<String> uniqueSenderIds = new ArrayList<>(uniqueSenders);
+            // 群发送授权统一由 postbook 版本化权威缓存裁决，消费侧不再维护独立未失效的正授权缓存。
             GroupMessageSendPermissionResult result =
                     groupMembershipFacade.checkSendPermissions(groupId, uniqueSenderIds);
             if (result == null || result.getGroupType() == null) {
                 throw new IllegalStateException("Group send permission provider returned incomplete result");
             }
-            for (String senderId : uniqueSenderIds) {
+            results.put(groupId, result);
+
+            List<ClaimedIngressEntry> deniedCandidates = new ArrayList<>();
+            for (ClaimedIngressEntry entry : groupEntries) {
+                String senderId = entry.message().getSenderId();
                 GroupMessageSendPermissionDecision decision = result.decisionFor(senderId);
                 if (decision == null || !decision.isAllowed()) {
-                    int failedIndex = senderIndices.get(senderId);
+                    deniedCandidates.add(entry);
+                }
+            }
+            if (deniedCandidates.isEmpty()) {
+                continue;
+            }
+
+            List<MessageHistoryRepository.ClientMessageIdentity> deniedIdentities = new ArrayList<>();
+            Map<String, MessageHistoryRepository.ClientMessageIdentity> identityByInboxKey =
+                    new LinkedHashMap<>(deniedCandidates.size());
+            for (ClaimedIngressEntry candidate : deniedCandidates) {
+                if (!candidate.decision().persistHistory()) {
+                    continue;
+                }
+                MessageHistoryRepository.ClientMessageIdentity identity =
+                        buildClientIdentity(candidate.conversationId(), candidate.message());
+                if (identity != null) {
+                    deniedIdentities.add(identity);
+                    identityByInboxKey.put(candidate.inboxKey(), identity);
+                }
+            }
+            Map<MessageHistoryRepository.ClientMessageIdentity, MessageIdMapping> existingMappings =
+                    (messageHistoryRepository == null || deniedIdentities.isEmpty())
+                            ? Map.of()
+                            : safeMap(messageHistoryRepository.findMappingsByClientIdentities(deniedIdentities));
+
+            for (ClaimedIngressEntry candidate : deniedCandidates) {
+                MessageHistoryRepository.ClientMessageIdentity identity =
+                        identityByInboxKey.get(candidate.inboxKey());
+                MessageIdMapping mapping = identity == null ? null : existingMappings.get(identity);
+                if (mapping == null) {
+                    String senderId = candidate.message().getSenderId();
+                    GroupMessageSendPermissionDecision decision = result.decisionFor(senderId);
                     earliestDenied = earlierFailure(
                             earliestDenied,
                             new DeterministicFailure(
-                                    failedIndex,
+                                    candidate.firstOriginalIndex(),
                                     "Group ingress sender is not allowed: groupId="
                                             + groupId + ", senderId=" + senderId + ", permission="
                                             + (decision == null ? "MISSING" : decision.permission().name())));
+                    continue;
                 }
+                String storedFingerprint = mapping.getPayloadFingerprint();
+                if (!isBlank(storedFingerprint)
+                        && !Objects.equals(candidate.payloadFingerprint(), storedFingerprint)) {
+                    earliestDenied = earlierFailure(
+                            earliestDenied,
+                            new DeterministicFailure(
+                                    candidate.firstOriginalIndex(),
+                                    "Conflicting ingress payload against persisted message identity: conversationId="
+                                            + candidate.conversationId() + ", serverMsgId=" + mapping.getServerMsgId()));
+                    continue;
+                }
+                replayOnlyInboxKeys.add(candidate.inboxKey());
             }
-            results.put(groupId, result);
         }
-        return new GroupPermissionOutcome(results, earliestDenied);
+        return new GroupPermissionOutcome(results, replayOnlyInboxKeys, earliestDenied);
     }
 
     /**
@@ -1167,9 +1253,11 @@ public class IngressEventListener {
                             UniqueIngressEntry entry = activeEntries.get(i);
                             acquiredPrefix.add(new ClaimedIngressEntry(
                                     entry.inboxKey(),
+                                    entry.payloadFingerprint(),
+                                    entry.conversationId(),
+                                    entry.decision(),
                                     entry.message(),
-                                    entry.firstOriginalIndex(),
-                                    claim.assignedSeq()));
+                                    entry.firstOriginalIndex()));
                             prefixAcquiredKeys.add(entry.inboxKey());
                         }
                     }
@@ -1236,35 +1324,7 @@ public class IngressEventListener {
 
     private String inboxKey(Message message) {
         return RedisKeys.ingressMessageInbox(
-                IngressMessageFingerprint.serverMessageId(message.getServerMsgId()));
-    }
-
-    private void registerPendingHistoryCommitments(Map<String, List<Long>> seqsByConv) {
-        if (conversationStateStore == null || seqsByConv == null || seqsByConv.isEmpty()) {
-            return;
-        }
-        try {
-            conversationStateStore.registerPendingHistorySeqsBatch(seqsByConv);
-        } catch (RuntimeException exception) {
-            // 仅作读路径安全前沿辅助；Redis 抖动不阻断水位推进，迟到落盘另有控制事件补齐兜底。
-            log.warn("登记在途待落盘历史 seq 集合失败，conversations={}", seqsByConv.size(), exception);
-        }
-    }
-
-    private void addHistoryEvent(
-            List<KeyedMessage<HistoryEvent>> target,
-            List<EventCtx> ctxList,
-            SeqAssignmentResult seqBatch) {
-        if (ctxList == null || ctxList.isEmpty() || seqBatch == null) {
-            return;
-        }
-        HistoryEvent historyEvent = new HistoryEvent();
-        historyEvent.setConversationId(ctxList.get(0).convId());
-        historyEvent.setLastMaxSeq(seqBatch.lastMaxSeq());
-        historyEvent.setBeginSeq(seqBatch.beginSeq());
-        historyEvent.setEndSeq(seqBatch.endSeq());
-        historyEvent.setMessages(ctxList.stream().map(EventCtx::msg).collect(Collectors.toList()));
-        target.add(new KeyedMessage<>(historyEvent.getConversationId(), historyEvent));
+                MessageSendFingerprint.serverMessageIdHash(message.getServerMsgId()));
     }
 
     /**
@@ -1408,13 +1468,25 @@ public class IngressEventListener {
         return result;
     }
 
-    private String groupFanoutJobId(String groupId, List<Message> messages) {
+    private String groupFanoutJobId(
+            String groupId,
+            String conversationId,
+            long membershipVersion,
+            List<Message> messages) {
         try {
+            List<Message> sorted = new ArrayList<>(messages);
+            sorted.sort(Comparator
+                    .comparing((Message m) -> m == null || m.getSeq() == null ? 0L : m.getSeq())
+                    .thenComparing(m -> m == null ? "" : Objects.toString(m.getServerMsgId(), "")));
             StringBuilder identity = new StringBuilder()
-                    .append(groupId.length()).append(':').append(groupId);
-            for (Message message : messages) {
+                    .append(groupId.length()).append(':').append(groupId)
+                    .append('|').append(conversationId.length()).append(':').append(conversationId)
+                    .append("|v:").append(membershipVersion);
+            for (Message message : sorted) {
+                long seq = message == null || message.getSeq() == null ? 0L : message.getSeq();
                 String serverMsgId = message == null ? "" : Objects.toString(message.getServerMsgId(), "");
-                identity.append('|').append(serverMsgId.length()).append(':').append(serverMsgId);
+                identity.append('|').append(seq).append(':')
+                        .append(serverMsgId.length()).append(':').append(serverMsgId);
             }
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest(identity.toString().getBytes(StandardCharsets.UTF_8));
@@ -1424,24 +1496,36 @@ public class IngressEventListener {
         }
     }
 
-    private record IndexedMessage(int originalIndex, Message message) {
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private record IndexedMessage(
+            int originalIndex,
+            Message message) {
     }
 
     private record UniqueIngressEntry(
             String inboxKey,
             String payloadFingerprint,
+            String conversationId,
+            MessageRouteDecision decision,
             Message message,
             int firstOriginalIndex) {
     }
 
     private record ClaimedIngressEntry(
             String inboxKey,
+            String payloadFingerprint,
+            String conversationId,
+            MessageRouteDecision decision,
             Message message,
-            int firstOriginalIndex,
-            long assignedSeq) {
+            int firstOriginalIndex) {
     }
 
-    private record DeterministicFailure(int originalIndex, String reason) {
+    private record DeterministicFailure(
+            int originalIndex,
+            String reason) {
         BatchMessageProcessingException toException() {
             return BatchMessageProcessingException.nonRetryable(originalIndex, reason);
         }
@@ -1459,7 +1543,14 @@ public class IngressEventListener {
 
     private record GroupPermissionOutcome(
             Map<String, GroupMessageSendPermissionResult> permissions,
+            Set<String> replayOnlyInboxKeys,
             DeterministicFailure earliestFailure) {
+    }
+
+    private record GroupVersionKey(
+            String groupId,
+            String conversationId,
+            long membershipVersion) {
     }
 
     /**
@@ -1470,16 +1561,16 @@ public class IngressEventListener {
             String convId,
             MessageRouteDecision decision,
             String inboxKey,
-            long assignedSeq) {
+            int originalIndex,
+            String payloadFingerprint,
+            boolean replayOnly) {
     }
 
     /** 节点内分组身份，不进入 wire；隔离不同会话和不同创建/状态更新语义。 */
-    private record ExecutionKey(String conversationId, ChatType chatType, boolean notification) {
-    }
-
-    private record PersistedIdentityOutcome(
-            Map<String, MessageIdMapping> recoveredMappingsByInboxKey,
-            DeterministicFailure earliestFailure) {
+    private record ExecutionKey(
+            String conversationId,
+            ChatType chatType,
+            boolean notification) {
     }
 
     private record SeqAssignmentResult(
@@ -1488,7 +1579,9 @@ public class IngressEventListener {
             long lastMaxSeq) {
     }
 
-    private record UserConvKey(String userId, String conversationId) {
+    private record UserConvKey(
+            String userId,
+            String conversationId) {
     }
 
     private static final class PendingUserAdvance {
@@ -1521,5 +1614,4 @@ public class IngressEventListener {
             this.transientList = transientList;
         }
     }
-
 }

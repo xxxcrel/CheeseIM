@@ -13,26 +13,29 @@ import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
-import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.history.HistoryCommitInput;
+import com.cheeseocean.im.common.core.history.HistoryCommitResult;
+import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
+import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
+import com.cheeseocean.im.common.core.history.model.MessageMutation;
+import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
+import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
-import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
-import com.cheeseocean.im.postmaster.sender.HistoryEventProducer;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
-import com.cheeseocean.im.postmaster.service.ConversationSeqService;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
@@ -41,12 +44,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -105,9 +110,9 @@ class IngressP002ConversationCreationTest {
     }
 
     @Test
-    void scenario02FirstSeqBindFailureRetryGetsSeq2MustStillCreateBothConversations() {
+    void scenario02FirstCommitFailureWithAbandonedSeqRetryGetsSeq2MustStillCreateBothConversations() {
         Harness h = new Harness(true);
-        h.inbox.failNextBind.set(true);
+        h.failNextCommitWastingSeq.set(true);
 
         Message msg = privateMessage("srv-02", "u1", "u2");
         assertThrows(IllegalStateException.class, () -> h.listener.onMessage(List.of(msg)));
@@ -119,7 +124,7 @@ class IngressP002ConversationCreationTest {
         h.listener.onMessage(List.of(copyProto(msg)));
 
         assertEquals(1, h.histories.size());
-        assertEquals(2L, h.histories.get(0).getBeginSeq());
+        assertEquals(2L, h.histories.get(0).seq());
         assertEquals(1, h.deliveries.size());
         assertEquals(2L, h.deliveries.get(0).payload().getSeq());
         h.inbox.assertCompleted("srv-02");
@@ -137,7 +142,7 @@ class IngressP002ConversationCreationTest {
 
         h.listener.onMessage(List.of(privateMessage("srv-101", "u1", "u2")));
 
-        assertEquals(101L, h.histories.get(0).getBeginSeq());
+        assertEquals(101L, h.histories.get(0).seq());
         assertEquals(101L, h.deliveries.get(0).payload().getSeq());
         h.inbox.assertCompleted("srv-101");
         assertTrue(h.conversationService.getConversationIds("u1").contains("s:u1:u2"));
@@ -147,21 +152,21 @@ class IngressP002ConversationCreationTest {
     }
 
     @Test
-    void scenario04SeqBoundHistoryPublishFailureRetryReusesSeqAndCreatesViews() {
+    void scenario04HistoryCommitFailureRetryCommitsAndCreatesViews() {
         Harness h = new Harness(true);
         h.nextSeqByConv.put("s:u1:u2", new AtomicLong(1L));
         h.failNextHistory.set(true);
 
         Message msg = privateMessage("srv-04", "u1", "u2");
         assertThrows(IllegalStateException.class, () -> h.listener.onMessage(List.of(msg)));
-        h.inbox.assertReleased("srv-04", 2L);
+        h.inbox.assertReleased("srv-04");
         assertNull(h.conversationService.getConversation("u1", "s:u1:u2"));
         assertTrue(h.deliveries.isEmpty());
 
         Message retry = copyProto(msg);
         h.listener.onMessage(List.of(retry));
 
-        assertEquals(2L, retry.getSeq(), "重放必须复用已绑定 seq=2");
+        assertEquals(2L, retry.getSeq());
         assertEquals(1, h.histories.size());
         assertEquals(1, h.deliveries.size());
         assertNotNull(h.conversationService.getConversation("u1", "s:u1:u2"));
@@ -186,7 +191,7 @@ class IngressP002ConversationCreationTest {
         assertTrue(tokenAfterFail05 == null
                 || tokenAfterFail05.startsWith(ConversationStateStore.VIEW_PENDING_PROBE_PREFIX),
                 "建会话失败时仅允许保留冷探针占位 P:*，绝不得标记就绪 R");
-        h.inbox.assertReleased("srv-05", 2L);
+        h.inbox.assertReleased("srv-05");
 
         Message retry = copyProto(msg);
         h.listener.onMessage(List.of(retry));
@@ -217,7 +222,7 @@ class IngressP002ConversationCreationTest {
         assertTrue(tokenAfterFail06 == null
                 || tokenAfterFail06.startsWith(ConversationStateStore.VIEW_PENDING_PROBE_PREFIX),
                 "RPC 响应丢失时仅允许保留冷探针占位 P:*，不得提前标记就绪 R");
-        h.inbox.assertReleased("srv-06", 2L);
+        h.inbox.assertReleased("srv-06");
 
         // 重试时库中视图已存在：0 新增 INSERT 日志，正常补完热水位、DELIVERY 与 inbox。
         Message retry = copyProto(msg);
@@ -241,7 +246,7 @@ class IngressP002ConversationCreationTest {
         assertNotNull(h.conversationService.getConversation("u1", "s:u1:u2"));
         assertNotNull(h.conversationService.getConversation("u2", "s:u1:u2"));
         assertEquals(1, h.stateStore.getUnread("u2", "s:u1:u2"));
-        h.inbox.assertReleased("srv-07", 1L);
+        h.inbox.assertReleased("srv-07");
 
         Message retry = copyProto(msg);
         h.listener.onMessage(List.of(retry));
@@ -445,7 +450,7 @@ class IngressP002ConversationCreationTest {
         h.listener.onMessage(List.of(groupMessage("srv-sg51", "mega", "u1", false)));
 
         assertEquals(1, h.histories.size());
-        assertEquals(51L, h.histories.get(0).getBeginSeq());
+        assertEquals(51L, h.histories.get(0).seq());
         assertTrue(h.fanouts.isEmpty(), "超级群禁止发布写扩散 GROUP_FANOUT");
         assertTrue(h.deliveries.isEmpty(), "超级群禁止逐成员 DELIVERY");
         assertEquals(0, h.conversationService.ensureSingleRpcCalls.get());
@@ -487,20 +492,12 @@ class IngressP002ConversationCreationTest {
         assertEquals(1, h.deliveries.size());
         assertEquals(0, h.conversationService.ensureSingleRpcCalls.get(), "瞬时消息不得创建会话视图");
 
-        // senderSync=false 与 senderSync=true 均保持一致的双方单聊会话创建语义。
+        // 正常持久化单聊消息保持双方单聊会话创建语义。
         h.nextSeqByConv.put("s:u3:u4", new AtomicLong(5L));
-        Message senderSyncFalse = privateMessage("srv-ss-false", "u3", "u4");
-        senderSyncFalse.getOptions().setSenderSync(false);
-        h.listener.onMessage(List.of(copyProto(senderSyncFalse)));
+        Message persistedPrivate = privateMessage("srv-ss-default", "u3", "u4");
+        h.listener.onMessage(List.of(copyProto(persistedPrivate)));
         assertNotNull(h.conversationService.getConversation("u3", "s:u3:u4"));
         assertNotNull(h.conversationService.getConversation("u4", "s:u3:u4"));
-
-        h.nextSeqByConv.put("s:u5:u6", new AtomicLong(5L));
-        Message senderSyncTrue = privateMessage("srv-ss-true", "u5", "u6");
-        senderSyncTrue.getOptions().setSenderSync(true);
-        h.listener.onMessage(List.of(copyProto(senderSyncTrue)));
-        assertNotNull(h.conversationService.getConversation("u5", "s:u5:u6"));
-        assertNotNull(h.conversationService.getConversation("u6", "s:u5:u6"));
     }
 
     @Test
@@ -516,13 +513,8 @@ class IngressP002ConversationCreationTest {
         assertNull(h.conversationService.getConversation("u2", "s:u1:u2"));
         assertTrue(h.stateStore.getConversationViewReadyToken("s:u1:u2").startsWith("D:"));
 
-        // 模拟 inbox 过期后旧消息 seq=1 通过已持久化映射重放：不得复活 u2 已删除会话。
+        // 模拟 inbox 过期后旧消息 seq=1 通过已持久化历史重放：不得复活 u2 已删除会话。
         h.inbox.states.clear();
-        MessageIdMapping oldMapping = new MessageIdMapping();
-        oldMapping.setServerMsgId("srv-19-1");
-        oldMapping.setConversationId("s:u1:u2");
-        oldMapping.setSeq(1L);
-        h.persistedMappings.put("srv-19-1", oldMapping);
         Message oldReplay = copyProto(m1);
         oldReplay.setSendTime(FIXED_SEND_TIME - 600_000L);
         h.listener.onMessage(List.of(oldReplay));
@@ -552,11 +544,6 @@ class IngressP002ConversationCreationTest {
         // u2 清空历史（minSeq=2），保留视图，再重放旧消息 seq=1。
         h.conversationService.setMinSeq("u2", "s:u1:u2", 2L);
         h.inbox.states.clear();
-        MessageIdMapping oldMapping = new MessageIdMapping();
-        oldMapping.setServerMsgId("srv-20-1");
-        oldMapping.setConversationId("s:u1:u2");
-        oldMapping.setSeq(1L);
-        h.persistedMappings.put("srv-20-1", oldMapping);
 
         Message oldReplay = copyProto(m1);
         oldReplay.setSendTime(FIXED_SEND_TIME - 600_000L);
@@ -688,13 +675,9 @@ class IngressP002ConversationCreationTest {
         h.stateStore.invalidateUnread("u2", "s:u1:u2");
         h.conversationService.deleteConversation("u2", "s:u1:u2");
 
-        // 已撤回消息通过历史映射重放：复用 seq=1、不复活 u2 会话、不恢复虚假热未读。
+        // 已撤回消息通过历史重放：复用 seq=1、不复活 u2 会话、不恢复虚假热未读。
         h.inbox.states.clear();
-        MessageIdMapping mapping = new MessageIdMapping();
-        mapping.setServerMsgId("srv-rev-1");
-        mapping.setConversationId("s:u1:u2");
-        mapping.setSeq(1L);
-        h.persistedMappings.put("srv-rev-1", mapping);
+        h.revokedServerMsgIds.add("srv-rev-1");
         Message replay = copyProto(m1);
         replay.setSendTime(FIXED_SEND_TIME - 600_000L);
         h.listener.onMessage(List.of(replay));
@@ -930,9 +913,7 @@ class IngressP002ConversationCreationTest {
     private static final class Harness {
         final ObjectMapper mapper = new ObjectMapper();
         final QueueAdapter queue = mock(QueueAdapter.class);
-        final ConversationSeqService seqService = mock(ConversationSeqService.class);
         final GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
-        final MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
         final StatefulConversationStateStore stateStore = new StatefulConversationStateStore();
         final UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         final StatefulInbox inbox = new StatefulInbox();
@@ -941,12 +922,14 @@ class IngressP002ConversationCreationTest {
         final Map<String, AtomicLong> nextSeqByConv = new ConcurrentHashMap<>();
         final Map<String, GroupTypeEnum> groupTypes = new ConcurrentHashMap<>();
         final Map<String, List<String>> groupMembers = new ConcurrentHashMap<>();
-        final Map<String, MessageIdMapping> persistedMappings = new ConcurrentHashMap<>();
-        final List<HistoryEvent> histories = new ArrayList<>();
+        final Set<String> revokedServerMsgIds = ConcurrentHashMap.newKeySet();
+        final List<HistoryCommitResult> histories = new ArrayList<>();
         final List<KeyedMessage<Message>> deliveries = new ArrayList<>();
         final List<GroupFanoutEvent> fanouts = new ArrayList<>();
         final AtomicBoolean failNextHistory = new AtomicBoolean(false);
+        final AtomicBoolean failNextCommitWastingSeq = new AtomicBoolean(false);
         final AtomicBoolean failNextDelivery = new AtomicBoolean(false);
+        final InMemoryHistoryRepo historyRepository = new InMemoryHistoryRepo(this);
         final IngressEventListener listener;
         final GroupFanoutEventListener fanoutWorker;
 
@@ -955,35 +938,6 @@ class IngressP002ConversationCreationTest {
         }
 
         Harness(boolean crossConversationBatchEnabled, int memberPageSize) {
-            when(seqService.allocateBatch(anyString(), anyInt())).thenAnswer(inv -> {
-                String convId = inv.getArgument(0);
-                int count = inv.getArgument(1);
-                AtomicLong counter = nextSeqByConv.computeIfAbsent(convId, ignored -> new AtomicLong(0L));
-                long start = counter.getAndAdd(count) + 1L;
-                return new ConversationSeqService.SeqBatch(new SequenceRange(start, start + count - 1L));
-            });
-            when(seqService.allocateBatch(anyMap())).thenAnswer(inv -> {
-                Map<String, Integer> req = inv.getArgument(0);
-                Map<String, ConversationSeqService.SeqBatch> out = new LinkedHashMap<>();
-                for (Map.Entry<String, Integer> entry : req.entrySet()) {
-                    AtomicLong counter = nextSeqByConv.computeIfAbsent(entry.getKey(), ignored -> new AtomicLong(0L));
-                    long start = counter.getAndAdd(entry.getValue()) + 1L;
-                    out.put(entry.getKey(),
-                            new ConversationSeqService.SeqBatch(new SequenceRange(start, start + entry.getValue() - 1L)));
-                }
-                return out;
-            });
-            when(historyRepository.findMappingsByServerMessageIds(anyList())).thenAnswer(inv -> {
-                List<String> ids = inv.getArgument(0);
-                Map<String, MessageIdMapping> out = new LinkedHashMap<>();
-                for (String id : ids) {
-                    MessageIdMapping m = persistedMappings.get(id);
-                    if (m != null) {
-                        out.put(id, m);
-                    }
-                }
-                return out;
-            });
             when(membership.checkSendPermissions(anyString(), anyList())).thenAnswer(inv -> {
                 String groupId = inv.getArgument(0);
                 List<String> senders = inv.getArgument(1);
@@ -1024,32 +978,13 @@ class IngressP002ConversationCreationTest {
             doAnswer(inv -> {
                 String topic = inv.getArgument(0);
                 byte[] payload = inv.getArgument(2);
-                if (TopicNames.HISTORY.equals(topic)) {
-                    if (failNextHistory.compareAndSet(true, false)) {
-                        throw new IllegalStateException("Injected HISTORY failure");
-                    }
-                    synchronized (histories) {
-                        histories.add(ProtoHistoryEventMapper.parse(payload));
-                    }
-                } else if (TopicNames.GROUP_FANOUT.equals(topic)) {
+                if (TopicNames.GROUP_FANOUT.equals(topic)) {
                     synchronized (fanouts) {
                         fanouts.add(mapper.readValue(payload, GroupFanoutEvent.class));
                     }
                 }
                 return null;
             }).when(queue).send(anyString(), anyString(), any(byte[].class));
-            doAnswer(inv -> {
-                List<KeyedMessage<byte[]>> batch = inv.getArgument(1);
-                if (failNextHistory.compareAndSet(true, false)) {
-                    throw new IllegalStateException("Injected HISTORY batch failure");
-                }
-                for (KeyedMessage<byte[]> item : batch) {
-                    synchronized (histories) {
-                        histories.add(ProtoHistoryEventMapper.parse(item.payload()));
-                    }
-                }
-                return null;
-            }).when(queue).sendBatch(eq(TopicNames.HISTORY), anyList());
             doAnswer(inv -> {
                 List<KeyedMessage<byte[]>> batch = inv.getArgument(1);
                 if (failNextDelivery.compareAndSet(true, false)) {
@@ -1082,17 +1017,14 @@ class IngressP002ConversationCreationTest {
 
             listener = new IngressEventListener(
                     new MessageProducer(queue),
-                    new HistoryEventProducer(queue),
                     membership,
-                    seqService,
                     new DefaultMessagePolicyEngine(),
                     new GroupFanoutPlanner(Math.min(200, memberPageSize), 50, 524288),
                     stateStore,
                     writer,
                     inbox,
                     historyRepository,
-                    crossConversationBatchEnabled,
-                    300_000L);
+                    crossConversationBatchEnabled);
             ReflectionTestUtils.setField(listener, "conversationService", conversationService);
 
             fanoutWorker = new GroupFanoutEventListener(
@@ -1114,9 +1046,111 @@ class IngressP002ConversationCreationTest {
         }
     }
 
+    private static final class InMemoryHistoryRepo implements MessageHistoryRepository {
+        private final Harness harness;
+        private final Map<ClientMessageIdentity, HistoryCommitResult> byIdentity = new ConcurrentHashMap<>();
+
+        InMemoryHistoryRepo(Harness harness) {
+            this.harness = harness;
+        }
+
+        @Override
+        public synchronized List<HistoryCommitResult> commitBatch(List<HistoryCommitInput> inputs) {
+            if (harness.failNextCommitWastingSeq.compareAndSet(true, false)) {
+                for (HistoryCommitInput input : inputs) {
+                    harness.nextSeqByConv
+                            .computeIfAbsent(input.conversationId(), ignored -> new AtomicLong(0L))
+                            .incrementAndGet();
+                }
+                throw new IllegalStateException("Injected commit failure with abandoned seq gap");
+            }
+            if (harness.failNextHistory.compareAndSet(true, false)) {
+                throw new IllegalStateException("Injected HISTORY commit failure");
+            }
+            for (HistoryCommitInput input : inputs) {
+                HistoryCommitResult existing = byIdentity.get(input.identity());
+                if (existing != null && !Objects.equals(existing.payloadFingerprint(), input.payloadFingerprint())) {
+                    throw new HistoryIdentityConflictException(
+                            input.originalIndex(), "Conflicting payloadFingerprint");
+                }
+            }
+            List<HistoryCommitResult> out = new ArrayList<>(inputs.size());
+            for (HistoryCommitInput input : inputs) {
+                HistoryCommitResult existing = byIdentity.get(input.identity());
+                if (existing != null) {
+                    HistoryCommitStatus status = harness.revokedServerMsgIds.contains(existing.serverMsgId())
+                            ? HistoryCommitStatus.REPLAYED_REVOKED
+                            : HistoryCommitStatus.REPLAYED_EXISTING;
+                    out.add(new HistoryCommitResult(
+                            input.originalIndex(),
+                            existing.conversationId(),
+                            existing.senderId(),
+                            existing.clientMsgId(),
+                            existing.serverMsgId(),
+                            existing.seq(),
+                            existing.sendTime(),
+                            existing.membershipVersion(),
+                            existing.payloadFingerprint(),
+                            status,
+                            existing.snapshot()));
+                    continue;
+                }
+                AtomicLong counter = harness.nextSeqByConv
+                        .computeIfAbsent(input.conversationId(), ignored -> new AtomicLong(0L));
+                long seq = counter.incrementAndGet();
+                Message msg = input.message();
+                long sendTime = msg.getSendTime() == null ? 0L : msg.getSendTime();
+                MessageSlot slot = new MessageSlot();
+                slot.setSeq(seq);
+                slot.setServerMsgId(msg.getServerMsgId());
+                slot.setClientMsgId(msg.getClientMsgId());
+                slot.setSenderId(msg.getSenderId());
+                slot.setReceiverId(msg.getReceiverId());
+                slot.setGroupId(msg.getGroupId());
+                slot.setSessionType(msg.getChatType() == null ? null : msg.getChatType().getCode());
+                slot.setContentType(msg.getContentType() == null ? null : msg.getContentType().getCode());
+                slot.setContent(msg.getContent());
+                slot.setSendTime(sendTime);
+                slot.setMembershipVersion(input.candidateMembershipVersion());
+                slot.setOptions(msg.getOptions());
+                HistoryCommitResult committed = new HistoryCommitResult(
+                        input.originalIndex(),
+                        input.conversationId(),
+                        msg.getSenderId(),
+                        msg.getClientMsgId(),
+                        msg.getServerMsgId(),
+                        seq,
+                        sendTime,
+                        input.candidateMembershipVersion(),
+                        input.payloadFingerprint(),
+                        HistoryCommitStatus.NEWLY_COMMITTED,
+                        slot);
+                byIdentity.put(input.identity(), committed);
+                synchronized (harness.histories) {
+                    harness.histories.add(committed);
+                }
+                out.add(committed);
+            }
+            return out;
+        }
+
+        @Override public List<MessageSlot> findRecentMessages(String conversationId, int limit) { return List.of(); }
+        @Override public MessageRangeSlice findMessagesBySeqRange(String conversationId, long beginSeq, long endSeq, int limit) {
+            return new MessageRangeSlice(List.of(), endSeq, true, 0);
+        }
+        @Override public MessageSlot findSlot(String conversationId, long seq) { return null; }
+        @Override public AttachmentMetadata findAttachmentMetadata(String attachmentId) { return null; }
+        @Override public List<MessageMutation> findRevokedMutations(List<String> serverMsgIds) { return List.of(); }
+        @Override public MessageIdMapping findMappingByServerMessageId(String serverMsgId) { return null; }
+        @Override public MessageMutation findMutationById(String mutationId) { return null; }
+        @Override public MessageMutation upsertMutation(MessageMutation mutation) { return mutation; }
+        @Override public List<MessageMutation> findMutationsAfter(String conversationId, Instant afterCreatedAt, String afterMutationId, int limit) {
+            return List.of();
+        }
+    }
+
     private static final class StatefulInbox implements IngressMessageInboxStore {
         final Map<String, State> states = new ConcurrentHashMap<>();
-        final AtomicBoolean failNextBind = new AtomicBoolean(false);
 
         @Override
         public List<Claim> claimBatch(List<ClaimRequest> requests, String ownerToken, long nowMillis) {
@@ -1125,34 +1159,16 @@ class IngressP002ConversationCreationTest {
                 State state = states.computeIfAbsent(req.key(), ignored -> new State(req.payloadFingerprint()));
                 synchronized (state) {
                     if (!state.fingerprint.equals(req.payloadFingerprint())) {
-                        claims.add(new Claim(req.key(), ClaimStatus.CONFLICT, state.seq, nowMillis + 30_000L));
+                        claims.add(new Claim(req.key(), ClaimStatus.CONFLICT, nowMillis + 30_000L));
                     } else if (state.completed) {
-                        claims.add(new Claim(req.key(), ClaimStatus.COMPLETED, state.seq, 0L));
+                        claims.add(new Claim(req.key(), ClaimStatus.COMPLETED, 0L));
                     } else {
                         state.owner = ownerToken;
-                        claims.add(new Claim(req.key(), ClaimStatus.ACQUIRED, state.seq, nowMillis + 30_000L));
+                        claims.add(new Claim(req.key(), ClaimStatus.ACQUIRED, nowMillis + 30_000L));
                     }
                 }
             }
             return claims;
-        }
-
-        @Override
-        public Map<String, Long> bindSequences(List<SequenceBinding> bindings, String ownerToken) {
-            if (failNextBind.compareAndSet(true, false)) {
-                throw new IllegalStateException("Injected bindSequences failure");
-            }
-            Map<String, Long> out = new LinkedHashMap<>();
-            for (SequenceBinding binding : bindings) {
-                State state = states.get(binding.key());
-                synchronized (state) {
-                    if (state.seq == 0L) {
-                        state.seq = binding.proposedSeq();
-                    }
-                    out.put(binding.key(), state.seq);
-                }
-            }
-            return out;
         }
 
         @Override
@@ -1187,23 +1203,21 @@ class IngressP002ConversationCreationTest {
             assertNull(state.owner);
         }
 
-        void assertReleased(String serverMsgId, long expectedSeq) {
+        void assertReleased(String serverMsgId) {
             State state = states.get(keyFor(serverMsgId));
             assertNotNull(state);
             assertFalse(state.completed);
             assertNull(state.owner);
-            assertEquals(expectedSeq, state.seq);
         }
 
         private static String keyFor(String serverMsgId) {
             return com.cheeseocean.im.common.core.constants.RedisKeys.ingressMessageInbox(
-                    IngressMessageFingerprint.serverMessageId(serverMsgId));
+                    MessageSendFingerprint.serverMessageIdHash(serverMsgId));
         }
 
         private static final class State {
             final String fingerprint;
             String owner;
-            long seq;
             boolean completed;
 
             State(String fingerprint) {
@@ -1246,11 +1260,6 @@ class IngressP002ConversationCreationTest {
         @Override
         public void setUserMaxSeq(String userId, String conversationId, long seq) {
             userMaxSeq.put(userId + "\0" + conversationId, seq);
-        }
-
-        @Override
-        public void advanceUserMaxSeq(String userId, String conversationId, long maxSeq, int unreadDelta) {
-            advanceUserMaxSeq(userId, conversationId, maxSeq, 0L, List.of());
         }
 
         @Override

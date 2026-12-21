@@ -8,24 +8,28 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
-import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
-import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.history.HistoryCommitInput;
+import com.cheeseocean.im.common.core.history.HistoryCommitResult;
+import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
+import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
+import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
+import com.cheeseocean.im.common.core.history.model.MessageMutation;
+import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
+import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
-import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
-import com.cheeseocean.im.postmaster.sender.HistoryEventProducer;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
-import com.cheeseocean.im.postmaster.service.ConversationSeqService;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
@@ -37,15 +41,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -86,14 +93,15 @@ class IngressP001AcceptanceTest {
         Message replay = privateMsg("A", "u1", "u2");
         replay.setGatewayRecvAtMs(2000L);
 
-        assertEquals(IngressMessageFingerprint.payload(first), IngressMessageFingerprint.payload(replay));
+        assertEquals(MessageSendFingerprint.resolvePayloadFingerprint(first),
+                MessageSendFingerprint.resolvePayloadFingerprint(replay));
         f.listener.onMessage(List.of(first, replay));
         f.listener.onMessage(List.of(replay));
 
         assertEquals(List.of("A"), f.deliveryMsgIds());
         assertEquals(1000L, f.deliveries.getFirst().payload().getGatewayRecvAtMs());
         assertEquals(List.of("A"), f.historyMsgIds());
-        assertEquals(1000L, f.histories.getFirst().getMessages().getFirst().getGatewayRecvAtMs());
+        assertEquals(1000L, f.histories.getFirst().gatewayRecvAtMs());
     }
 
     @Test
@@ -147,7 +155,8 @@ class IngressP001AcceptanceTest {
         assertEquals(List.of("B", "A"), f.deliveryMsgIds());
         assertEquals(List.of(1L, 2L), f.unreadSeqsFor("u2", "s:u1:u2"));
         f.inbox.assertCompleted(origB, a);
-        f.inbox.assertReleased(c, 0L);
+        f.inbox.assertReleased(c);
+        assertEquals(0L, f.historyRepo.committedSeq(c));
 
         f.listener.onMessage(List.of(c));
         assertEquals(3L, c.getSeq());
@@ -183,31 +192,29 @@ class IngressP001AcceptanceTest {
     }
 
     @Test
-    void scenario03_nullAndLegacyReadReceiptAndDuplicatesPreserveOriginalConflictIndex() {
+    void scenario03_nullAndDuplicatesPreserveOriginalConflictIndex() {
         Fixture f = new Fixture(true);
         Message origB = privateMsg("B", "u3", "u4");
         f.listener.onMessage(List.of(origB));
 
-        Message legacy = privateMsg("legacy", "u1", "u2");
-        legacy.setContentType(ContentType.READ_RECEIPT);
         Message a1 = privateMsg("A", "u1", "u2");
         Message a2 = privateMsg("A", "u1", "u2");
         Message conflictB = privateMsg("B", "u3", "u4", "tampered-B");
         Message c = privateMsg("C", "u5", "u6");
 
-        List<Message> batch = Arrays.asList(null, legacy, a1, a2, conflictB, c);
+        List<Message> batch = Arrays.asList(null, a1, a2, conflictB, c);
         BatchMessageProcessingException ex = assertThrows(
                 BatchMessageProcessingException.class,
                 () -> f.listener.onMessage(batch));
 
-        assertEquals(4, ex.getFailedIndex());
+        assertEquals(3, ex.getFailedIndex());
         assertTrue(ex.isNonRetryable());
-        assertFalse(f.inbox.states.containsKey(inboxKey(legacy)));
         assertEquals(List.of("B", "A"), f.historyMsgIds());
         assertEquals(List.of("B", "A"), f.deliveryMsgIds());
         assertEquals(List.of(1L), f.unreadSeqsFor("u2", "s:u1:u2"));
         f.inbox.assertCompleted(origB, a1);
-        f.inbox.assertReleased(c, 0L);
+        f.inbox.assertReleased(c);
+        assertEquals(0L, f.historyRepo.committedSeq(c));
 
         f.listener.onMessage(List.of(c));
         assertEquals(List.of("B", "A", "C"), f.deliveryMsgIds());
@@ -235,7 +242,7 @@ class IngressP001AcceptanceTest {
         assertEquals(List.of("A", "B"), f.historyMsgIds());
         assertEquals(List.of("A", "B"), f.deliveryMsgIds());
         f.inbox.assertCompleted(a, origB);
-        f.inbox.assertReleased(c, 0L);
+        f.inbox.assertReleased(c);
 
         f.listener.onMessage(List.of(c));
         assertEquals(List.of("A", "B", "C"), f.deliveryMsgIds());
@@ -257,7 +264,7 @@ class IngressP001AcceptanceTest {
         long now = System.currentTimeMillis();
         f.inbox.claimBatch(
                 List.of(new IngressMessageInboxStore.ClaimRequest(
-                        inboxKey(a), IngressMessageFingerprint.payload(a))),
+                        inboxKey(a), MessageSendFingerprint.resolvePayloadFingerprint(a))),
                 foreignOwner,
                 now);
         f.inbox.states.get(inboxKey(a)).leaseUntil = now + 20L;
@@ -281,7 +288,8 @@ class IngressP001AcceptanceTest {
         assertTrue(ex.isNonRetryable());
         assertEquals(2, calls.get());
         f.inbox.assertCompleted(a, origB);
-        f.inbox.assertReleased(c, 0L);
+        f.inbox.assertReleased(c);
+        assertEquals(0L, f.historyRepo.committedSeq(c));
 
         f.listener.onMessage(List.of(c));
         f.inbox.assertCompleted(a, origB, c);
@@ -298,7 +306,7 @@ class IngressP001AcceptanceTest {
         Message conflictB = privateMsg("B", "u3", "u4", "tampered");
         Message c = privateMsg("C", "u5", "u6");
 
-        f.failTopic = stage.equals("history") ? TopicNames.HISTORY : TopicNames.DELIVERY;
+        f.failTopic = stage.equals("history") ? "history-commit" : TopicNames.DELIVERY;
         f.failKey = "s:u1:u2";
 
         RuntimeException sysEx = assertThrows(
@@ -306,8 +314,10 @@ class IngressP001AcceptanceTest {
                 () -> f.listener.onMessage(List.of(a, conflictB, c)));
 
         assertNull(BatchMessageProcessingException.unwrap(sysEx));
-        f.inbox.assertReleased(a, 1L);
-        f.inbox.assertReleased(c, 0L);
+        f.inbox.assertReleased(a);
+        f.inbox.assertReleased(c);
+        assertEquals(stage.equals("delivery") ? 1L : 0L, f.historyRepo.committedSeq(a));
+        assertEquals(0L, f.historyRepo.committedSeq(c));
         f.inbox.assertCompleted(origB);
 
         f.failTopic = null;
@@ -319,9 +329,10 @@ class IngressP001AcceptanceTest {
         assertEquals(1, conflictEx.getFailedIndex());
         assertTrue(conflictEx.isNonRetryable());
         assertEquals(1L, replayA.getSeq());
-        verify(f.seqs, times(1)).allocateBatch("s:u1:u2", 1);
+        assertEquals(1L, f.historyRepo.committedMaxSeq("s:u1:u2"));
         f.inbox.assertCompleted(origB, replayA);
-        f.inbox.assertReleased(c, 0L);
+        f.inbox.assertReleased(c);
+        assertEquals(0L, f.historyRepo.committedSeq(c));
 
         f.listener.onMessage(List.of(c));
         f.inbox.assertCompleted(origB, replayA, c);
@@ -349,7 +360,8 @@ class IngressP001AcceptanceTest {
         assertNull(BatchMessageProcessingException.unwrap(sysEx));
         // completeBatch 实际上已在 Redis 落地 COMPLETED；catch 中的 releaseBatch 不得破坏 COMPLETED 状态。
         f.inbox.assertCompleted(a, origB);
-        f.inbox.assertReleased(c, 0L);
+        f.inbox.assertReleased(c);
+        assertEquals(0L, f.historyRepo.committedSeq(c));
         assertEquals(List.of("B", "A"), f.historyMsgIds());
         assertEquals(List.of("B", "A"), f.deliveryMsgIds());
 
@@ -364,7 +376,8 @@ class IngressP001AcceptanceTest {
         assertTrue(conflictEx.isNonRetryable());
         assertEquals(List.of("B", "A"), f.historyMsgIds());
         assertEquals(List.of("B", "A"), f.deliveryMsgIds());
-        f.inbox.assertReleased(c, 0L);
+        f.inbox.assertReleased(c);
+        assertEquals(0L, f.historyRepo.committedSeq(c));
 
         f.listener.onMessage(List.of(c));
         assertEquals(List.of("B", "A", "C"), f.deliveryMsgIds());
@@ -399,9 +412,9 @@ class IngressP001AcceptanceTest {
         assertEquals(List.of("C-conflict", "ok1"), f.deliveryMsgIds());
         assertEquals(List.of("okg"), f.fanoutMsgIds());
         f.inbox.assertCompleted(origConflict, ok1, okGroup);
-        f.inbox.assertReleased(denied1, 0L);
-        f.inbox.assertReleased(okMid, 0L);
-        f.inbox.assertReleased(denied2, 0L);
+        f.inbox.assertReleased(denied1);
+        f.inbox.assertReleased(okMid);
+        f.inbox.assertReleased(denied2);
         // crew-2 位于 denied1(2) 之后，不必多发一次无意义权限查询。
         verify(f.membership, times(1)).checkSendPermissions(eq("crew-1"), anyList());
         verify(f.membership, times(0)).checkSendPermissions(eq("crew-2"), anyList());
@@ -412,7 +425,7 @@ class IngressP001AcceptanceTest {
                 () -> f.listener.onMessage(List.of(okMid, denied2, conflictLater, missingId)));
         assertEquals(1, ex2.getFailedIndex());
         f.inbox.assertCompleted(okMid);
-        f.inbox.assertReleased(denied2, 0L);
+        f.inbox.assertReleased(denied2);
 
         // 从 index 5 继续重放：先报 conflictLater(0)，再报 missingId(0)。
         BatchMessageProcessingException ex3 = assertThrows(
@@ -457,8 +470,8 @@ class IngressP001AcceptanceTest {
                 () -> f.listener.onMessage(List.of(a, b, missing)));
 
         assertNull(BatchMessageProcessingException.unwrap(ex));
-        f.inbox.assertReleased(a, 0L);
-        f.inbox.assertReleased(b, 0L);
+        f.inbox.assertReleased(a);
+        f.inbox.assertReleased(b);
         assertTrue(f.histories.isEmpty());
         assertTrue(f.deliveries.isEmpty());
     }
@@ -497,7 +510,7 @@ class IngressP001AcceptanceTest {
 
         // 2. 前序发布失败且清理 releaseBatch 同时失败 -> 保留原发布异常，清理异常挂在 suppressed。
         Fixture f2 = new Fixture(true);
-        f2.failTopic = TopicNames.HISTORY;
+        f2.failTopic = "history-commit";
         f2.failKey = "s:u1:u2";
         IllegalStateException cleanupFail = new IllegalStateException("cleanup down");
         doThrow(cleanupFail).when(f2.inbox).releaseBatch(anyList(), anyString());
@@ -544,7 +557,8 @@ class IngressP001AcceptanceTest {
                 f.inbox.assertCompleted(batch.get(i));
             }
             for (int i = conflictIdx + 1; i < 500; i++) {
-                f.inbox.assertReleased(batch.get(i), 0L);
+                f.inbox.assertReleased(batch.get(i));
+                assertEquals(0L, f.historyRepo.committedSeq(batch.get(i)));
             }
 
             // 重放剩余尾批 [conflictIdx + 1, 500)
@@ -571,9 +585,8 @@ class IngressP001AcceptanceTest {
             int iterations = 20;
             long totalNanos = 0L;
             int lastClaimCalls = 0;
-            int lastBindCalls = 0;
+            int lastCommitCalls = 0;
             int lastCompleteCalls = 0;
-            int lastHistorySendBatch = 0;
             int lastDeliverySendBatch = 0;
             for (int it = 0; it < iterations; it++) {
                 Fixture f = new Fixture(true);
@@ -583,21 +596,19 @@ class IngressP001AcceptanceTest {
                 totalNanos += System.nanoTime() - start;
                 assertEquals(size, f.deliveries.size());
                 lastClaimCalls = f.inbox.claimCalls;
-                lastBindCalls = f.inbox.bindCalls;
+                lastCommitCalls = f.historyRepo.commitCalls;
                 lastCompleteCalls = f.inbox.completeCalls;
-                lastHistorySendBatch = f.historyPublishCalls;
                 lastDeliverySendBatch = f.deliveryPublishCalls;
             }
             double avgMs = (totalNanos / (double) iterations) / 1_000_000.0;
             System.out.printf(
-                    "P0-01_BENCH batchSize=%d avgMs=%.3f claimCalls=%d bindCalls=%d completeCalls=%d "
-                            + "historyCalls=%d deliveryCalls=%d%n",
-                    size, avgMs, lastClaimCalls, lastBindCalls, lastCompleteCalls,
-                    lastHistorySendBatch, lastDeliverySendBatch);
+                    "P0-01_BENCH batchSize=%d avgMs=%.3f claimCalls=%d commitCalls=%d completeCalls=%d "
+                            + "deliveryCalls=%d%n",
+                    size, avgMs, lastClaimCalls, lastCommitCalls, lastCompleteCalls,
+                    lastDeliverySendBatch);
             assertEquals(1, lastClaimCalls);
-            assertEquals(1, lastBindCalls);
+            assertEquals(1, lastCommitCalls);
             assertEquals(1, lastCompleteCalls);
-            assertEquals(1, lastHistorySendBatch);
             assertEquals(1, lastDeliverySendBatch);
         }
     }
@@ -654,21 +665,20 @@ class IngressP001AcceptanceTest {
     }
 
     private static String inboxKey(Message message) {
-        return RedisKeys.ingressMessageInbox(IngressMessageFingerprint.serverMessageId(message.getServerMsgId()));
+        return RedisKeys.ingressMessageInbox(MessageSendFingerprint.serverMessageIdHash(message.getServerMsgId()));
     }
 
     private static final class Fixture {
         final ObjectMapper mapper = new ObjectMapper();
         final QueueAdapter queue = mock(QueueAdapter.class);
-        final ConversationSeqService seqs = mock(ConversationSeqService.class);
         final GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
         final ConversationService conversations = mock(ConversationService.class);
         final ConversationStateStore state = mock(ConversationStateStore.class);
         final UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
-        final MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
+        final InMemoryHistoryRepo historyRepo = new InMemoryHistoryRepo(this);
         final StrictStatefulInbox inbox = spy(new StrictStatefulInbox());
         final GroupFanoutPlanner planner = new GroupFanoutPlanner(200, 50, 524288);
-        final List<HistoryEvent> histories = new CopyOnWriteArrayList<>();
+        final List<CommittedRecord> histories = new CopyOnWriteArrayList<>();
         final List<GroupFanoutEvent> fanouts = new CopyOnWriteArrayList<>();
         final List<KeyedMessage<Message>> deliveries = new CopyOnWriteArrayList<>();
         final Map<String, List<Long>> unreadByUserConv = new LinkedHashMap<>();
@@ -676,28 +686,9 @@ class IngressP001AcceptanceTest {
         final IngressEventListener listener;
         String failTopic;
         String failKey;
-        int historyPublishCalls;
         int deliveryPublishCalls;
 
         Fixture(boolean crossConversationBatchEnabled) {
-            Map<String, Long> maxSequences = new LinkedHashMap<>();
-            when(seqs.allocateBatch(anyString(), anyInt())).thenAnswer(call -> {
-                String convId = call.getArgument(0);
-                int count = call.getArgument(1);
-                long last = maxSequences.getOrDefault(convId, 0L);
-                maxSequences.put(convId, last + count);
-                return new ConversationSeqService.SeqBatch(new SequenceRange(last + 1L, last + count));
-            });
-            when(seqs.allocateBatch(anyMap())).thenAnswer(call -> {
-                Map<String, Integer> counts = call.getArgument(0);
-                Map<String, ConversationSeqService.SeqBatch> res = new LinkedHashMap<>();
-                for (Map.Entry<String, Integer> e : counts.entrySet()) {
-                    long last = maxSequences.getOrDefault(e.getKey(), 0L);
-                    maxSequences.put(e.getKey(), last + e.getValue());
-                    res.put(e.getKey(), new ConversationSeqService.SeqBatch(new SequenceRange(last + 1L, last + e.getValue())));
-                }
-                return res;
-            });
             when(membership.checkSendPermissions(anyString(), anyList())).thenAnswer(call -> {
                 String groupId = call.getArgument(0);
                 List<String> senders = call.getArgument(1);
@@ -734,12 +725,7 @@ class IngressP001AcceptanceTest {
             doAnswer(call -> {
                 String topic = call.getArgument(0);
                 byte[] payload = call.getArgument(2);
-                if (TopicNames.HISTORY.equals(topic)) {
-                    historyPublishCalls++;
-                    HistoryEvent event = ProtoHistoryEventMapper.parse(payload);
-                    failIfRequested(topic, event.getConversationId());
-                    histories.add(event);
-                } else if (TopicNames.DELIVERY.equals(topic)) {
+                if (TopicNames.DELIVERY.equals(topic)) {
                     String key = call.getArgument(1);
                     failIfRequested(topic, key);
                     deliveries.add(new KeyedMessage<>(key,
@@ -751,16 +737,6 @@ class IngressP001AcceptanceTest {
                 }
                 return null;
             }).when(queue).send(anyString(), anyString(), any(byte[].class));
-            doAnswer(call -> {
-                historyPublishCalls++;
-                List<KeyedMessage<byte[]>> batch = call.getArgument(1);
-                for (KeyedMessage<byte[]> entry : batch) {
-                    HistoryEvent event = ProtoHistoryEventMapper.parse(entry.payload());
-                    failIfRequested(TopicNames.HISTORY, event.getConversationId());
-                    histories.add(event);
-                }
-                return null;
-            }).when(queue).sendBatch(eq(TopicNames.HISTORY), anyList());
             doAnswer(call -> {
                 deliveryPublishCalls++;
                 List<KeyedMessage<byte[]>> batch = call.getArgument(1);
@@ -783,17 +759,14 @@ class IngressP001AcceptanceTest {
 
             listener = new IngressEventListener(
                     new MessageProducer(queue),
-                    new HistoryEventProducer(queue),
                     membership,
-                    seqs,
                     new DefaultMessagePolicyEngine(),
                     planner,
                     state,
                     writer,
                     inbox,
                     historyRepo,
-                    crossConversationBatchEnabled,
-                    300_000L);
+                    crossConversationBatchEnabled);
             ReflectionTestUtils.setField(listener, "conversationService", conversations);
         }
 
@@ -812,13 +785,7 @@ class IngressP001AcceptanceTest {
         }
 
         List<String> historyMsgIds() {
-            List<String> ids = new ArrayList<>();
-            for (HistoryEvent h : histories) {
-                for (Message m : h.getMessages()) {
-                    ids.add(m.getServerMsgId());
-                }
-            }
-            return ids;
+            return histories.stream().map(CommittedRecord::serverMsgId).toList();
         }
 
         List<String> deliveryMsgIds() {
@@ -840,10 +807,100 @@ class IngressP001AcceptanceTest {
         }
     }
 
+    private record CommittedRecord(String serverMsgId, long seq, long gatewayRecvAtMs) {
+    }
+
+    private static final class InMemoryHistoryRepo implements MessageHistoryRepository {
+        private final Fixture fixture;
+        private final Map<ClientMessageIdentity, HistoryCommitResult> byIdentity = new LinkedHashMap<>();
+        private final Map<String, Long> committedSeqById = new LinkedHashMap<>();
+        private final Map<String, AtomicLong> maxSeqByConv = new LinkedHashMap<>();
+        int commitCalls;
+
+        InMemoryHistoryRepo(Fixture fixture) {
+            this.fixture = fixture;
+        }
+
+        long committedSeq(Message message) {
+            return committedSeqById.getOrDefault(message.getServerMsgId(), 0L);
+        }
+
+        long committedMaxSeq(String convId) {
+            AtomicLong max = maxSeqByConv.get(convId);
+            return max == null ? 0L : max.get();
+        }
+
+        @Override
+        public List<HistoryCommitResult> commitBatch(List<HistoryCommitInput> inputs) {
+            commitCalls++;
+            for (HistoryCommitInput input : inputs) {
+                fixture.failIfRequested("history-commit", input.conversationId());
+                HistoryCommitResult existing = byIdentity.get(input.identity());
+                if (existing != null && !Objects.equals(existing.payloadFingerprint(), input.payloadFingerprint())) {
+                    throw new HistoryIdentityConflictException(
+                            input.originalIndex(), "Conflicting payloadFingerprint");
+                }
+            }
+            List<HistoryCommitResult> out = new ArrayList<>(inputs.size());
+            for (HistoryCommitInput input : inputs) {
+                HistoryCommitResult existing = byIdentity.get(input.identity());
+                if (existing != null) {
+                    out.add(new HistoryCommitResult(
+                            input.originalIndex(), existing.conversationId(), existing.senderId(),
+                            existing.clientMsgId(), existing.serverMsgId(), existing.seq(),
+                            existing.sendTime(), existing.membershipVersion(), existing.payloadFingerprint(),
+                            HistoryCommitStatus.REPLAYED_EXISTING, existing.snapshot()));
+                    continue;
+                }
+                long seq = maxSeqByConv.computeIfAbsent(input.conversationId(), ignored -> new AtomicLong(0L))
+                        .incrementAndGet();
+                Message msg = input.message();
+                long sendTime = msg.getSendTime() == null ? 0L : msg.getSendTime();
+                MessageSlot slot = new MessageSlot();
+                slot.setSeq(seq);
+                slot.setServerMsgId(msg.getServerMsgId());
+                slot.setClientMsgId(msg.getClientMsgId());
+                slot.setSenderId(msg.getSenderId());
+                slot.setReceiverId(msg.getReceiverId());
+                slot.setGroupId(msg.getGroupId());
+                slot.setSessionType(msg.getChatType() == null ? null : msg.getChatType().getCode());
+                slot.setContentType(msg.getContentType() == null ? null : msg.getContentType().getCode());
+                slot.setContent(msg.getContent());
+                slot.setSendTime(sendTime);
+                slot.setMembershipVersion(input.candidateMembershipVersion());
+                slot.setOptions(msg.getOptions());
+                HistoryCommitResult committed = new HistoryCommitResult(
+                        input.originalIndex(), input.conversationId(), msg.getSenderId(),
+                        msg.getClientMsgId(), msg.getServerMsgId(), seq, sendTime,
+                        input.candidateMembershipVersion(), input.payloadFingerprint(),
+                        HistoryCommitStatus.NEWLY_COMMITTED, slot);
+                byIdentity.put(input.identity(), committed);
+                committedSeqById.put(committed.serverMsgId(), seq);
+                fixture.histories.add(new CommittedRecord(
+                        committed.serverMsgId(), seq, msg.getGatewayRecvAtMs()));
+                out.add(committed);
+            }
+            return out;
+        }
+
+        @Override public List<MessageSlot> findRecentMessages(String conversationId, int limit) { return List.of(); }
+        @Override public MessageRangeSlice findMessagesBySeqRange(String conversationId, long beginSeq, long endSeq, int limit) {
+            return new MessageRangeSlice(List.of(), endSeq, true, 0);
+        }
+        @Override public MessageSlot findSlot(String conversationId, long seq) { return null; }
+        @Override public AttachmentMetadata findAttachmentMetadata(String attachmentId) { return null; }
+        @Override public List<MessageMutation> findRevokedMutations(List<String> serverMsgIds) { return List.of(); }
+        @Override public MessageIdMapping findMappingByServerMessageId(String serverMsgId) { return null; }
+        @Override public MessageMutation findMutationById(String mutationId) { return null; }
+        @Override public MessageMutation upsertMutation(MessageMutation mutation) { return mutation; }
+        @Override public List<MessageMutation> findMutationsAfter(String conversationId, Instant afterCreatedAt, String afterMutationId, int limit) {
+            return List.of();
+        }
+    }
+
     private static class StrictStatefulInbox implements IngressMessageInboxStore {
         final Map<String, State> states = new LinkedHashMap<>();
         int claimCalls;
-        int bindCalls;
         int completeCalls;
         int releaseCalls;
 
@@ -866,23 +923,9 @@ class IngressP001AcceptanceTest {
                     state.leaseUntil = now + 30_000L;
                     status = ClaimStatus.ACQUIRED;
                 }
-                claims.add(new Claim(request.key(), status, state.seq, state.leaseUntil));
+                claims.add(new Claim(request.key(), status, state.leaseUntil));
             }
             return claims;
-        }
-
-        @Override
-        public Map<String, Long> bindSequences(List<SequenceBinding> bindings, String owner) {
-            bindCalls++;
-            Map<String, Long> result = new LinkedHashMap<>();
-            for (SequenceBinding binding : bindings) {
-                State state = requireOwned(binding.key(), owner);
-                if (state.seq == 0L) {
-                    state.seq = binding.proposedSeq();
-                }
-                result.put(binding.key(), state.seq);
-            }
-            return result;
         }
 
         @Override
@@ -925,18 +968,16 @@ class IngressP001AcceptanceTest {
             }
         }
 
-        void assertReleased(Message message, long expectedSeq) {
+        void assertReleased(Message message) {
             State state = states.get(inboxKey(message));
             assertNotNull(state);
             assertFalse(state.completed);
             assertNull(state.owner);
-            assertEquals(expectedSeq, state.seq);
         }
 
         static final class State {
             final String fingerprint;
             String owner;
-            long seq;
             long leaseUntil;
             boolean completed;
 

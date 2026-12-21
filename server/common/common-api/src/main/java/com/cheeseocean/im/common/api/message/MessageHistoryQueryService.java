@@ -57,26 +57,15 @@ public interface MessageHistoryQueryService {
     }
 
     /**
-     * 批量按会话序列区间拉取多会话消息页，将重连同步时的多次串行 RPC 合并为单次调用；
+     * 批量按会话序列区间拉取多会话消息页（叠加单次响应总字节预算保护），将重连同步时的多次串行 RPC 合并为单次调用；
      * 返回 {@code null} 表示实现未覆写批量接口，由调用方回退至单会话查询。
-     */
-    default Map<String, SeqRangePage> pullMessagesPagesBatch(
-            List<SeqRangeRequest> ranges,
-            int limitPerConversation,
-            int maxTotalMessages) {
-        return null;
-    }
-
-    /**
-     * 批量按会话序列区间拉取多会话消息页，同时叠加单次响应总字节预算保护；
-     * 默认委托至 3 参版本以兼容已有实现与测试替身。
      */
     default Map<String, SeqRangePage> pullMessagesPagesBatch(
             List<SeqRangeRequest> ranges,
             int limitPerConversation,
             int maxTotalMessages,
             int maxTotalBytes) {
-        return pullMessagesPagesBatch(ranges, limitPerConversation, maxTotalMessages);
+        return null;
     }
 
     /**

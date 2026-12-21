@@ -1,10 +1,13 @@
 package com.cheeseocean.im.storage.postgres;
 
+import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.storage.ConditionalOnStorageEngine;
 import com.cheeseocean.im.common.core.storage.StorageDomain;
 import com.cheeseocean.im.common.core.storage.StorageEngineType;
 import com.cheeseocean.im.common.core.storage.StorageHealthProbe;
+import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqAllocator;
+import com.cheeseocean.im.storage.jdbc.business.JdbcConversationSequenceRepository;
 import com.cheeseocean.im.storage.jdbc.config.BusinessJdbcContext;
 import com.cheeseocean.im.storage.jdbc.config.JdbcStorageHealthProbe;
 import com.cheeseocean.im.storage.jdbc.config.StorageJdbcDataSourceFactory;
@@ -18,6 +21,7 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.env.Environment;
 
 /**
  * PostgreSQL 历史存储自动装配。
@@ -60,14 +64,34 @@ public class HistoryPostgresAutoConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean(ConversationSeqAllocator.class)
+    public ConversationSeqAllocator conversationSeqAllocator() {
+        return new ConversationSeqAllocator();
+    }
+
+    @Bean
     @ConditionalOnMissingBean(MessageHistoryRepository.class)
-    public MessageHistoryRepository postgresMessageHistoryRepository(
+    public JdbcMessageHistoryRepository postgresMessageHistoryRepository(
             @Qualifier(RUNTIME_BEAN) StorageJdbcRuntime runtime,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            ObjectProvider<ConversationSeqAllocator> seqAllocatorProvider,
+            Environment environment) {
+        ConversationSeqAllocator seqAllocator = seqAllocatorProvider.getIfAvailable(ConversationSeqAllocator::new);
+        Long historyDays = environment.getProperty("cheeseim.storage.retention.history-days", Long.class);
+        long historyRetentionMillis = historyDays == null || historyDays <= 0L ? 0L : historyDays * 86_400_000L;
         return new JdbcMessageHistoryRepository(
                 runtime.dsl(),
                 runtime.transactionTemplate(),
-                objectMapper);
+                objectMapper,
+                seqAllocator,
+                historyRetentionMillis);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ConversationSequenceRepository.class)
+    public ConversationSequenceRepository postgresConversationSequenceRepository(
+            @Qualifier(RUNTIME_BEAN) StorageJdbcRuntime runtime) {
+        return new JdbcConversationSequenceRepository(runtime.dsl(), runtime.transactionTemplate());
     }
 
     @Bean(name = "postgresHistoryStorageHealthProbe")
