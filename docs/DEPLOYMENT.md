@@ -14,6 +14,25 @@
 
 `application-all.yml` 显式设置 `all-in-one`；`profiles/cluster.yml` 显式设置 `cluster`。不要新增 `app.runtime.*`、`app.modules.*` 或按配置导入顺序推断运行模式。
 
+### 快捷启动
+
+在仓库根目录使用 Python 3.9+ 和 JDK 25。交互终端安装了 fzf 时，`./start.py` 先选择模式，再用 Tab 多选客户端，Enter 确认。无 fzf 时默认启动 `all-in-one` 和 `ops-center`。
+
+```bash
+./start.py
+./start.py all-in-one --web
+./start.py standard --box --desk
+./start.py cluster --env-file ~/.config/cheeseim/cluster.env
+./start.py all-in-one --skip-build --no-ops
+```
+
+- 所有模式默认启动 `ops-center`（HTTP 18090，管理端口 19090）。首次使用需为运维账号准备 [运维表](../distro/postgres/schema-ops.sql)。`--dry-run` 仅打印计划，`--skip-build` 复用服务端 bootJar。
+- `standard` 对应 `standalone`，启动七个独立服务，默认连接 Consul 8500、Kafka 9092。`cluster` 在当前机器各启动一个业务实例，按第 3 节配置外部依赖，通过 `REDIS_CLUSTER_NODES` 或 `REDIS_SENTINEL_NODES` 选择 Redis profile。脚本不负责部署中间件。
+- `all-in-one` 和 `standard` 读 `~/.config/cheeseim/local.env`，`cluster` 只读 `~/.config/cheeseim/cluster.env`。可用 `--env-file` 替换文件。每行一个 `KEY=VALUE`，不加 shell 引号，已导出的环境变量优先。凭据文件权限建议设为 `600`。
+- 本地 PostgreSQL 默认使用 `jdbc:postgresql://127.0.0.1:5432/cheese_im` 和用户 `cheeseim`。配置 `CHEESEIM_POSTGRES_PASSWORD`、`SPRING_DATA_REDIS_PASSWORD`，S3 兼容存储还需 `CHEESEIM_OBJECT_STORAGE_ENDPOINT`、`CHEESEIM_OBJECT_STORAGE_ACCESS_KEY`、`CHEESEIM_OBJECT_STORAGE_SECRET_KEY` 和已建好的 `CHEESEIM_OBJECT_STORAGE_BUCKET`（默认 `cheeseim-media`）。
+- `--web` 启动 CheeseWeb（默认 5173），`--desk` 从源码构建并启动 CheeseDesk，`--box` 在当前终端运行 CheeseBox。Web 和桌面端需要 Node.js/npm，桌面端和 TUI 需要 Go 及对应平台构建工具。
+- 服务日志位于 `logs/launcher/`。Ctrl-C 或退出 CheeseBox 会停止本次启动的进程，保留外部中间件。
+
 ## 2. 本地 all-in-one
 
 `application-all.yml` 已内置仅限本地联调的默认密钥，也可按需通过环境变量覆盖后启动：

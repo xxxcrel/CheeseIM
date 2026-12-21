@@ -9,6 +9,7 @@
 | --- | --- |
 | `README.md` | 项目入口、架构概览、快速开始与测试命令 |
 | `README.en.md` | 英文版，与 `README.md` 同步维护 |
+| `start.py` | [本地快捷启动](DEPLOYMENT.md#快捷启动)：三种服务端模式、ops-center 与 Web、TUI、桌面客户端 |
 | `AGENTS.md` | 通用 AI 开发规范总入口（跨语言硬约束、命名、协作与验证） |
 | `server/AGENTS.md` | Java 服务端开发约束、模块依赖与配置矩阵 |
 | `sdks/go/AGENTS.md` | Go SDK 开发约束与协议对齐规范 |
