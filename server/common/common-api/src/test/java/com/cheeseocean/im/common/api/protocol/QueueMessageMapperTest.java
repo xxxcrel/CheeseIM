@@ -21,12 +21,15 @@ class QueueMessageMapperTest {
         message.setClientMsgId("client-1");
         message.setAttributes(Map.of("gatewayRecvAtMs", "spoof"));
         message.setGatewayRecvAtMs(123456789L);
+        message.setMembershipVersion(7L);
         ProtoQueueMessage wire = QueueMessageMapper.toProto(message);
 
         Message decoded = QueueMessageMapper.parse(wire.toByteArray());
         assertEquals(123456789L, decoded.getGatewayRecvAtMs());
+        assertEquals(7L, decoded.getMembershipVersion());
         assertEquals(message.getAttributes(), decoded.getAttributes());
         assertEquals(0L, ProtoEnvelopeMapper.parseMessage(wire.getMsg().toByteArray()).getGatewayRecvAtMs());
+        assertEquals(0L, ProtoEnvelopeMapper.parseMessage(wire.getMsg().toByteArray()).getMembershipVersion());
         assertEquals(ProtoMessageMapper.toProto(message), wire.getMsg());
         assertEquals(ProtoMessageMapper.toProto(message), ProtoMessageMapper.toProto(decoded));
 
@@ -34,6 +37,7 @@ class QueueMessageMapperTest {
         event.setMessages(List.of(message));
         HistoryEvent decodedEvent = ProtoHistoryEventMapper.parse(ProtoHistoryEventMapper.toProto(event).toByteArray());
         assertEquals(123456789L, decodedEvent.getMessages().getFirst().getGatewayRecvAtMs());
+        assertEquals(7L, decodedEvent.getMessages().getFirst().getMembershipVersion());
     }
 
     @Test

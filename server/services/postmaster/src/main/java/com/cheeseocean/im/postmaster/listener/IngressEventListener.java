@@ -400,6 +400,9 @@ public class IngressEventListener {
         // Stage 2: 聚合 seq 分配与一次 bindSequences
         bindStableSeqsAcrossRuns(batches, ownerToken, prefetchedMappings);
 
+        // 为群消息写入本次权威成员版本，供历史查询与超级群退群重入按成员区间精确过滤。
+        stampGroupMembershipVersions(batches, groupPermissions);
+
         // Stage 3: HISTORY 优先发布并取得 broker ACK（严格先于水位与投递暴露）
         List<KeyedMessage<HistoryEvent>> allHistoryEvents = new ArrayList<>();
         for (RunBatch batch : batches) {
@@ -419,15 +422,32 @@ public class IngressEventListener {
         // Stage 4b: 热水位推进与会话最大 seq 写入
         List<ConversationStateStore.UserMaxSeqAdvance> userAdvances = new ArrayList<>();
         Map<UserConvKey, PendingUserAdvance> mergedUserAdvances = new LinkedHashMap<>();
-        Map<String, Long> convMaxSeqs = new LinkedHashMap<>();
+        Map<String, ConversationStateStore.PublishedProgress> convPublished = new LinkedHashMap<>();
+        boolean hasVersionedGroupPublish = false;
         for (RunBatch batch : batches) {
             if (batch.storageMsgList.isEmpty() || batch.seqBatch == null) {
                 continue;
             }
             EventCtx msgSample = batch.storageMsgList.get(0);
             long currentMaxSeq = batch.seqBatch.endSeq();
+            long membershipVersion = msgSample.msg().getChatType() == ChatType.GROUP
+                    ? Math.max(0L, msgSample.msg().getMembershipVersion())
+                    : 0L;
+            if (membershipVersion > 0L) {
+                hasVersionedGroupPublish = true;
+            }
             collectDirectUserState(batch.storageMsgList, batch.seqBatch.beginSeq(), currentMaxSeq, mergedUserAdvances);
-            convMaxSeqs.merge(msgSample.convId(), currentMaxSeq, Math::max);
+            ConversationStateStore.PublishedProgress candidate =
+                    new ConversationStateStore.PublishedProgress(currentMaxSeq, membershipVersion);
+            convPublished.merge(msgSample.convId(), candidate, (left, right) -> {
+                if (right.seq() > left.seq()) {
+                    return right;
+                }
+                if (right.seq() == left.seq() && right.membershipVersion() > left.membershipVersion()) {
+                    return right;
+                }
+                return left;
+            });
         }
         if (conversationStateStore != null && userMaxSeqPersistenceWriter != null && !mergedUserAdvances.isEmpty()) {
             for (Map.Entry<UserConvKey, PendingUserAdvance> entry : mergedUserAdvances.entrySet()) {
@@ -459,12 +479,26 @@ public class IngressEventListener {
                 }
             }
         }
-        if (conversationStateStore != null && !convMaxSeqs.isEmpty()) {
-            if (convMaxSeqs.size() == 1) {
-                Map.Entry<String, Long> single = convMaxSeqs.entrySet().iterator().next();
-                conversationStateStore.setConversationMaxSeq(single.getKey(), single.getValue());
+        if (conversationStateStore != null && !convPublished.isEmpty()) {
+            if (hasVersionedGroupPublish) {
+                if (convPublished.size() == 1) {
+                    Map.Entry<String, ConversationStateStore.PublishedProgress> single =
+                            convPublished.entrySet().iterator().next();
+                    conversationStateStore.advanceConversationPublished(
+                            single.getKey(),
+                            single.getValue().seq(),
+                            single.getValue().membershipVersion());
+                } else {
+                    conversationStateStore.advanceConversationPublishedBatch(convPublished);
+                }
+            } else if (convPublished.size() == 1) {
+                Map.Entry<String, ConversationStateStore.PublishedProgress> single =
+                        convPublished.entrySet().iterator().next();
+                conversationStateStore.setConversationMaxSeq(single.getKey(), single.getValue().seq());
             } else {
-                conversationStateStore.setConversationMaxSeqBatch(convMaxSeqs);
+                Map<String, Long> plainMaxSeqs = new LinkedHashMap<>(convPublished.size());
+                convPublished.forEach((convId, progress) -> plainMaxSeqs.put(convId, progress.seq()));
+                conversationStateStore.setConversationMaxSeqBatch(plainMaxSeqs);
             }
         }
 
@@ -619,6 +653,39 @@ public class IngressEventListener {
         long endSeq = messages.stream().mapToLong(ctx -> ctx.msg().getSeq()).max().orElseThrow();
         long lastMaxSeq = Math.max(0L, beginSeq - 1L);
         return new SeqAssignmentResult(beginSeq, endSeq, lastMaxSeq);
+    }
+
+    private void stampGroupMembershipVersions(
+            List<RunBatch> batches,
+            Map<String, GroupMessageSendPermissionResult> groupPermissions) {
+        if (batches == null || batches.isEmpty() || groupPermissions == null || groupPermissions.isEmpty()) {
+            return;
+        }
+        for (RunBatch batch : batches) {
+            stampGroupEventsMembershipVersions(batch.storageMsgList, groupPermissions);
+            stampGroupEventsMembershipVersions(batch.storageNotificationList, groupPermissions);
+        }
+    }
+
+    private void stampGroupEventsMembershipVersions(
+            List<EventCtx> events,
+            Map<String, GroupMessageSendPermissionResult> groupPermissions) {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
+        for (EventCtx ctx : events) {
+            if (ctx.msg().getChatType() != ChatType.GROUP) {
+                continue;
+            }
+            String groupId = ctx.msg().getGroupId();
+            if (groupId == null || groupId.isBlank()) {
+                continue;
+            }
+            GroupMessageSendPermissionResult permission = groupPermissions.get(groupId);
+            if (permission != null && permission.getMembershipVersion() > 0L) {
+                ctx.msg().setMembershipVersion(permission.getMembershipVersion());
+            }
+        }
     }
 
     private void collectDirectUserState(

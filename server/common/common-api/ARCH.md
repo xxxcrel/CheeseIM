@@ -55,7 +55,7 @@
 
 ## 5. 事件载荷不变量
 
-- `QueueMessageMapper` 使用 `ProtoQueueMessage` 封装 `ProtoMessage` 和 `gatewayRecvAtMs`，历史队列使用 `ProtoQueueHistoryEvent`。客户端消息与发送指纹使用 `ProtoMessageMapper`。
+- `QueueMessageMapper` 使用 `ProtoQueueMessage` 封装 `ProtoMessage`、`gatewayRecvAtMs` 和 `membershipVersion`，历史队列使用 `ProtoQueueHistoryEvent`。客户端消息与发送指纹使用 `ProtoMessageMapper`。
 - 生产 delivery 队列携带 `ProtoQueueMessage`；普通群 fanout 已按成员重写 receiverId。
   `DeliveryEvent` 旧 POJO 不代表当前队列载荷，空 targetUserIds 不构成运行时读扩散信号。
 - `OfflinePushEvent.sessionType` / `contentType` 暂用 `Integer`，是历史遗留，新增请保持一致。

@@ -12,11 +12,11 @@
   - `JooqCrudSupport`（单引擎双风格）：普通业务实体仓储（用户、群配置、群成员、好友、黑名单、好友/入群申请、投递偏好）直接基于生成表主键与 `UpdatableRecord` 自动派生跨方言参数化 Upsert/批写，消除手写列清单与位置绑定；高频并发、状态机与历史仓储继续使用显式 SQL DSL；
 - `SqlDialect` SPI：收口 PostgreSQL / MySQL 的 `jooqDialect()`、默认驱动类、DDL 资源路径与 Hikari 驱动超时/批写参数；
 - `StorageJdbcProperties`、`StorageJdbcDataSourceFactory`、`StorageJdbcRuntime`、`BusinessJdbcContext`、`JdbcStorageHealthProbe`：统一 HikariDataSource、连接池参数、可选建表初始化、同引擎同库连接池复用，以及基于 `SELECT 1` 的统一 `storage` 就绪探针；
-- `JdbcMessageHistoryRepository`：面向 `(conversation_id, seq)` 按行布局的历史消息、附件元数据、消息映射与撤回变更统一实现；
+- `JdbcMessageHistoryRepository`：面向 `(conversation_id, seq)` 按行布局的历史消息（含 `membership_version`）、附件元数据、消息映射与撤回变更统一实现，支持 `minSeq` 与多区间 `visibleVersionRanges` 过滤及 `findMaxPersistedSeq(Batch)`；
 - `JdbcPersistenceTransactionExecutor`：基于 `TransactionTemplate` 的关系型事务执行器（`isTransactionsEnabled() == true`），仅在顶层非嵌套事务边界对可重试死锁（SQLState `40P01` / `40001`、MySQL `1213` / `1205`）执行完整事务回滚后有界重试，严禁在已进入 `rollback-only` 的嵌套事务内局部重跑；
 - `business/`（18 个全量业务域 JDBC 仓储、`JdbcStorageRetentionCleaner` 与 `JdbcStorageRetentionScheduler`）：
   - 基础与账号域：`JdbcUserRepository`、`JdbcUserSecurityStateRepository`、`JdbcBlacklistRepository`、`JdbcFriendshipRepository`、`JdbcFriendRequestRepository`、`JdbcGroupRepository`、`JdbcGroupRequestRepository`、`JdbcConversationSequenceRepository`、`JdbcDltRedriveAuditStore`；
-  - 群成员与会话域：`JdbcGroupMemberRepository`、`JdbcGroupMemberEpochRepository`、`JdbcUserConversationRepository`、`JdbcConversationDeliveryPreferenceRepository`；
+  - 群成员与会话域：`JdbcGroupMemberRepository`、`JdbcGroupMemberEpochRepository`（按指定用户和群列表分块读取全部成员生命周期区间）、`JdbcUserConversationRepository`、`JdbcConversationDeliveryPreferenceRepository`；
   - 热路径水位与控制面：`JdbcUserConversationSyncPointRepository`、`JdbcDeviceConversationDeliveryRepository`、`JdbcGroupFanoutJobStore`、`JdbcConversationVersionLogRepository`、`JdbcConversationControlEventRepository`；
   - 过期清理：`JdbcStorageRetentionCleaner` 与 `JdbcStorageRetentionScheduler`（按时间预算有界批删已完成扇出任务、旧版本日志、过期控制事件与 90 天过期 `im_message_id_mapping`）；
 - `JdbcBusinessRepositoryConfiguration`：非自动装配的共享 `@Configuration`，由各具体方言自动装配类通过 `@Import` 引入；

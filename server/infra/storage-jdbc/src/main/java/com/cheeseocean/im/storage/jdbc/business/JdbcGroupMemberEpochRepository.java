@@ -93,6 +93,24 @@ public class JdbcGroupMemberEpochRepository implements GroupMemberEpochRepositor
     }
 
     @Override
+    public List<GroupMemberEpoch> findForUser(String userId, List<String> groupIds) {
+        List<String> validGroups = JdbcSqlSupport.distinctNonBlank(groupIds);
+        if (JdbcSqlSupport.isBlank(userId) || validGroups.isEmpty()) {
+            return List.of();
+        }
+        List<GroupMemberEpoch> results = new ArrayList<>();
+        for (List<String> chunk : JdbcSqlSupport.chunked(validGroups)) {
+            results.addAll(dsl.selectFrom(IM_GROUP_MEMBER_EPOCH)
+                    .where(IM_GROUP_MEMBER_EPOCH.USER_ID.eq(userId))
+                    .and(IM_GROUP_MEMBER_EPOCH.GROUP_ID.in(chunk))
+                    .fetch(JdbcGroupMemberEpochRepository::toDomain));
+        }
+        results.sort(Comparator.comparing(GroupMemberEpoch::getGroupId)
+                .thenComparingLong(GroupMemberEpoch::getJoinedVersion));
+        return results;
+    }
+
+    @Override
     public List<GroupMemberEpoch> findPage(
             String groupId,
             long snapshotVersion,

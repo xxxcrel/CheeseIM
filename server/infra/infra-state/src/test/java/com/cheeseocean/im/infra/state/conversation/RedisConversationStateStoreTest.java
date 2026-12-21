@@ -272,5 +272,51 @@ class RedisConversationStateStoreTest {
         assertTrue(lua.contains("'DEL:'"), "CAS Lua 必须显式阻断 DEL:* 删除进行中占位");
         assertTrue(lua.contains("curVer > targetVer"), "CAS Lua 必须阻止低版本 R:<v1> 覆写高版本 R:<v2>");
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void publishedProgressAndReadSeqOnlyShouldUseSingleSlotAtomicScripts() throws Exception {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> valueOps = mock(ValueOperations.class);
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        when(valueOps.get(RedisKeys.convPublishedState("g:super"))).thenReturn("101:4");
+        when(redisTemplate.execute(any(), eq(List.of(RedisKeys.convMaxSeq("g:super"))), eq("101"), eq("604800")))
+                .thenReturn(1L);
+        when(redisTemplate.execute(any(), eq(List.of(RedisKeys.convPublishedState("g:super"))),
+                eq("101"), eq("4"), eq("604800")))
+                .thenReturn(1L);
+        when(redisTemplate.execute(any(),
+                eq(List.of(RedisKeys.userReadSeq("u1", "g:super"),
+                        RedisKeys.userMaxSeq("u1", "g:super"),
+                        RedisKeys.userUnread("u1", "g:super"))),
+                eq("101"), eq("90"), eq("101"), eq("604800")))
+                .thenReturn(List.of(101L, 0L, 1L));
+
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 604_800L, 600L);
+        store.advanceConversationPublished("g:super", 101L, 4L);
+
+        ConversationStateStore.PublishedProgress progress = store.getConversationPublished("g:super");
+        assertEquals(new ConversationStateStore.PublishedProgress(101L, 4L), progress);
+
+        ConversationStateStore.ReadState readResult =
+                store.advanceReadSeqOnly("u1", "g:super", 101L, 90L, 101L);
+        assertEquals(101L, readResult.readSeq());
+        assertTrue(readResult.changed());
+        assertEquals(0, readResult.unread());
+
+        Field pubField = RedisConversationStateStore.class.getDeclaredField("ADVANCE_PUBLISHED_STATE_SCRIPT");
+        pubField.setAccessible(true);
+        DefaultRedisScript<?> pubScript = (DefaultRedisScript<?>) pubField.get(null);
+        assertTrue(pubScript.getScriptAsString().contains("reqSeq > curSeq"),
+                "published state 脚本必须按 seq 单调推进");
+
+        Field readOnlyField = RedisConversationStateStore.class.getDeclaredField("ADVANCE_READ_SEQ_ONLY_SCRIPT");
+        readOnlyField.setAccessible(true);
+        DefaultRedisScript<?> readOnlyScript = (DefaultRedisScript<?>) readOnlyField.get(null);
+        assertTrue(readOnlyScript.getScriptAsString().contains("redis.call('DEL', maxKey)"),
+                "超级群已读推进必须清理遗留 uc:max");
+        assertTrue(readOnlyScript.getScriptAsString().contains("redis.call('DEL', unreadKey)"),
+                "超级群已读推进必须清理遗留 uc:unread");
+    }
 }
 

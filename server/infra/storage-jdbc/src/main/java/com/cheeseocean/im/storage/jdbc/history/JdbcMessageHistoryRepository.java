@@ -1,5 +1,7 @@
 package com.cheeseocean.im.storage.jdbc.history;
 
+import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
+import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.MessageMutationTypeEnum;
@@ -22,7 +24,9 @@ import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImMessageMutationReco
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jooq.BatchBindStep;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.Query;
 import org.jooq.Record3;
 import org.jooq.Row2;
@@ -224,6 +228,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                 IM_MESSAGE_HISTORY.UNIQUE_ID,
                 IM_MESSAGE_HISTORY.SOURCE,
                 IM_MESSAGE_HISTORY.NEED_UNREAD_COUNT,
+                IM_MESSAGE_HISTORY.MEMBERSHIP_VERSION,
                 IM_MESSAGE_HISTORY.OPTIONS_JSON,
                 IM_MESSAGE_HISTORY.ATTRIBUTES_JSON,
                 IM_MESSAGE_HISTORY.CREATED_AT);
@@ -250,6 +255,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                     message.getUniqueId(),
                     message.getSource() == null ? null : message.getSource().getCode(),
                     needUnread,
+                    Math.max(0L, message.getMembershipVersion()),
                     entry.optionsJson(),
                     entry.attributesJson(),
                     nowMillis);
@@ -385,12 +391,29 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
 
     @Override
     public List<MessageSlot> findRecentMessages(String conversationId, int limit) {
+        return findRecentMessages(conversationId, limit, 0L, null);
+    }
+
+    @Override
+    public List<MessageSlot> findRecentMessages(
+            String conversationId,
+            int limit,
+            long minSeq,
+            List<MemberVersionRange> visibleVersionRanges) {
         if (JdbcSqlSupport.isBlank(conversationId) || limit <= 0) {
             return List.of();
         }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            return List.of();
+        }
         int effectiveLimit = Math.min(limit, MAX_PAGE_LIMIT);
+        Condition condition = IM_MESSAGE_HISTORY.CONVERSATION_ID.eq(conversationId);
+        if (minSeq > 0L) {
+            condition = condition.and(IM_MESSAGE_HISTORY.SEQ.gt(minSeq));
+        }
+        condition = condition.and(buildVersionCondition(IM_MESSAGE_HISTORY.MEMBERSHIP_VERSION, visibleVersionRanges));
         return dsl.selectFrom(IM_MESSAGE_HISTORY)
-                .where(IM_MESSAGE_HISTORY.CONVERSATION_ID.eq(conversationId))
+                .where(condition)
                 .orderBy(IM_MESSAGE_HISTORY.SEQ.desc())
                 .limit(effectiveLimit)
                 .fetch(this::mapSlot);
@@ -402,16 +425,31 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
             long beginSeq,
             long endSeq,
             int limit) {
+        return findMessagesBySeqRange(conversationId, beginSeq, endSeq, limit, null);
+    }
+
+    @Override
+    public MessageRangeSlice findMessagesBySeqRange(
+            String conversationId,
+            long beginSeq,
+            long endSeq,
+            int limit,
+            List<MemberVersionRange> visibleVersionRanges) {
         if (JdbcSqlSupport.isBlank(conversationId)
                 || beginSeq <= 0L || endSeq <= 0L || endSeq < beginSeq || limit <= 0) {
             return new MessageRangeSlice(List.of(), Math.max(0L, beginSeq - 1L), true, 0);
         }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            return new MessageRangeSlice(List.of(), endSeq, true, 0);
+        }
         int effectiveLimit = Math.min(limit, MAX_PAGE_LIMIT);
         int probeLimit = effectiveLimit + 1;
-        List<MessageSlot> rows = dsl.selectFrom(IM_MESSAGE_HISTORY)
-                .where(IM_MESSAGE_HISTORY.CONVERSATION_ID.eq(conversationId))
+        Condition condition = IM_MESSAGE_HISTORY.CONVERSATION_ID.eq(conversationId)
                 .and(IM_MESSAGE_HISTORY.SEQ.ge(beginSeq))
                 .and(IM_MESSAGE_HISTORY.SEQ.le(endSeq))
+                .and(buildVersionCondition(IM_MESSAGE_HISTORY.MEMBERSHIP_VERSION, visibleVersionRanges));
+        List<MessageSlot> rows = dsl.selectFrom(IM_MESSAGE_HISTORY)
+                .where(condition)
                 .orderBy(IM_MESSAGE_HISTORY.SEQ.asc())
                 .limit(probeLimit)
                 .fetch(this::mapSlot);
@@ -568,9 +606,22 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
 
     @Override
     public long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
+        return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq, null);
+    }
+
+    @Override
+    public long countUnreadMessages(
+            String conversationId,
+            String readerUserId,
+            long afterSeq,
+            long upToSeq,
+            List<MemberVersionRange> visibleVersionRanges) {
         if (JdbcSqlSupport.isBlank(conversationId)
                 || JdbcSqlSupport.isBlank(readerUserId)
                 || upToSeq <= afterSeq) {
+            return 0L;
+        }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
             return 0L;
         }
         ImMessageHistory m = IM_MESSAGE_HISTORY.as("m");
@@ -588,8 +639,98 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                 .and(DSL.coalesce(m.STATUS, 0).ne(MessageStatus.REVOKED.getCode()))
                 .and(m.NEED_UNREAD_COUNT.isTrue())
                 .and(mu.MUTATION_ID.isNull())
+                .and(buildVersionCondition(m.MEMBERSHIP_VERSION, visibleVersionRanges))
                 .fetchOne(0, Long.class);
         return count == null ? 0L : Math.max(0L, count);
+    }
+
+    @Override
+    public long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges) {
+        if (JdbcSqlSupport.isBlank(conversationId)) {
+            return 0L;
+        }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            return 0L;
+        }
+        Condition condition = IM_MESSAGE_HISTORY.CONVERSATION_ID.eq(conversationId)
+                .and(buildVersionCondition(IM_MESSAGE_HISTORY.MEMBERSHIP_VERSION, visibleVersionRanges));
+        Long maxSeq = dsl.select(IM_MESSAGE_HISTORY.SEQ)
+                .from(IM_MESSAGE_HISTORY)
+                .where(condition)
+                .orderBy(IM_MESSAGE_HISTORY.SEQ.desc())
+                .limit(1)
+                .fetchOne(IM_MESSAGE_HISTORY.SEQ);
+        return maxSeq == null ? 0L : Math.max(0L, maxSeq);
+    }
+
+    @Override
+    public Map<String, Long> findMaxPersistedSeqBatch(List<SeqRangeRequest> requests) {
+        if (requests == null || requests.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> results = new LinkedHashMap<>(requests.size());
+        List<String> unfilteredIds = new ArrayList<>();
+        List<SeqRangeRequest> filteredRequests = new ArrayList<>();
+        for (SeqRangeRequest request : requests) {
+            if (request == null || JdbcSqlSupport.isBlank(request.getConversationId())) {
+                continue;
+            }
+            List<MemberVersionRange> ranges = request.getVisibleVersionRanges();
+            if (ranges == null) {
+                unfilteredIds.add(request.getConversationId());
+            } else if (!ranges.isEmpty()) {
+                filteredRequests.add(request);
+            }
+        }
+        if (!unfilteredIds.isEmpty()) {
+            for (List<String> chunk : JdbcSqlSupport.chunked(JdbcSqlSupport.distinctNonBlank(unfilteredIds))) {
+                dsl.select(IM_MESSAGE_HISTORY.CONVERSATION_ID, DSL.max(IM_MESSAGE_HISTORY.SEQ))
+                        .from(IM_MESSAGE_HISTORY)
+                        .where(IM_MESSAGE_HISTORY.CONVERSATION_ID.in(chunk))
+                        .groupBy(IM_MESSAGE_HISTORY.CONVERSATION_ID)
+                        .fetch()
+                        .forEach(row -> {
+                            Long maxSeq = row.value2();
+                            if (maxSeq != null && maxSeq > 0L) {
+                                results.put(row.value1(), maxSeq);
+                            }
+                        });
+            }
+        }
+        for (SeqRangeRequest request : filteredRequests) {
+            long maxSeq = findMaxPersistedSeq(request.getConversationId(), request.getVisibleVersionRanges());
+            if (maxSeq > 0L) {
+                results.put(request.getConversationId(), maxSeq);
+            }
+        }
+        return results;
+    }
+
+    private static Condition buildVersionCondition(
+            Field<Long> versionField,
+            List<MemberVersionRange> visibleVersionRanges) {
+        if (visibleVersionRanges == null) {
+            return DSL.noCondition();
+        }
+        if (visibleVersionRanges.isEmpty()) {
+            return DSL.falseCondition();
+        }
+        Condition disjunction = null;
+        for (MemberVersionRange range : visibleVersionRanges) {
+            if (range == null || range.getJoinedVersion() <= 0L
+                    || range.getLeftVersionExclusive() <= range.getJoinedVersion()) {
+                continue;
+            }
+            Condition clause = range.getLeftVersionExclusive() == Long.MAX_VALUE
+                    ? versionField.ge(range.getJoinedVersion())
+                    : versionField.ge(range.getJoinedVersion())
+                            .and(versionField.lt(range.getLeftVersionExclusive()));
+            disjunction = disjunction == null ? clause : disjunction.or(clause);
+        }
+        if (disjunction == null) {
+            return DSL.falseCondition();
+        }
+        return versionField.gt(0L).and(disjunction);
     }
 
     @Override
@@ -687,6 +828,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         slot.setPlatformType(record.getPlatformType());
         slot.setUniqueId(record.getUniqueId());
         slot.setSource(record.getSource());
+        slot.setMembershipVersion(JooqSupport.longOrZero(record.getMembershipVersion()));
         slot.setOptions(readOptions(record.getOptionsJson(), serverMsgId, seq));
         slot.setAttributes(readAttributes(record.getAttributesJson(), serverMsgId, seq));
         return slot;

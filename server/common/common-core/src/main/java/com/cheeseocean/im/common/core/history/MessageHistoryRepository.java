@@ -1,5 +1,7 @@
 package com.cheeseocean.im.common.core.history;
 
+import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
+import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
@@ -60,6 +62,31 @@ public interface MessageHistoryRepository {
     List<MessageSlot> findRecentMessages(String conversationId, int limit);
 
     /**
+     * 在清空下界（{@code seq > minSeq}）与群成员可见版本区间约束下读取最近最多 {@code limit} 条消息槽位。
+     */
+    default List<MessageSlot> findRecentMessages(
+            String conversationId,
+            int limit,
+            long minSeq,
+            List<MemberVersionRange> visibleVersionRanges) {
+        if (minSeq <= 0L && visibleVersionRanges == null) {
+            return findRecentMessages(conversationId, limit);
+        }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            return List.of();
+        }
+        List<MessageSlot> raw = findRecentMessages(conversationId, limit);
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        return raw.stream()
+                .filter(slot -> slot != null && slot.getSeq() != null && slot.getSeq() > minSeq)
+                .filter(slot -> visibleVersionRanges == null
+                        || MemberVersionRange.anyContains(visibleVersionRanges, slot.getMembershipVersion()))
+                .toList();
+    }
+
+    /**
      * 按 {@code [beginSeq, endSeq]} 区间执行有界升序分页扫描，最多返回 {@code limit} 条消息槽位。
      */
     MessageRangeSlice findMessagesBySeqRange(
@@ -67,6 +94,36 @@ public interface MessageHistoryRepository {
             long beginSeq,
             long endSeq,
             int limit);
+
+    /**
+     * 按 {@code [beginSeq, endSeq]} 与群成员可见版本区间执行有界升序分页扫描。
+     *
+     * <p>{@code visibleVersionRanges == null} 时不限制成员版本；空列表直接 fail-closed 返回空切片。</p>
+     */
+    default MessageRangeSlice findMessagesBySeqRange(
+            String conversationId,
+            long beginSeq,
+            long endSeq,
+            int limit,
+            List<MemberVersionRange> visibleVersionRanges) {
+        if (visibleVersionRanges == null) {
+            return findMessagesBySeqRange(conversationId, beginSeq, endSeq, limit);
+        }
+        if (visibleVersionRanges.isEmpty()) {
+            return new MessageRangeSlice(List.of(), Math.max(0L, endSeq), true, 0);
+        }
+        MessageRangeSlice raw = findMessagesBySeqRange(conversationId, beginSeq, endSeq, limit);
+        if (raw == null) {
+            return null;
+        }
+        List<MessageSlot> filtered = raw.messages() == null
+                ? List.of()
+                : raw.messages().stream()
+                .filter(slot -> slot != null
+                        && MemberVersionRange.anyContains(visibleVersionRanges, slot.getMembershipVersion()))
+                .toList();
+        return new MessageRangeSlice(filtered, raw.coveredEndSeq(), raw.completed(), raw.scannedUnits());
+    }
 
     MessageSlot findSlot(String conversationId, long seq);
 
@@ -126,6 +183,51 @@ public interface MessageHistoryRepository {
      */
     default long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
         return 0L;
+    }
+
+    /**
+     * 在给定群成员可见版本区间内统计 {@code (afterSeq, upToSeq]} 真实未读收件消息数。
+     */
+    default long countUnreadMessages(
+            String conversationId,
+            String readerUserId,
+            long afterSeq,
+            long upToSeq,
+            List<MemberVersionRange> visibleVersionRanges) {
+        if (visibleVersionRanges == null) {
+            return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq);
+        }
+        if (visibleVersionRanges.isEmpty()) {
+            return 0L;
+        }
+        return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq);
+    }
+
+    /**
+     * 查询指定会话在历史存储中已落盘的最大可见 seq（受群成员可见版本区间约束）；无匹配消息返回 {@code 0}。
+     */
+    default long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges) {
+        return 0L;
+    }
+
+    /**
+     * 批量查询多个会话已落盘的最大可见 seq。
+     */
+    default Map<String, Long> findMaxPersistedSeqBatch(List<SeqRangeRequest> requests) {
+        if (requests == null || requests.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> results = new LinkedHashMap<>(requests.size());
+        for (SeqRangeRequest request : requests) {
+            if (request == null || request.getConversationId() == null || request.getConversationId().isBlank()) {
+                continue;
+            }
+            long maxSeq = findMaxPersistedSeq(request.getConversationId(), request.getVisibleVersionRanges());
+            if (maxSeq > 0L) {
+                results.put(request.getConversationId(), maxSeq);
+            }
+        }
+        return results;
     }
 
     MessageMutation findMutationById(String mutationId);

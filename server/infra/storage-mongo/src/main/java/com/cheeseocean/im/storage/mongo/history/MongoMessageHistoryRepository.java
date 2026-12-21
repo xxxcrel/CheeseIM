@@ -1,5 +1,6 @@
 package com.cheeseocean.im.storage.mongo.history;
 
+import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
@@ -270,7 +271,19 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
 
     @Override
     public List<MessageSlot> findRecentMessages(String conversationId, int limit) {
+        return findRecentMessages(conversationId, limit, 0L, null);
+    }
+
+    @Override
+    public List<MessageSlot> findRecentMessages(
+            String conversationId,
+            int limit,
+            long minSeq,
+            List<MemberVersionRange> visibleVersionRanges) {
         if (conversationId == null || conversationId.isBlank() || limit <= 0) {
+            return List.of();
+        }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
             return List.of();
         }
         int effectiveLimit = Math.min(limit, MAX_PAGE_LIMIT);
@@ -282,10 +295,11 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         }
         List<MessageSlot> collected = new ArrayList<>(effectiveLimit);
         long cursor = latest.getBlockNo();
+        long minBlockNo = minSeq > 0L ? BlockIndexUtil.blockNo(minSeq + 1L) : 0L;
         int windows = 0;
         int size = Math.max(1, (int) Math.ceil((double) effectiveLimit / BlockIndexUtil.BLOCK_SIZE));
-        while (cursor >= 0 && collected.size() < effectiveLimit && windows++ < MAX_RECENT_BLOCK_WINDOWS) {
-            long begin = Math.max(0, cursor - size + 1);
+        while (cursor >= minBlockNo && collected.size() < effectiveLimit && windows++ < MAX_RECENT_BLOCK_WINDOWS) {
+            long begin = Math.max(minBlockNo, cursor - size + 1);
             List<MessageBlockDoc> page = mongoTemplate.find(Query.query(Criteria.where("conversationId")
                                     .is(conversationId).and("blockNo").gte(begin).lte(cursor))
                             .with(Sort.by(Sort.Direction.DESC, "blockNo")), MessageBlockDoc.class);
@@ -294,9 +308,13 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                     continue;
                 }
                 for (MessageSlot slot : block.getMessages()) {
-                    if (slot != null) {
-                        collected.add(normalizeSlot(slot));
+                    if (slot == null || slot.getSeq() == null || slot.getSeq() <= minSeq) {
+                        continue;
                     }
+                    if (!matchesVersionRanges(slot, visibleVersionRanges)) {
+                        continue;
+                    }
+                    collected.add(normalizeSlot(slot));
                 }
             }
             cursor = begin - 1;
@@ -311,9 +329,22 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
             long beginSeq,
             long endSeq,
             int limit) {
+        return findMessagesBySeqRange(conversationId, beginSeq, endSeq, limit, null);
+    }
+
+    @Override
+    public MessageRangeSlice findMessagesBySeqRange(
+            String conversationId,
+            long beginSeq,
+            long endSeq,
+            int limit,
+            List<MemberVersionRange> visibleVersionRanges) {
         if (conversationId == null || conversationId.isBlank()
                 || beginSeq <= 0L || endSeq <= 0L || endSeq < beginSeq || limit <= 0) {
             return new MessageRangeSlice(List.of(), Math.max(0L, beginSeq - 1L), true, 0);
+        }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            return new MessageRangeSlice(List.of(), endSeq, true, 0);
         }
         int effectiveLimit = Math.min(limit, MAX_PAGE_LIMIT);
         int perProbeBlocks = Math.min(
@@ -358,6 +389,9 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                         }
                         long seq = slot.getSeq();
                         if (seq < cursorSeq || seq > endSeq) {
+                            continue;
+                        }
+                        if (!matchesVersionRanges(slot, visibleVersionRanges)) {
                             continue;
                         }
                         if (collected.size() >= effectiveLimit) {
@@ -565,9 +599,22 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
 
     @Override
     public long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
+        return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq, null);
+    }
+
+    @Override
+    public long countUnreadMessages(
+            String conversationId,
+            String readerUserId,
+            long afterSeq,
+            long upToSeq,
+            List<MemberVersionRange> visibleVersionRanges) {
         if (conversationId == null || conversationId.isBlank()
                 || readerUserId == null || readerUserId.isBlank()
                 || upToSeq <= afterSeq) {
+            return 0L;
+        }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
             return 0L;
         }
         long beginSeq = Math.max(1L, afterSeq + 1L);
@@ -600,6 +647,9 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                     }
                     long seq = slot.getSeq();
                     if (seq <= afterSeq || seq > upToSeq) {
+                        continue;
+                    }
+                    if (!matchesVersionRanges(slot, visibleVersionRanges)) {
                         continue;
                     }
                     if (!countsTowardUnread(slot, readerUserId)) {
@@ -645,6 +695,62 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
             return false;
         }
         return slot.getOptions() == null || !Boolean.FALSE.equals(slot.getOptions().getNeedUnreadCount());
+    }
+
+    @Override
+    public long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return 0L;
+        }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            return 0L;
+        }
+        MessageBlockDoc latest = mongoTemplate.findOne(Query.query(Criteria.where("conversationId")
+                        .is(conversationId))
+                .with(Sort.by(Sort.Direction.DESC, "blockNo")).limit(1), MessageBlockDoc.class);
+        if (latest == null || latest.getBlockNo() == null) {
+            return 0L;
+        }
+        long cursor = latest.getBlockNo();
+        while (cursor >= 0L) {
+            long begin = Math.max(0L, cursor - UNREAD_SCAN_PAGE_BLOCKS + 1L);
+            List<MessageBlockDoc> page = mongoTemplate.find(
+                    Query.query(Criteria.where("conversationId").is(conversationId)
+                                    .and("blockNo").gte(begin).lte(cursor))
+                            .with(Sort.by(Sort.Direction.DESC, "blockNo")),
+                    MessageBlockDoc.class);
+            long maxSeq = 0L;
+            if (page != null) {
+                for (MessageBlockDoc block : page) {
+                    if (block == null || block.getMessages() == null) {
+                        continue;
+                    }
+                    for (MessageSlot slot : block.getMessages()) {
+                        if (slot == null || slot.getSeq() == null || slot.getSeq() <= maxSeq) {
+                            continue;
+                        }
+                        if (matchesVersionRanges(slot, visibleVersionRanges)) {
+                            maxSeq = slot.getSeq();
+                        }
+                    }
+                }
+            }
+            if (maxSeq > 0L) {
+                return maxSeq;
+            }
+            if (begin == 0L) {
+                break;
+            }
+            cursor = begin - 1L;
+        }
+        return 0L;
+    }
+
+    private static boolean matchesVersionRanges(MessageSlot slot, List<MemberVersionRange> visibleVersionRanges) {
+        if (visibleVersionRanges == null) {
+            return true;
+        }
+        return slot != null && MemberVersionRange.anyContains(visibleVersionRanges, slot.getMembershipVersion());
     }
 
     @Override
@@ -777,6 +883,7 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         slot.setPlatformType(message.getPlatformType() == null ? null : message.getPlatformType().getCode());
         slot.setUniqueId(message.getUniqueId());
         slot.setSource(message.getSource() == null ? null : message.getSource().getCode());
+        slot.setMembershipVersion(Math.max(0L, message.getMembershipVersion()));
         slot.setOptions(message.getOptions());
         slot.setAttributes(message.getAttributes());
         return slot;

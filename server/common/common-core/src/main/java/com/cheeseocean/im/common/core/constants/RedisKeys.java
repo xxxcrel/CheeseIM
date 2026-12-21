@@ -124,6 +124,11 @@ public final class RedisKeys {
         return "conv:maxSeq:" + conversationId;
     }
 
+    /** 会话最近一次已发布的 {@code <seq>:<membershipVersion>} 单槽原子进度键，用于超级群按成员版本判定热进度归属。 */
+    public static String convPublishedState(String conversationId) {
+        return "conv:pubState:" + conversationId;
+    }
+
     /** 会话已持久化落库的最大历史消息 seq 水位，用于防止异步落库滞后导致客户端静默跳过消息。 */
     public static String convDurableSeq(String conversationId) {
         return "conv:durableSeq:" + conversationId;

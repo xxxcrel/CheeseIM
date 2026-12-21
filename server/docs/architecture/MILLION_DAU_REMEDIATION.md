@@ -5,7 +5,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 评审基线 | 2026-12-19，Git `ca5e8e1c` |
-| 状态 | [P0-01 已通过](P0_01_ACCEPTANCE_REVIEW.md)；[P0-02 专项已通过](P0_02_ACCEPTANCE_REVIEW.md)（§11，S01 阻断解除）。P0-06 首批实施中，其后 03 → 04 → 05 → 07。百万 DAU 生产验收待完成 |
+| 状态 | [P0-01 已通过](P0_01_ACCEPTANCE_REVIEW.md)；[P0-02 专项已通过](P0_02_ACCEPTANCE_REVIEW.md)（§11，S01 阻断解除）。P0-06 本地实现与回归已落地、集群实测单独跟踪；P0-03 本地实现与 11 模块回归/契约/门禁已通过、待集群实测；下一项进入 P0-04 → 05 → 07。百万 DAU 生产验收待完成 |
 | 发布前提 | 全计划均处于开发期，尚无生产版本。可直接调整内部协议、存储结构及服务契约，无需历史版本兼容、迁移、混部及降级方案。同步调整服务、SDK 和客户端，按同版本及初始化表结构验收，完整保留同版本重放、故障恢复与安全验证 |
 | 主验收环境 | 七服务拆分部署，Kafka、Redis Cluster、PostgreSQL，TCP 与 WebSocket 混合接入 |
 | 交付目标 | 每一条已受理消息可核账，断线与重放后可收敛，在明确的流量分布和资源预算下给出容量上限 |
@@ -64,9 +64,9 @@ P0 按用户可见结果验收。候选方案需要单独说明触发条件。�
 | --- | --- | --- |
 | 已通过 | [P0-01 入站消费](#p0-01) | 保留重平衡、暂停恢复和死信确认回归 |
 | 已通过专项 | [P0-02 会话创建与恢复](#p0-02) | 第三轮独立复验通过，S01 阻断解除；保留删除/权限边界与扫描成本回归 |
-| 当前项（首批实施中） | [P0-06 观测与压测对账](#p0-06) | 同步与异步计数一致，空样本、错收、漏收和异常送达率都能触发失败；集群采样及对账验证通过 |
-| 其后 | [P0-03 超级群可见水位](#p0-03) | 读扩散切换、退群重入和冷缓存下，单查、批查与补拉一致 |
-| 依次 | [P0-04 消息身份](#p0-04) → [P0-05 迟到历史](#p0-05) | 先验证约定窗口内重放幂等，再验证已越过游标的迟到消息可恢复 |
+| 本地回归通过（集群待验） | [P0-06 观测与压测对账](#p0-06) | 同步与异步计数一致，空样本、错收、漏收和异常送达率都能触发失败；集群采样及对账验证单独跟踪 |
+| 本地回归通过（集群待验） | [P0-03 超级群可见水位](#p0-03) | 读扩散切换、退群重入和冷缓存下，单查、批查、补拉与已读上限一致；11 模块单测/存储契约/架构门禁已通过 |
+| 下一项 | [P0-04 消息身份](#p0-04) → [P0-05 迟到历史](#p0-05) | 先验证约定窗口内重放幂等，再验证已越过游标的迟到消息可恢复 |
 | 集群验证 | [P0-07 权限与序号](#p0-07) | 权限变更和 Redis 切换故障演练通过，无越权或序号复用 |
 | 容量与发布 | P1 按第 4 节实测瓶颈实施，再按第 6 节灰度 | 混合负载、故障恢复与长稳达标。P2 独立排期 |
 
@@ -169,7 +169,9 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P0-03　统一超级群可见水位、单查与批查
 
-**证据。** [GroupMembershipCommandServiceImpl 第 452 行](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/group/GroupMembershipCommandServiceImpl.java#L452) 在超过普通群人数阈值时升级群类型。[IngressEventListener 第 679 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L679) 对超级群发送提示后跳过逐成员写入。[ConversationSeqResolver 第 29 行](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSeqResolver.java#L29) 和 [ConversationSyncServiceImpl 第 332 行](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java#L332) 在缓存缺失时的数据源优先级不同。[RedisConversationStateStore 第 116 行](../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/conversation/RedisConversationStateStore.java#L116) 的未读回填也可留下旧个人水位。
+**状态：本地实现与回归已通过，待集群实测。** 已删除旧 `ConversationSeqResolver`，由 [ConversationVisibilityResolver](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationVisibilityResolver.java) 统一承接单查、批查、补拉、已读与送达可见水位解析（单查直接委托批查逻辑），全面移除读取路径对 `ConversationSequenceRepository.getMaxSeq` 号段预留上界的回退；新增 `conv:pubState:<convId>`（单 key Lua 单调推进 `<seq>:<membershipVersion>`）与超级群同槽 `advanceReadSeqOnly`（仅推进 `uc:read` 并清理遗留 `uc:max`/`uc:unread`）；历史表新增 `membership_version` 并由 `HistoryQueryService` / JDBC / Mongo 历史仓储统一应用 `minSeq` 与多区间 `visibleVersionRanges` 过滤（缺开放 epoch 时 fail-closed），同时放行无持久化 `UserConversation` 行的活跃超级群成员。11 模块单测、PostgreSQL/MySQL H2 存储契约与 Mongo 历史回归及全部架构门禁均已通过；真实多节点集群与 499→500→501 端到端实测待随集群环境验证。
+
+**证据。** [GroupMembershipCommandServiceImpl 第 452 行](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/group/GroupMembershipCommandServiceImpl.java#L452) 在超过普通群人数阈值时升级群类型。[IngressEventListener 第 679 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L679) 对超级群发送提示后跳过逐成员写入。基线中旧 `ConversationSeqResolver` 和 [ConversationSyncServiceImpl](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationSyncServiceImpl.java) 在缓存缺失时的数据源优先级不同，[RedisConversationStateStore](../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/conversation/RedisConversationStateStore.java) 的未读回填也可留下旧个人水位。
 
 | 前置状态 | 当前行为 | 回归要求 |
 | --- | --- | --- |

@@ -30,6 +30,8 @@ public class MessageSlot {
     private Integer platformType;
     private String uniqueId;
     private Integer source;
+    /** 群消息入站时的成员关系版本；非群会话为 0。 */
+    private long membershipVersion;
     private MessageOptions options = new MessageOptions();
     private Map<String, String> attributes = new HashMap<>();
 }

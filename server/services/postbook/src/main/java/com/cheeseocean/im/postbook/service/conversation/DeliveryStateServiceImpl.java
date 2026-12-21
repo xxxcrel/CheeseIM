@@ -7,6 +7,7 @@ import com.cheeseocean.im.common.api.dto.conversation.DeliverySeqUpdate;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
+import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
@@ -50,14 +51,12 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
     private static final int DEFAULT_NOTIFY_QUEUE_CAPACITY = 50_000;
 
     private final ConversationService conversationService;
-    private final ConversationStateStore conversationStateStore;
     private final DeliveryStateStore deliveryStateStore;
     private final DeliverySeqPersistenceWriter persistenceWriter;
-    private final UserConversationSyncPointRepository syncPointRepository;
-    private final ConversationSequenceRepository sequenceRepository;
     private final ConversationControlEventRepository controlEventRepository;
     private final ControlEventDeliveredBatchWriter deliveredBatchWriter;
     private final DeliveryNotificationBatchDispatcher notificationBatchDispatcher;
+    private final ConversationVisibilityResolver visibilityResolver;
     private final ObjectMapper objectMapper;
     private final long controlEventTtlMillis;
     private final Executor notifyExecutor;
@@ -66,22 +65,23 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher notificationDispatcher;
 
+    @DubboReference(check = false, retries = 0)
+    private MessageHistoryQueryService messageHistoryQueryService;
+
     @Autowired
     public DeliveryStateServiceImpl(
             ConversationService conversationService,
-            ConversationStateStore conversationStateStore,
             DeliveryStateStore deliveryStateStore,
             DeliverySeqPersistenceWriter persistenceWriter,
-            UserConversationSyncPointRepository syncPointRepository,
-            ConversationSequenceRepository sequenceRepository,
             ConversationControlEventRepository controlEventRepository,
             ControlEventDeliveredBatchWriter deliveredBatchWriter,
             DeliveryNotificationBatchDispatcher notificationBatchDispatcher,
+            ConversationVisibilityResolver visibilityResolver,
             ObjectMapper objectMapper,
             @Value("${cheeseim.delivery-state.control-event-ttl-days:7}") long controlEventTtlDays) {
-        this(conversationService, conversationStateStore, deliveryStateStore, persistenceWriter,
-                syncPointRepository, sequenceRepository, controlEventRepository, deliveredBatchWriter,
-                notificationBatchDispatcher, objectMapper, controlEventTtlDays, Runnable::run, false);
+        this(conversationService, deliveryStateStore, persistenceWriter, controlEventRepository,
+                deliveredBatchWriter, notificationBatchDispatcher, visibilityResolver, objectMapper,
+                controlEventTtlDays, Runnable::run, false, null);
     }
 
     public DeliveryStateServiceImpl(
@@ -94,9 +94,10 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             ConversationControlEventRepository controlEventRepository,
             ObjectMapper objectMapper,
             long controlEventTtlDays) {
-        this(conversationService, conversationStateStore, deliveryStateStore, persistenceWriter,
-                syncPointRepository, sequenceRepository, controlEventRepository, null, null, objectMapper,
-                controlEventTtlDays, Runnable::run, false);
+        this(conversationService, deliveryStateStore, persistenceWriter, controlEventRepository,
+                null, null,
+                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
+                objectMapper, controlEventTtlDays, Runnable::run, false, null);
     }
 
     public DeliveryStateServiceImpl(
@@ -108,9 +109,10 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             ConversationSequenceRepository sequenceRepository,
             ConversationControlEventRepository controlEventRepository,
             ObjectMapper objectMapper) {
-        this(conversationService, conversationStateStore, deliveryStateStore, persistenceWriter,
-                syncPointRepository, sequenceRepository, controlEventRepository, null, null, objectMapper,
-                DEFAULT_CONTROL_EVENT_TTL_DAYS, Runnable::run, false);
+        this(conversationService, deliveryStateStore, persistenceWriter, controlEventRepository,
+                null, null,
+                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
+                objectMapper, DEFAULT_CONTROL_EVENT_TTL_DAYS, Runnable::run, false, null);
     }
 
     DeliveryStateServiceImpl(
@@ -125,38 +127,37 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             long controlEventTtlDays,
             Executor notifyExecutor,
             boolean ownsExecutor) {
-        this(conversationService, conversationStateStore, deliveryStateStore, persistenceWriter,
-                syncPointRepository, sequenceRepository, controlEventRepository, null, null, objectMapper,
-                controlEventTtlDays, notifyExecutor, ownsExecutor);
+        this(conversationService, deliveryStateStore, persistenceWriter, controlEventRepository,
+                null, null,
+                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
+                objectMapper, controlEventTtlDays, notifyExecutor, ownsExecutor, null);
     }
 
     DeliveryStateServiceImpl(
             ConversationService conversationService,
-            ConversationStateStore conversationStateStore,
             DeliveryStateStore deliveryStateStore,
             DeliverySeqPersistenceWriter persistenceWriter,
-            UserConversationSyncPointRepository syncPointRepository,
-            ConversationSequenceRepository sequenceRepository,
             ConversationControlEventRepository controlEventRepository,
             ControlEventDeliveredBatchWriter deliveredBatchWriter,
             DeliveryNotificationBatchDispatcher notificationBatchDispatcher,
+            ConversationVisibilityResolver visibilityResolver,
             ObjectMapper objectMapper,
             long controlEventTtlDays,
             Executor notifyExecutor,
-            boolean ownsExecutor) {
+            boolean ownsExecutor,
+            MessageHistoryQueryService messageHistoryQueryService) {
         this.conversationService = conversationService;
-        this.conversationStateStore = conversationStateStore;
         this.deliveryStateStore = deliveryStateStore;
         this.persistenceWriter = persistenceWriter;
-        this.syncPointRepository = syncPointRepository;
-        this.sequenceRepository = sequenceRepository;
         this.controlEventRepository = controlEventRepository;
         this.deliveredBatchWriter = deliveredBatchWriter;
         this.notificationBatchDispatcher = notificationBatchDispatcher;
+        this.visibilityResolver = visibilityResolver;
         this.objectMapper = objectMapper;
         this.controlEventTtlMillis = Math.max(1L, controlEventTtlDays) * MILLIS_PER_DAY;
         this.notifyExecutor = notifyExecutor == null ? Runnable::run : notifyExecutor;
         this.ownedNotifyExecutor = (ownsExecutor && notifyExecutor instanceof ExecutorService service) ? service : null;
+        this.messageHistoryQueryService = messageHistoryQueryService;
     }
 
     @PreDestroy
@@ -192,9 +193,13 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             String userId, String deviceId, String conversationId,
             long maxDeliveredSeq, String opId) {
         if (blank(userId) || blank(deviceId) || blank(conversationId) || blank(opId) || maxDeliveredSeq <= 0) return null;
-        UserConversation conversation = conversationService.getConversation(userId, conversationId);
+        UserConversation conversation = visibilityResolver.resolveAuthorizedConversation(
+                conversationService, userId, conversationId);
         if (conversation == null) return null;
-        long visibleMaxSeq = resolveVisibleMaxSeq(userId, conversationId);
+        ConversationVisibilityResolver.VisibleConversationRange visible =
+                visibilityResolver.resolveSingle(userId, conversationId, messageHistoryQueryService);
+        if (!visible.authorized()) return null;
+        long visibleMaxSeq = visible.publishedMaxSeq();
         long bounded = Math.min(maxDeliveredSeq, visibleMaxSeq);
         if (bounded <= 0) return null;
         DeliveryStateStore.AdvanceResult state = deliveryStateStore.advance(userId, deviceId, conversationId, bounded);
@@ -207,11 +212,6 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         persistenceWriter.enqueue(userId, deviceId, conversationId, state.deliveredSeq());
         submitPrivateSenderNotification(conversation, update, opId);
         return update;
-    }
-
-    private long resolveVisibleMaxSeq(String userId, String conversationId) {
-        return ConversationSeqResolver.resolveUserMaxSeq(
-                conversationStateStore, syncPointRepository, sequenceRepository, userId, conversationId);
     }
 
     private void submitPrivateSenderNotification(UserConversation conversation, DeliverySeqUpdate update, String opId) {

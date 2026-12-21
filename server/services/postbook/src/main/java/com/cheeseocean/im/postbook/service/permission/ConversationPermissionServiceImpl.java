@@ -1,15 +1,21 @@
 package com.cheeseocean.im.postbook.service.permission;
 
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
+import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
+import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
+import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
+import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -35,9 +41,31 @@ public class ConversationPermissionServiceImpl implements ConversationPermission
     private static final Logger log = CommonLoggers.POSTBOOK;
 
     private final GroupMemberRepository groupMemberRepository;
+    private final GroupMemberEpochRepository groupMemberEpochRepository;
+    private final UserConversationSyncPointRepository syncPointRepository;
+
+    @Autowired
+    public ConversationPermissionServiceImpl(
+            GroupMemberRepository groupMemberRepository,
+            ObjectProvider<GroupMemberEpochRepository> groupMemberEpochRepositoryProvider,
+            ObjectProvider<UserConversationSyncPointRepository> syncPointRepositoryProvider) {
+        this(
+                groupMemberRepository,
+                groupMemberEpochRepositoryProvider == null ? null : groupMemberEpochRepositoryProvider.getIfAvailable(),
+                syncPointRepositoryProvider == null ? null : syncPointRepositoryProvider.getIfAvailable());
+    }
 
     public ConversationPermissionServiceImpl(GroupMemberRepository groupMemberRepository) {
+        this(groupMemberRepository, (GroupMemberEpochRepository) null, (UserConversationSyncPointRepository) null);
+    }
+
+    ConversationPermissionServiceImpl(
+            GroupMemberRepository groupMemberRepository,
+            GroupMemberEpochRepository groupMemberEpochRepository,
+            UserConversationSyncPointRepository syncPointRepository) {
         this.groupMemberRepository = groupMemberRepository;
+        this.groupMemberEpochRepository = groupMemberEpochRepository;
+        this.syncPointRepository = syncPointRepository;
     }
 
     @Override
@@ -48,24 +76,64 @@ public class ConversationPermissionServiceImpl implements ConversationPermission
         String userId = request.getUserId();
         String conversationId = request.getConversationId();
         if (conversationId.startsWith("s:")) {
-            return isOwnedSingle(userId, conversationId)
-                    ? PermissionCheckResult.allow() : deny(ErrorCode.CONVERSATION_ACCESS_DENIED);
+            if (!isOwnedSingle(userId, conversationId)) {
+                return deny(ErrorCode.CONVERSATION_ACCESS_DENIED);
+            }
+            return PermissionCheckResult.allow(readMinSeq(userId, conversationId), null);
         }
         if (conversationId.startsWith("n:")) {
-            return isOwnedNotification(userId, conversationId)
-                    ? PermissionCheckResult.allow() : deny(ErrorCode.CONVERSATION_ACCESS_DENIED);
+            if (!isOwnedNotification(userId, conversationId)) {
+                return deny(ErrorCode.CONVERSATION_ACCESS_DENIED);
+            }
+            return PermissionCheckResult.allow(readMinSeq(userId, conversationId), null);
         }
         String groupId = extractGroupId(conversationId);
         if (blank(groupId)) {
             return deny(ErrorCode.CONVERSATION_ACCESS_DENIED);
         }
         try {
-            return groupMemberRepository.existsByGroupAndUser(groupId, userId)
-                    ? PermissionCheckResult.allow() : deny(ErrorCode.CONVERSATION_ACCESS_DENIED);
+            if (!groupMemberRepository.existsByGroupAndUser(groupId, userId)) {
+                return deny(ErrorCode.CONVERSATION_ACCESS_DENIED);
+            }
+            List<MemberVersionRange> visibleRanges = null;
+            if (groupMemberEpochRepository != null) {
+                visibleRanges = loadMemberVersionRanges(userId, groupId);
+                if (visibleRanges.isEmpty()) {
+                    return deny(ErrorCode.CONVERSATION_ACCESS_DENIED);
+                }
+            }
+            return PermissionCheckResult.allow(readMinSeq(userId, conversationId), visibleRanges);
         } catch (RuntimeException exception) {
             log.warn("会话成员事实查询失败，拒绝访问: conversationId={}", conversationId, exception);
             return deny(ErrorCode.INTERNAL_ERROR);
         }
+    }
+
+    private long readMinSeq(String userId, String conversationId) {
+        if (syncPointRepository == null) {
+            return 0L;
+        }
+        return Math.max(0L, syncPointRepository.getMinSeq(userId, conversationId));
+    }
+
+    private List<MemberVersionRange> loadMemberVersionRanges(String userId, String groupId) {
+        List<GroupMemberEpoch> epochs = groupMemberEpochRepository.findForUser(userId, List.of(groupId));
+        if (epochs == null || epochs.isEmpty()) {
+            return List.of();
+        }
+        boolean hasOpenEpoch = false;
+        List<MemberVersionRange> ranges = new ArrayList<>(epochs.size());
+        for (GroupMemberEpoch epoch : epochs) {
+            if (epoch == null || epoch.getJoinedVersion() <= 0L
+                    || epoch.getLeftVersionExclusive() <= epoch.getJoinedVersion()) {
+                continue;
+            }
+            if (epoch.getLeftVersionExclusive() == Long.MAX_VALUE) {
+                hasOpenEpoch = true;
+            }
+            ranges.add(new MemberVersionRange(epoch.getJoinedVersion(), epoch.getLeftVersionExclusive()));
+        }
+        return hasOpenEpoch ? ranges : List.of();
     }
 
     /** 本节点业务读取与 RPC 复用同一权限规则，不能把可写会话视图当作成员关系。 */

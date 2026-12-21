@@ -78,6 +78,27 @@ public class GroupMemberEpochRepositoryImpl implements GroupMemberEpochRepositor
     }
 
     @Override
+    public List<GroupMemberEpoch> findForUser(String userId, List<String> groupIds) {
+        if (userId == null || userId.isBlank() || groupIds == null || groupIds.isEmpty()) {
+            return List.of();
+        }
+        List<String> validGroups = groupIds.stream()
+                .filter(groupId -> groupId != null && !groupId.isBlank())
+                .distinct()
+                .toList();
+        if (validGroups.isEmpty()) {
+            return List.of();
+        }
+        Query query = Query.query(Criteria.where("userId").is(userId)
+                        .and("groupId").in(validGroups))
+                .with(Sort.by(Sort.Order.asc("groupId"), Sort.Order.asc("joinedVersion")));
+        return mongoTemplate.find(query, GroupMemberEpochDoc.class)
+                .stream()
+                .map(this::toDomain)
+                .toList();
+    }
+
+    @Override
     public List<GroupMemberEpoch> findPage(
             String groupId,
             long snapshotVersion,

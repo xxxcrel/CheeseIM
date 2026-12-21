@@ -8,10 +8,11 @@ option java_multiple_files = true;
 option java_package = "com.cheeseocean.im.common.api.protocol.proto";
 option java_outer_classname = "QueueProto";
 
-// 内部队列消息及网关接收时间。
+// 内部队列消息及网关接收时间与群成员版本。
 message ProtoQueueMessage {
   ProtoMessage msg = 1;
   int64 gateway_recv_at_ms = 2;
+  int64 membership_version = 3;
 }
 
 // 内部历史队列事件。

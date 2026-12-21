@@ -42,6 +42,10 @@ public interface ConversationStateStore {
     record ReadState(long readSeq, int unread, boolean changed) {
     }
 
+    /** 会话热发布进度快照（单调最高已发布 seq 与其绑定的群成员版本；非群会话 version 为 0）。 */
+    record PublishedProgress(long seq, long membershipVersion) {
+    }
+
     /** 批量推进用户会话最大序号与未读增量的入参项；携带 {@code unreadSeqs} 时按 seq 去重避免部分批重放重复计数。 */
     record UserMaxSeqAdvance(
             String userId,
@@ -79,6 +83,59 @@ public interface ConversationStateStore {
     Long getConversationMaxSeq(String conversationId);
 
     /**
+     * 单调推进会话已发布进度（同时记录群成员版本，供超级群按成员区间校验热进度归属）。
+     */
+    default void advanceConversationPublished(String conversationId, long seq, long membershipVersion) {
+        setConversationMaxSeq(conversationId, seq);
+    }
+
+    /**
+     * 批量单调推进多个会话已发布进度。
+     */
+    default void advanceConversationPublishedBatch(Map<String, PublishedProgress> publishedByConversation) {
+        if (publishedByConversation == null || publishedByConversation.isEmpty()) {
+            return;
+        }
+        Map<String, Long> maxSeqs = new LinkedHashMap<>(publishedByConversation.size());
+        for (Map.Entry<String, PublishedProgress> entry : publishedByConversation.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null && entry.getValue().seq() > 0L) {
+                maxSeqs.put(entry.getKey(), entry.getValue().seq());
+            }
+        }
+        if (!maxSeqs.isEmpty()) {
+            setConversationMaxSeqBatch(maxSeqs);
+        }
+    }
+
+    /**
+     * 查询会话热发布进度；无版本记录时回退读取 {@link #getConversationMaxSeq(String)}（version 为 0）。
+     */
+    default PublishedProgress getConversationPublished(String conversationId) {
+        Long seq = getConversationMaxSeq(conversationId);
+        return seq != null && seq > 0L ? new PublishedProgress(seq, 0L) : null;
+    }
+
+    /**
+     * 批量查询多个会话热发布进度；无版本记录的会话回退读取 {@link #getConversationMaxSeqBatch(List)}。
+     */
+    default Map<String, PublishedProgress> getConversationPublishedBatch(List<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> maxSeqs = getConversationMaxSeqBatch(conversationIds);
+        if (maxSeqs == null || maxSeqs.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, PublishedProgress> result = new LinkedHashMap<>(maxSeqs.size());
+        for (Map.Entry<String, Long> entry : maxSeqs.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null && entry.getValue() > 0L) {
+                result.put(entry.getKey(), new PublishedProgress(entry.getValue(), 0L));
+            }
+        }
+        return result;
+    }
+
+    /**
      * 单调推进多个会话的已持久化历史 seq 水位（仅当新 seq 大于当前值时推进）。
      */
     default void advanceConversationDurableSeqBatch(Map<String, Long> durableSeqByConversation) {
@@ -89,6 +146,25 @@ public interface ConversationStateStore {
      */
     default Long getConversationDurableSeq(String conversationId) {
         return null;
+    }
+
+    /**
+     * 批量查询多个会话已持久化落库的最大 seq；缺失会话不出现在返回 Map 中。
+     */
+    default Map<String, Long> getConversationDurableSeqBatch(List<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> result = new LinkedHashMap<>(conversationIds.size());
+        for (String conversationId : conversationIds) {
+            if (conversationId != null) {
+                Long durable = getConversationDurableSeq(conversationId);
+                if (durable != null && durable > 0L) {
+                    result.put(conversationId, durable);
+                }
+            }
+        }
+        return result;
     }
 
     /**
@@ -229,6 +305,19 @@ public interface ConversationStateStore {
             long knownReadSeq,
             long knownMaxSeq,
             Integer exactUnreadAfterRead) {
+        return advanceReadState(userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq);
+    }
+
+    /**
+     * 仅单调推进用户已读水位（不写入或依赖个人 {@code uc:max} / {@code uc:unread}，并清理残留个人键），
+     * 专供超级群读扩散已读确认使用，防止旧个人缓存截断群进度。
+     */
+    default ReadState advanceReadSeqOnly(
+            String userId,
+            String conversationId,
+            long requestedReadSeq,
+            long knownReadSeq,
+            long knownMaxSeq) {
         return advanceReadState(userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq);
     }
 

@@ -45,9 +45,9 @@
 要点：
 
 - **会话元数据同步**：服务端维护 `ownerUserId` 维度的 `ConversationVersionCursor` 锚点与 `ConversationVersionLog`，客户端按 `(versionId, version, idHash)` 增量同步；单次增量超过 200 条、日志窗口截断或客户端版本超前/不合法时回退全量；未提交尾洞在宽限期（5s）内截断安全水位避免漏读，超宽限期回退全量。
-- **消息同步**：会话维度 seq/range/maxSeq，客户端按会话拉缺口消息；`pullMessagesBySeqRanges` 消费 `postmaster` 提供的 `MessageHistoryQueryService` `SeqRangePage`（`limitPerConversation` 上限 200），透传真实 `coveredEndSeq` 与 `completed` 标志避免稀疏空洞提前终止。`ConversationSeqResolver` 统一提供 4 层 `maxSeq`/`readSeq` 回退解析（Redis → syncPoint → 全局水位/历史）。
-- sync/pull 复用 `ConversationServiceImpl` 的实时归属与当前群成员过滤结果，避免重复查群成员表，历史脏视图不能获得消息权限。
-- **精确未读与已读**：`getConversationReadSnapshots` 优先读取热未读（含精确值 `0`）；热未读缺失且 `maxSeq > readSeq` 时将最多 20 个冷会话合并为单次 `MessageHistoryQueryService.countUnreadMessagesBatch` RPC 按历史精确回算，并经 CAS `warmUnreadState` 回填。`ReadStateServiceImpl.acknowledge` 仅对单聊部分已读按历史精确回算未读，群聊部分已读跳过历史扫描防止活跃大群打穿历史库；在线已读通知成功后经 `ControlEventDeliveredBatchWriter` 异步合批标记 `DELIVERED`；`DeliveryNotificationBatchDispatcher` 按 `senderUserId|conversationId` 分片打散热点并合并走 `dispatchBatch`（outbox 写失败上抛由 writer 退避重试，不吞错）；`ReadSeqPersistenceWriter` 仅在追平时清零 `UserConversation.unreadCount`。
+- **消息同步**：会话维度 seq/range/maxSeq，客户端按会话拉缺口消息；`pullMessagesBySeqRanges` 消费 `postmaster` 提供的 `MessageHistoryQueryService` `SeqRangePage`（`limitPerConversation` 上限 200），透传真实 `coveredEndSeq` 与 `completed` 标志避免稀疏空洞提前终止。`ConversationVisibilityResolver` 为单查、批查、补拉、已读与送达提供唯一的可见水位解析真源：普通会话按 `uc:max -> sync_point.max_seq -> conv:maxSeq -> 历史最大持久 seq` 解析；`SUPER_GROUP` 忽略陈旧个人 `uc:max`/`sync_point.max_seq`，按成员 `group_member_epoch` 可见版本区间校验 `conv:pubState`（未命中或超出可见区间时回源 `MessageHistoryQueryService.findMaxPersistedSeq/Batch`），所有读路径均禁止读取 `ConversationSequenceRepository.getMaxSeq` 预留号段上界，并支持无 `UserConversation` 行的活跃超级群成员。
+- sync/pull 复用 `ConversationServiceImpl` 的实时归属与当前群成员过滤结果，避免重复查群成员表，历史脏视图不能获得消息权限；`SUPER_GROUP` 活跃成员即使无持久化 `UserConversation` 行也可正常查水位、补拉、已读与送达。
+- **精确未读与已读**：`getConversationReadSnapshots` 对普通会话优先读取热未读（含精确值 `0`），热未读缺失且 `maxSeq > readSeq` 时将最多 20 个冷会话合并为单次 `MessageHistoryQueryService.countUnreadMessagesBatch` RPC 按历史精确回算并经 CAS `warmUnreadState` 回填；对 `SUPER_GROUP` 忽略遗留 `uc:unread`、跳过 `warmUnreadState`，按成员可见版本区间直接走批量精确未读统计。`ReadStateServiceImpl.acknowledge` 对 `SUPER_GROUP` 走 `advanceReadSeqOnly` 仅推进 `uc:read` 并清理遗留 `uc:max`/`uc:unread`；仅对单聊部分已读按历史精确回算未读，群聊部分已读跳过历史扫描防止活跃大群打穿历史库；在线已读通知成功后经 `ControlEventDeliveredBatchWriter` 异步合批标记 `DELIVERED`；`DeliveryNotificationBatchDispatcher` 按 `senderUserId|conversationId` 分片打散热点并合并走 `dispatchBatch`（outbox 写失败上抛由 writer 退避重试，不吞错）；`ReadSeqPersistenceWriter` 仅在追平时清零 `UserConversation.unreadCount`。
 - **readSeq / deliveredSeq**：Redis 即写 + 存储 write-behind。`ReadSeqPersistenceWriter` 与 `DeliverySeqPersistenceWriter` 统一基于 `ShardedAsyncBatchWriter`（按 userId 分桶聚合最大水位、有界主/回退队列、指数退避重试、单 writer 停机等待上限 5s 匹配 30s 优雅停机窗口）。DB 是恢复水位，Redis 是即时热状态。
   已读 ACK 在热水位推进或同水位重试（`requestedReadSeq >= readSeq`）时，以稳定幂等键 `read:{user}:{conv}:{seq}` 补齐 `ConversationVersionLog` 与控制事件 outbox；outbox 已 `DELIVERED` 时跳过在线通知，在线投递失败保持 `PENDING` 由补偿调度器与 `/control-events` 游标恢复。
 - **发送权限聚合**：`MessageSendPermissionServiceImpl` 聚合 `FriendRelationService` / `UserInfoService` / `ConversationService` 本地调用，供 `postoffice` 本地发送管线与 `postmaster` S2S 发送一次性校验；黑名单先短路，避免无谓的接收选项查询。
@@ -58,7 +58,7 @@
 - 同步自愈按原始同步点 `conversationId` 存储顺序续扫，每请求最多 2 页、400 个原始项、200 个补建候选；已有视图、无权限、超级群、无热增量及不支持类型均消耗扫描预算并推进。每用户检查点使用业务存储 revision CAS，每请求至多一次写入；从起点已扫至尾部时不写检查点。实时权限和普通群类型在补建事务前检查，事务内锁同步点后仅复核删除/清空水位；各页视图与版本日志先提交，扫描批处理成功后再独立 CAS 推进检查点，两者不共享提交。失败保留原位置、崩溃允许幂等重放；尾部回绕使游标前新插入项最终可达。
 - `ConversationSyncServiceImpl.pullMessagesBySeqRanges` 强制单次上限 50 会话 / 1000 条消息且关闭 `MessageHistoryQueryService` 自动重试（`retries=0`），防止重连风暴与 8MB Dubbo 帧超限；`ReadStateServiceImpl` 的在线已读控制事件保留期收敛为 7 天。
 - 会话当前态按 owner 存在 `conversation`；conversation 维度的非默认投递偏好单独写入 `conversation_delivery_preference`，离线推送禁止回退扫描 owner 当前态集合。
-- `ConversationPermissionServiceImpl` 在 `postbook` 导出：`s:` 必须是规范参与者，`n:` 只归收件人，`g:`/`ng:` 要求当前群成员；不缓存正授权，群仓储失败拒绝。当前契约不定义入群前历史窗口。
+- `ConversationPermissionServiceImpl` 在 `postbook` 导出：`s:` 必须是规范参与者，`n:` 只归收件人，`g:`/`ng:` 要求当前群成员且附带清空下界 `minSeq` 与 `group_member_epoch` 可见版本区间（缺有效开放 epoch 时 fail-closed）；不缓存正授权，群仓储失败拒绝。
 - `setConversations` 只更新已有且当前授权的视图，任何副作用前整体预检 owner/type/target/receiveOpt，不创建视图。详情、列表/IDs/置顶/免打扰、hash 和全量/增量 sync 均实时过滤；返回副本按 canonical ID 还原 type/target 字段。消息 sync 仅在已授权后回退全局水位，不在授权前以此推导可见性。
 
 ## 4. 事务与缓存规范

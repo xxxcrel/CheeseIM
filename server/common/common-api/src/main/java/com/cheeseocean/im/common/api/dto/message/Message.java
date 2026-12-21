@@ -98,6 +98,10 @@ public class Message implements Serializable {
      * 离线推送附加信息，用于指定推送标题、文案和扩展透传字段。
      */
     private OfflinePushInfo offlinePushInfo;
+    /**
+     * 群消息入站定序时所绑定的权威群成员版本（仅内部队列与历史落盘使用，非群会话为 0）。
+     */
+    private long membershipVersion;
     //-----------------服务端填充---------------------
     /**
      * 消息序列号，会话内严格递增、唯一

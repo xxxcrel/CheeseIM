@@ -42,6 +42,33 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     private static final DefaultRedisScript<List<?>> ADVANCE_READ_STATE_SCRIPT =
             RedisClusterSafeBatchExecutor.listScript(advanceReadStateLua());
+    private static final DefaultRedisScript<List<?>> ADVANCE_READ_SEQ_ONLY_SCRIPT =
+            RedisClusterSafeBatchExecutor.listScript(advanceReadSeqOnlyLua());
+    private static final DefaultRedisScript<Long> ADVANCE_PUBLISHED_STATE_SCRIPT = new DefaultRedisScript<>("""
+            local raw = redis.call('GET', KEYS[1])
+            local reqSeq = tonumber(ARGV[1]) or 0
+            local reqVer = tonumber(ARGV[2]) or 0
+            local ttlSeconds = tonumber(ARGV[3]) or 0
+            local curSeq = 0
+            local curVer = 0
+            if raw ~= false and raw ~= nil then
+                local sep = string.find(raw, ':', 1, true)
+                if sep ~= nil then
+                    curSeq = tonumber(string.sub(raw, 1, sep - 1)) or 0
+                    curVer = tonumber(string.sub(raw, sep + 1)) or 0
+                else
+                    curSeq = tonumber(raw) or 0
+                end
+            end
+            if reqSeq > curSeq or (reqSeq == curSeq and reqVer > curVer) then
+                redis.call('SET', KEYS[1], tostring(reqSeq) .. ':' .. tostring(reqVer))
+                curSeq = reqSeq
+            end
+            if ttlSeconds > 0 then
+                redis.call('EXPIRE', KEYS[1], ttlSeconds)
+            end
+            return curSeq
+            """, Long.class);
     private static final DefaultRedisScript<Long> ADVANCE_USER_MAX_SCRIPT = new DefaultRedisScript<>("""
             local current = tonumber(redis.call('GET', KEYS[1])) or 0
             local requested = tonumber(ARGV[1]) or 0
@@ -283,6 +310,109 @@ public class RedisConversationStateStore implements ConversationStateStore {
     }
 
     @Override
+    public void advanceConversationPublished(String conversationId, long seq, long membershipVersion) {
+        if (conversationId == null || conversationId.isBlank() || seq <= 0L) {
+            return;
+        }
+        setConversationMaxSeq(conversationId, seq);
+        if (membershipVersion > 0L) {
+            redisTemplate.execute(
+                    ADVANCE_PUBLISHED_STATE_SCRIPT,
+                    List.of(RedisKeys.convPublishedState(conversationId)),
+                    String.valueOf(seq),
+                    String.valueOf(membershipVersion),
+                    String.valueOf(Math.max(0L, ttlSeconds)));
+        }
+    }
+
+    @Override
+    public void advanceConversationPublishedBatch(Map<String, PublishedProgress> publishedByConversation) {
+        if (publishedByConversation == null || publishedByConversation.isEmpty()) {
+            return;
+        }
+        Map<String, Long> maxSeqs = new LinkedHashMap<>(publishedByConversation.size());
+        String ttlArg = String.valueOf(Math.max(0L, ttlSeconds));
+        List<LuaInvocation> versioned = new ArrayList<>();
+        for (Map.Entry<String, PublishedProgress> entry : publishedByConversation.entrySet()) {
+            String convId = entry.getKey();
+            PublishedProgress progress = entry.getValue();
+            if (convId == null || convId.isBlank() || progress == null || progress.seq() <= 0L) {
+                continue;
+            }
+            maxSeqs.put(convId, progress.seq());
+            if (progress.membershipVersion() > 0L) {
+                versioned.add(new LuaInvocation(
+                        List.of(RedisKeys.convPublishedState(convId)),
+                        List.of(String.valueOf(progress.seq()), String.valueOf(progress.membershipVersion()), ttlArg)));
+            }
+        }
+        if (!maxSeqs.isEmpty()) {
+            setConversationMaxSeqBatch(maxSeqs);
+        }
+        if (versioned.size() == 1) {
+            LuaInvocation single = versioned.get(0);
+            redisTemplate.execute(
+                    ADVANCE_PUBLISHED_STATE_SCRIPT, single.keys(), single.args().toArray(Object[]::new));
+        } else if (!versioned.isEmpty()) {
+            RedisClusterSafeBatchExecutor.executeLuaBatch(
+                    redisTemplate, ADVANCE_PUBLISHED_STATE_SCRIPT, ReturnType.INTEGER, versioned);
+        }
+    }
+
+    @Override
+    public PublishedProgress getConversationPublished(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return null;
+        }
+        PublishedProgress parsed = parsePublishedProgress(
+                redisTemplate.opsForValue().get(RedisKeys.convPublishedState(conversationId)));
+        Long maxSeq = getConversationMaxSeq(conversationId);
+        if (parsed != null && (maxSeq == null || parsed.seq() >= maxSeq)) {
+            return parsed;
+        }
+        if (maxSeq != null && maxSeq > 0L) {
+            return new PublishedProgress(maxSeq, 0L);
+        }
+        return parsed;
+    }
+
+    @Override
+    public Map<String, PublishedProgress> getConversationPublishedBatch(List<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> valid = conversationIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (valid.isEmpty()) {
+            return Map.of();
+        }
+        List<String> pubKeys = valid.stream().map(RedisKeys::convPublishedState).toList();
+        List<String> rawPubs = RedisClusterSafeBatchExecutor.executeGets(redisTemplate, pubKeys);
+        Map<String, Long> maxSeqs = getConversationMaxSeqBatch(valid);
+        Map<String, PublishedProgress> result = new LinkedHashMap<>(valid.size());
+        for (int i = 0; i < valid.size(); i++) {
+            String convId = valid.get(i);
+            PublishedProgress parsed = i < rawPubs.size() ? parsePublishedProgress(rawPubs.get(i)) : null;
+            Long maxSeq = maxSeqs.get(convId);
+            if (parsed != null && (maxSeq == null || parsed.seq() >= maxSeq)) {
+                result.put(convId, parsed);
+            } else if (maxSeq != null && maxSeq > 0L) {
+                result.put(convId, new PublishedProgress(maxSeq, 0L));
+            } else if (parsed != null) {
+                result.put(convId, parsed);
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public Map<String, Long> getConversationDurableSeqBatch(List<String> conversationIds) {
+        return batchGetLongs(conversationIds, RedisKeys::convDurableSeq);
+    }
+
+    @Override
     public void advanceConversationDurableSeqBatch(Map<String, Long> durableSeqByConversation) {
         if (durableSeqByConversation == null || durableSeqByConversation.isEmpty()) {
             return;
@@ -454,6 +584,33 @@ public class RedisConversationStateStore implements ConversationStateStore {
                         String.valueOf(Math.max(0, exactUnreadAfterRead)));
         if (result == null || result.size() < 3) {
             throw new IllegalStateException("Redis advance read state returned an invalid result");
+        }
+        long readSeq = Long.parseLong(String.valueOf(result.get(0)));
+        long unread = Long.parseLong(String.valueOf(result.get(1)));
+        boolean changed = Long.parseLong(String.valueOf(result.get(2))) == 1L;
+        return new ReadState(readSeq, (int) Math.min(Integer.MAX_VALUE, Math.max(0L, unread)), changed);
+    }
+
+    @Override
+    public ReadState advanceReadSeqOnly(
+            String userId,
+            String conversationId,
+            long requestedReadSeq,
+            long knownReadSeq,
+            long knownMaxSeq) {
+        List<String> keys = List.of(
+                RedisKeys.userReadSeq(userId, conversationId),
+                RedisKeys.userMaxSeq(userId, conversationId),
+                RedisKeys.userUnread(userId, conversationId));
+        List<?> result = redisTemplate.execute(
+                ADVANCE_READ_SEQ_ONLY_SCRIPT,
+                keys,
+                String.valueOf(requestedReadSeq),
+                String.valueOf(Math.max(knownReadSeq, 0L)),
+                String.valueOf(Math.max(knownMaxSeq, 0L)),
+                String.valueOf(Math.max(0L, ttlSeconds)));
+        if (result == null || result.size() < 3) {
+            throw new IllegalStateException("Redis advance read seq only returned an invalid result");
         }
         long readSeq = Long.parseLong(String.valueOf(result.get(0)));
         long unread = Long.parseLong(String.valueOf(result.get(1)));
@@ -807,6 +964,57 @@ public class RedisConversationStateStore implements ConversationStateStore {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    private PublishedProgress parsePublishedProgress(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        int sep = raw.indexOf(':');
+        try {
+            if (sep < 0) {
+                long seq = Long.parseLong(raw.trim());
+                return seq > 0L ? new PublishedProgress(seq, 0L) : null;
+            }
+            long seq = Long.parseLong(raw.substring(0, sep).trim());
+            long ver = Long.parseLong(raw.substring(sep + 1).trim());
+            return seq > 0L ? new PublishedProgress(seq, Math.max(0L, ver)) : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String advanceReadSeqOnlyLua() {
+        return """
+                local readKey = KEYS[1]
+                local maxKey = KEYS[2]
+                local unreadKey = KEYS[3]
+                local requestedReadSeq = tonumber(ARGV[1]) or 0
+                local knownReadSeq = tonumber(ARGV[2]) or 0
+                local knownMaxSeq = tonumber(ARGV[3]) or 0
+                local ttlSeconds = tonumber(ARGV[4]) or 0
+
+                local currentReadSeq = tonumber(redis.call('GET', readKey)) or knownReadSeq
+                if currentReadSeq < knownReadSeq then currentReadSeq = knownReadSeq end
+
+                local nextReadSeq = requestedReadSeq
+                if nextReadSeq > knownMaxSeq then nextReadSeq = knownMaxSeq end
+                if nextReadSeq < currentReadSeq then nextReadSeq = currentReadSeq end
+                local changed = 0
+                if nextReadSeq > currentReadSeq then changed = 1 end
+
+                redis.call('SET', readKey, nextReadSeq)
+                redis.call('DEL', maxKey)
+                redis.call('DEL', unreadKey)
+                if ttlSeconds > 0 then
+                    redis.call('EXPIRE', readKey, ttlSeconds)
+                end
+                local remaining = 0
+                if knownMaxSeq > nextReadSeq then
+                    remaining = knownMaxSeq - nextReadSeq
+                end
+                return {nextReadSeq, remaining, changed}
+                """;
     }
 
     private static String advanceReadStateLua() {

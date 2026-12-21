@@ -1,5 +1,6 @@
 package com.cheeseocean.im.storage.mongo.history;
 
+import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.ChatType;
@@ -342,6 +343,43 @@ class MongoMessageHistoryRepositoryTest {
         long unread = repository.countUnreadMessages("g:crew", "u1", 1L, 10L);
 
         assertThat(unread).isEqualTo(2L);
+    }
+
+    @Test
+    void versionRangesAndMinSeqShouldFilterRecentRangeUnreadAndMaxPersistedSeq() {
+        MongoTemplate mongoTemplate = mock(MongoTemplate.class);
+        MongoMessageHistoryRepository repository =
+                new MongoMessageHistoryRepository(mongoTemplate, new ObjectMapper());
+        MessageSlot s10 = slot(10L, "u2", true, MessageStatus.ACCEPTED);
+        s10.setMembershipVersion(1L);
+        MessageSlot s20 = slot(20L, "u2", true, MessageStatus.ACCEPTED);
+        s20.setMembershipVersion(2L);
+        MessageSlot s30 = slot(30L, "u2", true, MessageStatus.ACCEPTED);
+        s30.setMembershipVersion(3L);
+        MessageSlot s40 = slot(40L, "u2", true, MessageStatus.ACCEPTED);
+        s40.setMembershipVersion(4L);
+        MessageBlockDoc block = blockDoc("g:super", 0L, List.of(s10, s20, s30, s40));
+
+        when(mongoTemplate.findOne(any(Query.class), eq(MessageBlockDoc.class))).thenReturn(block);
+        when(mongoTemplate.find(any(Query.class), eq(MessageBlockDoc.class))).thenReturn(List.of(block));
+        when(mongoTemplate.find(any(Query.class), eq(MessageMutationDoc.class))).thenReturn(List.of());
+
+        List<MemberVersionRange> ranges = List.of(
+                new MemberVersionRange(1L, 2L),
+                new MemberVersionRange(4L, Long.MAX_VALUE));
+
+        assertThat(repository.findRecentMessages("g:super", 10, 15L, ranges))
+                .extracting(MessageSlot::getSeq)
+                .containsExactly(40L);
+        assertThat(repository.findMessagesBySeqRange("g:super", 1L, 50L, 10, ranges).messages())
+                .extracting(MessageSlot::getSeq)
+                .containsExactly(10L, 40L);
+        assertThat(repository.countUnreadMessages("g:super", "u1", 10L, 50L, ranges))
+                .isEqualTo(1L);
+        assertThat(repository.findMaxPersistedSeq("g:super", List.of(new MemberVersionRange(1L, 3L))))
+                .isEqualTo(20L);
+        assertThat(repository.findMaxPersistedSeq("g:super", List.of()))
+                .isEqualTo(0L);
     }
 
     private static HistoryEvent historyEvent(String conversationId, List<Message> messages) {

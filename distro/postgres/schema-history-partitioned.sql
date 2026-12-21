@@ -25,8 +25,9 @@ CREATE TABLE IF NOT EXISTS im_message_history (
     platform_type     INTEGER,
     unique_id         VARCHAR(128),
     source            INTEGER,
-    need_unread_count BOOLEAN      NOT NULL DEFAULT TRUE,
-    options_json      TEXT,
+    need_unread_count  BOOLEAN      NOT NULL DEFAULT TRUE,
+    membership_version BIGINT       NOT NULL DEFAULT 0,
+    options_json       TEXT,
     attributes_json   TEXT,
     created_at        BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (conversation_id, seq)
@@ -51,6 +52,7 @@ COMMENT ON COLUMN im_message_history.platform_type IS '发送端平台';
 COMMENT ON COLUMN im_message_history.unique_id IS '外部业务唯一标识';
 COMMENT ON COLUMN im_message_history.source IS '消息来源';
 COMMENT ON COLUMN im_message_history.need_unread_count IS '是否计入未读';
+COMMENT ON COLUMN im_message_history.membership_version IS '群消息入站时的成员关系版本（非群会话为 0）';
 COMMENT ON COLUMN im_message_history.options_json IS '消息选项';
 COMMENT ON COLUMN im_message_history.attributes_json IS '扩展属性';
 COMMENT ON COLUMN im_message_history.created_at IS '入库时间';

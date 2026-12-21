@@ -42,14 +42,13 @@ import java.util.Map;
 public class ReadStateServiceImpl implements ReadStateService {
 
     private final ConversationService conversationService;
-    private final ConversationSequenceRepository conversationSequenceRepository;
-    private final UserConversationSyncPointRepository syncPointRepository;
     private final ConversationStateStore conversationStateStore;
     private final ReadSeqPersistenceWriter readSeqPersistenceWriter;
     private final ConversationVersionLogRepository versionLogRepository;
     private final ConversationControlEventRepository controlEventRepository;
     private final ControlEventDeliveredBatchWriter deliveredBatchWriter;
     private final ReadStateAsyncEventWriter readStateAsyncEventWriter;
+    private final ConversationVisibilityResolver visibilityResolver;
     private final ObjectMapper objectMapper;
 
     @DubboReference(check = false, retries = 0)
@@ -61,20 +60,19 @@ public class ReadStateServiceImpl implements ReadStateService {
     @Autowired
     public ReadStateServiceImpl(
             ConversationService conversationService,
-            ConversationSequenceRepository conversationSequenceRepository,
-            UserConversationSyncPointRepository syncPointRepository,
             ConversationStateStore conversationStateStore,
             ReadSeqPersistenceWriter readSeqPersistenceWriter,
             ConversationVersionLogRepository versionLogRepository,
             ConversationControlEventRepository controlEventRepository,
             ObjectProvider<ControlEventDeliveredBatchWriter> deliveredBatchWriterProvider,
             ObjectProvider<ReadStateAsyncEventWriter> readStateAsyncEventWriterProvider,
+            ConversationVisibilityResolver visibilityResolver,
             ObjectMapper objectMapper) {
-        this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readSeqPersistenceWriter, versionLogRepository, controlEventRepository,
+        this(conversationService, conversationStateStore, readSeqPersistenceWriter, versionLogRepository,
+                controlEventRepository,
                 deliveredBatchWriterProvider == null ? null : deliveredBatchWriterProvider.getIfAvailable(),
                 readStateAsyncEventWriterProvider == null ? null : readStateAsyncEventWriterProvider.getIfAvailable(),
-                objectMapper, null, null);
+                visibilityResolver, objectMapper, null, null);
     }
 
     ReadStateServiceImpl(ConversationService conversationService,
@@ -86,9 +84,10 @@ public class ReadStateServiceImpl implements ReadStateService {
             ConversationControlEventRepository controlEventRepository,
             ObjectMapper objectMapper,
             ControlNotificationDispatcher controlNotificationDispatcher) {
-        this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, null, objectMapper,
-                controlNotificationDispatcher, null);
+        this(conversationService, conversationStateStore, readSeqPersistenceWriter, versionLogRepository,
+                controlEventRepository, null, null,
+                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
+                objectMapper, controlNotificationDispatcher, null);
     }
 
     ReadStateServiceImpl(ConversationService conversationService,
@@ -101,9 +100,10 @@ public class ReadStateServiceImpl implements ReadStateService {
             ObjectMapper objectMapper,
             ControlNotificationDispatcher controlNotificationDispatcher,
             MessageHistoryQueryService messageHistoryQueryService) {
-        this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, null, objectMapper,
-                controlNotificationDispatcher, messageHistoryQueryService);
+        this(conversationService, conversationStateStore, readSeqPersistenceWriter, versionLogRepository,
+                controlEventRepository, null, null,
+                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
+                objectMapper, controlNotificationDispatcher, messageHistoryQueryService);
     }
 
     ReadStateServiceImpl(ConversationService conversationService,
@@ -117,32 +117,31 @@ public class ReadStateServiceImpl implements ReadStateService {
             ObjectMapper objectMapper,
             ControlNotificationDispatcher controlNotificationDispatcher,
             MessageHistoryQueryService messageHistoryQueryService) {
-        this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readSeqPersistenceWriter, versionLogRepository, controlEventRepository, deliveredBatchWriter,
-                null, objectMapper, controlNotificationDispatcher, messageHistoryQueryService);
+        this(conversationService, conversationStateStore, readSeqPersistenceWriter, versionLogRepository,
+                controlEventRepository, deliveredBatchWriter, null,
+                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
+                objectMapper, controlNotificationDispatcher, messageHistoryQueryService);
     }
 
-    private ReadStateServiceImpl(ConversationService conversationService,
-            ConversationSequenceRepository conversationSequenceRepository,
-            UserConversationSyncPointRepository syncPointRepository,
+    ReadStateServiceImpl(ConversationService conversationService,
             ConversationStateStore conversationStateStore,
             ReadSeqPersistenceWriter readSeqPersistenceWriter,
             ConversationVersionLogRepository versionLogRepository,
             ConversationControlEventRepository controlEventRepository,
             ControlEventDeliveredBatchWriter deliveredBatchWriter,
             ReadStateAsyncEventWriter readStateAsyncEventWriter,
+            ConversationVisibilityResolver visibilityResolver,
             ObjectMapper objectMapper,
             ControlNotificationDispatcher controlNotificationDispatcher,
             MessageHistoryQueryService messageHistoryQueryService) {
         this.conversationService = conversationService;
-        this.conversationSequenceRepository = conversationSequenceRepository;
-        this.syncPointRepository = syncPointRepository;
         this.conversationStateStore = conversationStateStore;
         this.readSeqPersistenceWriter = readSeqPersistenceWriter;
         this.versionLogRepository = versionLogRepository;
         this.controlEventRepository = controlEventRepository;
         this.deliveredBatchWriter = deliveredBatchWriter;
         this.readStateAsyncEventWriter = readStateAsyncEventWriter;
+        this.visibilityResolver = visibilityResolver;
         this.objectMapper = objectMapper;
         this.controlNotificationDispatcher = controlNotificationDispatcher;
         this.messageHistoryQueryService = messageHistoryQueryService;
@@ -154,8 +153,10 @@ public class ReadStateServiceImpl implements ReadStateService {
             ConversationStateStore conversationStateStore,
             ReadSeqPersistenceWriter readSeqPersistenceWriter,
             ConversationVersionLogRepository versionLogRepository) {
-        this(conversationService, conversationSequenceRepository, syncPointRepository, conversationStateStore,
-                readSeqPersistenceWriter, versionLogRepository, null, null, null, null, null);
+        this(conversationService, conversationStateStore, readSeqPersistenceWriter, versionLogRepository,
+                null, null, null,
+                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
+                null, null, null);
     }
 
     @Override
@@ -164,21 +165,34 @@ public class ReadStateServiceImpl implements ReadStateService {
             ImMetrics.readAdvance("invalid");
             return null;
         }
-        UserConversation conversation = conversationService.getConversation(userId, conversationId);
+        UserConversation conversation = visibilityResolver.resolveAuthorizedConversation(
+                conversationService, userId, conversationId);
         if (conversation == null) {
             ImMetrics.readAdvance("not_found");
             return null;
         }
 
-        long knownReadSeq = resolveReadSeq(userId, conversationId);
-        long knownMaxSeq = resolveMaxSeq(userId, conversationId);
-        Integer exactUnreadAfterRead = resolveExactUnreadAfterPartialRead(
-                conversation, userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq);
-        ConversationStateStore.ReadState state = exactUnreadAfterRead == null
-                ? conversationStateStore.advanceReadState(
-                        userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq)
-                : conversationStateStore.advanceReadState(
-                        userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq, exactUnreadAfterRead);
+        ConversationVisibilityResolver.VisibleConversationRange visible =
+                visibilityResolver.resolveSingle(userId, conversationId, messageHistoryQueryService);
+        if (!visible.authorized()) {
+            ImMetrics.readAdvance("not_found");
+            return null;
+        }
+        long knownReadSeq = visibilityResolver.resolveReadSeq(userId, conversationId);
+        long knownMaxSeq = visible.publishedMaxSeq();
+        ConversationStateStore.ReadState state;
+        if (visible.superGroup()) {
+            state = conversationStateStore.advanceReadSeqOnly(
+                    userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq);
+        } else {
+            Integer exactUnreadAfterRead = resolveExactUnreadAfterPartialRead(
+                    conversation, userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq);
+            state = exactUnreadAfterRead == null
+                    ? conversationStateStore.advanceReadState(
+                            userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq)
+                    : conversationStateStore.advanceReadState(
+                            userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq, exactUnreadAfterRead);
+        }
         // 重复 ACK 同样补写 Mongo，避免首次推进后进程在持久化入队前退出造成永久缺口；仅追平时清零会话未读快照。
         if (state.readSeq() > 0) {
             boolean caughtUp = state.readSeq() >= knownMaxSeq && state.unread() == 0;
@@ -239,16 +253,6 @@ public class ReadStateServiceImpl implements ReadStateService {
             // 历史查询短时不可用不阻塞已读推进；存储层会失效未读缓存，待下次快照按历史精确回算。
             return null;
         }
-    }
-
-    private long resolveMaxSeq(String userId, String conversationId) {
-        return ConversationSeqResolver.resolveUserMaxSeq(
-                conversationStateStore, syncPointRepository, conversationSequenceRepository, userId, conversationId);
-    }
-
-    private long resolveReadSeq(String userId, String conversationId) {
-        return ConversationSeqResolver.resolveReadSeq(
-                conversationStateStore, syncPointRepository, userId, conversationId);
     }
 
     private List<String> notificationTargets(UserConversation conversation, String readerUserId) {

@@ -16,6 +16,7 @@ public final class QueueMessageMapper {
         return ProtoQueueMessage.newBuilder()
                 .setMsg(ProtoMessageMapper.toProto(message))
                 .setGatewayRecvAtMs(message.getGatewayRecvAtMs())
+                .setMembershipVersion(message.getMembershipVersion())
                 .build();
     }
 
@@ -25,6 +26,7 @@ public final class QueueMessageMapper {
         }
         Message message = ProtoMessageMapper.fromProto(proto.getMsg());
         message.setGatewayRecvAtMs(proto.getGatewayRecvAtMs());
+        message.setMembershipVersion(proto.getMembershipVersion());
         return message;
     }
 

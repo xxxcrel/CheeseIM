@@ -1779,6 +1779,18 @@ class P002Round2RemediationTest {
         }
 
         @Override
+        public List<GroupMemberEpoch> findForUser(String userId, List<String> groupIds) {
+            if (userId == null || userId.isBlank() || groupIds == null || groupIds.isEmpty()) {
+                return List.of();
+            }
+            return epochs.stream()
+                    .filter(e -> userId.equals(e.getUserId()) && groupIds.contains(e.getGroupId()))
+                    .sorted(Comparator.comparing(GroupMemberEpoch::getGroupId)
+                            .thenComparingLong(GroupMemberEpoch::getJoinedVersion))
+                    .toList();
+        }
+
+        @Override
         public List<GroupMemberEpoch> findPage(
                 String groupId,
                 long snapshotVersion,

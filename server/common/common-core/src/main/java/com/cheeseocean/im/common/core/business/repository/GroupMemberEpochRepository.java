@@ -30,6 +30,12 @@ public interface GroupMemberEpochRepository {
     void closeAll(String groupId, List<String> userIds, long leftVersionExclusive);
 
     /**
+     * 批量读取指定用户在指定群的全部生命周期区间（含已关闭区间），按群 ID、入群版本升序返回。
+     * 用户或群列表为空时返回空列表。
+     */
+    List<GroupMemberEpoch> findForUser(String userId, List<String> groupIds);
+
+    /**
      * 按版本快照和三元 keyset 游标读取，最多返回 {@code limit + 1} 条。
      */
     List<GroupMemberEpoch> findPage(String groupId,

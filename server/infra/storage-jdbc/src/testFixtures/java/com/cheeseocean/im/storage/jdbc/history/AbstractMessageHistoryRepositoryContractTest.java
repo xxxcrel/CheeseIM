@@ -1,5 +1,7 @@
 package com.cheeseocean.im.storage.jdbc.history;
 
+import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
+import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.ChatType;
@@ -211,6 +213,49 @@ public abstract class AbstractMessageHistoryRepositoryContractTest {
         MessageMutation cursor = page1.get(0);
         List<MessageMutation> page2 = repository().findMutationsAfter("g:crew", cursor.getCreatedAt(), cursor.getId(), 10);
         assertThat(page2).extracting(MessageMutation::getId).containsExactly("srv-b:REVOKED", "srv-c:REVOKED");
+    }
+
+    @Test
+    void shouldPersistMembershipVersionAndFilterRecentRangeUnreadAndMaxPersistedSeqByMultiEpochs() {
+        String convId = "g:p003-epoch";
+        Message m100 = groupMsg("u1", "p003-epoch", "c100", "s100", 100L, 1L);
+        Message m101 = groupMsg("u1", "p003-epoch", "c101", "s101", 101L, 2L);
+        Message m102 = groupMsg("u1", "p003-epoch", "c102", "s102", 102L, 3L);
+        Message m103 = groupMsg("u1", "p003-epoch", "c103", "s103", 103L, 4L);
+        repository().persist(historyEvent(convId, List.of(m100, m101, m102, m103)));
+
+        // 退群重入区间：[1, 2) U [4, MAX)，绝不可见 v2(101) 与 v3(102)。
+        List<MemberVersionRange> rejoinRanges = List.of(
+                new MemberVersionRange(1L, 2L),
+                new MemberVersionRange(4L, Long.MAX_VALUE));
+        List<MemberVersionRange> closedOnly = List.of(new MemberVersionRange(1L, 2L));
+
+        assertThat(repository().findMessagesBySeqRange(convId, 100L, 103L, 10, rejoinRanges).messages())
+                .extracting(MessageSlot::getSeq)
+                .containsExactly(100L, 103L);
+        assertThat(repository().findRecentMessages(convId, 10, 100L, rejoinRanges))
+                .extracting(MessageSlot::getSeq)
+                .containsExactly(103L);
+        assertThat(repository().countUnreadMessages(convId, "u2", 99L, 103L, rejoinRanges))
+                .isEqualTo(2L);
+        assertThat(repository().findMaxPersistedSeq(convId, closedOnly)).isEqualTo(100L);
+        assertThat(repository().findMaxPersistedSeq(convId, rejoinRanges)).isEqualTo(103L);
+        assertThat(repository().findMaxPersistedSeq(convId, List.of())).isEqualTo(0L);
+
+        SeqRangeRequest batchReq = new SeqRangeRequest();
+        batchReq.setConversationId(convId);
+        batchReq.setVisibleVersionRanges(rejoinRanges);
+        assertThat(repository().findMaxPersistedSeqBatch(List.of(batchReq))).containsEntry(convId, 103L);
+    }
+
+    private static Message groupMsg(
+            String senderId, String groupId, String clientId, String serverId, long seq, long membershipVersion) {
+        Message msg = message(
+                senderId, null, groupId, clientId, serverId, seq,
+                ChatType.GROUP, ContentType.TEXT, ("body-" + seq).getBytes(),
+                true, MessageStatus.ACCEPTED);
+        msg.setMembershipVersion(membershipVersion);
+        return msg;
     }
 
     protected static HistoryEvent historyEvent(String conversationId, List<Message> messages) {

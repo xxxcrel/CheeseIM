@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postmaster.history;
 
+import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.HistoryMessage;
 import com.cheeseocean.im.common.api.dto.message.Message;
@@ -87,11 +88,16 @@ public class HistoryQueryService implements MessageHistoryQueryService {
      */
     @Override
     public List<HistoryMessage> getConversationMessages(SessionPrincipal session, String conversationId, int limit) {
-        if (!allow(session, conversationId)) {
+        PermissionCheckResult permission = checkPermission(session, conversationId);
+        if (permission == null || !permission.isAllowed()) {
             return new ArrayList<>();
         }
         int effectiveLimit = effectiveHistoryLimit(limit);
-        List<MessageSlot> fetched = messageHistoryRepository.findRecentMessages(conversationId, effectiveLimit);
+        long minSeq = Math.max(0L, permission.getMinSeq());
+        List<MemberVersionRange> versionRanges = permission.getVisibleVersionRanges();
+        List<MessageSlot> fetched = (minSeq > 0L || versionRanges != null)
+                ? messageHistoryRepository.findRecentMessages(conversationId, effectiveLimit, minSeq, versionRanges)
+                : messageHistoryRepository.findRecentMessages(conversationId, effectiveLimit);
         List<MessageSlot> slots = new ArrayList<>();
         if (fetched != null) {
             for (MessageSlot slot : fetched) {
@@ -149,7 +155,11 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             int remaining = Math.max(1, totalBudget - totalPulled);
             int perConvLimit = Math.min(effectivePullLimit(limitPerConversation), remaining);
             SeqRangePage page = pullMessagesPageBySeqRange(
-                    range.getConversationId(), range.getBeginSeq(), range.getEndSeq(), perConvLimit);
+                    range.getConversationId(),
+                    range.getBeginSeq(),
+                    range.getEndSeq(),
+                    perConvLimit,
+                    range.getVisibleVersionRanges());
             totalPulled += page.getMessages() == null ? 0 : page.getMessages().size();
             results.put(range.getConversationId(), page);
         }
@@ -158,10 +168,28 @@ public class HistoryQueryService implements MessageHistoryQueryService {
 
     @Override
     public SeqRangePage pullMessagesPageBySeqRange(String conversationId, long beginSeq, long endSeq, int limit) {
+        return pullMessagesPageBySeqRange(conversationId, beginSeq, endSeq, limit, null);
+    }
+
+    @Override
+    public SeqRangePage pullMessagesPageBySeqRange(
+            String conversationId,
+            long beginSeq,
+            long endSeq,
+            int limit,
+            List<MemberVersionRange> visibleVersionRanges) {
         SeqRangePage page = new SeqRangePage();
         if (conversationId == null || conversationId.isBlank()
                 || beginSeq <= 0L || endSeq <= 0L || endSeq < beginSeq) {
             long covered = Math.max(0L, beginSeq - 1L);
+            page.setCoveredEndSeq(covered);
+            page.setNextBeginSeq(Math.max(1L, beginSeq));
+            page.setCompleted(true);
+            return page;
+        }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            long covered = Math.max(0L, beginSeq - 1L);
+            page.setMessages(new ArrayList<>());
             page.setCoveredEndSeq(covered);
             page.setNextBeginSeq(Math.max(1L, beginSeq));
             page.setCompleted(true);
@@ -183,8 +211,10 @@ public class HistoryQueryService implements MessageHistoryQueryService {
         }
 
         int effectiveLimit = effectivePullLimit(limit);
-        MessageHistoryRepository.MessageRangeSlice slice =
-                messageHistoryRepository.findMessagesBySeqRange(conversationId, beginSeq, queryEndSeq, effectiveLimit);
+        MessageHistoryRepository.MessageRangeSlice slice = visibleVersionRanges == null
+                ? messageHistoryRepository.findMessagesBySeqRange(conversationId, beginSeq, queryEndSeq, effectiveLimit)
+                : messageHistoryRepository.findMessagesBySeqRange(
+                        conversationId, beginSeq, queryEndSeq, effectiveLimit, visibleVersionRanges);
         List<MessageSlot> slots = slice == null || slice.messages() == null ? List.of() : slice.messages();
         List<Message> messages = new ArrayList<>(Math.min(slots.size(), effectiveLimit));
         boolean truncatedByLimit = false;
@@ -272,13 +302,29 @@ public class HistoryQueryService implements MessageHistoryQueryService {
 
     @Override
     public long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
+        return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq, null);
+    }
+
+    @Override
+    public long countUnreadMessages(
+            String conversationId,
+            String readerUserId,
+            long afterSeq,
+            long upToSeq,
+            List<MemberVersionRange> visibleVersionRanges) {
         if (conversationId == null || conversationId.isBlank()
                 || readerUserId == null || readerUserId.isBlank()
                 || upToSeq <= afterSeq) {
             return 0L;
         }
-        return Math.max(0L, messageHistoryRepository.countUnreadMessages(
-                conversationId, readerUserId, afterSeq, upToSeq));
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            return 0L;
+        }
+        long count = visibleVersionRanges == null
+                ? messageHistoryRepository.countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq)
+                : messageHistoryRepository.countUnreadMessages(
+                        conversationId, readerUserId, afterSeq, upToSeq, visibleVersionRanges);
+        return Math.max(0L, count);
     }
 
     @Override
@@ -295,9 +341,35 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             }
             results.put(
                     range.getConversationId(),
-                    countUnreadMessages(range.getConversationId(), readerUserId, range.getBeginSeq(), range.getEndSeq()));
+                    countUnreadMessages(
+                            range.getConversationId(),
+                            readerUserId,
+                            range.getBeginSeq(),
+                            range.getEndSeq(),
+                            range.getVisibleVersionRanges()));
         }
         return results;
+    }
+
+    @Override
+    public long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return 0L;
+        }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            return 0L;
+        }
+        return Math.max(0L, messageHistoryRepository.findMaxPersistedSeq(conversationId, visibleVersionRanges));
+    }
+
+    @Override
+    public Map<String, Long> findMaxPersistedSeqBatch(List<SeqRangeRequest> requests) {
+        if (requests == null || requests.isEmpty()) {
+            return Map.of();
+        }
+        int limit = Math.min(requests.size(), MAX_BATCH_UNREAD_RANGES);
+        List<SeqRangeRequest> bounded = requests.size() > limit ? requests.subList(0, limit) : requests;
+        return messageHistoryRepository.findMaxPersistedSeqBatch(bounded);
     }
 
     private int effectiveHistoryLimit(int limit) {
@@ -397,6 +469,7 @@ public class HistoryQueryService implements MessageHistoryQueryService {
         message.setPlatformType(PlatformType.fromCode(slot.getPlatformType()));
         message.setUniqueId(slot.getUniqueId());
         message.setSource(fromCode(slot.getSource(), MessageSource::fromCode));
+        message.setMembershipVersion(slot.getMembershipVersion());
         message.setOptions(slot.getOptions());
         message.setAttributes(slot.getAttributes() == null
                 ? new LinkedHashMap<>() : new LinkedHashMap<>(slot.getAttributes()));
@@ -434,24 +507,23 @@ public class HistoryQueryService implements MessageHistoryQueryService {
         }
     }
 
-    private boolean allow(SessionPrincipal session, String conversationId) {
+    private PermissionCheckResult checkPermission(SessionPrincipal session, String conversationId) {
         if (session == null || session.getUserId() == null || session.getUserId().isBlank()
                 || conversationId == null || conversationId.isBlank()) {
-            return false;
+            return null;
         }
         if (conversationPermissionService == null) {
-            return false;
+            return null;
         }
         ConversationPermissionRequest request = new ConversationPermissionRequest();
         request.setTenantId(session.getTenantId());
         request.setUserId(session.getUserId());
         request.setConversationId(conversationId);
         try {
-            PermissionCheckResult result = conversationPermissionService.check(request);
-            return result != null && result.isAllowed();
+            return conversationPermissionService.check(request);
         } catch (RuntimeException ignored) {
             // 退出群后 provider 故障不能复用过去的 allow；授权不可用即拒绝读取。
-            return false;
+            return null;
         }
     }
 

@@ -1,10 +1,14 @@
 package com.cheeseocean.im.postbook.service.permission;
 
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
+import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
+import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
+import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
+import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -106,6 +110,42 @@ class ConversationPermissionServiceImplTest {
         when(members.findInGroups(eq("A"), anyList())).thenThrow(new IllegalStateException("mongo unavailable"));
         Set<String> failedClosed = service.filterAccessible("A", conversations);
         assertThat(failedClosed).containsExactlyInAnyOrder("s:A:B", "n:A");
+    }
+
+    @Test
+    void checkShouldAttachMinSeqAndVisibleVersionRangesAndFailClosedWithoutOpenEpoch() {
+        GroupMemberRepository members = mock(GroupMemberRepository.class);
+        GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
+        UserConversationSyncPointRepository syncPointRepo = mock(UserConversationSyncPointRepository.class);
+        when(members.existsByGroupAndUser("super", "u2")).thenReturn(true);
+
+        GroupMemberEpoch e1 = new GroupMemberEpoch();
+        e1.setGroupId("super");
+        e1.setUserId("u2");
+        e1.setJoinedVersion(1L);
+        e1.setLeftVersionExclusive(2L);
+        GroupMemberEpoch e2 = new GroupMemberEpoch();
+        e2.setGroupId("super");
+        e2.setUserId("u2");
+        e2.setJoinedVersion(4L);
+        e2.setLeftVersionExclusive(Long.MAX_VALUE);
+        when(epochRepo.findForUser("u2", List.of("super"))).thenReturn(List.of(e1, e2));
+
+        when(syncPointRepo.getMinSeq("u2", "g:super")).thenReturn(100L);
+
+        ConversationPermissionServiceImpl service =
+                new ConversationPermissionServiceImpl(members, epochRepo, syncPointRepo);
+        PermissionCheckResult allowed = service.check(request("u2", "g:super"));
+        assertThat(allowed.isAllowed()).isTrue();
+        assertThat(allowed.getMinSeq()).isEqualTo(100L);
+        assertThat(allowed.getVisibleVersionRanges()).containsExactly(
+                new MemberVersionRange(1L, 2L),
+                new MemberVersionRange(4L, Long.MAX_VALUE));
+
+        // 全部区间已关闭（缺少有效 open epoch）必须 fail-closed
+        when(epochRepo.findForUser("u2", List.of("super"))).thenReturn(List.of(e1));
+        PermissionCheckResult denied = service.check(request("u2", "g:super"));
+        assertThat(denied.isAllowed()).isFalse();
     }
 
     private ConversationPermissionRequest request(String userId, String conversationId) {

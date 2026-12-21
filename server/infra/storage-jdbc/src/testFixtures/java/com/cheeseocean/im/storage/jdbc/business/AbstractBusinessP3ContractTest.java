@@ -167,6 +167,24 @@ public abstract class AbstractBusinessP3ContractTest {
     }
 
     @Test
+    void groupMemberEpochsShouldLoadAllIntervalsForUserAndRequestedGroups() {
+        GroupMemberEpochRepository epochRepo = new JdbcGroupMemberEpochRepository(dsl());
+        GroupMemberEpoch first = epoch("e1", "g1", "u1", 1L, 2L);
+        GroupMemberEpoch rejoined = epoch("e2", "g1", "u1", 3L, Long.MAX_VALUE);
+        GroupMemberEpoch secondGroup = epoch("e3", "g2", "u1", 2L, Long.MAX_VALUE);
+        epochRepo.openAll(List.of(secondGroup, rejoined, first,
+                epoch("e4", "g1", "u2", 1L, Long.MAX_VALUE),
+                epoch("e5", "g3", "u1", 1L, Long.MAX_VALUE)));
+
+        assertThat(epochRepo.findForUser("u1", List.of("g2", "g1", "g1", " ", "missing")))
+                .containsExactly(first, rejoined, secondGroup);
+        assertThat(epochRepo.findForUser("u1", List.of())).isEmpty();
+        assertThat(epochRepo.findForUser("u1", List.of(" "))).isEmpty();
+        assertThat(epochRepo.findForUser("u1", null)).isEmpty();
+        assertThat(epochRepo.findForUser(" ", List.of("g1"))).isEmpty();
+    }
+
+    @Test
     void groupMemberAndEpochRepositoriesShouldParticipateInAtomicTransactions() {
         GroupMemberRepository memberRepo = new JdbcGroupMemberRepository(dsl());
         GroupMemberEpochRepository epochRepo = new JdbcGroupMemberEpochRepository(dsl());

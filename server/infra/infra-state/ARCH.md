@@ -20,7 +20,7 @@
 ## 3. 正确性与性能不变量
 
 - Redis 多 key Lua 必须使用同一 hash tag；跨 slot 批量读写必须通过 `RedisClusterSafeBatchExecutor`（支持 `executeGets`/`executeHashGetAlls`/`executeSets`/`executeDeletes`/`executeLuaBatch`，Redis Cluster 走 Lettuce 异步命令、Standalone 走 pipeline，Lua 批执行默认 `EVALSHA` + `NOSCRIPT` 回退），禁止跨 slot 直接 `executePipelined` / `MGET` / 多 key `DEL`；
-- `uc:max` / `uc:read` / `uc:unread` / `conv:maxSeq` 热状态由 `cheeseim.state.conversation.ttl-seconds`（默认 7 天，`<=0` 关闭）控制 TTL，冷读回源主存储；`conv:view_ready` 独立使用 `cheeseim.state.conversation.view-ready-ttl-seconds`（默认 600 秒）控制 TTL，采用单 key Lua 协议（单聊 `R`、普通群版本化 `R:<membershipVersion>`、冷探针 `P:<uuid>`、删除事务预占位 `DEL:<uuid>`、提交后失效 `D:<uuid>`），保证 Redis Cluster 单槽原子，阻断删除期回写、失效令牌淘汰后的 `null -> R` ABA 与普通群低版本覆盖高版本；
+- `uc:max` / `uc:read` / `uc:unread` / `conv:maxSeq` / `conv:pubState` 热状态由 `cheeseim.state.conversation.ttl-seconds`（默认 7 天，`<=0` 关闭）控制 TTL，冷读回源主存储；`conv:pubState:<convId>` 以单 key Lua 单调记录 `<seq>:<membershipVersion>` 供超级群读取并校验成员版本区间；超级群已读推进走同槽 Lua `advanceReadSeqOnly` 仅推进 `uc:read` 并删除遗留 `uc:max`/`uc:unread`；`conv:view_ready` 独立使用 `cheeseim.state.conversation.view-ready-ttl-seconds`（默认 600 秒）控制 TTL，采用单 key Lua 协议（单聊 `R`、普通群版本化 `R:<membershipVersion>`、冷探针 `P:<uuid>`、删除事务预占位 `DEL:<uuid>`、提交后失效 `D:<uuid>`），保证 Redis Cluster 单槽原子，阻断删除期回写、失效令牌淘汰后的 `null -> R` ABA 与普通群低版本覆盖高版本；
 - read/max/delivery 水位只允许单调推进，禁止 `$set`/read-modify-write 导致回退；
 - `TokenRevocationStore` 使用单 key Redis HASH（`HMGET`）维护封禁、全端/设备水位与单 `jti` 撤销记录；
 - `RedisCacheRegion` 内置进程内 single-flight 防并发击穿与 ±10% 随机 TTL 抖动防雪崩；
