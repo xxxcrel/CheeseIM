@@ -30,7 +30,7 @@ mongosh "mongodb://<mongos>/admin" \
 脚本当前启用 11 个热点集合分片：
 
 - `message_block`：`{conversationId: "hashed"}`；
-- `message_id_mapping`：`{serverMsgId: "hashed"}`；
+- `message_id_mapping`：`{conversationId: "hashed"}`；
 - `conversation_sequence`：`{_id: "hashed"}`；
 - `user_conversation_sync_point`：`{userId: 1, conversationId: 1}`；
 - `device_conversation_delivery`：`{userId: 1, deviceId: 1, conversationId: 1}`；

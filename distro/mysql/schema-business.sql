@@ -100,13 +100,6 @@ CREATE TABLE IF NOT EXISTS im_group_request (
     KEY idx_im_group_request_user_req (user_id, req_time DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='入群申请';
 
-CREATE TABLE IF NOT EXISTS im_conversation_sequence (
-    conversation_id VARCHAR(128) NOT NULL COMMENT '会话ID',
-    max_seq         BIGINT       NOT NULL DEFAULT 0 COMMENT '已预留号段上界',
-    min_seq         BIGINT       NOT NULL DEFAULT 0 COMMENT '会话序号下界',
-    PRIMARY KEY (conversation_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会话序号分配';
-
 CREATE TABLE IF NOT EXISTS im_dlt_redrive_audit (
     operation_id VARCHAR(128) NOT NULL COMMENT '操作ID',
     source_topic VARCHAR(128) NOT NULL COMMENT '原始主题',

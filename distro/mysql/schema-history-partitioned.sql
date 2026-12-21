@@ -34,13 +34,14 @@ CREATE TABLE IF NOT EXISTS im_message_history (
 PARTITION BY KEY (conversation_id) PARTITIONS 32;
 
 CREATE TABLE IF NOT EXISTS im_message_id_mapping (
-    conversation_id VARCHAR(128) NOT NULL COMMENT '会话ID',
-    sender_id       VARCHAR(128) NOT NULL COMMENT '发送人ID',
-    client_msg_id   VARCHAR(128) NOT NULL COMMENT '客户端消息ID',
-    server_msg_id   VARCHAR(128) NOT NULL COMMENT '服务端消息ID',
-    seq             BIGINT       NOT NULL COMMENT '会话内消息序号',
-    send_time       BIGINT COMMENT '发送时间',
-    created_at      BIGINT       NOT NULL DEFAULT 0 COMMENT '入库时间',
+    conversation_id     VARCHAR(128) NOT NULL COMMENT '会话ID',
+    sender_id           VARCHAR(128) NOT NULL COMMENT '发送人ID',
+    client_msg_id       VARCHAR(128) NOT NULL COMMENT '客户端消息ID',
+    server_msg_id       VARCHAR(128) NOT NULL COMMENT '服务端消息ID',
+    seq                 BIGINT       NOT NULL COMMENT '会话内消息序号',
+    send_time           BIGINT COMMENT '发送时间',
+    payload_fingerprint VARCHAR(128) COMMENT '规范业务载荷指纹',
+    created_at          BIGINT       NOT NULL DEFAULT 0 COMMENT '入库时间',
     PRIMARY KEY (conversation_id, sender_id, client_msg_id),
     KEY idx_im_msg_mapping_server_msg_id (server_msg_id),
     KEY idx_im_msg_mapping_conv_seq (conversation_id, seq),
@@ -80,3 +81,10 @@ CREATE TABLE IF NOT EXISTS im_message_mutation (
     KEY idx_im_msg_mutation_conv_created (conversation_id, created_at, mutation_id),
     KEY idx_im_msg_mutation_server_type (server_msg_id, mutation_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='消息变更记录';
+
+CREATE TABLE IF NOT EXISTS im_conversation_sequence (
+    conversation_id VARCHAR(128) NOT NULL COMMENT '会话ID',
+    max_seq         BIGINT       NOT NULL DEFAULT 0 COMMENT '已提交会话序号上界',
+    min_seq         BIGINT       NOT NULL DEFAULT 0 COMMENT '会话序号下界',
+    PRIMARY KEY (conversation_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会话序号分配';

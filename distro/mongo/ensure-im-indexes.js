@@ -11,13 +11,26 @@
         print("INDEX_OK collection=" + collectionName + " name=" + result);
     }
 
+    function dropIndexIfExists(collectionName, indexName) {
+        if (!appDb.getCollectionNames().includes(collectionName)) {
+            return;
+        }
+        const coll = appDb.getCollection(collectionName);
+        const exists = coll.getIndexes().some((idx) => idx.name === indexName);
+        if (exists) {
+            coll.dropIndex(indexName);
+            print("INDEX_DROPPED collection=" + collectionName + " name=" + indexName);
+        }
+    }
+
     // 历史与消息变更
     ensureIndex("message_block", {conversationId: 1, blockNo: -1}, {name: "idx_message_block_conversation_block"});
     ensureIndex("message_id_mapping", {conversationId: "hashed"}, {name: "shard_message_mapping_conversation"});
     ensureIndex("message_id_mapping", {serverMsgId: 1}, {name: "idx_message_mapping_server_msg_id"});
     ensureIndex("message_id_mapping", {conversationId: 1, seq: 1}, {name: "idx_message_mapping_conversation_seq"});
     ensureIndex("message_id_mapping", {conversationId: 1, senderId: 1, clientMsgId: 1}, {name: "idx_message_mapping_conv_sender_client"});
-    ensureIndex("message_id_mapping", {createdAt: 1}, {name: "ttl_message_mapping_created_at", expireAfterSeconds: 7776000});
+    // message_block 无自动 TTL，移除旧版 90 天盲目 TTL 防止有效历史仍在时映射先失效。
+    dropIndexIfExists("message_id_mapping", "ttl_message_mapping_created_at");
     ensureIndex("message_mutation", {conversationId: "hashed"}, {name: "shard_message_mutation_conversation"});
     ensureIndex("message_mutation", {conversationId: 1, createdAt: 1, _id: 1}, {name: "conversation_created_mutation_idx"});
 

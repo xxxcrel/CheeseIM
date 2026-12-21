@@ -13,13 +13,10 @@ const WIRE_FIXED32 = 5;
 
 export interface ProtoMessageOptionsPayload {
   needHistory?: boolean;
-  needConversation?: boolean;
   needUnreadCount?: boolean;
   needOnlinePush?: boolean;
   needOfflinePush?: boolean;
-  senderSync?: boolean;
   notification?: boolean;
-  needLastMessage?: boolean;
 }
 
 export interface ProtoMessagePayload {
@@ -336,13 +333,10 @@ class BinaryReader {
 function encodeMessageOptions(opts: ProtoMessageOptionsPayload): Uint8Array {
   const w = new BinaryWriter();
   w.writeOptionalBool(1, opts.needHistory);
-  w.writeOptionalBool(2, opts.needConversation);
   w.writeOptionalBool(3, opts.needUnreadCount);
   w.writeOptionalBool(4, opts.needOnlinePush);
   w.writeOptionalBool(5, opts.needOfflinePush);
-  w.writeOptionalBool(6, opts.senderSync);
   w.writeOptionalBool(7, opts.notification);
-  w.writeOptionalBool(8, opts.needLastMessage);
   return w.finish();
 }
 
@@ -353,13 +347,10 @@ function decodeMessageOptions(bytes: Uint8Array): ProtoMessageOptionsPayload {
     const { fieldNumber, wireType } = r.readTag();
     switch (fieldNumber) {
       case 1: out.needHistory = r.readBool(); break;
-      case 2: out.needConversation = r.readBool(); break;
       case 3: out.needUnreadCount = r.readBool(); break;
       case 4: out.needOnlinePush = r.readBool(); break;
       case 5: out.needOfflinePush = r.readBool(); break;
-      case 6: out.senderSync = r.readBool(); break;
       case 7: out.notification = r.readBool(); break;
-      case 8: out.needLastMessage = r.readBool(); break;
       default: r.skipField(wireType); break;
     }
   }

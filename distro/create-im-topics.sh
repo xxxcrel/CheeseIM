@@ -128,7 +128,7 @@ fi
 
 default_partitions_for_topic() {
   case "$1" in
-    ingress|history|group-fanout|offlinepush)
+    ingress|group-fanout|offlinepush)
       echo "64"
       ;;
     delivery)

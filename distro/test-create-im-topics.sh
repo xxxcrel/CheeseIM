@@ -17,7 +17,7 @@ output="$(
 )"
 
 [[ "$output" == *"ingress"* ]]
-[[ "$output" == *"history"* ]]
+[[ "$output" != *"history"* ]]
 [[ "$output" == *"delivery"* ]]
 [[ "$output" != *"delivery-outcome"* ]]
 [[ "$output" == *"group-fanout"* ]]

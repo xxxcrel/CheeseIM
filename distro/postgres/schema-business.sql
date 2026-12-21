@@ -193,18 +193,6 @@ CREATE INDEX IF NOT EXISTS idx_im_group_request_group_pending
 CREATE INDEX IF NOT EXISTS idx_im_group_request_user_req
     ON im_group_request (user_id, req_time DESC);
 
-CREATE TABLE IF NOT EXISTS im_conversation_sequence (
-    conversation_id VARCHAR(128) NOT NULL,
-    max_seq         BIGINT       NOT NULL DEFAULT 0,
-    min_seq         BIGINT       NOT NULL DEFAULT 0,
-    PRIMARY KEY (conversation_id)
-);
-
-COMMENT ON TABLE im_conversation_sequence IS '会话序号分配';
-COMMENT ON COLUMN im_conversation_sequence.conversation_id IS '会话ID';
-COMMENT ON COLUMN im_conversation_sequence.max_seq IS '已预留号段上界';
-COMMENT ON COLUMN im_conversation_sequence.min_seq IS '会话序号下界';
-
 CREATE TABLE IF NOT EXISTS im_dlt_redrive_audit (
     operation_id VARCHAR(128) NOT NULL,
     source_topic VARCHAR(128) NOT NULL,
@@ -728,9 +716,6 @@ CREATE INDEX IF NOT EXISTS idx_im_media_task_status_lease
     ON im_media_task (status, lease_expires_at);
 
 -- 热点更新表开启 HOT 原地更新与激进 autovacuum，避免 MVCC 膨胀。
-ALTER TABLE im_conversation_sequence
-    SET (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02);
-
 ALTER TABLE im_user_security_state
     SET (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02);
 

@@ -69,6 +69,19 @@
         appDb.getCollection(collectionName).createIndex(keys, options);
     }
 
+    function dropIndexIfExists(collectionName, indexName) {
+        if (!appDb.getCollectionNames().includes(collectionName)) {
+            return;
+        }
+        var coll = appDb.getCollection(collectionName);
+        var exists = coll.getIndexes().some(function (idx) {
+            return idx.name === indexName;
+        });
+        if (exists) {
+            coll.dropIndex(indexName);
+        }
+    }
+
     function ensureSharded(collectionName, shardKey) {
         if (currentSharding(collectionName)) {
             print("B05_ALREADY_SHARDED " + namespace(collectionName));
@@ -169,11 +182,8 @@
         {conversationId: 1, senderId: 1, clientMsgId: 1},
         {name: "idx_message_mapping_conv_sender_client"}
     );
-    ensureIndex(
-        "message_id_mapping",
-        {createdAt: 1},
-        {name: "ttl_message_mapping_created_at", expireAfterSeconds: 7776000}
-    );
+    // message_block 无自动 TTL，移除旧版 90 天盲目 TTL 防止有效历史仍在时映射先失效。
+    dropIndexIfExists("message_id_mapping", "ttl_message_mapping_created_at");
 
     ensureIndex(
         "group_member_epoch",

@@ -61,13 +61,14 @@ CREATE INDEX IF NOT EXISTS idx_im_msg_history_created
     ON im_message_history (created_at);
 
 CREATE TABLE IF NOT EXISTS im_message_id_mapping (
-    conversation_id VARCHAR(128) NOT NULL,
-    sender_id       VARCHAR(128) NOT NULL,
-    client_msg_id   VARCHAR(128) NOT NULL,
-    server_msg_id   VARCHAR(128) NOT NULL,
-    seq             BIGINT       NOT NULL,
-    send_time       BIGINT,
-    created_at      BIGINT       NOT NULL DEFAULT 0,
+    conversation_id     VARCHAR(128) NOT NULL,
+    sender_id           VARCHAR(128) NOT NULL,
+    client_msg_id       VARCHAR(128) NOT NULL,
+    server_msg_id       VARCHAR(128) NOT NULL,
+    seq                 BIGINT       NOT NULL,
+    send_time           BIGINT,
+    payload_fingerprint VARCHAR(128),
+    created_at          BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (conversation_id, sender_id, client_msg_id)
 ) PARTITION BY HASH (conversation_id);
 
@@ -78,6 +79,7 @@ COMMENT ON COLUMN im_message_id_mapping.client_msg_id IS '客户端消息ID';
 COMMENT ON COLUMN im_message_id_mapping.server_msg_id IS '服务端消息ID';
 COMMENT ON COLUMN im_message_id_mapping.seq IS '会话内消息序号';
 COMMENT ON COLUMN im_message_id_mapping.send_time IS '发送时间';
+COMMENT ON COLUMN im_message_id_mapping.payload_fingerprint IS '规范业务载荷指纹';
 COMMENT ON COLUMN im_message_id_mapping.created_at IS '入库时间';
 
 CREATE INDEX IF NOT EXISTS idx_im_msg_mapping_server_msg_id
@@ -171,3 +173,18 @@ CREATE INDEX IF NOT EXISTS idx_im_msg_mutation_conv_created
 
 CREATE INDEX IF NOT EXISTS idx_im_msg_mutation_server_type
     ON im_message_mutation (server_msg_id, mutation_type);
+
+CREATE TABLE IF NOT EXISTS im_conversation_sequence (
+    conversation_id VARCHAR(128) NOT NULL,
+    max_seq         BIGINT       NOT NULL DEFAULT 0,
+    min_seq         BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (conversation_id)
+);
+
+COMMENT ON TABLE im_conversation_sequence IS '会话序号分配';
+COMMENT ON COLUMN im_conversation_sequence.conversation_id IS '会话ID';
+COMMENT ON COLUMN im_conversation_sequence.max_seq IS '已提交会话序号上界';
+COMMENT ON COLUMN im_conversation_sequence.min_seq IS '会话序号下界';
+
+ALTER TABLE im_conversation_sequence
+    SET (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02);

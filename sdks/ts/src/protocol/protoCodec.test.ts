@@ -31,7 +31,10 @@ describe("protoCodec wire compatibility", () => {
       },
       options: {
         needHistory: true,
+        needUnreadCount: true,
+        needOnlinePush: true,
         needOfflinePush: false,
+        notification: false,
       },
       seq: 420099,
     });
@@ -50,8 +53,13 @@ describe("protoCodec wire compatibility", () => {
       replyToMsgId: "smsg-88",
       replyToPreview: "上一条消息",
     });
-    expect(decoded.options?.needHistory).toBe(true);
-    expect(decoded.options?.needOfflinePush).toBe(false);
+    expect(decoded.options).toEqual({
+      needHistory: true,
+      needUnreadCount: true,
+      needOnlinePush: true,
+      needOfflinePush: false,
+      notification: false,
+    });
     expect(decoded.seq).toBe(420099);
   });
 
