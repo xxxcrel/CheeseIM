@@ -1,7 +1,6 @@
 package store
 
 import (
-	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -247,63 +246,6 @@ func TestSQLiteStoreControlSnapshotFailureDoesNotCommitCursor(t *testing.T) {
 	})
 	if saved[0].DeliveryState != string(sdktypes.MessageDeliveryBrokerAccepted) {
 		t.Fatalf("rolled-back read watermark leaked into message state: %+v", saved[0])
-	}
-}
-
-func TestSQLiteStoreMigratesLegacySchemaV0(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "legacy.db")
-
-	rawDB, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatalf("sql.Open() error = %v", err)
-	}
-	legacyDDL := `
-		CREATE TABLE conversations (
-			conversation_id    TEXT PRIMARY KEY,
-			title              TEXT NOT NULL DEFAULT '',
-			subtitle           TEXT NOT NULL DEFAULT '',
-			kind               INTEGER NOT NULL DEFAULT 0,
-			last_msg_preview   TEXT NOT NULL DEFAULT '',
-			last_msg_time      INTEGER NOT NULL DEFAULT 0,
-			unread_count       INTEGER NOT NULL DEFAULT 0,
-			synced_max_seq     INTEGER NOT NULL DEFAULT 0,
-			server_max_seq     INTEGER NOT NULL DEFAULT 0,
-			peer_delivered_seq INTEGER NOT NULL DEFAULT 0,
-			peer_read_seq      INTEGER NOT NULL DEFAULT 0,
-			pinned             INTEGER NOT NULL DEFAULT 0,
-			not_notify         INTEGER NOT NULL DEFAULT 0
-		);
-		INSERT INTO conversations(conversation_id, title, synced_max_seq, server_max_seq, peer_delivered_seq, peer_read_seq)
-		VALUES ('s:u1:u2', 'Bob', 20, 25, 15, 10);
-	`
-	if _, err := rawDB.Exec(legacyDDL); err != nil {
-		rawDB.Close()
-		t.Fatalf("legacy DDL error = %v", err)
-	}
-	_ = rawDB.Close()
-
-	st, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("Open(legacy) error = %v", err)
-	}
-	defer st.Close()
-
-	covered, err := st.GetCoveredRanges("s:u1:u2")
-	if err != nil || len(covered) != 1 || covered[0] != (imsync.SeqInterval{Start: 1, End: 20}) {
-		t.Fatalf("migrated covered ranges = %+v, err=%v, want [{1 20}]", covered, err)
-	}
-	// 删除 conversations 后仍能从回填的 control_watermarks 恢复旧版水位。
-	_ = st.DeleteConversation("s:u1:u2")
-	saved, err := st.UpsertMessages("s:u1:u2", []engine.MessageRecord{
-		{ID: "srv-10", ConversationID: "s:u1:u2", Sequence: 10, ServerMsgID: "srv-10", Self: true},
-		{ID: "srv-15", ConversationID: "s:u1:u2", Sequence: 15, ServerMsgID: "srv-15", Self: true},
-	})
-	if err != nil {
-		t.Fatalf("UpsertMessages() error = %v", err)
-	}
-	if saved[0].DeliveryState != string(sdktypes.MessageDeliveryRead) || saved[1].DeliveryState != string(sdktypes.MessageDeliveryDelivered) {
-		t.Fatalf("migrated watermarks not applied: %+v", saved)
 	}
 }
 

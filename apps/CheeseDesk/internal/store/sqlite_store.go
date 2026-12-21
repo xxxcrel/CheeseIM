@@ -142,7 +142,7 @@ func OpenForUser(baseDir, userID string) (*SQLiteStore, error) {
 	return Open(filepath.Join(dir, "im.db"))
 }
 
-// Open 打开指定路径的 SQLite 存储并执行 schema 初始化与历史版本迁移。
+// Open 打开指定路径的 SQLite 存储并执行 schema 初始化。
 func Open(dbPath string) (*SQLiteStore, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
@@ -156,78 +156,11 @@ func Open(dbPath string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("init sqlite schema: %w", err)
 	}
-	if err := migrateSQLiteSchema(db); err != nil {
+	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, currentSQLiteSchemaVersion)); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("migrate sqlite schema: %w", err)
+		return nil, fmt.Errorf("set sqlite schema version: %w", err)
 	}
 	return &SQLiteStore{db: db, path: dbPath}, nil
-}
-
-func migrateSQLiteSchema(db *sql.DB) error {
-	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
-		return err
-	}
-	if version >= currentSQLiteSchemaVersion {
-		return nil
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	// 从旧版 conversations 表回填独立控制水位与连续同步覆盖区间。
-	if _, err := tx.Exec(`
-		INSERT INTO control_watermarks(conversation_id, peer_delivered_seq, peer_read_seq)
-		SELECT conversation_id, peer_delivered_seq, peer_read_seq
-		FROM conversations
-		WHERE peer_delivered_seq > 0 OR peer_read_seq > 0
-		ON CONFLICT(conversation_id) DO UPDATE SET
-			peer_delivered_seq = MAX(peer_delivered_seq, excluded.peer_delivered_seq),
-			peer_read_seq = MAX(peer_read_seq, excluded.peer_read_seq)
-	`); err != nil {
-		return err
-	}
-
-	rows, err := tx.Query(`SELECT conversation_id, synced_max_seq FROM conversations WHERE synced_max_seq > 0`)
-	if err != nil {
-		return err
-	}
-	type legacySync struct {
-		convID string
-		maxSeq int64
-	}
-	var legacy []legacySync
-	for rows.Next() {
-		var item legacySync
-		if err := rows.Scan(&item.convID, &item.maxSeq); err != nil {
-			rows.Close()
-			return err
-		}
-		legacy = append(legacy, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-
-	for _, item := range legacy {
-		encoded, err := json.Marshal([]imsync.SeqInterval{{Start: 1, End: item.maxSeq}})
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`
-			INSERT OR IGNORE INTO conversation_coverage(conversation_id, ranges_json) VALUES (?, ?)
-		`, item.convID, string(encoded)); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, currentSQLiteSchemaVersion)); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func (s *SQLiteStore) Close() error {
