@@ -7,6 +7,7 @@ import com.cheeseocean.im.common.api.permission.MessageSendPermissionRequest;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
 import com.cheeseocean.im.common.api.user.UserInfoService;
+import lombok.RequiredArgsConstructor;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -21,20 +22,12 @@ import org.springframework.util.StringUtils;
  */
 @Service
 @DubboService
+@RequiredArgsConstructor
 public class MessageSendPermissionServiceImpl implements MessageSendPermissionService {
 
     private final FriendRelationService friendRelationService;
     private final UserInfoService userInfoService;
     private final ConversationService conversationService;
-
-    public MessageSendPermissionServiceImpl(
-            FriendRelationService friendRelationService,
-            UserInfoService userInfoService,
-            ConversationService conversationService) {
-        this.friendRelationService = friendRelationService;
-        this.userInfoService = userInfoService;
-        this.conversationService = conversationService;
-    }
 
     @Override
     public MessageSendPermissionResult check(MessageSendPermissionRequest request) {

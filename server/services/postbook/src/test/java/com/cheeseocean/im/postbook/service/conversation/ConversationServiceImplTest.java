@@ -1,7 +1,7 @@
 package com.cheeseocean.im.postbook.service.conversation;
 
 import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
-import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
+import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceTestFactory;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.exception.BusinessException;
@@ -68,7 +68,7 @@ class ConversationServiceImplTest {
         CacheRegion cacheRegion = mock(CacheRegion.class);
         when(cacheStore.region(anyString(), any(Class.class), any())).thenReturn(cacheRegion);
         when(cacheStore.listRegion(anyString(), any(Class.class), any())).thenReturn(cacheRegion);
-        ConversationServiceImpl service = new ConversationServiceImpl(
+        ConversationServiceImpl service = ConversationServiceTestFactory.create(
                 stateRepository,
                 mock(ConversationVersionLogRepository.class),
                 mock(ConversationDeliveryPreferenceRepository.class),
@@ -76,7 +76,7 @@ class ConversationServiceImplTest {
                 mock(GroupRepository.class),
                 mock(ConversationStateStore.class),
                 cacheStore,
-                new ConversationPermissionServiceImpl(groupMemberRepository),
+                ConversationPermissionServiceTestFactory.create(groupMemberRepository),
                 Runnable::run,
                 PostCommitCacheInvalidator.manual(),
                 System::currentTimeMillis,

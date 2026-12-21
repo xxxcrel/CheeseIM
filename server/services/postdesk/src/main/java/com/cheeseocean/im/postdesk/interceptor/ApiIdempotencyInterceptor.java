@@ -10,7 +10,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -38,7 +37,6 @@ public class ApiIdempotencyInterceptor implements HandlerInterceptor {
     private final IdempotencyStore idempotencyStore;
     private final ApiIdempotencyProperties properties;
 
-    @Autowired
     public ApiIdempotencyInterceptor(
             AccessTokenSessionResolver accessTokenSessionResolver,
             IdempotencyStore idempotencyStore,
@@ -46,19 +44,6 @@ public class ApiIdempotencyInterceptor implements HandlerInterceptor {
         this.accessTokenSessionResolver = accessTokenSessionResolver;
         this.idempotencyStore = idempotencyStore;
         this.properties = properties;
-    }
-
-    ApiIdempotencyInterceptor(
-            AccessTokenSessionResolver accessTokenSessionResolver,
-            IdempotencyStore idempotencyStore,
-            boolean enabled,
-            long ttlSeconds) {
-        ApiIdempotencyProperties props = new ApiIdempotencyProperties();
-        props.setEnabled(enabled);
-        props.setTtlSeconds(ttlSeconds);
-        this.accessTokenSessionResolver = accessTokenSessionResolver;
-        this.idempotencyStore = idempotencyStore;
-        this.properties = props;
     }
 
     @Override

@@ -112,7 +112,7 @@ class ChatMessageHandlerTest {
     private static ChatMessageHandler handler(
             MessageSender sender, ConnectionSessionGuard guard,
             ServerProperties properties) {
-        ChatMessageHandler handler = new ChatMessageHandler(guard, properties);
+        ChatMessageHandler handler = new ChatMessageHandler(guard, properties, null, null, null);
         ReflectionTestUtils.setField(handler, "messageSender", sender);
         return handler;
     }

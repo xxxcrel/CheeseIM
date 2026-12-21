@@ -24,7 +24,6 @@ import com.cheeseocean.im.postoffice.config.ServerProperties;
 import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -65,7 +64,6 @@ public class LocalMessageSendService {
     @DubboReference(check = false, retries = 0)
     private GroupMessageSendPermissionService groupMessageSendPermissionService;
 
-    @Autowired
     public LocalMessageSendService(
             QueueAdapter queueAdapter,
             MessageSendInboxStore messageSendInboxStore,
@@ -73,60 +71,22 @@ public class LocalMessageSendService {
             ServerProperties serverProperties,
             ObjectProvider<MessageContentFilter> messageContentFilterProvider,
             ObjectProvider<OpsEmergencyGuard> emergencyGuardProvider) {
-        this(
+        MessageSendPermissionService cachedPermissionProxy = createPermissionProxy(
+                serverProperties == null ? null : serverProperties.getSendPermissionCache());
+        GroupMessageSendPermissionService cachedGroupPermissionProxy =
+                createGroupPermissionProxy(serverProperties == null ? null : serverProperties.getSendPermissionCache());
+        this.pipeline = new MessageSendPipeline(
                 new IngressMessagePublisher(queueAdapter),
                 messageSendInboxStore,
-                messageHistoryRepositoryProvider.getIfAvailable(),
-                createPreparePool(serverProperties),
-                createCompletionPool(serverProperties),
-                true,
-                serverProperties == null ? null : serverProperties.getSendPermissionCache(),
-                messageContentFilterProvider == null ? null : messageContentFilterProvider.getIfAvailable(),
-                emergencyGuardProvider == null ? null : emergencyGuardProvider.getIfAvailable());
-    }
-
-    public LocalMessageSendService(
-            IngressMessagePublisher ingressMessagePublisher,
-            MessageSendInboxStore messageSendInboxStore,
-            MessageHistoryRepository messageHistoryRepository) {
-        this(ingressMessagePublisher, messageSendInboxStore, messageHistoryRepository,
-                null, Runnable::run, false, null, null, null);
-    }
-
-    public LocalMessageSendService(
-            IngressMessagePublisher ingressMessagePublisher,
-            MessageSendInboxStore messageSendInboxStore,
-            MessageHistoryRepository messageHistoryRepository,
-            Executor completionExecutor) {
-        this(ingressMessagePublisher, messageSendInboxStore, messageHistoryRepository,
-                null, completionExecutor, false, null, null, null);
-    }
-
-    private LocalMessageSendService(
-            IngressMessagePublisher ingressMessagePublisher,
-            MessageSendInboxStore messageSendInboxStore,
-            MessageHistoryRepository messageHistoryRepository,
-            Executor prepareExecutor,
-            Executor completionExecutor,
-            boolean ownsPools,
-            ServerProperties.SendPermissionCacheConfig permissionCacheConfig,
-            MessageContentFilter messageContentFilter,
-            OpsEmergencyGuard emergencyGuard) {
-        MessageSendPermissionService cachedPermissionProxy = createPermissionProxy(permissionCacheConfig);
-        GroupMessageSendPermissionService cachedGroupPermissionProxy =
-                createGroupPermissionProxy(permissionCacheConfig);
-        this.pipeline = new MessageSendPipeline(
-                ingressMessagePublisher,
-                messageSendInboxStore,
-                messageHistoryRepository,
+                messageHistoryRepositoryProvider == null ? null : messageHistoryRepositoryProvider.getIfAvailable(),
                 () -> cachedPermissionProxy,
                 () -> cachedGroupPermissionProxy,
-                messageContentFilter,
-                emergencyGuard);
-        this.prepareExecutor = prepareExecutor;
-        this.completionExecutor = completionExecutor != null ? completionExecutor : Runnable::run;
-        this.ownedPreparePool = ownsPools && prepareExecutor instanceof ExecutorService pool ? pool : null;
-        this.ownedCompletionPool = ownsPools && completionExecutor instanceof ExecutorService pool ? pool : null;
+                messageContentFilterProvider == null ? null : messageContentFilterProvider.getIfAvailable(),
+                emergencyGuardProvider == null ? null : emergencyGuardProvider.getIfAvailable());
+        this.prepareExecutor = createPreparePool(serverProperties);
+        this.completionExecutor = createCompletionPool(serverProperties);
+        this.ownedPreparePool = this.prepareExecutor instanceof ExecutorService pool ? pool : null;
+        this.ownedCompletionPool = this.completionExecutor instanceof ExecutorService pool ? pool : null;
     }
 
     public SendMessageResp sendMessage(SendMessageReq req) {

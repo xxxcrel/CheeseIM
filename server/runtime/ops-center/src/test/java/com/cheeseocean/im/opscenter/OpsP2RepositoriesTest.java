@@ -8,6 +8,8 @@ import com.cheeseocean.im.common.ops.dto.OpsRuntimeConfigVersionDTO;
 import com.cheeseocean.im.opscenter.config.OpsRuntimeConfigRepository;
 import com.cheeseocean.im.opscenter.filter.OpsFilterRuleRepository;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -33,8 +35,11 @@ class OpsP2RepositoriesTest {
                     new FileSystemResource(Path.of("../../../distro/postgres/schema-ops.sql").toFile()));
         }
         JdbcTemplate jdbc = new JdbcTemplate(ds);
+        StaticListableBeanFactory beanFactory = new StaticListableBeanFactory();
+        beanFactory.addBean("jdbcTemplate", jdbc);
+        ObjectProvider<JdbcTemplate> jdbcProvider = beanFactory.getBeanProvider(JdbcTemplate.class);
 
-        OpsRuntimeConfigRepository configRepo = new OpsRuntimeConfigRepository(jdbc);
+        OpsRuntimeConfigRepository configRepo = new OpsRuntimeConfigRepository(jdbcProvider);
         OpsRuntimeConfigVersionDTO v1 = configRepo.createPublishingVersion(
                 "postoffice", "{\"k\":\"v1\"}", "{\"k\":\"v1\"}", "alice", "init");
         assertEquals(1L, v1.getVersion());
@@ -51,7 +56,7 @@ class OpsP2RepositoriesTest {
         assertEquals(1, configRepo.failStuckPublishing());
         assertEquals(PublishStatusEnum.FAILED.getCode(), configRepo.findVersion("postoffice", 2L).getPublishStatus());
 
-        OpsFilterRuleRepository filterRepo = new OpsFilterRuleRepository(jdbc);
+        OpsFilterRuleRepository filterRepo = new OpsFilterRuleRepository(jdbcProvider);
         OpsFilterRuleDTO rule = new OpsFilterRuleDTO();
         rule.setRuleName("block-spam");
         rule.setRuleType(FilterRuleTypeEnum.KEYWORD.getCode());

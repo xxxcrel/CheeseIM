@@ -2,6 +2,7 @@ package com.cheeseocean.im.postdesk.auth;
 
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import jakarta.servlet.http.HttpServletRequest;
+import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.springframework.core.MethodParameter;
@@ -17,13 +18,10 @@ import org.springframework.web.method.support.ModelAndViewContainer;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class CurrentPrincipalArgumentResolver implements HandlerMethodArgumentResolver {
 
     private final AccessTokenSessionResolver accessTokenSessionResolver;
-
-    public CurrentPrincipalArgumentResolver(AccessTokenSessionResolver accessTokenSessionResolver) {
-        this.accessTokenSessionResolver = accessTokenSessionResolver;
-    }
 
     @Override
     public boolean supportsParameter(@NonNull MethodParameter parameter) {

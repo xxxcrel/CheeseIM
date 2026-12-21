@@ -21,7 +21,6 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
@@ -69,18 +68,6 @@ public class GatewayPushServer {
     private volatile int boundPort = -1;
     private volatile String advertisedEndpoint;
 
-    public GatewayPushServer(
-            GatewayPushServerProperties properties,
-            NettyTransportSupport transportSupport,
-            OnlineDispatcher onlineDispatcher,
-            ConnectionManager connectionManager,
-            NodeIdentityProvider nodeIdentityProvider,
-            ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
-        this(properties, transportSupport, onlineDispatcher, connectionManager,
-                nodeIdentityProvider, redisTemplateProvider, null);
-    }
-
-    @Autowired
     public GatewayPushServer(
             GatewayPushServerProperties properties,
             NettyTransportSupport transportSupport,

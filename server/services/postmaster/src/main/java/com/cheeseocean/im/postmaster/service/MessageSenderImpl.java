@@ -15,7 +15,6 @@ import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInbox
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -35,48 +34,20 @@ public class MessageSenderImpl implements MessageSender {
     @DubboReference(check = false, retries = 0)
     private GroupMessageSendPermissionService groupMessageSendPermissionService;
 
-    @Autowired
     public MessageSenderImpl(
             QueueAdapter queueAdapter,
             MessageSendInboxStore messageSendInboxStore,
             MessageHistoryRepository messageHistoryRepository,
             ObjectProvider<MessageContentFilter> messageContentFilterProvider,
             ObjectProvider<OpsEmergencyGuard> emergencyGuardProvider) {
-        this(
-                new IngressMessagePublisher(queueAdapter),
-                messageSendInboxStore,
-                messageHistoryRepository,
-                messageContentFilterProvider == null ? null : messageContentFilterProvider.getIfAvailable(),
-                emergencyGuardProvider == null ? null : emergencyGuardProvider.getIfAvailable());
-    }
-
-    public MessageSenderImpl(
-            IngressMessagePublisher ingressMessagePublisher,
-            MessageSendInboxStore messageSendInboxStore,
-            MessageHistoryRepository messageHistoryRepository) {
-        this(ingressMessagePublisher, messageSendInboxStore, messageHistoryRepository, null, null);
-    }
-
-    public MessageSenderImpl(
-            IngressMessagePublisher ingressMessagePublisher,
-            MessageSendInboxStore messageSendInboxStore,
-            MessageHistoryRepository messageHistoryRepository,
-            MessageContentFilter messageContentFilter,
-            OpsEmergencyGuard emergencyGuard) {
         this.pipeline = new MessageSendPipeline(
-                ingressMessagePublisher,
+                new IngressMessagePublisher(queueAdapter),
                 messageSendInboxStore,
                 messageHistoryRepository,
                 () -> this.messageSendPermissionService,
                 () -> this.groupMessageSendPermissionService,
-                messageContentFilter,
-                emergencyGuard);
-    }
-
-    public MessageSenderImpl(
-            IngressMessagePublisher ingressMessagePublisher,
-            MessageSendInboxStore messageSendInboxStore) {
-        this(ingressMessagePublisher, messageSendInboxStore, null);
+                messageContentFilterProvider == null ? null : messageContentFilterProvider.getIfAvailable(),
+                emergencyGuardProvider == null ? null : emergencyGuardProvider.getIfAvailable());
     }
 
     @Override

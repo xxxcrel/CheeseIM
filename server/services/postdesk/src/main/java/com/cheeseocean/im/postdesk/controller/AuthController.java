@@ -16,7 +16,6 @@ import com.cheeseocean.im.postdesk.model.request.LogoutRequest;
 import com.cheeseocean.im.postdesk.model.response.OnlineDeviceResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -46,7 +45,6 @@ public class AuthController {
     private final KickoffCommandService kickoffCommandService;
     private final OnlineRouteQueryService onlineRouteQueryService;
 
-    @Autowired
     public AuthController(
             ObjectProvider<TokenRevocationStore> tokenRevocationStoreProvider,
             UserSecurityService userSecurityService,

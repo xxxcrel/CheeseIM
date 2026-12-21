@@ -286,7 +286,7 @@ class P002GroupAndDeleteIndependentAuditTest {
         }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());
 
         IngressEventListener ingress = new IngressEventListener(
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 membership,
                 new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 50, 524288),
@@ -294,6 +294,7 @@ class P002GroupAndDeleteIndependentAuditTest {
                 writer,
                 inbox,
                 historyRepository,
+                null,
                 true);
         ReflectionTestUtils.setField(ingress, "conversationService", conversationService);
 
@@ -301,7 +302,7 @@ class P002GroupAndDeleteIndependentAuditTest {
                 mapper,
                 membership,
                 new GroupFanoutPlanner(200, 50, 524288),
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 stateStore,
                 writer,
                 fanoutJobStore,

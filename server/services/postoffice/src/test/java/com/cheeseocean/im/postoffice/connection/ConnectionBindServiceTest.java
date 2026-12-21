@@ -84,7 +84,7 @@ class ConnectionBindServiceTest {
             assertTrue(returnRpc.await(5, TimeUnit.SECONDS));
             return principal("userA", "stale-session", "android-2");
         });
-        AuthMessageHandler handler = new AuthMessageHandler(binder, auth, null);
+        AuthMessageHandler handler = new AuthMessageHandler(binder, provider(auth), null, null);
         clearInvocations(routes, leases, publisher, valid.getChannel());
         var result = executor.submit(() -> handler.handle(stale, authEnvelope()));
         try {
@@ -213,7 +213,7 @@ class ConnectionBindServiceTest {
         UserConnection connection = pending("conn-1");
         ImTokenAuthenticator auth = mock(ImTokenAuthenticator.class);
         when(auth.authenticate("token")).thenAnswer(invocation -> principal("userA", "session-1", "android-2"));
-        AuthMessageHandler handler = new AuthMessageHandler(binder, auth, null);
+        AuthMessageHandler handler = new AuthMessageHandler(binder, provider(auth), null, null);
         assertTrue(handler.handle(connection, authEnvelope()).isSuccess());
         assertEquals(PlatformType.ANDROID, connection.getPlatformType());
         assertEquals(PlatformType.ANDROID, connection.getContext().getPlatformCode());
@@ -249,7 +249,7 @@ class ConnectionBindServiceTest {
         UserConnection connection = pending("conn-ban");
         ImTokenAuthenticator auth = mock(ImTokenAuthenticator.class);
         when(auth.authenticate("token")).thenThrow(new BusinessException(ErrorCode.USER_BANNED));
-        AuthMessageHandler handler = new AuthMessageHandler(binder, auth, null);
+        AuthMessageHandler handler = new AuthMessageHandler(binder, provider(auth), null, null);
 
         var result = handler.handle(connection, authEnvelope());
         assertFalse(result.isSuccess());

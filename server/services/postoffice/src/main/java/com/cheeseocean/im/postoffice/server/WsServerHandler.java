@@ -17,7 +17,6 @@ import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -31,7 +30,6 @@ import java.util.Map;
 @ChannelHandler.Sharable
 public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSocketFrame> {
 
-    @Autowired
     public WsServerHandler(
             ConnectionManager connectionManager,
             MessageHandlerFactory messageHandlerFactory,
@@ -39,13 +37,6 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
             ServerProperties serverProperties) {
         super(connectionManager, messageHandlerFactory, businessMessageExecutor,
                 serverProperties.getWebsocket().getAuthTimeoutSeconds());
-    }
-
-    public WsServerHandler(
-            ConnectionManager connectionManager,
-            MessageHandlerFactory messageHandlerFactory,
-            BusinessMessageExecutor businessMessageExecutor) {
-        this(connectionManager, messageHandlerFactory, businessMessageExecutor, new ServerProperties());
     }
 
     @Override

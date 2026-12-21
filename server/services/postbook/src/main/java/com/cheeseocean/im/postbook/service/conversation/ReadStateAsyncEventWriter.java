@@ -17,7 +17,6 @@ import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -49,7 +48,6 @@ public class ReadStateAsyncEventWriter {
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher controlNotificationDispatcher;
 
-    @Autowired
     public ReadStateAsyncEventWriter(
             ConversationVersionLogRepository versionLogRepository,
             ConversationControlEventRepository controlEventRepository,

@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.api.business.domain.User;
 import com.cheeseocean.im.common.api.friend.FriendRelationService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.user.UserInfoService;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -25,15 +26,11 @@ import java.util.Set;
  * @author xxxcrel
  */
 @Service
+@RequiredArgsConstructor
 public class FriendFacade {
 
     private final FriendRelationService friendRelationService;
     private final UserInfoService userInfoService;
-
-    public FriendFacade(FriendRelationService friendRelationService, UserInfoService userInfoService) {
-        this.friendRelationService = friendRelationService;
-        this.userInfoService = userInfoService;
-    }
 
     public List<FriendshipResponse> listFriends(SessionPrincipal session) {
         List<Friendship> friendships = friendRelationService.listFriends(session.getUserId());

@@ -3,6 +3,7 @@ package com.cheeseocean.im.postoffice.api;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
+import lombok.RequiredArgsConstructor;
 import org.apache.dubbo.config.annotation.DubboService;
 
 import java.util.ArrayList;
@@ -14,13 +15,10 @@ import java.util.List;
  * @author xxxcrel
  */
 @DubboService
+@RequiredArgsConstructor
 public class OnlineRouteQueryServiceImpl implements OnlineRouteQueryService {
 
     private final OnlineRouteService onlineRouteService;
-
-    public OnlineRouteQueryServiceImpl(OnlineRouteService onlineRouteService) {
-        this.onlineRouteService = onlineRouteService;
-    }
 
     @Override
     public List<RouteSnapshot> findByUser(String userId) {

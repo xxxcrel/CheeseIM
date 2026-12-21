@@ -17,6 +17,7 @@ import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
 import io.netty.handler.timeout.IdleStateHandler;
+import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
@@ -33,6 +34,7 @@ import java.util.concurrent.TimeUnit;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class WsServer implements CommandLineRunner, Server {
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
@@ -43,15 +45,6 @@ public class WsServer implements CommandLineRunner, Server {
     private final OutboundBackpressureHandler sharedBackpressureHandler = new OutboundBackpressureHandler();
     private ServerProperties.WebSocketConfig websocketConfig;
     private ChannelFuture channelFuture;
-
-    public WsServer(
-            ServerProperties serverProperties,
-            WsServerHandler wsServerHandler,
-            NettyTransportSupport transportSupport) {
-        this.serverProperties = serverProperties;
-        this.wsServerHandler = wsServerHandler;
-        this.transportSupport = transportSupport;
-    }
 
     @Override
     public void run(String... args) throws Exception {

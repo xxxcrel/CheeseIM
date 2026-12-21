@@ -2,6 +2,7 @@ package com.cheeseocean.im.postoffice.handler;
 
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
 
@@ -17,6 +18,7 @@ import java.util.Set;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class MessageHandlerFactory {
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
@@ -24,10 +26,6 @@ public class MessageHandlerFactory {
     private final List<MessageHandler> messageHandlers;
 
     private final Map<CommandType, MessageHandler> handlerMap = new EnumMap<>(CommandType.class);
-
-    public MessageHandlerFactory(List<MessageHandler> messageHandlers) {
-        this.messageHandlers = messageHandlers;
-    }
 
     @PostConstruct
     public void init() {

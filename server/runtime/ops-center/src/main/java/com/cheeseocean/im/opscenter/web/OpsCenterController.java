@@ -30,6 +30,7 @@ import com.cheeseocean.im.opscenter.queue.KafkaQueueLagService;
 import com.cheeseocean.im.opscenter.security.RequiresCapability;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -56,6 +57,7 @@ import java.util.Map;
  */
 @RestController
 @RequestMapping("/ops-api/v1")
+@RequiredArgsConstructor
 public class OpsCenterController {
 
     private final OpsCenterProperties properties;
@@ -67,27 +69,6 @@ public class OpsCenterController {
     private final KafkaQueueLagService kafkaQueueLagService;
     private final ObjectProvider<DltOperations> dltOperationsProvider;
     private final ObjectMapper objectMapper;
-
-    public OpsCenterController(
-            OpsCenterProperties properties,
-            NodeDiscoveryService discoveryService,
-            OpsAgentClient agentClient,
-            OpsAuditRepository auditRepository,
-            RuntimeConfigPublisherService runtimeConfigPublisherService,
-            FilterRuleService filterRuleService,
-            KafkaQueueLagService kafkaQueueLagService,
-            ObjectProvider<DltOperations> dltOperationsProvider,
-            ObjectMapper objectMapper) {
-        this.properties = properties;
-        this.discoveryService = discoveryService;
-        this.agentClient = agentClient;
-        this.auditRepository = auditRepository;
-        this.runtimeConfigPublisherService = runtimeConfigPublisherService;
-        this.filterRuleService = filterRuleService;
-        this.kafkaQueueLagService = kafkaQueueLagService;
-        this.dltOperationsProvider = dltOperationsProvider;
-        this.objectMapper = objectMapper;
-    }
 
     @GetMapping("/overview")
     @RequiresCapability(OpsCapabilities.NODE_VIEW)

@@ -20,6 +20,7 @@ import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -104,7 +105,16 @@ class ChatMessageHandlerAttachmentTokenTest {
     private static ChatMessageHandler handler(LocalMessageSendService sendService, AttachmentTokenSigner signer) {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
-        return new ChatMessageHandler(guard, new ServerProperties(), sendService, signer, new SimpleMeterRegistry());
+        return new ChatMessageHandler(
+                guard, new ServerProperties(), provider(sendService), provider(signer),
+                provider(new SimpleMeterRegistry()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> ObjectProvider<T> provider(T value) {
+        ObjectProvider<T> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(value);
+        return provider;
     }
 
     private static Message attachmentMessage(ContentType type, String json, Map<String, String> attrs) {

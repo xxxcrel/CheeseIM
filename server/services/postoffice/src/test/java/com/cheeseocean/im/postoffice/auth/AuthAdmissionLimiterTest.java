@@ -10,6 +10,7 @@ import com.cheeseocean.im.postoffice.handler.AuthMessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -23,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * 验证网关 AUTH 重连风暴令牌桶限流语义：超限返回 429 并关闭连接，且不触发本地验签与 Redis 撤销查询。
@@ -63,7 +65,8 @@ class AuthAdmissionLimiterTest {
         AuthAdmissionLimiter limiter = new AuthAdmissionLimiter(1, 1, clock::get);
         assertTrue(limiter.tryAcquire());
 
-        AuthMessageHandler handler = new AuthMessageHandler(bindService, authenticator, limiter);
+        AuthMessageHandler handler = new AuthMessageHandler(
+                bindService, provider(authenticator), provider(limiter), null);
 
         UserConnection connection = new UserConnection();
         connection.setConnectionID("conn-rl-1");
@@ -88,7 +91,8 @@ class AuthAdmissionLimiterTest {
         ImTokenAuthenticator authenticator = mock(ImTokenAuthenticator.class);
         AtomicLong clock = new AtomicLong(1_000_000_000L);
         AuthAdmissionLimiter limiter = new AuthAdmissionLimiter(1, 1, clock::get);
-        AuthMessageHandler handler = new AuthMessageHandler(bindService, authenticator, limiter);
+        AuthMessageHandler handler = new AuthMessageHandler(
+                bindService, provider(authenticator), provider(limiter), null);
 
         EmbeddedChannel closedChannel = new EmbeddedChannel();
         closedChannel.close();
@@ -104,5 +108,12 @@ class AuthAdmissionLimiterTest {
         assertFalse(result.isSuccess());
         verify(authenticator, never()).authenticate(anyString());
         assertTrue(limiter.tryAcquire(), "已关闭连接不应消耗限流令牌");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> ObjectProvider<T> provider(T value) {
+        ObjectProvider<T> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(value);
+        return provider;
     }
 }

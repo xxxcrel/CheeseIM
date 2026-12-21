@@ -41,8 +41,10 @@ class DeliveryStateServiceImplTest {
         when(conversationState.getUserMaxSeq("u2", "s:u1:u2")).thenReturn(12L);
         when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 12L))
                 .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true));
-        DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(conversations, conversationState, deliveryState, writer,
-                mock(UserConversationSyncPointRepository.class), null, null);
+        DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
+                conversations, deliveryState, writer, null, null, null,
+                ConversationVisibilityResolver.basic(conversationState, mock(UserConversationSyncPointRepository.class)),
+                null, DeliveryStateServiceImpl.DEFAULT_CONTROL_EVENT_TTL_DAYS, Runnable::run, false, null);
 
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 99L, "op-1");
 
@@ -62,8 +64,10 @@ class DeliveryStateServiceImplTest {
         when(syncPoints.getMaxSeq("u2", "s:u1:u2")).thenReturn(7L);
         when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 7L))
                 .thenReturn(new DeliveryStateStore.AdvanceResult(7L, true));
-        DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(conversations, conversationState, deliveryState,
-                mock(DeliverySeqPersistenceWriter.class), syncPoints, null, null);
+        DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
+                conversations, deliveryState, mock(DeliverySeqPersistenceWriter.class), null, null, null,
+                ConversationVisibilityResolver.basic(conversationState, syncPoints),
+                null, DeliveryStateServiceImpl.DEFAULT_CONTROL_EVENT_TTL_DAYS, Runnable::run, false, null);
 
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 99L, "op-2");
 
@@ -91,9 +95,10 @@ class DeliveryStateServiceImplTest {
         when(controlEvents.appendPartitioned(ArgumentMatchers.any()))
                 .thenReturn(List.of(saved));
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, conversationState, deliveryState, writer,
-                mock(UserConversationSyncPointRepository.class),
-                controlEvents, new ObjectMapper());
+                conversations, deliveryState, writer, controlEvents, null, null,
+                ConversationVisibilityResolver.basic(conversationState, mock(UserConversationSyncPointRepository.class)),
+                new ObjectMapper(), DeliveryStateServiceImpl.DEFAULT_CONTROL_EVENT_TTL_DAYS,
+                Runnable::run, false, null);
 
         long before = System.currentTimeMillis();
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 12L, "op-retry");
@@ -129,9 +134,9 @@ class DeliveryStateServiceImplTest {
 
         List<Runnable> queuedTasks = new ArrayList<>();
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, conversationState, deliveryState, writer,
-                mock(UserConversationSyncPointRepository.class),
-                controlEvents, new ObjectMapper(), 7L, queuedTasks::add, false);
+                conversations, deliveryState, writer, controlEvents, null, null,
+                ConversationVisibilityResolver.basic(conversationState, mock(UserConversationSyncPointRepository.class)),
+                new ObjectMapper(), 7L, queuedTasks::add, false, null);
 
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 15L, "op-async");
 

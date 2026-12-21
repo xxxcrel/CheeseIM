@@ -28,8 +28,6 @@ import java.util.List;
 public class DeliverySeqPersistenceWriter implements DrainParticipant {
 
     private static final Logger log = CommonLoggers.POSTBOOK;
-    private static final int DEFAULT_WORKER_COUNT = 4;
-    private static final int DEFAULT_QUEUE_CAPACITY_PER_WORKER = 20_000;
     private static final int DRAIN_BATCH_SIZE = 500;
 
     record Entry(String userId, String deviceId, String conversationId, long seq) {
@@ -47,18 +45,6 @@ public class DeliverySeqPersistenceWriter implements DrainParticipant {
             @Value("${cheeseim.delivery-state.writer-workers:4}") int workerCount,
             @Value("${cheeseim.delivery-state.writer-queue-capacity:20000}") int queueCapacityPerWorker) {
         this(repository, Math.max(1, workerCount), Math.max(1, queueCapacityPerWorker), true);
-    }
-
-    public DeliverySeqPersistenceWriter(DeviceConversationDeliveryRepository repository) {
-        this(repository, DEFAULT_WORKER_COUNT, DEFAULT_QUEUE_CAPACITY_PER_WORKER, true);
-    }
-
-    DeliverySeqPersistenceWriter(DeviceConversationDeliveryRepository repository, boolean startWorkers) {
-        this(repository, 1, DEFAULT_QUEUE_CAPACITY_PER_WORKER, startWorkers);
-    }
-
-    DeliverySeqPersistenceWriter(DeviceConversationDeliveryRepository repository, int queueCapacity, boolean startWorkers) {
-        this(repository, 1, queueCapacity, startWorkers);
     }
 
     DeliverySeqPersistenceWriter(

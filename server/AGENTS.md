@@ -247,7 +247,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 ## 12. 代码风格补丁
 
 - 缩进与对齐以 `server/.editorconfig` 为准：UTF-8、LF、4 空格缩进、8 空格续行缩进；禁止按 `(` 做非 4 倍数列对齐，禁止字段声明多空格水平对齐，禁止尾随空白与通配符 import（`import ...*`）。
-- Spring Bean 一律构造器注入，禁止 `@Autowired` / `@Resource` / `@Inject` 字段注入；单构造器 Bean 省略 `@Autowired`，多构造器 Bean 统一导入并在主注入构造器上标注 `@Autowired`（禁止全限定名 `@org.springframework.beans.factory.annotation.Autowired`）。`@DubboReference` 是 Dubbo 代理注入例外，按第 5 节统一处理。
+- Spring Bean 一律构造器注入，禁止 `@Autowired` / `@Resource` / `@Inject` 字段注入；普通 Bean（无配置读取、可选依赖、`ObjectProvider` 或特殊初始化逻辑）统一使用 Lombok `@RequiredArgsConstructor` 配合 `private final` 字段，单构造器 Bean 省略 `@Autowired`；存在配置读取、可选依赖或特殊初始化的复杂 Bean 保留一个显式主构造器（禁止在生产代码中叠加仅供测试使用的便捷重载），多构造器 Bean 统一导入并在主注入构造器上标注 `@Autowired`（禁止全限定名 `@org.springframework.beans.factory.annotation.Autowired`）。`@DubboReference` 是 Dubbo 代理注入例外，按第 5 节统一处理。
 - 可变数据载体（`*Doc`、`common-api` DTO/Event/Auth/Group、`postdesk` Request/Response、`*Properties` 及内部可变 POJO）统一使用 Lombok `@Data`（保留定制构造器、校验/归一化 setter 与脱敏 `toString`）；纯内部不可变值对象统一使用 `record`，多行组件列表按 `base + 8` 续行，空体使用换行 `{\n}`。
 - `Optional<T>` 不作字段、不作入参，只作返回值。
 - 公共方法参数校验优先 `jakarta.validation`，业务层补防御式。

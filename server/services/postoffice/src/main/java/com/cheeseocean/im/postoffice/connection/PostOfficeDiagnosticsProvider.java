@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.core.ops.OpsDiagnosticsProvider;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -14,13 +15,10 @@ import java.util.Map;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class PostOfficeDiagnosticsProvider implements OpsDiagnosticsProvider {
 
     private final ConnectionManager connectionManager;
-
-    public PostOfficeDiagnosticsProvider(ConnectionManager connectionManager) {
-        this.connectionManager = connectionManager;
-    }
 
     @Override
     public Map<String, Object> diagnoseUser(String userId) {

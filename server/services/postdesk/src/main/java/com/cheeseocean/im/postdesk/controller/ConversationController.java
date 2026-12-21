@@ -25,6 +25,7 @@ import jakarta.validation.Valid;
 import com.cheeseocean.im.postdesk.model.response.PullMessagesResponse;
 import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -44,13 +45,10 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/api/im/conversations")
+@RequiredArgsConstructor
 public class ConversationController {
 
     private final ConversationFacade conversationFacade;
-
-    public ConversationController(ConversationFacade conversationFacade) {
-        this.conversationFacade = conversationFacade;
-    }
 
     @GetMapping
     public List<ConversationResponse> list(SessionPrincipal session, ListConversationsRequest request) {

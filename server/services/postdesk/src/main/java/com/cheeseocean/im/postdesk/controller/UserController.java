@@ -8,6 +8,7 @@ import com.cheeseocean.im.postdesk.model.response.UserProfileResponse;
 import com.cheeseocean.im.postdesk.model.response.UserSettingsResponse;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -26,13 +27,10 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/api/im/user")
+@RequiredArgsConstructor
 public class UserController {
 
     private final UserFacade userFacade;
-
-    public UserController(UserFacade userFacade) {
-        this.userFacade = userFacade;
-    }
 
     /** 查询当前登录用户基础资料。 */
     @GetMapping("/profile")

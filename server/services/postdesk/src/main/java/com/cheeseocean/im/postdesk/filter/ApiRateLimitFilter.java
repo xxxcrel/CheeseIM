@@ -40,9 +40,6 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
     private final RedisFixedWindowRateLimiter rateLimiter;
     private final ImTokenService tokenService;
     private final ApiRateLimitProperties properties;
-    private final boolean enabled;
-    private final long requestsPerWindow;
-    private final long authenticatedIpRequestsPerWindow;
     private final int trustedProxyHops;
 
     @Autowired
@@ -50,77 +47,27 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             StringRedisTemplate redisTemplate,
             ObjectProvider<ImTokenService> tokenServiceProvider,
             ApiRateLimitProperties properties) {
-        this(redisTemplate,
+        this(
+                redisTemplate,
                 Clock.systemUTC(),
                 tokenServiceProvider == null ? null : tokenServiceProvider.getIfAvailable(),
-                properties,
-                properties.isEnabled(),
-                properties.getRequestsPerWindow(),
-                properties.getAuthenticatedIpRequestsPerWindow(),
-                properties.getWindowSeconds(),
-                properties.getTrustedProxyHops(),
-                properties.getFailOpenRetryMillis());
-    }
-
-    ApiRateLimitFilter(
-            StringRedisTemplate redisTemplate,
-            Clock clock,
-            boolean enabled,
-            long requestsPerWindow,
-            long windowSeconds,
-            int trustedProxyHops,
-            long failOpenRetryMillis) {
-        this(redisTemplate, clock, null, null, enabled, requestsPerWindow, requestsPerWindow,
-                windowSeconds, trustedProxyHops, failOpenRetryMillis);
-    }
-
-    ApiRateLimitFilter(
-            StringRedisTemplate redisTemplate,
-            Clock clock,
-            boolean enabled,
-            long requestsPerWindow,
-            long authenticatedIpRequestsPerWindow,
-            long windowSeconds,
-            int trustedProxyHops,
-            long failOpenRetryMillis) {
-        this(redisTemplate, clock, null, null, enabled, requestsPerWindow, authenticatedIpRequestsPerWindow,
-                windowSeconds, trustedProxyHops, failOpenRetryMillis);
+                properties);
     }
 
     ApiRateLimitFilter(
             StringRedisTemplate redisTemplate,
             Clock clock,
             ImTokenService tokenService,
-            boolean enabled,
-            long requestsPerWindow,
-            long authenticatedIpRequestsPerWindow,
-            long windowSeconds,
-            int trustedProxyHops,
-            long failOpenRetryMillis) {
-        this(redisTemplate, clock, tokenService, null, enabled, requestsPerWindow,
-                authenticatedIpRequestsPerWindow, windowSeconds, trustedProxyHops, failOpenRetryMillis);
-    }
-
-    private ApiRateLimitFilter(
-            StringRedisTemplate redisTemplate,
-            Clock clock,
-            ImTokenService tokenService,
-            ApiRateLimitProperties properties,
-            boolean enabled,
-            long requestsPerWindow,
-            long authenticatedIpRequestsPerWindow,
-            long windowSeconds,
-            int trustedProxyHops,
-            long failOpenRetryMillis) {
+            ApiRateLimitProperties properties) {
         this.rateLimiter = new RedisFixedWindowRateLimiter(
-                redisTemplate, clock, windowSeconds, failOpenRetryMillis, "");
+                redisTemplate,
+                clock,
+                properties.getWindowSeconds(),
+                properties.getFailOpenRetryMillis(),
+                "");
         this.tokenService = tokenService;
         this.properties = properties;
-        this.enabled = enabled;
-        this.requestsPerWindow = Math.min(1_000_000_000L, Math.max(1L, requestsPerWindow));
-        this.authenticatedIpRequestsPerWindow = Math.min(
-                1_000_000_000L, Math.max(this.requestsPerWindow, authenticatedIpRequestsPerWindow));
-        this.trustedProxyHops = Math.min(10, Math.max(0, trustedProxyHops));
+        this.trustedProxyHops = Math.min(10, Math.max(0, properties.getTrustedProxyHops()));
     }
 
     @Override
@@ -138,8 +85,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             @NonNull HttpServletRequest request,
             @NonNull HttpServletResponse response,
             @NonNull FilterChain filterChain) throws ServletException, IOException {
-        boolean currentEnabled = properties != null ? properties.isEnabled() : enabled;
-        if (!currentEnabled) {
+        if (!properties.isEnabled()) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -149,12 +95,8 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
                 RedisFixedWindowRateLimiter.sha256Hex(resolveClientAddress(request)),
                 rateLimiter.windowBucket(now));
         String authHeader = request.getHeader("Authorization");
-        long anonLimit = properties != null
-                ? Math.min(1_000_000_000L, Math.max(1L, properties.getRequestsPerWindow()))
-                : requestsPerWindow;
-        long authLimit = properties != null
-                ? Math.min(1_000_000_000L, Math.max(anonLimit, properties.getAuthenticatedIpRequestsPerWindow()))
-                : authenticatedIpRequestsPerWindow;
+        long anonLimit = Math.min(1_000_000_000L, Math.max(1L, properties.getRequestsPerWindow()));
+        long authLimit = Math.min(1_000_000_000L, Math.max(anonLimit, properties.getAuthenticatedIpRequestsPerWindow()));
         long effectiveLimit = hasVerifiedBearerToken(request, authHeader) ? authLimit : anonLimit;
         if (rateLimiter.allow(key, effectiveLimit, now)) {
             filterChain.doFilter(request, response);

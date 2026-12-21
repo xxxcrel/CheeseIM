@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.enums.ConnectionState;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
+import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
@@ -49,7 +50,7 @@ class WsServerHandlerTest {
         BusinessMessageExecutor executor = mock(BusinessMessageExecutor.class);
         ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
         when(executor.submit(any(Channel.class), task.capture())).thenReturn(true);
-        WsServerHandler serverHandler = new WsServerHandler(manager, factory, executor);
+        WsServerHandler serverHandler = new WsServerHandler(manager, factory, executor, new ServerProperties());
         byte[] payload = ProtoClientEnvelope.newBuilder()
                 .setCommand(CommandType.CHAT_SEND.getCode())
                 .setRequestId("ws-1")
@@ -78,7 +79,7 @@ class WsServerHandlerTest {
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5147));
         when(manager.registerPendingConnection(any(UserConnection.class))).thenReturn(false);
 
-        WsServerHandler serverHandler = new WsServerHandler(manager, factory, immediateExecutor());
+        WsServerHandler serverHandler = new WsServerHandler(manager, factory, immediateExecutor(), new ServerProperties());
         serverHandler.channelActive(ctx);
 
         verify(manager).registerPendingConnection(any(UserConnection.class));

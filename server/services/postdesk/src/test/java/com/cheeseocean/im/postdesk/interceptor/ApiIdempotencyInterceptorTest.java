@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postdesk.interceptor;
 
 import com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver;
+import com.cheeseocean.im.postdesk.filter.ApiIdempotencyProperties;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.store.idempotency.IdempotencyStore;
 import org.junit.jupiter.api.Test;
@@ -35,7 +36,7 @@ class ApiIdempotencyInterceptorTest {
         when(resolver.resolve(any(MockHttpServletRequest.class))).thenReturn(principal);
         when(store.putIfAbsent(anyString(), any(Duration.class))).thenReturn(true);
 
-        ApiIdempotencyInterceptor interceptor = new ApiIdempotencyInterceptor(resolver, store, true, 300L);
+        ApiIdempotencyInterceptor interceptor = new ApiIdempotencyInterceptor(resolver, store, properties(true, 300L));
         HandlerMethod handler = dummyWriteHandler();
 
         MockHttpServletRequest req500 = new MockHttpServletRequest("POST", "/api/im/conversations");
@@ -49,7 +50,7 @@ class ApiIdempotencyInterceptorTest {
 
         IdempotencyStore storeEx = mock(IdempotencyStore.class);
         when(storeEx.putIfAbsent(anyString(), any(Duration.class))).thenReturn(true);
-        ApiIdempotencyInterceptor interceptorEx = new ApiIdempotencyInterceptor(resolver, storeEx, true, 300L);
+        ApiIdempotencyInterceptor interceptorEx = new ApiIdempotencyInterceptor(resolver, storeEx, properties(true, 300L));
         MockHttpServletRequest reqEx = new MockHttpServletRequest("POST", "/api/im/conversations");
         reqEx.addHeader("Idempotency-Key", "req-ex");
         MockHttpServletResponse respEx = new MockHttpServletResponse();
@@ -68,7 +69,7 @@ class ApiIdempotencyInterceptorTest {
         when(resolver.resolve(any(MockHttpServletRequest.class))).thenReturn(principal);
         when(store.putIfAbsent(anyString(), any(Duration.class))).thenReturn(true, false);
 
-        ApiIdempotencyInterceptor interceptor = new ApiIdempotencyInterceptor(resolver, store, true, 300L);
+        ApiIdempotencyInterceptor interceptor = new ApiIdempotencyInterceptor(resolver, store, properties(true, 300L));
         HandlerMethod handler = dummyWriteHandler();
 
         MockHttpServletRequest firstReq = new MockHttpServletRequest("POST", "/api/im/conversations");
@@ -84,6 +85,13 @@ class ApiIdempotencyInterceptorTest {
         MockHttpServletResponse dupResp = new MockHttpServletResponse();
         assertFalse(interceptor.preHandle(dupReq, dupResp, handler));
         assertEquals(409, dupResp.getStatus());
+    }
+
+    private static ApiIdempotencyProperties properties(boolean enabled, long ttlSeconds) {
+        ApiIdempotencyProperties props = new ApiIdempotencyProperties();
+        props.setEnabled(enabled);
+        props.setTtlSeconds(ttlSeconds);
+        return props;
     }
 
     private static HandlerMethod dummyWriteHandler() throws NoSuchMethodException {

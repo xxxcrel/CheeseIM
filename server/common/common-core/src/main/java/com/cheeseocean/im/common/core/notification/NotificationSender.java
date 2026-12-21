@@ -13,6 +13,7 @@ import com.cheeseocean.im.common.api.rpc.MessageSender;
 import com.cheeseocean.im.common.core.util.IdGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -33,16 +34,13 @@ import java.util.stream.Collectors;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class NotificationSender {
 
     private final ObjectMapper objectMapper;
 
     @DubboReference(check = false, retries = 0)
     private MessageSender messageSender;
-
-    public NotificationSender(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
-    }
 
     /**
      * 向单个用户发送通知会话消息。

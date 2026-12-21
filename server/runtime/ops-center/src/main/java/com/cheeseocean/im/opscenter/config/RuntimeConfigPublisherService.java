@@ -13,6 +13,7 @@ import com.cheeseocean.im.opscenter.node.OpsAgentClient;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
+import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -29,6 +30,7 @@ import java.util.Map;
  * @author xxxcrel
  */
 @Service
+@RequiredArgsConstructor
 public class RuntimeConfigPublisherService {
 
     private static final Logger log = CommonLoggers.OPS;
@@ -38,19 +40,6 @@ public class RuntimeConfigPublisherService {
     private final NodeDiscoveryService discoveryService;
     private final OpsAgentClient agentClient;
     private final ObjectMapper objectMapper;
-
-    public RuntimeConfigPublisherService(
-            OpsRuntimeConfigRepository repository,
-            OpsAuditRepository auditRepository,
-            NodeDiscoveryService discoveryService,
-            OpsAgentClient agentClient,
-            ObjectMapper objectMapper) {
-        this.repository = repository;
-        this.auditRepository = auditRepository;
-        this.discoveryService = discoveryService;
-        this.agentClient = agentClient;
-        this.objectMapper = objectMapper;
-    }
 
     @PostConstruct
     public void reconcileOnStartup() {

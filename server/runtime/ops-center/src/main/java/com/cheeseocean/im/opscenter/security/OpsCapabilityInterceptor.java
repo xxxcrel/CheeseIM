@@ -3,6 +3,7 @@ package com.cheeseocean.im.opscenter.security;
 import com.cheeseocean.im.common.ops.OpsAgentHeaders;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -13,13 +14,10 @@ import org.springframework.web.servlet.HandlerInterceptor;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class OpsCapabilityInterceptor implements HandlerInterceptor {
 
     private final OpsCapabilityAuthorizer authorizer;
-
-    public OpsCapabilityInterceptor(OpsCapabilityAuthorizer authorizer) {
-        this.authorizer = authorizer;
-    }
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {

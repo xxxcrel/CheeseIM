@@ -12,6 +12,7 @@ import com.cheeseocean.im.postdesk.model.response.MediaUploadPartGrantResponse;
 import com.cheeseocean.im.postdesk.model.response.MediaUploadPlanResponse;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,13 +33,10 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/api/im/media")
+@RequiredArgsConstructor
 public class MediaController {
 
     private final MediaFacade mediaFacade;
-
-    public MediaController(MediaFacade mediaFacade) {
-        this.mediaFacade = mediaFacade;
-    }
 
     @PostMapping("/uploads")
     public MediaUploadPlanResponse createUpload(

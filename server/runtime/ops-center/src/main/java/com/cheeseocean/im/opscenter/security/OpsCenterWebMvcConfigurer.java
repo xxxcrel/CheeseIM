@@ -1,5 +1,6 @@
 package com.cheeseocean.im.opscenter.security;
 
+import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
@@ -10,13 +11,10 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  * @author xxxcrel
  */
 @Configuration
+@RequiredArgsConstructor
 public class OpsCenterWebMvcConfigurer implements WebMvcConfigurer {
 
     private final OpsCapabilityInterceptor capabilityInterceptor;
-
-    public OpsCenterWebMvcConfigurer(OpsCapabilityInterceptor capabilityInterceptor) {
-        this.capabilityInterceptor = capabilityInterceptor;
-    }
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {

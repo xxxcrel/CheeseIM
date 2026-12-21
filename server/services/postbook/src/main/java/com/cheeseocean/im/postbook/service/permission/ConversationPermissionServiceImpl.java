@@ -55,10 +55,6 @@ public class ConversationPermissionServiceImpl implements ConversationPermission
                 syncPointRepositoryProvider == null ? null : syncPointRepositoryProvider.getIfAvailable());
     }
 
-    public ConversationPermissionServiceImpl(GroupMemberRepository groupMemberRepository) {
-        this(groupMemberRepository, (GroupMemberEpochRepository) null, (UserConversationSyncPointRepository) null);
-    }
-
     ConversationPermissionServiceImpl(
             GroupMemberRepository groupMemberRepository,
             GroupMemberEpochRepository groupMemberEpochRepository,

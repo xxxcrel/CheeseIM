@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.core.ops.OpsConnectionSummaryProvider;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
@@ -14,13 +15,10 @@ import java.util.Map;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class PostOfficeOpsConnectionSummaryProvider implements OpsConnectionSummaryProvider {
 
     private final ConnectionManager connectionManager;
-
-    public PostOfficeOpsConnectionSummaryProvider(ConnectionManager connectionManager) {
-        this.connectionManager = connectionManager;
-    }
 
     @Override
     public ConnectionSummarySnapshot capture() {

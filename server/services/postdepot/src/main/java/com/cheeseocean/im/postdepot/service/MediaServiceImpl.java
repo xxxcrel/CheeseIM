@@ -124,29 +124,6 @@ public class MediaServiceImpl implements MediaService {
             MagicBytesDetector magicBytesDetector,
             AttachmentTokenSigner attachmentTokenSigner,
             MediaAccessAuthorizer accessAuthorizer,
-            MeterRegistry meterRegistry) {
-        this(
-                mediaRepository,
-                transactionExecutor,
-                providerRegistry,
-                objectStorageProperties,
-                mediaProperties,
-                magicBytesDetector,
-                attachmentTokenSigner,
-                accessAuthorizer,
-                null,
-                meterRegistry);
-    }
-
-    public MediaServiceImpl(
-            MediaRepository mediaRepository,
-            PersistenceTransactionExecutor transactionExecutor,
-            ObjectStorageProviderRegistry providerRegistry,
-            ObjectStorageProperties objectStorageProperties,
-            MediaProperties mediaProperties,
-            MagicBytesDetector magicBytesDetector,
-            AttachmentTokenSigner attachmentTokenSigner,
-            MediaAccessAuthorizer accessAuthorizer,
             MediaTaskWorkerService taskWorkerService,
             MeterRegistry meterRegistry) {
         this.mediaRepository = Objects.requireNonNull(mediaRepository, "mediaRepository");

@@ -1,6 +1,6 @@
 package com.cheeseocean.im.postbook.service.conversation;
 
-import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
+import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceTestFactory;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
@@ -71,7 +71,7 @@ class ConversationAuthorizationTest {
         UserConversationSyncPointRepository repairPoints = mock(UserConversationSyncPointRepository.class);
         when(repairPoints.findViewRepairCheckpoint(anyString())).thenReturn(
                 new UserConversationSyncPointRepository.ViewRepairCheckpoint(0L, null, 0L));
-        conversations = new ConversationServiceImpl(
+        conversations = ConversationServiceTestFactory.create(
                 views,
                 logs,
                 preferences,
@@ -79,7 +79,7 @@ class ConversationAuthorizationTest {
                 mock(GroupRepository.class),
                 mock(ConversationStateStore.class),
                 cache,
-                new ConversationPermissionServiceImpl(members),
+                ConversationPermissionServiceTestFactory.create(members),
                 Runnable::run,
                 PostCommitCacheInvalidator.manual(),
                 System::currentTimeMillis,

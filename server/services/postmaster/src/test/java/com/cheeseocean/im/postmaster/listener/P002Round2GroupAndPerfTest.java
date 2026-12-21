@@ -547,7 +547,7 @@ class P002Round2GroupAndPerfTest {
                     .thenReturn(true);
 
             IngressMessageInboxStore inbox = new SimpleInboxStore();
-            MessageProducer messageProducer = new MessageProducer(queue);
+            MessageProducer messageProducer = new MessageProducer(queue, new ObjectMapper(), 786432);
             GroupFanoutPlanner planner = new GroupFanoutPlanner(Math.min(200, memberPageSize), 50, 524_288);
             this.ingressListener = new IngressEventListener(
                     messageProducer,
@@ -558,6 +558,7 @@ class P002Round2GroupAndPerfTest {
                     writer,
                     inbox,
                     historyRepository,
+                    null,
                     true);
             ReflectionTestUtils.setField(this.ingressListener, "conversationService", conversationService);
 

@@ -6,6 +6,7 @@ import com.cheeseocean.im.postdesk.model.request.SendFriendRequestRequest;
 import com.cheeseocean.im.postdesk.model.response.FriendRequestResponse;
 import com.cheeseocean.im.postdesk.model.response.FriendshipResponse;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -20,13 +21,10 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/api/im/friends")
+@RequiredArgsConstructor
 public class FriendController {
 
     private final FriendFacade friendFacade;
-
-    public FriendController(FriendFacade friendFacade) {
-        this.friendFacade = friendFacade;
-    }
 
     @GetMapping
     public List<FriendshipResponse> list(SessionPrincipal session) {

@@ -105,7 +105,7 @@ class GatewayPushServerTest {
 
         server = new GatewayPushServer(
                 properties, transportSupport, onlineDispatcher, connectionManager,
-                nodeIdentityProvider, redisProvider);
+                nodeIdentityProvider, redisProvider, null);
         server.start();
 
         BlockingQueue<GatewayPushFrame> responses = new LinkedBlockingQueue<>();
@@ -195,7 +195,7 @@ class GatewayPushServerTest {
         ObjectProvider<StringRedisTemplate> redisProvider = mock(ObjectProvider.class);
         GatewayPushServer unauthServer = new GatewayPushServer(
                 properties, transportSupport, mock(OnlineDispatcher.class), mock(ConnectionManager.class),
-                mock(NodeIdentityProvider.class), redisProvider);
+                mock(NodeIdentityProvider.class), redisProvider, null);
 
         Assertions.assertThrows(IllegalStateException.class, unauthServer::start);
     }

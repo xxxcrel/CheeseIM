@@ -10,9 +10,7 @@ import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
-import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
@@ -75,52 +73,6 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         this(conversationService, deliveryStateStore, persistenceWriter, controlEventRepository,
                 deliveredBatchWriter, notificationBatchDispatcher, visibilityResolver, objectMapper,
                 controlEventTtlDays, Runnable::run, false, null);
-    }
-
-    public DeliveryStateServiceImpl(
-            ConversationService conversationService,
-            ConversationStateStore conversationStateStore,
-            DeliveryStateStore deliveryStateStore,
-            DeliverySeqPersistenceWriter persistenceWriter,
-            UserConversationSyncPointRepository syncPointRepository,
-            ConversationControlEventRepository controlEventRepository,
-            ObjectMapper objectMapper,
-            long controlEventTtlDays) {
-        this(conversationService, deliveryStateStore, persistenceWriter, controlEventRepository,
-                null, null,
-                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
-                objectMapper, controlEventTtlDays, Runnable::run, false, null);
-    }
-
-    public DeliveryStateServiceImpl(
-            ConversationService conversationService,
-            ConversationStateStore conversationStateStore,
-            DeliveryStateStore deliveryStateStore,
-            DeliverySeqPersistenceWriter persistenceWriter,
-            UserConversationSyncPointRepository syncPointRepository,
-            ConversationControlEventRepository controlEventRepository,
-            ObjectMapper objectMapper) {
-        this(conversationService, deliveryStateStore, persistenceWriter, controlEventRepository,
-                null, null,
-                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
-                objectMapper, DEFAULT_CONTROL_EVENT_TTL_DAYS, Runnable::run, false, null);
-    }
-
-    DeliveryStateServiceImpl(
-            ConversationService conversationService,
-            ConversationStateStore conversationStateStore,
-            DeliveryStateStore deliveryStateStore,
-            DeliverySeqPersistenceWriter persistenceWriter,
-            UserConversationSyncPointRepository syncPointRepository,
-            ConversationControlEventRepository controlEventRepository,
-            ObjectMapper objectMapper,
-            long controlEventTtlDays,
-            Executor notifyExecutor,
-            boolean ownsExecutor) {
-        this(conversationService, deliveryStateStore, persistenceWriter, controlEventRepository,
-                null, null,
-                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
-                objectMapper, controlEventTtlDays, notifyExecutor, ownsExecutor, null);
     }
 
     DeliveryStateServiceImpl(

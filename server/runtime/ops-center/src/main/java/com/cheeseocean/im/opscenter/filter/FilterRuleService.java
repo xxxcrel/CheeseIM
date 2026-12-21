@@ -11,6 +11,7 @@ import com.cheeseocean.im.opscenter.audit.OpsAuditRepository;
 import com.cheeseocean.im.opscenter.node.NodeDiscoveryService;
 import com.cheeseocean.im.opscenter.node.OpsAgentClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -26,6 +27,7 @@ import java.util.Map;
  * @author xxxcrel
  */
 @Service
+@RequiredArgsConstructor
 public class FilterRuleService {
 
     public static final int MAX_REGEX_RULES = 200;
@@ -36,19 +38,6 @@ public class FilterRuleService {
     private final NodeDiscoveryService discoveryService;
     private final OpsAgentClient agentClient;
     private final ObjectMapper objectMapper;
-
-    public FilterRuleService(
-            OpsFilterRuleRepository repository,
-            OpsAuditRepository auditRepository,
-            NodeDiscoveryService discoveryService,
-            OpsAgentClient agentClient,
-            ObjectMapper objectMapper) {
-        this.repository = repository;
-        this.auditRepository = auditRepository;
-        this.discoveryService = discoveryService;
-        this.agentClient = agentClient;
-        this.objectMapper = objectMapper;
-    }
 
     public List<OpsFilterRuleDTO> listRules() {
         return repository.listRules();

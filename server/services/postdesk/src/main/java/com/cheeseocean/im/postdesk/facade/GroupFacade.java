@@ -18,6 +18,7 @@ import com.cheeseocean.im.postdesk.model.request.MuteGroupMemberRequest;
 import com.cheeseocean.im.postdesk.model.request.UpdateGroupRequest;
 import com.cheeseocean.im.postdesk.model.response.GroupDetailResponse;
 import com.cheeseocean.im.postdesk.model.response.GroupMemberResponse;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -33,6 +34,7 @@ import java.util.Set;
  * @author xxxcrel
  */
 @Service
+@RequiredArgsConstructor
 public class GroupFacade {
 
     private static final int MAX_CREATE_MEMBERS = 500;
@@ -41,15 +43,6 @@ public class GroupFacade {
     private final GroupMembershipQueryService groupMembershipQueryService;
     private final GroupMembershipCommandService groupMembershipCommandService;
     private final UserInfoService userInfoService;
-
-    public GroupFacade(
-            GroupMembershipQueryService groupMembershipQueryService,
-            GroupMembershipCommandService groupMembershipCommandService,
-            UserInfoService userInfoService) {
-        this.groupMembershipQueryService = groupMembershipQueryService;
-        this.groupMembershipCommandService = groupMembershipCommandService;
-        this.userInfoService = userInfoService;
-    }
 
     /** 创建群聊，当前登录用户自动成为群主并同步初始化所有成员群会话。 */
     public GroupDetailResponse createGroup(SessionPrincipal session, CreateGroupRequest request) {

@@ -11,6 +11,7 @@ import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -151,7 +152,7 @@ class P101SuperGroupDiscoveryAndFanoutTest {
         io.micrometer.core.instrument.Metrics.addRegistry(registry);
         try {
             QueueAdapter queue = mock(QueueAdapter.class);
-            MessageProducer producer = new MessageProducer(queue);
+            MessageProducer producer = new MessageProducer(queue, new ObjectMapper(), 786432);
 
             Message msg = new Message();
             msg.setServerMsgId("srv-fanout-1");

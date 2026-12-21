@@ -1,6 +1,5 @@
 package com.cheeseocean.im.postoffice.config;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -13,7 +12,6 @@ import org.springframework.stereotype.Component;
 @Component
 public class NodeIdentityProvider extends com.cheeseocean.im.common.core.node.NodeIdentityProvider {
 
-    @Autowired
     public NodeIdentityProvider(
             @Value("${cheeseim.node.id:}") String configuredNodeId,
             @Value("${spring.application.name:cheese-im-postoffice}") String applicationName,

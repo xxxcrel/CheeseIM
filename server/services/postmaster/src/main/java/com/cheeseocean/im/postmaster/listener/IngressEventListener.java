@@ -42,7 +42,6 @@ import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -90,7 +89,6 @@ public class IngressEventListener {
     /**
      * Spring 主注入构造器。
      */
-    @Autowired
     public IngressEventListener(
             MessageProducer messageProducer,
             GroupMembershipFacade groupMembershipFacade,
@@ -103,80 +101,6 @@ public class IngressEventListener {
             ObjectProvider<SuperGroupSeqNudgeService> superGroupSeqNudgeServiceProvider,
             @Value("${cheeseim.postmaster.ingress.cross-conversation-batch-enabled:true}")
             boolean crossConversationBatchEnabled) {
-        this(
-                messageProducer,
-                groupMembershipFacade,
-                messagePolicyEngine,
-                groupFanoutPlanner,
-                conversationStateStore,
-                userMaxSeqPersistenceWriter,
-                ingressMessageInboxStore,
-                messageHistoryRepository,
-                superGroupSeqNudgeServiceProvider == null ? null : superGroupSeqNudgeServiceProvider.getIfAvailable(),
-                crossConversationBatchEnabled);
-    }
-
-    /**
-     * 测试与显式装配构造器，允许指定是否启用跨会话合批处理。
-     */
-    public IngressEventListener(
-            MessageProducer messageProducer,
-            GroupMembershipFacade groupMembershipFacade,
-            MessagePolicyEngine messagePolicyEngine,
-            GroupFanoutPlanner groupFanoutPlanner,
-            ConversationStateStore conversationStateStore,
-            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
-            IngressMessageInboxStore ingressMessageInboxStore,
-            MessageHistoryRepository messageHistoryRepository,
-            boolean crossConversationBatchEnabled) {
-        this(
-                messageProducer,
-                groupMembershipFacade,
-                messagePolicyEngine,
-                groupFanoutPlanner,
-                conversationStateStore,
-                userMaxSeqPersistenceWriter,
-                ingressMessageInboxStore,
-                messageHistoryRepository,
-                (SuperGroupSeqNudgeService) null,
-                crossConversationBatchEnabled);
-    }
-
-    /**
-     * 测试便捷构造器，默认按逐运行段执行。
-     */
-    public IngressEventListener(
-            MessageProducer messageProducer,
-            GroupMembershipFacade groupMembershipFacade,
-            MessagePolicyEngine messagePolicyEngine,
-            GroupFanoutPlanner groupFanoutPlanner,
-            ConversationStateStore conversationStateStore,
-            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
-            IngressMessageInboxStore ingressMessageInboxStore,
-            MessageHistoryRepository messageHistoryRepository) {
-        this(
-                messageProducer,
-                groupMembershipFacade,
-                messagePolicyEngine,
-                groupFanoutPlanner,
-                conversationStateStore,
-                userMaxSeqPersistenceWriter,
-                ingressMessageInboxStore,
-                messageHistoryRepository,
-                false);
-    }
-
-    private IngressEventListener(
-            MessageProducer messageProducer,
-            GroupMembershipFacade groupMembershipFacade,
-            MessagePolicyEngine messagePolicyEngine,
-            GroupFanoutPlanner groupFanoutPlanner,
-            ConversationStateStore conversationStateStore,
-            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
-            IngressMessageInboxStore ingressMessageInboxStore,
-            MessageHistoryRepository messageHistoryRepository,
-            SuperGroupSeqNudgeService superGroupSeqNudgeService,
-            boolean crossConversationBatchEnabled) {
         this.messageProducer = messageProducer;
         this.groupMembershipFacade = groupMembershipFacade;
         this.messagePolicyEngine = messagePolicyEngine;
@@ -185,7 +109,9 @@ public class IngressEventListener {
         this.userMaxSeqPersistenceWriter = userMaxSeqPersistenceWriter;
         this.ingressMessageInboxStore = ingressMessageInboxStore;
         this.messageHistoryRepository = messageHistoryRepository;
-        this.superGroupSeqNudgeService = superGroupSeqNudgeService;
+        this.superGroupSeqNudgeService = superGroupSeqNudgeServiceProvider == null
+                ? null
+                : superGroupSeqNudgeServiceProvider.getIfAvailable();
         this.crossConversationBatchEnabled = crossConversationBatchEnabled;
     }
 
@@ -207,6 +133,7 @@ public class IngressEventListener {
                 null,
                 ingressMessageInboxStore,
                 messageHistoryRepository,
+                null,
                 false);
         this.conversationService = conversationService;
     }

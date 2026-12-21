@@ -110,7 +110,7 @@ class BusinessExecutorIsolationTest {
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5147));
         when(manager.getConnectionByChannel(channel)).thenReturn(authenticatedConnection());
 
-        WsServerHandler wsHandler = new WsServerHandler(manager, factory, executor);
+        WsServerHandler wsHandler = new WsServerHandler(manager, factory, executor, new ServerProperties());
 
         byte[] deliveryBytes = ProtoClientEnvelope.newBuilder()
                 .setCommand(CommandType.CHAT_DELIVERY.getCode())

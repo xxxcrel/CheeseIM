@@ -25,6 +25,7 @@ import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -68,14 +69,16 @@ class P004IngressAndHistoryIdempotencyTest {
         historyRepo.seedPersisted("s:A:B", 42L, original);
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 writer,
                 inbox,
-                historyRepo);
+                historyRepo,
+                null,
+                false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
         // 模拟 send-inbox 与 ingress-inbox 均过期/丢失后，网关重新受理并打上当前新鲜 sendTime
@@ -99,14 +102,16 @@ class P004IngressAndHistoryIdempotencyTest {
         InMemoryIngressInbox inbox = new InMemoryIngressInbox();
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 writer,
                 inbox,
-                historyRepo);
+                historyRepo,
+                null,
+                false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
         long t0 = System.currentTimeMillis() - 10_000L;
@@ -144,7 +149,7 @@ class P004IngressAndHistoryIdempotencyTest {
                 privateMessage(conflictId, "cli-c1", "A", "B", "original-body", 1_000_000L, true));
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 10, 524288),
@@ -152,6 +157,7 @@ class P004IngressAndHistoryIdempotencyTest {
                 writer,
                 inbox,
                 historyRepo,
+                null,
                 true);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -184,7 +190,7 @@ class P004IngressAndHistoryIdempotencyTest {
 
         InMemoryIngressInbox inbox = new InMemoryIngressInbox();
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 10, 524288),
@@ -192,6 +198,7 @@ class P004IngressAndHistoryIdempotencyTest {
                 mock(UserMaxSeqPersistenceWriter.class),
                 inbox,
                 historyRepo,
+                null,
                 true);
 
         Message ok0 = privateMessage("srv-ok-0", "cli-ok-0", "u1", "u2", "body", 1000L, true);
@@ -221,14 +228,16 @@ class P004IngressAndHistoryIdempotencyTest {
                 privateMessage("msg_original_stable", "cli-redrive-1", "A", "B", "redrive-body", 1_000_000L, true));
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 writer,
                 inbox,
-                historyRepo);
+                historyRepo,
+                null,
+                false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
         // 模拟管理重放携带不同 serverMsgId 但相同业务三元组与相同正文

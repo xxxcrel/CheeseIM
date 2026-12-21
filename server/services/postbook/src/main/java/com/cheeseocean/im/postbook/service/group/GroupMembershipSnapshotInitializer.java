@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
@@ -21,6 +22,7 @@ import java.util.UUID;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class GroupMembershipSnapshotInitializer {
 
     private static final long BASELINE_VERSION = 1L;
@@ -29,15 +31,6 @@ public class GroupMembershipSnapshotInitializer {
     private final GroupRepository groupRepository;
     private final GroupMemberRepository groupMemberRepository;
     private final GroupMemberEpochRepository groupMemberEpochRepository;
-
-    public GroupMembershipSnapshotInitializer(
-            GroupRepository groupRepository,
-            GroupMemberRepository groupMemberRepository,
-            GroupMemberEpochRepository groupMemberEpochRepository) {
-        this.groupRepository = groupRepository;
-        this.groupMemberRepository = groupMemberRepository;
-        this.groupMemberEpochRepository = groupMemberEpochRepository;
-    }
 
     /**
      * 返回可供权限结果和扩散任务使用的权威成员版本。

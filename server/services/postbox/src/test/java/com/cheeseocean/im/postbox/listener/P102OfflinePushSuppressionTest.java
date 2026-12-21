@@ -140,7 +140,7 @@ class P102OfflinePushSuppressionTest {
 
         ObjectProvider<OnlineRouteService> routeProvider = mock(ObjectProvider.class);
         when(routeProvider.getIfAvailable()).thenReturn(routeService);
-        OfflinePushEventListener listener = new OfflinePushEventListener(messagePushService, routeProvider);
+        OfflinePushEventListener listener = new OfflinePushEventListener(messagePushService, routeProvider, null);
 
         byte[] p1 = ProtoOfflinePushEventMapper.toProto(
                 buildEvent("m-on", "u-online", OfflinePushTriggerReason.ROUTE_ABSENT)).toByteArray();

@@ -3,6 +3,7 @@ package com.cheeseocean.im.postdesk.controller;
 import com.cheeseocean.im.postdesk.model.request.BlacklistActionRequest;
 import com.cheeseocean.im.common.api.friend.FriendRelationService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,13 +22,10 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/api/im/blacklist")
+@RequiredArgsConstructor
 public class BlacklistController {
 
     private final FriendRelationService friendRelationService;
-
-    public BlacklistController(FriendRelationService friendRelationService) {
-        this.friendRelationService = friendRelationService;
-    }
 
     @GetMapping
     public List<String> list(SessionPrincipal session) {

@@ -163,7 +163,7 @@ class IngressCanonicalBatchTest {
         when(f.membership.loadGroupMembersPage(eq("crew"), eq(7L), anyLong(), anyString(), anyString(), anyInt()))
                 .thenReturn(page);
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
-                f.mapper, f.membership, f.planner, new MessageProducer(f.queue), f.state, f.writer,
+                f.mapper, f.membership, f.planner, new MessageProducer(f.queue, f.mapper, 786432), f.state, f.writer,
                 mock(GroupFanoutJobStore.class), 200, 60);
         ReflectionTestUtils.setField(worker, "conversationService", f.conversations);
         f.fanouts.forEach(worker::handle);
@@ -873,8 +873,9 @@ class IngressCanonicalBatchTest {
                 publications++;
                 return null;
             }).when(queue).sendBatch(eq(TopicNames.GROUP_FANOUT), anyList());
-            listener = new IngressEventListener(new MessageProducer(queue), membership,
-                    new DefaultMessagePolicyEngine(), planner, state, writer, inbox, historyRepo);
+            listener = new IngressEventListener(new MessageProducer(queue, mapper, 786432), membership,
+                    new DefaultMessagePolicyEngine(), planner, state, writer, inbox, historyRepo,
+                    null, false);
             ReflectionTestUtils.setField(listener, "conversationService", conversations);
         }
 

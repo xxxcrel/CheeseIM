@@ -21,6 +21,7 @@ import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
+import lombok.RequiredArgsConstructor;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
@@ -45,6 +46,7 @@ import java.util.function.IntFunction;
  */
 @Service
 @DubboService
+@RequiredArgsConstructor
 public class HistoryQueryService implements MessageHistoryQueryService {
 
     private static final int DEFAULT_HISTORY_LIMIT = 50;
@@ -61,13 +63,6 @@ public class HistoryQueryService implements MessageHistoryQueryService {
 
     @DubboReference(check = false)
     private ConversationPermissionService conversationPermissionService;
-
-    public HistoryQueryService(
-            MessageHistoryRepository messageHistoryRepository,
-            MessagePreviewResolver messagePreviewResolver) {
-        this.messageHistoryRepository = messageHistoryRepository;
-        this.messagePreviewResolver = messagePreviewResolver;
-    }
 
     /**
      * 读取最近一页历史消息。

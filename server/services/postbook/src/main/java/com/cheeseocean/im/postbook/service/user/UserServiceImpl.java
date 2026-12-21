@@ -12,7 +12,6 @@ import com.cheeseocean.im.common.core.business.repository.UserRepository;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.slf4j.Logger;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -52,7 +51,6 @@ public class UserServiceImpl implements UserInfoService {
     private final CacheRegion<User> userInfoCache;
     private final CacheRegion<Integer> userReceiveOptCache;
 
-    @Autowired
     public UserServiceImpl(
             UserRepository userRepository,
             CacheStore cacheStore,
@@ -61,10 +59,6 @@ public class UserServiceImpl implements UserInfoService {
         this.cacheInvalidator = Objects.requireNonNull(cacheInvalidator, "cacheInvalidator");
         this.userInfoCache = cacheStore.region(USER_INFO_PREFIX, User.class, USER_CACHE_TTL);
         this.userReceiveOptCache = cacheStore.region(USER_RECEIVE_OPTIONS_PREFIX, Integer.class, USER_CACHE_TTL);
-    }
-
-    public UserServiceImpl(UserRepository userRepository, CacheStore cacheStore) {
-        this(userRepository, cacheStore, PostCommitCacheInvalidator.manual());
     }
 
     @Override

@@ -9,6 +9,7 @@ import com.cheeseocean.im.common.api.dto.user.UpdateUserInfoRequest;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.user.UserInfoService;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -22,15 +23,12 @@ import java.util.Set;
  * @author xxxcrel
  */
 @Service
+@RequiredArgsConstructor
 public class UserFacade {
 
     private static final int MAX_BATCH_PROFILE_IDS = 100;
 
     private final UserInfoService userInfoService;
-
-    public UserFacade(UserInfoService userInfoService) {
-        this.userInfoService = userInfoService;
-    }
 
     /** 查询当前登录用户的公开基础资料（未注册时降级返回 userId）。 */
     public UserProfileResponse getCurrentUserProfile(SessionPrincipal session) {

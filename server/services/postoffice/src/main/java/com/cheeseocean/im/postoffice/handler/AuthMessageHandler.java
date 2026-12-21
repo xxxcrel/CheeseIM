@@ -18,7 +18,6 @@ import com.cheeseocean.im.postoffice.connection.ConnectionBindService;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -41,35 +40,21 @@ public class AuthMessageHandler implements MessageHandler {
     private final AuthAdmissionLimiter authAdmissionLimiter;
     private final LifecycleStateProvider lifecycleStateProvider;
 
-    @Autowired
     public AuthMessageHandler(
             ConnectionBindService connectionBindService,
             ObjectProvider<ImTokenAuthenticator> imTokenAuthenticatorProvider,
             ObjectProvider<AuthAdmissionLimiter> authAdmissionLimiterProvider,
             ObjectProvider<LifecycleStateProvider> lifecycleStateProvider) {
-        this(
-                connectionBindService,
-                imTokenAuthenticatorProvider.getIfAvailable(),
-                authAdmissionLimiterProvider.getIfAvailable(),
-                lifecycleStateProvider.getIfAvailable());
-    }
-
-    public AuthMessageHandler(
-            ConnectionBindService connectionBindService,
-            ImTokenAuthenticator imTokenAuthenticator,
-            AuthAdmissionLimiter authAdmissionLimiter) {
-        this(connectionBindService, imTokenAuthenticator, authAdmissionLimiter, null);
-    }
-
-    public AuthMessageHandler(
-            ConnectionBindService connectionBindService,
-            ImTokenAuthenticator imTokenAuthenticator,
-            AuthAdmissionLimiter authAdmissionLimiter,
-            LifecycleStateProvider lifecycleStateProvider) {
         this.connectionBindService = connectionBindService;
-        this.imTokenAuthenticator = imTokenAuthenticator;
-        this.authAdmissionLimiter = authAdmissionLimiter;
-        this.lifecycleStateProvider = lifecycleStateProvider;
+        this.imTokenAuthenticator = imTokenAuthenticatorProvider == null
+                ? null
+                : imTokenAuthenticatorProvider.getIfAvailable();
+        this.authAdmissionLimiter = authAdmissionLimiterProvider == null
+                ? null
+                : authAdmissionLimiterProvider.getIfAvailable();
+        this.lifecycleStateProvider = lifecycleStateProvider == null
+                ? null
+                : lifecycleStateProvider.getIfAvailable();
     }
 
     @Override

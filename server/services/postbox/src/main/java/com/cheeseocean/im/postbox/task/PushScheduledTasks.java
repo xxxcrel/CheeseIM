@@ -2,6 +2,7 @@ package com.cheeseocean.im.postbox.task;
 
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postbox.service.impl.DeviceTokenServiceImpl;
+import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -16,15 +17,12 @@ import org.springframework.stereotype.Component;
 @Component
 @EnableScheduling
 @ConditionalOnExpression("'${cheeseim.push.scheduled-tasks.enabled:true}' == 'true'")
+@RequiredArgsConstructor
 public class PushScheduledTasks {
 
     private static final Logger logger = CommonLoggers.POSTBOX;
 
     private final DeviceTokenServiceImpl deviceTokenService;
-
-    public PushScheduledTasks(DeviceTokenServiceImpl deviceTokenService) {
-        this.deviceTokenService = deviceTokenService;
-    }
 
     /**
      * 定期清理过期设备 Token。

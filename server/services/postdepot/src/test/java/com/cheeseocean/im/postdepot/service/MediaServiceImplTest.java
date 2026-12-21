@@ -188,6 +188,7 @@ class MediaServiceImplTest {
                 new MagicBytesDetector(),
                 tokenSigner,
                 authorizer,
+                null,
                 new SimpleMeterRegistry());
         this.cleanupService = new MediaOrphanCleanupService(mediaRepository, registry, mediaProperties);
     }
@@ -428,6 +429,7 @@ class MediaServiceImplTest {
                 new MagicBytesDetector(),
                 tokenSigner,
                 allowAll,
+                null,
                 new SimpleMeterRegistry());
 
         byte[] pngBytes = new byte[]{
@@ -500,6 +502,7 @@ class MediaServiceImplTest {
                 new MagicBytesDetector(),
                 tokenSigner,
                 (tenantId, userId, objs) -> Map.of(),
+                null,
                 new SimpleMeterRegistry()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("nonexistent-avatar-profile");

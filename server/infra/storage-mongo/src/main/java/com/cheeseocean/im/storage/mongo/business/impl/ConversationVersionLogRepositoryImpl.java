@@ -13,6 +13,7 @@ import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
@@ -34,13 +35,10 @@ import java.util.stream.Collectors;
  * @author xxxcrel
  */
 @Repository
+@RequiredArgsConstructor
 public class ConversationVersionLogRepositoryImpl implements ConversationVersionLogRepository {
 
     private final MongoTemplate mongoTemplate;
-
-    public ConversationVersionLogRepositoryImpl(MongoTemplate mongoTemplate) {
-        this.mongoTemplate = mongoTemplate;
-    }
 
     @Override
     public ConversationVersionLog append(String ownerUserId, String conversationId, ConversationVersionOperation operation) {

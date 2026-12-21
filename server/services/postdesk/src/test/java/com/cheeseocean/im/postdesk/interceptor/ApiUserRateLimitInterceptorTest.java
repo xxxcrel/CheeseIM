@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postdesk.interceptor;
 
 import com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver;
+import com.cheeseocean.im.postdesk.filter.ApiRateLimitProperties;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -31,7 +32,7 @@ class ApiUserRateLimitInterceptorTest {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         Clock fixedClock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
         ApiUserRateLimitInterceptor interceptor = new ApiUserRateLimitInterceptor(
-                redisTemplate, fixedClock, true, 2L, 60L, 1_000L);
+                redisTemplate, fixedClock, properties(true, 2L, 60L, 1_000L));
 
         when(redisTemplate.execute(any(RedisScript.class), anyList(), any()))
                 .thenReturn(1L, 2L, 3L);
@@ -59,10 +60,23 @@ class ApiUserRateLimitInterceptorTest {
     void skipsPublicRequestWithoutPrincipal() throws Exception {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         ApiUserRateLimitInterceptor interceptor = new ApiUserRateLimitInterceptor(
-                redisTemplate, Clock.systemUTC(), true, 1L, 60L, 1_000L);
+                redisTemplate, Clock.systemUTC(), properties(true, 1L, 60L, 1_000L));
 
         MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/auth/login");
         MockHttpServletResponse resp = new MockHttpServletResponse();
         assertTrue(interceptor.preHandle(req, resp, new Object()));
+    }
+
+    private static ApiRateLimitProperties properties(
+            boolean enabled,
+            long userRequestsPerWindow,
+            long windowSeconds,
+            long failOpenRetryMillis) {
+        ApiRateLimitProperties props = new ApiRateLimitProperties();
+        props.setEnabled(enabled);
+        props.setUserRequestsPerWindow(userRequestsPerWindow);
+        props.setWindowSeconds(windowSeconds);
+        props.setFailOpenRetryMillis(failOpenRetryMillis);
+        return props;
     }
 }

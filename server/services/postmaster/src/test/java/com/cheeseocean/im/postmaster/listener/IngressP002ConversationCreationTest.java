@@ -1016,7 +1016,7 @@ class IngressP002ConversationCreationTest {
             }).when(writer).enqueue(anyString(), anyString(), anyLong());
 
             listener = new IngressEventListener(
-                    new MessageProducer(queue),
+                    new MessageProducer(queue, new ObjectMapper(), 786432),
                     membership,
                     new DefaultMessagePolicyEngine(),
                     new GroupFanoutPlanner(Math.min(200, memberPageSize), 50, 524288),
@@ -1024,6 +1024,7 @@ class IngressP002ConversationCreationTest {
                     writer,
                     inbox,
                     historyRepository,
+                    null,
                     crossConversationBatchEnabled);
             ReflectionTestUtils.setField(listener, "conversationService", conversationService);
 
@@ -1031,7 +1032,7 @@ class IngressP002ConversationCreationTest {
                     mapper,
                     membership,
                     new GroupFanoutPlanner(Math.min(200, memberPageSize), 50, 524288),
-                    new MessageProducer(queue),
+                    new MessageProducer(queue, new ObjectMapper(), 786432),
                     stateStore,
                     writer,
                     fanoutJobStore,

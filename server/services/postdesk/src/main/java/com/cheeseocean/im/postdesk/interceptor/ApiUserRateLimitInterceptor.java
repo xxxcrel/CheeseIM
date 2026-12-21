@@ -41,23 +41,6 @@ public class ApiUserRateLimitInterceptor implements HandlerInterceptor {
     ApiUserRateLimitInterceptor(
             StringRedisTemplate redisTemplate,
             Clock clock,
-            boolean enabled,
-            long userRequestsPerWindow,
-            long windowSeconds,
-            long failOpenRetryMillis) {
-        ApiRateLimitProperties props = new ApiRateLimitProperties();
-        props.setEnabled(enabled);
-        props.setUserRequestsPerWindow(userRequestsPerWindow);
-        props.setWindowSeconds(windowSeconds);
-        props.setFailOpenRetryMillis(failOpenRetryMillis);
-        this.rateLimiter = new RedisFixedWindowRateLimiter(
-                redisTemplate, clock, windowSeconds, failOpenRetryMillis, "user_");
-        this.properties = props;
-    }
-
-    private ApiUserRateLimitInterceptor(
-            StringRedisTemplate redisTemplate,
-            Clock clock,
             ApiRateLimitProperties properties) {
         this.rateLimiter = new RedisFixedWindowRateLimiter(
                 redisTemplate,

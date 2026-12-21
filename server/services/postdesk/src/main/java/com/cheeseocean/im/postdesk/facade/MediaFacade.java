@@ -24,6 +24,7 @@ import com.cheeseocean.im.common.api.media.MediaUploadPlanResult;
 import com.cheeseocean.im.common.api.media.MediaVariantInfo;
 import com.cheeseocean.im.common.api.media.MediaVariantType;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.Collections;
@@ -35,13 +36,10 @@ import java.util.List;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class MediaFacade {
 
     private final MediaService mediaService;
-
-    public MediaFacade(MediaService mediaService) {
-        this.mediaService = mediaService;
-    }
 
     public MediaUploadPlanResponse createUpload(SessionPrincipal session, CreateMediaUploadRequest request) {
         MediaType mediaType;

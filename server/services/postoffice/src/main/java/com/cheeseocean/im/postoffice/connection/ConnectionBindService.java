@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 /**
@@ -9,13 +10,10 @@ import org.springframework.stereotype.Service;
  * @author xxxcrel
  */
 @Service
+@RequiredArgsConstructor
 public class ConnectionBindService {
 
     private final ConnectionManager connectionManager;
-
-    public ConnectionBindService(ConnectionManager connectionManager) {
-        this.connectionManager = connectionManager;
-    }
 
     /** 身份字段与认证状态必须由管理器在生命周期锁内一起提升，避免晚返回改写已移除对象。 */
     public boolean bindAuthenticated(UserConnection connection, SessionPrincipal session) {

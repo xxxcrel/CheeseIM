@@ -13,7 +13,6 @@ import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import org.mockito.ArgumentCaptor;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
-import com.cheeseocean.im.common.core.send.IngressMessagePublisher;
 import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
@@ -21,6 +20,7 @@ import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.charset.StandardCharsets;
@@ -36,6 +36,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -56,29 +57,33 @@ class ChatMessageHandlerAsyncTest {
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
         ServerProperties properties = new ServerProperties();
-        ChatMessageHandler handler = new ChatMessageHandler(guard, properties, localSend);
+        ChatMessageHandler handler = new ChatMessageHandler(guard, properties, provider(localSend), null, null);
         UserConnection conn = connection();
 
         Message clientMessage = message("user-2", "c-1");
         ClientEnvelope envelope = envelope(clientMessage);
         envelope.setGatewayRecvAtMs(1234L);
 
-        CompletableFuture<MessageHandler.HandleResult> future = handler.handleAsync(conn, envelope);
-        ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
-        verify(queueAdapter).sendAsync(anyString(), anyString(), payload.capture());
-        assertEquals(1234L, QueueMessageMapper.parse(payload.getValue()).getGatewayRecvAtMs());
+        try {
+            CompletableFuture<MessageHandler.HandleResult> future = handler.handleAsync(conn, envelope);
+            ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
+            verify(queueAdapter, timeout(1000)).sendAsync(anyString(), anyString(), payload.capture());
+            assertEquals(1234L, QueueMessageMapper.parse(payload.getValue()).getGatewayRecvAtMs());
 
-        assertFalse(future.isDone());
-        assertEquals(1, conn.getInflightSendCount());
-        verify(inboxStore, never()).markAccepted(anyString(), anyString(), anyString(), anyLong());
+            assertFalse(future.isDone());
+            assertEquals(1, conn.getInflightSendCount());
+            verify(inboxStore, never()).markAccepted(anyString(), anyString(), anyString(), anyLong());
 
-        brokerAck.complete(null);
-        MessageHandler.HandleResult result = future.join();
+            brokerAck.complete(null);
+            MessageHandler.HandleResult result = future.join();
 
-        assertTrue(result.isSuccess());
-        assertEquals(CommandType.CHAT_SEND_ACK, result.getResponseEnvelope().getCommand());
-        assertEquals(0, conn.getInflightSendCount());
-        verify(inboxStore).markAccepted(anyString(), anyString(), anyString(), anyLong());
+            assertTrue(result.isSuccess());
+            assertEquals(CommandType.CHAT_SEND_ACK, result.getResponseEnvelope().getCommand());
+            assertEquals(0, conn.getInflightSendCount());
+            verify(inboxStore).markAccepted(anyString(), anyString(), anyString(), anyLong());
+        } finally {
+            localSend.shutdown();
+        }
     }
 
     @Test
@@ -92,18 +97,22 @@ class ChatMessageHandlerAsyncTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
-        ChatMessageHandler handler = new ChatMessageHandler(guard, new ServerProperties(), localSend);
+        ChatMessageHandler handler = new ChatMessageHandler(guard, new ServerProperties(), provider(localSend), null, null);
         UserConnection conn = connection();
 
-        CompletableFuture<MessageHandler.HandleResult> future = handler.handleAsync(conn, envelope(message("user-2", "c-2")));
-        brokerAck.completeExceptionally(new IllegalStateException("broker timeout"));
+        try {
+            CompletableFuture<MessageHandler.HandleResult> future = handler.handleAsync(conn, envelope(message("user-2", "c-2")));
+            brokerAck.completeExceptionally(new IllegalStateException("broker timeout"));
 
-        MessageHandler.HandleResult result = future.join();
-        assertFalse(result.isSuccess());
-        assertFalse(result.isShouldClose());
-        assertEquals(CommandType.ERROR, result.getResponseEnvelope().getCommand());
-        assertEquals(0, conn.getInflightSendCount());
-        verify(inboxStore).release(anyString(), anyString());
+            MessageHandler.HandleResult result = future.join();
+            assertFalse(result.isSuccess());
+            assertFalse(result.isShouldClose());
+            assertEquals(CommandType.ERROR, result.getResponseEnvelope().getCommand());
+            assertEquals(0, conn.getInflightSendCount());
+            verify(inboxStore).release(anyString(), anyString());
+        } finally {
+            localSend.shutdown();
+        }
     }
 
     @Test
@@ -119,21 +128,25 @@ class ChatMessageHandlerAsyncTest {
 
         ServerProperties properties = new ServerProperties();
         properties.getMessageLimits().setMaxInflightSendsPerConn(1);
-        ChatMessageHandler handler = new ChatMessageHandler(guard, properties, localSend);
+        ChatMessageHandler handler = new ChatMessageHandler(guard, properties, provider(localSend), null, null);
         UserConnection conn = connection();
 
-        CompletableFuture<MessageHandler.HandleResult> first = handler.handleAsync(conn, envelope(message("user-2", "c-1")));
-        CompletableFuture<MessageHandler.HandleResult> second = handler.handleAsync(conn, envelope(message("user-2", "c-2")));
+        try {
+            CompletableFuture<MessageHandler.HandleResult> first = handler.handleAsync(conn, envelope(message("user-2", "c-1")));
+            CompletableFuture<MessageHandler.HandleResult> second = handler.handleAsync(conn, envelope(message("user-2", "c-2")));
 
-        assertTrue(second.isDone());
-        MessageHandler.HandleResult rejected = second.join();
-        assertFalse(rejected.isSuccess());
-        assertEquals(CommandType.ERROR, rejected.getResponseEnvelope().getCommand());
-        assertEquals(1, conn.getInflightSendCount());
+            assertTrue(second.isDone());
+            MessageHandler.HandleResult rejected = second.join();
+            assertFalse(rejected.isSuccess());
+            assertEquals(CommandType.ERROR, rejected.getResponseEnvelope().getCommand());
+            assertEquals(1, conn.getInflightSendCount());
 
-        firstAck.complete(null);
-        assertTrue(first.join().isSuccess());
-        assertEquals(0, conn.getInflightSendCount());
+            firstAck.complete(null);
+            assertTrue(first.join().isSuccess());
+            assertEquals(0, conn.getInflightSendCount());
+        } finally {
+            localSend.shutdown();
+        }
     }
 
     private static MessageSendInboxStore mockInboxStore() {
@@ -154,14 +167,23 @@ class ChatMessageHandlerAsyncTest {
             QueueAdapter queueAdapter,
             MessageSendInboxStore inboxStore) {
         LocalMessageSendService service = new LocalMessageSendService(
-                new IngressMessagePublisher(queueAdapter),
+                queueAdapter,
                 inboxStore,
                 null,
-                Runnable::run);
+                new ServerProperties(),
+                null,
+                null);
         MessageSendPermissionService permissionService = mock(MessageSendPermissionService.class);
         when(permissionService.check(any())).thenReturn(new MessageSendPermissionResult());
         ReflectionTestUtils.setField(service, "messageSendPermissionService", permissionService);
         return service;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> ObjectProvider<T> provider(T value) {
+        ObjectProvider<T> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(value);
+        return provider;
     }
 
     private static ClientEnvelope envelope(Message message) {

@@ -52,7 +52,7 @@ class HeartbeatFastPathTest {
         RouteHeartbeatBuffer routeBuffer = mock(RouteHeartbeatBuffer.class);
         LoginLeaseHeartbeatBuffer leaseBuffer = mock(LoginLeaseHeartbeatBuffer.class);
         ServerProperties properties = new ServerProperties();
-        ConnectionSessionGuard guard = new ConnectionSessionGuard(properties);
+        ConnectionSessionGuard guard = new ConnectionSessionGuard(properties, null);
         HeartbeatMessageHandler heartbeatHandler = new HeartbeatMessageHandler(routeBuffer, guard, leaseBuffer);
         when(factory.getHandler(CommandType.HEARTBEAT)).thenReturn(heartbeatHandler);
 
@@ -101,7 +101,7 @@ class HeartbeatFastPathTest {
         BusinessMessageExecutor businessExecutor = mock(BusinessMessageExecutor.class);
         when(businessExecutor.submit(any(), any())).thenReturn(true);
         ServerProperties properties = new ServerProperties();
-        ConnectionSessionGuard guard = new ConnectionSessionGuard(properties);
+        ConnectionSessionGuard guard = new ConnectionSessionGuard(properties, null);
         HeartbeatMessageHandler heartbeatHandler = new HeartbeatMessageHandler(
                 mock(RouteHeartbeatBuffer.class), guard, mock(LoginLeaseHeartbeatBuffer.class));
         when(factory.getHandler(CommandType.HEARTBEAT)).thenReturn(heartbeatHandler);

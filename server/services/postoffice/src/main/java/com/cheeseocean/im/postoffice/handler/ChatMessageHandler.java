@@ -23,7 +23,6 @@ import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
@@ -52,43 +51,21 @@ public class ChatMessageHandler implements AsyncMessageHandler {
     private final AttachmentTokenSigner attachmentTokenSigner;
     private final MeterRegistry meterRegistry;
 
-    @Autowired
     public ChatMessageHandler(
             ConnectionSessionGuard connectionSessionGuard,
             ServerProperties serverProperties,
             ObjectProvider<LocalMessageSendService> localMessageSendServiceProvider,
             ObjectProvider<AttachmentTokenSigner> attachmentTokenSignerProvider,
             ObjectProvider<MeterRegistry> meterRegistryProvider) {
-        this(
-                connectionSessionGuard,
-                serverProperties,
-                localMessageSendServiceProvider == null ? null : localMessageSendServiceProvider.getIfAvailable(),
-                attachmentTokenSignerProvider == null ? null : attachmentTokenSignerProvider.getIfAvailable(),
-                meterRegistryProvider == null ? null : meterRegistryProvider.getIfAvailable());
-    }
-
-    public ChatMessageHandler(ConnectionSessionGuard connectionSessionGuard, ServerProperties serverProperties) {
-        this(connectionSessionGuard, serverProperties, (LocalMessageSendService) null, null, null);
-    }
-
-    public ChatMessageHandler(
-            ConnectionSessionGuard connectionSessionGuard,
-            ServerProperties serverProperties,
-            LocalMessageSendService localMessageSendService) {
-        this(connectionSessionGuard, serverProperties, localMessageSendService, null, null);
-    }
-
-    public ChatMessageHandler(
-            ConnectionSessionGuard connectionSessionGuard,
-            ServerProperties serverProperties,
-            LocalMessageSendService localMessageSendService,
-            AttachmentTokenSigner attachmentTokenSigner,
-            MeterRegistry meterRegistry) {
         this.connectionSessionGuard = connectionSessionGuard;
         this.messageLimits = serverProperties.getMessageLimits();
-        this.localMessageSendService = localMessageSendService;
-        this.attachmentTokenSigner = attachmentTokenSigner;
-        this.meterRegistry = meterRegistry;
+        this.localMessageSendService = localMessageSendServiceProvider == null
+                ? null
+                : localMessageSendServiceProvider.getIfAvailable();
+        this.attachmentTokenSigner = attachmentTokenSignerProvider == null
+                ? null
+                : attachmentTokenSignerProvider.getIfAvailable();
+        this.meterRegistry = meterRegistryProvider == null ? null : meterRegistryProvider.getIfAvailable();
     }
 
     @Override

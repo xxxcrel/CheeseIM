@@ -40,7 +40,7 @@ class ConversationPermissionServiceImplTest {
             "A,s:A:,false", "A,g:,false", "A,ng:,false"})
     void shouldAuthorizeOnlyCanonicalOwnedConversations(String userId, String conversationId, boolean allowed) {
         GroupMemberRepository members = mock(GroupMemberRepository.class);
-        ConversationPermissionServiceImpl service = new ConversationPermissionServiceImpl(members);
+        ConversationPermissionServiceImpl service = ConversationPermissionServiceTestFactory.create(members);
 
         assertThat(service.check(request(userId, conversationId)).isAllowed()).isEqualTo(allowed);
         verifyNoInteractions(members);
@@ -51,7 +51,7 @@ class ConversationPermissionServiceImplTest {
     void shouldRecheckMembershipAfterLeavingGroup(String conversationId) {
         GroupMemberRepository members = mock(GroupMemberRepository.class);
         when(members.existsByGroupAndUser("crew", "A")).thenReturn(true, false);
-        ConversationPermissionServiceImpl service = new ConversationPermissionServiceImpl(members);
+        ConversationPermissionServiceImpl service = ConversationPermissionServiceTestFactory.create(members);
 
         assertThat(service.check(request("A", conversationId)).isAllowed()).isTrue();
         assertThat(service.check(request("A", conversationId)).isAllowed()).isFalse();
@@ -63,7 +63,7 @@ class ConversationPermissionServiceImplTest {
         GroupMemberRepository members = mock(GroupMemberRepository.class);
         when(members.existsByGroupAndUser("crew", "A")).thenReturn(true)
                 .thenThrow(new IllegalStateException("storage unavailable"));
-        ConversationPermissionServiceImpl service = new ConversationPermissionServiceImpl(members);
+        ConversationPermissionServiceImpl service = ConversationPermissionServiceTestFactory.create(members);
 
         assertThat(service.check(request("A", "g:crew")).isAllowed()).isTrue();
         PermissionCheckResult failed = service.check(request("A", "g:crew"));
@@ -73,7 +73,8 @@ class ConversationPermissionServiceImplTest {
 
     @Test
     void shouldDenyMissingRequestOrIdentity() {
-        ConversationPermissionServiceImpl service = new ConversationPermissionServiceImpl(mock(GroupMemberRepository.class));
+        ConversationPermissionServiceImpl service =
+                ConversationPermissionServiceTestFactory.create(mock(GroupMemberRepository.class));
 
         assertThat(service.check(null).isAllowed()).isFalse();
         assertThat(service.check(request(null, "s:A:B")).isAllowed()).isFalse();
@@ -100,7 +101,7 @@ class ConversationPermissionServiceImplTest {
         m50.setUserId("A");
         when(members.findInGroups(eq("A"), anyList())).thenReturn(List.of(m1, m50));
 
-        ConversationPermissionServiceImpl service = new ConversationPermissionServiceImpl(members);
+        ConversationPermissionServiceImpl service = ConversationPermissionServiceTestFactory.create(members);
         Set<String> allowed = service.filterAccessible("A", conversations);
 
         assertThat(allowed).containsExactlyInAnyOrder("s:A:B", "n:A", "g:group-1", "g:group-50");

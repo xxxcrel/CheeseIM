@@ -5,15 +5,8 @@ import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationIncrementalSyncResult;
 import com.cheeseocean.im.common.api.dto.conversation.EnsureSingleConversationRequest;
 import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
-import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
-import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
-import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
-import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
-import com.cheeseocean.im.common.core.cache.CacheStore;
-import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
-import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -63,46 +56,6 @@ public class ConversationServiceImpl implements ConversationService {
     }
 
     ConversationServiceImpl(
-            UserConversationRepository stateRepository,
-            ConversationVersionLogRepository versionLogRepository,
-            ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
-            UserConversationSyncPointRepository syncPointRepository,
-            GroupRepository groupRepository,
-            ConversationStateStore conversationStateStore,
-            CacheStore cacheStore,
-            ConversationPermissionServiceImpl accessPermissionService,
-            PersistenceTransactionExecutor transactionExecutor,
-            PostCommitCacheInvalidator cacheInvalidator,
-            LongSupplier clockMillis,
-            long lateCommitGraceMillis) {
-        ConversationViewCache localViewCache = new ConversationViewCache(
-                stateRepository,
-                deliveryPreferenceRepository,
-                cacheStore,
-                accessPermissionService,
-                cacheInvalidator);
-        ConversationSettingsMutationService localMutationService = new ConversationSettingsMutationService(
-                stateRepository,
-                versionLogRepository,
-                deliveryPreferenceRepository,
-                syncPointRepository,
-                groupRepository,
-                conversationStateStore,
-                accessPermissionService,
-                transactionExecutor,
-                localViewCache);
-        this.viewCache = localViewCache;
-        this.settingsMutationService = localMutationService;
-        this.versionSyncCoordinator = new ConversationVersionSyncCoordinator(
-                stateRepository,
-                versionLogRepository,
-                accessPermissionService,
-                localViewCache,
-                clockMillis,
-                lateCommitGraceMillis);
-    }
-
-    private ConversationServiceImpl(
             ConversationViewCache viewCache,
             ConversationSettingsMutationService settingsMutationService,
             UserConversationRepository stateRepository,

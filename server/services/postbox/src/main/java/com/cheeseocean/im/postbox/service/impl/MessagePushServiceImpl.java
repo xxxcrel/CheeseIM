@@ -17,6 +17,7 @@ import com.cheeseocean.im.postbox.entity.PushAttempt;
 import com.cheeseocean.im.postbox.service.OfflinePushService;
 import com.cheeseocean.im.postbox.service.PushDecisionService;
 import com.cheeseocean.im.postbox.state.PushStateStore;
+import lombok.RequiredArgsConstructor;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
 
@@ -34,6 +35,7 @@ import java.util.Optional;
  */
 @Service
 @DubboService(interfaceClass = OfflinePusher.class)
+@RequiredArgsConstructor
 public class MessagePushServiceImpl implements OfflinePusher {
 
     private static final String INTERNAL_ATTRIBUTE_PREFIX = "_cheeseim_";
@@ -41,15 +43,6 @@ public class MessagePushServiceImpl implements OfflinePusher {
     private final OfflinePushService offlinePushService;
     private final PushDecisionService decisionService;
     private final PushStateStore pushStateStore;
-
-    public MessagePushServiceImpl(
-            OfflinePushService offlinePushService,
-            PushDecisionService decisionService,
-            PushStateStore pushStateStore) {
-        this.offlinePushService = offlinePushService;
-        this.decisionService = decisionService;
-        this.pushStateStore = pushStateStore;
-    }
 
     @Override
     public PushResult pushOffline(OfflinePushReq req) {

@@ -20,7 +20,7 @@ import com.cheeseocean.im.postdesk.model.response.GroupDetailResponse;
 import com.cheeseocean.im.postdesk.model.response.GroupMemberResponse;
 import com.cheeseocean.im.postdesk.model.response.GroupSummaryResponse;
 import jakarta.validation.Valid;
-import org.springframework.beans.factory.annotation.Autowired;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -45,22 +45,12 @@ import java.util.Set;
  */
 @RestController
 @RequestMapping("/api/im/groups")
+@RequiredArgsConstructor
 public class GroupController {
 
     private final GroupMembershipQueryService groupMembershipQueryService;
     private final ConversationService conversationService;
     private final GroupFacade groupFacade;
-
-    /** 群查询、会话查询与群写操作均由 consumer 装配，避免依赖同 JVM 的业务实现。 */
-    @Autowired
-    public GroupController(
-            GroupMembershipQueryService groupMembershipQueryService,
-            ConversationService conversationService,
-            GroupFacade groupFacade) {
-        this.groupMembershipQueryService = groupMembershipQueryService;
-        this.conversationService = conversationService;
-        this.groupFacade = groupFacade;
-    }
 
     @GetMapping
     public List<GroupSummaryResponse> list(SessionPrincipal session) {

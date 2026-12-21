@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import jakarta.servlet.http.HttpServletRequest;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -17,6 +18,7 @@ import org.springframework.util.StringUtils;
  * @author xxxcrel
  */
 @Component("socialAccessTokenSessionResolver")
+@RequiredArgsConstructor
 public class AccessTokenSessionResolver {
 
     public static final String REQUEST_PRINCIPAL_ATTRIBUTE = AccessTokenSessionResolver.class.getName() + ".principal";
@@ -27,10 +29,6 @@ public class AccessTokenSessionResolver {
             AccessTokenSessionResolver.class.getName() + ".preVerifiedRawToken";
 
     private final ImTokenAuthenticator tokenAuthenticator;
-
-    public AccessTokenSessionResolver(ImTokenAuthenticator tokenAuthenticator) {
-        this.tokenAuthenticator = tokenAuthenticator;
-    }
 
     public SessionPrincipal resolve(String authorization) {
         return resolveTokenPrincipal(authorization).toSessionPrincipal();

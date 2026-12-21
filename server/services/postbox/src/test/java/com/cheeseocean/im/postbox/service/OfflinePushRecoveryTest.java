@@ -493,7 +493,7 @@ class OfflinePushRecoveryTest {
             Map<String, List<RouteSnapshot>> onlineRoutes = new HashMap<>();
             OnlineRouteQueryService routeQueryService = userId -> onlineRoutes.getOrDefault(userId, List.of());
 
-            OfflinePushEventListener listener = new OfflinePushEventListener(messagePushService);
+            OfflinePushEventListener listener = new OfflinePushEventListener(messagePushService, null, null);
             ReflectionTestUtils.setField(listener, "onlineRouteQueryService", routeQueryService);
 
             return new TestHarness(nowMillis, store, onlineRoutes, userPushConfig, messagePushService, listener);

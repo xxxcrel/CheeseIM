@@ -33,7 +33,8 @@ class ApiRateLimitFilterTest {
     void appliesHigherLimitForBearerRequestsAndRejectsWith429() throws Exception {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         Clock clock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
-        ApiRateLimitFilter filter = new ApiRateLimitFilter(redisTemplate, clock, true, 1L, 3L, 60L, 0, 1_000L);
+        ApiRateLimitFilter filter = new ApiRateLimitFilter(
+                redisTemplate, clock, null, properties(true, 1L, 3L, 60L, 0, 1_000L));
 
         when(redisTemplate.execute(any(RedisScript.class), anyList(), any())).thenReturn(2L, 2L);
 
@@ -55,7 +56,8 @@ class ApiRateLimitFilterTest {
     void failsOpenAndShortCircuitsDuringRedisOutage() throws Exception {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         Clock clock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
-        ApiRateLimitFilter filter = new ApiRateLimitFilter(redisTemplate, clock, true, 1L, 60L, 0, 1_000L);
+        ApiRateLimitFilter filter = new ApiRateLimitFilter(
+                redisTemplate, clock, null, properties(true, 1L, 1L, 60L, 0, 1_000L));
 
         when(redisTemplate.execute(any(RedisScript.class), anyList(), any()))
                 .thenThrow(new IllegalStateException("redis down"));
@@ -74,7 +76,8 @@ class ApiRateLimitFilterTest {
     void bypassesS2SServerManagementPaths() throws Exception {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         Clock clock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
-        ApiRateLimitFilter filter = new ApiRateLimitFilter(redisTemplate, clock, true, 1L, 3L, 60L, 0, 1_000L);
+        ApiRateLimitFilter filter = new ApiRateLimitFilter(
+                redisTemplate, clock, null, properties(true, 1L, 3L, 60L, 0, 1_000L));
 
         MockHttpServletRequest s2sReq = new MockHttpServletRequest("POST", "/api/server/messages/send");
         MockHttpServletResponse s2sResp = new MockHttpServletResponse();
@@ -89,7 +92,8 @@ class ApiRateLimitFilterTest {
     void resolvesClientIpAcrossMultipleXForwardedForHeaders() throws Exception {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         Clock clock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
-        ApiRateLimitFilter filter = new ApiRateLimitFilter(redisTemplate, clock, true, 10L, 10L, 60L, 1, 1_000L);
+        ApiRateLimitFilter filter = new ApiRateLimitFilter(
+                redisTemplate, clock, null, properties(true, 10L, 10L, 60L, 1, 1_000L));
         when(redisTemplate.execute(any(RedisScript.class), anyList(), any())).thenReturn(1L);
 
         MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/conversations");
@@ -116,7 +120,7 @@ class ApiRateLimitFilterTest {
         when(tokenService.parseAndVerify("forged")).thenThrow(new IllegalArgumentException("bad sig"));
         Clock clock = Clock.fixed(Instant.ofEpochMilli(120_000L), ZoneOffset.UTC);
         ApiRateLimitFilter filter = new ApiRateLimitFilter(
-                redisTemplate, clock, tokenService, true, 1L, 100L, 60L, 0, 1_000L);
+                redisTemplate, clock, tokenService, properties(true, 1L, 100L, 60L, 0, 1_000L));
         when(redisTemplate.execute(any(RedisScript.class), anyList(), any())).thenReturn(2L);
 
         MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/conversations");
@@ -125,5 +129,22 @@ class ApiRateLimitFilterTest {
         filter.doFilter(req, resp, new MockFilterChain());
 
         assertEquals(429, resp.getStatus());
+    }
+
+    private static ApiRateLimitProperties properties(
+            boolean enabled,
+            long requestsPerWindow,
+            long authenticatedIpRequestsPerWindow,
+            long windowSeconds,
+            int trustedProxyHops,
+            long failOpenRetryMillis) {
+        ApiRateLimitProperties props = new ApiRateLimitProperties();
+        props.setEnabled(enabled);
+        props.setRequestsPerWindow(requestsPerWindow);
+        props.setAuthenticatedIpRequestsPerWindow(authenticatedIpRequestsPerWindow);
+        props.setWindowSeconds(windowSeconds);
+        props.setTrustedProxyHops(trustedProxyHops);
+        props.setFailOpenRetryMillis(failOpenRetryMillis);
+        return props;
     }
 }

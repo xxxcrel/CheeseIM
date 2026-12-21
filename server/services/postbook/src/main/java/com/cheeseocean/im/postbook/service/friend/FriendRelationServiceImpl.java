@@ -13,7 +13,6 @@ import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import org.apache.dubbo.config.annotation.DubboService;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -45,8 +44,6 @@ public class FriendRelationServiceImpl implements FriendRelationService {
 
     private static final Duration FRIEND_CACHE_TTL = Duration.ofMinutes(10);
     private static final Duration BLACKLIST_CACHE_TTL = Duration.ofMinutes(10);
-    private static final long DEFAULT_BLACKLIST_LOCAL_CACHE_TTL_MS = 5_000L;
-    private static final int DEFAULT_BLACKLIST_LOCAL_CACHE_MAX_SIZE = 100_000;
 
     private final FriendshipRepository friendshipRepository;
     private final FriendRequestRepository friendRequestRepository;
@@ -62,7 +59,6 @@ public class FriendRelationServiceImpl implements FriendRelationService {
     private final long blacklistLocalCacheTtlMs;
     private final BoundedLocalCache<String, Boolean> blacklistLocalCache;
 
-    @Autowired
     public FriendRelationServiceImpl(
             FriendshipRepository friendshipRepository,
             FriendRequestRepository friendRequestRepository,
@@ -86,30 +82,6 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         this.blacklistCache = cacheStore.region("business:friend:blocked:", Boolean.class, BLACKLIST_CACHE_TTL);
         this.blacklistLocalCacheTtlMs = Math.max(0L, blacklistLocalCacheTtlMs);
         this.blacklistLocalCache = new BoundedLocalCache<>(Math.max(1_000, blacklistLocalCacheMaxSize), 5);
-    }
-
-    public FriendRelationServiceImpl(
-            FriendshipRepository friendshipRepository,
-            FriendRequestRepository friendRequestRepository,
-            BlacklistRepository blacklistRepository,
-            FriendRealtimeNotifier friendRealtimeNotifier,
-            PersistenceTransactionExecutor persistenceTransactionExecutor,
-            CacheStore cacheStore,
-            PostCommitCacheInvalidator cacheInvalidator) {
-        this(friendshipRepository, friendRequestRepository, blacklistRepository, friendRealtimeNotifier,
-                persistenceTransactionExecutor, cacheStore, cacheInvalidator,
-                DEFAULT_BLACKLIST_LOCAL_CACHE_TTL_MS, DEFAULT_BLACKLIST_LOCAL_CACHE_MAX_SIZE);
-    }
-
-    public FriendRelationServiceImpl(
-            FriendshipRepository friendshipRepository,
-            FriendRequestRepository friendRequestRepository,
-            BlacklistRepository blacklistRepository,
-            FriendRealtimeNotifier friendRealtimeNotifier,
-            PersistenceTransactionExecutor persistenceTransactionExecutor,
-            CacheStore cacheStore) {
-        this(friendshipRepository, friendRequestRepository, blacklistRepository, friendRealtimeNotifier,
-                persistenceTransactionExecutor, cacheStore, PostCommitCacheInvalidator.manual());
     }
 
     private static String friendshipKey(String userId, String friendUserId) {

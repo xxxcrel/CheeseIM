@@ -2,6 +2,7 @@ package com.cheeseocean.im.postdesk.auth;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NonNull;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.stereotype.Component;
@@ -17,13 +18,10 @@ import org.springframework.web.servlet.HandlerInterceptor;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class ApiAuthenticationInterceptor implements HandlerInterceptor {
 
     private final AccessTokenSessionResolver accessTokenSessionResolver;
-
-    public ApiAuthenticationInterceptor(AccessTokenSessionResolver accessTokenSessionResolver) {
-        this.accessTokenSessionResolver = accessTokenSessionResolver;
-    }
 
     @Override
     public boolean preHandle(

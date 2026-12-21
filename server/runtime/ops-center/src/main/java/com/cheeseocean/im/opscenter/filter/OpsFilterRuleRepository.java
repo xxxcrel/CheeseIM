@@ -4,7 +4,6 @@ package com.cheeseocean.im.opscenter.filter;
 import com.cheeseocean.im.common.api.enums.PublishStatusEnum;
 import com.cheeseocean.im.common.ops.dto.OpsFilterRuleDTO;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -28,13 +27,8 @@ public class OpsFilterRuleRepository {
     private final AtomicLong memoryRuleIdSeq = new AtomicLong(1000L);
     private final AtomicLong memoryVersionSeq = new AtomicLong(0L);
 
-    @Autowired
     public OpsFilterRuleRepository(ObjectProvider<JdbcTemplate> jdbcTemplateProvider) {
         this.jdbcTemplate = jdbcTemplateProvider == null ? null : jdbcTemplateProvider.getIfAvailable();
-    }
-
-    public OpsFilterRuleRepository(JdbcTemplate jdbcTemplate) {
-        this.jdbcTemplate = jdbcTemplate;
     }
 
     public List<OpsFilterRuleDTO> listRules() {

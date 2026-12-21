@@ -15,7 +15,6 @@ import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postbox.service.impl.MessagePushServiceImpl;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
@@ -48,28 +47,13 @@ public class OfflinePushEventListener {
     @DubboReference(check = false)
     private OnlineRouteQueryService onlineRouteQueryService;
 
-    @Autowired
     public OfflinePushEventListener(
             MessagePushServiceImpl messagePushService,
             ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
             @Qualifier("offlinePushBatchExecutor") ObjectProvider<Executor> offlinePushExecutorProvider) {
         this.messagePushService = messagePushService;
-        this.onlineRouteService = onlineRouteServiceProvider.getIfAvailable();
-        this.offlinePushExecutor = offlinePushExecutorProvider.getIfAvailable();
-    }
-
-    public OfflinePushEventListener(
-            MessagePushServiceImpl messagePushService,
-            ObjectProvider<OnlineRouteService> onlineRouteServiceProvider) {
-        this.messagePushService = messagePushService;
-        this.onlineRouteService = onlineRouteServiceProvider.getIfAvailable();
-        this.offlinePushExecutor = null;
-    }
-
-    public OfflinePushEventListener(MessagePushServiceImpl messagePushService) {
-        this.messagePushService = messagePushService;
-        this.onlineRouteService = null;
-        this.offlinePushExecutor = null;
+        this.onlineRouteService = onlineRouteServiceProvider == null ? null : onlineRouteServiceProvider.getIfAvailable();
+        this.offlinePushExecutor = offlinePushExecutorProvider == null ? null : offlinePushExecutorProvider.getIfAvailable();
     }
 
     @QueueListener(

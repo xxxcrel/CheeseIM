@@ -31,7 +31,6 @@ import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -73,7 +72,6 @@ public class DeliveryEventListener {
     private final OfflinePushEventFactory offlinePushEventFactory;
     private final QueueAdapter queueAdapter;
 
-    @Autowired
     public DeliveryEventListener(
             OnlineRouteQueryService onlineRouteQueryService,
             ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
@@ -86,40 +84,13 @@ public class DeliveryEventListener {
         this.onlineRouteService = onlineRouteServiceProvider == null ? null : onlineRouteServiceProvider.getIfAvailable();
         this.onlineDispatcher = onlineDispatcher;
         this.offlinePushProducer = offlinePushProducer;
-        this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
+        this.gatewayPushTransport = gatewayPushTransportProvider == null ? null : gatewayPushTransportProvider.getIfAvailable();
         this.offlinePushEventFactory = offlinePushEventFactory;
         this.queueAdapter = queueAdapterProvider == null ? null : queueAdapterProvider.getIfAvailable();
     }
 
     @PreDestroy
     public void shutdown() {
-    }
-
-    public DeliveryEventListener(
-            OnlineRouteQueryService onlineRouteQueryService,
-            ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
-            OnlineDispatcher onlineDispatcher,
-            OfflinePushEventProducer offlinePushProducer,
-            ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider,
-            OfflinePushEventFactory offlinePushEventFactory) {
-        this(onlineRouteQueryService, onlineRouteServiceProvider, onlineDispatcher,
-                offlinePushProducer, gatewayPushTransportProvider, offlinePushEventFactory, null);
-    }
-
-    /**
-     * 轻量测试与不装配直连推流器的嵌入场景构造入口。
-     */
-    DeliveryEventListener(
-            OnlineRouteQueryService onlineRouteQueryService,
-            OnlineDispatcher onlineDispatcher,
-            OfflinePushEventProducer offlinePushProducer) {
-        this.onlineRouteQueryService = onlineRouteQueryService;
-        this.onlineRouteService = null;
-        this.onlineDispatcher = onlineDispatcher;
-        this.offlinePushProducer = offlinePushProducer;
-        this.gatewayPushTransport = null;
-        this.offlinePushEventFactory = new OfflinePushEventFactory();
-        this.queueAdapter = null;
     }
 
     @QueueListener(

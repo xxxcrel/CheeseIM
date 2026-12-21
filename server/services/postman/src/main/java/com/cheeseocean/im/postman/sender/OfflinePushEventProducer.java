@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueProducer;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -18,13 +19,10 @@ import java.util.List;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class OfflinePushEventProducer implements QueueProducer<OfflinePushEvent> {
 
     private final QueueAdapter queueAdapter;
-
-    public OfflinePushEventProducer(QueueAdapter queueAdapter) {
-        this.queueAdapter = queueAdapter;
-    }
 
     @Override
     public void publish(String key, OfflinePushEvent data) {

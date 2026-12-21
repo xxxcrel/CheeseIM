@@ -97,14 +97,16 @@ class P007GroupPermissionConvergenceTest {
         when(groupFacade.checkSendPermissions(eq("crew"), eq(List.of("B")))).thenReturn(v11);
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 writer,
                 inbox,
-                historyRepo);
+                historyRepo,
+                null,
+                false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
         // 1. A 在版本 10 正常发言
@@ -127,14 +129,16 @@ class P007GroupPermissionConvergenceTest {
         GroupMembershipFacade groupFacade = mock(GroupMembershipFacade.class);
         MessageHistoryRepository historyRepo = stubSequentialRepo();
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 10, 524288),
                 mock(ConversationStateStore.class),
                 mock(UserMaxSeqPersistenceWriter.class),
                 acquiredInbox(),
-                historyRepo);
+                historyRepo,
+                null,
+                false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
         GroupMessageSendPermissionResult allowedV1 = new GroupMessageSendPermissionResult();
@@ -234,14 +238,16 @@ class P007GroupPermissionConvergenceTest {
 
         ConversationStateStore state = mock(ConversationStateStore.class);
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 mock(UserMaxSeqPersistenceWriter.class),
                 acquiredInbox(),
-                historyRepo);
+                historyRepo,
+                null,
+                false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
         Message replay = groupMsg("srv-v10", "A", "crew");
@@ -313,7 +319,7 @@ class P007GroupPermissionConvergenceTest {
 
         ConversationStateStore state = mock(ConversationStateStore.class);
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 10, 524288),
@@ -321,6 +327,7 @@ class P007GroupPermissionConvergenceTest {
                 mock(UserMaxSeqPersistenceWriter.class),
                 acquiredInbox(),
                 historyRepo,
+                null,
                 true);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -377,7 +384,7 @@ class P007GroupPermissionConvergenceTest {
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
                 new ObjectMapper(), membership, new GroupFanoutPlanner(200, 10, 524288),
-                new MessageProducer(queue), state, writer, mock(GroupFanoutJobStore.class), 200, 60);
+                new MessageProducer(queue, new ObjectMapper(), 786432), state, writer, mock(GroupFanoutJobStore.class), 200, 60);
 
         Message msg = groupMsg("srv-v10", "A", "crew");
         msg.setSeq(5L);

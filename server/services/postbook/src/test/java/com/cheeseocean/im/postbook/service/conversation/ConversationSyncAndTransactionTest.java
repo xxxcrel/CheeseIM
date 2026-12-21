@@ -36,6 +36,7 @@ import com.cheeseocean.im.postbook.service.group.GroupMembershipSnapshotInitiali
 import com.cheeseocean.im.postbook.service.group.GroupPermissionMetadataCache;
 import com.cheeseocean.im.postbook.service.group.GroupRealtimeNotifier;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
+import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceTestFactory;
 import com.cheeseocean.im.postbook.service.user.UserServiceImpl;
 import org.junit.jupiter.api.Test;
 
@@ -321,7 +322,8 @@ class ConversationSyncAndTransactionTest {
 
             FriendRelationServiceImpl friendService = new FriendRelationServiceImpl(
                     mock(FriendshipRepository.class), reqRepo, mock(BlacklistRepository.class),
-                    mock(FriendRealtimeNotifier.class), Runnable::run, friendStore, invalidator);
+                    mock(FriendRealtimeNotifier.class), Runnable::run, friendStore, invalidator,
+                    5_000L, 100_000);
             assertDoesNotThrow(() -> friendService.acceptFriendRequest("u1", "u2"));
             verify(friendDetail).evictAll(anyCollection());
             verify(incoming).evict("u1");
@@ -449,11 +451,12 @@ class ConversationSyncAndTransactionTest {
                     .thenReturn(notReceiveCache);
 
             this.invalidator = new PostCommitCacheInvalidator(32, 3, 500L, 2_000L, clock::get, false);
-            ConversationPermissionServiceImpl permission = new ConversationPermissionServiceImpl(groupMembers);
+            ConversationPermissionServiceImpl permission =
+                    ConversationPermissionServiceTestFactory.create(groupMembers);
             UserConversationSyncPointRepository repairPoints = mock(UserConversationSyncPointRepository.class);
             when(repairPoints.findViewRepairCheckpoint(anyString())).thenReturn(
                     new UserConversationSyncPointRepository.ViewRepairCheckpoint(0L, null, 0L));
-            this.service = new ConversationServiceImpl(
+            this.service = ConversationServiceTestFactory.create(
                     views,
                     versionLogs,
                     preferences,

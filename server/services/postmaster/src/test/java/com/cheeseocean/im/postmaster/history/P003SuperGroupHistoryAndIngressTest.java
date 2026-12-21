@@ -29,6 +29,7 @@ import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -187,10 +188,12 @@ class P003SuperGroupHistoryAndIngressTest {
         });
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
                 groupFacade, new DefaultMessagePolicyEngine(),
                 new GroupFanoutPlanner(200, 10, 524288), state, writer, inbox,
-                historyRepo);
+                historyRepo,
+                null,
+                false);
 
         Message msg = new Message();
         msg.setServerMsgId("srv-sg-101");

@@ -3,7 +3,6 @@ package com.cheeseocean.im.opscenter.config;
 import com.cheeseocean.im.common.api.enums.PublishStatusEnum;
 import com.cheeseocean.im.common.ops.dto.OpsRuntimeConfigVersionDTO;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -26,13 +25,8 @@ public class OpsRuntimeConfigRepository {
     private final Map<String, List<OpsRuntimeConfigVersionDTO>> memoryStore = new ConcurrentHashMap<>();
     private final Map<String, AtomicLong> memorySequences = new ConcurrentHashMap<>();
 
-    @Autowired
     public OpsRuntimeConfigRepository(ObjectProvider<JdbcTemplate> jdbcTemplateProvider) {
         this.jdbcTemplate = jdbcTemplateProvider == null ? null : jdbcTemplateProvider.getIfAvailable();
-    }
-
-    public OpsRuntimeConfigRepository(JdbcTemplate jdbcTemplate) {
-        this.jdbcTemplate = jdbcTemplate;
     }
 
     public synchronized OpsRuntimeConfigVersionDTO createPublishingVersion(

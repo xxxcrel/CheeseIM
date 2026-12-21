@@ -24,6 +24,7 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -37,13 +38,10 @@ import java.util.Optional;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class MediaRepositoryImpl implements MediaRepository {
 
     private final MongoTemplate mongoTemplate;
-
-    public MediaRepositoryImpl(MongoTemplate mongoTemplate) {
-        this.mongoTemplate = mongoTemplate;
-    }
 
     @Override
     public void saveObject(MediaObject mediaObject) {

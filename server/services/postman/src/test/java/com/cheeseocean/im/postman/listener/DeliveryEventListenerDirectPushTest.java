@@ -58,7 +58,8 @@ class DeliveryEventListenerDirectPushTest {
                 mock(OnlineDispatcher.class),
                 offlineProducer,
                 provider(directPush),
-                new OfflinePushEventFactory());
+                new OfflinePushEventFactory(),
+                null);
 
         listener.handle(message("m1", "u2"));
 
@@ -82,7 +83,8 @@ class DeliveryEventListenerDirectPushTest {
                 mock(OnlineDispatcher.class),
                 offlineProducer,
                 provider(directPush),
-                new OfflinePushEventFactory());
+                new OfflinePushEventFactory(),
+                null);
 
         listener.handle(message("m2", "u2"));
 
@@ -106,7 +108,8 @@ class DeliveryEventListenerDirectPushTest {
                 mock(OnlineDispatcher.class),
                 offlineProducer,
                 provider(directPush),
-                new OfflinePushEventFactory());
+                new OfflinePushEventFactory(),
+                null);
 
         listener.handle(message("m3", "u2"));
 
@@ -130,7 +133,8 @@ class DeliveryEventListenerDirectPushTest {
                 mock(OnlineDispatcher.class),
                 offlineProducer,
                 provider(directPush),
-                new OfflinePushEventFactory());
+                new OfflinePushEventFactory(),
+                null);
 
         assertThrows(IllegalStateException.class, () -> listener.handle(message("m4", "u2")));
         verify(offlineProducer, never()).publish(any(), any());
@@ -156,7 +160,8 @@ class DeliveryEventListenerDirectPushTest {
                 mock(OnlineDispatcher.class),
                 offlineProducer,
                 provider(directPush),
-                new OfflinePushEventFactory());
+                new OfflinePushEventFactory(),
+                null);
 
         listener.handle(message("m5", "u2"));
 
@@ -191,7 +196,8 @@ class DeliveryEventListenerDirectPushTest {
                 mock(OnlineDispatcher.class),
                 offlineProducer,
                 provider(directPush),
-                new OfflinePushEventFactory());
+                new OfflinePushEventFactory(),
+                null);
 
         listener.onBatch(List.of(message("m1", "u2"), message("m2", "u3"), message("m3", "u4")));
 

@@ -4,7 +4,6 @@ import com.cheeseocean.im.postdesk.interceptor.ApiIdempotencyInterceptor;
 import com.cheeseocean.im.postdesk.interceptor.ApiUserRateLimitInterceptor;
 import org.jspecify.annotations.NonNull;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.method.support.HandlerMethodArgumentResolver;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
@@ -26,7 +25,6 @@ public class ApiServerWebMvcConfigurer implements WebMvcConfigurer {
     private final ApiUserRateLimitInterceptor apiUserRateLimitInterceptor;
     private final ApiIdempotencyInterceptor apiIdempotencyInterceptor;
 
-    @Autowired
     public ApiServerWebMvcConfigurer(
             CurrentPrincipalArgumentResolver currentPrincipalArgumentResolver,
             ApiAuthenticationInterceptor apiAuthenticationInterceptor,
@@ -37,17 +35,6 @@ public class ApiServerWebMvcConfigurer implements WebMvcConfigurer {
         this.apiAuthenticationInterceptor = apiAuthenticationInterceptor;
         this.serverApiAuthInterceptor = serverApiAuthInterceptorProvider.getIfAvailable();
         this.apiUserRateLimitInterceptor = apiUserRateLimitInterceptorProvider.getIfAvailable();
-        this.apiIdempotencyInterceptor = apiIdempotencyInterceptor;
-    }
-
-    public ApiServerWebMvcConfigurer(
-            CurrentPrincipalArgumentResolver currentPrincipalArgumentResolver,
-            ApiAuthenticationInterceptor apiAuthenticationInterceptor,
-            ApiIdempotencyInterceptor apiIdempotencyInterceptor) {
-        this.currentPrincipalArgumentResolver = currentPrincipalArgumentResolver;
-        this.apiAuthenticationInterceptor = apiAuthenticationInterceptor;
-        this.serverApiAuthInterceptor = null;
-        this.apiUserRateLimitInterceptor = null;
         this.apiIdempotencyInterceptor = apiIdempotencyInterceptor;
     }
 

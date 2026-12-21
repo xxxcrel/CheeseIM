@@ -9,7 +9,6 @@ import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -21,7 +20,6 @@ import org.springframework.stereotype.Component;
 @ChannelHandler.Sharable
 public class TcpServerHandler extends AbstractGatewayChannelHandler<ClientEnvelope> {
 
-    @Autowired
     public TcpServerHandler(
             ConnectionManager connectionManager,
             MessageHandlerFactory messageHandlerFactory,
@@ -29,13 +27,6 @@ public class TcpServerHandler extends AbstractGatewayChannelHandler<ClientEnvelo
             ServerProperties serverProperties) {
         super(connectionManager, messageHandlerFactory, businessMessageExecutor,
                 serverProperties.getTcp().getAuthTimeoutSeconds());
-    }
-
-    public TcpServerHandler(
-            ConnectionManager connectionManager,
-            MessageHandlerFactory messageHandlerFactory,
-            BusinessMessageExecutor businessMessageExecutor) {
-        this(connectionManager, messageHandlerFactory, businessMessageExecutor, new ServerProperties());
     }
 
     @Override

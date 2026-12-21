@@ -9,6 +9,7 @@ import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.service.RouteHeartbeatBuffer;
 import com.cheeseocean.im.postoffice.login.LoginLeaseHeartbeatBuffer;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
 
@@ -19,6 +20,7 @@ import org.springframework.stereotype.Component;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class HeartbeatMessageHandler implements MessageHandler {
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
@@ -27,15 +29,6 @@ public class HeartbeatMessageHandler implements MessageHandler {
 
     private final ConnectionSessionGuard connectionSessionGuard;
     private final LoginLeaseHeartbeatBuffer loginLeaseHeartbeatBuffer;
-
-    public HeartbeatMessageHandler(
-            RouteHeartbeatBuffer routeHeartbeatBuffer,
-            ConnectionSessionGuard connectionSessionGuard,
-            LoginLeaseHeartbeatBuffer loginLeaseHeartbeatBuffer) {
-        this.routeHeartbeatBuffer = routeHeartbeatBuffer;
-        this.connectionSessionGuard = connectionSessionGuard;
-        this.loginLeaseHeartbeatBuffer = loginLeaseHeartbeatBuffer;
-    }
 
     /**
      * Netty EventLoop 非阻塞心跳快速路径。

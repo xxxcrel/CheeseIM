@@ -3,6 +3,7 @@ package com.cheeseocean.im.postmaster.control;
 import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
 import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
+import lombok.RequiredArgsConstructor;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
 
@@ -15,13 +16,10 @@ import java.util.List;
  */
 @Service
 @DubboService
+@RequiredArgsConstructor
 public class ConversationControlEventQueryServiceImpl implements ConversationControlEventQueryService {
 
     private final ConversationControlEventRepository controlEventRepository;
-
-    public ConversationControlEventQueryServiceImpl(ConversationControlEventRepository controlEventRepository) {
-        this.controlEventRepository = controlEventRepository;
-    }
 
     @Override
     public List<ConversationControlEvent> findAfter(String userId, long cursor, int limit) {

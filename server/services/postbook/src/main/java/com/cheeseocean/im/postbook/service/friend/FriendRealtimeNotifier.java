@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.event.FriendRelationEvent;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.notification.NotificationSender;
+import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
 
@@ -18,15 +19,12 @@ import java.util.Set;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class FriendRealtimeNotifier {
 
     private static final Logger log = CommonLoggers.POSTBOOK;
 
     private final NotificationSender notificationSender;
-
-    public FriendRealtimeNotifier(NotificationSender notificationSender) {
-        this.notificationSender = notificationSender;
-    }
 
     public void friendRequestCreated(String fromUserId, String toUserId, String remark) {
         notifyUsers(ContentType.FRIEND_REQUEST, fromUserId, toUserId);

@@ -11,7 +11,6 @@ import com.cheeseocean.im.postoffice.connection.UserConnection;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -36,25 +35,13 @@ public class RouteHeartbeatBuffer {
     private final ShardedPeriodicBatchBuffer<RouteHeartbeat> buffer;
     private final AtomicLong nextFullScanAt;
 
-    @Autowired
     public RouteHeartbeatBuffer(
             OnlineRouteHeartbeatWriter writer,
             ServerProperties properties,
             ObjectProvider<ConnectionManager> connectionManagerProvider) {
-        this(writer, properties, connectionManagerProvider == null ? null : connectionManagerProvider.getIfAvailable());
-    }
-
-    public RouteHeartbeatBuffer(OnlineRouteHeartbeatWriter writer, ServerProperties properties) {
-        this(writer, properties, (ConnectionManager) null);
-    }
-
-    private RouteHeartbeatBuffer(
-            OnlineRouteHeartbeatWriter writer,
-            ServerProperties properties,
-            ConnectionManager connectionManager) {
         this.persistIntervalMillis = Math.max(
                 30_000L, properties.getRouteHeartbeat().getPersistIntervalMs());
-        this.connectionManager = connectionManager;
+        this.connectionManager = connectionManagerProvider == null ? null : connectionManagerProvider.getIfAvailable();
         int flushBatchSize = Math.max(100, properties.getRouteHeartbeat().getFlushBatchSize());
         this.buffer = new ShardedPeriodicBatchBuffer<>(
                 "route-heartbeat-flush-",
@@ -62,7 +49,7 @@ public class RouteHeartbeatBuffer {
                 MAX_REDIS_CHUNK_SIZE,
                 flushBatchSize,
                 RouteHeartbeat::connectionId,
-                connectionManager == null ? null : connId -> connectionManager.getConnection(connId) == null,
+                this.connectionManager == null ? null : connId -> this.connectionManager.getConnection(connId) == null,
                 writer::refreshBatch,
                 log,
                 "在线路由心跳");

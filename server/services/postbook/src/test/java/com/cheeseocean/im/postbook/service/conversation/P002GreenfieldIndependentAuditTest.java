@@ -11,7 +11,7 @@ import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
+import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceTestFactory;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -150,7 +150,7 @@ class P002GreenfieldIndependentAuditTest {
             return loader.get();
         });
         PersistenceTransactionExecutor tx = Runnable::run;
-        return new ConversationServiceImpl(
+        return ConversationServiceTestFactory.create(
                 convRepo,
                 logRepo,
                 mock(ConversationDeliveryPreferenceRepository.class),
@@ -158,7 +158,7 @@ class P002GreenfieldIndependentAuditTest {
                 mock(GroupRepository.class),
                 stateStore,
                 cacheStore,
-                new ConversationPermissionServiceImpl(groupMembers),
+                ConversationPermissionServiceTestFactory.create(groupMembers),
                 tx,
                 invalidator,
                 System::currentTimeMillis,

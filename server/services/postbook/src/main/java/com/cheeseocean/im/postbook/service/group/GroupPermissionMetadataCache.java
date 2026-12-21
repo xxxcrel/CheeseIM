@@ -4,7 +4,6 @@ import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -38,17 +37,12 @@ public class GroupPermissionMetadataCache {
     private final ConcurrentHashMap<String, CompletableFuture<GroupPermissionMetadataSnapshot>> inFlight =
             new ConcurrentHashMap<>();
 
-    @Autowired
     public GroupPermissionMetadataCache(CacheStore cacheStore, PostCommitCacheInvalidator cacheInvalidator) {
         this.region = cacheStore.region(
                 "group:send-metadata:v1:",
                 GroupPermissionMetadataSnapshot.class,
                 L2_TTL);
         this.cacheInvalidator = Objects.requireNonNull(cacheInvalidator, "cacheInvalidator");
-    }
-
-    public GroupPermissionMetadataCache(CacheStore cacheStore) {
-        this(cacheStore, PostCommitCacheInvalidator.manual());
     }
 
     public GroupPermissionMetadataSnapshot getOrLoad(

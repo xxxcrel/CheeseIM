@@ -36,6 +36,7 @@ import com.cheeseocean.im.postoffice.service.RouteHeartbeatBuffer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.management.ManagementFactory;
@@ -70,7 +71,7 @@ import static org.mockito.Mockito.when;
 class CommandSessionValidationTest {
     private static final String CONVERSATION = "s:user-1:user-2";
     private final ImTokenAuthenticator authenticator = mock(ImTokenAuthenticator.class);
-    private final ConnectionSessionGuard guard = new ConnectionSessionGuard(new ServerProperties(), authenticator);
+    private final ConnectionSessionGuard guard = new ConnectionSessionGuard(new ServerProperties(), provider(authenticator));
     private final MessageSender sender = mock(MessageSender.class);
     private final ReadStateService reads = mock(ReadStateService.class);
     private final MessageMutationService mutations = mock(MessageMutationService.class);
@@ -238,7 +239,9 @@ class CommandSessionValidationTest {
 
     private MessageHandler handler(CommandType command) {
         return switch (command) {
-            case CHAT_SEND -> inject(new ChatMessageHandler(guard, new ServerProperties()), "messageSender", sender);
+            case CHAT_SEND -> inject(
+                    new ChatMessageHandler(guard, new ServerProperties(), null, null, null),
+                    "messageSender", sender);
             case CHAT_READ -> inject(new ChatReadMessageHandler(guard), "readStateService", reads);
             case CHAT_REVOKE -> inject(new ChatRevokeMessageHandler(guard), "messageMutationService", mutations);
             case CHAT_TYPING -> inject(new ChatTypingMessageHandler(guard), "typingStateService", typing);
@@ -306,5 +309,12 @@ class CommandSessionValidationTest {
         connection.setAuthenticated("im-token");
         assertEquals(ConnectionState.AUTHENTICATED, context.getState());
         return connection;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> ObjectProvider<T> provider(T value) {
+        ObjectProvider<T> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(value);
+        return provider;
     }
 }

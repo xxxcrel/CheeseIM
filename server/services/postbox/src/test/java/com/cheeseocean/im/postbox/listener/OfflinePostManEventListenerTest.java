@@ -141,7 +141,7 @@ class OfflinePostManEventListenerTest {
     private static OfflinePushEventListener listener(
             MessagePushServiceImpl messagePushService,
             OnlineRouteQueryService onlineRouteQueryService) {
-        OfflinePushEventListener listener = new OfflinePushEventListener(messagePushService);
+        OfflinePushEventListener listener = new OfflinePushEventListener(messagePushService, null, null);
         ReflectionTestUtils.setField(listener, "onlineRouteQueryService", onlineRouteQueryService);
         return listener;
     }

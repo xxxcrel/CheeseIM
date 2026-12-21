@@ -158,12 +158,17 @@ class P104CrashRecoveryAndAuthorityTest {
         DeliverySeqPersistenceWriter deliveryWriter = new DeliverySeqPersistenceWriter(deliveryRepo, 1, 16, false);
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
                 conversationService,
-                convStateStore,
                 deliveryStateStore,
                 deliveryWriter,
-                mock(UserConversationSyncPointRepository.class),
                 mock(ConversationControlEventRepository.class),
-                new ObjectMapper());
+                null,
+                null,
+                ConversationVisibilityResolver.basic(convStateStore, mock(UserConversationSyncPointRepository.class)),
+                new ObjectMapper(),
+                DeliveryStateServiceImpl.DEFAULT_CONTROL_EVENT_TTL_DAYS,
+                Runnable::run,
+                false,
+                null);
 
         DeliverySeqUpdate ios = deliveryService.acknowledge("u2", "ios-1", cid, 15L, "op-ios");
         DeliverySeqUpdate android = deliveryService.acknowledge("u2", "android-1", cid, 9L, "op-android");

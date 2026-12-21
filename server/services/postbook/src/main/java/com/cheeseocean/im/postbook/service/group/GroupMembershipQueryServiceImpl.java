@@ -9,6 +9,7 @@ import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
+import lombok.RequiredArgsConstructor;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
 
@@ -27,20 +28,12 @@ import java.util.Set;
  */
 @Service
 @DubboService
+@RequiredArgsConstructor
 public class GroupMembershipQueryServiceImpl implements GroupMembershipQueryService {
 
     private final GroupMemberRepository groupMemberRepository;
     private final GroupMemberEpochRepository groupMemberEpochRepository;
     private final GroupRepository groupRepository;
-
-    public GroupMembershipQueryServiceImpl(
-            GroupMemberRepository groupMemberRepository,
-            GroupMemberEpochRepository groupMemberEpochRepository,
-            GroupRepository groupRepository) {
-        this.groupMemberRepository = groupMemberRepository;
-        this.groupMemberEpochRepository = groupMemberEpochRepository;
-        this.groupRepository = groupRepository;
-    }
 
     @Override
     public List<String> queryConversationMembers(String conversationId) {

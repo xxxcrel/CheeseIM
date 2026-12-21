@@ -4,6 +4,7 @@ import com.cheeseocean.im.postdesk.exception.ApiAuthenticationException;
 import com.cheeseocean.im.postdesk.exception.ApiAuthorizationException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -19,15 +20,12 @@ import java.security.MessageDigest;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class ServerApiAuthInterceptor implements HandlerInterceptor {
 
     public static final String HEADER_SERVER_SECRET = "X-IM-Server-Secret";
 
     private final ServerApiProperties properties;
-
-    public ServerApiAuthInterceptor(ServerApiProperties properties) {
-        this.properties = properties;
-    }
 
     @Override
     public boolean preHandle(

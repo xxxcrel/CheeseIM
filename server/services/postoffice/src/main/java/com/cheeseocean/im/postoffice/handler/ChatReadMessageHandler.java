@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatReadCommand;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
+import lombok.RequiredArgsConstructor;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.stereotype.Component;
 
@@ -19,16 +20,13 @@ import java.util.Map;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class ChatReadMessageHandler implements MessageHandler {
 
     private final ConnectionSessionGuard connectionSessionGuard;
 
     @DubboReference(check = false, retries = 0)
     private ReadStateService readStateService;
-
-    public ChatReadMessageHandler(ConnectionSessionGuard connectionSessionGuard) {
-        this.connectionSessionGuard = connectionSessionGuard;
-    }
 
     @Override
     public HandleResult handle(UserConnection connection, ClientEnvelope envelope) {

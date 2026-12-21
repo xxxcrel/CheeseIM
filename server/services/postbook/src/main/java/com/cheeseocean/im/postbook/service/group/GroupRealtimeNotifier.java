@@ -3,6 +3,7 @@ package com.cheeseocean.im.postbook.service.group;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.notification.NotificationSender;
+import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
 
@@ -21,16 +22,13 @@ import java.util.Set;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class GroupRealtimeNotifier {
 
     private static final Logger log = CommonLoggers.POSTBOOK;
     private static final String SYSTEM_SENDER_ID = "system";
 
     private final NotificationSender notificationSender;
-
-    public GroupRealtimeNotifier(NotificationSender notificationSender) {
-        this.notificationSender = notificationSender;
-    }
 
     /**
      * 群聊解散后向所有群成员发送实时解散通知。

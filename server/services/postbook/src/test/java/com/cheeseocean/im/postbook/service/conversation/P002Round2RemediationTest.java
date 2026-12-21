@@ -35,6 +35,7 @@ import com.cheeseocean.im.postbook.service.group.GroupMembershipSnapshotInitiali
 import com.cheeseocean.im.postbook.service.group.GroupPermissionMetadataCache;
 import com.cheeseocean.im.postbook.service.group.GroupRealtimeNotifier;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
+import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceTestFactory;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
@@ -922,7 +923,7 @@ class P002Round2RemediationTest {
         final TransactionalGroupEpochRepo groupEpochRepo = new TransactionalGroupEpochRepo();
         final InMemoryStateStore stateStore = new InMemoryStateStore();
         final ConversationPermissionServiceImpl permissionService =
-                new ConversationPermissionServiceImpl(groupMemberRepo);
+                ConversationPermissionServiceTestFactory.create(groupMemberRepo);
         final ConversationDeliveryPreferenceRepository deliveryPrefRepo =
                 mock(ConversationDeliveryPreferenceRepository.class);
         final GroupPermissionMetadataCache permissionMetadataCache = mock(GroupPermissionMetadataCache.class);

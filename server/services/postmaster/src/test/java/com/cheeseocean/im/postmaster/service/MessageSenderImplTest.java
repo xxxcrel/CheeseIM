@@ -10,10 +10,11 @@ import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionRequest;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
+import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
-import com.cheeseocean.im.common.core.send.IngressMessagePublisher;
+import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
@@ -39,10 +40,10 @@ class MessageSenderImplTest {
 
     @Test
     void sendMessageShouldUseAggregatedPermissionAndDisableOfflinePushWhenDisturbed() {
-        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
         MessageSendPermissionService permissionService = mock(MessageSendPermissionService.class);
         MessageSendInboxStore inboxStore = acquiredInboxStore();
-        MessageSenderImpl sender = new MessageSenderImpl(publisher, inboxStore);
+        MessageSenderImpl sender = new MessageSenderImpl(queueAdapter, inboxStore, null, null, null);
         ReflectionTestUtils.setField(sender, "messageSendPermissionService", permissionService);
         when(permissionService.check(any(MessageSendPermissionRequest.class))).thenReturn(
                 MessageSendPermissionResult.allow(
@@ -56,14 +57,14 @@ class MessageSenderImplTest {
         assertNotNull(message.getServerMsgId());
         assertFalse(message.getOptions().getNeedOfflinePush());
         verify(permissionService).check(any(MessageSendPermissionRequest.class));
-        verify(publisher).publish(message);
+        verify(queueAdapter).send(eq(TopicNames.INGRESS), anyString(), any(byte[].class));
     }
 
     @Test
     void sendMessageShouldRejectWhenAggregatedPermissionIsBlocked() {
-        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
         MessageSendPermissionService permissionService = mock(MessageSendPermissionService.class);
-        MessageSenderImpl sender = new MessageSenderImpl(publisher, acquiredInboxStore());
+        MessageSenderImpl sender = new MessageSenderImpl(queueAdapter, acquiredInboxStore(), null, null, null);
         ReflectionTestUtils.setField(sender, "messageSendPermissionService", permissionService);
         when(permissionService.check(any(MessageSendPermissionRequest.class))).thenReturn(
                 MessageSendPermissionResult.blocked(
@@ -75,12 +76,12 @@ class MessageSenderImplTest {
 
         assertFalse(response.isAccepted());
         verify(permissionService).check(any(MessageSendPermissionRequest.class));
-        verify(publisher, never()).publish(any(Message.class));
+        verify(queueAdapter, never()).send(anyString(), anyString(), any(byte[].class));
     }
 
     @Test
     void sendMessageShouldRecoverPersistedServerMsgIdWhenSendInboxExpired() {
-        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
         MessageSendInboxStore inboxStore = acquiredInboxStore();
         MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
         MessageIdMapping mapping = new MessageIdMapping();
@@ -94,7 +95,7 @@ class MessageSenderImplTest {
         when(historyRepository.findSlot("s:u1:u2", 7L))
                 .thenReturn(slot(7L, "srv-durable-1", "u1", "u2", "hello"));
 
-        MessageSenderImpl sender = new MessageSenderImpl(publisher, inboxStore, historyRepository);
+        MessageSenderImpl sender = new MessageSenderImpl(queueAdapter, inboxStore, historyRepository, null, null);
         Message message = privateTextMessage();
         message.setContent("hello".getBytes());
 
@@ -103,13 +104,13 @@ class MessageSenderImplTest {
         assertTrue(response.isAccepted());
         assertEquals("srv-durable-1", response.getServerMsgId());
         assertEquals(9_999L, response.getAcceptedAt());
-        verify(publisher, never()).publish(any(Message.class));
+        verify(queueAdapter, never()).send(anyString(), anyString(), any(byte[].class));
         verify(inboxStore).markAccepted(anyString(), anyString(), eq("srv-durable-1"), eq(9_999L));
     }
 
     @Test
     void sendMessageShouldRejectConflictWhenSendInboxExpiredAndPayloadDiffers() {
-        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
         MessageSendInboxStore inboxStore = acquiredInboxStore();
         MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
         MessageIdMapping mapping = new MessageIdMapping();
@@ -123,7 +124,7 @@ class MessageSenderImplTest {
         when(historyRepository.findSlot("s:u1:u2", 7L))
                 .thenReturn(slot(7L, "srv-durable-1", "u1", "u2", "original"));
 
-        MessageSenderImpl sender = new MessageSenderImpl(publisher, inboxStore, historyRepository);
+        MessageSenderImpl sender = new MessageSenderImpl(queueAdapter, inboxStore, historyRepository, null, null);
         Message conflicting = privateTextMessage();
         conflicting.setContent("tampered".getBytes());
 
@@ -131,7 +132,7 @@ class MessageSenderImplTest {
 
         assertFalse(response.isAccepted());
         assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT.getCode(), response.getErrorCode());
-        verify(publisher, never()).publish(any(Message.class));
+        verify(queueAdapter, never()).send(anyString(), anyString(), any(byte[].class));
         verify(inboxStore).release(anyString(), anyString());
     }
 

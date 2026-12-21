@@ -55,7 +55,8 @@ class DeliveryEventListenerTest {
         when(routeQueryRpc.findByUser("userB")).thenThrow(new IllegalStateException("route unavailable"));
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
+                routeQueryRpc, null, onlineDispatcher, new OfflinePushEventProducer(queueAdapter),
+                null, new OfflinePushEventFactory(), null);
 
         assertThrows(IllegalStateException.class, () -> listener.onMessage(message(true)));
         verify(queueAdapter, never()).send(any(), any(), any(byte[].class));
@@ -73,7 +74,8 @@ class DeliveryEventListenerTest {
         when(onlineDispatcher.dispatchMessage(any())).thenReturn(dispatchResp);
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
+                routeQueryRpc, null, onlineDispatcher, new OfflinePushEventProducer(queueAdapter),
+                null, new OfflinePushEventFactory(), null);
         Message message = message(true);
         message.setGatewayRecvAtMs(1000L);
         message.setAttributes(Map.of("_cheeseim_delivery_retry_count", "1"));
@@ -94,7 +96,8 @@ class DeliveryEventListenerTest {
         when(routeQueryRpc.findByUser("userB")).thenReturn(List.of());
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
+                routeQueryRpc, null, onlineDispatcher, new OfflinePushEventProducer(queueAdapter),
+                null, new OfflinePushEventFactory(), null);
         listener.handle(message(true));
 
         verify(onlineDispatcher, never()).dispatchMessage(any());
@@ -110,7 +113,8 @@ class DeliveryEventListenerTest {
         when(routeQueryRpc.findByUser("userB")).thenReturn(List.of());
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
+                routeQueryRpc, null, onlineDispatcher, new OfflinePushEventProducer(queueAdapter),
+                null, new OfflinePushEventFactory(), null);
         listener.handle(message(false));
 
         verify(onlineDispatcher, never()).dispatchMessage(any());
@@ -126,7 +130,8 @@ class DeliveryEventListenerTest {
         when(routeQueryRpc.findByUser("userB")).thenReturn(List.of());
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
+                routeQueryRpc, null, onlineDispatcher, new OfflinePushEventProducer(queueAdapter),
+                null, new OfflinePushEventFactory(), null);
         Message m = message(true);
         m.getOptions().setNotification(true);
         m.setChatType(ChatType.NOTIFICATION);
@@ -172,7 +177,8 @@ class DeliveryEventListenerTest {
                 onlineDispatcher,
                 new OfflinePushEventProducer(queueAdapter),
                 pushProvider,
-                new OfflinePushEventFactory());
+                new OfflinePushEventFactory(),
+                null);
 
         listener.handle(message(true));
 
@@ -193,7 +199,8 @@ class DeliveryEventListenerTest {
         when(onlineDispatcher.dispatchMessage(any())).thenReturn(dispatchResp);
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
+                routeQueryRpc, null, onlineDispatcher, new OfflinePushEventProducer(queueAdapter),
+                null, new OfflinePushEventFactory(), null);
         listener.handle(message(true));
 
         ArgumentCaptor<DispatchMessageReq> captor = ArgumentCaptor.forClass(DispatchMessageReq.class);
@@ -217,7 +224,8 @@ class DeliveryEventListenerTest {
         when(onlineDispatcher.dispatchMessage(any())).thenReturn(dispatchResp);
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
+                routeQueryRpc, null, onlineDispatcher, new OfflinePushEventProducer(queueAdapter),
+                null, new OfflinePushEventFactory(), null);
         listener.handle(message(true));
 
         verify(onlineDispatcher, Mockito.times(1)).dispatchMessage(any(DispatchMessageReq.class));
@@ -241,7 +249,8 @@ class DeliveryEventListenerTest {
         groupMsg.setGroupId("group-1");
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
+                routeQueryRpc, null, onlineDispatcher, new OfflinePushEventProducer(queueAdapter),
+                null, new OfflinePushEventFactory(), null);
         listener.handle(groupMsg);
 
         verify(onlineDispatcher, Mockito.times(1)).dispatchMessage(any(DispatchMessageReq.class));
@@ -281,7 +290,8 @@ class DeliveryEventListenerTest {
                 onlineDispatcher,
                 new OfflinePushEventProducer(queueAdapter),
                 pushProvider,
-                new OfflinePushEventFactory()) {
+                new OfflinePushEventFactory(),
+                null) {
             @Override
             void sleepBackpressure(long waitMs) {
                 sleptMs.addAndGet(waitMs);

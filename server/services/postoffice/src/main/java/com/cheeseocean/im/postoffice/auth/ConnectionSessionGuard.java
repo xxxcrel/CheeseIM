@@ -8,7 +8,6 @@ import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -25,21 +24,12 @@ public class ConnectionSessionGuard {
     private final ImTokenAuthenticator imTokenAuthenticator;
     private final long validationIntervalMillis;
 
-    @Autowired
     public ConnectionSessionGuard(
             ServerProperties serverProperties,
             ObjectProvider<ImTokenAuthenticator> imTokenAuthenticatorProvider) {
-        this(serverProperties, imTokenAuthenticatorProvider.getIfAvailable());
-    }
-
-    public ConnectionSessionGuard(ServerProperties serverProperties) {
-        this(serverProperties, (ImTokenAuthenticator) null);
-    }
-
-    public ConnectionSessionGuard(
-            ServerProperties serverProperties,
-            ImTokenAuthenticator imTokenAuthenticator) {
-        this.imTokenAuthenticator = imTokenAuthenticator;
+        this.imTokenAuthenticator = imTokenAuthenticatorProvider == null
+                ? null
+                : imTokenAuthenticatorProvider.getIfAvailable();
         this.validationIntervalMillis = Math.max(
                 5_000L, serverProperties.getSessionValidation().getIntervalMs());
     }

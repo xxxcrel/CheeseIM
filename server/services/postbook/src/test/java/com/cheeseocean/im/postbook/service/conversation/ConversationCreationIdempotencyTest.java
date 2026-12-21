@@ -19,6 +19,7 @@ import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
+import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceTestFactory;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -323,7 +324,8 @@ class ConversationCreationIdempotencyTest {
                 txCount.incrementAndGet();
                 action.run();
             };
-            ConversationPermissionServiceImpl permission = new ConversationPermissionServiceImpl(groupMembers);
+            ConversationPermissionServiceImpl permission =
+                    ConversationPermissionServiceTestFactory.create(groupMembers);
             ConversationDeliveryPreferenceRepository prefRepo = mock(ConversationDeliveryPreferenceRepository.class);
             this.viewCache = new ConversationViewCache(
                     convRepo, prefRepo, cacheStore, permission, PostCommitCacheInvalidator.manual());

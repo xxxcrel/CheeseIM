@@ -24,7 +24,7 @@ class DeliverySeqPersistenceWriterTest {
         DeviceConversationDeliveryRepository repository = mock(DeviceConversationDeliveryRepository.class);
         doThrow(new IllegalStateException("mongo unavailable")).when(repository)
                 .updateDeliveredSeq("u2", "ios-1", "c3", 3L);
-        DeliverySeqPersistenceWriter writer = new DeliverySeqPersistenceWriter(repository, 1, false);
+        DeliverySeqPersistenceWriter writer = new DeliverySeqPersistenceWriter(repository, 1, 1, false);
 
         writer.enqueue("u2", "ios-1", "c1", 1L);
         writer.enqueue("u2", "ios-1", "c2", 2L);
@@ -40,7 +40,7 @@ class DeliverySeqPersistenceWriterTest {
         DeviceConversationDeliveryRepository repository = mock(DeviceConversationDeliveryRepository.class);
         doThrow(new IllegalStateException("mongo unavailable")).when(repository)
                 .updateDeliveredSeqBatch(anyList());
-        DeliverySeqPersistenceWriter writer = new DeliverySeqPersistenceWriter(repository, false);
+        DeliverySeqPersistenceWriter writer = new DeliverySeqPersistenceWriter(repository, 1, 20_000, false);
 
         writer.persist(List.of(new DeliverySeqPersistenceWriter.Entry("u2", "ios-1", "s:u1:u2", 9L, 0)));
 

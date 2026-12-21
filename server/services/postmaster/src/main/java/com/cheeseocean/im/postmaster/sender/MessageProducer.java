@@ -11,7 +11,6 @@ import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueProducer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -35,7 +34,6 @@ public class MessageProducer implements QueueProducer<Message> {
     private final ObjectMapper objectMapper;
     private final int maxGroupFanoutWireBytes;
 
-    @Autowired
     public MessageProducer(
             QueueAdapter queueAdapter,
             ObjectMapper objectMapper,
@@ -44,14 +42,6 @@ public class MessageProducer implements QueueProducer<Message> {
         this.queueAdapter = queueAdapter;
         this.objectMapper = objectMapper;
         this.maxGroupFanoutWireBytes = Math.max(64 * 1024, maxGroupFanoutWireBytes);
-    }
-
-    public MessageProducer(QueueAdapter queueAdapter, ObjectMapper objectMapper) {
-        this(queueAdapter, objectMapper, 786432);
-    }
-
-    public MessageProducer(QueueAdapter queueAdapter) {
-        this(queueAdapter, new ObjectMapper());
     }
 
     /** 发布紧凑群扩散任务，成员枚举与逐用户投递由独立 consumer 完成。 */

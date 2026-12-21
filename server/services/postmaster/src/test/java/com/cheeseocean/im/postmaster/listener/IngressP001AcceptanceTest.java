@@ -109,7 +109,7 @@ class IngressP001AcceptanceTest {
         Fixture f = new Fixture(true);
         Message message = privateMsg("A", "u1", "u2");
         message.setGatewayRecvAtMs(1000L);
-        new MessageProducer(f.queue).publish("s:u1:u2", message);
+        new MessageProducer(f.queue, new ObjectMapper(), 786432).publish("s:u1:u2", message);
 
         assertEquals(1000L, f.deliveries.getFirst().payload().getGatewayRecvAtMs());
     }
@@ -123,7 +123,7 @@ class IngressP001AcceptanceTest {
 
         GroupFanoutEvent fanout = f.fanouts.getFirst();
         assertEquals(1000L, fanout.getMessages().getFirst().getGatewayRecvAtMs());
-        new MessageProducer(f.queue).publishForTargets(fanout.getMessages(), List.of(
+        new MessageProducer(f.queue, new ObjectMapper(), 786432).publishForTargets(fanout.getMessages(), List.of(
                 new KeyedMessage<>("g:group-1:u2", "u2"),
                 new KeyedMessage<>("g:group-1:u3", "u3")));
 
@@ -758,7 +758,7 @@ class IngressP001AcceptanceTest {
             }).when(queue).sendBatch(eq(TopicNames.GROUP_FANOUT), anyList());
 
             listener = new IngressEventListener(
-                    new MessageProducer(queue),
+                    new MessageProducer(queue, new ObjectMapper(), 786432),
                     membership,
                     new DefaultMessagePolicyEngine(),
                     planner,
@@ -766,6 +766,7 @@ class IngressP001AcceptanceTest {
                     writer,
                     inbox,
                     historyRepo,
+                    null,
                     crossConversationBatchEnabled);
             ReflectionTestUtils.setField(listener, "conversationService", conversations);
         }

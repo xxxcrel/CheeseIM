@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.node.DrainParticipant;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -20,16 +21,13 @@ import java.util.UUID;
  * @author xxxcrel
  */
 @Component
+@RequiredArgsConstructor
 public class PostOfficeDrainParticipant implements DrainParticipant {
 
     private static final int DEFAULT_BATCH_SIZE = 500;
     private static final long TICK_MS = 200L;
 
     private final ConnectionManager connectionManager;
-
-    public PostOfficeDrainParticipant(ConnectionManager connectionManager) {
-        this.connectionManager = connectionManager;
-    }
 
     @Override
     public String name() {
