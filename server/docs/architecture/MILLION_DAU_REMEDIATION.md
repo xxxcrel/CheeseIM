@@ -303,6 +303,8 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P1-04　减少崩溃丢失的个人进度，核算长期资源
 
+**状态：本地异步持久化容错与权威恢复收敛已通过，待真实中间件长期资源与分区清理压测验收。** [ShardedAsyncBatchWriter](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/concurrent/ShardedAsyncBatchWriter.java) 修复了停机后入队静默落入死队列、停机最终落盘及重试耗尽时单条毒记录连坐丢弃同批健康记录、以及 `localRetryBuffers` 最老积压时长观测盲区三类问题，并收紧二级/本地重试缓冲上限与支持 `shutdown(Duration)` 透传至 [UserMaxSeqPersistenceWriter](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/UserMaxSeqPersistenceWriter.java)、[ReadSeqPersistenceWriter](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ReadSeqPersistenceWriter.java) 与 [DeliverySeqPersistenceWriter](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/DeliverySeqPersistenceWriter.java)；同时通过 [P104CrashRecoveryAndAuthorityTest](../../services/postbook/src/test/java/com/cheeseocean/im/postbook/service/conversation/P104CrashRecoveryAndAuthorityTest.java) 固化三类个人进度崩溃丢缓冲+清热缓存后的权威恢复路径（`maxSeq` 由持久历史+成员区间重建，`readSeq` 与 `deliveredSeq` 由持久同步/送达表+幂等 ACK 重放恢复且跨设备不串用）。Kafka/PostgreSQL 分区清理速率、PgBouncer 连接池峰值与 Redis 内存预算待真实环境压测核算。
+
 **异步落库。** [UserMaxSeqPersistenceWriter 第 50 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/service/UserMaxSeqPersistenceWriter.java#L50) 以用户与会话合并最高序号。[ShardedAsyncBatchWriter 第 126 行](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/concurrent/ShardedAsyncBatchWriter.java#L126) 分配主队列、回退队列和本地缓冲，重试耗尽与停机最终写失败存在丢弃分支。默认 8 个 worker，每个主队列与回退队列各 5 万项，合计最多 80 万排队项，尚未计本地重试。队列大小不能代替可恢复性。
 
 - 对最高序号、已读、设备送达分别指定权威恢复来源。正文可证明消息存在，不能证明用户读过。个人最高可见进度按历史与当时成员区间重建，已读与送达需保存可重放确认依据。

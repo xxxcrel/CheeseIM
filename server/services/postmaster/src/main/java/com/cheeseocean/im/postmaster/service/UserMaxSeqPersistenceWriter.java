@@ -15,7 +15,10 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * user maxSeq 异步写入 MongoDB 的写后缓冲，按 userId 分桶聚合批写持久化位点。
+ * user maxSeq 异步持久化写后缓冲，按 userId 分桶聚合批写同步位点。
+ *
+ * <p>恢复依据：若实例崩溃导致未落盘缓冲丢失且热缓存失效，个人最高可见进度可由持久消息历史
+ * 结合群成员生命周期区间重新计算，不依赖本内存缓冲作为唯一真相源。</p>
  *
  * @author xxxcrel
  */
@@ -89,7 +92,7 @@ public class UserMaxSeqPersistenceWriter implements DrainParticipant {
 
     @Override
     public void awaitFlush(Duration timeout) {
-        shutdown();
+        writer.shutdown(timeout);
     }
 
     @PreDestroy

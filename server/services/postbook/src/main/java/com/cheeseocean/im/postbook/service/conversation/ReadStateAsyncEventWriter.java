@@ -35,7 +35,7 @@ import java.util.Map;
 @Component
 public class ReadStateAsyncEventWriter {
 
-    private static final Logger log = CommonLoggers.POSTMASTER;
+    private static final Logger log = CommonLoggers.POSTBOOK;
     private static final long CONTROL_EVENT_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000;
     private static final int MAX_PARTIAL_REQUEUE_ATTEMPTS = 3;
     private static final int MAX_BATCH_TARGETS_PER_EVENT = 200;

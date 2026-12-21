@@ -19,10 +19,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * readSeq 异步写入 MongoDB 的写后缓冲（write-behind buffer）。
+ * readSeq 异步持久化写后缓冲（write-behind buffer）。
  *
- * <p>Redis 在热路径同步更新；MongoDB 经 {@link ShardedAsyncBatchWriter} 按 userId 分桶异步聚合批写
- * {@link UserConversationSyncPointRepository}，并在已追平时清零 {@link UserConversationRepository} 未读快照。</p>
+ * <p>Redis 在热路径同步推进单调水位；持久层经 {@link ShardedAsyncBatchWriter} 按 userId 分桶异步聚合批写
+ * {@link UserConversationSyncPointRepository}，并在已追平时清零 {@link UserConversationRepository} 未读快照。
+ * 恢复依据：消息历史不能证明用户已读，崩溃丢失未落盘缓冲后由持久同步位点与客户端幂等已读 ACK 重放恢复。</p>
  *
  * @author xxxcrel
  */
@@ -105,7 +106,7 @@ public class ReadSeqPersistenceWriter implements DrainParticipant {
 
     @Override
     public void awaitFlush(Duration timeout) {
-        shutdown();
+        writer.shutdown(timeout);
     }
 
     @PreDestroy

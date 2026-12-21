@@ -26,14 +26,9 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 设备送达高水位统一实现；只接受客户端显式 ACK，不接入 channel write 结果。
@@ -48,7 +43,6 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
     /** 送达回执控制事件默认保留 7 天，避免 180 天长保留引发 outbox 集合无限膨胀。 */
     static final long DEFAULT_CONTROL_EVENT_TTL_DAYS = 7L;
     private static final long MILLIS_PER_DAY = 24L * 60 * 60 * 1000;
-    private static final int DEFAULT_NOTIFY_QUEUE_CAPACITY = 50_000;
 
     private final ConversationService conversationService;
     private final DeliveryStateStore deliveryStateStore;
@@ -165,27 +159,6 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         if (ownedNotifyExecutor != null) {
             ownedNotifyExecutor.shutdown();
         }
-    }
-
-    private static ExecutorService createNotifyExecutor(int configuredThreads, int configuredCapacity) {
-        int threads = configuredThreads <= 0
-                ? Math.max(4, Runtime.getRuntime().availableProcessors() * 2)
-                : configuredThreads;
-        int capacity = configuredCapacity <= 0 ? DEFAULT_NOTIFY_QUEUE_CAPACITY : configuredCapacity;
-        AtomicInteger sequence = new AtomicInteger();
-        ThreadFactory threadFactory = runnable -> {
-            Thread thread = new Thread(runnable, "delivery-notify-" + sequence.incrementAndGet());
-            thread.setDaemon(true);
-            return thread;
-        };
-        return new ThreadPoolExecutor(
-                threads,
-                threads,
-                0L,
-                TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(capacity),
-                threadFactory,
-                new ThreadPoolExecutor.AbortPolicy());
     }
 
     @Override

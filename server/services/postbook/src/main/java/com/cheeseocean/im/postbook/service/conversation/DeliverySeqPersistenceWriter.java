@@ -19,6 +19,9 @@ import java.util.List;
 /**
  * deliveredSeq 按 userId 分桶的多 worker 有界批量 write-behind 写入器。
  *
+ * <p>恢复依据：按 {@code (userId, deviceId, conversationId)} 隔离持久化设备送达水位，
+ * 实例崩溃后由持久设备送达表与客户端显式送达 ACK 幂等重放恢复，跨设备不串用。</p>
+ *
  * @author xxxcrel
  */
 @Component
@@ -107,7 +110,7 @@ public class DeliverySeqPersistenceWriter implements DrainParticipant {
 
     @Override
     public void awaitFlush(Duration timeout) {
-        shutdown();
+        writer.shutdown(timeout);
     }
 
     @PreDestroy

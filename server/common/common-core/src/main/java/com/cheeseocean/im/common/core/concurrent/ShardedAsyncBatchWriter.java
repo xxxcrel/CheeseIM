@@ -3,6 +3,7 @@ package com.cheeseocean.im.common.core.concurrent;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import org.slf4j.Logger;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,8 +39,11 @@ public final class ShardedAsyncBatchWriter<K, V> {
     private static final long DEFAULT_BATCH_LINGER_MS = 15L;
     // 退避上限 500ms 下 120 次约覆盖 60 秒短暂故障窗口，既容忍主从切换又避免永久毒记录无限循环。
     private static final int MAX_RETRY_ATTEMPTS = 120;
+    private static final int MAX_FALLBACK_CAPACITY_PER_WORKER = 20_000;
+    private static final int MAX_LOCAL_RETRY_CAPACITY_PER_WORKER = 10_000;
     private static final long RETRY_BACKOFF_BASE_MS = 25L;
     private static final long RETRY_BACKOFF_MAX_MS = 500L;
+    private static final long SHUTDOWN_RETRY_PAUSE_MS = 25L;
     // 多实例 writer 顺序停机时每个 writer 上限 5s，避免 5 个 writer 串行超过 K8s/Spring 30s 优雅停机窗口被强杀。
     private static final long SHUTDOWN_JOIN_TIMEOUT_MS = 5_000L;
 
@@ -51,6 +55,7 @@ public final class ShardedAsyncBatchWriter<K, V> {
 
     private final String metricName;
     private final int batchSize;
+    private final int maxRetryAttempts;
     private final int maxLocalRetryPerWorker;
     private final long batchLingerMs;
     private final Logger log;
@@ -104,6 +109,25 @@ public final class ShardedAsyncBatchWriter<K, V> {
             BinaryOperator<V> valueMerger,
             Consumer<List<V>> batchPersister,
             Consumer<V> syncPersister) {
+        this(metricName, threadNamePrefix, log, workerCount, queueCapacityPerWorker, batchSize,
+                batchLingerMs, MAX_RETRY_ATTEMPTS, startWorkers,
+                coalesceKeyExtractor, valueMerger, batchPersister, syncPersister);
+    }
+
+    ShardedAsyncBatchWriter(
+            String metricName,
+            String threadNamePrefix,
+            Logger log,
+            int workerCount,
+            int queueCapacityPerWorker,
+            int batchSize,
+            long batchLingerMs,
+            int maxRetryAttempts,
+            boolean startWorkers,
+            Function<V, K> coalesceKeyExtractor,
+            BinaryOperator<V> valueMerger,
+            Consumer<List<V>> batchPersister,
+            Consumer<V> syncPersister) {
         if (workerCount <= 0) {
             throw new IllegalArgumentException("workerCount must be positive");
         }
@@ -116,7 +140,9 @@ public final class ShardedAsyncBatchWriter<K, V> {
         this.metricName = Objects.requireNonNull(metricName, "metricName");
         this.log = Objects.requireNonNull(log, "log");
         this.batchSize = batchSize;
-        this.maxLocalRetryPerWorker = Math.max(1_000, queueCapacityPerWorker);
+        this.maxRetryAttempts = Math.max(1, maxRetryAttempts);
+        int fallbackCapacity = Math.max(1, Math.min(queueCapacityPerWorker, MAX_FALLBACK_CAPACITY_PER_WORKER));
+        this.maxLocalRetryPerWorker = Math.max(1, Math.min(queueCapacityPerWorker, MAX_LOCAL_RETRY_CAPACITY_PER_WORKER));
         this.batchLingerMs = Math.max(0L, batchLingerMs);
         this.coalesceKeyExtractor = Objects.requireNonNull(coalesceKeyExtractor, "coalesceKeyExtractor");
         this.valueMerger = Objects.requireNonNull(valueMerger, "valueMerger");
@@ -129,7 +155,7 @@ public final class ShardedAsyncBatchWriter<K, V> {
         this.workers = new ArrayList<>(workerCount);
         for (int i = 0; i < workerCount; i++) {
             LinkedBlockingQueue<Envelope<K, V>> queue = new LinkedBlockingQueue<>(queueCapacityPerWorker);
-            LinkedBlockingQueue<Envelope<K, V>> fallbackQueue = new LinkedBlockingQueue<>(queueCapacityPerWorker);
+            LinkedBlockingQueue<Envelope<K, V>> fallbackQueue = new LinkedBlockingQueue<>(fallbackCapacity);
             Map<K, Envelope<K, V>> localRetry = new LinkedHashMap<>();
             queues.add(queue);
             fallbackQueues.add(fallbackQueue);
@@ -146,9 +172,15 @@ public final class ShardedAsyncBatchWriter<K, V> {
     }
 
     /**
-     * 按分片键入队；两级队列均满时同步落盘，失败直接抛错由调用方重试。
+     * 按分片键入队；已停机或两级队列均满时同步落盘，失败直接抛错由调用方重试。
      */
     public void enqueue(String shardKey, V value) {
+        if (!running) {
+            persistSynchronously(value);
+            accepted.incrementAndGet();
+            ImMetrics.writer(metricName, "shutdown_sync");
+            return;
+        }
         int bucket = bucketIndex(shardKey);
         Envelope<K, V> envelope = new Envelope<>(
                 coalesceKeyExtractor.apply(value), value, 0, System.currentTimeMillis());
@@ -186,6 +218,31 @@ public final class ShardedAsyncBatchWriter<K, V> {
     }
 
     /**
+     * 返回主队列、回退队列与本地重试缓冲合计待落盘条数。
+     */
+    public long totalQueuedCount() {
+        long depth = localRetryTotal.get();
+        for (LinkedBlockingQueue<Envelope<K, V>> queue : queues) {
+            depth += queue.size();
+        }
+        for (LinkedBlockingQueue<Envelope<K, V>> queue : fallbackQueues) {
+            depth += queue.size();
+        }
+        return depth;
+    }
+
+    /**
+     * 返回当前所有缓冲（含本地重试缓冲）中最老待落盘条目的等待毫秒数；无积压时返回 0。
+     */
+    public long oldestPendingAgeMillis() {
+        long oldest = findOldestQueuedAtMillis();
+        if (oldest <= 0L) {
+            return 0L;
+        }
+        return Math.max(0L, System.currentTimeMillis() - oldest);
+    }
+
+    /**
      * 供单测直接驱动一批数据的聚合与落盘（失败时写入对应分片回退队列）。
      */
     public void persistDirect(List<V> values, Function<V, String> shardKeyExtractor, boolean allowRetry) {
@@ -201,11 +258,29 @@ public final class ShardedAsyncBatchWriter<K, V> {
     }
 
     public void shutdown() {
+        shutdown(Duration.ofMillis(SHUTDOWN_JOIN_TIMEOUT_MS));
+    }
+
+    /**
+     * 优雅停机排空：等待 worker 在限定时长内收敛退出，跨三层缓冲去重合并后按批次落盘，
+     * 批写失败时短退避重试并逐条隔离，防止单条毒记录导致同批健康记录被连坐丢弃。
+     */
+    public void shutdown(Duration timeout) {
         running = false;
         for (Thread worker : workers) {
             worker.interrupt();
         }
-        awaitWorkers();
+        long joinTimeoutMs = timeout == null || timeout.isNegative() || timeout.isZero()
+                ? SHUTDOWN_JOIN_TIMEOUT_MS
+                : timeout.toMillis();
+        awaitWorkers(joinTimeoutMs);
+        drainAndFlushRemainingOnShutdown();
+        // 二次补排：吸收 running=false 切换瞬间与入队竞态落入主/回退队列的尾部条目。
+        drainAndFlushRemainingOnShutdown();
+        observeBacklog(true);
+    }
+
+    private void drainAndFlushRemainingOnShutdown() {
         List<Envelope<K, V>> remaining = new ArrayList<>();
         for (int i = 0; i < queues.size(); i++) {
             Map<K, Envelope<K, V>> localRetry = localRetryBuffers.get(i);
@@ -219,19 +294,68 @@ public final class ShardedAsyncBatchWriter<K, V> {
             queues.get(i).drainTo(remaining);
             fallbackQueues.get(i).drainTo(remaining);
         }
-        if (!remaining.isEmpty()) {
-            // 按 batchSize 切片落盘，避免停机时将数十万条缓冲一次性打入单次 Bulk/RPC 触发 16MB/8MB 超限静默丢弃。
-            for (int start = 0; start < remaining.size(); start += batchSize) {
-                List<Envelope<K, V>> chunk = remaining.subList(start, Math.min(start + batchSize, remaining.size()));
-                beginInFlight(chunk);
-                try {
-                    persistBatch(chunk, null, null, null);
-                } finally {
-                    endInFlight(chunk.size());
-                }
+        if (remaining.isEmpty()) {
+            return;
+        }
+        List<Envelope<K, V>> compacted = compactEnvelopes(remaining);
+        for (int start = 0; start < compacted.size(); start += batchSize) {
+            List<Envelope<K, V>> chunk = compacted.subList(start, Math.min(start + batchSize, compacted.size()));
+            beginInFlight(chunk);
+            try {
+                flushShutdownChunk(chunk);
+            } finally {
+                endInFlight(chunk.size());
             }
         }
-        observeBacklog(true);
+    }
+
+    private void flushShutdownChunk(List<Envelope<K, V>> chunk) {
+        List<V> values = new ArrayList<>(chunk.size());
+        for (Envelope<K, V> envelope : chunk) {
+            values.add(envelope.value());
+        }
+        try {
+            batchPersister.accept(values);
+            return;
+        } catch (RuntimeException firstFailure) {
+            log.warn("{} 停机批落盘首次失败，短暂退避后重试并按需逐条隔离，chunkSize={}",
+                    metricName, chunk.size(), firstFailure);
+        }
+        try {
+            Thread.sleep(SHUTDOWN_RETRY_PAUSE_MS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        try {
+            batchPersister.accept(values);
+            return;
+        } catch (RuntimeException retryFailure) {
+            log.warn("{} 停机批落盘重试仍失败，转为逐条隔离持久化避免连坐健康记录，chunkSize={}",
+                    metricName, chunk.size(), retryFailure);
+        }
+        for (Envelope<K, V> entry : chunk) {
+            try {
+                syncPersister.accept(entry.value());
+                ImMetrics.writer(metricName, "shutdown_isolated_success");
+            } catch (RuntimeException itemFailure) {
+                exhaustedFailures.incrementAndGet();
+                ImMetrics.writer(metricName, "shutdown_drop");
+                log.error("{} 停机逐条隔离落盘最终失败：key={} attempts={}",
+                        metricName, entry.coalesceKey(), entry.attempts(), itemFailure);
+            }
+        }
+    }
+
+    private List<Envelope<K, V>> compactEnvelopes(List<Envelope<K, V>> entries) {
+        Map<K, Envelope<K, V>> aggregated = new LinkedHashMap<>();
+        for (Envelope<K, V> entry : entries) {
+            aggregated.merge(entry.coalesceKey(), entry, (existing, incoming) -> new Envelope<>(
+                    existing.coalesceKey(),
+                    valueMerger.apply(existing.value(), incoming.value()),
+                    Math.min(existing.attempts(), incoming.attempts()),
+                    Math.min(existing.queuedAtMillis(), incoming.queuedAtMillis())));
+        }
+        return new ArrayList<>(aggregated.values());
     }
 
     private void drainLoop(
@@ -325,18 +449,10 @@ public final class ShardedAsyncBatchWriter<K, V> {
             LinkedBlockingQueue<Envelope<K, V>> shardFallbackQueue,
             Map<K, Envelope<K, V>> localRetry,
             Function<V, String> fallbackShardKeyExtractor) {
-        Map<K, Envelope<K, V>> aggregated = new LinkedHashMap<>();
-        for (Envelope<K, V> entry : entries) {
-            aggregated.merge(entry.coalesceKey(), entry, (existing, incoming) -> new Envelope<>(
-                    existing.coalesceKey(),
-                    valueMerger.apply(existing.value(), incoming.value()),
-                    Math.min(existing.attempts(), incoming.attempts()),
-                    Math.min(existing.queuedAtMillis(), incoming.queuedAtMillis())));
-        }
-        if (aggregated.isEmpty()) {
+        List<Envelope<K, V>> compacted = compactEnvelopes(entries);
+        if (compacted.isEmpty()) {
             return true;
         }
-        List<Envelope<K, V>> compacted = new ArrayList<>(aggregated.values());
         List<V> values = new ArrayList<>(compacted.size());
         for (Envelope<K, V> envelope : compacted) {
             values.add(envelope.value());
@@ -362,6 +478,9 @@ public final class ShardedAsyncBatchWriter<K, V> {
             Map<K, Envelope<K, V>> localRetry,
             RuntimeException exception) {
         if (targetFallback == null) {
+            if (tryIsolateSingleEntry(entry, "shutdown_isolated_success")) {
+                return;
+            }
             exhaustedFailures.incrementAndGet();
             ImMetrics.writer(metricName, "shutdown_drop");
             log.error("{} 停机 drain 最终失败：key={} attempts={}",
@@ -369,10 +488,14 @@ public final class ShardedAsyncBatchWriter<K, V> {
             return;
         }
         int nextAttempts = entry.attempts() + 1;
-        if (nextAttempts > MAX_RETRY_ATTEMPTS) {
+        if (nextAttempts > maxRetryAttempts) {
+            // 重试耗尽前尝试逐条隔离持久化，避免批内单条毒记录连坐丢弃健康记录。
+            if (tryIsolateSingleEntry(entry, "retry_isolated_success")) {
+                return;
+            }
             exhaustedFailures.incrementAndGet();
             ImMetrics.writer(metricName, "retry_dropped");
-            log.error("{} 超过最大重试次数，放弃重试防止死循环：key={} attempts={}",
+            log.error("{} 超过最大重试次数且逐条隔离失败，放弃重试防止死循环：key={} attempts={}",
                     metricName, entry.coalesceKey(), entry.attempts(), exception);
             return;
         }
@@ -406,9 +529,23 @@ public final class ShardedAsyncBatchWriter<K, V> {
                 }
             }
         }
+        if (tryIsolateSingleEntry(entry, "retry_isolated_success")) {
+            return;
+        }
         exhaustedFailures.incrementAndGet();
         ImMetrics.writer(metricName, "retry_dropped");
-        log.error("{} 回退队列与本地重试缓冲均已满，放弃重试：key={}", metricName, entry.coalesceKey(), exception);
+        log.error("{} 回退队列与本地重试缓冲均已满且逐条隔离失败，放弃重试：key={}",
+                metricName, entry.coalesceKey(), exception);
+    }
+
+    private boolean tryIsolateSingleEntry(Envelope<K, V> entry, String successMetric) {
+        try {
+            syncPersister.accept(entry.value());
+            ImMetrics.writer(metricName, successMetric);
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private void sleepBackoff(int consecutiveFailures) throws InterruptedException {
@@ -427,8 +564,8 @@ public final class ShardedAsyncBatchWriter<K, V> {
         }
     }
 
-    private void awaitWorkers() {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SHUTDOWN_JOIN_TIMEOUT_MS);
+    private void awaitWorkers(long joinTimeoutMs) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(100L, joinTimeoutMs));
         for (Thread worker : workers) {
             long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
             if (remainingMillis <= 0L) {
@@ -478,23 +615,32 @@ public final class ShardedAsyncBatchWriter<K, V> {
         } else {
             nextBacklogObservationMillis.set(now + 1_000L);
         }
-        long depth = localRetryTotal.get();
+        long depth = totalQueuedCount();
+        long oldestQueuedAt = findOldestQueuedAtMillis();
+        ImMetrics.writerBacklog(metricName, "queued", depth, oldestQueuedAt);
+    }
+
+    private long findOldestQueuedAtMillis() {
         long oldestQueuedAt = Long.MAX_VALUE;
         for (LinkedBlockingQueue<Envelope<K, V>> queue : queues) {
-            depth += queue.size();
             Envelope<K, V> head = queue.peek();
             if (head != null) {
                 oldestQueuedAt = Math.min(oldestQueuedAt, head.queuedAtMillis());
             }
         }
         for (LinkedBlockingQueue<Envelope<K, V>> queue : fallbackQueues) {
-            depth += queue.size();
             Envelope<K, V> head = queue.peek();
             if (head != null) {
                 oldestQueuedAt = Math.min(oldestQueuedAt, head.queuedAtMillis());
             }
         }
-        ImMetrics.writerBacklog(metricName, "queued", depth,
-                oldestQueuedAt == Long.MAX_VALUE ? 0L : oldestQueuedAt);
+        for (Map<K, Envelope<K, V>> localRetry : localRetryBuffers) {
+            synchronized (localRetry) {
+                for (Envelope<K, V> entry : localRetry.values()) {
+                    oldestQueuedAt = Math.min(oldestQueuedAt, entry.queuedAtMillis());
+                }
+            }
+        }
+        return oldestQueuedAt == Long.MAX_VALUE ? 0L : oldestQueuedAt;
     }
 }
