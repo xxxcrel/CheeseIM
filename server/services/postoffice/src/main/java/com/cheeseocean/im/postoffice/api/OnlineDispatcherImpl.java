@@ -107,6 +107,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
         if (futures.isEmpty()) {
             DispatchMessageResp resp = new DispatchMessageResp();
             resp.setResults(List.of());
+            recordDispatchLatency(payload, List.of(), startedAtNanos);
             return CompletableFuture.completedFuture(resp);
         }
         return CompletableFuture.allOf(futures.toArray(new CompletableFuture<?>[0]))
@@ -126,14 +127,38 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
             DispatchPayload payload,
             List<DispatchResult> results,
             long startedAtNanos) {
-        boolean anyDelivered = results.stream().anyMatch(DispatchResult::isSuccess);
-        if (!anyDelivered) {
+        if (payload == null || payload.getMsg() == null) {
             return;
         }
-        ImMetrics.messageStageLatency(OpsConstants.STAGE_GATEWAY_SOCKET_WRITE, System.nanoTime() - startedAtNanos);
-        if (payload != null && payload.getMsg() != null && payload.getMsg().getGatewayRecvAtMs() > 0L) {
-            long e2eMs = System.currentTimeMillis() - payload.getMsg().getGatewayRecvAtMs();
-            ImMetrics.messageStageDeltaMs(OpsConstants.STAGE_E2E_ONLINE_APPROX, e2eMs);
+        String stage = OpsConstants.STAGE_E2E_ONLINE_APPROX;
+        boolean anyDelivered = false;
+        for (DispatchResult result : results) {
+            if (DispatchResultCode.DUPLICATE.getCode().equals(result.getCode())) {
+                continue;
+            }
+            if (!result.isSuccess()) {
+                ImMetrics.messageStageSample(stage, "failed");
+                continue;
+            }
+            anyDelivered = true;
+            long receivedAt = payload.getMsg().getGatewayRecvAtMs();
+            if (receivedAt <= 0L) {
+                ImMetrics.messageStageSample(stage, "missing");
+                continue;
+            }
+            long e2eMs = System.currentTimeMillis() - receivedAt;
+            if (e2eMs < 0L) {
+                ImMetrics.messageStageSample(stage, "clock_skew");
+                continue;
+            }
+            ImMetrics.messageStageSample(stage, "valid");
+            ImMetrics.messageStageDeltaMs(stage, e2eMs);
+        }
+        if (results.isEmpty()) {
+            ImMetrics.messageStageSample(stage, "failed");
+        }
+        if (anyDelivered) {
+            ImMetrics.messageStageLatency(OpsConstants.STAGE_GATEWAY_SOCKET_WRITE, System.nanoTime() - startedAtNanos);
         }
     }
 

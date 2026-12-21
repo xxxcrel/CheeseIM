@@ -1,7 +1,7 @@
 package com.cheeseocean.im.common.core.send;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
-import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
@@ -27,7 +27,7 @@ public class IngressMessagePublisher {
     public void publish(Message message) {
         String key = ConversationIdUtil.buildQueueKey(
                 message.getChatType(), message.getSenderId(), message.getReceiverId(), message.getGroupId());
-        queueAdapter.send(TopicNames.INGRESS, key, ProtoMessageMapper.toProto(message).toByteArray());
+        queueAdapter.send(TopicNames.INGRESS, key, QueueMessageMapper.toProto(message).toByteArray());
     }
 
     /**
@@ -36,6 +36,6 @@ public class IngressMessagePublisher {
     public CompletableFuture<Void> publishAsync(Message message) {
         String key = ConversationIdUtil.buildQueueKey(
                 message.getChatType(), message.getSenderId(), message.getReceiverId(), message.getGroupId());
-        return queueAdapter.sendAsync(TopicNames.INGRESS, key, ProtoMessageMapper.toProto(message).toByteArray());
+        return queueAdapter.sendAsync(TopicNames.INGRESS, key, QueueMessageMapper.toProto(message).toByteArray());
     }
 }

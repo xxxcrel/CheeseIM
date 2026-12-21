@@ -16,7 +16,7 @@ import java.util.List;
  * <ol>
  *   <li>按 {@code batchSize} 将成员列表切片，避免过长群单次 publish 阻塞队列</li>
  *   <li>每片对应一次批量 publish 调用，由 {@link com.cheeseocean.im.postmaster.sender.MessageProducer}
- *       在内部对每个具体成员生成以 ProtoMessage 为载荷的 keyed delivery 事件</li>
+ *       在内部对每个具体成员生成以 ProtoQueueMessage 为载荷的 keyed delivery 事件</li>
  * </ol>
  *
  * <p>超级群（{@link com.cheeseocean.im.common.api.enums.GroupTypeEnum#SUPER_GROUP}）走读扩散，

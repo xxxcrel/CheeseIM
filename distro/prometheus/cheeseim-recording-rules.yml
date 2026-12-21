@@ -2,11 +2,24 @@ groups:
   - name: cheeseim_business_slo
     interval: 15s
     rules:
+      - record: cheeseim:chat_send_valid_attempt_rate:5m
+        expr: |
+          sum(rate(cheeseim_chat_send_total{result=~"accepted|timeout|queue_failed|internal_error|rejected"}[5m]))
+
       - record: cheeseim:chat_send_accept_rate:5m
         expr: |
-          sum(rate(cheeseim_chat_send_total{result="accepted"}[5m]))
+          (sum(rate(cheeseim_chat_send_total{result="accepted"}[5m]))
+            or 0 * cheeseim:chat_send_valid_attempt_rate:5m)
           /
-          clamp_min(sum(rate(cheeseim_chat_send_total{result=~"accepted|timeout|queue_failed|internal_error"}[5m])), 1e-9)
+          (cheeseim:chat_send_valid_attempt_rate:5m > 0)
+
+      - record: cheeseim:chat_send_first_accepted_rate:5m
+        expr: |
+          sum(rate(cheeseim_chat_send_first_accepted_total[5m]))
+
+      - record: cheeseim:message_stage_sample_rate:5m
+        expr: |
+          sum by (stage, result) (rate(cheeseim_message_stage_samples_total[5m]))
 
       - record: cheeseim:direct_push_success_rate:5m
         expr: |
@@ -24,7 +37,7 @@ groups:
         expr: |
           1000 * sum by (stage) (rate(cheeseim_message_stage_latency_seconds_sum[5m]))
           /
-          clamp_min(sum by (stage) (rate(cheeseim_message_stage_latency_seconds_count[5m])), 1e-9)
+          (sum by (stage) (rate(cheeseim_message_stage_latency_seconds_count[5m])) > 0)
 
       - record: cheeseim:message_stage_latency_p95_ms:5m
         expr: |

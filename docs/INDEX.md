@@ -39,6 +39,8 @@
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
 | `server/common/common-api/src/main/proto/message_protocol.proto` | 客户端长连接与控制面唯一 Protobuf 源 |
+| `server/common/common-api/src/main/proto/queue.proto` | 内部消息及历史队列 Protobuf 契约 |
+| `server/common/common-api/src/main/java/com/cheeseocean/im/common/api/protocol/QueueMessageMapper.java` | 内部队列消息转换、网关接收时间编码；回归覆盖 `QueueMessageMapperTest` 和 `IngressMessagePublisherTest` |
 
 ## 三、Java 服务端模块事实快照与核心设计（`ARCH.md` / `docs/DESIGN.md`）
 
@@ -92,8 +94,8 @@
 | `distro/postgres/schema-business.sql` | PostgreSQL 业务存储全量 21 张表、索引与热点表 HOT 更新调优脚本 |
 | `distro/postgres/schema-history.sql` | PostgreSQL 消息历史建表与索引脚本 |
 | `distro/postgres/schema-ops.sql` | PostgreSQL `cheeseim_ops` 运维控制面 4 张核心表建表脚本（兼容 H2 PostgreSQL 模式） |
-| `distro/prometheus/cheeseim-recording-rules.yml` | Prometheus 业务送达率与消息流转分段耗时 Recording Rules |
-| `distro/prometheus/cheeseim-alert-rules.yml` | Prometheus 运维核心 6 条告警规则（在线直推成功率、E2E P99、Writer RPO、Kafka Lag、DLT、线索丢弃） |
+| `distro/prometheus/cheeseim-recording-rules.yml` | Prometheus 业务受理率、直推成功率、阶段耗时与样本 Recording Rules |
+| `distro/prometheus/cheeseim-alert-rules.yml` | Prometheus 核心告警规则（在线直推成功率、E2E P99、在线样本缺失、Writer RPO、Kafka Lag、DLT、线索丢弃） |
 | `distro/grafana/cheeseim-ops-overview.json` | Grafana 预置业务质量与集群流转链路总览面板 |
 | `distro/postgres/schema-history-partitioned.sql` | 百万 DAU PostgreSQL 声明式 32 路 HASH 分区消息历史脚本 |
 | `distro/postgres/citus-sharding.sql` | PostgreSQL Citus 水平分片共置分布脚本 |
@@ -103,7 +105,9 @@
 | `distro/mysql/schema-history-partitioned.sql` | MySQL 8.0+ 声明式 32 路 KEY 分区消息历史脚本 |
 | `distro/mongo/README.md` | MongoDB 扩展分片迁移（`enable-im-sharding.js`）说明 |
 | `server/perf/README.md` | k6 长连接容量压测与多节点 chaos 验证手册 |
+| `server/perf/k6/verify-summary.test.mjs` | WS 设备集合对账与异常样本回归 |
 | `server/perf/tcp-1w/README.md` | WSL 1w TCP 双模式（`bootstrap-all` vs 微服务）压测手册与 Go 压测器入口 |
+| `server/perf/tcp-loadgen/runner_test.go` | TCP 压测器设备会话水位、回执处理及消息身份核账回归 |
 
 ## 维护规则
 

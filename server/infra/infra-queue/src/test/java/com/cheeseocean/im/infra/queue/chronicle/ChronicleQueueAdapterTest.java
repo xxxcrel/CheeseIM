@@ -1,7 +1,7 @@
 package com.cheeseocean.im.infra.queue.chronicle;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
-import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.Subscription;
 import com.cheeseocean.im.infra.queue.config.QueueProperties;
@@ -67,11 +67,13 @@ class ChronicleQueueAdapterTest {
             message.setSenderId("u100");
             message.setReceiverId("u200");
             message.setContent("hello".getBytes());
-            adapter.send("ingress", "key1", ProtoMessageMapper.toProto(message).toByteArray());
+            message.setGatewayRecvAtMs(123456789L);
+            adapter.send("ingress", "key1", QueueMessageMapper.toProto(message).toByteArray());
 
             awaitAtMost(Duration.ofSeconds(3), () -> {
                 assertThat(received).hasSize(1);
                 assertThat(received.get(0).getSenderId()).isEqualTo("u100");
+                assertThat(received.get(0).getGatewayRecvAtMs()).isEqualTo(123456789L);
             });
         } finally {
             sub.unsubscribe();

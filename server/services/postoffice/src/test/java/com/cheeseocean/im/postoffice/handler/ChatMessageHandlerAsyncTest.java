@@ -10,6 +10,8 @@ import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
+import org.mockito.ArgumentCaptor;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.IngressMessagePublisher;
 import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
@@ -43,7 +45,7 @@ import static org.mockito.Mockito.when;
 class ChatMessageHandlerAsyncTest {
 
     @Test
-    void asyncSendShouldNotBlockUntilBrokerAckAndShouldReleaseInflightOnCompletion() {
+    void asyncSendShouldNotBlockUntilBrokerAckAndShouldReleaseInflightOnCompletion() throws Exception {
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
         CompletableFuture<Void> brokerAck = new CompletableFuture<>();
         when(queueAdapter.sendAsync(anyString(), anyString(), any(byte[].class))).thenReturn(brokerAck);
@@ -57,7 +59,14 @@ class ChatMessageHandlerAsyncTest {
         ChatMessageHandler handler = new ChatMessageHandler(guard, properties, localSend);
         UserConnection conn = connection();
 
-        CompletableFuture<MessageHandler.HandleResult> future = handler.handleAsync(conn, envelope(message("user-2", "c-1")));
+        Message clientMessage = message("user-2", "c-1");
+        ClientEnvelope envelope = envelope(clientMessage);
+        envelope.setGatewayRecvAtMs(1234L);
+
+        CompletableFuture<MessageHandler.HandleResult> future = handler.handleAsync(conn, envelope);
+        ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
+        verify(queueAdapter).sendAsync(anyString(), anyString(), payload.capture());
+        assertEquals(1234L, QueueMessageMapper.parse(payload.getValue()).getGatewayRecvAtMs());
 
         assertFalse(future.isDone());
         assertEquals(1, conn.getInflightSendCount());
@@ -137,7 +146,7 @@ class ChatMessageHandlerAsyncTest {
                         0L,
                         null));
         when(store.bindEffectiveOfflinePush(anyString(), anyString(), anyBoolean())).thenReturn(true);
-        when(store.markAccepted(anyString(), anyString(), anyString(), anyLong())).thenReturn(2000L);
+        when(store.markAccepted(anyString(), anyString(), anyString(), anyLong())).thenReturn(new MessageSendInboxStore.Acceptance(2000L, true));
         return store;
     }
 

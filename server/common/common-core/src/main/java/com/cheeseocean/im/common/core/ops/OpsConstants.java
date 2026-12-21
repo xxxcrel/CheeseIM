@@ -31,6 +31,7 @@ public final class OpsConstants {
     public static final String STAGE_E2E_ONLINE_APPROX = "e2e_online_approx";
 
     // --- 网关认证与发送结果低基数标签 ---
+    public static final String RESULT_TIMEOUT = "timeout";
     public static final String RESULT_ACCEPTED = "accepted";
     public static final String RESULT_CONTENT_BLOCKED = "content_blocked";
     public static final String RESULT_INVALID_PARAM = "invalid_param";

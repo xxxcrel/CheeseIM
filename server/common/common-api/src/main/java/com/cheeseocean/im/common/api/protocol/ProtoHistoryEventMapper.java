@@ -1,9 +1,9 @@
 package com.cheeseocean.im.common.api.protocol;
 
 import com.cheeseocean.im.common.api.event.HistoryEvent;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoHistoryEvent;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoQueueHistoryEvent;
+import com.google.protobuf.InvalidProtocolBufferException;
 
-import java.io.IOException;
 import java.util.stream.Collectors;
 
 /**
@@ -16,8 +16,8 @@ public final class ProtoHistoryEventMapper {
     private ProtoHistoryEventMapper() {
     }
 
-    public static ProtoHistoryEvent toProto(HistoryEvent event) {
-        ProtoHistoryEvent.Builder builder = ProtoHistoryEvent.newBuilder();
+    public static ProtoQueueHistoryEvent toProto(HistoryEvent event) {
+        ProtoQueueHistoryEvent.Builder builder = ProtoQueueHistoryEvent.newBuilder();
         if (event == null) {
             return builder.build();
         }
@@ -35,13 +35,13 @@ public final class ProtoHistoryEventMapper {
         }
         if (event.getMessages() != null && !event.getMessages().isEmpty()) {
             builder.addAllMessages(event.getMessages().stream()
-                    .map(ProtoMessageMapper::toProto)
+                    .map(QueueMessageMapper::toProto)
                     .collect(Collectors.toList()));
         }
         return builder.build();
     }
 
-    public static HistoryEvent fromProto(ProtoHistoryEvent proto) {
+    public static HistoryEvent fromProto(ProtoQueueHistoryEvent proto) {
         HistoryEvent event = new HistoryEvent();
         if (proto == null) {
             return event;
@@ -58,14 +58,18 @@ public final class ProtoHistoryEventMapper {
         }
         if (proto.getMessagesCount() > 0) {
             event.setMessages(proto.getMessagesList().stream()
-                    .map(ProtoMessageMapper::fromProto)
+                    .map(QueueMessageMapper::fromProto)
                     .collect(Collectors.toList()));
         }
         return event;
     }
 
-    public static HistoryEvent parse(byte[] body) throws IOException {
-        return fromProto(ProtoHistoryEvent.parseFrom(body));
+    public static HistoryEvent parse(byte[] body) throws InvalidProtocolBufferException {
+        try {
+            return fromProto(ProtoQueueHistoryEvent.parseFrom(body));
+        } catch (IllegalArgumentException e) {
+            throw new InvalidProtocolBufferException(e);
+        }
     }
 
     private static String emptyToNull(String value) {

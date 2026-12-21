@@ -73,9 +73,14 @@ class DeliveryEventListenerTest {
 
         DeliveryEventListener listener = new DeliveryEventListener(
                 routeQueryRpc, onlineDispatcher, new OfflinePushEventProducer(queueAdapter));
-        listener.handle(message(true));
+        Message message = message(true);
+        message.setGatewayRecvAtMs(1000L);
+        message.setAttributes(Map.of("_cheeseim_delivery_retry_count", "1"));
+        listener.handle(message);
 
-        verify(onlineDispatcher).dispatchMessage(any(DispatchMessageReq.class));
+        ArgumentCaptor<DispatchMessageReq> captor = ArgumentCaptor.forClass(DispatchMessageReq.class);
+        verify(onlineDispatcher).dispatchMessage(captor.capture());
+        assertEquals(1000L, captor.getValue().getPayload().getMsg().getGatewayRecvAtMs());
         verify(queueAdapter, never()).send(eq(TopicNames.OFFLINE_PUSH), eq("userB"), any(byte[].class));
     }
 

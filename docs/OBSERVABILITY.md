@@ -29,7 +29,10 @@
 | `cheeseim_api_rate_limit_total` | result | API 限流 allowed/rejected/unavailable；unavailable 表示 Redis fail-open |
 | `cheeseim_api_auth_total` | result | HTTP 无状态 IM Token 鉴权结果 |
 | `cheeseim_cache_invalidation_backlog_depth` / `cheeseim_cache_invalidation_backlog_oldest_age_milliseconds` | — | 提交后缓存失效补偿积压深度与最老等待时长 |
-| `cheeseim_message_stage_latency_seconds` | `stage`, `chat_type` | 消息全链路 10 段细粒度耗时直方图（`gw_auth` / `gw_send_prepare` / `gw_ingress_publish` / `ingress_queue_wait` / `pm_seq_and_idempotency` / `pm_history_write` / `delivery_queue_wait` / `postman_route_lookup` / `postman_direct_push` / `e2e_delivery`） |
+| `cheeseim_chat_send_total` | result | 发送请求最终结果，含 `accepted` / `timeout` / `queue_failed` / `internal_error` / `rejected` / `permission_denied` / `invalid_param` / `content_blocked` |
+| `cheeseim_chat_send_first_accepted_total` | — | 首次业务受理计数，幂等复用结果仅计入请求结果 |
+| `cheeseim_message_stage_latency_seconds` | `stage`, `chat_type` | 消息全链路分段耗时直方图（含在线近似端到端 `e2e_online_approx`，截至网关写出） |
+| `cheeseim_message_stage_samples_total` | `stage`, `result` | 分段样本结果，`e2e_online_approx` 按 `valid` / `missing` / `clock_skew` / `failed` 计数 |
 | `cheeseim_content_filter_total` | `action`, `rule_type` | 网关侧消息内容过滤命中计数（`BLOCK` / `MARK`，Aho-Corasick 与 RE2J） |
 | `cheeseim_ops_node_drain_state` | `module` | 业务节点生命周期排空状态（`SERVING` / `DRAINING` / `STOPPING`） |
 
@@ -37,8 +40,16 @@
 
 - **主链路基础面板**：导入 [`docs/grafana/cheeseim-server.json`](grafana/cheeseim-server.json)。
 - **业务质量与流转链路运维面板**：导入 [`distro/grafana/cheeseim-ops-overview.json`](../distro/grafana/cheeseim-ops-overview.json)。
-- **Prometheus 规则**：加载 [`distro/prometheus/cheeseim-recording-rules.yml`](../distro/prometheus/cheeseim-recording-rules.yml)（消息送达率、各阶段 P99 延迟）与 [`distro/prometheus/cheeseim-alert-rules.yml`](../distro/prometheus/cheeseim-alert-rules.yml)（直推成功率、E2E P99、Writer RPO、Kafka Lag、DLT 与标记线索丢弃 6 条核心告警）。
+- **Prometheus 规则**：加载 [`distro/prometheus/cheeseim-recording-rules.yml`](../distro/prometheus/cheeseim-recording-rules.yml)（合法请求受理率、首次受理速率、在线直推成功率、分段延迟与样本结果）与 [`distro/prometheus/cheeseim-alert-rules.yml`](../distro/prometheus/cheeseim-alert-rules.yml)（直推成功率、E2E P99、在线延迟样本缺失、Writer RPO、Kafka Lag、DLT 与标记线索丢弃）。
 - **运维管理控制台（CheeseOps）**：通过内网 `ops-center`（`127.0.0.1:18090`）+ `CheeseOps`（`127.0.0.1:5180`）聚合集群拓扑、监听端口、动态配置、内容过滤、实体诊断与审计日志，设计见 [`server/docs/architecture/OPS_CENTER.md`](../server/docs/architecture/OPS_CENTER.md)。
+
+## 受理与端到端样本
+
+- `gatewayRecvAtMs` 由服务器在网关解码后、排队前采集，发送管线补充缺失时间。INGRESS、DELIVERY 使用内部 `queue.proto` 的 `ProtoQueueMessage`（`ProtoMessage msg`、`int64 gateway_recv_at_ms`），HISTORY 通过 `ProtoQueueHistoryEvent` 嵌套传递，GROUP_FANOUT 使用 JSON 原字段，网关直推帧使用已有字段。缺失或非正数时间计入缺失样本。客户端协议与发送指纹独立于该字段。
+
+- 合法请求受理率覆盖进入 `MessageSendPipeline` 的请求，以 `accepted` 为分子，分母包含 `accepted`、`timeout`、`queue_failed`、`internal_error`、`rejected`。网关在进入发送管线前拒绝的请求通过客户端请求结果单独核账。无合法请求样本时受理率无值。全部合法请求失败时受理率为 0。
+- 首次业务受理速率与请求受理率分别展示。端侧真实送达验收使用隔离压测设备收到消息的身份集合。
+- 在线近似端到端耗时仅统计 `valid` 样本，样本面板同步展示缺失、时钟倒退与失败。存在在线投递活动且连续三分钟无有效样本时触发告警。
 
 ## 健康端点
 

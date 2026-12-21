@@ -167,17 +167,19 @@ type Metrics struct {
 	HeartbeatsSent atomic.Int64
 	HeartbeatsRecv atomic.Int64
 
-	ChatSent          atomic.Int64
-	ChatSendFailed    atomic.Int64
-	BrokerAccepted    atomic.Int64
-	ReceivedUnique    atomic.Int64
-	ReceivedSelfSync  atomic.Int64
-	ReceivedDuplicate atomic.Int64
-	DeliveryAckSent   atomic.Int64
-	ReadAckSent       atomic.Int64
-	ProtocolErrors    atomic.Int64
-	ServerErrors      atomic.Int64
-	ForceLogouts      atomic.Int64
+	ChatSent             atomic.Int64
+	ChatSendFailed       atomic.Int64
+	BrokerAccepted       atomic.Int64
+	ReceivedUnique       atomic.Int64
+	ReceivedSelfSync     atomic.Int64
+	ReceivedDuplicate    atomic.Int64
+	ReceivedOutOfOrder   atomic.Int64
+	DeliveryAckSent      atomic.Int64
+	DeliveryAckProcessed atomic.Int64
+	ReadAckSent          atomic.Int64
+	ProtocolErrors       atomic.Int64
+	ServerErrors         atomic.Int64
+	ForceLogouts         atomic.Int64
 
 	AuthLatency        *LatencyHistogram
 	BrokerAckLatency   *LatencyHistogram

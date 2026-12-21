@@ -15,7 +15,7 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecisi
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
@@ -847,7 +847,7 @@ class IngressCanonicalBatchTest {
                 List<KeyedMessage<byte[]>> batch = call.getArgument(1);
                 for (KeyedMessage<byte[]> entry : batch) {
                     failIfRequested(TopicNames.DELIVERY, entry.key());
-                    deliveries.add(new KeyedMessage<>(entry.key(), ProtoMessageMapper.fromProto(ProtoMessage.parseFrom(entry.payload()))));
+                    deliveries.add(new KeyedMessage<>(entry.key(), QueueMessageMapper.parse(entry.payload())));
                 }
                 publications++;
                 return null;

@@ -14,8 +14,7 @@ import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
-import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
@@ -278,7 +277,7 @@ class P002GroupAndDeleteIndependentAuditTest {
             for (KeyedMessage<byte[]> item : batch) {
                 deliveries.add(new KeyedMessage<>(
                         item.key(),
-                        ProtoMessageMapper.fromProto(ProtoMessage.parseFrom(item.payload()))));
+                        QueueMessageMapper.parse(item.payload())));
             }
             return null;
         }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());

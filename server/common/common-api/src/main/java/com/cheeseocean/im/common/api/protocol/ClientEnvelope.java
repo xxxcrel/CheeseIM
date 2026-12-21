@@ -19,4 +19,7 @@ public class ClientEnvelope implements Serializable {
     private String requestId;
     private byte[] body;
 
+    /** 网关接收 CHAT_SEND 的服务端时间，不参与客户端协议序列化。 */
+    private transient long gatewayRecvAtMs;
+
 }

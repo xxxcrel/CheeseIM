@@ -101,7 +101,7 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
     }
 
     @Override
-    public long markAccepted(
+    public Acceptance markAccepted(
             String key,
             String payloadFingerprint,
             String serverMsgId,
@@ -113,10 +113,10 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                 serverMsgId,
                 Long.toString(acceptedAt),
                 Long.toString(ttlSeconds));
-        if (result == null || result.size() < 2 || parseLong(result.get(0)) != 1L) {
+        if (result == null || result.size() < 3 || parseLong(result.get(0)) != 1L) {
             throw new IllegalStateException("Message send inbox disappeared or changed before broker ACK");
         }
-        return parseLong(result.get(1));
+        return new Acceptance(parseLong(result.get(1)), parseLong(result.get(2)) == 1L);
     }
 
     @Override
@@ -221,7 +221,11 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                 if redis.call('HGET', key, 'serverMsgId') ~= ARGV[2] then return {-1, 0} end
 
                 local acceptedAt = tonumber(redis.call('HGET', key, 'acceptedAt') or '0')
-                if acceptedAt == 0 then acceptedAt = tonumber(ARGV[3]) end
+                local firstAccepted = 0
+                if acceptedAt == 0 then
+                    acceptedAt = tonumber(ARGV[3])
+                    firstAccepted = 1
+                end
                 redis.call('HSET', key,
                     'status', 'ACCEPTED',
                     'acceptedAt', acceptedAt,
@@ -229,7 +233,7 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                     'owner', '',
                     'leaseUntil', 0)
                 redis.call('EXPIRE', key, tonumber(ARGV[4]))
-                return {1, acceptedAt}
+                return {1, acceptedAt, firstAccepted}
                 """;
     }
 

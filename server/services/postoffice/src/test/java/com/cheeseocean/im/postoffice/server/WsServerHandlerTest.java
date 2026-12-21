@@ -16,9 +16,11 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.net.InetSocketAddress;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -44,7 +46,9 @@ class WsServerHandlerTest {
         when(factory.getHandler(CommandType.CHAT_SEND)).thenReturn(handler);
         when(handler.handle(any(UserConnection.class), any(ClientEnvelope.class))).thenReturn(MessageHandler.HandleResult.success());
 
-        BusinessMessageExecutor executor = immediateExecutor();
+        BusinessMessageExecutor executor = mock(BusinessMessageExecutor.class);
+        ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+        when(executor.submit(any(Channel.class), task.capture())).thenReturn(true);
         WsServerHandler serverHandler = new WsServerHandler(manager, factory, executor);
         byte[] payload = ProtoClientEnvelope.newBuilder()
                 .setCommand(CommandType.CHAT_SEND.getCode())
@@ -52,10 +56,16 @@ class WsServerHandlerTest {
                 .setChatMessage(ProtoMessageMapper.toProto(new Message()))
                 .build().toByteArray();
 
+        long beforeRead = System.currentTimeMillis();
         serverHandler.channelRead0(ctx, new BinaryWebSocketFrame(Unpooled.wrappedBuffer(payload)));
+        long afterRead = System.currentTimeMillis();
+        task.getValue().run();
 
         verify(factory).getHandler(CommandType.CHAT_SEND);
-        verify(handler).handle(any(UserConnection.class), any(ClientEnvelope.class));
+        ArgumentCaptor<ClientEnvelope> received = ArgumentCaptor.forClass(ClientEnvelope.class);
+        verify(handler).handle(any(UserConnection.class), received.capture());
+        assertTrue(received.getValue().getGatewayRecvAtMs() >= beforeRead);
+        assertTrue(received.getValue().getGatewayRecvAtMs() <= afterRead);
     }
 
     @Test

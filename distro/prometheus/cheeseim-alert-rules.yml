@@ -19,6 +19,22 @@ groups:
           summary: "CheeseIM 在线端到端 P99 耗时超过 500ms"
           description: "e2e_online_approx P99 当前为 {{ $value }}ms，请结合分段耗时面板定位慢跳。"
 
+      - alert: CheeseImE2ELatencySamplesMissing
+        expr: |
+          (
+            (sum(cheeseim:message_stage_sample_rate:5m{stage="e2e_online_approx"}) or vector(0)) > 0
+            or
+            sum(rate(cheeseim_gateway_direct_push_total{result="delivered"}[5m])) > 0
+          )
+          and
+          ((sum(cheeseim:message_stage_sample_rate:5m{stage="e2e_online_approx",result="valid"}) or vector(0)) == 0)
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CheeseIM 在线投递存在样本但无有效近似端到端延迟"
+          description: "在线投递持续发生，近 5 分钟无有效 e2e_online_approx 样本，请检查缺失时间戳、时钟偏差或投递失败。"
+
       - alert: CheeseImWriterOldestAgeHigh
         expr: max by (writer) (cheeseim_writer_backlog_oldest_age_milliseconds) > 5000
         for: 5m

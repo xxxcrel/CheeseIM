@@ -39,6 +39,7 @@ class ProtoGatewayPushFrameMapperTest {
         msg.setContent("hello-proto".getBytes(StandardCharsets.UTF_8));
         msg.setSeq(42L);
         msg.setSendTime(1_700_000_000_000L);
+        msg.setGatewayRecvAtMs(1_700_000_000_100L);
 
         DispatchPayload chatPayload = new DispatchPayload();
         chatPayload.setDeliveryId("srv-1");
@@ -77,6 +78,7 @@ class ProtoGatewayPushFrameMapperTest {
         assertEquals(List.of("conn-a", "conn-b"), decodedChat.getConnectionIds());
         assertEquals("srv-1", decodedChat.getPayload().getDeliveryId());
         assertEquals(42L, decodedChat.getPayload().getMsg().getSeq());
+        assertEquals(1_700_000_000_100L, decodedChat.getPayload().getMsg().getGatewayRecvAtMs());
         assertArrayEquals("hello-proto".getBytes(StandardCharsets.UTF_8),
                 decodedChat.getPayload().getMsg().getContent());
 

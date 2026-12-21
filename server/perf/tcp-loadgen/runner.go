@@ -95,45 +95,49 @@ type StageReport struct {
 }
 
 type RunSummary struct {
-	RunID                 string           `json:"runId"`
-	ModeLabel             string           `json:"modeLabel"`
-	StartedAt             string           `json:"startedAt"`
-	EndedAt               string           `json:"endedAt"`
-	DurationSeconds       float64          `json:"durationSeconds"`
-	TargetConnections     int              `json:"targetConnections"`
-	TargetRatePerSec      int              `json:"targetRatePerSec"`
-	Addrs                 []string         `json:"addrs"`
-	ClientMsgIDPrefix     string           `json:"clientMsgIdPrefix"`
-	ConnectAttempted      int64            `json:"connectAttempted"`
-	Connected             int64            `json:"connected"`
-	ConnectFailed         int64            `json:"connectFailed"`
-	AuthOk                int64            `json:"authOk"`
-	AuthFailed            int64            `json:"authFailed"`
-	UnexpectedDisconnects int64            `json:"unexpectedDisconnects"`
-	HeartbeatsSent        int64            `json:"heartbeatsSent"`
-	HeartbeatsRecv        int64            `json:"heartbeatsRecv"`
-	ChatSent              int64            `json:"chatSent"`
-	ChatSendFailed        int64            `json:"chatSendFailed"`
-	BrokerAccepted        int64            `json:"brokerAccepted"`
-	ReceivedUnique        int64            `json:"receivedUnique"`
-	ReceivedSelfSync      int64            `json:"receivedSelfSync"`
-	ReceivedDuplicate     int64            `json:"receivedDuplicate"`
-	DeliveryAckSent       int64            `json:"deliveryAckSent"`
-	ReadAckSent           int64            `json:"readAckSent"`
-	ProtocolErrors        int64            `json:"protocolErrors"`
-	ServerErrors          int64            `json:"serverErrors"`
-	ForceLogouts          int64            `json:"forceLogouts"`
-	ServerErrorCodes      map[int32]int64  `json:"serverErrorCodes"`
-	ConnectSuccessRate    float64          `json:"connectSuccessRate"`
-	AuthSuccessRate       float64          `json:"authSuccessRate"`
-	BrokerAcceptRate      float64          `json:"brokerAcceptRate"`
-	DeliveryReceiveRate   float64          `json:"deliveryReceiveRate"`
-	AuthLatency           LatencySnapshot  `json:"authLatency"`
-	BrokerAckLatency      LatencySnapshot  `json:"brokerAckLatency"`
-	E2EDeliveryLatency    LatencySnapshot  `json:"e2eDeliveryLatency"`
-	Stages                []StageReport    `json:"stages,omitempty"`
-	Passed                bool             `json:"passed"`
-	FailureReasons        []string         `json:"failureReasons,omitempty"`
+	RunID                 string          `json:"runId"`
+	ModeLabel             string          `json:"modeLabel"`
+	StartedAt             string          `json:"startedAt"`
+	EndedAt               string          `json:"endedAt"`
+	DurationSeconds       float64         `json:"durationSeconds"`
+	TargetConnections     int             `json:"targetConnections"`
+	TargetRatePerSec      int             `json:"targetRatePerSec"`
+	Addrs                 []string        `json:"addrs"`
+	ClientMsgIDPrefix     string          `json:"clientMsgIdPrefix"`
+	ConnectAttempted      int64           `json:"connectAttempted"`
+	Connected             int64           `json:"connected"`
+	ConnectFailed         int64           `json:"connectFailed"`
+	AuthOk                int64           `json:"authOk"`
+	AuthFailed            int64           `json:"authFailed"`
+	UnexpectedDisconnects int64           `json:"unexpectedDisconnects"`
+	HeartbeatsSent        int64           `json:"heartbeatsSent"`
+	HeartbeatsRecv        int64           `json:"heartbeatsRecv"`
+	ChatSent              int64           `json:"chatSent"`
+	ChatSendFailed        int64           `json:"chatSendFailed"`
+	BrokerAccepted        int64           `json:"brokerAccepted"`
+	ReceivedUnique        int64           `json:"receivedUnique"`
+	ReceivedSelfSync      int64           `json:"receivedSelfSync"`
+	ReceivedDuplicate     int64           `json:"receivedDuplicate"`
+	ReceivedOutOfOrder    int64           `json:"receivedOutOfOrder"`
+	ReceivedMissing       int64           `json:"receivedMissing"`
+	ReceivedUnexpected    int64           `json:"receivedUnexpected"`
+	DeliveryAckSent       int64           `json:"deliveryAckSent"`
+	DeliveryAckProcessed  int64           `json:"deliveryAckProcessed"`
+	ReadAckSent           int64           `json:"readAckSent"`
+	ProtocolErrors        int64           `json:"protocolErrors"`
+	ServerErrors          int64           `json:"serverErrors"`
+	ForceLogouts          int64           `json:"forceLogouts"`
+	ServerErrorCodes      map[int32]int64 `json:"serverErrorCodes"`
+	ConnectSuccessRate    float64         `json:"connectSuccessRate"`
+	AuthSuccessRate       float64         `json:"authSuccessRate"`
+	BrokerAcceptRate      float64         `json:"brokerAcceptRate"`
+	DeliveryReceiveRate   float64         `json:"deliveryReceiveRate"`
+	AuthLatency           LatencySnapshot `json:"authLatency"`
+	BrokerAckLatency      LatencySnapshot `json:"brokerAckLatency"`
+	E2EDeliveryLatency    LatencySnapshot `json:"e2eDeliveryLatency"`
+	Stages                []StageReport   `json:"stages,omitempty"`
+	Passed                bool            `json:"passed"`
+	FailureReasons        []string        `json:"failureReasons,omitempty"`
 }
 
 type clientConn struct {
@@ -156,11 +160,37 @@ type clientConn struct {
 	authOnce      sync.Once
 
 	pendingMu sync.Mutex
-	pending   map[string]int64 // requestId -> sendUnixNano
+	pending   map[string]pendingSend // requestId -> 发送请求
 
 	nextHeartbeatNs atomic.Int64
-	maxDeliveredSeq int64 // 仅在 readLoop 单协程访问
-	received        map[string]struct{}
+	// 以下状态仅在 readLoop 中修改，排空后核账。
+	conversations     map[string]*conversationProgress
+	accepted          map[string]string // serverMsgID -> clientMsgID
+	received          map[string]receivedIdentity
+	pendingDelivery   map[string]deliveryRequest
+	processedDelivery map[string]struct{}
+}
+
+type pendingSend struct {
+	clientMsgID string
+	sentNs      int64
+}
+
+type conversationProgress struct {
+	maxReceivedSeq     int64
+	maxAckSentSeq      int64
+	maxAckProcessedSeq int64
+}
+
+type receivedIdentity struct {
+	clientMsgID string
+	senderID    string
+	receiverID  string
+}
+
+type deliveryRequest struct {
+	conversationID string
+	seq            int64
 }
 
 func (c *clientConn) signalAuth(err error) {
@@ -247,17 +277,21 @@ func NewRunner(cfg RunConfig) (*Runner, error) {
 			localIP = cfg.LocalIPs[i%len(cfg.LocalIPs)]
 		}
 		r.clients[i] = &clientConn{
-			idx:      i,
-			userID:   uid,
-			peerID:   peerUID,
-			deviceID: did,
-			convID:   PrivateConversationID(uid, peerUID),
-			token:    tok,
-			addr:     cfg.Addrs[i%len(cfg.Addrs)],
-			localIP:  localIP,
-			authCh:   make(chan error, 1),
-			pending:  make(map[string]int64, 4),
-			received: make(map[string]struct{}, 8),
+			idx:               i,
+			userID:            uid,
+			peerID:            peerUID,
+			deviceID:          did,
+			convID:            PrivateConversationID(uid, peerUID),
+			token:             tok,
+			addr:              cfg.Addrs[i%len(cfg.Addrs)],
+			localIP:           localIP,
+			authCh:            make(chan error, 1),
+			pending:           make(map[string]pendingSend, 4),
+			received:          make(map[string]receivedIdentity, 8),
+			accepted:          make(map[string]string, 8),
+			conversations:     make(map[string]*conversationProgress),
+			pendingDelivery:   make(map[string]deliveryRequest),
+			processedDelivery: make(map[string]struct{}),
 		}
 	}
 	return r, nil
@@ -512,23 +546,32 @@ func (r *Runner) handleFrame(c *clientConn, frame TCPFrame) {
 		r.metrics.HeartbeatsRecv.Add(1)
 	case MsgSendMsgResp:
 		ack, err := DecodeChatSendAck(frame.Payload)
-		if err != nil || ack.ServerMsgID == "" {
+		if err != nil || ack.ServerMsgID == "" || ack.AcceptedState != ChatSendBrokerAccepted {
 			r.metrics.ProtocolErrors.Add(1)
 			return
 		}
-		r.metrics.BrokerAccepted.Add(1)
 		c.pendingMu.Lock()
-		sentNs, ok := c.pending[frame.RequestID]
+		pending, ok := c.pending[frame.RequestID]
 		if ok {
 			delete(c.pending, frame.RequestID)
 		}
 		c.pendingMu.Unlock()
-		if ok && sentNs > 0 {
-			r.metrics.BrokerAckLatency.RecordNs(nowNs - sentNs)
+		if !ok || ack.ClientMsgID != pending.clientMsgID {
+			r.metrics.ProtocolErrors.Add(1)
+			return
 		}
+		if _, exists := c.accepted[ack.ServerMsgID]; exists {
+			r.metrics.ProtocolErrors.Add(1)
+			return
+		}
+		c.accepted[ack.ServerMsgID] = ack.ClientMsgID
+		r.metrics.BrokerAccepted.Add(1)
+		r.metrics.BrokerAckLatency.RecordNs(nowNs - pending.sentNs)
 	case MsgRecvMsgNotify:
 		r.handleRecvMessage(c, frame.Payload, nowNs)
-	case MsgDeliveryNotify, MsgReadNotify, MsgTypingNotify, MsgRevokeNotify:
+	case MsgDeliveryNotify:
+		r.handleDeliveryNotify(c, frame)
+	case MsgReadNotify, MsgTypingNotify, MsgRevokeNotify:
 		return
 	case MsgForceLogout:
 		r.metrics.ForceLogouts.Add(1)
@@ -562,7 +605,7 @@ func (r *Runner) handleRecvMessage(c *clientConn, payload []byte, nowNs int64) {
 		r.metrics.ReceivedDuplicate.Add(1)
 		return
 	}
-	c.received[msg.ServerMsgID] = struct{}{}
+	c.received[msg.ServerMsgID] = receivedIdentity{msg.ClientMsgID, msg.SenderID, msg.ReceiverID}
 	r.metrics.ReceivedUnique.Add(1)
 
 	// 从消息体前 8 字节解析纳秒发送时间戳，计算同机 E2E 投递延迟
@@ -573,24 +616,31 @@ func (r *Runner) handleRecvMessage(c *clientConn, payload []byte, nowNs int64) {
 		}
 	}
 
-	if msg.Seq <= c.maxDeliveredSeq {
-		return
-	}
-	c.maxDeliveredSeq = msg.Seq
 	convID := PrivateConversationID(c.userID, msg.SenderID)
 	if msg.SenderID == "" {
 		convID = c.convID
 	}
+	progress := c.conversations[convID]
+	if progress == nil {
+		progress = &conversationProgress{}
+		c.conversations[convID] = progress
+	}
+	if msg.Seq <= progress.maxReceivedSeq {
+		r.metrics.ReceivedOutOfOrder.Add(1)
+	}
+	progress.maxReceivedSeq = max(progress.maxReceivedSeq, msg.Seq)
 
-	if r.cfg.SendDeliveryAck {
+	if r.cfg.SendDeliveryAck && msg.Seq > progress.maxAckSentSeq {
 		reqID := r.nextRequestID()
 		body := EncodeDeliveryAck(convID, msg.Seq, c.deviceID, reqID)
 		frame, err := EncodeTCPFrame(MsgDeliveryAckReq, reqID, time.Now().UnixMilli(), body)
 		if err == nil && c.writeFrame(frame, r.cfg.WriteTimeout) == nil {
+			c.pendingDelivery[reqID] = deliveryRequest{convID, msg.Seq}
+			progress.maxAckSentSeq = msg.Seq
 			r.metrics.DeliveryAckSent.Add(1)
 		}
 	}
-	if r.cfg.SendReadAck {
+	if r.cfg.SendReadAck && msg.Seq == progress.maxReceivedSeq {
 		reqID := r.nextRequestID()
 		body := EncodeReadCommand(convID, msg.Seq, c.deviceID, reqID)
 		frame, err := EncodeTCPFrame(MsgReadMsgReq, reqID, time.Now().UnixMilli(), body)
@@ -598,6 +648,29 @@ func (r *Runner) handleRecvMessage(c *clientConn, payload []byte, nowNs int64) {
 			r.metrics.ReadAckSent.Add(1)
 		}
 	}
+}
+
+func (r *Runner) handleDeliveryNotify(c *clientConn, frame TCPFrame) {
+	request, ok := c.pendingDelivery[frame.RequestID]
+	if !ok {
+		if _, duplicate := c.processedDelivery[frame.RequestID]; duplicate {
+			r.metrics.ProtocolErrors.Add(1)
+		}
+		// 对端的水位通知不属于本设备发出的回执请求。
+		return
+	}
+	delete(c.pendingDelivery, frame.RequestID)
+	notify, err := DecodeDeliveryNotify(frame.Payload)
+	if err != nil || notify.ConversationID != request.conversationID ||
+		notify.RecipientID != c.userID || notify.DeviceID != c.deviceID ||
+		notify.DeliveredSeq < request.seq {
+		r.metrics.ProtocolErrors.Add(1)
+		return
+	}
+	progress := c.conversations[request.conversationID]
+	progress.maxAckProcessedSeq = max(progress.maxAckProcessedSeq, notify.DeliveredSeq)
+	c.processedDelivery[frame.RequestID] = struct{}{}
+	r.metrics.DeliveryAckProcessed.Add(1)
 }
 
 func (r *Runner) heartbeatWorker(ctx context.Context, shard, totalShards int) {
@@ -736,7 +809,7 @@ func (r *Runner) sendOneMessage(c *clientConn, template []byte) {
 	}
 
 	c.pendingMu.Lock()
-	c.pending[reqID] = nowNs
+	c.pending[reqID] = pendingSend{clientMsgID, nowNs}
 	c.pendingMu.Unlock()
 
 	if err := c.writeFrame(frame, r.cfg.WriteTimeout); err != nil {
@@ -796,7 +869,7 @@ func (r *Runner) buildSummary(startedAt, endedAt time.Time, stages []StageReport
 
 	ratio := func(num, den int64) float64 {
 		if den == 0 {
-			return 1.0
+			return 0
 		}
 		return math.Round(float64(num)/float64(den)*100000) / 100000
 	}
@@ -825,7 +898,9 @@ func (r *Runner) buildSummary(startedAt, endedAt time.Time, stages []StageReport
 		ReceivedUnique:        received,
 		ReceivedSelfSync:      r.metrics.ReceivedSelfSync.Load(),
 		ReceivedDuplicate:     dups,
+		ReceivedOutOfOrder:    r.metrics.ReceivedOutOfOrder.Load(),
 		DeliveryAckSent:       r.metrics.DeliveryAckSent.Load(),
+		DeliveryAckProcessed:  r.metrics.DeliveryAckProcessed.Load(),
 		ReadAckSent:           r.metrics.ReadAckSent.Load(),
 		ProtocolErrors:        protoErrs,
 		ServerErrors:          r.metrics.ServerErrors.Load(),
@@ -841,7 +916,51 @@ func (r *Runner) buildSummary(startedAt, endedAt time.Time, stages []StageReport
 		Stages:                stages,
 	}
 
+	// 当前负载模型为固定单聊对、每用户一台设备。以排空后的受理集合为分母。
+	for _, c := range r.clients {
+		sender := r.clients[c.idx^1]
+		for id, clientID := range sender.accepted {
+			if c.received[id] != (receivedIdentity{clientID, sender.userID, c.userID}) {
+				s.ReceivedMissing++
+			}
+		}
+		for id, identity := range c.received {
+			clientID, exists := sender.accepted[id]
+			if !exists || identity != (receivedIdentity{clientID, sender.userID, c.userID}) {
+				s.ReceivedUnexpected++
+			}
+		}
+	}
 	var reasons []string
+	messageLoad := r.cfg.RatePerSec > 0 && len(r.cfg.RateStages) == 0
+	for _, stage := range r.cfg.RateStages {
+		messageLoad = messageLoad || stage.RatePerSec > 0
+	}
+	if messageLoad && (sent == 0 || accepted == 0 || s.E2EDeliveryLatency.Count == 0) {
+		reasons = append(reasons, "missing message load samples")
+	}
+	if s.E2EDeliveryLatency.Count != received || s.BrokerAckLatency.Count != accepted {
+		reasons = append(reasons, "missing latency samples")
+	}
+	if s.ReceivedMissing > 0 || s.ReceivedUnexpected > 0 {
+		reasons = append(reasons, fmt.Sprintf("delivery reconciliation missing=%d unexpected=%d", s.ReceivedMissing, s.ReceivedUnexpected))
+	}
+	if r.cfg.SendDeliveryAck && (s.DeliveryAckSent != s.DeliveryAckProcessed || (received > 0 && s.DeliveryAckSent == 0)) {
+		reasons = append(reasons, fmt.Sprintf("delivery ACK sent=%d processed=%d", s.DeliveryAckSent, s.DeliveryAckProcessed))
+	}
+	if r.cfg.SendDeliveryAck {
+		var incomplete int
+		for _, c := range r.clients {
+			for _, progress := range c.conversations {
+				if progress.maxAckSentSeq < progress.maxReceivedSeq || progress.maxAckProcessedSeq < progress.maxReceivedSeq {
+					incomplete++
+				}
+			}
+		}
+		if incomplete > 0 {
+			reasons = append(reasons, fmt.Sprintf("delivery ACK incomplete device/conversation pairs=%d", incomplete))
+		}
+	}
 	if protoErrs > 0 {
 		reasons = append(reasons, fmt.Sprintf("protocolErrors=%d (must be 0)", protoErrs))
 	}
@@ -854,11 +973,11 @@ func (r *Runner) buildSummary(startedAt, endedAt time.Time, stages []StageReport
 	if unexpDisc > 0 {
 		reasons = append(reasons, fmt.Sprintf("unexpectedDisconnects=%d (must be 0)", unexpDisc))
 	}
-	if sent > 0 && s.BrokerAcceptRate < 0.999 {
-		reasons = append(reasons, fmt.Sprintf("brokerAcceptRate=%.5f (< 0.999)", s.BrokerAcceptRate))
+	if sent != accepted {
+		reasons = append(reasons, fmt.Sprintf("brokerAcceptRate=%.5f (expected 1)", s.BrokerAcceptRate))
 	}
-	if accepted > 0 && s.DeliveryReceiveRate < 0.999 {
-		reasons = append(reasons, fmt.Sprintf("deliveryReceiveRate=%.5f (< 0.999)", s.DeliveryReceiveRate))
+	if accepted != received {
+		reasons = append(reasons, fmt.Sprintf("deliveryReceiveRate=%.5f (expected 1)", s.DeliveryReceiveRate))
 	}
 	s.FailureReasons = reasons
 	s.Passed = len(reasons) == 0

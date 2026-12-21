@@ -1,7 +1,7 @@
 package com.cheeseocean.im.infra.queue.kafka;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
-import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
@@ -64,6 +64,24 @@ class KafkaQueueAdapterP001Test {
 
     private static final String INGRESS_GROUP = "postmaster-ingress";
     private static final String DELIVERY_GROUP = "push-delivery";
+
+    @Test
+    void shouldDecodeQueueTimestampInBatch() {
+        KafkaTemplate<String, byte[]> template = mock();
+        List<Long> received = new CopyOnWriteArrayList<>();
+        BatchMessageListener<String, byte[]> listener = captureBatchListener(
+                template, TopicNames.INGRESS, INGRESS_GROUP, Message.class,
+                batch -> batch.forEach(item -> received.add(item.payload().getGatewayRecvAtMs())));
+        Message message = new Message();
+        message.setGatewayRecvAtMs(123456789L);
+        ConsumerRecord<String, byte[]> current = new ConsumerRecord<>(TopicNames.INGRESS, 0, 1L,
+                "key", QueueMessageMapper.toProto(message).toByteArray());
+        ConsumerRecord<String, byte[]> legacy = protoRecord(TopicNames.INGRESS, 0, 2L, "key", "legacy");
+
+        listener.onMessage(List.of(current, legacy));
+
+        assertThat(received).containsExactly(123456789L, 0L);
+    }
 
     @Test
     void subscribeBatchShouldExecuteHealthyPrefixThenReportFirstMalformedRecordWithoutEagerDlt() {
@@ -615,7 +633,7 @@ class KafkaQueueAdapterP001Test {
         msg.setSenderId("u1");
         msg.setReceiverId("u2");
         msg.setContent(("body-" + serverMsgId).getBytes(StandardCharsets.UTF_8));
-        byte[] bytes = ProtoMessageMapper.toProto(msg).toByteArray();
+        byte[] bytes = QueueMessageMapper.toProto(msg).toByteArray();
         return new ConsumerRecord<>(topic, partition, offset, key, bytes);
     }
 

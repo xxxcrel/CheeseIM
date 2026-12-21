@@ -35,6 +35,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -108,21 +111,29 @@ public class MessageSendPipeline {
 
     public SendMessageResp sendMessage(SendMessageReq req) {
         long startedAtNanos = ImMetrics.startTimer();
-        PreparedSend prepared = prepareSend(req);
-        if (prepared.immediateResp() != null) {
-            recordSendOutcome(prepared.immediateResp(), startedAtNanos);
-            return prepared.immediateResp();
-        }
+        String result = OpsConstants.RESULT_INTERNAL_ERROR;
         try {
-            ingressMessagePublisher.publish(prepared.message());
+            PreparedSend prepared = prepareSend(req);
+            if (prepared.immediateResp() != null) {
+                result = sendResult(prepared.immediateResp());
+                return prepared.immediateResp();
+            }
+            try {
+                ingressMessagePublisher.publish(prepared.message());
+            } catch (RuntimeException exception) {
+                result = failureResult(exception, OpsConstants.RESULT_QUEUE_FAILED);
+                releaseAfterFailure(prepared.inboxKey(), prepared.ownerToken(), exception);
+                throw exception;
+            }
+            SendMessageResp resp = markAcceptedAndBuildResp(prepared);
+            result = sendResult(resp);
+            return resp;
         } catch (RuntimeException exception) {
-            ImMetrics.chatSend(OpsConstants.RESULT_QUEUE_FAILED);
-            releaseAfterFailure(prepared.inboxKey(), prepared.ownerToken(), exception);
+            result = failureResult(exception, result);
             throw exception;
+        } finally {
+            recordSendOutcome(result, startedAtNanos);
         }
-        SendMessageResp resp = markAcceptedAndBuildResp(prepared);
-        recordSendOutcome(resp, startedAtNanos);
-        return resp;
     }
 
     /**
@@ -144,22 +155,28 @@ public class MessageSendPipeline {
             SendMessageReq req,
             Executor prepareExecutor,
             Executor completionExecutor) {
-        if (prepareExecutor != null) {
-            return CompletableFuture.supplyAsync(() -> prepareSend(req), prepareExecutor)
-                    .thenCompose(prepared -> publishPreparedAsync(prepared, completionExecutor));
-        }
-        PreparedSend prepared;
+        long startedAtNanos = ImMetrics.startTimer();
+        AtomicReference<String> failureResult = new AtomicReference<>(OpsConstants.RESULT_INTERNAL_ERROR);
+        CompletableFuture<SendMessageResp> future;
         try {
-            prepared = prepareSend(req);
+            if (prepareExecutor != null) {
+                future = CompletableFuture.supplyAsync(() -> prepareSend(req), prepareExecutor)
+                        .thenCompose(prepared -> publishPreparedAsync(prepared, completionExecutor, failureResult));
+            } else {
+                future = publishPreparedAsync(prepareSend(req), completionExecutor, failureResult);
+            }
         } catch (RuntimeException exception) {
-            return CompletableFuture.failedFuture(exception);
+            future = CompletableFuture.failedFuture(exception);
         }
-        return publishPreparedAsync(prepared, completionExecutor);
+        return future.whenComplete((resp, throwable) -> recordSendOutcome(
+                throwable == null ? sendResult(resp) : failureResult(throwable, failureResult.get()),
+                startedAtNanos));
     }
 
     private CompletableFuture<SendMessageResp> publishPreparedAsync(
             PreparedSend prepared,
-            Executor completionExecutor) {
+            Executor completionExecutor,
+            AtomicReference<String> failureResult) {
         if (prepared.immediateResp() != null) {
             return CompletableFuture.completedFuture(prepared.immediateResp());
         }
@@ -168,16 +185,16 @@ public class MessageSendPipeline {
         try {
             publishFuture = ingressMessagePublisher.publishAsync(prepared.message());
         } catch (RuntimeException exception) {
+            failureResult.set(OpsConstants.RESULT_QUEUE_FAILED);
             releaseAfterFailure(prepared.inboxKey(), prepared.ownerToken(), exception);
             return CompletableFuture.failedFuture(exception);
         }
         if (publishFuture.isDone()) {
-            return completeAfterPublishInline(publishFuture, prepared);
+            return publishFuture.handle((ignored, throwable) -> finalizeAfterPublish(throwable, prepared, failureResult));
         }
         Executor executor = completionExecutor != null ? completionExecutor : Runnable::run;
         return publishFuture.handleAsync(
-                (ignored, throwable) -> finalizeAfterPublish(throwable, prepared),
-                executor);
+                (ignored, throwable) -> finalizeAfterPublish(throwable, prepared, failureResult), executor);
     }
 
     private PreparedSend prepareSend(SendMessageReq req) {
@@ -298,24 +315,10 @@ public class MessageSendPipeline {
         return PreparedSend.ready(msg, inboxKey, payloadFingerprint, claim.serverMsgId(), ownerToken);
     }
 
-    private CompletableFuture<SendMessageResp> completeAfterPublishInline(
-            CompletableFuture<Void> publishFuture,
-            PreparedSend prepared) {
-        Throwable failure = null;
-        try {
-            publishFuture.join();
-        } catch (Throwable throwable) {
-            failure = throwable;
-        }
-        try {
-            return CompletableFuture.completedFuture(finalizeAfterPublish(failure, prepared));
-        } catch (RuntimeException exception) {
-            return CompletableFuture.failedFuture(exception);
-        }
-    }
-
-    private SendMessageResp finalizeAfterPublish(Throwable throwable, PreparedSend prepared) {
+    private SendMessageResp finalizeAfterPublish(
+            Throwable throwable, PreparedSend prepared, AtomicReference<String> failureResult) {
         if (throwable != null) {
+            failureResult.set(OpsConstants.RESULT_QUEUE_FAILED);
             RuntimeException failure = unwrapRuntime(throwable);
             releaseAfterFailure(prepared.inboxKey(), prepared.ownerToken(), failure);
             throw failure;
@@ -325,12 +328,15 @@ public class MessageSendPipeline {
 
     private SendMessageResp markAcceptedAndBuildResp(PreparedSend prepared) {
         // 消息进入入口队列并取得 broker ACK 后才标记 accepted。
-        long acceptedAt = messageSendInboxStore.markAccepted(
+        MessageSendInboxStore.Acceptance acceptance = messageSendInboxStore.markAccepted(
                 prepared.inboxKey(),
                 prepared.payloadFingerprint(),
                 prepared.serverMsgId(),
                 System.currentTimeMillis());
-        return buildResp(prepared.message(), true, acceptedAt, ErrorCode.SUCCESS);
+        if (acceptance.firstAccepted()) {
+            ImMetrics.chatSendFirstAccepted();
+        }
+        return buildResp(prepared.message(), true, acceptance.acceptedAt(), ErrorCode.SUCCESS);
     }
 
     private static RuntimeException unwrapRuntime(Throwable throwable) {
@@ -401,7 +407,7 @@ public class MessageSendPipeline {
                 inboxKey,
                 payloadFingerprint,
                 existing.getServerMsgId(),
-                acceptedAt);
+                acceptedAt).acceptedAt();
         return buildResp(msg, true, recordedAcceptedAt > 0L ? recordedAcceptedAt : acceptedAt, ErrorCode.SUCCESS);
     }
 
@@ -570,28 +576,46 @@ public class MessageSendPipeline {
         return buildResp(msg, false, 0L, errorCode);
     }
 
-    private static void recordSendOutcome(SendMessageResp resp, long startedAtNanos) {
+    private static void recordSendOutcome(String result, long startedAtNanos) {
         ImMetrics.messageStageLatency(OpsConstants.STAGE_GATEWAY_INGRESS, System.nanoTime() - startedAtNanos);
+        ImMetrics.chatSend(result);
+    }
+
+    private static String failureResult(Throwable throwable, String fallback) {
+        for (Throwable current = throwable; current != null; current = current.getCause()) {
+            if (current instanceof TimeoutException) {
+                return OpsConstants.RESULT_TIMEOUT;
+            }
+            if (current instanceof RejectedExecutionException) {
+                return OpsConstants.RESULT_REJECTED;
+            }
+        }
+        return fallback;
+    }
+
+    private static String sendResult(SendMessageResp resp) {
         if (resp == null) {
-            ImMetrics.chatSend(OpsConstants.RESULT_INTERNAL_ERROR);
-            return;
+            return OpsConstants.RESULT_INTERNAL_ERROR;
         }
         if (resp.isAccepted()) {
-            ImMetrics.chatSend(OpsConstants.RESULT_ACCEPTED);
-            return;
+            return OpsConstants.RESULT_ACCEPTED;
         }
         int code = resp.getErrorCode();
         if (code == ErrorCode.MSG_CONTENT_BLOCKED.getCode()) {
-            ImMetrics.chatSend(OpsConstants.RESULT_CONTENT_BLOCKED);
-        } else if (code == ErrorCode.INVALID_PARAM.getCode()) {
-            ImMetrics.chatSend(OpsConstants.RESULT_INVALID_PARAM);
-        } else if (code == ErrorCode.GROUP_NOT_MEMBER.getCode()
+            return OpsConstants.RESULT_CONTENT_BLOCKED;
+        }
+        if (code == ErrorCode.INVALID_PARAM.getCode()) {
+            return OpsConstants.RESULT_INVALID_PARAM;
+        }
+        if (code == ErrorCode.INTERNAL_ERROR.getCode()) {
+            return OpsConstants.RESULT_INTERNAL_ERROR;
+        }
+        if (code == ErrorCode.GROUP_NOT_MEMBER.getCode()
                 || code == ErrorCode.GROUP_MEMBER_MUTED.getCode()
                 || code == ErrorCode.GROUP_UNAVAILABLE.getCode()
                 || code == ErrorCode.GROUP_NOT_FOUND.getCode()) {
-            ImMetrics.chatSend(OpsConstants.RESULT_PERMISSION_DENIED);
-        } else {
-            ImMetrics.chatSend(OpsConstants.RESULT_REJECTED);
+            return OpsConstants.RESULT_PERMISSION_DENIED;
         }
+        return OpsConstants.RESULT_REJECTED;
     }
 }

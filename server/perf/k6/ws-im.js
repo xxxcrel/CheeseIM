@@ -39,6 +39,13 @@ const readAckSent = new Counter('im_read_ack_sent');
 const protocolErrors = new Counter('im_protocol_errors');
 const connectionFailures = new Rate('im_connection_failures');
 const brokerAckLatency = new Trend('im_broker_ack_latency', true);
+// 对账明细通过 console output 汇集各 VU，避免将业务 ID 用作指标标签。
+
+function record(kind, identity, fields = {}) {
+  if (__ENV.RECONCILE === 'true') {
+    console.log(JSON.stringify({ kind, userId: identity.userId, deviceId: identity.deviceId, ...fields }));
+  }
+}
 
 export const options = {
   scenarios: {
@@ -94,16 +101,30 @@ export default function () {
       const command = numberValue(envelope.get(1));
       const request = stringValue(envelope.get(2));
       if (command === 10) {
+        const auth = parseMessage(envelope.get(10) || new Uint8Array());
+        if (authenticated || stringValue(auth.get(1)) !== identity.userId) {
+          protocolErrors.add(1);
+          return;
+        }
         authenticated = true;
+        record('auth', identity);
         authOk.add(1);
         return;
       }
       if (command === 31) {
-        brokerAccepted.add(1);
+        const ack = parseMessage(envelope.get(12) || new Uint8Array());
+        const serverMsgId = stringValue(ack.get(1));
+        const clientMsgId = stringValue(ack.get(2));
+        record('accept', identity, { request, serverMsgId, clientMsgId, acceptedAt: Date.now() });
         const startedAt = pending.get(request);
-        if (startedAt !== undefined) {
-          brokerAckLatency.add(Date.now() - startedAt);
+        if (startedAt !== undefined && serverMsgId && clientMsgId === request && numberValue(ack.get(5)) === 1) {
+          brokerAccepted.add(1);
+          const elapsed = Date.now() - startedAt;
+          if (elapsed >= 0) brokerAckLatency.add(elapsed);
+          else protocolErrors.add(1);
           pending.delete(request);
+        } else {
+          protocolErrors.add(1);
         }
         return;
       }
@@ -130,6 +151,7 @@ export default function () {
       sequence += 1;
       const req = requestId(`send-${sequence}`);
       pending.set(req, now);
+      record('send', identity, { clientMsgId: req, sentAt: now });
       socket.sendBinary(clientEnvelope(30, req, 11, chatMessage(identity, req)));
       chatSent.add(1);
     }, perVuIntervalMs);
@@ -147,7 +169,12 @@ function onChatMessage(socket, payload, identity, received) {
   const message = parseMessage(payload);
   const serverMsgId = stringValue(message.get(2));
   const senderId = stringValue(message.get(3));
+  const receiverId = stringValue(message.get(4));
+  const groupId = stringValue(message.get(5));
+  const clientMsgId = stringValue(message.get(1));
   const seq = numberValue(message.get(17));
+  const fields = { serverMsgId, senderId, receiverId, groupId, clientMsgId, seq: String(seq) };
+  record('receive', identity, { ...fields, receivedAt: Date.now() });
   if (!serverMsgId || seq <= 0) {
     protocolErrors.add(1);
     return;
@@ -158,18 +185,19 @@ function onChatMessage(socket, payload, identity, received) {
   }
   received.add(serverMsgId);
   receivedUnique.add(1);
-  const conversationId = privateConversationId(identity.userId, senderId);
-  const op = requestId(`delivery-${seq}`);
+  const conversationId = groupId ? `g:${groupId}` : privateConversationId(receiverId, senderId);
+  const op = requestId(`delivery-${serverMsgId}`);
   const delivery = concat(
     stringField(1, conversationId), intField(2, seq),
     stringField(3, identity.deviceId), stringField(4, op));
   socket.sendBinary(clientEnvelope(37, op, 15, delivery));
+  record('ack', identity, { ...fields, conversationId, op });
   deliveryAckSent.add(1);
   if ((__ENV.SEND_READ_ACK || 'true') === 'true') {
     const readOp = requestId(`read-${seq}`);
     const read = concat(
       stringField(1, conversationId), intField(2, seq),
-      stringField(3, identity.deviceId), stringField(4, readOp));
+      stringField(3, identity.deviceId));
     socket.sendBinary(clientEnvelope(33, readOp, 12, read));
     readAckSent.add(1);
   }
@@ -178,9 +206,9 @@ function onChatMessage(socket, payload, identity, received) {
 function chatMessage(identity, clientMsgId) {
   return concat(
     stringField(1, clientMsgId),
-    stringField(4, identity.peerId),
+    identity.groupId ? stringField(5, identity.groupId) : stringField(4, identity.peerId),
     bytesField(6, utf8Encode(`k6:${clientMsgId}`)),
-    intField(7, 101), intField(8, 1), intField(9, Date.now()));
+    intField(7, 101), intField(8, identity.groupId ? 2 : 1), intField(9, Date.now()));
 }
 
 function clientEnvelope(command, request, payloadField, payload) {

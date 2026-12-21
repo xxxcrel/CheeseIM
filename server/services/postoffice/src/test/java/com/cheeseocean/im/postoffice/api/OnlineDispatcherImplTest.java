@@ -2,6 +2,7 @@ package com.cheeseocean.im.postoffice.api;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
+import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.CommandType;
@@ -14,6 +15,8 @@ import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.dedup.DeliveryDedupStore;
 import com.cheeseocean.im.postoffice.delivery.DeliveryWriteFinalizer;
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -44,6 +47,42 @@ import static org.mockito.Mockito.when;
  * @author xxxcrel
  */
 class OnlineDispatcherImplTest {
+
+    @Test
+    void shouldDistinguishValidMissingSkewedAndFailedLatencySamples() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        Metrics.addRegistry(registry);
+        try {
+            DispatchPayload payload = payload("srv-1", "hello");
+            List<DispatchResult> success = List.of(new DispatchResult("conn-1", true, "OK", ""));
+            long started = System.nanoTime();
+            ReflectionTestUtils.invokeMethod(OnlineDispatcherImpl.class, "recordDispatchLatency",
+                    payload, success, started);
+            payload.getMsg().setGatewayRecvAtMs(System.currentTimeMillis() + 60_000L);
+            ReflectionTestUtils.invokeMethod(OnlineDispatcherImpl.class, "recordDispatchLatency",
+                    payload, success, started);
+            payload.getMsg().setGatewayRecvAtMs(System.currentTimeMillis() - 100L);
+            ReflectionTestUtils.invokeMethod(OnlineDispatcherImpl.class, "recordDispatchLatency",
+                    payload, List.of(new DispatchResult("conn-1", true, "OK", ""),
+                            new DispatchResult("conn-2", true, "OK", ""),
+                            new DispatchResult("conn-3", true, "DUPLICATE", ""),
+                            new DispatchResult("conn-4", false, "SEND_FAILED", "")), started);
+
+            assertEquals(1, registry.get("cheeseim.message.stage.samples")
+                    .tags("stage", "e2e_online_approx", "result", "missing").counter().count());
+            assertEquals(1, registry.get("cheeseim.message.stage.samples")
+                    .tags("stage", "e2e_online_approx", "result", "clock_skew").counter().count());
+            assertEquals(2, registry.get("cheeseim.message.stage.samples")
+                    .tags("stage", "e2e_online_approx", "result", "valid").counter().count());
+            assertEquals(1, registry.get("cheeseim.message.stage.samples")
+                    .tags("stage", "e2e_online_approx", "result", "failed").counter().count());
+            assertEquals(2, registry.get("cheeseim.message.stage.latency")
+                    .tag("stage", "e2e_online_approx").timer().count());
+        } finally {
+            Metrics.removeRegistry(registry);
+            registry.close();
+        }
+    }
 
     @Test
     void dispatchShouldFanoutToActiveUserConnectionsWhenTargetsAreOmitted() throws Exception {

@@ -19,7 +19,7 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecisi
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
@@ -1058,7 +1058,7 @@ class IngressP002ConversationCreationTest {
                 for (KeyedMessage<byte[]> item : batch) {
                     synchronized (deliveries) {
                         deliveries.add(new KeyedMessage<>(item.key(),
-                                ProtoMessageMapper.fromProto(ProtoMessage.parseFrom(item.payload()))));
+                                QueueMessageMapper.parse(item.payload())));
                     }
                 }
                 return null;

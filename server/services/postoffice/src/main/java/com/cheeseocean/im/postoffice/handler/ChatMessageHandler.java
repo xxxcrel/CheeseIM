@@ -129,6 +129,7 @@ public class ChatMessageHandler implements AsyncMessageHandler {
                 return CompletableFuture.completedFuture(HandleResult.failure("消息数据格式错误", errorResp));
             }
 
+            msgData.setGatewayRecvAtMs(envelope.getGatewayRecvAtMs());
             String validationError = validateMessage(msgData, connection);
             if (validationError != null) {
                 ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, validationError);

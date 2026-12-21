@@ -1,7 +1,7 @@
 package com.cheeseocean.im.infra.queue.kafka;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
-import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
@@ -416,7 +416,7 @@ class KafkaQueueAdapterLiveContainerP001Test {
         message.setSenderId("u1");
         message.setReceiverId("u2");
         message.setContent(serverMsgId.getBytes(StandardCharsets.UTF_8));
-        byte[] bytes = ProtoMessageMapper.toProto(message).toByteArray();
+        byte[] bytes = QueueMessageMapper.toProto(message).toByteArray();
         return new ConsumerRecord<>(topic, partition, offset, key, bytes);
     }
 

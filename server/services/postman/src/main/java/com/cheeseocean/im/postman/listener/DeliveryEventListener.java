@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.OfflinePushTriggerReason;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.TopicNames;
@@ -484,7 +485,7 @@ public class DeliveryEventListener {
                 }
                 int nextAttempt = currentAttempt + 1;
                 Message retryCopy = withRetryCount(failed.message(), nextAttempt);
-                byte[] bytes = ProtoMessageMapper.toProto(retryCopy).toByteArray();
+                byte[] bytes = QueueMessageMapper.toProto(retryCopy).toByteArray();
                 // 保持原始 DELIVERY 分区键（群聊 g:{groupId}:{memberId}，单聊会话键），避免重投跨分区乱序。
                 String partitionKey = resolveDeliveryPartitionKey(failed.message(), failed.userId());
                 retryPayloads.add(new KeyedMessage<>(partitionKey, bytes));
@@ -743,6 +744,7 @@ public class DeliveryEventListener {
             return message;
         }
         Message sanitized = ProtoMessageMapper.fromProto(ProtoMessageMapper.toProto(message));
+        sanitized.setGatewayRecvAtMs(message.getGatewayRecvAtMs());
         if (sanitized.getAttributes() != null) {
             sanitized.getAttributes().remove(ATTR_DELIVERY_RETRY_COUNT);
         }

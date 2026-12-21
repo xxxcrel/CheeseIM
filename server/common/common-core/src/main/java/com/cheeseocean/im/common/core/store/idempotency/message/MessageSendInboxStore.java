@@ -52,9 +52,9 @@ public interface MessageSendInboxStore {
     /**
      * 将已获得 broker ACK 的消息标记为 ACCEPTED。
      *
-     * @return inbox 仍存在且消息身份匹配时返回稳定的 acceptedAt，否则抛出异常
+     * @return inbox 仍存在且消息身份匹配时返回稳定的 acceptedAt 和首次状态转换标志，否则抛出异常
      */
-    long markAccepted(String key,
+    Acceptance markAccepted(String key,
             String payloadFingerprint,
             String serverMsgId,
             long acceptedAt);
@@ -63,6 +63,9 @@ public interface MessageSendInboxStore {
      * 发布明确失败时释放当前 owner 的租约，但保留 serverMsgId，供客户端重试复用。
      */
     void release(String key, String ownerToken);
+
+    record Acceptance(long acceptedAt, boolean firstAccepted) {
+    }
 
     enum ClaimStatus {
         ACQUIRED,

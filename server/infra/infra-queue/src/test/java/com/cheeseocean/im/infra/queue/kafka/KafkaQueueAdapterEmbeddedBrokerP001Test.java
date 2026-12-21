@@ -4,7 +4,7 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
-import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.NonRetryableQueueFailure;
@@ -1075,7 +1075,7 @@ class KafkaQueueAdapterEmbeddedBrokerP001Test {
         message.setContent(("body-" + serverMsgId).getBytes(StandardCharsets.UTF_8));
         message.setSendTime(FIXED_SEND_TIME);
         message.setOptions(new MessageOptions());
-        return ProtoMessageMapper.toProto(message).toByteArray();
+        return QueueMessageMapper.toProto(message).toByteArray();
     }
 
     private static void assertDltIdentityHeaders(

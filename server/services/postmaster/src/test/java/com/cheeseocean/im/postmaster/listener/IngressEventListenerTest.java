@@ -13,8 +13,7 @@ import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
-import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
@@ -78,8 +77,7 @@ class IngressEventListenerTest {
         List<KeyedMessage<byte[]>> deliveries = captureDeliveryBatch(queueAdapter);
 
         HistoryEvent history = ProtoHistoryEventMapper.parse(historyCaptor.getValue());
-        Message delivery = ProtoMessageMapper.fromProto(
-                ProtoMessage.parseFrom(deliveries.get(0).payload()));
+        Message delivery = QueueMessageMapper.parse(deliveries.get(0).payload());
 
         assertEquals(1001L, history.getBeginSeq());
         assertEquals(1001L, history.getEndSeq());
@@ -320,8 +318,7 @@ class IngressEventListenerTest {
         listener.handle(List.of(message));
 
         List<KeyedMessage<byte[]>> deliveries = captureDeliveryBatch(queueAdapter);
-        Message actual = ProtoMessageMapper.fromProto(
-                ProtoMessage.parseFrom(deliveries.get(0).payload()));
+        Message actual = QueueMessageMapper.parse(deliveries.get(0).payload());
 
         assertArrayEquals("hello".getBytes(), actual.getContent());
         assertEquals(77L, actual.getSeq());

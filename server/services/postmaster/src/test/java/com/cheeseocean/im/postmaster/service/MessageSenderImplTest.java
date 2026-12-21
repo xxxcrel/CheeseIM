@@ -170,7 +170,7 @@ class MessageSenderImplTest {
         when(store.bindEffectiveOfflinePush(anyString(), anyString(), ArgumentMatchers.anyBoolean()))
                 .thenAnswer(invocation -> invocation.getArgument(2));
         when(store.markAccepted(anyString(), anyString(), anyString(), anyLong()))
-                .thenAnswer(invocation -> invocation.getArgument(3));
+                .thenAnswer(invocation -> new MessageSendInboxStore.Acceptance(invocation.getArgument(3), true));
         return store;
     }
 }

@@ -27,6 +27,8 @@
    - 若无节点送达且存在可重试瞬态故障：局部失败经独立守护调度器执行非阻塞指数退避重投（`requeuePartialFailures`，50ms 起步、上限 400ms、保留原会话/群分区键防乱序，最多 3 次；节点不可达最多 1 次），超限后停止重投并回落离线推送兜底；全批遇到 `circuit_open` / `timeout` / `inflight_limit` 背压时，按剩余熔断时长做有界退避（上限 `1200ms`）并就地重试一次，仍失败才抛出 `IllegalStateException` 交由队列容器重试/DLT；
 4. 单聊发件人在线同步采用异步回调收口告警，不阻塞接收方主投递线程。
 
+DELIVERY 采用类型化 ProtoQueueMessage 载荷，重投及移除内部重试计数后的网关投递请求均保留 `gatewayRecvAtMs`。
+
 ## 3. 群投递与去重边界
 
 - 写扩散群消息由 `postmaster` 的 `GroupFanoutEventListener` 按成员切片写入 `TopicNames.DELIVERY`（每条已带成员 `receiverId`），`DeliveryEventListener` 统一按 `receiverId` 投递；超级群走读扩散，不进入 `DELIVERY`。

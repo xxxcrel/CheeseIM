@@ -11,6 +11,7 @@ import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.net.InetSocketAddress;
 
@@ -37,20 +38,29 @@ class TcpServerHandlerTest {
         when(channel.isWritable()).thenReturn(true);
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5148));
         when(manager.getConnectionByChannel(channel)).thenReturn(connection());
-        when(factory.getHandler(CommandType.HEARTBEAT)).thenReturn(handler);
+        when(factory.getHandler(CommandType.CHAT_SEND)).thenReturn(handler);
         when(handler.handle(any(UserConnection.class), any(ClientEnvelope.class))).thenReturn(MessageHandler.HandleResult.success());
 
-        BusinessMessageExecutor executor = immediateExecutor();
+        BusinessMessageExecutor executor = mock(BusinessMessageExecutor.class);
+        ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+        when(executor.submit(any(Channel.class), task.capture())).thenReturn(true);
         TcpServerHandler serverHandler = new TcpServerHandler(manager, factory, executor);
         ClientEnvelope envelope = new ClientEnvelope();
-        envelope.setCommand(CommandType.HEARTBEAT);
+        envelope.setCommand(CommandType.CHAT_SEND);
         envelope.setRequestId("tcp-1");
         envelope.setBody(new byte[0]);
 
+        envelope.setGatewayRecvAtMs(Long.MAX_VALUE);
+        long beforeRead = System.currentTimeMillis();
         serverHandler.channelRead0(ctx, envelope);
+        long afterRead = System.currentTimeMillis();
+        task.getValue().run();
 
-        verify(factory).getHandler(CommandType.HEARTBEAT);
-        verify(handler).handle(any(UserConnection.class), any(ClientEnvelope.class));
+        verify(factory).getHandler(CommandType.CHAT_SEND);
+        ArgumentCaptor<ClientEnvelope> received = ArgumentCaptor.forClass(ClientEnvelope.class);
+        verify(handler).handle(any(UserConnection.class), received.capture());
+        assertTrue(received.getValue().getGatewayRecvAtMs() >= beforeRead);
+        assertTrue(received.getValue().getGatewayRecvAtMs() <= afterRead);
         assertTrue(connection().isAuthenticated());
     }
 
@@ -67,12 +77,4 @@ class TcpServerHandlerTest {
         return connection;
     }
 
-    private static BusinessMessageExecutor immediateExecutor() {
-        BusinessMessageExecutor executor = mock(BusinessMessageExecutor.class);
-        when(executor.submit(any(Channel.class), any(Runnable.class))).thenAnswer(invocation -> {
-            invocation.<Runnable>getArgument(1).run();
-            return true;
-        });
-        return executor;
-    }
 }

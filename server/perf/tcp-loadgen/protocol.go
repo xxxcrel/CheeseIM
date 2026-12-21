@@ -34,8 +34,9 @@ const (
 	MsgForceLogout    byte = 42
 	MsgErrorResp      byte = 90
 
-	ContentTypeText = 101
-	ChatTypeSingle  = 1
+	ContentTypeText        = 101
+	ChatTypeSingle         = 1
+	ChatSendBrokerAccepted = 1
 )
 
 var (
@@ -216,6 +217,56 @@ type DecodedRecvMessage struct {
 type DecodedErrorResp struct {
 	Code    int32
 	Message string
+}
+
+type DecodedDeliveryNotify struct {
+	ConversationID string
+	RecipientID    string
+	DeviceID       string
+	DeliveredSeq   int64
+}
+
+// DecodeDeliveryNotify 解析 ProtoChatDeliveryNotify。
+func DecodeDeliveryNotify(data []byte) (DecodedDeliveryNotify, error) {
+	var out DecodedDeliveryNotify
+	for len(data) > 0 {
+		tag, n := binary.Uvarint(data)
+		if n <= 0 {
+			return out, ErrInvalidProtobuf
+		}
+		data = data[n:]
+		field, wire := tag>>3, tag&7
+		switch {
+		case field >= 1 && field <= 3 && wire == 2:
+			value, size, err := readProtoBytes(data)
+			if err != nil {
+				return out, err
+			}
+			switch field {
+			case 1:
+				out.ConversationID = string(value)
+			case 2:
+				out.RecipientID = string(value)
+			case 3:
+				out.DeviceID = string(value)
+			}
+			data = data[size:]
+		case field == 4 && wire == 0:
+			value, size, err := readProtoVarint(data)
+			if err != nil {
+				return out, err
+			}
+			out.DeliveredSeq = int64(value)
+			data = data[size:]
+		default:
+			size, err := skipWireField(data, wire)
+			if err != nil {
+				return out, err
+			}
+			data = data[size:]
+		}
+	}
+	return out, nil
 }
 
 func skipWireField(data []byte, wireType uint64) (int, error) {

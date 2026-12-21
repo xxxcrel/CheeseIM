@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
@@ -238,7 +239,7 @@ class DeliveryEventListenerDirectPushTest {
     }
 
     @Test
-    void partialFailureRequeueShouldFailBatchWhenQueuePublishFailsAndStripInternalAttrOnDelivery() {
+    void partialFailureRequeueShouldFailBatchWhenQueuePublishFailsAndStripInternalAttrOnDelivery() throws Exception {
         OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
         OnlineRouteService routeReader =
                 mock(OnlineRouteService.class);
@@ -268,6 +269,7 @@ class DeliveryEventListenerDirectPushTest {
                 provider(queueAdapter));
 
         Message retriedMsg = message("m-retry-1", "u-fail");
+        retriedMsg.setGatewayRecvAtMs(1000L);
         retriedMsg.setAttributes(new HashMap<>(Map.of(
                 "_cheeseim_delivery_retry_count", "1",
                 "customKey", "customVal")));
@@ -278,6 +280,15 @@ class DeliveryEventListenerDirectPushTest {
         var dispatchedAttrs = reqCaptor.getValue().getPayload().getMsg().getAttributes();
         Assertions.assertFalse(dispatchedAttrs.containsKey("_cheeseim_delivery_retry_count"));
         Assertions.assertEquals("customVal", dispatchedAttrs.get("customKey"));
+        Assertions.assertEquals(1000L, reqCaptor.getValue().getPayload().getMsg().getGatewayRecvAtMs());
+        ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
+        verify(queueAdapter, Mockito.times(2)).send(any(), any(), payloadCaptor.capture());
+        for (int i = 0; i < payloadCaptor.getAllValues().size(); i++) {
+            Message requeued = QueueMessageMapper.parse(payloadCaptor.getAllValues().get(i));
+            Assertions.assertEquals(1000L, requeued.getGatewayRecvAtMs());
+            Assertions.assertEquals(String.valueOf(i + 2),
+                    requeued.getAttributes().get("_cheeseim_delivery_retry_count"));
+        }
     }
 
     private static RouteSnapshot route(String userId, String connId, String nodeId) {

@@ -82,6 +82,9 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
                 sendErrorResponse(ctx, "system", "消息格式错误");
                 return;
             }
+            if (envelope.getCommand() == CommandType.CHAT_SEND) {
+                envelope.setGatewayRecvAtMs(System.currentTimeMillis());
+            }
             if (envelope.getRequestId() != null && !envelope.getRequestId().isBlank()) {
                 requestId = envelope.getRequestId();
             }

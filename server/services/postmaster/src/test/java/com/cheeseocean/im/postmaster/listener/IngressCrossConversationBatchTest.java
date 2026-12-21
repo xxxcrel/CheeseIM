@@ -13,7 +13,7 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecisi
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
@@ -356,7 +356,7 @@ class IngressCrossConversationBatchTest {
                 List<KeyedMessage<byte[]>> batch = call.getArgument(1);
                 for (KeyedMessage<byte[]> entry : batch) {
                     deliveries.add(new KeyedMessage<>(entry.key(),
-                            ProtoMessageMapper.fromProto(ProtoMessage.parseFrom(entry.payload()))));
+                            QueueMessageMapper.parse(entry.payload())));
                 }
                 return null;
             }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());

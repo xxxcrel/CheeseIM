@@ -64,8 +64,8 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 - `GroupFanoutEventListener` 按事件携带的 `membershipVersion` 从 `group_member_epoch` 做 `(joinedVersion,userId,epochId)` keyset 分页，并对 `(groupId, membershipVersion, cursor, pageSize)` 不可变成员页快照提供进程内短 TTL 缓存；携带 `createConversation=true` 时冷未命中先占位 `P:<uuid>`，按成员页调用 `ConversationService.ensureGroupChatConversations(groupId, conversationId, members, maxSeq)` 幂等补建缺失视图，仅在自首页起全部成员页完成（分页断点续跑除外）且无抑制缺失侧时 CAS 标记 `conv:view_ready = R:<membershipVersion>`；`MessageProducer.publishForTargets` 跨消息合并成员切片按 1000 条有界批次提交 `DELIVERY` 队列，减少 broker 阻塞次数。
 - SUPER_GROUP 不发布 fanout job，仅持久化
 - `GroupFanoutPlanner.fanoutKey(groupId)` 保证同群任务有序；worker concurrency 可独立配置
-- `MessageProducer.publishForTargets` 通过 protobuf builder 替换 `receiverId`，按成员切片批量发送，避免 Java 侧深拷贝 `Message`
-- postman `DeliveryEventListener` 消费 ProtoMessage 载荷；写扩散后的消息已带成员 `receiverId`，直接按 receiverId 投递
+- `MessageProducer.publishForTargets` 通过 protobuf builder 替换 `receiverId`，按成员切片批量发送，避免 Java 侧深拷贝 `Message`；群任务 JSON 及 HISTORY/DELIVERY 内部队列载荷保留 `gatewayRecvAtMs`，INGRESS/DELIVERY 使用类型化 ProtoQueueMessage，ingress 指纹使用原协议映射。
+- postman `DeliveryEventListener` 消费 ProtoQueueMessage 载荷；写扩散后的消息已带成员 `receiverId`，直接按 receiverId 投递
 - ingress 同步链路不再调用 `loadGroupMembers`；成员枚举故障只阻塞 fanout topic，不阻塞单聊 ingress
 - 超过一页的群使用 `group_fanout_job` lease + generation fencing 保存三元页游标，broker ACK 后 checkpoint；
   小群不落 job 状态，重试最多重放默认 200 人的一页
@@ -90,7 +90,7 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 - [ ] 新增策略决策必须同时具备实际消费分支与行为验证；不要仅复制协议字段
 - [ ] 改 seq 分配段大小需考虑单聊/群聊的热度差异（默认 50/100）
 - [ ] 改 history block 切分 blockSize 必须同步客户端 gap repair 与历史查询
-- [ ] 群扩散改动必须保证成员 receiverId、稳定 delivery key 与下游 ProtoMessage 载荷一致
+- [ ] 群扩散改动必须保证成员 receiverId、稳定 delivery key 与下游 ProtoQueueMessage 载荷一致
 
 ## 9. 核心一致性测试覆盖
 

@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package cheeseim.protocol;
+
+import "message_protocol.proto";
+
+option java_multiple_files = true;
+option java_package = "com.cheeseocean.im.common.api.protocol.proto";
+option java_outer_classname = "QueueProto";
+
+// 内部队列消息及网关接收时间。
+message ProtoQueueMessage {
+  ProtoMessage msg = 1;
+  int64 gateway_recv_at_ms = 2;
+}
+
+// 内部历史队列事件。
+message ProtoQueueHistoryEvent {
+  string conversation_id = 1;
+  int64 last_max_seq = 2;
+  int64 begin_seq = 3;
+  int64 end_seq = 4;
+  repeated ProtoQueueMessage messages = 5;
+}

@@ -21,6 +21,8 @@
 
 ## 3. 性能与可靠性不变量
 
+- Kafka 与 Chronicle 的 `Message` 类型解码统一使用 `QueueMessageMapper`，历史事件由 `ProtoHistoryEventMapper` 解码为领域事件，内部载荷为 `ProtoQueueMessage` 与 `ProtoQueueHistoryEvent`。
+
 - 同会话消息 key 必须稳定映射到同一 Kafka partition；
 - 消费确认必须发生在 handler 成功之后，失败按统一 consumer policy 重试并进入 DLT；
 - Kafka 与 Chronicle 使用相同 payload 语义：protobuf/byte[] 不经过对象 JSON 二次编码；

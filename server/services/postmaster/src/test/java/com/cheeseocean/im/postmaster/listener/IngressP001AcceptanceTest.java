@@ -13,7 +13,7 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecisi
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
@@ -77,6 +77,53 @@ import static org.mockito.Mockito.when;
 class IngressP001AcceptanceTest {
 
     private static final long FIXED_SEND_TIME = System.currentTimeMillis();
+
+    @Test
+    void gatewayTimestampSurvivesDeliveryAndDoesNotAffectIngressReplayIdentity() {
+        Fixture f = new Fixture(true);
+        Message first = privateMsg("A", "u1", "u2");
+        first.setGatewayRecvAtMs(1000L);
+        Message replay = privateMsg("A", "u1", "u2");
+        replay.setGatewayRecvAtMs(2000L);
+
+        assertEquals(IngressMessageFingerprint.payload(first), IngressMessageFingerprint.payload(replay));
+        f.listener.onMessage(List.of(first, replay));
+        f.listener.onMessage(List.of(replay));
+
+        assertEquals(List.of("A"), f.deliveryMsgIds());
+        assertEquals(1000L, f.deliveries.getFirst().payload().getGatewayRecvAtMs());
+        assertEquals(List.of("A"), f.historyMsgIds());
+        assertEquals(1000L, f.histories.getFirst().getMessages().getFirst().getGatewayRecvAtMs());
+    }
+
+    @Test
+    void singleDeliveryPreservesGatewayTimestamp() {
+        Fixture f = new Fixture(true);
+        Message message = privateMsg("A", "u1", "u2");
+        message.setGatewayRecvAtMs(1000L);
+        new MessageProducer(f.queue).publish("s:u1:u2", message);
+
+        assertEquals(1000L, f.deliveries.getFirst().payload().getGatewayRecvAtMs());
+    }
+
+    @Test
+    void gatewayTimestampSurvivesGroupFanoutJsonAndPerTargetProto() {
+        Fixture f = new Fixture(true);
+        Message message = groupMsg("G", "group-1", "u1");
+        message.setGatewayRecvAtMs(1000L);
+        f.listener.onMessage(List.of(message));
+
+        GroupFanoutEvent fanout = f.fanouts.getFirst();
+        assertEquals(1000L, fanout.getMessages().getFirst().getGatewayRecvAtMs());
+        new MessageProducer(f.queue).publishForTargets(fanout.getMessages(), List.of(
+                new KeyedMessage<>("g:group-1:u2", "u2"),
+                new KeyedMessage<>("g:group-1:u3", "u3")));
+
+        assertEquals(List.of("u2", "u3"), f.deliveries.stream()
+                .map(delivery -> delivery.payload().getReceiverId()).toList());
+        assertEquals(List.of(1000L, 1000L), f.deliveries.stream()
+                .map(delivery -> delivery.payload().getGatewayRecvAtMs()).toList());
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -692,6 +739,11 @@ class IngressP001AcceptanceTest {
                     HistoryEvent event = ProtoHistoryEventMapper.parse(payload);
                     failIfRequested(topic, event.getConversationId());
                     histories.add(event);
+                } else if (TopicNames.DELIVERY.equals(topic)) {
+                    String key = call.getArgument(1);
+                    failIfRequested(topic, key);
+                    deliveries.add(new KeyedMessage<>(key,
+                            QueueMessageMapper.parse(payload)));
                 } else if (TopicNames.GROUP_FANOUT.equals(topic)) {
                     GroupFanoutEvent event = mapper.readValue(payload, GroupFanoutEvent.class);
                     failIfRequested(topic, event.getConversationId());
@@ -715,7 +767,7 @@ class IngressP001AcceptanceTest {
                 for (KeyedMessage<byte[]> entry : batch) {
                     failIfRequested(TopicNames.DELIVERY, entry.key());
                     deliveries.add(new KeyedMessage<>(entry.key(),
-                            ProtoMessageMapper.fromProto(ProtoMessage.parseFrom(entry.payload()))));
+                            QueueMessageMapper.parse(entry.payload())));
                 }
                 return null;
             }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());

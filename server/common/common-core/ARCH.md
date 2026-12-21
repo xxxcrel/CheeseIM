@@ -60,6 +60,8 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 
 ## 4. 队列与缓存
 
+- `IngressMessagePublisher` 同步及异步发送均经 `QueueMessageMapper` 编码为 `ProtoQueueMessage`，保留网关接收时间；`MessageSendFingerprint` 使用客户端消息映射保持指纹稳定。
+
 - `QueueAdapter` 后端实现在 `infra-queue`：Chronicle（默认，单机文件）/ Kafka（集群，两种后端 payload 语义一致）
 - Cache/State/seq cache 的 Redis 实现在 `infra-state`；common-core 禁止重新依赖对应驱动
 - common-core 禁止 import Spring Kafka、Kafka client、Chronicle 或 `infra.queue`；根构建门禁执行该边界

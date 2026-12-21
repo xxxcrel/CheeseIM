@@ -324,6 +324,14 @@ public final class ImMetrics {
         count("cheeseim.chat.send", "result", result);
     }
 
+    public static void chatSendFirstAccepted() {
+        count("cheeseim.chat.send.first.accepted");
+    }
+
+    public static void messageStageSample(String stage, String result) {
+        count("cheeseim.message.stage.samples", "stage", stage, "result", result);
+    }
+
     /**
      * 记录网关认证结果与断连原因（低基数枚举标签）。
      */

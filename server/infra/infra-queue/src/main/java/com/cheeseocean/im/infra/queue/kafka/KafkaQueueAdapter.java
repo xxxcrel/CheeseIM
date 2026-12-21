@@ -4,10 +4,8 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoHistoryEventMapper;
-import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoHistoryEvent;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoOfflinePushEvent;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
@@ -430,12 +428,10 @@ public class KafkaQueueAdapter implements QueueAdapter {
             throw new InvalidProtocolBufferException("Null Kafka queue payload for " + payloadType.getSimpleName());
         }
         if (payloadType == Message.class) {
-            return (T) ProtoMessageMapper.fromProto(
-                    ProtoMessage.parseFrom(payload));
+            return (T) QueueMessageMapper.parse(payload);
         }
         if (payloadType == HistoryEvent.class) {
-            return (T) ProtoHistoryEventMapper.fromProto(
-                    ProtoHistoryEvent.parseFrom(payload));
+            return (T) ProtoHistoryEventMapper.parse(payload);
         }
         if (payloadType == OfflinePushEvent.class) {
             return (T) ProtoOfflinePushEventMapper.fromProto(

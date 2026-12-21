@@ -2,8 +2,8 @@ package com.cheeseocean.im.postmaster.sender;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
-import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
+import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoQueueMessage;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
@@ -96,7 +96,7 @@ public class MessageProducer implements QueueProducer<Message> {
 
     @Override
     public void publish(String key, Message data) {
-        queueAdapter.send(TopicNames.DELIVERY, key, ProtoMessageMapper.toProto(data).toByteArray());
+        queueAdapter.send(TopicNames.DELIVERY, key, QueueMessageMapper.toProto(data).toByteArray());
     }
 
     /** 批量发布普通会话或通知消息，调用方负责提供稳定的 partition key。 */
@@ -108,7 +108,7 @@ public class MessageProducer implements QueueProducer<Message> {
         for (KeyedMessage<Message> message : messages) {
             if (message != null && message.payload() != null) {
                 payloads.add(new KeyedMessage<>(message.key(),
-                        ProtoMessageMapper.toProto(message.payload()).toByteArray()));
+                        QueueMessageMapper.toProto(message.payload()).toByteArray()));
             }
         }
         queueAdapter.sendBatch(TopicNames.DELIVERY, payloads);
@@ -124,22 +124,23 @@ public class MessageProducer implements QueueProducer<Message> {
         if (templates == null || templates.isEmpty() || targets == null || targets.isEmpty()) {
             return;
         }
-        List<ProtoMessage> protoTemplates = templates.stream()
+        List<ProtoQueueMessage> protoTemplates = templates.stream()
                 .filter(Objects::nonNull)
-                .map(ProtoMessageMapper::toProto)
+                .map(QueueMessageMapper::toProto)
                 .toList();
         if (protoTemplates.isEmpty()) {
             return;
         }
         int initialCapacity = Math.min(MAX_FANOUT_SEND_BATCH, protoTemplates.size() * targets.size());
         List<KeyedMessage<byte[]>> payloads = new ArrayList<>(initialCapacity);
-        for (ProtoMessage template : protoTemplates) {
+        for (ProtoQueueMessage template : protoTemplates) {
             for (KeyedMessage<String> target : targets) {
                 if (target == null) {
                     continue;
                 }
-                ProtoMessage copy = template.toBuilder()
-                        .setReceiverId(target.payload() == null ? "" : target.payload())
+                ProtoQueueMessage copy = template.toBuilder()
+                        .setMsg(template.getMsg().toBuilder()
+                                .setReceiverId(target.payload() == null ? "" : target.payload()))
                         .build();
                 payloads.add(new KeyedMessage<>(target.key(), copy.toByteArray()));
                 if (payloads.size() >= MAX_FANOUT_SEND_BATCH) {
