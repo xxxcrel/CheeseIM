@@ -164,6 +164,62 @@ public interface MessageHistoryRepository {
     }
 
     /**
+     * 规范业务消息唯一身份三元组（{@code conversationId + senderId + clientMsgId}）。
+     */
+    record ClientMessageIdentity(String conversationId, String senderId, String clientMsgId) {
+    }
+
+    /**
+     * 会话历史槽位复合定位键（{@code conversationId + seq}）。
+     */
+    record ConversationSeqKey(String conversationId, long seq) {
+    }
+
+    /**
+     * 批量按规范业务身份三元组查询已持久化映射，用于入站分配 seq 前的幂等恢复与冲突校验。
+     */
+    default Map<ClientMessageIdentity, MessageIdMapping> findMappingsByClientIdentities(
+            Collection<ClientMessageIdentity> identities) {
+        if (identities == null || identities.isEmpty()) {
+            return Map.of();
+        }
+        Map<ClientMessageIdentity, MessageIdMapping> results = new LinkedHashMap<>();
+        for (ClientMessageIdentity id : identities) {
+            if (id == null || id.conversationId() == null || id.conversationId().isBlank()
+                    || id.senderId() == null || id.senderId().isBlank()
+                    || id.clientMsgId() == null || id.clientMsgId().isBlank()) {
+                continue;
+            }
+            MessageIdMapping mapping = findMappingByClientMessageId(
+                    id.conversationId(), id.senderId(), id.clientMsgId());
+            if (mapping != null) {
+                results.put(id, mapping);
+            }
+        }
+        return results;
+    }
+
+    /**
+     * 批量按 {@code (conversationId, seq)} 查询已持久化消息槽位，用于重放载荷冲突比对。
+     */
+    default Map<ConversationSeqKey, MessageSlot> findSlotsBatch(Collection<ConversationSeqKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return Map.of();
+        }
+        Map<ConversationSeqKey, MessageSlot> results = new LinkedHashMap<>();
+        for (ConversationSeqKey key : keys) {
+            if (key == null || key.conversationId() == null || key.conversationId().isBlank() || key.seq() <= 0L) {
+                continue;
+            }
+            MessageSlot slot = findSlot(key.conversationId(), key.seq());
+            if (slot != null) {
+                results.put(key, slot);
+            }
+        }
+        return results;
+    }
+
+    /**
      * 批量按 {@code serverMsgId} 查询已持久化映射，用于 Redis ingress inbox 过期后恢复稳定 seq。
      */
     default Map<String, MessageIdMapping> findMappingsByServerMessageIds(Collection<String> serverMsgIds) {

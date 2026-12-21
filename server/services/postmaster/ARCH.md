@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `IngressEventListener` | `listener/IngressEventListener.java` | 消费 ingress topic，批处理 `batchSize=500, groupByKey=false`，经统一 `handleRuns` 单管线整批预取已落盘映射并按 canonical 身份与执行语义分组 |
 | `IngressMessageFingerprint` | `listener/IngressMessageFingerprint.java` | 对 ingress 载荷做确定性指纹，seq 不参与重放冲突判定 |
-| `HistoryEventListener` | `listener/HistoryEventListener.java` | 微批消费 history topic（`batch=true, batchSize=200, batchIntervalMs=5, groupByKey=false`），合并落盘消息历史与幂等映射 |
+| `HistoryEventListener` | `listener/HistoryEventListener.java` | 微批消费 history topic（`batch=true, batchSize=200, batchIntervalMs=5, groupByKey=false`），合并落盘消息历史与幂等映射；遇到 `HistoryIdentityConflictException` 时按原始下标缩批隔离冲突事件而不回滚/阻断健康前序，瞬态数据库故障保持可重试 |
 | `HistoryQueryService` / `MessagePreviewResolver` | `history/` | 历史消息查询、附件鉴权、有界 seq-range gap repair 与单会话/批量（上限 50 会话）精确未读计数（导出 `@DubboService MessageHistoryQueryService`，与历史写同源） |
 | `MessageSenderImpl` | `service/MessageSenderImpl.java` | 基于 `common-core` `MessageSendPipeline` 导出 `@DubboService MessageSender`，承接 `postdesk` S2S 代发与 `NotificationSender` 系统通知 |
 | `ConversationSeqService` | `service/ConversationSeqService.java` | seq 分配薄包装，委托 `ConversationSeqAllocator`（common-core） |
@@ -27,7 +27,7 @@
 2. 以稳定 `serverMsgId` 批量 claim ingress inbox：已完成消息跳过、冲突消息定位首次原始位置并释放冲突项及之后的已获租约（尾项释放失败仅兜底释放前序未释放租约并防异常自抑制）、冲突前序存在活跃租约时等待其恢复后再决策；已获租约键以 `LinkedHashSet` 按 O(n) 维护待释放集合；
 3. 群消息按 `(groupId, unique senderIds)` 一次防御性权限查询；拒绝非成员/禁言/异常群并复用返回的 groupType；若权限拒绝早于后续冲突，收敛到更早原始位置并释放其后租约，不递归重切批；
 4. `DefaultMessagePolicyEngine.decide` 输出每条消息的策略位，逐条计算 canonical conversationId：普通 PRIVATE → `s:`，纯 NOTIFICATION → 接收方 `n:`；notification flag 的 PRIVATE → 接收方 `n:`，GROUP → `ng:`，普通 GROUP → `g:`；
-5. 先按 canonical 会话分桶，再按 `(chatType, notification 决策位)` 切分连续执行语义段；整批一次性调用 `messageHistoryRepository.findMappingsByServerMessageIds` 预取需持久化且未绑定 seq 的已落盘映射，避免按会话逐查数据库；
+5. 先按 canonical 会话分桶，再按 `(chatType, notification 决策位)` 切分连续执行语义段；`prepareUniqueBatch` 同时按 `serverMsgId` 与规范业务三元组 `(canonicalConversationId, senderId, clientMsgId)` 批内去重与判冲突（`IngressMessageFingerprint` 排除 `sendTime`/`createTime`/`status`/`seq` 与动态 `needOfflinePush` 避免重放误报冲突）；默认 `mongo-mapping-skip-window-ms=0`，在分配 seq 前整批一次性按 `serverMsgId` 与业务三元组回查已落盘映射，并批查对应 `MessageSlot` 核对正文——一致则复原原 `serverMsgId`/时间戳/`seq`，异内容则收敛到确定性冲突下标精准隔离；
 6. 仅为 inbox 尚未绑定 seq 且预取映射中无既有 `serverMsgId` 映射的持久化消息批量申请 seq；若 Redis ingress inbox 已过期但主存储已持久化则直接复用原 seq，并在任何外部副作用前固定；
 7. 先发布 `TopicNames.HISTORY` 事件（多事件经 `HistoryEventProducer.publishBatch` 合并提交），再维护会话视图（严格先于热水位暴露与投递），最后更新用户/会话热状态并发布 delivery 或群 fanout 任务；HISTORY 或建会话失败时不暴露未完成消息水位或在线投递；
 8. 会话视图维护与 `seq == 1` 解耦：经 `ConversationStateStore` 批查 `conv:view_ready:{conversationId}` 令牌（默认独立 TTL 600s），热单聊命中 `R`、普通群命中当前版本 `R:<membershipVersion>` 时零 Dubbo RPC 跳过；未就绪单聊在冷未命中时先原子占位短 TTL 探针 `P:<uuid>`（防删除令牌淘汰后的 `null -> R` ABA），再合并单次批量 `ConversationService.ensureSingleChatConversations`（强制 `triggerSeq > 0`，按 `max(deletedSeq, minSeq)` 阻断旧重放），确认后仅在未观测 `DEL:*` 时按期望令牌 CAS 写入 `R`；未就绪普通群（`g:` 与 `ng:` 独立计态）在 `GroupFanoutEvent` 携带 `createConversation=true` 交由 fanout worker 自首页起全页确认后 CAS 写入 `R:<membershipVersion>`（Lua 阻断 `DEL:*` 与低版本覆盖高版本，分页断点续跑禁止标就绪）；`SUPER_GROUP`、`NOTIFICATION`（`n:`）与瞬时消息不触发视图创建；热单聊极短 TOCTOU 窗口下若被删侧漏建视图且此后无新消息，由客户端重连 `syncConversations` 依据持久 `sync_point.max_seq > deleted_seq` 自愈；
@@ -50,7 +50,7 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 
 ## 4. 消息历史持久化
 
-- **微批落盘与 `durableSeq` 一致性**：`HistoryEventListener.onBatch` 按微批（默认 `batchSize=200, batchIntervalMs=5`）解码整批 `HistoryEvent`（单条解析失败携带索引抛 `BatchMessageProcessingException`）并调用 `BlockHistoryPersistenceService.persistBatch`，群消息持久化时携带定序阶段写入的 `membership_version`（同时经 `advanceConversationPublished` 单调推进 `conv:pubState` 与 `conv:maxSeq`）。落库提交后单调推进会话 Redis `conv:durableSeq:{conversationId}`；`HistoryQueryService.pullMessagesPageBySeqRange` / `getConversationMessages` / `countUnreadMessages` / `findMaxPersistedSeq` 统一应用 `minSeq` 与 `visibleVersionRanges` 过滤（空集合 fail-closed），检测到 `endSeq > durableSeq` 时将本次查询钳制至 `durableSeq` 并返回 `completed=false`，防止异步写滞后导致客户端静默跳过消息。
+- **微批落盘与 `durableSeq` 一致性**：`HistoryEventListener.onBatch` 按微批（默认 `batchSize=200, batchIntervalMs=5`）解码整批 `HistoryEvent`（单条解析失败携带索引抛 `BatchMessageProcessingException`）并调用 `BlockHistoryPersistenceService.persistBatch`。落库提交后单调推进会话 Redis `conv:durableSeq:{conversationId}`；`HistoryQueryService.pullMessagesPageBySeqRange` 检测到 `endSeq > durableSeq` 时将本次查询钳制至 `durableSeq` 并返回 `completed=false`，防止异步写滞后导致客户端静默跳过消息。
 - **附件元数据**：`ContentType.hasAttachment()`（IMAGE/VOICE/VIDEO/FILE）的消息，从 content JSON 提取 `attachmentId` 后批量 upsert 附件元数据；`HistoryQueryService` 按 `attachmentId` 点查并校验会话权限。
 - **存储扩展边界**：`postmaster` 只依赖 `MessageHistoryRepository` 的纯 `MessageSlot` 分页契约与 model，不绑定物理布局。PostgreSQL 主实现（`storage-jdbc` + `storage-postgres`）采用按行存储与 32 路 HASH 分区 / Citus 共置分布，MySQL / MongoDB 扩展适配器通过 `cheeseim.storage.type` 条件切换（见 [STORAGE.md](../../docs/architecture/STORAGE.md)）。
 

@@ -15,12 +15,14 @@ import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
+import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
+import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
@@ -64,7 +66,8 @@ import java.util.stream.Collectors;
 public class IngressEventListener {
 
     private static final Logger log = CommonLoggers.POSTMASTER;
-    private static final long DEFAULT_MONGO_MAPPING_SKIP_WINDOW_MS = 300_000L;
+    /** 默认 0 表示始终在定序前批查持久映射，防止发送/入站缓存过期或 Redis 切主后带新鲜 sendTime 的重放重复定序。 */
+    private static final long DEFAULT_MONGO_MAPPING_SKIP_WINDOW_MS = 0L;
     private static final long FUTURE_CLOCK_SKEW_TOLERANCE_MS = 60_000L;
     private static final long MAX_INBOX_LEASE_WAIT_MS = 5_000L;
 
@@ -104,7 +107,7 @@ public class IngressEventListener {
             ObjectProvider<SuperGroupSeqNudgeService> superGroupSeqNudgeServiceProvider,
             @Value("${cheeseim.postmaster.ingress.cross-conversation-batch-enabled:true}")
             boolean crossConversationBatchEnabled,
-            @Value("${cheeseim.postmaster.ingress.mongo-mapping-skip-window-ms:300000}")
+            @Value("${cheeseim.postmaster.ingress.mongo-mapping-skip-window-ms:0}")
             long mongoMappingSkipWindowMs) {
         this(messageProducer, historyEventProducer, groupMembershipFacade, conversationSeqService,
                 messagePolicyEngine, groupFanoutPlanner, conversationStateStore, userMaxSeqPersistenceWriter,
@@ -308,14 +311,38 @@ public class IngressEventListener {
                 processingEntries = prefixEntries;
             }
             if (!processingEntries.isEmpty()) {
-                long orchestrateStart = ImMetrics.startTimer();
-                handleClaimed(
-                        processingEntries,
-                        permissionOutcome.permissions(),
-                        ownerToken,
-                        pendingKeys);
-                ImMetrics.messageStageLatency(
-                        OpsConstants.STAGE_POSTMASTER_ORCHESTRATE, System.nanoTime() - orchestrateStart);
+                PersistedIdentityOutcome persistedOutcome = reconcilePersistedIdentities(processingEntries);
+                if (persistedOutcome.earliestFailure() != null) {
+                    earliestFailure = earlierFailure(earliestFailure, persistedOutcome.earliestFailure());
+                    int cutoff = earliestFailure.originalIndex();
+                    List<ClaimedIngressEntry> prefixEntries = new ArrayList<>(processingEntries.size());
+                    List<String> suffixKeys = new ArrayList<>();
+                    for (ClaimedIngressEntry entry : processingEntries) {
+                        if (entry.firstOriginalIndex() < cutoff) {
+                            prefixEntries.add(entry);
+                        } else {
+                            suffixKeys.add(entry.inboxKey());
+                        }
+                    }
+                    if (!suffixKeys.isEmpty()) {
+                        for (String key : suffixKeys) {
+                            pendingKeys.remove(key);
+                        }
+                        ingressMessageInboxStore.releaseBatch(suffixKeys, ownerToken);
+                    }
+                    processingEntries = prefixEntries;
+                }
+                if (!processingEntries.isEmpty()) {
+                    long orchestrateStart = ImMetrics.startTimer();
+                    handleClaimed(
+                            processingEntries,
+                            permissionOutcome.permissions(),
+                            persistedOutcome.recoveredMappingsByInboxKey(),
+                            ownerToken,
+                            pendingKeys);
+                    ImMetrics.messageStageLatency(
+                            OpsConstants.STAGE_POSTMASTER_ORCHESTRATE, System.nanoTime() - orchestrateStart);
+                }
             }
         } catch (RuntimeException exception) {
             if (!pendingKeys.isEmpty()) {
@@ -337,15 +364,14 @@ public class IngressEventListener {
     private void handleClaimed(
             List<ClaimedIngressEntry> processingEntries,
             Map<String, GroupMessageSendPermissionResult> groupPermissions,
+            Map<String, MessageIdMapping> prefetchedMappings,
             String ownerToken,
             Set<String> pendingKeys) {
         Map<String, List<List<EventCtx>>> groups = new LinkedHashMap<>();
         for (ClaimedIngressEntry entry : processingEntries) {
             Message msg = entry.message();
             MessageRouteDecision d = messagePolicyEngine.decide(msg);
-            String convId = d.notification()
-                    ? ConversationIdUtil.buildNotificationConversationId(msg)
-                    : ConversationIdUtil.buildConversationId(msg);
+            String convId = canonicalConversationId(msg, d);
             String key = entry.inboxKey();
             // PRIVATE + notification flag 与纯 NOTIFICATION 即使同属 n:，也不能互相决定创建/状态语义。
             ExecutionKey executionKey = new ExecutionKey(convId, msg.getChatType(), d.notification());
@@ -359,14 +385,13 @@ public class IngressEventListener {
             lastRun.add(new EventCtx(msg, convId, d, key, entry.assignedSeq()));
         }
         List<List<EventCtx>> runs = groups.values().stream().flatMap(List::stream).toList();
-        // 仅对超过新鲜窗口（或无 sendTime）的消息回查已落盘 Mongo 映射，避免新消息无条件触发 Mongo 读。
-        Map<String, MessageIdMapping> prefetchedMappings = prefetchPersistedMappings(runs);
+        Map<String, MessageIdMapping> safeMappings = prefetchedMappings == null ? Map.of() : prefetchedMappings;
         if (crossConversationBatchEnabled && runs.size() > 1) {
-            handleRuns(runs, groupPermissions, ownerToken, pendingKeys, prefetchedMappings);
+            handleRuns(runs, groupPermissions, ownerToken, pendingKeys, safeMappings);
             return;
         }
         for (List<EventCtx> group : runs) {
-            handleRuns(List.of(group), groupPermissions, ownerToken, pendingKeys, prefetchedMappings);
+            handleRuns(List.of(group), groupPermissions, ownerToken, pendingKeys, safeMappings);
         }
     }
 
@@ -591,7 +616,7 @@ public class IngressEventListener {
             ImMetrics.messageStageLatency(OpsConstants.STAGE_SEQ_ALLOCATE, System.nanoTime() - seqStart);
             List<IngressMessageInboxStore.SequenceBinding> bindings = new ArrayList<>(allMissing.size());
             for (EventCtx ctx : allRecovered) {
-                MessageIdMapping mapping = prefetchedMappings.get(ctx.msg().getServerMsgId());
+                MessageIdMapping mapping = prefetchedMappings.get(ctx.inboxKey());
                 bindings.add(new IngressMessageInboxStore.SequenceBinding(ctx.inboxKey(), mapping.getSeq()));
             }
             for (EventCtx ctx : allUnpersisted) {
@@ -634,7 +659,7 @@ public class IngressEventListener {
                 continue;
             }
             allMissing.add(ctx);
-            MessageIdMapping mapping = prefetchedMappings == null ? null : prefetchedMappings.get(ctx.msg().getServerMsgId());
+            MessageIdMapping mapping = prefetchedMappings == null ? null : prefetchedMappings.get(ctx.inboxKey());
             if (mapping != null
                     && mapping.getSeq() != null
                     && mapping.getSeq() > 0L
@@ -806,36 +831,162 @@ public class IngressEventListener {
                 && (message.getOptions() == null || !Boolean.FALSE.equals(message.getOptions().getNeedUnreadCount()));
     }
 
-    private Map<String, MessageIdMapping> prefetchPersistedMappings(List<List<EventCtx>> runs) {
-        if (messageHistoryRepository == null || runs == null || runs.isEmpty()) {
-            return Map.of();
+    /**
+     * 在分配 seq 之前，按 {@code serverMsgId} 与业务三元组 {@code (canonicalConversationId, senderId, clientMsgId)}
+     * 批量预取已持久化映射并核对正文：一致则复原原 {@code serverMsgId}/时间戳/seq，不一致则作为确定性冲突隔离。
+     */
+    private PersistedIdentityOutcome reconcilePersistedIdentities(List<ClaimedIngressEntry> entries) {
+        if (messageHistoryRepository == null || entries == null || entries.isEmpty()) {
+            return new PersistedIdentityOutcome(Map.of(), null);
         }
         long now = System.currentTimeMillis();
+        List<ClaimedIngressEntry> candidates = new ArrayList<>(entries.size());
+        Map<String, String> convIdByInboxKey = new LinkedHashMap<>(entries.size());
         List<String> serverMsgIds = new ArrayList<>();
-        for (List<EventCtx> group : runs) {
-            for (EventCtx ctx : group) {
-                if (!ctx.decision().persistHistory() || ctx.assignedSeq() > 0L) {
-                    continue;
-                }
-                if (!shouldCheckPersistedMapping(ctx.msg(), now)) {
-                    continue;
-                }
-                String serverMsgId = ctx.msg().getServerMsgId();
-                if (serverMsgId != null && !serverMsgId.isBlank()) {
-                    serverMsgIds.add(serverMsgId);
-                }
+        for (ClaimedIngressEntry entry : entries) {
+            Message msg = entry.message();
+            MessageRouteDecision decision = messagePolicyEngine.decide(msg);
+            if (!decision.persistHistory() || entry.assignedSeq() > 0L) {
+                continue;
+            }
+            if (!shouldCheckPersistedMapping(msg, now)) {
+                continue;
+            }
+            String convId = canonicalConversationId(msg, decision);
+            convIdByInboxKey.put(entry.inboxKey(), convId);
+            candidates.add(entry);
+            String serverMsgId = msg.getServerMsgId();
+            if (serverMsgId != null && !serverMsgId.isBlank()) {
+                serverMsgIds.add(serverMsgId);
             }
         }
-        if (serverMsgIds.isEmpty()) {
-            return Map.of();
+        if (candidates.isEmpty()) {
+            return new PersistedIdentityOutcome(Map.of(), null);
         }
-        Map<String, MessageIdMapping> found = messageHistoryRepository.findMappingsByServerMessageIds(serverMsgIds);
-        return found == null ? Map.of() : found;
+
+        Map<String, MessageIdMapping> byServerId = serverMsgIds.isEmpty()
+                ? Map.of()
+                : safeMap(messageHistoryRepository.findMappingsByServerMessageIds(serverMsgIds));
+
+        List<MessageHistoryRepository.ClientMessageIdentity> unmatchedClientIds = new ArrayList<>();
+        for (ClaimedIngressEntry entry : candidates) {
+            Message msg = entry.message();
+            String convId = convIdByInboxKey.get(entry.inboxKey());
+            MessageIdMapping matched = msg.getServerMsgId() == null ? null : byServerId.get(msg.getServerMsgId());
+            if (matched != null && matched.getSeq() != null && matched.getSeq() > 0L
+                    && convId.equals(matched.getConversationId())) {
+                continue;
+            }
+            if (msg.getSenderId() != null && !msg.getSenderId().isBlank()
+                    && msg.getClientMsgId() != null && !msg.getClientMsgId().isBlank()) {
+                unmatchedClientIds.add(new MessageHistoryRepository.ClientMessageIdentity(
+                        convId, msg.getSenderId(), msg.getClientMsgId()));
+            }
+        }
+        Map<MessageHistoryRepository.ClientMessageIdentity, MessageIdMapping> byClientIdentity =
+                unmatchedClientIds.isEmpty()
+                        ? Map.of()
+                        : safeMap(messageHistoryRepository.findMappingsByClientIdentities(unmatchedClientIds));
+
+        Map<String, MessageIdMapping> matchedByInboxKey = new LinkedHashMap<>();
+        List<MessageHistoryRepository.ConversationSeqKey> slotKeys = new ArrayList<>();
+        for (ClaimedIngressEntry entry : candidates) {
+            Message msg = entry.message();
+            String convId = convIdByInboxKey.get(entry.inboxKey());
+            MessageIdMapping mapping = null;
+            if (msg.getSenderId() != null && !msg.getSenderId().isBlank()
+                    && msg.getClientMsgId() != null && !msg.getClientMsgId().isBlank()) {
+                mapping = byClientIdentity.get(new MessageHistoryRepository.ClientMessageIdentity(
+                        convId, msg.getSenderId(), msg.getClientMsgId()));
+            }
+            if (mapping == null && msg.getServerMsgId() != null) {
+                mapping = byServerId.get(msg.getServerMsgId());
+            }
+            if (mapping != null && mapping.getSeq() != null && mapping.getSeq() > 0L
+                    && convId.equals(mapping.getConversationId())) {
+                matchedByInboxKey.put(entry.inboxKey(), mapping);
+                slotKeys.add(new MessageHistoryRepository.ConversationSeqKey(convId, mapping.getSeq()));
+            }
+        }
+        if (matchedByInboxKey.isEmpty()) {
+            return new PersistedIdentityOutcome(Map.of(), null);
+        }
+
+        Map<MessageHistoryRepository.ConversationSeqKey, MessageSlot> slotsByKey =
+                safeMap(messageHistoryRepository.findSlotsBatch(slotKeys));
+        Map<String, MessageIdMapping> validRecovered = new LinkedHashMap<>(matchedByInboxKey.size());
+        DeterministicFailure earliestConflict = null;
+        for (ClaimedIngressEntry entry : candidates) {
+            MessageIdMapping mapping = matchedByInboxKey.get(entry.inboxKey());
+            if (mapping == null) {
+                continue;
+            }
+            Message msg = entry.message();
+            String convId = convIdByInboxKey.get(entry.inboxKey());
+            MessageSlot persistedSlot = slotsByKey.get(
+                    new MessageHistoryRepository.ConversationSeqKey(convId, mapping.getSeq()));
+            if (persistedSlot != null && !MessageSendFingerprint.matchesPersistedPayload(msg, persistedSlot)) {
+                earliestConflict = earlierFailure(
+                        earliestConflict,
+                        new DeterministicFailure(
+                                entry.firstOriginalIndex(),
+                                "Conflicting ingress payload against persisted message identity: conversationId="
+                                        + convId + ", serverMsgId=" + mapping.getServerMsgId()));
+                continue;
+            }
+            if (mapping.getServerMsgId() != null && !mapping.getServerMsgId().isBlank()) {
+                msg.setServerMsgId(mapping.getServerMsgId());
+            }
+            if (mapping.getSendTime() != null && mapping.getSendTime() > 0L) {
+                msg.setSendTime(mapping.getSendTime());
+                msg.setCreateTime(mapping.getSendTime());
+            }
+            validRecovered.put(entry.inboxKey(), mapping);
+        }
+        return new PersistedIdentityOutcome(validRecovered, earliestConflict);
+    }
+
+    private static <K, V> Map<K, V> safeMap(Map<K, V> map) {
+        return map == null ? Map.of() : map;
+    }
+
+    private String canonicalConversationId(Message msg, MessageRouteDecision decision) {
+        return decision.notification()
+                ? ConversationIdUtil.buildNotificationConversationId(msg)
+                : ConversationIdUtil.buildConversationId(msg);
+    }
+
+    private MessageHistoryRepository.ClientMessageIdentity tryBuildClientIdentity(Message message) {
+        if (message == null
+                || message.getSenderId() == null || message.getSenderId().isBlank()
+                || message.getClientMsgId() == null || message.getClientMsgId().isBlank()
+                || message.getChatType() == null) {
+            return null;
+        }
+        if (message.getChatType() == ChatType.GROUP
+                && (message.getGroupId() == null || message.getGroupId().isBlank())) {
+            return null;
+        }
+        if (message.getChatType() == ChatType.PRIVATE
+                && (message.getReceiverId() == null || message.getReceiverId().isBlank())) {
+            return null;
+        }
+        if (message.getChatType() == ChatType.NOTIFICATION
+                && (message.getReceiverId() == null || message.getReceiverId().isBlank())) {
+            return null;
+        }
+        MessageRouteDecision decision = messagePolicyEngine.decide(message);
+        String convId = canonicalConversationId(message, decision);
+        if (convId == null || convId.isBlank()) {
+            return null;
+        }
+        return new MessageHistoryRepository.ClientMessageIdentity(
+                convId, message.getSenderId(), message.getClientMsgId());
     }
 
     /**
-     * 新鲜消息（sendTime 处于 Redis inbox TTL 安全窗口内）无需无条件回查 Mongo 映射；
-     * 无 sendTime 或超过跳过窗口的老消息仍回查 Mongo，兜底 inbox 过期后的精确 seq 恢复。
+     * 当配置显式开启跳过窗口（{@code > 0}）时，仅对超出窗口或无 {@code sendTime} 的消息回查持久映射；
+     * 默认 {@code 0} 始终批查持久映射，彻底消除 Redis 过期/切主后带新鲜 {@code sendTime} 重放引发的双重定序。
      */
     private boolean shouldCheckPersistedMapping(Message message, long nowMillis) {
         if (mongoMappingSkipWindowMs <= 0L || message == null) {
@@ -850,11 +1001,14 @@ public class IngressEventListener {
     }
 
     /**
-     * 按入口升序去重并记录首次原始位置；遇到首个确定性格式错误或批内载荷冲突即截断后续，
-     * 由调用方先完成前序再统一上报最早失败下标。
+     * 按入口升序去重并记录首次原始位置；同时按 {@code serverMsgId} 与业务三元组
+     * {@code (canonicalConversationId, senderId, clientMsgId)} 检测批内重放与载荷冲突，
+     * 遇到首个确定性格式错误或冲突即截断后续，由调用方先完成前序再统一上报最早失败下标。
      */
     private PreparedBatch prepareUniqueBatch(List<IndexedMessage> accepted) {
         Map<String, UniqueIngressEntry> uniqueByKey = new LinkedHashMap<>(accepted.size());
+        Map<MessageHistoryRepository.ClientMessageIdentity, UniqueIngressEntry> uniqueByClientId =
+                new LinkedHashMap<>(accepted.size());
         DeterministicFailure earliestFailure = null;
         for (IndexedMessage item : accepted) {
             int origIdx = item.originalIndex();
@@ -863,24 +1017,32 @@ public class IngressEventListener {
                 earliestFailure = new DeterministicFailure(origIdx, "Ingress message requires serverMsgId");
                 break;
             }
-            String key = inboxKey(message);
-            String fingerprint = IngressMessageFingerprint.payload(message);
-            UniqueIngressEntry existing = uniqueByKey.get(key);
-            if (existing != null) {
-                if (!existing.payloadFingerprint().equals(fingerprint)) {
-                    earliestFailure = new DeterministicFailure(
-                            origIdx, "Duplicate serverMsgId carries conflicting ingress payload");
-                    break;
-                }
-                continue;
-            }
             if (message.getChatType() == ChatType.GROUP
                     && (message.getGroupId() == null || message.getGroupId().isBlank()
                     || message.getSenderId() == null || message.getSenderId().isBlank())) {
                 earliestFailure = new DeterministicFailure(origIdx, "Group ingress requires groupId and senderId");
                 break;
             }
-            uniqueByKey.put(key, new UniqueIngressEntry(key, fingerprint, message, origIdx));
+            String key = inboxKey(message);
+            String fingerprint = IngressMessageFingerprint.payload(message);
+            MessageHistoryRepository.ClientMessageIdentity clientIdentity = tryBuildClientIdentity(message);
+            UniqueIngressEntry existing = uniqueByKey.get(key);
+            if (existing == null && clientIdentity != null) {
+                existing = uniqueByClientId.get(clientIdentity);
+            }
+            if (existing != null) {
+                if (!existing.payloadFingerprint().equals(fingerprint)) {
+                    earliestFailure = new DeterministicFailure(
+                            origIdx, "Duplicate message identity carries conflicting ingress payload");
+                    break;
+                }
+                continue;
+            }
+            UniqueIngressEntry created = new UniqueIngressEntry(key, fingerprint, message, origIdx);
+            uniqueByKey.put(key, created);
+            if (clientIdentity != null) {
+                uniqueByClientId.put(clientIdentity, created);
+            }
         }
         return new PreparedBatch(new ArrayList<>(uniqueByKey.values()), earliestFailure);
     }
@@ -1360,6 +1522,11 @@ public class IngressEventListener {
 
     /** 节点内分组身份，不进入 wire；隔离不同会话和不同创建/状态更新语义。 */
     private record ExecutionKey(String conversationId, ChatType chatType, boolean notification) {
+    }
+
+    private record PersistedIdentityOutcome(
+            Map<String, MessageIdMapping> recoveredMappingsByInboxKey,
+            DeterministicFailure earliestFailure) {
     }
 
     private record SeqAssignmentResult(

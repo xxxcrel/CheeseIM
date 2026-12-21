@@ -11,13 +11,13 @@ import com.cheeseocean.im.common.api.enums.MessageSource;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
+import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import org.junit.jupiter.api.Test;
-import org.springframework.dao.DataIntegrityViolationException;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -99,7 +99,7 @@ public abstract class AbstractMessageHistoryRepositoryContractTest {
                 "sibling".getBytes(StandardCharsets.UTF_8), true, MessageStatus.ACCEPTED);
 
         assertThatThrownBy(() -> repository().persistBatch(List.of(historyEvent("g:crew", List.of(conflict, sibling)))))
-                .isInstanceOf(DataIntegrityViolationException.class);
+                .isInstanceOf(HistoryIdentityConflictException.class);
         assertThat(repository().findSlot("g:crew", 2L)).isNull();
         assertThat(repository().findSlot("g:crew", 3L)).isNull();
 
@@ -107,9 +107,23 @@ public abstract class AbstractMessageHistoryRepositoryContractTest {
         Message seqConflict = message("u2", null, "crew", "c-seq-conflict", "srv-seq-conflict", 1L,
                 ChatType.GROUP, ContentType.TEXT, "overwrite".getBytes(StandardCharsets.UTF_8), true, MessageStatus.ACCEPTED);
         assertThatThrownBy(() -> repository().persist(historyEvent("g:crew", List.of(seqConflict))))
-                .isInstanceOf(DataIntegrityViolationException.class);
+                .isInstanceOf(HistoryIdentityConflictException.class);
         assertThat(repository().findMappingByClientMessageId("g:crew", "u2", "c-seq-conflict")).isNull();
         assertThat(repository().findSlot("g:crew", 1L).getServerMsgId()).isEqualTo("srv-1");
+
+        // 验证批量按业务三元组查询映射与批量槽位查询。
+        var idKey = new MessageHistoryRepository.ClientMessageIdentity("g:crew", "u1", "c-1");
+        assertThat(repository().findMappingsByClientIdentities(List.of(idKey)))
+                .containsKey(idKey)
+                .extractingByKey(idKey)
+                .extracting(MessageIdMapping::getServerMsgId, MessageIdMapping::getSeq)
+                .containsExactly("srv-1", 1L);
+        var slotKey = new MessageHistoryRepository.ConversationSeqKey("g:crew", 1L);
+        assertThat(repository().findSlotsBatch(List.of(slotKey)))
+                .containsKey(slotKey)
+                .extractingByKey(slotKey)
+                .extracting(MessageSlot::getServerMsgId)
+                .isEqualTo("srv-1");
     }
 
     @Test

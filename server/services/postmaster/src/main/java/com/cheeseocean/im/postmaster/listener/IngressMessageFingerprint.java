@@ -23,9 +23,16 @@ final class IngressMessageFingerprint {
     }
 
     static String payload(Message message) {
-        ProtoMessage canonical = ProtoMessageMapper.toProto(message).toBuilder()
+        ProtoMessage.Builder builder = ProtoMessageMapper.toProto(message).toBuilder()
                 .clearSeq()
-                .build();
+                .clearSendTime()
+                .clearCreateTime()
+                .clearStatus();
+        if (builder.hasOptions()) {
+            // 动态权限/免打扰策略对 needOfflinePush 的改写属于运行时投递决策，不能将同内容重放误判为载荷冲突。
+            builder.setOptions(builder.getOptions().toBuilder().clearNeedOfflinePush().build());
+        }
+        ProtoMessage canonical = builder.build();
         try {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream(canonical.getSerializedSize());
             CodedOutputStream output = CodedOutputStream.newInstance(bytes);

@@ -44,7 +44,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - 用户 `maxSeq` / `readSeq` / `deletedSeq` / `deliveredSeq` 批量与单条更新必须保证单调递增（`GREATEST` / `$max`），防止多副本与异步 fallback 乱序回退水位；其中 `deletedSeq` 独立记录用户主动删除边界，严禁与 `maxSeq` 混用。
 - write-behind 统一经 `ShardedAsyncBatchWriter` 实现分片聚合、定时/定量 drain、指数退避重试，并经 `ImMetrics.writerBacklog` 上报低基数 queued/inflight depth 与最老等待 age。
 - `MessageHistoryRepository` 只返回 `history.model` 纯模型；历史查询与批量幂等落盘契约由 `storage-jdbc` TCK 统一约束。
-- `group_member` 存当前成员资料；`group_member_epoch` 存不可物理删除的成员生命周期区间 `[joinedVersion, leftVersionExclusive)`，服务版本化 fanout 快照；`GroupMemberEpochRepository.findForUser` 批量读取指定用户在指定群的全部生命周期区间（含已关闭区间）。
+- `group_member` 存当前成员资料；`group_member_epoch` 存不可物理删除的成员生命周期区间 `[joinedVersion, leftVersionExclusive)`，服务版本化 fanout 快照。
 - `user_conversation` 与 `conversation_delivery_preference` 在同一持久化事务内双写，禁止在 owner 维度视图上执行全会话扫描；`UserConversationRepository.createIfAbsent`/`createIfAbsentBatch` 必须以底层唯一约束精确返回本次新插记录，支撑 `ConversationVersionLogRepository.appendBatch(List<VersionLogEntry>)` 幂等追加；`UserConversationSyncPointRepository` 提供 `lockByKeys` 事务锁复核与 `findViewRepairPage` 原始同步点 keyset 页与持久检查点 CAS。
 
 ## 3. 会话 seq 分配器（生产级，不要乱改）
@@ -60,7 +60,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 
 ## 4. 队列与缓存
 
-- `IngressMessagePublisher` 同步及异步发送均经 `QueueMessageMapper` 编码为 `ProtoQueueMessage`，保留网关接收时间；`MessageSendFingerprint` 使用客户端消息映射保持指纹稳定。
+- `IngressMessagePublisher` 同步及异步发送均经 `QueueMessageMapper` 编码为 `ProtoQueueMessage`，保留网关接收时间；`MessageSendFingerprint` 基于规范三元组 `(senderId, canonicalConversationId, clientMsgId)` 确定性派生稳定 `serverMsgId`（`deterministicServerMsgId`），并提供与持久 `MessageSlot` 一致的载荷比对（`matchesPersistedPayload`），拆分网关无历史库时在缓存过期或切主后仍保持同一消息身份。
 
 - `QueueAdapter` 后端实现在 `infra-queue`：Chronicle（默认，单机文件）/ Kafka（集群，两种后端 payload 语义一致）
 - Cache/State/seq cache 的 Redis 实现在 `infra-state`；common-core 禁止重新依赖对应驱动

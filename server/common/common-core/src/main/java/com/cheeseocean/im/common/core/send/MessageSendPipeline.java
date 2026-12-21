@@ -27,10 +27,7 @@ import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInbox
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.common.core.util.IdGenerator;
 
-import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
@@ -218,15 +215,22 @@ public class MessageSendPipeline {
         if (msg.getGatewayRecvAtMs() <= 0L) {
             msg.setGatewayRecvAtMs(System.currentTimeMillis());
         }
-        String conversationId = ConversationIdUtil.buildConversationId(
-                msg.getChatType(), msg.getSenderId(), msg.getReceiverId(), msg.getGroupId());
         MessageOptions options = MessageOptionPolicy.fillDefaultOptions(msg);
+        String conversationId = Boolean.TRUE.equals(options.getNotification())
+                ? ConversationIdUtil.buildNotificationConversationId(msg)
+                : ConversationIdUtil.buildConversationId(
+                        msg.getChatType(), msg.getSenderId(), msg.getReceiverId(), msg.getGroupId());
         // 只归一化客户端静态选项；动态权限对 needOfflinePush 的改写不能改变重试身份。
         String payloadFingerprint = MessageSendFingerprint.payload(msg);
-        String inboxKey = RedisKeys.messageSendInbox(MessageSendFingerprint.identity(
+        String identityHash = MessageSendFingerprint.identity(
                 msg.getSenderId(),
                 conversationId,
-                msg.getClientMsgId()));
+                msg.getClientMsgId());
+        String inboxKey = RedisKeys.messageSendInbox(identityHash);
+        String proposedServerMsgId = MessageSendFingerprint.deterministicServerMsgId(
+                msg.getSenderId(),
+                conversationId,
+                msg.getClientMsgId());
         String ownerToken = IdGenerator.generateUUID();
         boolean defaultOfflinePush = Boolean.TRUE.equals(options.getNeedOfflinePush());
         boolean inlineOfflinePushSupported = messageSendInboxStore.supportsInlineOfflinePushClaim();
@@ -234,14 +238,14 @@ public class MessageSendPipeline {
                 ? messageSendInboxStore.claim(
                         inboxKey,
                         payloadFingerprint,
-                        IdGenerator.generateMsgId(),
+                        proposedServerMsgId,
                         ownerToken,
                         System.currentTimeMillis(),
                         defaultOfflinePush)
                 : messageSendInboxStore.claim(
                         inboxKey,
                         payloadFingerprint,
-                        IdGenerator.generateMsgId(),
+                        proposedServerMsgId,
                         ownerToken,
                         System.currentTimeMillis());
 
@@ -389,12 +393,13 @@ public class MessageSendPipeline {
         }
         if (existing.getSeq() != null && existing.getSeq() > 0L) {
             MessageSlot slot = messageHistoryRepository.findSlot(conversationId, existing.getSeq());
-            if (slot != null && !matchesPersistedPayload(msg, slot)) {
+            if (slot != null && !MessageSendFingerprint.matchesPersistedPayload(msg, slot)) {
                 messageSendInboxStore.release(inboxKey, ownerToken);
                 msg.setServerMsgId(null);
                 return rejectedResp(msg, ErrorCode.IDEMPOTENCY_CONFLICT);
             }
         }
+        String claimedServerMsgId = msg.getServerMsgId();
         msg.setServerMsgId(existing.getServerMsgId());
         if (existing.getSendTime() != null && existing.getSendTime() > 0L) {
             msg.setSendTime(existing.getSendTime());
@@ -403,43 +408,20 @@ public class MessageSendPipeline {
         long acceptedAt = existing.getSendTime() != null && existing.getSendTime() > 0L
                 ? existing.getSendTime()
                 : System.currentTimeMillis();
-        long recordedAcceptedAt = messageSendInboxStore.markAccepted(
-                inboxKey,
-                payloadFingerprint,
-                existing.getServerMsgId(),
-                acceptedAt).acceptedAt();
-        return buildResp(msg, true, recordedAcceptedAt > 0L ? recordedAcceptedAt : acceptedAt, ErrorCode.SUCCESS);
-    }
-
-    private boolean matchesPersistedPayload(Message incoming, MessageSlot persisted) {
-        Integer incomingChatType = incoming.getChatType() == null ? null : incoming.getChatType().getCode();
-        Integer incomingContentType = incoming.getContentType() == null ? null : incoming.getContentType().getCode();
-        if (!Objects.equals(incomingChatType, persisted.getSessionType())
-                || !Objects.equals(incomingContentType, persisted.getContentType())
-                || !Objects.equals(normalizeBlank(incoming.getReceiverId()), normalizeBlank(persisted.getReceiverId()))
-                || !Objects.equals(normalizeBlank(incoming.getGroupId()), normalizeBlank(persisted.getGroupId()))) {
-            return false;
+        try {
+            long recordedAcceptedAt = messageSendInboxStore.markAccepted(
+                    inboxKey,
+                    payloadFingerprint,
+                    existing.getServerMsgId(),
+                    acceptedAt).acceptedAt();
+            return buildResp(msg, true, recordedAcceptedAt > 0L ? recordedAcceptedAt : acceptedAt, ErrorCode.SUCCESS);
+        } catch (RuntimeException exception) {
+            if (!existing.getServerMsgId().equals(claimedServerMsgId)) {
+                releaseAfterFailure(inboxKey, ownerToken, exception);
+                return buildResp(msg, true, acceptedAt, ErrorCode.SUCCESS);
+            }
+            throw exception;
         }
-        byte[] persistedContent = toBytes(persisted.getContent());
-        byte[] incomingContent = incoming.getContent() == null ? new byte[0] : incoming.getContent();
-        return Arrays.equals(incomingContent, persistedContent);
-    }
-
-    private byte[] toBytes(Object value) {
-        if (value == null) {
-            return new byte[0];
-        }
-        if (value instanceof byte[] bytes) {
-            return bytes;
-        }
-        if (value instanceof String text) {
-            return text.getBytes(StandardCharsets.UTF_8);
-        }
-        return new byte[0];
-    }
-
-    private String normalizeBlank(String value) {
-        return value == null || value.isBlank() ? "" : value;
     }
 
     private SendMessageResp checkMessagePermission(

@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
+import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
@@ -199,12 +200,15 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         try {
             mappings.execute();
         } catch (BulkOperationException ex) {
-            if (!isDuplicateKeyOnly(ex) || !allBatchMappingsMatchStoredIdentity(messagesByConversation)) {
+            if (!isDuplicateKeyOnly(ex)) {
                 throw ex;
+            }
+            if (!allBatchMappingsMatchStoredIdentity(messagesByConversation)) {
+                throw new HistoryIdentityConflictException("Conflicting message_id_mapping identity", ex);
             }
         } catch (DuplicateKeyException ex) {
             if (!allBatchMappingsMatchStoredIdentity(messagesByConversation)) {
-                throw ex;
+                throw new HistoryIdentityConflictException("Conflicting message_id_mapping identity", ex);
             }
         }
     }
@@ -536,6 +540,83 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
                         .and("clientMsgId").is(clientMsgId)),
                 MessageIdMappingDoc.class);
         return toModel(byTuple);
+    }
+
+    @Override
+    public Map<ClientMessageIdentity, MessageIdMapping> findMappingsByClientIdentities(
+            Collection<ClientMessageIdentity> identities) {
+        if (identities == null || identities.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, ClientMessageIdentity> idToIdentity = new LinkedHashMap<>(identities.size());
+        for (ClientMessageIdentity identity : identities) {
+            if (identity == null || identity.conversationId() == null || identity.conversationId().isBlank()
+                    || identity.senderId() == null || identity.senderId().isBlank()
+                    || identity.clientMsgId() == null || identity.clientMsgId().isBlank()) {
+                continue;
+            }
+            idToIdentity.putIfAbsent(
+                    mappingId(identity.conversationId(), identity.senderId(), identity.clientMsgId()),
+                    identity);
+        }
+        if (idToIdentity.isEmpty()) {
+            return Map.of();
+        }
+        List<MessageIdMappingDoc> docs = mongoTemplate.find(
+                Query.query(Criteria.where("_id").in(idToIdentity.keySet())),
+                MessageIdMappingDoc.class);
+        Map<ClientMessageIdentity, MessageIdMapping> result = new LinkedHashMap<>(idToIdentity.size());
+        if (docs != null) {
+            for (MessageIdMappingDoc doc : docs) {
+                if (doc != null && doc.getId() != null) {
+                    ClientMessageIdentity identity = idToIdentity.get(doc.getId());
+                    if (identity != null && identity.conversationId().equals(doc.getConversationId())) {
+                        result.put(identity, toModel(doc));
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public Map<ConversationSeqKey, MessageSlot> findSlotsBatch(Collection<ConversationSeqKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Set<Long>> seqsByConv = new LinkedHashMap<>();
+        Set<String> blockIds = new LinkedHashSet<>();
+        for (ConversationSeqKey key : keys) {
+            if (key == null || key.conversationId() == null || key.conversationId().isBlank() || key.seq() <= 0L) {
+                continue;
+            }
+            seqsByConv.computeIfAbsent(key.conversationId(), ignored -> new HashSet<>()).add(key.seq());
+            blockIds.add(BlockIndexUtil.docId(key.conversationId(), key.seq()));
+        }
+        if (blockIds.isEmpty()) {
+            return Map.of();
+        }
+        List<MessageBlockDoc> blocks = mongoTemplate.find(
+                Query.query(Criteria.where("_id").in(blockIds)),
+                MessageBlockDoc.class);
+        Map<ConversationSeqKey, MessageSlot> result = new LinkedHashMap<>();
+        if (blocks != null) {
+            for (MessageBlockDoc block : blocks) {
+                if (block == null || block.getConversationId() == null || block.getMessages() == null) {
+                    continue;
+                }
+                Set<Long> wanted = seqsByConv.get(block.getConversationId());
+                if (wanted == null) {
+                    continue;
+                }
+                for (MessageSlot slot : block.getMessages()) {
+                    if (slot != null && slot.getSeq() != null && wanted.contains(slot.getSeq())) {
+                        result.put(new ConversationSeqKey(block.getConversationId(), slot.getSeq()), slot);
+                    }
+                }
+            }
+        }
+        return result;
     }
 
     @Override

@@ -7,6 +7,7 @@ import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.MessageMutationTypeEnum;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
+import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
@@ -32,7 +33,6 @@ import org.jooq.Record3;
 import org.jooq.Row2;
 import org.jooq.Row3;
 import org.jooq.impl.DSL;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
@@ -288,7 +288,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
             String key = entry.conversationId() + '\0' + entry.message().getSeq();
             String storedServerMsgId = storedServerMsgIds.get(key);
             if (!Objects.equals(storedServerMsgId, entry.message().getServerMsgId())) {
-                throw new DataIntegrityViolationException(
+                throw new HistoryIdentityConflictException(
                         "Conflicting im_message_history identity for conversationId=" + entry.conversationId()
                                 + ", seq=" + entry.message().getSeq());
             }
@@ -368,7 +368,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
             if (stored == null
                     || !Objects.equals(stored.getServerMsgId(), incoming.getServerMsgId())
                     || !Objects.equals(stored.getSeq(), incoming.getSeq())) {
-                throw new DataIntegrityViolationException(
+                throw new HistoryIdentityConflictException(
                         "Conflicting message_id_mapping identity for mappingId=" + entry.mappingId());
             }
         }
@@ -554,6 +554,90 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                 .and(IM_MESSAGE_ID_MAPPING.SENDER_ID.eq(senderId))
                 .and(IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID.eq(clientMsgId))
                 .fetchOne(JdbcMessageHistoryRepository::mapMapping);
+    }
+
+    @Override
+    public Map<ClientMessageIdentity, MessageIdMapping> findMappingsByClientIdentities(
+            Collection<ClientMessageIdentity> identities) {
+        if (identities == null || identities.isEmpty()) {
+            return Map.of();
+        }
+        List<ClientMessageIdentity> valid = new ArrayList<>(identities.size());
+        Set<ClientMessageIdentity> seen = new LinkedHashSet<>(identities.size());
+        for (ClientMessageIdentity id : identities) {
+            if (id == null || JdbcSqlSupport.isBlank(id.conversationId())
+                    || JdbcSqlSupport.isBlank(id.senderId())
+                    || JdbcSqlSupport.isBlank(id.clientMsgId())) {
+                continue;
+            }
+            if (seen.add(id)) {
+                valid.add(id);
+            }
+        }
+        if (valid.isEmpty()) {
+            return Map.of();
+        }
+        Map<ClientMessageIdentity, MessageIdMapping> result = new LinkedHashMap<>(valid.size());
+        for (List<ClientMessageIdentity> chunk : JdbcSqlSupport.chunked(valid)) {
+            List<Row3<String, String, String>> tupleKeys = new ArrayList<>(chunk.size());
+            for (ClientMessageIdentity id : chunk) {
+                tupleKeys.add(DSL.row(id.conversationId(), id.senderId(), id.clientMsgId()));
+            }
+            List<MessageIdMapping> rows = dsl.selectFrom(IM_MESSAGE_ID_MAPPING)
+                    .where(DSL.row(
+                            IM_MESSAGE_ID_MAPPING.CONVERSATION_ID,
+                            IM_MESSAGE_ID_MAPPING.SENDER_ID,
+                            IM_MESSAGE_ID_MAPPING.CLIENT_MSG_ID).in(tupleKeys))
+                    .fetch(JdbcMessageHistoryRepository::mapMapping);
+            for (MessageIdMapping row : rows) {
+                if (row != null && row.getConversationId() != null
+                        && row.getSenderId() != null && row.getClientMsgId() != null) {
+                    result.putIfAbsent(
+                            new ClientMessageIdentity(
+                                    row.getConversationId(), row.getSenderId(), row.getClientMsgId()),
+                            row);
+                }
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public Map<ConversationSeqKey, MessageSlot> findSlotsBatch(Collection<ConversationSeqKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return Map.of();
+        }
+        List<ConversationSeqKey> valid = new ArrayList<>(keys.size());
+        Set<ConversationSeqKey> seen = new LinkedHashSet<>(keys.size());
+        for (ConversationSeqKey key : keys) {
+            if (key == null || JdbcSqlSupport.isBlank(key.conversationId()) || key.seq() <= 0L) {
+                continue;
+            }
+            if (seen.add(key)) {
+                valid.add(key);
+            }
+        }
+        if (valid.isEmpty()) {
+            return Map.of();
+        }
+        Map<ConversationSeqKey, MessageSlot> result = new LinkedHashMap<>(valid.size());
+        for (List<ConversationSeqKey> chunk : JdbcSqlSupport.chunked(valid)) {
+            List<Row2<String, Long>> tupleKeys = new ArrayList<>(chunk.size());
+            for (ConversationSeqKey key : chunk) {
+                tupleKeys.add(DSL.row(key.conversationId(), key.seq()));
+            }
+            dsl.selectFrom(IM_MESSAGE_HISTORY)
+                    .where(DSL.row(IM_MESSAGE_HISTORY.CONVERSATION_ID, IM_MESSAGE_HISTORY.SEQ).in(tupleKeys))
+                    .forEach(record -> {
+                        if (record != null && record.getConversationId() != null && record.getSeq() != null
+                                && record.getSeq() > 0L) {
+                            result.putIfAbsent(
+                                    new ConversationSeqKey(record.getConversationId(), record.getSeq()),
+                                    mapSlot(record));
+                        }
+                    });
+        }
+        return result;
     }
 
     @Override

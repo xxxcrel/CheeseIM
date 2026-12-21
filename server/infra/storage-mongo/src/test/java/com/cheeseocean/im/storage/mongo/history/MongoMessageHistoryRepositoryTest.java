@@ -7,6 +7,7 @@ import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
+import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
@@ -189,10 +190,11 @@ class MongoMessageHistoryRepositoryTest {
                 new MongoMessageHistoryRepository(mongoTemplate, new ObjectMapper());
         repository.persist(historyEvent("g:crew", List.of(message("u1", "c-1", "srv-1", 1L))));
 
-        // Conflicting serverMsgId must still fail instead of silently converging.
+        // Conflicting serverMsgId must still fail with deterministic HistoryIdentityConflictException.
         stored.setServerMsgId("srv-other");
         assertThatThrownBy(() -> repository.persist(historyEvent("g:crew", List.of(message("u1", "c-1", "srv-1", 1L)))))
-                .isInstanceOf(BulkOperationException.class);
+                .isInstanceOf(HistoryIdentityConflictException.class)
+                .hasCauseInstanceOf(BulkOperationException.class);
     }
 
     @Test
