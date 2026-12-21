@@ -15,6 +15,7 @@ import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
+import com.cheeseocean.im.common.core.gateway.GatewayPushFailureReason;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
@@ -58,7 +59,9 @@ public class DeliveryEventListener {
     private static final long BACKPRESSURE_DEFAULT_WAIT_MS = 200L;
     private static final long CIRCUIT_OPEN_SAFETY_MARGIN_MS = 50L;
     private static final String ATTR_DELIVERY_RETRY_COUNT = "_cheeseim_delivery_retry_count";
+    private static final String ATTR_DELIVERY_FIRST_RETRY_MS = "_cheeseim_delivery_first_retry_ms";
     private static final int DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS = 3;
+    private static final long MAX_PARTIAL_REQUEUE_ELAPSED_MS = 10_000L;
     private static final long PARTIAL_REQUEUE_BASE_BACKOFF_MS = 50L;
     private static final long PARTIAL_REQUEUE_MAX_BACKOFF_MS = 400L;
 
@@ -245,31 +248,43 @@ public class DeliveryEventListener {
         }
         flushBatchedNodeRequests(batchedNodeRequests);
 
-        // 3. 收敛所有接收方直推结果；任一节点 DELIVERED 即完成，全部终态失联则转离线推送。
-        String retryFailureDetail = null;
+        // 3. 收敛所有接收方直推结果；任一节点 DELIVERED 即完成（并显式记录多端局部失败缺口），全部终态失联则转离线推送。
+        FailedReceiverDelivery primaryFailure = null;
         List<FailedReceiverDelivery> retryableDeliveries = new ArrayList<>();
         for (PendingReceiverDelivery delivery : receiverDeliveries) {
             boolean anyDelivered = false;
-            boolean anyRetryableFailure = false;
-            String currentRetryDetail = null;
+            NodeDispatchOutcome firstRetryable = null;
 
             for (CompletableFuture<NodeDispatchOutcome> future : delivery.nodeFutures()) {
                 NodeDispatchOutcome outcome = future.join();
                 if (outcome.delivered()) {
                     anyDelivered = true;
-                } else if (outcome.retryableFailure()) {
-                    anyRetryableFailure = true;
-                    currentRetryDetail = outcome.detail();
+                } else if (outcome.retryableFailure() && firstRetryable == null) {
+                    firstRetryable = outcome;
                 }
             }
 
             if (anyDelivered) {
+                if (firstRetryable != null) {
+                    // 已送达设备不因其他在线节点失败而触发离线推送或全量重投，缺口由未达设备重连补拉收敛，但显式打点留痕。
+                    ImMetrics.deliveryRetry(firstRetryable.failureReason().getCode(), "partial_node_gap");
+                    log.warn("多端投递部分节点成功且存在失败节点缺口，跳过重投与离线兜底等待缺口端同步补拉，userId={}, serverMsgId={}, failedNode={}, reason={}",
+                            delivery.userId(),
+                            delivery.message().getServerMsgId(),
+                            firstRetryable.gatewayNode(),
+                            firstRetryable.failureReason().getCode());
+                }
                 continue;
             }
-            if (anyRetryableFailure) {
-                retryableDeliveries.add(new FailedReceiverDelivery(delivery, currentRetryDetail));
-                if (retryFailureDetail == null) {
-                    retryFailureDetail = currentRetryDetail;
+            if (firstRetryable != null) {
+                FailedReceiverDelivery failed = new FailedReceiverDelivery(
+                        delivery,
+                        firstRetryable.gatewayNode(),
+                        firstRetryable.failureReason(),
+                        firstRetryable.detail());
+                retryableDeliveries.add(failed);
+                if (primaryFailure == null) {
+                    primaryFailure = failed;
                 }
                 continue;
             }
@@ -293,19 +308,27 @@ public class DeliveryEventListener {
         // 5. 批量发布本批触发的离线推送事件。
         ImMetrics.messageStageLatency(OpsConstants.STAGE_ROUTE_AND_DIRECT_PUSH, System.nanoTime() - routePushStart);
         emitOfflineEvents(offlineEvents);
-        // 6. 瞬态失败（局部或整批）优先按有界重试计数定向重投，超限自动转 OFFLINE_PUSH 兜底，
+        // 6. 瞬态失败（局部或整批）优先按类型化原因、次数与累计时限做有界退避定向重投，超限自动转 OFFLINE_PUSH 兜底，
         //    避免网关 Pod 崩溃期间整批直进 delivery.DLT 导致离线推送丢失；
-        //    无队列重投能力时做一次有界退避就地重试，仍失败再抛回队列容器。
+        //    无队列重投能力或定向发布失败时做一次有界退避就地重试，仍失败再抛回队列容器触发整批重放。
         if (!retryableDeliveries.isEmpty()) {
             if (queueAdapter != null && requeuePartialFailures(retryableDeliveries)) {
-                log.warn("批量投递出现瞬态失败，已同步重投或转离线兜底，failed={}, batchSize={}, detail={}",
-                        retryableDeliveries.size(), validMessages.size(), retryFailureDetail);
+                log.warn("批量投递出现瞬态失败，已按定向重投或离线兜底收口，failed={}, batchSize={}, reason={}, detail={}",
+                        retryableDeliveries.size(),
+                        validMessages.size(),
+                        primaryFailure.failureReason().getCode(),
+                        primaryFailure.detail());
                 return;
             }
-            if (allowBackpressureRetry && isBackpressureDetail(retryFailureDetail)) {
-                long waitMs = computeBackpressureWaitMillis(retryFailureDetail);
-                log.warn("批量投递触发下游背压，退避 {}ms 后就地重试一次，failed={}, batchSize={}, detail={}",
-                        waitMs, retryableDeliveries.size(), validMessages.size(), retryFailureDetail);
+            if (allowBackpressureRetry && primaryFailure.failureReason().isBackpressure()) {
+                long waitMs = computeBackpressureWaitMillis(primaryFailure);
+                ImMetrics.deliveryRetry(primaryFailure.failureReason().getCode(), "in_place_retry");
+                log.warn("批量投递触发下游背压，退避 {}ms 后就地重试一次，failed={}, batchSize={}, reason={}, detail={}",
+                        waitMs,
+                        retryableDeliveries.size(),
+                        validMessages.size(),
+                        primaryFailure.failureReason().getCode(),
+                        primaryFailure.detail());
                 sleepBackpressure(waitMs);
                 List<Message> retryMessages = new ArrayList<>(retryableDeliveries.size());
                 for (FailedReceiverDelivery failed : retryableDeliveries) {
@@ -314,33 +337,25 @@ public class DeliveryEventListener {
                 handleBatchInternal(retryMessages, false);
                 return;
             }
-            throw new IllegalStateException("Direct gateway push retryable failure: " + retryFailureDetail);
+            ImMetrics.deliveryRetry(primaryFailure.failureReason().getCode(), "full_batch_replay");
+            throw new IllegalStateException("Direct gateway push retryable failure: " + primaryFailure.detail());
         }
     }
 
-    static boolean isBackpressureDetail(String detail) {
-        if (detail == null || detail.isBlank()) {
-            return false;
-        }
-        return detail.endsWith(":circuit_open")
-                || detail.endsWith(":timeout")
-                || detail.endsWith(":inflight_limit")
-                || "circuit_open".equals(detail)
-                || "timeout".equals(detail)
-                || "inflight_limit".equals(detail);
-    }
-
-    long computeBackpressureWaitMillis(String detail) {
-        if (detail != null && detail.endsWith(":circuit_open")
+    long computeBackpressureWaitMillis(FailedReceiverDelivery failure) {
+        if (failure != null
+                && failure.failureReason() == GatewayPushFailureReason.CIRCUIT_OPEN
                 && gatewayPushTransport instanceof AsyncGatewayPushTransport asyncTransport) {
-            int sep = detail.lastIndexOf(':');
-            String node = sep > 0 ? detail.substring(0, sep) : "";
-            long remaining = asyncTransport.remainingCircuitOpenMillis(node);
+            long remaining = asyncTransport.remainingCircuitOpenMillis(failure.gatewayNode());
             if (remaining > 0L) {
                 return Math.min(remaining + CIRCUIT_OPEN_SAFETY_MARGIN_MS, BACKPRESSURE_RETRY_MAX_WAIT_MS);
             }
         }
         return BACKPRESSURE_DEFAULT_WAIT_MS;
+    }
+
+    long currentTimeMillis() {
+        return System.currentTimeMillis();
     }
 
     void sleepBackpressure(long waitMs) {
@@ -439,14 +454,15 @@ public class DeliveryEventListener {
                     for (PendingNodeRequest item : items) {
                         ImMetrics.directPush(OpsConstants.RESULT_FALLBACK, startedAt);
                         ImMetrics.postmanPushByTarget(gatewayNode, OpsConstants.RESULT_FALLBACK, startedAt);
-                        item.promise().complete(NodeDispatchOutcome.retryable(detail));
+                        item.promise().complete(NodeDispatchOutcome.retryable(
+                                gatewayNode, GatewayPushFailureReason.TRANSPORT_ERROR, detail));
                     }
                     return;
                 }
                 for (int i = 0; i < items.size(); i++) {
                     GatewayPushResult raw = (results != null && i < results.size()) ? results.get(i) : null;
                     GatewayPushResult normalized = raw == null
-                            ? GatewayPushResult.fallback("null_result")
+                            ? GatewayPushResult.fallback(GatewayPushFailureReason.EMPTY_RESPONSE, "null_result")
                             : raw;
                     String label = metricLabel(normalized);
                     ImMetrics.directPush(label, startedAt);
@@ -454,8 +470,10 @@ public class DeliveryEventListener {
                     if (normalized.isDelivered()) {
                         items.get(i).promise().complete(NodeDispatchOutcome.deliveredOutcome());
                     } else if (normalized.isRetryableFailure()) {
-                        items.get(i).promise().complete(
-                                NodeDispatchOutcome.retryable(gatewayNode + ":" + normalized.detail()));
+                        items.get(i).promise().complete(NodeDispatchOutcome.retryable(
+                                gatewayNode,
+                                normalized.failureReason(),
+                                gatewayNode + ":" + normalized.detail()));
                     } else {
                         items.get(i).promise().complete(NodeDispatchOutcome.notDelivered());
                     }
@@ -466,16 +484,26 @@ public class DeliveryEventListener {
 
     private boolean requeuePartialFailures(List<FailedReceiverDelivery> failedDeliveries) {
         try {
+            long now = currentTimeMillis();
             List<KeyedMessage<byte[]>> retryPayloads = new ArrayList<>(failedDeliveries.size());
             List<KeyedMessage<OfflinePushEvent>> exhaustedOfflineEvents = new ArrayList<>();
+            long maxBackoffMs = 0L;
             for (FailedReceiverDelivery item : failedDeliveries) {
                 PendingReceiverDelivery failed = item.delivery();
-                // 按单条记录自身失败原因决策重试次数，避免单个 circuit_open 节点连坐同批其它瞬态超时消息。
-                int maxAttempts = isNodeUnreachableDetail(item.detail()) ? 1 : DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS;
+                // 按类型化失败原因分别核定最大重投次数，并叠加累计重投时限上限，避免单节点故障拖垮批次或无限重投。
+                int maxAttempts = item.failureReason().maxTargetedRequeueAttempts(DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS);
                 int currentAttempt = parseRetryCount(failed.message());
-                if (currentAttempt >= maxAttempts) {
-                    log.warn("投递局部失败重投次数已达上限，转为离线兜底并停止重投，userId={}, serverMsgId={}, attempts={}, detail={}",
-                            failed.userId(), failed.message().getServerMsgId(), currentAttempt, item.detail());
+                long firstRetryMs = parseFirstRetryAtMs(failed.message());
+                boolean elapsedExceeded = firstRetryMs > 0L && (now - firstRetryMs) >= MAX_PARTIAL_REQUEUE_ELAPSED_MS;
+                if (currentAttempt >= maxAttempts || elapsedExceeded) {
+                    ImMetrics.deliveryRetry(item.failureReason().getCode(), "offline_fallback");
+                    log.warn("投递局部失败重投达到预算上限，转为离线兜底并停止重投，userId={}, serverMsgId={}, attempts={}, elapsedMs={}, reason={}, detail={}",
+                            failed.userId(),
+                            failed.message().getServerMsgId(),
+                            currentAttempt,
+                            firstRetryMs > 0L ? (now - firstRetryMs) : 0L,
+                            item.failureReason().getCode(),
+                            item.detail());
                     collectOfflinePushIfNeeded(
                             exhaustedOfflineEvents,
                             failed.userId(),
@@ -484,16 +512,24 @@ public class DeliveryEventListener {
                     continue;
                 }
                 int nextAttempt = currentAttempt + 1;
-                Message retryCopy = withRetryCount(failed.message(), nextAttempt);
+                long effectiveFirstRetryMs = firstRetryMs > 0L ? firstRetryMs : now;
+                long itemBackoffMs = computeTargetedRequeueBackoffMillis(item, nextAttempt);
+                if (itemBackoffMs > maxBackoffMs) {
+                    maxBackoffMs = itemBackoffMs;
+                }
+                Message retryCopy = withRetryMetadata(failed.message(), nextAttempt, effectiveFirstRetryMs);
                 byte[] bytes = QueueMessageMapper.toProto(retryCopy).toByteArray();
-                // 保持原始 DELIVERY 分区键（群聊 g:{groupId}:{memberId}，单聊会话键），避免重投跨分区乱序。
+                // 保持原始 DELIVERY 分区键（群聊 g:{groupId}:{memberId}，单聊会话键）与原消息身份。
                 String partitionKey = resolveDeliveryPartitionKey(failed.message(), failed.userId());
                 retryPayloads.add(new KeyedMessage<>(partitionKey, bytes));
+                ImMetrics.deliveryRetry(item.failureReason().getCode(), "targeted_requeue");
             }
             emitOfflineEvents(exhaustedOfflineEvents);
             if (retryPayloads.isEmpty()) {
                 return true;
             }
+            // 定向重投前执行有界退避，避免背压/熔断窗口下零延迟热循环放大队列流量。
+            sleepBackpressure(maxBackoffMs);
             // 在返回并提交 Kafka offset 之前同步取得重投 broker ACK；发布失败直接返回 false 交由 Kafka 回滚重试，杜绝静默丢消息。
             if (retryPayloads.size() == 1) {
                 KeyedMessage<byte[]> single = retryPayloads.get(0);
@@ -508,7 +544,11 @@ public class DeliveryEventListener {
         }
     }
 
-    private record FailedReceiverDelivery(PendingReceiverDelivery delivery, String detail) {
+    private record FailedReceiverDelivery(
+            PendingReceiverDelivery delivery,
+            String gatewayNode,
+            GatewayPushFailureReason failureReason,
+            String detail) {
     }
 
     private static String resolveDeliveryPartitionKey(Message message, String userId) {
@@ -526,16 +566,6 @@ public class DeliveryEventListener {
         return userId;
     }
 
-    private static boolean isNodeUnreachableDetail(String detail) {
-        if (detail == null || detail.isBlank()) {
-            return false;
-        }
-        return detail.endsWith(":circuit_open")
-                || detail.endsWith(":channel_unavailable")
-                || "circuit_open".equals(detail)
-                || "channel_unavailable".equals(detail);
-    }
-
     static int parseRetryCount(Message message) {
         if (message == null || message.getAttributes() == null) {
             return 0;
@@ -551,16 +581,49 @@ public class DeliveryEventListener {
         }
     }
 
+    static long parseFirstRetryAtMs(Message message) {
+        if (message == null || message.getAttributes() == null) {
+            return 0L;
+        }
+        String raw = message.getAttributes().get(ATTR_DELIVERY_FIRST_RETRY_MS);
+        if (raw == null || raw.isBlank()) {
+            return 0L;
+        }
+        try {
+            return Math.max(0L, Long.parseLong(raw.trim()));
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
     static long computePartialRequeueBackoffMillis(int nextAttempt) {
         int shift = Math.min(Math.max(0, nextAttempt - 1), 4);
         return Math.min(PARTIAL_REQUEUE_BASE_BACKOFF_MS << shift, PARTIAL_REQUEUE_MAX_BACKOFF_MS);
     }
 
-    private static Message withRetryCount(Message source, int nextAttempt) {
+    long computeTargetedRequeueBackoffMillis(FailedReceiverDelivery item, int nextAttempt) {
+        long baseBackoff = computePartialRequeueBackoffMillis(nextAttempt);
+        if (item != null
+                && item.failureReason() == GatewayPushFailureReason.CIRCUIT_OPEN
+                && gatewayPushTransport instanceof AsyncGatewayPushTransport asyncTransport) {
+            long remaining = asyncTransport.remainingCircuitOpenMillis(item.gatewayNode());
+            if (remaining > 0L) {
+                return Math.min(
+                        Math.max(baseBackoff, remaining + CIRCUIT_OPEN_SAFETY_MARGIN_MS),
+                        PARTIAL_REQUEUE_MAX_BACKOFF_MS);
+            }
+        }
+        return baseBackoff;
+    }
+
+    private static Message withRetryMetadata(Message source, int nextAttempt, long firstRetryAtMs) {
         Map<String, String> updatedAttributes = source.getAttributes() == null
-                ? new HashMap<>(2)
+                ? new HashMap<>(4)
                 : new HashMap<>(source.getAttributes());
         updatedAttributes.put(ATTR_DELIVERY_RETRY_COUNT, String.valueOf(nextAttempt));
+        if (firstRetryAtMs > 0L) {
+            updatedAttributes.put(ATTR_DELIVERY_FIRST_RETRY_MS, String.valueOf(firstRetryAtMs));
+        }
         source.setAttributes(updatedAttributes);
         return source;
     }
@@ -578,14 +641,17 @@ public class DeliveryEventListener {
                     : CompletableFuture.completedFuture(gatewayPushTransport.pushDelivery(gatewayNode, req));
             return future.thenApply(pushResult -> {
                 GatewayPushResult normalized = pushResult == null
-                        ? GatewayPushResult.fallback("null_result")
+                        ? GatewayPushResult.fallback(GatewayPushFailureReason.EMPTY_RESPONSE, "null_result")
                         : pushResult;
                 ImMetrics.directPush(metricLabel(normalized), startedAt);
                 if (normalized.isDelivered()) {
                     return NodeDispatchOutcome.deliveredOutcome();
                 }
                 if (normalized.isRetryableFailure()) {
-                    return NodeDispatchOutcome.retryable(gatewayNode + ":" + normalized.detail());
+                    return NodeDispatchOutcome.retryable(
+                            gatewayNode,
+                            normalized.failureReason(),
+                            gatewayNode + ":" + normalized.detail());
                 }
                 return NodeDispatchOutcome.notDelivered();
             });
@@ -675,17 +741,28 @@ public class DeliveryEventListener {
             CompletableFuture<NodeDispatchOutcome> future) {
     }
 
-    private record NodeDispatchOutcome(boolean delivered, boolean retryableFailure, String detail) {
+    private record NodeDispatchOutcome(
+            boolean delivered,
+            boolean retryableFailure,
+            String gatewayNode,
+            GatewayPushFailureReason failureReason,
+            String detail) {
         private static NodeDispatchOutcome deliveredOutcome() {
-            return new NodeDispatchOutcome(true, false, null);
+            return new NodeDispatchOutcome(true, false, "", GatewayPushFailureReason.NONE, null);
         }
 
-        private static NodeDispatchOutcome retryable(String detail) {
-            return new NodeDispatchOutcome(false, true, detail);
+        private static NodeDispatchOutcome retryable(
+                String gatewayNode,
+                GatewayPushFailureReason failureReason,
+                String detail) {
+            GatewayPushFailureReason resolved = failureReason == null
+                    ? GatewayPushFailureReason.TRANSPORT_ERROR
+                    : failureReason;
+            return new NodeDispatchOutcome(false, true, gatewayNode == null ? "" : gatewayNode, resolved, detail);
         }
 
         private static NodeDispatchOutcome notDelivered() {
-            return new NodeDispatchOutcome(false, false, null);
+            return new NodeDispatchOutcome(false, false, "", GatewayPushFailureReason.NONE, null);
         }
     }
 
@@ -740,13 +817,15 @@ public class DeliveryEventListener {
 
     private static Message stripInternalRetryAttribute(Message message) {
         if (message == null || message.getAttributes() == null
-                || !message.getAttributes().containsKey(ATTR_DELIVERY_RETRY_COUNT)) {
+                || (!message.getAttributes().containsKey(ATTR_DELIVERY_RETRY_COUNT)
+                        && !message.getAttributes().containsKey(ATTR_DELIVERY_FIRST_RETRY_MS))) {
             return message;
         }
         Message sanitized = ProtoMessageMapper.fromProto(ProtoMessageMapper.toProto(message));
         sanitized.setGatewayRecvAtMs(message.getGatewayRecvAtMs());
         if (sanitized.getAttributes() != null) {
             sanitized.getAttributes().remove(ATTR_DELIVERY_RETRY_COUNT);
+            sanitized.getAttributes().remove(ATTR_DELIVERY_FIRST_RETRY_MS);
         }
         return sanitized;
     }

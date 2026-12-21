@@ -22,9 +22,9 @@
 1. 汇总整批接收方与单聊发件同步方（`shouldSyncSenderOnline`）的去重 `userId` 集合，经 `OnlineRouteService.findByUsers` 一次性批量查询在线路由（无直连路由存储时按接收方与发件同步方隔离回退 `onlineRouteQueryService.findByUser`）；
 2. 按 `gatewayNode` 分组，经 `AsyncGatewayPushTransport.pushDeliveryAsync` 并发发出整批所有目标节点的直连推流请求至目标 `GatewayPushServer`（默认端口 `5149`）；`gatewayNode` 为空或禁用直推时降级调用 `OnlineDispatcher.dispatchMessage`；
 3. 收敛每条消息的节点结果：
-   - 任一目标节点返回 `DELIVERED` 即完成在线投递；
+   - 任一目标节点返回 `DELIVERED` 即完成在线投递；若多端同时存在其他节点瞬态失败，不触发重投与离线推送（避免重复提醒已送达端），显式记录 `cheeseim.delivery.retry{action=partial_node_gap}` 等待缺口端重连补拉；
    - 全部节点确定性失联（无路由、`NO_CONN` / `UNWRITABLE` / `endpoint_missing`）且 `needOfflinePush=true` 时收集为离线事件，批末经 `OfflinePushEventProducer.publishBatch` 一次性发布 `TopicNames.OFFLINE_PUSH`；
-   - 若无节点送达且存在可重试瞬态故障：局部失败经独立守护调度器执行非阻塞指数退避重投（`requeuePartialFailures`，50ms 起步、上限 400ms、保留原会话/群分区键防乱序，最多 3 次；节点不可达最多 1 次），超限后停止重投并回落离线推送兜底；全批遇到 `circuit_open` / `timeout` / `inflight_limit` 背压时，按剩余熔断时长做有界退避（上限 `1200ms`）并就地重试一次，仍失败才抛出 `IllegalStateException` 交由队列容器重试/DLT；
+   - 若无节点送达且存在可重试瞬态故障：统一基于类型化 `GatewayPushFailureReason` 决策重试预算（节点不可达 `CIRCUIT_OPEN`/`CHANNEL_UNAVAILABLE`/`TRANSPORT_UNAVAILABLE` 上限 1 次，其余默认 3 次，且受 10s 累计重投时限约束），经有界退避（50ms 起步、上限 400ms）后同步定向重投至 `TopicNames.DELIVERY` 并保留原会话/群分区键与消息身份，超限转 `OFFLINE_PUSH` 兜底；无队列重投能力或定向发布失败时，背压类失败做一次有界退避就地重试（熔断按剩余时长 + 50ms，上限 `1200ms`），仍失败才抛出 `IllegalStateException` 交由队列容器整批重放/DLT；
 4. 单聊发件人在线同步采用异步回调收口告警，不阻塞接收方主投递线程。
 
 DELIVERY 采用类型化 ProtoQueueMessage 载荷，重投及移除内部重试计数后的网关投递请求均保留 `gatewayRecvAtMs`。

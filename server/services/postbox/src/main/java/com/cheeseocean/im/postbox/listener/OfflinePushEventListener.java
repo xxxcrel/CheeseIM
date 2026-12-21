@@ -21,6 +21,7 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -118,34 +119,34 @@ public class OfflinePushEventListener {
         if (events == null || events.isEmpty()) {
             return;
         }
+        // 批内按 (serverMsgId, userId) 去重，避免重复事件并发抢占同一 Redis 租约触发 IN_FLIGHT 误杀整批。
+        List<IndexedPushEvent> dedupedEvents = deduplicateBatchEvents(events);
         Set<String> recheckUserIds = new LinkedHashSet<>();
-        for (OfflinePushEvent event : events) {
-            if (event != null
-                    && event.getTriggerReason() != OfflinePushTriggerReason.NODE_DELIVERY_FAILED
+        for (IndexedPushEvent item : dedupedEvents) {
+            OfflinePushEvent event = item.event();
+            if (event.getTriggerReason() != OfflinePushTriggerReason.NODE_DELIVERY_FAILED
                     && event.getUserId() != null && !event.getUserId().isBlank()) {
                 recheckUserIds.add(event.getUserId());
             }
         }
         Map<String, List<RouteSnapshot>> batchRoutes = findUsersRoutes(recheckUserIds);
 
-        List<IndexedPushEvent> toPush = new ArrayList<>(events.size());
-        for (int i = 0; i < events.size(); i++) {
-            OfflinePushEvent event = events.get(i);
-            if (event == null) {
-                continue;
-            }
+        List<IndexedPushEvent> toPush = new ArrayList<>(dedupedEvents.size());
+        for (IndexedPushEvent item : dedupedEvents) {
+            OfflinePushEvent event = item.event();
             boolean nodeFailureCompensation = event.getTriggerReason() == OfflinePushTriggerReason.NODE_DELIVERY_FAILED;
             if (!nodeFailureCompensation) {
                 List<RouteSnapshot> routes = batchRoutes != null
                         ? batchRoutes.getOrDefault(event.getUserId(), List.of())
                         : findUserRoutes(event.getUserId());
                 if (!routes.isEmpty()) {
+                    ImMetrics.offlinePushOutcome("none", "online_suppressed");
                     continue;
                 }
             }
             // 触发原因只服务于内部消费决策，不下发给厂商或客户端。
             event.setTriggerReason(null);
-            toPush.add(new IndexedPushEvent(i, event));
+            toPush.add(item);
         }
         if (toPush.isEmpty()) {
             return;
@@ -197,12 +198,42 @@ public class OfflinePushEventListener {
         }
     }
 
+    private List<IndexedPushEvent> deduplicateBatchEvents(List<OfflinePushEvent> events) {
+        List<IndexedPushEvent> result = new ArrayList<>(events.size());
+        Map<String, Integer> seenPositions = new LinkedHashMap<>(events.size());
+        for (int i = 0; i < events.size(); i++) {
+            OfflinePushEvent event = events.get(i);
+            if (event == null) {
+                continue;
+            }
+            String serverMsgId = event.getServerMsgId();
+            String userId = event.getUserId();
+            if (serverMsgId != null && !serverMsgId.isBlank() && userId != null && !userId.isBlank()) {
+                String key = serverMsgId + '\0' + userId;
+                Integer existingPos = seenPositions.get(key);
+                if (existingPos != null) {
+                    ImMetrics.offlinePushOutcome("none", "batch_dedup");
+                    OfflinePushEvent existing = result.get(existingPos).event();
+                    if (existing.getTriggerReason() != OfflinePushTriggerReason.NODE_DELIVERY_FAILED
+                            && event.getTriggerReason() == OfflinePushTriggerReason.NODE_DELIVERY_FAILED) {
+                        existing.setTriggerReason(OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
+                    }
+                    continue;
+                }
+                seenPositions.put(key, result.size());
+            }
+            result.add(new IndexedPushEvent(i, event));
+        }
+        return result;
+    }
+
     private record IndexedPushEvent(int batchIndex, OfflinePushEvent event) {
     }
 
     void handle(OfflinePushEvent event) {
         boolean nodeFailureCompensation = event.getTriggerReason() == OfflinePushTriggerReason.NODE_DELIVERY_FAILED;
         if (!nodeFailureCompensation && !findUserRoutes(event.getUserId()).isEmpty()) {
+            ImMetrics.offlinePushOutcome("none", "online_suppressed");
             return;
         }
         // 触发原因只服务于内部消费决策，不下发给厂商或客户端。

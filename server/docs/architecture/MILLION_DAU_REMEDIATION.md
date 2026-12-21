@@ -273,6 +273,8 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P1-02　隔离慢网关、约束重投与离线通知
 
+**状态：本地并发、重试与抑制收敛已通过，待集群慢网关压测验证。** [NettyGatewayPushTransport](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/NettyGatewayPushTransport.java) 在发起异步建连前即通过 CAS 原子预占单节点在途许可，并以单次释放守卫消除超时/断连竞态下的许可泄漏与冷建连突增超发，同时取消小上限静默抬升至 64；新增类型化 [GatewayPushFailureReason](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/GatewayPushFailureReason.java) 注入 [GatewayPushResult](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/gateway/GatewayPushResult.java)，[DeliveryEventListener](../../services/postman/src/main/java/com/cheeseocean/im/postman/listener/DeliveryEventListener.java) 彻底移除 `endsWith(":circuit_open")` 等字符串解析分支，统一按类型化失败原因、最大次数、10s 累计重投时限与 50~400ms 有界退避执行定向重投或离线兜底，并对多端部分成功/失败记录 `cheeseim.delivery.retry{action=partial_node_gap}`；[OfflinePushEventListener](../../services/postbox/src/main/java/com/cheeseocean/im/postbox/listener/OfflinePushEventListener.java) 新增批内 `(serverMsgId, userId)` 去重避免同批重复事件并发抢占租约触发 `IN_FLIGHT` 误杀整批，并补齐 `batch_dedup` / `online_suppressed` 指标；[OfflinePushServiceImpl](../../services/postbox/src/main/java/com/cheeseocean/im/postbox/service/impl/OfflinePushServiceImpl.java) 的按厂商舱壁隔离与失败归还日配额已通过反例回归。慢网关 500ms 延迟与真实厂商配额压测待集群环境验证。
+
 | 环节 | 风险与改法 | 验证与回退 |
 | --- | --- | --- |
 | 在线路由 | [DeliveryEventListener 第 245 行](../../services/postman/src/main/java/com/cheeseocean/im/postman/listener/DeliveryEventListener.java#L245) 先按节点发起请求，再等待结果。限制单节点在途数、等待时间和待发字节。保留按 gatewayNode 直推及既有降级路径 | 一个网关延迟 500 ms 或持续不可写时，对照健康节点 P99、超时和消费积压。回退时先停止新增并发，再排空已发送请求 |

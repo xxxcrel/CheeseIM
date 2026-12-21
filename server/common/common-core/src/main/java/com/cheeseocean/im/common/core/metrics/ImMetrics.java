@@ -374,6 +374,15 @@ public final class ImMetrics {
                 .record(Math.max(0L, System.nanoTime() - startedAtNanos), TimeUnit.NANOSECONDS);
     }
 
+    /**
+     * 记录投递失败后的重投/兜底去向，用于区分定向重投、整批重放、离线兜底与多端局部缺口。
+     */
+    public static void deliveryRetry(String reason, String action) {
+        count("cheeseim.delivery.retry",
+                "reason", reason == null || reason.isBlank() ? "unknown" : reason,
+                "action", action == null || action.isBlank() ? "unknown" : action);
+    }
+
     private static String result(boolean success) {
         return success ? "success" : "failure";
     }

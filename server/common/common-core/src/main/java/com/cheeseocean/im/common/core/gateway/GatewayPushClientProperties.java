@@ -66,7 +66,7 @@ public class GatewayPushClientProperties {
     }
 
     public int getMaxInFlightPerNode() {
-        return Math.max(64, maxInFlightPerNode);
+        return Math.max(1, maxInFlightPerNode);
     }
 
     public int getMaxBatchFrameItems() {
