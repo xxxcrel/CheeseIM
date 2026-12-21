@@ -24,7 +24,7 @@
 
 ## 控制面模型
 
-`ProtoMessageOptions` 保留全部 8 个字段以维持 wire 与 inbox 哈希兼容。客户端经 TCP/WS `CHAT_SEND` 提交的 `options` 会被网关置空，仅服务端策略与内部 `NotificationSender` 生效：
+`ProtoMessageOptions` 包含 5 个生效布尔选项（原 tag `2, 6, 8` 已标记 `reserved`）。客户端经 TCP/WS `CHAT_SEND` 提交的 `options` 会被网关置空，仅服务端策略与内部 `NotificationSender` 生效：
 
 | 字段 | 状态 | 执行方与语义 |
 | --- | --- | --- |
@@ -33,9 +33,6 @@
 | `needOnlinePush` | 已执行 | `postmaster` 控制是否发布在线投递事件 |
 | `needOfflinePush` | 已执行 | `common-core` 发送管线（`postoffice`/`postmaster`）免打扰策略覆盖、`postman` 离线事件门控与 `postbox` 离线推送读取该位 |
 | `notification` | 已执行 | `common-core` / `postoffice` / `postmaster` / `postman` 用于区分通知流（含 `n:`/`ng:` 路由与免打扰判断） |
-| `needConversation` | 保留兼容 | 无独立执行语义，不控制会话创建/更新 |
-| `senderSync` | 保留兼容 | 无独立执行语义，不保证发送方其他设备实时同步 |
-| `needLastMessage` | 保留兼容 | 无独立执行语义，不控制会话最新消息更新 |
 
 - 好友：`ProtoFriend`、`ProtoFriendRequest`、`ProtoSendFriendRequestCommand`、`ProtoHandleFriendRequestCommand`
 - 群摘要：`ProtoGroupSummary`

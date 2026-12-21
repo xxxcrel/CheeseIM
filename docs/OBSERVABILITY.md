@@ -45,7 +45,7 @@
 
 ## 受理与端到端样本
 
-- `gatewayRecvAtMs` 由服务器在网关解码后、排队前采集，发送管线补充缺失时间。INGRESS、DELIVERY 使用内部 `queue.proto` 的 `ProtoQueueMessage`（`ProtoMessage msg`、`int64 gateway_recv_at_ms`），HISTORY 通过 `ProtoQueueHistoryEvent` 嵌套传递，GROUP_FANOUT 使用 JSON 原字段，网关直推帧使用已有字段。缺失或非正数时间计入缺失样本。客户端协议与发送指纹独立于该字段。
+- `gatewayRecvAtMs` 由服务器在网关解码后、排队前采集，发送管线补充缺失时间。INGRESS、DELIVERY 使用内部 `queue.proto` 的 `ProtoQueueMessage`（`ProtoMessage msg`、`int64 gateway_recv_at_ms`、`int64 membership_version`、`string payload_fingerprint`），GROUP_FANOUT 使用 JSON 原字段，网关直推帧使用已有字段。缺失或非正数时间计入缺失样本。客户端协议与发送指纹独立于该字段。
 
 - 合法请求受理率覆盖进入 `MessageSendPipeline` 的请求，以 `accepted` 为分子，分母包含 `accepted`、`timeout`、`queue_failed`、`internal_error`、`rejected`。网关在进入发送管线前拒绝的请求通过客户端请求结果单独核账。无合法请求样本时受理率无值。全部合法请求失败时受理率为 0。
 - 首次业务受理速率与请求受理率分别展示。端侧真实送达验收使用隔离压测设备收到消息的身份集合。

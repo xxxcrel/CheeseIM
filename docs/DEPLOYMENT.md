@@ -86,7 +86,7 @@ cluster profile 不提供任何中间件的 `localhost` 默认值，部署时必
 | `CHEESEIM_SERVER_API_SECRET` | `/api/server/**` S2S 管理面共享密钥（≥32 字节），仅注入 `postdesk`；未配置默认 fail-closed；可选 `CHEESEIM_SERVER_API_PREVIOUS_SECRET` 与 `CHEESEIM_SERVER_API_ALLOWED_IPS` |
 | `CHEESEIM_POSTOFFICE_NODE_ID` | postoffice 稳定节点 ID；cluster 下必填，重启不得变化 |
 
-集群默认 `CHEESEIM_QUEUE_TYPE=kafka`，并把会话 seq 切到 cluster 部署模式。仅可选择一个 Redis profile：`redis-sentinel` 或 `redis-cluster`。
+集群默认 `CHEESEIM_QUEUE_TYPE=kafka`。仅可选择一个 Redis profile：`redis-sentinel` 或 `redis-cluster`。
 
 每个独立启动配置都显式 import `profiles/cluster.yml`，该文件自身只在 `cluster` profile 激活。
 这是必要约束：启动类使用自定义 `spring.config.name=application-{module}` 后，Spring Boot 不会仅凭
@@ -102,7 +102,7 @@ profile 名自动加载另一个 base name 的 `profiles/cluster.yml`。
   --retention-ms 604800000
 ```
 
-脚本从 `TopicNames` 读取 5 个主 topic（`ingress` / `history` / `delivery` / `group-fanout` / `offlinepush`），并同时创建 10 个主/DLT topic。省略 `--partitions` 时按主题默认值创建：`ingress` / `history` / `group-fanout` / `offlinepush` 为 **64** 分区，`delivery` 为 **128** 分区（`.DLT` 自动继承，可用 `--partitions` 统一覆盖）。已有 topic 不会被静默改分区、
+脚本从 `TopicNames` 读取 4 个主 topic（`ingress` / `delivery` / `group-fanout` / `offlinepush`），并同时创建 8 个主/DLT topic。省略 `--partitions` 时按主题默认值创建：`ingress` / `group-fanout` / `offlinepush` 为 **64** 分区，`delivery` 为 **128** 分区（`.DLT` 自动继承，可用 `--partitions` 统一覆盖）。已有 topic 不会被静默改分区、
 副本或配置；若与契约不兼容，应用启动校验会失败，运维必须使用显式 partition expansion、
 replica reassignment 或 `kafka-configs` migration，不能由业务 Pod 自动修改。
 
@@ -193,9 +193,9 @@ preStop 为 15 秒；writer 在收到停机后最多等待当前批次 30 秒，
 
 ## 9. 灾备恢复
 
-区域恢复必须遵循 [`DISASTER_RECOVERY.md`](DISASTER_RECOVERY.md)。PostgreSQL（或启用的扩展存储引擎）是业务持久状态主真相源；
-Redis 恢复使用空集群或新 namespace，禁止整体回灌与数据库/Kafka 不同时间点的 RDB/AOF。
-特别是会话 seq 的数据库预留上界与 Redis 号段内消费位置不能跨时间点拼接，否则可能重复发号。
+区域恢复必须遵循 [`DISASTER_RECOVERY.md`](DISASTER_RECOVERY.md)。PostgreSQL（或启用的扩展存储引擎）是业务与历史持久状态主真相源（含 `im_conversation_sequence` 已提交上界）；
+Redis 恢复使用空集群或新 namespace，禁止整体回灌与数据库/Kafka 不同时间点的 RDB/AOF，
+避免陈旧路由、已读/送达水位或过期消费 inbox 状态错乱。
 
 Kafka retention 只提供重放窗口，不等于备份；生产需保留 topic/consumer offset 时间线并按业务 RPO
 部署跨区域复制。每季度在隔离环境完成 PITR、空 Redis 重建、Kafka offset、六服务灰度恢复和 k6 smoke，
