@@ -62,13 +62,6 @@ public class GroupController {
         this.groupFacade = groupFacade;
     }
 
-    /** 仅查询场景构造器（兼容历史单元测试）。 */
-    public GroupController(
-            GroupMembershipQueryService groupMembershipQueryService,
-            ConversationService conversationService) {
-        this(groupMembershipQueryService, conversationService, null);
-    }
-
     @GetMapping
     public List<GroupSummaryResponse> list(SessionPrincipal session) {
         List<UserConversation> conversations = conversationService.getAllConversations(session.getUserId());

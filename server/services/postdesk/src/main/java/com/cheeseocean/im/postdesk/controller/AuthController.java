@@ -58,14 +58,6 @@ public class AuthController {
         this.onlineRouteQueryService = onlineRouteQueryService;
     }
 
-    /** 兼容历史单元测试的三参构造器。 */
-    public AuthController(
-            ObjectProvider<TokenRevocationStore> tokenRevocationStoreProvider,
-            UserSecurityService userSecurityService,
-            KickoffCommandService kickoffCommandService) {
-        this(tokenRevocationStoreProvider, userSecurityService, kickoffCommandService, null);
-    }
-
     /** 查询当前登录用户的所有在线终端设备（当前设备排在首位）。 */
     @GetMapping("/devices")
     public List<OnlineDeviceResponse> listOnlineDevices(SessionPrincipal session) {

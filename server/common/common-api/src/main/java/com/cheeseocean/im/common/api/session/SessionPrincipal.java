@@ -27,10 +27,6 @@ public class SessionPrincipal implements Serializable {
     private Long loginAt;
     private Long expiresAt;
     private Long lastActiveAt;
-    /** 兼容保留字段：会话关联的刷新令牌族 ID。 */
-    private String refreshTokenFamilyId;
-    /** 兼容保留字段：刷新令牌族的绝对过期时间戳。 */
-    private Long refreshTokenExpireAt;
     /** 会话签发时的同设备撤销代际；低于设备当前代际即视为已撤销（存量 null 按 0 处理）。 */
     private Long deviceGeneration;
 
