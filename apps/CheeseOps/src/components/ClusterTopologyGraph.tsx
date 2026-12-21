@@ -89,24 +89,10 @@ function resolveNodePortsForModule(
   isAllInOne: boolean,
 ): OpsListeningPort[] {
   const reported = node.info?.listeningPorts ?? [];
-  if (reported.length > 0) {
-    if (isAllInOne) {
-      return reported.filter((p) => p.module === moduleKey);
-    }
-    return reported;
+  if (isAllInOne) {
+    return reported.filter((p) => p.module === moduleKey);
   }
-  // 兼容尚未重启上报 listeningPorts 的旧进程：至少展示已探测到的管理端口
-  if (!isAllInOne && node.managementPort > 0) {
-    return [
-      {
-        module: node.module,
-        port: node.managementPort,
-        protocol: "OPS",
-        purpose: "运维管理端口",
-      },
-    ];
-  }
-  return [];
+  return reported;
 }
 
 function buildCompactPortLine(entries: NodePortEntry[], isAllInOne: boolean): string {

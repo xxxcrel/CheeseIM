@@ -363,7 +363,7 @@ export function App() {
     setNotice(null);
     try {
       const page = await opsApi.listDltRecords(dltTopic, dltPartition, -1, 50);
-      setDltRecords(page.records ?? page.items ?? []);
+      setDltRecords(page.records ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "查询 DLT 死信失败");
     } finally {

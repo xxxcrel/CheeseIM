@@ -160,8 +160,7 @@ export interface OpsMarkedFilterHit {
 
 export interface OpsDltPage {
   records?: OpsDltRecord[];
-  items?: OpsDltRecord[];
-  nextOffset?: number;
+  nextAfterOffset?: number;
 }
 
 export interface OpsAuditLog {
