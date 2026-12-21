@@ -260,6 +260,30 @@ public interface MessageHistoryRepository {
     }
 
     /**
+     * 批量统计 {@code readerUserId} 在多个会话 {@code (beginSeq, endSeq]} 区间内的真实未读收件消息数；
+     * 关系型存储可覆写为单次范围集合聚合 SQL，降低冷缓存未读回源的数据库往返次数。
+     */
+    default Map<String, Long> countUnreadMessagesBatch(String readerUserId, List<SeqRangeRequest> ranges) {
+        if (readerUserId == null || readerUserId.isBlank() || ranges == null || ranges.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> results = new LinkedHashMap<>(ranges.size());
+        for (SeqRangeRequest range : ranges) {
+            if (range == null || range.getConversationId() == null || range.getConversationId().isBlank()) {
+                continue;
+            }
+            long count = countUnreadMessages(
+                    range.getConversationId(),
+                    readerUserId,
+                    range.getBeginSeq(),
+                    range.getEndSeq(),
+                    range.getVisibleVersionRanges());
+            results.put(range.getConversationId(), Math.max(0L, count));
+        }
+        return results;
+    }
+
+    /**
      * 查询指定会话在历史存储中已落盘的最大可见 seq（受群成员可见版本区间约束）；无匹配消息返回 {@code 0}。
      */
     default long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges) {

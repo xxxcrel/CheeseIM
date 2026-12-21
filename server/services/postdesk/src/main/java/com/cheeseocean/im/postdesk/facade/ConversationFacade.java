@@ -14,7 +14,9 @@ import com.cheeseocean.im.postdesk.model.response.ConversationIdsResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationIncrementalSyncResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationControlEventResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationControlEventSyncResponse;
+import com.cheeseocean.im.postdesk.model.response.ConversationMaxSeqPageResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationMaxSeqResponse;
+import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotPageResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationResponse;
 import com.cheeseocean.im.postdesk.model.response.HistoryMessageResponse;
@@ -31,7 +33,9 @@ import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationIncrementalSyncResult;
+import com.cheeseocean.im.common.api.dto.conversation.ConversationMaxSeqPage;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
+import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshotPage;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
@@ -57,6 +61,12 @@ import java.util.Map;
  */
 @Service
 public class ConversationFacade {
+
+    private static final int MAX_EXPLICIT_CONVERSATION_IDS = 200;
+    private static final int MAX_PAGED_EXPLICIT_CONVERSATION_IDS = 1_000;
+    private static final int MAX_PULL_RANGES_PER_REQUEST = 200;
+    private static final int DEFAULT_SYNC_PAGE_LIMIT = 50;
+    private static final int MAX_SYNC_PAGE_LIMIT = 200;
 
     private final ConversationService conversationService;
     private final ConversationSyncService conversationSyncService;
@@ -179,8 +189,11 @@ public class ConversationFacade {
     }
 
     public List<ConversationMaxSeqResponse> getConversationMaxSeqs(SessionPrincipal session, List<String> conversationIds) {
-        List<String> boundedIds = conversationIds == null ? List.of() : conversationIds.stream().limit(200).toList();
-        return conversationSyncService.getConversationMaxSeqs(session.getUserId(), boundedIds).entrySet().stream()
+        if (conversationIds != null && conversationIds.size() > MAX_EXPLICIT_CONVERSATION_IDS) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
+        List<String> requestedIds = conversationIds == null ? List.of() : conversationIds;
+        return conversationSyncService.getConversationMaxSeqs(session.getUserId(), requestedIds).entrySet().stream()
                 .map(entry -> {
                     ConversationMaxSeqResponse response = new ConversationMaxSeqResponse();
                     response.setConversationId(entry.getKey());
@@ -190,13 +203,43 @@ public class ConversationFacade {
                 .toList();
     }
 
+    public ConversationMaxSeqPageResponse getConversationMaxSeqsPage(
+            SessionPrincipal session,
+            List<String> conversationIds,
+            String cursor,
+            int limit) {
+        if (conversationIds != null && conversationIds.size() > MAX_PAGED_EXPLICIT_CONVERSATION_IDS) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
+        int boundedLimit = limit <= 0 ? DEFAULT_SYNC_PAGE_LIMIT : Math.min(limit, MAX_SYNC_PAGE_LIMIT);
+        ConversationMaxSeqPage page = conversationSyncService.getConversationMaxSeqsPage(
+                session.getUserId(), conversationIds, cursor, boundedLimit);
+        ConversationMaxSeqPageResponse response = new ConversationMaxSeqPageResponse();
+        if (page != null) {
+            if (page.getMaxSeqs() != null) {
+                for (Map.Entry<String, Long> entry : page.getMaxSeqs().entrySet()) {
+                    ConversationMaxSeqResponse item = new ConversationMaxSeqResponse();
+                    item.setConversationId(entry.getKey());
+                    item.setMaxSeq(entry.getValue());
+                    response.getItems().add(item);
+                }
+            }
+            response.setNextCursor(page.getNextCursor());
+            response.setHasMore(page.isHasMore());
+        }
+        return response;
+    }
+
     public PullMessagesResponse pullMessages(
             SessionPrincipal session,
             PullMessagesRequest request) {
+        if (request.getRanges() != null && request.getRanges().size() > MAX_PULL_RANGES_PER_REQUEST) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
+        // 不在 facade 层静默截断超出 50 条的区间，完整透传交由同步服务返回 completed=false 的可续拉位点。
         List<SeqRangeRequest> ranges = request.getRanges() == null
                 ? List.of()
                 : request.getRanges().stream()
-                .limit(50)
                 .map(this::toSeqRangeRequest)
                 .toList();
         int requestedLimit = request.getLimitPerConversation();
@@ -226,12 +269,39 @@ public class ConversationFacade {
     public List<ConversationReadSnapshotResponse> getConversationReadSnapshots(
             SessionPrincipal session,
             List<String> conversationIds) {
-        List<String> boundedIds = conversationIds == null ? List.of() : conversationIds.stream().limit(200).toList();
-        return conversationSyncService.getConversationReadSnapshots(session.getUserId(), boundedIds)
+        if (conversationIds != null && conversationIds.size() > MAX_EXPLICIT_CONVERSATION_IDS) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
+        List<String> requestedIds = conversationIds == null ? List.of() : conversationIds;
+        return conversationSyncService.getConversationReadSnapshots(session.getUserId(), requestedIds)
                 .values()
                 .stream()
                 .map(this::toConversationReadSnapshotResponse)
                 .toList();
+    }
+
+    public ConversationReadSnapshotPageResponse getConversationReadSnapshotsPage(
+            SessionPrincipal session,
+            List<String> conversationIds,
+            String cursor,
+            int limit) {
+        if (conversationIds != null && conversationIds.size() > MAX_PAGED_EXPLICIT_CONVERSATION_IDS) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
+        int boundedLimit = limit <= 0 ? DEFAULT_SYNC_PAGE_LIMIT : Math.min(limit, MAX_SYNC_PAGE_LIMIT);
+        ConversationReadSnapshotPage page = conversationSyncService.getConversationReadSnapshotsPage(
+                session.getUserId(), conversationIds, cursor, boundedLimit);
+        ConversationReadSnapshotPageResponse response = new ConversationReadSnapshotPageResponse();
+        if (page != null) {
+            if (page.getSnapshots() != null) {
+                for (ConversationReadSnapshot snapshot : page.getSnapshots().values()) {
+                    response.getItems().add(toConversationReadSnapshotResponse(snapshot));
+                }
+            }
+            response.setNextCursor(page.getNextCursor());
+            response.setHasMore(page.isHasMore());
+        }
+        return response;
     }
 
     public void ackReadSeq(SessionPrincipal session, String conversationId, AckReadSeqRequest request) {
@@ -362,6 +432,7 @@ public class ConversationFacade {
         response.setReadSeq(snapshot.getReadSeq());
         response.setMaxSeq(snapshot.getMaxSeq());
         response.setUnreadCount(snapshot.getUnreadCount());
+        response.setUnreadPendingCalibration(snapshot.isUnreadPendingCalibration());
         return response;
     }
 

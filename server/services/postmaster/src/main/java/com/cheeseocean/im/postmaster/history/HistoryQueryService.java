@@ -54,6 +54,8 @@ public class HistoryQueryService implements MessageHistoryQueryService {
     private static final int MAX_HISTORY_LIMIT = 200;
     static final int DEFAULT_PULL_LIMIT = 100;
     static final int MAX_PULL_LIMIT = 200;
+    /** 单次批量补拉默认响应字节预算（2 MiB），避免大消息批次突破 Dubbo 帧上限。 */
+    static final int DEFAULT_MAX_TOTAL_PULLED_BYTES = 2 * 1024 * 1024;
     private static final int MAX_BATCH_UNREAD_RANGES = 50;
     private static final int MAX_BATCH_ATTACHMENTS = 50;
 
@@ -133,17 +135,29 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             List<SeqRangeRequest> ranges,
             int limitPerConversation,
             int maxTotalMessages) {
+        return pullMessagesPagesBatch(ranges, limitPerConversation, maxTotalMessages, DEFAULT_MAX_TOTAL_PULLED_BYTES);
+    }
+
+    @Override
+    public Map<String, SeqRangePage> pullMessagesPagesBatch(
+            List<SeqRangeRequest> ranges,
+            int limitPerConversation,
+            int maxTotalMessages,
+            int maxTotalBytes) {
         if (ranges == null || ranges.isEmpty()) {
             return Map.of();
         }
         int totalBudget = maxTotalMessages <= 0 ? 1_000 : maxTotalMessages;
+        int byteBudget = maxTotalBytes <= 0 ? DEFAULT_MAX_TOTAL_PULLED_BYTES : maxTotalBytes;
         int totalPulled = 0;
+        int totalBytes = 0;
+        boolean byteBudgetExhausted = false;
         Map<String, SeqRangePage> results = new LinkedHashMap<>(ranges.size());
         for (SeqRangeRequest range : ranges) {
             if (range == null || range.getConversationId() == null || range.getConversationId().isBlank()) {
                 continue;
             }
-            if (totalPulled >= totalBudget) {
+            if (totalPulled >= totalBudget || byteBudgetExhausted || (totalPulled > 0 && totalBytes >= byteBudget)) {
                 SeqRangePage deferred = new SeqRangePage();
                 deferred.setMessages(new ArrayList<>());
                 deferred.setCoveredEndSeq(Math.max(0L, range.getBeginSeq() - 1L));
@@ -160,10 +174,55 @@ public class HistoryQueryService implements MessageHistoryQueryService {
                     range.getEndSeq(),
                     perConvLimit,
                     range.getVisibleVersionRanges());
-            totalPulled += page.getMessages() == null ? 0 : page.getMessages().size();
+            List<Message> rawMessages = page.getMessages() == null ? List.of() : page.getMessages();
+            if (!rawMessages.isEmpty()) {
+                List<Message> fitted = new ArrayList<>(rawMessages.size());
+                boolean truncatedByBytes = false;
+                for (Message msg : rawMessages) {
+                    int msgBytes = estimateMessageBytes(msg);
+                    if ((totalPulled + fitted.size()) > 0 && (totalBytes + msgBytes) > byteBudget) {
+                        truncatedByBytes = true;
+                        byteBudgetExhausted = true;
+                        break;
+                    }
+                    fitted.add(msg);
+                    totalBytes += msgBytes;
+                }
+                if (truncatedByBytes) {
+                    page.setMessages(fitted);
+                    long covered = fitted.isEmpty()
+                            ? Math.max(0L, range.getBeginSeq() - 1L)
+                            : fitted.get(fitted.size() - 1).getSeq();
+                    page.setCoveredEndSeq(covered);
+                    page.setNextBeginSeq(covered + 1L);
+                    page.setCompleted(false);
+                }
+                totalPulled += fitted.size();
+            }
             results.put(range.getConversationId(), page);
         }
         return results;
+    }
+
+    static int estimateMessageBytes(Message msg) {
+        if (msg == null) {
+            return 0;
+        }
+        int bytes = 256;
+        if (msg.getContent() != null) {
+            bytes += msg.getContent().length;
+        }
+        if (msg.getAttributes() != null) {
+            for (Map.Entry<String, String> entry : msg.getAttributes().entrySet()) {
+                if (entry.getKey() != null) {
+                    bytes += entry.getKey().length();
+                }
+                if (entry.getValue() != null) {
+                    bytes += entry.getValue().length();
+                }
+            }
+        }
+        return bytes;
     }
 
     @Override
@@ -354,20 +413,43 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             return Map.of();
         }
         int limit = Math.min(ranges.size(), MAX_BATCH_UNREAD_RANGES);
-        Map<String, Long> results = new LinkedHashMap<>(limit);
-        for (int i = 0; i < limit; i++) {
-            SeqRangeRequest range = ranges.get(i);
+        List<SeqRangeRequest> bounded = ranges.size() > limit ? ranges.subList(0, limit) : ranges;
+        Map<String, Long> results = new LinkedHashMap<>(bounded.size());
+        List<SeqRangeRequest> validRanges = new ArrayList<>(bounded.size());
+        for (SeqRangeRequest range : bounded) {
             if (range == null || range.getConversationId() == null || range.getConversationId().isBlank()) {
                 continue;
             }
+            results.putIfAbsent(range.getConversationId(), 0L);
+            if (range.getEndSeq() <= range.getBeginSeq()) {
+                continue;
+            }
+            if (range.getVisibleVersionRanges() != null && range.getVisibleVersionRanges().isEmpty()) {
+                continue;
+            }
+            validRanges.add(range);
+        }
+        if (validRanges.isEmpty()) {
+            return results;
+        }
+        if (validRanges.size() == 1) {
+            SeqRangeRequest single = validRanges.get(0);
             results.put(
-                    range.getConversationId(),
+                    single.getConversationId(),
                     countUnreadMessages(
-                            range.getConversationId(),
+                            single.getConversationId(),
                             readerUserId,
-                            range.getBeginSeq(),
-                            range.getEndSeq(),
-                            range.getVisibleVersionRanges()));
+                            single.getBeginSeq(),
+                            single.getEndSeq(),
+                            single.getVisibleVersionRanges()));
+            return results;
+        }
+        Map<String, Long> repoBatch = messageHistoryRepository.countUnreadMessagesBatch(readerUserId, validRanges);
+        if (repoBatch != null) {
+            for (SeqRangeRequest range : validRanges) {
+                Long count = repoBatch.get(range.getConversationId());
+                results.put(range.getConversationId(), count == null ? 0L : Math.max(0L, count));
+            }
         }
         return results;
     }

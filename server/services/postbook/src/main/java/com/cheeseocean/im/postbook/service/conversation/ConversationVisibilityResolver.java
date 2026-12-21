@@ -23,6 +23,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -55,7 +57,25 @@ final class ConversationVisibilityResolver {
             boolean superGroup,
             long minSeq,
             long publishedMaxSeq,
-            List<MemberVersionRange> visibleVersionRanges) {
+            List<MemberVersionRange> visibleVersionRanges,
+            long groupMembershipVersion) {
+
+        VisibleConversationRange(
+                String conversationId,
+                boolean authorized,
+                boolean superGroup,
+                long minSeq,
+                long publishedMaxSeq,
+                List<MemberVersionRange> visibleVersionRanges) {
+            this(conversationId, authorized, superGroup, minSeq, publishedMaxSeq, visibleVersionRanges, 0L);
+        }
+    }
+
+    /** 全量分页同步使用的排序会话条目（按活跃时间降序、会话 ID 升序稳定排列）。 */
+    record OrderedConversationEntry(String conversationId, long sortTime) {
+        String toCursor() {
+            return sortTime + "|" + conversationId;
+        }
     }
 
     private final ConversationStateStore conversationStateStore;
@@ -154,7 +174,7 @@ final class ConversationVisibilityResolver {
             }
         }
         if (groupRepository == null || groupMemberRepository == null) {
-            return new ArrayList<>(visible);
+            return fullRequest ? new ArrayList<>(visible) : reorderByRequested(requestedConversationIds, visible);
         }
         if (fullRequest) {
             List<String> joinedGroupIds = groupMemberRepository.findGroupIdsByUserId(userId);
@@ -188,7 +208,7 @@ final class ConversationVisibilityResolver {
             }
         }
         if (missingGroupConvs.isEmpty()) {
-            return new ArrayList<>(visible);
+            return reorderByRequested(requestedConversationIds, visible);
         }
         List<String> candidateGroupIds = new ArrayList<>(missingGroupConvs.keySet());
         List<Group> groups = groupRepository.findByIds(candidateGroupIds);
@@ -201,7 +221,7 @@ final class ConversationVisibilityResolver {
             }
         }
         if (superGroupIds.isEmpty()) {
-            return new ArrayList<>(visible);
+            return reorderByRequested(requestedConversationIds, visible);
         }
         Set<String> memberGroupIds = findMemberGroupIds(userId, superGroupIds);
         for (String groupId : superGroupIds) {
@@ -212,7 +232,124 @@ final class ConversationVisibilityResolver {
                 }
             }
         }
-        return new ArrayList<>(visible);
+        return reorderByRequested(requestedConversationIds, visible);
+    }
+
+    private static List<String> reorderByRequested(List<String> requestedIds, Set<String> visible) {
+        List<String> ordered = new ArrayList<>(visible.size());
+        Set<String> added = new HashSet<>(visible.size());
+        for (String id : requestedIds) {
+            if (id != null && visible.contains(id) && added.add(id)) {
+                ordered.add(id);
+            }
+        }
+        for (String id : visible) {
+            if (added.add(id)) {
+                ordered.add(id);
+            }
+        }
+        return ordered;
+    }
+
+    /**
+     * 解析用户全部可见会话并按“近期活跃优先（updatedAt DESC, conversationId ASC）”稳定排序，
+     * 供全会话游标分页同步使用。
+     */
+    List<OrderedConversationEntry> resolveOrderedFullVisibleConversations(
+            ConversationService conversationService,
+            String userId) {
+        if (isBlank(userId)) {
+            return List.of();
+        }
+        Map<String, Long> sortTimeByConv = new LinkedHashMap<>();
+        List<UserConversation> conversations = conversationService == null
+                ? List.of()
+                : conversationService.getAllConversations(userId);
+        if (conversations != null) {
+            for (UserConversation conversation : conversations) {
+                if (conversation != null && !isBlank(conversation.getConversationId())) {
+                    long sortTime = Math.max(0L, conversation.getUpdatedAt());
+                    sortTimeByConv.merge(conversation.getConversationId(), sortTime, Math::max);
+                }
+            }
+        }
+        if (groupRepository != null && groupMemberRepository != null) {
+            List<String> joinedGroupIds = groupMemberRepository.findGroupIdsByUserId(userId);
+            if (joinedGroupIds != null && !joinedGroupIds.isEmpty()) {
+                List<String> missingGroupIds = joinedGroupIds.stream()
+                        .filter(gid -> !isBlank(gid) && !sortTimeByConv.containsKey(ConversationIdUtil.group(gid)))
+                        .distinct()
+                        .toList();
+                if (!missingGroupIds.isEmpty()) {
+                    List<Group> groups = groupRepository.findByIds(missingGroupIds);
+                    if (groups != null) {
+                        for (Group group : groups) {
+                            if (isActiveSuperGroup(group)) {
+                                sortTimeByConv.putIfAbsent(ConversationIdUtil.group(group.getGroupId()), 0L);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        List<OrderedConversationEntry> ordered = new ArrayList<>(sortTimeByConv.size());
+        for (Map.Entry<String, Long> entry : sortTimeByConv.entrySet()) {
+            ordered.add(new OrderedConversationEntry(entry.getKey(), entry.getValue()));
+        }
+        ordered.sort(Comparator.comparingLong(OrderedConversationEntry::sortTime).reversed()
+                .thenComparing(OrderedConversationEntry::conversationId));
+        return ordered;
+    }
+
+    /**
+     * 冷未读历史回源完成后、回填 Redis 热缓存前二次校验 minSeq/deletedSeq 与群成员版本是否仍与读取快照一致，
+     * 防止扫描期间并发清空会话或退群/变更版本导致脏未读写入热缓存。
+     */
+    Set<String> validateWarmSnapshotsBatch(
+            String userId,
+            Collection<VisibleConversationRange> candidates) {
+        if (isBlank(userId) || candidates == null || candidates.isEmpty()) {
+            return Set.of();
+        }
+        List<String> convIds = new ArrayList<>(candidates.size());
+        Set<String> groupIds = new LinkedHashSet<>();
+        for (VisibleConversationRange candidate : candidates) {
+            if (candidate == null || isBlank(candidate.conversationId())) {
+                continue;
+            }
+            convIds.add(candidate.conversationId());
+            if (candidate.groupMembershipVersion() > 0L) {
+                String gid = extractGroupId(candidate.conversationId());
+                if (gid != null) {
+                    groupIds.add(gid);
+                }
+            }
+        }
+        Map<String, UserConversationSyncPoint> latestSyncPoints = loadSyncPoints(userId, convIds);
+        Map<String, Group> latestGroups = groupIds.isEmpty() ? Map.of() : loadGroupsById(groupIds);
+        Set<String> valid = new LinkedHashSet<>(convIds.size());
+        for (VisibleConversationRange candidate : candidates) {
+            if (candidate == null || isBlank(candidate.conversationId())) {
+                continue;
+            }
+            String convId = candidate.conversationId();
+            UserConversationSyncPoint sp = latestSyncPoints.get(convId);
+            if (sp != null) {
+                long latestMin = Math.max(Math.max(0L, sp.getMinSeq()), Math.max(0L, sp.getDeletedSeq()));
+                if (latestMin > candidate.minSeq()) {
+                    continue;
+                }
+            }
+            if (candidate.groupMembershipVersion() > 0L && groupRepository != null) {
+                String gid = extractGroupId(convId);
+                Group latestGroup = gid == null ? null : latestGroups.get(gid);
+                if (latestGroup == null || latestGroup.getMembershipVersion() != candidate.groupMembershipVersion()) {
+                    continue;
+                }
+            }
+            valid.add(convId);
+        }
+        return valid;
     }
 
     /**
@@ -355,13 +492,17 @@ final class ConversationVisibilityResolver {
                     ? 0L
                     : Math.max(Math.max(0L, sp.getMinSeq()), Math.max(0L, sp.getDeletedSeq()));
             long maxSeq = Math.max(0L, resolvedMaxSeq.getOrDefault(convId, 0L));
+            String gid = extractGroupId(convId);
+            Group group = gid == null ? null : groupsById.get(gid);
+            long groupVersion = group == null ? 0L : Math.max(0L, group.getMembershipVersion());
             results.put(convId, new VisibleConversationRange(
                     convId,
                     true,
                     Boolean.TRUE.equals(superGroupFlags.get(convId)),
                     minSeq,
                     maxSeq,
-                    versionRangesByConv.get(convId)));
+                    versionRangesByConv.get(convId),
+                    groupVersion));
         }
         return results;
     }

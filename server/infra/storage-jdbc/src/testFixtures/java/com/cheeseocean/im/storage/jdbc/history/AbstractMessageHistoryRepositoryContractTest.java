@@ -262,6 +262,55 @@ public abstract class AbstractMessageHistoryRepositoryContractTest {
         assertThat(repository().findMaxPersistedSeqBatch(List.of(batchReq))).containsEntry(convId, 103L);
     }
 
+    @Test
+    void countUnreadMessagesBatchShouldAggregateMultipleRangesWithHolesSelfRevokeAndEpochs() {
+        String c1 = "s:u1:u2";
+        String c2 = "g:batch-unread";
+        String c3 = "s:u1:u3";
+        // c1: seq 2(u2 valid), seq 3(u1 self), seq 5(u2 needUnread=false), seq 6(u2 revoked via mutation), seq 8(u2 valid) -> 2
+        Message c1m2 = message("u2", "u1", null, "c1-2", "s1-2", 2L, ChatType.PRIVATE, ContentType.TEXT, "a".getBytes(), true, MessageStatus.ACCEPTED);
+        Message c1m3 = message("u1", "u2", null, "c1-3", "s1-3", 3L, ChatType.PRIVATE, ContentType.TEXT, "b".getBytes(), true, MessageStatus.ACCEPTED);
+        Message c1m5 = message("u2", "u1", null, "c1-5", "s1-5", 5L, ChatType.PRIVATE, ContentType.TEXT, "c".getBytes(), false, MessageStatus.ACCEPTED);
+        Message c1m6 = message("u2", "u1", null, "c1-6", "s1-6", 6L, ChatType.PRIVATE, ContentType.TEXT, "d".getBytes(), true, MessageStatus.ACCEPTED);
+        Message c1m8 = message("u2", "u1", null, "c1-8", "s1-8", 8L, ChatType.PRIVATE, ContentType.TEXT, "e".getBytes(), true, MessageStatus.ACCEPTED);
+        repository().persist(historyEvent(c1, List.of(c1m2, c1m3, c1m5, c1m6, c1m8)));
+        repository().upsertMutation(mutation("s1-6:REVOKED", "s1-6", c1, "u2", Instant.ofEpochMilli(30_000L)));
+
+        // c2: v1(seq 10), v2(seq 11 excluded by epoch), v4(seq 12 included) -> 2
+        Message c2m10 = groupMsg("u2", "batch-unread", "c2-10", "s2-10", 10L, 1L);
+        Message c2m11 = groupMsg("u2", "batch-unread", "c2-11", "s2-11", 11L, 2L);
+        Message c2m12 = groupMsg("u2", "batch-unread", "c2-12", "s2-12", 12L, 4L);
+        repository().persist(historyEvent(c2, List.of(c2m10, c2m11, c2m12)));
+
+        // c3: only self-sent message -> 0
+        Message c3m1 = message("u1", "u3", null, "c3-1", "s3-1", 1L, ChatType.PRIVATE, ContentType.TEXT, "self".getBytes(), true, MessageStatus.ACCEPTED);
+        repository().persist(historyEvent(c3, List.of(c3m1)));
+
+        SeqRangeRequest r1 = new SeqRangeRequest();
+        r1.setConversationId(c1);
+        r1.setBeginSeq(1L);
+        r1.setEndSeq(10L);
+
+        SeqRangeRequest r2 = new SeqRangeRequest();
+        r2.setConversationId(c2);
+        r2.setBeginSeq(9L);
+        r2.setEndSeq(15L);
+        r2.setVisibleVersionRanges(List.of(
+                new MemberVersionRange(1L, 2L),
+                new MemberVersionRange(4L, Long.MAX_VALUE)));
+
+        SeqRangeRequest r3 = new SeqRangeRequest();
+        r3.setConversationId(c3);
+        r3.setBeginSeq(0L);
+        r3.setEndSeq(5L);
+
+        Map<String, Long> counts = repository().countUnreadMessagesBatch("u1", List.of(r1, r2, r3));
+        assertThat(counts)
+                .containsEntry(c1, 2L)
+                .containsEntry(c2, 2L)
+                .containsEntry(c3, 0L);
+    }
+
     private static Message groupMsg(
             String senderId, String groupId, String clientId, String serverId, long seq, long membershipVersion) {
         Message msg = message(

@@ -68,6 +68,18 @@ public interface MessageHistoryQueryService {
     }
 
     /**
+     * 批量按会话序列区间拉取多会话消息页，同时叠加单次响应总字节预算保护；
+     * 默认委托至 3 参版本以兼容已有实现与测试替身。
+     */
+    default Map<String, SeqRangePage> pullMessagesPagesBatch(
+            List<SeqRangeRequest> ranges,
+            int limitPerConversation,
+            int maxTotalMessages,
+            int maxTotalBytes) {
+        return pullMessagesPagesBatch(ranges, limitPerConversation, maxTotalMessages);
+    }
+
+    /**
      * 统计指定读者在 {@code (afterSeq, upToSeq]} 区间内真实未读收件消息数
      *（排除自身发送、明确不计未读与已撤回消息，且不计 seq 空洞）；返回负数表示当前实现不支持。
      */

@@ -383,6 +383,22 @@ public final class ImMetrics {
                 "action", action == null || action.isBlank() ? "unknown" : action);
     }
 
+    /**
+     * 记录同步补拉单次请求保护结果（completed/truncated_conversations/truncated_messages/truncated_bytes）。
+     */
+    public static void syncPull(String outcome) {
+        count("cheeseim.sync.pull",
+                "outcome", outcome == null || outcome.isBlank() ? "unknown" : outcome);
+    }
+
+    /**
+     * 记录冷缓存未读重算校准结果（exact/budget_deferred/stale_skipped）。
+     */
+    public static void coldUnreadCalibration(String outcome) {
+        count("cheeseim.sync.cold_unread",
+                "outcome", outcome == null || outcome.isBlank() ? "unknown" : outcome);
+    }
+
     private static String result(boolean success) {
         return success ? "success" : "failure";
     }

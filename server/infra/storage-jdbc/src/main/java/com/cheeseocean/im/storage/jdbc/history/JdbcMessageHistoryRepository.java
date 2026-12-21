@@ -729,6 +729,70 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     @Override
+    public Map<String, Long> countUnreadMessagesBatch(String readerUserId, List<SeqRangeRequest> ranges) {
+        if (JdbcSqlSupport.isBlank(readerUserId) || ranges == null || ranges.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> results = new LinkedHashMap<>(ranges.size());
+        List<SeqRangeRequest> queryable = new ArrayList<>(ranges.size());
+        for (SeqRangeRequest range : ranges) {
+            if (range == null || JdbcSqlSupport.isBlank(range.getConversationId())) {
+                continue;
+            }
+            String convId = range.getConversationId();
+            results.putIfAbsent(convId, 0L);
+            if (range.getEndSeq() <= range.getBeginSeq()) {
+                continue;
+            }
+            if (range.getVisibleVersionRanges() != null && range.getVisibleVersionRanges().isEmpty()) {
+                continue;
+            }
+            queryable.add(range);
+        }
+        if (queryable.isEmpty()) {
+            return results;
+        }
+        ImMessageHistory m = IM_MESSAGE_HISTORY.as("m");
+        ImMessageMutation mu = IM_MESSAGE_MUTATION.as("mu");
+        int chunkSize = 25;
+        for (int start = 0; start < queryable.size(); start += chunkSize) {
+            List<SeqRangeRequest> chunk = queryable.subList(start, Math.min(queryable.size(), start + chunkSize));
+            Condition rangeDisjunction = null;
+            for (SeqRangeRequest range : chunk) {
+                Condition perConv = m.CONVERSATION_ID.eq(range.getConversationId())
+                        .and(m.SEQ.gt(range.getBeginSeq()))
+                        .and(m.SEQ.le(range.getEndSeq()))
+                        .and(buildVersionCondition(m.MEMBERSHIP_VERSION, range.getVisibleVersionRanges()));
+                rangeDisjunction = rangeDisjunction == null ? perConv : rangeDisjunction.or(perConv);
+            }
+            if (rangeDisjunction == null) {
+                continue;
+            }
+            dsl.select(m.CONVERSATION_ID, DSL.count())
+                    .from(m)
+                    .leftJoin(mu)
+                    .on(mu.CONVERSATION_ID.eq(m.CONVERSATION_ID)
+                            .and(mu.SERVER_MSG_ID.eq(m.SERVER_MSG_ID))
+                            .and(mu.MUTATION_TYPE.eq(MessageMutationTypeEnum.REVOKED.getCode())))
+                    .where(rangeDisjunction)
+                    .and(m.SENDER_ID.ne(readerUserId))
+                    .and(DSL.coalesce(m.STATUS, 0).ne(MessageStatus.REVOKED.getCode()))
+                    .and(m.NEED_UNREAD_COUNT.isTrue())
+                    .and(mu.MUTATION_ID.isNull())
+                    .groupBy(m.CONVERSATION_ID)
+                    .fetch()
+                    .forEach(row -> {
+                        String convId = row.value1();
+                        Integer cnt = row.value2();
+                        if (convId != null && cnt != null) {
+                            results.put(convId, Math.max(0L, cnt.longValue()));
+                        }
+                    });
+        }
+        return results;
+    }
+
+    @Override
     public long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges) {
         if (JdbcSqlSupport.isBlank(conversationId)) {
             return 0L;

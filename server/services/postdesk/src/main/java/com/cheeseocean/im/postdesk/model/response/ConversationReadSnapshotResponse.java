@@ -14,4 +14,5 @@ public class ConversationReadSnapshotResponse {
     private long readSeq;
     private long maxSeq;
     private long unreadCount;
+    private boolean unreadPendingCalibration;
 }

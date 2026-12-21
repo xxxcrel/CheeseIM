@@ -13,7 +13,9 @@ import com.cheeseocean.im.postdesk.model.response.ConversationIdsHashResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationIdsResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationIncrementalSyncResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationControlEventSyncResponse;
+import com.cheeseocean.im.postdesk.model.response.ConversationMaxSeqPageResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationMaxSeqResponse;
+import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotPageResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationResponse;
 import com.cheeseocean.im.postdesk.model.response.HistoryMessageResponse;
@@ -112,11 +114,29 @@ public class ConversationController {
         return conversationFacade.getConversationMaxSeqs(session, conversationIds);
     }
 
+    @GetMapping("/max-seqs/page")
+    public ConversationMaxSeqPageResponse getConversationMaxSeqsPage(
+            SessionPrincipal session,
+            @RequestParam(required = false) List<String> conversationIds,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "50") int limit) {
+        return conversationFacade.getConversationMaxSeqsPage(session, conversationIds, cursor, limit);
+    }
+
     @GetMapping("/read-snapshots")
     public List<ConversationReadSnapshotResponse> getConversationReadSnapshots(
             SessionPrincipal session,
             @RequestParam(required = false) List<String> conversationIds) {
         return conversationFacade.getConversationReadSnapshots(session, conversationIds);
+    }
+
+    @GetMapping("/read-snapshots/page")
+    public ConversationReadSnapshotPageResponse getConversationReadSnapshotsPage(
+            SessionPrincipal session,
+            @RequestParam(required = false) List<String> conversationIds,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "50") int limit) {
+        return conversationFacade.getConversationReadSnapshotsPage(session, conversationIds, cursor, limit);
     }
 
     @GetMapping("/not-notify")

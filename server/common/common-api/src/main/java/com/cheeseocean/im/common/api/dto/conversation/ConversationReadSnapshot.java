@@ -30,4 +30,8 @@ public class ConversationReadSnapshot implements Serializable {
      * 当前未读数。
      */
     private long unreadCount;
+    /**
+     * 标识当前未读数是否因冷回源预算耗尽或扫描期间状态变更而处于待校准状态（非精确值）。
+     */
+    private boolean unreadPendingCalibration;
 }

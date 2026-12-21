@@ -1,10 +1,13 @@
 package com.cheeseocean.im.common.api.conversation;
 
+import com.cheeseocean.im.common.api.dto.conversation.ConversationMaxSeqPage;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
+import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshotPage;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
 import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -26,6 +29,23 @@ public interface ConversationSyncService {
     Map<String, Long> getConversationMaxSeqs(String userId, List<String> conversationIds);
 
     /**
+     * 分页查询用户可见会话的最大序列号，同时支持显式 ID 列表与全会话游标续拉。
+     */
+    default ConversationMaxSeqPage getConversationMaxSeqsPage(
+            String userId,
+            List<String> conversationIds,
+            String cursor,
+            int limit) {
+        ConversationMaxSeqPage page = new ConversationMaxSeqPage();
+        Map<String, Long> all = getConversationMaxSeqs(userId, conversationIds);
+        if (all != null) {
+            page.setMaxSeqs(new LinkedHashMap<>(all));
+        }
+        page.setHasMore(false);
+        return page;
+    }
+
+    /**
      * 按会话维度的 seq 区间拉取历史消息。
      */
     PullMessages pullMessagesBySeqRanges(String userId, List<SeqRangeRequest> ranges, int limitPerConversation);
@@ -36,6 +56,23 @@ public interface ConversationSyncService {
      * <p>当 {@code conversationIds} 为空时，返回用户全部会话的快照映射。
      */
     Map<String, ConversationReadSnapshot> getConversationReadSnapshots(String userId, List<String> conversationIds);
+
+    /**
+     * 分页查询用户可见会话的读写水位快照，同时支持显式 ID 列表与全会话游标续拉。
+     */
+    default ConversationReadSnapshotPage getConversationReadSnapshotsPage(
+            String userId,
+            List<String> conversationIds,
+            String cursor,
+            int limit) {
+        ConversationReadSnapshotPage page = new ConversationReadSnapshotPage();
+        Map<String, ConversationReadSnapshot> all = getConversationReadSnapshots(userId, conversationIds);
+        if (all != null) {
+            page.setSnapshots(new LinkedHashMap<>(all));
+        }
+        page.setHasMore(false);
+        return page;
+    }
 
     /**
      * 确认用户在指定会话中的已读位点。
