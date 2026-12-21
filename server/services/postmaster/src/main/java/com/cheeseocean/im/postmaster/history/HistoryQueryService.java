@@ -196,10 +196,20 @@ public class HistoryQueryService implements MessageHistoryQueryService {
             return page;
         }
 
-        // 若异步历史写入滞后于 Redis maxSeq，钳制本次查询上界至 durableSeq 并标记未完成，防止客户端跳过尚未落库的消息。
+        // 结合最大已落盘水位 durableSeq 与最小在途待落盘 seq 计算连续安全上界：
+        // - 未使用空号不在 pending 集合中，可正常跨越并完成；
+        // - 仍处于 HISTORY 异步通道中的更小承诺 seq 会将安全上界钳制至 minPendingSeq - 1 并标记 completed=false。
         Long durableSeq = resolveDurableSeq(conversationId);
-        boolean clampedByDurableSeq = durableSeq != null && durableSeq > 0L && endSeq > durableSeq;
-        long queryEndSeq = clampedByDurableSeq ? durableSeq : endSeq;
+        Long minPendingSeq = resolveMinPendingHistorySeq(conversationId);
+        Long safeDurableFrontier = (durableSeq != null && durableSeq > 0L) ? durableSeq : null;
+        if (minPendingSeq != null && minPendingSeq > 0L) {
+            long pendingSafeBound = Math.max(0L, minPendingSeq - 1L);
+            safeDurableFrontier = safeDurableFrontier == null
+                    ? pendingSafeBound
+                    : Math.min(safeDurableFrontier, pendingSafeBound);
+        }
+        boolean clampedByDurableSeq = safeDurableFrontier != null && endSeq > safeDurableFrontier;
+        long queryEndSeq = clampedByDurableSeq ? safeDurableFrontier : endSeq;
         if (queryEndSeq < beginSeq) {
             long covered = Math.max(0L, beginSeq - 1L);
             page.setMessages(new ArrayList<>());
@@ -283,6 +293,17 @@ public class HistoryQueryService implements MessageHistoryQueryService {
         }
         try {
             return conversationStateStore.getConversationDurableSeq(conversationId);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private Long resolveMinPendingHistorySeq(String conversationId) {
+        if (conversationStateStore == null) {
+            return null;
+        }
+        try {
+            return conversationStateStore.getMinPendingHistorySeq(conversationId);
         } catch (RuntimeException ignored) {
             return null;
         }

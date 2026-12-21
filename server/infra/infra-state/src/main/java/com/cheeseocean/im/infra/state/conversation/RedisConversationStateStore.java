@@ -149,6 +149,32 @@ public class RedisConversationStateStore implements ConversationStateStore {
             end
             return current
             """, Long.class);
+    private static final DefaultRedisScript<Long> REGISTER_PENDING_HISTORY_SEQS_SCRIPT = new DefaultRedisScript<>("""
+            local key = KEYS[1]
+            local ttlSeconds = tonumber(ARGV[1]) or 0
+            local added = 0
+            for i = 2, #ARGV do
+                local seq = tonumber(ARGV[i])
+                if seq ~= nil and seq > 0 then
+                    added = added + redis.call('ZADD', key, seq, tostring(seq))
+                end
+            end
+            if ttlSeconds > 0 then
+                redis.call('EXPIRE', key, ttlSeconds)
+            end
+            return added
+            """, Long.class);
+    private static final DefaultRedisScript<Long> COMPLETE_PENDING_HISTORY_SEQS_SCRIPT = new DefaultRedisScript<>("""
+            local key = KEYS[1]
+            local removed = 0
+            for i = 1, #ARGV do
+                local seq = ARGV[i]
+                if seq ~= nil and seq ~= '' then
+                    removed = removed + redis.call('ZREM', key, seq)
+                end
+            end
+            return removed
+            """, Long.class);
     private static final DefaultRedisScript<Long> WARM_UNREAD_STATE_SCRIPT = new DefaultRedisScript<>("""
             local readKey = KEYS[1]
             local maxKey = KEYS[2]
@@ -445,6 +471,90 @@ public class RedisConversationStateStore implements ConversationStateStore {
             return null;
         }
         return parseLong(redisTemplate.opsForValue().get(RedisKeys.convDurableSeq(conversationId)));
+    }
+
+    @Override
+    public void registerPendingHistorySeqsBatch(Map<String, List<Long>> seqsByConversation) {
+        if (seqsByConversation == null || seqsByConversation.isEmpty()) {
+            return;
+        }
+        String ttlArg = String.valueOf(Math.max(0L, ttlSeconds));
+        List<LuaInvocation> invocations = new ArrayList<>(seqsByConversation.size());
+        for (Map.Entry<String, List<Long>> entry : seqsByConversation.entrySet()) {
+            if (entry.getKey() == null || entry.getKey().isBlank()
+                    || entry.getValue() == null || entry.getValue().isEmpty()) {
+                continue;
+            }
+            List<String> args = new ArrayList<>(entry.getValue().size() + 1);
+            args.add(ttlArg);
+            for (Long seq : entry.getValue()) {
+                if (seq != null && seq > 0L) {
+                    args.add(String.valueOf(seq));
+                }
+            }
+            if (args.size() > 1) {
+                invocations.add(new LuaInvocation(
+                        List.of(RedisKeys.convPendingHistorySeqs(entry.getKey())), args));
+            }
+        }
+        if (invocations.isEmpty()) {
+            return;
+        }
+        if (invocations.size() == 1) {
+            LuaInvocation single = invocations.get(0);
+            redisTemplate.execute(
+                    REGISTER_PENDING_HISTORY_SEQS_SCRIPT, single.keys(), single.args().toArray(Object[]::new));
+            return;
+        }
+        RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, REGISTER_PENDING_HISTORY_SEQS_SCRIPT, ReturnType.INTEGER, invocations);
+    }
+
+    @Override
+    public void completePendingHistorySeqsBatch(Map<String, List<Long>> seqsByConversation) {
+        if (seqsByConversation == null || seqsByConversation.isEmpty()) {
+            return;
+        }
+        List<LuaInvocation> invocations = new ArrayList<>(seqsByConversation.size());
+        for (Map.Entry<String, List<Long>> entry : seqsByConversation.entrySet()) {
+            if (entry.getKey() == null || entry.getKey().isBlank()
+                    || entry.getValue() == null || entry.getValue().isEmpty()) {
+                continue;
+            }
+            List<String> args = new ArrayList<>(entry.getValue().size());
+            for (Long seq : entry.getValue()) {
+                if (seq != null && seq > 0L) {
+                    args.add(String.valueOf(seq));
+                }
+            }
+            if (!args.isEmpty()) {
+                invocations.add(new LuaInvocation(
+                        List.of(RedisKeys.convPendingHistorySeqs(entry.getKey())), args));
+            }
+        }
+        if (invocations.isEmpty()) {
+            return;
+        }
+        if (invocations.size() == 1) {
+            LuaInvocation single = invocations.get(0);
+            redisTemplate.execute(
+                    COMPLETE_PENDING_HISTORY_SEQS_SCRIPT, single.keys(), single.args().toArray(Object[]::new));
+            return;
+        }
+        RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, COMPLETE_PENDING_HISTORY_SEQS_SCRIPT, ReturnType.INTEGER, invocations);
+    }
+
+    @Override
+    public Long getMinPendingHistorySeq(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return null;
+        }
+        Set<String> minSet = redisTemplate.opsForZSet().range(RedisKeys.convPendingHistorySeqs(conversationId), 0, 0);
+        if (minSet == null || minSet.isEmpty()) {
+            return null;
+        }
+        return parseLong(minSet.iterator().next());
     }
 
     @Override

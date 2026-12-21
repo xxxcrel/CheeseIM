@@ -351,7 +351,9 @@ final class ConversationVisibilityResolver {
 
         for (String convId : authorizedIds) {
             UserConversationSyncPoint sp = syncPointsByConv.get(convId);
-            long minSeq = sp == null ? 0L : Math.max(0L, sp.getMinSeq());
+            long minSeq = sp == null
+                    ? 0L
+                    : Math.max(Math.max(0L, sp.getMinSeq()), Math.max(0L, sp.getDeletedSeq()));
             long maxSeq = Math.max(0L, resolvedMaxSeq.getOrDefault(convId, 0L));
             results.put(convId, new VisibleConversationRange(
                     convId,

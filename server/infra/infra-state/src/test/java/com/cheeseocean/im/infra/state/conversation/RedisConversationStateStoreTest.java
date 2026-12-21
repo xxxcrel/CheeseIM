@@ -318,5 +318,26 @@ class RedisConversationStateStoreTest {
         assertTrue(readOnlyScript.getScriptAsString().contains("redis.call('DEL', unreadKey)"),
                 "超级群已读推进必须清理遗留 uc:unread");
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void pendingHistorySeqsShouldRegisterCompleteAndQueryLowestPendingSeq() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        org.springframework.data.redis.core.ZSetOperations<String, String> zsetOps =
+                mock(org.springframework.data.redis.core.ZSetOperations.class);
+        when(redisTemplate.opsForZSet()).thenReturn(zsetOps);
+        when(zsetOps.range(RedisKeys.convPendingHistorySeqs("s:u1:u2"), 0, 0))
+                .thenReturn(java.util.Set.of("102"));
+
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 604_800L, 600L);
+        store.registerPendingHistorySeqsBatch(Map.of("s:u1:u2", List.of(101L, 102L, 103L)));
+        assertEquals(102L, store.getMinPendingHistorySeq("s:u1:u2"));
+
+        store.completePendingHistorySeqsBatch(Map.of("s:u1:u2", List.of(101L, 103L)));
+        verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.convPendingHistorySeqs("s:u1:u2"))),
+                eq("604800"), eq("101"), eq("102"), eq("103"));
+        verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.convPendingHistorySeqs("s:u1:u2"))),
+                eq("101"), eq("103"));
+    }
 }
 

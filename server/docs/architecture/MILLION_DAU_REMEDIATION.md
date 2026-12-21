@@ -5,7 +5,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 评审基线 | 2026-12-19，Git `ca5e8e1c` |
-| 状态 | [P0-01 已通过](P0_01_ACCEPTANCE_REVIEW.md)；[P0-02 专项已通过](P0_02_ACCEPTANCE_REVIEW.md)（§11，S01 阻断解除）。P0-06、P0-03、P0-04 本地实现与回归/契约/门禁均已通过、集群实测单独跟踪；下一项进入 P0-05 → 07。百万 DAU 生产验收待完成 |
+| 状态 | [P0-01 已通过](P0_01_ACCEPTANCE_REVIEW.md)；[P0-02 专项已通过](P0_02_ACCEPTANCE_REVIEW.md)（§11，S01 阻断解除）。P0-06、P0-03、P0-04、P0-05 本地实现与回归/契约/门禁均已通过、集群实测单独跟踪；下一项进入 P0-07。百万 DAU 生产验收待完成 |
 | 发布前提 | 全计划均处于开发期，尚无生产版本。可直接调整内部协议、存储结构及服务契约，无需历史版本兼容、迁移、混部及降级方案。同步调整服务、SDK 和客户端，按同版本及初始化表结构验收，完整保留同版本重放、故障恢复与安全验证 |
 | 主验收环境 | 七服务拆分部署，Kafka、Redis Cluster、PostgreSQL，TCP 与 WebSocket 混合接入 |
 | 交付目标 | 每一条已受理消息可核账，断线与重放后可收敛，在明确的流量分布和资源预算下给出容量上限 |
@@ -67,8 +67,8 @@ P0 按用户可见结果验收。候选方案需要单独说明触发条件。�
 | 本地回归通过（集群待验） | [P0-06 观测与压测对账](#p0-06) | 同步与异步计数一致，空样本、错收、漏收和异常送达率都能触发失败；集群采样及对账验证单独跟踪 |
 | 本地回归通过（集群待验） | [P0-03 超级群可见水位](#p0-03) | 读扩散切换、退群重入和冷缓存下，单查、批查、补拉与已读上限一致；11 模块单测/存储契约/架构门禁已通过 |
 | 本地回归通过（集群待验） | [P0-04 消息身份](#p0-04) | 跨网关确定性稳定 `serverMsgId`、入站定序前按业务三元组/正文核对与历史批写确定性冲突缩批隔离已通过回归 |
-| 下一项 | [P0-05 迟到历史](#p0-05) | 验证已越过游标的迟到消息可恢复，并与未使用空号严格区分 |
-| 集群验证 | [P0-07 权限与序号](#p0-07) | 权限变更和 Redis 切换故障演练通过，无越权或序号复用 |
+| 本地回归通过（集群待验） | [P0-05 迟到历史](#p0-05) | 在途待落盘前沿与未使用空号分离、越过游标迟到补写 `HISTORY_GAP_REPAIRED` 控制事件与 `max(minSeq, deletedSeq)` 删除保护已通过回归 |
+| 下一项（集群/故障验证） | [P0-07 权限与序号](#p0-07) | 权限变更和 Redis 切换故障演练通过，无越权或序号复用 |
 | 容量与发布 | P1 按第 4 节实测瓶颈实施，再按第 6 节灰度 | 混合负载、故障恢复与长稳达标。P2 独立排期 |
 
 ### 1.3 实施前需要确定的业务规则
@@ -220,6 +220,8 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 <a id="p0-05"></a>
 
 ### P0-05　区分未使用空号与迟到历史，补齐旧游标
+
+**状态：本地实现与回归已通过，待集群实测。** 通过 `conv:pendingHistory:<convId>`（单 key ZSET Lua）仅追踪已提交至 `HISTORY` 队列的承诺 seq，保留 `ConversationSeqAllocator` 唯一分配路径与未使用空号跨越能力；[HistoryQueryService](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/HistoryQueryService.java) 结合 `durableSeq` 与 `minPendingHistorySeq - 1` 钳制安全拉取上界并在存在更小在途消息时返回 `completed=false`；[BlockHistoryPersistenceService](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/BlockHistoryPersistenceService.java) 在落盘后移除 pending 项并检测 `seq < priorDurableSeq` 的越游标迟到补写，幂等写入 `ControlEventTypeEnum.HISTORY_GAP_REPAIRED`（经既有 `/control-events` 游标同步，不改 `message_protocol.proto`、不发重复响铃推送）并失效非发送方热未读；[ConversationVisibilityResolver](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/conversation/ConversationVisibilityResolver.java) 与 [ConversationPermissionServiceImpl](../../services/postbook/src/main/java/com/cheeseocean/im/postbook/service/permission/ConversationPermissionServiceImpl.java) 统一按 `max(minSeq, deletedSeq)` 拦截删除/清空后的迟到内容复活。
 
 **证据。** [BlockHistoryPersistenceService 第 57 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/history/BlockHistoryPersistenceService.java#L57) 按已持久化的最大序号更新 durableSeq。[JdbcMessageHistoryRepository 第 400 行](../../infra/storage-jdbc/src/main/java/com/cheeseocean/im/storage/jdbc/history/JdbcMessageHistoryRepository.java#L400) 在未超过分页限制时将查询终点视为已覆盖。H2 实验写入 101、103 后查询得到两条、覆盖至 103、完成为真。补写 102 后从 104 继续得到零条，重读旧范围才得到三条。该实验验证迟到条件下的游标行为，触发条件包括隔离后重放或乱序修复。
 

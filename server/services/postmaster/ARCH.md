@@ -50,7 +50,7 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 
 ## 4. 消息历史持久化
 
-- **微批落盘与 `durableSeq` 一致性**：`HistoryEventListener.onBatch` 按微批（默认 `batchSize=200, batchIntervalMs=5`）解码整批 `HistoryEvent`（单条解析失败携带索引抛 `BatchMessageProcessingException`）并调用 `BlockHistoryPersistenceService.persistBatch`。落库提交后单调推进会话 Redis `conv:durableSeq:{conversationId}`；`HistoryQueryService.pullMessagesPageBySeqRange` 检测到 `endSeq > durableSeq` 时将本次查询钳制至 `durableSeq` 并返回 `completed=false`，防止异步写滞后导致客户端静默跳过消息。
+- **微批落盘、`durableSeq` 与在途缺口前沿一致性**：`IngressEventListener` 发布 `HISTORY` 前经 `registerPendingHistorySeqsBatch` 登记已承诺待落盘 seq（不登记未使用分配空号），群消息同时携带 `membership_version` 并单调推进 `conv:pubState` 与 `conv:maxSeq`；`HistoryEventListener.onBatch` 按微批（默认 `batchSize=200, batchIntervalMs=5`）解码并调用 `BlockHistoryPersistenceService.persistBatch`，提交后移除已落盘 pending seq 并单调推进 `conv:durableSeq:{conversationId}`；若检测到 `seq < priorDurableSeq` 的迟到补写，自动失效非发送方热未读并写入幂等 `HISTORY_GAP_REPAIRED` 控制事件（供 `/control-events` 游标发现重拉）。`HistoryQueryService.pullMessagesPageBySeqRange` 结合 `durableSeq` 与 `minPendingHistorySeq - 1` 计算安全前沿：未使用空号正常跨越完成，在途未落盘缺口钳制上界并返回 `completed=false`；查询接口统一应用 `max(minSeq, deletedSeq)` 与 `visibleVersionRanges` 过滤（空集合 fail-closed）及撤回覆盖。
 - **附件元数据**：`ContentType.hasAttachment()`（IMAGE/VOICE/VIDEO/FILE）的消息，从 content JSON 提取 `attachmentId` 后批量 upsert 附件元数据；`HistoryQueryService` 按 `attachmentId` 点查并校验会话权限。
 - **存储扩展边界**：`postmaster` 只依赖 `MessageHistoryRepository` 的纯 `MessageSlot` 分页契约与 model，不绑定物理布局。PostgreSQL 主实现（`storage-jdbc` + `storage-postgres`）采用按行存储与 32 路 HASH 分区 / Citus 共置分布，MySQL / MongoDB 扩展适配器通过 `cheeseim.storage.type` 条件切换（见 [STORAGE.md](../../docs/architecture/STORAGE.md)）。
 

@@ -444,16 +444,24 @@ public class IngressEventListener {
         // Stage 4a: 会话视图维护（严格位于 HISTORY 确认之后、热水位暴露与 DELIVERY/completeBatch 之前）
         Map<String, String> viewReadyTokens = ensureConversationsIfNeeded(batches, groupPermissions);
 
-        // Stage 4b: 热水位推进与会话最大 seq 写入
+        // Stage 4b: 在取得 HISTORY broker ACK 后、暴露新水位之前登记在途承诺历史 seq，再推进用户与会话热水位
         List<ConversationStateStore.UserMaxSeqAdvance> userAdvances = new ArrayList<>();
         Map<UserConvKey, PendingUserAdvance> mergedUserAdvances = new LinkedHashMap<>();
         Map<String, ConversationStateStore.PublishedProgress> convPublished = new LinkedHashMap<>();
+        Map<String, List<Long>> pendingHistorySeqsByConv = new LinkedHashMap<>();
         boolean hasVersionedGroupPublish = false;
         for (RunBatch batch : batches) {
             if (batch.storageMsgList.isEmpty() || batch.seqBatch == null) {
                 continue;
             }
             EventCtx msgSample = batch.storageMsgList.get(0);
+            List<Long> convPendingSeqs = pendingHistorySeqsByConv.computeIfAbsent(
+                    msgSample.convId(), ignored -> new ArrayList<>());
+            for (EventCtx ctx : batch.storageMsgList) {
+                if (ctx.msg() != null && ctx.msg().getSeq() != null && ctx.msg().getSeq() > 0L) {
+                    convPendingSeqs.add(ctx.msg().getSeq());
+                }
+            }
             long currentMaxSeq = batch.seqBatch.endSeq();
             long membershipVersion = msgSample.msg().getChatType() == ChatType.GROUP
                     ? Math.max(0L, msgSample.msg().getMembershipVersion())
@@ -474,6 +482,7 @@ public class IngressEventListener {
                 return left;
             });
         }
+        registerPendingHistoryCommitments(pendingHistorySeqsByConv);
         if (conversationStateStore != null && userMaxSeqPersistenceWriter != null && !mergedUserAdvances.isEmpty()) {
             for (Map.Entry<UserConvKey, PendingUserAdvance> entry : mergedUserAdvances.entrySet()) {
                 UserConvKey key = entry.getKey();
@@ -1296,6 +1305,18 @@ public class IngressEventListener {
     private String inboxKey(Message message) {
         return RedisKeys.ingressMessageInbox(
                 IngressMessageFingerprint.serverMessageId(message.getServerMsgId()));
+    }
+
+    private void registerPendingHistoryCommitments(Map<String, List<Long>> seqsByConv) {
+        if (conversationStateStore == null || seqsByConv == null || seqsByConv.isEmpty()) {
+            return;
+        }
+        try {
+            conversationStateStore.registerPendingHistorySeqsBatch(seqsByConv);
+        } catch (RuntimeException exception) {
+            // 仅作读路径安全前沿辅助；Redis 抖动不阻断水位推进，迟到落盘另有控制事件补齐兜底。
+            log.warn("登记在途待落盘历史 seq 集合失败，conversations={}", seqsByConv.size(), exception);
+        }
     }
 
     private void addHistoryEvent(

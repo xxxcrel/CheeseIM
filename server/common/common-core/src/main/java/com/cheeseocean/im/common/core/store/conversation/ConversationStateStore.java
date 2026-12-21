@@ -149,6 +149,25 @@ public interface ConversationStateStore {
     }
 
     /**
+     * 登记已提交至 HISTORY 队列、承诺持久化但尚未落库的 seq 集合，用于将未使用空号与在途未落盘缺口严格分离。
+     */
+    default void registerPendingHistorySeqsBatch(Map<String, List<Long>> seqsByConversation) {
+    }
+
+    /**
+     * 在历史落库提交后移除对应已持久化 seq，推进连续安全历史前沿。
+     */
+    default void completePendingHistorySeqsBatch(Map<String, List<Long>> seqsByConversation) {
+    }
+
+    /**
+     * 查询会话当前仍未落盘的最小承诺历史 seq；无在途缺口或不可用时返回 {@code null}。
+     */
+    default Long getMinPendingHistorySeq(String conversationId) {
+        return null;
+    }
+
+    /**
      * 批量查询多个会话已持久化落库的最大 seq；缺失会话不出现在返回 Map 中。
      */
     default Map<String, Long> getConversationDurableSeqBatch(List<String> conversationIds) {

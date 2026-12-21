@@ -113,7 +113,9 @@ public class ConversationPermissionServiceImpl implements ConversationPermission
         if (syncPointRepository == null) {
             return 0L;
         }
-        return Math.max(0L, syncPointRepository.getMinSeq(userId, conversationId));
+        long minSeq = Math.max(0L, syncPointRepository.getMinSeq(userId, conversationId));
+        long deletedSeq = Math.max(0L, syncPointRepository.getDeletedSeq(userId, conversationId));
+        return Math.max(minSeq, deletedSeq);
     }
 
     private List<MemberVersionRange> loadMemberVersionRanges(String userId, String groupId) {
