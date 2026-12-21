@@ -1,7 +1,7 @@
 ${AnsiColor.BRIGHT_YELLOW}
-  █▀▀█ █▀▀█ █▀▀▀ ▀▀█▀▀ █▀▀█ █▀▀▀ █▀▀▀ ▀▀█▀▀ █▀▀█ █▀▀▀
-  █▀▀▀ █  █ ▀▀▀█   █   █  █ █▀▀▀ █▀▀▀   █   █    █▀▀▀
-  ▀    ▀▀▀▀ ▀▀▀▀   ▀   ▀▀▀▀ ▀    ▀    ▀▀▀▀▀ ▀▀▀▀ ▀▀▀▀
+  █▀▀█ █▀▀█ █▀▀▀ ▀▀█▀▀ █▀▀█ █▀▀▀ █▀▀▀ ▀█▀ █▀▀█ █▀▀▀
+  █▀▀▀ █  █ ▀▀▀█   █   █  █ █▀▀▀ █▀▀▀  █  █    █▀▀▀
+  ▀    ▀▀▀▀ ▀▀▀▀   ▀   ▀▀▀▀ ▀    ▀    ▀▀▀ ▀▀▀▀ ▀▀▀▀
 ${AnsiColor.BRIGHT_CYAN}                                            CheeseIM™${AnsiColor.DEFAULT}
 
   PostOffice: TCP/WebSocket Connection Gateway
