@@ -24,6 +24,7 @@ import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.postmaster.listener.IngressEventListener;
+import com.cheeseocean.im.postmaster.listener.IngressPostCommitFanoutCoordinator;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
@@ -188,11 +189,15 @@ class P003SuperGroupHistoryAndIngressTest {
         });
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue, new ObjectMapper(), 786432),
-                groupFacade, new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288), state, writer, inbox,
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(200, 10, 524288)),
+                groupFacade,
+                new DefaultMessagePolicyEngine(),
+                state,
+                writer,
+                inbox,
                 historyRepo,
-                null,
                 false);
 
         Message msg = new Message();

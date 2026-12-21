@@ -92,15 +92,15 @@ class IngressEventListenerTest {
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queueAdapter, new ObjectMapper(), 786432),
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queueAdapter, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(500, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(500, 10, 524288),
                 stateStore,
                 writer,
                 inboxStore(),
                 historyRepository,
-                null,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -370,10 +370,11 @@ class IngressEventListenerTest {
             return result;
         });
         return new IngressEventListener(
-                new MessageProducer(queueAdapter, new ObjectMapper(), 786432),
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queueAdapter, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(500, 10, 524288)),
                 groupMembershipFacade,
                 new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(500, 10, 524288),
                 inboxStore(),
                 historyRepository,
                 conversationService);

@@ -32,28 +32,22 @@ import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.common.core.util.IdGenerator;
-import com.cheeseocean.im.postmaster.sender.MessageProducer;
-import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.MessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.MessageRouteDecision;
-import com.cheeseocean.im.postmaster.service.SuperGroupSeqNudgeService;
 import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
-import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -73,15 +67,13 @@ public class IngressEventListener {
     private static final Logger log = CommonLoggers.POSTMASTER;
     private static final long MAX_INBOX_LEASE_WAIT_MS = 5_000L;
 
-    private final MessageProducer messageProducer;
+    private final IngressPostCommitFanoutCoordinator fanoutCoordinator;
     private final GroupMembershipFacade groupMembershipFacade;
     private final MessagePolicyEngine messagePolicyEngine;
-    private final GroupFanoutPlanner groupFanoutPlanner;
     private final ConversationStateStore conversationStateStore;
     private final UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter;
     private final IngressMessageInboxStore ingressMessageInboxStore;
     private final MessageHistoryRepository messageHistoryRepository;
-    private final SuperGroupSeqNudgeService superGroupSeqNudgeService;
     private final boolean crossConversationBatchEnabled;
     @DubboReference(check = false, retries = 0)
     private ConversationService conversationService;
@@ -89,51 +81,43 @@ public class IngressEventListener {
     /**
      * Spring 主注入构造器。
      */
+    @Autowired
     public IngressEventListener(
-            MessageProducer messageProducer,
+            IngressPostCommitFanoutCoordinator fanoutCoordinator,
             GroupMembershipFacade groupMembershipFacade,
             MessagePolicyEngine messagePolicyEngine,
-            GroupFanoutPlanner groupFanoutPlanner,
             ConversationStateStore conversationStateStore,
             UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
             IngressMessageInboxStore ingressMessageInboxStore,
             MessageHistoryRepository messageHistoryRepository,
-            ObjectProvider<SuperGroupSeqNudgeService> superGroupSeqNudgeServiceProvider,
             @Value("${cheeseim.postmaster.ingress.cross-conversation-batch-enabled:true}")
             boolean crossConversationBatchEnabled) {
-        this.messageProducer = messageProducer;
+        this.fanoutCoordinator = fanoutCoordinator;
         this.groupMembershipFacade = groupMembershipFacade;
         this.messagePolicyEngine = messagePolicyEngine;
-        this.groupFanoutPlanner = groupFanoutPlanner;
         this.conversationStateStore = conversationStateStore;
         this.userMaxSeqPersistenceWriter = userMaxSeqPersistenceWriter;
         this.ingressMessageInboxStore = ingressMessageInboxStore;
         this.messageHistoryRepository = messageHistoryRepository;
-        this.superGroupSeqNudgeService = superGroupSeqNudgeServiceProvider == null
-                ? null
-                : superGroupSeqNudgeServiceProvider.getIfAvailable();
         this.crossConversationBatchEnabled = crossConversationBatchEnabled;
     }
 
     // 包级可见，供测试注入 ConversationService（生产路径由 @DubboReference 注入字段）。
     IngressEventListener(
-            MessageProducer messageProducer,
+            IngressPostCommitFanoutCoordinator fanoutCoordinator,
             GroupMembershipFacade groupMembershipFacade,
             MessagePolicyEngine messagePolicyEngine,
-            GroupFanoutPlanner groupFanoutPlanner,
             IngressMessageInboxStore ingressMessageInboxStore,
             MessageHistoryRepository messageHistoryRepository,
             ConversationService conversationService) {
         this(
-                messageProducer,
+                fanoutCoordinator,
                 groupMembershipFacade,
                 messagePolicyEngine,
-                groupFanoutPlanner,
                 null,
                 null,
                 ingressMessageInboxStore,
                 messageHistoryRepository,
-                null,
                 false);
         this.conversationService = conversationService;
     }
@@ -616,7 +600,7 @@ public class IngressEventListener {
                         && (committedVersion <= 0L
                                 || !ConversationStateStore.groupViewReadyValue(committedVersion)
                                         .equals(viewReadyTokens.get(groupConvId)));
-                collectGroupFanoutJobs(
+                fanoutCoordinator.collectGroupFanoutJobs(
                         allFanoutJobs,
                         groupId,
                         groupConvId,
@@ -629,13 +613,7 @@ public class IngressEventListener {
                 allCompletedKeys.add(ctx.inboxKey());
             }
         }
-        messageProducer.publishBatch(allDeliveries);
-        if (allFanoutJobs.size() == 1) {
-            KeyedMessage<GroupFanoutEvent> single = allFanoutJobs.get(0);
-            messageProducer.publishGroupFanout(single.key(), single.payload());
-        } else if (!allFanoutJobs.isEmpty()) {
-            messageProducer.publishGroupFanoutBatch(allFanoutJobs);
-        }
+        fanoutCoordinator.publishAll(allDeliveries, allFanoutJobs);
         ingressMessageInboxStore.completeBatch(allCompletedKeys, ownerToken);
         for (String completedKey : allCompletedKeys) {
             pendingKeys.remove(completedKey);
@@ -846,75 +824,8 @@ public class IngressEventListener {
         }
     }
 
-    private void collectGroupFanoutJobs(
-            List<KeyedMessage<GroupFanoutEvent>> target,
-            String groupId,
-            String conversationId,
-            List<Message> groupMessages,
-            GroupTypeEnum groupType,
-            long membershipVersion,
-            boolean createConversation) {
-        Message sample = groupMessages == null || groupMessages.isEmpty() ? null : groupMessages.get(0);
-        if (groupId == null || groupId.isBlank()) {
-            log.warn("Group delivery skipped: groupId is missing, serverMsgId={}",
-                    sample == null ? null : sample.getServerMsgId());
-            return;
-        }
-        if (groupType == GroupTypeEnum.SUPER_GROUP) {
-            log.debug("Group messages sent in read-fanout mode (SUPER_GROUP): groupId={}, messages={}",
-                    groupId, groupMessages.size());
-            triggerSuperGroupNudge(groupId, conversationId, groupMessages, membershipVersion);
-            return;
-        }
-        if (membershipVersion <= 0L) {
-            throw new IllegalStateException(
-                    "Group membership epoch baseline is unavailable: groupId=" + groupId);
-        }
-        String fanoutKey = groupFanoutPlanner.fanoutKey(groupId);
-        for (List<Message> jobMessages : groupFanoutPlanner.partitionMessages(groupMessages)) {
-            target.add(new KeyedMessage<>(fanoutKey, buildGroupFanoutEvent(
-                    groupId, conversationId, jobMessages, membershipVersion, createConversation)));
-        }
-    }
-
-    private void triggerSuperGroupNudge(
-            String groupId,
-            String conversationId,
-            List<Message> groupMessages,
-            long membershipVersion) {
-        if (superGroupSeqNudgeService == null || groupMessages == null || groupMessages.isEmpty()) {
-            return;
-        }
-        long maxSeq = 0L;
-        for (Message message : groupMessages) {
-            if (message != null && message.getSeq() != null && message.getSeq() > maxSeq) {
-                maxSeq = message.getSeq();
-            }
-        }
-        if (maxSeq > 0L) {
-            superGroupSeqNudgeService.nudgeIfDue(groupId, conversationId, maxSeq, membershipVersion);
-        }
-    }
-
     private ExecutionKey executionKey(EventCtx ctx) {
         return new ExecutionKey(ctx.convId(), ctx.msg().getChatType(), ctx.decision().notification());
-    }
-
-    private GroupFanoutEvent buildGroupFanoutEvent(
-            String groupId,
-            String conversationId,
-            List<Message> groupMessages,
-            long membershipVersion,
-            boolean createConversation) {
-        GroupFanoutEvent event = new GroupFanoutEvent();
-        event.setJobId(groupFanoutJobId(groupId, conversationId, membershipVersion, groupMessages));
-        event.setGroupId(groupId);
-        event.setConversationId(conversationId);
-        // 群视图创建责任与 seq=1 解耦，由会话视图就绪态决定并在 fanout worker 全部成员页完成后收敛。
-        event.setCreateConversation(createConversation);
-        event.setMembershipVersion(membershipVersion);
-        event.setMessages(groupMessages);
-        return event;
     }
 
     private boolean countsTowardUnread(Message message) {
@@ -1393,34 +1304,6 @@ public class IngressEventListener {
             throw new IllegalStateException("Missing validated group send context: " + groupId);
         }
         return result;
-    }
-
-    private String groupFanoutJobId(
-            String groupId,
-            String conversationId,
-            long membershipVersion,
-            List<Message> messages) {
-        try {
-            List<Message> sorted = new ArrayList<>(messages);
-            sorted.sort(Comparator
-                    .comparing((Message m) -> m == null || m.getSeq() == null ? 0L : m.getSeq())
-                    .thenComparing(m -> m == null ? "" : Objects.toString(m.getServerMsgId(), "")));
-            StringBuilder identity = new StringBuilder()
-                    .append(groupId.length()).append(':').append(groupId)
-                    .append('|').append(conversationId.length()).append(':').append(conversationId)
-                    .append("|v:").append(membershipVersion);
-            for (Message message : sorted) {
-                long seq = message == null || message.getSeq() == null ? 0L : message.getSeq();
-                String serverMsgId = message == null ? "" : Objects.toString(message.getServerMsgId(), "");
-                identity.append('|').append(seq).append(':')
-                        .append(serverMsgId.length()).append(':').append(serverMsgId);
-            }
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(identity.toString().getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException("SHA-256 is unavailable", impossible);
-        }
     }
 
     private static boolean isBlank(String value) {

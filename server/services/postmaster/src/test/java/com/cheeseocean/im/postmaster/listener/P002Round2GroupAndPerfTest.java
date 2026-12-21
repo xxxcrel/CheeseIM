@@ -550,15 +550,13 @@ class P002Round2GroupAndPerfTest {
             MessageProducer messageProducer = new MessageProducer(queue, new ObjectMapper(), 786432);
             GroupFanoutPlanner planner = new GroupFanoutPlanner(Math.min(200, memberPageSize), 50, 524_288);
             this.ingressListener = new IngressEventListener(
-                    messageProducer,
+                    new IngressPostCommitFanoutCoordinator(messageProducer, planner),
                     membership,
                     new DefaultMessagePolicyEngine(),
-                    planner,
                     stateStore,
                     writer,
                     inbox,
                     historyRepository,
-                    null,
                     true);
             ReflectionTestUtils.setField(this.ingressListener, "conversationService", conversationService);
 

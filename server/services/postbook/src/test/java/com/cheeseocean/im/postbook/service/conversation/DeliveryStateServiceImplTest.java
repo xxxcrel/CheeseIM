@@ -15,7 +15,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -42,9 +41,9 @@ class DeliveryStateServiceImplTest {
         when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 12L))
                 .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true));
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, deliveryState, writer, null, null, null,
+                conversations, deliveryState, writer, null,
                 ConversationVisibilityResolver.basic(conversationState, mock(UserConversationSyncPointRepository.class)),
-                null, DeliveryStateServiceImpl.DEFAULT_CONTROL_EVENT_TTL_DAYS, Runnable::run, false, null);
+                DeliveryNotificationBatchDispatcher.DEFAULT_CONTROL_EVENT_TTL_DAYS, null);
 
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 99L, "op-1");
 
@@ -65,9 +64,9 @@ class DeliveryStateServiceImplTest {
         when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 7L))
                 .thenReturn(new DeliveryStateStore.AdvanceResult(7L, true));
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, deliveryState, mock(DeliverySeqPersistenceWriter.class), null, null, null,
+                conversations, deliveryState, mock(DeliverySeqPersistenceWriter.class), null,
                 ConversationVisibilityResolver.basic(conversationState, syncPoints),
-                null, DeliveryStateServiceImpl.DEFAULT_CONTROL_EVENT_TTL_DAYS, Runnable::run, false, null);
+                DeliveryNotificationBatchDispatcher.DEFAULT_CONTROL_EVENT_TTL_DAYS, null);
 
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 99L, "op-2");
 
@@ -92,28 +91,31 @@ class DeliveryStateServiceImplTest {
                 .thenReturn(new DeliveryStateStore.AdvanceResult(12L, false));
         ConversationControlEvent saved = new ConversationControlEvent();
         saved.setEventId("delivery-event-1");
-        when(controlEvents.appendPartitioned(ArgumentMatchers.any()))
+        when(controlEvents.appendBatch(ArgumentMatchers.anyList()))
                 .thenReturn(List.of(saved));
+        DeliveryNotificationBatchDispatcher dispatcher = new DeliveryNotificationBatchDispatcher(
+                controlEvents, null, new ObjectMapper(), 1, 16, false);
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, deliveryState, writer, controlEvents, null, null,
+                conversations, deliveryState, writer, dispatcher,
                 ConversationVisibilityResolver.basic(conversationState, mock(UserConversationSyncPointRepository.class)),
-                new ObjectMapper(), DeliveryStateServiceImpl.DEFAULT_CONTROL_EVENT_TTL_DAYS,
-                Runnable::run, false, null);
+                DeliveryNotificationBatchDispatcher.DEFAULT_CONTROL_EVENT_TTL_DAYS, null);
 
         long before = System.currentTimeMillis();
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 12L, "op-retry");
+        dispatcher.shutdown();
         long after = System.currentTimeMillis();
 
         assertEquals(false, result.isChanged());
         verify(writer).enqueue("u2", "ios-1", "s:u1:u2", 12L);
         long sevenDaysMs = 7L * 24 * 60 * 60 * 1000;
-        verify(controlEvents).appendPartitioned(argThat(event ->
-                "delivery:u2:ios-1:s:u1:u2:12".equals(event.getEventId())
-                        && event.getType() == ControlEventTypeEnum.DELIVERY_ADVANCED
-                        && event.getTargetUserIds().equals(List.of("u1"))
-                        && event.getPayload().contains("\"deliveredSeq\":12")
-                        && event.getExpiresAt() >= before + sevenDaysMs
-                        && event.getExpiresAt() <= after + sevenDaysMs + 1_000L));
+        verify(controlEvents).appendBatch(argThat(events ->
+                events.size() == 1
+                        && "delivery:u2:ios-1:s:u1:u2:12".equals(events.get(0).getEventId())
+                        && events.get(0).getType() == ControlEventTypeEnum.DELIVERY_ADVANCED
+                        && events.get(0).getTargetUserIds().equals(List.of("u1"))
+                        && events.get(0).getPayload().contains("\"deliveredSeq\":12")
+                        && events.get(0).getExpiresAt() >= before + sevenDaysMs
+                        && events.get(0).getExpiresAt() <= after + sevenDaysMs + 1_000L));
     }
 
     @Test
@@ -132,18 +134,18 @@ class DeliveryStateServiceImplTest {
         when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 15L))
                 .thenReturn(new DeliveryStateStore.AdvanceResult(15L, true));
 
-        List<Runnable> queuedTasks = new ArrayList<>();
+        DeliveryNotificationBatchDispatcher dispatcher = new DeliveryNotificationBatchDispatcher(
+                controlEvents, null, new ObjectMapper(), 1, 16, false);
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, deliveryState, writer, controlEvents, null, null,
+                conversations, deliveryState, writer, dispatcher,
                 ConversationVisibilityResolver.basic(conversationState, mock(UserConversationSyncPointRepository.class)),
-                new ObjectMapper(), 7L, queuedTasks::add, false, null);
+                7L, null);
 
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 15L, "op-async");
 
         assertEquals(15L, result.getDeliveredSeq());
-        assertEquals(1, queuedTasks.size());
         Mockito.verifyNoInteractions(controlEvents);
-        queuedTasks.get(0).run();
-        verify(controlEvents).appendPartitioned(ArgumentMatchers.any());
+        dispatcher.shutdown();
+        verify(controlEvents).appendBatch(ArgumentMatchers.anyList());
     }
 }

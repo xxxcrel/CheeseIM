@@ -1016,15 +1016,15 @@ class IngressP002ConversationCreationTest {
             }).when(writer).enqueue(anyString(), anyString(), anyLong());
 
             listener = new IngressEventListener(
-                    new MessageProducer(queue, new ObjectMapper(), 786432),
+                    new IngressPostCommitFanoutCoordinator(
+                            new MessageProducer(queue, new ObjectMapper(), 786432),
+                            new GroupFanoutPlanner(Math.min(200, memberPageSize), 50, 524288)),
                     membership,
                     new DefaultMessagePolicyEngine(),
-                    new GroupFanoutPlanner(Math.min(200, memberPageSize), 50, 524288),
                     stateStore,
                     writer,
                     inbox,
                     historyRepository,
-                    null,
                     crossConversationBatchEnabled);
             ReflectionTestUtils.setField(listener, "conversationService", conversationService);
 

@@ -8,14 +8,11 @@ import com.cheeseocean.im.common.api.dto.conversation.DeliverySeqUpdate;
 import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -95,8 +92,6 @@ class P104CrashRecoveryAndAuthorityTest {
         UserConversationSyncPointRepository syncPointRepo = mock(UserConversationSyncPointRepository.class);
         UserConversationRepository convRepo = mock(UserConversationRepository.class);
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
-        ConversationVersionLogRepository versionLogRepo = mock(ConversationVersionLogRepository.class);
-        ConversationControlEventRepository controlEventRepo = mock(ConversationControlEventRepository.class);
         MessageHistoryQueryService historyQuery = mock(MessageHistoryQueryService.class);
 
         String cid = "s:u1:u2";
@@ -115,13 +110,10 @@ class P104CrashRecoveryAndAuthorityTest {
         ReadSeqPersistenceWriter readWriter = new ReadSeqPersistenceWriter(syncPointRepo, convRepo, 1, 8, false);
         ReadStateServiceImpl readService = new ReadStateServiceImpl(
                 conversationService,
-                syncPointRepo,
                 stateStore,
                 readWriter,
-                versionLogRepo,
-                controlEventRepo,
-                new ObjectMapper(),
                 null,
+                ConversationVisibilityResolver.basic(stateStore, syncPointRepo),
                 historyQuery);
 
         ReadSeqUpdate replay = readService.acknowledge("u1", cid, 12L);
@@ -160,14 +152,9 @@ class P104CrashRecoveryAndAuthorityTest {
                 conversationService,
                 deliveryStateStore,
                 deliveryWriter,
-                mock(ConversationControlEventRepository.class),
-                null,
                 null,
                 ConversationVisibilityResolver.basic(convStateStore, mock(UserConversationSyncPointRepository.class)),
-                new ObjectMapper(),
-                DeliveryStateServiceImpl.DEFAULT_CONTROL_EVENT_TTL_DAYS,
-                Runnable::run,
-                false,
+                DeliveryNotificationBatchDispatcher.DEFAULT_CONTROL_EVENT_TTL_DAYS,
                 null);
 
         DeliverySeqUpdate ios = deliveryService.acknowledge("u2", "ios-1", cid, 15L, "op-ios");

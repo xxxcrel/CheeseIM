@@ -36,6 +36,9 @@ import java.util.Map;
 public class DeliveryNotificationBatchDispatcher {
 
     private static final Logger log = CommonLoggers.POSTBOOK;
+    /** 送达回执控制事件默认保留 7 天，避免长保留引发 outbox 集合无限膨胀。 */
+    static final long DEFAULT_CONTROL_EVENT_TTL_DAYS = 7L;
+    private static final long MILLIS_PER_DAY = 24L * 60 * 60 * 1000;
     private static final int DEFAULT_WORKERS = 8;
     private static final int DEFAULT_QUEUE_CAPACITY = 50_000;
     private static final int DRAIN_BATCH_SIZE = 200;
@@ -121,8 +124,17 @@ public class DeliveryNotificationBatchDispatcher {
         List<ConversationControlEvent> toInsert = new ArrayList<>(batch.size());
         Map<String, DispatchEntry> dispatchByEventId = new LinkedHashMap<>(batch.size());
         for (PendingNotification item : batch) {
-            Map<String, Object> body = buildBody(item);
-            String eventId = stableEventId(item);
+            Map<String, Object> body = buildBody(
+                    item.conversationId(),
+                    item.recipientUserId(),
+                    item.deviceId(),
+                    item.deliveredSeq(),
+                    item.updatedAt());
+            String eventId = buildEventId(
+                    item.recipientUserId(),
+                    item.deviceId(),
+                    item.conversationId(),
+                    item.deliveredSeq());
             try {
                 ConversationControlEvent event = new ConversationControlEvent();
                 event.setEventId(eventId);
@@ -242,18 +254,31 @@ public class DeliveryNotificationBatchDispatcher {
             boolean markDelivered) {
     }
 
-    private static Map<String, Object> buildBody(PendingNotification item) {
-        return Map.of(
-                "conversationId", item.conversationId(),
-                "recipientId", item.recipientUserId(),
-                "deviceId", item.deviceId(),
-                "deliveredSeq", item.deliveredSeq(),
-                "updatedAt", item.updatedAt());
+    static long controlEventTtlMillis(long controlEventTtlDays) {
+        return Math.max(1L, controlEventTtlDays) * MILLIS_PER_DAY;
     }
 
-    private static String stableEventId(PendingNotification item) {
-        return "delivery:" + item.recipientUserId() + ":" + item.deviceId()
-                + ":" + item.conversationId() + ":" + item.deliveredSeq();
+    static Map<String, Object> buildBody(
+            String conversationId,
+            String recipientUserId,
+            String deviceId,
+            long deliveredSeq,
+            long updatedAt) {
+        return Map.of(
+                "conversationId", conversationId,
+                "recipientId", recipientUserId,
+                "deviceId", deviceId,
+                "deliveredSeq", deliveredSeq,
+                "updatedAt", updatedAt);
+    }
+
+    static String buildEventId(
+            String recipientUserId,
+            String deviceId,
+            String conversationId,
+            long deliveredSeq) {
+        return "delivery:" + recipientUserId + ":" + deviceId
+                + ":" + conversationId + ":" + deliveredSeq;
     }
 
     private record DispatchEntry(PendingNotification item, Map<String, Object> body) {

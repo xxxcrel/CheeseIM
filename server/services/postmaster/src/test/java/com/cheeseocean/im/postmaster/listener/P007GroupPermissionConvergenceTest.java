@@ -97,15 +97,15 @@ class P007GroupPermissionConvergenceTest {
         when(groupFacade.checkSendPermissions(eq("crew"), eq(List.of("B")))).thenReturn(v11);
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue, new ObjectMapper(), 786432),
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(200, 10, 524288)),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 writer,
                 inbox,
                 historyRepo,
-                null,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -129,15 +129,15 @@ class P007GroupPermissionConvergenceTest {
         GroupMembershipFacade groupFacade = mock(GroupMembershipFacade.class);
         MessageHistoryRepository historyRepo = stubSequentialRepo();
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue, new ObjectMapper(), 786432),
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(200, 10, 524288)),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288),
                 mock(ConversationStateStore.class),
                 mock(UserMaxSeqPersistenceWriter.class),
                 acquiredInbox(),
                 historyRepo,
-                null,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -238,15 +238,15 @@ class P007GroupPermissionConvergenceTest {
 
         ConversationStateStore state = mock(ConversationStateStore.class);
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue, new ObjectMapper(), 786432),
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(200, 10, 524288)),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 mock(UserMaxSeqPersistenceWriter.class),
                 acquiredInbox(),
                 historyRepo,
-                null,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -319,15 +319,15 @@ class P007GroupPermissionConvergenceTest {
 
         ConversationStateStore state = mock(ConversationStateStore.class);
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue, new ObjectMapper(), 786432),
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(200, 10, 524288)),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 mock(UserMaxSeqPersistenceWriter.class),
                 acquiredInbox(),
                 historyRepo,
-                null,
                 true);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 

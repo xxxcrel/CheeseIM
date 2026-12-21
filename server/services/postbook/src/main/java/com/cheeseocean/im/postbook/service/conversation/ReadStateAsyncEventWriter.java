@@ -17,6 +17,7 @@ import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -35,7 +36,8 @@ import java.util.Map;
 public class ReadStateAsyncEventWriter {
 
     private static final Logger log = CommonLoggers.POSTBOOK;
-    private static final long CONTROL_EVENT_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000;
+    /** 在线已读控制事件仅保留 7 天用于短时在线补偿；长离线设备重连通过 read-snapshots / version-log 补齐。 */
+    static final long CONTROL_EVENT_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000;
     private static final int MAX_PARTIAL_REQUEUE_ATTEMPTS = 3;
     private static final int MAX_BATCH_TARGETS_PER_EVENT = 200;
 
@@ -48,6 +50,7 @@ public class ReadStateAsyncEventWriter {
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher controlNotificationDispatcher;
 
+    @Autowired
     public ReadStateAsyncEventWriter(
             ConversationVersionLogRepository versionLogRepository,
             ConversationControlEventRepository controlEventRepository,
@@ -76,6 +79,35 @@ public class ReadStateAsyncEventWriter {
                 this::flushSingle);
     }
 
+    private ReadStateAsyncEventWriter(
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ControlEventDeliveredBatchWriter deliveredBatchWriter,
+            ObjectMapper objectMapper,
+            ControlNotificationDispatcher controlNotificationDispatcher) {
+        this.versionLogRepository = versionLogRepository;
+        this.controlEventRepository = controlEventRepository;
+        this.deliveredBatchWriter = deliveredBatchWriter;
+        this.objectMapper = objectMapper;
+        this.controlNotificationDispatcher = controlNotificationDispatcher;
+        this.writer = null;
+    }
+
+    /** 构造无后台线程的同步实例，供单测复用同一套已读事件组装与发布契约。 */
+    static ReadStateAsyncEventWriter directForTest(
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ControlEventDeliveredBatchWriter deliveredBatchWriter,
+            ObjectMapper objectMapper,
+            ControlNotificationDispatcher controlNotificationDispatcher) {
+        return new ReadStateAsyncEventWriter(
+                versionLogRepository,
+                controlEventRepository,
+                deliveredBatchWriter,
+                objectMapper,
+                controlNotificationDispatcher);
+    }
+
     public void enqueue(
             String readerUserId,
             String conversationId,
@@ -85,6 +117,20 @@ public class ReadStateAsyncEventWriter {
         if (readerUserId == null || readerUserId.isBlank()
                 || conversationId == null || conversationId.isBlank()
                 || readSeq <= 0L) {
+            return;
+        }
+        if (writer == null) {
+            publishSync(
+                    versionLogRepository,
+                    controlEventRepository,
+                    deliveredBatchWriter,
+                    objectMapper,
+                    controlNotificationDispatcher,
+                    readerUserId,
+                    conversationId,
+                    readSeq,
+                    readEventId,
+                    targetUserIds);
             return;
         }
         writer.enqueue(
@@ -120,11 +166,7 @@ public class ReadStateAsyncEventWriter {
                             ConversationVersionOperation.READ_STATE_UPDATED,
                             task.readEventId());
                 }
-                Map<String, Object> body = Map.of(
-                        "conversationId", task.conversationId(),
-                        "readerId", task.readerUserId(),
-                        "readSeq", task.readSeq(),
-                        "updatedAt", now);
+                Map<String, Object> body = buildBody(task.conversationId(), task.readerUserId(), task.readSeq(), now);
                 if (controlEventRepository == null || objectMapper == null) {
                     succeededCount++;
                     if (controlNotificationDispatcher != null) {
@@ -320,9 +362,59 @@ public class ReadStateAsyncEventWriter {
         }
     }
 
+    static String buildReadEventId(String readerUserId, String conversationId, long readSeq) {
+        return "read:" + readerUserId + ":" + conversationId + ":" + readSeq;
+    }
+
+    static Map<String, Object> buildBody(
+            String conversationId,
+            String readerUserId,
+            long readSeq,
+            long updatedAt) {
+        return Map.of(
+                "conversationId", conversationId,
+                "readerId", readerUserId,
+                "readSeq", readSeq,
+                "updatedAt", updatedAt);
+    }
+
+    static void publishSync(
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ControlEventDeliveredBatchWriter deliveredBatchWriter,
+            ObjectMapper objectMapper,
+            ControlNotificationDispatcher dispatcher,
+            String readerUserId,
+            String conversationId,
+            long readSeq,
+            String readEventId,
+            List<String> targetUserIds) {
+        if (versionLogRepository != null) {
+            versionLogRepository.appendIdempotent(
+                    readerUserId, conversationId, ConversationVersionOperation.READ_STATE_UPDATED, readEventId);
+        }
+        long now = System.currentTimeMillis();
+        Map<String, Object> body = buildBody(conversationId, readerUserId, readSeq, now);
+        ConversationControlEventPublisher.publish(
+                controlEventRepository,
+                objectMapper,
+                dispatcher,
+                conversationId,
+                readEventId,
+                ControlEventTypeEnum.READ_ADVANCED,
+                CommandType.CHAT_READ,
+                targetUserIds,
+                body,
+                now + CONTROL_EVENT_TTL_MILLIS,
+                true,
+                deliveredBatchWriter != null ? deliveredBatchWriter::enqueue : null);
+    }
+
     @PreDestroy
     public void shutdown() {
-        writer.shutdown();
+        if (writer != null) {
+            writer.shutdown();
+        }
     }
 
     private record PendingBatchEvent(String eventId, int startIdx, int endIdx) {

@@ -69,15 +69,15 @@ class P004IngressAndHistoryIdempotencyTest {
         historyRepo.seedPersisted("s:A:B", 42L, original);
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue, new ObjectMapper(), 786432),
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 writer,
                 inbox,
                 historyRepo,
-                null,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -102,15 +102,15 @@ class P004IngressAndHistoryIdempotencyTest {
         InMemoryIngressInbox inbox = new InMemoryIngressInbox();
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue, new ObjectMapper(), 786432),
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 writer,
                 inbox,
                 historyRepo,
-                null,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -149,15 +149,15 @@ class P004IngressAndHistoryIdempotencyTest {
                 privateMessage(conflictId, "cli-c1", "A", "B", "original-body", 1_000_000L, true));
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue, new ObjectMapper(), 786432),
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 writer,
                 inbox,
                 historyRepo,
-                null,
                 true);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
@@ -190,15 +190,15 @@ class P004IngressAndHistoryIdempotencyTest {
 
         InMemoryIngressInbox inbox = new InMemoryIngressInbox();
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue, new ObjectMapper(), 786432),
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288),
                 mock(ConversationStateStore.class),
                 mock(UserMaxSeqPersistenceWriter.class),
                 inbox,
                 historyRepo,
-                null,
                 true);
 
         Message ok0 = privateMessage("srv-ok-0", "cli-ok-0", "u1", "u2", "body", 1000L, true);
@@ -228,15 +228,15 @@ class P004IngressAndHistoryIdempotencyTest {
                 privateMessage("msg_original_stable", "cli-redrive-1", "A", "B", "redrive-body", 1_000_000L, true));
 
         IngressEventListener listener = new IngressEventListener(
-                new MessageProducer(queue, new ObjectMapper(), 786432),
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
-                new GroupFanoutPlanner(200, 10, 524288),
                 state,
                 writer,
                 inbox,
                 historyRepo,
-                null,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 

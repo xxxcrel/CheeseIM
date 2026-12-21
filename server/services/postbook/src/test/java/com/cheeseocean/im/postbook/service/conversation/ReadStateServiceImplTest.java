@@ -60,7 +60,7 @@ class ReadStateServiceImplTest {
         when(stateStore.advanceReadState("u1", "s:u1:u2", 99L, 3L, 10L))
                 .thenReturn(new ConversationStateStore.ReadState(10L, 0, true));
 
-        ReadStateServiceImpl service = new ReadStateServiceImpl(conversationService,
+        ReadStateServiceImpl service = createService(conversationService,
                 syncPointRepository, stateStore, writer, versionLogRepository);
 
         ReadSeqUpdate result = service.acknowledge("u1", "s:u1:u2", 99L);
@@ -78,7 +78,7 @@ class ReadStateServiceImplTest {
     void acknowledgeShouldRejectInvisibleConversation() {
         ConversationService conversationService = mock(ConversationService.class);
         when(conversationService.getConversation("u1", "s:u1:u2")).thenReturn(null);
-        ReadStateServiceImpl service = new ReadStateServiceImpl(conversationService,
+        ReadStateServiceImpl service = createService(conversationService,
                 mock(UserConversationSyncPointRepository.class),
                 mock(ConversationStateStore.class), mock(ReadSeqPersistenceWriter.class),
                 mock(ConversationVersionLogRepository.class));
@@ -101,9 +101,9 @@ class ReadStateServiceImplTest {
         when(stateStore.getUserMaxSeq("u1", "g:crew")).thenReturn(10L);
         when(stateStore.advanceReadState("u1", "g:crew", 6L, 7L, 10L))
                 .thenReturn(new ConversationStateStore.ReadState(7L, 3, false));
-        ReadStateServiceImpl service = new ReadStateServiceImpl(conversationService,
+        ReadStateServiceImpl service = createService(conversationService,
                 mock(UserConversationSyncPointRepository.class),
-                stateStore, writer, versionLogRepository, outbox, new ObjectMapper(), null);
+                stateStore, writer, versionLogRepository, outbox, null, new ObjectMapper(), null, null);
 
         ReadSeqUpdate result = service.acknowledge("u1", "g:crew", 6L);
 
@@ -131,7 +131,7 @@ class ReadStateServiceImplTest {
         when(stateStore.getUserMaxSeq("u1", "g:crew")).thenReturn(10L);
         when(stateStore.advanceReadState("u1", "g:crew", 10L, 3L, 10L))
                 .thenReturn(new ConversationStateStore.ReadState(10L, 1, true));
-        ReadStateServiceImpl service = new ReadStateServiceImpl(conversationService,
+        ReadStateServiceImpl service = createService(conversationService,
                 mock(UserConversationSyncPointRepository.class),
                 stateStore, writer, versionLogRepository);
 
@@ -160,10 +160,10 @@ class ReadStateServiceImplTest {
         when(stateStore.advanceReadState("u1", "s:u1:u2", 6L, 2L, 10L, 1))
                 .thenReturn(new ConversationStateStore.ReadState(6L, 1, true));
 
-        ReadStateServiceImpl service = new ReadStateServiceImpl(
+        ReadStateServiceImpl service = createService(
                 conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
-                versionLogRepository, null, null, null, historyQueryService);
+                versionLogRepository, null, null, null, null, historyQueryService);
 
         ReadSeqUpdate result = service.acknowledge("u1", "s:u1:u2", 6L);
 
@@ -190,10 +190,10 @@ class ReadStateServiceImplTest {
         when(stateStore.advanceReadState("u1", "s:u1:u2", 6L, 2L, 10L))
                 .thenReturn(new ConversationStateStore.ReadState(6L, 0, true));
 
-        ReadStateServiceImpl service = new ReadStateServiceImpl(
+        ReadStateServiceImpl service = createService(
                 conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
-                versionLogRepository, null, null, null, historyQueryService);
+                versionLogRepository, null, null, null, null, historyQueryService);
 
         ReadSeqUpdate result = service.acknowledge("u1", "s:u1:u2", 6L);
 
@@ -224,10 +224,10 @@ class ReadStateServiceImplTest {
                 .thenReturn(new ConversationStateStore.ReadState(10L, 0, false));
 
         versionLogRepo.failNext.set(true);
-        ReadStateServiceImpl service = new ReadStateServiceImpl(
+        ReadStateServiceImpl service = createService(
                 conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
-                versionLogRepo, outbox, new ObjectMapper(), dispatcher);
+                versionLogRepo, outbox, null, new ObjectMapper(), dispatcher, null);
 
         assertThrows(IllegalStateException.class, () -> service.acknowledge("u1", "s:u1:u2", 10L));
         assertEquals(0, versionLogRepo.byKey.size());
@@ -265,10 +265,10 @@ class ReadStateServiceImplTest {
                 .thenReturn(new ConversationStateStore.ReadState(10L, 0, false));
 
         outbox.failNext.set(true);
-        ReadStateServiceImpl service = new ReadStateServiceImpl(
+        ReadStateServiceImpl service = createService(
                 conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
-                versionLogRepo, outbox, new ObjectMapper(), dispatcher);
+                versionLogRepo, outbox, null, new ObjectMapper(), dispatcher, null);
 
         // 第 1 次：version-log 成功，但 outbox 写失败 -> 必须上抛异常，不能吞错返回假成功。
         assertThrows(IllegalStateException.class, () -> service.acknowledge("u1", "s:u1:u2", 10L));
@@ -313,10 +313,10 @@ class ReadStateServiceImplTest {
         when(stateStore.advanceReadState("u1", "s:u1:u2", 10L, 10L, 10L))
                 .thenReturn(new ConversationStateStore.ReadState(10L, 0, false));
 
-        ReadStateServiceImpl service = new ReadStateServiceImpl(
+        ReadStateServiceImpl service = createService(
                 conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
-                versionLogRepo, outbox, new ObjectMapper(), dispatcher);
+                versionLogRepo, outbox, null, new ObjectMapper(), dispatcher, null);
 
         // 在线通知失败时，outbox 已落盘，ACK 正常返回且事件保留 PENDING（可被调度器/游标拉取恢复）。
         ReadSeqUpdate first = service.acknowledge("u1", "s:u1:u2", 10L);
@@ -349,7 +349,7 @@ class ReadStateServiceImplTest {
         when(stateStore.advanceReadState("u1", "s:u1:u2", 10L, 3L, 10L))
                 .thenReturn(new ConversationStateStore.ReadState(10L, 0, true));
 
-        ReadStateServiceImpl service = new ReadStateServiceImpl(
+        ReadStateServiceImpl service = createService(
                 conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore, writer,
                 versionLogRepo, outbox, deliveredBatchWriter, new ObjectMapper(), dispatcher, null);
@@ -358,6 +358,38 @@ class ReadStateServiceImplTest {
 
         verify(deliveredBatchWriter).enqueue("read:u1:s:u1:u2:10");
         assertEquals(ControlEventDeliveryStateEnum.PENDING, outbox.byId.get("read:u1:s:u1:u2:10").getDeliveryState());
+    }
+
+    private static ReadStateServiceImpl createService(
+            ConversationService conversationService,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore stateStore,
+            ReadSeqPersistenceWriter writer,
+            ConversationVersionLogRepository versionLogRepository) {
+        return createService(conversationService, syncPointRepository, stateStore, writer,
+                versionLogRepository, null, null, null, null, null);
+    }
+
+    private static ReadStateServiceImpl createService(
+            ConversationService conversationService,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore stateStore,
+            ReadSeqPersistenceWriter writer,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ControlEventDeliveredBatchWriter deliveredBatchWriter,
+            ObjectMapper objectMapper,
+            ControlNotificationDispatcher dispatcher,
+            MessageHistoryQueryService historyQueryService) {
+        ReadStateAsyncEventWriter eventWriter = ReadStateAsyncEventWriter.directForTest(
+                versionLogRepository, controlEventRepository, deliveredBatchWriter, objectMapper, dispatcher);
+        return new ReadStateServiceImpl(
+                conversationService,
+                stateStore,
+                writer,
+                eventWriter,
+                ConversationVisibilityResolver.basic(stateStore, syncPointRepository),
+                historyQueryService);
     }
 
     private static UserConversation privateConversation(String conversationId, String targetId) {

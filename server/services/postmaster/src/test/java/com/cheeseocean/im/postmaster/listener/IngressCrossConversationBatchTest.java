@@ -340,15 +340,14 @@ class IngressCrossConversationBatchTest {
             }).when(queue).send(anyString(), anyString(), any(byte[].class));
 
             listener = new IngressEventListener(
-                    new MessageProducer(queue, new ObjectMapper(), 786432),
+                    new IngressPostCommitFanoutCoordinator(
+                            new MessageProducer(queue, new ObjectMapper(), 786432), planner),
                     membership,
                     new DefaultMessagePolicyEngine(),
-                    planner,
                     state,
                     writer,
                     inbox,
                     historyRepository,
-                    null,
                     true);
             ReflectionTestUtils.setField(listener, "conversationService", conversations);
         }

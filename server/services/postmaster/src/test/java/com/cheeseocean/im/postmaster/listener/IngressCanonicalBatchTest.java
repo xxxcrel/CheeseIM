@@ -873,9 +873,9 @@ class IngressCanonicalBatchTest {
                 publications++;
                 return null;
             }).when(queue).sendBatch(eq(TopicNames.GROUP_FANOUT), anyList());
-            listener = new IngressEventListener(new MessageProducer(queue, mapper, 786432), membership,
-                    new DefaultMessagePolicyEngine(), planner, state, writer, inbox, historyRepo,
-                    null, false);
+            listener = new IngressEventListener(
+                    new IngressPostCommitFanoutCoordinator(new MessageProducer(queue, mapper, 786432), planner),
+                    membership, new DefaultMessagePolicyEngine(), state, writer, inbox, historyRepo, false);
             ReflectionTestUtils.setField(listener, "conversationService", conversations);
         }
 

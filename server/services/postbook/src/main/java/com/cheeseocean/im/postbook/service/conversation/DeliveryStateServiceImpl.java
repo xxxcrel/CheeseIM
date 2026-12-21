@@ -5,27 +5,14 @@ import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.DeliveryStateService;
 import com.cheeseocean.im.common.api.dto.conversation.DeliverySeqUpdate;
 import com.cheeseocean.im.common.api.enums.ChatType;
-import com.cheeseocean.im.common.api.enums.CommandType;
-import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
-import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 设备送达高水位统一实现；只接受客户端显式 ACK，不接入 channel write 结果。
@@ -36,22 +23,12 @@ import java.util.concurrent.RejectedExecutionException;
 @DubboService
 public class DeliveryStateServiceImpl implements DeliveryStateService {
 
-    private static final Logger log = CommonLoggers.POSTBOOK;
-    /** 送达回执控制事件默认保留 7 天，避免 180 天长保留引发 outbox 集合无限膨胀。 */
-    static final long DEFAULT_CONTROL_EVENT_TTL_DAYS = 7L;
-    private static final long MILLIS_PER_DAY = 24L * 60 * 60 * 1000;
-
     private final ConversationService conversationService;
     private final DeliveryStateStore deliveryStateStore;
     private final DeliverySeqPersistenceWriter persistenceWriter;
-    private final ConversationControlEventRepository controlEventRepository;
-    private final ControlEventDeliveredBatchWriter deliveredBatchWriter;
     private final DeliveryNotificationBatchDispatcher notificationBatchDispatcher;
     private final ConversationVisibilityResolver visibilityResolver;
-    private final ObjectMapper objectMapper;
     private final long controlEventTtlMillis;
-    private final Executor notifyExecutor;
-    private final ExecutorService ownedNotifyExecutor;
 
     @DubboReference(check = false, retries = 0)
     private ControlNotificationDispatcher notificationDispatcher;
@@ -64,49 +41,28 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             ConversationService conversationService,
             DeliveryStateStore deliveryStateStore,
             DeliverySeqPersistenceWriter persistenceWriter,
-            ConversationControlEventRepository controlEventRepository,
-            ControlEventDeliveredBatchWriter deliveredBatchWriter,
             DeliveryNotificationBatchDispatcher notificationBatchDispatcher,
             ConversationVisibilityResolver visibilityResolver,
-            ObjectMapper objectMapper,
             @Value("${cheeseim.delivery-state.control-event-ttl-days:7}") long controlEventTtlDays) {
-        this(conversationService, deliveryStateStore, persistenceWriter, controlEventRepository,
-                deliveredBatchWriter, notificationBatchDispatcher, visibilityResolver, objectMapper,
-                controlEventTtlDays, Runnable::run, false, null);
+        this(conversationService, deliveryStateStore, persistenceWriter, notificationBatchDispatcher,
+                visibilityResolver, controlEventTtlDays, null);
     }
 
     DeliveryStateServiceImpl(
             ConversationService conversationService,
             DeliveryStateStore deliveryStateStore,
             DeliverySeqPersistenceWriter persistenceWriter,
-            ConversationControlEventRepository controlEventRepository,
-            ControlEventDeliveredBatchWriter deliveredBatchWriter,
             DeliveryNotificationBatchDispatcher notificationBatchDispatcher,
             ConversationVisibilityResolver visibilityResolver,
-            ObjectMapper objectMapper,
             long controlEventTtlDays,
-            Executor notifyExecutor,
-            boolean ownsExecutor,
             MessageHistoryQueryService messageHistoryQueryService) {
         this.conversationService = conversationService;
         this.deliveryStateStore = deliveryStateStore;
         this.persistenceWriter = persistenceWriter;
-        this.controlEventRepository = controlEventRepository;
-        this.deliveredBatchWriter = deliveredBatchWriter;
         this.notificationBatchDispatcher = notificationBatchDispatcher;
         this.visibilityResolver = visibilityResolver;
-        this.objectMapper = objectMapper;
-        this.controlEventTtlMillis = Math.max(1L, controlEventTtlDays) * MILLIS_PER_DAY;
-        this.notifyExecutor = notifyExecutor == null ? Runnable::run : notifyExecutor;
-        this.ownedNotifyExecutor = (ownsExecutor && notifyExecutor instanceof ExecutorService service) ? service : null;
+        this.controlEventTtlMillis = DeliveryNotificationBatchDispatcher.controlEventTtlMillis(controlEventTtlDays);
         this.messageHistoryQueryService = messageHistoryQueryService;
-    }
-
-    @PreDestroy
-    public void shutdown() {
-        if (ownedNotifyExecutor != null) {
-            ownedNotifyExecutor.shutdown();
-        }
     }
 
     @Override
@@ -131,66 +87,27 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         }
         // 重复 ACK 也补写，修复“Redis 已推进但首次 writer 入队失败”的半提交。
         persistenceWriter.enqueue(userId, deviceId, conversationId, state.deliveredSeq());
-        submitPrivateSenderNotification(conversation, update, opId);
+        submitPrivateSenderNotification(conversation, update);
         return update;
     }
 
-    private void submitPrivateSenderNotification(UserConversation conversation, DeliverySeqUpdate update, String opId) {
-        if (conversation.getChatType() != ChatType.PRIVATE.getCode()
-                || blank(conversation.getTargetId())
-                || conversation.getTargetId().equals(update.getRecipientUserId())) {
-            return;
-        }
-        if (notificationBatchDispatcher != null) {
-            long now = System.currentTimeMillis();
-            notificationBatchDispatcher.enqueue(
-                    update.getConversationId(),
-                    update.getRecipientUserId(),
-                    update.getDeviceId(),
-                    conversation.getTargetId(),
-                    update.getDeliveredSeq(),
-                    now,
-                    now + controlEventTtlMillis,
-                    notificationDispatcher);
-            return;
-        }
-        try {
-            notifyExecutor.execute(() -> notifyPrivateSender(conversation, update, opId));
-        } catch (RejectedExecutionException exception) {
-            log.warn("送达回执异步通知队列已满，跳过发件人实时提示，conversationId={}, recipient={}, seq={}",
-                    update.getConversationId(), update.getRecipientUserId(), update.getDeliveredSeq());
-        }
-    }
-
-    private void notifyPrivateSender(UserConversation conversation, DeliverySeqUpdate update, String opId) {
-        if (conversation.getChatType() != ChatType.PRIVATE.getCode()
+    private void submitPrivateSenderNotification(UserConversation conversation, DeliverySeqUpdate update) {
+        if (notificationBatchDispatcher == null
+                || conversation.getChatType() != ChatType.PRIVATE.getCode()
                 || blank(conversation.getTargetId())
                 || conversation.getTargetId().equals(update.getRecipientUserId())) {
             return;
         }
         long now = System.currentTimeMillis();
-        Map<String, Object> body = Map.of(
-                "conversationId", update.getConversationId(),
-                "recipientId", update.getRecipientUserId(),
-                "deviceId", update.getDeviceId(),
-                "deliveredSeq", update.getDeliveredSeq(),
-                "updatedAt", now);
-        // 使用稳定幂等 eventId：同一 (recipient, device, conv, deliveredSeq) 的重复/修复 ACK 命中既有文档不产生重复写入。
-        String stableEventId = "delivery:" + update.getRecipientUserId() + ":" + update.getDeviceId()
-                + ":" + update.getConversationId() + ":" + update.getDeliveredSeq();
-        ConversationControlEventPublisher.publish(
-                controlEventRepository,
-                objectMapper,
-                notificationDispatcher,
+        notificationBatchDispatcher.enqueue(
                 update.getConversationId(),
-                stableEventId,
-                ControlEventTypeEnum.DELIVERY_ADVANCED,
-                CommandType.CHAT_DELIVERY,
-                List.of(conversation.getTargetId()),
-                body,
+                update.getRecipientUserId(),
+                update.getDeviceId(),
+                conversation.getTargetId(),
+                update.getDeliveredSeq(),
+                now,
                 now + controlEventTtlMillis,
-                false,
-                deliveredBatchWriter != null ? deliveredBatchWriter::enqueue : null);
+                notificationDispatcher);
     }
 
     private DeliverySeqUpdate result(

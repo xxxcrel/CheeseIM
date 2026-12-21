@@ -19,15 +19,12 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -125,8 +122,7 @@ class P003SuperGroupVisibilityTest {
                 stateStore, syncPoints, groupRepo, memberRepo, epochRepo);
         ReadStateServiceImpl readService = new ReadStateServiceImpl(
                 conversationService, stateStore, mock(ReadSeqPersistenceWriter.class),
-                mock(ConversationVersionLogRepository.class), mock(ConversationControlEventRepository.class),
-                null, null, resolver, new ObjectMapper(), null, historyQuery);
+                null, resolver, historyQuery);
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, syncPoints, groupRepo, memberRepo, epochRepo,
                 stateStore, historyQuery, readService);
@@ -136,8 +132,7 @@ class P003SuperGroupVisibilityTest {
                 .thenReturn(new DeliveryStateStore.AdvanceResult(101L, true));
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
                 conversationService, deliveryStore, mock(DeliverySeqPersistenceWriter.class),
-                mock(ConversationControlEventRepository.class), null, null, resolver,
-                new ObjectMapper(), 7L, Runnable::run, false, historyQuery);
+                null, resolver, 7L, historyQuery);
 
         // 1. 单查与批查均返回 101（不被旧 uc:max=100 / sync_point=100 截断）。
         assertEquals(101L, syncService.getConversationMaxSeqs(userId, List.of(superConvId)).get(superConvId));
@@ -416,8 +411,7 @@ class P003SuperGroupVisibilityTest {
                 stateStore, mock(UserConversationSyncPointRepository.class), groupRepo, memberRepo, epochRepo);
         ReadStateServiceImpl readService = new ReadStateServiceImpl(
                 conversationService, stateStore, mock(ReadSeqPersistenceWriter.class),
-                mock(ConversationVersionLogRepository.class), mock(ConversationControlEventRepository.class),
-                null, null, resolver, new ObjectMapper(), null, historyQuery);
+                null, resolver, historyQuery);
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, mock(UserConversationSyncPointRepository.class),
                 groupRepo, memberRepo, epochRepo, stateStore, historyQuery, readService);
@@ -531,12 +525,10 @@ class P003SuperGroupVisibilityTest {
                 groupRepo, mock(GroupMemberRepository.class), epochRepo);
         ReadStateServiceImpl readService = new ReadStateServiceImpl(
                 conversationService, stateStore, mock(ReadSeqPersistenceWriter.class),
-                mock(ConversationVersionLogRepository.class), mock(ConversationControlEventRepository.class),
-                null, null, resolver, new ObjectMapper(), null, historyQuery);
+                null, resolver, historyQuery);
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
                 conversationService, mock(DeliveryStateStore.class), mock(DeliverySeqPersistenceWriter.class),
-                mock(ConversationControlEventRepository.class), null, null, resolver,
-                new ObjectMapper(), 7L, Runnable::run, false, historyQuery);
+                null, resolver, 7L, historyQuery);
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, mock(UserConversationSyncPointRepository.class),
                 groupRepo, mock(GroupMemberRepository.class), epochRepo, stateStore, historyQuery, readService);
