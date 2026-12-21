@@ -12,9 +12,9 @@ import java.util.concurrent.ThreadLocalRandom;
 /**
  * 会话消息 seq 分配器。
  *
- * <p>Mongo 是全局真相源，Redis 缓存已预留号段。
+ * <p>持久号段仓储是全局真相源，Redis 缓存已预留号段。
  *
- * <p>这层负责把缓存状态机与 Mongo 扩段动作组合成稳定的外部语义：
+ * <p>这层负责把缓存状态机与持久仓储扩段动作组合成稳定的外部语义：
  * <ul>
  *   <li>{@link #next(String)} 返回单个下一 seq</li>
  *   <li>{@link #allocate(String, int)} 返回一段连续 seq</li>
@@ -46,7 +46,8 @@ public class ConversationSeqAllocator {
             int groupReserveSize,
             int maxRetries) {
         this.cacheStore = Objects.requireNonNull(cacheStore, "cacheStore");
-        this.conversationSequenceRepository = Objects.requireNonNull(conversationSequenceRepository, "conversationRangeRepository");
+        this.conversationSequenceRepository = Objects.requireNonNull(
+                conversationSequenceRepository, "conversationSequenceRepository");
         if (singleReserveSize <= 0 || groupReserveSize <= 0 || maxRetries <= 0) {
             throw new IllegalArgumentException("reserveSize and maxRetries must be positive");
         }
@@ -62,7 +63,7 @@ public class ConversationSeqAllocator {
     /**
      * 为会话申请一段连续 seq。
      *
-     * <p>对调用方隐藏缓存 miss、锁等待、Mongo 扩段等细节。
+     * <p>对调用方隐藏缓存 miss、锁等待、持久号段预留等细节。
      */
     public SequenceRange allocate(String conversationId, int size) {
         return allocate(conversationId, size, System.currentTimeMillis());
@@ -89,17 +90,17 @@ public class ConversationSeqAllocator {
                     recordObservedHighWatermark(conversationId, endInclusive, nowMillis);
                     return new SequenceRange(startInclusive, endInclusive);
                 case MISS:
-                    // 首次分配或缓存丢失：从存储层初始化一整段缓存；若安装时锁已丢失则回退重试避免重号。
+                    // 首次分配或缓存丢失：从持久号段仓储初始化一整段缓存；若安装时锁已丢失则回退重试避免重号。
                     try {
-                        return initializeFromMongo(conversationId, size, nowMillis, result);
+                        return initializeReservedSegment(conversationId, size, nowMillis, result);
                     } catch (ConversationSeqLockLostException conflict) {
                         waitBriefly(i);
                         break;
                     }
                 case EXHAUSTED:
-                    // 当前调用方获得扩段资格，继续向存储层预留下一段；若安装时锁已丢失则回退重试避免重号。
+                    // 当前调用方获得扩段资格，继续向持久号段仓储预留下一段；若安装时锁已丢失则回退重试避免重号。
                     try {
-                        return expandFromMongo(conversationId, size, result);
+                        return expandReservedSegment(conversationId, size, result);
                     } catch (ConversationSeqLockLostException conflict) {
                         waitBriefly(i);
                         break;
@@ -118,7 +119,7 @@ public class ConversationSeqAllocator {
     /**
      * 为多个会话批量申请连续 seq。
      *
-     * <p>热会话一次批量扣减缓存段，仅对 MISS/EXHAUSTED/LOCKED 的少数会话回源 Mongo 或重试。</p>
+     * <p>热会话一次批量扣减缓存段，仅对 MISS/EXHAUSTED/LOCKED 的少数会话回源持久号段仓储或重试。</p>
      */
     public Map<String, SequenceRange> allocateBatch(Map<String, Integer> sizeByConversation) {
         return allocateBatch(sizeByConversation, System.currentTimeMillis());
@@ -174,14 +175,14 @@ public class ConversationSeqAllocator {
                     }
                     case MISS -> {
                         try {
-                            yield initializeFromMongo(conversationId, size, nowMillis, result);
+                            yield initializeReservedSegment(conversationId, size, nowMillis, result);
                         } catch (ConversationSeqLockLostException conflict) {
                             yield allocate(conversationId, size, nowMillis);
                         }
                     }
                     case EXHAUSTED -> {
                         try {
-                            yield expandFromMongo(conversationId, size, result);
+                            yield expandReservedSegment(conversationId, size, result);
                         } catch (ConversationSeqLockLostException conflict) {
                             yield allocate(conversationId, size, nowMillis);
                         }
@@ -204,7 +205,7 @@ public class ConversationSeqAllocator {
     /**
      * 获取会话当前 maxSeq。
      *
-     * <p>优先读取缓存层；缓存 miss 时回源 Mongo，并把结果重新安装回缓存。
+     * <p>优先读取缓存层；缓存 miss 时回源持久号段仓储，并把结果重新安装回缓存。
      */
     long getMaxSeq(String conversationId, long nowMillis) {
         Objects.requireNonNull(conversationId, "conversationId");
@@ -237,7 +238,7 @@ public class ConversationSeqAllocator {
         throw new IllegalStateException("Timed out waiting for conversation max seq");
     }
 
-    private SequenceRange initializeFromMongo(
+    private SequenceRange initializeReservedSegment(
             String conversationId,
             int size,
             long nowMillis,
@@ -265,7 +266,7 @@ public class ConversationSeqAllocator {
         }
     }
 
-    private SequenceRange expandFromMongo(String conversationId, int size, ConversationSeqCacheResult result) {
+    private SequenceRange expandReservedSegment(String conversationId, int size, ConversationSeqCacheResult result) {
         try {
             long reserveSize = getReserveSize(conversationId, size);
             long previousMaxSeq = conversationSequenceRepository.allocate(conversationId, reserveSize);

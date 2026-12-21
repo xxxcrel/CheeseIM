@@ -46,6 +46,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -66,7 +67,7 @@ public class IngressEventListener {
 
     private static final Logger log = CommonLoggers.POSTMASTER;
     /** 默认 0 表示始终在定序前批查持久映射，防止发送/入站缓存过期或 Redis 切主后带新鲜 sendTime 的重放重复定序。 */
-    private static final long DEFAULT_MONGO_MAPPING_SKIP_WINDOW_MS = 0L;
+    private static final long DEFAULT_PERSISTED_MAPPING_SKIP_WINDOW_MS = 0L;
     private static final long FUTURE_CLOCK_SKEW_TOLERANCE_MS = 60_000L;
     private static final long MAX_INBOX_LEASE_WAIT_MS = 5_000L;
 
@@ -82,7 +83,7 @@ public class IngressEventListener {
     private final MessageHistoryRepository messageHistoryRepository;
     private final SuperGroupSeqNudgeService superGroupSeqNudgeService;
     private final boolean crossConversationBatchEnabled;
-    private final long mongoMappingSkipWindowMs;
+    private final long persistedMappingSkipWindowMs;
     @DubboReference(check = false, retries = 0)
     private ConversationService conversationService;
 
@@ -102,12 +103,12 @@ public class IngressEventListener {
             @Value("${cheeseim.postmaster.ingress.cross-conversation-batch-enabled:true}")
             boolean crossConversationBatchEnabled,
             @Value("${cheeseim.postmaster.ingress.mongo-mapping-skip-window-ms:0}")
-            long mongoMappingSkipWindowMs) {
+            long persistedMappingSkipWindowMs) {
         this(messageProducer, historyEventProducer, groupMembershipFacade, conversationSeqService,
                 messagePolicyEngine, groupFanoutPlanner, conversationStateStore, userMaxSeqPersistenceWriter,
                 ingressMessageInboxStore, messageHistoryRepository,
                 superGroupSeqNudgeServiceProvider == null ? null : superGroupSeqNudgeServiceProvider.getIfAvailable(),
-                crossConversationBatchEnabled, mongoMappingSkipWindowMs);
+                crossConversationBatchEnabled, persistedMappingSkipWindowMs);
     }
 
     public IngressEventListener(
@@ -122,11 +123,11 @@ public class IngressEventListener {
             IngressMessageInboxStore ingressMessageInboxStore,
             MessageHistoryRepository messageHistoryRepository,
             boolean crossConversationBatchEnabled,
-            long mongoMappingSkipWindowMs) {
+            long persistedMappingSkipWindowMs) {
         this(messageProducer, historyEventProducer, groupMembershipFacade, conversationSeqService,
                 messagePolicyEngine, groupFanoutPlanner, conversationStateStore, userMaxSeqPersistenceWriter,
                 ingressMessageInboxStore, messageHistoryRepository, (SuperGroupSeqNudgeService) null,
-                crossConversationBatchEnabled, mongoMappingSkipWindowMs);
+                crossConversationBatchEnabled, persistedMappingSkipWindowMs);
     }
 
     private IngressEventListener(
@@ -142,7 +143,7 @@ public class IngressEventListener {
             MessageHistoryRepository messageHistoryRepository,
             SuperGroupSeqNudgeService superGroupSeqNudgeService,
             boolean crossConversationBatchEnabled,
-            long mongoMappingSkipWindowMs) {
+            long persistedMappingSkipWindowMs) {
         this.messageProducer = messageProducer;
         this.historyEventProducer = historyEventProducer;
         this.groupMembershipFacade = groupMembershipFacade;
@@ -155,7 +156,7 @@ public class IngressEventListener {
         this.messageHistoryRepository = messageHistoryRepository;
         this.superGroupSeqNudgeService = superGroupSeqNudgeService;
         this.crossConversationBatchEnabled = crossConversationBatchEnabled;
-        this.mongoMappingSkipWindowMs = Math.max(0L, mongoMappingSkipWindowMs);
+        this.persistedMappingSkipWindowMs = Math.max(0L, persistedMappingSkipWindowMs);
     }
 
     public IngressEventListener(
@@ -172,7 +173,7 @@ public class IngressEventListener {
         this(messageProducer, historyEventProducer, groupMembershipFacade,
                 conversationSeqService, messagePolicyEngine, groupFanoutPlanner,
                 conversationStateStore, userMaxSeqPersistenceWriter, ingressMessageInboxStore,
-                messageHistoryRepository, false, DEFAULT_MONGO_MAPPING_SKIP_WINDOW_MS);
+                messageHistoryRepository, false, DEFAULT_PERSISTED_MAPPING_SKIP_WINDOW_MS);
     }
 
     public IngressEventListener(
@@ -286,45 +287,15 @@ public class IngressEventListener {
             GroupPermissionOutcome permissionOutcome = validateGroupSendPermissions(processingEntries);
             if (permissionOutcome.earliestFailure() != null) {
                 earliestFailure = earlierFailure(earliestFailure, permissionOutcome.earliestFailure());
-                int cutoff = earliestFailure.originalIndex();
-                List<ClaimedIngressEntry> prefixEntries = new ArrayList<>(processingEntries.size());
-                List<String> suffixKeys = new ArrayList<>();
-                for (ClaimedIngressEntry entry : processingEntries) {
-                    if (entry.firstOriginalIndex() < cutoff) {
-                        prefixEntries.add(entry);
-                    } else {
-                        suffixKeys.add(entry.inboxKey());
-                    }
-                }
-                if (!suffixKeys.isEmpty()) {
-                    for (String key : suffixKeys) {
-                        pendingKeys.remove(key);
-                    }
-                    ingressMessageInboxStore.releaseBatch(suffixKeys, ownerToken);
-                }
-                processingEntries = prefixEntries;
+                processingEntries = trimEntriesBeforeCutoffAndReleaseSuffix(
+                        processingEntries, earliestFailure.originalIndex(), pendingKeys, ownerToken);
             }
             if (!processingEntries.isEmpty()) {
                 PersistedIdentityOutcome persistedOutcome = reconcilePersistedIdentities(processingEntries);
                 if (persistedOutcome.earliestFailure() != null) {
                     earliestFailure = earlierFailure(earliestFailure, persistedOutcome.earliestFailure());
-                    int cutoff = earliestFailure.originalIndex();
-                    List<ClaimedIngressEntry> prefixEntries = new ArrayList<>(processingEntries.size());
-                    List<String> suffixKeys = new ArrayList<>();
-                    for (ClaimedIngressEntry entry : processingEntries) {
-                        if (entry.firstOriginalIndex() < cutoff) {
-                            prefixEntries.add(entry);
-                        } else {
-                            suffixKeys.add(entry.inboxKey());
-                        }
-                    }
-                    if (!suffixKeys.isEmpty()) {
-                        for (String key : suffixKeys) {
-                            pendingKeys.remove(key);
-                        }
-                        ingressMessageInboxStore.releaseBatch(suffixKeys, ownerToken);
-                    }
-                    processingEntries = prefixEntries;
+                    processingEntries = trimEntriesBeforeCutoffAndReleaseSuffix(
+                            processingEntries, earliestFailure.originalIndex(), pendingKeys, ownerToken);
                 }
                 if (!processingEntries.isEmpty()) {
                     long orchestrateStart = ImMetrics.startTimer();
@@ -339,19 +310,52 @@ public class IngressEventListener {
                 }
             }
         } catch (RuntimeException exception) {
-            if (!pendingKeys.isEmpty()) {
-                try {
-                    ingressMessageInboxStore.releaseBatch(new ArrayList<>(pendingKeys), ownerToken);
-                } catch (RuntimeException releaseFailure) {
-                    if (releaseFailure != exception) {
-                        exception.addSuppressed(releaseFailure);
-                    }
-                }
-            }
+            releaseLeasesQuietly(pendingKeys, ownerToken, exception);
             throw exception;
         }
         if (earliestFailure != null) {
             throw earliestFailure.toException();
+        }
+    }
+
+    /**
+     * 按最早确定性失败的原始批次下标截断当前批次：仅保留严格早于 {@code cutoffOriginalIndex}
+     * 的健康前缀继续执行，并统一释放截断位置及之后的已获收件箱租约。
+     */
+    private List<ClaimedIngressEntry> trimEntriesBeforeCutoffAndReleaseSuffix(
+            List<ClaimedIngressEntry> entries,
+            int cutoffOriginalIndex,
+            Set<String> pendingKeys,
+            String ownerToken) {
+        List<ClaimedIngressEntry> prefixEntries = new ArrayList<>(entries.size());
+        List<String> suffixKeys = new ArrayList<>();
+        for (ClaimedIngressEntry entry : entries) {
+            if (entry.firstOriginalIndex() < cutoffOriginalIndex) {
+                prefixEntries.add(entry);
+            } else {
+                suffixKeys.add(entry.inboxKey());
+            }
+        }
+        if (!suffixKeys.isEmpty()) {
+            suffixKeys.forEach(pendingKeys::remove);
+            ingressMessageInboxStore.releaseBatch(suffixKeys, ownerToken);
+        }
+        return prefixEntries;
+    }
+
+    private void releaseLeasesQuietly(
+            Collection<String> keys,
+            String ownerToken,
+            RuntimeException primaryException) {
+        if (keys == null || keys.isEmpty()) {
+            return;
+        }
+        try {
+            ingressMessageInboxStore.releaseBatch(new ArrayList<>(keys), ownerToken);
+        } catch (RuntimeException releaseFailure) {
+            if (releaseFailure != primaryException) {
+                primaryException.addSuppressed(releaseFailure);
+            }
         }
     }
 
@@ -880,10 +884,9 @@ public class IngressEventListener {
                     && convId.equals(matched.getConversationId())) {
                 continue;
             }
-            if (msg.getSenderId() != null && !msg.getSenderId().isBlank()
-                    && msg.getClientMsgId() != null && !msg.getClientMsgId().isBlank()) {
-                unmatchedClientIds.add(new MessageHistoryRepository.ClientMessageIdentity(
-                        convId, msg.getSenderId(), msg.getClientMsgId()));
+            MessageHistoryRepository.ClientMessageIdentity clientId = buildClientIdentity(convId, msg);
+            if (clientId != null) {
+                unmatchedClientIds.add(clientId);
             }
         }
         Map<MessageHistoryRepository.ClientMessageIdentity, MessageIdMapping> byClientIdentity =
@@ -896,12 +899,8 @@ public class IngressEventListener {
         for (ClaimedIngressEntry entry : candidates) {
             Message msg = entry.message();
             String convId = convIdByInboxKey.get(entry.inboxKey());
-            MessageIdMapping mapping = null;
-            if (msg.getSenderId() != null && !msg.getSenderId().isBlank()
-                    && msg.getClientMsgId() != null && !msg.getClientMsgId().isBlank()) {
-                mapping = byClientIdentity.get(new MessageHistoryRepository.ClientMessageIdentity(
-                        convId, msg.getSenderId(), msg.getClientMsgId()));
-            }
+            MessageHistoryRepository.ClientMessageIdentity clientId = buildClientIdentity(convId, msg);
+            MessageIdMapping mapping = clientId == null ? null : byClientIdentity.get(clientId);
             if (mapping == null && msg.getServerMsgId() != null) {
                 mapping = byServerId.get(msg.getServerMsgId());
             }
@@ -960,10 +959,7 @@ public class IngressEventListener {
     }
 
     private MessageHistoryRepository.ClientMessageIdentity tryBuildClientIdentity(Message message) {
-        if (message == null
-                || message.getSenderId() == null || message.getSenderId().isBlank()
-                || message.getClientMsgId() == null || message.getClientMsgId().isBlank()
-                || message.getChatType() == null) {
+        if (message == null || message.getChatType() == null) {
             return null;
         }
         if (message.getChatType() == ChatType.GROUP
@@ -979,8 +975,14 @@ public class IngressEventListener {
             return null;
         }
         MessageRouteDecision decision = messagePolicyEngine.decide(message);
-        String convId = canonicalConversationId(message, decision);
-        if (convId == null || convId.isBlank()) {
+        return buildClientIdentity(canonicalConversationId(message, decision), message);
+    }
+
+    private static MessageHistoryRepository.ClientMessageIdentity buildClientIdentity(String convId, Message message) {
+        if (convId == null || convId.isBlank()
+                || message == null
+                || message.getSenderId() == null || message.getSenderId().isBlank()
+                || message.getClientMsgId() == null || message.getClientMsgId().isBlank()) {
             return null;
         }
         return new MessageHistoryRepository.ClientMessageIdentity(
@@ -992,7 +994,7 @@ public class IngressEventListener {
      * 默认 {@code 0} 始终批查持久映射，彻底消除 Redis 过期/切主后带新鲜 {@code sendTime} 重放引发的双重定序。
      */
     private boolean shouldCheckPersistedMapping(Message message, long nowMillis) {
-        if (mongoMappingSkipWindowMs <= 0L || message == null) {
+        if (persistedMappingSkipWindowMs <= 0L || message == null) {
             return true;
         }
         Long sendTime = message.getSendTime();
@@ -1000,7 +1002,7 @@ public class IngressEventListener {
             return true;
         }
         long ageMillis = nowMillis - sendTime;
-        return ageMillis >= mongoMappingSkipWindowMs || ageMillis < -FUTURE_CLOCK_SKEW_TOLERANCE_MS;
+        return ageMillis >= persistedMappingSkipWindowMs || ageMillis < -FUTURE_CLOCK_SKEW_TOLERANCE_MS;
     }
 
     /**
@@ -1205,16 +1207,8 @@ public class IngressEventListener {
             }
             return new ClaimOutcome(List.of(), earliestFailure);
         } catch (RuntimeException exception) {
-            if (!keysToReleaseOnError.isEmpty()) {
-                // claimBatch 可能部分取得租约后才失败；release 仅作用于当前 owner。
-                try {
-                    ingressMessageInboxStore.releaseBatch(keysToReleaseOnError, ownerToken);
-                } catch (RuntimeException releaseFailure) {
-                    if (releaseFailure != exception) {
-                        exception.addSuppressed(releaseFailure);
-                    }
-                }
-            }
+            // claimBatch 可能部分取得租约后才失败；release 仅作用于当前 owner。
+            releaseLeasesQuietly(keysToReleaseOnError, ownerToken, exception);
             throw exception;
         }
     }

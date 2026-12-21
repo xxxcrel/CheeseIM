@@ -323,6 +323,8 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P2　控制重复机制和代码复杂度
 
+**状态：代码结构收敛（等价重构）已完成，P2-01 `IngressBatchErrorHandler` 独立推进。** [ConversationSeqAllocator](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) 及其缓存接口已消除具体存储引擎（`Mongo`）命名并收敛为号段预留语义；[IngressEventListener](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) 保留单一编排入口，将权限与持久身份阶段重复的截断释放逻辑、异常租约兜底释放与客户端业务身份构造收敛为单一内部辅助方法（零行为变更，全部既有测试等价回归通过）。
+
 - 保留网关、编排、投递、厂商推送的职责边界。先按工作负载隔离读写资源和消费并发。只有持续压测证明争用且独立扩容收益明确时，才评审新进程或新队列。
 - 保留 `IngressEventListener` 一个编排入口。出现重复的位置转换、租约释放责任不清或无法独立注入发布故障时，按具体问题提取逻辑，以回归测试验证行为。将 `DeliveryEventListener` 中依赖字符串详情的重试决策改为明确结果类型。跨进程枚举沿用稳定 code、desc 与 fromCode。
 - 将权限缓存、个人水位选择和发送结果计量各自收敛为一份规则。通用分配器中带 Mongo 字样的仓储方法改为反映号段预留语义的命名。每次重构前后使用相同输入对比事件次序、键、指纹、响应与统计。
