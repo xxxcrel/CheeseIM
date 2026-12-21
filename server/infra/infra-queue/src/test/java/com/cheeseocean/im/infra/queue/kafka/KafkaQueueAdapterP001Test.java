@@ -536,6 +536,38 @@ class KafkaQueueAdapterP001Test {
                 .satisfies(h -> assertThat(h.isAckAfterHandle()).isTrue());
     }
 
+    @Test
+    void externalPartitionResumeShouldPruneStaleErrorPausedStateAndClearLastPauseException() {
+        IngressBatchErrorHandler errorHandler =
+                createIngressHandler(recordingDltTemplate(new CopyOnWriteArrayList<>(), true), 1, 0L);
+        TopicPartition p0 = new TopicPartition(TopicNames.INGRESS, 0);
+        ConsumerRecord<String, byte[]> bad = new ConsumerRecord<>(TopicNames.INGRESS, 0, 10L, "k0", new byte[]{1});
+        ConsumerRecords<String, byte[]> batch = new ConsumerRecords<>(Map.of(p0, List.of(bad)), Map.of());
+
+        Consumer<String, byte[]> consumer = mock();
+        when(consumer.assignment()).thenReturn(Set.of(p0));
+        when(consumer.paused()).thenReturn(Set.of());
+
+        MessageListenerContainer container = mockContainer();
+        AtomicBoolean externallyPaused = new AtomicBoolean(true);
+        when(container.isPartitionPauseRequested(p0)).thenAnswer(inv -> externallyPaused.get());
+        when(container.isPartitionPaused(p0)).thenAnswer(inv -> externallyPaused.get());
+
+        BatchListenerFailedException failure = new BatchListenerFailedException(
+                "bad", BatchMessageProcessingException.nonRetryable(0, "bad", new IllegalArgumentException("bad")), bad);
+        assertThatThrownBy(() -> errorHandler.handleBatch(failure, batch, consumer, container, () -> {
+        })).isInstanceOf(IngressBatchConsumptionPausedException.class);
+
+        assertThat(errorHandler.errorPausedPartitionCount()).isEqualTo(1);
+        assertThat(errorHandler.hasActivePausedPartitions(container)).isTrue();
+
+        // 模拟外部直接调用 container.resumePartition(p0) 后，状态查询应自愈收敛 errorPausedPartitions 与 lastPauseException。
+        externallyPaused.set(false);
+        assertThat(errorHandler.hasActivePausedPartitions(container)).isFalse();
+        assertThat(errorHandler.errorPausedPartitionCount()).isEqualTo(0);
+        assertThat(errorHandler.lastPauseException()).isNull();
+    }
+
     private static <T> BatchMessageListener<String, byte[]> captureBatchListener(
             KafkaTemplate<String, byte[]> template,
             String topic,

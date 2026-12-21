@@ -7,7 +7,6 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
-import org.apache.kafka.clients.consumer.OffsetCommitCallback;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.WakeupException;
 import org.slf4j.Logger;
@@ -15,14 +14,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.listener.BatchListenerFailedException;
 import org.springframework.kafka.listener.CommonErrorHandler;
-import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
 import org.springframework.kafka.listener.ListenerUtils;
 import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.util.backoff.BackOff;
 import org.springframework.util.backoff.BackOffExecution;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -32,7 +29,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -42,18 +38,18 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>复用 Spring Kafka 原生 {@link ListenerUtils#conditionalSleepWithPoll}、
  * {@link MessageListenerContainer#pausePartition} / {@link MessageListenerContainer#resumePartition}
- * 与 {@link VerifiedDeadLetterPublishingRecoverer}，强制约束以下不变量：
+ * 与 {@link VerifiedDeadLetterPublishingRecoverer}，状态边界划分如下：
  * <ul>
- *   <li>{@link #isAckAfterHandle()} 恒为 {@code false}，错误路径永不隐式提交整批位点；</li>
- *   <li>仅当位置明确、前序已安全提交且消费端仍合法持有目标分区时，才隔离单条确定性坏记录，
- *       且必须获得 {@code <topic>.DLT} 同分区 broker ACK 后才推进该条位点；</li>
- *   <li>无索引系统异常、映射异常、DLT 发布失败或可重试单条耗尽时，执行有界重试并仅暂停受影响分区，
- *       不阻断同容器健康分区消费；</li>
- *   <li>重平衡撤销或重分配分区时，绝不对失去所有权的旧批次继续执行业务、发布 DLT 或提交位点，
- *       且逐分区安全回拨仍合法持有的分区；无法证明回拨安全时立即停止受影响子容器强制重载位点；</li>
- *   <li>重试休眠结束时精确恢复非外部暂停的当前已分配分区（含重平衡新分配分区），
- *       绝不错误解除控制面暂停或运维单独暂停的分区。</li>
+ *   <li><strong>消费线程封闭状态（{@link ThreadLocal}&lt;{@link ThreadRetryContext}&gt;）</strong>：
+ *       合并当前重试休眠窗口（用于感知重平衡所有权变化）与逐分区单条重试退避进度，随
+ *       {@link #clearThreadState()} / {@link #clearThreadStateFor(Collection)} 自动清理回收；</li>
+ *   <li><strong>跨线程故障暂停集合（{@code errorPausedPartitions}）</strong>：仅登记本处理器因重试耗尽
+ *       触发保护暂停的分区，用于区分运维主动暂停与故障保护暂停，并在外部直接 {@code resumePartition} 时自愈收敛；</li>
+ *   <li><strong>临时重试保活暂停</strong>：仅在 {@link #sleepWithConsumerHeartbeat} 期间通过
+ *       {@code consumer.pause/resume} 维持心跳，并在 {@code finally} 精确归还未登记到框架
+ *       {@code pausedPartitions} 的分区，由框架 {@code pausePartitionsIfNecessary()} 接管正式登记。</li>
  * </ul>
+ * 位点提取、所有权核验与安全回拨委托给无状态协作者 {@link IngressOffsetGuard}。
  */
 final class IngressBatchErrorHandler implements CommonErrorHandler {
 
@@ -63,8 +59,8 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
     private final String group;
     private final VerifiedDeadLetterPublishingRecoverer dltRecoverer;
     private final BackOff backOff;
-    private final Map<Thread, RetryWindow> activeRetries = new ConcurrentHashMap<>();
-    private final Map<Thread, Map<TopicPartition, RecordRetryState>> retryStates = new ConcurrentHashMap<>();
+    private final IngressOffsetGuard offsetGuard;
+    private final ThreadLocal<ThreadRetryContext> threadRetryContext = new ThreadLocal<>();
     private final Set<TopicPartition> errorPausedPartitions = ConcurrentHashMap.newKeySet();
     private final AtomicReference<IngressBatchConsumptionPausedException> lastPauseException = new AtomicReference<>();
 
@@ -77,6 +73,7 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
         this.group = group;
         this.dltRecoverer = dltRecoverer;
         this.backOff = backOff;
+        this.offsetGuard = new IngressOffsetGuard(topic, group, log);
     }
 
     @Override
@@ -91,11 +88,16 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
 
     @Override
     public void clearThreadState() {
-        retryStates.remove(Thread.currentThread());
-        RetryWindow window = activeRetries.get(Thread.currentThread());
-        if (window != null) {
+        ThreadRetryContext ctx = threadRetryContext.get();
+        if (ctx == null) {
+            return;
+        }
+        ctx.recordRetryStates.clear();
+        if (ctx.activeWindow != null) {
             // Spring Kafka 在监听线程关闭/清理时调用 clearThreadState()；重平衡撤销与重分配由 consumer.assignment() 及 onPartitionsAssigned 检测。
-            window.ownershipChanged = true;
+            ctx.activeWindow.ownershipChanged = true;
+        } else {
+            threadRetryContext.remove();
         }
     }
 
@@ -104,16 +106,14 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
         if (partitions == null || partitions.isEmpty()) {
             return;
         }
-        Map<TopicPartition, RecordRetryState> perPartition = retryStates.get(Thread.currentThread());
-        if (perPartition == null) {
+        ThreadRetryContext ctx = threadRetryContext.get();
+        if (ctx == null) {
             return;
         }
         for (TopicPartition partition : partitions) {
-            perPartition.remove(partition);
+            ctx.recordRetryStates.remove(partition);
         }
-        if (perPartition.isEmpty()) {
-            retryStates.remove(Thread.currentThread());
-        }
+        cleanupThreadContextIfEmpty(ctx);
     }
 
     @Override
@@ -122,7 +122,8 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             Collection<TopicPartition> partitions,
             Runnable publishPause) {
         clearThreadStateFor(partitions);
-        RetryWindow window = activeRetries.get(Thread.currentThread());
+        ThreadRetryContext ctx = threadRetryContext.get();
+        RetryWindow window = ctx == null ? null : ctx.activeWindow;
         if (window == null) {
             return;
         }
@@ -149,16 +150,31 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
         return lastPauseException.get();
     }
 
+    int errorPausedPartitionCount() {
+        return errorPausedPartitions.size();
+    }
+
     boolean hasActivePausedPartitions(MessageListenerContainer container) {
         if (errorPausedPartitions.isEmpty()) {
             return false;
         }
-        for (TopicPartition tp : errorPausedPartitions) {
+        boolean anyActive = false;
+        boolean pruned = false;
+        for (TopicPartition tp : new ArrayList<>(errorPausedPartitions)) {
             if (container.isPartitionPauseRequested(tp) || container.isPartitionPaused(tp)) {
-                return true;
+                anyActive = true;
+            } else if (errorPausedPartitions.remove(tp)) {
+                // 已被外部直接通过 container.resumePartition(tp) 恢复的分区自愈清理，避免残余计数与指标虚高。
+                pruned = true;
             }
         }
-        return false;
+        if (pruned) {
+            ImMetrics.ingressPausedPartitions(topic, errorPausedPartitions.size());
+            if (errorPausedPartitions.isEmpty()) {
+                lastPauseException.set(null);
+            }
+        }
+        return anyActive;
     }
 
     void resumePausedPartitions(MessageListenerContainer container) {
@@ -188,7 +204,7 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
         }
         BatchListenerFailedException batchFailure = extractDirectBatchListenerFailedException(thrownException);
         if (batchFailure != null) {
-            int failedIndex = resolveValidatedIndex(data, batchFailure);
+            int failedIndex = IngressOffsetGuard.resolveValidatedIndex(data, batchFailure);
             if (failedIndex >= 0) {
                 handleIndexedFailure(thrownException, batchFailure, failedIndex, data, consumer, container);
                 return;
@@ -218,17 +234,17 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             ConsumerRecords<?, ?> data,
             Consumer<?, ?> consumer,
             MessageListenerContainer container) {
-        List<ConsumerRecord<?, ?>> records = flatten(data);
+        List<ConsumerRecord<?, ?>> records = IngressOffsetGuard.flatten(data);
         List<ConsumerRecord<?, ?>> preceding = records.subList(0, failedIndex);
         ConsumerRecord<?, ?> failedRecord = records.get(failedIndex);
         List<ConsumerRecord<?, ?>> trailing = records.subList(failedIndex + 1, records.size());
         TopicPartition failedTp = new TopicPartition(failedRecord.topic(), failedRecord.partition());
 
-        if (!ownsPartition(consumer, failedTp)) {
+        if (!IngressOffsetGuard.ownsPartition(consumer, failedTp)) {
             safeSeekOrProtect(
                     consumer,
                     container,
-                    firstOffsets(records),
+                    IngressOffsetGuard.firstOffsets(records),
                     Set.of(),
                     1,
                     "OWNERSHIP_LOST_BEFORE_ISOLATION",
@@ -237,11 +253,12 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
         }
 
         if (!preceding.isEmpty()) {
-            Map<TopicPartition, OffsetAndMetadata> precedingCommits = filterOwned(consumer, highestOffsets(preceding));
+            Map<TopicPartition, OffsetAndMetadata> precedingCommits =
+                    IngressOffsetGuard.filterOwned(consumer, IngressOffsetGuard.highestOffsets(preceding));
             try {
-                commitOffsets(consumer, container, precedingCommits);
+                IngressOffsetGuard.commitOffsets(consumer, container, precedingCommits);
             } catch (RuntimeException commitFailure) {
-                Map<TopicPartition, Long> allFirstOffsets = firstOffsets(records);
+                Map<TopicPartition, Long> allFirstOffsets = IngressOffsetGuard.firstOffsets(records);
                 pauseAffectedPartitions(
                         allFirstOffsets,
                         allFirstOffsets.keySet(),
@@ -255,7 +272,8 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             }
         }
 
-        Map<TopicPartition, Long> remainingRecoveryOffsets = firstOffsets(records.subList(failedIndex, records.size()));
+        Map<TopicPartition, Long> remainingRecoveryOffsets =
+                IngressOffsetGuard.firstOffsets(records.subList(failedIndex, records.size()));
         if (isNonRetryableFailure(batchFailure)) {
             recoverDeterministicRecordToDlt(
                     failedRecord,
@@ -291,7 +309,7 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
         Set<TopicPartition> reassigned = new LinkedHashSet<>();
 
         while (true) {
-            if (!ownsPartition(consumer, failedTp)) {
+            if (!IngressOffsetGuard.ownsPartition(consumer, failedTp)) {
                 safeSeekOrProtect(
                         consumer,
                         container,
@@ -352,11 +370,11 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
         }
 
         clearPartitionRetryState(failedTp);
-        if (!ownsPartition(consumer, failedTp)) {
+        if (!IngressOffsetGuard.ownsPartition(consumer, failedTp)) {
             safeSeekOrProtect(
                     consumer,
                     container,
-                    firstOffsets(trailing),
+                    IngressOffsetGuard.firstOffsets(trailing),
                     reassigned,
                     attempts,
                     "OWNERSHIP_LOST_BEFORE_RECOVERED_COMMIT",
@@ -365,9 +383,9 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
         }
         Map<TopicPartition, OffsetAndMetadata> recoveredCommit = Map.of(
                 failedTp,
-                createOffsetAndMetadata(failedRecord.offset() + 1L, failedRecord.leaderEpoch()));
+                IngressOffsetGuard.createOffsetAndMetadata(failedRecord.offset() + 1L, failedRecord.leaderEpoch()));
         try {
-            commitOffsets(consumer, container, recoveredCommit);
+            IngressOffsetGuard.commitOffsets(consumer, container, recoveredCommit);
         } catch (RuntimeException commitFailure) {
             pauseAffectedPartitions(
                     remainingRecoveryOffsets,
@@ -385,7 +403,7 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             safeSeekOrProtect(
                     consumer,
                     container,
-                    firstOffsets(trailing),
+                    IngressOffsetGuard.firstOffsets(trailing),
                     reassigned,
                     attempts,
                     "TRAILING_SEEK_FAILED",
@@ -407,13 +425,11 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             Exception thrownException,
             Consumer<?, ?> consumer,
             MessageListenerContainer container) {
-        Map<TopicPartition, RecordRetryState> perPartition = retryStates.computeIfAbsent(
-                Thread.currentThread(),
-                ignored -> new HashMap<>());
-        RecordRetryState state = perPartition.get(failedTp);
+        ThreadRetryContext ctx = getOrCreateThreadContext();
+        RecordRetryState state = ctx.recordRetryStates.get(failedTp);
         if (state == null || state.offset != failedRecord.offset()) {
             state = new RecordRetryState(failedRecord.offset(), backOff.start());
-            perPartition.put(failedTp, state);
+            ctx.recordRetryStates.put(failedTp, state);
         }
         state.attempts++;
         long nextDelay = state.backOffExecution.nextBackOff();
@@ -460,7 +476,7 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             Consumer<?, ?> consumer,
             MessageListenerContainer container,
             Runnable invokeListener) {
-        Map<TopicPartition, Long> recoveryOffsets = firstOffsets(data);
+        Map<TopicPartition, Long> recoveryOffsets = IngressOffsetGuard.firstOffsets(data);
         Set<TopicPartition> batchPartitions = data.partitions();
         BackOffExecution execution = backOff.start();
         int attempts = 1;
@@ -491,7 +507,7 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
                 }
                 ensureContainerActive(
                         recoveryOffsets, batchPartitions, consumer, container, attempts, lastFailure);
-            } else if (!ownsAllPartitions(consumer, batchPartitions)) {
+            } else if (!IngressOffsetGuard.ownsAllPartitions(consumer, batchPartitions)) {
                 clearThreadStateFor(batchPartitions);
                 safeSeekOrProtect(
                         consumer,
@@ -514,7 +530,7 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
                 BatchListenerFailedException recoveredIndexed =
                         extractDirectBatchListenerFailedException(retryFailure);
                 if (recoveredIndexed != null) {
-                    int recoveredIndex = resolveValidatedIndex(data, recoveredIndexed);
+                    int recoveredIndex = IngressOffsetGuard.resolveValidatedIndex(data, recoveredIndexed);
                     if (recoveredIndex >= 0) {
                         handleIndexedFailure(
                                 retryFailure,
@@ -529,9 +545,10 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             }
             if (retrySucceeded) {
                 clearThreadStateFor(batchPartitions);
-                Map<TopicPartition, OffsetAndMetadata> commitTargets = filterOwned(consumer, highestOffsets(data));
+                Map<TopicPartition, OffsetAndMetadata> commitTargets =
+                        IngressOffsetGuard.filterOwned(consumer, IngressOffsetGuard.highestOffsets(data));
                 try {
-                    commitOffsets(consumer, container, commitTargets);
+                    IngressOffsetGuard.commitOffsets(consumer, container, commitTargets);
                 } catch (RuntimeException commitFailure) {
                     pauseAffectedPartitions(
                             recoveryOffsets,
@@ -567,7 +584,8 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             int attempts,
             String reason,
             Throwable cause) {
-        SeekResult seekResult = safeSeekStillOwned(consumer, recoveryOffsets, skipReassigned);
+        IngressOffsetGuard.SeekResult seekResult =
+                offsetGuard.safeSeekStillOwned(consumer, recoveryOffsets, skipReassigned);
         Map<TopicPartition, Long> pausedOffsets = new LinkedHashMap<>();
         for (Map.Entry<TopicPartition, Long> entry : seekResult.ownedOffsets().entrySet()) {
             if (partitionsToPause.isEmpty() || partitionsToPause.contains(entry.getKey())) {
@@ -591,7 +609,7 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             container.pausePartition(tp);
         }
         if (!seekResult.seekFailures().isEmpty()) {
-            stopAffectedChildContainers(container, seekResult.seekFailures().keySet());
+            offsetGuard.stopAffectedChildContainers(container, seekResult.seekFailures().keySet());
         }
         ImMetrics.ingressPartitionPaused(topic, reason, errorPausedPartitions.size());
 
@@ -623,7 +641,8 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             int attempts,
             String reason,
             Throwable cause) {
-        SeekResult seekResult = safeSeekStillOwned(consumer, recoveryOffsets, skipReassigned);
+        IngressOffsetGuard.SeekResult seekResult =
+                offsetGuard.safeSeekStillOwned(consumer, recoveryOffsets, skipReassigned);
         if (!seekResult.seekFailures().isEmpty()) {
             Throwable failure = seekResult.seekFailures().values().iterator().next();
             if (cause != null && cause != failure) {
@@ -641,50 +660,6 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
         }
     }
 
-    /**
-     * 逐分区安全回拨仍合法持有的分区：已失去所有权或已重分配的分区跳过；仍持有但回拨抛异常的分区记录到
-     * {@link SeekResult#seekFailures()}，绝不静默放行高位消费。
-     */
-    private SeekResult safeSeekStillOwned(
-            Consumer<?, ?> consumer,
-            Map<TopicPartition, Long> targetOffsets,
-            Set<TopicPartition> skipReassigned) {
-        Map<TopicPartition, Long> ownedOffsets = new LinkedHashMap<>();
-        Map<TopicPartition, Exception> seekFailures = new LinkedHashMap<>();
-        if (targetOffsets.isEmpty()) {
-            return new SeekResult(ownedOffsets, seekFailures);
-        }
-        Set<TopicPartition> assignment = consumer.assignment();
-        if (assignment == null || assignment.isEmpty()) {
-            return new SeekResult(ownedOffsets, seekFailures);
-        }
-        for (Map.Entry<TopicPartition, Long> entry : targetOffsets.entrySet()) {
-            TopicPartition tp = entry.getKey();
-            if (!assignment.contains(tp)) {
-                continue;
-            }
-            ownedOffsets.put(tp, entry.getValue());
-            if (skipReassigned.contains(tp)) {
-                continue;
-            }
-            try {
-                consumer.seek(tp, entry.getValue());
-            } catch (Exception seekException) {
-                Set<TopicPartition> afterAssignment = consumer.assignment();
-                if (afterAssignment != null && afterAssignment.contains(tp)) {
-                    seekFailures.put(tp, seekException);
-                    log.error("Failed to seek still-assigned INGRESS partition {} to offset {}: topic={}, group={}",
-                            tp, entry.getValue(), topic, group, seekException);
-                } else {
-                    ownedOffsets.remove(tp);
-                    log.warn("Skipped seek for partition {} revoked concurrently: topic={}, group={}",
-                            tp, topic, group);
-                }
-            }
-        }
-        return new SeekResult(ownedOffsets, seekFailures);
-    }
-
     private SleepOutcome sleepWithConsumerHeartbeat(
             long sleepMillis,
             Set<TopicPartition> batchPartitions,
@@ -692,7 +667,7 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             Consumer<?, ?> consumer,
             MessageListenerContainer container) {
         Set<TopicPartition> assignment = consumer.assignment();
-        Set<TopicPartition> prePaused = snapshotSet(consumer.paused());
+        Set<TopicPartition> prePaused = IngressOffsetGuard.snapshotSet(consumer.paused());
         Set<TopicPartition> toPause = new LinkedHashSet<>();
         if (assignment != null) {
             for (TopicPartition tp : assignment) {
@@ -702,7 +677,8 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             }
         }
         RetryWindow window = new RetryWindow(batchPartitions, recoveryOffsets.keySet());
-        activeRetries.put(Thread.currentThread(), window);
+        ThreadRetryContext ctx = getOrCreateThreadContext();
+        ctx.activeWindow = window;
         boolean hasAssignment = assignment != null && !assignment.isEmpty();
         if (!toPause.isEmpty()) {
             consumer.pause(toPause);
@@ -712,7 +688,7 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
                 ListenerUtils.conditionalSleepWithPoll(
                         () -> container.isRunning()
                                 && !container.isPauseRequested()
-                                && !isAnyPartitionPauseRequested(container, batchPartitions)
+                                && !IngressOffsetGuard.isAnyPartitionPauseRequested(container, batchPartitions)
                                 && isOwnershipIntact(consumer, window),
                         sleepMillis,
                         consumer);
@@ -720,17 +696,18 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
                 ListenerUtils.stoppableSleep(container, sleepMillis);
             }
         } catch (WakeupException wakeup) {
-            safeSeekStillOwned(consumer, recoveryOffsets, window.reassignedBatchPartitions);
+            offsetGuard.safeSeekStillOwned(consumer, recoveryOffsets, window.reassignedBatchPartitions);
             throw new KafkaException("Woken up during INGRESS retry", KafkaException.Level.WARN, wakeup);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            safeSeekStillOwned(consumer, recoveryOffsets, window.reassignedBatchPartitions);
+            offsetGuard.safeSeekStillOwned(consumer, recoveryOffsets, window.reassignedBatchPartitions);
             throw new KafkaException("Interrupted during INGRESS retry", KafkaException.Level.WARN, interrupted);
         } finally {
-            activeRetries.remove(Thread.currentThread());
+            ctx.activeWindow = null;
+            cleanupThreadContextIfEmpty(ctx);
             if (!container.isPauseRequested()) {
                 Set<TopicPartition> currentAssignment = consumer.assignment();
-                Set<TopicPartition> currentlyPaused = snapshotSet(consumer.paused());
+                Set<TopicPartition> currentlyPaused = IngressOffsetGuard.snapshotSet(consumer.paused());
                 if (currentAssignment != null && !currentAssignment.isEmpty() && !currentlyPaused.isEmpty()) {
                     Set<TopicPartition> toResume = new LinkedHashSet<>();
                     for (TopicPartition tp : currentAssignment) {
@@ -761,13 +738,14 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             int attempts,
             Throwable cause) {
         if (!container.isRunning()) {
-            safeSeekStillOwned(consumer, recoveryOffsets, Set.of());
+            offsetGuard.safeSeekStillOwned(consumer, recoveryOffsets, Set.of());
             throw new KafkaException(
                     "Container stopped during INGRESS retry: topic=" + topic + ", group=" + group,
                     KafkaException.Level.WARN,
                     cause);
         }
-        if (container.isPauseRequested() || isAnyPartitionPauseRequested(container, batchPartitions)) {
+        if (container.isPauseRequested()
+                || IngressOffsetGuard.isAnyPartitionPauseRequested(container, batchPartitions)) {
             safeSeekOrProtect(
                     consumer,
                     container,
@@ -783,34 +761,26 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
         }
     }
 
-    private void stopAffectedChildContainers(
-            MessageListenerContainer container,
-            Collection<TopicPartition> failedPartitions) {
-        Set<MessageListenerContainer> children = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (TopicPartition tp : failedPartitions) {
-            MessageListenerContainer child = container.getContainerFor(tp.topic(), tp.partition());
-            if (child != null && child != container) {
-                children.add(child);
-            }
+    private ThreadRetryContext getOrCreateThreadContext() {
+        ThreadRetryContext ctx = threadRetryContext.get();
+        if (ctx == null) {
+            ctx = new ThreadRetryContext();
+            threadRetryContext.set(ctx);
         }
-        for (MessageListenerContainer child : children) {
-            try {
-                child.stopAbnormally(() -> {
-                });
-            } catch (RuntimeException stopEx) {
-                log.error("Failed to stop affected child container after seek failure: topic={}, group={}",
-                        topic, group, stopEx);
-            }
+        return ctx;
+    }
+
+    private void cleanupThreadContextIfEmpty(ThreadRetryContext ctx) {
+        if (ctx.activeWindow == null && ctx.recordRetryStates.isEmpty()) {
+            threadRetryContext.remove();
         }
     }
 
     private void clearPartitionRetryState(TopicPartition partition) {
-        Map<TopicPartition, RecordRetryState> perPartition = retryStates.get(Thread.currentThread());
-        if (perPartition != null) {
-            perPartition.remove(partition);
-            if (perPartition.isEmpty()) {
-                retryStates.remove(Thread.currentThread());
-            }
+        ThreadRetryContext ctx = threadRetryContext.get();
+        if (ctx != null) {
+            ctx.recordRetryStates.remove(partition);
+            cleanupThreadContextIfEmpty(ctx);
         }
     }
 
@@ -821,26 +791,6 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
             cursor = cursor.getCause();
         }
         return cursor instanceof BatchListenerFailedException batchFailure ? batchFailure : null;
-    }
-
-    private static int resolveValidatedIndex(
-            ConsumerRecords<?, ?> data,
-            BatchListenerFailedException batchFailure) {
-        ConsumerRecord<?, ?> targetRecord = batchFailure.getRecord();
-        if (targetRecord != null) {
-            int index = 0;
-            for (ConsumerRecord<?, ?> record : data) {
-                if (record.topic().equals(targetRecord.topic())
-                        && record.partition() == targetRecord.partition()
-                        && record.offset() == targetRecord.offset()) {
-                    return index;
-                }
-                index++;
-            }
-            return -1;
-        }
-        int index = batchFailure.getIndex();
-        return (index >= 0 && index < data.count()) ? index : -1;
     }
 
     static boolean isNonRetryableFailure(Throwable throwable) {
@@ -868,126 +818,12 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
     }
 
     private static boolean isOwnershipIntact(Consumer<?, ?> consumer, RetryWindow window) {
-        return !window.ownershipChanged && ownsAllPartitions(consumer, window.batchPartitions);
+        return !window.ownershipChanged && IngressOffsetGuard.ownsAllPartitions(consumer, window.batchPartitions);
     }
 
-    private static boolean ownsPartition(Consumer<?, ?> consumer, TopicPartition partition) {
-        Set<TopicPartition> assignment = consumer.assignment();
-        return assignment != null && assignment.contains(partition);
-    }
-
-    private static boolean ownsAllPartitions(Consumer<?, ?> consumer, Collection<TopicPartition> partitions) {
-        Set<TopicPartition> assignment = consumer.assignment();
-        return assignment != null && assignment.containsAll(partitions);
-    }
-
-    private static boolean isAnyPartitionPauseRequested(
-            MessageListenerContainer container,
-            Collection<TopicPartition> partitions) {
-        for (TopicPartition tp : partitions) {
-            if (container.isPartitionPauseRequested(tp)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static Map<TopicPartition, OffsetAndMetadata> filterOwned(
-            Consumer<?, ?> consumer,
-            Map<TopicPartition, OffsetAndMetadata> raw) {
-        if (raw.isEmpty()) {
-            return raw;
-        }
-        Set<TopicPartition> assignment = consumer.assignment();
-        if (assignment == null || assignment.isEmpty()) {
-            return Map.of();
-        }
-        Map<TopicPartition, OffsetAndMetadata> filtered = new LinkedHashMap<>(raw.size());
-        for (Map.Entry<TopicPartition, OffsetAndMetadata> entry : raw.entrySet()) {
-            if (assignment.contains(entry.getKey())) {
-                filtered.put(entry.getKey(), entry.getValue());
-            }
-        }
-        return filtered;
-    }
-
-    private static Set<TopicPartition> snapshotSet(Set<TopicPartition> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return Set.of();
-        }
-        return new LinkedHashSet<>(raw);
-    }
-
-    private static List<ConsumerRecord<?, ?>> flatten(ConsumerRecords<?, ?> data) {
-        List<ConsumerRecord<?, ?>> flat = new ArrayList<>(data.count());
-        for (ConsumerRecord<?, ?> record : data) {
-            flat.add(record);
-        }
-        return flat;
-    }
-
-    private static Map<TopicPartition, Long> firstOffsets(ConsumerRecords<?, ?> data) {
-        Map<TopicPartition, Long> offsets = new LinkedHashMap<>();
-        for (TopicPartition tp : data.partitions()) {
-            List<? extends ConsumerRecord<?, ?>> records = data.records(tp);
-            if (!records.isEmpty()) {
-                offsets.put(tp, records.get(0).offset());
-            }
-        }
-        return offsets;
-    }
-
-    private static Map<TopicPartition, Long> firstOffsets(List<ConsumerRecord<?, ?>> records) {
-        Map<TopicPartition, Long> offsets = new LinkedHashMap<>();
-        for (ConsumerRecord<?, ?> record : records) {
-            TopicPartition tp = new TopicPartition(record.topic(), record.partition());
-            offsets.putIfAbsent(tp, record.offset());
-        }
-        return offsets;
-    }
-
-    private static Map<TopicPartition, OffsetAndMetadata> highestOffsets(ConsumerRecords<?, ?> data) {
-        Map<TopicPartition, OffsetAndMetadata> offsets = new LinkedHashMap<>();
-        for (TopicPartition tp : data.partitions()) {
-            List<? extends ConsumerRecord<?, ?>> records = data.records(tp);
-            if (!records.isEmpty()) {
-                ConsumerRecord<?, ?> last = records.get(records.size() - 1);
-                offsets.put(tp, createOffsetAndMetadata(last.offset() + 1L, last.leaderEpoch()));
-            }
-        }
-        return offsets;
-    }
-
-    private static Map<TopicPartition, OffsetAndMetadata> highestOffsets(List<ConsumerRecord<?, ?>> records) {
-        Map<TopicPartition, OffsetAndMetadata> offsets = new LinkedHashMap<>();
-        for (ConsumerRecord<?, ?> record : records) {
-            TopicPartition tp = new TopicPartition(record.topic(), record.partition());
-            offsets.put(tp, createOffsetAndMetadata(record.offset() + 1L, record.leaderEpoch()));
-        }
-        return offsets;
-    }
-
-    private static OffsetAndMetadata createOffsetAndMetadata(long offset, Optional<Integer> leaderEpoch) {
-        return new OffsetAndMetadata(offset, leaderEpoch, "");
-    }
-
-    private static void commitOffsets(
-            Consumer<?, ?> consumer,
-            MessageListenerContainer container,
-            Map<TopicPartition, OffsetAndMetadata> offsets) {
-        if (offsets.isEmpty()) {
-            return;
-        }
-        ContainerProperties properties = container.getContainerProperties();
-        if (properties == null || properties.isSyncCommits()) {
-            Duration timeout = properties == null
-                    ? Duration.ofSeconds(60)
-                    : properties.getSyncCommitTimeout();
-            consumer.commitSync(offsets, timeout);
-        } else {
-            OffsetCommitCallback callback = properties.getCommitCallback();
-            consumer.commitAsync(offsets, callback);
-        }
+    private static final class ThreadRetryContext {
+        private RetryWindow activeWindow;
+        private final Map<TopicPartition, RecordRetryState> recordRetryStates = new HashMap<>();
     }
 
     private static final class RetryWindow {
@@ -1006,11 +842,6 @@ final class IngressBatchErrorHandler implements CommonErrorHandler {
     private record SleepOutcome(
             boolean ownershipIntact,
             Set<TopicPartition> reassignedPartitions) {
-    }
-
-    private record SeekResult(
-            Map<TopicPartition, Long> ownedOffsets,
-            Map<TopicPartition, Exception> seekFailures) {
     }
 
     private static final class RecordRetryState {

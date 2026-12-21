@@ -335,7 +335,10 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 
 ### P2-01　简化 IngressBatchErrorHandler 的架构
 
-**状态**　已登记，待排期。主责模块为 `infra-queue`。以 [P0-01](#p0-01) 放行版本为行为基线，独立提交重构。P0-02 可按原计划推进，架构简化不作为其前置条件。
+**状态**　已完成简化并通过真实嵌入式 KRaft Broker 全量回归（`:infra-queue:test` + `:postmaster:test` + 全套架构边界门禁）。主责模块为 `infra-queue`，以 [P0-01](#p0-01) 放行版本为行为基线独立提交重构：
+1. 将消费线程封闭的 `activeRetries` 与 `retryStates` 两张跨线程 `ConcurrentHashMap<Thread, ...>` 合并为单一 `ThreadLocal<ThreadRetryContext>`，并在 `clearThreadState` / `clearThreadStateFor` 及休眠 `finally` 自动回收，消除线程退出残留；
+2. 明确区分三类暂停边界（临时重试保活暂停 / 运维暂停 / 故障保护暂停），并在 `hasActivePausedPartitions` 对外部直接 `container.resumePartition` 恢复的分区自愈清理 `errorPausedPartitions`、`lastPauseException` 与暂停分区计数指标（保留重平衡迁移分区的保护语义，通过 `auditProbe8`）；
+3. 抽离无状态位点、所有权与安全回拨协作者 [IngressOffsetGuard](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressOffsetGuard.java)，保留全部有故障用例支撑的入站策略（前序提交校验、未知失败保护、DLT 确认、C04/C07/C12/C13/C14 与 `auditProbe1..9` 全部行为不变）。
 
 **问题依据**　[第二轮独立复验第 15 节](P0_01_ACCEPTANCE_REVIEW.md)记录了 C13 的暂停恢复竞态。重试期间直接调用 `consumer.pause`，可能使 Spring Kafka 跳过分区暂停登记，导致控制面已请求恢复而分区仍停滞。[错误处理器](../../infra/infra-queue/src/main/java/com/cheeseocean/im/infra/queue/kafka/IngressBatchErrorHandler.java)还分别维护重试窗口、逐分区重试进度、故障暂停集合和最近暂停异常。分区撤销、重新分配和线程退出时，这些状态的清理时机需要逐项核对。
 
