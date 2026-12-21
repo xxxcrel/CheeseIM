@@ -25,7 +25,7 @@
 
 1. 生产 ingress 按 `ConversationIdUtil.buildQueueKey` 分区，`IngressEventListener` 声明 `groupByKey=false` 整批接收；PRIVATE/NOTIFICATION 共用排序后的双方 key，GROUP 共用 groupId。该 key 不是领域会话身份，内部按 canonical 身份重新分桶；入口即为每条消息绑定原始业务下标，经过 `null`、遗留 `READ_RECEIPT` 过滤与按 `serverMsgId` 单遍去重（记录首次原始位置并缓存载荷指纹，不依赖对象身份映射，不重复计算指纹）后仍保留原业务位置；
 2. 以稳定 `serverMsgId` 批量 claim ingress inbox：已完成消息跳过、冲突消息定位首次原始位置并释放冲突项及之后的已获租约（尾项释放失败仅兜底释放前序未释放租约并防异常自抑制）、冲突前序存在活跃租约时等待其恢复后再决策；已获租约键以 `LinkedHashSet` 按 O(n) 维护待释放集合；
-3. 群消息按 `(groupId, unique senderIds)` 一次防御性权限查询；拒绝非成员/禁言/异常群并复用返回的 groupType；若权限拒绝早于后续冲突，收敛到更早原始位置并释放其后租约，不递归重切批；
+3. 群消息按 `(groupId, unique senderIds)` 一次防御性权限查询（移除消费侧独立未失效正授权缓存，统一由 `postbook` 权威版本化缓存裁决，禁止不同版本 `Math.max` 混用）；拒绝非成员/禁言/异常群并复用返回的 groupType 与 `membershipVersion`；若权限拒绝早于后续冲突，收敛到更早原始位置并释放其后租约，不递归重切批；
 4. `DefaultMessagePolicyEngine.decide` 输出每条消息的策略位，逐条计算 canonical conversationId：普通 PRIVATE → `s:`，纯 NOTIFICATION → 接收方 `n:`；notification flag 的 PRIVATE → 接收方 `n:`，GROUP → `ng:`，普通 GROUP → `g:`；
 5. 先按 canonical 会话分桶，再按 `(chatType, notification 决策位)` 切分连续执行语义段；`prepareUniqueBatch` 同时按 `serverMsgId` 与规范业务三元组 `(canonicalConversationId, senderId, clientMsgId)` 批内去重与判冲突（`IngressMessageFingerprint` 排除 `sendTime`/`createTime`/`status`/`seq` 与动态 `needOfflinePush` 避免重放误报冲突）；默认 `mongo-mapping-skip-window-ms=0`，在分配 seq 前整批一次性按 `serverMsgId` 与业务三元组回查已落盘映射，并批查对应 `MessageSlot` 核对正文——一致则复原原 `serverMsgId`/时间戳/`seq`，异内容则收敛到确定性冲突下标精准隔离；
 6. 仅为 inbox 尚未绑定 seq 且预取映射中无既有 `serverMsgId` 映射的持久化消息批量申请 seq；若 Redis ingress inbox 已过期但主存储已持久化则直接复用原 seq，并在任何外部副作用前固定；

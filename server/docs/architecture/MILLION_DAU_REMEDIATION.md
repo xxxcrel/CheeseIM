@@ -5,7 +5,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 评审基线 | 2026-12-19，Git `ca5e8e1c` |
-| 状态 | [P0-01 已通过](P0_01_ACCEPTANCE_REVIEW.md)；[P0-02 专项已通过](P0_02_ACCEPTANCE_REVIEW.md)（§11，S01 阻断解除）。P0-06、P0-03、P0-04、P0-05 本地实现与回归/契约/门禁均已通过、集群实测单独跟踪；下一项进入 P0-07。百万 DAU 生产验收待完成 |
+| 状态 | [P0-01 已通过](P0_01_ACCEPTANCE_REVIEW.md)；[P0-02 专项已通过](P0_02_ACCEPTANCE_REVIEW.md)（§11，S01 阻断解除）。P0-06、P0-03、P0-04、P0-05、P0-07 全部 P0 项本地实现与回归/契约/门禁均已通过（真实集群故障演练与长压验收单独跟踪）；下一阶段按实测瓶颈推进 P1 容量治理。百万 DAU 生产验收待完成 |
 | 发布前提 | 全计划均处于开发期，尚无生产版本。可直接调整内部协议、存储结构及服务契约，无需历史版本兼容、迁移、混部及降级方案。同步调整服务、SDK 和客户端，按同版本及初始化表结构验收，完整保留同版本重放、故障恢复与安全验证 |
 | 主验收环境 | 七服务拆分部署，Kafka、Redis Cluster、PostgreSQL，TCP 与 WebSocket 混合接入 |
 | 交付目标 | 每一条已受理消息可核账，断线与重放后可收敛，在明确的流量分布和资源预算下给出容量上限 |
@@ -68,7 +68,7 @@ P0 按用户可见结果验收。候选方案需要单独说明触发条件。�
 | 本地回归通过（集群待验） | [P0-03 超级群可见水位](#p0-03) | 读扩散切换、退群重入和冷缓存下，单查、批查、补拉与已读上限一致；11 模块单测/存储契约/架构门禁已通过 |
 | 本地回归通过（集群待验） | [P0-04 消息身份](#p0-04) | 跨网关确定性稳定 `serverMsgId`、入站定序前按业务三元组/正文核对与历史批写确定性冲突缩批隔离已通过回归 |
 | 本地回归通过（集群待验） | [P0-05 迟到历史](#p0-05) | 在途待落盘前沿与未使用空号分离、越过游标迟到补写 `HISTORY_GAP_REPAIRED` 控制事件与 `max(minSeq, deletedSeq)` 删除保护已通过回归 |
-| 下一项（集群/故障验证） | [P0-07 权限与序号](#p0-07) | 权限变更和 Redis 切换故障演练通过，无越权或序号复用 |
+| 本地回归通过（集群演练待验） | [P0-07 权限与序号](#p0-07) | 消费侧移除独立群正授权缓存、网关同版本重查、序号分配器切主回退废弃与 `installLua` 丢锁/单调守卫已通过回归 |
 | 容量与发布 | P1 按第 4 节实测瓶颈实施，再按第 6 节灰度 | 混合负载、故障恢复与长稳达标。P2 独立排期 |
 
 ### 1.3 实施前需要确定的业务规则
@@ -238,6 +238,8 @@ node perf/k6/verify-summary.mjs "$fixture_dir/summary.json"
 <a id="p0-07"></a>
 
 ### P0-07　验证成员权限版本与 Redis 切换安全性
+
+**状态：本地实现与回归已通过，待集群切主故障演练。** 已移除 [IngressEventListener](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java) 中未受失效通知控制的独立 3 秒 `groupPermissionCache` 及跨版本 `Math.max` 合并（每批同群聚合后直接走 `postbook` 权威版本化缓存）；[LocalMessageSendService](../../services/postoffice/src/main/java/com/cheeseocean/im/postoffice/send/LocalMessageSendService.java) 网关短 TTL 代理在检测到版本不一致时作废旧缓存并整组重查，消除跨版本混用；[ConversationSeqAllocator](../../common/common-core/src/main/java/com/cheeseocean/im/common/core/store/sequence/conversation/ConversationSeqAllocator.java) 保留唯一分配路径并新增进程内单调高水位围栏，检测到 Redis 异步切主 `CURR` 回退时调用 [RedisConversationSeqCacheStore](../../infra/infra-state/src/main/java/com/cheeseocean/im/infra/state/sequence/RedisConversationSeqCacheStore.java) 的 `discardUntrustedSegment`（按 `LAST <= maxLast` 单 key Lua 围栏删除）强制回源持久化真相源重扩；同时加固 `installLua()` 在 `EXISTS == 0` 丢锁或 `CURR/LAST` 回退时一律返回冲突（`ConversationSeqLockLostException`），禁止盲写陈旧号段。真实多节点 Redis Sentinel/Cluster 切主与并发压测演练待集群环境执行。
 
 **权限。** [LocalMessageSendService 第 299 行](../../services/postoffice/src/main/java/com/cheeseocean/im/postoffice/send/LocalMessageSendService.java#L299) 缓存允许决策，[IngressEventListener 第 879 行](../../services/postmaster/src/main/java/com/cheeseocean/im/postmaster/listener/IngressEventListener.java#L879) 还有独立群权限缓存。同发送者短间隔第二条消息已复现复用旧成员版本，尚未证明实际越权。以权限变更提交点为边界，明确发送资格和接收成员快照的生效规则。群类型、版本、成员资格与禁言状态必须来自一致快照。混合版本批次按版本拆分或整组重新校验。退群、踢人、拉黑、封禁的失效通知要能覆盖网关与编排端。版本不明时不得复用旧允许结果。热缓存、失效通知丢失及并发多发送者三种场景都要验证。
 

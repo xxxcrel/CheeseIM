@@ -310,9 +310,11 @@ public class LocalMessageSendService {
             List<String> senderIds = request.getSenderIds();
             long now = System.currentTimeMillis();
             Map<String, GroupMessageSendPermissionDecision> resolved = new LinkedHashMap<>(senderIds.size());
+            List<String> cachedSenders = new ArrayList<>();
             List<String> missedSenders = new ArrayList<>();
             GroupTypeEnum cachedGroupType = null;
-            long cachedMembershipVersion = 0L;
+            Long cachedMembershipVersion = null;
+            boolean cachedVersionConflict = false;
 
             for (String senderId : senderIds) {
                 if (senderId == null || senderId.isBlank()) {
@@ -320,19 +322,27 @@ public class LocalMessageSendService {
                 }
                 CachedGroupPermission entry = cache.getIfPresent(cacheKey(groupId, senderId), now);
                 if (entry != null) {
+                    if (cachedMembershipVersion == null) {
+                        cachedMembershipVersion = entry.membershipVersion();
+                        cachedGroupType = entry.groupType();
+                    } else if (cachedMembershipVersion != entry.membershipVersion()
+                            || cachedGroupType != entry.groupType()) {
+                        cachedVersionConflict = true;
+                    }
                     resolved.put(senderId, entry.decision());
-                    cachedGroupType = entry.groupType();
-                    cachedMembershipVersion = Math.max(cachedMembershipVersion, entry.membershipVersion());
+                    cachedSenders.add(senderId);
                 } else {
                     missedSenders.add(senderId);
                 }
             }
 
-            if (missedSenders.isEmpty() && cachedGroupType != null) {
+            if (!cachedVersionConflict && missedSenders.isEmpty()
+                    && cachedGroupType != null && cachedMembershipVersion != null) {
                 return buildResult(groupId, cachedGroupType, cachedMembershipVersion, resolved);
             }
 
-            List<String> querySenders = missedSenders.isEmpty() ? senderIds : missedSenders;
+            // 缓存存在跨版本冲突时禁止 Math.max 合并，直接整组回源权威 postbook。
+            List<String> querySenders = (cachedVersionConflict || missedSenders.isEmpty()) ? senderIds : missedSenders;
             GroupMessageSendPermissionRequest downstreamRequest = new GroupMessageSendPermissionRequest();
             downstreamRequest.setGroupId(groupId);
             downstreamRequest.setSenderIds(querySenders);
@@ -341,6 +351,24 @@ public class LocalMessageSendService {
                 return null;
             }
             if (fresh.getGroupType() != null) {
+                // 若回源结果版本或群类型已变更，禁止将旧版本缓存允许结果合并进新版本快照，改为全量重查。
+                if (!cachedVersionConflict && !cachedSenders.isEmpty()
+                        && (cachedMembershipVersion == null
+                                || cachedMembershipVersion != fresh.getMembershipVersion()
+                                || cachedGroupType != fresh.getGroupType())) {
+                    for (String staleSender : cachedSenders) {
+                        cache.invalidate(cacheKey(groupId, staleSender));
+                    }
+                    GroupMessageSendPermissionRequest fullRequest = new GroupMessageSendPermissionRequest();
+                    fullRequest.setGroupId(groupId);
+                    fullRequest.setSenderIds(senderIds);
+                    fresh = delegate.check(fullRequest);
+                    if (fresh == null) {
+                        return null;
+                    }
+                    resolved.clear();
+                    querySenders = senderIds;
+                }
                 long ttl = jitteredTtl(ttlMs);
                 for (String senderId : querySenders) {
                     GroupMessageSendPermissionDecision decision = fresh.decisionFor(senderId);

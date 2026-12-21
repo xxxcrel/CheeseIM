@@ -578,10 +578,6 @@ class P002Round2GroupAndPerfTest {
 
         void bumpGroupVersion(long nextVersion) {
             currentGroupVersion.set(nextVersion);
-            ReflectionTestUtils.setField(
-                    ingressListener,
-                    "groupPermissionCache",
-                    new com.cheeseocean.im.common.core.cache.BoundedLocalCache<String, Object>(10_000));
         }
 
         void drainFanouts() {

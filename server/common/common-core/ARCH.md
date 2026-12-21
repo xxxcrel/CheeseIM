@@ -55,7 +55,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - 主存储原子号段预留作全局真相，Redis 是热缓存段
 - `CLUSTER` 模式启动强校验 Redis 存在（`ConversationSeqAllocatorConfigurer.java:40`）
 - 段预分配：单聊 50 / 群聊 100（集群默认 100 / 500）
-- 允许空洞、禁止重复/回退
+- 允许空洞、禁止重复/回退；`ConversationSeqAllocator` 维护进程内单调最高已签发序号围栏，检测到 Redis 异步切主 `CURR` 回退时经 `discardUntrustedSegment`（按 `LAST <= maxLast` 单 key Lua 围栏删除）废弃不可信旧段并回源重扩；`installLua` 在 `EXISTS == 0` 丢锁或 `CURR`/`LAST` 回退时一律返回冲突（`ConversationSeqLockLostException`），禁止盲写陈旧号段
 - seq 分配可作为消息 id/通知 id/批次 id 的模板复用
 
 ## 4. 队列与缓存

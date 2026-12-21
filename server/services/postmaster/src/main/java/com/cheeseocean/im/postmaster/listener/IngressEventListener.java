@@ -10,7 +10,6 @@ import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.event.HistoryEvent;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
-import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
@@ -82,11 +81,6 @@ public class IngressEventListener {
     private final IngressMessageInboxStore ingressMessageInboxStore;
     private final MessageHistoryRepository messageHistoryRepository;
     private final SuperGroupSeqNudgeService superGroupSeqNudgeService;
-    private static final long GROUP_PERMISSION_CACHE_TTL_MS = 3_000L;
-    private static final int GROUP_PERMISSION_CACHE_MAX_ENTRIES = 50_000;
-
-    private final BoundedLocalCache<String, CachedGroupSenderPermission> groupPermissionCache =
-            new BoundedLocalCache<>(GROUP_PERMISSION_CACHE_MAX_ENTRIES);
     private final boolean crossConversationBatchEnabled;
     private final long mongoMappingSkipWindowMs;
     @DubboReference(check = false, retries = 0)
@@ -1069,7 +1063,6 @@ public class IngressEventListener {
                     .putIfAbsent(message.getSenderId(), entry.firstOriginalIndex());
         }
         Map<String, GroupMessageSendPermissionResult> results = new LinkedHashMap<>();
-        long now = System.currentTimeMillis();
         for (Map.Entry<String, Map<String, Integer>> groupEntry : senderFirstIndexByGroup.entrySet()) {
             String groupId = groupEntry.getKey();
             Map<String, Integer> senderIndices = groupEntry.getValue();
@@ -1078,57 +1071,12 @@ public class IngressEventListener {
                 continue;
             }
             List<String> uniqueSenderIds = new ArrayList<>(senderIndices.keySet());
-            Map<String, GroupMessageSendPermissionDecision> resolvedDecisions = new LinkedHashMap<>(uniqueSenderIds.size());
-            List<String> missedSenders = new ArrayList<>();
-            GroupTypeEnum cachedGroupType = null;
-            long cachedMembershipVersion = 0L;
-            for (String senderId : uniqueSenderIds) {
-                CachedGroupSenderPermission cached = groupPermissionCache.getIfPresent(
-                        groupPermissionCacheKey(groupId, senderId), now);
-                if (cached != null) {
-                    resolvedDecisions.put(senderId, cached.decision());
-                    cachedGroupType = cached.groupType();
-                    cachedMembershipVersion = Math.max(cachedMembershipVersion, cached.membershipVersion());
-                } else {
-                    missedSenders.add(senderId);
-                }
-            }
-            GroupMessageSendPermissionResult result;
-            if (missedSenders.isEmpty() && cachedGroupType != null) {
-                result = new GroupMessageSendPermissionResult();
-                result.setGroupId(groupId);
-                result.setGroupType(cachedGroupType);
-                result.setMembershipVersion(cachedMembershipVersion);
-                result.setDecisions(new ArrayList<>(resolvedDecisions.values()));
-            } else {
-                List<String> querySenders = missedSenders.isEmpty() ? uniqueSenderIds : missedSenders;
-                GroupMessageSendPermissionResult fresh =
-                        groupMembershipFacade.checkSendPermissions(groupId, querySenders);
-                if (fresh == null || fresh.getGroupType() == null) {
-                    throw new IllegalStateException("Group send permission provider returned incomplete result");
-                }
-                for (String senderId : querySenders) {
-                    GroupMessageSendPermissionDecision decision = fresh.decisionFor(senderId);
-                    String cacheKey = groupPermissionCacheKey(groupId, senderId);
-                    if (decision != null && decision.isAllowed()) {
-                        groupPermissionCache.put(
-                                cacheKey,
-                                new CachedGroupSenderPermission(
-                                        fresh.getGroupType(), fresh.getMembershipVersion(), decision),
-                                GROUP_PERMISSION_CACHE_TTL_MS,
-                                now);
-                    } else {
-                        groupPermissionCache.invalidate(cacheKey);
-                    }
-                    if (decision != null) {
-                        resolvedDecisions.put(senderId, decision);
-                    }
-                }
-                result = new GroupMessageSendPermissionResult();
-                result.setGroupId(groupId);
-                result.setGroupType(fresh.getGroupType());
-                result.setMembershipVersion(Math.max(cachedMembershipVersion, fresh.getMembershipVersion()));
-                result.setDecisions(new ArrayList<>(resolvedDecisions.values()));
+            // 群发送授权统一由 postbook 版本化权威缓存裁决，消费侧不再维护独立未失效的正授权缓存，
+            // 防止禁言/踢人/解散后误放行或用 Math.max 合并不同版本的授权结果。
+            GroupMessageSendPermissionResult result =
+                    groupMembershipFacade.checkSendPermissions(groupId, uniqueSenderIds);
+            if (result == null || result.getGroupType() == null) {
+                throw new IllegalStateException("Group send permission provider returned incomplete result");
             }
             for (String senderId : uniqueSenderIds) {
                 GroupMessageSendPermissionDecision decision = result.decisionFor(senderId);
@@ -1146,16 +1094,6 @@ public class IngressEventListener {
             results.put(groupId, result);
         }
         return new GroupPermissionOutcome(results, earliestDenied);
-    }
-
-    private static String groupPermissionCacheKey(String groupId, String senderId) {
-        return groupId + '\0' + senderId;
-    }
-
-    private record CachedGroupSenderPermission(
-            GroupTypeEnum groupType,
-            long membershipVersion,
-            GroupMessageSendPermissionDecision decision) {
     }
 
     /**

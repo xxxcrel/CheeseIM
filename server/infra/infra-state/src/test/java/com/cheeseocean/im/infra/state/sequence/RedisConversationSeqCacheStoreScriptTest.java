@@ -98,4 +98,34 @@ class RedisConversationSeqCacheStoreScriptTest {
                 ConversationSeqLockLostException.class,
                 () -> store.install("g:hot", "owner-stale", 105L, 210L, 100L));
     }
+
+    @Test
+    void installAndDiscardScriptsShouldEnforceLockExistenceMonotonicGuardAndFencedDelete() throws Exception {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        RedisConversationSeqCacheStore store = new RedisConversationSeqCacheStore(redisTemplate, 3L, 60L);
+
+        store.discardUntrustedSegment("g:failover", 55L);
+        org.mockito.Mockito.verify(redisTemplate).execute(
+                any(),
+                org.mockito.ArgumentMatchers.eq(List.of("im:seq:conv:g:failover")),
+                org.mockito.ArgumentMatchers.eq("55"));
+
+        java.lang.reflect.Field installField = RedisConversationSeqCacheStore.class.getDeclaredField("installScript");
+        installField.setAccessible(true);
+        org.springframework.data.redis.core.script.DefaultRedisScript<?> installScript =
+                (org.springframework.data.redis.core.script.DefaultRedisScript<?>) installField.get(store);
+        String lua = installScript.getScriptAsString();
+        Assertions.assertTrue(lua.contains("if redis.call('EXISTS', key) == 0 then") && lua.contains("return 2"),
+                "key 丢失时 installLua 必须返回 2 拒绝盲写陈旧号段");
+        Assertions.assertTrue(lua.contains("currSeq < existingCurr") && lua.contains("lastSeq < existingLast"),
+                "installLua 必须阻止 CURR 或 LAST 回退");
+
+        java.lang.reflect.Field discardField =
+                RedisConversationSeqCacheStore.class.getDeclaredField("discardUntrustedScript");
+        discardField.setAccessible(true);
+        org.springframework.data.redis.core.script.DefaultRedisScript<?> discardScript =
+                (org.springframework.data.redis.core.script.DefaultRedisScript<?>) discardField.get(store);
+        Assertions.assertTrue(discardScript.getScriptAsString().contains("lastSeq <= maxLast"),
+                "废弃不可信尾段脚本必须按 maxLast 围栏，禁止误删并发新扩段");
+    }
 }

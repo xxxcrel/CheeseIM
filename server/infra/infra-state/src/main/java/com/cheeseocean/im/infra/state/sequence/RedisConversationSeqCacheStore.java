@@ -38,6 +38,7 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
     private final DefaultRedisScript<List<?>> allocateScript;
     private final DefaultRedisScript<Long> installScript;
     private final DefaultRedisScript<Long> releaseLockScript;
+    private final DefaultRedisScript<Long> discardUntrustedScript;
 
     public RedisConversationSeqCacheStore(StringRedisTemplate redisTemplate, long lockTtlSeconds, long dataTtlSeconds) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
@@ -46,6 +47,7 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
         this.allocateScript = RedisClusterSafeBatchExecutor.listScript(allocateLua());
         this.installScript = new DefaultRedisScript<>(installLua(), Long.class);
         this.releaseLockScript = new DefaultRedisScript<>(releaseLockLua(), Long.class);
+        this.discardUntrustedScript = new DefaultRedisScript<>(discardUntrustedLua(), Long.class);
     }
 
     @Override
@@ -187,6 +189,17 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
     }
 
     @Override
+    public void discardUntrustedSegment(String conversationId, long maxLastSeqToDiscard) {
+        if (conversationId == null || conversationId.isBlank() || maxLastSeqToDiscard <= 0L) {
+            return;
+        }
+        redisTemplate.execute(
+                discardUntrustedScript,
+                Collections.singletonList(key(conversationId)),
+                String.valueOf(maxLastSeqToDiscard));
+    }
+
+    @Override
     public void clear(String conversationId) {
         redisTemplate.delete(key(conversationId));
     }
@@ -276,6 +289,19 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
                 """;
     }
 
+    private static String discardUntrustedLua() {
+        return """
+                local key = KEYS[1]
+                local maxLast = tonumber(ARGV[1]) or 0
+                local lastSeq = tonumber(redis.call('HGET', key, 'LAST'))
+                if lastSeq ~= nil and lastSeq <= maxLast then
+                    redis.call('DEL', key)
+                    return 1
+                end
+                return 0
+                """;
+    }
+
     private String installLua() {
         return """
                 local key = KEYS[1]
@@ -285,13 +311,19 @@ public class RedisConversationSeqCacheStore implements ConversationSeqCacheStore
                 local lastSeq = tonumber(ARGV[4])
                 local nowMillis = tonumber(ARGV[5])
                 if redis.call('EXISTS', key) == 0 then
-                    -- key 已消失时直接重建缓存段，兼容缓存清理或锁过期后的修复
-                    redis.call('HSET', key, 'CURR', currSeq, 'LAST', lastSeq, 'TIME', nowMillis)
-                    redis.call('EXPIRE', key, dataSeconds)
-                    return 1
+                    -- key 已过期、被清理或 Redis 切主丢失：调用方已失去扩段锁，禁止盲写潜在陈旧号段，强制重试重新申请。
+                    return 2
                 end
                 if redis.call('HGET', key, 'LOCK') ~= owner then
                     -- 只允许锁拥有者安装新段，避免并发扩段互相覆盖
+                    return 2
+                end
+                local existingCurr = tonumber(redis.call('HGET', key, 'CURR'))
+                local existingLast = tonumber(redis.call('HGET', key, 'LAST'))
+                if (existingCurr ~= nil and currSeq < existingCurr)
+                        or (existingLast ~= nil and lastSeq < existingLast) then
+                    -- 禁止任何路径将 CURR 或 LAST 回退到更小值
+                    redis.call('HDEL', key, 'LOCK', 'LOCK_UNTIL')
                     return 2
                 end
                 redis.call('HDEL', key, 'LOCK', 'LOCK_UNTIL')

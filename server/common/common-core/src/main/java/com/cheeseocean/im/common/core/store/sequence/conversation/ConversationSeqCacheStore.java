@@ -68,6 +68,14 @@ public interface ConversationSeqCacheStore {
     long getCachedMaxSeq(String conversationId);
 
     /**
+     * 当检测到 Redis 切主导致缓存段 {@code CURR} 回退时，仅在当前缓存段上界不高于
+     * {@code maxLastSeqToDiscard} 时原子废弃该不可信尾段，强制下次分配回源持久化真相源预留新段。
+     */
+    default void discardUntrustedSegment(String conversationId, long maxLastSeqToDiscard) {
+        clear(conversationId);
+    }
+
+    /**
      * 删除会话缓存段。
      *
      * <p>用于调试恢复、手动失效或后续的缓存重建。

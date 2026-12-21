@@ -29,7 +29,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 | `GatewayPushServer` | `push/GatewayPushServer.java` | 内部直连推流 Netty TCP 服务端（默认端口 `5149`，默认启用），按 `requestId` 多路复用在线投递与多线程跨节点踢线控制池，集群模式强制校验非空 `authToken`，并向 Redis 注册 `gateway:push:node:{nodeId}` 心跳地址 |
 | `PostOfficeGatewayPushConfiguration` | `push/PostOfficeGatewayPushConfiguration.java` | 暴露同 JVM `LocalGatewayDeliveryHandler`（供 `all-in-one` 进程内零回环直派）与 `LocalAwareGatewayPushTransport`（底层 `NettyGatewayPushTransport` 无锁 CAS 异步建连合并）跨节点踢线客户端 |
 | `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压、按连接分片分发与 `AsyncMessageHandler` 异步回包基类；`WsServerHandler` 在 `channelActive` 即注册待认证连接配额，`TcpEnvelopeDecoder` 遇到非法魔数/版本/长度立即断开连接 |
-| `LocalMessageSendService` | `send/LocalMessageSendService.java` | 网关本地异步发送服务，包装 `MessageSendPipeline`、单聊与群聊短 TTL 放行 L1 缓存（含抖动与局部驱逐）及独立有界 ACK 回调池（`postoffice-send-completion-*`），零 Mongo 依赖 |
+| `LocalMessageSendService` | `send/LocalMessageSendService.java` | 网关本地异步发送服务，包装 `MessageSendPipeline`、单聊与群聊短 TTL 放行 L1 缓存（含抖动与局部驱逐；群权限缓存发现跨版本或群类型变更时作废旧条目并整组回源 `postbook`，禁止 `Math.max` 混用版本）及独立有界 ACK 回调池（`postoffice-send-completion-*`），零 Mongo 依赖 |
 | `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatMessageHandler` 实现以避免阻塞业务分片线程 |
 | `ConnectionManager` / `LocalConnectionRegistry` | `connection/ConnectionManager.java`<br>`connection/LocalConnectionRegistry.java` | `LocalConnectionRegistry` 持纯内存连接索引、节点连接配额与分片锁；`ConnectionManager` 编排连接认证提升、全局登录租约与跨节点异步驱逐、在线路由同步及下行写入 |
 | `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |

@@ -1,6 +1,7 @@
 package com.cheeseocean.im.common.core.store.sequence.conversation;
 
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
+import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.store.sequence.SequenceRange;
 
 import java.util.LinkedHashMap;
@@ -26,11 +27,17 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 public class ConversationSeqAllocator {
 
+    private static final int HIGH_WATERMARK_MAX_ENTRIES = 200_000;
+    private static final long HIGH_WATERMARK_TTL_MS = 86_400_000L;
+
     private final ConversationSeqCacheStore cacheStore;
     private final ConversationSequenceRepository conversationSequenceRepository;
     private final int singleReserveSize;
     private final int groupReserveSize;
     private final int maxRetries;
+    /** 进程内单调最高已签发序号围栏，用于识别 Redis 异步主从切换后的旧 CURR 回退并废弃不可信缓存段。 */
+    private final BoundedLocalCache<String, Long> observedHighWatermarks =
+            new BoundedLocalCache<>(HIGH_WATERMARK_MAX_ENTRIES);
 
     public ConversationSeqAllocator(
             ConversationSeqCacheStore cacheStore,
@@ -71,8 +78,16 @@ public class ConversationSeqAllocator {
             ConversationSeqCacheResult result = cacheStore.allocate(conversationId, size, nowMillis);
             switch (result.state()) {
                 case ALLOCATED:
-                    // 命中缓存段时，currentSeq 是分配前的最大值。
-                    return new SequenceRange(result.currentSeq() + 1L, result.currentSeq() + size);
+                    // 命中缓存段时，currentSeq 是分配前的最大值；若小于已观测高水位说明 Redis 切主发生旧段回退，必须废弃旧段重扩。
+                    long startInclusive = result.currentSeq() + 1L;
+                    long endInclusive = result.currentSeq() + size;
+                    if (isRolledBack(conversationId, startInclusive, nowMillis)) {
+                        discardUntrustedSegmentSafely(conversationId, result.lastSeq());
+                        waitBriefly(i);
+                        break;
+                    }
+                    recordObservedHighWatermark(conversationId, endInclusive, nowMillis);
+                    return new SequenceRange(startInclusive, endInclusive);
                 case MISS:
                     // 首次分配或缓存丢失：从存储层初始化一整段缓存；若安装时锁已丢失则回退重试避免重号。
                     try {
@@ -147,7 +162,16 @@ public class ConversationSeqAllocator {
                 }
                 pendingLocks.remove(conversationId);
                 SequenceRange range = switch (result.state()) {
-                    case ALLOCATED -> new SequenceRange(result.currentSeq() + 1L, result.currentSeq() + size);
+                    case ALLOCATED -> {
+                        long startInclusive = result.currentSeq() + 1L;
+                        long endInclusive = result.currentSeq() + size;
+                        if (isRolledBack(conversationId, startInclusive, nowMillis)) {
+                            discardUntrustedSegmentSafely(conversationId, result.lastSeq());
+                            yield allocate(conversationId, size, nowMillis);
+                        }
+                        recordObservedHighWatermark(conversationId, endInclusive, nowMillis);
+                        yield new SequenceRange(startInclusive, endInclusive);
+                    }
                     case MISS -> {
                         try {
                             yield initializeFromMongo(conversationId, size, nowMillis, result);
@@ -233,6 +257,7 @@ public class ConversationSeqAllocator {
                     previousMaxSeq + reserveSize,
                     nowMillis
             );
+            recordObservedHighWatermark(conversationId, endInclusive, nowMillis);
             return new SequenceRange(startInclusive, endInclusive);
         } catch (RuntimeException exception) {
             releaseLockSafely(conversationId, result.ownerToken());
@@ -244,8 +269,9 @@ public class ConversationSeqAllocator {
         try {
             long reserveSize = getReserveSize(conversationId, size);
             long previousMaxSeq = conversationSequenceRepository.allocate(conversationId, reserveSize);
-            if (previousMaxSeq == result.lastSeq()) {
-                // 正常路径：Mongo 的旧 maxSeq 与缓存 LAST 对齐，可从缓存 currentSeq 后续继续分配。
+            long observedFloor = observedHighWatermark(conversationId, System.currentTimeMillis());
+            if (previousMaxSeq == result.lastSeq() && result.currentSeq() >= observedFloor) {
+                // 正常路径：持久化旧 maxSeq 与缓存 LAST 对齐且未发生旧 CURR 回退，可从缓存 currentSeq 后续继续分配。
                 long startInclusive = result.currentSeq() + 1L;
                 long endInclusive = result.currentSeq() + size;
                 cacheStore.install(
@@ -255,11 +281,11 @@ public class ConversationSeqAllocator {
                         previousMaxSeq + reserveSize,
                         result.timestampMillis()
                 );
+                recordObservedHighWatermark(conversationId, endInclusive, System.currentTimeMillis());
                 return new SequenceRange(startInclusive, endInclusive);
             }
 
-            // 修正路径：缓存 LAST 与 Mongo 不一致，以 Mongo 真相源为准重写缓存。
-            // 这样会产生空洞，但不会产生重复。
+            // 修正路径：缓存 LAST 与持久化源不一致或检测到 CURR 回退，以持久化真相源新预留段为准重写缓存（宁可留洞绝不重号）。
             long startInclusive = previousMaxSeq + 1L;
             long endInclusive = previousMaxSeq + size;
             cacheStore.install(
@@ -269,10 +295,35 @@ public class ConversationSeqAllocator {
                     previousMaxSeq + reserveSize,
                     result.timestampMillis()
             );
+            recordObservedHighWatermark(conversationId, endInclusive, System.currentTimeMillis());
             return new SequenceRange(startInclusive, endInclusive);
         } catch (RuntimeException exception) {
             releaseLockSafely(conversationId, result.ownerToken());
             throw exception;
+        }
+    }
+
+    private boolean isRolledBack(String conversationId, long proposedStartInclusive, long nowMillis) {
+        return proposedStartInclusive <= observedHighWatermark(conversationId, nowMillis);
+    }
+
+    private long observedHighWatermark(String conversationId, long nowMillis) {
+        Long floor = observedHighWatermarks.getIfPresent(conversationId, nowMillis);
+        return floor == null ? 0L : floor;
+    }
+
+    private void recordObservedHighWatermark(String conversationId, long endInclusive, long nowMillis) {
+        Long existing = observedHighWatermarks.getIfPresent(conversationId, nowMillis);
+        if (existing == null || endInclusive > existing) {
+            observedHighWatermarks.put(conversationId, endInclusive, HIGH_WATERMARK_TTL_MS, nowMillis);
+        }
+    }
+
+    private void discardUntrustedSegmentSafely(String conversationId, long maxLastSeq) {
+        try {
+            cacheStore.discardUntrustedSegment(conversationId, maxLastSeq);
+        } catch (RuntimeException ignored) {
+            // 废弃失败由重试路径重新探活，不提前签发可能重复的旧序号。
         }
     }
 
