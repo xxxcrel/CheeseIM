@@ -20,7 +20,7 @@ const (
 	CurrentStoreSchemaVersion = 2
 )
 
-// PersistedStore 持久化存储，提供原子写入、控制态快照落盘、覆盖区间持久化与旧版 schema 迁移。
+// PersistedStore 持久化存储，提供原子写入、控制态快照落盘与覆盖区间持久化。
 type PersistedStore struct {
 	mu                  sync.RWMutex
 	dir                 string
@@ -136,7 +136,7 @@ func (s *PersistedStore) path() string {
 	return filepath.Join(s.dir, storeFileName)
 }
 
-// load 从磁盘加载数据并执行旧版 schema（v0/v1 -> v2）兼容迁移。
+// load 从磁盘加载当前 schema 版本的本地存储数据。
 func (s *PersistedStore) load() error {
 	data, err := os.ReadFile(s.path())
 	if err != nil {
@@ -179,40 +179,11 @@ func (s *PersistedStore) load() error {
 		}
 	}
 
-	if stored.SchemaVersion < CurrentStoreSchemaVersion {
-		s.migrateFromLegacyLocked()
+	if stored.SchemaVersion != CurrentStoreSchemaVersion {
+		return fmt.Errorf("unsupported store schema version: %d", stored.SchemaVersion)
 	}
-	s.schemaVersion = CurrentStoreSchemaVersion
+	s.schemaVersion = stored.SchemaVersion
 	return nil
-}
-
-func (s *PersistedStore) migrateFromLegacyLocked() {
-	for convID, msgs := range s.messages {
-		if len(s.coveredRangesByConv[convID]) == 0 {
-			var ranges []imsync.SeqInterval
-			for _, msg := range msgs {
-				if msg.Sequence > 0 {
-					ranges = imsync.MergeInterval(ranges, msg.Sequence, msg.Sequence)
-				}
-			}
-			if len(ranges) > 0 {
-				s.coveredRangesByConv[convID] = ranges
-			}
-		}
-		for _, msg := range msgs {
-			if msg.Revoked && msg.ServerMsgID != "" {
-				existing, ok := s.revokesByServerID[msg.ServerMsgID]
-				if !ok || msg.MutationVersion >= existing.MutationVersion {
-					s.revokesByServerID[msg.ServerMsgID] = domain.RevokeInfo{
-						ServerMsgID:     msg.ServerMsgID,
-						OperatorName:    msg.RevokedBy,
-						RevokedAt:       msg.RevokedAt,
-						MutationVersion: msg.MutationVersion,
-					}
-				}
-			}
-		}
-	}
 }
 
 // save 以临时文件 + fsync + rename 原子落盘，失败时清理临时文件。

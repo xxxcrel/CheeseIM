@@ -13,9 +13,6 @@ const (
 	ThemeSlate ThemeName = "slate"
 	ThemePaper ThemeName = "paper"
 	ThemeMono  ThemeName = "mono"
-
-	// ThemeClassic 保留为 ThemeSlate 的兼容别名。
-	ThemeClassic ThemeName = ThemeSlate
 )
 
 // Theme 封装与 CheeseWeb / CheeseDesk 同源的语义配色（Obsidian Optics / Warm Alabaster / Mono）

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/cheeseim/cheeseim-go-sdk/engine"
-	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
@@ -177,43 +176,14 @@ func TestJSONEngineStoreControlSnapshotWriteFailureDoesNotAdvanceCursorOrMemory(
 	}
 }
 
-func TestPersistedStoreMigratesLegacyV0AndRejectsCorruptJSON(t *testing.T) {
-	dir := t.TempDir()
-	legacyJSON := `{
-		"messages": {
-			"s:u1:u2": [
-				{"id": "srv-1", "conversation_id": "s:u1:u2", "seq": 1, "server_msg_id": "srv-1", "content": "hi"},
-				{"id": "srv-3", "conversation_id": "s:u1:u2", "seq": 3, "server_msg_id": "srv-3", "content": "yo"}
-			]
-		},
-		"conversations": {
-			"s:u1:u2": {"conversation_id": "s:u1:u2", "title": "u2"}
-		},
-		"control_event_cursor": 10
-	}`
-	if err := os.WriteFile(filepath.Join(dir, storeFileName), []byte(legacyJSON), 0o600); err != nil {
+func TestPersistedStoreRejectsUnsupportedSchemaAndCorruptJSON(t *testing.T) {
+	unsupportedDir := t.TempDir()
+	unsupportedJSON := `{"schema_version": 1, "messages": {}, "conversations": {}}`
+	if err := os.WriteFile(filepath.Join(unsupportedDir, storeFileName), []byte(unsupportedJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	ps, err := NewPersistedStore(dir)
-	if err != nil {
-		t.Fatalf("NewPersistedStore(legacy v0) error = %v", err)
-	}
-	if ps.schemaVersion != CurrentStoreSchemaVersion {
-		t.Fatalf("schemaVersion = %d, want %d", ps.schemaVersion, CurrentStoreSchemaVersion)
-	}
-	wantCovered := []imsync.SeqInterval{{Start: 1, End: 1}, {Start: 3, End: 3}}
-	if got := ps.GetCoveredRanges("s:u1:u2"); !reflect.DeepEqual(got, wantCovered) {
-		t.Fatalf("migrated covered ranges = %#v, want %#v", got, wantCovered)
-	}
-	// 通过唯一存储入口 JSONEngineStore 应真实读取历史消息与覆盖区间。
-	engStore := WrapPersistedStore(ps)
-	msgs, err := engStore.ListMessages("s:u1:u2", 0, 10)
-	if err != nil || len(msgs) != 2 {
-		t.Fatalf("imported messages = %#v err=%v, want 2", msgs, err)
-	}
-	if got, _ := engStore.GetCoveredRanges("s:u1:u2"); !reflect.DeepEqual(got, wantCovered) {
-		t.Fatalf("imported covered = %#v, want %#v", got, wantCovered)
+	if _, err := NewPersistedStore(unsupportedDir); err == nil {
+		t.Fatal("expected error for unsupported store schema version")
 	}
 
 	// 损坏文件必须显式报错，不得静默清空。
