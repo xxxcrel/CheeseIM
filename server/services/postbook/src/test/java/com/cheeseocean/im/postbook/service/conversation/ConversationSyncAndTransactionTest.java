@@ -450,11 +450,14 @@ class ConversationSyncAndTransactionTest {
 
             this.invalidator = new PostCommitCacheInvalidator(32, 3, 500L, 2_000L, clock::get, false);
             ConversationPermissionServiceImpl permission = new ConversationPermissionServiceImpl(groupMembers);
+            UserConversationSyncPointRepository repairPoints = mock(UserConversationSyncPointRepository.class);
+            when(repairPoints.findViewRepairCheckpoint(anyString())).thenReturn(
+                    new UserConversationSyncPointRepository.ViewRepairCheckpoint(0L, null, 0L));
             this.service = new ConversationServiceImpl(
                     views,
                     versionLogs,
                     preferences,
-                    mock(UserConversationSyncPointRepository.class),
+                    repairPoints,
                     mock(GroupRepository.class),
                     mock(ConversationStateStore.class),
                     cacheStore,

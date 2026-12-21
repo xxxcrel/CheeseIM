@@ -6,7 +6,7 @@
 
 `storage-jdbc` 是 PostgreSQL / MySQL 共享的 JDBC 存储内核，不绑定具体数据库驱动，只拥有：
 
-- jOOQ DDL 代码生成与运行时装配（`org.jooq:jooq`，构建期经 `DDLDatabase` 直接从权威 `distro/postgres/schema-{business,history}.sql` 生成 25 张表的强类型 `Tables.*` / `*Record` 至 `build/generated-src/jooq/main`）：
+- jOOQ DDL 代码生成与运行时装配（`org.jooq:jooq`，构建期经 `DDLDatabase` 直接从权威 `distro/postgres/schema-{business,history}.sql` 生成 26 张表的强类型 `Tables.*` / `*Record` 至 `build/generated-src/jooq/main`）：
   - `StorageJdbcDataSourceFactory.createDslContext(...)`：通过 `TransactionAwareDataSourceProxy` 参与 Spring `TransactionTemplate` 事务（支持 `REQUIRED` / `REQUIRES_NEW`），挂载 `SpringJooqExceptionTranslator` 将 `SQLException` 翻译为 Spring `DataAccessException`；
   - `JooqSupport`：收口 PostgreSQL / MySQL / H2 冲突忽略插入差异（MySQL 强制 `ON DUPLICATE KEY UPDATE pk = pk`，禁用宽泛 `INSERT IGNORE`；PostgreSQL/H2 使用 `ON CONFLICT DO NOTHING`）与大小写无关包含查询；
   - `JooqCrudSupport`（单引擎双风格）：普通业务实体仓储（用户、群配置、群成员、好友、黑名单、好友/入群申请、投递偏好）直接基于生成表主键与 `UpdatableRecord` 自动派生跨方言参数化 Upsert/批写，消除手写列清单与位置绑定；高频并发、状态机与历史仓储继续使用显式 SQL DSL；
@@ -41,7 +41,7 @@ postbook / postdepot / postmaster / postman / postbox / ops-cli
 
 - 历史消息：`persistBatch` 在开启事务前完成 JSON 序列化，在单一本地事务内按各表主键升序分块经参数化 `dsl.batch(template)` 依次写入 `im_message_history` → `im_attachment_metadata` → `im_message_id_mapping`；同时校验 `(conversation_id, seq)` 与 `(conversation_id, sender_id, client_msg_id)` 冲突，一致则幂等收敛，不一致抛 `DataIntegrityViolationException` 触发整批回滚；
 - 历史查询：`findMessagesBySeqRange` 采用 `LIMIT (limit + 1)` 单次范围扫；`countUnreadMessages` 通过 `LEFT JOIN im_message_mutation` 排除自身发送、`need_unread_count = FALSE`、槽位 `REVOKED` 与撤回 overlay；
-- 热点水位：`JdbcUserConversationSyncPointRepository` 与 `JdbcDeviceConversationDeliveryRepository` 先按主键排序合并批次并经 jOOQ 单语句 `GREATEST` upsert 原子推进（`max_seq` / `read_seq` / `min_seq` / `deleted_seq` 互不覆盖），保证单调递增与死锁免疫；`lockByKeys` 按 `(user_id, conversation_id)` 升序补齐缺失行并执行 `ORDER BY user_id ASC, conversation_id ASC FOR UPDATE`；`findMissingViewCandidates` 通过单表反连接 `LEFT JOIN im_user_conversation` 返回可自愈候选；
+- 热点水位：`JdbcUserConversationSyncPointRepository` 与 `JdbcDeviceConversationDeliveryRepository` 先按主键排序合并批次并经 jOOQ 单语句 `GREATEST` upsert 原子推进（`max_seq` / `read_seq` / `min_seq` / `deleted_seq` 互不覆盖），保证单调递增与死锁免疫；`lockByKeys` 按 `(user_id, conversation_id)` 升序补齐缺失行并执行 `ORDER BY user_id ASC, conversation_id ASC FOR UPDATE`；`findViewRepairPage` 按 `(user_id, conversation_id)` 主键范围 seek 截取原始同步点页，视图/水位/权限由业务层在有界页内判断，权限与普通群类型在补建事务前检查，事务内锁同步点后仅复核删除/清空水位；`im_conversation_view_repair_checkpoint` 以永不归零的 revision CAS 推进，回绕同时增加 generation，仓储 CAS 使用本地事务原子完成初始化与更新，可加入调用者事务；当前同步自愈先提交视图与版本日志事务，再独立执行检查点 CAS，两者不共享提交，旧请求不能覆盖新一轮位置；
 - 会话视图条件插入：`JdbcUserConversationRepository.createIfAbsent`/`createIfAbsentBatch` 在 PostgreSQL 上使用 `ON CONFLICT (owner_user_id, conversation_id) DO NOTHING [RETURNING owner_user_id, conversation_id]` 规避 `reWriteBatchedInserts` 返回 `SUCCESS_NO_INFO` 且不污染外层事务；在 MySQL 与 H2 上按主键升序分片插入并在命中唯一冲突（SQLState `23505` / MySQL `1062`）时仅退化该分片为逐行唯一插入，消除 `CLIENT_FOUND_ROWS` 歧义；
 - 版本日志并发与锁序：`JdbcConversationVersionLogRepository.appendBatch(List<VersionLogEntry>)` 将全部分片收口至同一可重试本地事务（顶层 `executeWithUpsertRetry`），按全局 `owner_user_id` 升序分片先幂等初始化游标再显式 `SELECT ... ORDER BY owner_user_id ASC FOR UPDATE` 锁定，随后统一批量更新游标与插入日志，消除单/多增量拆分导致的反序锁竞争；
 - 序列与租约：`JdbcConversationSequenceRepository`、`JdbcGroupFanoutJobStore` 通过 `FOR UPDATE` / `FOR SHARE` 行锁与代次（`generation`）/幂等键保障并发互斥，并对可重试死锁（SQLState `40001` / `40P01`、MySQL `1213` / `1205`）做有界退避重试；

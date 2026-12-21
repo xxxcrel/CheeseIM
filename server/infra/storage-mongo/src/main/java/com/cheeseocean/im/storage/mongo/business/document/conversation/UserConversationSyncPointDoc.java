@@ -14,7 +14,7 @@ import org.springframework.data.mongodb.core.mapping.Document;
  */
 @Document("user_conversation_sync_point")
 @CompoundIndexes({
-        @CompoundIndex(name = "idx_user_conv", def = "{'userId': 1, 'conversationId': 1}", unique = true)
+        @CompoundIndex(name = "idx_user_conv", def = "{'userId': 1, 'conversationId': 1}", unique = true, collation = "simple")
 })
 @Data
 public class UserConversationSyncPointDoc {

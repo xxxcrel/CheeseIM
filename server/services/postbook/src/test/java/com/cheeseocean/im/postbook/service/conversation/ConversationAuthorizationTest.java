@@ -68,11 +68,14 @@ class ConversationAuthorizationTest {
             Supplier<UserConversation> loader = invocation.getArgument(1);
             return loader.get();
         });
+        UserConversationSyncPointRepository repairPoints = mock(UserConversationSyncPointRepository.class);
+        when(repairPoints.findViewRepairCheckpoint(anyString())).thenReturn(
+                new UserConversationSyncPointRepository.ViewRepairCheckpoint(0L, null, 0L));
         conversations = new ConversationServiceImpl(
                 views,
                 logs,
                 preferences,
-                mock(UserConversationSyncPointRepository.class),
+                repairPoints,
                 mock(GroupRepository.class),
                 mock(ConversationStateStore.class),
                 cache,

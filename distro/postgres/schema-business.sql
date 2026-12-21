@@ -392,6 +392,19 @@ COMMENT ON COLUMN im_user_conversation_sync_point.max_seq IS '用户已知最高
 COMMENT ON COLUMN im_user_conversation_sync_point.min_seq IS '历史清空至此序号（含）';
 COMMENT ON COLUMN im_user_conversation_sync_point.deleted_seq IS '删除会话时的个人消息序号';
 
+CREATE TABLE IF NOT EXISTS im_conversation_view_repair_checkpoint (
+    user_id               VARCHAR(128) NOT NULL,
+    generation            BIGINT NOT NULL DEFAULT 0,
+    after_conversation_id VARCHAR(128),
+    revision              BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id)
+);
+COMMENT ON TABLE im_conversation_view_repair_checkpoint IS '用户会话视图修复扫描检查点';
+COMMENT ON COLUMN im_conversation_view_repair_checkpoint.user_id IS '用户ID';
+COMMENT ON COLUMN im_conversation_view_repair_checkpoint.generation IS '扫描回绕代次';
+COMMENT ON COLUMN im_conversation_view_repair_checkpoint.after_conversation_id IS '已处理的末条同步点会话ID';
+COMMENT ON COLUMN im_conversation_view_repair_checkpoint.revision IS '检查点并发修订号';
+
 CREATE TABLE IF NOT EXISTS im_device_conversation_delivery (
     user_id         VARCHAR(128) NOT NULL,
     device_id       VARCHAR(128) NOT NULL,

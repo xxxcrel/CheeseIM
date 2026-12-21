@@ -16,6 +16,14 @@
   - `ConversationVersionSyncCoordinator` 校验客户端 `(versionId, version, idHash)`：命中连续窗口则仅下发增量 `insert/update/delete` 与 `readStateChangedConversationIds`，否则回退全量快照；
   - `ConversationSyncServiceImpl.resolveVisibleConversationIds` 直接调用单次 `getAllConversations` 消除重复 `findInGroups` 双查；冷未读回算合并为单次 `countUnreadMessagesBatch`（单次 ≤ 20 会话，禁 Dubbo 重试）；`pullMessagesBySeqRanges` 强制 50 会话 / 1,000 条上限与 `retries=0`。
 
+### 同步自愈的有界续扫
+
+`syncConversations` 从每用户持久检查点读取扫描位置，按 `(user_id, conversation_id)` 原始同步点索引取最多两页，每页上限 200。每页先批查已有视图，再保留 `max_seq > max(deleted_seq,min_seq)` 或 `deleted_seq > 0` 且热 `uc:max` 超过边界的缺失项，实时权限和普通群类型在补建事务前检查；事务内锁定同步点后仅复核删除/清空水位，再条件创建视图并追加版本日志，不在该事务内重新校验权限或群类型。每请求补建候选最多 200；剩余补建额度约束下一页大小，读取的原始项均处理完成才移动位置。
+
+扫描完成后至多一次 revision CAS 提交位置；补建失败或热水位读取失败直接中断，检查点保持不变。仓储支持参与调用者事务，当前同步自愈先提交各页视图与版本日志事务，再在所有页处理成功后独立执行检查点 CAS，两者不共享提交；期间崩溃会重放已处理项，不跳过未完成项。并发实例过期 CAS 失败不能覆盖新位置；已有视图的重放不改变个人设置、不追加 INSERT。空页或短页结束一轮并回绕；起点扫描已到尾部时没有续扫位置变化，无需写检查点。
+
+排序取消动态水位优先级，改用原始主键范围定位，避免每页计算 CASE 排序或装载全用户数据。每轮还会检查已有视图和无候选水位，大用户无差异同步仍需有界读页和一次进度写；单次预算不代表一次同步完成。有限稳定集合、持续同步及存储可用时，权限过滤前缀不能永久遮蔽合法尾项。游标前新增项、权限恢复和热水位变化由回绕覆盖；并发退群授权竞态及没有任何同步点的缺失事实仍属既有边界。
+
 ---
 
 ## 二、送达高水位与已读高水位状态机

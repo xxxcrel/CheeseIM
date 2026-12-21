@@ -69,6 +69,7 @@ public class ConversationSettingsMutationService {
 
     private static final Logger log = CommonLoggers.POSTBOOK;
     private static final int MAX_SYNC_RECONCILE_LIMIT = 200;
+    private static final int MAX_SYNC_RECONCILE_PAGES = 2;
 
     private final UserConversationRepository stateRepository;
     private final ConversationVersionLogRepository versionLogRepository;
@@ -511,11 +512,39 @@ public class ConversationSettingsMutationService {
         if (isBlank(ownerUserId)) {
             return;
         }
-        List<UserConversationSyncPoint> candidates =
-                syncPointRepository.findMissingViewCandidates(ownerUserId, MAX_SYNC_RECONCILE_LIMIT);
-        if (candidates == null || candidates.isEmpty()) {
+        UserConversationSyncPointRepository.ViewRepairCheckpoint checkpoint =
+                syncPointRepository.findViewRepairCheckpoint(ownerUserId);
+        String after = checkpoint.afterConversationId();
+        int remainingRepairs = MAX_SYNC_RECONCILE_LIMIT;
+        boolean wrapped = false;
+        for (int pageIndex = 0; pageIndex < MAX_SYNC_RECONCILE_PAGES && remainingRepairs > 0; pageIndex++) {
+            int limit = Math.min(MAX_SYNC_RECONCILE_LIMIT, remainingRepairs);
+            List<UserConversationSyncPoint> page = syncPointRepository.findViewRepairPage(ownerUserId, after, limit);
+            if (page.isEmpty()) {
+                wrapped = true;
+                break;
+            }
+            // 所有页项处理成功后才能记录页尾；异常保留旧检查点，已提交的视图由幂等写重放。
+            remainingRepairs -= reconcileViewRepairPage(ownerUserId, page);
+            after = page.getLast().getConversationId();
+            if (page.size() < limit) {
+                wrapped = true;
+                break;
+            }
+        }
+        // 首尾同为起点时没有续扫位置变化，小用户静默同步无需检查点写入。
+        if (wrapped && checkpoint.afterConversationId() == null) {
             return;
         }
+        syncPointRepository.compareAndSetViewRepairCheckpoint(ownerUserId, checkpoint, after, wrapped);
+    }
+
+    private int reconcileViewRepairPage(String ownerUserId, List<UserConversationSyncPoint> page) {
+        Set<ConversationKey> existing = stateRepository.findExistingKeys(page.stream()
+                .map(sp -> new ConversationKey(ownerUserId, sp.getConversationId())).toList());
+        List<UserConversationSyncPoint> candidates = page.stream()
+                .filter(sp -> !existing.contains(new ConversationKey(ownerUserId, sp.getConversationId())))
+                .toList();
         Map<String, Long> provableSeqByConv = new LinkedHashMap<>();
         List<UserConversationSyncPoint> deletedToCheckHot = new ArrayList<>();
         for (UserConversationSyncPoint sp : candidates) {
@@ -537,7 +566,7 @@ public class ConversationSettingsMutationService {
             List<String> checkIds = deletedToCheckHot.stream()
                     .map(UserConversationSyncPoint::getConversationId)
                     .toList();
-            Map<String, Long> hotUserMaxByConv = readHotUserMaxBatchSafely(ownerUserId, checkIds);
+            Map<String, Long> hotUserMaxByConv = readHotUserMaxBatch(ownerUserId, checkIds);
             for (UserConversationSyncPoint sp : deletedToCheckHot) {
                 Long hotMax = hotUserMaxByConv.get(sp.getConversationId());
                 long floorSeq = Math.max(sp.getDeletedSeq(), sp.getMinSeq());
@@ -547,12 +576,12 @@ public class ConversationSettingsMutationService {
             }
         }
         if (provableSeqByConv.isEmpty()) {
-            return;
+            return 0;
         }
 
         Set<String> accessible = accessPermissionService.filterAccessible(ownerUserId, provableSeqByConv.keySet());
         if (accessible.isEmpty()) {
-            return;
+            return 0;
         }
 
         Set<String> groupIdsToCheck = new LinkedHashSet<>();
@@ -591,7 +620,7 @@ public class ConversationSettingsMutationService {
             repairByKey.put(key, new CandidateView(key, view, provableSeqByConv.get(convId)));
         }
         if (repairByKey.isEmpty()) {
-            return;
+            return 0;
         }
 
         Set<ConversationKey> existingKeys = stateRepository.findExistingKeys(repairByKey.keySet());
@@ -602,7 +631,7 @@ public class ConversationSettingsMutationService {
             }
         }
         if (toRepair.isEmpty()) {
-            return;
+            return 0;
         }
         toRepair.sort(Comparator.comparing((CandidateView c) -> c.key().ownerUserId())
                 .thenComparing(c -> c.key().conversationId()));
@@ -641,6 +670,7 @@ public class ConversationSettingsMutationService {
             versionLogRepository.appendBatch(logEntries);
         });
         viewCache.evictAfterCommit(plan);
+        return toRepair.size();
     }
 
     private void createParticipantConversation(UserConversation conversation, ConversationViewCache.EvictPlan plan) {
@@ -748,18 +778,12 @@ public class ConversationSettingsMutationService {
         return progress;
     }
 
-    private Map<String, Long> readHotUserMaxBatchSafely(String ownerUserId, List<String> conversationIds) {
+    private Map<String, Long> readHotUserMaxBatch(String ownerUserId, List<String> conversationIds) {
         if (conversationIds == null || conversationIds.isEmpty()) {
             return Map.of();
         }
-        try {
-            Map<String, Long> result = conversationStateStore.getUserMaxSeqBatch(ownerUserId, conversationIds);
-            return result == null ? Map.of() : result;
-        } catch (RuntimeException ex) {
-            log.warn("同步自愈读取热 uc:max 失败，仅依据持久同步位点收敛: ownerUserId={} count={}",
-                    ownerUserId, conversationIds.size(), ex);
-            return Map.of();
-        }
+        Map<String, Long> result = conversationStateStore.getUserMaxSeqBatch(ownerUserId, conversationIds);
+        return result == null ? Map.of() : result;
     }
 
     private long readPersistedUserProgress(String ownerUserId, String conversationId) {

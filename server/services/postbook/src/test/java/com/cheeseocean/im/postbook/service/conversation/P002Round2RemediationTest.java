@@ -81,6 +81,184 @@ import static org.mockito.Mockito.when;
  */
 class P002Round2RemediationTest {
 
+    @Test
+    void s01StableTailMustRecoverAcrossSilentSyncRequests() {
+        TestEnv env = new TestEnv();
+        for (int i = 0; i < 601; i++) {
+            env.syncPoints.updateMaxSeq("audit", "g:denied_%04d".formatted(i), 10L);
+        }
+        env.syncPoints.updateMaxSeq("audit", "s:audit:peer", 10L);
+        for (int i = 0; i < 4; i++) {
+            env.conversationService.syncConversations("audit", "", 0L, 0L);
+        }
+        assertNotNull(env.convRepo.findOne("audit", "s:audit:peer"));
+        assertEquals(1, env.versionLogs.count("audit", "s:audit:peer", ConversationVersionOperation.INSERT));
+    }
+
+    @Test
+    void s01BoundaryPrefixesAndAllFilteredPagesMustAdvanceWithinBudget() {
+        for (int denied : List.of(199, 200, 201, 801)) {
+            TestEnv env = new TestEnv();
+            for (int i = 0; i < denied; i++) {
+                env.syncPoints.updateMaxSeq("audit", "g:denied_%04d".formatted(i), 10L);
+            }
+            env.syncPoints.updateMaxSeq("audit", "s:audit:peer", 10L);
+            for (int request = 0; request < 4; request++) {
+                int before = env.syncPoints.scanCount.get();
+                int writes = env.syncPoints.checkpointWrites.get();
+                env.conversationService.syncConversations("audit", "", 0L, 0L);
+                assertTrue(env.syncPoints.scanCount.get() - before <= 400);
+                assertTrue(env.syncPoints.checkpointWrites.get() - writes <= 1);
+            }
+            assertNotNull(env.convRepo.findOne("audit", "s:audit:peer"), "prefix=" + denied);
+            assertNull(env.convRepo.findOne("audit", "g:denied_0000"));
+        }
+    }
+
+    @Test
+    void s01RepairQuotaMustResumeAtLastActuallyProcessedKey() {
+        TestEnv env = new TestEnv();
+        for (int i = 0; i < 450; i++) {
+            env.syncPoints.updateMaxSeq("audit", "s:audit:p%04d".formatted(i), 10L);
+        }
+        for (int request = 1; request <= 3; request++) {
+            env.conversationService.syncConversations("audit", "", 0L, 0L);
+            assertEquals(Math.min(450, request * 200), env.convRepo.store.size());
+        }
+        env.conversationService.syncConversations("audit", "", 0L, 0L);
+        assertEquals(450, env.convRepo.store.size());
+        assertEquals(1, env.versionLogs.count("audit", "s:audit:p0449", ConversationVersionOperation.INSERT));
+    }
+
+    @Test
+    void s01WrapMustDiscoverInsertBeforeCursorAndExistingViewsMustNotBlock() {
+        TestEnv env = new TestEnv();
+        for (int i = 0; i < 450; i++) {
+            env.syncPoints.updateMaxSeq("audit", "s:audit:p%04d".formatted(i), 10L);
+        }
+        env.conversationService.syncConversations("audit", "", 0L, 0L);
+        env.syncPoints.updateMaxSeq("audit", "s:aaa:audit", 10L);
+        for (int i = 0; i < 5; i++) {
+            env.conversationService.syncConversations("audit", "", 0L, 0L);
+        }
+        assertNotNull(env.convRepo.findOne("audit", "s:aaa:audit"));
+        assertEquals(1, env.versionLogs.count("audit", "s:aaa:audit", ConversationVersionOperation.INSERT));
+    }
+
+    @Test
+    void s01SmallIdleSweepMustAvoidCheckpointWritesAndRespectDeletedAndClearedFloors() {
+        TestEnv env = new TestEnv();
+        env.syncPoints.updateDeletedSeq("audit", "s:audit:deleted", 10L);
+        env.syncPoints.updateMaxSeq("audit", "s:audit:deleted", 10L);
+        env.syncPoints.updateMinSeq("audit", "s:audit:cleared", 10L);
+        env.syncPoints.updateMaxSeq("audit", "s:audit:cleared", 10L);
+        env.stateStore.setUserMaxSeq("audit", "s:audit:cleared", 11L);
+        env.syncPoints.updateDeletedSeq("audit", "s:audit:hot", 10L);
+        env.stateStore.setUserMaxSeq("audit", "s:audit:hot", 11L);
+        for (int i = 0; i < 3; i++) {
+            env.conversationService.syncConversations("audit", "", 0L, 0L);
+        }
+        assertNull(env.convRepo.findOne("audit", "s:audit:deleted"));
+        assertNull(env.convRepo.findOne("audit", "s:audit:cleared"));
+        assertNotNull(env.convRepo.findOne("audit", "s:audit:hot"));
+        assertEquals(0, env.syncPoints.checkpointWrites.get());
+    }
+
+    @Test
+    void s01FailedRepairMustNotAdvanceAndRetryMustAppendOneVersion() {
+        TestEnv env = new TestEnv();
+        for (int i = 0; i < 401; i++) {
+            env.syncPoints.updateMaxSeq("audit", "s:audit:p%04d".formatted(i), 10L);
+        }
+        env.versionLogs.failNextAppendBatch.set(true);
+        assertThrows(IllegalStateException.class,
+                () -> env.conversationService.syncConversations("audit", "", 0L, 0L));
+        assertEquals(0L, env.syncPoints.findViewRepairCheckpoint("audit").revision());
+        assertTrue(env.convRepo.store.isEmpty());
+        for (int i = 0; i < 3; i++) {
+            env.conversationService.syncConversations("audit", "", 0L, 0L);
+        }
+        assertEquals(401, env.convRepo.store.size());
+        assertEquals(1, env.versionLogs.count("audit", "s:audit:p0000", ConversationVersionOperation.INSERT));
+    }
+
+    @Test
+    void s01StaleCrossInstanceCompletionMustNotOverwriteAdvancedCheckpoint() {
+        TestEnv env = new TestEnv();
+        for (int i = 0; i < 801; i++) {
+            env.syncPoints.updateMaxSeq("audit", "g:denied_%04d".formatted(i), 10L);
+        }
+        env.syncPoints.updateMaxSeq("audit", "s:audit:peer", 10L);
+        ConversationSettingsMutationService siblingMutation = new ConversationSettingsMutationService(
+                env.convRepo, env.versionLogs, env.deliveryPrefRepo, env.syncPoints, env.groupRepo,
+                env.stateStore, env.permissionService, env.txExecutor, env.viewCache);
+        ConversationServiceImpl sibling = new ConversationServiceImpl(
+                env.viewCache, siblingMutation, env.convRepo, env.versionLogs, env.permissionService);
+        env.syncPoints.beforeCheckpointCas = () -> {
+            env.syncPoints.beforeCheckpointCas = null;
+            sibling.syncConversations("audit", "", 0L, 0L);
+            sibling.syncConversations("audit", "", 0L, 0L);
+        };
+        env.conversationService.syncConversations("audit", "", 0L, 0L);
+        assertEquals("g:denied_0799", env.syncPoints.findViewRepairCheckpoint("audit").afterConversationId());
+        assertEquals(2L, env.syncPoints.findViewRepairCheckpoint("audit").revision());
+        env.conversationService.syncConversations("audit", "", 0L, 0L);
+        assertNotNull(env.convRepo.findOne("audit", "s:audit:peer"));
+    }
+
+    @Test
+    void s01HotReadFailureMustRetainCursorForRetry() {
+        TestEnv env = new TestEnv();
+        for (int i = 0; i < 401; i++) {
+            env.syncPoints.updateDeletedSeq("audit", "s:audit:p%04d".formatted(i), 10L);
+        }
+        env.stateStore.failHotBatch = true;
+        assertThrows(IllegalStateException.class,
+                () -> env.conversationService.syncConversations("audit", "", 0L, 0L));
+        assertEquals(0L, env.syncPoints.findViewRepairCheckpoint("audit").revision());
+        env.stateStore.failHotBatch = false;
+        env.stateStore.setUserMaxSeq("audit", "s:audit:p0400", 11L);
+        for (int i = 0; i < 3; i++) {
+            env.conversationService.syncConversations("audit", "", 0L, 0L);
+        }
+        assertNotNull(env.convRepo.findOne("audit", "s:audit:p0400"));
+    }
+
+    @Test
+    void s01ConcurrentClearMustBeRecheckedInsideRepairTransaction() {
+        TestEnv env = new TestEnv();
+        env.syncPoints.updateMaxSeq("audit", "s:audit:peer", 11L);
+        env.syncPoints.onBeforeLockByKeys = () -> {
+            env.syncPoints.onBeforeLockByKeys = null;
+            env.syncPoints.updateMinSeq("audit", "s:audit:peer", 11L);
+        };
+        env.conversationService.syncConversations("audit", "", 0L, 0L);
+        assertNull(env.convRepo.findOne("audit", "s:audit:peer"));
+        env.syncPoints.updateMaxSeq("audit", "s:audit:peer", 12L);
+        env.conversationService.syncConversations("audit", "", 0L, 0L);
+        assertNotNull(env.convRepo.findOne("audit", "s:audit:peer"));
+        assertEquals(1, env.versionLogs.count("audit", "s:audit:peer", ConversationVersionOperation.INSERT));
+    }
+
+    @Test
+    void s01CheckpointFailureAfterCommittedRepairMustReplayWithoutDuplicateLogs() {
+        TestEnv env = new TestEnv();
+        for (int i = 0; i < 201; i++) {
+            env.syncPoints.updateMaxSeq("audit", "s:audit:p%04d".formatted(i), 10L);
+        }
+        env.syncPoints.beforeCheckpointCas = () -> {
+            env.syncPoints.beforeCheckpointCas = null;
+            throw new IllegalStateException("checkpoint write failed");
+        };
+        assertThrows(IllegalStateException.class,
+                () -> env.conversationService.syncConversations("audit", "", 0L, 0L));
+        assertEquals(200, env.convRepo.store.size());
+        assertEquals(0L, env.syncPoints.findViewRepairCheckpoint("audit").revision());
+        env.conversationService.syncConversations("audit", "", 0L, 0L);
+        assertEquals(201, env.convRepo.store.size());
+        assertEquals(1, env.versionLogs.count("audit", "s:audit:p0000", ConversationVersionOperation.INSERT));
+    }
+
     // ======================== D2：deleted_seq 删除边界 ========================
 
     @Test
@@ -1165,17 +1343,42 @@ class P002Round2RemediationTest {
             return out;
         }
 
+        volatile Runnable beforeCheckpointCas;
+        final Map<String, ViewRepairCheckpoint> checkpoints = new ConcurrentHashMap<>();
+        final AtomicInteger scanCount = new AtomicInteger();
+        final AtomicInteger checkpointWrites = new AtomicInteger();
+
         @Override
-        public List<UserConversationSyncPoint> findMissingViewCandidates(String userId, int limit) {
-            return store.entrySet().stream()
-                    .filter(e -> userId.equals(e.getKey().ownerUserId()))
-                    .filter(e -> !convRepo.store.containsKey(e.getKey()))
-                    .map(Map.Entry::getValue)
-                    .filter(sp -> sp.getMaxSeq() > Math.max(sp.getDeletedSeq(), sp.getMinSeq())
-                            || sp.getDeletedSeq() > 0L)
-                    .map(TransactionalSyncPointRepo::copySp)
+        public ViewRepairCheckpoint findViewRepairCheckpoint(String userId) {
+            return checkpoints.getOrDefault(userId, new ViewRepairCheckpoint(0L, null, 0L));
+        }
+
+        @Override
+        public List<UserConversationSyncPoint> findViewRepairPage(String userId, String after, int limit) {
+            List<UserConversationSyncPoint> page = store.values().stream()
+                    .filter(sp -> userId.equals(sp.getUserId()))
+                    .filter(sp -> after == null || sp.getConversationId().compareTo(after) > 0)
+                    .sorted(Comparator.comparing(UserConversationSyncPoint::getConversationId))
                     .limit(limit)
+                    .map(TransactionalSyncPointRepo::copySp)
                     .toList();
+            scanCount.addAndGet(page.size());
+            return page;
+        }
+
+        @Override
+        public synchronized boolean compareAndSetViewRepairCheckpoint(
+                String userId, ViewRepairCheckpoint expected, String after, boolean wrapped) {
+            if (beforeCheckpointCas != null) {
+                beforeCheckpointCas.run();
+            }
+            if (!findViewRepairCheckpoint(userId).equals(expected)) {
+                return false;
+            }
+            checkpoints.put(userId, new ViewRepairCheckpoint(
+                    expected.generation() + (wrapped ? 1L : 0L), wrapped ? null : after, expected.revision() + 1L));
+            checkpointWrites.incrementAndGet();
+            return true;
         }
 
         @Override
@@ -1588,6 +1791,7 @@ class P002Round2RemediationTest {
     }
 
     private static final class InMemoryStateStore implements ConversationStateStore {
+        volatile boolean failHotBatch;
         final Map<String, Long> convMaxSeq = new ConcurrentHashMap<>();
         final Map<String, Long> userMaxSeq = new ConcurrentHashMap<>();
         final Map<String, Long> userReadSeq = new ConcurrentHashMap<>();
@@ -1635,6 +1839,9 @@ class P002Round2RemediationTest {
 
         @Override
         public Map<String, Long> getUserMaxSeqBatch(String userId, List<String> conversationIds) {
+            if (failHotBatch) {
+                throw new IllegalStateException("hot batch unavailable");
+            }
             Map<String, Long> out = new LinkedHashMap<>();
             for (String convId : conversationIds) {
                 Long v = getUserMaxSeq(userId, convId);

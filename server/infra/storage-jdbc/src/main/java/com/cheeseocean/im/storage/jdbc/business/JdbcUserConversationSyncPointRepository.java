@@ -23,7 +23,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_USER_CONVERSATION;
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_USER_CONVERSATION_SYNC_POINT;
 
 /**
@@ -36,8 +36,6 @@ import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_USER_CONVERSATION_S
  * @author xxxcrel
  */
 public class JdbcUserConversationSyncPointRepository implements UserConversationSyncPointRepository {
-
-    private static final int DEFAULT_MISSING_VIEW_LIMIT = 200;
 
     private final DSLContext dsl;
     private final TransactionTemplate transactionTemplate;
@@ -401,43 +399,53 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
     }
 
     @Override
-    public List<UserConversationSyncPoint> findMissingViewCandidates(String userId, int limit) {
-        if (JdbcSqlSupport.isBlank(userId)) {
-            return new ArrayList<>();
+    public ViewRepairCheckpoint findViewRepairCheckpoint(String userId) {
+        var checkpoint = IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT;
+        return dsl.selectFrom(checkpoint).where(checkpoint.USER_ID.eq(userId))
+                .fetchOptional(r -> new ViewRepairCheckpoint(
+                        r.getGeneration(), r.getAfterConversationId(), r.getRevision()))
+                .orElse(new ViewRepairCheckpoint(0L, null, 0L));
+    }
+
+    @Override
+    public List<UserConversationSyncPoint> findViewRepairPage(
+            String userId, String afterConversationId, int limit) {
+        if (JdbcSqlSupport.isBlank(userId) || limit <= 0) {
+            return List.of();
         }
-        int effectiveLimit = limit <= 0 ? DEFAULT_MISSING_VIEW_LIMIT : Math.min(limit, 1_000);
         var sp = IM_USER_CONVERSATION_SYNC_POINT;
-        var uc = IM_USER_CONVERSATION;
-        var activeAboveFloor = sp.MAX_SEQ.gt(sp.DELETED_SEQ).and(sp.MAX_SEQ.gt(sp.MIN_SEQ));
-        return new ArrayList<>(dsl.select(
-                        sp.USER_ID,
-                        sp.CONVERSATION_ID,
-                        sp.READ_SEQ,
-                        sp.MAX_SEQ,
-                        sp.MIN_SEQ,
-                        sp.DELETED_SEQ)
-                .from(sp)
-                .leftJoin(uc)
-                .on(uc.OWNER_USER_ID.eq(sp.USER_ID)
-                        .and(uc.CONVERSATION_ID.eq(sp.CONVERSATION_ID)))
-                .where(sp.USER_ID.eq(userId))
-                .and(uc.OWNER_USER_ID.isNull())
-                .and(activeAboveFloor.or(sp.DELETED_SEQ.gt(0L)))
-                .orderBy(
-                        DSL.when(activeAboveFloor, 0).otherwise(1).asc(),
-                        sp.CONVERSATION_ID.asc())
-                .limit(effectiveLimit)
-                .fetch(r -> {
-                    UserConversationSyncPoint point = new UserConversationSyncPoint();
-                    point.setId(r.get(sp.USER_ID) + ":" + r.get(sp.CONVERSATION_ID));
-                    point.setUserId(r.get(sp.USER_ID));
-                    point.setConversationId(r.get(sp.CONVERSATION_ID));
-                    point.setReadSeq(JooqSupport.longOrZero(r.get(sp.READ_SEQ)));
-                    point.setMaxSeq(JooqSupport.longOrZero(r.get(sp.MAX_SEQ)));
-                    point.setMinSeq(JooqSupport.longOrZero(r.get(sp.MIN_SEQ)));
-                    point.setDeletedSeq(JooqSupport.longOrZero(r.get(sp.DELETED_SEQ)));
-                    return point;
-                }));
+        // 先按主键截原始页；视图存在性、业务水位和权限只在有界页内判断。
+        return dsl.selectFrom(sp).where(sp.USER_ID.eq(userId))
+                .and(afterConversationId == null ? DSL.noCondition() : sp.CONVERSATION_ID.gt(afterConversationId))
+                .orderBy(sp.CONVERSATION_ID.asc())
+                .limit(Math.min(limit, 1_000))
+                .fetch(JdbcUserConversationSyncPointRepository::toDomain);
+    }
+
+    @Override
+    public boolean compareAndSetViewRepairCheckpoint(
+            String userId, ViewRepairCheckpoint expected, String afterConversationId, boolean wrapped) {
+        Objects.requireNonNull(expected, "expected");
+        var checkpoint = IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT;
+        return JdbcSqlSupport.executeWithUpsertRetry(() -> Boolean.TRUE.equals(transactionTemplate.execute(status -> {
+            if (expected.equals(new ViewRepairCheckpoint(0L, null, 0L))) {
+                // 唯一占位与 CAS 同事务；不依赖 MySQL 冲突插入的 affectedRows 语义。
+                JooqSupport.insertIgnore(dsl, dsl.insertInto(checkpoint)
+                        .set(checkpoint.USER_ID, userId)
+                        .set(checkpoint.GENERATION, 0L)
+                        .set(checkpoint.REVISION, 0L), checkpoint.USER_ID).execute();
+            }
+            return dsl.update(checkpoint)
+                    .set(checkpoint.GENERATION, wrapped ? Math.addExact(expected.generation(), 1L) : expected.generation())
+                    .set(checkpoint.AFTER_CONVERSATION_ID, wrapped ? null : afterConversationId)
+                    .set(checkpoint.REVISION, Math.addExact(expected.revision(), 1L))
+                    .where(checkpoint.USER_ID.eq(userId))
+                    .and(checkpoint.REVISION.eq(expected.revision()))
+                    .and(checkpoint.GENERATION.eq(expected.generation()))
+                    .and(expected.afterConversationId() == null ? checkpoint.AFTER_CONVERSATION_ID.isNull()
+                            : checkpoint.AFTER_CONVERSATION_ID.eq(expected.afterConversationId()))
+                    .execute() == 1;
+        })));
     }
 
     @Override

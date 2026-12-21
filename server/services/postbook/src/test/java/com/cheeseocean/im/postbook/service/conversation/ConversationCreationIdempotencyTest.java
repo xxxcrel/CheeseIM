@@ -645,15 +645,38 @@ class ConversationCreationIdempotencyTest {
             return out;
         }
 
+        final Map<String, ViewRepairCheckpoint> checkpoints = new ConcurrentHashMap<>();
+        final AtomicInteger scanCount = new AtomicInteger();
+        final AtomicInteger checkpointWrites = new AtomicInteger();
+
         @Override
-        public List<UserConversationSyncPoint> findMissingViewCandidates(String userId, int limit) {
-            return store.values().stream()
+        public ViewRepairCheckpoint findViewRepairCheckpoint(String userId) {
+            return checkpoints.getOrDefault(userId, new ViewRepairCheckpoint(0L, null, 0L));
+        }
+
+        @Override
+        public List<UserConversationSyncPoint> findViewRepairPage(String userId, String after, int limit) {
+            List<UserConversationSyncPoint> page = store.values().stream()
                     .filter(sp -> userId.equals(sp.getUserId()))
-                    .filter(sp -> sp.getMaxSeq() > Math.max(sp.getDeletedSeq(), sp.getMinSeq())
-                            || sp.getDeletedSeq() > 0L)
+                    .filter(sp -> after == null || sp.getConversationId().compareTo(after) > 0)
+                    .sorted(Comparator.comparing(UserConversationSyncPoint::getConversationId))
+                    .limit(limit)
                     .map(InMemorySyncPointRepository::copy)
-                    .limit(limit <= 0 ? 200 : limit)
                     .toList();
+            scanCount.addAndGet(page.size());
+            return page;
+        }
+
+        @Override
+        public synchronized boolean compareAndSetViewRepairCheckpoint(
+                String userId, ViewRepairCheckpoint expected, String after, boolean wrapped) {
+            if (!findViewRepairCheckpoint(userId).equals(expected)) {
+                return false;
+            }
+            checkpoints.put(userId, new ViewRepairCheckpoint(
+                    expected.generation() + (wrapped ? 1L : 0L), wrapped ? null : after, expected.revision() + 1L));
+            checkpointWrites.incrementAndGet();
+            return true;
         }
 
         @Override

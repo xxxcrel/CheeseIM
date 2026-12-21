@@ -40,6 +40,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImDeviceConversationDelivery.IM_DEVICE_CONVERSATION_DELIVERY;
+import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -53,6 +54,117 @@ public abstract class AbstractBusinessP3ContractTest {
     protected abstract DSLContext dsl();
 
     protected abstract TransactionTemplate transactionTemplate();
+
+    @Test
+    void viewRepairPagesShouldSeekRawKeysAcrossBoundariesAndRevisitInsertedKeys() {
+        UserConversationSyncPointRepository repo =
+                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
+        for (int size : List.of(199, 200, 201, 601)) {
+            String user = "repair_page_" + size;
+            List<UserConversationSyncPointRepository.MaxSeqUpdate> entries = new ArrayList<>();
+            for (int i = 0; i < size; i++) {
+                entries.add(new UserConversationSyncPointRepository.MaxSeqUpdate(user, "g:" + String.format("%04d", i), 10L));
+            }
+            repo.updateMaxSeqBatch(entries);
+            String after = null;
+            List<String> scanned = new ArrayList<>();
+            while (true) {
+                List<UserConversationSyncPoint> page = repo.findViewRepairPage(user, after, 200);
+                assertThat(page).hasSizeLessThanOrEqualTo(200);
+                if (page.isEmpty()) {
+                    break;
+                }
+                scanned.addAll(page.stream().map(UserConversationSyncPoint::getConversationId).toList());
+                after = page.getLast().getConversationId();
+            }
+            assertThat(scanned).hasSize(size).doesNotHaveDuplicates().isSorted();
+            assertThat(repo.findViewRepairPage(user, "g:0199", 200)).hasSize(Math.min(200, Math.max(0, size - 200)));
+        }
+        repo.updateDeletedSeq("repair_special", "g:deleted", 10L);
+        repo.updateMaxSeq("repair_special", "g:deleted", 10L);
+        repo.updateMaxSeq("repair_special", "s:present", 10L);
+        UserConversationRepository views = new JdbcUserConversationRepository(dsl());
+        views.createIfAbsent(conversation("repair_special", "s:present", 1, "present", ReceiveOption.RECEIVE.getCode(), 1L));
+        assertThat(repo.findViewRepairPage("repair_special", null, 200))
+                .extracting(UserConversationSyncPoint::getConversationId).containsExactly("g:deleted", "s:present");
+        repo.updateMaxSeq("repair_special", "a:inserted_before", 11L);
+        repo.updateMaxSeq("repair_special", "z:inserted_after", 11L);
+        assertThat(repo.findViewRepairPage("repair_special", "s:present", 200))
+                .extracting(UserConversationSyncPoint::getConversationId).containsExactly("z:inserted_after");
+        assertThat(repo.findViewRepairPage("repair_special", null, 200))
+                .extracting(UserConversationSyncPoint::getConversationId)
+                .containsExactly("a:inserted_before", "g:deleted", "s:present", "z:inserted_after");
+        assertThat(repo.findViewRepairPage("repair_empty", null, 200)).isEmpty();
+        assertThat(repo.findViewRepairCheckpoint("repair_empty"))
+                .isEqualTo(new UserConversationSyncPointRepository.ViewRepairCheckpoint(0L, null, 0L));
+        assertThat(dsl().fetchCount(IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT,
+                IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT.USER_ID.eq("repair_empty")))
+                .isZero();
+    }
+
+    @Test
+    void viewRepairShouldAdvanceAcrossEntirePagesWithExistingViews() {
+        UserConversationSyncPointRepository repo =
+                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
+        UserConversationRepository views = new JdbcUserConversationRepository(dsl());
+        List<UserConversation> present = new ArrayList<>();
+        List<UserConversationSyncPointRepository.MaxSeqUpdate> points = new ArrayList<>();
+        for (int i = 0; i < 201; i++) {
+            String id = "g:" + String.format("%04d", i);
+            points.add(new UserConversationSyncPointRepository.MaxSeqUpdate("repair_all_views", id, 10L));
+            present.add(conversation("repair_all_views", id, 2, "present", ReceiveOption.RECEIVE.getCode(), 1L));
+        }
+        repo.updateMaxSeqBatch(points);
+        views.createIfAbsentBatch(present);
+        var first = repo.findViewRepairPage("repair_all_views", null, 200);
+        assertThat(first).hasSize(200);
+        assertThat(views.findByIds("repair_all_views", first.stream()
+                .map(UserConversationSyncPoint::getConversationId).toList())).hasSize(200);
+        var initial = repo.findViewRepairCheckpoint("repair_all_views");
+        assertThat(repo.compareAndSetViewRepairCheckpoint(
+                "repair_all_views", initial, first.getLast().getConversationId(), false)).isTrue();
+        var checkpoint = repo.findViewRepairCheckpoint("repair_all_views");
+        assertThat(repo.findViewRepairPage("repair_all_views", checkpoint.afterConversationId(), 200))
+                .extracting(UserConversationSyncPoint::getConversationId).containsExactly("g:0200");
+    }
+
+    @Test
+    void viewRepairCheckpointShouldRejectStaleWritersAcrossWrapAndRollbackAtomically() throws Exception {
+        UserConversationSyncPointRepository first =
+                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
+        UserConversationSyncPointRepository second =
+                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
+        var initial = first.findViewRepairCheckpoint("repair_cas");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            var results = pool.invokeAll(List.<Callable<Boolean>>of(
+                    () -> first.compareAndSetViewRepairCheckpoint("repair_cas", initial, "g:1", false),
+                    () -> second.compareAndSetViewRepairCheckpoint("repair_cas", initial, "g:2", false)));
+            assertThat(List.of(results.get(0).get(), results.get(1).get())).containsExactlyInAnyOrder(true, false);
+        } finally {
+            pool.shutdownNow();
+        }
+        var advanced = first.findViewRepairCheckpoint("repair_cas");
+        assertThat(advanced.revision()).isEqualTo(1L);
+        assertThat(first.compareAndSetViewRepairCheckpoint("repair_cas", advanced, null, true)).isTrue();
+        var wrapped = first.findViewRepairCheckpoint("repair_cas");
+        assertThat(wrapped).isEqualTo(new UserConversationSyncPointRepository.ViewRepairCheckpoint(1L, null, 2L));
+        assertThat(second.compareAndSetViewRepairCheckpoint("repair_cas", initial, "g:stale", false)).isFalse();
+        assertThat(second.compareAndSetViewRepairCheckpoint("repair_cas", advanced, "g:stale", false)).isFalse();
+        assertThatThrownBy(() -> transactionTemplate().executeWithoutResult(status -> {
+            assertThat(first.compareAndSetViewRepairCheckpoint("repair_cas", wrapped, "g:rollback", false)).isTrue();
+            first.updateMaxSeq("repair_cas", "g:rollback", 12L);
+            throw new IllegalStateException("rollback");
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(first.findViewRepairCheckpoint("repair_cas")).isEqualTo(wrapped);
+        assertThat(first.findViewRepairPage("repair_cas", null, 200)).isEmpty();
+        assertThatThrownBy(() -> transactionTemplate().executeWithoutResult(status -> {
+            assertThat(first.compareAndSetViewRepairCheckpoint("repair_initial_rollback", initial, "g:1", false)).isTrue();
+            throw new IllegalStateException("rollback");
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(first.findViewRepairCheckpoint("repair_initial_rollback")).isEqualTo(initial);
+        assertThat(first.compareAndSetViewRepairCheckpoint("repair_cas", wrapped, "g:replay", false)).isTrue();
+    }
 
     @Test
     void groupMemberAndEpochRepositoriesShouldParticipateInAtomicTransactions() {
@@ -515,7 +627,7 @@ public abstract class AbstractBusinessP3ContractTest {
                 new JdbcConversationVersionLogRepository(dsl(), transactionTemplate());
         PersistenceTransactionExecutor tx = new JdbcPersistenceTransactionExecutor(transactionTemplate());
 
-        // 1. deleted_seq 单调且不被 max_seq/read_seq/min_seq 覆盖；findMissingViewCandidates 反连接精准返回缺失候选。
+        // 1. deleted_seq 单调且不被 max_seq/read_seq/min_seq 覆盖；原始修复页保留有视图项和删除项。
         convRepo.createIfAbsent(conversation("u_heal", "s:u_heal:present", 1, "present", ReceiveOption.RECEIVE.getCode(), 1_000L));
         syncRepo.updateMaxSeq("u_heal", "s:u_heal:present", 50L);
         syncRepo.updateMaxSeq("u_heal", "s:u_heal:missing_active", 102L);
@@ -526,10 +638,10 @@ public abstract class AbstractBusinessP3ContractTest {
         syncRepo.updateReadSeq("u_heal", "s:u_heal:missing_active", 90L);
 
         assertThat(syncRepo.getDeletedSeq("u_heal", "s:u_heal:missing_active")).isEqualTo(101L);
-        List<UserConversationSyncPoint> candidates = syncRepo.findMissingViewCandidates("u_heal", 10);
+        List<UserConversationSyncPoint> candidates = syncRepo.findViewRepairPage("u_heal", null, 10);
         assertThat(candidates)
                 .extracting(UserConversationSyncPoint::getConversationId)
-                .containsExactly("s:u_heal:missing_active", "s:u_heal:missing_deleted");
+                .containsExactly("s:u_heal:missing_active", "s:u_heal:missing_deleted", "s:u_heal:present");
 
         // 2. lockByKeys 在事务内自动初始化缺失同步位点并按升序锁定。
         tx.execute(() -> {

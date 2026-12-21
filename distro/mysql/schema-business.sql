@@ -202,6 +202,14 @@ CREATE TABLE IF NOT EXISTS im_user_conversation_sync_point (
     PRIMARY KEY (user_id, conversation_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户会话同步进度';
 
+CREATE TABLE IF NOT EXISTS im_conversation_view_repair_checkpoint (
+    user_id               VARCHAR(128) NOT NULL COMMENT '用户ID',
+    generation            BIGINT NOT NULL DEFAULT 0 COMMENT '扫描回绕代次',
+    after_conversation_id VARCHAR(128) COMMENT '已处理的末条同步点会话ID',
+    revision              BIGINT NOT NULL DEFAULT 0 COMMENT '检查点并发修订号',
+    PRIMARY KEY (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户会话视图修复扫描检查点';
+
 CREATE TABLE IF NOT EXISTS im_device_conversation_delivery (
     user_id         VARCHAR(128) NOT NULL COMMENT '用户ID',
     device_id       VARCHAR(128) NOT NULL COMMENT '设备ID',

@@ -127,12 +127,26 @@ public interface UserConversationSyncPointRepository {
      */
     List<UserConversationSyncPoint> lockByKeys(Collection<UserConversationRepository.ConversationKey> keys);
 
+    /** 用户视图修复扫描快照；revision 单调递增，generation 记录完成的回绕轮次。 */
+    record ViewRepairCheckpoint(long generation, String afterConversationId, long revision) {
+    }
+
+    /** 读取持久扫描进度；尚未创建时返回 (0, null, 0)。 */
+    ViewRepairCheckpoint findViewRepairCheckpoint(String userId);
+
     /**
-     * 查询指定用户可能缺失会话视图的同步位点候选：
-     * 包括持久化已满足 {@code maxSeq > max(deletedSeq, minSeq)} 且视图缺失的会话，
-     * 以及 {@code deletedSeq > 0} 且视图缺失的会话（供同步路径复核热 {@code uc:max} 应对异步刷库窗口）。
+     * 按存储 conversationId 升序读取原始同步点页，严格大于 afterConversationId。
+     * 不预过滤视图或水位；limit 为正且最多返回 limit 项，比较规则与存储索引一致。
      */
-    List<UserConversationSyncPoint> findMissingViewCandidates(String userId, int limit);
+    List<UserConversationSyncPoint> findViewRepairPage(String userId, String afterConversationId, int limit);
+
+    /**
+     * 成功处理后原子 CAS 推进扫描位置，拒绝过期 revision；不存在时仅允许初始快照创建。
+     * 成功时 revision 加一；wrapped 时 generation 加一且清空位置，否则保留 generation。
+     * CAS 失败不得覆盖新进度；创建视图先提交，检查点后提交，崩溃后允许幂等重放。
+     */
+    boolean compareAndSetViewRepairCheckpoint(
+            String userId, ViewRepairCheckpoint expected, String afterConversationId, boolean wrapped);
 
     /**
      * 查询用户在所有会话中的偏移量列表。

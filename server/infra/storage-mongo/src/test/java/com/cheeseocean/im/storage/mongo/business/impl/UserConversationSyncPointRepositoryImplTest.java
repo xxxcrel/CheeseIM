@@ -3,7 +3,6 @@ package com.cheeseocean.im.storage.mongo.business.impl;
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository.ConversationKey;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
-import com.cheeseocean.im.storage.mongo.business.document.conversation.UserConversationDoc;
 import com.cheeseocean.im.storage.mongo.business.document.conversation.UserConversationSyncPointDoc;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
@@ -104,7 +103,7 @@ class UserConversationSyncPointRepositoryImplTest {
     }
 
     @Test
-    void deletedSeqLockByKeysAndFindMissingViewCandidatesShouldEnforceMonotonicityAndAntiJoin() {
+    void deletedSeqAndLockByKeysShouldPreserveMonotonicityAndLockOrder() {
         MongoTemplate mongo = mock(MongoTemplate.class);
         UserConversationSyncPointRepositoryImpl repo = new UserConversationSyncPointRepositoryImpl(mongo);
 
@@ -135,33 +134,114 @@ class UserConversationSyncPointRepositoryImplTest {
                 new ConversationKey("u1", "s:u1:u9")));
         assertEquals(List.of("u1", "u9"), locked.stream().map(UserConversationSyncPoint::getUserId).toList());
 
-        // findMissingViewCandidates 过滤已存在 UserConversationDoc 的会话，仅返回缺失且可证明的同步点。
-        UserConversationSyncPointDoc presentSp = new UserConversationSyncPointDoc();
-        presentSp.setId("u1:s:u1:present");
-        presentSp.setUserId("u1");
-        presentSp.setConversationId("s:u1:present");
-        presentSp.setMaxSeq(10L);
+    }
 
-        UserConversationSyncPointDoc missingActiveSp = new UserConversationSyncPointDoc();
-        missingActiveSp.setId("u1:s:u1:missing");
-        missingActiveSp.setUserId("u1");
-        missingActiveSp.setConversationId("s:u1:missing");
-        missingActiveSp.setMaxSeq(102L);
-        missingActiveSp.setDeletedSeq(101L);
+    @Test
+    void rawPagesShouldUseExclusiveIndexedOrderAndBoundedServerLimit() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        UserConversationSyncPointRepositoryImpl repo = new UserConversationSyncPointRepositoryImpl(mongo);
+        when(mongo.find(any(Query.class), eq(UserConversationSyncPointDoc.class))).thenReturn(List.of());
+        repo.findViewRepairPage("u1", "g:0200", 200);
+        ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
+        verify(mongo).find(query.capture(), eq(UserConversationSyncPointDoc.class));
+        assertEquals("u1", query.getValue().getQueryObject().get("userId"));
+        assertEquals(new Document("$gt", "g:0200"), query.getValue().getQueryObject().get("conversationId"));
+        assertEquals(new Document("conversationId", 1), query.getValue().getSortObject());
+        assertEquals(200, query.getValue().getLimit());
+        assertEquals("simple", query.getValue().getCollation().orElseThrow().toDocument().get("locale"));
+    }
 
-        UserConversationDoc existingConv = new UserConversationDoc();
-        existingConv.setId("u1:s:u1:present");
-        existingConv.setOwnerUserId("u1");
-        existingConv.setConversationId("s:u1:present");
+    @Test
+    void rawPagesShouldPassExistingViewsAndColdDeletedPointsAcrossRequestBudget() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        UserConversationSyncPointRepositoryImpl repo = new UserConversationSyncPointRepositoryImpl(mongo);
+        List<UserConversationSyncPointDoc> points = new java.util.ArrayList<>();
+        for (int i = 0; i < 601; i++) {
+            UserConversationSyncPointDoc doc = new UserConversationSyncPointDoc();
+            doc.setUserId("u1");
+            doc.setConversationId(String.format("g:%04d", i));
+            doc.setDeletedSeq(10L);
+            doc.setMaxSeq(10L);
+            points.add(doc);
+        }
+        when(mongo.find(any(Query.class), eq(UserConversationSyncPointDoc.class))).thenAnswer(inv -> {
+            Query query = inv.getArgument(0);
+            Document range = (Document) query.getQueryObject().get("conversationId");
+            String after = range == null ? null : range.getString("$gt");
+            return points.stream().filter(doc -> after == null || doc.getConversationId().compareTo(after) > 0)
+                    .limit(query.getLimit()).toList();
+        });
+        String after = null;
+        int count = 0;
+        // 两次请求各两页预算，不因已有视图或无 DB 增量的删除项停止。
+        for (int request = 0; request < 2; request++) {
+            for (int page = 0; page < 2; page++) {
+                List<UserConversationSyncPoint> raw = repo.findViewRepairPage("u1", after, 200);
+                count += raw.size();
+                if (!raw.isEmpty()) {
+                    after = raw.getLast().getConversationId();
+                }
+            }
+        }
+        assertEquals(601, count);
+        assertEquals("g:0600", after);
+        assertEquals(List.of(), repo.findViewRepairPage("u1", after, 200));
+        assertEquals(200, repo.findViewRepairPage("u1", null, 200).size());
+        org.mockito.Mockito.verify(mongo, org.mockito.Mockito.never()).find(any(Query.class),
+                eq(com.cheeseocean.im.storage.mongo.business.document.conversation.UserConversationDoc.class));
+    }
 
-        when(mongo.find(any(Query.class), eq(UserConversationSyncPointDoc.class)))
-                .thenReturn(List.of(presentSp, missingActiveSp));
-        when(mongo.find(any(Query.class), eq(UserConversationDoc.class)))
-                .thenReturn(List.of(existingConv));
+    @Test
+    void checkpointShouldRejectStaleWritersAndAdvanceGenerationOnWrap() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        UserConversationSyncPointRepositoryImpl repo = new UserConversationSyncPointRepositoryImpl(mongo);
+        assertEquals(new UserConversationSyncPointRepository.ViewRepairCheckpoint(0, null, 0),
+                repo.findViewRepairCheckpoint("u1"));
+        when(mongo.updateFirst(any(Query.class), any(Update.class), eq("user_conversation_view_repair")))
+                .thenReturn(com.mongodb.client.result.UpdateResult.acknowledged(1, 1L, null))
+                .thenReturn(com.mongodb.client.result.UpdateResult.acknowledged(0, 0L, null));
+        var expected = new UserConversationSyncPointRepository.ViewRepairCheckpoint(2, "g:0400", 8);
+        org.junit.jupiter.api.Assertions.assertTrue(repo.compareAndSetViewRepairCheckpoint("u1", expected, null, true));
+        assertFalse(repo.compareAndSetViewRepairCheckpoint("u1", expected, "s:u1:u2", false));
+        ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo, times(2)).updateFirst(query.capture(), update.capture(), eq("user_conversation_view_repair"));
+        assertEquals(8L, query.getAllValues().getFirst().getQueryObject().get("revision"));
+        Document set = (Document) update.getAllValues().getFirst().getUpdateObject().get("$set");
+        assertEquals(9L, set.get("revision"));
+        assertEquals(3L, set.get("generation"));
+        org.junit.jupiter.api.Assertions.assertNull(set.get("afterConversationId"));
+    }
 
-        List<UserConversationSyncPoint> missing = repo.findMissingViewCandidates("u1", 10);
-        assertEquals(List.of("s:u1:missing"),
-                missing.stream().map(UserConversationSyncPoint::getConversationId).toList());
+    @Test
+    void checkpointShouldPersistAcrossAdapterInstancesAndInitializeConditionally() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        var initial = new UserConversationSyncPointRepository.ViewRepairCheckpoint(0, null, 0);
+        when(mongo.upsert(any(Query.class), any(Update.class), eq("user_conversation_view_repair")))
+                .thenReturn(com.mongodb.client.result.UpdateResult.acknowledged(0, 0L, new org.bson.BsonString("u1")));
+        var first = new UserConversationSyncPointRepositoryImpl(mongo);
+        org.junit.jupiter.api.Assertions.assertTrue(first.compareAndSetViewRepairCheckpoint("u1", initial, "g:0400", false));
+        ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo).upsert(query.capture(), update.capture(), eq("user_conversation_view_repair"));
+        assertEquals(0L, query.getValue().getQueryObject().get("revision"));
+        Document persisted = new Document((Document) update.getValue().getUpdateObject().get("$set"));
+        when(mongo.findById("u1", Document.class, "user_conversation_view_repair")).thenReturn(persisted);
+        var second = new UserConversationSyncPointRepositoryImpl(mongo);
+        assertEquals(new UserConversationSyncPointRepository.ViewRepairCheckpoint(0, "g:0400", 1),
+                second.findViewRepairCheckpoint("u1"));
+    }
+
+    @Test
+    void initialCheckpointConflictAndUnchangedCursorShouldNotOverwriteProgress() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        UserConversationSyncPointRepositoryImpl repo = new UserConversationSyncPointRepositoryImpl(mongo);
+        var empty = new UserConversationSyncPointRepository.ViewRepairCheckpoint(0, null, 0);
+        assertFalse(repo.compareAndSetViewRepairCheckpoint("u1", empty, null, false));
+        org.mockito.Mockito.verifyNoInteractions(mongo);
+        when(mongo.upsert(any(Query.class), any(Update.class), eq("user_conversation_view_repair")))
+                .thenThrow(new org.springframework.dao.DuplicateKeyException("competing initialization"));
+        assertFalse(repo.compareAndSetViewRepairCheckpoint("u1", empty, "g:0200", false));
     }
 
     private static void assertMethod(Class<?> type, Class<?> returnType, String name, Class<?>... parameterTypes)

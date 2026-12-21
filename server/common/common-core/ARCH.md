@@ -45,7 +45,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - write-behind 统一经 `ShardedAsyncBatchWriter` 实现分片聚合、定时/定量 drain、指数退避重试，并经 `ImMetrics.writerBacklog` 上报低基数 queued/inflight depth 与最老等待 age。
 - `MessageHistoryRepository` 只返回 `history.model` 纯模型；历史查询与批量幂等落盘契约由 `storage-jdbc` TCK 统一约束。
 - `group_member` 存当前成员资料；`group_member_epoch` 存不可物理删除的成员生命周期区间 `[joinedVersion, leftVersionExclusive)`，服务版本化 fanout 快照。
-- `user_conversation` 与 `conversation_delivery_preference` 在同一持久化事务内双写，禁止在 owner 维度视图上执行全会话扫描；`UserConversationRepository.createIfAbsent`/`createIfAbsentBatch` 必须以底层唯一约束精确返回本次新插记录，支撑 `ConversationVersionLogRepository.appendBatch(List<VersionLogEntry>)` 幂等追加；`UserConversationSyncPointRepository` 提供 `lockByKeys` 事务锁复核与 `findMissingViewCandidates` 反连接自愈查询。
+- `user_conversation` 与 `conversation_delivery_preference` 在同一持久化事务内双写，禁止在 owner 维度视图上执行全会话扫描；`UserConversationRepository.createIfAbsent`/`createIfAbsentBatch` 必须以底层唯一约束精确返回本次新插记录，支撑 `ConversationVersionLogRepository.appendBatch(List<VersionLogEntry>)` 幂等追加；`UserConversationSyncPointRepository` 提供 `lockByKeys` 事务锁复核与 `findViewRepairPage` 原始同步点 keyset 页与持久检查点 CAS。
 
 ## 3. 会话 seq 分配器（生产级，不要乱改）
 
@@ -97,3 +97,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - [ ] 新增存储引擎或方言必须通过 `storage-jdbc` / `common-core` 契约 TCK
 - [ ] 改缓存 key 前缀需考虑存量数据兼容
 - [ ] 新增 Lua 若使用 `KEYS[2+]`，必须证明所有 key 的 `{hashTag}` 完全一致并加入 cluster 集成用例
+
+## 7. 会话视图修复扫描契约
+
+`UserConversationSyncPointRepository` 以 `findViewRepairPage` 按 `(userId, conversationId)` 原始同步点索引序读取 exclusive keyset 页，页内由业务层在事务前批查视图、检查水位、实时权限和普通群类型；补建事务内锁同步点后仅复核删除/清空水位，权限与群类型不在该事务内重新校验。`ViewRepairCheckpoint(generation, afterConversationId, revision)` 持久保存每用户跨请求进度，独立于消息水位和客户端版本。仓储操作可参与调用者事务；当前同步自愈先提交每页视图与版本日志事务，全部页处理成功后再独立执行检查点 revision CAS，两者不共享提交。过期读取不能回写；扫描失败保留旧进度，已提交视图与版本日志由现有事务和条件插入保证重放幂等。回绕清空位置并递增代次，覆盖游标之前新插入及权限恢复的项。

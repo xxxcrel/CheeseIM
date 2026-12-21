@@ -1,14 +1,17 @@
 package com.cheeseocean.im.storage.mongo.business.impl;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
-import com.cheeseocean.im.storage.mongo.business.document.conversation.UserConversationDoc;
 import com.cheeseocean.im.storage.mongo.business.document.conversation.UserConversationSyncPointDoc;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
+import com.mongodb.client.result.UpdateResult;
+import org.bson.Document;
+import org.springframework.data.domain.Sort;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Collation;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
@@ -16,7 +19,6 @@ import org.springframework.data.mongodb.core.query.Update;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -303,52 +305,58 @@ public class UserConversationSyncPointRepositoryImpl implements UserConversation
         return result;
     }
 
+    /** 原始页复用用户会话联合索引，水位和视图过滤由业务在有界页内执行。 */
     @Override
-    public List<UserConversationSyncPoint> findMissingViewCandidates(String userId, int limit) {
-        if (userId == null || userId.isBlank()) {
-            return new ArrayList<>();
+    public List<UserConversationSyncPoint> findViewRepairPage(String userId, String afterConversationId, int limit) {
+        if (userId == null || userId.isBlank() || limit <= 0) {
+            return List.of();
         }
-        int effectiveLimit = limit <= 0 ? 200 : Math.min(limit, 1_000);
-        List<UserConversationSyncPointDoc> allPoints = mongoTemplate.find(
-                Query.query(Criteria.where("userId").is(userId)),
-                UserConversationSyncPointDoc.class);
-        List<UserConversationSyncPointDoc> relevant = new ArrayList<>();
-        List<String> candidateDocIds = new ArrayList<>();
-        for (UserConversationSyncPointDoc doc : allPoints) {
-            if (doc == null || doc.getConversationId() == null || doc.getConversationId().isBlank()) {
-                continue;
-            }
-            boolean activeAboveFloor = doc.getMaxSeq() > Math.max(doc.getDeletedSeq(), doc.getMinSeq());
-            if (activeAboveFloor || doc.getDeletedSeq() > 0L) {
-                relevant.add(doc);
-                candidateDocIds.add(docId(userId, doc.getConversationId()));
-            }
+        Criteria criteria = Criteria.where("userId").is(userId);
+        if (afterConversationId != null) {
+            criteria = criteria.and("conversationId").gt(afterConversationId);
         }
-        if (relevant.isEmpty()) {
-            return new ArrayList<>();
+        Query query = Query.query(criteria)
+                .with(Sort.by("conversationId"))
+                .collation(Collation.simple())
+                .limit(Math.min(limit, 1_000));
+        return mongoTemplate.find(query, UserConversationSyncPointDoc.class).stream()
+                .map(this::toDomain).toList();
+    }
+
+    @Override
+    public ViewRepairCheckpoint findViewRepairCheckpoint(String userId) {
+        Document doc = mongoTemplate.findById(userId, Document.class, "user_conversation_view_repair");
+        if (doc == null) {
+            return new ViewRepairCheckpoint(0L, null, 0L);
         }
-        Query existingViewsQuery = Query.query(Criteria.where("_id").in(candidateDocIds)
-                .and("ownerUserId").is(userId));
-        existingViewsQuery.fields().include("conversationId");
-        Set<String> existingConvIds = new HashSet<>();
-        for (UserConversationDoc view : mongoTemplate.find(existingViewsQuery, UserConversationDoc.class)) {
-            if (view != null && view.getConversationId() != null) {
-                existingConvIds.add(view.getConversationId());
-            }
+        return new ViewRepairCheckpoint(((Number) doc.get("generation")).longValue(),
+                doc.getString("afterConversationId"), ((Number) doc.get("revision")).longValue());
+    }
+
+    /** 单文档 CAS 跨实例保护进度；初始化竞争以唯一 _id 拒绝旧写。 */
+    @Override
+    public boolean compareAndSetViewRepairCheckpoint(String userId, ViewRepairCheckpoint expected,
+                                                     String afterConversationId, boolean wrapped) {
+        Objects.requireNonNull(expected, "expected");
+        if (!wrapped && Objects.equals(expected.afterConversationId(), afterConversationId)) {
+            return false;
         }
-        List<UserConversationSyncPoint> missing = new ArrayList<>();
-        for (UserConversationSyncPointDoc doc : relevant) {
-            if (!existingConvIds.contains(doc.getConversationId())) {
-                missing.add(toDomain(doc));
-            }
+        long revision = Math.addExact(expected.revision(), 1L);
+        long generation = wrapped ? Math.addExact(expected.generation(), 1L) : expected.generation();
+        Query query = Query.query(Criteria.where("_id").is(userId).and("revision").is(expected.revision())
+                .and("generation").is(expected.generation())
+                .and("afterConversationId").is(expected.afterConversationId()));
+        Update update = new Update().set("userId", userId).set("revision", revision)
+                .set("generation", generation).set("afterConversationId", wrapped ? null : afterConversationId);
+        boolean initial = expected.equals(new ViewRepairCheckpoint(0L, null, 0L));
+        try {
+            UpdateResult result = initial
+                    ? mongoTemplate.upsert(query, update, "user_conversation_view_repair")
+                    : mongoTemplate.updateFirst(query, update, "user_conversation_view_repair");
+            return result.getModifiedCount() == 1L || result.getUpsertedId() != null;
+        } catch (DuplicateKeyException conflict) {
+            return false;
         }
-        missing.sort(Comparator.comparingInt((UserConversationSyncPoint sp) ->
-                        sp.getMaxSeq() > Math.max(sp.getDeletedSeq(), sp.getMinSeq()) ? 0 : 1)
-                .thenComparing(UserConversationSyncPoint::getConversationId));
-        if (missing.size() > effectiveLimit) {
-            return new ArrayList<>(missing.subList(0, effectiveLimit));
-        }
-        return missing;
     }
 
     @Override
