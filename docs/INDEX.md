@@ -26,6 +26,7 @@
 | 路径 | 说明 |
 | --- | --- |
 | `server/docs/architecture/ASSESSMENT.md` | 服务端架构全景、七服务边界、百万 DAU 容量模型与千万级增量演进路径 |
+| [`server/docs/architecture/CONVERGENCE.md`](../server/docs/architecture/CONVERGENCE.md) | 服务端架构与并发机制收敛方案，含状态边界、故障反例和优化取舍标准 |
 | [`server/docs/architecture/MILLION_DAU_REMEDIATION.md`](../server/docs/architecture/MILLION_DAU_REMEDIATION.md) | 百万 DAU 整改与验收计划（实施中），含消息可靠性、容量治理、故障演练、存量修复与灰度回退 |
 | [`server/docs/architecture/P0_01_ACCEPTANCE_REVIEW.md`](../server/docs/architecture/P0_01_ACCEPTANCE_REVIEW.md) | P0-01 独立代码审查与验收报告（含业务 16 场景、真实嵌入式 KRaft Kafka 位点验证、过度设计与性能审查） |
 | [`server/docs/architecture/P0_02_IMPLEMENTATION.md`](../server/docs/architecture/P0_02_IMPLEMENTATION.md) | P0-02 专项整改实施与回归文档（`seq > 1` 建会话、存储条件幂等、删清重放边界与百万 DAU 调用对照） |
