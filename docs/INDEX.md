@@ -30,7 +30,7 @@
 | `server/docs/architecture/STORAGE.md` | 存储扩展架构（SPI 与端口边界）、PostgreSQL 主实现（分区/Citus/PgBouncer）及 MySQL/Mongo 扩展 |
 | `server/docs/architecture/MEDIA_STORAGE.md` | 媒体与对象存储架构设计（`ObjectStorageProvider` SPI、`postdepot`、零 RPC 网关验签与下载鉴权） |
 | `server/docs/architecture/OPS_CENTER.md` | 运维管理中心架构设计（开发期版：`ops-center` / `ops-agent` / `CheeseOps`、`SERVER_GOAWAY` 无损排空、`@RuntimeTunable` 动态配置、过滤引擎、分段耗时观测与 DLT 治理） |
-| `server/docs/architecture/BENCHMARKS.md` | 1w TCP PostgreSQL 17、6 微服务 MongoDB、分布式集群 Chaos 与[批量分号和历史持久化对照](../server/docs/architecture/BENCHMARKS.md#batch-write)、[PostgreSQL 热点竞争与百万行查重](../server/docs/architecture/BENCHMARKS.md#pg-contention) |
+| `server/docs/architecture/BENCHMARKS.md` | [重构后 1 万 TCP 复测](../server/docs/architecture/BENCHMARKS.md#tcp-940bb8c7)、1w TCP PostgreSQL 17、6 微服务 MongoDB、分布式集群 Chaos 与[批量分号和历史持久化对照](../server/docs/architecture/BENCHMARKS.md#batch-write)、[PostgreSQL 热点竞争与百万行查重](../server/docs/architecture/BENCHMARKS.md#pg-contention) |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
 | `server/common/common-api/src/main/proto/message_protocol.proto` | 客户端长连接与控制面唯一 Protobuf 源 |
