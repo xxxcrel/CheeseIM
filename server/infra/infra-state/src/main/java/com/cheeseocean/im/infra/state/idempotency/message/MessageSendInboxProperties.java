@@ -1,5 +1,7 @@
 package com.cheeseocean.im.infra.state.idempotency.message;
 
+import com.cheeseocean.im.common.api.enums.RuntimeConfigGroupEnum;
+import com.cheeseocean.im.common.core.ops.RuntimeTunable;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -12,8 +14,21 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "cheeseim.message-send-inbox")
 public class MessageSendInboxProperties {
 
-    private long ttlSeconds = 604_800L;
-    private long leaseSeconds = 30L;
+    /** 消息发送 send-inbox 幂等记录在 Redis 中的保留时长（秒，下限 60s）。 */
+    @RuntimeTunable(
+            group = RuntimeConfigGroupEnum.CHAT_AND_MESSAGE,
+            description = "消息发送 send-inbox 幂等记录在 Redis 中的保留时长（秒）",
+            min = 60,
+            max = 2_592_000)
+    private volatile long ttlSeconds = 604_800L;
+
+    /** 消息发送 send-inbox 执行权租约超时时长（秒，下限 1s）。 */
+    @RuntimeTunable(
+            group = RuntimeConfigGroupEnum.CHAT_AND_MESSAGE,
+            description = "消息发送 send-inbox 执行权租约超时时长（秒）",
+            min = 1,
+            max = 300)
+    private volatile long leaseSeconds = 30L;
 
     public long normalizedTtlSeconds() {
         return Math.max(60L, ttlSeconds);

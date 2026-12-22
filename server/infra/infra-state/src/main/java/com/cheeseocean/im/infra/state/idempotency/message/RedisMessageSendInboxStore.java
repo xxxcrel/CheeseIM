@@ -26,16 +26,13 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
             new DefaultRedisScript<>(releaseLua(), Long.class);
 
     private final StringRedisTemplate redisTemplate;
-    private final long ttlSeconds;
-    private final long leaseMillis;
+    private final MessageSendInboxProperties properties;
 
     public RedisMessageSendInboxStore(
             StringRedisTemplate redisTemplate,
             MessageSendInboxProperties properties) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
-        Objects.requireNonNull(properties, "properties");
-        this.ttlSeconds = properties.normalizedTtlSeconds();
-        this.leaseMillis = properties.normalizedLeaseMillis();
+        this.properties = Objects.requireNonNull(properties, "properties");
     }
 
     @Override
@@ -62,6 +59,8 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
             long nowMillis,
             Boolean defaultOfflinePush) {
         String defaultPushArg = defaultOfflinePush == null ? "-1" : (defaultOfflinePush ? "1" : "0");
+        long leaseMillis = properties.normalizedLeaseMillis();
+        long ttlSeconds = properties.normalizedTtlSeconds();
         List<?> result = redisTemplate.execute(
                 CLAIM_SCRIPT,
                 Collections.singletonList(key),
@@ -93,7 +92,7 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                 Collections.singletonList(key),
                 ownerToken,
                 needOfflinePush ? "1" : "0",
-                Long.toString(ttlSeconds));
+                Long.toString(properties.normalizedTtlSeconds()));
         if (result == null || result < 0L) {
             throw new IllegalStateException("Message send inbox policy binding lost its active lease");
         }
@@ -112,7 +111,7 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                 payloadFingerprint,
                 serverMsgId,
                 Long.toString(acceptedAt),
-                Long.toString(ttlSeconds));
+                Long.toString(properties.normalizedTtlSeconds()));
         if (result == null || result.size() < 3 || parseLong(result.get(0)) != 1L) {
             throw new IllegalStateException("Message send inbox disappeared or changed before broker ACK");
         }
@@ -125,7 +124,7 @@ public class RedisMessageSendInboxStore implements MessageSendInboxStore {
                 RELEASE_SCRIPT,
                 Collections.singletonList(key),
                 ownerToken,
-                Long.toString(ttlSeconds));
+                Long.toString(properties.normalizedTtlSeconds()));
     }
 
     private static long parseLong(Object value) {
