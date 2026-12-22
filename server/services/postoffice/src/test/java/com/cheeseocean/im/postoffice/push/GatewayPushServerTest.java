@@ -10,7 +10,7 @@ import com.cheeseocean.im.common.api.enums.GatewayPushFrameType;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
 import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
-import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
+import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.server.NettyTransportSupport;

@@ -1,7 +1,7 @@
 package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
-import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
+import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import io.netty.channel.Channel;
@@ -56,7 +56,7 @@ class ConnectionManagerConcurrencyTest {
         manager = new ConnectionManager(
                 provider(routeService),
                 provider(null),
-                new NodeIdentityProvider("node-a", "cheese-im-postoffice", "default", "", ""),
+                new NodeIdentityProvider("node-a", "cheese-im-postoffice", "default", "dev", "unknown", "", ""),
                 properties,
                 provider(null),
                 provider(null));

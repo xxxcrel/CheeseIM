@@ -4,7 +4,7 @@ import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
-import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
+import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.server.NettyTransportSupport;
 import io.netty.bootstrap.ServerBootstrap;

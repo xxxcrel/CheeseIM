@@ -35,6 +35,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 | `concurrent/` | 通用分片异步批量落库执行器、守护线程工厂与分片哈希混合工具 | `ShardedAsyncBatchWriter`、`DaemonThreadFactory`、`HashMix` |
 | `gateway/` | 网关直连 Netty 多路复用客户端（断链/超时分离 + AIMD 限流 + `HALF_OPEN` 单探针）与同 JVM 本地直派装饰器 | `GatewayPushTransport`、`AsyncGatewayPushTransport`、`NettyGatewayPushTransport`、`LocalGatewayDeliveryHandler`、`LocalAwareGatewayPushTransport` |
 | `notification/` | `NotificationSender` 基于 MessageSender 发系统通知，规则在 `NotificationRules` | `NotificationSender` |
+| `node/` | 全服务统一节点身份模型与自动装配（`CHEESEIM_NODE_ID` 优先、非集群带随机熵防冲突、集群 `postoffice` 强制显式 ID） | `NodeIdentity`、`NodeIdentityProvider`、`NodeIdentityAutoConfiguration` |
 | `startup/` | 统一进程启动摘要自动装配（独立模块输出本模块端点与核心策略，`all-in-one` 仅输出单份聚合摘要） | `StartupSummaryAutoConfiguration`、`StartupSummaryRunner`、`StartupSummaryContributor` |
 
 ## 2. 持久层契约不变量（与存储引擎无关）

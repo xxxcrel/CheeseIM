@@ -12,7 +12,7 @@ import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseClaim;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
-import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
+import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.handler.AuthMessageHandler;
 import com.cheeseocean.im.postoffice.kickoff.NodeCommandPublisher;
@@ -276,7 +276,7 @@ class ConnectionBindServiceTest {
         when(leases.claim(any(), any(), anyInt())).thenReturn(
                 new LoginLeaseClaim(LoginLeaseClaim.Status.ACCEPTED, 1, List.of()));
         NodeIdentityProvider nodeIdentity = new NodeIdentityProvider(
-                "test-node", "cheese-im-postoffice", "default", "", "");
+                "test-node", "cheese-im-postoffice", "default", "dev", "unknown", "", "");
         manager = new ConnectionManager(provider(routes), provider(null), nodeIdentity,
                 properties, provider(leases), provider(publisher));
     }

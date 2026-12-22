@@ -9,7 +9,7 @@ import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoServerEnvelope;
-import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
+import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
@@ -266,7 +266,7 @@ class OnlineDispatcherImplTest {
 
     private static ConnectionManager connectionManager() {
         NodeIdentityProvider nodeIdentity = new NodeIdentityProvider(
-                "test-node", "cheese-im-postoffice", "default", "", "");
+                "test-node", "cheese-im-postoffice", "default", "dev", "unknown", "", "");
         return new ConnectionManager(emptyProvider(), emptyProvider(), nodeIdentity,
                 new ServerProperties(), emptyProvider(), emptyProvider());
     }
