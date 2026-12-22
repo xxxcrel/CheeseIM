@@ -505,7 +505,10 @@ tasks.named('check') {
 subprojects {
     apply plugin: 'java'
     apply plugin: 'maven-publish'
-    apply plugin: 'org.springframework.boot'
+    // common-api 是契约库，避免 Boot 的 Protobuf 联动将 Project 引用带入配置缓存。
+    if (project.name != 'common-api') {
+        apply plugin: 'org.springframework.boot'
+    }
     apply plugin: 'io.spring.dependency-management'
 
     java {

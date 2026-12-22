@@ -5,6 +5,8 @@
 
 跨模块业务失败使用稳定 `ErrorCode` + `BusinessException`；不得把底层异常文本当作 RPC/HTTP 契约。
 
+构建使用 Java 与 Protobuf 插件，产出普通 JAR；依赖版本由根构建的 BOM 与约束管理，不应用 Spring Boot Gradle 插件。`protoc` 与 Protobuf runtime 均使用 `protobufVersion`。
+
 ## 1. 子包
 
 | 包 | 内容 | 是否可变 |
