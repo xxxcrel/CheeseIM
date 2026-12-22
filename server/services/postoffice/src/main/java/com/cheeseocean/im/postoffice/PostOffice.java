@@ -15,7 +15,7 @@ import java.util.Map;
 @EnableDubbo
 public class PostOffice {
 
-    public static void main(String[] args) {
+    static void main(String[] args) {
         SpringApplication application = new SpringApplication(PostOffice.class);
         application.setDefaultProperties(Map.of(
                 "spring.config.name", "application-postoffice",
