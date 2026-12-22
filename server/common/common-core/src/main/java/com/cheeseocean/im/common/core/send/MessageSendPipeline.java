@@ -156,6 +156,7 @@ public class MessageSendPipeline {
         if (publishFuture.isDone()) {
             return publishFuture.handle((ignored, throwable) -> finalizeAfterPublish(throwable, prepared, failureResult));
         }
+        // broker ACK 回调默认跑在队列 producer I/O 线程，必须切到 completionExecutor 避免 Redis 往返阻塞全节点 MQ 吞吐。
         Executor executor = completionExecutor != null ? completionExecutor : Runnable::run;
         return publishFuture.handleAsync(
                 (ignored, throwable) -> finalizeAfterPublish(throwable, prepared, failureResult), executor);
@@ -204,6 +205,7 @@ public class MessageSendPipeline {
                 msg.getSenderId(),
                 conversationId,
                 msg.getClientMsgId());
+        // ownerToken 标识本轮受理执行权租约（非 serverMsgId 租约），用于防止并发重试双写与卡顿旧线程误释放新租约。
         String ownerToken = IdGenerator.generateUUID();
         boolean defaultOfflinePush = Boolean.TRUE.equals(options.getNeedOfflinePush());
         boolean inlineOfflinePushSupported = messageSendInboxStore.supportsInlineOfflinePushClaim();
@@ -222,6 +224,7 @@ public class MessageSendPipeline {
                         ownerToken,
                         System.currentTimeMillis());
 
+        // 同身份不同载荷指纹，拒绝客户端复用旧 clientMsgId 篡改内容。
         if (claim.status() == MessageSendInboxStore.ClaimStatus.CONFLICT) {
             msg.setServerMsgId(null);
             return PreparedSend.immediate(rejectedResp(msg, ErrorCode.IDEMPOTENCY_CONFLICT));
@@ -232,9 +235,11 @@ public class MessageSendPipeline {
         msg.setSendTime(claim.createdAt());
         msg.setCreateTime(claim.createdAt());
 
+        // 已落盘确认过，直接幂等返回既有 serverMsgId 与受理时间。
         if (claim.status() == MessageSendInboxStore.ClaimStatus.ACCEPTED) {
             return PreparedSend.immediate(buildResp(msg, true, claim.acceptedAt(), ErrorCode.SUCCESS));
         }
+        // 前序请求仍在有效租约内执行，拒绝并发重复受理。
         if (claim.status() == MessageSendInboxStore.ClaimStatus.IN_PROGRESS) {
             return PreparedSend.immediate(rejectedResp(msg, ErrorCode.MESSAGE_IN_PROGRESS));
         }
@@ -266,26 +271,19 @@ public class MessageSendPipeline {
                     blocked.setServerMsgId(null);
                     return PreparedSend.immediate(blocked);
                 }
-            } catch (RuntimeException exception) {
-                releaseAfterFailure(inboxKey, ownerToken, exception);
-                throw exception;
-            }
-        }
-        if (effectiveOfflinePush == null) {
-            boolean resolvedOfflinePush = Boolean.TRUE.equals(options.getNeedOfflinePush());
-            // 支持内联默认推送策略且权限决策未改写默认值时，免去第二次 Redis Lua 往返。
-            if (inlineOfflinePushSupported && resolvedOfflinePush == defaultOfflinePush) {
-                effectiveOfflinePush = resolvedOfflinePush;
-            } else {
-                try {
+                boolean resolvedOfflinePush = Boolean.TRUE.equals(options.getNeedOfflinePush());
+                // 支持内联默认推送策略且权限决策未改写默认值时，免去第二次 Redis Lua 往返。
+                if (inlineOfflinePushSupported && resolvedOfflinePush == defaultOfflinePush) {
+                    effectiveOfflinePush = resolvedOfflinePush;
+                } else {
                     effectiveOfflinePush = messageSendInboxStore.bindEffectiveOfflinePush(
                             inboxKey,
                             ownerToken,
                             resolvedOfflinePush);
-                } catch (RuntimeException exception) {
-                    releaseAfterFailure(inboxKey, ownerToken, exception);
-                    throw exception;
                 }
+            } catch (RuntimeException exception) {
+                releaseAfterFailure(inboxKey, ownerToken, exception);
+                throw exception;
             }
         }
         options.setNeedOfflinePush(effectiveOfflinePush);
@@ -304,7 +302,7 @@ public class MessageSendPipeline {
     }
 
     private SendMessageResp markAcceptedAndBuildResp(PreparedSend prepared) {
-        // 消息进入入口队列并取得 broker ACK 后才标记 accepted。
+        // 必须拿到 broker ACK 确认入队后才标记 accepted；若提前标记且发队列失败，客户端重试会误命中 ACCEPTED 导致消息静默丢失。
         MessageSendInboxStore.Acceptance acceptance = messageSendInboxStore.markAccepted(
                 prepared.inboxKey(),
                 prepared.payloadFingerprint(),
