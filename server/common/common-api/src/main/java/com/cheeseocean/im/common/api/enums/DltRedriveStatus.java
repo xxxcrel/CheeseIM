@@ -5,7 +5,7 @@ import java.util.Arrays;
 /**
  * DLT 重放审计状态。
  *
- * <p>状态持久化到 Mongo，code 必须保持稳定。</p>
+ * <p>状态需持久化存储，code 必须保持稳定。</p>
  *
  * @author xxxcrel
  */

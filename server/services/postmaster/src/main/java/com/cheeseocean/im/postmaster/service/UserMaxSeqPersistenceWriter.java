@@ -65,7 +65,7 @@ public class UserMaxSeqPersistenceWriter implements DrainParticipant {
                 this::persistSingle);
     }
 
-    /** 将一条 user maxSeq 更新入队；两级有界队列均满时同步落 Mongo，失败明确抛错。 */
+    /** 将一条 user maxSeq 更新入队；两级有界队列均满时同步落库，失败明确抛错。 */
     public void enqueue(String userId, String conversationId, long maxSeq) {
         writer.enqueue(userId, new UserMaxSeqEntry(userId, conversationId, maxSeq));
     }

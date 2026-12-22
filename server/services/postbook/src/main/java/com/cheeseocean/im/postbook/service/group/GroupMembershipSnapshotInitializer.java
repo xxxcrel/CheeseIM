@@ -16,7 +16,7 @@ import java.util.UUID;
 /**
  * 为存量群建立成员 epoch 基线。
  *
- * <p>先幂等写入确定性 epoch，再 CAS 发布版本 1；即使 all-in-one 未启用 Mongo 事务，
+ * <p>先幂等写入确定性 epoch，再 CAS 发布版本 1；即使存储实现未启用跨表事务，
  * 读路径也不会在 epoch 尚未就绪时观察到可用版本。后续成员变更必须走版本化 mutation 入口。</p>
  *
  * @author xxxcrel

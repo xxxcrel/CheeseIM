@@ -30,7 +30,7 @@ public interface UserConversationSyncPointRepository {
     /**
      * 批量单调推进用户已读水位线（readSeq）。
      *
-     * <p>实现必须仅按主键定位并使用 {@code $max} 语义，避免过期/乱序写触发唯一键冲突（E11000）。</p>
+     * <p>实现必须仅按主键定位并采用单调最大（max）语义，避免过期/乱序写触发唯一键冲突或水位回退。</p>
      */
     default void updateReadSeqBatch(List<ReadSeqUpdate> updates) {
         if (updates == null || updates.isEmpty()) {
@@ -58,7 +58,7 @@ public interface UserConversationSyncPointRepository {
     /**
      * 批量单调推进服务端最大序列号。
      *
-     * <p>实现必须使用 max 语义承受多副本乱序；默认实现仅用于非 Mongo 适配器兼容。</p>
+     * <p>实现必须使用 max 语义承受多副本乱序；默认实现仅用于未实现原生批写的适配器兼容。</p>
      */
     default void updateMaxSeqBatch(List<MaxSeqUpdate> updates) {
         if (updates == null) {

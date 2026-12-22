@@ -36,7 +36,7 @@ import java.util.stream.Collectors;
 /**
  * 会话消息同步服务实现。
  *
- * <p>负责组织 Redis 热状态、Mongo 同步位点和历史块查询，
+ * <p>负责组织 Redis 热状态、持久同步位点和历史块查询，
  * 为客户端提供基于 seq 的增量同步与精确未读快照能力。</p>
  *
  * @author xxxcrel
@@ -136,6 +136,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         Map<String, ConversationVisibilityResolver.VisibleConversationRange> resolved =
                 visibilityResolver.resolveBatch(userId, visibleConversationIds, messageHistoryQueryService);
         Map<String, Long> maxSeqs = new LinkedHashMap<>(resolved.size());
+        // 权限 fail-closed：仅输出经可见性与归属校验通过的会话 publishedMaxSeq。
         for (String convId : visibleConversationIds) {
             ConversationVisibilityResolver.VisibleConversationRange range = resolved.get(convId);
             if (range != null && range.authorized()) {
@@ -212,6 +213,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             }
             String conversationId = range.getConversationId();
             ConversationVisibilityResolver.VisibleConversationRange visible = visibleByConv.get(conversationId);
+            // 权限 fail-closed 或无效区间直接返回空集与 completed=true，不暴露会话存在性与历史。
             if (visible == null || !visible.authorized()
                     || range.getBeginSeq() <= 0 || range.getEndSeq() < range.getBeginSeq()) {
                 response.getMessagesByConversation().put(conversationId, new ArrayList<>());
@@ -219,6 +221,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                 response.getCompletedByConversation().put(conversationId, Boolean.TRUE);
                 continue;
             }
+            // 超出单次调用会话预算的合法会话标记 completed=false，交由客户端分批续拉。
             if (plannedConversations >= MAX_PULL_CONVERSATIONS_PER_CALL) {
                 truncatedByConversations = true;
                 response.getMessagesByConversation().put(conversationId, new ArrayList<>());
@@ -227,6 +230,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                 continue;
             }
             plannedConversations++;
+            // 对齐会话可见窗口：下界跳过已清空/不可见 minSeq，上界钳制到已提交 publishedMaxSeq（不暴露未提交号段）。
             long minVisibleSeq = visible.minSeq();
             long effectiveBeginSeq = minVisibleSeq > 0L
                     ? Math.max(range.getBeginSeq(), minVisibleSeq + 1L)
@@ -270,6 +274,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                 String conversationId = effective.getConversationId();
                 SeqRangePage page = batchPages.get(conversationId);
                 if (truncatedByBytes) {
+                    // 字节预算耗尽后后续会话整段跳过并标记 completed=false，保持 beginSeq-1 为续拉锚点。
                     response.getMessagesByConversation().put(conversationId, new ArrayList<>());
                     response.getEndSeqByConversation().put(conversationId, Math.max(0L, effective.getBeginSeq() - 1L));
                     response.getCompletedByConversation().put(conversationId, Boolean.FALSE);
@@ -281,6 +286,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                     boolean convTruncatedByBytes = false;
                     for (Message msg : rawMessages) {
                         int msgBytes = estimateMessageBytes(msg);
+                        // 至少保留整批首条消息避免零进展活锁，其余超预算时按最后纳入消息 seq 截断。
                         if ((totalMessages + fitted.size()) > 0 && (totalBytes + msgBytes) > maxTotalPulledBytes) {
                             convTruncatedByBytes = true;
                             truncatedByBytes = true;
@@ -389,6 +395,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         if (visibleConversationIds.isEmpty()) {
             return snapshots;
         }
+        // 同步位点对齐：批量读取持久/热态 readSeq 与可见范围；SUPER_GROUP 不走 Redis 单人未读哈希，由冷扫描计算。
         Map<String, Long> readSeqByConv = visibilityResolver.resolveReadSeqBatch(userId, visibleConversationIds);
         Map<String, ConversationVisibilityResolver.VisibleConversationRange> visibleByConv =
                 visibilityResolver.resolveBatch(userId, visibleConversationIds, messageHistoryQueryService);
@@ -473,6 +480,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             if (hotUnread != null) {
                 unread = Math.max(0L, hotUnread);
             } else if (maxSeq <= effectiveAfterSeq) {
+                // 已读水位或清空边界已覆盖最新可见 seq，直接归零并回暖 Redis，免去历史块扫描。
                 if (!isSuperGroup) {
                     conversationStateStore.warmUnreadState(userId, conversationId, maxSeq, readSeq, 0);
                 }

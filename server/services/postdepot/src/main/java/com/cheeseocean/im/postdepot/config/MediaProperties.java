@@ -16,11 +16,17 @@ import java.util.Map;
 @ConfigurationProperties(prefix = "cheeseim.media")
 public class MediaProperties {
 
+    /** 存储路由与头像公开访问配置。 */
     private Storage storage = new Storage();
+    /** 媒体上传限制、分片与预签名会话配置。 */
     private Upload upload = new Upload();
+    /** 媒体下载授权与撤回拦截配置。 */
     private Download download = new Download();
+    /** 孤儿媒体对象周期清理配置。 */
     private Cleanup cleanup = new Cleanup();
+    /** 异步缩略图加工 Worker 配置。 */
     private Worker worker = new Worker();
+    /** 数据库与对象存储一致性对账配置。 */
     private Reconcile reconcile = new Reconcile();
 
     public Storage getStorage() {
@@ -89,10 +95,15 @@ public class MediaProperties {
      * 默认为头像分配独立 Bucket（{@code cheeseim-avatar}），可进一步指定独立 Profile 与公共只读 CDN 域名。
      */
     public static class Storage {
+        /** 头像专用对象存储 Bucket 名称。 */
         private String avatarBucket = "cheeseim-avatar";
+        /** 头像公共只读访问基地址（如 CDN 域名）；为空时回退签名 URL。 */
         private String avatarPublicBaseUrl;
+        /** 未配置公共域名时生成的头像访问 URL 有效期（秒）。 */
         private long avatarPublicUrlTtlSeconds = 86_400L;
+        /** 按媒体类型覆盖的逻辑存储 Profile 映射。 */
         private Map<MediaType, String> profileByType = new EnumMap<>(MediaType.class);
+        /** 按媒体类型覆盖的对象存储 Bucket 映射。 */
         private Map<MediaType, String> bucketByType = new EnumMap<>(MediaType.class);
 
         public String getAvatarBucket() {
@@ -143,6 +154,7 @@ public class MediaProperties {
     }
 
     public static class Upload {
+        /** 图片上传允许的最大字节数。 */
         @RuntimeTunable(
                 group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
                 description = "图片上传最大字节上限",
@@ -150,6 +162,7 @@ public class MediaProperties {
                 max = 500L * 1024L * 1024L)
         private volatile long maxImageBytes = 50L * 1024L * 1024L;
 
+        /** 语音上传允许的最大字节数。 */
         @RuntimeTunable(
                 group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
                 description = "语音上传最大字节上限",
@@ -157,6 +170,7 @@ public class MediaProperties {
                 max = 500L * 1024L * 1024L)
         private volatile long maxVoiceBytes = 50L * 1024L * 1024L;
 
+        /** 视频上传允许的最大字节数。 */
         @RuntimeTunable(
                 group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
                 description = "视频上传最大字节上限",
@@ -164,6 +178,7 @@ public class MediaProperties {
                 max = 10L * 1024L * 1024L * 1024L)
         private volatile long maxVideoBytes = 1024L * 1024L * 1024L;
 
+        /** 普通文件上传允许的最大字节数。 */
         @RuntimeTunable(
                 group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
                 description = "普通文件上传最大字节上限",
@@ -171,16 +186,22 @@ public class MediaProperties {
                 max = 20L * 1024L * 1024L * 1024L)
         private volatile long maxFileBytes = 10L * 1024L * 1024L * 1024L;
 
+        /** 头像上传允许的最大字节数。 */
         @RuntimeTunable(
                 group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
                 description = "头像上传最大字节上限",
                 min = 256L * 1024L,
                 max = 50L * 1024L * 1024L)
         private volatile long maxAvatarBytes = 10L * 1024L * 1024L;
+        /** 触发分片上传的文件大小阈值（字节）。 */
         private long multipartThresholdBytes = 10L * 1024L * 1024L;
+        /** 分片上传单片大小（字节）。 */
         private long partSizeBytes = 8L * 1024L * 1024L;
+        /** 单次授权请求允许签发的最大分片 URL 数。 */
         private int maxPartsPerGrantRequest = 20;
+        /** 上传会话有效期（秒）。 */
         private long sessionExpirationSeconds = 7200L;
+        /** 单次预签名上传 URL 有效期（秒）。 */
         private long uploadUrlExpirationSeconds = 600L;
 
         public long getMaxImageBytes() {
@@ -265,14 +286,17 @@ public class MediaProperties {
     }
 
     public static class Download {
+        /** 预签名下载授权 URL 有效期（秒）。 */
         @RuntimeTunable(
                 group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
                 description = "预签名下载授权 URL 有效期（秒）",
                 min = 60,
                 max = 86_400)
         private volatile long urlExpirationSeconds = 600L;
+        /** 单次批量签发下载 URL 允许的最大附件数。 */
         private int maxBatchSize = 50;
 
+        /** 消息撤回后是否立即拒绝签发关联附件下载链接。 */
         @RuntimeTunable(
                 group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
                 description = "消息撤回后是否立即拒绝签发关联附件下载链接",
@@ -305,12 +329,16 @@ public class MediaProperties {
     }
 
     public static class Cleanup {
+        /** 孤儿媒体对象清理任务开关。 */
         @RuntimeTunable(
                 group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
                 description = "孤儿媒体对象清理任务开关")
         private volatile boolean enabled = true;
+        /** 清理任务执行间隔（毫秒）。 */
         private long intervalMs = 60_000L;
+        /** 未被引用的媒体对象宽限保留时长（秒），超时后才允许清理。 */
         private long unreferencedGraceSeconds = 86_400L;
+        /** 单轮清理最大处理对象数。 */
         private int batchSize = 100;
 
         public boolean isEnabled() {
@@ -350,18 +378,28 @@ public class MediaProperties {
      * 异步媒体处理 Worker 配置（缩略图生成、指数退避重试与租约时长）。
      */
     public static class Worker {
+        /** 异步缩略图加工 Worker 开关。 */
         @RuntimeTunable(
                 group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
                 description = "异步缩略图加工 Worker 开关")
         private volatile boolean enabled = true;
+        /** 任务轮询间隔（毫秒）。 */
         private long pollIntervalMs = 5_000L;
+        /** 单轮拉取处理的任务批量大小。 */
         private int batchSize = 20;
+        /** 单次任务认领租约时长（毫秒）。 */
         private long leaseMillis = 60_000L;
+        /** 任务失败最大重试次数。 */
         private int maxRetries = 5;
+        /** 失败重试初始退避时长（毫秒）。 */
         private long baseRetryBackoffMs = 5_000L;
+        /** 失败重试最大退避时长（毫秒）。 */
         private long maxRetryBackoffMs = 300_000L;
+        /** 生成缩略图的长边最大像素尺寸。 */
         private int thumbnailMaxDimension = 320;
+        /** 允许生成缩略图的输入图片最大字节数。 */
         private int maxThumbnailInputBytes = 20 * 1024 * 1024;
+        /** 允许生成缩略图的输入图片最大总像素数，防止像素炸弹 OOM。 */
         private long maxThumbnailInputPixels = 40_000_000L;
 
         public boolean isEnabled() {
@@ -449,11 +487,14 @@ public class MediaProperties {
      * 数据库与对象存储一致性对账配置。
      */
     public static class Reconcile {
+        /** 数据库与对象存储一致性周期对账任务开关。 */
         @RuntimeTunable(
                 group = RuntimeConfigGroupEnum.MEDIA_AND_STORAGE,
                 description = "数据库与对象存储一致性周期对账任务开关")
         private volatile boolean enabled = true;
+        /** 对账任务执行间隔（毫秒）。 */
         private long intervalMs = 300_000L;
+        /** 单轮对账最大扫描记录数。 */
         private int batchSize = 100;
 
         public boolean isEnabled() {

@@ -5,7 +5,7 @@ import lombok.Data;
 import java.time.Instant;
 
 /**
- * 消息撤回/编辑 overlay 的领域模型，不允许业务层依赖 Mongo Document。
+ * 消息撤回/编辑 overlay 的领域模型，不耦合具体存储引擎持久化实体。
  *
  * @author xxxcrel
  */

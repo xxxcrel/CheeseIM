@@ -28,7 +28,7 @@ import java.util.Map;
  *
  * <p>同一 {@code (recipientUserId, deviceId, conversationId)} 在微批窗口内仅保留最大单调
  * {@code deliveredSeq} 高水位，并通过 {@link ConversationControlEventRepository#appendBatch}
- * 合并单次 Mongo 无序批插，再触发在线派发与批量 {@code DELIVERED} 标记。</p>
+ * 合并单次批量写入，再触发在线派发与批量 {@code DELIVERED} 标记。</p>
  *
  * @author xxxcrel
  */

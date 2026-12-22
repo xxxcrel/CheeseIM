@@ -186,9 +186,11 @@ public class DeliveryEventListener {
             for (String userId : resolveTargets(message)) {
                 List<RouteSnapshot> routes = routesByUser.getOrDefault(userId, List.of());
                 if (routes == null || routes.isEmpty()) {
+                    // 无在线路由快照时直接按 ROUTE_ABSENT 收集离线推送（受 needOfflinePush 开关门控）。
                     collectOfflinePushIfNeeded(offlineEvents, userId, message, OfflinePushTriggerReason.ROUTE_ABSENT);
                     continue;
                 }
+                // 按 gatewayNode 分组后并行派发；同节点支持批量直推时合并入批，减少跨节点 RPC/帧开销。
                 Map<String, List<RouteSnapshot>> routesByNode = groupRoutesByNode(routes);
                 List<CompletableFuture<NodeDispatchOutcome>> nodeFutures = new ArrayList<>(routesByNode.size());
                 for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
@@ -259,6 +261,7 @@ public class DeliveryEventListener {
                 }
                 continue;
             }
+            // 所有在线节点均以非可重试失败结束且无任意端送达，转入离线推送补偿。
             collectOfflinePushIfNeeded(
                     offlineEvents,
                     delivery.userId(),
@@ -390,6 +393,7 @@ public class DeliveryEventListener {
             String gatewayNode = entry.getKey();
             List<PendingNodeRequest> items = entry.getValue();
             if (items.size() == 1) {
+                // 单条请求直接走单推通道，避免批量封包开销。
                 PendingNodeRequest single = items.get(0);
                 dispatchToNodeAsync(gatewayNode, single.req()).whenComplete((outcome, throwable) -> {
                     if (throwable != null) {
@@ -408,6 +412,7 @@ public class DeliveryEventListener {
             CompletableFuture<List<GatewayPushResult>> batchFuture =
                     asyncTransport.pushDeliveryBatchAsync(gatewayNode, reqs);
             if (batchFuture == null) {
+                // 传输层拒绝或降级批推时退回逐条异步直推。
                 for (PendingNodeRequest item : items) {
                     dispatchToNodeAsync(gatewayNode, item.req()).whenComplete((outcome, throwable) -> {
                         if (throwable != null) {
@@ -605,6 +610,7 @@ public class DeliveryEventListener {
     }
 
     private CompletableFuture<NodeDispatchOutcome> dispatchToNodeAsync(String gatewayNode, DispatchMessageReq req) {
+        // 优先按 RouteSnapshot.gatewayNode 走 Netty 直推通道；缺节点或传输不可用时再降级到 Dubbo OnlineDispatcher。
         if (!gatewayNode.isEmpty() && gatewayPushTransport != null && gatewayPushTransport.isAvailable()) {
             long startedAt = ImMetrics.startTimer();
             CompletableFuture<GatewayPushResult> future = gatewayPushTransport instanceof AsyncGatewayPushTransport asyncTransport
@@ -641,6 +647,7 @@ public class DeliveryEventListener {
                 && (senderOnlyUsers == null || senderOnlyUsers.isEmpty())) {
             return Map.of();
         }
+        // 优先走本地直连 Redis 的 OnlineRouteService 批量管道查询，仅在未装配时回退逐用户 Dubbo RPC。
         if (onlineRouteService != null) {
             Set<String> allUsers = new LinkedHashSet<>();
             if (receiverUsers != null) {
@@ -787,6 +794,7 @@ public class DeliveryEventListener {
     }
 
     private static Message stripInternalRetryAttribute(Message message) {
+        // 剥离内部投递重试计数与时间戳属性，防止队列内部元数据透传到网关或客户端。
         if (message == null || message.getAttributes() == null
                 || (!message.getAttributes().containsKey(ATTR_DELIVERY_RETRY_COUNT)
                         && !message.getAttributes().containsKey(ATTR_DELIVERY_FIRST_RETRY_MS))) {

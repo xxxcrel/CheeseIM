@@ -33,7 +33,7 @@ public interface ConversationControlEventRepository {
     List<ConversationControlEvent> appendPartitioned(ConversationControlEvent event);
 
     /**
-     * 批量追加已满足单分片约束的控制事件，使用 Mongo 无序批写降低高频回执写入放大。
+     * 批量追加已满足单分片约束的控制事件，通过批量写入降低高频回执写入放大。
      */
     default List<ConversationControlEvent> appendBatch(List<ConversationControlEvent> events) {
         if (events == null || events.isEmpty()) {
@@ -141,7 +141,7 @@ public interface ConversationControlEventRepository {
     }
 
     /**
-     * 批量将在线快路径已投递的 PENDING 事件原子标记为 DELIVERED，压缩高并发回执的 Mongo 写往返。
+     * 批量将在线快路径已投递的 PENDING 事件原子标记为 DELIVERED，压缩高并发回执的持久化写往返。
      */
     default long markDeliveredDirectlyBatch(List<String> eventIds) {
         if (eventIds == null || eventIds.isEmpty()) {

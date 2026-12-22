@@ -7,7 +7,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 历史块内的消息槽位；是存储端口模型，不属于 Mongo Document。
+ * 历史块内的消息槽位；是存储端口模型，不耦合具体存储引擎持久化实体。
  *
  * @author xxxcrel
  */

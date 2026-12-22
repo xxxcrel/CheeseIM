@@ -125,7 +125,9 @@ public class ObjectStorageProviderProperties {
      * 对象存储访问凭据配置；生产环境必须经环境变量或 Secret 注入，禁止硬编码。
      */
     public static class Credentials {
+        /** 访问密钥 ID（Access Key）。 */
         private String accessKey;
+        /** 访问密钥 Secret（Secret Key）。 */
         private String secretKey;
 
         public String getAccessKey() {

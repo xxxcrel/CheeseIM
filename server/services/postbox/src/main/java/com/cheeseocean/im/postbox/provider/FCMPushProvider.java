@@ -107,9 +107,9 @@ public class FCMPushProvider implements PushProvider {
 
             Message.Builder messageBuilder = Message.builder();
 
-            // FCM 仍按设备注册 Token 路由（setFid 为 Firebase Installation ID，不可直接替换）。
             @SuppressWarnings("deprecation")
             Message.Builder ignoredTokenBuilder = messageBuilder.setToken(deviceToken);
+            // FCM 仍按设备注册 Token 路由（setFid 为 Firebase Installation ID，不可直接替换）。
 
             Notification.Builder notificationBuilder = Notification.builder();
 

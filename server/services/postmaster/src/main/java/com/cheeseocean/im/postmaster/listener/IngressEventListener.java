@@ -124,9 +124,11 @@ public class IngressEventListener {
 
     /**
      * 消费 {@code INGRESS} 批次，按规范会话身份分流并在历史库本地事务内完成定序与持久化。
+     *
+     * <p>队列 key 只保证分区顺序，不能代表批次内每条消息的领域会话身份；
+     * 内部已按 canonical 会话分组并批量 claim inbox，设为 {@code groupByKey=false}
+     * 避免框架把整批拆碎成单条调用。</p>
      */
-    // 队列 key 只保证分区顺序，不能代表批次内每条消息的领域会话身份；
-    // 内部已按 canonical 会话分组并批量 claim inbox，设为 groupByKey=false 避免框架把整批拆碎成单条调用。
     @QueueListener(topic = TopicNames.INGRESS, group = "postmaster-ingress", concurrency = 1, batch = true, batchSize = 500, batchIntervalMs = 5, groupByKey = false)
     public void onMessage(List<Message> msgs) {
         long started = ImMetrics.startTimer();

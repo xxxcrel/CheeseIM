@@ -67,7 +67,7 @@ public interface GroupMembershipQueryService {
      *   <li>SUPER_GROUP：仅持久化历史，不投递；客户端按 seq 同步拉取</li>
      *   <li>null：群不存在或查询失败，发送链路按 fail-closed 拒绝</li>
      * </ul>
-     * 由 {@code business} 通过 {@code CacheStore} 缓存群类型，避免高频回源 Mongo。
+     * 由 {@code business} 通过 {@code CacheStore} 缓存群类型，避免高频回源持久化存储。
      */
     GroupTypeEnum queryGroupType(String groupId);
 

@@ -10,7 +10,7 @@ import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.ObjectProvider;
 
 /**
- * 用户安全状态管理实现（Mongo 持久化 + Redis 单槽撤销状态同步）。
+ * 用户安全状态管理实现（持久存储 + Redis 单槽撤销状态同步）。
  *
  * @author xxxcrel
  */

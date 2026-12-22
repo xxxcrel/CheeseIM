@@ -9,7 +9,7 @@ import java.util.Map;
 /**
  * CheeseIM PostDesk（前台柜台 / HTTP API 入口）独立生产启动类。
  *
- * <p>只扫描 HTTP adapter，自身不装配 Mongo、Kafka、Chronicle 或 RocksDB。
+ * <p>只扫描 HTTP adapter，自身不装配存储适配器、Kafka、Chronicle 或 RocksDB。
  * 领域操作均经 common-api Dubbo 契约调用对应服务。</p>
  *
  * @author xxxcrel

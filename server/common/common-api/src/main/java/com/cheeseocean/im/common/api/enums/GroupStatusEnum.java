@@ -3,7 +3,7 @@ package com.cheeseocean.im.common.api.enums;
 /**
  * 群组状态枚举。
  *
- * <p>对应 MongoDB group 集合中的 status 字段。
+ * <p>对应持久化群组记录中的 status 字段。
  *
  * @author xxxcrel
  */

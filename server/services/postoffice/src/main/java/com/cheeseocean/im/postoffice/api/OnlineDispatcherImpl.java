@@ -56,6 +56,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
         DispatchPayload payload = req.getPayload();
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(writeTimeoutMs);
 
+        // 显式指定 connectionId 时逐个校验归属，防止复用或过期连接 ID 导致跨用户误投递。
         if (req.getConnectionIds() != null && !req.getConnectionIds().isEmpty()) {
             for (String connectionId : req.getConnectionIds()) {
                 UserConnection connection = connectionManager.getConnection(connectionId);
@@ -89,6 +90,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
 
         List<CompletableFuture<DispatchResult>> futures = new ArrayList<>();
         DispatchPayload payload = req.getPayload();
+        // 显式指定 connectionId 时逐个校验归属，防止复用或过期连接 ID 导致跨用户误投递。
         if (req.getConnectionIds() != null && !req.getConnectionIds().isEmpty()) {
             for (String connectionId : req.getConnectionIds()) {
                 UserConnection connection = connectionManager.getConnection(connectionId);
@@ -167,10 +169,12 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
             String userId,
             DispatchPayload payload) {
         String connectionId = connection.getConnectionID();
+        // 兜底：若未显式携带 deliveryId，则退化为 serverMsgId 作为投递去重键。
         String deliveryId = payload.getDeliveryId();
         if (deliveryId == null && payload.getMsg() != null) {
             deliveryId = payload.getMsg().getServerMsgId();
         }
+        // 异步申请 (deliveryId, userId, connectionId) 去重租约；不可用时走同步降级方法。
         CompletableFuture<DeliveryDedupStore.Claim> claimFuture =
                 connectionManager.claimDeliveryAsync(deliveryId, userId, connectionId);
         if (claimFuture == null) {
@@ -180,13 +184,16 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
         final String resolvedDeliveryId = deliveryId;
         // 离开 Lettuce I/O EventLoop 再执行序列化、通道写入与 commit/abort，杜绝连接池争用导致 Lettuce 线程自死锁。
         return claimFuture.thenComposeAsync(claim -> {
+            // 去重存储不可用时 fail-closed，避免去重失效期间重复下发。
             if (claim == null || claim.status() == DeliveryDedupStore.ClaimStatus.UNAVAILABLE) {
                 return CompletableFuture.completedFuture(
                         result(connectionId, false, DispatchResultCode.DEDUP_UNAVAILABLE));
             }
+            // 终态短路：L1 或去重存储已确认送达，幂等返回 DUPLICATE 视为成功。
             if (claim.status() == DeliveryDedupStore.ClaimStatus.DELIVERED) {
                 return CompletableFuture.completedFuture(result(connectionId, true, DispatchResultCode.DUPLICATE));
             }
+            // 并发同投保护：已有在途写入持有租约时直接拒绝，避免同连接乱序双发。
             if (claim.status() == DeliveryDedupStore.ClaimStatus.IN_PROGRESS) {
                 return CompletableFuture.completedFuture(
                         result(connectionId, false, DispatchResultCode.DELIVERY_IN_PROGRESS));
@@ -200,11 +207,13 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
                     : ServerEnvelope.chatRecv(resolvedDeliveryId, payload);
             ChannelFuture writeFuture = connectionManager.writeMessageToConnection(connection, envelope);
             if (writeFuture == null) {
+                // 写入未提交到通道时立即 abort 释放去重租约，允许后续重试认领。
                 abortAsyncSafe(claim);
                 return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
             }
             if (writeFuture.isDone()) {
                 if (writeFuture.isSuccess()) {
+                    // 仅当去重终态 commit 成功才返回 OK，commit 失败明确暴露 DEDUP_COMMIT_FAILED。
                     return commitAsyncSafe(claim).thenApply(committed -> Boolean.TRUE.equals(committed)
                             ? result(connectionId, true, DispatchResultCode.OK)
                             : result(connectionId, false, DispatchResultCode.DEDUP_COMMIT_FAILED));
@@ -212,6 +221,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
                 abortAsyncSafe(claim);
                 return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
             }
+            // 写入尚未完成时交由 Finalizer 异步等待并在写完成/超时后完成 commit 或 abort。
             return deliveryWriteFinalizer.awaitAndFinalizeAsync(writeFuture, claim, connectionId, writeTimeoutMs);
         }, deliveryWriteFinalizer.completionExecutor());
     }
@@ -239,6 +249,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
             deliveryId = payload.getMsg().getServerMsgId();
         }
         DeliveryDedupStore.Claim claim = connectionManager.claimDelivery(deliveryId, userId, connectionId);
+        // L1/去重终态短路：已投递过则幂等返回 DUPLICATE，在途冲突则返回 DELIVERY_IN_PROGRESS。
         if (claim.status() == DeliveryDedupStore.ClaimStatus.DELIVERED) {
             return result(connectionId, true, DispatchResultCode.DUPLICATE);
         }
@@ -257,6 +268,8 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
             return result(connectionId, false, DispatchResultCode.SEND_FAILED);
         }
         long remainingNanos = deadlineNanos - System.nanoTime();
+        // 若当前处于通道所属 EventLoop 线程、剩余超时不足或同步等待超时，禁止阻塞 EventLoop，
+        // 转挂异步监听在写完成时完成 commit/abort 并向上游返回 WRITE_PENDING。
         if (connection.getChannel().eventLoop().inEventLoop()
                 || (remainingNanos <= 0L && !writeFuture.isDone())
                 || (!writeFuture.isDone()
@@ -270,6 +283,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
             }
             return result(connectionId, false, DispatchResultCode.DEDUP_COMMIT_FAILED);
         }
+        // 写入失败时立即释放去重租约，避免阻塞后续投递重试。
         connectionManager.abortDelivery(claim);
         return result(connectionId, false, DispatchResultCode.SEND_FAILED);
     }

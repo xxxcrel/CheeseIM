@@ -13,13 +13,21 @@ import java.time.Instant;
  */
 public class PushAttempt {
 
+    /** 服务端消息唯一标识。 */
     private final String serverMsgId;
+    /** 目标接收用户 ID。 */
     private final String userId;
+    /** 推送尝试记录创建时间。 */
     private final Instant createdAt;
+    /** 当前推送尝试状态。 */
     private PushAttemptState state;
+    /** 累计尝试次数（含当前认领）。 */
     private final int attemptCount;
+    /** 当前执行租约到期时间戳（毫秒）。 */
     private final long leaseUntilMillis;
+    /** 持有当前租约的执行者令牌，用于 CAS 校验。 */
     private final String ownerToken;
+    /** 最近一次失败原因摘要。 */
     private final String lastError;
 
     public PushAttempt(String serverMsgId, String userId) {

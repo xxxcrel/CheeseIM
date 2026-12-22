@@ -5,7 +5,7 @@ import lombok.Data;
 import java.time.Instant;
 
 /**
- * client/server message id 的历史查询模型，不暴露 Mongo 索引注解。
+ * client/server message id 的历史查询模型，不暴露具体存储引擎索引注解。
  *
  * @author xxxcrel
  */

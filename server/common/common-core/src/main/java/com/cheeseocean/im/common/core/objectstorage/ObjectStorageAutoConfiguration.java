@@ -42,6 +42,9 @@ public class ObjectStorageAutoConfiguration {
         return ObjectStorageProviderRegistry.fromProperties(properties, factories);
     }
 
+    /**
+     * 当容器中存在 {@link ObjectStorageHealthProbe} 时注册 {@code objectStorage} 健康指标。
+     */
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass(HealthIndicator.class)
     @ConditionalOnBean(ObjectStorageHealthProbe.class)

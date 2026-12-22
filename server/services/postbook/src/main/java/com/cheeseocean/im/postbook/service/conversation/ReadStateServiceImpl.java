@@ -19,7 +19,7 @@ import java.util.List;
 /**
  * 已读状态统一实现。
  *
- * <p>Redis 热状态提供单调水位，写后缓冲负责落 Mongo；版本日志与控制事件 outbox 使用按
+ * <p>Redis 热状态提供单调水位，写后缓冲负责异步落库；版本日志与控制事件 outbox 使用按
  * {@code (reader, conversationId, readSeq)} 固定的幂等键，使首次推进后部分失败的相同 ACK 重试
  * 在水位不变时仍可安全补齐缺失事件而不产生重复版本或重复 outbox。在线投递失败保留
  * {@code PENDING}，由控制事件补偿调度器与客户端游标拉取恢复。</p>
@@ -99,7 +99,7 @@ public class ReadStateServiceImpl implements ReadStateService {
                     : conversationStateStore.advanceReadState(
                             userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq, exactUnreadAfterRead);
         }
-        // 重复 ACK 同样补写 Mongo，避免首次推进后进程在持久化入队前退出造成永久缺口；仅追平时清零会话未读快照。
+        // 重复 ACK 同样补写持久存储，避免首次推进后进程在持久化入队前退出造成永久缺口；仅追平时清零会话未读快照。
         if (state.readSeq() > 0) {
             boolean caughtUp = state.readSeq() >= knownMaxSeq && state.unread() == 0;
             if (caughtUp) {

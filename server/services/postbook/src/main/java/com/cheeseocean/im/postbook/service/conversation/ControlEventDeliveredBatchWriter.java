@@ -13,8 +13,8 @@ import java.util.List;
 import java.util.function.Function;
 
 /**
- * 控制事件在线快路径 {@code DELIVERED} 状态批量回写器，将高频逐条 {@code updateFirst}
- * 合并为单次 {@code updateMulti($in)}，降低送达/已读回执对 MongoDB 的写放大。
+ * 控制事件在线快路径 {@code DELIVERED} 状态批量回写器，将高频逐条状态更新合并为批量写入，
+ * 降低送达/已读回执对持久存储的写放大。
  *
  * @author xxxcrel
  */

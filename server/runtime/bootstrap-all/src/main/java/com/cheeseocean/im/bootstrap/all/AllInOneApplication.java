@@ -20,6 +20,9 @@ import java.util.Map;
 /**
  * CheeseIM 单 JVM 全量集成运行入口（all-in-one 模式）。
  *
+ * <p>扫描各业务服务时排除独立启动类与 {@link AutoConfiguration}，
+ * 避免提前注册适配器导致持久存储与 Redis 自动装配的 {@code ConditionalOnBean} 误判。</p>
+ *
  * @author xxxcrel
  */
 @SpringBootApplication
@@ -42,7 +45,6 @@ import java.util.Map;
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = PostBook.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = PostDesk.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = PostDepot.class),
-                // 排除自动配置类，避免 ComponentScan 在 Mongo/Redis 自动装配前提前注册 adapter 导致 ConditionalOnBean 误判。
                 @ComponentScan.Filter(type = FilterType.ANNOTATION, classes = AutoConfiguration.class),
         }
 )

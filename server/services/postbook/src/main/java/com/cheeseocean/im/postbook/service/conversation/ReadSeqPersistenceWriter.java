@@ -74,7 +74,7 @@ public class ReadSeqPersistenceWriter implements DrainParticipant {
                 this::persistSingle);
     }
 
-    /** 将一条已追平的 readSeq 更新入队；两级有界队列均满时同步落 Mongo。 */
+    /** 将一条已追平的 readSeq 更新入队；两级有界队列均满时同步落库。 */
     public void enqueue(String userId, String conversationId, long readSeq) {
         enqueue(userId, conversationId, readSeq, true);
     }

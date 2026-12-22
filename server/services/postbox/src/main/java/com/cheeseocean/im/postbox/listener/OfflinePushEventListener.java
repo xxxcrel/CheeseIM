@@ -76,6 +76,7 @@ public class OfflinePushEventListener {
             try {
                 events.add(ProtoOfflinePushEventMapper.parse(payloads.get(i)));
             } catch (IOException exception) {
+                // 毒消息前已解析的有效事件先落执行再抛出不可重试异常，避免连带丢失前序正常推送。
                 if (!events.isEmpty()) {
                     handleBatch(events);
                 }
@@ -105,6 +106,7 @@ public class OfflinePushEventListener {
         }
         // 批内按 (serverMsgId, userId) 去重，避免重复事件并发抢占同一 Redis 租约触发 IN_FLIGHT 误杀整批。
         List<IndexedPushEvent> dedupedEvents = deduplicateBatchEvents(events);
+        // 仅对非节点投递失败触发的事件做在线路由复检；节点直推已确认不可达时保留离线补偿资格。
         Set<String> recheckUserIds = new LinkedHashSet<>();
         for (IndexedPushEvent item : dedupedEvents) {
             OfflinePushEvent event = item.event();
@@ -123,6 +125,7 @@ public class OfflinePushEventListener {
                 List<RouteSnapshot> routes = batchRoutes != null
                         ? batchRoutes.getOrDefault(event.getUserId(), List.of())
                         : findUserRoutes(event.getUserId());
+                // 消费期间用户已重新上线则抑制离线推送，避免在线端重复提醒。
                 if (!routes.isEmpty()) {
                     ImMetrics.offlinePushOutcome("none", "online_suppressed");
                     continue;
@@ -145,6 +148,7 @@ public class OfflinePushEventListener {
             }
             return;
         }
+        // 有界线程池并发派发整批离线推送，记录首个失败的原始批内下标以驱动队列确定性重试/DLT。
         List<CompletableFuture<RuntimeException>> futures = new ArrayList<>(toPush.size());
         for (IndexedPushEvent item : toPush) {
             futures.add(CompletableFuture.supplyAsync(() -> {
@@ -198,6 +202,7 @@ public class OfflinePushEventListener {
                 if (existingPos != null) {
                     ImMetrics.offlinePushOutcome("none", "batch_dedup");
                     OfflinePushEvent existing = result.get(existingPos).event();
+                    // 同批重复事件若存在节点投递失败补偿原因，保留高优先级补偿语义以免被在线路由复检误抑制。
                     if (existing.getTriggerReason() != OfflinePushTriggerReason.NODE_DELIVERY_FAILED
                             && event.getTriggerReason() == OfflinePushTriggerReason.NODE_DELIVERY_FAILED) {
                         existing.setTriggerReason(OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
@@ -226,6 +231,7 @@ public class OfflinePushEventListener {
     }
 
     private void dispatchPush(OfflinePushEvent event) {
+        // 委派 MessagePushServiceImpl 串联租约抢占与 ownerToken 围栏、频控/抑制决策、多厂商分发及回执状态推进。
         PushResult result = messagePushService.pushOffline(event);
         if (result == null || result.isSuccess() || result.isSuppressed()) {
             return;

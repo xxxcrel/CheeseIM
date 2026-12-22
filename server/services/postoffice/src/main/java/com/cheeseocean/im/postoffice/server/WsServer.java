@@ -135,9 +135,9 @@ public class WsServer implements CommandLineRunner, Server {
                     logger.info("SSL enabled with custom certificate: cert={}, key={}",
                             sslConfig.getCertPath(), sslConfig.getKeyPath());
                 } else {
-                    // 未配置证书路径时生成自签名证书，仅限开发测试环境使用。
                     @SuppressWarnings("deprecation")
                     SelfSignedCertificate ssc = new SelfSignedCertificate();
+                    // 未配置证书路径时生成自签名证书，仅限开发测试环境使用。
                     sslContext = SslContextBuilder.forServer(ssc.certificate(), ssc.privateKey()).build();
                     logger.warn("SSL enabled with self-signed certificate (development only)");
                 }

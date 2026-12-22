@@ -423,7 +423,7 @@ public final class ShardedAsyncBatchWriter<K, V> {
         if (batch.size() < batchSize) {
             queue.drainTo(batch, batchSize - batch.size());
         }
-        // 微批聚合窗口：避免高并发下 worker 唤醒即单条落盘，把多次单条 upsert 合并为单次 Mongo BulkOperations。
+        // 微批聚合窗口：避免高并发下 worker 唤醒即单条落盘，把多次单条 upsert 合并为单次批量持久化操作。
         if (batchLingerMs > 0L && batch.size() < batchSize && running) {
             long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(batchLingerMs);
             while (batch.size() < batchSize && running) {
