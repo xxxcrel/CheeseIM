@@ -71,7 +71,7 @@ sequenceDiagram
 
 ### 3. History commit and delivery publication
 
-`commitBatch` commits sequence numbers, history, identity mappings and attachment metadata together. After commit, the worker prepares the direct conversation and publishes `DELIVERY`. If publication fails, replay recovers the committed message and sequence number. Delivery can repeat. See [Message sequencing and sync](/docs/concepts/message-sequence).
+`commitBatch` commits sequence numbers, history, identity mappings and attachment metadata together. After commit, the worker prepares the direct conversation and publishes `DELIVERY`. If publication fails, replay recovers the committed message and sequence number. Delivery can repeat.
 
 ### 4. Batched Online Direct Push (`postman` → `postoffice`)
 

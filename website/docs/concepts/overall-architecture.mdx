@@ -1,37 +1,112 @@
 ---
-title: 总体架构
-description: CheeseIM 服务端分层拓扑、17 模块依赖边界、核心不变量与高并发演进定位。
+title: 总体架构与邮局域模型
+description: CheeseIM 控制面与数据面分离、邮局域七大服务分工、17 模块分层边界与三种运行模式。
 ---
 
-# 总体架构 <StatusBadge status="validated" />
+# 总体架构与邮局域模型 <StatusBadge status="validated" />
 
 <Intro>
-CheeseIM 服务端采用 Gradle 17 模块分层设计，通过构建期 6 项架构边界门禁强制保障模块依赖方向、存储端口隔离与领域纯洁性。
+CheeseIM 将即时通讯系统明确划分为**控制面（HTTP + RPC）**与**实时数据面（TCP/WS + 异步消息流水线）**，并用「邮局（Postal）」领域隐喻拆解为七个边界清晰的微服务，在 Gradle 17 模块分层与 6 项构建期门禁下保障零耦合与高并发扩展能力。
 </Intro>
 
 <YouWillLearn>
-- 17 个 Java 子模块的分层归属与依赖约束
-- 为什么业务层与具体存储引擎解耦
-- 构建期架构门禁保护了哪些关键边界
+- 控制面与实时数据面的正交职责切分
+- 邮局域七个微服务在分布式 IM 中的精确角色与零 DB 边缘设计
+- 17 个 Java 子模块的分层依赖约束与 6 项构建期门禁
+- `all-in-one`、`standalone` 与 `cluster` 三种运行形态
 </YouWillLearn>
 
-## 服务端架构总览图
+## 1. 两条正交链路：控制面与实时数据面
+
+| 维度 | 控制面（Control Plane） | 实时数据面（Data Plane） |
+| --- | --- | --- |
+| **协议** | HTTP/JSON + Dubbo RPC | TCP / WebSocket Binary Protobuf |
+| **入口服务** | `postdesk` → `postbook` / `postdepot` | `postoffice` → `postmaster` → `postman` → `postbox` |
+| **核心操作** | Token 签发、用户/好友/黑名单/群管理、会话增量同步、历史补拉、已读与撤回 HTTP 兜底 | 实时发消息、Broker ACK、实时推送下行、设备送达 ACK、输入中状态、强制下线 |
+| **扩展特征** | 无状态水平扩容，强调缓存命中与批查询聚合 | 有状态连接与分片队列并行处理，强调背压、合帧与故障隔离 |
+
+```mermaid
+flowchart LR
+    subgraph Clients["多端客户端与 SDK"]
+        Web["CheeseWeb (React 19 / WS)"]
+        Desk["CheeseDesk (Go Core + Wails / TCP)"]
+        Box["CheeseBox (Go TUI / TCP)"]
+        SDK["Go / TS SDK"]
+    end
+
+    subgraph Control["控制面"]
+        API["postdesk (HTTP)"]
+        BIZ["postbook (Dubbo)"]
+        DEP["postdepot (Dubbo)"]
+    end
+
+    subgraph Realtime["实时数据面"]
+        PO["postoffice (TCP / WS)"]
+        Q["QueueAdapter (Kafka / Chronicle)"]
+        PM["postmaster (Seq / History / Fanout)"]
+        PN["postman (Direct Push)"]
+        PB["postbox (Offline Push)"]
+    end
+
+    subgraph Data["状态与存储层"]
+        Redis["Redis (Route / Seq / Dedup / RateLimit)"]
+        DB["PostgreSQL (主存储) / MySQL / MongoDB"]
+    end
+
+    Clients -->|HTTP JSON| API
+    API -->|Dubbo| BIZ
+    API -->|Dubbo| DEP
+    BIZ --> DB
+    BIZ --> Redis
+
+    Clients -->|Binary Protobuf| PO
+    PO -->|INGRESS| Q
+    Q --> PM
+    PM --> Redis
+    PM --> DB
+    PM -->|DELIVERY| Q
+    Q --> PN
+    PN -->|Direct Push| PO
+    PN -->|OFFLINE_PUSH| Q
+    Q --> PB
+```
+
+## 2. 邮局域七服务模型
+
+| 邮局隐喻 | 服务模块 | 在 IM 中的职责 | 依赖存储 |
+| --- | --- | --- | --- |
+| **前台柜台** | `postdesk` | 统一 HTTP 控制面入口（C 端 `/api/im/**` + S2S `/api/server/**`）：无状态 HS256 验签、两级限流、幂等拦截与展示聚合 | Redis（**零 DB 依赖**） |
+| **名录账簿** | `postbook` | 维护通邮名录与账本：用户、好友、黑名单、群组、会话增量同步、送达/已读高水位与零缓存实时权限校验 | 业务存储 + Redis |
+| **包裹仓** | `postdepot` | 大件媒体与附件仓储加工中心：S3 / Local 对象存储预签名直传直下、Magic Bytes 校验、会话访问鉴权、异步缩略图与孤儿清理 | 业务存储 + 对象存储 + Redis |
+| **邮局大厅** | `postoffice` | 面对用户的长连接网关（TCP/WS）：受理鉴权、维护在线路由、接收寄件（`CHAT_SEND`）并投递到户（`CHAT_RECV`） | Redis（**零 DB 依赖**） |
+| **分拣与档案局** | `postmaster` | 消费 `INGRESS`，在历史事务内定序并持久化消息，提交后编排投递与群扩散 | 历史库、业务库与 Redis |
+| **内网邮差** | `postman` | 消费 `DELIVERY`：批量查询收件人所在网关（`RouteSnapshot.gatewayNode`），走内网合帧直推；联系不到时转交信箱 | Redis + 业务存储（控制事件补偿） |
+| **离线信箱** | `postbox` | 消费 `OFFLINE_PUSH`：对离线用户按多端设备与厂商（APNs / FCM / 华为 / 小米 / 极光）发离线提醒 | 纯 Redis（**零 DB 依赖**） |
+
+### 为什么这样拆分？
+
+1. **故障隔离**：厂商推送网络抖动只影响 `postbox` 的单厂商并发舱壁；对象存储抖动仅限于 `postdepot`；绝不拖慢 `postoffice` 长连接或 `postmaster` 定序。
+2. **无 DB 边缘层**：`postdesk`、`postoffice`、`postbox` 均不持有数据库连接池，彻底消除边缘水平扩容导致数据库连接耗尽的风险。
+3. **独立扩缩容**：连接增长扩展 `postoffice`（StatefulSet），消息写吞吐增长扩展 `postmaster` 与 Kafka 分区，直推并发增长扩展 `postman`，离线推送高峰扩展 `postbox`。
+
+<Pitfall title="不要混淆 postman 与 postbox">
+- `postman` 负责**在线投递路由**（查 Redis 在线路由、内网直推 `postoffice`、控制事件补偿），并在收件人离线时产生 `OFFLINE_PUSH` 事件。
+- `postbox` 负责**真正调用第三方推送 SDK**（APNs / FCM / Huawei / Xiaomi / JPush）与设备 Token 生命周期管理。
+</Pitfall>
+
+## 3. 17 模块分层与构建期门禁
 
 ![CheeseIM 服务端架构总览](/diagrams/cheeseim-architecture.svg)
-
-## 17 模块分层矩阵
 
 | 分层 | 模块列表 | 核心职责 |
 | --- | --- | --- |
 | **共享契约层** | `common-api`、`common-core` | 领域模型、RPC 接口、Protobuf 协议源（`message_protocol.proto`）、存储/队列/状态端口 SPI 与序列分配核心 |
 | **配置与基础层** | `config`、`infra-queue`、`infra-state` | 统一配置叠加、Kafka/Chronicle 队列适配与毒消息隔离、Redis Cluster 零 `CROSSSLOT` 批执行与单飞缓存 |
 | **可插拔存储层** | `storage-jdbc`、`storage-postgres`、`storage-mysql`、`storage-mongo` | PostgreSQL 主实现（jOOQ + 32 路分区/Citus）、MySQL 8.0+ 与 MongoDB 扩展适配器及共享 TCK |
-| **七大邮局域核心服务** | `postdesk`、`postbook`、`postdepot`、`postoffice`、`postmaster`、`postman`、`postbox` | 控制面入口、社交与会话业务、TCP/WS 网关、定序落库与群扩散、合帧直推与控制补偿、零 DB 离线推送 |
-| **运行与运维入口** | `bootstrap-all`、`ops-cli` | 单 JVM 全量开发联调入口、独立 Kafka DLT 查询与受控 redrive 运维工具 |
+| **七大邮局域服务** | `postdesk`、`postbook`、`postdepot`、`postoffice`、`postmaster`、`postman`、`postbox` | 控制面入口、业务域、媒体仓、网关、定序落库与群扩散、合帧直推、离线推送 |
+| **运行与运维入口** | `bootstrap-all`、`ops-cli`、`ops-center` | 单 JVM 全量开发联调入口、独立 DLT 运维工具、内网运维控制面 |
 
-## 架构硬约束（构建期自动门禁）
-
-`server/build.gradle` 内置了 6 项构建期边界验证任务，确保代码演进不会破坏分层：
+`server/build.gradle` 内置 6 项构建期边界验证任务，确保代码演进不破坏分层：
 
 1. `verifyBusinessStorageArchitectureBoundary`：禁止领域与业务服务直接依赖 `org.jooq.*`、`org.springframework.jdbc.*` 或 `org.springframework.data.mongodb.*`。
 2. `verifyHistoryArchitectureBoundary`：隔离消息历史存储实现，防止历史写入耦合到业务服务。
@@ -40,13 +115,13 @@ CheeseIM 服务端采用 Gradle 17 模块分层设计，通过构建期 6 项架
 5. `verifyModuleDependencyGraphBoundary`：防止服务间循环依赖与违规跨层引用。
 6. `verifyPackageOwnershipBoundary`：约束包归属与公共契约集中管理。
 
-## 容量定位与诚实口径
+## 4. 三种运行模式与容量口径
 
-- **架构目标**：七服务与基础设施按百万 DAU 吞吐与隔离要求完成设计（含独立 `authExecutor`、事务内定序与批量提交、合帧直推、AIMD 熔断、PostgreSQL 32 路分区/Citus 与 Helm 生产清单）。
+通过单一配置键 `cheeseim.runtime.mode` 切换运行形态：
+
+1. **`all-in-one`**：通过 `:bootstrap-all:bootRun` 在单 JVM 内装配全部七服务，内部使用 Chronicle Queue 与 Dubbo `injvm`，适合本地联调与端到端回归测试。
+2. **`standalone`**：独立启动各服务模块，使用本地配置 + Consul/Dubbo 远程通信，便于单服务调试。
+3. **`cluster`**：叠加 `cluster` profile，切换至 Kafka、Redis Cluster/Sentinel、PgBouncer + PostgreSQL（或扩展引擎集群）以及内网多通道合帧直推。
+
 - **已实测基线**：已完成单机 1w TCP 长连接（PostgreSQL 17 `all-in-one` 与 Mongo 6 微服务）及分布式双网关 Chaos 故障注入实测，证据见 [监控、压测与基线](/docs/guides/monitoring-benchmarks)。
 - **待多机验证项**：十万至百万级真实多机 Linux Epoll 长连接压测、大群混合流量与厂商离线慢抖压测需在目标集群环境独立补齐，**不以单机数据线性外推**。
-
-<Recap>
-- 17 模块通过 `common-core` 端口 SPI 实现队列、状态与存储层的可插拔解耦。
-- 6 项 Gradle 架构门禁在编译与测试阶段持续兜底依赖方向与存储隔离。
-</Recap>

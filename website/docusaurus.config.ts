@@ -141,7 +141,7 @@ const config: Config = {
           title: '文档导航',
           items: [
             { label: '快速开始', to: '/docs/getting-started/quick-start' },
-            { label: '核心概念', to: '/docs/concepts/system-overview' },
+            { label: '核心架构', to: '/docs/concepts/overall-architecture' },
             { label: '服务端架构', to: '/docs/server/overview' },
             { label: 'Go SDK 接入', to: '/docs/sdk/overview' },
           ],
