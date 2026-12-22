@@ -11,9 +11,10 @@ description: 深入拆解无状态消息发送编排管线的幂等抢占、远�
 
 <YouWillLearn>
 - `postoffice` 与 `postmaster` 如何共用同一套无状态发送管线
-- `send-inbox` 幂等抢占的四种状态分支与服务端时间锁定规则
-- Redis 租约过期后的远期持久映射恢复机制
-- 同步模式与全链路异步三段线程池卸载的执行差异
+- 为什么需要 `send-inbox` 原子 `claim` 与 `ownerToken` 租约围栏
+- Redis 租约过期后的远期持久映射恢复要防止什么问题
+- 为什么要在 Broker ACK 后才标记 `accepted`，以及内联策略绑定如何省去 RTT
+- 全链路异步三分段（Prepare / MQ IO / Completion）各自隔离了什么阻塞
 </YouWillLearn>
 
 ## 1. 定位与双入口复用
@@ -65,27 +66,44 @@ flowchart TD
    - 调用 `MessageSendFingerprint.payload(msg)` 计算载荷指纹；`MessageSendFingerprint.identity(senderId, conversationId, clientMsgId)` 生成幂等键哈希 `RedisKeys.messageSendInbox(identityHash)`。
    - **静态选项与动态策略隔离**：仅归一化客户端静态选项参与指纹，权限校验阶段动态改写的 `needOfflinePush` 不改变重试身份。
 
-### 3.2 `send-inbox` 抢占与四态分支
+### 3.2 名词辨析：`send-inbox` 租约 vs `serverMsgId` vs 消息唯一性
 
-管线通过 `MessageSendInboxStore.claim(...)` 生成确定性 `serverMsgId` 与当次抢占凭证 `ownerToken`，并将服务端首次受理时间戳固定为 `msg.sendTime` 与 `msg.createTime`（客户端时间不参与撤回窗口和历史排序真相）：
+在阅读发送管线代码时，很容易把“租约”和 `serverMsgId` 混淆。事实上，**`send-inbox` 租约不是 `serverMsgId` 的租约**，而是对“当前这次受理执行权”的临时互斥锁：
 
-| `ClaimStatus` | 语义 | 管线动作 |
-| --- | --- | --- |
-| `CONFLICT` | 同 `(senderId, conversationId, clientMsgId)` 但载荷指纹不同 | 清除 `serverMsgId`，返回 `IDEMPOTENCY_CONFLICT` |
-| `ACCEPTED` | 该消息已完成受理入队 | 直接返回成功响应，复用既有 `serverMsgId` 与 `acceptedAt` |
-| `IN_PROGRESS` | 同一请求正在由其他并发线程处理中 | 返回 `MESSAGE_IN_PROGRESS`，避免并发写重复入队 |
-| `CLAIMED` | 首次抢占成功或租约恢复成功 | 进入持久映射恢复与权限/入队阶段 |
+| 概念 | 它是什么 | 解决什么问题 | 生命周期 |
+| --- | --- | --- | --- |
+| **`serverMsgId`** | 由 `senderId + conversationId + clientMsgId` 确定性生成的服务端全局唯一 ID | 标识这条消息本身，供多端去重与历史检索 | **永久**（写入历史库 `MessageIdMapping` 长期保留） |
+| **`send-inbox` 幂等记录** | Redis 中以 `(senderId, conversationId, clientMsgId)` 为 Key 的状态记录（含 `payloadFingerprint`） | 保证“同 ID 同内容只受理一次、同 ID 不同内容报 `CONFLICT`” | 短期缓存（TTL 过期后由历史库 `MessageIdMapping` 兜底） |
+| **`send-inbox` 租约（`ownerToken`）** | 带 TTL 和随机凭证 `ownerToken` 的**临时排他处理权** | 防止并发重试同时穿过权限校验并双写 `INGRESS`；防止进程崩溃死锁；防止迟到旧线程误删新线程锁 | **极短**（仅覆盖“校验 → 发 MQ → `markAccepted`”；一旦 `markAccepted` 成功即转为 `ACCEPTED` 终态） |
 
-### 3.3 Redis 过期后的远期重放恢复
+### 3.3 `send-inbox` 抢占、`ownerToken` 租约与四态分支
 
-当 `messageHistoryRepository != null`（`postmaster` 或 `all-in-one` 模式）且 `claim` 返回 `CLAIMED` 时，管线调用 `tryRecoverFromDurableMapping` 防止 Redis `send-inbox` 过期后产生重复消息：
+管线通过 `MessageSendInboxStore.claim(...)` 在 Redis 中原子抢占消息受理权，生成确定性 `serverMsgId` 与当次抢占凭证 `ownerToken`，并将服务端首次受理时间戳固定为 `msg.sendTime` 与 `msg.createTime`：
+
+| `ClaimStatus` | 语义 | 管线动作 | 防止什么问题 |
+| --- | --- | --- | --- |
+| `CONFLICT` | 同 `(senderId, conversationId, clientMsgId)` 但载荷指纹不同 | 清除 `serverMsgId`，返回 `IDEMPOTENCY_CONFLICT` | 防止客户端复用旧 `clientMsgId` 篡改消息内容导致覆盖或静默吞掉新内容 |
+| `ACCEPTED` | 该消息已完成受理入队 | 直接返回成功响应，复用既有 `serverMsgId` 与 `acceptedAt` | 防止客户端弱网超时重试导致重复分号、聊天界面出现多条重复消息 |
+| `IN_PROGRESS` | 同一请求正在由其他并发线程处理中 | 返回 `MESSAGE_IN_PROGRESS`，不放行也不抢删 | 防止客户端并发连发两条相同重试时同时穿过权限校验并双写 `INGRESS` |
+| `CLAIMED` | 首次抢占成功或前次租约过期后接管成功 | 进入持久映射恢复与权限/入队阶段 | 在保证单飞互斥的同时，允许前次异常崩溃后由后续重试接管继续完成 |
+
+**为什么 `claim` 要带 `ownerToken` 租约与围栏？**
+- **防止并发释放误伤**：假设请求 A 抢占成功但在权限 RPC 处卡顿直到 Redis 租约过期，请求 B 随后接管同一 `inboxKey` 并拿到了新 `ownerToken`；此时请求 A 醒来失败并执行清理，由于 `release(inboxKey, ownerToken)` 必须校验 token 一致，A **不会误删 B 正在进行中的租约**。
+- **为什么固定首次 `claim` 服务端时间？** 客户端时钟可能漂移甚至被恶意调快/调慢；若每次重试都刷新时间，会导致历史消息排序抖动或绕过“2 分钟撤回窗口”。
+
+### 3.4 Redis 过期后的远期重放恢复
+
+当 `messageHistoryRepository != null`（`postmaster` 或 `all-in-one` 模式）且 `claim` 返回 `CLAIMED` 时，管线调用 `tryRecoverFromDurableMapping`：
 
 1. 根据 `(conversationId, senderId, clientMsgId)` 查询持久化的 `MessageIdMapping`。
 2. 若映射存在，校验持久指纹（若旧数据无指纹则回查 `MessageSlot` 比对内容）：
    - 指纹冲突：释放当前 `ownerToken` 租约并返回 `IDEMPOTENCY_CONFLICT`。
    - 指纹一致：恢复历史 `serverMsgId` 与 `sendTime`，回填 Redis `markAccepted` 并直接返回成功，不再重复写入 `INGRESS` 队列。
 
-### 3.4 权限校验与内联离线推送绑定
+**为什么要多这一步？**
+Redis `send-inbox` 存在 TTL（避免内存无限膨胀）。如果客户端发送成功后没收到 ACK 就离线，几小时后重连并重发同一 `clientMsgId`：此时 Redis 键已过期，`claim` 会返回 `CLAIMED`。如果没有持久映射恢复，这条旧消息就会被当成新消息重新分配 `seq` 并再次落盘，造成**跨时间窗口的重复历史消息**。
+
+### 3.5 权限校验与内联离线推送绑定
 
 若 `claim.effectiveOfflinePush()` 为空（首次执行，非租约恢复）：
 
@@ -95,20 +113,59 @@ flowchart TD
    - **单聊（`ChatType.PRIVATE`）**：非系统通知消息调用 `MessageSendPermissionService.check`，校验好友/黑名单/免打扰并可改写 `options.needOfflinePush`。
 3. **内联策略优化**：当 `MessageSendInboxStore.supportsInlineOfflinePushClaim()` 为 `true` 且权限校验未改写默认 `needOfflinePush` 时，直接复用 `claim` 阶段内联绑定的策略，**省去第二次 Redis Lua 往返**；仅当策略被权限决策改写时才调用 `bindEffectiveOfflinePush`。
 
-### 3.5 全链路异步三段卸载与故障收口
+**为什么要把静态指纹与动态 `needOfflinePush` 分离，并在首次固定策略？**
+- 接收方可能在消息重试的几秒内正好开启/关闭了“免打扰”。如果把 `needOfflinePush` 算进载荷指纹，重试就会被误判为 `IDEMPOTENCY_CONFLICT`；如果不在首次 `claim` 时锁定有效推送策略，租约恢复重试就可能改变同一条消息的推送行为。
 
-在 `postoffice` 网关侧，`LocalMessageSendService.sendMessageAsync` 调用 `MessageSendPipeline.sendMessageAsync(req, prepareExecutor, completionExecutor)`，将耗时操作彻底卸载出 Netty EventLoop 与网关有序分片线程：
+### 3.6 全链路异步三分段与 Broker ACK 收口
+
+在 `postoffice` 网关侧，`LocalMessageSendService.sendMessageAsync` 调用 `MessageSendPipeline.sendMessageAsync(req, prepareExecutor, completionExecutor)`，把一次发送拆成三个隔离阶段：
 
 ```mermaid
 flowchart LR
-    A["网关分片线程<br/>(BusinessMessageExecutor)"] -->|submit supplyAsync| B["prepareExecutor<br/>(postoffice-send-prepare-*)<br/>Redis claim + 权限校验"]
-    B -->|sendAsync| C["QueueAdapter IO<br/>(Kafka / Chronicle)<br/>非阻塞写入 INGRESS"]
-    C -->|Broker ACK| D["completionExecutor<br/>(postoffice-send-completion-*)<br/>markAccepted / release"]
-    D -->|EventLoop.execute| E["Netty EventLoop<br/>回写 CHAT_SEND_ACK / ERROR"]
+    A["网关分片线程<br/>(BusinessMessageExecutor)"] -->|1. 卸载前置校验| B["Prepare 阶段<br/>(postoffice-send-prepare-*)<br/>Redis claim + 权限校验"]
+    B -->|2. 非阻塞写入| C["MQ IO 阶段<br/>(QueueAdapter.sendAsync)<br/>写入 INGRESS 等 Broker ACK"]
+    C -->|3. 卸载后置落盘| D["Completion 阶段<br/>(postoffice-send-completion-*)<br/>markAccepted / release"]
+    D -->|inEventLoop 切回| E["Netty EventLoop<br/>回写 CHAT_SEND_ACK / ERROR"]
 ```
 
-- **Broker ACK 后确认**：只有 `ingressMessagePublisher.publishAsync` 正常完成后，才在 `completionExecutor` 中执行 `markAccepted` 并计数 `chatSendFirstAccepted()`。
-- **失败释放语义**：权限拒绝、队列发布异常或异步回调失败时，统一调用 `releaseAfterFailure(inboxKey, ownerToken, failure)` 释放租约（若释放本身发生基础设施异常，通过 `addSuppressed` 附加到原异常上，避免掩盖原始业务/队列故障）。
+**为什么要分成这三段，分别防止什么？**
+1. **为什么 `Prepare` 要从网关分片线程卸到 `prepareExecutor`？**
+   一个分片线程对应多个连接。如果直接在分片线程同步等待 Redis `claim` 和 `postbook` 权限 RPC，一旦下游慢 50ms，同一分片上的所有其他连接都会被卡死（**跨连接队头阻塞**）。
+2. **为什么 `Completion` 要从 Kafka Producer 回调线程卸到 `completionExecutor`？**
+   `QueueAdapter.sendAsync` 的回调默认运行在 Kafka `NetworkClient` I/O 线程上。如果直接在回调里调用 Redis `markAccepted` / `release`，Redis 抖动会直接卡住整个 Producer I/O 线程，导致**整台网关节点所有连接的 MQ 发送吞吐骤降**。
+3. **为什么必须拿到 Broker ACK 后才 `markAccepted`？**
+   如果抢占完或发送前就提前 `markAccepted`，一旦随后 MQ 写入失败或网关宕机，Redis 里已经记为“已受理”，客户端重发会直接命中 `ACCEPTED` 返回成功，导致**消息静默丢失（客户端以为发成功了，但消息从未进入队列）**。只有确认 Broker 落盘后再 `markAccepted`，失败则通过 `releaseAfterFailure(inboxKey, ownerToken, failure)` 精确释放租约（且用 `addSuppressed` 保留原始故障，避免清理异常掩盖真实错误）。
+
+### 3.7 租约异常场景与恢复流程图
+
+```mermaid
+sequenceDiagram
+    participant A as 请求 A (先到，拿 ownerToken=T1)
+    participant B as 请求 B (超时重试，拿 ownerToken=T2)
+    participant R as Redis send-inbox
+    participant MQ as INGRESS Queue
+    participant DB as MessageHistoryRepository
+
+    A->>R: claim(inboxKey, T1)
+    R-->>A: CLAIMED (设定租约 TTL)
+    Note over A: 下游权限 RPC 卡顿超过租约 TTL
+    B->>R: claim(inboxKey, T2)
+    R-->>B: CLAIMED (租约已过期，T2 合法接管；若之前已绑定策略则带回 effectiveOfflinePush)
+    Note over A: A 突然醒来，发布或校验失败
+    A->>R: release(inboxKey, T1)
+    R-->>A: 拒绝释放 (ownerToken 不匹配 T2，Fencing 生效！)
+    B->>MQ: publishAsync
+    MQ-->>B: Broker ACK
+    B->>R: markAccepted(inboxKey, serverMsgId)
+```
+
+| 异常场景 | 发生原因 | 系统如何安全收口 |
+| --- | --- | --- |
+| **旧请求延迟醒来误删新请求租约** | 请求 A 在 RPC/GC 卡顿超过租约 TTL，请求 B 已接管生成 `ownerToken=T2` | `release` 与 `bindEffectiveOfflinePush` 均携带 `ownerToken` 围栏校验；T1 无法覆盖或释放 T2 的租约 |
+| **租约恢复时接收方切换了免打扰** | 请求 A 绑定 `effectiveOfflinePush=true` 后在 MQ 阶段失败，租约过期后请求 B 接管 | `claim` 返回非空的 `effectiveOfflinePush=true`，管线直接跳过过滤/权限重算与二次绑定，保证同一消息策略一致 |
+| **进程直接崩溃未执行 `release`** | `postoffice` 进程被 `kill -9` 或掉电 | Redis `send-inbox` 依赖自身 TTL 自动过期，不会永久锁死成 `IN_PROGRESS` |
+| **MQ 发布失败且 Redis `release` 也失败** | MQ 与 Redis 同时发生网络抖动 | `releaseAfterFailure` 捕获释放异常并通过 `addSuppressed` 挂在原始异常上抛出，**避免基础设施清理异常掩盖真实业务/MQ 错误**；租约靠 TTL 自动过期 |
+| **Broker ACK 成功但 `markAccepted` 失败** | 消息已进队列，写 Redis 终态时连接断开 | 后续 `postmaster` 消费 `INGRESS` 会落盘 `MessageIdMapping`；客户端重试即使因 Redis 过期重新 `CLAIMED`，也会在 `tryRecoverFromDurableMapping` 恢复原 `serverMsgId` 而不重复分号 |
 
 ## 相关文档
 

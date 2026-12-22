@@ -10,10 +10,10 @@ description: 详述 postoffice 长连接网关的五类线程池隔离模型、O
 </Intro>
 
 <YouWillLearn>
-- `postoffice` 五类业务与异步执行池的职责划分与默认容量公式
-- 强序命令与非强序状态命令的分流策略
-- 快心跳（`tryHandleFastPath`）的命中条件与租约到期回退流程
-- 双重背压阈值（`429` 在途上限与 `503` 队列满载）的保护边界
+- 为什么要把网关命令拆成五类隔离池，以及各池分别防止什么雪崩
+- 异步回调中检查 `ctx.executor().inEventLoop()` 的真实意图
+- 为什么需要 EventLoop 无锁快心跳，以及本地 60s 租约和批刷缓冲的作用
+- 为什么用有界队列 `503` 与单连接在途上限 `429` 做快速失败背压
 </YouWillLearn>
 
 ## 1. 网关线程分池总览
@@ -40,83 +40,99 @@ flowchart TD
 
 ## 2. 各执行池职责与默认规格
 
-### 2.1 `BusinessMessageExecutor` 三池隔离
+### 2.1 `BusinessMessageExecutor` 三池隔离与设计意图
 
 | 执行池 | 路由命令 | 队列模型与默认线程数 | 默认队列容量 | 满载策略 |
 | --- | --- | --- | --- | --- |
-| `authExecutor` | `AUTH` | 并发池；默认 `max(8, CPU * 4)` | `8,000` | `AbortPolicy`，立即返回 `503`，隔离重连风暴对已在线用户 `CHAT_SEND` 的阻塞 |
-| `statusExecutor` | `CHAT_DELIVERY`、`CHAT_READ`、`CHAT_TYPING` | 并发池；默认 `max(4, CPU * 2)` | `20,000` | `AbortPolicy`，立即返回 `503`，避免同步状态 RPC 阻塞同分片聊天消息 |
-| `executors[shard]` | `CHAT_SEND`、`CHAT_REVOKE`、回退 `HEARTBEAT` 等 | 固定单线程分片数组；总线程数默认 `max(2, CPU * 2)` | 总容量默认 `40,000`（均分到各 shard） | `AbortPolicy`，立即返回 `503`，保证单连接强序命令 FIFO |
+| `authExecutor` | `AUTH` | 并发池；默认 `max(8, CPU * 4)` | `8,000` | `AbortPolicy`，立即返回 `503` |
+| `statusExecutor` | `CHAT_DELIVERY`、`CHAT_READ`、`CHAT_TYPING` | 并发池；默认 `max(4, CPU * 2)` | `20,000` | `AbortPolicy`，立即返回 `503` |
+| `executors[shard]` | `CHAT_SEND`、`CHAT_REVOKE`、回退 `HEARTBEAT` 等 | 固定单线程分片数组；总线程数默认 `max(2, CPU * 2)` | 总容量默认 `40,000`（均分到各 shard） | `AbortPolicy`，立即返回 `503` |
 
-分片索引计算（`shardIndex(Channel)`）直接使用 Netty `channel.id().hashCode()` 经高位扰动后取模（`hash ^ (hash >>> 16)`），以 $O(1)$ 开销避免每次命令分配 `asLongText()` 长字符串。
+**为什么要拆成这三个池，而不是共用一个业务线程池？**
+- **为什么 `AUTH` 要独立（`authExecutor`）？**
+  `AUTH` 需要执行 Token 撤销校验、在线路由写入和跨节点登录租约操作。一旦发生网络闪断引发**重连风暴**，海量 `AUTH` 请求如果和已在线用户的 `CHAT_SEND` 共用分片池，会导致**已经在线的正常用户发不出消息（被重连请求排队饿死）**。独立池+较小队列（`8,000`）能把重连风暴隔离在认证池内部，超限直接 `503` 快速拒收。
+- **为什么送达/已读/输入态要独立（`statusExecutor`）？**
+  `CHAT_DELIVERY`、`CHAT_READ`、`CHAT_TYPING` 属于高水位单调状态或短 TTL 状态，本身幂等且无需严格按接收顺序串行执行，但会触发同步状态 RPC。如果不拆出来，同一连接上一连串已读/送达回执会**阻塞紧随其后的 `CHAT_SEND` 聊天消息（同连接队头阻塞）**。
+- **为什么 `CHAT_SEND` / `CHAT_REVOKE` 走固定单线程分片（`executors[shard]`）？**
+  这两类命令强依赖单连接接收顺序（FIFO），必须保证同一连接不会并发进入执行器。分片索引直接使用 Netty `channel.id().hashCode()` 经高位扰动取模（`hash ^ (hash >>> 16)`），以 $O(1)$ 开销避免每次命令分配 `asLongText()` 长字符串产生 GC 压力。
 
 ### 2.2 异步发送与投递完成池
 
 除了网关命令分发三池，上行与下行两条高并发异步链路各自持有独立有界完成池：
 
 1. **上行发送两段池（`LocalMessageSendService`）**：
-   - `prepareExecutor`（`postoffice-send-prepare-*`）：默认线程数 `max(8, CPU * 4)`，队列容量 `40,000`。负责 Redis `send-inbox` 抢占与 `postbook` 权限查询（含本地短 TTL L1 缓存）。
+   - `prepareExecutor`（`postoffice-send-prepare-*`）：默认线程数 `max(8, CPU * 4)`，队列容量 `40,000`。负责 Redis `send-inbox` 抢占与 `postbook` 权限查询（含本地短 TTL L1 缓存），防止下游权限 RPC 抖动卡死分片线程。
    - `completionExecutor`（`postoffice-send-completion-*`）：默认线程数 `max(4, CPU * 2)`，队列容量 `50,000`。负责 Broker ACK 后的 `markAccepted` / `release`，避免阻塞 Kafka producer I/O 线程。
 2. **下行投递结算池（`DeliveryWriteFinalizer`）**：
-   - 默认线程数 `max(8, CPU * 2)`，队列容量 `50,000`。所有 `OnlineDispatcherImpl` 写入回执的 Redis 去重 `commit` / `abort` 均在此池结算，禁止在 Netty EventLoop 上同步等待或借用连接。
+   - 默认线程数 `max(8, CPU * 2)`，队列容量 `50,000`。所有 `OnlineDispatcherImpl` 写入回执的 Redis 去重 `commit` / `abort` 均在此池结算，防止在 Netty EventLoop 上同步等待或借用连接。
 
-### 2.3 连接级背压与回调切回
+### 2.3 连接级背压与 `inEventLoop` 线程切回
 
-- **单连接在途上限**：`ChatMessageHandler` 在提交异步发送前调用 `connection.tryAcquireInflightSend(maxInflightSendsPerConn)`（默认 `16`），防止慢下游导致单连接在途请求无限积压内存；超限立即返回 `429`。
-- **EventLoop 线程切换**：`AbstractGatewayChannelHandler` 在 `AsyncMessageHandler.handleAsync` 返回的 `CompletableFuture` 完成时，检查 `ctx.executor().inEventLoop()`，若不在当前通道 EventLoop 线程则通过 `ctx.executor().execute(...)` 切回后再写入响应帧。
+- **为什么单连接要有 `maxInflightSendsPerConn`（默认 `16`，超限回 `429`）和有界队列（满载回 `503`）？**
+  防止**慢下游拖垮网关 JVM 内存（OOM）**：当 Redis 或 MQ 变慢时，如果没有在途上限和有界队列，客户端不断重试发包会把内存瞬间撑爆；宁可快速返回 `429` / `503` 让客户端退避，也要保住网关进程存活。
+- **为什么异步回调必须检查 `ctx.executor().inEventLoop()`？**
+  `AsyncMessageHandler.handleAsync` 的 `CompletableFuture` 最终是在 `completionExecutor` 线程上完成的，而不是在 Channel 绑定的 Netty EventLoop 线程上。`AbstractGatewayChannelHandler` 通过判断 `if (!ctx.executor().inEventLoop()) ctx.executor().execute(finish)` 将回包动作切回通道所属 EventLoop，目的是：
+  1. **防止多线程并发操作同一条 Channel 引发时序与状态竞争**：确保 `isWritable()` 背压检查、帧写入顺序（与服务端下行推送、`pong` 帧保持通道级串行）以及异常 `ctx.close()` 全部在同一个 EventLoop 线程内完成；
+  2. **释放上游业务线程池**：避免 `completionExecutor` 承担网络写入与异常关闭逻辑。
 
-## 3. 快心跳（Fast-Path）与租约兜底机制
+## 3. 快心跳与三层续约/租约机制
 
-在百万级长连接场景下，客户端心跳是最密集的上行命令。若每次心跳都进入 `BusinessMessageExecutor` 并触发 Redis 撤销态检查，会消耗大量分片队列与 Redis RTT。因此 `postoffice` 采用**内存租约快路径 + 批量缓冲刷写 + 周期性兜底复核**的设计：
+在百万级长连接场景下，心跳与状态续期是最密集的后台操作。如果每次心跳都直接查 Redis 或同步 `EXPIRE`，会迅速拖垮业务线程池与 Redis。因此 `postoffice` 围绕长连接设计了**三层协同的租约与续约机制**：
+
+| 机制 | 负责组件 | 存储位置 | 核心目的 | 异常/失联兜底方式 |
+| --- | --- | --- | --- | --- |
+| **本地会话撤销租约** | `ConnectionSessionGuard` | 网关内存（`sessionValidatedAt`） | **缓存有效性租约**：网关本地相信“该连接的 Token 在 60s 内未被撤销”，免去每次心跳查 Redis | 租约到期（默认 60s）后按连接单飞加锁回查 Redis |
+| **在线路由心跳续约** | `RouteHeartbeatBuffer` | Redis `online:user:v2:{userId}` | **路由存活续期**：维持设备所在网关节点路由 TTL，避免客户端在线却误走离线推送 | 4 分片批刷 + `stageFullRefreshIfDue` 全量兜底 |
+| **全局登录 Lease 续约** | `LoginLeaseHeartbeatBuffer` | Redis 全局登录 Lease（`generation` 围栏） | **登录排他租约**：证明该连接当前仍合法占有“某账号在某端的唯一登录权”，支持跨节点同端互斥 | 续租返回 `FENCED`/`MISSING` 时按 `generation` 物理踢线 |
+
+> **名词区分**：注意区分这里的三类连接级租约与发送管线中的 `send-inbox` 租约——前者分别管**本地 Token 撤销缓存有效期**、**在线路由 TTL** 与**跨节点登录独占权**；后者则是**单条消息在入队前的临时排他执行权**（详见 [MessageSendPipeline 详细设计](/docs/concepts/message-send-pipeline)）。
 
 ```mermaid
-sequenceDiagram
-    participant C as Client
-    participant EL as Netty EventLoop
-    participant Guard as ConnectionSessionGuard
-    participant Buf as Route & LoginLease Buffers
-    participant Pool as BusinessMessageExecutor
+flowchart TD
+    C["Client 上行 HEARTBEAT"] --> EL{"ConnectionSessionGuard.isLeaseValid<br/>(已认证 & Token未过期 & 距上次复核 < 60s)"}
 
-    C->>EL: HEARTBEAT
-    EL->>Guard: isLeaseValid(connection)
-    alt 已认证 && token 未过期 && 距上次复核 < intervalMs (默认 60s)
-        Guard-->>EL: true (零锁、零 Redis IO)
-        EL->>Buf: record(connection) (仅写入分片内存缓冲)
-        EL-->>C: ServerEnvelope.heartbeat("pong")
-    else 未认证或本地租约已到期
-        Guard-->>EL: false
-        EL->>Pool: submit(HEARTBEAT)
-        Pool->>Guard: ensureSessionActive(connection) (按 connection 加锁单飞)
-        alt Token 有效且未被撤销
-            Guard-->>Pool: 刷新 sessionValidatedAt 并放行
-            Pool->>Buf: record(connection)
-            Pool-->>C: ServerEnvelope.heartbeat("pong")
-        else Token 过期或已被撤销
-            Guard-->>Pool: 抛出 IllegalStateException
-            Pool-->>C: 403 Error 并关闭连接
-        end
+    EL -->|命中快路径<br/>零锁 / 零Redis IO| RECORD["写入两个 4 分片异步缓冲<br/>1. RouteHeartbeatBuffer<br/>2. LoginLeaseHeartbeatBuffer"]
+    RECORD --> PONG["Netty EventLoop 原地回 pong"]
+
+    EL -->|未认证 或 60s 租约到期| POOL["投递到 BusinessMessageExecutor<br/>executors[shard]"]
+    POOL --> GUARD["ConnectionSessionGuard.ensureSessionActive<br/>synchronized(connection) 单飞加锁"]
+    GUARD -->|Double-Check 已被并发命令刷新| RECORD
+    GUARD -->|Token 有效且未被撤销| REFRESH["更新 sessionValidatedAt"] --> RECORD
+    GUARD -->|Token 过期 或 Redis 标记已撤销/封禁| KICK1["回包 403 并立即关闭连接"]
+
+    subgraph "后台定时批刷 (每 1s 扫描到期项，4 分片并行，每批 <= 500)"
+        RECORD --> FLUSH["ShardedPeriodicBatchBuffer.flushDueAt"]
+        FLUSH -->|RouteHeartbeatBuffer<br/>过滤已断连 connectionId| R_REDIS["批量刷新 Redis 在线路由 TTL"]
+        FLUSH -->|LoginLeaseHeartbeatBuffer| L_REDIS["LoginLeaseStore.renewBatch"]
+        L_REDIS -->|返回 FENCED / MISSING| KICK2["kickConnectionById(connId, generation)<br/>精准关闭被新登录替代的旧连接"]
+        L_REDIS -->|Redis 异常/超时| RETRY["依赖 ttlMs >= 2 * renewIntervalMs<br/>下个周期继续续约，不误杀连接"]
     end
 ```
 
-### 3.1 快心跳命中条件（`ConnectionSessionGuard.isLeaseValid`）
+### 3.1 为什么快心跳要拦截在 EventLoop 层？
 
-`HeartbeatMessageHandler.tryHandleFastPath` 直接在 Netty EventLoop 上执行，仅当以下条件全部满足时才命中快速路径：
+- 百万级长连接下，心跳请求量远超聊天消息。若每次心跳都进 `BusinessMessageExecutor` 并查 Redis，队列与 Redis 连接池瞬间会被打满。
+- `HeartbeatMessageHandler.tryHandleFastPath` 通过 `ConnectionSessionGuard.isLeaseValid` 检查三个纯内存条件：已认证、本地 `tokenExpiresAtMs` 未过期、且距上次复核不足 `session-validation.interval-ms`（默认 `60,000 ms`，下限 `5,000 ms`）。命中即零锁、零 IO 直接回 `pong`。
 
-1. 连接已完成认证，且 `ConnectionContext` 绑定的 `sessionId` 非空；
-2. 本地记录的 `tokenExpiresAtMs` 未过期；
-3. 当前时间距离上次会话复核时间 `sessionValidatedAt` 小于租约复核间隔（`session-validation.interval-ms`，默认 `60,000 ms`，下限 `5,000 ms`）。
+### 3.2 为什么续约要经过“分片缓冲 + 抖动打散 + 全量扫描”？
 
-### 3.2 心跳状态缓冲与周期批刷
+直接每次心跳发一条 `EXPIRE` 会制造海量 Redis 小包；即使改成统一每 60 秒全量刷新，也会在同一毫秒打出几十万并发请求（**惊群脉冲**）。`RouteHeartbeatBuffer` 与 `LoginLeaseHeartbeatBuffer` 均委托 `ShardedPeriodicBatchBuffer` 实现，核心原理如下：
 
-命中快心跳或通过慢路径复核后，网关都不会对 Redis 发起同步单条 `EXPIRE`：
+1. **只保留最早到期时间（`upsertKeepExistingDueAt`）**：连接每 30 秒发一次心跳，不会无限推迟已排队的续约任务；只有首次入队时按 `connectionId` 哈希计算抖动偏移（`HashMix.fmix32`），把大量连接均匀摊平在时间窗口内，避免惊群。
+2. **4 分片并行 + 单批上限 500（`MAX_REDIS_CHUNK_SIZE = 500`）**：后台 `@Scheduled` 每秒扫描到期项，按 `connectionId` 路由到 4 个独立线程并行刷写 Redis，单次 Redis Lua/Pipeline 不超过 500 条，防止大包阻塞 Redis 单线程。
+3. **强制容错比例（`ttlMs >= renewIntervalMs * 2`）**：`LoginLeaseHeartbeatBuffer` 在构造时硬校验 TTL 至少为续租间隔的 2 倍，确保单次 Redis 抖动或 GC 停顿不会直接导致在线连接租约失效。
+4. **周期全量兜底扫描（`stageFullRefreshIfDue` / `stageFullRenewalIfDue`）**：部分客户端在活跃发消息时会抑制心跳包。后台每轮周期扫描本地存活连接并调用 `upsertEarlierDueAt` 补充排期，防止“有消息无心跳”的静默连接丢失路由或绕过 Lease 检查。
 
-- `RouteHeartbeatBuffer` 与 `LoginLeaseHeartbeatBuffer` 均基于 `ShardedPeriodicBatchBuffer` 实现，将连接的心跳续期意图聚合到分片内存缓冲中；
-- 后台按 `route-heartbeat.persist-interval-ms`（默认 `60,000 ms`）与 `flush-batch-size`（默认 `20,000`）批量调用 Redis Lua / Pipeline 刷新在线路由 TTL 与登录租约 TTL。
+### 3.3 续约与租约的异常场景处理
 
-### 3.3 实时踢线与租约兜底的配合
-
-- **实时性**：用户被封禁、改密或同端互踢时，控制面优先通过 `KickoffCommandService` 经 `GatewayPushTransport` 直推目标网关执行 `LocalKickoffExecutor` 立即断开连接。
-- **兜底性**：即使跨节点直推通知丢失，`ConnectionSessionGuard` 也会在本地 `60s` 租约到期后的下一次心跳或业务命令时，通过 `ensureSessionActive`（对同一 `connection` 单飞加锁）回查 `ImTokenAuthenticator.verifyNotRevoked`，拒绝请求并关闭连接。
+| 异常场景 | 发生原因 | 系统行为与防误杀/防漏踢原理 |
+| --- | --- | --- |
+| **Redis 续约瞬时超时/抖动** | 批刷 `refreshBatch` / `renewBatch` 抛出网络或超时异常 | 当次异常由 `ShardedPeriodicBatchBuffer` 捕获记录；由于 `ttlMs >= 2 * renewIntervalMs`，下个周期仍来得及续约，**不会误踢正常在线用户** |
+| **跨节点踢线通知丢失** | 用户在新节点登录抢占了全局 Lease，但推送给旧节点的 `KickoffCommand` 失败 | 旧节点下一次 `LoginLeaseHeartbeatBuffer` 批刷收到 Redis 返回 `FENCED` / `MISSING`，立即调用 `kickConnectionById(connectionId, generation)` 精准关闭旧连接，**保证逻辑 fencing 收敛到物理连接** |
+| **管理员实时封禁 / 改密踢线** | 用户在 60s 本地租约有效期内被封号 | 正常路径由控制面直推 `LocalKickoffExecutor` 立即断连；即使直推丢失，本地 `60s` 租约到期后的下一次心跳或业务命令也会经 `ensureSessionActive` 查出撤销态并关闭连接（**最迟 60s 兜底收敛**） |
+| **租约到期瞬间并发多条命令** | 连接刚好在第 60 秒同时发出心跳、已读和聊天消息 | `ensureSessionActive` 对 `connection` 加 `synchronized` 锁并在锁内做 Double-Check，**只向 Redis 发起一次 `verifyNotRevoked`**，避免同连接并发打穿 Redis |
+| **连接已断开但缓冲中仍有待续约项** | 客户端刚断线，`RouteHeartbeatBuffer` 里还有未到期的排期 | 批刷前执行淘汰谓词 `connectionManager.getConnection(connId) == null`，直接丢弃已断连条目，**防止给已下线连接续命产生幽灵在线路由** |
+| **续约期间新连接刚好重连（同 ID 防误踢）** | 极端情况下连接重建 | `kickConnectionById` 携带精确的 `loginLeaseGeneration` 围栏校验，旧世代的 `FENCED` 回调**绝不会误踢新世代连接** |
 
 ## 相关文档
 
