@@ -24,7 +24,6 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoChatRevokeCommand;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatTypingCommand;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.exception.BusinessException;
-import com.cheeseocean.im.common.api.rpc.MessageSender;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
@@ -32,6 +31,7 @@ import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.login.LoginLeaseHeartbeatBuffer;
+import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import com.cheeseocean.im.postoffice.service.RouteHeartbeatBuffer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -41,6 +41,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -72,7 +73,7 @@ class CommandSessionValidationTest {
     private static final String CONVERSATION = "s:user-1:user-2";
     private final ImTokenAuthenticator authenticator = mock(ImTokenAuthenticator.class);
     private final ConnectionSessionGuard guard = new ConnectionSessionGuard(new ServerProperties(), provider(authenticator));
-    private final MessageSender sender = mock(MessageSender.class);
+    private final LocalMessageSendService sender = mock(LocalMessageSendService.class);
     private final ReadStateService reads = mock(ReadStateService.class);
     private final MessageMutationService mutations = mock(MessageMutationService.class);
     private final TypingStateService typing = mock(TypingStateService.class);
@@ -83,7 +84,7 @@ class CommandSessionValidationTest {
         SendMessageResp sent = new SendMessageResp();
         sent.setAccepted(true);
         sent.setServerMsgId("server-1");
-        when(sender.sendMessage(any())).thenReturn(sent);
+        when(sender.sendMessageAsync(any())).thenReturn(CompletableFuture.completedFuture(sent));
         ReadSeqUpdate read = new ReadSeqUpdate();
         read.setConversationId(CONVERSATION);
         read.setReaderUserId("user-1");
@@ -239,9 +240,7 @@ class CommandSessionValidationTest {
 
     private MessageHandler handler(CommandType command) {
         return switch (command) {
-            case CHAT_SEND -> inject(
-                    new ChatMessageHandler(guard, new ServerProperties(), null, null, null),
-                    "messageSender", sender);
+            case CHAT_SEND -> new ChatMessageHandler(guard, new ServerProperties(), sender, null, null);
             case CHAT_READ -> inject(new ChatReadMessageHandler(guard), "readStateService", reads);
             case CHAT_REVOKE -> inject(new ChatRevokeMessageHandler(guard), "messageMutationService", mutations);
             case CHAT_TYPING -> inject(new ChatTypingMessageHandler(guard), "typingStateService", typing);

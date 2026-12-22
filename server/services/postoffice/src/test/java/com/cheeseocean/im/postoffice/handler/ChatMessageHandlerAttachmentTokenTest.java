@@ -106,7 +106,7 @@ class ChatMessageHandlerAttachmentTokenTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
         return new ChatMessageHandler(
-                guard, new ServerProperties(), provider(sendService), provider(signer),
+                guard, new ServerProperties(), sendService, provider(signer),
                 provider(new SimpleMeterRegistry()));
     }
 

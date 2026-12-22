@@ -57,7 +57,7 @@ class ChatMessageHandlerAsyncTest {
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
         ServerProperties properties = new ServerProperties();
-        ChatMessageHandler handler = new ChatMessageHandler(guard, properties, provider(localSend), null, null);
+        ChatMessageHandler handler = new ChatMessageHandler(guard, properties, localSend, null, null);
         UserConnection conn = connection();
 
         Message clientMessage = message("user-2", "c-1");
@@ -97,7 +97,7 @@ class ChatMessageHandlerAsyncTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
-        ChatMessageHandler handler = new ChatMessageHandler(guard, new ServerProperties(), provider(localSend), null, null);
+        ChatMessageHandler handler = new ChatMessageHandler(guard, new ServerProperties(), localSend, null, null);
         UserConnection conn = connection();
 
         try {
@@ -128,7 +128,7 @@ class ChatMessageHandlerAsyncTest {
 
         ServerProperties properties = new ServerProperties();
         properties.getMessageLimits().setMaxInflightSendsPerConn(1);
-        ChatMessageHandler handler = new ChatMessageHandler(guard, properties, provider(localSend), null, null);
+        ChatMessageHandler handler = new ChatMessageHandler(guard, properties, localSend, null, null);
         UserConnection conn = connection();
 
         try {

@@ -6,7 +6,6 @@ import com.cheeseocean.im.common.api.dto.message.SendMessageResp;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoEnvelopeMapper;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
-import com.cheeseocean.im.common.api.rpc.MessageSender;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.MessageSource;
@@ -20,18 +19,18 @@ import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import io.micrometer.core.instrument.MeterRegistry;
-import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 /**
  * 聊天消息处理器。
- * 负责校验客户端上行聊天消息，经 {@link LocalMessageSendService} 异步入队 INGRESS（未装配时回退 {@link MessageSender} RPC）。
+ * 负责校验客户端上行聊天消息，经 {@link LocalMessageSendService} 异步入队 INGRESS。
  *
  * @author xxxcrel
  */
@@ -42,9 +41,6 @@ public class ChatMessageHandler implements AsyncMessageHandler {
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
-    @DubboReference(check = false, retries = 0)
-    private MessageSender messageSender;
-
     private final ConnectionSessionGuard connectionSessionGuard;
     private final ServerProperties.MessageLimitsConfig messageLimits;
     private final LocalMessageSendService localMessageSendService;
@@ -54,14 +50,13 @@ public class ChatMessageHandler implements AsyncMessageHandler {
     public ChatMessageHandler(
             ConnectionSessionGuard connectionSessionGuard,
             ServerProperties serverProperties,
-            ObjectProvider<LocalMessageSendService> localMessageSendServiceProvider,
+            LocalMessageSendService localMessageSendService,
             ObjectProvider<AttachmentTokenSigner> attachmentTokenSignerProvider,
             ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this.connectionSessionGuard = connectionSessionGuard;
         this.messageLimits = serverProperties.getMessageLimits();
-        this.localMessageSendService = localMessageSendServiceProvider == null
-                ? null
-                : localMessageSendServiceProvider.getIfAvailable();
+        this.localMessageSendService = Objects.requireNonNull(
+                localMessageSendService, "localMessageSendService must not be null");
         this.attachmentTokenSigner = attachmentTokenSignerProvider == null
                 ? null
                 : attachmentTokenSignerProvider.getIfAvailable();
@@ -120,31 +115,20 @@ public class ChatMessageHandler implements AsyncMessageHandler {
             acquiredInflight = true;
 
             SendMessageReq sendReq = new SendMessageReq(msgData);
-            if (localMessageSendService != null) {
-                CompletableFuture<SendMessageResp> sendFuture = localMessageSendService.sendMessageAsync(sendReq);
-                return sendFuture.handle((deliveryResult, throwable) -> {
-                    try {
-                        if (throwable != null) {
-                            logger.error("Failed to handle async chat message: userID={}, connectionID={}",
-                                    connection.getUserID(), connection.getConnectionID(), throwable);
-                            ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "消息处理失败");
-                            return HandleResult.failure("消息处理失败", errorResp);
-                        }
-                        return buildSendHandleResult(connection, context, msgData, operationID, deliveryResult);
-                    } finally {
-                        connection.releaseInflightSend();
+            CompletableFuture<SendMessageResp> sendFuture = localMessageSendService.sendMessageAsync(sendReq);
+            return sendFuture.handle((deliveryResult, throwable) -> {
+                try {
+                    if (throwable != null) {
+                        logger.error("Failed to handle async chat message: userID={}, connectionID={}",
+                                connection.getUserID(), connection.getConnectionID(), throwable);
+                        ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "消息处理失败");
+                        return HandleResult.failure("消息处理失败", errorResp);
                     }
-                });
-            }
-
-            try {
-                SendMessageResp deliveryResult = messageSender.sendMessage(sendReq);
-                return CompletableFuture.completedFuture(
-                        buildSendHandleResult(connection, context, msgData, operationID, deliveryResult));
-            } finally {
-                connection.releaseInflightSend();
-                acquiredInflight = false;
-            }
+                    return buildSendHandleResult(connection, context, msgData, operationID, deliveryResult);
+                } finally {
+                    connection.releaseInflightSend();
+                }
+            });
         } catch (IllegalStateException e) {
             if (acquiredInflight) {
                 connection.releaseInflightSend();

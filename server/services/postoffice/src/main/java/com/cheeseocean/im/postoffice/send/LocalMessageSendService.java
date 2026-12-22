@@ -41,11 +41,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
- * 网关本地消息发送接入服务，直接嵌入 {@link MessageSendPipeline} 消除网关到接入层的跨进程 Dubbo 跳数。
+ * 网关客户端上行消息唯一本地异步发送接入服务，直接嵌入 {@link MessageSendPipeline} 消除网关到接入层的跨进程 Dubbo 跳数。
  *
- * <p>独立部署时 {@code MessageHistoryRepository} 为空，保持 {@code postoffice} 零 MongoDB 依赖；
+ * <p>独立部署时 {@code MessageHistoryRepository} 为空，保持 {@code postoffice} 零数据库依赖；
  * all-in-one 模式下自动复用进程内仓储。前置 Redis 抢占/权限校验与后置 broker ACK 落盘均运行在
- * 独立有界线程池，不阻塞网关分片线程与 Kafka producer I/O 线程；单聊权限校验支持可配短 TTL L1 缓存。</p>
+ * 独立有界线程池，不阻塞网关分片线程与 Kafka producer I/O 线程；单聊与群聊权限校验支持可配短 TTL L1 缓存。</p>
  *
  * @author xxxcrel
  */
