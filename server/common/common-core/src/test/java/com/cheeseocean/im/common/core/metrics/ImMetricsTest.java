@@ -94,7 +94,7 @@ class ImMetricsTest {
                 .thenReturn(new MessageSendInboxStore.Acceptance(2000L, true))
                 .thenReturn(new MessageSendInboxStore.Acceptance(2000L, false));
         when(publisher.publishAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
-        MessageSendPipeline pipeline = new MessageSendPipeline(publisher, store, null, () -> permission, null);
+        MessageSendPipeline pipeline = new MessageSendPipeline(publisher, store, null, () -> permission, null, null, null);
 
         pipeline.sendMessage(request());
         pipeline.sendMessageAsync(request(), Runnable::run).join();
@@ -117,7 +117,7 @@ class ImMetricsTest {
         when(store.claim(anyString(), anyString(), anyString(), anyString(), anyLong()))
                 .thenReturn(new MessageSendInboxStore.Claim(
                         MessageSendInboxStore.ClaimStatus.ACQUIRED, "srv", 1000L, 0L, true));
-        MessageSendPipeline pipeline = new MessageSendPipeline(publisher, store, null, null, null);
+        MessageSendPipeline pipeline = new MessageSendPipeline(publisher, store, null, null, null, null, null);
         doThrow(new IllegalStateException("queue failure")).when(publisher).publish(any());
         assertThrows(IllegalStateException.class, () -> pipeline.sendMessage(request()));
         verify(store).release(anyString(), anyString());

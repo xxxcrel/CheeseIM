@@ -45,8 +45,7 @@ import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenSigner;
 import com.cheeseocean.im.postdepot.config.MediaProperties;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.dubbo.config.annotation.DubboService;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.jspecify.annotations.Nullable;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 
 import java.net.URLEncoder;
@@ -90,7 +89,6 @@ public class MediaServiceImpl implements MediaService {
     private final MediaTaskWorkerService taskWorkerService;
     private final MeterRegistry meterRegistry;
 
-    @Autowired
     public MediaServiceImpl(
             MediaRepository mediaRepository,
             PersistenceTransactionExecutor transactionExecutor,
@@ -100,32 +98,8 @@ public class MediaServiceImpl implements MediaService {
             MagicBytesDetector magicBytesDetector,
             AttachmentTokenSigner attachmentTokenSigner,
             MediaAccessAuthorizer accessAuthorizer,
-            ObjectProvider<MediaTaskWorkerService> taskWorkerServiceProvider,
-            ObjectProvider<MeterRegistry> meterRegistryProvider) {
-        this(
-                mediaRepository,
-                transactionExecutor,
-                providerRegistry,
-                objectStorageProperties,
-                mediaProperties,
-                magicBytesDetector,
-                attachmentTokenSigner,
-                accessAuthorizer,
-                taskWorkerServiceProvider == null ? null : taskWorkerServiceProvider.getIfAvailable(),
-                meterRegistryProvider == null ? null : meterRegistryProvider.getIfAvailable());
-    }
-
-    public MediaServiceImpl(
-            MediaRepository mediaRepository,
-            PersistenceTransactionExecutor transactionExecutor,
-            ObjectStorageProviderRegistry providerRegistry,
-            ObjectStorageProperties objectStorageProperties,
-            MediaProperties mediaProperties,
-            MagicBytesDetector magicBytesDetector,
-            AttachmentTokenSigner attachmentTokenSigner,
-            MediaAccessAuthorizer accessAuthorizer,
-            MediaTaskWorkerService taskWorkerService,
-            MeterRegistry meterRegistry) {
+            @Nullable MediaTaskWorkerService taskWorkerService,
+            @Nullable MeterRegistry meterRegistry) {
         this.mediaRepository = Objects.requireNonNull(mediaRepository, "mediaRepository");
         this.transactionExecutor = Objects.requireNonNull(transactionExecutor, "transactionExecutor");
         this.providerRegistry = Objects.requireNonNull(providerRegistry, "providerRegistry");

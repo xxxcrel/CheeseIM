@@ -49,10 +49,8 @@ class P004MessageIdentityAndIdempotencyTest {
         MessageSendPermissionService permissionService = allowAllPermissionService();
 
         // 拆分部署网关不装配 MessageHistoryRepository
-        MessageSendPipeline gatewayA = new MessageSendPipeline(
-                publisher, inboxStore, null, () -> permissionService, null);
-        MessageSendPipeline gatewayB = new MessageSendPipeline(
-                publisher, inboxStore, null, () -> permissionService, null);
+        MessageSendPipeline gatewayA = privateSendPipeline(publisher, inboxStore, null, permissionService);
+        MessageSendPipeline gatewayB = privateSendPipeline(publisher, inboxStore, null, permissionService);
 
         SendMessageResp first = gatewayA.sendMessage(privateReq("u1", "u2", "cli-901", "hello"));
         assertTrue(first.isAccepted());
@@ -101,8 +99,7 @@ class P004MessageIdentityAndIdempotencyTest {
 
         IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
         MessageSendPermissionService permissionService = allowAllPermissionService();
-        MessageSendPipeline pipeline = new MessageSendPipeline(
-                publisher, flakyInbox, null, () -> permissionService, null);
+        MessageSendPipeline pipeline = privateSendPipeline(publisher, flakyInbox, null, permissionService);
 
         SendMessageReq req1 = privateReq("u1", "u2", "cli-ack-fail", "payload-1");
         assertThrows(IllegalStateException.class, () -> pipeline.sendMessage(req1));
@@ -139,8 +136,7 @@ class P004MessageIdentityAndIdempotencyTest {
         when(historyRepo.findMappingByClientMessageId("n:u2", "u1", "cli-notify-1")).thenReturn(stored);
         when(historyRepo.findSlot("n:u2", 15L)).thenReturn(slot);
 
-        MessageSendPipeline pipeline = new MessageSendPipeline(
-                publisher, inboxStore, historyRepo, null, null);
+        MessageSendPipeline pipeline = privateSendPipeline(publisher, inboxStore, historyRepo, null);
 
         Message msg = new Message();
         msg.setSenderId("u1");
@@ -176,8 +172,7 @@ class P004MessageIdentityAndIdempotencyTest {
         IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
         MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
         MessageSendPermissionService permissionService = allowAllPermissionService();
-        MessageSendPipeline pipeline = new MessageSendPipeline(
-                publisher, inboxStore, historyRepo, () -> permissionService, null);
+        MessageSendPipeline pipeline = privateSendPipeline(publisher, inboxStore, historyRepo, permissionService);
 
         SendMessageReq firstReq = privateReq("u1", "u2", "cli-attr-1", "hello");
         firstReq.getMsg().setAttributes(Map.of("tag", "v1"));
@@ -251,8 +246,7 @@ class P004MessageIdentityAndIdempotencyTest {
         dndResult.setConversationReceiveOption(ReceiveOption.RECEIVE.getCode());
         when(dndPermission.check(any())).thenReturn(dndResult);
 
-        MessageSendPipeline pipeline = new MessageSendPipeline(
-                publisher, inboxStore, historyRepo, () -> dndPermission, null);
+        MessageSendPipeline pipeline = privateSendPipeline(publisher, inboxStore, historyRepo, dndPermission);
 
         SendMessageReq firstReq = privateReq("u1", "u2", "cli-dnd-1", "hello");
         firstReq.getMsg().setPayloadFingerprint("spoofed-client-fingerprint");
@@ -291,8 +285,7 @@ class P004MessageIdentityAndIdempotencyTest {
     void missingRoutingOrIdentityShouldRejectWithInvalidParamBeforeClaim() {
         MessageSendInboxStore inboxStore = mock(MessageSendInboxStore.class);
         IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
-        MessageSendPipeline pipeline = new MessageSendPipeline(
-                publisher, inboxStore, null, null, null);
+        MessageSendPipeline pipeline = privateSendPipeline(publisher, inboxStore, null, null);
 
         Message missingReceiver = new Message();
         missingReceiver.setSenderId("u1");
@@ -323,6 +316,15 @@ class P004MessageIdentityAndIdempotencyTest {
 
         verify(inboxStore, never()).claim(anyString(), anyString(), anyString(), anyString(), anyLong());
         verify(inboxStore, never()).claim(anyString(), anyString(), anyString(), anyString(), anyLong(), any());
+    }
+
+    private static MessageSendPipeline privateSendPipeline(
+            IngressMessagePublisher publisher,
+            MessageSendInboxStore inbox,
+            MessageHistoryRepository history,
+            MessageSendPermissionService permission) {
+        return new MessageSendPipeline(publisher, inbox, history,
+                permission == null ? null : () -> permission, null, null, null);
     }
 
     private static SendMessageReq privateReq(String senderId, String receiverId, String clientMsgId, String text) {

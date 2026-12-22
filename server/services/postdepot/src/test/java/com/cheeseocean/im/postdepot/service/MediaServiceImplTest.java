@@ -34,6 +34,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -47,6 +50,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 class MediaServiceImplTest {
 
@@ -191,6 +195,30 @@ class MediaServiceImplTest {
                 null,
                 new SimpleMeterRegistry());
         this.cleanupService = new MediaOrphanCleanupService(mediaRepository, registry, mediaProperties);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void springResolvesWorkerAndMetricsIndependently(boolean withWorker, boolean withMetrics) {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            var beans = context.getBeanFactory();
+            beans.registerSingleton("mediaRepository", mediaRepository);
+            beans.registerSingleton("transactions", (PersistenceTransactionExecutor) Runnable::run);
+            beans.registerSingleton("providers", mock(ObjectStorageProviderRegistry.class));
+            beans.registerSingleton("objectStorage", new ObjectStorageProperties());
+            beans.registerSingleton("mediaProperties", new MediaProperties());
+            beans.registerSingleton("detector", new MagicBytesDetector());
+            beans.registerSingleton("signer", tokenSigner);
+            beans.registerSingleton("authorizer", mock(MediaAccessAuthorizer.class));
+            MediaTaskWorkerService worker = withWorker ? mock(MediaTaskWorkerService.class) : null;
+            SimpleMeterRegistry meters = withMetrics ? new SimpleMeterRegistry() : null;
+            if (withWorker) beans.registerSingleton("worker", worker);
+            if (withMetrics) beans.registerSingleton("metrics", meters);
+            context.refresh();
+
+            MediaServiceImpl service = beans.createBean(MediaServiceImpl.class);
+            assertThat(service).extracting("taskWorkerService", "meterRegistry").containsExactly(worker, meters);
+        }
     }
 
     @AfterEach

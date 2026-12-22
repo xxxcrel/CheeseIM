@@ -61,39 +61,6 @@ public class MessageSendPipeline {
             MessageSendInboxStore messageSendInboxStore,
             MessageHistoryRepository messageHistoryRepository,
             Supplier<MessageSendPermissionService> messageSendPermissionSupplier,
-            Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier) {
-        this(
-                ingressMessagePublisher,
-                messageSendInboxStore,
-                messageHistoryRepository,
-                messageSendPermissionSupplier,
-                groupMessageSendPermissionSupplier,
-                null,
-                null);
-    }
-
-    public MessageSendPipeline(
-            IngressMessagePublisher ingressMessagePublisher,
-            MessageSendInboxStore messageSendInboxStore,
-            MessageHistoryRepository messageHistoryRepository,
-            Supplier<MessageSendPermissionService> messageSendPermissionSupplier,
-            Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier,
-            MessageContentFilter messageContentFilter) {
-        this(
-                ingressMessagePublisher,
-                messageSendInboxStore,
-                messageHistoryRepository,
-                messageSendPermissionSupplier,
-                groupMessageSendPermissionSupplier,
-                messageContentFilter,
-                null);
-    }
-
-    public MessageSendPipeline(
-            IngressMessagePublisher ingressMessagePublisher,
-            MessageSendInboxStore messageSendInboxStore,
-            MessageHistoryRepository messageHistoryRepository,
-            Supplier<MessageSendPermissionService> messageSendPermissionSupplier,
             Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier,
             MessageContentFilter messageContentFilter,
             OpsEmergencyGuard emergencyGuard) {
