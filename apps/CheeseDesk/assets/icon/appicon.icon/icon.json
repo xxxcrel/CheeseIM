@@ -1,70 +1,18 @@
 {
   "fill" : {
     "linear-gradient" : [
-      "srgb:0.25500,0.53000,0.98500,1.00000",
-      "srgb:0.10500,0.34000,0.86500,1.00000"
+      "srgb:0.06159,0.87467,0.98692,1.00000",
+      "srgb:0.01155,0.57131,0.98270,1.00000"
     ]
   },
   "groups" : [
     {
       "layers" : [
         {
-          "fill-specializations" : [
-            {
-              "appearance" : "dark",
-              "value" : {
-                "solid" : "srgb:0.86000,0.90000,0.98000,0.42000"
-              }
-            },
-            {
-              "appearance" : "tinted",
-              "value" : {
-                "solid" : "srgb:0.85000,0.85000,0.85000,0.40000"
-              }
-            }
-          ],
-          "image-name" : "bubble_back.svg",
-          "name" : "bubble_back",
+          "image-name" : "cheeseim_c.png",
+          "name" : "cheeseim_c",
           "position" : {
-            "scale" : 0.94,
-            "translation-in-points" : [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        {
-          "fill-specializations" : [
-            {
-              "appearance" : "tinted",
-              "value" : {
-                "solid" : "srgb:0.96000,0.96000,0.96000,0.92000"
-              }
-            }
-          ],
-          "image-name" : "bubble_cheese.svg",
-          "name" : "bubble_cheese",
-          "position" : {
-            "scale" : 0.94,
-            "translation-in-points" : [
-              0.0,
-              0.0
-            ]
-          }
-        },
-        {
-          "fill-specializations" : [
-            {
-              "appearance" : "tinted",
-              "value" : {
-                "solid" : "srgb:1.00000,1.00000,1.00000,0.95000"
-              }
-            }
-          ],
-          "image-name" : "bubble_dots.svg",
-          "name" : "bubble_dots",
-          "position" : {
-            "scale" : 0.94,
+            "scale" : 1.0,
             "translation-in-points" : [
               0.0,
               0.0
@@ -73,13 +21,13 @@
         }
       ],
       "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.42
+        "kind" : "none",
+        "opacity" : 0.0
       },
-      "specular" : true,
+      "specular" : false,
       "translucency" : {
-        "enabled" : true,
-        "value" : 0.68
+        "enabled" : false,
+        "value" : 0.0
       }
     }
   ],
