@@ -98,7 +98,6 @@ class ConnectionManagerConcurrencyTest {
         UserConnection conn = new UserConnection();
         conn.setConnectionID(connId);
         conn.setChannel(channel);
-        conn.setContext(new ConnectionContext());
         assertTrue(manager.registerPendingConnection(conn));
         return conn;
     }

@@ -15,7 +15,7 @@
 | 维度 | 当前已落地实现 | 待补齐缺口 |
 | --- | --- | --- |
 | 协议与枚举 | `message_protocol.proto` 的 `ProtoMessage.content` 支持任意字节；`ContentType` 已定义 `IMAGE(102)` / `VOICE(103)` / `VIDEO(104)` / `FILE(105)` 及 `hasAttachment()` | 缺少统一富媒体 JSON 载荷契约；`MessagePreviewType` 尚未包含媒体枚举 |
-| 网关限额 | `postoffice` `ChatMessageHandler` 已放行上述 4 类消息，并限制单条消息元数据不超过 `cheeseim.message.max-media-metadata-bytes`（默认 `32768` B） | 缺少对 `attachmentId` 合法性与发送者归属的本地验签，存在伪造引用风险 |
+| 网关限额 | `postoffice` `ChatSendMessageHandler` 已放行上述 4 类消息，并限制单条消息元数据不超过 `cheeseim.message.max-media-metadata-bytes`（默认 `32768` B） | 缺少对 `attachmentId` 合法性与发送者归属的本地验签，存在伪造引用风险 |
 | 历史与附件索引 | `BlockHistoryPersistenceService` + `JdbcMessageHistoryRepository` / `MongoMessageHistoryRepository` 在写历史时自动提取 `attachmentId` 并写入 `im_attachment_metadata`；仓储已提供 `findAttachmentMetadata(attachmentId)` | `findAttachmentMetadata` 尚无上层调用方；现有主键为 `PRIMARY KEY (attachment_id)` + `INSERT IGNORE`，直接复用同一 `attachmentId` 会静默丢弃后续消息关联 |
 | 控制面与对象存储 | 无 | 无 `ObjectStorageProvider` SPI、无 S3/Local 适配器、无 `/api/im/media/**` 端点（见 `docs/DISASTER_RECOVERY.md` 阻断项） |
 | 预览与离线推送 | `MessagePreviewResolver` 与 `OfflinePushEventFactory` 仅处理文本及系统/撤回/已读 | `IMAGE`/`FILE` 等消息在会话列表和离线通知栏会直接透出原始 JSON |

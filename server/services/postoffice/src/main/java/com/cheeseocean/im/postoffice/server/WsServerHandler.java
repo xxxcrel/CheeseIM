@@ -8,7 +8,6 @@ import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
 import com.cheeseocean.im.common.core.util.IdGenerator;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
@@ -142,14 +141,7 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
         connection.setClientIP(clientIP);
         connection.setUserAgent(userAgent);
         connection.setProtocol("WebSocket");
-        connection.setStatus(UserConnection.STATUS_CONNECTED);
-        ConnectionContext connectionContext = new ConnectionContext();
-        connectionContext.setConnId(connectionID);
-        connectionContext.setConnectedAt(connection.getConnectTime());
-        connectionContext.setLastHeartbeatAt(connection.getLastActiveTime());
-        connectionContext.setRemoteIp(clientIP);
-        connectionContext.setState(ConnectionState.PENDING);
-        connection.setContext(connectionContext);
+        connection.setState(ConnectionState.PENDING);
 
         if (!connectionManager.registerPendingConnection(connection)) {
             logger.warn("Failed to register pending connection: connectionID={}, remoteAddress={}",

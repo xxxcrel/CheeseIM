@@ -8,7 +8,6 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.codec.TcpEnvelopeEncoder;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.HeartbeatMessageHandler;
@@ -142,13 +141,10 @@ class HeartbeatFastPathTest {
         UserConnection conn = new UserConnection();
         conn.setConnectionID("conn-fast-1");
         conn.setUserID("u1");
-        ConnectionContext context = new ConnectionContext();
-        context.setConnId("conn-fast-1");
-        context.setUserId("u1");
-        context.setSessionId("sess-1");
-        context.setState(ConnectionState.AUTHENTICATED);
-        context.setSessionValidatedAt(sessionValidatedAt);
-        conn.setContext(context);
+        conn.setUserID("u1");
+        conn.setSessionId("sess-1");
+        conn.setState(ConnectionState.AUTHENTICATED);
+        conn.setSessionValidatedAt(sessionValidatedAt);
         conn.setAuthenticated("ticket");
         return conn;
     }

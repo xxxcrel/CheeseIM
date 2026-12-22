@@ -7,7 +7,6 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoChatDeliveryAckCommand;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatReadCommand;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
@@ -146,11 +145,8 @@ class BusinessExecutorIsolationTest {
         connection.setUserID("u1");
         connection.setDeviceId("dev-1");
         connection.setAuthenticated("ticket");
-        ConnectionContext ctx = new ConnectionContext();
-        ctx.setConnId("conn-iso-1");
-        ctx.setUserId("u1");
-        ctx.setState(ConnectionState.AUTHENTICATED);
-        connection.setContext(ctx);
+        connection.setUserID("u1");
+        connection.setState(ConnectionState.AUTHENTICATED);
         return connection;
     }
 }

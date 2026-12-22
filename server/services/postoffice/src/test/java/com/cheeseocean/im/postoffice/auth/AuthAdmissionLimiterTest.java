@@ -4,7 +4,7 @@ import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoAuthRequest;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
-import com.cheeseocean.im.postoffice.connection.ConnectionBindService;
+import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.AuthMessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
@@ -59,14 +59,14 @@ class AuthAdmissionLimiterTest {
 
     @Test
     void authHandlerShouldReturn429WithoutInvokingAuthenticatorWhenRateLimited() {
-        ConnectionBindService bindService = mock(ConnectionBindService.class);
+        ConnectionManager connectionManager = mock(ConnectionManager.class);
         ImTokenAuthenticator authenticator = mock(ImTokenAuthenticator.class);
         AtomicLong clock = new AtomicLong(1_000_000_000L);
         AuthAdmissionLimiter limiter = new AuthAdmissionLimiter(1, 1, clock::get);
         assertTrue(limiter.tryAcquire());
 
         AuthMessageHandler handler = new AuthMessageHandler(
-                bindService, provider(authenticator), provider(limiter), null);
+                connectionManager, provider(authenticator), provider(limiter), null);
 
         UserConnection connection = new UserConnection();
         connection.setConnectionID("conn-rl-1");
@@ -87,12 +87,12 @@ class AuthAdmissionLimiterTest {
 
     @Test
     void authHandlerShouldDropInactiveChannelWithoutConsumingRateLimitOrAuthenticating() {
-        ConnectionBindService bindService = mock(ConnectionBindService.class);
+        ConnectionManager connectionManager = mock(ConnectionManager.class);
         ImTokenAuthenticator authenticator = mock(ImTokenAuthenticator.class);
         AtomicLong clock = new AtomicLong(1_000_000_000L);
         AuthAdmissionLimiter limiter = new AuthAdmissionLimiter(1, 1, clock::get);
         AuthMessageHandler handler = new AuthMessageHandler(
-                bindService, provider(authenticator), provider(limiter), null);
+                connectionManager, provider(authenticator), provider(limiter), null);
 
         EmbeddedChannel closedChannel = new EmbeddedChannel();
         closedChannel.close();

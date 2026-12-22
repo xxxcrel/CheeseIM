@@ -61,7 +61,6 @@ class ConnectionBindServiceTest {
     private final NodeCommandPublisher publisher = mock(NodeCommandPublisher.class);
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
     private ConnectionManager manager;
-    private ConnectionBindService binder;
 
     @AfterEach
     void cleanup() {
@@ -74,7 +73,7 @@ class ConnectionBindServiceTest {
     void lateAuthAfterDisconnectMustNotReviveOrKickValidConnection(boolean enforceLease) throws Exception {
         setup(enforceLease);
         UserConnection valid = pending("valid");
-        assertTrue(binder.bindAuthenticated(valid, session("valid-session")));
+        assertTrue(manager.addConnection(valid, session("valid-session")));
         UserConnection stale = pending("stale");
         ImTokenAuthenticator auth = mock(ImTokenAuthenticator.class);
         CountDownLatch rpcEntered = new CountDownLatch(1);
@@ -84,7 +83,7 @@ class ConnectionBindServiceTest {
             assertTrue(returnRpc.await(5, TimeUnit.SECONDS));
             return principal("userA", "stale-session", "android-2");
         });
-        AuthMessageHandler handler = new AuthMessageHandler(binder, provider(auth), null, null);
+        AuthMessageHandler handler = new AuthMessageHandler(manager, provider(auth), null, null);
         clearInvocations(routes, leases, publisher, valid.getChannel());
         var result = executor.submit(() -> handler.handle(stale, authEnvelope()));
         try {
@@ -97,7 +96,7 @@ class ConnectionBindServiceTest {
         assertFalse(result.get(5, TimeUnit.SECONDS).isSuccess());
         assertFalse(stale.isAuthenticated());
         assertNull(stale.getUserID());
-        assertEquals(ConnectionState.CLOSED, stale.getContext().getState());
+        assertEquals(ConnectionState.CLOSED, stale.getState());
         assertNull(manager.getConnection("stale"));
         assertNull(manager.getConnectionByChannel(stale.getChannel()));
         assertTrue(manager.getSessionConnections("stale-session").isEmpty());
@@ -125,7 +124,7 @@ class ConnectionBindServiceTest {
         try {
             binding = executor.submit(() -> {
                 started.countDown();
-                return binder.bindAuthenticated(stale, session("stale-session"));
+                return manager.addConnection(stale, session("stale-session"));
             });
             assertTrue(started.await(5, TimeUnit.SECONDS));
             assertTrue(manager.removeConnection("reused-id"));
@@ -148,12 +147,11 @@ class ConnectionBindServiceTest {
         UserConnection connection = pending("conn-1");
         switch (state) {
             case "inactive" -> when(connection.getChannel().isActive()).thenReturn(false);
-            case "closing" -> connection.getContext().setState(ConnectionState.CLOSING);
-            case "closed" -> connection.getContext().setState(ConnectionState.CLOSED);
-            case "disconnected" -> connection.setStatus(UserConnection.STATUS_DISCONNECTED);
+            case "closing" -> connection.setState(ConnectionState.CLOSING);
+            case "closed", "disconnected" -> connection.setState(ConnectionState.CLOSED);
             default -> fail("unknown test state");
         }
-        assertFalse(binder.bindAuthenticated(connection, session("session-1")));
+        assertFalse(manager.addConnection(connection, session("session-1")));
         assertNull(connection.getUserID());
         assertFalse(connection.isAuthenticated());
         assertEquals(1, manager.getTotalConnectionCount());
@@ -174,7 +172,7 @@ class ConnectionBindServiceTest {
             assertTrue(finishRoute.await(5, TimeUnit.SECONDS));
             return null;
         }).when(routes).register(any());
-        var binding = executor.submit(() -> binder.bindAuthenticated(connection, session("session-1")));
+        var binding = executor.submit(() -> manager.addConnection(connection, session("session-1")));
         CountDownLatch removalStarted = new CountDownLatch(1);
         Future<Boolean> removal;
         try {
@@ -191,9 +189,9 @@ class ConnectionBindServiceTest {
         }
         assertFalse(binding.get(5, TimeUnit.SECONDS));
         assertFalse(manager.removeConnection("conn-1"));
-        assertFalse(binder.bindAuthenticated(connection, session("session-1")));
+        assertFalse(manager.addConnection(connection, session("session-1")));
         assertFalse(connection.isAuthenticated());
-        assertEquals(ConnectionState.CLOSED, connection.getContext().getState());
+        assertEquals(ConnectionState.CLOSED, connection.getState());
         assertNull(manager.getConnectionByChannel(connection.getChannel()));
         assertTrue(manager.getUserConnections("userA").isEmpty());
         assertTrue(manager.getSessionConnections("session-1").isEmpty());
@@ -213,11 +211,10 @@ class ConnectionBindServiceTest {
         UserConnection connection = pending("conn-1");
         ImTokenAuthenticator auth = mock(ImTokenAuthenticator.class);
         when(auth.authenticate("token")).thenAnswer(invocation -> principal("userA", "session-1", "android-2"));
-        AuthMessageHandler handler = new AuthMessageHandler(binder, provider(auth), null, null);
+        AuthMessageHandler handler = new AuthMessageHandler(manager, provider(auth), null, null);
         assertTrue(handler.handle(connection, authEnvelope()).isSuccess());
         assertEquals(PlatformType.ANDROID, connection.getPlatformType());
-        assertEquals(PlatformType.ANDROID, connection.getContext().getPlatformCode());
-        assertTrue(connection.getContext().getSessionValidatedAt() > 0);
+        assertTrue(connection.getSessionValidatedAt() > 0);
         clearInvocations(routes, leases, publisher, connection.getChannel());
 
         // 同 jti 幂等重放不触发路由/租约重写或自踢
@@ -229,7 +226,7 @@ class ConnectionBindServiceTest {
         verify(connection.getChannel(), never()).writeAndFlush(any());
 
         // 同 (userId, deviceId, platform) 携带新 jti 在线续期，平滑迁移 session 索引
-        assertTrue(binder.bindAuthenticated(connection, session("session-2")));
+        assertTrue(manager.addConnection(connection, session("session-2")));
         assertEquals("session-2", connection.getSessionId());
         assertTrue(manager.getSessionConnections("session-1").isEmpty());
         assertEquals(List.of(connection), manager.getSessionConnections("session-2"));
@@ -238,7 +235,7 @@ class ConnectionBindServiceTest {
         // 跨用户或跨设备篡改必须拒绝
         SessionPrincipal otherUser = session("session-3");
         otherUser.setUserId("userB");
-        assertFalse(binder.bindAuthenticated(connection, otherUser));
+        assertFalse(manager.addConnection(connection, otherUser));
         assertEquals("userA", connection.getUserID());
         assertEquals("session-2", connection.getSessionId());
     }
@@ -249,7 +246,7 @@ class ConnectionBindServiceTest {
         UserConnection connection = pending("conn-ban");
         ImTokenAuthenticator auth = mock(ImTokenAuthenticator.class);
         when(auth.authenticate("token")).thenThrow(new BusinessException(ErrorCode.USER_BANNED));
-        AuthMessageHandler handler = new AuthMessageHandler(binder, provider(auth), null, null);
+        AuthMessageHandler handler = new AuthMessageHandler(manager, provider(auth), null, null);
 
         var result = handler.handle(connection, authEnvelope());
         assertFalse(result.isSuccess());
@@ -262,9 +259,9 @@ class ConnectionBindServiceTest {
         setup(true);
         UserConnection connection = pending("conn-1");
         doThrow(new IllegalStateException("route unavailable")).when(routes).register(any());
-        assertFalse(binder.bindAuthenticated(connection, session("session-1")));
+        assertFalse(manager.addConnection(connection, session("session-1")));
         assertFalse(connection.isAuthenticated());
-        assertEquals(ConnectionState.CLOSED, connection.getContext().getState());
+        assertEquals(ConnectionState.CLOSED, connection.getState());
         assertNull(manager.getConnection("conn-1"));
         assertFalse(manager.removeConnection("conn-1"));
         assertEquals(0, manager.getTotalConnectionCount());
@@ -282,7 +279,6 @@ class ConnectionBindServiceTest {
                 "test-node", "cheese-im-postoffice", "default", "", "");
         manager = new ConnectionManager(provider(routes), provider(null), nodeIdentity,
                 properties, provider(leases), provider(publisher));
-        binder = new ConnectionBindService(manager);
     }
 
     private UserConnection pending(String id) {
@@ -291,7 +287,7 @@ class ConnectionBindServiceTest {
         UserConnection connection = new UserConnection();
         connection.setConnectionID(id);
         connection.setChannel(channel);
-        connection.setContext(new ConnectionContext());
+        connection.setState(ConnectionState.PENDING);
         assertTrue(manager.registerPendingConnection(connection));
         return connection;
     }

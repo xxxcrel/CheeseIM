@@ -5,7 +5,6 @@ import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
@@ -34,17 +33,12 @@ public class ConnectionSessionGuard {
                 5_000L, serverProperties.getSessionValidation().getIntervalMs());
     }
 
-    /** 仅校验连接本地状态是否已完成认证且上下文完整。 */
+    /** 仅校验连接本地状态是否已完成认证且会话标识完整。 */
     public void ensureAuthenticated(UserConnection connection) {
         if (connection == null || !connection.isAuthenticated()) {
             throw new IllegalStateException("connection unauthenticated");
         }
-
-        ConnectionContext context = connection.getContext();
-        if (context == null || context.getSessionId() == null || context.getSessionId().isBlank()) {
-            throw new IllegalStateException("connection context invalid");
-        }
-        if (!context.isAuthenticated()) {
+        if (connection.getSessionId() == null || connection.getSessionId().isBlank()) {
             throw new IllegalStateException("connection context invalid");
         }
     }
@@ -55,58 +49,53 @@ public class ConnectionSessionGuard {
      * <p>供 Netty EventLoop 心跳快速路径调用，命中时无需切换业务线程池也不触发锁或外部 IO。</p>
      */
     public boolean isLeaseValid(UserConnection connection) {
-        if (connection == null || !connection.isAuthenticated()) {
-            return false;
-        }
-        ConnectionContext context = connection.getContext();
-        if (context == null || !context.isAuthenticated()
-                || context.getSessionId() == null || context.getSessionId().isBlank()) {
+        if (connection == null || !connection.isAuthenticated()
+                || connection.getSessionId() == null || connection.getSessionId().isBlank()) {
             return false;
         }
         long now = System.currentTimeMillis();
-        long expiresAt = context.getTokenExpiresAtMs();
+        long expiresAt = connection.getTokenExpiresAtMs();
         if (expiresAt > 0L && now >= expiresAt) {
             return false;
         }
-        long validatedAt = context.getSessionValidatedAt();
+        long validatedAt = connection.getSessionValidatedAt();
         return validatedAt > 0L && (now - validatedAt) < effectiveIntervalMillis(connection);
     }
 
     /** 校验连接绑定的 IM Token 未过期且未被撤销/封禁。 */
     public void ensureSessionActive(UserConnection connection) {
         ensureAuthenticated(connection);
-        ConnectionContext context = connection.getContext();
         long now = System.currentTimeMillis();
-        long expiresAt = context.getTokenExpiresAtMs();
+        long expiresAt = connection.getTokenExpiresAtMs();
         if (expiresAt > 0L && now >= expiresAt) {
             throw new IllegalStateException("token expired");
         }
         long intervalMillis = effectiveIntervalMillis(connection);
-        if (now - context.getSessionValidatedAt() < intervalMillis) {
+        if (now - connection.getSessionValidatedAt() < intervalMillis) {
             return;
         }
 
         synchronized (connection) {
             now = System.currentTimeMillis();
-            expiresAt = context.getTokenExpiresAtMs();
+            expiresAt = connection.getTokenExpiresAtMs();
             if (expiresAt > 0L && now >= expiresAt) {
                 throw new IllegalStateException("token expired");
             }
-            if (now - context.getSessionValidatedAt() < intervalMillis) {
+            if (now - connection.getSessionValidatedAt() < intervalMillis) {
                 return;
             }
             if (imTokenAuthenticator != null) {
-                PlatformType platform = context.getPlatformCode() != null
-                        ? context.getPlatformCode()
+                PlatformType platform = connection.getPlatformType() != null
+                        ? connection.getPlatformType()
                         : PlatformType.UNKNOWN;
                 long effectiveExpiresAt = expiresAt > 0L ? expiresAt : Long.MAX_VALUE;
                 ImTokenPrincipal principal = new ImTokenPrincipal(
-                        context.getUserId(),
-                        context.getDeviceId(),
+                        connection.getUserID(),
+                        connection.getDeviceId(),
                         platform.getCode(),
                         platform.getWireName(),
-                        context.getSessionId(),
-                        context.getTokenIssuedAtMs(),
+                        connection.getSessionId(),
+                        connection.getTokenIssuedAtMs(),
                         effectiveExpiresAt);
                 try {
                     imTokenAuthenticator.verifyNotRevoked(principal);
@@ -115,7 +104,7 @@ public class ConnectionSessionGuard {
                     throw new IllegalStateException(reason, e);
                 }
             }
-            context.setSessionValidatedAt(now);
+            connection.setSessionValidatedAt(now);
         }
     }
 

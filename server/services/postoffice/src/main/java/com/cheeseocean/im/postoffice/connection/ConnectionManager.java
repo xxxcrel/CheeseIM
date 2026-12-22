@@ -197,15 +197,13 @@ public class ConnectionManager {
         try {
             UserConnection existingConnection = registry.getConnection(connectionID);
             if (existingConnection != connection || !connection.isActive()
-                    || connection.getStatus() == UserConnection.STATUS_DISCONNECTED) {
+                    || connection.isClosed()) {
                 logger.warn("Connection no longer promotable: {}", connectionID);
                 return false;
             }
-            ConnectionContext context = connection.getContext();
             if (connection.isAuthenticated()) {
                 reauthHandled = true;
-                boolean sameIdentity = context != null && context.isAuthenticated()
-                        && Objects.equals(connection.getUserID(), session.getUserId())
+                boolean sameIdentity = Objects.equals(connection.getUserID(), session.getUserId())
                         && Objects.equals(connection.getDeviceId(), session.getDeviceId())
                         && Objects.equals(connection.getPlatform(), session.getPlatform());
                 if (sameIdentity) {
@@ -214,23 +212,20 @@ public class ConnectionManager {
                     if (!Objects.equals(oldSessionId, newSessionId)) {
                         registry.rebindSessionLocked(connectionID, oldSessionId, newSessionId);
                         connection.setSessionId(newSessionId);
-                        context.setSessionId(newSessionId);
                         needRefreshRoute = true;
                     }
                     if (session.getLoginAt() != null) {
-                        context.setTokenIssuedAtMs(session.getLoginAt());
+                        connection.setTokenIssuedAtMs(session.getLoginAt());
                     }
                     if (session.getExpiresAt() != null) {
-                        context.setTokenExpiresAtMs(session.getExpiresAt());
+                        connection.setTokenExpiresAtMs(session.getExpiresAt());
                     }
-                    context.setSessionValidatedAt(System.currentTimeMillis());
+                    connection.setSessionValidatedAt(System.currentTimeMillis());
                     connection.updateLastActiveTime();
                     reauthAccepted = true;
                 }
             } else {
-                if ((connection.getStatus() != UserConnection.STATUS_CONNECTING
-                        && connection.getStatus() != UserConnection.STATUS_CONNECTED)
-                        || (context != null && context.getState() != ConnectionState.PENDING)) {
+                if (connection.getState() != ConnectionState.PENDING) {
                     return false;
                 }
                 if (loginLeaseEnforced) {
@@ -279,11 +274,8 @@ public class ConnectionManager {
         userLock.lock();
         try {
             UserConnection existingConnection = registry.getConnection(connectionID);
-            ConnectionContext context = connection.getContext();
             if (existingConnection != connection || !connection.isActive()
-                    || connection.getStatus() == UserConnection.STATUS_DISCONNECTED
-                    || connection.isAuthenticated()
-                    || (context != null && context.getState() != ConnectionState.PENDING)) {
+                    || connection.getState() != ConnectionState.PENDING) {
                 logger.warn("Connection closed or state changed during auth promotion: {}", connectionID);
                 return false;
             }
@@ -385,13 +377,13 @@ public class ConnectionManager {
         try {
             if (registry.getConnection(connection.getConnectionID()) != connection
                     || !connection.isActive()
-                    || connection.getStatus() == UserConnection.STATUS_DISCONNECTED) {
+                    || connection.isClosed()) {
                 return false;
             }
             registerOnlineRoute(connection);
             if (registry.getConnection(connection.getConnectionID()) != connection
                     || !connection.isActive()
-                    || connection.getStatus() == UserConnection.STATUS_DISCONNECTED) {
+                    || connection.isClosed()) {
                 unregisterOnlineRoute(connection);
                 return false;
             }
@@ -828,33 +820,19 @@ public class ConnectionManager {
     }
 
     private void bindIdentityLocked(UserConnection connection, SessionPrincipal session) {
-        ConnectionContext context = connection.getContext();
-        if (context == null) {
-            context = new ConnectionContext();
-            connection.setContext(context);
-        }
         PlatformType platformType = PlatformType.fromName(session.getPlatform());
-        context.setConnId(connection.getConnectionID());
-        context.setUserId(session.getUserId());
-        context.setTenantId(session.getTenantId());
-        context.setSessionId(session.getSessionId());
-        context.setDeviceId(session.getDeviceId());
-        context.setPlatformCode(platformType);
-        context.setClientVersion(session.getClientVersion());
-        context.setTokenVersion(session.getTokenVersion());
-        context.setConnectedAt(connection.getConnectTime());
-        context.setLastHeartbeatAt(connection.getLastActiveTime());
-        context.setTokenIssuedAtMs(session.getLoginAt() == null ? 0L : session.getLoginAt());
-        context.setTokenExpiresAtMs(session.getExpiresAt() == null ? 0L : session.getExpiresAt());
-        // IM Token 刚完成本地验签与撤销检查，首条命令复用默认 60 秒本地租约。
-        context.setSessionValidatedAt(System.currentTimeMillis());
         connection.setUserID(session.getUserId());
-        connection.setTokenVersion(session.getTokenVersion());
+        connection.setTenantId(session.getTenantId());
+        connection.setSessionId(session.getSessionId());
         connection.setDeviceId(session.getDeviceId());
         connection.setPlatformType(platformType);
-        connection.setSessionId(session.getSessionId());
-        connection.setTenantId(session.getTenantId());
         connection.setPlatform(session.getPlatform());
+        connection.setClientVersion(session.getClientVersion());
+        connection.setTokenVersion(session.getTokenVersion());
+        connection.setTokenIssuedAtMs(session.getLoginAt() == null ? 0L : session.getLoginAt());
+        connection.setTokenExpiresAtMs(session.getExpiresAt() == null ? 0L : session.getExpiresAt());
+        // IM Token 刚完成本地验签与撤销检查，首条命令复用默认 60 秒本地租约。
+        connection.setSessionValidatedAt(System.currentTimeMillis());
     }
 
     private MultiLoginStrategy currentMultiLoginStrategy() {

@@ -11,7 +11,6 @@ import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import org.junit.jupiter.api.Test;
@@ -105,14 +104,14 @@ class ChatMessageHandlerTest {
         verifyNoInteractions(sendService);
     }
 
-    private static ChatMessageHandler handler(LocalMessageSendService sendService, ConnectionSessionGuard guard) {
+    private static ChatSendMessageHandler handler(LocalMessageSendService sendService, ConnectionSessionGuard guard) {
         return handler(sendService, guard, properties());
     }
 
-    private static ChatMessageHandler handler(
+    private static ChatSendMessageHandler handler(
             LocalMessageSendService sendService, ConnectionSessionGuard guard,
             ServerProperties properties) {
-        return new ChatMessageHandler(guard, properties, sendService, null, null);
+        return new ChatSendMessageHandler(guard, properties, sendService, null, null);
     }
 
     private static ServerProperties properties() {
@@ -142,13 +141,10 @@ class ChatMessageHandlerTest {
         connection.setConnectionID("conn-1");
         connection.setUserID("user-1");
         connection.setAuthenticated("token");
-        ConnectionContext context = new ConnectionContext();
-        context.setConnId("conn-1");
-        context.setUserId("user-1");
-        context.setSessionId("session-1");
-        context.setPlatformCode(PlatformType.IOS);
-        context.setState(ConnectionState.AUTHENTICATED);
-        connection.setContext(context);
+        connection.setUserID("user-1");
+        connection.setSessionId("session-1");
+        connection.setPlatformType(PlatformType.IOS);
+        connection.setState(ConnectionState.AUTHENTICATED);
         return connection;
     }
 }

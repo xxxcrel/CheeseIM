@@ -7,7 +7,6 @@ import com.cheeseocean.im.common.api.message.MessageMutationService;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatRevokeCommand;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
-import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -67,10 +66,8 @@ class ChatRevokeMessageHandlerTest {
         connection.setConnectionID("conn-1");
         connection.setUserID("user-1");
         connection.setAuthenticated("token");
-        ConnectionContext context = new ConnectionContext();
-        context.setUserId("user-1");
-        context.setState(ConnectionState.AUTHENTICATED);
-        connection.setContext(context);
+        connection.setUserID("user-1");
+        connection.setState(ConnectionState.AUTHENTICATED);
         return connection;
     }
 }

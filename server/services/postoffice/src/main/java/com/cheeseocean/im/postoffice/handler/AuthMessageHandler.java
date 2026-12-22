@@ -14,7 +14,7 @@ import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.postoffice.auth.AuthAdmissionLimiter;
-import com.cheeseocean.im.postoffice.connection.ConnectionBindService;
+import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
@@ -35,17 +35,17 @@ public class AuthMessageHandler implements MessageHandler {
 
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
-    private final ConnectionBindService connectionBindService;
+    private final ConnectionManager connectionManager;
     private final ImTokenAuthenticator imTokenAuthenticator;
     private final AuthAdmissionLimiter authAdmissionLimiter;
     private final LifecycleStateProvider lifecycleStateProvider;
 
     public AuthMessageHandler(
-            ConnectionBindService connectionBindService,
+            ConnectionManager connectionManager,
             ObjectProvider<ImTokenAuthenticator> imTokenAuthenticatorProvider,
             ObjectProvider<AuthAdmissionLimiter> authAdmissionLimiterProvider,
             ObjectProvider<LifecycleStateProvider> lifecycleStateProvider) {
-        this.connectionBindService = connectionBindService;
+        this.connectionManager = connectionManager;
         this.imTokenAuthenticator = imTokenAuthenticatorProvider == null
                 ? null
                 : imTokenAuthenticatorProvider.getIfAvailable();
@@ -64,7 +64,7 @@ public class AuthMessageHandler implements MessageHandler {
             // 重连风暴下先短路已断开或已超时的连接，避免死连接空耗限流令牌、HS256 验签与 Redis RTT。
             if (connection == null
                     || (connection.getChannel() != null && !connection.getChannel().isActive())
-                    || connection.getStatus() == UserConnection.STATUS_DISCONNECTED) {
+                    || connection.isClosed()) {
                 ImMetrics.gatewayEvent("auth_dropped_inactive");
                 return HandleResult.failure("连接已关闭", null);
             }
@@ -107,7 +107,7 @@ public class AuthMessageHandler implements MessageHandler {
             ImTokenPrincipal principal = imTokenAuthenticator.authenticate(token.trim());
             SessionPrincipal session = principal.toSessionPrincipal();
 
-            boolean bound = connectionBindService.bindAuthenticated(connection, session);
+            boolean bound = connectionManager.addConnection(connection, session);
             if (!bound) {
                 logger.warn("Failed to bind connection to manager: userID={}, connectionID={}",
                         session.getUserId(), connection.getConnectionID());

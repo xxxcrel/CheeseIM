@@ -50,8 +50,7 @@ public class HeartbeatMessageHandler implements MessageHandler {
     public HandleResult handle(UserConnection connection, ClientEnvelope envelope) {
         try {
             if (!connection.isAuthenticated()) {
-                ServerEnvelope errorResp = ServerEnvelope.error(envelope.getRequestId(), 403, "连接未认证");
-                return HandleResult.failure("连接未认证", errorResp);
+                return HandleResult.failure("连接未认证", ServerEnvelope.error(envelope.getRequestId(), 403, "连接未认证"));
             }
 
             connectionSessionGuard.ensureSessionActive(connection);

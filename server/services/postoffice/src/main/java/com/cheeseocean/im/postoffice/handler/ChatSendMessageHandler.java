@@ -14,7 +14,6 @@ import com.cheeseocean.im.common.core.objectstorage.ObjectStorageException;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenSigner;
 import com.cheeseocean.im.common.core.util.MediaContentPreviewUtil;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
-import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
@@ -35,7 +34,7 @@ import java.util.concurrent.CompletableFuture;
  * @author xxxcrel
  */
 @Component
-public class ChatMessageHandler implements AsyncMessageHandler {
+public class ChatSendMessageHandler implements AsyncMessageHandler {
 
     public static final String ATTR_ATTACHMENT_TOKEN = "attachmentToken";
 
@@ -47,7 +46,7 @@ public class ChatMessageHandler implements AsyncMessageHandler {
     private final AttachmentTokenSigner attachmentTokenSigner;
     private final MeterRegistry meterRegistry;
 
-    public ChatMessageHandler(
+    public ChatSendMessageHandler(
             ConnectionSessionGuard connectionSessionGuard,
             ServerProperties serverProperties,
             LocalMessageSendService localMessageSendService,
@@ -74,14 +73,7 @@ public class ChatMessageHandler implements AsyncMessageHandler {
         boolean acquiredInflight = false;
         try {
             if (!connection.isAuthenticated()) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 403, "用户未认证，无法发送消息");
-                return CompletableFuture.completedFuture(HandleResult.failure("用户未认证", errorResp));
-            }
-
-            ConnectionContext context = connection.getContext();
-            if (context == null || !context.isAuthenticated()) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 403, "连接上下文无效");
-                return CompletableFuture.completedFuture(HandleResult.failure("连接上下文无效", errorResp));
+                return CompletableFuture.completedFuture(HandleResult.failure("连接未认证", ServerEnvelope.error(operationID, 403, "连接未认证")));
             }
 
             connectionSessionGuard.ensureSessionActive(connection);
@@ -124,7 +116,7 @@ public class ChatMessageHandler implements AsyncMessageHandler {
                         ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "消息处理失败");
                         return HandleResult.failure("消息处理失败", errorResp);
                     }
-                    return buildSendHandleResult(connection, context, msgData, operationID, deliveryResult);
+                    return buildSendHandleResult(connection, msgData, operationID, deliveryResult);
                 } finally {
                     connection.releaseInflightSend();
                 }
@@ -149,7 +141,6 @@ public class ChatMessageHandler implements AsyncMessageHandler {
 
     private HandleResult buildSendHandleResult(
             UserConnection connection,
-            ConnectionContext context,
             Message msgData,
             String operationID,
             SendMessageResp deliveryResult) {
@@ -168,7 +159,7 @@ public class ChatMessageHandler implements AsyncMessageHandler {
         }
 
         logger.debug("Message accepted successfully: userID={}, clientMsgID={}, serverMsgID={}",
-                context.getUserId(), msgData.getClientMsgId(), deliveryResult.getServerMsgId());
+                connection.getUserID(), msgData.getClientMsgId(), deliveryResult.getServerMsgId());
 
         ServerEnvelope sendMsgRespMsg = ServerEnvelope.chatSendAck(operationID, Map.of(
                 "serverMsgID", deliveryResult.getServerMsgId(),
@@ -200,13 +191,8 @@ public class ChatMessageHandler implements AsyncMessageHandler {
      * 补齐消息在服务端上下文中可确定的字段。
      */
     private void fillMessageContext(Message message, UserConnection connection) {
-        ConnectionContext context = connection.getContext();
-        if (context != null && context.getPlatformCode() != null) {
-            message.setPlatformType(context.getPlatformCode());
-        } else {
-            message.setPlatformType(connection.getPlatformType());
-        }
-        message.setSenderId(context != null && context.getUserId() != null ? context.getUserId() : connection.getUserID());
+        message.setPlatformType(connection.getPlatformType());
+        message.setSenderId(connection.getUserID());
         // 以下字段只允许可信服务端生成；客户端不能伪装系统消息或改变历史/投递策略。
         message.setSource(MessageSource.USER);
         message.setOptions(null);

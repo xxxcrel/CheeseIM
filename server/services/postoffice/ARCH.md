@@ -13,9 +13,9 @@
 
 TCP/WS 共用 `ProtoClientEnvelope` / `ProtoServerEnvelope`；异步在线投递同样经 `ProtoEnvelopeMapper` 编码为 Binary Frame，不再存在 JSON 命令体分支。
 
-TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前限制 envelope body，并按内容类型限制 content：文本 16 KiB、自定义 64 KiB、富媒体 metadata 32 KiB、其他 32 KiB。所有阈值在 `modules/postoffice.yml` 可通过环境变量覆盖。已读只允许 typed `CHAT_READ`。
+TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析前限制 envelope body，并按内容类型限制 content：文本 16 KiB、自定义 64 KiB、富媒体 metadata 32 KiB、其他 32 KiB。所有阈值在 `modules/postoffice.yml` 可通过环境变量覆盖。已读只允许 typed `CHAT_READ`。
 
-`CHAT_SEND` 只允许 TEXT/IMAGE/VOICE/VIDEO/FILE/LOCATION/CUSTOM。网关覆盖 sender/source/platform，并清除 options/serverMsgId/time/status/seq 等服务端字段；客户端不能伪装 SYSTEM/ADMIN、系统通知或改变历史/投递策略。`ChatMessageHandler` 实现 `AsyncMessageHandler`，直接经进程内 `LocalMessageSendService`（包装 `common-core` `MessageSendPipeline.sendMessageAsync`）完成 send-inbox 幂等、单跳 `business` 权限聚合与 `QueueAdapter.sendAsync` 非阻塞发布；broker ACK 后于独立有界 `postoffice-send-completion-*` 线程池执行 `markAccepted`/`release`，再切回通道 EventLoop 回写 `CHAT_SEND_ACK` / `ERROR`，保持 `postoffice` 零数据库依赖。网关接收时间由服务端采集，经 INGRESS 内部队列的 ProtoQueueMessage 传递。单连接在途异步发送受 `max-inflight-sends-per-conn`（默认 16）限制，超限直接返回 429。
+`CHAT_SEND` 只允许 TEXT/IMAGE/VOICE/VIDEO/FILE/LOCATION/CUSTOM。网关覆盖 sender/source/platform，并清除 options/serverMsgId/time/status/seq 等服务端字段；客户端不能伪装 SYSTEM/ADMIN、系统通知或改变历史/投递策略。`ChatSendMessageHandler` 实现 `AsyncMessageHandler`，直接经进程内 `LocalMessageSendService`（包装 `common-core` `MessageSendPipeline.sendMessageAsync`）完成 send-inbox 幂等、单跳 `business` 权限聚合与 `QueueAdapter.sendAsync` 非阻塞发布；broker ACK 后于独立有界 `postoffice-send-completion-*` 线程池执行 `markAccepted`/`release`，再切回通道 EventLoop 回写 `CHAT_SEND_ACK` / `ERROR`，保持 `postoffice` 零数据库依赖。网关接收时间由服务端采集，经 INGRESS 内部队列的 ProtoQueueMessage 传递。单连接在途异步发送受 `max-inflight-sends-per-conn`（默认 16）限制，超限直接返回 429。
 
 网关通过 `ImTokenAuthenticator` 本地执行 IM Token HS256 验签（支持 `secret` / `previousSecret` 双密钥平滑轮换）并单次查询 Redis `TokenRevocationStore`，零跨进程认证 RPC。`ProtoAuthRequest` 字段 1 承载 IM Token；同一 `(userId, deviceId, platform)` 在已认证连接上重发 `AUTH` 帧可原地刷新 `jti` 与过期时间。
 
@@ -28,7 +28,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatMessageHandler` 在 Protobuf 解析前�
 | `PostOfficeGatewayPushConfiguration` | `push/PostOfficeGatewayPushConfiguration.java` | 暴露同 JVM `LocalGatewayDeliveryHandler`（供 `all-in-one` 进程内零回环直派）与 `LocalAwareGatewayPushTransport`（底层 `NettyGatewayPushTransport` 无锁 CAS 异步建连合并）跨节点踢线客户端 |
 | `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压、按连接分片分发与 `AsyncMessageHandler` 异步回包基类；`WsServerHandler` 在 `channelActive` 即注册待认证连接配额，`TcpEnvelopeDecoder` 遇到非法魔数/版本/长度立即断开连接 |
 | `LocalMessageSendService` | `send/LocalMessageSendService.java` | 网关客户端上行消息唯一本地异步发送服务，包装 `MessageSendPipeline`、单聊与群聊短 TTL 放行 L1 缓存（含抖动与局部驱逐；群权限缓存发现跨版本或群类型变更时作废旧条目并整组回源 `postbook`，禁止 `Math.max` 混用版本）及独立有界 ACK 回调池（`postoffice-send-completion-*`），独立部署零数据库依赖 |
-| `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatMessageHandler` 实现以避免阻塞业务分片线程 |
+| `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatSendMessageHandler` 实现以避免阻塞业务分片线程 |
 | `ConnectionManager` / `LocalConnectionRegistry` | `connection/ConnectionManager.java`<br>`connection/LocalConnectionRegistry.java` | `LocalConnectionRegistry` 持纯内存连接索引、节点连接配额与分片锁；`ConnectionManager` 编排连接认证提升、全局登录租约与跨节点异步驱逐、在线路由同步及下行写入 |
 | `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
 | `OnlineDispatcherImpl` | `api/OnlineDispatcherImpl.java:67` | Dubbo/本地投递入口，仅执行本节点本地 dispatch；`RedisDeliveryDedupStore` 具备本地 L1 终态短路缓存，集群默认去重 TTL 为 120s |
@@ -103,8 +103,7 @@ RENEW/RELEASE 必须携带 connectionId + generation。节点每 60 秒主动批
 `ConnectionSessionGuard.ensureSessionActive`。不发心跳但持续业务流量也会触发到期复核；invalid 或异常
 不续租、不调用后续业务服务。租约内不增加逐条复核，心跳计数及 route/login lease buffer 行为保持。
 
-`ConnectionBindService` 接收 `ImTokenAuthenticator` 解析出的 principal，身份字段写入与认证状态提升
-均在 `ConnectionManager` 的 connection → user 分片锁内完成。提升要求本地索引仍持有**同一实例**、channel
+`AuthMessageHandler` 在 `ImTokenAuthenticator` 验签通过后，直接交由 `ConnectionManager.addConnection` 在 connection → user 分片锁内完成身份字段写入与认证状态提升。提升要求本地索引仍持有**同一实例**、channel
 活跃且状态为 pending；缺失/被替换/closing/closed/disconnected 直接拒绝，在路由注册、lease claim 和多端
 踢下线决策之前返回。移除在同一生命周期锁内标记 CLOSED 并只释放一次连接槽；移除先完成时，认证晚返回
 不能复活对象或索引。提升先获得锁时，随后移除清理 route、lease 和全部索引。

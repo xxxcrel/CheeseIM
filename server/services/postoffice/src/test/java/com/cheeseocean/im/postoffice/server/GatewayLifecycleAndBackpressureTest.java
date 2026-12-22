@@ -14,7 +14,6 @@ import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postoffice.config.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
@@ -520,11 +519,7 @@ class GatewayLifecycleAndBackpressureTest {
         conn.setConnectionID(connId);
         conn.setChannel(channel);
         conn.setProtocol("TCP");
-        conn.setStatus(UserConnection.STATUS_CONNECTED);
-        ConnectionContext ctx = new ConnectionContext();
-        ctx.setConnId(connId);
-        ctx.setState(ConnectionState.PENDING);
-        conn.setContext(ctx);
+        conn.setState(ConnectionState.PENDING);
         assertTrue(manager.registerPendingConnection(conn));
 
         SessionPrincipal principal = new SessionPrincipal();

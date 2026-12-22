@@ -7,7 +7,6 @@ import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
@@ -91,11 +90,8 @@ class WsServerHandlerTest {
         connection.setConnectionID("ws-conn");
         connection.setUserID("u100");
         connection.setAuthenticated("token");
-        ConnectionContext context = new ConnectionContext();
-        context.setConnId("ws-conn");
-        context.setUserId("u100");
-        context.setState(ConnectionState.AUTHENTICATED);
-        connection.setContext(context);
+        connection.setUserID("u100");
+        connection.setState(ConnectionState.AUTHENTICATED);
         return connection;
     }
 

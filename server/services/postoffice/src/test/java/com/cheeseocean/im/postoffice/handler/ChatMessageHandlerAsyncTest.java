@@ -16,7 +16,6 @@ import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.ConnectionContext;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import org.junit.jupiter.api.Test;
@@ -57,7 +56,7 @@ class ChatMessageHandlerAsyncTest {
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
         ServerProperties properties = new ServerProperties();
-        ChatMessageHandler handler = new ChatMessageHandler(guard, properties, localSend, null, null);
+        ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, properties, localSend, null, null);
         UserConnection conn = connection();
 
         Message clientMessage = message("user-2", "c-1");
@@ -97,7 +96,7 @@ class ChatMessageHandlerAsyncTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
-        ChatMessageHandler handler = new ChatMessageHandler(guard, new ServerProperties(), localSend, null, null);
+        ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, new ServerProperties(), localSend, null, null);
         UserConnection conn = connection();
 
         try {
@@ -128,7 +127,7 @@ class ChatMessageHandlerAsyncTest {
 
         ServerProperties properties = new ServerProperties();
         properties.getMessageLimits().setMaxInflightSendsPerConn(1);
-        ChatMessageHandler handler = new ChatMessageHandler(guard, properties, localSend, null, null);
+        ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, properties, localSend, null, null);
         UserConnection conn = connection();
 
         try {
@@ -209,13 +208,10 @@ class ChatMessageHandlerAsyncTest {
         connection.setConnectionID("conn-1");
         connection.setUserID("user-1");
         connection.setAuthenticated("token");
-        ConnectionContext context = new ConnectionContext();
-        context.setConnId("conn-1");
-        context.setUserId("user-1");
-        context.setSessionId("session-1");
-        context.setPlatformCode(PlatformType.IOS);
-        context.setState(ConnectionState.AUTHENTICATED);
-        connection.setContext(context);
+        connection.setUserID("user-1");
+        connection.setSessionId("session-1");
+        connection.setPlatformType(PlatformType.IOS);
+        connection.setState(ConnectionState.AUTHENTICATED);
         return connection;
     }
 }

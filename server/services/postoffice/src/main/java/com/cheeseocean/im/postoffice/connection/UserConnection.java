@@ -10,54 +10,68 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 网关用户长连接实体，封装 TCP/WebSocket 连接元数据、认证上下文与运行态计数。
+ * 网关用户长连接实体，统一承载物理通道句柄、认证身份、会话租约状态与流量背压计数。
  *
  * @author xxxcrel
  */
 @Data
 public class UserConnection implements Serializable {
 
-    public static final int STATUS_CONNECTING = 0;
-    public static final int STATUS_CONNECTED = 1;
-    public static final int STATUS_AUTHENTICATED = 2;
-    public static final int STATUS_DISCONNECTED = 3;
     private static final long serialVersionUID = 1L;
+    /** 累计收到的心跳帧次数。 */
     private final AtomicLong heartbeatCount = new AtomicLong(0);
+    /** 累计上行发送的聊天消息条数。 */
     private final AtomicLong sendMsgCount = new AtomicLong(0);
+    /** 累计网关从该连接接收到的协议帧总数。 */
     private final AtomicLong recvMsgCount = new AtomicLong(0);
     /** 当前在途异步 CHAT_SEND 计数，用于单连接背压限流。 */
     private final AtomicInteger inflightSends = new AtomicInteger(0);
     /** 连接全局唯一标识。 */
     private String connectionID;
+    /** 已认证归属用户 ID；未完成认证前为 null。 */
     private String userID;
     /** 终端平台枚举（1:iOS 2:Android 3:Windows 4:OSX 5:Web 6:MiniWeb 7:Linux 8:CLI）。 */
     private PlatformType platformType;
+    /** 当前连接绑定的服务端会话 ID（对应 IM Token jti）。 */
     private String sessionId;
+    /** 客户端设备唯一标识，用于多端路由与按设备踢线。 */
     private String deviceId;
+    /** 所属租户标识。 */
     private String tenantId;
+    /** 客户端上报的平台名称字符串（如 ios / android / web）。 */
     private String platform;
+    /** 客户端版本号。 */
+    private String clientVersion;
+    /** 认证时的 Token 版本号，用于校验旧令牌失效。 */
     private Long tokenVersion;
     /** Redis 全局登录 lease 的 fencing generation；未启用 lease 时为 null。 */
     private Long loginLeaseGeneration;
     /** 传输协议类型（TCP / WebSocket）。 */
     private String protocol;
+    /** 底层 Netty 物理通道句柄，不参与序列化。 */
     private transient Channel channel;
     /** 认证凭证标记（IM Token 认证态）。 */
     private String token;
+    /** 物理连接建立时间戳（毫秒）。 */
     private Long connectTime;
+    /** 最近一次收发消息或心跳活跃时间戳（毫秒）。 */
     private volatile Long lastActiveTime;
-    private volatile boolean authenticated;
+    /** 当前连接绑定 IM Token 的签发时间（毫秒）。 */
+    private volatile long tokenIssuedAtMs;
+    /** 当前连接绑定 IM Token 的过期时间（毫秒）；0 表示未指定。 */
+    private volatile long tokenExpiresAtMs;
+    /** 最近一次服务端撤销态检查成功时间；volatile 保障 EventLoop 心跳快速路径跨线程可见。 */
+    private volatile long sessionValidatedAt;
+    /** 客户端远端 IP 地址。 */
     private String clientIP;
+    /** 客户端 User-Agent（WebSocket 握手时采集）。 */
     private String userAgent;
-    /** 连接状态（0:连接中 1:已连接 2:已认证 3:已断开）。 */
-    private volatile int status;
-    private ConnectionContext context;
+    /** 连接生命周期状态（PENDING / AUTHENTICATED / CLOSING / CLOSED）。 */
+    private volatile ConnectionState state = ConnectionState.PENDING;
 
     public UserConnection() {
         this.connectTime = System.currentTimeMillis();
         this.lastActiveTime = System.currentTimeMillis();
-        this.authenticated = false;
-        this.status = STATUS_CONNECTING;
     }
 
     public UserConnection(String connectionID, String userID, Integer platformType, Channel channel) {
@@ -66,33 +80,29 @@ public class UserConnection implements Serializable {
         this.userID = userID;
         this.platformType = PlatformType.fromCode(platformType);
         this.channel = channel;
-        this.status = STATUS_CONNECTED;
+    }
+
+    public boolean isAuthenticated() {
+        return state == ConnectionState.AUTHENTICATED;
+    }
+
+    public boolean isClosed() {
+        return state == ConnectionState.CLOSED || state == ConnectionState.CLOSING;
     }
 
     public void updateLastActiveTime() {
         this.lastActiveTime = System.currentTimeMillis();
-        if (context != null) {
-            context.setLastHeartbeatAt(this.lastActiveTime);
-        }
     }
 
     public void setAuthenticated(String token) {
-        this.authenticated = true;
         this.token = token;
-        this.status = STATUS_AUTHENTICATED;
-        if (context != null) {
-            context.setState(ConnectionState.AUTHENTICATED);
-        }
+        this.state = ConnectionState.AUTHENTICATED;
         updateLastActiveTime();
     }
 
     /** 管理器移除连接时关闭本地认证态，防止排队业务继续复用已结束的生命周期。 */
     public void markClosed() {
-        this.authenticated = false;
-        this.status = STATUS_DISCONNECTED;
-        if (context != null) {
-            context.setState(ConnectionState.CLOSED);
-        }
+        this.state = ConnectionState.CLOSED;
     }
 
     public boolean isActive() {
@@ -100,7 +110,7 @@ public class UserConnection implements Serializable {
     }
 
     public boolean isTimeout(long timeoutMs) {
-        return status == STATUS_DISCONNECTED || System.currentTimeMillis() - lastActiveTime > timeoutMs;
+        return state == ConnectionState.CLOSED || System.currentTimeMillis() - lastActiveTime > timeoutMs;
     }
 
     public void incrementHeartbeat() {
