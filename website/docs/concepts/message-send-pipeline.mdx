@@ -103,7 +103,7 @@ flowchart TD
 **为什么要多这一步？**
 Redis `send-inbox` 存在 TTL（避免内存无限膨胀）。如果客户端发送成功后没收到 ACK 就离线，几小时后重连并重发同一 `clientMsgId`：此时 Redis 键已过期，`claim` 会返回 `CLAIMED`。如果没有持久映射恢复，这条旧消息就会被当成新消息重新分配 `seq` 并再次落盘，造成**跨时间窗口的重复历史消息**。
 
-### 3.5 权限校验与内联离线推送绑定
+### 3.5 权限校验与内联离线推送优化（省去第二次 Redis RTT）
 
 若 `claim.effectiveOfflinePush()` 为空（首次执行，非租约恢复）：
 
@@ -111,10 +111,24 @@ Redis `send-inbox` 存在 TTL（避免内存无限膨胀）。如果客户端发
 2. **权限聚合校验**：
    - **群聊（`ChatType.GROUP`）**：调用 `GroupMessageSendPermissionService.check`，校验群存在性、状态（解散/封禁）、成员身份及禁言状态，失败则释放租约并映射为对应 `ErrorCode`。
    - **单聊（`ChatType.PRIVATE`）**：非系统通知消息调用 `MessageSendPermissionService.check`，校验好友/黑名单/免打扰并可改写 `options.needOfflinePush`。
-3. **内联策略优化**：当 `MessageSendInboxStore.supportsInlineOfflinePushClaim()` 为 `true` 且权限校验未改写默认 `needOfflinePush` 时，直接复用 `claim` 阶段内联绑定的策略，**省去第二次 Redis Lua 往返**；仅当策略被权限决策改写时才调用 `bindEffectiveOfflinePush`。
+3. **内联策略优化（`inlineOfflinePushSupported`）**：
 
-**为什么要把静态指纹与动态 `needOfflinePush` 分离，并在首次固定策略？**
-- 接收方可能在消息重试的几秒内正好开启/关闭了“免打扰”。如果把 `needOfflinePush` 算进载荷指纹，重试就会被误判为 `IDEMPOTENCY_CONFLICT`；如果不在首次 `claim` 时锁定有效推送策略，租约恢复重试就可能改变同一条消息的推送行为。
+```mermaid
+flowchart TD
+    C["1. 首次 claimLua<br/>写入默认 defaultOfflinePush (通常为 true)<br/>置 offlinePushBound = 0，返回 null"] --> P["2. 执行内容过滤与权限校验<br/>(可能因接收方免打扰把 needOfflinePush 改为 false)"]
+    P --> CHK{"resolvedOfflinePush == defaultOfflinePush ?"}
+    CHK -->|"是 (绝大多数正常消息)"| FAST["免去第二次 Redis Lua!<br/>直接复用 resolvedOfflinePush<br/>Redis 中预设值已是正确策略"]
+    CHK -->|"否 (如免打扰改写为 false)"| BIND["发第二次 bindOfflinePushLua<br/>校验 ownerToken 围栏后<br/>覆写 offlinePush 并置 offlinePushBound = 1"]
+```
+
+**为什么要这样设计，内部原理是什么？**
+- **解决什么痛点**：如果不在 `claim` 时预设默认值，那么**每一条消息**在权限校验之后都必须再发一次 `bindEffectiveOfflinePush` Redis Lua 往返，高并发下 Redis QPS 与单条消息延迟（RTT）直接翻倍。
+- **为什么绝大多数消息能省掉第二次 RTT**：大多数消息并不会触发免打扰改写（`resolvedOfflinePush == defaultOfflinePush`）。`RedisMessageSendInboxStore` 在首次 `claimLua` 时已经顺手把 `defaultOfflinePush` 写进了 HASH 的 `offlinePush` 字段，因此只要权限校验没改写它，Java 侧就可以直接进入 MQ 发布，省下一次 Redis 交互。
+- **为什么还要 `offlinePushBound` 标记？**
+  - `claim` 时虽然预写了默认值，但此时还没经过权限校验，所以 `offlinePushBound = 0`。如果请求在权限校验前就崩溃、租约过期被重试接管，`claimLua` 检查 `offlinePushBound == 0` 仍会返回 `null`，强制接管请求重新执行权限校验，**防止把未校验的默认值当成最终策略**。
+  - 只有经过 `bindOfflinePushLua` 显式改写并置 `offlinePushBound = 1` 后，租约恢复才会收到非空策略并跳过重算。
+- **为什么要把静态指纹与动态 `needOfflinePush` 分离？**
+  - 接收方可能在消息重试的几秒内切换“免打扰”。若把 `needOfflinePush` 算进载荷指纹，重试就会被误判为 `IDEMPOTENCY_CONFLICT`。
 
 ### 3.6 全链路异步三分段与 Broker ACK 收口
 
