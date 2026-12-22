@@ -1,0 +1,125 @@
+---
+title: 网关分池与快心跳机制
+description: 详述 postoffice 长连接网关的五类线程池隔离模型、O(1) 连接分片保序、背压拒收策略与 EventLoop 无锁快心跳路径。
+---
+
+# 网关分池与快心跳机制 <StatusBadge status="implemented" />
+
+<Intro>
+`postoffice` 承担全量客户端 TCP/WS 长连接收发与下行直推。为防止慢认证、状态同步 RPC 或 MQ/Redis 抖动引发 Netty EventLoop 与分片队头阻塞，网关将命令处理拆分为五类隔离池，并对高频心跳提供零跨池的 EventLoop 快速路径。
+</Intro>
+
+<YouWillLearn>
+- `postoffice` 五类业务与异步执行池的职责划分与默认容量公式
+- 强序命令与非强序状态命令的分流策略
+- 快心跳（`tryHandleFastPath`）的命中条件与租约到期回退流程
+- 双重背压阈值（`429` 在途上限与 `503` 队列满载）的保护边界
+</YouWillLearn>
+
+## 1. 网关线程分池总览
+
+`AbstractGatewayChannelHandler` 是 TCP 与 WebSocket 通道共享的入站调度基类，Netty EventLoop 仅负责编解码、空闲检测、快心跳判断与最终回写，所有可能触发 Redis/Dubbo/MQ 的操作均通过 `BusinessMessageExecutor` 与 `LocalMessageSendService` 分池执行：
+
+```mermaid
+flowchart TD
+    IO["Netty EventLoop<br/>(收包 / Protobuf 解码 / 空闲检测)"] --> HB{"command == HEARTBEAT ?"}
+    HB -->|命中有效租约| FAST["快心跳路径<br/>更新内存计数 + 写异步 Buffer<br/>原地直返 pong"]
+    HB -->|租约过期/未认证| SHARD["有序分片池<br/>executors[shard]"]
+
+    IO -->|command == AUTH| AUTH["authExecutor<br/>(独立认证并发池)"]
+    IO -->|CHAT_DELIVERY / CHAT_READ / CHAT_TYPING| STATUS["statusExecutor<br/>(非强序状态并发池)"]
+    IO -->|CHAT_SEND / CHAT_REVOKE 等| SHARD
+
+    SHARD -->|ChatMessageHandler| INFLIGHT{"in-flight <= maxInflightSendsPerConn (16)?"}
+    INFLIGHT -->|超限| R429["立即回包 429"]
+    INFLIGHT -->|通过| PREP["prepareExecutor<br/>(postoffice-send-prepare-*)"]
+    PREP -->|QueueAdapter.sendAsync| MQ["INGRESS 队列 IO"]
+    MQ -->|Broker ACK| COMP["completionExecutor<br/>(postoffice-send-completion-*)"]
+    COMP -->|inEventLoop 切换| IO
+```
+
+## 2. 各执行池职责与默认规格
+
+### 2.1 `BusinessMessageExecutor` 三池隔离
+
+| 执行池 | 路由命令 | 队列模型与默认线程数 | 默认队列容量 | 满载策略 |
+| --- | --- | --- | --- | --- |
+| `authExecutor` | `AUTH` | 并发池；默认 `max(8, CPU * 4)` | `8,000` | `AbortPolicy`，立即返回 `503`，隔离重连风暴对已在线用户 `CHAT_SEND` 的阻塞 |
+| `statusExecutor` | `CHAT_DELIVERY`、`CHAT_READ`、`CHAT_TYPING` | 并发池；默认 `max(4, CPU * 2)` | `20,000` | `AbortPolicy`，立即返回 `503`，避免同步状态 RPC 阻塞同分片聊天消息 |
+| `executors[shard]` | `CHAT_SEND`、`CHAT_REVOKE`、回退 `HEARTBEAT` 等 | 固定单线程分片数组；总线程数默认 `max(2, CPU * 2)` | 总容量默认 `40,000`（均分到各 shard） | `AbortPolicy`，立即返回 `503`，保证单连接强序命令 FIFO |
+
+分片索引计算（`shardIndex(Channel)`）直接使用 Netty `channel.id().hashCode()` 经高位扰动后取模（`hash ^ (hash >>> 16)`），以 $O(1)$ 开销避免每次命令分配 `asLongText()` 长字符串。
+
+### 2.2 异步发送与投递完成池
+
+除了网关命令分发三池，上行与下行两条高并发异步链路各自持有独立有界完成池：
+
+1. **上行发送两段池（`LocalMessageSendService`）**：
+   - `prepareExecutor`（`postoffice-send-prepare-*`）：默认线程数 `max(8, CPU * 4)`，队列容量 `40,000`。负责 Redis `send-inbox` 抢占与 `postbook` 权限查询（含本地短 TTL L1 缓存）。
+   - `completionExecutor`（`postoffice-send-completion-*`）：默认线程数 `max(4, CPU * 2)`，队列容量 `50,000`。负责 Broker ACK 后的 `markAccepted` / `release`，避免阻塞 Kafka producer I/O 线程。
+2. **下行投递结算池（`DeliveryWriteFinalizer`）**：
+   - 默认线程数 `max(8, CPU * 2)`，队列容量 `50,000`。所有 `OnlineDispatcherImpl` 写入回执的 Redis 去重 `commit` / `abort` 均在此池结算，禁止在 Netty EventLoop 上同步等待或借用连接。
+
+### 2.3 连接级背压与回调切回
+
+- **单连接在途上限**：`ChatMessageHandler` 在提交异步发送前调用 `connection.tryAcquireInflightSend(maxInflightSendsPerConn)`（默认 `16`），防止慢下游导致单连接在途请求无限积压内存；超限立即返回 `429`。
+- **EventLoop 线程切换**：`AbstractGatewayChannelHandler` 在 `AsyncMessageHandler.handleAsync` 返回的 `CompletableFuture` 完成时，检查 `ctx.executor().inEventLoop()`，若不在当前通道 EventLoop 线程则通过 `ctx.executor().execute(...)` 切回后再写入响应帧。
+
+## 3. 快心跳（Fast-Path）与租约兜底机制
+
+在百万级长连接场景下，客户端心跳是最密集的上行命令。若每次心跳都进入 `BusinessMessageExecutor` 并触发 Redis 撤销态检查，会消耗大量分片队列与 Redis RTT。因此 `postoffice` 采用**内存租约快路径 + 批量缓冲刷写 + 周期性兜底复核**的设计：
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant EL as Netty EventLoop
+    participant Guard as ConnectionSessionGuard
+    participant Buf as Route & LoginLease Buffers
+    participant Pool as BusinessMessageExecutor
+
+    C->>EL: HEARTBEAT
+    EL->>Guard: isLeaseValid(connection)
+    alt 已认证 && token 未过期 && 距上次复核 < intervalMs (默认 60s)
+        Guard-->>EL: true (零锁、零 Redis IO)
+        EL->>Buf: record(connection) (仅写入分片内存缓冲)
+        EL-->>C: ServerEnvelope.heartbeat("pong")
+    else 未认证或本地租约已到期
+        Guard-->>EL: false
+        EL->>Pool: submit(HEARTBEAT)
+        Pool->>Guard: ensureSessionActive(connection) (按 connection 加锁单飞)
+        alt Token 有效且未被撤销
+            Guard-->>Pool: 刷新 sessionValidatedAt 并放行
+            Pool->>Buf: record(connection)
+            Pool-->>C: ServerEnvelope.heartbeat("pong")
+        else Token 过期或已被撤销
+            Guard-->>Pool: 抛出 IllegalStateException
+            Pool-->>C: 403 Error 并关闭连接
+        end
+    end
+```
+
+### 3.1 快心跳命中条件（`ConnectionSessionGuard.isLeaseValid`）
+
+`HeartbeatMessageHandler.tryHandleFastPath` 直接在 Netty EventLoop 上执行，仅当以下条件全部满足时才命中快速路径：
+
+1. 连接已完成认证，且 `ConnectionContext` 绑定的 `sessionId` 非空；
+2. 本地记录的 `tokenExpiresAtMs` 未过期；
+3. 当前时间距离上次会话复核时间 `sessionValidatedAt` 小于租约复核间隔（`session-validation.interval-ms`，默认 `60,000 ms`，下限 `5,000 ms`）。
+
+### 3.2 心跳状态缓冲与周期批刷
+
+命中快心跳或通过慢路径复核后，网关都不会对 Redis 发起同步单条 `EXPIRE`：
+
+- `RouteHeartbeatBuffer` 与 `LoginLeaseHeartbeatBuffer` 均基于 `ShardedPeriodicBatchBuffer` 实现，将连接的心跳续期意图聚合到分片内存缓冲中；
+- 后台按 `route-heartbeat.persist-interval-ms`（默认 `60,000 ms`）与 `flush-batch-size`（默认 `20,000`）批量调用 Redis Lua / Pipeline 刷新在线路由 TTL 与登录租约 TTL。
+
+### 3.3 实时踢线与租约兜底的配合
+
+- **实时性**：用户被封禁、改密或同端互踢时，控制面优先通过 `KickoffCommandService` 经 `GatewayPushTransport` 直推目标网关执行 `LocalKickoffExecutor` 立即断开连接。
+- **兜底性**：即使跨节点直推通知丢失，`ConnectionSessionGuard` 也会在本地 `60s` 租约到期后的下一次心跳或业务命令时，通过 `ensureSessionActive`（对同一 `connection` 单飞加锁）回查 `ImTokenAuthenticator.verifyNotRevoked`，拒绝请求并关闭连接。
+
+## 相关文档
+
+- 发送核心管线：[MessageSendPipeline 详细设计](/docs/concepts/message-send-pipeline)
+- 网关模块总览：[postoffice](/docs/server/postoffice)
+- 认证与踢线体系：[认证与会话模型](/docs/concepts/authentication)

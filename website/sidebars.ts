@@ -22,6 +22,8 @@ const sidebars: SidebarsConfig = {
         'concepts/overall-architecture',
         'concepts/postal-domain-model',
         'concepts/message-lifecycle',
+        'concepts/message-send-pipeline',
+        'concepts/gateway-threading-heartbeat',
         'concepts/message-sequence',
         'concepts/ack-mechanism',
         'concepts/read-receipt-flow',
