@@ -500,6 +500,70 @@ tasks.named('check') {
     dependsOn tasks.named('verifyModuleDependencyGraphBoundary')
     dependsOn tasks.named('verifyPackageOwnershipBoundary')
     dependsOn tasks.named('verifyCodeConventions')
+    dependsOn tasks.named('verifyErrorHandlingGates')
+}
+
+def errorHandlingGateSources = files(
+        fileTree('common/common-api/src/main/java') { include '**/*.java' },
+        fileTree('common/common-core/src/main/java') { include '**/*.java' },
+        fileTree('common/ops-api/src/main/java') { include '**/*.java' },
+        fileTree('services/postdesk/src/main/java') { include '**/*.java' },
+        fileTree('services/postbook/src/main/java') { include '**/*.java' },
+        fileTree('services/postoffice/src/main/java') { include '**/*.java' },
+        fileTree('services/postbox/src/main/java') { include '**/*.java' },
+        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
+        fileTree('services/postman/src/main/java') { include '**/*.java' },
+        fileTree('services/postdepot/src/main/java') { include '**/*.java' },
+        fileTree('infra/infra-queue/src/main/java') { include '**/*.java' },
+        fileTree('infra/infra-state/src/main/java') { include '**/*.java' },
+        fileTree('infra/ops-agent/src/main/java') { include '**/*.java' },
+        fileTree('runtime/ops-center/src/main/java') { include '**/*.java' },
+        fileTree('runtime/ops-cli/src/main/java') { include '**/*.java' }
+)
+
+tasks.register('verifyErrorHandlingGates') {
+    group = 'verification'
+    description = '门禁检查：Gateway 禁止硬编码错误、Controller 禁止透传异常消息、日志禁止中文模板。'
+    inputs.files(errorHandlingGateSources)
+    doLast { task ->
+        def violations = []
+        task.inputs.files.files.each { File source ->
+            def path = source.path.replace('\\', '/')
+            def text = source.getText('UTF-8')
+
+            // 1. Gateway 禁止在 GatewayErrorMapper 之外直接调用 ServerEnvelope.error(...)
+            if (path.contains('/services/postoffice/src/main/java/')
+                    && !path.endsWith('/GatewayErrorMapper.java')
+                    && text =~ /\bServerEnvelope\.error\s*\(/) {
+                violations << "Gateway hardcodes ServerEnvelope.error outside GatewayErrorMapper: ${source}"
+            }
+
+            // 2. Controller / Advice / Filter / Interceptor / Mapper 禁止直接透传异常 getMessage()
+            if ((path.contains('/services/postdesk/src/main/java/') || path.contains('/runtime/ops-center/src/main/java/'))
+                    && (path.contains('/controller/') || path.contains('/exception/') || path.contains('/filter/')
+                    || path.contains('/interceptor/') || path.endsWith('OpsCenterExceptionHandler.java')
+                    || path.endsWith('OpsErrorMapper.java'))) {
+                text.eachLine { line, idx ->
+                    def codeOnly = line.replaceAll('//.*$', '')
+                    if (codeOnly =~ /\b\w+\.getMessage\s*\(\s*\)/) {
+                        violations << "Web edge leaks exception.getMessage(): ${source}:${idx + 1}"
+                    }
+                }
+            }
+
+            // 3. 生产日志语句禁止包含中文字符（允许 JavaDoc 与注释中的中文）
+            def logMatcher = (text =~ /\blog\.(?:trace|debug|info|warn|error)\s*\(\s*"([^"\\]*(?:\\.[^"\\]*)*)"/)
+            while (logMatcher.find()) {
+                def template = logMatcher.group(1)
+                if (template =~ /[\u4e00-\u9fff]/) {
+                    violations << "Chinese log template in production code (${template}): ${source}"
+                }
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException(violations.join(System.lineSeparator()))
+        }
+    }
 }
 
 subprojects {
@@ -636,6 +700,7 @@ subprojects {
         dependsOn rootProject.tasks.named('verifyBusinessStorageArchitectureBoundary')
         dependsOn rootProject.tasks.named('verifyStateArchitectureBoundary')
         dependsOn rootProject.tasks.named('verifyCodeConventions')
+        dependsOn rootProject.tasks.named('verifyErrorHandlingGates')
     }
 
     tasks.withType(JavaExec).configureEach {

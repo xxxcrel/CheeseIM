@@ -1,5 +1,6 @@
 package com.cheeseocean.im.common.core.concurrent;
 
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import org.slf4j.Logger;
 
@@ -318,8 +319,8 @@ public final class ShardedAsyncBatchWriter<K, V> {
             batchPersister.accept(values);
             return;
         } catch (RuntimeException firstFailure) {
-            log.warn("{} 停机批落盘首次失败，短暂退避后重试并按需逐条隔离，chunkSize={}",
-                    metricName, chunk.size(), firstFailure);
+            log.warn("event=writer_shutdown_batch_retry writer={} chunkSize={}",
+                    metricName, chunk.size(), SafeLogSanitizer.sanitizeThrowable(firstFailure));
         }
         try {
             Thread.sleep(SHUTDOWN_RETRY_PAUSE_MS);
@@ -330,8 +331,8 @@ public final class ShardedAsyncBatchWriter<K, V> {
             batchPersister.accept(values);
             return;
         } catch (RuntimeException retryFailure) {
-            log.warn("{} 停机批落盘重试仍失败，转为逐条隔离持久化避免连坐健康记录，chunkSize={}",
-                    metricName, chunk.size(), retryFailure);
+            log.warn("event=writer_shutdown_batch_isolating writer={} chunkSize={}",
+                    metricName, chunk.size(), SafeLogSanitizer.sanitizeThrowable(retryFailure));
         }
         for (Envelope<K, V> entry : chunk) {
             try {
@@ -340,8 +341,9 @@ public final class ShardedAsyncBatchWriter<K, V> {
             } catch (RuntimeException itemFailure) {
                 exhaustedFailures.incrementAndGet();
                 ImMetrics.writer(metricName, "shutdown_drop");
-                log.error("{} 停机逐条隔离落盘最终失败：key={} attempts={}",
-                        metricName, entry.coalesceKey(), entry.attempts(), itemFailure);
+                log.error("event=writer_shutdown_item_failed writer={} key={} attempts={}",
+                        metricName, entry.coalesceKey(), entry.attempts(),
+                        SafeLogSanitizer.sanitizeThrowable(itemFailure));
             }
         }
     }
@@ -387,7 +389,8 @@ public final class ShardedAsyncBatchWriter<K, V> {
                 Thread.currentThread().interrupt();
                 break;
             } catch (Exception exception) {
-                log.error("{} write-behind drain 异常", metricName, exception);
+                log.error("event=writer_drain_failed writer={}", metricName,
+                        SafeLogSanitizer.sanitizeThrowable(exception));
             }
         }
     }
@@ -483,8 +486,9 @@ public final class ShardedAsyncBatchWriter<K, V> {
             }
             exhaustedFailures.incrementAndGet();
             ImMetrics.writer(metricName, "shutdown_drop");
-            log.error("{} 停机 drain 最终失败：key={} attempts={}",
-                    metricName, entry.coalesceKey(), entry.attempts(), exception);
+            log.error("event=writer_shutdown_drain_failed writer={} key={} attempts={}",
+                    metricName, entry.coalesceKey(), entry.attempts(),
+                    SafeLogSanitizer.sanitizeThrowable(exception));
             return;
         }
         int nextAttempts = entry.attempts() + 1;
@@ -495,8 +499,9 @@ public final class ShardedAsyncBatchWriter<K, V> {
             }
             exhaustedFailures.incrementAndGet();
             ImMetrics.writer(metricName, "retry_dropped");
-            log.error("{} 超过最大重试次数且逐条隔离失败，放弃重试防止死循环：key={} attempts={}",
-                    metricName, entry.coalesceKey(), entry.attempts(), exception);
+            log.error("event=writer_retry_exhausted writer={} key={} attempts={}",
+                    metricName, entry.coalesceKey(), entry.attempts(),
+                    SafeLogSanitizer.sanitizeThrowable(exception));
             return;
         }
         Envelope<K, V> retryEntry = new Envelope<>(
@@ -507,8 +512,9 @@ public final class ShardedAsyncBatchWriter<K, V> {
         if (targetFallback.offer(retryEntry)) {
             retryScheduled.incrementAndGet();
             ImMetrics.writer(metricName, "retry");
-            log.warn("{} 持久化失败，已进入回退队列：key={} attempt={}",
-                    metricName, entry.coalesceKey(), nextAttempts, exception);
+            log.warn("event=writer_persist_requeued writer={} key={} attempt={}",
+                    metricName, entry.coalesceKey(), nextAttempts,
+                    SafeLogSanitizer.sanitizeThrowable(exception));
             return;
         }
         // 回退队列已满时有界合并进 worker 本地聚合缓冲，既防消费者阻塞自死锁，也防异常期间无界增长 OOM。
@@ -534,8 +540,8 @@ public final class ShardedAsyncBatchWriter<K, V> {
         }
         exhaustedFailures.incrementAndGet();
         ImMetrics.writer(metricName, "retry_dropped");
-        log.error("{} 回退队列与本地重试缓冲均已满且逐条隔离失败，放弃重试：key={}",
-                metricName, entry.coalesceKey(), exception);
+        log.error("event=writer_backpressure_dropped writer={} key={}",
+                metricName, entry.coalesceKey(), SafeLogSanitizer.sanitizeThrowable(exception));
     }
 
     private boolean tryIsolateSingleEntry(Envelope<K, V> entry, String successMetric) {
@@ -581,7 +587,7 @@ public final class ShardedAsyncBatchWriter<K, V> {
         }
         if (workers.stream().anyMatch(Thread::isAlive)) {
             ImMetrics.writer(metricName, "shutdown_timeout");
-            log.error("{} 停机等待 drain 超时，仍有持久化线程未退出", metricName);
+            log.error("event=writer_shutdown_timeout writer={}", metricName);
         }
     }
 

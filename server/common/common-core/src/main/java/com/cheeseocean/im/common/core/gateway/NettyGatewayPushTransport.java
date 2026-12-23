@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.api.enums.GatewayPushFrameType;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
 import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -296,7 +297,8 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
             releasePermitOnce.run();
             session.recordTransportFailure(properties, halfOpenProbe);
             endpointCache.remove(gatewayNode);
-            log.debug("发起直连推流建连异常，gatewayNode={}", gatewayNode, exception);
+            log.debug("event=direct_push_connect_failed gatewayNode={}", gatewayNode,
+                    SafeLogSanitizer.sanitizeThrowable(exception));
             return CompletableFuture.completedFuture(
                     FrameOutcome.fallback(GatewayPushFailureReason.CHANNEL_UNAVAILABLE, exception.getClass().getSimpleName()));
         }
@@ -381,7 +383,8 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
                 }
                 session.recordTransportFailure(properties, halfOpenProbe);
                 endpointCache.remove(gatewayNode);
-                log.debug("直连推流失败，gatewayNode={}", gatewayNode, cause);
+                log.debug("event=direct_push_failed gatewayNode={}", gatewayNode,
+                        SafeLogSanitizer.sanitizeThrowable(cause));
                 return FrameOutcome.fallback(GatewayPushFailureReason.TRANSPORT_ERROR, cause.getClass().getSimpleName());
             });
         } catch (Exception exception) {
@@ -389,7 +392,8 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
             releasePermitOnce.run();
             session.recordTransportFailure(properties, halfOpenProbe);
             endpointCache.remove(gatewayNode);
-            log.debug("直连推流失败，gatewayNode={}", gatewayNode, exception);
+            log.debug("event=direct_push_failed gatewayNode={}", gatewayNode,
+                    SafeLogSanitizer.sanitizeThrowable(exception));
             return CompletableFuture.completedFuture(
                     FrameOutcome.fallback(GatewayPushFailureReason.TRANSPORT_ERROR, exception.getClass().getSimpleName()));
         }
@@ -490,7 +494,8 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
         try {
             resolved = endpointResolver.apply(gatewayNode);
         } catch (Exception exception) {
-            log.debug("查询直连推流节点地址失败，gatewayNode={}", gatewayNode, exception);
+            log.debug("event=direct_push_endpoint_resolve_failed gatewayNode={}", gatewayNode,
+                    SafeLogSanitizer.sanitizeThrowable(exception));
         }
         String normalized = (resolved == null || resolved.isBlank()) ? null : resolved.trim();
         long ttl = normalized == null
@@ -596,7 +601,8 @@ public class NettyGatewayPushTransport implements AsyncGatewayPushTransport {
                 return connectResult;
             } catch (Exception exception) {
                 slot.connecting.compareAndSet(created, null);
-                log.debug("建立直连推流连接失败，gatewayNode={}, endpoint={}", session.gatewayNode, endpoint, exception);
+                log.debug("event=direct_push_channel_connect_failed gatewayNode={} endpoint={}",
+                        session.gatewayNode, endpoint, SafeLogSanitizer.sanitizeThrowable(exception));
                 connectResult.complete(null);
                 return connectResult;
             }

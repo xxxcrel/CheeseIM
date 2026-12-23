@@ -9,6 +9,7 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionRequest;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
@@ -176,10 +177,10 @@ public class MessageSendPipeline {
         }
         if (emergencyGuard != null) {
             if (emergencyGuard.isMaintenanceReadonly()) {
-                return PreparedSend.immediate(rejectedResp(msg, ErrorCode.MSG_SEND_FAILED));
+                return PreparedSend.immediate(rejectedResp(msg, ErrorCode.SERVICE_MAINTENANCE));
             }
             if (msg.getChatType() == ChatType.GROUP && !emergencyGuard.isGroupChatSendEnabled()) {
-                return PreparedSend.immediate(rejectedResp(msg, ErrorCode.MSG_SEND_FAILED));
+                return PreparedSend.immediate(rejectedResp(msg, ErrorCode.SERVICE_MAINTENANCE));
             }
         }
         if (msg.getGatewayRecvAtMs() <= 0L) {
@@ -237,7 +238,7 @@ public class MessageSendPipeline {
 
         // 已落盘确认过，直接幂等返回既有 serverMsgId 与受理时间。
         if (claim.status() == MessageSendInboxStore.ClaimStatus.ACCEPTED) {
-            return PreparedSend.immediate(buildResp(msg, true, claim.acceptedAt(), ErrorCode.SUCCESS));
+            return PreparedSend.immediate(acceptedResp(msg, claim.acceptedAt()));
         }
         // 前序请求仍在有效租约内执行，拒绝并发重复受理。
         if (claim.status() == MessageSendInboxStore.ClaimStatus.IN_PROGRESS) {
@@ -311,7 +312,7 @@ public class MessageSendPipeline {
         if (acceptance.firstAccepted()) {
             ImMetrics.chatSendFirstAccepted();
         }
-        return buildResp(prepared.message(), true, acceptance.acceptedAt(), ErrorCode.SUCCESS);
+        return acceptedResp(prepared.message(), acceptance.acceptedAt());
     }
 
     private static RuntimeException unwrapRuntime(Throwable throwable) {
@@ -393,11 +394,11 @@ public class MessageSendPipeline {
                     payloadFingerprint,
                     existing.getServerMsgId(),
                     acceptedAt).acceptedAt();
-            return buildResp(msg, true, recordedAcceptedAt > 0L ? recordedAcceptedAt : acceptedAt, ErrorCode.SUCCESS);
+            return acceptedResp(msg, recordedAcceptedAt > 0L ? recordedAcceptedAt : acceptedAt);
         } catch (RuntimeException exception) {
             if (!existing.getServerMsgId().equals(claimedServerMsgId)) {
                 releaseAfterFailure(inboxKey, ownerToken, exception);
-                return buildResp(msg, true, acceptedAt, ErrorCode.SUCCESS);
+                return acceptedResp(msg, acceptedAt);
             }
             throw exception;
         }
@@ -423,7 +424,7 @@ public class MessageSendPipeline {
         GroupMessageSendPermissionService permissionService =
                 groupMessageSendPermissionSupplier == null ? null : groupMessageSendPermissionSupplier.get();
         if (permissionService == null) {
-            return rejectedResp(message, ErrorCode.INTERNAL_ERROR);
+            return rejectedResp(message, ErrorCode.SERVICE_UNAVAILABLE);
         }
         GroupMessageSendPermissionRequest request = new GroupMessageSendPermissionRequest();
         request.setGroupId(message.getGroupId());
@@ -432,25 +433,28 @@ public class MessageSendPipeline {
         GroupMessageSendPermissionDecision decision =
                 result == null ? null : result.decisionFor(message.getSenderId());
         if (result == null || decision == null) {
-            return rejectedResp(message, ErrorCode.INTERNAL_ERROR);
+            return rejectedResp(message, ErrorCode.SERVICE_UNAVAILABLE);
         }
         if (!decision.isAllowed()) {
             return rejectedResp(message, groupPermissionError(decision.permission()));
         }
         if (result.getGroupType() == null) {
-            return rejectedResp(message, ErrorCode.INTERNAL_ERROR);
+            return rejectedResp(message, ErrorCode.SERVICE_UNAVAILABLE);
         }
         return null;
     }
 
     private ErrorCode groupPermissionError(GroupSendPermissionCode permission) {
+        if (permission == null) {
+            return ErrorCode.SERVICE_UNAVAILABLE;
+        }
         return switch (permission) {
             case GROUP_NOT_FOUND -> ErrorCode.GROUP_NOT_FOUND;
             case GROUP_DISBANDED, GROUP_BANNED -> ErrorCode.GROUP_UNAVAILABLE;
             case NOT_MEMBER -> ErrorCode.GROUP_NOT_MEMBER;
             case MEMBER_MUTED -> ErrorCode.GROUP_MEMBER_MUTED;
             case INVALID_REQUEST -> ErrorCode.INVALID_PARAM;
-            case ALLOWED -> ErrorCode.SUCCESS;
+            case ALLOWED -> ErrorCode.INTERNAL_ERROR;
         };
     }
 
@@ -480,21 +484,23 @@ public class MessageSendPipeline {
         MessageSendPermissionService permissionService =
                 messageSendPermissionSupplier == null ? null : messageSendPermissionSupplier.get();
         if (permissionService == null) {
-            return rejectedResp(req);
+            return rejectedResp(req, ErrorCode.SERVICE_UNAVAILABLE);
         }
         MessageSendPermissionRequest request = new MessageSendPermissionRequest();
         request.setSenderId(req.getSenderId());
         request.setReceiverId(req.getReceiverId());
         request.setConversationId(conversationId);
         MessageSendPermissionResult permission = permissionService.check(request);
-
-        if (permission == null || permission.isBlockedByReceiver()) {
-            return rejectedResp(req);
+        if (permission == null) {
+            return rejectedResp(req, ErrorCode.SERVICE_UNAVAILABLE);
+        }
+        if (permission.isBlockedByReceiver()) {
+            return rejectedResp(req, ErrorCode.MSG_SEND_FAILED);
         }
 
         ReceiveOption globalOpt = ReceiveOption.fromCode(permission.getGlobalReceiveOption());
         if (globalOpt == ReceiveOption.BLOCK) {
-            return rejectedResp(req);
+            return rejectedResp(req, ErrorCode.MSG_SEND_FAILED);
         }
         if (globalOpt == ReceiveOption.DO_NOT_DISTURB) {
             options.setNeedOfflinePush(false);
@@ -502,7 +508,7 @@ public class MessageSendPipeline {
 
         ReceiveOption convOpt = ReceiveOption.fromCode(permission.getConversationReceiveOption());
         if (convOpt == ReceiveOption.BLOCK) {
-            return rejectedResp(req);
+            return rejectedResp(req, ErrorCode.MSG_SEND_FAILED);
         }
         if (convOpt == ReceiveOption.DO_NOT_DISTURB) {
             options.setNeedOfflinePush(false);
@@ -511,30 +517,15 @@ public class MessageSendPipeline {
         return null;
     }
 
-    private static SendMessageResp buildResp(
-            Message msg,
-            boolean accepted,
-            long acceptedAt,
-            ErrorCode errorCode) {
-        SendMessageResp resp = new SendMessageResp();
-        resp.setAccepted(accepted);
-        ErrorCode stableError = accepted ? ErrorCode.SUCCESS : errorCode;
-        resp.setErrorCode(stableError.getCode());
-        resp.setErrorMessage(stableError.getDesc());
-        if (accepted) {
-            resp.setAcceptedAt(acceptedAt);
-        }
-        resp.setClientMsgId(msg.getClientMsgId());
-        resp.setServerMsgId(msg.getServerMsgId());
-        return resp;
-    }
-
-    private static SendMessageResp rejectedResp(Message msg) {
-        return rejectedResp(msg, ErrorCode.MSG_SEND_FAILED);
+    private static SendMessageResp acceptedResp(Message msg, long acceptedAt) {
+        return SendMessageResp.accepted(msg.getClientMsgId(), msg.getServerMsgId(), acceptedAt);
     }
 
     private static SendMessageResp rejectedResp(Message msg, ErrorCode errorCode) {
-        return buildResp(msg, false, 0L, errorCode);
+        ErrorCode effective = (errorCode == null || errorCode == ErrorCode.SUCCESS)
+                ? ErrorCode.INTERNAL_ERROR
+                : errorCode;
+        return SendMessageResp.rejected(effective, msg == null ? null : msg.getClientMsgId());
     }
 
     private static void recordSendOutcome(String result, long startedAtNanos) {
@@ -550,6 +541,9 @@ public class MessageSendPipeline {
             if (current instanceof RejectedExecutionException) {
                 return OpsConstants.RESULT_REJECTED;
             }
+            if (current instanceof BusinessException businessException) {
+                return classifyErrorCode(businessException.getErrorCode());
+            }
         }
         return fallback;
     }
@@ -562,21 +556,27 @@ public class MessageSendPipeline {
             return OpsConstants.RESULT_ACCEPTED;
         }
         int code = resp.getErrorCode();
-        if (code == ErrorCode.MSG_CONTENT_BLOCKED.getCode()) {
-            return OpsConstants.RESULT_CONTENT_BLOCKED;
-        }
-        if (code == ErrorCode.INVALID_PARAM.getCode()) {
-            return OpsConstants.RESULT_INVALID_PARAM;
-        }
-        if (code == ErrorCode.INTERNAL_ERROR.getCode()) {
+        if (code <= 0) {
             return OpsConstants.RESULT_INTERNAL_ERROR;
         }
-        if (code == ErrorCode.GROUP_NOT_MEMBER.getCode()
-                || code == ErrorCode.GROUP_MEMBER_MUTED.getCode()
-                || code == ErrorCode.GROUP_UNAVAILABLE.getCode()
-                || code == ErrorCode.GROUP_NOT_FOUND.getCode()) {
-            return OpsConstants.RESULT_PERMISSION_DENIED;
+        return ErrorCode.findByCode(code)
+                .map(MessageSendPipeline::classifyErrorCode)
+                .orElse(OpsConstants.RESULT_INTERNAL_ERROR);
+    }
+
+    private static String classifyErrorCode(ErrorCode errorCode) {
+        if (errorCode == null || errorCode == ErrorCode.SUCCESS || errorCode == ErrorCode.INTERNAL_ERROR) {
+            return OpsConstants.RESULT_INTERNAL_ERROR;
         }
-        return OpsConstants.RESULT_REJECTED;
+        return switch (errorCode) {
+            case SERVICE_MAINTENANCE -> OpsConstants.RESULT_MAINTENANCE;
+            case SERVICE_UNAVAILABLE -> OpsConstants.RESULT_SERVICE_UNAVAILABLE;
+            case MSG_CONTENT_BLOCKED -> OpsConstants.RESULT_CONTENT_BLOCKED;
+            case INVALID_PARAM -> OpsConstants.RESULT_INVALID_PARAM;
+            case GROUP_NOT_MEMBER, GROUP_MEMBER_MUTED, GROUP_UNAVAILABLE, GROUP_NOT_FOUND,
+                    GROUP_PERMISSION_DENIED, CONVERSATION_ACCESS_DENIED, ACCESS_DENIED ->
+                    OpsConstants.RESULT_PERMISSION_DENIED;
+            default -> OpsConstants.RESULT_REJECTED;
+        };
     }
 }

@@ -1,4 +1,8 @@
 
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+
 apply plugin: 'com.google.protobuf'
 
 dependencies {
@@ -14,4 +18,157 @@ protobuf {
 
 tasks.withType(Copy).configureEach {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+abstract class BaseErrorCatalogTask extends DefaultTask {
+
+    @InputFiles
+    @Classpath
+    abstract ConfigurableFileCollection getClassesDirs()
+
+    protected byte[] generateCatalogBytes() {
+        URL[] urls = classesDirs.files.collect { it.toURI().toURL() } as URL[]
+        List<Map<String, Object>> entries = new ArrayList<>()
+        Set<Integer> seenCodes = new HashSet<>()
+        try (URLClassLoader loader = new URLClassLoader(urls, ClassLoader.getPlatformClassLoader())) {
+            Class<?> errorCodeClass = Class.forName('com.cheeseocean.im.common.api.enums.ErrorCode', true, loader)
+            Object[] constants = errorCodeClass.getEnumConstants()
+            if (constants == null || constants.length == 0) {
+                throw new GradleException('ErrorCode enum has no constants.')
+            }
+            def getCodeMethod = errorCodeClass.getMethod('getCode')
+            def getActionMethod = errorCodeClass.getMethod('getAction')
+            for (Object constant : constants) {
+                int code = ((Integer) getCodeMethod.invoke(constant)).intValue()
+                String name = ((Enum<?>) constant).name()
+                Object actionObj = getActionMethod.invoke(constant)
+                if (actionObj == null) {
+                    throw new GradleException("ErrorCode ${name} has null action.")
+                }
+                String action = ((Enum<?>) actionObj).name()
+                if (!seenCodes.add(code)) {
+                    throw new GradleException("Duplicate ErrorCode code: ${code}")
+                }
+                Map<String, Object> item = new LinkedHashMap<>()
+                item.put('code', code)
+                item.put('name', name)
+                item.put('action', action)
+                entries.add(item)
+            }
+        }
+        entries.sort { a, b -> Integer.compare((int) a.get('code'), (int) b.get('code')) }
+        StringBuilder sb = new StringBuilder()
+        sb.append('[\n')
+        for (int i = 0; i < entries.size(); i++) {
+            Map<String, Object> item = entries.get(i)
+            sb.append('  {\n')
+            sb.append('    "code": ').append(item.get('code')).append(',\n')
+            sb.append('    "name": "').append(escapeJson((String) item.get('name'))).append('",\n')
+            sb.append('    "action": "').append(escapeJson((String) item.get('action'))).append('"\n')
+            sb.append('  }')
+            if (i + 1 < entries.size()) {
+                sb.append(',')
+            }
+            sb.append('\n')
+        }
+        sb.append(']\n')
+        return sb.toString().getBytes(StandardCharsets.UTF_8)
+    }
+
+    private static String escapeJson(String value) {
+        StringBuilder escaped = new StringBuilder(value.length())
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i)
+            switch (ch) {
+                case '"' as char:
+                    escaped.append('\\"')
+                    break
+                case '\\' as char:
+                    escaped.append('\\\\')
+                    break
+                case '\b' as char:
+                    escaped.append('\\b')
+                    break
+                case '\f' as char:
+                    escaped.append('\\f')
+                    break
+                case '\n' as char:
+                    escaped.append('\\n')
+                    break
+                case '\r' as char:
+                    escaped.append('\\r')
+                    break
+                case '\t' as char:
+                    escaped.append('\\t')
+                    break
+                default:
+                    escaped.append(ch)
+                    break
+            }
+        }
+        return escaped.toString()
+    }
+}
+
+abstract class ExportErrorCatalogTask extends BaseErrorCatalogTask {
+
+    @OutputFile
+    abstract RegularFileProperty getOutputFile()
+
+    @TaskAction
+    void export() {
+        Path targetPath = outputFile.get().asFile.toPath()
+        Files.createDirectories(targetPath.getParent())
+        Files.write(targetPath, generateCatalogBytes())
+    }
+}
+
+abstract class VerifyErrorCatalogTask extends BaseErrorCatalogTask {
+
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getCatalogFile()
+
+    @TaskAction
+    void verify() {
+        Path actualPath = catalogFile.get().asFile.toPath()
+        if (!Files.exists(actualPath)) {
+            throw new GradleException("Missing error catalog file: ${actualPath}. Run :common-api:exportErrorCatalog.")
+        }
+        byte[] expectedBytes = generateCatalogBytes()
+        Path tempDir = Files.createTempDirectory('cheeseim-error-catalog-')
+        Path tempFile = tempDir.resolve('error-codes.json')
+        try {
+            Files.write(tempFile, expectedBytes)
+            byte[] tempBytes = Files.readAllBytes(tempFile)
+            byte[] actualBytes = Files.readAllBytes(actualPath)
+            if (!Arrays.equals(tempBytes, actualBytes)) {
+                throw new GradleException("Error catalog out of sync: ${actualPath}. Run :common-api:exportErrorCatalog.")
+            }
+        } finally {
+            Files.deleteIfExists(tempFile)
+            Files.deleteIfExists(tempDir)
+        }
+    }
+}
+
+def errorCatalogFile = rootProject.layout.projectDirectory.dir('..').file('contracts/errors/error-codes.json')
+
+def exportErrorCatalog = tasks.register('exportErrorCatalog', ExportErrorCatalogTask) {
+    group = 'build'
+    description = '按 code 升序导出 ErrorCode 契约 JSON 到 contracts/errors/error-codes.json。'
+    classesDirs.from(sourceSets.main.output.classesDirs)
+    outputFile.set(errorCatalogFile)
+}
+
+def verifyErrorCatalog = tasks.register('verifyErrorCatalog', VerifyErrorCatalogTask) {
+    group = 'verification'
+    description = '在临时目录重生成 ErrorCode 契约 JSON 并逐字节校验工作区文件一致性。'
+    classesDirs.from(sourceSets.main.output.classesDirs)
+    catalogFile.set(errorCatalogFile)
+    mustRunAfter(exportErrorCatalog)
+}
+
+tasks.named('check') {
+    dependsOn(verifyErrorCatalog)
 }

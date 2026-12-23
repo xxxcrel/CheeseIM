@@ -1,5 +1,6 @@
 package com.cheeseocean.im.common.core.cache;
 
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.node.DrainParticipant;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
@@ -128,8 +129,8 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
             ImMetrics.cacheInvalidation(regionName, "succeeded");
         } catch (RuntimeException ex) {
             ImMetrics.cacheInvalidation(regionName, "failed");
-            log.warn("Post-commit cache evict failed, scheduling retry: region={}, key={}, err={}",
-                    regionName, key, ex.getMessage());
+            log.warn("event=cache_invalidation_evict_failed region={} key={} exception={}",
+                    regionName, key, SafeLogSanitizer.exceptionSummary(ex));
             enqueueForRetry(region, regionName, List.of(key));
         }
     }
@@ -160,8 +161,8 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
             ImMetrics.cacheInvalidation(regionName, "succeeded");
         } catch (RuntimeException ex) {
             ImMetrics.cacheInvalidation(regionName, "failed");
-            log.warn("Post-commit cache evictAll failed, scheduling retry: region={}, count={}, err={}",
-                    regionName, normalized.size(), ex.getMessage());
+            log.warn("event=cache_invalidation_evict_all_failed region={} count={} exception={}",
+                    regionName, normalized.size(), SafeLogSanitizer.exceptionSummary(ex));
             enqueueForRetry(region, regionName, normalized);
         }
     }
@@ -265,8 +266,9 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
         if (nextAttempts >= maxRetries) {
             if (pendingTasks.remove(taskKey, task)) {
                 ImMetrics.cacheInvalidation(taskKey.regionName, "exhausted");
-                log.error("Post-commit cache invalidation retries exhausted: region={}, key={}, attempts={}, err={}",
-                        taskKey.regionName, taskKey.cacheKey, nextAttempts, ex.getMessage());
+                log.error("event=cache_invalidation_retries_exhausted region={} key={} attempts={}",
+                        taskKey.regionName, taskKey.cacheKey, nextAttempts,
+                        SafeLogSanitizer.sanitizeThrowable(ex));
             }
             return;
         }
@@ -300,7 +302,7 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
             }
             if (pendingTasks.size() >= maxPendingKeys) {
                 ImMetrics.cacheInvalidation(regionName, "dropped");
-                log.error("Post-commit cache invalidation backlog full ({}), dropping key: region={}, key={}",
+                log.error("event=cache_invalidation_backlog_full maxPendingKeys={} region={} key={}",
                         maxPendingKeys, regionName, key);
                 continue;
             }
@@ -356,7 +358,8 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
         try {
             drainDue();
         } catch (Throwable throwable) {
-            log.warn("Unexpected error while draining post-commit cache invalidation queue: {}", throwable.getMessage());
+            log.warn("event=cache_invalidation_drain_failed exception={}",
+                    SafeLogSanitizer.exceptionSummary(throwable));
         }
     }
 

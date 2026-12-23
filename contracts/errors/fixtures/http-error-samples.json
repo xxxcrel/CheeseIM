@@ -1,0 +1,126 @@
+[ {
+  "name" : "revoke_window_expired",
+  "httpStatus" : 409,
+  "headers" : {
+    "X-Request-Id" : "req-revoke-1501"
+  },
+  "body" : {
+    "code" : 1501,
+    "message" : "Message can no longer be recalled because the time limit has expired.",
+    "requestId" : "req-revoke-1501"
+  },
+  "bodyJson" : "{\"code\":1501,\"message\":\"Message can no longer be recalled because the time limit has expired.\",\"requestId\":\"req-revoke-1501\"}",
+  "expectedCode" : 1501,
+  "expectedName" : "MESSAGE_REVOKE_WINDOW_EXPIRED",
+  "expectedAction" : "REJECT"
+}, {
+  "name" : "rate_limited",
+  "httpStatus" : 429,
+  "headers" : {
+    "X-Request-Id" : "req-rate-1006",
+    "Retry-After" : "60"
+  },
+  "body" : {
+    "code" : 1006,
+    "message" : "Too many requests. Please try again later.",
+    "requestId" : "req-rate-1006"
+  },
+  "bodyJson" : "{\"code\":1006,\"message\":\"Too many requests. Please try again later.\",\"requestId\":\"req-rate-1006\"}",
+  "expectedCode" : 1006,
+  "expectedName" : "RATE_LIMITED",
+  "expectedAction" : "BACKOFF"
+}, {
+  "name" : "node_draining",
+  "httpStatus" : 503,
+  "headers" : {
+    "X-Request-Id" : "req-drain-1703"
+  },
+  "body" : {
+    "code" : 1703,
+    "message" : "Server is temporarily unavailable. Please reconnect.",
+    "requestId" : "req-drain-1703"
+  },
+  "bodyJson" : "{\"code\":1703,\"message\":\"Server is temporarily unavailable. Please reconnect.\",\"requestId\":\"req-drain-1703\"}",
+  "expectedCode" : 1703,
+  "expectedName" : "NODE_DRAINING",
+  "expectedAction" : "RECONNECT"
+}, {
+  "name" : "validation_invalid_param",
+  "httpStatus" : 400,
+  "headers" : {
+    "X-Request-Id" : "r-42"
+  },
+  "body" : {
+    "code" : 1001,
+    "message" : "Invalid request parameters.",
+    "requestId" : "r-42",
+    "fieldErrors" : [ {
+      "field" : "groupId",
+      "code" : "REQUIRED"
+    } ]
+  },
+  "bodyJson" : "{\"code\":1001,\"message\":\"Invalid request parameters.\",\"requestId\":\"r-42\",\"fieldErrors\":[{\"field\":\"groupId\",\"code\":\"REQUIRED\"}]}",
+  "expectedCode" : 1001,
+  "expectedName" : "INVALID_PARAM",
+  "expectedAction" : "REJECT"
+}, {
+  "name" : "idempotency_already_submitted",
+  "httpStatus" : 409,
+  "headers" : {
+    "X-Request-Id" : "req-idem-1013"
+  },
+  "body" : {
+    "code" : 1013,
+    "message" : "Request has already been submitted.",
+    "requestId" : "req-idem-1013"
+  },
+  "bodyJson" : "{\"code\":1013,\"message\":\"Request has already been submitted.\",\"requestId\":\"req-idem-1013\"}",
+  "expectedCode" : 1013,
+  "expectedName" : "REQUEST_ALREADY_SUBMITTED",
+  "expectedAction" : "UNKNOWN"
+}, {
+  "name" : "token_invalid",
+  "httpStatus" : 401,
+  "headers" : {
+    "X-Request-Id" : "req-auth-1003"
+  },
+  "body" : {
+    "code" : 1003,
+    "message" : "Authentication token is invalid or expired.",
+    "requestId" : "req-auth-1003"
+  },
+  "bodyJson" : "{\"code\":1003,\"message\":\"Authentication token is invalid or expired.\",\"requestId\":\"req-auth-1003\"}",
+  "expectedCode" : 1003,
+  "expectedName" : "TOKEN_INVALID",
+  "expectedAction" : "REAUTHENTICATE"
+}, {
+  "name" : "access_denied",
+  "httpStatus" : 403,
+  "headers" : {
+    "X-Request-Id" : "req-acl-1012"
+  },
+  "body" : {
+    "code" : 1012,
+    "message" : "Access denied.",
+    "requestId" : "req-acl-1012"
+  },
+  "bodyJson" : "{\"code\":1012,\"message\":\"Access denied.\",\"requestId\":\"req-acl-1012\"}",
+  "expectedCode" : 1012,
+  "expectedName" : "ACCESS_DENIED",
+  "expectedAction" : "REJECT"
+}, {
+  "name" : "internal_error",
+  "httpStatus" : 500,
+  "headers" : {
+    "X-Request-Id" : "req-err-1005"
+  },
+  "body" : {
+    "code" : 1005,
+    "message" : "Internal server error.",
+    "requestId" : "req-err-1005"
+  },
+  "bodyJson" : "{\"code\":1005,\"message\":\"Internal server error.\",\"requestId\":\"req-err-1005\"}",
+  "expectedCode" : 1005,
+  "expectedName" : "INTERNAL_ERROR",
+  "expectedAction" : "UNKNOWN"
+} ]

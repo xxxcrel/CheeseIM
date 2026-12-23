@@ -11,19 +11,28 @@ import com.cheeseocean.im.common.api.enums.ErrorCode;
  */
 public class BusinessException extends RuntimeException {
 
+    private static final long serialVersionUID = 1L;
+
     private final ErrorCode errorCode;
 
     public BusinessException(ErrorCode errorCode) {
-        super(errorCode.getDesc());
-        this.errorCode = errorCode;
+        this(errorCode, null);
     }
 
     public BusinessException(ErrorCode errorCode, String message) {
-        super(message == null || message.isBlank() ? errorCode.getDesc() : message);
-        this.errorCode = errorCode;
+        super(resolveMessage(normalizeErrorCode(errorCode), message));
+        this.errorCode = normalizeErrorCode(errorCode);
     }
 
     public ErrorCode getErrorCode() {
         return errorCode;
+    }
+
+    private static ErrorCode normalizeErrorCode(ErrorCode errorCode) {
+        return errorCode != null ? errorCode : ErrorCode.INTERNAL_ERROR;
+    }
+
+    private static String resolveMessage(ErrorCode errorCode, String message) {
+        return message == null || message.isBlank() ? errorCode.getDesc() : message;
     }
 }

@@ -36,6 +36,8 @@ public final class OpsConstants {
     public static final String RESULT_CONTENT_BLOCKED = "content_blocked";
     public static final String RESULT_INVALID_PARAM = "invalid_param";
     public static final String RESULT_PERMISSION_DENIED = "permission_denied";
+    public static final String RESULT_MAINTENANCE = "maintenance";
+    public static final String RESULT_SERVICE_UNAVAILABLE = "service_unavailable";
     public static final String RESULT_REJECTED = "rejected";
     public static final String RESULT_QUEUE_FAILED = "queue_failed";
     public static final String RESULT_INTERNAL_ERROR = "internal_error";

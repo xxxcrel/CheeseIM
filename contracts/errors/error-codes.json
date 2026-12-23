@@ -1,0 +1,182 @@
+[
+  {
+    "code": 0,
+    "name": "SUCCESS",
+    "action": "NONE"
+  },
+  {
+    "code": 1001,
+    "name": "INVALID_PARAM",
+    "action": "REJECT"
+  },
+  {
+    "code": 1002,
+    "name": "USER_NOT_FOUND",
+    "action": "REJECT"
+  },
+  {
+    "code": 1003,
+    "name": "TOKEN_INVALID",
+    "action": "REAUTHENTICATE"
+  },
+  {
+    "code": 1004,
+    "name": "MSG_SEND_FAILED",
+    "action": "REJECT"
+  },
+  {
+    "code": 1005,
+    "name": "INTERNAL_ERROR",
+    "action": "UNKNOWN"
+  },
+  {
+    "code": 1006,
+    "name": "RATE_LIMITED",
+    "action": "BACKOFF"
+  },
+  {
+    "code": 1007,
+    "name": "IDEMPOTENCY_CONFLICT",
+    "action": "REJECT"
+  },
+  {
+    "code": 1008,
+    "name": "MESSAGE_IN_PROGRESS",
+    "action": "BACKOFF"
+  },
+  {
+    "code": 1009,
+    "name": "AUTHENTICATION_FAILED",
+    "action": "REJECT"
+  },
+  {
+    "code": 1010,
+    "name": "USER_BANNED",
+    "action": "REJECT"
+  },
+  {
+    "code": 1011,
+    "name": "MSG_CONTENT_BLOCKED",
+    "action": "REJECT"
+  },
+  {
+    "code": 1012,
+    "name": "ACCESS_DENIED",
+    "action": "REJECT"
+  },
+  {
+    "code": 1013,
+    "name": "REQUEST_ALREADY_SUBMITTED",
+    "action": "UNKNOWN"
+  },
+  {
+    "code": 1101,
+    "name": "GROUP_NOT_FOUND",
+    "action": "REJECT"
+  },
+  {
+    "code": 1102,
+    "name": "GROUP_UNAVAILABLE",
+    "action": "REJECT"
+  },
+  {
+    "code": 1103,
+    "name": "GROUP_NOT_MEMBER",
+    "action": "REJECT"
+  },
+  {
+    "code": 1104,
+    "name": "GROUP_MEMBER_MUTED",
+    "action": "REJECT"
+  },
+  {
+    "code": 1105,
+    "name": "GROUP_PERMISSION_DENIED",
+    "action": "REJECT"
+  },
+  {
+    "code": 1201,
+    "name": "CONVERSATION_ACCESS_DENIED",
+    "action": "REJECT"
+  },
+  {
+    "code": 1301,
+    "name": "MEDIA_NOT_FOUND",
+    "action": "REJECT"
+  },
+  {
+    "code": 1302,
+    "name": "MEDIA_ACCESS_DENIED",
+    "action": "REJECT"
+  },
+  {
+    "code": 1303,
+    "name": "MEDIA_UNAVAILABLE",
+    "action": "UNKNOWN"
+  },
+  {
+    "code": 1304,
+    "name": "MEDIA_UPLOAD_SESSION_NOT_FOUND",
+    "action": "REJECT"
+  },
+  {
+    "code": 1305,
+    "name": "MEDIA_UPLOAD_INVALID",
+    "action": "REJECT"
+  },
+  {
+    "code": 1306,
+    "name": "MEDIA_STORAGE_ERROR",
+    "action": "BACKOFF"
+  },
+  {
+    "code": 1307,
+    "name": "MEDIA_FILE_TOO_LARGE",
+    "action": "REJECT"
+  },
+  {
+    "code": 1501,
+    "name": "MESSAGE_REVOKE_WINDOW_EXPIRED",
+    "action": "REJECT"
+  },
+  {
+    "code": 1502,
+    "name": "MESSAGE_NOT_FOUND",
+    "action": "REJECT"
+  },
+  {
+    "code": 1503,
+    "name": "MESSAGE_REVOKE_FORBIDDEN",
+    "action": "REJECT"
+  },
+  {
+    "code": 1504,
+    "name": "MESSAGE_MUTATION_CONFLICT",
+    "action": "BACKOFF"
+  },
+  {
+    "code": 1701,
+    "name": "CONNECTION_NOT_AUTHENTICATED",
+    "action": "RECONNECT"
+  },
+  {
+    "code": 1702,
+    "name": "FRAME_TOO_LARGE",
+    "action": "REJECT"
+  },
+  {
+    "code": 1703,
+    "name": "NODE_DRAINING",
+    "action": "RECONNECT"
+  },
+  {
+    "code": 1901,
+    "name": "SERVICE_MAINTENANCE",
+    "action": "BACKOFF"
+  },
+  {
+    "code": 1902,
+    "name": "SERVICE_UNAVAILABLE",
+    "action": "BACKOFF"
+  }
+]
