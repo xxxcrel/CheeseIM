@@ -10,6 +10,7 @@ import (
 	"time"
 
 	pb "github.com/cheeseim/cheeseim-go-sdk/proto"
+	"github.com/cheeseim/cheeseim-go-sdk/types"
 	gproto "google.golang.org/protobuf/proto"
 )
 
@@ -22,7 +23,24 @@ const (
 var (
 	// ErrConnectSuperseded 表示连接建连期间已被更新的 Connect 或 Close 取代。
 	ErrConnectSuperseded = errors.New("tcpim: connect superseded by newer connection or close")
+	// ErrInvalidErrorPayload 表示命令 90 的错误载荷为空、损坏或缺少非零业务码。
+	ErrInvalidErrorPayload = errors.New("tcpim: invalid error payload")
 )
+
+// DecodeCommandError 从命令 90 载荷解码 ProtoErrorResponse 并保留帧头 requestID。
+func DecodeCommandError(requestID string, payload []byte) error {
+	if len(payload) == 0 {
+		return fmt.Errorf("%w: empty payload", ErrInvalidErrorPayload)
+	}
+	var resp pb.ProtoErrorResponse
+	if err := gproto.Unmarshal(payload, &resp); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidErrorPayload, err)
+	}
+	if resp.GetCode() == 0 {
+		return fmt.Errorf("%w: zero error code", ErrInvalidErrorPayload)
+	}
+	return types.NewIMError(int(resp.GetCode()), resp.GetMessage(), requestID, 0)
+}
 
 type DialFunc func(context.Context, string, string) (net.Conn, error)
 
@@ -423,7 +441,11 @@ func (c *Client) handleFrameForSession(sess *connSession, frame Frame) {
 		}
 		c.emitForSession(sess, Event{Kind: EventServerGoaway, RequestID: frame.RequestID, ServerGoaway: notify})
 	case CommandError:
-		c.emitForSession(sess, Event{Kind: EventError, RequestID: frame.RequestID, Err: errors.New(string(frame.Payload))})
+		c.emitForSession(sess, Event{
+			Kind:      EventError,
+			RequestID: frame.RequestID,
+			Err:       DecodeCommandError(frame.RequestID, frame.Payload),
+		})
 	}
 }
 
@@ -623,7 +645,7 @@ func (c *Client) awaitAuth(ctx context.Context, conn net.Conn) (*pb.ProtoAuthRes
 			}
 			return &response, nil
 		case CommandError:
-			return nil, fmt.Errorf("tcpim auth failed: %s", string(frame.Payload))
+			return nil, DecodeCommandError(frame.RequestID, frame.Payload)
 		}
 	}
 }

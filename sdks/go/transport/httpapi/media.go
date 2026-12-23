@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -307,53 +306,6 @@ func (c *Client) uploadMultipart(
 		results = append(results, batchResults...)
 	}
 	return results, nil
-}
-
-func (c *Client) doJSONWithHeaders(
-	ctx context.Context,
-	method string,
-	path string,
-	accessToken string,
-	extraHeaders map[string]string,
-	requestBody any,
-	responseBody any,
-) error {
-	var bodyReader *bytes.Reader
-	if requestBody == nil {
-		bodyReader = bytes.NewReader(nil)
-	} else {
-		payload, err := json.Marshal(requestBody)
-		if err != nil {
-			return fmt.Errorf("marshal request: %w", err)
-		}
-		bodyReader = bytes.NewReader(payload)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
-	if err != nil {
-		return fmt.Errorf("new request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if accessToken != "" {
-		req.Header.Set("Authorization", "Bearer "+accessToken)
-	}
-	for k, v := range extraHeaders {
-		req.Header.Set(k, v)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("http request: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= http.StatusBadRequest {
-		return fmt.Errorf("unexpected status: %d", resp.StatusCode)
-	}
-	if responseBody == nil {
-		return nil
-	}
-	if err := json.NewDecoder(resp.Body).Decode(responseBody); err != nil {
-		return fmt.Errorf("decode response: %w", err)
-	}
-	return nil
 }
 
 func randomIdempotencyKey() string {

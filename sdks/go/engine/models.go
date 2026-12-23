@@ -7,6 +7,9 @@ import (
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
+// IMError 导出共享结构化业务错误类型，便于直接通过 engine 包做 errors.As 提取。
+type IMError = sdktypes.IMError
+
 var (
 	// ErrNotLoggedIn 表示当前不存在有效登录会话。
 	ErrNotLoggedIn = errors.New("engine: not logged in")
@@ -130,6 +133,7 @@ const (
 // Event 是引擎向 UI 或宿主发布的统一类型化事件。
 type Event struct {
 	Kind           EventKind
+	RequestID      string
 	State          ConnectionState
 	UserID         string
 	ConversationID string

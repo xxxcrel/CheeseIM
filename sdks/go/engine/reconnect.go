@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"time"
+
+	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
 const (
@@ -49,6 +51,8 @@ func (e *Engine) ReconnectWithBackoff(ctx context.Context, cfg ReconnectBackoffC
 	}
 
 	var lastErr error
+	var pendingRetryAfter time.Duration
+	reauthAttempted := false
 	for attempt := 0; cfg.MaxAttempts <= 0 || attempt < cfg.MaxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return e.Session(), err
@@ -58,6 +62,10 @@ func (e *Engine) ReconnectWithBackoff(ctx context.Context, cfg ReconnectBackoffC
 		}
 		if attempt > 0 {
 			delay := fullJitterBackoffDelay(attempt-1, baseDelay, maxDelay, randFrac())
+			if pendingRetryAfter > delay {
+				delay = pendingRetryAfter
+			}
+			pendingRetryAfter = 0
 			if err := sleepFn(ctx, delay); err != nil {
 				return e.Session(), err
 			}
@@ -73,6 +81,21 @@ func (e *Engine) ReconnectWithBackoff(ctx context.Context, cfg ReconnectBackoffC
 		lastErr = err
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return e.Session(), err
+		}
+		var imErr *sdktypes.IMError
+		if errors.As(err, &imErr) {
+			switch imErr.Action {
+			case sdktypes.ErrorActionReject, sdktypes.ErrorActionUnknown:
+				return e.Session(), err
+			case sdktypes.ErrorActionReauthenticate:
+				if reauthAttempted {
+					return e.Session(), err
+				}
+				reauthAttempted = true
+			}
+			if imErr.RetryAfter > 0 {
+				pendingRetryAfter = time.Duration(imErr.RetryAfter) * time.Second
+			}
 		}
 	}
 	if lastErr == nil {

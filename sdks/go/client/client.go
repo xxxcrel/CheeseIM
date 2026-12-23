@@ -16,6 +16,9 @@ import (
 	"github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
+// IMError 导出共享结构化业务错误类型，便于直接通过 client 包做 errors.As 提取。
+type IMError = types.IMError
+
 type Config struct {
 	APIBaseURL    string
 	TCPAddr       string
@@ -637,7 +640,7 @@ func (c *Client) handleTransportEvent(event tcpim.Event) {
 	case tcpim.EventOverflow:
 		c.emit(types.Event{Kind: types.EventKindOverflow, DroppedCount: event.DroppedCount})
 	case tcpim.EventError:
-		c.emit(types.Event{Kind: types.EventKindError, Err: event.Err})
+		c.emit(types.Event{Kind: types.EventKindError, RequestID: event.RequestID, Err: event.Err})
 	case tcpim.EventMessage:
 		// 直接把收到的消息转发给应用层，不做任何业务处理
 		if event.Message == nil {

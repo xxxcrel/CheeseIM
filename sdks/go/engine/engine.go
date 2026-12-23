@@ -1000,7 +1000,7 @@ func (e *Engine) handleSDKEvent(ev sdktypes.Event, stop <-chan struct{}) {
 			e.setState(ConnectionDisconnected)
 		}
 	case sdktypes.EventKindError:
-		e.emit(Event{Kind: EventError, Err: ev.Err})
+		e.emit(Event{Kind: EventError, RequestID: ev.RequestID, Err: ev.Err})
 	}
 }
 

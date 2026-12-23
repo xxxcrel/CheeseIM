@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +17,35 @@ import (
 	"github.com/cheeseim/cheeseim-go-sdk/types"
 	"google.golang.org/protobuf/encoding/protojson"
 )
+
+const maxPlatformErrorBodyBytes = 64 * 1024
+
+var (
+	// ErrEmptyErrorResponse 表示 HTTP 失败响应体为空，无法提取结构化错误码。
+	ErrEmptyErrorResponse = errors.New("httpapi: empty error response")
+	// ErrInvalidErrorResponse 表示 HTTP 失败响应非标准 JSON 错误体（如网关 HTML 错误页或零码）。
+	ErrInvalidErrorResponse = errors.New("httpapi: invalid error response")
+)
+
+// UnexpectedStatusError 表示无法按平台标准 JSON 错误体解析的 HTTP 失败响应。
+// 错误文本绝不携带原始响应体字节，防止把代理 HTML 或内部异常泄露给上层。
+type UnexpectedStatusError struct {
+	StatusCode int
+	RequestID  string
+	RetryAfter int
+	Err        error
+}
+
+func (e *UnexpectedStatusError) Error() string {
+	if e.RequestID != "" {
+		return fmt.Sprintf("httpapi: unexpected status %d (requestId=%s): %v", e.StatusCode, e.RequestID, e.Err)
+	}
+	return fmt.Sprintf("httpapi: unexpected status %d: %v", e.StatusCode, e.Err)
+}
+
+func (e *UnexpectedStatusError) Unwrap() error {
+	return e.Err
+}
 
 type Client struct {
 	baseURL    string
@@ -431,6 +463,18 @@ func (c *Client) handleFriendRequest(ctx context.Context, accessToken, path, fri
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path, accessToken string, requestBody any, responseBody any) error {
+	return c.doJSONWithHeaders(ctx, method, path, accessToken, nil, requestBody, responseBody)
+}
+
+func (c *Client) doJSONWithHeaders(
+	ctx context.Context,
+	method string,
+	path string,
+	accessToken string,
+	extraHeaders map[string]string,
+	requestBody any,
+	responseBody any,
+) error {
 	var bodyReader *bytes.Reader
 	if requestBody == nil {
 		bodyReader = bytes.NewReader(nil)
@@ -449,13 +493,16 @@ func (c *Client) doJSON(ctx context.Context, method, path, accessToken string, r
 	if accessToken != "" {
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 	}
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("http request: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusBadRequest {
-		return fmt.Errorf("unexpected status: %d", resp.StatusCode)
+		return parsePlatformErrorResponse(resp)
 	}
 	if responseBody == nil {
 		return nil
@@ -464,6 +511,73 @@ func (c *Client) doJSON(ctx context.Context, method, path, accessToken string, r
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
+}
+
+func parsePlatformErrorResponse(resp *http.Response) error {
+	headerReqID := strings.TrimSpace(resp.Header.Get("X-Request-Id"))
+	retryAfter := parseRetryAfterSeconds(resp.Header.Get("Retry-After"))
+	limited := io.LimitReader(resp.Body, maxPlatformErrorBodyBytes+1)
+	raw, readErr := io.ReadAll(limited)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if readErr != nil {
+		return &UnexpectedStatusError{
+			StatusCode: resp.StatusCode,
+			RequestID:  headerReqID,
+			RetryAfter: retryAfter,
+			Err:        fmt.Errorf("%w: %v", ErrInvalidErrorResponse, readErr),
+		}
+	}
+	if len(raw) > maxPlatformErrorBodyBytes {
+		return &UnexpectedStatusError{
+			StatusCode: resp.StatusCode,
+			RequestID:  headerReqID,
+			RetryAfter: retryAfter,
+			Err:        fmt.Errorf("%w: body exceeds size limit", ErrInvalidErrorResponse),
+		}
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return &UnexpectedStatusError{
+			StatusCode: resp.StatusCode,
+			RequestID:  headerReqID,
+			RetryAfter: retryAfter,
+			Err:        ErrEmptyErrorResponse,
+		}
+	}
+	var payload struct {
+		Code        *int               `json:"code"`
+		Message     string             `json:"message"`
+		RequestID   string             `json:"requestId"`
+		FieldErrors []types.FieldError `json:"fieldErrors"`
+	}
+	if err := json.Unmarshal(trimmed, &payload); err != nil || payload.Code == nil || *payload.Code == 0 {
+		return &UnexpectedStatusError{
+			StatusCode: resp.StatusCode,
+			RequestID:  headerReqID,
+			RetryAfter: retryAfter,
+			Err:        ErrInvalidErrorResponse,
+		}
+	}
+	reqID := strings.TrimSpace(payload.RequestID)
+	if reqID == "" {
+		reqID = headerReqID
+	}
+	imErr := types.NewIMError(*payload.Code, payload.Message, reqID, resp.StatusCode)
+	imErr.RetryAfter = retryAfter
+	imErr.FieldErrors = payload.FieldErrors
+	return imErr
+}
+
+func parseRetryAfterSeconds(raw string) int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	secs, err := strconv.Atoi(trimmed)
+	if err != nil || secs <= 0 {
+		return 0
+	}
+	return secs
 }
 
 func parseConversationKind(kind string) types.ConversationKind {
