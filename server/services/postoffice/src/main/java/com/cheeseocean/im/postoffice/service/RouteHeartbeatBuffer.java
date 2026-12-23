@@ -82,7 +82,13 @@ public class RouteHeartbeatBuffer {
 
     @Scheduled(fixedDelayString = "${cheeseim.postoffice.route-heartbeat.flush-interval-ms:1000}")
     public void flushDue() {
-        long now = System.currentTimeMillis();
+        flushDueAt(System.currentTimeMillis());
+    }
+
+    /**
+     * 按指定时间戳推进全量兜底扫描并刷出已到期的路由心跳批次。
+     */
+    void flushDueAt(long now) {
         stageFullRefreshIfDue(now);
         buffer.flushDueAt(now);
     }
