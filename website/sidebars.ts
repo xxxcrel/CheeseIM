@@ -28,6 +28,8 @@ const sidebars: SidebarsConfig = {
           collapsed: true,
           items: [
             'concepts/read-receipt-flow',
+            'concepts/delivery-ack-flow',
+            'concepts/message-revoke-flow',
             'concepts/typing-indicator-flow',
           ],
         },

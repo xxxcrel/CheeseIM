@@ -1,0 +1,74 @@
+---
+title: 设备送达水位（CHAT_DELIVERY）
+description: 基于设备维度的单调送达高水位 ACK 链路，以及与账号级已读回执（CHAT_READ）的职责边界。
+---
+
+# 设备送达水位设计（CHAT_DELIVERY） <StatusBadge status="validated" />
+
+<Intro>
+在多端同时在线的 IM 系统中，**“消息送达了哪台设备”** 与 **“用户是否已经阅读”** 是两个完全正交的维度。`CHAT_DELIVERY` 负责按 `(userId, deviceId, conversationId)` 单调推进**设备级送达高水位**。
+</Intro>
+
+---
+
+## 1. 与 `CHAT_READ` 的边界对比
+
+| 维度 | `CHAT_DELIVERY`（设备送达水位） | `CHAT_READ`（已读回执） |
+| --- | --- | --- |
+| **状态归属粒度** | `(userId, deviceId, conversationId)` | `(userId, conversationId)` |
+| **业务语义** | 某台具体设备已成功落库/接收到的最高 `seq` | 用户已打开会话阅读的最高 `seq`（驱动未读数清零与多端已读同步） |
+| **单调性约束** | 同一设备只能单调递增（`GREATEST` / `$max`），不同设备互不覆盖 | 同一账号跨设备单调递增 |
+| **网关接入执行域** | `statusExecutor`（独立并发池，不阻塞 `CHAT_SEND`） | `statusExecutor` |
+| **权威裁决服务** | `postbook` (`DeliveryStateService`) | `postbook` (`ReadStateService`) |
+
+---
+
+## 2. 端到端流程图与安全校验
+
+```mermaid
+flowchart LR
+    Client["客户端收到下行消息并本地落库"] -->|"发送 CHAT_DELIVERY (conversationId, deviceId, maxDeliveredSeq, opId)"| Gateway["postoffice: ChatDeliveryMessageHandler"]
+    Gateway --> Validate{"deviceId == connection.deviceId ?\n且参数非空、seq > 0"}
+    Validate -->|"否"| Reject["GatewayErrorMapper -> 1001 INVALID_PARAM"]
+    Validate -->|"是 (切至 statusExecutor)"| RPC["Dubbo: DeliveryStateService.acknowledge"]
+    RPC --> Postbook["postbook: 单调推进设备送达水位\n(GREATEST / opId 幂等)"]
+    Postbook --> Ack["回写 CHAT_DELIVERY ACK (deliveredSeq)"]
+```
+
+---
+
+## 3. 端到端时序图
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as 客户端设备 D1
+    participant PO as postoffice (网关)
+    participant SP as statusExecutor
+    participant PB as postbook (DeliveryStateService)
+    participant ST as Redis / 主存储
+
+    C->>PO: CHAT_DELIVERY (convId, deviceId="D1", maxDeliveredSeq=120, opId="op-9")
+    PO->>PO: 校验已认证态与 command.deviceId == connection.deviceId
+    PO->>SP: 投递至 statusExecutor（与 CHAT_SEND 隔离）
+    SP->>PB: Dubbo acknowledge(userId, "D1", convId, 120, "op-9")
+    PB->>ST: 幂等检查 opId 并单调推进 deliveredSeq = max(old, 120)
+    ST-->>PB: 返回最新水位
+    PB-->>SP: DeliverySeqUpdate
+    SP-->>PO: 切回 EventLoop 回写 CHAT_DELIVERY ACK
+```
+
+---
+
+## 4. 关键设计要点
+
+1. **强校验 `command.deviceId == connection.deviceId`**：网关入口强制校验上报设备号与当前长连接认证绑定的 `deviceId` 一致，防止客户端伪造其他设备的送达水位（导致另一台设备漏推离线消息）。
+2. **`opId` 幂等与异步回执防乱序**：客户端断网重连后可能重发送达确认，携带稳定 `opId` 与持久化层 `GREATEST` 单调推进共同保证乱序重放不会回退水位。
+3. **不阻塞主发送链路**：走 `statusExecutor` 并发池执行 Dubbo RPC，即使存储层短暂延迟也不会对同一连接上的 `CHAT_SEND` 造成队头阻塞。
+
+---
+
+## 相关文档
+
+- 网关线程与执行域隔离：[postoffice 深度设计](/docs/server/postoffice)
+- 其他控制信令：[已读回执（CHAT_READ）](/docs/concepts/read-receipt-flow) · [消息撤回（CHAT_REVOKE）](/docs/concepts/message-revoke-flow) · [输入中状态（CHAT_TYPING）](/docs/concepts/typing-indicator-flow)

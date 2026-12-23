@@ -1,0 +1,86 @@
+---
+title: 消息撤回流程（CHAT_REVOKE）
+description: 基于消息变更持久化、两分钟时间窗、跨会话防护与控制事件增量同步的撤回链路设计。
+---
+
+# 消息撤回流程设计（CHAT_REVOKE） <StatusBadge status="validated" />
+
+<Intro>
+消息撤回属于**强状态变更控制信令**。与纯瞬时的 `CHAT_TYPING` 不同，撤回必须经过权威校验、持久化覆写、热未读修正、在线广播以及离线控制事件增量同步，确保在线和离线终端最终看到一致的撤回态。
+</Intro>
+
+---
+
+## 1. 核心设计约束
+
+1. **同一套裁决逻辑，三端同因同码**：无论客户端通过长连接 `CHAT_REVOKE`（`postoffice`）还是 HTTP（`postdesk`）发起撤回，最终都收口到 `postmaster` 的 `MessageMutationServiceImpl.revoke(...)`，统一输出数字 `ErrorCode`（`1501`、`1502`、`1503`、`1504`、`1201`）。
+2. **禁止借错误码探测其他会话**：只要目标消息不在已授权会话内（`conversationId` 不匹配）或消息不存在，统一返回 `1502 MESSAGE_NOT_FOUND`，绝不泄露其他会话是否存在该 `serverMsgId`。
+3. **两分钟时间窗与幂等重入**：默认撤回时间窗 120 秒（可配置），通过确定性变更 ID（`{serverMsgId}:REVOKED`）幂等 upsert `message_mutation`，重复提交返回同一成功快照，并发冲突返回 `1504 MESSAGE_MUTATION_CONFLICT`。
+
+---
+
+## 2. 端到端流程图
+
+```mermaid
+flowchart TD
+    Client["客户端发起 CHAT_REVOKE (TCP/WS 或 HTTP)"] --> Entry["postoffice (BusinessMessageExecutor 分片)\n或 postdesk (HttpErrorMapper)"]
+    Entry -->|"Dubbo (retries=0)"| Mutation["postmaster: MessageMutationServiceImpl.revoke"]
+    Mutation --> Auth["1. 校验会话成员权限 (CONVERSATION_ACCESS_DENIED 1201)"]
+    Auth --> Lookup["2. 按 serverMsgId 点查历史消息\n不存在或跨会话 -> MESSAGE_NOT_FOUND (1502)"]
+    Lookup --> Check["3. 校验发送者/管理权限 (1503) & 120s 时间窗 (1501)"]
+    Check --> Upsert["4. 幂等 upsert message_mutation(REVOKED)\n生成稳定 mutationId = serverMsgId:REVOKED"]
+    Upsert --> Unread["5. 批量失效非发送方目标的热未读缓存"]
+    Unread --> EventLog["6. 追加 conversation_control_event (保留 7 天)\n单次批写 appendPartitioned -> appendBatch"]
+    EventLog --> Dispatch{"目标在线人数 > 16 ?"}
+    Dispatch -->|"<= 16 人"| SyncPush["同步 dispatchBatch 在线通知"]
+    Dispatch -->|"> 16 人"| AsyncPush["异步分批派发在线通知"]
+```
+
+---
+
+## 3. 端到端时序图
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C1 as 发送方客户端
+    participant PO as postoffice (网关)
+    participant PM as postmaster (MessageMutationService)
+    participant DB as 主存储 (History / Mutation / ControlEvent)
+    participant R as Redis (热未读缓存)
+    participant PMN as postman / postoffice
+    participant C2 as 接收方客户端
+
+    C1->>PO: CHAT_REVOKE (conversationId, serverMsgId, reason)
+    PO->>PO: 路由至 BusinessMessageExecutor 同连接分片
+    PO->>PM: Dubbo revoke(userId, conversationId, serverMsgId, reason)
+    PM->>DB: 点查历史消息与会话归属
+    PM->>PM: 校验操作权限与 120s 时间窗
+    PM->>DB: 幂等 upsert message_mutation (REVOKED)
+    PM->>R: invalidateUnreadBatch 失效目标热未读
+    PM->>DB: appendBatch 写入 conversation_control_event
+    PM-->>PO: 返回 MessageMutationResult (mutationVersion, revokedAt)
+    PO-->>C1: 回写 CHAT_REVOKE ACK (或 GatewayErrorMapper 错误码)
+    PM->>PMN: 合并派发在线撤回通知 (>16 人异步)
+    PMN-->>C2: 在线端实时替换为“已撤回”
+    Note over C2,PM: 若 C2 离线，重连后按 (createdAt, mutationId) 复合游标增量补拉
+```
+
+---
+
+## 4. 关键机制说明
+
+- **为什么撤回走强序分片池而非 `statusExecutor`？**
+  撤回通常紧随 `CHAT_SEND` 发生，在 `BusinessMessageExecutor` 按 `channel.id()` 分片串行执行，可保证同一客户端连续发消息后立即撤回的本地入站顺序不被打乱。
+- **7 天控制事件保留与游标增量同步**：
+  撤回事件在 `conversation_control_event` 保留 7 天，客户端离线重连后经 `(createdAt, mutationId)` 复合游标增量拉取撤回变更（同时校验会话成员权限），弥补在线通知丢失；超过保留期的历史再由历史查询直接返回撤回覆盖态（`MessageHistoryRepository` 查询结果已内建撤回覆盖）。
+- **大群异步降载**：
+  目标接收方超过 16 人时自动切换为异步派发在线通知，避免单次撤回 RPC 阻塞调用方等待大群推流完成。
+
+---
+
+## 相关文档
+
+- 网关执行域隔离：[postoffice 深度设计](/docs/server/postoffice)
+- 其他控制信令：[已读回执（CHAT_READ）](/docs/concepts/read-receipt-flow) · [设备送达水位（CHAT_DELIVERY）](/docs/concepts/delivery-ack-flow)
+- 统一错误码表：[错误码与恢复契约](/docs/reference/error-codes)

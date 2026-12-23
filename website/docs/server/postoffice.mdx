@@ -1,35 +1,181 @@
 ---
 title: postoffice
-description: Netty TCP/WS 长连接网关：三池隔离、无状态鉴权、600s 在线路由与内网直推接收端点。
+description: Netty TCP/WS 长连接网关深度设计：6 域线程隔离、连接状态机、四阶段认证与登录租约、Redis 4 分片抖动批刷、背压与投递去重。
 ---
 
 # postoffice <StatusBadge status="validated" />
 
 <Intro>
-`postoffice` 是面向所有客户端的长连接接入网关，基于 Netty（Linux Epoll / macOS KQueue）同时暴露 WebSocket（`/ws`）与 TCP 二进制 Protobuf 入口，以及内网直推服务端。
+`postoffice` 是面向所有客户端的长连接接入网关，基于 Netty（Linux Epoll / macOS KQueue）同时暴露 WebSocket（`/ws`）与 TCP 二进制 Protobuf 入口，以及内网直推服务端（`GatewayPushServer`）。`postoffice` 零数据库依赖，只依赖 Redis 与无状态/短缓存 RPC。
 </Intro>
 
-## 核心职责
+---
 
-1. **双协议统一二进制编解码**：TCP 使用长度前缀二进制帧，WebSocket 仅接受 Binary Frame，两者共用 `message_protocol.proto`；遇到未知 `msgType` 或畸形魔数帧立即丢弃整批无效字节并断开，防止恶意客户端触发逐字节解码 DoS 循环。
-2. **三池线程隔离**：
-   - `authExecutor`：独立隔离鉴权线程与队列（集群默认 64 线程 / 8000 队列），并在入队前检查连接活跃性，避免重连风暴下大量已断连请求浪费 JWT 与 Redis 算力。
-   - 发送准备 / 异步完成池：与 Netty EventLoop 及 Lettuce IO 线程彻底隔离，防止序列化或回调阻塞事件循环。
-3. **在线路由与保活**：
-   - 连接鉴权成功后写入 `online:user:v2:{userId}` 路由快照（含稳定 `gatewayNode` 标识，TTL 默认 `600s`）。
-   - `RouteHeartbeatBuffer` 结合事件驱动续期与周期全量扫描活跃连接集合，避免静默长连接路由提前过期导致误走离线推送。
-4. **内网直推接收**：接收来自 `postman` 的多通道合帧下行包，校验连接可写水位（`32KB / 64KB`）与 120s 空闲超时，将下行消息投递到目标设备连接。
-5. **同端互斥与登录租约**：集群默认启用 `login-lease.enforce=true`，并支持由控制面触发单设备/全端 `FORCE_LOGOUT`。
+## 1. 为什么网关必须这样设计
 
-## 部署与资源特性
+单台网关节点承载 10 万级长连接时，如果沿用传统的“收到帧直接同步查 Redis / 调 Dubbo + 全局大锁 + 每次心跳直写 Redis”，会触发四类典型线上故障：
 
-- Kubernetes 中以 **StatefulSet** 部署，使用稳定 Pod 序数作为 `CHEESEIM_NODE_ID`，确保 `postman` 按节点名直推可路由。
-- 生产 Helm 清单配置 Guaranteed QoS，禁用仅按 CPU 的自动缩容，避免长连接网关抖动引发重连雪崩。
-- 通道与探针：独立暴露 WebSocket、TCP、内网直推与管理探针通道（监听端口均可配置）；零 DB 依赖，`readiness` 仅查 `readinessState,redis`。
+| 痛点 | 直接后果 | `postoffice` 的解法 |
+| --- | --- | --- |
+| **EventLoop 阻塞** | 少数慢连接或 Redis 抖动拖垮整个 I/O 线程，导致同线程数千连接心跳超时断连 | 6 域线程隔离 + 严禁在 EventLoop 执行任何阻塞 I/O 或同步锁竞争 |
+| **重连风暴队头阻塞** | 节点重启或网络抖动时大量 `AUTH` 涌入，压垮已在线用户的 `CHAT_SEND` | `authExecutor` 独立池 + 令牌桶限流 + 入队前 `isActive()` 丢弃已断连请求 |
+| **心跳写入放大与惊群** | 10 万连接每 30s 心跳直写 Redis 产生 3,300+ QPS，集中到期引发周期性毛刺 | `ShardedPeriodicBatchBuffer`（4 分片 + Murmur3 抖动 + ≤500 条 `EVALSHA` 批刷） |
+| **跨节点并发登录与慢连接 OOM** | 踢人消息乱序误杀新连接、僵尸连接复活、单慢连接积压撑爆堆外内存 | `LoginLease` 代际围栏 + 四阶段认证 + `OutboundBackpressureHandler` 立即断链 |
+
+---
+
+## 2. 6 域线程与执行器隔离模型
+
+`postoffice` 按命令语义与阻塞风险把请求拆到 6 类互不干扰的执行域中：
+
+```mermaid
+flowchart LR
+    Netty["公网 Netty EventLoop\n(TCP:5148 / WS:5147)"] -->|"HEARTBEAT 快路径"| Pong["EventLoop 原地回写 pong"]
+    Netty -->|"AUTH"| AuthPool["authExecutor\n独立并发池 (默认 64 线程 / 8000 队列)"]
+    Netty -->|"CHAT_DELIVERY / CHAT_READ / CHAT_TYPING"| StatusPool["statusExecutor\n独立并发池"]
+    Netty -->|"CHAT_SEND / CHAT_REVOKE 等强序命令"| ShardPool["BusinessMessageExecutor\n按 channel.id() 分片单线程"]
+    Netty -->|"channelInactive"| CleanupPool["connectionCleanupExecutor\n远端路由与租约异步清理"]
+    DirectPush["内网 EventLoop\n(GatewayPushServer:5149)"] -->|"DELIVER_BATCH / KICKOFF"| DeliveryShards["deliveryShards + controlExecutor"]
+```
+
+- **快路径隔离**：`HeartbeatMessageHandler.tryHandleFastPath` 校验本地已认证态且距上次服务端撤销检查未超过 60s 时，**直接在 EventLoop 原地回写 `pong`** 并把路由续期投递到 `RouteHeartbeatBuffer`，零线程池切换。
+- **认证与发送隔离**：`AUTH` 进入 `authExecutor`（配合 `AuthAdmissionLimiter` 令牌桶，集群默认 5,000/s），即使发生重连风暴也不会阻塞已在线用户的 `CHAT_SEND`。
+- **状态信令与强序消息隔离**：`CHAT_DELIVERY` / `CHAT_READ` / `CHAT_TYPING` 走 `statusExecutor` 并发池，避免同步业务 RPC 阻塞同一条连接上的 `CHAT_SEND`；队列满时立即 fail-fast 返回 `1902 SERVICE_UNAVAILABLE`。
+- **公/内网 I/O 隔离**：`GatewayPushServer`（`:5149`）使用独立的 `gateway-push-io` EventLoopGroup 与 `1MB / 4MB` 写水位，集群模式强制校验 `authToken`。
+
+---
+
+## 3. 连接生命周期状态机与防死锁锁序
+
+每条长连接在 `LocalConnectionRegistry` 中严格遵循单向状态机，防止未认证连接无限占槽或断线后复活：
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING : "channelActive / 抢占连接槽 (默认上限 100,000)"
+    PENDING --> AUTHENTICATED : "四阶段认证提升成功"
+    PENDING --> CLOSING : "15s 未认证超时 / channelInactive / 鉴权失败"
+    AUTHENTICATED --> CLOSING : "channelInactive / KICKOFF / 背压断链 / GOAWAY 收尾"
+    CLOSING --> CLOSED : "tryLock 释放本地索引与连接槽 + 异步清理远端"
+    CLOSED --> [*]
+```
+
+### 关键防线
+
+1. **WS 握手即占槽（防慢连接绕过配额）**：`WsServerHandler` 在 `channelActive` 阶段即创建 `PENDING` 连接并抢占总连接槽，同时启动 15 秒未认证超时定时踢除，避免恶意客户端只建连不发 `AUTH` 耗尽端口与文件描述符。
+2. **固定加锁序（防 AB-BA 死锁）**：`LocalConnectionRegistry` 维护 1024 分片 `connectionLocks` 与 `userLocks`，任何跨锁操作必须严格遵守 **`connectionLock -> userLock`** 的固定顺序。
+3. **断连非阻塞摘除**：`channelInactive` 触发 `removeConnectionByChannelAsync`，在 EventLoop 内使用 **`tryLock`** 无阻塞释放本地索引与连接槽，只把耗时 Redis 清理投递给 `connectionCleanupExecutor`（默认 `max(8, CPU * 2)`）。若极端锁竞争且清理池满，标记 `STATUS_DISCONNECTED`，由下轮空闲扫描立即回收本地槽位，远端状态依赖 TTL 自然过期。
+
+---
+
+## 4. 四阶段认证与“防僵尸连接复活”
+
+`AUTH` 流程把耗时的远端 I/O 全部移出本地锁，同时用第 3 步“锁内身份复核”防止**认证比断连慢**导致已关闭连接被错误注册进路由表：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant EL as Netty EventLoop
+    participant AP as authExecutor
+    participant R as Redis (Revocation/Lease/Route)
+    participant REG as LocalConnectionRegistry
+    participant GP as GatewayPushServer (远端网关)
+
+    C->>EL: 发送 AUTH (携带 IM Token)
+    EL->>AP: 活跃性预检后入队
+    Note over AP,R: 阶段 1 & 2：锁外执行（不持任何本地锁）
+    AP->>AP: ImTokenAuthenticator 本地 HS256 验签
+    AP->>R: HMGET 检查账号/设备/jti 撤销水位
+    AP->>R: LoginLeaseStore 抢占全局登录租约 (生成新 generation)
+    AP->>R: 写入 online:user:v2:{userId} 在线路由 (TTL 600s)
+
+    Note over AP,REG: 阶段 3：锁内原子提升
+    AP->>REG: 获取 connectionLock -> userLock
+    alt 原 Channel 仍活跃且未换绑
+        REG-->>AP: 状态提升为 AUTHENTICATED，返回同节点需踢旧连接
+    else 认证期间 Channel 已断开 (僵尸连接)
+        REG-->>AP: 拒绝提升
+        AP-->>R: 异步回滚刚写入的 Route 与 Lease (带 generation/connectionId 围栏)
+        AP-->>C: 跳过回包
+    end
+
+    Note over AP,GP: 阶段 4：锁外异步驱逐旧连接
+    AP->>GP: 携带目标 connectionId + generation 发起跨节点 KICKOFF
+    AP-->>C: 切回 EventLoop 回写 AUTH 成功响应
+```
+
+### 各类“租约”与“围栏”究竟预防了什么？
+
+| 机制 | 存储位置与 TTL | 预防了什么问题？ | 为什么必须有围栏（Fencing）？ |
+| --- | --- | --- | --- |
+| **`LoginLeaseStore` 全局登录租约** | Redis `online:lease:v3:{hashTag}:active/meta` | 1. 同端互踢/多端上限并发登录脑裂；<br/>2. 跨节点踢人消息乱序到达 | 每次认证生成递增 **`generation`**，踢人和清理只允许删除 `<=` 指定代际的旧连接，绝不误杀刚重连成功的新连接 |
+| **`RouteHeartbeat` 在线路由** | Redis `online:user:v2:{userId}` HASH，TTL **600s** | 1. 静默长连接路由提前过期导致消息误走离线推送；<br/>2. 节点宕机后永久残留“幽灵在线态” | Lua 续期与断连删除均校验 **`connectionId`**，防止旧连接的延迟清理误删同设备新连接的路由 |
+| **`sessionValidatedAt` 撤销复核租约** | 内存 `UserConnection` 字段，**60s** 有效 | 避免每次 `HEARTBEAT` 都查 Redis 撤销表，同时确保用户被封禁/改密后 60s 内失去快路径资格 | 配合 EventLoop 读 `volatile` 与业务指令复核，既保 0-RTT 心跳吞吐，又兜底权限收敛 |
+| **`DeliveryDedupStore` 投递去重租约** | Redis 单 key Lua，TTL **120s** + 本地 L1 终态缓存 | 1. MQ 重复投递导致客户端收到两条一样的消息；<br/>2. 写 Socket 失败却提前标已投递导致丢消息 | 采用 `claim(ownerToken) -> Netty 写 -> commit/abort` 两阶段，并校验 `ownerToken` 防止超时后误提交 |
+
+---
+
+## 5. Redis 4 分片抖动批刷引擎（`ShardedPeriodicBatchBuffer`）
+
+`RouteHeartbeatBuffer`（路由续期）与 `LoginLeaseHeartbeatBuffer`（租约续期）共同底层复用 `ShardedPeriodicBatchBuffer`。很多开发者会疑问：**为什么不能在收到心跳时直接调 Redis `EXPIRE`？或者用一个全局 `ConcurrentHashMap` 定时遍历不就行了吗？**
+
+### 5.1 不做分片抖动批刷会怎样？
+
+1. **直接写 Redis**：10 万连接每 30s 发一次心跳，单节点对 Redis 产生 **3,333 QPS** 纯 `HMGET/EXPIRE` 小包开销；每次包都消耗 Lettuce 编解码和内核系统调用。
+2. **单全局 Map 定时全量刷**：10 万连接同时到期会在第 60 秒产生**惊群脉冲**，瞬间打满 Redis 连接池并引发业务超时；而且业务线程 `record()` 与后台线程 `flush()` 争抢同一把锁。
+
+### 5.2 `postoffice` 是怎么做的？
+
+```mermaid
+flowchart LR
+    HB["心跳快路径 / 60s 兜底全量扫描"] -->|"Hash(connectionId) % 4"| S0["Shard 0 (独立锁 + 小顶堆/Map)"]
+    HB --> S1["Shard 1"]
+    HB --> S2["Shard 2"]
+    HB --> S3["Shard 3"]
+    S0 -->|"Murmur3 抖动分散到期时间\n剔除已断连 connectionId"| Chunk["每 <= 500 条切片"]
+    Chunk -->|"RedisClusterSafeBatchExecutor\n按 hashTag 分组 EVALSHA"| Redis[("Redis Cluster")]
+```
+
+1. **4 分片隔离**：按 `connectionId` 哈希落入 4 个独立分片，将线程写入与定时扫描的锁竞争降为原来的 1/4。
+2. **Murmur3 确定性抖动**：通过 `HashMix.fmix32(connectionId.hashCode())` 将下次续期时间戳均匀打散在半个周期窗口内，彻底消除整点续期惊群。
+3. **写前失效过滤**：真正刷出前通过 `ConnectionManager.getConnection(connId) == null` 过滤已断连项，不替死连接续命。
+4. **≤ 500 条切片 + `EVALSHA`**：严格控制单次 Lua 批刷规模，且按 Redis Cluster slot 规则分组执行，避免大包阻塞 Redis 单线程或触发 `CROSSSLOT` 报错；Lua 内比对 `connectionId` 围栏后才刷新 TTL。
+5. **周期兜底全量扫描**：针对“活跃发消息但客户端抑制心跳”的连接，每周期扫描一次本地活跃连接补排入队，保证 600s 路由 TTL 不会静默过期。
+
+> **工程权衡与必要性**：如果单机连接数极小（如 &lt; 1,000），直接批刷即可；但在单节点万级到十万级连接目标下，4 分片 + 抖动 + 500 条批刷可将 Redis 心跳写 QPS 压缩 **两个数量级以上**，且 CPU 与网络毛刺可控，是高并发网关的必要基础设施。
+
+---
+
+## 6. 连接级控制下行：`FORCE_LOGOUT` 与 `SERVER_GOAWAY`
+
+### 6.1 跨节点精确踢线（`FORCE_LOGOUT`）
+
+当同账号在另一台网关节点触发互踢（`MultiLoginStrategy`）或管理面发起强制下线时：
+1. 源节点或业务层通过 `KickoffCommandService` 查询 `OnlineRouteService` 定位目标网关节点。
+2. 通过 `GatewayPushServer`（`:5149`）直推 `KICKOFF` 指令，指令中携带目标 **`connectionId` + `loginLeaseGeneration`**。
+3. 目标网关 `LocalKickoffExecutor` 校验代际围栏后向客户端发送 `FORCE_LOGOUT`，随后在 `channelInactive` 安全摘除连接。
+
+### 6.2 节点无损排空（`SERVER_GOAWAY(38)`）
+
+`PostOfficeDrainParticipant` 监听运维摘流指令（K8s `preStop` / `ops-agent` `DRAINING`）：
+1. 以 **200ms 节拍、每批 500 条** 向存量活跃连接平滑广播 `SERVER_GOAWAY(38)`，携带 `delayMinMs`（500ms）、`delayMaxMs`（上限 15s）与相对截止时间 `deadlineInMs`。
+2. 客户端收到后在随机抖动窗口内主动断连并重连至健康节点，**避免万级连接在节点摘流瞬间同时断连引发重连雪崩**。
+3. 停机收尾 `onStop()` 阶段关闭残余未迁移连接。
+
+---
+
+## 7. 上行异步发送、出站背压与下行投递去重
+
+- **上行异步发送**：`ChatSendMessageHandler` 校验单连接在途上限（`max-inflight-sends-per-conn=16`，超限直返 `1006 RATE_LIMITED`）后，经 `LocalMessageSendService` → `MessageSendPipeline.sendMessageAsync` 异步写入 Kafka `INGRESS`，broker ACK 后在 `postoffice-send-completion-*` 池完成收口并切回 EventLoop 回写客户端。
+- **出站慢连接背压**：`OutboundBackpressureHandler`（`@Sharable`，高低水位默认 `64 KiB / 256 KiB`）检查 `channel.isActive() && channel.isWritable()`；一旦通道不可写，立即 `ReferenceCountUtil.release(msg)` 释放堆外 `ByteBuf`、失败 write promise 并关闭该慢连接，防止个别死卡客户端拖垮整机内存。
+- **下行去重与异步终态**：`OnlineDispatcherImpl` 先以 `RedisDeliveryDedupStore`（L1 终态缓存 + Redis 120s Lua `claim`）抢占投递权，写 Netty 通道后交由 `DeliveryWriteFinalizer` 在专用有界线程池完成 `commit` / `abort`，绝不在 EventLoop 或 Lettuce I/O 线程阻塞。
+- **唯一网关错误出口**：所有协议错误统一经 `GatewayErrorMapper` 构造 TCP 命令 `90`（`ProtoErrorResponse`）或 WS `ProtoServerEnvelope.error`，由 `ErrorMessageResolver` 填充安全英文默认提示。
+
+---
 
 ## 相关文档
 
 - 权威设计源：`server/services/postoffice/ARCH.md` 与 `server/services/postoffice/docs/DESIGN.md`
-- 网关分池与快心跳：[网关分池与快心跳机制](/docs/concepts/gateway-threading-heartbeat)
+- 网关接入与快心跳专题：[网关接入、认证、分池与快心跳](/docs/concepts/gateway-threading-heartbeat)
 - 发送核心管线：[MessageSendPipeline 详细设计](/docs/concepts/message-send-pipeline)
-- 线协议帧格式：[TCP / WebSocket 协议参考](/docs/reference/tcp-websocket)
+- 线协议与错误码：[TCP / WebSocket 协议参考](/docs/reference/tcp-websocket) · [错误码与恢复契约](/docs/reference/error-codes)
