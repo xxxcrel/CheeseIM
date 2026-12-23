@@ -61,9 +61,10 @@ stateDiagram-v2
 
 ### 关键防线
 
-1. **WS 握手即占槽（防慢连接绕过配额）**：`WsServerHandler` 在 `channelActive` 阶段即创建 `PENDING` 连接并抢占总连接槽，同时启动 15 秒未认证超时定时踢除，避免恶意客户端只建连不发 `AUTH` 耗尽端口与文件描述符。
-2. **固定加锁序（防 AB-BA 死锁）**：`LocalConnectionRegistry` 维护 1024 分片 `connectionLocks` 与 `userLocks`，任何跨锁操作必须严格遵守 **`connectionLock -> userLock`** 的固定顺序。
-3. **断连非阻塞摘除**：`channelInactive` 触发 `removeConnectionByChannelAsync`，在 EventLoop 内使用 **`tryLock`** 无阻塞释放本地索引与连接槽，只把耗时 Redis 清理投递给 `connectionCleanupExecutor`（默认 `max(8, CPU * 2)`）。若极端锁竞争且清理池满，标记 `STATUS_DISCONNECTED`，由下轮空闲扫描立即回收本地槽位，远端状态依赖 TTL 自然过期。
+1. **TCP 帧解码防 DoS（`TcpEnvelopeDecoder`）**：TCP 帧头含魔数、协议版本、命令类型与长度字段。遇到非法魔数、不支持版本、超限长度或未知 `msgType` 时，**一次性跳过/丢弃缓冲区剩余无效字节并立即关闭连接**，防止恶意客户端发送残缺字节流触发逐字节解码死循环。
+2. **WS 握手即占槽（防慢连接绕过配额）**：`WsServerHandler` 在 `channelActive` 阶段即创建 `PENDING` 连接并抢占总连接槽，同时启动 15 秒未认证超时定时踢除，避免恶意客户端只建连不发 `AUTH` 耗尽端口与文件描述符。
+3. **固定加锁序（防 AB-BA 死锁）**：`LocalConnectionRegistry` 维护 1024 分片 `connectionLocks` 与 `userLocks`，任何跨锁操作必须严格遵守 **`connectionLock -> userLock`** 的固定顺序。
+4. **断连非阻塞摘除**：`channelInactive` 触发 `removeConnectionByChannelAsync`，在 EventLoop 内使用 **`tryLock`** 无阻塞释放本地索引与连接槽，只把耗时 Redis 清理投递给 `connectionCleanupExecutor`（默认 `max(8, CPU * 2)`）。若极端锁竞争且清理池满，标记 `STATUS_DISCONNECTED`，由下轮空闲扫描立即回收本地槽位，远端状态依赖 TTL 自然过期。
 
 ---
 
@@ -103,6 +104,11 @@ sequenceDiagram
     AP->>GP: 携带目标 connectionId + generation 发起跨节点 KICKOFF
     AP-->>C: 切回 EventLoop 回写 AUTH 成功响应
 ```
+
+### 同设备原地刷新（Zero-Reconnect Token Refresh）与认证限流
+
+- **令牌桶入口保护（`AuthAdmissionLimiter`）**：在进入 `authExecutor` 之前按令牌桶限流（集群默认 5,000/s），超限时立即返回 `1006 RATE_LIMITED` 并断开连接；且入队前再次检查 `channel.isActive()`，丢弃已在排队前断开的连接。
+- **同设备原地续签**：当已认证连接在长连接不断开的情况下收到同一 `(userId, deviceId, platform)` 的新 `AUTH` 帧时，网关**不关闭原连接、不触发自己踢自己**，而是在 `UserConnection` 上原地刷新 `sessionId`（`jti`）、`tokenIssuedAtMs`、`tokenExpiresAtMs` 与 `sessionValidatedAt`，并重新注册租约与路由快照。
 
 ### 各类“租约”与“围栏”究竟预防了什么？
 
@@ -146,29 +152,122 @@ flowchart LR
 
 ---
 
-## 6. 连接级控制下行：`FORCE_LOGOUT` 与 `SERVER_GOAWAY`
+## 6. 连接级控制下行：精确踢线（`FORCE_LOGOUT`）与无损排空（`SERVER_GOAWAY`）
 
-### 6.1 跨节点精确踢线（`FORCE_LOGOUT`）
+### 6.1 多端互踢策略（`MultiLoginStrategy`）与跨节点精确踢线
 
-当同账号在另一台网关节点触发互踢（`MultiLoginStrategy`）或管理面发起强制下线时：
-1. 源节点或业务层通过 `KickoffCommandService` 查询 `OnlineRouteService` 定位目标网关节点。
-2. 通过 `GatewayPushServer`（`:5149`）直推 `KICKOFF` 指令，指令中携带目标 **`connectionId` + `loginLeaseGeneration`**。
-3. 目标网关 `LocalKickoffExecutor` 校验代际围栏后向客户端发送 `FORCE_LOGOUT`，随后在 `channelInactive` 安全摘除连接。
+`postoffice` 支持 4 种多端登录冲突策略，在阶段 3 锁内计算同节点需要踢除的旧连接，并在阶段 4 通过 `KickoffCommandServiceImpl` 向远端节点下发精确踢线：
+
+| 策略 | `code` | 互踢规则 |
+| --- | --- | --- |
+| `DEFAULT_NOT_KICK` | `0` | 允许所有平台同时在线，不踢除任何旧连接 |
+| `PC_AND_OTHER` | `1` | PC 端享有特殊权限不被踢下线；非 PC 端按同终端类型踢除旧连接 |
+| `SAME_TERMINAL_KICK` | `2` | 同一 `PlatformType`（如两个 iOS）仅保留最新连接 |
+| `SAME_CLASS_KICK` | `3` | 同一设备大类（移动端 / PC 端 / Web 端）各仅保留一个连接 |
+
+跨节点踢线时，**最怕旧的踢人消息网络延迟，晚到后把刚重连成功的新连接误杀**。因此 `KickoffCommandServiceImpl` 与 `LocalKickoffExecutor` 采用 **“路由定位 + `connectionId + generation` 双围栏”**：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SRC as 触发方 (新登录节点 / 管理端)
+    participant KC as KickoffCommandServiceImpl
+    participant OR as OnlineRouteService (Redis)
+    participant GP as GatewayPushServer (:5149)
+    participant LK as LocalKickoffExecutor
+    participant REG as 目标网关连接表
+
+    SRC->>KC: kickoffByDevice / kickoffBySession / kickoffByUser
+    KC->>OR: 查询目标当前所在 gatewayNode 集合
+    alt 路由命中远端节点
+        KC->>GP: 直推 KICKOFF (携带 connectionId + loginLeaseGeneration)
+        GP->>LK: 调度至 controlExecutor 执行本地踢线
+        LK->>REG: 校验 connectionId 与 generation 围栏
+        alt generation 匹配 (确系旧连接)
+            REG-->>C: 发送 FORCE_LOGOUT 并关闭通道
+        else 已被更新的连接替换 (generation 过期)
+            LK-->>LK: 忽略过期踢人指令，绝不误杀新连接
+        end
+    else 远端推送失败或路由缺失
+        KC->>LK: 回退本节点本地兜底清理；远端失败节点上抛异常告警
+    end
+```
 
 ### 6.2 节点无损排空（`SERVER_GOAWAY(38)`）
 
-`PostOfficeDrainParticipant` 监听运维摘流指令（K8s `preStop` / `ops-agent` `DRAINING`）：
-1. 以 **200ms 节拍、每批 500 条** 向存量活跃连接平滑广播 `SERVER_GOAWAY(38)`，携带 `delayMinMs`（500ms）、`delayMaxMs`（上限 15s）与相对截止时间 `deadlineInMs`。
-2. 客户端收到后在随机抖动窗口内主动断连并重连至健康节点，**避免万级连接在节点摘流瞬间同时断连引发重连雪崩**。
-3. 停机收尾 `onStop()` 阶段关闭残余未迁移连接。
+在 K8s 滚动发布（`preStop`）或运维通过 `ops-agent` 触发节点摘流时，`PostOfficeDrainParticipant` 与认证入口协同执行无损迁移：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant OPS as K8s preStop / ops-agent
+    participant AUTH as AuthMessageHandler
+    participant DRAIN as PostOfficeDrainParticipant
+    participant C as 存量长连接客户端
+
+    OPS->>AUTH: 节点生命周期切为 DRAINING
+    Note over AUTH: 新建连 AUTH 立即拒绝，返回 1703 NODE_DRAINING 并断连
+    OPS->>DRAIN: onDrainStart(deadline)
+    loop 每批 500 条，间隔 200ms 节拍
+        DRAIN->>C: 发送 SERVER_GOAWAY(38) (delayMinMs=500, delayMaxMs<=15000, deadlineInMs)
+        C-->>C: 在 [delayMinMs, delayMaxMs] 随机抖动窗口后主动断连重连至健康节点
+    end
+    OPS->>DRAIN: onStop() (停机收尾)
+    DRAIN->>C: 强制关闭仍未迁移的残余连接
+```
+
+> **为什么需要 200ms 分批 + 客户端随机抖动窗口？** 如果在摘流瞬间直接 `close()` 10 万条连接，所有客户端会在同一毫秒内重连其他节点，瞬间打爆健康节点的 `AuthAdmissionLimiter` 与 `authExecutor` 队列，形成**雪崩式级联摘流**。
 
 ---
 
-## 7. 上行异步发送、出站背压与下行投递去重
+## 7. 三道背压防线与下行投递去重收口
 
-- **上行异步发送**：`ChatSendMessageHandler` 校验单连接在途上限（`max-inflight-sends-per-conn=16`，超限直返 `1006 RATE_LIMITED`）后，经 `LocalMessageSendService` → `MessageSendPipeline.sendMessageAsync` 异步写入 Kafka `INGRESS`，broker ACK 后在 `postoffice-send-completion-*` 池完成收口并切回 EventLoop 回写客户端。
-- **出站慢连接背压**：`OutboundBackpressureHandler`（`@Sharable`，高低水位默认 `64 KiB / 256 KiB`）检查 `channel.isActive() && channel.isWritable()`；一旦通道不可写，立即 `ReferenceCountUtil.release(msg)` 释放堆外 `ByteBuf`、失败 write promise 并关闭该慢连接，防止个别死卡客户端拖垮整机内存。
-- **下行去重与异步终态**：`OnlineDispatcherImpl` 先以 `RedisDeliveryDedupStore`（L1 终态缓存 + Redis 120s Lua `claim`）抢占投递权，写 Netty 通道后交由 `DeliveryWriteFinalizer` 在专用有界线程池完成 `commit` / `abort`，绝不在 EventLoop 或 Lettuce I/O 线程阻塞。
+### 7.1 三道背压防线：从入口到堆外内存
+
+| 防线位置 | 触发条件与阈值 | 处理动作 | 预防了什么故障？ |
+| --- | --- | --- | --- |
+| **1. 上行在途并发背压** (`ChatSendMessageHandler`) | 单连接在途异步 `CHAT_SEND` 达到 `max-inflight-sends-per-conn`（默认 **16**） | 立即拒绝入队，返回 `1006 RATE_LIMITED`（**不断连**） | 防止单个高频脚本客户端占满 `MessageSendPipeline` 与 Kafka 生产者缓冲 |
+| **2. 出站慢连接水位背压** (`OutboundBackpressureHandler`) | 通道 `!channel.isActive()` 或超过写缓冲高水位（默认 **64 KiB / 256 KiB**，`!isWritable()`） | 立即 `ReferenceCountUtil.release(msg)` 释放堆外 `ByteBuf`，失败 write promise 并**主动关闭慢连接** | 防止弱网/卡死客户端只收不读，导致 Netty 出站队列无限积压引发整机堆外内存 OOM |
+| **3. 下行完成池有界保护** (`DeliveryWriteFinalizer`) | `ThreadPoolExecutor` + 有界 `ArrayBlockingQueue` 满 | 采用 `AbortPolicy` 拒绝任务并记错日志，**绝不在 EventLoop 降级同步写 Redis** | 防止 Redis 抖动时阻塞公网 EventLoop，未提交的 `claim` 靠 120s TTL 自动过期释放 |
+
+### 7.2 下行投递去重与 `DeliveryWriteFinalizer` 异步收口
+
+`OnlineDispatcherImpl` 配合 `RedisDeliveryDedupStore` 与 `DeliveryWriteFinalizer` 实现**“不重复投递、写失败不丢消息、绝不阻塞 EventLoop / Lettuce I/O 线程”**：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant PMN as postman / DirectPush
+    participant OD as OnlineDispatcherImpl
+    participant DEDUP as RedisDeliveryDedupStore (L1 + Redis 120s)
+    participant EL as Netty EventLoop (Socket)
+    participant FIN as DeliveryWriteFinalizer (专用完成池)
+
+    PMN->>OD: 下发待投递消息 (deliveryId, userId, deviceId)
+    OD->>DEDUP: 1. 检查本地 L1 终态缓存 -> 未命中则 Redis Lua claim
+    alt 已被投递 (DELIVERED) 或其他线程正在投递 (IN_PROGRESS)
+        DEDUP-->>OD: 短路跳过 / 返回去重状态
+    else 抢占成功 (ACQUIRED, 携带 ownerToken)
+        OD->>EL: 2. 写入 Socket (返回 ChannelFuture)
+        OD->>FIN: 3. awaitAndFinalizeAsync(writeFuture, claim, timeoutMs)
+        alt 超时前 writeFuture 完成
+            EL-->>FIN: 回调离开 EventLoop 投递到专用完成池
+            alt 写入成功
+                FIN->>DEDUP: 校验 ownerToken 原子 commit -> 标记 DELIVERED
+                FIN-->>PMN: 返回 OK
+            else 写入失败 (断连 / 背压)
+                FIN->>DEDUP: 校验 ownerToken 原子 abort -> 删除占位允许重试/离线推送
+                FIN-->>PMN: 返回 SEND_FAILED
+            end
+        else 超过 timeoutMs 仍未写完
+            FIN-->>PMN: 先返回 WRITE_PENDING
+            Note over EL,FIN: 后台 writeFuture 最终完成后仍走 lateSettlement\n在完成池异步执行 commit 或 abort，避免悬挂占位
+        end
+    end
+```
+
+- **为什么不能在写 Socket 前直接标已投递？** 如果先写死 `DELIVERED`，随后 TCP 写缓冲区满或对端半开断连导致写入失败，这条消息就既不会再重投也不会走离线推送，造成**静默丢消息**。
+- **为什么 `DeliveryWriteFinalizer` 必须有独立有界线程池？** `writeFuture` 回调运行在 Netty EventLoop 上，而 `commitAsync` 回调运行在 Lettuce I/O 线程上；若在回调里直接同步操作或阻塞，会引发跨框架 I/O 线程死锁或连接池耗尽。
 - **唯一网关错误出口**：所有协议错误统一经 `GatewayErrorMapper` 构造 TCP 命令 `90`（`ProtoErrorResponse`）或 WS `ProtoServerEnvelope.error`，由 `ErrorMessageResolver` 填充安全英文默认提示。
 
 ---
