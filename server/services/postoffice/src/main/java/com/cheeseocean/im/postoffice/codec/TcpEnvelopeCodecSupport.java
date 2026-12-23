@@ -62,9 +62,12 @@ final class TcpEnvelopeCodecSupport {
     }
 
     static byte[] encode(ServerEnvelope envelope) {
+        return encode(envelope, System.currentTimeMillis());
+    }
+
+    static byte[] encode(ServerEnvelope envelope, long timestamp) {
         byte msgType = resolveServerMsgType(envelope);
         byte[] payload = encodePayload(envelope, msgType);
-        long timestamp = System.currentTimeMillis();
         byte[] dataBytes = payload == null ? new byte[0] : payload;
         byte[] requestBytes = envelope != null && envelope.getRequestId() != null
                 ? envelope.getRequestId().getBytes(StandardCharsets.UTF_8)

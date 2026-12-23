@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
@@ -59,49 +60,41 @@ public class AuthMessageHandler implements MessageHandler {
 
     @Override
     public HandleResult handle(UserConnection connection, ClientEnvelope envelope) {
-        String operationID = envelope.getRequestId();
+        String requestId = envelope.getRequestId();
         try {
             // 重连风暴下先短路已断开或已超时的连接，避免死连接空耗限流令牌、HS256 验签与 Redis RTT。
             if (connection == null
                     || (connection.getChannel() != null && !connection.getChannel().isActive())
                     || connection.isClosed()) {
                 ImMetrics.gatewayEvent("auth_dropped_inactive");
-                return HandleResult.failure("连接已关闭", null);
+                return HandleResult.failure("connection inactive", null);
             }
             // 节点排空或停机中拒绝新认证，避免客户端继续连入即将下线的网关。
             if (lifecycleStateProvider != null && lifecycleStateProvider.isDrainingOrStopping()) {
                 ImMetrics.gatewayEvent("auth_rejected_draining");
                 ImMetrics.gatewayAuth(OpsConstants.TAG_UNKNOWN, OpsConstants.RESULT_DRAINING);
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 503, "节点正在排空维护，请重连其他节点");
-                return HandleResult.failureAndClose("节点正在排空维护", errorResp);
+                return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.NODE_DRAINING);
             }
             if (envelope.getBody() == null) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "认证数据不能为空");
-                return HandleResult.failure("认证数据不能为空", errorResp);
+                return GatewayErrorMapper.failure(requestId, ErrorCode.INVALID_PARAM);
             }
 
-            String token = parseToken(envelope.getBody());
-            if (token == null) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "认证数据格式错误");
-                return HandleResult.failure("认证数据格式错误", errorResp);
-            }
-            if (token.trim().isEmpty()) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "token不能为空");
-                return HandleResult.failure("token不能为空", errorResp);
+            String token = parseToken(requestId, envelope.getBody());
+            if (token == null || token.trim().isEmpty()) {
+                return GatewayErrorMapper.failure(requestId, ErrorCode.INVALID_PARAM);
             }
 
-            // 重连风暴保护：触发单节点 AUTH 令牌桶限流时先于验签与 Redis 查询返回 429 并关闭连接。
+            // 重连风暴保护：触发单节点 AUTH 令牌桶限流时先于验签与 Redis 查询返回 1006 并关闭连接。
             if (authAdmissionLimiter != null && !authAdmissionLimiter.tryAcquire()) {
                 ImMetrics.gatewayEvent("auth_rate_limited");
                 ImMetrics.gatewayAuth(OpsConstants.TAG_UNKNOWN, OpsConstants.RESULT_RATE_LIMITED);
-                logger.warn("Auth admission rate limited: connectionID={}", connection.getConnectionID());
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 429, "认证请求过于频繁，请稍后重试");
-                return HandleResult.failureAndClose("认证请求过于频繁，请稍后重试", errorResp);
+                logger.warn("event=auth_rate_limited requestId={} connectionId={}",
+                        requestId, connection.getConnectionID());
+                return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.RATE_LIMITED);
             }
 
             if (imTokenAuthenticator == null) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "IM Token 验签未配置");
-                return HandleResult.failureAndClose("IM Token 验签未配置", errorResp);
+                return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.INTERNAL_ERROR);
             }
 
             ImTokenPrincipal principal = imTokenAuthenticator.authenticate(token.trim());
@@ -109,39 +102,35 @@ public class AuthMessageHandler implements MessageHandler {
 
             boolean bound = connectionManager.addConnection(connection, session);
             if (!bound) {
-                logger.warn("Failed to bind connection to manager: userID={}, connectionID={}",
-                        session.getUserId(), connection.getConnectionID());
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "连接绑定失败");
-                return HandleResult.failureAndClose("连接绑定失败", errorResp);
+                logger.warn("event=auth_bind_failed requestId={} userId={} connectionId={}",
+                        requestId, session.getUserId(), connection.getConnectionID());
+                return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.INTERNAL_ERROR);
             }
 
-            logger.debug("Authentication success: userID={}, sessionID={}, deviceID={}, connectionID={}",
-                    session.getUserId(), session.getSessionId(), session.getDeviceId(), connection.getConnectionID());
+            logger.debug("event=auth_success requestId={} userId={} sessionId={} deviceId={} connectionId={}",
+                    requestId, session.getUserId(), session.getSessionId(), session.getDeviceId(),
+                    connection.getConnectionID());
 
             ImMetrics.gatewayAuth(session.getPlatform(), OpsConstants.RESULT_SUCCESS);
-            ServerEnvelope successResp = ServerEnvelope.auth(operationID,
-                    Map.of("userID", session.getUserId(), "message", "认证成功"));
+            ServerEnvelope successResp = ServerEnvelope.auth(requestId,
+                    Map.of("userID", session.getUserId(), "message", "OK"));
             return HandleResult.success(successResp);
         } catch (BusinessException e) {
-            int code = e.getErrorCode() == ErrorCode.USER_BANNED ? 403 : 401;
+            ErrorCode errorCode = e.getErrorCode() != null && e.getErrorCode() != ErrorCode.SUCCESS
+                    ? e.getErrorCode()
+                    : ErrorCode.AUTHENTICATION_FAILED;
             ImMetrics.gatewayAuth(
                     OpsConstants.TAG_UNKNOWN,
-                    code == 403 ? OpsConstants.RESULT_BANNED : OpsConstants.RESULT_REJECTED);
-            String message = e.getErrorCode() != null ? e.getErrorCode().getDesc() : "认证失败";
-            logger.warn("Authentication rejected: connectionID={}, code={}, reason={}",
-                    connection.getConnectionID(), code, message);
-            ServerEnvelope errorResp = ServerEnvelope.error(operationID, code, message);
-            return HandleResult.failureAndClose("认证失败: " + message, errorResp);
-        } catch (IllegalStateException e) {
-            logger.warn("Authentication failed: connectionID={}, reason={}",
-                    connection.getConnectionID(), e.getMessage());
-            ServerEnvelope errorResp = ServerEnvelope.error(operationID, 401, e.getMessage());
-            return HandleResult.failureAndClose("认证失败: " + e.getMessage(), errorResp);
+                    errorCode == ErrorCode.USER_BANNED ? OpsConstants.RESULT_BANNED : OpsConstants.RESULT_REJECTED);
+            logger.warn("event=auth_rejected requestId={} connectionId={} errorCode={}",
+                    requestId, connection.getConnectionID(), errorCode.getCode());
+            return GatewayErrorMapper.failureAndClose(requestId, errorCode);
         } catch (Exception e) {
-            logger.error("Failed to handle auth message: connectionID={}",
-                    connection.getConnectionID(), e);
-            ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "服务器内部错误");
-            return HandleResult.failureAndClose("处理认证消息失败", errorResp);
+            logger.error("event=auth_unexpected_error requestId={} connectionId={}",
+                    requestId,
+                    connection == null ? "unknown" : connection.getConnectionID(),
+                    SafeLogSanitizer.sanitizeThrowable(e));
+            return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.INTERNAL_ERROR);
         }
     }
 
@@ -150,11 +139,12 @@ public class AuthMessageHandler implements MessageHandler {
         return CommandType.AUTH;
     }
 
-    private String parseToken(byte[] data) {
+    private String parseToken(String requestId, byte[] data) {
         try {
             return ProtoEnvelopeMapper.parseAuthRequest(data).getToken();
         } catch (Exception e) {
-            logger.error("Failed to parse auth data: length={}", data == null ? 0 : data.length, e);
+            logger.debug("event=auth_parse_failed requestId={} length={} exception={}",
+                    requestId, data == null ? 0 : data.length, SafeLogSanitizer.exceptionSummary(e));
             return null;
         }
     }

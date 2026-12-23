@@ -15,6 +15,7 @@ import cn.jpush.api.push.model.notification.IosNotification;
 import cn.jpush.api.push.model.notification.Notification;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.postbox.entity.PushMessage;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -54,14 +55,14 @@ public class JPushProvider implements PushProvider {
     @PostConstruct
     public void init() {
         if (!enabled) {
-            logger.info("极光推送服务已禁用");
+            logger.info("event=push_provider_disabled provider=JPush");
             return;
         }
 
         try {
             if (appKey == null || appKey.trim().isEmpty() ||
                     masterSecret == null || masterSecret.trim().isEmpty()) {
-                logger.warn("极光推送配置不完整，跳过初始化");
+                logger.warn("event=push_provider_config_incomplete provider=JPush");
                 return;
             }
 
@@ -74,11 +75,12 @@ public class JPushProvider implements PushProvider {
 
             jpushClient = new JPushClient(masterSecret, appKey, null, clientConfig);
 
-            logger.info("极光推送服务初始化成功: appKey={}, production={}, timeToLive={}",
+            logger.info("event=push_provider_initialized provider=JPush appKey={} production={} timeToLive={}",
                     appKey, production, timeToLive);
 
         } catch (Exception e) {
-            logger.error("极光推送服务初始化失败", e);
+            logger.error("event=push_provider_init_failed provider=JPush",
+                    SafeLogSanitizer.sanitizeThrowable(e));
             enabled = false;
         }
     }
@@ -107,49 +109,53 @@ public class JPushProvider implements PushProvider {
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
 
-                logger.debug("极光推送成功: userID={}, deviceToken={}, msgId={}, responseTime={}ms",
+                logger.debug("event=push_provider_sent provider=JPush userId={} deviceToken={} msgId={} durationMs={}",
                         pushMessage.getUserID(),
-                        maskToken(deviceToken),
+                        SafeLogSanitizer.maskToken(deviceToken),
                         result.msg_id,
                         responseTime);
 
                 return pushResult;
             } else {
-                String errorMsg = result.error != null
-                        ? result.error.getCode() + " - " + result.error.getMessage()
-                        : "未知错误";
-                PushResult pushResult = PushResult.terminalFailure(
-                        "极光推送失败: " + errorMsg, getProviderName());
+                Integer errorCode = result.error != null ? result.error.getCode() : null;
+                String errorDetail = errorCode != null ? "JPush failed: " + errorCode : "JPush failed: unknown";
+                PushResult pushResult = PushResult.terminalFailure(errorDetail, getProviderName());
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
 
-                logger.warn("极光推送失败: userID={}, deviceToken={}, error={}, responseTime={}ms",
+                logger.warn("event=push_provider_rejected provider=JPush userId={} deviceToken={} errorCode={} durationMs={}",
                         pushMessage.getUserID(),
-                        maskToken(deviceToken),
-                        errorMsg,
+                        SafeLogSanitizer.maskToken(deviceToken),
+                        errorCode,
                         responseTime);
 
                 return pushResult;
             }
 
         } catch (APIConnectionException e) {
-            logger.error("极光推送连接异常: userID={}", pushMessage.getUserID(), e);
+            logger.error("event=push_provider_connection_failed provider=JPush userId={}",
+                    pushMessage.getUserID(), SafeLogSanitizer.sanitizeThrowable(e));
             return e.isReadTimedout()
-                    ? PushResult.ambiguousFailure("极光推送读超时: " + e.getMessage(), getProviderName())
-                    : PushResult.retryableFailure("极光推送连接异常: " + e.getMessage(), getProviderName());
+                    ? PushResult.ambiguousFailure("JPush read timeout", getProviderName())
+                    : PushResult.retryableFailure(
+                            "JPush connection failed: " + SafeLogSanitizer.exceptionSummary(e),
+                            getProviderName());
 
         } catch (APIRequestException e) {
-            logger.error("极光推送请求异常: userID={}, errorCode={}",
-                        pushMessage.getUserID(), e.getErrorCode(), e);
+            logger.error("event=push_provider_request_failed provider=JPush userId={} errorCode={}",
+                    pushMessage.getUserID(), e.getErrorCode(), SafeLogSanitizer.sanitizeThrowable(e));
             boolean retryable = e.getStatus() >= 500 || e.getStatus() == 429 || e.getErrorCode() == 2002;
-            String message = "极光推送请求异常: " + e.getErrorCode() + " - " + e.getErrorMessage();
+            String message = "JPush request failed: status=" + e.getStatus() + ", errorCode=" + e.getErrorCode();
             return retryable
                     ? PushResult.retryableFailure(message, getProviderName())
                     : PushResult.terminalFailure(message, getProviderName());
 
         } catch (Exception e) {
-            logger.error("极光推送异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.retryableFailure("极光推送异常: " + e.getMessage(), getProviderName());
+            logger.error("event=push_provider_failed provider=JPush userId={}",
+                    pushMessage.getUserID(), SafeLogSanitizer.sanitizeThrowable(e));
+            return PushResult.retryableFailure(
+                    "JPush failed: " + SafeLogSanitizer.exceptionSummary(e),
+                    getProviderName());
         }
     }
 
@@ -288,15 +294,9 @@ public class JPushProvider implements PushProvider {
             try {
                 jpushClient.close();
             } catch (Exception e) {
-                logger.warn("关闭极光推送客户端失败", e);
+                logger.warn("event=push_provider_close_failed provider=JPush",
+                        SafeLogSanitizer.sanitizeThrowable(e));
             }
         }
-    }
-
-    private String maskToken(String token) {
-        if (token == null || token.length() < 10) {
-            return "***";
-        }
-        return token.substring(0, 6) + "***" + token.substring(token.length() - 4);
     }
 }

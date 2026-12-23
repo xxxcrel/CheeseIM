@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postbox.provider;
 
 import com.cheeseocean.im.common.api.enums.PlatformType;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.postbox.entity.PushMessage;
 import lombok.Data;
 
@@ -104,7 +105,7 @@ public interface PushProvider {
         }
 
         public static PushResult fromException(String prefix, Throwable exception, String platformCode) {
-            String message = prefix + (exception == null ? "unknown" : exception.getMessage());
+            String message = prefix + SafeLogSanitizer.exceptionSummary(exception);
             Throwable cursor = exception;
             while (cursor != null) {
                 if (cursor instanceof SocketTimeoutException

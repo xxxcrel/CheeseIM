@@ -2,14 +2,17 @@ package com.cheeseocean.im.postoffice.server;
 
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ConnectionState;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoEnvelopeMapper;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.util.IdGenerator;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
+import com.cheeseocean.im.postoffice.handler.GatewayErrorMapper;
 import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandler;
@@ -70,20 +73,24 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
-        logger.error("Exception caught in channel {}", ctx.channel().remoteAddress(), cause);
-        sendErrorResponse(ctx, "system", "服务器内部错误");
+        logger.error("event=ws_channel_exception remote={}",
+                ctx.channel().remoteAddress(), SafeLogSanitizer.sanitizeThrowable(cause));
+        sendErrorResponse(ctx, null, GatewayErrorMapper.mapException(cause));
         ctx.close();
     }
 
     @Override
     protected ClientEnvelope decodeEnvelope(BinaryWebSocketFrame frame) {
+        int length = 0;
         try {
             ByteBuf content = frame.content();
             byte[] payload = new byte[content.readableBytes()];
+            length = payload.length;
             content.getBytes(content.readerIndex(), payload);
             return ProtoEnvelopeMapper.fromProto(ProtoClientEnvelope.parseFrom(payload));
         } catch (Exception e) {
-            logger.error("Failed to parse websocket protobuf message", e);
+            logger.debug("event=ws_frame_parse_failed length={} exception={}",
+                    length, SafeLogSanitizer.exceptionSummary(e));
             return null;
         }
     }

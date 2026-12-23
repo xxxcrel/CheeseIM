@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postdesk.auth;
 
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.postdesk.exception.ApiAuthenticationException;
 import com.cheeseocean.im.postdesk.exception.ApiAuthorizationException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -34,18 +35,18 @@ public class ServerApiAuthInterceptor implements HandlerInterceptor {
             @NonNull Object handler) {
         String configuredSecret = properties == null ? null : properties.getSecret();
         if (!StringUtils.hasText(configuredSecret)) {
-            throw new ApiAuthorizationException("server api disabled: secret not configured");
+            throw new ApiAuthorizationException(ErrorCode.ACCESS_DENIED, "server api disabled");
         }
         String allowedIps = properties.getAllowedIps();
         if (StringUtils.hasText(allowedIps) && !isIpAllowed(request.getRemoteAddr(), allowedIps)) {
-            throw new ApiAuthorizationException("client ip not allowed for server api");
+            throw new ApiAuthorizationException(ErrorCode.ACCESS_DENIED, "client ip not allowed");
         }
         String provided = request.getHeader(HEADER_SERVER_SECRET);
         if (!StringUtils.hasText(provided)) {
-            throw new ApiAuthenticationException("server secret missing");
+            throw new ApiAuthenticationException(ErrorCode.AUTHENTICATION_FAILED, "server secret missing");
         }
         if (!matchesAnySecret(provided.trim(), configuredSecret.trim(), properties.getPreviousSecret())) {
-            throw new ApiAuthenticationException("server secret invalid");
+            throw new ApiAuthenticationException(ErrorCode.AUTHENTICATION_FAILED, "server secret invalid");
         }
         return true;
     }

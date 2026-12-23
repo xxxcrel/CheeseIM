@@ -11,6 +11,7 @@ import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochReposi
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.slf4j.Logger;
@@ -100,7 +101,8 @@ public class ConversationPermissionServiceImpl implements ConversationPermission
             }
             return PermissionCheckResult.allow(readMinSeq(userId, conversationId), visibleRanges);
         } catch (RuntimeException exception) {
-            log.warn("会话成员事实查询失败，拒绝访问: conversationId={}", conversationId, exception);
+            log.warn("event=conversation_permission_query_failed conversationId={}",
+                    conversationId, SafeLogSanitizer.sanitizeThrowable(exception));
             return deny(ErrorCode.INTERNAL_ERROR);
         }
     }
@@ -185,7 +187,8 @@ public class ConversationPermissionServiceImpl implements ConversationPermission
                     allowed.addAll(single.getValue());
                 }
             } catch (RuntimeException exception) {
-                log.warn("单群成员事实查询失败，拒绝访问: groupId={}", single.getKey(), exception);
+                log.warn("event=group_membership_query_failed groupId={}",
+                        single.getKey(), SafeLogSanitizer.sanitizeThrowable(exception));
             }
             return allowed;
         }
@@ -204,8 +207,8 @@ public class ConversationPermissionServiceImpl implements ConversationPermission
                 }
             }
         } catch (RuntimeException exception) {
-            log.warn("批量群成员事实查询失败，群会话全部 fail-closed: userId={} groupCount={}",
-                    userId, groupIds.size(), exception);
+            log.warn("event=group_membership_batch_query_failed userId={} groupCount={}",
+                    userId, groupIds.size(), SafeLogSanitizer.sanitizeThrowable(exception));
         }
         return allowed;
     }

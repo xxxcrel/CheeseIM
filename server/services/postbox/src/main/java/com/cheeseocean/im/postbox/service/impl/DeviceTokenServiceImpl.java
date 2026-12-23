@@ -2,6 +2,7 @@ package com.cheeseocean.im.postbox.service.impl;
 
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.connection.RedisClusterConnection;
@@ -79,8 +80,8 @@ public class DeviceTokenServiceImpl {
             if (userID == null || userID.trim().isEmpty()
                     || platformID == null || platformID <= 0
                     || deviceToken == null || deviceToken.trim().isEmpty()) {
-                logger.warn("保存设备Token参数无效: userID={}, platformID={}, deviceToken={}",
-                        userID, platformID, maskToken(deviceToken));
+                logger.debug("event=device_token_invalid_param userId={} platformId={} deviceToken={}",
+                        userID, platformID, SafeLogSanitizer.maskToken(deviceToken));
                 return false;
             }
 
@@ -127,12 +128,13 @@ public class DeviceTokenServiceImpl {
 
             redisTemplate.opsForValue().set(activeTimeKey, String.valueOf(currentTime), cleanupGraceDuration);
 
-            logger.debug("设备Token已保存: userID={}, platformID={}, vendor={}, deviceToken={}",
-                    userID, platformID, normalizedVendor, maskToken(deviceToken));
+            logger.debug("event=device_token_saved userId={} platformId={} vendor={} deviceToken={}",
+                    userID, platformID, normalizedVendor, SafeLogSanitizer.maskToken(deviceToken));
             return true;
         } catch (Exception e) {
-            logger.error("保存设备Token失败: userID={}, platformID={}, deviceToken={}",
-                    userID, platformID, maskToken(deviceToken), e);
+            logger.error("event=device_token_save_failed userId={} platformId={} deviceToken={}",
+                    userID, platformID, SafeLogSanitizer.maskToken(deviceToken),
+                    SafeLogSanitizer.sanitizeThrowable(e));
             return false;
         }
     }
@@ -143,11 +145,12 @@ public class DeviceTokenServiceImpl {
             if (deviceToken != null) {
                 touchTokenActiveTime(deviceToken);
             }
-            logger.debug("获取设备Token: userID={}, platformID={}, found={}",
+            logger.debug("event=device_token_loaded userId={} platformId={} found={}",
                     userID, platformID, deviceToken != null);
             return deviceToken;
         } catch (Exception e) {
-            logger.error("获取设备Token失败: userID={}, platformID={}", userID, platformID, e);
+            logger.error("event=device_token_load_failed userId={} platformId={}",
+                    userID, platformID, SafeLogSanitizer.sanitizeThrowable(e));
             return null;
         }
     }
@@ -170,13 +173,14 @@ public class DeviceTokenServiceImpl {
                         Integer platformID = Integer.parseInt(rawKey);
                         result.put(platformID, entry.getValue().toString());
                     } catch (NumberFormatException e) {
-                        logger.warn("解析平台ID失败: key={}", entry.getKey());
+                        logger.warn("event=device_token_platform_parse_failed key={}", entry.getKey());
                     }
                 }
             }
-            logger.debug("获取用户设备Token: userID={}, count={}", userID, result.size());
+            logger.debug("event=device_tokens_loaded userId={} count={}", userID, result.size());
         } catch (Exception e) {
-            logger.error("获取用户设备Token失败: userID={}", userID, e);
+            logger.error("event=device_tokens_load_failed userId={}", userID,
+                    SafeLogSanitizer.sanitizeThrowable(e));
         }
         return result;
     }
@@ -214,14 +218,15 @@ public class DeviceTokenServiceImpl {
                     String vendor = vendorObj == null ? null : vendorObj.toString();
                     entries.add(new DeviceTokenEntry(platformID, entry.getValue().toString(), vendor));
                 } catch (NumberFormatException e) {
-                    logger.warn("解析平台ID失败: key={}", entry.getKey());
+                    logger.warn("event=device_token_platform_parse_failed key={}", entry.getKey());
                 }
             }
             if (!entries.isEmpty()) {
                 touchUserTokensIfDue(userID, userTokenKey, entries);
             }
         } catch (Exception e) {
-            logger.error("获取用户设备Token列表失败: userID={}", userID, e);
+            logger.error("event=device_token_entries_load_failed userId={}", userID,
+                    SafeLogSanitizer.sanitizeThrowable(e));
             throw new IllegalStateException("Device token store unavailable for userID=" + userID, e);
         }
         return entries;
@@ -241,11 +246,12 @@ public class DeviceTokenServiceImpl {
                     VENDOR_FIELD_PREFIX + platformID);
             redisTemplate.delete(TOKEN_ACTIVE_TIME_KEY_PREFIX + deviceToken);
 
-            logger.debug("设备Token已删除: userID={}, platformID={}, deviceToken={}",
-                    userID, platformID, maskToken(deviceToken));
+            logger.debug("event=device_token_removed userId={} platformId={} deviceToken={}",
+                    userID, platformID, SafeLogSanitizer.maskToken(deviceToken));
             return true;
         } catch (Exception e) {
-            logger.error("删除设备Token失败: userID={}, platformID={}", userID, platformID, e);
+            logger.error("event=device_token_remove_failed userId={} platformId={}",
+                    userID, platformID, SafeLogSanitizer.sanitizeThrowable(e));
             return false;
         }
     }
@@ -259,7 +265,8 @@ public class DeviceTokenServiceImpl {
             touchTokenActiveTime(deviceToken);
             return true;
         } catch (Exception e) {
-            logger.error("更新设备Token活跃时间失败: userID={}, platformID={}", userID, platformID, e);
+            logger.error("event=device_token_touch_failed userId={} platformId={}",
+                    userID, platformID, SafeLogSanitizer.sanitizeThrowable(e));
             return false;
         }
     }
@@ -271,7 +278,7 @@ public class DeviceTokenServiceImpl {
         String lockOwner = UUID.randomUUID().toString();
         Boolean acquired = redisTemplate.opsForValue().setIfAbsent(CLEANUP_LOCK_KEY, lockOwner, CLEANUP_LOCK_TTL);
         if (!Boolean.TRUE.equals(acquired)) {
-            logger.debug("跳过过期设备Token清理：其他副本已持有清理租约");
+            logger.debug("event=device_token_cleanup_skipped reason=lease_held");
             return 0;
         }
         int cleanedCount = 0;
@@ -311,13 +318,15 @@ public class DeviceTokenServiceImpl {
                             }
                         }
                     } catch (Exception e) {
-                        logger.warn("清理过期Token异常: key={}", activeTimeKey, e);
+                        logger.warn("event=device_token_cleanup_item_failed key={}",
+                                SafeLogSanitizer.maskPrefixedToken(activeTimeKey, TOKEN_ACTIVE_TIME_KEY_PREFIX),
+                                SafeLogSanitizer.sanitizeThrowable(e));
                     }
                 }
             }
-            logger.info("过期设备Token清理完成: cleanedCount={}", cleanedCount);
+            logger.info("event=device_token_cleanup_completed cleanedCount={}", cleanedCount);
         } catch (Exception e) {
-            logger.error("清理过期设备Token失败", e);
+            logger.error("event=device_token_cleanup_failed", SafeLogSanitizer.sanitizeThrowable(e));
         } finally {
             redisTemplate.execute(RELEASE_LOCK_SCRIPT, List.of(CLEANUP_LOCK_KEY), lockOwner);
         }
@@ -374,7 +383,8 @@ public class DeviceTokenServiceImpl {
                 }
             }
         } catch (Exception e) {
-            logger.debug("续期活跃用户设备Token TTL失败，忽略以免影响主链路: userID={}", userID, e);
+            logger.debug("event=device_token_ttl_touch_failed userId={}", userID,
+                    SafeLogSanitizer.sanitizeThrowable(e));
         }
     }
 
@@ -389,12 +399,5 @@ public class DeviceTokenServiceImpl {
                 String.valueOf(currentTime),
                 cleanupGraceDuration
         );
-    }
-
-    private String maskToken(String token) {
-        if (token == null || token.length() < 10) {
-            return "***";
-        }
-        return token.substring(0, 6) + "***" + token.substring(token.length() - 4);
     }
 }

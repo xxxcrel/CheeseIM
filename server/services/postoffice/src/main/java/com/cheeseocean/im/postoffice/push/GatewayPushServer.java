@@ -3,6 +3,7 @@ package com.cheeseocean.im.postoffice.push;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
@@ -150,7 +151,7 @@ public class GatewayPushServer {
                 properties.getHeartbeatIntervalMs(),
                 TimeUnit.MILLISECONDS);
 
-        log.info("postoffice 直连推流服务启动完成，nodeId={}, endpoint={}, transport={}",
+        log.info("event=gateway_push_server_started nodeId={} endpoint={} transport={}",
                 nodeIdentityProvider.getNodeId(), advertisedEndpoint, transportSupport.transportMode());
     }
 
@@ -196,7 +197,8 @@ public class GatewayPushServer {
         try {
             registerEndpoint();
         } catch (Exception exception) {
-            log.warn("刷新直连推流节点地址失败，nodeId={}", nodeIdentityProvider.getNodeId(), exception);
+            log.warn("event=gateway_push_endpoint_refresh_failed nodeId={}",
+                    nodeIdentityProvider.getNodeId(), SafeLogSanitizer.sanitizeThrowable(exception));
         }
     }
 
@@ -211,7 +213,8 @@ public class GatewayPushServer {
                 redisTemplate.delete(key);
             }
         } catch (Exception exception) {
-            log.warn("注销直连推流节点地址失败，nodeId={}", nodeIdentityProvider.getNodeId(), exception);
+            log.warn("event=gateway_push_endpoint_deregister_failed nodeId={}",
+                    nodeIdentityProvider.getNodeId(), SafeLogSanitizer.sanitizeThrowable(exception));
         }
     }
 

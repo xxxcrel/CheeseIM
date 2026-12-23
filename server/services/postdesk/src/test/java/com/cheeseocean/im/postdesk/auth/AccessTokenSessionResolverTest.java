@@ -52,12 +52,19 @@ class AccessTokenSessionResolverTest {
     }
 
     @Test
-    void resolveShouldPropagateBannedAndWrapInvalidToken() {
+    void resolveShouldPropagateBannedAndNonCredentialRejectionsWhileWrappingCredentialFailure() {
         when(authenticator.authenticate("revoked")).thenThrow(new BusinessException(ErrorCode.AUTHENTICATION_FAILED));
         assertThrows(ApiAuthenticationException.class, () -> resolver.resolve("Bearer revoked"));
+
+        when(authenticator.authenticate("expired")).thenThrow(new BusinessException(ErrorCode.TOKEN_INVALID));
+        assertThrows(ApiAuthenticationException.class, () -> resolver.resolve("Bearer expired"));
 
         when(authenticator.authenticate("banned")).thenThrow(new BusinessException(ErrorCode.USER_BANNED));
         BusinessException banEx = assertThrows(BusinessException.class, () -> resolver.resolve("Bearer banned"));
         assertEquals(ErrorCode.USER_BANNED, banEx.getErrorCode());
+
+        when(authenticator.authenticate("unavailable")).thenThrow(new BusinessException(ErrorCode.SERVICE_UNAVAILABLE));
+        BusinessException unavailableEx = assertThrows(BusinessException.class, () -> resolver.resolve("Bearer unavailable"));
+        assertEquals(ErrorCode.SERVICE_UNAVAILABLE, unavailableEx.getErrorCode());
     }
 }

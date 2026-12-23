@@ -6,6 +6,7 @@ import com.cheeseocean.im.postdesk.exception.ApiExceptionHandler;
 import com.cheeseocean.im.postdesk.facade.UserFacade;
 import com.cheeseocean.im.postdesk.model.response.UserSettingsResponse;
 import com.cheeseocean.im.common.api.business.domain.User;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.enums.SessionStatus;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
@@ -96,16 +97,22 @@ class UserControllerTest {
 
         mockMvc.perform(put("/api/im/user/settings")
                         .header("Authorization", "Bearer token")
+                        .header("X-Request-Id", "req-user-1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"receiveOpt\":99}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(40001));
+                .andExpect(jsonPath("$.code").value(ErrorCode.INVALID_PARAM.getCode()))
+                .andExpect(jsonPath("$.message").value("Invalid request parameters."))
+                .andExpect(jsonPath("$.requestId").value("req-user-1"));
 
         mockMvc.perform(put("/api/im/user/settings")
                         .header("Authorization", "Bearer token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.INVALID_PARAM.getCode()))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("receiveOpt"))
+                .andExpect(jsonPath("$.fieldErrors[0].code").value("REQUIRED"));
 
         verify(userInfoService, never()).updateReceiveOptions(anyString(), anyInt());
     }

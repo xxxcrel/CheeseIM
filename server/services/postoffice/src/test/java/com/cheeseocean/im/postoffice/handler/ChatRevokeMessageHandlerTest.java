@@ -3,6 +3,7 @@ package com.cheeseocean.im.postoffice.handler;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationResult;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ConnectionState;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatRevokeCommand;
@@ -10,6 +11,8 @@ import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -43,6 +46,29 @@ class ChatRevokeMessageHandlerTest {
         assertTrue(result.isSuccess());
         assertEquals(CommandType.CHAT_REVOKE, result.getResponseEnvelope().getCommand());
         verify(service).revoke("user-1", "s:user-1:user-2", "server-1", "误发");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldPreserveNumericBusinessErrorCodeOnRevokeRejection() {
+        MessageMutationService service = mock(MessageMutationService.class);
+        ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
+        doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
+        when(service.revoke("user-1", "s:user-1:user-2", "server-1", "误发"))
+                .thenReturn(MessageMutationResult.rejected(ErrorCode.MESSAGE_REVOKE_WINDOW_EXPIRED))
+                .thenReturn(null);
+
+        ChatRevokeMessageHandler revokeHandler = handler(service, guard);
+
+        MessageHandler.HandleResult expired = revokeHandler.handle(connection(), envelope());
+        assertEquals(CommandType.ERROR, expired.getResponseEnvelope().getCommand());
+        Map<String, Object> expiredBody = (Map<String, Object>) expired.getResponseEnvelope().getBody();
+        assertEquals(ErrorCode.MESSAGE_REVOKE_WINDOW_EXPIRED.getCode(), expiredBody.get("code"));
+
+        MessageHandler.HandleResult nullResp = revokeHandler.handle(connection(), envelope());
+        assertEquals(CommandType.ERROR, nullResp.getResponseEnvelope().getCommand());
+        Map<String, Object> nullBody = (Map<String, Object>) nullResp.getResponseEnvelope().getBody();
+        assertEquals(ErrorCode.INTERNAL_ERROR.getCode(), nullBody.get("code"));
     }
 
     private static ChatRevokeMessageHandler handler(MessageMutationService service, ConnectionSessionGuard guard) {

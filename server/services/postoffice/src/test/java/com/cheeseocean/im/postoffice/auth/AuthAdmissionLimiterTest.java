@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postoffice.auth;
 
 import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoAuthRequest;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
@@ -81,7 +82,7 @@ class AuthAdmissionLimiterTest {
         assertTrue(result.isShouldClose());
         assertNotNull(result.getResponseEnvelope());
         assertEquals(CommandType.ERROR, result.getResponseEnvelope().getCommand());
-        assertEquals(429, ((Map<?, ?>) result.getResponseEnvelope().getBody()).get("code"));
+        assertEquals(ErrorCode.RATE_LIMITED.getCode(), ((Map<?, ?>) result.getResponseEnvelope().getBody()).get("code"));
         verify(authenticator, never()).authenticate(anyString());
     }
 

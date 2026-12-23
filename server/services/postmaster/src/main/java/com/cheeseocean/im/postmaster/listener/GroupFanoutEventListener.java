@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
@@ -305,8 +306,8 @@ public class GroupFanoutEventListener {
             }
             return conversationStateStore.claimConversationViewProbeTokenIfAbsent(conversationId);
         } catch (RuntimeException ex) {
-            log.warn("读取或占位群会话视图就绪探针失败，本次仅幂等确认不回写就绪标记: conversationId={}",
-                    conversationId, ex);
+            log.warn("event=group_view_probe_claim_failed conversationId={}",
+                    conversationId, SafeLogSanitizer.sanitizeThrowable(ex));
             return PROBE_CLAIM_FAILED_SENTINEL;
         }
     }
@@ -325,8 +326,8 @@ public class GroupFanoutEventListener {
         try {
             conversationStateStore.markConversationViewReadyIfUnchanged(conversationId, expectedToken, readyValue);
         } catch (RuntimeException ex) {
-            log.warn("写入群会话视图就绪缓存失败，后续消息将继续幂等确认: conversationId={} readyValue={}",
-                    conversationId, readyValue, ex);
+            log.warn("event=group_view_ready_cache_write_failed conversationId={} readyValue={}",
+                    conversationId, readyValue, SafeLogSanitizer.sanitizeThrowable(ex));
         }
     }
 

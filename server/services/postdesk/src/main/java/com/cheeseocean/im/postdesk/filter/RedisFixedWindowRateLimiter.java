@@ -1,10 +1,12 @@
 package com.cheeseocean.im.postdesk.filter;
 
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.postdesk.exception.HttpErrorMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
-import org.springframework.http.MediaType;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -115,13 +117,20 @@ public class RedisFixedWindowRateLimiter {
      * 输出标准 429 限流响应及 Retry-After 响应头。
      */
     public void writeTooManyRequests(HttpServletResponse response, long nowMillis) throws IOException {
+        writeTooManyRequests(null, response, nowMillis);
+    }
+
+    /**
+     * 共用 HTTP 错误映射输出标准 429 限流响应、{@code Retry-After} 与请求关联 ID。
+     */
+    public void writeTooManyRequests(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            long nowMillis) throws IOException {
         long remainingMillis = windowMillis - Math.floorMod(nowMillis, windowMillis);
         long retryAfterSeconds = Math.max(1L, (remainingMillis + 999L) / 1_000L);
-        response.setStatus(429);
         response.setHeader("Retry-After", Long.toString(retryAfterSeconds));
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.getWriter().write("{\"code\":42900,\"message\":\"请求过于频繁\"}");
+        HttpErrorMapper.writeJsonResponse(request, response, ErrorCode.RATE_LIMITED);
     }
 
     /**

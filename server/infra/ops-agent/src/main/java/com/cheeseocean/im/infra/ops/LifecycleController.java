@@ -1,6 +1,7 @@
 package com.cheeseocean.im.infra.ops;
 
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.node.DrainParticipant;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
@@ -177,7 +178,8 @@ public class LifecycleController implements SmartLifecycle, LifecycleStateProvid
         try {
             action.run();
         } catch (RuntimeException ex) {
-            CommonLoggers.OPS.warn("DrainParticipant {} failed at {}: {}", name, step, ex.getMessage(), ex);
+            CommonLoggers.OPS.warn("event=drain_participant_failed participant={} step={}",
+                    name, step, SafeLogSanitizer.sanitizeThrowable(ex));
         }
     }
 }

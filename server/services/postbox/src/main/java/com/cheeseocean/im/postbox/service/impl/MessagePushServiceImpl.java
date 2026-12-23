@@ -11,6 +11,7 @@ import com.cheeseocean.im.common.api.enums.PushAttemptState;
 import com.cheeseocean.im.common.api.enums.PushOutcomeType;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.rpc.OfflinePusher;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.postbox.entity.OfflinePushResult;
 import com.cheeseocean.im.postbox.entity.PushAttempt;
@@ -68,11 +69,12 @@ public class MessagePushServiceImpl implements OfflinePusher {
                     (settledUserId, lateOutcome, lateError) ->
                             settleAttempt(serverMsgId, settledUserId, ownerToken, lateOutcome, lateError));
         } catch (RuntimeException exception) {
+            String safeError = SafeLogSanitizer.exceptionSummary(exception);
             PushAttemptState settled = pushStateStore.completeRetryableFailure(
-                    serverMsgId, userId, ownerToken, exception.getMessage());
+                    serverMsgId, userId, ownerToken, safeError);
             return settled == PushAttemptState.TERMINAL_FAILED
-                    ? PushResult.terminalFailed(userId, exception.getMessage())
-                    : PushResult.retryableFailed(userId, exception.getMessage());
+                    ? PushResult.terminalFailed(userId, safeError)
+                    : PushResult.retryableFailed(userId, safeError);
         }
 
         if (result == null) {

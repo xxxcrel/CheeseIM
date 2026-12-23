@@ -1,8 +1,11 @@
 package com.cheeseocean.im.postdesk.interceptor;
 
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver;
 import com.cheeseocean.im.postdesk.filter.ApiRateLimitProperties;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -49,11 +52,16 @@ class ApiUserRateLimitInterceptorTest {
         }
 
         MockHttpServletRequest overReq = new MockHttpServletRequest("GET", "/api/conversations");
+        overReq.addHeader("X-Request-Id", "req-rl-user");
         overReq.setAttribute(AccessTokenSessionResolver.REQUEST_PRINCIPAL_ATTRIBUTE, principal);
         MockHttpServletResponse overResp = new MockHttpServletResponse();
         assertFalse(interceptor.preHandle(overReq, overResp, new Object()));
         assertEquals(429, overResp.getStatus());
         assertEquals("60", overResp.getHeader("Retry-After"));
+        JsonNode json = new ObjectMapper().readTree(overResp.getContentAsString());
+        assertEquals(ErrorCode.RATE_LIMITED.getCode(), json.get("code").asInt());
+        assertEquals("Too many requests. Please try again later.", json.get("message").asText());
+        assertEquals("req-rl-user", json.get("requestId").asText());
     }
 
     @Test

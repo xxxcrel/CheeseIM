@@ -163,7 +163,7 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         Group group = requireActiveGroup(groupId);
         GroupMember operator = requireGroupMember(group.getGroupId(), operatorUserId);
         if (operator.getRoleLevel() == null || !operator.getRoleLevel().isOwner()) {
-            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED, "仅群主可解散群聊");
+            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED);
         }
         dismissGroup(group.getGroupId());
     }
@@ -173,19 +173,19 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         requireGroupId(groupId);
         requireOperatorId(operatorUserId);
         if (update == null) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "群资料更新参数不能为空");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         Group group = requireActiveGroup(groupId);
         GroupMember operator = requireGroupMember(group.getGroupId(), operatorUserId);
         if (operator.getRoleLevel() == null || !operator.getRoleLevel().isAdminOrOwner()) {
-            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED, "仅群主或管理员可修改群资料");
+            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED);
         }
 
         Map<String, Object> fields = new LinkedHashMap<>();
         if (update.getGroupName() != null) {
             String name = update.getGroupName().trim();
             if (name.isEmpty()) {
-                throw new BusinessException(ErrorCode.INVALID_PARAM, "群名称不能为空");
+                throw new BusinessException(ErrorCode.INVALID_PARAM);
             }
             fields.put("groupName", name);
         }
@@ -247,7 +247,7 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         GroupMember operator = requireGroupMember(group.getGroupId(), operatorUserId);
         GroupMemberRoleEnum operatorRole = operator.getRoleLevel();
         if (operatorRole == null || !operatorRole.isAdminOrOwner()) {
-            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED, "仅群主或管理员可移除群成员");
+            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED);
         }
         List<String> normalized = normalizeUserIds(targetUserIds);
         if (normalized.isEmpty()) {
@@ -255,7 +255,7 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         }
         String cleanOperator = operatorUserId.trim();
         if (normalized.contains(cleanOperator)) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "不能移除自己，请使用退出群聊");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         List<GroupMember> existingTargets = groupMemberRepository.find(group.getGroupId(), normalized);
         for (GroupMember target : existingTargets) {
@@ -263,7 +263,7 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
                     ? GroupMemberRoleEnum.MEMBER
                     : target.getRoleLevel();
             if (!operatorRole.canManage(targetRole)) {
-                throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED, "无权移除群主或同级及以上成员");
+                throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED);
             }
         }
         return removeMembers(group.getGroupId(), normalized);
@@ -277,7 +277,7 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
                 .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_FOUND));
         GroupMember self = requireGroupMember(group.getGroupId(), userId);
         if (self.getRoleLevel() != null && self.getRoleLevel().isOwner()) {
-            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED, "群主退群前请先转让群主或解散群聊");
+            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED);
         }
         return removeMembers(group.getGroupId(), List.of(userId.trim()));
     }
@@ -293,22 +293,22 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         if (targetUserId == null || targetUserId.isBlank()
                 || targetRole == null
                 || targetRole == GroupMemberRoleEnum.OWNER) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "目标成员或角色非法");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         String cleanOperator = operatorUserId.trim();
         String cleanTarget = targetUserId.trim();
         if (cleanOperator.equals(cleanTarget)) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "不能修改自己的群角色");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         Group group = requireActiveGroup(groupId);
         GroupMember operator = requireGroupMember(group.getGroupId(), cleanOperator);
         if (operator.getRoleLevel() == null || !operator.getRoleLevel().isOwner()) {
-            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED, "仅群主可设置或取消管理员");
+            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED);
         }
         GroupMember target = groupMemberRepository.findByGroupAndUser(group.getGroupId(), cleanTarget)
-                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_MEMBER, "目标用户不在群聊中"));
+                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_MEMBER));
         if (target.getRoleLevel() != null && target.getRoleLevel().isOwner()) {
-            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED, "不能直接修改群主角色");
+            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED);
         }
         groupMemberRepository.updateFields(
                 group.getGroupId(),
@@ -321,20 +321,20 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         requireGroupId(groupId);
         requireOperatorId(operatorUserId);
         if (newOwnerUserId == null || newOwnerUserId.isBlank()) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "新群主用户 ID 不能为空");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         String cleanOperator = operatorUserId.trim();
         String cleanNewOwner = newOwnerUserId.trim();
         if (cleanOperator.equals(cleanNewOwner)) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "不能将群主转让给自己");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         Group group = requireActiveGroup(groupId);
         GroupMember operator = requireGroupMember(group.getGroupId(), cleanOperator);
         if (operator.getRoleLevel() == null || !operator.getRoleLevel().isOwner()) {
-            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED, "仅群主可转让群主");
+            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED);
         }
         groupMemberRepository.findByGroupAndUser(group.getGroupId(), cleanNewOwner)
-                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_MEMBER, "新群主必须是群内成员"));
+                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_MEMBER));
         transactionExecutor.execute(() -> {
             groupMemberRepository.updateFields(
                     group.getGroupId(),
@@ -352,26 +352,26 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         requireGroupId(groupId);
         requireOperatorId(operatorUserId);
         if (targetUserId == null || targetUserId.isBlank()) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "目标成员不能为空");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         String cleanOperator = operatorUserId.trim();
         String cleanTarget = targetUserId.trim();
         if (cleanOperator.equals(cleanTarget)) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "不能禁言自己");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         Group group = requireActiveGroup(groupId);
         GroupMember operator = requireGroupMember(group.getGroupId(), cleanOperator);
         GroupMemberRoleEnum operatorRole = operator.getRoleLevel();
         if (operatorRole == null || !operatorRole.isAdminOrOwner()) {
-            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED, "仅群主或管理员可禁言成员");
+            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED);
         }
         GroupMember target = groupMemberRepository.findByGroupAndUser(group.getGroupId(), cleanTarget)
-                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_MEMBER, "目标用户不在群聊中"));
+                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_MEMBER));
         GroupMemberRoleEnum targetRole = target.getRoleLevel() == null
                 ? GroupMemberRoleEnum.MEMBER
                 : target.getRoleLevel();
         if (!operatorRole.canManage(targetRole)) {
-            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED, "无权禁言群主或同级及以上成员");
+            throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED);
         }
         long effectiveMuteEnd = Math.max(0L, muteEndTime);
         transactionExecutor.execute(() -> {
@@ -487,7 +487,7 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
 
     private Group requireInitializedGroup(String groupId) {
         Group group = groupRepository.findById(groupId)
-                .orElseThrow(() -> new IllegalArgumentException("Group does not exist: " + groupId));
+                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_FOUND));
         long version = snapshotInitializer.ensureInitialized(group);
         group.setMembershipVersion(version);
         return group;
@@ -557,25 +557,25 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
         Group group = groupRepository.findById(groupId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_FOUND));
         if (group.getStatus() != GroupStatusEnum.NORMAL) {
-            throw new BusinessException(ErrorCode.GROUP_UNAVAILABLE, "群聊已解散或不可用");
+            throw new BusinessException(ErrorCode.GROUP_UNAVAILABLE);
         }
         return group;
     }
 
     private GroupMember requireGroupMember(String groupId, String userId) {
         return groupMemberRepository.findByGroupAndUser(groupId, userId.trim())
-                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_MEMBER, "当前用户不是该群成员"));
+                .orElseThrow(() -> new BusinessException(ErrorCode.GROUP_NOT_MEMBER));
     }
 
     private void requireOperatorId(String operatorUserId) {
         if (operatorUserId == null || operatorUserId.isBlank()) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "操作人不能为空");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
     }
 
     private void requireGroupId(String groupId) {
         if (groupId == null || groupId.isBlank()) {
-            throw new IllegalArgumentException("groupId is required");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
     }
 }

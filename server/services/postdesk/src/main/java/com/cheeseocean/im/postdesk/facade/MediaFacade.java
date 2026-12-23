@@ -24,6 +24,7 @@ import com.cheeseocean.im.common.api.media.MediaUploadPlanResult;
 import com.cheeseocean.im.common.api.media.MediaVariantInfo;
 import com.cheeseocean.im.common.api.media.MediaVariantType;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
+import com.cheeseocean.im.common.core.i18n.ErrorMessageResolver;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -204,8 +205,19 @@ public class MediaFacade {
         MediaDownloadGrantResponse response = new MediaDownloadGrantResponse();
         response.setMediaId(grant.getMediaId());
         response.setAllowed(grant.isAllowed());
-        response.setErrorCode(grant.getErrorCode());
-        response.setErrorMessage(grant.getErrorMessage());
+        if (!grant.isAllowed()) {
+            int safeCode = grant.getErrorCode() != null && grant.getErrorCode() > 0
+                    ? grant.getErrorCode()
+                    : ErrorCode.INTERNAL_ERROR.getCode();
+            response.setErrorCode(safeCode);
+            response.setErrorMessage(ErrorMessageResolver.defaultResolver().resolve(safeCode));
+            response.setDownloadUrl(null);
+            response.setHeaders(Collections.emptyMap());
+            response.setExpiresAtMs(0L);
+            return response;
+        }
+        response.setErrorCode(null);
+        response.setErrorMessage(null);
         response.setDownloadUrl(grant.getDownloadUrl());
         response.setHeaders(grant.getHeaders());
         response.setExpiresAtMs(grant.getExpiresAtMs());

@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postbox.task;
 
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.postbox.service.impl.DeviceTokenServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -33,9 +34,9 @@ public class PushScheduledTasks {
             long startTime = System.currentTimeMillis();
             int cleanedCount = deviceTokenService.cleanupExpiredTokens();
             long duration = System.currentTimeMillis() - startTime;
-            logger.info("过期设备Token清理完成: cleanedCount={}, duration={}ms", cleanedCount, duration);
+            logger.info("event=device_token_cleanup_task_completed cleanedCount={} durationMs={}", cleanedCount, duration);
         } catch (Exception e) {
-            logger.error("清理过期设备Token失败", e);
+            logger.error("event=device_token_cleanup_task_failed", SafeLogSanitizer.sanitizeThrowable(e));
         }
     }
 }

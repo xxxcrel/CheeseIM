@@ -3,19 +3,22 @@ package com.cheeseocean.im.postoffice.handler;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
 import com.cheeseocean.im.common.api.dto.message.SendMessageResp;
+import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.enums.MessageSource;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoEnvelopeMapper;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
-import com.cheeseocean.im.common.api.enums.CommandType;
-import com.cheeseocean.im.common.api.enums.ContentType;
-import com.cheeseocean.im.common.api.enums.MessageSource;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageException;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenSigner;
 import com.cheeseocean.im.common.core.util.MediaContentPreviewUtil;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
-import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
@@ -69,40 +72,45 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
 
     @Override
     public CompletableFuture<HandleResult> handleAsync(UserConnection connection, ClientEnvelope envelope) {
-        String operationID = envelope.getRequestId();
+        String requestId = envelope.getRequestId();
         boolean acquiredInflight = false;
         try {
             if (!connection.isAuthenticated()) {
-                return CompletableFuture.completedFuture(HandleResult.failure("连接未认证", ServerEnvelope.error(operationID, 403, "连接未认证")));
+                return CompletableFuture.completedFuture(
+                        GatewayErrorMapper.failure(requestId, ErrorCode.CONNECTION_NOT_AUTHENTICATED));
             }
 
-            connectionSessionGuard.ensureSessionActive(connection);
+            try {
+                connectionSessionGuard.ensureSessionActive(connection);
+            } catch (BusinessException e) {
+                return CompletableFuture.completedFuture(GatewayErrorMapper.sessionFailure(requestId, e));
+            }
 
             if (envelope.getBody() == null) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "消息数据不能为空");
-                return CompletableFuture.completedFuture(HandleResult.failure("消息数据不能为空", errorResp));
+                return CompletableFuture.completedFuture(
+                        GatewayErrorMapper.failure(requestId, ErrorCode.INVALID_PARAM));
             }
             if (envelope.getBody().length > messageLimits.getMaxEnvelopeBodyBytes()) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 413, "消息帧超过允许大小");
-                return CompletableFuture.completedFuture(HandleResult.failure("消息帧超过允许大小", errorResp));
+                return CompletableFuture.completedFuture(
+                        GatewayErrorMapper.failure(requestId, ErrorCode.FRAME_TOO_LARGE));
             }
 
-            Message msgData = parseMessageFromBody(envelope.getBody(), connection);
+            Message msgData = parseMessageFromBody(requestId, envelope.getBody(), connection);
             if (msgData == null) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, "消息数据格式错误");
-                return CompletableFuture.completedFuture(HandleResult.failure("消息数据格式错误", errorResp));
+                return CompletableFuture.completedFuture(
+                        GatewayErrorMapper.failure(requestId, ErrorCode.INVALID_PARAM));
             }
 
             msgData.setGatewayRecvAtMs(envelope.getGatewayRecvAtMs());
-            String validationError = validateMessage(msgData, connection);
+            ErrorCode validationError = validateMessage(msgData, connection);
             if (validationError != null) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 400, validationError);
-                return CompletableFuture.completedFuture(HandleResult.failure(validationError, errorResp));
+                return CompletableFuture.completedFuture(
+                        GatewayErrorMapper.failure(requestId, validationError));
             }
 
             if (!connection.tryAcquireInflightSend(messageLimits.getMaxInflightSendsPerConn())) {
-                ServerEnvelope errorResp = ServerEnvelope.error(operationID, 429, "发送并发超限，请稍后重试");
-                return CompletableFuture.completedFuture(HandleResult.failure("发送并发超限", errorResp));
+                return CompletableFuture.completedFuture(
+                        GatewayErrorMapper.failure(requestId, ErrorCode.RATE_LIMITED));
             }
             acquiredInflight = true;
 
@@ -111,12 +119,12 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
             return sendFuture.handle((deliveryResult, throwable) -> {
                 try {
                     if (throwable != null) {
-                        logger.error("Failed to handle async chat message: userID={}, connectionID={}",
-                                connection.getUserID(), connection.getConnectionID(), throwable);
-                        ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "消息处理失败");
-                        return HandleResult.failure("消息处理失败", errorResp);
+                        logger.error("event=chat_send_async_failed requestId={} userId={} connectionId={}",
+                                requestId, connection.getUserID(), connection.getConnectionID(),
+                                SafeLogSanitizer.sanitizeThrowable(throwable));
+                        return GatewayErrorMapper.failure(requestId, GatewayErrorMapper.mapException(throwable));
                     }
-                    return buildSendHandleResult(connection, msgData, operationID, deliveryResult);
+                    return buildSendHandleResult(connection, msgData, requestId, deliveryResult);
                 } finally {
                     connection.releaseInflightSend();
                 }
@@ -125,43 +133,44 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
             if (acquiredInflight) {
                 connection.releaseInflightSend();
             }
-            ServerEnvelope errorResp = ServerEnvelope.error(operationID, 403, e.getMessage());
-            return CompletableFuture.completedFuture(HandleResult.failureAndClose(e.getMessage(), errorResp));
+            return CompletableFuture.completedFuture(
+                    GatewayErrorMapper.failureAndClose(requestId, ErrorCode.INTERNAL_ERROR));
         } catch (Exception e) {
             if (acquiredInflight) {
                 connection.releaseInflightSend();
             }
-            logger.error("Failed to handle chat message: userID={}, connectionID={}",
-                    connection.getUserID(), connection.getConnectionID(), e);
-
-            ServerEnvelope errorResp = ServerEnvelope.error(operationID, 500, "消息处理失败");
-            return CompletableFuture.completedFuture(HandleResult.failure("消息处理失败", errorResp));
+            logger.error("event=chat_send_failed requestId={} userId={} connectionId={}",
+                    requestId, connection.getUserID(), connection.getConnectionID(),
+                    SafeLogSanitizer.sanitizeThrowable(e));
+            return CompletableFuture.completedFuture(
+                    GatewayErrorMapper.failure(requestId, GatewayErrorMapper.mapException(e)));
         }
     }
 
     private HandleResult buildSendHandleResult(
             UserConnection connection,
             Message msgData,
-            String operationID,
+            String requestId,
             SendMessageResp deliveryResult) {
         connection.incrementSendMsg();
 
-        if (deliveryResult == null || !deliveryResult.isAccepted()) {
-            logger.warn("Message send failed: userID={}, clientMsgID={}",
-                    connection.getUserID(), msgData.getClientMsgId());
-
-            int errorCode = deliveryResult == null || deliveryResult.getErrorCode() <= 0
-                    ? 1004 : deliveryResult.getErrorCode();
-            String errorMessage = deliveryResult == null || deliveryResult.getErrorMessage() == null
-                    ? "消息发送失败" : deliveryResult.getErrorMessage();
-            ServerEnvelope errorResp = ServerEnvelope.error(operationID, errorCode, errorMessage);
-            return HandleResult.failure(errorMessage, errorResp);
+        if (deliveryResult == null || !deliveryResult.isAccepted() || deliveryResult.getErrorCode() != 0) {
+            int rawCode = deliveryResult == null ? 0 : deliveryResult.getErrorCode();
+            ErrorCode errorCode = GatewayErrorMapper.normalizeErrorCode(rawCode);
+            if (errorCode == ErrorCode.SERVICE_UNAVAILABLE || errorCode == ErrorCode.INTERNAL_ERROR) {
+                logger.warn("event=chat_send_rejected requestId={} userId={} clientMsgId={} errorCode={}",
+                        requestId, connection.getUserID(), msgData.getClientMsgId(), errorCode.getCode());
+            } else {
+                logger.debug("event=chat_send_rejected requestId={} userId={} clientMsgId={} errorCode={}",
+                        requestId, connection.getUserID(), msgData.getClientMsgId(), errorCode.getCode());
+            }
+            return GatewayErrorMapper.failure(requestId, errorCode);
         }
 
-        logger.debug("Message accepted successfully: userID={}, clientMsgID={}, serverMsgID={}",
-                connection.getUserID(), msgData.getClientMsgId(), deliveryResult.getServerMsgId());
+        logger.debug("event=chat_send_accepted requestId={} userId={} clientMsgId={} serverMsgId={}",
+                requestId, connection.getUserID(), msgData.getClientMsgId(), deliveryResult.getServerMsgId());
 
-        ServerEnvelope sendMsgRespMsg = ServerEnvelope.chatSendAck(operationID, Map.of(
+        ServerEnvelope sendMsgRespMsg = ServerEnvelope.chatSendAck(requestId, Map.of(
                 "serverMsgID", deliveryResult.getServerMsgId(),
                 "clientMsgID", msgData.getClientMsgId(),
                 "sendTime", System.currentTimeMillis(),
@@ -176,13 +185,14 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
         return CommandType.CHAT_SEND;
     }
 
-    private Message parseMessageFromBody(byte[] data, UserConnection connection) {
+    private Message parseMessageFromBody(String requestId, byte[] data, UserConnection connection) {
         try {
             Message message = ProtoEnvelopeMapper.parseMessage(data);
             fillMessageContext(message, connection);
             return message;
         } catch (Exception e) {
-            logger.error("Failed to parse chat request data: {}", data, e);
+            logger.debug("event=chat_send_parse_failed requestId={} length={} exception={}",
+                    requestId, data == null ? 0 : data.length, SafeLogSanitizer.exceptionSummary(e));
             return null;
         }
     }
@@ -203,56 +213,46 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
         message.setSeq(null);
     }
 
-    private String validateMessage(Message message, UserConnection connection) {
+    private ErrorCode validateMessage(Message message, UserConnection connection) {
         if (message.getClientMsgId() == null || message.getClientMsgId().trim().isEmpty()) {
-            return "客户端消息ID不能为空";
+            return ErrorCode.INVALID_PARAM;
         }
-
         if (message.getContent() == null || message.getContent().length == 0) {
-            return "消息内容不能为空";
+            return ErrorCode.INVALID_PARAM;
         }
-
-        if (message.getContentType() == null) {
-            return "消息类型无效";
+        if (message.getContentType() == null || !isClientSendableContent(message.getContentType())) {
+            return ErrorCode.INVALID_PARAM;
         }
-        if (!isClientSendableContent(message.getContentType())) {
-            return "客户端不能发送该消息类型";
-        }
-
         if (message.getChatType() == null) {
-            return "会话类型无效";
+            return ErrorCode.INVALID_PARAM;
         }
 
         switch (message.getChatType()) {
-            case PRIVATE:
+            case PRIVATE -> {
                 if (message.getReceiverId() == null || message.getReceiverId().trim().isEmpty()) {
-                    return "单聊消息接收者ID不能为空";
+                    return ErrorCode.INVALID_PARAM;
                 }
                 if (message.getReceiverId().equals(connection.getUserID())) {
-                    return "不能给自己发送消息";
+                    return ErrorCode.INVALID_PARAM;
                 }
-                break;
-
-            case GROUP:
+            }
+            case GROUP -> {
                 if (message.getGroupId() == null || message.getGroupId().trim().isEmpty()) {
-                    return "群聊消息群组ID不能为空";
+                    return ErrorCode.INVALID_PARAM;
                 }
-                break;
-
-            default:
-                return "不支持的会话类型: " + message.getChatType();
+            }
+            default -> {
+                return ErrorCode.INVALID_PARAM;
+            }
         }
 
         int maxContentBytes = maxContentBytes(message.getContentType());
         if (message.getContent().length > maxContentBytes) {
-            return "消息内容超过允许大小: " + maxContentBytes + " bytes";
+            return ErrorCode.FRAME_TOO_LARGE;
         }
 
         if (message.getContentType().hasAttachment()) {
-            String attachmentError = verifyAttachmentTokenLocally(message, connection);
-            if (attachmentError != null) {
-                return attachmentError;
-            }
+            return verifyAttachmentTokenLocally(message, connection);
         }
 
         return null;
@@ -261,7 +261,7 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
     /**
      * 网关侧零 RPC 本地校验富媒体附件发送令牌，验证通过后剥离临时令牌避免落库或透传给接收方。
      */
-    private String verifyAttachmentTokenLocally(Message message, UserConnection connection) {
+    private ErrorCode verifyAttachmentTokenLocally(Message message, UserConnection connection) {
         if (attachmentTokenSigner == null || !attachmentTokenSigner.isConfigured()) {
             stripAttachmentTokenAttribute(message);
             return null;
@@ -269,12 +269,12 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
         String attachmentId = MediaContentPreviewUtil.extractJsonField(message.getContent(), "attachmentId");
         if (attachmentId == null) {
             recordAttachmentVerifyMetric("missing_attachment_id");
-            return "富媒体消息缺少有效 attachmentId";
+            return ErrorCode.INVALID_PARAM;
         }
         String token = extractAttachmentToken(message);
         if (token == null) {
             recordAttachmentVerifyMetric("missing_token");
-            return "富媒体消息缺少 attachmentToken";
+            return ErrorCode.INVALID_PARAM;
         }
         try {
             attachmentTokenSigner.verifyForSend(
@@ -287,7 +287,7 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
             return null;
         } catch (ObjectStorageException ex) {
             recordAttachmentVerifyMetric("rejected");
-            return "附件发送令牌无效或已过期";
+            return ErrorCode.ACCESS_DENIED;
         }
     }
 

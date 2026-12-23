@@ -7,6 +7,7 @@ import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.enums.PushOutcomeType;
 import com.cheeseocean.im.common.core.constants.MessageDisplayConstants;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.postbox.entity.OfflinePushConfig;
@@ -124,7 +125,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
 
             long startTime = System.currentTimeMillis();
 
-            logger.debug("开始离线推送: messageID={}, targetUsers={}",
+            logger.debug("event=offline_push_start serverMsgId={} targetCount={}",
                     message.getServerMsgId(), targetUsers.size());
 
             Map<String, UserPushOutcome> outcomes = new ConcurrentHashMap<>();
@@ -142,7 +143,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                         futures.put(future, new SubmittedTask(userID, taskPhase));
                     } catch (RejectedExecutionException exception) {
                         ImMetrics.offlinePushOutcome("none", "rejected");
-                        logger.warn("离线推送线程池过载，拒绝任务: userID={}", userID);
+                        logger.warn("event=offline_push_executor_overloaded userId={}", userID);
                         outcomes.putIfAbsent(userID,
                                 UserPushOutcome.of(PushOutcomeType.RETRYABLE_FAILED, "离线推送服务繁忙", Map.of()));
                     }
@@ -182,17 +183,18 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             result.setProviderResults(providerResults);
             result.setTotalResponseTime(totalResponseTime);
 
-            logger.debug("离线推送完成: messageID={}, targetUsers={}, successCount={}, failedCount={}, totalTime={}ms",
+            logger.debug("event=offline_push_completed serverMsgId={} targetCount={} successCount={} failedCount={} durationMs={}",
                     message.getServerMsgId(), targetUsers.size(),
                     successUsers.size(), failedUsers.size(), totalResponseTime);
 
             return result;
 
         } catch (Exception e) {
-            logger.error("离线推送异常: messageID={}, targetUsers={}",
+            logger.error("event=offline_push_failed serverMsgId={} targetCount={}",
                     message == null ? null : message.getServerMsgId(),
-                    targetUsers == null ? 0 : targetUsers.size(), e);
-            return OfflinePushResult.failure("离线推送异常: " + e.getMessage());
+                    targetUsers == null ? 0 : targetUsers.size(),
+                    SafeLogSanitizer.sanitizeThrowable(e));
+            return OfflinePushResult.failure("offline push failed: " + SafeLogSanitizer.exceptionSummary(e));
         }
     }
 
@@ -250,12 +252,13 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                 }
             }
         } catch (Exception e) {
-            logger.error("用户离线推送异常: userID={}", userID, e);
+            logger.error("event=offline_push_user_failed userId={}", userID, SafeLogSanitizer.sanitizeThrowable(e));
             PushOutcomeType outcomeType = taskPhase.get() == PHASE_DISPATCHED
                     ? PushOutcomeType.AMBIGUOUS
                     : PushOutcomeType.RETRYABLE_FAILED;
             recordOutcome(outcomes, userID,
-                    UserPushOutcome.of(outcomeType, "推送异常: " + e.getMessage(), userProviderResults),
+                    UserPushOutcome.of(outcomeType, "push failed: " + SafeLogSanitizer.exceptionSummary(e),
+                            userProviderResults),
                     lateSettlementCallback);
         }
     }
@@ -425,7 +428,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
                     }
                 }
             });
-            logger.error("离线推送批次执行超时: timeoutMs={}, unfinished={}",
+            logger.error("event=offline_push_batch_timeout timeoutMs={} unfinished={}",
                     submissionBatchTimeoutMillis, unfinished);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
@@ -488,7 +491,8 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             OfflinePushConfig config = getUserOfflinePushConfig(userID);
             return config.isEnabled();
         } catch (Exception e) {
-            logger.error("检查用户离线推送状态失败: userID={}", userID, e);
+            logger.error("event=offline_push_status_check_failed userId={}", userID,
+                    SafeLogSanitizer.sanitizeThrowable(e));
             return true;
         }
     }
@@ -506,7 +510,8 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             return new OfflinePushConfig(userID);
 
         } catch (Exception e) {
-            logger.error("获取用户离线推送配置失败: userID={}", userID, e);
+            logger.error("event=offline_push_config_load_failed userId={}", userID,
+                    SafeLogSanitizer.sanitizeThrowable(e));
             return new OfflinePushConfig(userID);
         }
     }
@@ -722,7 +727,8 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             configurePlatformSpecificProperties(pushMessage, platformID);
             return pushMessage;
         } catch (Exception e) {
-            logger.error("创建平台推送消息失败: userID={}, platformID={}", userID, platformID, e);
+            logger.error("event=offline_push_payload_build_failed userId={} platformId={}",
+                    userID, platformID, SafeLogSanitizer.sanitizeThrowable(e));
             return null;
         }
     }

@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
@@ -44,16 +45,17 @@ public class NodeCommandPublisher {
         if (gatewayPushTransport instanceof AsyncGatewayPushTransport asyncTransport) {
             return asyncTransport.pushKickoffAsync(gatewayNode, command).handle((result, throwable) -> {
                 if (throwable != null) {
-                    log.error("Failed to push kickoff command to nodeId={}, userId={}, sessionId={}",
-                            gatewayNode, command.getUserId(), command.getSessionId(), throwable);
+                    log.error("event=kickoff_push_failed nodeId={} userId={} sessionId={}",
+                            gatewayNode, command.getUserId(), command.getSessionId(),
+                            SafeLogSanitizer.sanitizeThrowable(throwable));
                     return false;
                 }
                 if (result != null && result.isDelivered()) {
                     return true;
                 }
-                log.warn("Direct kickoff failed for nodeId={}, userId={}, sessionId={}, detail={}",
+                log.warn("event=kickoff_direct_failed nodeId={} userId={} sessionId={} detail={}",
                         gatewayNode, command.getUserId(), command.getSessionId(),
-                        result == null ? "null" : result.detail());
+                        result == null ? "null" : SafeLogSanitizer.sanitizeIdentifier(result.detail()));
                 return false;
             });
         }
@@ -74,13 +76,14 @@ public class NodeCommandPublisher {
             if (result != null && result.isDelivered()) {
                 return true;
             }
-            log.warn("Direct kickoff failed for nodeId={}, userId={}, sessionId={}, detail={}",
+            log.warn("event=kickoff_direct_failed nodeId={} userId={} sessionId={} detail={}",
                     gatewayNode, command.getUserId(), command.getSessionId(),
-                    result == null ? "null" : result.detail());
+                    result == null ? "null" : SafeLogSanitizer.sanitizeIdentifier(result.detail()));
             return false;
         } catch (Exception e) {
-            log.error("Failed to push kickoff command to nodeId={}, userId={}, sessionId={}",
-                    gatewayNode, command.getUserId(), command.getSessionId(), e);
+            log.error("event=kickoff_push_failed nodeId={} userId={} sessionId={}",
+                    gatewayNode, command.getUserId(), command.getSessionId(),
+                    SafeLogSanitizer.sanitizeThrowable(e));
             return false;
         }
     }

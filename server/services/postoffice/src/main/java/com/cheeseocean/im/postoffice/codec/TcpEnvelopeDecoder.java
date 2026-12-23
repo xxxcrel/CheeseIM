@@ -2,6 +2,7 @@ package com.cheeseocean.im.postoffice.codec;
 
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.ByteToMessageDecoder;
@@ -98,7 +99,8 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
                     msgType, operationID, envelope.getCommand());
 
         } catch (Exception e) {
-            logger.error("Failed to decode TCP message from {}", ctx.channel().remoteAddress(), e);
+            logger.warn("event=tcp_frame_decode_failed remote={} exception={}",
+                    ctx.channel().remoteAddress(), SafeLogSanitizer.exceptionSummary(e));
 
             in.resetReaderIndex();
             if (in.readableBytes() > 0) {
@@ -111,7 +113,8 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
-        logger.error("Exception in TcpMessageDecoder from {}", ctx.channel().remoteAddress(), cause);
+        logger.error("event=tcp_decoder_exception remote={}",
+                ctx.channel().remoteAddress(), SafeLogSanitizer.sanitizeThrowable(cause));
         ctx.close();
     }
 }

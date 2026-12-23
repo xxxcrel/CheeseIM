@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postman.delivery.ControlNotificationDispatcherImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -224,7 +225,8 @@ public class ControlEventDeliveryScheduler {
                     .setIfAbsent(lockKey, owner, Duration.ofMillis(pollLockMillis));
             return Boolean.TRUE.equals(acquired) ? owner : null;
         } catch (RuntimeException exception) {
-            log.debug("获取控制事件轮询租约失败，本轮跳过扫描，lockKey={}", lockKey, exception);
+            log.debug("event=control_event_poll_lease_acquire_failed lockKey={}",
+                    lockKey, SafeLogSanitizer.sanitizeThrowable(exception));
             return null;
         }
     }
@@ -236,7 +238,8 @@ public class ControlEventDeliveryScheduler {
         try {
             redisTemplate.execute(RELEASE_LOCK_SCRIPT, List.of(lockKey), owner);
         } catch (RuntimeException exception) {
-            log.debug("释放控制事件轮询租约失败，将随 TTL 自动过期，lockKey={}", lockKey, exception);
+            log.debug("event=control_event_poll_lease_release_failed lockKey={}",
+                    lockKey, SafeLogSanitizer.sanitizeThrowable(exception));
         }
     }
 
@@ -296,8 +299,9 @@ public class ControlEventDeliveryScheduler {
                     // 毒丸事件达到最大尝试次数后强制收敛，防止永久卡死分片头部。
                     toMarkDelivered.add(event);
                 }
-                log.warn("控制事件投递失败，将在租约到期后重试: eventId={}, attempt={}",
-                        event.getEventId(), event.getDeliveryAttempt(), exception);
+                log.warn("event=control_event_delivery_retry_scheduled eventId={} attempt={}",
+                        event.getEventId(), event.getDeliveryAttempt(),
+                        SafeLogSanitizer.sanitizeThrowable(exception));
             }
         }
 
@@ -323,7 +327,8 @@ public class ControlEventDeliveryScheduler {
                     }
                 }
                 flushDeliveredMarks(toMarkDelivered);
-                log.warn("控制事件批量在线投递失败，将在租约到期后重试: count={}", allRequests.size(), exception);
+                log.warn("event=control_event_batch_delivery_retry_scheduled count={}",
+                        allRequests.size(), SafeLogSanitizer.sanitizeThrowable(exception));
                 return;
             }
         }
@@ -346,7 +351,8 @@ public class ControlEventDeliveryScheduler {
                 if (event.getDeliveryAttempt() >= maxAttempts) {
                     toMarkDelivered.add(event);
                 }
-                log.warn("控制事件投递失败，将在租约到期后重试: eventId={}", event.getEventId(), exception);
+                log.warn("event=control_event_delivery_retry_scheduled eventId={}",
+                        event.getEventId(), SafeLogSanitizer.sanitizeThrowable(exception));
             }
         }
         flushDeliveredMarks(toMarkDelivered);
@@ -362,7 +368,7 @@ public class ControlEventDeliveryScheduler {
             return;
         }
         long marked = controlEventRepository.markDeliveredBatch(events);
-        log.debug("批量收敛控制事件投递状态: requested={}, marked={}", events.size(), marked);
+        log.debug("event=control_event_delivered_marked requested={} marked={}", events.size(), marked);
     }
 
     private Map<String, List<RouteSnapshot>> resolveOnlineRoutes(List<ConversationControlEvent> claimedEvents) {
@@ -386,14 +392,15 @@ public class ControlEventDeliveryScheduler {
         try {
             return onlineRouteService.findByUsers(allUserIds);
         } catch (RuntimeException exception) {
-            log.debug("批量读取控制事件目标在线路由失败，回退常规派发路径: users={}", allUserIds.size(), exception);
+            log.debug("event=control_event_route_lookup_failed userCount={}",
+                    allUserIds.size(), SafeLogSanitizer.sanitizeThrowable(exception));
             return null;
         }
     }
 
     private void markDeliveredSafely(ConversationControlEvent event, boolean onlineAccepted) {
         if (controlEventRepository.markDelivered(event.getEventId(), event.getClaimToken())) {
-            log.debug("控制事件结束在线投递: eventId={}, cursor={}, onlineAccepted={}",
+            log.debug("event=control_event_delivery_completed eventId={} cursor={} onlineAccepted={}",
                     event.getEventId(), event.getCursor(), onlineAccepted);
         }
     }

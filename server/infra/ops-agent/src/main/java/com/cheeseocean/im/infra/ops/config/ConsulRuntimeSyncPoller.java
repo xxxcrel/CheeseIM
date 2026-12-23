@@ -2,6 +2,7 @@ package com.cheeseocean.im.infra.ops.config;
 
 import com.cheeseocean.im.common.api.enums.OpsModuleEnum;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.ops.dto.OpsFilterSnapshotDTO;
@@ -139,7 +140,8 @@ public class ConsulRuntimeSyncPoller {
                     sleepQuietly(ERROR_BACKOFF_MS);
                 }
             } catch (Exception ex) {
-                log.debug("Consul KV watch failed for {}, backing off: {}", kvPath, ex.getMessage());
+                log.debug("event=consul_kv_watch_failed kvPath={} exception={}",
+                        kvPath, SafeLogSanitizer.exceptionSummary(ex));
                 sleepQuietly(ERROR_BACKOFF_MS);
             }
         }
@@ -163,7 +165,8 @@ public class ConsulRuntimeSyncPoller {
             });
             configRegistry.apply(version, values);
         } catch (Exception ex) {
-            log.warn("Failed to apply runtime config from Consul KV: {}", ex.getMessage());
+            log.warn("event=consul_runtime_config_apply_failed exception={}",
+                    SafeLogSanitizer.exceptionSummary(ex));
         }
     }
 
@@ -178,7 +181,8 @@ public class ConsulRuntimeSyncPoller {
             }
             filterEngine.reload(snapshot);
         } catch (Exception ex) {
-            log.warn("Failed to apply filter snapshot from Consul KV: {}", ex.getMessage());
+            log.warn("event=consul_filter_snapshot_apply_failed exception={}",
+                    SafeLogSanitizer.exceptionSummary(ex));
         }
     }
 

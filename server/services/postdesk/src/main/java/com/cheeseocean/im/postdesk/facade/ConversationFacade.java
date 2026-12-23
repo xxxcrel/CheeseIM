@@ -315,7 +315,8 @@ public class ConversationFacade {
         MessageMutationResult result = messageMutationService.revoke(
                 session.getUserId(), conversationId, request.getServerMsgId(), request.getReason());
         if (result == null || !result.isSuccess()) {
-            throw new IllegalStateException(result == null ? "撤回失败" : result.getErrorMessage());
+            throw new BusinessException(resolveMutationErrorCode(
+                    result == null ? 0 : result.getErrorCode()));
         }
         return toMutationResponse(result);
     }
@@ -352,7 +353,8 @@ public class ConversationFacade {
         MessageMutationSyncResult result = messageMutationService.sync(
                 session.getUserId(), conversationId, afterCreatedAt, afterMutationId, boundedLimit);
         if (result == null || !result.isSuccess()) {
-            throw new IllegalStateException(result == null ? "mutation 同步失败" : result.getErrorMessage());
+            throw new BusinessException(resolveMutationErrorCode(
+                    result == null ? 0 : result.getErrorCode()));
         }
         MessageMutationSyncResponse response = new MessageMutationSyncResponse();
         response.setMutations(result.getMutations().stream().map(this::toMutationResponse).toList());
@@ -362,12 +364,21 @@ public class ConversationFacade {
         return response;
     }
 
+    private static ErrorCode resolveMutationErrorCode(int code) {
+        if (code <= 0) {
+            return ErrorCode.INTERNAL_ERROR;
+        }
+        return ErrorCode.findByCode(code)
+                .filter(errorCode -> errorCode != ErrorCode.SUCCESS)
+                .orElse(ErrorCode.INTERNAL_ERROR);
+    }
+
     public ConversationControlEventSyncResponse syncControlEvents(
             SessionPrincipal session,
             long cursor,
             int limit) {
         if (controlEventQueryService == null) {
-            throw new IllegalStateException("控制事件同步暂不可用");
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE);
         }
         int pageSize = Math.max(1, Math.min(limit, 200));
         List<ConversationControlEvent> events = controlEventQueryService.findAfter(

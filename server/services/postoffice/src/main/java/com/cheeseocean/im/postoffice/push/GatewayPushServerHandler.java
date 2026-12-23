@@ -11,6 +11,7 @@ import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
 import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
 import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
 import com.cheeseocean.im.postoffice.api.AsyncOnlineDispatcher;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
@@ -85,7 +86,8 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             msg.readBytes(bytes);
             frame = ProtoGatewayPushFrameMapper.parse(bytes);
         } catch (Exception exception) {
-            log.warn("直连推流帧反序列化失败", exception);
+            log.warn("event=gateway_push_frame_decode_failed exception={}",
+                    SafeLogSanitizer.exceptionSummary(exception));
             return;
         }
 
@@ -165,9 +167,10 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             if (onlineDispatcher instanceof AsyncOnlineDispatcher asyncDispatcher) {
                 asyncDispatcher.dispatchMessageAsync(req).whenComplete((resp, throwable) -> {
                     if (throwable != null) {
-                        log.warn("直连批推本地异步分发异常，userId={}", req.getUserId(), throwable);
+                        log.warn("event=gateway_push_batch_async_failed userId={}",
+                                req.getUserId(), SafeLogSanitizer.sanitizeThrowable(throwable));
                         itemFuture.complete(new GatewayPushFrame.BatchItemResult(
-                                GatewayPushStatus.FAILED, throwable.getMessage()));
+                                GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(throwable)));
                         return;
                     }
                     GatewayPushStatus status = classifyForCurrentLifecycle(resp);
@@ -179,9 +182,10 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             GatewayPushStatus status = classifyForCurrentLifecycle(resp);
             itemFuture.complete(new GatewayPushFrame.BatchItemResult(status, status.getDesc()));
         } catch (Exception exception) {
-            log.warn("直连批推本地分发异常，userId={}", req.getUserId(), exception);
+            log.warn("event=gateway_push_batch_failed userId={}",
+                    req.getUserId(), SafeLogSanitizer.sanitizeThrowable(exception));
             itemFuture.complete(new GatewayPushFrame.BatchItemResult(
-                    GatewayPushStatus.FAILED, exception.getMessage()));
+                    GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(exception)));
         }
     }
 
@@ -196,8 +200,10 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             if (onlineDispatcher instanceof AsyncOnlineDispatcher asyncDispatcher) {
                 asyncDispatcher.dispatchMessageAsync(req).whenComplete((resp, throwable) -> {
                     if (throwable != null) {
-                        log.warn("直连推流本地异步分发异常，userId={}", req.getUserId(), throwable);
-                        writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.FAILED, throwable.getMessage()));
+                        log.warn("event=gateway_push_async_failed userId={}",
+                                req.getUserId(), SafeLogSanitizer.sanitizeThrowable(throwable));
+                        writeFrame(ctx, GatewayPushFrame.response(
+                                requestId, GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(throwable)));
                         return;
                     }
                     GatewayPushStatus status = classifyForCurrentLifecycle(resp);
@@ -209,8 +215,10 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             GatewayPushStatus status = classifyForCurrentLifecycle(resp);
             writeFrame(ctx, GatewayPushFrame.response(requestId, status, status.getDesc()));
         } catch (Exception exception) {
-            log.warn("直连推流本地分发异常，userId={}", req.getUserId(), exception);
-            writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.FAILED, exception.getMessage()));
+            log.warn("event=gateway_push_failed userId={}",
+                    req.getUserId(), SafeLogSanitizer.sanitizeThrowable(exception));
+            writeFrame(ctx, GatewayPushFrame.response(
+                    requestId, GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(exception)));
         }
     }
 
@@ -225,8 +233,10 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             LocalKickoffExecutor.execute(connectionManager, command);
             writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.DELIVERED, "OK"));
         } catch (Exception exception) {
-            log.warn("直连推流踢线执行异常，userId={}", command.getUserId(), exception);
-            writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.FAILED, exception.getMessage()));
+            log.warn("event=gateway_push_kickoff_failed userId={}",
+                    command.getUserId(), SafeLogSanitizer.sanitizeThrowable(exception));
+            writeFrame(ctx, GatewayPushFrame.response(
+                    requestId, GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(exception)));
         }
     }
 
@@ -302,7 +312,7 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             return;
         }
         if (!ctx.channel().isWritable()) {
-            log.warn("直连推流连接不可写，丢弃响应防止堆外积压，requestId={}, remote={}",
+            log.warn("event=gateway_push_channel_unwritable requestId={} remote={}",
                     response.getRequestId(), ctx.channel().remoteAddress());
             return;
         }
@@ -312,14 +322,15 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             buffer.writeBytes(encoded);
             ctx.writeAndFlush(buffer);
         } catch (Exception exception) {
-            log.warn("直连推流响应序列化失败，requestId={}", response.getRequestId(), exception);
+            log.warn("event=gateway_push_response_encode_failed requestId={}",
+                    response.getRequestId(), SafeLogSanitizer.sanitizeThrowable(exception));
         }
     }
 
     @Override
     public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
         if (evt instanceof IdleStateEvent) {
-            log.info("关闭空闲直连推流连接，remote={}", ctx.channel().remoteAddress());
+            log.info("event=gateway_push_idle_closed remote={}", ctx.channel().remoteAddress());
             ctx.close();
             return;
         }
@@ -328,7 +339,8 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-        log.warn("直连推流连接异常，remote={}", ctx.channel().remoteAddress(), cause);
+        log.warn("event=gateway_push_channel_exception remote={}",
+                ctx.channel().remoteAddress(), SafeLogSanitizer.sanitizeThrowable(cause));
         ctx.close();
     }
 }

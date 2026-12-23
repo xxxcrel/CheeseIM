@@ -12,6 +12,7 @@ import com.eatthepath.pushy.apns.util.ApnsPayloadBuilder;
 import com.eatthepath.pushy.apns.util.SimpleApnsPayloadBuilder;
 import com.eatthepath.pushy.apns.util.SimpleApnsPushNotification;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -61,7 +62,7 @@ public class APNsPushProvider implements PushProvider {
     @PostConstruct
     public void init() {
         if (!enabled) {
-            logger.info("APNs推送服务已禁用");
+            logger.info("event=push_provider_disabled provider=APNs");
             return;
         }
 
@@ -70,13 +71,13 @@ public class APNsPushProvider implements PushProvider {
                     keyId == null || keyId.trim().isEmpty() ||
                     teamId == null || teamId.trim().isEmpty() ||
                     bundleId == null || bundleId.trim().isEmpty()) {
-                logger.warn("APNs推送配置不完整，跳过初始化");
+                logger.warn("event=push_provider_config_incomplete provider=APNs");
                 return;
             }
 
             File keyFile = new File(keyPath);
             if (!keyFile.exists()) {
-                logger.error("APNs密钥文件不存在: {}", keyPath);
+                logger.error("event=push_provider_key_missing provider=APNs");
                 return;
             }
 
@@ -91,11 +92,12 @@ public class APNsPushProvider implements PushProvider {
 
             apnsClient = clientBuilder.build();
 
-            logger.info("APNs推送服务初始化成功: bundleId={}, production={}, keyId={}",
+            logger.info("event=push_provider_initialized provider=APNs bundleId={} production={} keyId={}",
                     bundleId, production, keyId);
 
         } catch (Exception e) {
-            logger.error("APNs推送服务初始化失败", e);
+            logger.error("event=push_provider_init_failed provider=APNs",
+                    SafeLogSanitizer.sanitizeThrowable(e));
             enabled = false;
         }
     }
@@ -136,9 +138,9 @@ public class APNsPushProvider implements PushProvider {
                 result.setResponseTime(responseTime);
                 result.setMessageID(pushMessage.getMessageID());
 
-                logger.debug("APNs推送成功: userID={}, deviceToken={}, apnsId={}, responseTime={}ms",
+                logger.debug("event=push_provider_sent provider=APNs userId={} deviceToken={} apnsId={} durationMs={}",
                         pushMessage.getUserID(),
-                        maskToken(deviceToken),
+                        SafeLogSanitizer.maskToken(deviceToken),
                         response.getApnsId(),
                         responseTime);
 
@@ -146,14 +148,14 @@ public class APNsPushProvider implements PushProvider {
             } else {
                 String rejectionReason = response.getRejectionReason().orElse("Unknown");
                 PushResult result = isRetryableApnsRejection(rejectionReason)
-                        ? PushResult.retryableFailure("APNs推送被拒绝: " + rejectionReason, getProviderName())
-                        : PushResult.terminalFailure("APNs推送被拒绝: " + rejectionReason, getProviderName());
+                        ? PushResult.retryableFailure("APNs rejected: " + rejectionReason, getProviderName())
+                        : PushResult.terminalFailure("APNs rejected: " + rejectionReason, getProviderName());
                 result.setResponseTime(responseTime);
                 result.setMessageID(pushMessage.getMessageID());
 
-                logger.warn("APNs推送被拒绝: userID={}, deviceToken={}, reason={}, responseTime={}ms",
+                logger.warn("event=push_provider_rejected provider=APNs userId={} deviceToken={} reason={} durationMs={}",
                         pushMessage.getUserID(),
-                        maskToken(deviceToken),
+                        SafeLogSanitizer.maskToken(deviceToken),
                         rejectionReason,
                         responseTime);
 
@@ -161,21 +163,30 @@ public class APNsPushProvider implements PushProvider {
             }
 
         } catch (TimeoutException e) {
-            logger.warn("APNs推送超时: userID={}", pushMessage.getUserID());
-            return PushResult.ambiguousFailure("APNs推送超时", getProviderName());
+            logger.warn("event=push_provider_timeout provider=APNs userId={}", pushMessage.getUserID());
+            return PushResult.ambiguousFailure("APNs push timeout", getProviderName());
 
         } catch (ExecutionException e) {
-            logger.error("APNs推送执行异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.ambiguousFailure("APNs推送执行异常: " + e.getMessage(), getProviderName());
+            logger.error("event=push_provider_exec_failed provider=APNs userId={}",
+                    pushMessage.getUserID(), SafeLogSanitizer.sanitizeThrowable(e));
+            return PushResult.ambiguousFailure(
+                    "APNs push execution failed: " + SafeLogSanitizer.exceptionSummary(e),
+                    getProviderName());
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            logger.error("APNs推送被中断: userID={}", pushMessage.getUserID(), e);
-            return PushResult.ambiguousFailure("APNs推送被中断: " + e.getMessage(), getProviderName());
+            logger.error("event=push_provider_interrupted provider=APNs userId={}",
+                    pushMessage.getUserID(), SafeLogSanitizer.sanitizeThrowable(e));
+            return PushResult.ambiguousFailure(
+                    "APNs push interrupted: " + SafeLogSanitizer.exceptionSummary(e),
+                    getProviderName());
 
         } catch (Exception e) {
-            logger.error("APNs推送异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.retryableFailure("APNs推送异常: " + e.getMessage(), getProviderName());
+            logger.error("event=push_provider_failed provider=APNs userId={}",
+                    pushMessage.getUserID(), SafeLogSanitizer.sanitizeThrowable(e));
+            return PushResult.retryableFailure(
+                    "APNs push failed: " + SafeLogSanitizer.exceptionSummary(e),
+                    getProviderName());
         }
     }
 
@@ -227,24 +238,19 @@ public class APNsPushProvider implements PushProvider {
         return enabled && apnsClient != null;
     }
 
-    private String maskToken(String token) {
-        if (token == null || token.length() < 10) {
-            return "***";
-        }
-        return token.substring(0, 6) + "***" + token.substring(token.length() - 4);
-    }
-
     @PreDestroy
     public void destroy() {
         if (apnsClient != null) {
             try {
                 apnsClient.close().get(5, TimeUnit.SECONDS);
-                logger.info("APNs客户端已关闭");
+                logger.info("event=push_provider_closed provider=APNs");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                logger.warn("等待关闭APNs客户端被中断", e);
+                logger.warn("event=push_provider_close_interrupted provider=APNs",
+                        SafeLogSanitizer.sanitizeThrowable(e));
             } catch (Exception e) {
-                logger.error("关闭APNs客户端失败", e);
+                logger.error("event=push_provider_close_failed provider=APNs",
+                        SafeLogSanitizer.sanitizeThrowable(e));
             }
         }
     }

@@ -19,6 +19,7 @@ import com.cheeseocean.im.common.core.gateway.GatewayPushFailureReason;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
@@ -107,7 +108,8 @@ public class DeliveryEventListener {
         try {
             handleBatch(messages);
         } catch (RuntimeException exception) {
-            log.error("批量投递事件处理失败，等待队列重试，batchSize={}", messages.size(), exception);
+            log.error("event=delivery_batch_failed batchSize={}",
+                    messages.size(), SafeLogSanitizer.sanitizeThrowable(exception));
             throw exception;
         }
     }
@@ -117,9 +119,10 @@ public class DeliveryEventListener {
             handle(message);
         } catch (RuntimeException exception) {
             // 路由查询、直连瞬态故障或离线事件发布失败均抛回队列容器触发有限重试/DLT。
-            log.error("投递事件处理失败，等待队列重试，serverMsgId={}, receiverId={}",
+            log.error("event=delivery_event_failed serverMsgId={} receiverId={}",
                     message == null ? null : message.getServerMsgId(),
-                    message == null ? null : message.getReceiverId(), exception);
+                    message == null ? null : message.getReceiverId(),
+                    SafeLogSanitizer.sanitizeThrowable(exception));
             throw exception;
         }
     }
@@ -212,8 +215,9 @@ public class DeliveryEventListener {
                                     message.getServerMsgId(),
                                     enqueueOrDispatch(entry.getKey(), req, batchTransportCapable, batchedNodeRequests)));
                         } catch (RuntimeException exception) {
-                            log.warn("单聊发件人在线同步派发失败，忽略以免影响主投递，serverMsgId={}, senderId={}",
-                                    message.getServerMsgId(), senderId, exception);
+                            log.warn("event=delivery_sender_sync_dispatch_failed serverMsgId={} senderId={}",
+                                    message.getServerMsgId(), senderId,
+                                    SafeLogSanitizer.sanitizeThrowable(exception));
                         }
                     }
                 }
@@ -241,7 +245,7 @@ public class DeliveryEventListener {
                 if (firstRetryable != null) {
                     // 已送达设备不因其他在线节点失败而触发离线推送或全量重投，缺口由未达设备重连补拉收敛，但显式打点留痕。
                     ImMetrics.deliveryRetry(firstRetryable.failureReason().getCode(), "partial_node_gap");
-                    log.warn("多端投递部分节点成功且存在失败节点缺口，跳过重投与离线兜底等待缺口端同步补拉，userId={}, serverMsgId={}, failedNode={}, reason={}",
+                    log.warn("event=delivery_partial_node_gap userId={} serverMsgId={} failedNode={} reason={}",
                             delivery.userId(),
                             delivery.message().getServerMsgId(),
                             firstRetryable.gatewayNode(),
@@ -273,8 +277,9 @@ public class DeliveryEventListener {
         for (PendingSenderSync senderSync : senderSyncs) {
             senderSync.future().whenComplete((ignored, throwable) -> {
                 if (throwable != null) {
-                    log.warn("单聊发件人在线同步失败，忽略以免影响主投递，serverMsgId={}, senderId={}",
-                            senderSync.serverMsgId(), senderSync.senderId(), throwable);
+                    log.warn("event=delivery_sender_sync_failed serverMsgId={} senderId={}",
+                            senderSync.serverMsgId(), senderSync.senderId(),
+                            SafeLogSanitizer.sanitizeThrowable(throwable));
                 }
             });
         }
@@ -287,22 +292,22 @@ public class DeliveryEventListener {
         //    无队列重投能力或定向发布失败时做一次有界退避就地重试，仍失败再抛回队列容器触发整批重放。
         if (!retryableDeliveries.isEmpty()) {
             if (queueAdapter != null && requeuePartialFailures(retryableDeliveries)) {
-                log.warn("批量投递出现瞬态失败，已按定向重投或离线兜底收口，failed={}, batchSize={}, reason={}, detail={}",
+                log.warn("event=delivery_batch_transient_requeued failedCount={} batchSize={} reason={} detail={}",
                         retryableDeliveries.size(),
                         validMessages.size(),
                         primaryFailure.failureReason().getCode(),
-                        primaryFailure.detail());
+                        SafeLogSanitizer.sanitizeIdentifier(primaryFailure.detail()));
                 return;
             }
             if (allowBackpressureRetry && primaryFailure.failureReason().isBackpressure()) {
                 long waitMs = computeBackpressureWaitMillis(primaryFailure);
                 ImMetrics.deliveryRetry(primaryFailure.failureReason().getCode(), "in_place_retry");
-                log.warn("批量投递触发下游背压，退避 {}ms 后就地重试一次，failed={}, batchSize={}, reason={}, detail={}",
+                log.warn("event=delivery_backpressure_in_place_retry waitMs={} failedCount={} batchSize={} reason={} detail={}",
                         waitMs,
                         retryableDeliveries.size(),
                         validMessages.size(),
                         primaryFailure.failureReason().getCode(),
-                        primaryFailure.detail());
+                        SafeLogSanitizer.sanitizeIdentifier(primaryFailure.detail()));
                 sleepBackpressure(waitMs);
                 List<Message> retryMessages = new ArrayList<>(retryableDeliveries.size());
                 for (FailedReceiverDelivery failed : retryableDeliveries) {
@@ -473,13 +478,13 @@ public class DeliveryEventListener {
                 boolean elapsedExceeded = firstRetryMs > 0L && (now - firstRetryMs) >= MAX_PARTIAL_REQUEUE_ELAPSED_MS;
                 if (currentAttempt >= maxAttempts || elapsedExceeded) {
                     ImMetrics.deliveryRetry(item.failureReason().getCode(), "offline_fallback");
-                    log.warn("投递局部失败重投达到预算上限，转为离线兜底并停止重投，userId={}, serverMsgId={}, attempts={}, elapsedMs={}, reason={}, detail={}",
+                    log.warn("event=delivery_requeue_budget_exhausted userId={} serverMsgId={} attempts={} elapsedMs={} reason={} detail={}",
                             failed.userId(),
                             failed.message().getServerMsgId(),
                             currentAttempt,
                             firstRetryMs > 0L ? (now - firstRetryMs) : 0L,
                             item.failureReason().getCode(),
-                            item.detail());
+                            SafeLogSanitizer.sanitizeIdentifier(item.detail()));
                     collectOfflinePushIfNeeded(
                             exhaustedOfflineEvents,
                             failed.userId(),
@@ -515,7 +520,8 @@ public class DeliveryEventListener {
             }
             return true;
         } catch (RuntimeException exception) {
-            log.warn("定向重投局部失败投递事件失败，回退整批队列重试，count={}", failedDeliveries.size(), exception);
+            log.warn("event=delivery_partial_requeue_failed count={}",
+                    failedDeliveries.size(), SafeLogSanitizer.sanitizeThrowable(exception));
             return false;
         }
     }
@@ -677,7 +683,8 @@ public class DeliveryEventListener {
                     List<RouteSnapshot> routes = onlineRouteQueryService.findByUser(senderId);
                     result.put(senderId, routes == null ? List.of() : routes);
                 } catch (RuntimeException exception) {
-                    log.warn("单聊发件人在线同步路由查询失败，忽略以免影响主投递，senderId={}", senderId, exception);
+                    log.warn("event=delivery_sender_sync_route_lookup_failed senderId={}",
+                            senderId, SafeLogSanitizer.sanitizeThrowable(exception));
                 }
             }
         }

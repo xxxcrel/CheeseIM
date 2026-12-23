@@ -87,5 +87,24 @@ class MediaControllerTest {
 
         MediaDownloadGrantResponse thumbResp = controller.createDownloadGrant(session, "med_1", "thumbnail");
         assertThat(thumbResp.getDownloadUrl()).isEqualTo("https://cdn.example/get-thumb");
+
+        MediaDownloadGrantResult allowedItem = MediaDownloadGrantResult.allowed(
+                "med_ok", "https://cdn.example/ok", Map.of(), 777777L);
+        MediaDownloadGrantResult deniedItem = MediaDownloadGrantResult.rejected(
+                "med_err", com.cheeseocean.im.common.api.enums.ErrorCode.MEDIA_STORAGE_ERROR);
+        when(mediaService.createDownloadGrants(eq("tenant-1"), eq("alice"), eq(List.of("med_ok", "med_err"))))
+                .thenReturn(List.of(allowedItem, deniedItem));
+
+        BatchMediaDownloadRequest mixedReq = new BatchMediaDownloadRequest();
+        mixedReq.setMediaIds(List.of("med_ok", "med_err"));
+        List<MediaDownloadGrantResponse> mixedResp = controller.createDownloadGrants(session, mixedReq);
+        assertThat(mixedResp).hasSize(2);
+        assertThat(mixedResp.get(0).isAllowed()).isTrue();
+        assertThat(mixedResp.get(0).getDownloadUrl()).isEqualTo("https://cdn.example/ok");
+        assertThat(mixedResp.get(1).isAllowed()).isFalse();
+        assertThat(mixedResp.get(1).getErrorCode())
+                .isEqualTo(com.cheeseocean.im.common.api.enums.ErrorCode.MEDIA_STORAGE_ERROR.getCode());
+        assertThat(mixedResp.get(1).getErrorMessage()).isNotBlank();
+        assertThat(mixedResp.get(1).getDownloadUrl()).isNull();
     }
 }

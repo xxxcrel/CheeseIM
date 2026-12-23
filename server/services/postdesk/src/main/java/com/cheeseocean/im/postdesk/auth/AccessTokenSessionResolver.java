@@ -36,7 +36,7 @@ public class AccessTokenSessionResolver {
 
     public ImTokenPrincipal resolveTokenPrincipal(String authorization) {
         if (!StringUtils.hasText(authorization) || !authorization.startsWith("Bearer ")) {
-            throw new ApiAuthenticationException("access token missing");
+            throw new ApiAuthenticationException(ErrorCode.TOKEN_INVALID, "access token missing");
         }
         String token = authorization.substring("Bearer ".length()).trim();
         try {
@@ -45,10 +45,10 @@ public class AccessTokenSessionResolver {
             return principal;
         } catch (BusinessException exception) {
             ImMetrics.apiAuth("local_rejected");
-            if (exception.getErrorCode() == ErrorCode.USER_BANNED) {
+            if (!isCredentialFailure(exception.getErrorCode())) {
                 throw exception;
             }
-            throw new ApiAuthenticationException(exception.getMessage());
+            throw new ApiAuthenticationException(exception.getErrorCode(), exception.getMessage());
         }
     }
 
@@ -83,12 +83,16 @@ public class AccessTokenSessionResolver {
                 return verifiedPrincipal;
             } catch (BusinessException exception) {
                 ImMetrics.apiAuth("local_rejected");
-                if (exception.getErrorCode() == ErrorCode.USER_BANNED) {
+                if (!isCredentialFailure(exception.getErrorCode())) {
                     throw exception;
                 }
-                throw new ApiAuthenticationException(exception.getMessage());
+                throw new ApiAuthenticationException(exception.getErrorCode(), exception.getMessage());
             }
         }
         return resolveTokenPrincipal(authorization);
+    }
+
+    private static boolean isCredentialFailure(ErrorCode errorCode) {
+        return errorCode == ErrorCode.TOKEN_INVALID || errorCode == ErrorCode.AUTHENTICATION_FAILED;
     }
 }

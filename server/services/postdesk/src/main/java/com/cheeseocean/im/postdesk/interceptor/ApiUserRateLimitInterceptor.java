@@ -68,11 +68,11 @@ public class ApiUserRateLimitInterceptor implements HandlerInterceptor {
 
         long now = rateLimiter.nowMillis();
         String key = RedisKeys.apiUserRateLimit(principal.getUserId(), rateLimiter.windowBucket(now));
-        long limit = Math.min(1_000_000_000L, Math.max(1L, properties.getUserRequestsPerWindow()));
+        long limit = Math.clamp(properties.getUserRequestsPerWindow(), 1L, 1_000_000_000L);
         if (rateLimiter.allow(key, limit, now)) {
             return true;
         }
-        rateLimiter.writeTooManyRequests(response, now);
+        rateLimiter.writeTooManyRequests(request, response, now);
         return false;
     }
 }

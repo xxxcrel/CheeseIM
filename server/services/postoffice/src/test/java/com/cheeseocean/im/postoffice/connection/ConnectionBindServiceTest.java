@@ -251,7 +251,7 @@ class ConnectionBindServiceTest {
         var result = handler.handle(connection, authEnvelope());
         assertFalse(result.isSuccess());
         assertTrue(result.isShouldClose());
-        assertEquals(403, ((Map<?, ?>) result.getResponseEnvelope().getBody()).get("code"));
+        assertEquals(ErrorCode.USER_BANNED.getCode(), ((Map<?, ?>) result.getResponseEnvelope().getBody()).get("code"));
     }
 
     @Test

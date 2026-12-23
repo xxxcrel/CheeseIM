@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ConnectionState;
 import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
@@ -16,6 +17,7 @@ import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -102,6 +104,33 @@ class ChatMessageHandlerTest {
 
         assertFalse(result.isSuccess());
         verifyNoInteractions(sendService);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void nullOrZeroCodeRejectionFromSendServiceShouldMapToInternalErrorNot1004() {
+        LocalMessageSendService sendService = mock(LocalMessageSendService.class);
+        ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
+        doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
+
+        SendMessageResp zeroRejected = new SendMessageResp();
+        zeroRejected.setAccepted(false);
+        zeroRejected.setErrorCode(0);
+        when(sendService.sendMessageAsync(any()))
+                .thenReturn(CompletableFuture.completedFuture(null))
+                .thenReturn(CompletableFuture.completedFuture(zeroRejected));
+
+        ChatSendMessageHandler chatHandler = handler(sendService, guard);
+
+        MessageHandler.HandleResult nullResult = chatHandler.handle(connection(), envelope(message("user-2")));
+        assertFalse(nullResult.isSuccess());
+        Map<String, Object> nullBody = (Map<String, Object>) nullResult.getResponseEnvelope().getBody();
+        assertEquals(ErrorCode.INTERNAL_ERROR.getCode(), nullBody.get("code"));
+
+        MessageHandler.HandleResult zeroResult = chatHandler.handle(connection(), envelope(message("user-2")));
+        assertFalse(zeroResult.isSuccess());
+        Map<String, Object> zeroBody = (Map<String, Object>) zeroResult.getResponseEnvelope().getBody();
+        assertEquals(ErrorCode.INTERNAL_ERROR.getCode(), zeroBody.get("code"));
     }
 
     private static ChatSendMessageHandler handler(LocalMessageSendService sendService, ConnectionSessionGuard guard) {

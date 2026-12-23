@@ -2,6 +2,7 @@ package com.cheeseocean.im.infra.ops;
 
 import com.cheeseocean.im.common.api.enums.OpsModuleEnum;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.node.NodeIdentity;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
@@ -142,12 +143,12 @@ public class ConsulNodeRegistrar implements DisposableBean {
                 return true;
             }
             CommonLoggers.OPS.warn(
-                    "Consul {} registration returned status {}: serviceId={}, body={}",
-                    OpsConstants.CONSUL_SERVICE_NAME, response.getStatusCode(), serviceId, response.getBody());
+                    "event=consul_register_rejected service={} status={} serviceId={}",
+                    OpsConstants.CONSUL_SERVICE_NAME, response.getStatusCode(), serviceId);
             return false;
         } catch (Exception ex) {
-            CommonLoggers.OPS.warn("Consul {} registration failed: serviceId={}, error={}",
-                    OpsConstants.CONSUL_SERVICE_NAME, serviceId, ex.getMessage());
+            CommonLoggers.OPS.warn("event=consul_register_failed service={} serviceId={} exception={}",
+                    OpsConstants.CONSUL_SERVICE_NAME, serviceId, SafeLogSanitizer.exceptionSummary(ex));
             return false;
         }
     }
@@ -169,8 +170,8 @@ public class ConsulNodeRegistrar implements DisposableBean {
             CommonLoggers.OPS.info("Deregistered {} from Consul: serviceId={}",
                     OpsConstants.CONSUL_SERVICE_NAME, serviceId);
         } catch (Exception ex) {
-            CommonLoggers.OPS.warn("Failed to deregister {} from Consul: serviceId={}, error={}",
-                    OpsConstants.CONSUL_SERVICE_NAME, serviceId, ex.getMessage());
+            CommonLoggers.OPS.warn("event=consul_deregister_failed service={} serviceId={} exception={}",
+                    OpsConstants.CONSUL_SERVICE_NAME, serviceId, SafeLogSanitizer.exceptionSummary(ex));
         }
     }
 

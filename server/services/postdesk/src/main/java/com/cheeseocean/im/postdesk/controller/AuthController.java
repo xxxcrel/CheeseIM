@@ -3,6 +3,7 @@ package com.cheeseocean.im.postdesk.controller;
 import com.cheeseocean.im.common.api.connection.KickoffCommandService;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
@@ -158,7 +159,7 @@ public class AuthController {
 
     private void requireOwned(String requestedId, String principalId, String resourceType) {
         if (requestedId == null || !requestedId.equals(principalId)) {
-            throw new ApiAuthorizationException(resourceType + " ownership mismatch");
+            throw new ApiAuthorizationException(ErrorCode.ACCESS_DENIED, resourceType + " ownership mismatch");
         }
     }
 }

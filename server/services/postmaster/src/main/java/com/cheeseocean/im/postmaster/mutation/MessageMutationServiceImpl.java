@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.dto.message.MessageMutationResult;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationSyncResult;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.MessageMutationTypeEnum;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
@@ -19,6 +20,7 @@ import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -129,27 +131,31 @@ public class MessageMutationServiceImpl implements MessageMutationService {
             String operatorUserId, String conversationId,
             String serverMsgId, String reason) {
         if (isBlank(operatorUserId) || isBlank(conversationId) || isBlank(serverMsgId)) {
-            return MessageMutationResult.rejected("INVALID_ARGUMENT", "撤回参数不完整");
+            return MessageMutationResult.rejected(ErrorCode.INVALID_PARAM);
         }
-        if (!isConversationMember(operatorUserId, conversationId)) {
-            return MessageMutationResult.rejected("CONVERSATION_FORBIDDEN", "无会话访问权限");
+        ErrorCode accessError = checkConversationAccess(operatorUserId, conversationId);
+        if (accessError != ErrorCode.SUCCESS) {
+            return MessageMutationResult.rejected(accessError);
         }
 
         MessageIdMapping mapping = messageHistoryRepository.findMappingByServerMessageId(serverMsgId);
         if (mapping == null) {
-            return MessageMutationResult.rejected("MESSAGE_NOT_FOUND", "消息不存在");
+            return MessageMutationResult.rejected(ErrorCode.MESSAGE_NOT_FOUND);
         }
         if (!conversationId.equals(mapping.getConversationId())) {
-            return MessageMutationResult.rejected("CONVERSATION_MISMATCH", "目标消息不属于当前会话");
+            CommonLoggers.POSTMASTER.debug(
+                    "event=revoke_conversation_mismatch serverMsgId={} requestedConversationId={}",
+                    serverMsgId, conversationId);
+            return MessageMutationResult.rejected(ErrorCode.MESSAGE_NOT_FOUND);
         }
         if (!operatorUserId.equals(mapping.getSenderId())) {
-            return MessageMutationResult.rejected("REVOKE_FORBIDDEN", "只能撤回自己发送的消息");
+            return MessageMutationResult.rejected(ErrorCode.MESSAGE_REVOKE_FORBIDDEN);
         }
         long effectiveRevokeWindowMillis = mutationProperties != null
                 ? Math.max(1L, mutationProperties.getRevokeWindowSeconds()) * 1_000L
                 : fallbackRevokeWindowMillis;
         if (mapping.getSendTime() == null || System.currentTimeMillis() - mapping.getSendTime() > effectiveRevokeWindowMillis) {
-            return MessageMutationResult.rejected("REVOKE_WINDOW_EXPIRED", "已超过撤回时间窗口");
+            return MessageMutationResult.rejected(ErrorCode.MESSAGE_REVOKE_WINDOW_EXPIRED);
         }
 
         String mutationId = serverMsgId + REVOKED_SUFFIX;
@@ -173,7 +179,7 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         pending.setCreatedAt(now);
         MessageMutation mutation = messageHistoryRepository.upsertMutation(pending);
         return mutation == null
-                ? MessageMutationResult.rejected("MUTATION_RETRY", "撤回写入冲突，请重试")
+                ? MessageMutationResult.rejected(ErrorCode.MESSAGE_MUTATION_CONFLICT)
                 : notifyOnline(toResult(mutation));
     }
 
@@ -182,10 +188,11 @@ public class MessageMutationServiceImpl implements MessageMutationService {
             String userId, String conversationId,
             long afterCreatedAt, String afterMutationId, int limit) {
         if (isBlank(userId) || isBlank(conversationId)) {
-            return MessageMutationSyncResult.rejected("INVALID_ARGUMENT", "同步参数不完整");
+            return MessageMutationSyncResult.rejected(ErrorCode.INVALID_PARAM);
         }
-        if (!isConversationMember(userId, conversationId)) {
-            return MessageMutationSyncResult.rejected("CONVERSATION_FORBIDDEN", "无会话访问权限");
+        ErrorCode accessError = checkConversationAccess(userId, conversationId);
+        if (accessError != ErrorCode.SUCCESS) {
+            return MessageMutationSyncResult.rejected(accessError);
         }
 
         long cursorMillis = Math.max(0L, afterCreatedAt);
@@ -194,39 +201,37 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         List<MessageMutation> docs = messageHistoryRepository.findMutationsAfter(
                 conversationId, cursorTime, afterMutationId, pageSize + 1);
 
-        MessageMutationSyncResult result = new MessageMutationSyncResult();
-        result.setSuccess(true);
-        result.setHasMore(docs.size() > pageSize);
+        boolean hasMore = docs.size() > pageSize;
         int returned = Math.min(docs.size(), pageSize);
+        List<MessageMutationResult> mutations = new ArrayList<>(returned);
         for (int index = 0; index < returned; index++) {
-            MessageMutation doc = docs.get(index);
-            result.getMutations().add(toResult(doc));
+            mutations.add(toResult(docs.get(index)));
         }
+        long nextCreatedAt;
+        String nextMutationId;
         if (returned > 0) {
             MessageMutation last = docs.get(returned - 1);
-            result.setNextCreatedAt(last.getCreatedAt().toEpochMilli());
-            result.setNextMutationId(last.getId());
+            nextCreatedAt = last.getCreatedAt().toEpochMilli();
+            nextMutationId = last.getId();
         } else {
-            result.setNextCreatedAt(cursorMillis);
-            result.setNextMutationId(afterMutationId);
+            nextCreatedAt = cursorMillis;
+            nextMutationId = afterMutationId;
         }
-        return result;
+        return MessageMutationSyncResult.succeeded(mutations, nextCreatedAt, nextMutationId, hasMore);
     }
 
     private MessageMutationResult toResult(MessageMutation mutation) {
-        MessageMutationResult result = new MessageMutationResult();
-        result.setSuccess(true);
-        result.setMutationId(mutation.getId());
-        result.setConversationId(mutation.getConversationId());
-        result.setServerMsgId(mutation.getServerMsgId());
-        result.setOperatorUserId(mutation.getOperatorUserId());
-        result.setOperatorName(mutation.getOperatorName());
-        result.setTargetSenderId(mutation.getTargetSenderId());
-        result.setTargetSenderName(mutation.getTargetSenderName());
-        result.setReason(mutation.getReason());
-        result.setMutationVersion(mutation.getMutationVersion() == null ? 0L : mutation.getMutationVersion());
-        result.setRevokedAt(mutation.getCreatedAt() == null ? 0L : mutation.getCreatedAt().toEpochMilli());
-        return result;
+        return MessageMutationResult.succeeded(
+                mutation.getId(),
+                mutation.getConversationId(),
+                mutation.getServerMsgId(),
+                mutation.getOperatorUserId(),
+                mutation.getOperatorName(),
+                mutation.getTargetSenderId(),
+                mutation.getTargetSenderName(),
+                mutation.getCreatedAt() == null ? 0L : mutation.getCreatedAt().toEpochMilli(),
+                mutation.getMutationVersion() == null ? 0L : mutation.getMutationVersion(),
+                mutation.getReason());
     }
 
     private MessageMutationResult notifyOnline(MessageMutationResult result) {
@@ -392,18 +397,24 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         }
     }
 
-    private boolean isConversationMember(String userId, String conversationId) {
+    private ErrorCode checkConversationAccess(String userId, String conversationId) {
         if (conversationPermissionService == null) {
-            return false;
+            return ErrorCode.SERVICE_UNAVAILABLE;
         }
         try {
             ConversationPermissionRequest request = new ConversationPermissionRequest();
             request.setUserId(userId);
             request.setConversationId(conversationId);
-            Object response = conversationPermissionService.check(request);
-            return response instanceof PermissionCheckResult result && result.isAllowed();
-        } catch (RuntimeException ignored) {
-            return false;
+            PermissionCheckResult result = conversationPermissionService.check(request);
+            if (result == null) {
+                return ErrorCode.SERVICE_UNAVAILABLE;
+            }
+            return result.isAllowed() ? ErrorCode.SUCCESS : ErrorCode.CONVERSATION_ACCESS_DENIED;
+        } catch (RuntimeException exception) {
+            CommonLoggers.POSTMASTER.warn(
+                    "event=conversation_permission_check_failed conversationId={} exception={}",
+                    conversationId, exception.getClass().getSimpleName());
+            return ErrorCode.SERVICE_UNAVAILABLE;
         }
     }
 

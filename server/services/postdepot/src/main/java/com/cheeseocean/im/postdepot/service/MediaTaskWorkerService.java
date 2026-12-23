@@ -11,6 +11,8 @@ import com.cheeseocean.im.common.core.business.model.MediaTask;
 import com.cheeseocean.im.common.core.business.model.MediaVariant;
 import com.cheeseocean.im.common.core.business.repository.MediaRepository;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
+import com.cheeseocean.im.common.core.objectstorage.ObjectStorageException;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProvider;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProviderRegistry;
 import com.cheeseocean.im.common.core.objectstorage.model.ObjectKey;
@@ -221,7 +223,7 @@ public class MediaTaskWorkerService {
             task.setStatus(MediaTaskStatus.DEAD);
             task.setNextRetryAt(0L);
             mediaRepository.updateTask(task);
-            CommonLoggers.POSTDEPOT.warn("Media task reached DEAD state: taskId={}, mediaId={}, type={}, error={}",
+            CommonLoggers.POSTDEPOT.warn("event=media_task_dead taskId={} mediaId={} taskType={} error={}",
                     task.getTaskId(), task.getMediaId(), task.getTaskType(), errorSummary);
             return "dead";
         }
@@ -229,7 +231,7 @@ public class MediaTaskWorkerService {
         task.setStatus(MediaTaskStatus.FAILED);
         task.setNextRetryAt(nowMillis + backoffMs);
         mediaRepository.updateTask(task);
-        CommonLoggers.POSTDEPOT.warn("Media task failed and scheduled for retry: taskId={}, mediaId={}, retry={}/{}, nextRetryMs={}",
+        CommonLoggers.POSTDEPOT.warn("event=media_task_retry_scheduled taskId={} mediaId={} retry={}/{} nextRetryMs={}",
                 task.getTaskId(), task.getMediaId(), nextRetryCount, maxRetries, backoffMs);
         return "retry";
     }
@@ -246,8 +248,10 @@ public class MediaTaskWorkerService {
     }
 
     private static String truncateError(Throwable ex) {
-        String msg = ex.getClass().getSimpleName() + ": " + (ex.getMessage() == null ? "" : ex.getMessage());
-        return msg.length() > 1000 ? msg.substring(0, 1000) : msg;
+        if (ex instanceof ObjectStorageException storageException) {
+            return ex.getClass().getSimpleName() + ": " + storageException.getErrorCode();
+        }
+        return SafeLogSanitizer.exceptionSummary(ex);
     }
 
     private void recordTaskMetric(MediaTaskType taskType, String result, long durationNanos) {

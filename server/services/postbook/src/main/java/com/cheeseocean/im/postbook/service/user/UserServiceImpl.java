@@ -167,7 +167,7 @@ public class UserServiceImpl implements UserInfoService {
         evictUsersInfoCache(users.stream()
                 .map(User::getUserId)
                 .collect(Collectors.toCollection(ArrayList::new)));
-        log.info("批量注册用户成功，数量={}", users.size());
+        log.info("event=users_batch_registered count={}", users.size());
     }
 
     @Override
@@ -187,7 +187,7 @@ public class UserServiceImpl implements UserInfoService {
         }
         userRepository.updateFields(userId, fields);
         evictUserCaches(userId, false);
-        log.info("更新用户信息成功，userId={}", userId);
+        log.info("event=user_profile_updated userId={}", userId);
     }
 
     @Override
@@ -211,7 +211,7 @@ public class UserServiceImpl implements UserInfoService {
         List<String> userIds = new ArrayList<>(1);
         userIds.add(actualUserId);
         evictUsersInfoCache(userIds);
-        log.info("注册通知账号成功，userId={}，level={}", actualUserId, appManagerLevel);
+        log.info("event=notification_account_registered userId={} level={}", actualUserId, appManagerLevel);
         return actualUserId;
     }
 
@@ -266,7 +266,7 @@ public class UserServiceImpl implements UserInfoService {
         }
         userRepository.updateFields(userId, Map.of("receiveOpt", validated.getCode()));
         evictUserCaches(userId, true);
-        log.info("更新用户全局接收选项成功，userId={}，receiveOpt={}", userId, validated.getCode());
+        log.info("event=user_receive_option_updated userId={} receiveOpt={}", userId, validated.getCode());
     }
 
     private void evictUsersInfoCache(List<String> userIds) {

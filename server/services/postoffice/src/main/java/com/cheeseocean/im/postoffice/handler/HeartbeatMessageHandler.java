@@ -1,21 +1,23 @@
 package com.cheeseocean.im.postoffice.handler;
 
+import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
-import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
-import com.cheeseocean.im.postoffice.service.RouteHeartbeatBuffer;
 import com.cheeseocean.im.postoffice.login.LoginLeaseHeartbeatBuffer;
-import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.postoffice.service.RouteHeartbeatBuffer;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
 
 /**
- * 心跳消息处理器
- * 处理客户端心跳请求，维持连接活跃状态
+ * 心跳消息处理器，维持长连接活跃状态与本地租约复核。
  *
  * @author xxxcrel
  */
@@ -26,7 +28,6 @@ public class HeartbeatMessageHandler implements MessageHandler {
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
     private final RouteHeartbeatBuffer routeHeartbeatBuffer;
-
     private final ConnectionSessionGuard connectionSessionGuard;
     private final LoginLeaseHeartbeatBuffer loginLeaseHeartbeatBuffer;
 
@@ -48,36 +49,32 @@ public class HeartbeatMessageHandler implements MessageHandler {
 
     @Override
     public HandleResult handle(UserConnection connection, ClientEnvelope envelope) {
+        String requestId = envelope.getRequestId();
         try {
             if (!connection.isAuthenticated()) {
-                return HandleResult.failure("连接未认证", ServerEnvelope.error(envelope.getRequestId(), 403, "连接未认证"));
+                return GatewayErrorMapper.failure(requestId, ErrorCode.CONNECTION_NOT_AUTHENTICATED);
             }
 
-            connectionSessionGuard.ensureSessionActive(connection);
+            try {
+                connectionSessionGuard.ensureSessionActive(connection);
+            } catch (BusinessException e) {
+                return GatewayErrorMapper.sessionFailure(requestId, e);
+            }
 
             connection.incrementHeartbeat();
             routeHeartbeatBuffer.record(connection);
             loginLeaseHeartbeatBuffer.record(connection);
 
-            String operationID = envelope.getRequestId();
-
-            ServerEnvelope heartbeatResp = ServerEnvelope.heartbeat(operationID, "pong");
-
-            logger.debug("Heartbeat processed: userID={}, connectionID={}, count={}",
-                        connection.getUserID(), connection.getConnectionID(),
-                        connection.getHeartbeatCount());
-
+            ServerEnvelope heartbeatResp = ServerEnvelope.heartbeat(requestId, "pong");
+            logger.debug("event=heartbeat_processed requestId={} userId={} connectionId={} count={}",
+                    requestId, connection.getUserID(), connection.getConnectionID(), connection.getHeartbeatCount());
             return HandleResult.success(heartbeatResp);
-
         } catch (IllegalStateException e) {
-            ServerEnvelope errorResp = ServerEnvelope.error(envelope.getRequestId(), 403, e.getMessage());
-            return HandleResult.failureAndClose(e.getMessage(), errorResp);
+            return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.INTERNAL_ERROR);
         } catch (Exception e) {
-            logger.error("Failed to handle heartbeat message: connectionID={}",
-                        connection.getConnectionID(), e);
-
-            ServerEnvelope errorResp = ServerEnvelope.error(envelope.getRequestId(), 500, "心跳处理失败");
-            return HandleResult.failure("心跳处理失败", errorResp);
+            logger.error("event=heartbeat_failed requestId={} connectionId={}",
+                    requestId, connection.getConnectionID(), SafeLogSanitizer.sanitizeThrowable(e));
+            return GatewayErrorMapper.failure(requestId, GatewayErrorMapper.mapException(e));
         }
     }
 

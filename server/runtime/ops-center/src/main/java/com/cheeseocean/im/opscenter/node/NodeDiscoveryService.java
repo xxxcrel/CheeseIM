@@ -1,6 +1,7 @@
 package com.cheeseocean.im.opscenter.node;
 
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.opscenter.OpsCenterProperties;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -108,8 +109,8 @@ public class NodeDiscoveryService {
             }
             return result;
         } catch (Exception ex) {
-            CommonLoggers.OPS.warn("Failed to query Consul {} catalog: {}",
-                    OpsConstants.CONSUL_SERVICE_NAME, ex.getMessage());
+            CommonLoggers.OPS.warn("event=consul_catalog_query_failed service={} exception={}",
+                    OpsConstants.CONSUL_SERVICE_NAME, SafeLogSanitizer.exceptionSummary(ex));
             return List.of();
         }
     }

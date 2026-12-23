@@ -22,6 +22,7 @@ import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
@@ -1236,8 +1237,8 @@ public class IngressEventListener {
                         expectedTokens.putAll(claimed);
                     } catch (RuntimeException ex) {
                         probeFailedIds = new LinkedHashSet<>(coldMissingIds);
-                        log.warn("占位单聊视图就绪冷探针失败，本次仅补建视图不回写就绪标记: conversations={}",
-                                coldMissingIds.size(), ex);
+                        log.warn("event=single_view_probe_claim_failed conversationCount={}",
+                                coldMissingIds.size(), SafeLogSanitizer.sanitizeThrowable(ex));
                     }
                 }
                 if (conversationService == null) {
@@ -1262,8 +1263,8 @@ public class IngressEventListener {
                         try {
                             conversationStateStore.markConversationViewsReadyIfUnchanged(casUpdates);
                         } catch (RuntimeException ex) {
-                            log.warn("写入会话视图就绪缓存失败，后续消息将继续幂等确认: conversations={}",
-                                    casUpdates.size(), ex);
+                            log.warn("event=conversation_view_ready_cache_write_failed conversationCount={}",
+                                    casUpdates.size(), SafeLogSanitizer.sanitizeThrowable(ex));
                         }
                     }
                 }

@@ -102,7 +102,7 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
             return;
         }
-        rateLimiter.writeTooManyRequests(response, now);
+        rateLimiter.writeTooManyRequests(request, response, now);
     }
 
     /**

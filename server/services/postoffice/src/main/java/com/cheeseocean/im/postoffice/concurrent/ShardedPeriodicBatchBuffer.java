@@ -2,6 +2,7 @@ package com.cheeseocean.im.postoffice.concurrent;
 
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.concurrent.HashMix;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
@@ -156,7 +157,8 @@ public final class ShardedPeriodicBatchBuffer<T> {
                                     ? new ScheduledEntry<>(current.payload(), retryAt)
                                     : current);
                 }
-                log.warn("{} 分片批刷失败，保留待刷项重试: chunkSize={}", failureLabel, chunk.size(), exception);
+                log.warn("event=periodic_batch_flush_failed buffer={} chunkSize={}",
+                        failureLabel, chunk.size(), SafeLogSanitizer.sanitizeThrowable(exception));
             }
         }
     }

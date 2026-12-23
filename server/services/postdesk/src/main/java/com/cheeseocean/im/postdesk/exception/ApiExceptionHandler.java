@@ -1,24 +1,26 @@
 package com.cheeseocean.im.postdesk.exception;
 
-import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.exception.BusinessException;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * API Server 统一异常处理，按接口契约映射 HTTP 状态码与业务错误码。
+ * API Server 统一异常处理，经 {@link HttpErrorMapper} 输出契约错误码与安全英文提示。
  *
  * @author xxxcrel
  */
@@ -28,165 +30,184 @@ public class ApiExceptionHandler {
     private static final Logger log = CommonLoggers.POSTDESK;
 
     /**
-     * 处理需要保留既有业务错误码的非法状态异常。
+     * 处理非法参数异常，统一归入 {@link ErrorCode#INVALID_PARAM} 且不透传异常原文。
      */
-    @ExceptionHandler(IllegalStateException.class)
-    public ResponseEntity<Map<String, Object>> handleIllegalState(
-            IllegalStateException e,
-            HttpServletRequest request) {
-        String path = request.getRequestURI();
-        if (path.startsWith("/api/auth")) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                    .body(Map.of("code", 40001, "message", e.getMessage()));
-        }
-        if (path.startsWith("/api/im/ws-ticket")) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(Map.of("code", 40101, "message", e.getMessage()));
-        }
-        if (path.startsWith("/api/im/user/settings")) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(Map.of("code", 40100, "message", e.getMessage()));
-        }
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                .body(Map.of("code", 40002, "message", e.getMessage()));
-    }
-
     @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<Map<String, Object>> handleIllegalArgument(IllegalArgumentException e) {
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                .body(Map.of("code", 40001, "message", e.getMessage()));
+    public ResponseEntity<ApiErrorResponse> handleIllegalArgument(
+            IllegalArgumentException e,
+            HttpServletRequest request) {
+        String requestId = HttpErrorMapper.resolveRequestId(request);
+        log.debug("event=http_invalid_argument requestId={} errorCode={}",
+                requestId, ErrorCode.INVALID_PARAM.getCode());
+        return HttpErrorMapper.toResponse(ErrorCode.INVALID_PARAM, request);
     }
 
+    /**
+     * 处理请求体或参数校验失败，返回稳定字段级错误码而不暴露拒绝值。
+     */
     @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<Map<String, Object>> handleValidationException(
+    public ResponseEntity<ApiErrorResponse> handleValidationException(
             MethodArgumentNotValidException e,
             HttpServletRequest request) {
-        log.warn("参数验证失败: {}", e.getMessage());
-        Map<String, Object> error = new HashMap<>();
-        error.put("success", false);
-        error.put("errorCode", "VALIDATION_ERROR");
-        error.put("errorMessage", "参数验证失败");
-        error.put("timestamp", System.currentTimeMillis());
-        error.put("path", request.getRequestURI());
-        error.put("fieldErrors", fieldErrors(e.getBindingResult().getFieldErrors()));
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
+        List<ApiErrorResponse.FieldError> fieldErrors = toFieldErrors(e.getBindingResult().getFieldErrors());
+        String requestId = HttpErrorMapper.resolveRequestId(request);
+        log.debug("event=http_validation_failed requestId={} errorCode={} fieldCount={}",
+                requestId, ErrorCode.INVALID_PARAM.getCode(), fieldErrors.size());
+        return HttpErrorMapper.toValidationResponse(fieldErrors, request);
     }
 
+    /**
+     * 处理表单/查询参数绑定失败，返回稳定字段级错误码而不暴露拒绝值。
+     */
     @ExceptionHandler(BindException.class)
-    public ResponseEntity<Map<String, Object>> handleBindException(BindException e, HttpServletRequest request) {
-        log.warn("参数绑定失败: {}", e.getMessage());
-        Map<String, Object> error = new HashMap<>();
-        error.put("success", false);
-        error.put("errorCode", "BIND_ERROR");
-        error.put("errorMessage", "参数绑定失败");
-        error.put("timestamp", System.currentTimeMillis());
-        error.put("path", request.getRequestURI());
-        error.put("fieldErrors", fieldErrors(e.getBindingResult().getFieldErrors()));
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
+    public ResponseEntity<ApiErrorResponse> handleBindException(
+            BindException e,
+            HttpServletRequest request) {
+        List<ApiErrorResponse.FieldError> fieldErrors = toFieldErrors(e.getBindingResult().getFieldErrors());
+        String requestId = HttpErrorMapper.resolveRequestId(request);
+        log.debug("event=http_bind_failed requestId={} errorCode={} fieldCount={}",
+                requestId, ErrorCode.INVALID_PARAM.getCode(), fieldErrors.size());
+        return HttpErrorMapper.toValidationResponse(fieldErrors, request);
     }
 
+    /**
+     * 处理路径或查询参数类型不匹配。
+     */
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
-    public ResponseEntity<Map<String, Object>> handleTypeMismatchException(
+    public ResponseEntity<ApiErrorResponse> handleTypeMismatchException(
             MethodArgumentTypeMismatchException e,
             HttpServletRequest request) {
-        String requiredType = e.getRequiredType() == null ? "unknown" : e.getRequiredType().getSimpleName();
-        log.warn("参数类型不匹配: parameter={}, value={}, requiredType={}", e.getName(), e.getValue(), requiredType);
-        Map<String, Object> error = new HashMap<>();
-        error.put("success", false);
-        error.put("errorCode", "TYPE_MISMATCH");
-        error.put("errorMessage", String.format("参数 '%s' 类型不匹配，期望类型: %s", e.getName(), requiredType));
-        error.put("timestamp", System.currentTimeMillis());
-        error.put("path", request.getRequestURI());
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
+        String requestId = HttpErrorMapper.resolveRequestId(request);
+        String field = e.getName() == null || e.getName().isBlank() ? "parameter" : e.getName();
+        log.debug("event=http_type_mismatch requestId={} errorCode={} field={}",
+                requestId, ErrorCode.INVALID_PARAM.getCode(), field);
+        return HttpErrorMapper.toValidationResponse(
+                List.of(new ApiErrorResponse.FieldError(field, "TYPE_MISMATCH")),
+                request);
     }
 
+    /**
+     * 处理缺失必填查询参数。
+     */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiErrorResponse> handleMissingParamException(
+            MissingServletRequestParameterException e,
+            HttpServletRequest request) {
+        String requestId = HttpErrorMapper.resolveRequestId(request);
+        String field = e.getParameterName() == null || e.getParameterName().isBlank()
+                ? "parameter"
+                : e.getParameterName();
+        log.debug("event=http_missing_param requestId={} errorCode={} field={}",
+                requestId, ErrorCode.INVALID_PARAM.getCode(), field);
+        return HttpErrorMapper.toValidationResponse(
+                List.of(new ApiErrorResponse.FieldError(field, "REQUIRED")),
+                request);
+    }
+
+    /**
+     * 处理不可读或格式非法的 JSON 请求体。
+     */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiErrorResponse> handleMessageNotReadable(
+            HttpMessageNotReadableException e,
+            HttpServletRequest request) {
+        String requestId = HttpErrorMapper.resolveRequestId(request);
+        log.debug("event=http_body_not_readable requestId={} errorCode={}",
+                requestId, ErrorCode.INVALID_PARAM.getCode());
+        return HttpErrorMapper.toResponse(ErrorCode.INVALID_PARAM, request);
+    }
+
+    /**
+     * 处理未捕获空指针异常，对外统一返回 500 与 1005。
+     */
     @ExceptionHandler(NullPointerException.class)
-    public ResponseEntity<Map<String, Object>> handleNullPointerException(
+    public ResponseEntity<ApiErrorResponse> handleNullPointerException(
             NullPointerException e,
             HttpServletRequest request) {
-        log.error("空指针异常: {}", request.getRequestURI(), e);
-        Map<String, Object> error = new HashMap<>();
-        error.put("success", false);
-        error.put("errorCode", "NULL_POINTER");
-        error.put("errorMessage", "系统内部错误");
-        error.put("timestamp", System.currentTimeMillis());
-        error.put("path", request.getRequestURI());
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(error);
+        String requestId = HttpErrorMapper.resolveRequestId(request);
+        log.error("event=http_unhandled_npe requestId={} errorCode={}",
+                requestId, ErrorCode.INTERNAL_ERROR.getCode(), SafeLogSanitizer.sanitizeThrowable(e));
+        return HttpErrorMapper.toResponse(ErrorCode.INTERNAL_ERROR, request);
     }
 
+    /**
+     * 处理未分类运行时异常，对外统一返回 500 与 1005。
+     */
     @ExceptionHandler(RuntimeException.class)
-    public ResponseEntity<Map<String, Object>> handleRuntimeException(
+    public ResponseEntity<ApiErrorResponse> handleRuntimeException(
             RuntimeException e,
             HttpServletRequest request) {
-        log.error("运行时异常: {}", request.getRequestURI(), e);
-        Map<String, Object> error = new HashMap<>();
-        error.put("success", false);
-        error.put("errorCode", "RUNTIME_ERROR");
-        error.put("errorMessage", "系统运行时错误");
-        error.put("timestamp", System.currentTimeMillis());
-        error.put("path", request.getRequestURI());
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(error);
-    }
-
-    @ExceptionHandler(Exception.class)
-    public ResponseEntity<Map<String, Object>> handleException(Exception e, HttpServletRequest request) {
-        log.error("未知异常: {}", request.getRequestURI(), e);
-        Map<String, Object> error = new HashMap<>();
-        error.put("success", false);
-        error.put("errorCode", "UNKNOWN_ERROR");
-        error.put("errorMessage", "系统未知错误");
-        error.put("timestamp", System.currentTimeMillis());
-        error.put("path", request.getRequestURI());
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(error);
-    }
-
-    private Map<String, String> fieldErrors(Iterable<FieldError> fieldErrors) {
-        Map<String, String> errors = new HashMap<>();
-        for (FieldError fieldError : fieldErrors) {
-            errors.put(fieldError.getField(), fieldError.getDefaultMessage());
-        }
-        return errors;
+        String requestId = HttpErrorMapper.resolveRequestId(request);
+        log.error("event=http_unhandled_runtime_exception requestId={} errorCode={} exception={}",
+                requestId, ErrorCode.INTERNAL_ERROR.getCode(), e.getClass().getSimpleName(),
+                SafeLogSanitizer.sanitizeThrowable(e));
+        return HttpErrorMapper.toResponse(ErrorCode.INTERNAL_ERROR, request);
     }
 
     /**
-     * 认证失败统一返回 401。
+     * 处理未分类受检异常，对外统一返回 500 与 1005。
+     */
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ApiErrorResponse> handleException(
+            Exception e,
+            HttpServletRequest request) {
+        String requestId = HttpErrorMapper.resolveRequestId(request);
+        log.error("event=http_unhandled_exception requestId={} errorCode={} exception={}",
+                requestId, ErrorCode.INTERNAL_ERROR.getCode(), e.getClass().getSimpleName(),
+                SafeLogSanitizer.sanitizeThrowable(e));
+        return HttpErrorMapper.toResponse(ErrorCode.INTERNAL_ERROR, request);
+    }
+
+    /**
+     * 认证失败统一返回 401，并按错误类型归入 1003 或 1009。
      */
     @ExceptionHandler(ApiAuthenticationException.class)
-    public ResponseEntity<Map<String, Object>> handleAuthentication(ApiAuthenticationException exception) {
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                .body(Map.of("code", 40100, "message", exception.getMessage()));
+    public ResponseEntity<ApiErrorResponse> handleAuthentication(
+            ApiAuthenticationException exception,
+            HttpServletRequest request) {
+        ErrorCode effective = HttpErrorMapper.normalizeErrorCode(exception.getErrorCode());
+        log.debug("event=http_auth_rejected requestId={} errorCode={}",
+                HttpErrorMapper.resolveRequestId(request), effective.getCode());
+        return HttpErrorMapper.toResponse(effective, request);
     }
 
     /**
-     * 跨模块身份认证失败统一返回稳定业务码，避免泄露禁用、签名或重放的具体原因。
+     * 跨模块业务异常统一按契约映射 HTTP 状态与安全英文提示。
      */
     @ExceptionHandler(BusinessException.class)
-    public ResponseEntity<Map<String, Object>> handleBusinessException(BusinessException exception) {
-        ErrorCode errorCode = exception.getErrorCode();
-        HttpStatus status = switch (errorCode) {
-            case AUTHENTICATION_FAILED, TOKEN_INVALID -> HttpStatus.UNAUTHORIZED;
-            case CONVERSATION_ACCESS_DENIED, USER_BANNED, MEDIA_ACCESS_DENIED,
-                    GROUP_PERMISSION_DENIED, GROUP_NOT_MEMBER -> HttpStatus.FORBIDDEN;
-            case MEDIA_NOT_FOUND, MEDIA_UPLOAD_SESSION_NOT_FOUND, GROUP_NOT_FOUND, USER_NOT_FOUND ->
-                    HttpStatus.NOT_FOUND;
-            case MEDIA_UNAVAILABLE, MESSAGE_IN_PROGRESS, GROUP_UNAVAILABLE -> HttpStatus.CONFLICT;
-            case MEDIA_FILE_TOO_LARGE -> HttpStatus.CONTENT_TOO_LARGE;
-            case MEDIA_STORAGE_ERROR -> HttpStatus.SERVICE_UNAVAILABLE;
-            default -> HttpStatus.BAD_REQUEST;
-        };
-        String message = (exception.getMessage() != null && !exception.getMessage().isBlank())
-                ? exception.getMessage()
-                : errorCode.getDesc();
-        return ResponseEntity.status(status)
-                .body(Map.of("code", errorCode.getCode(), "message", message));
+    public ResponseEntity<ApiErrorResponse> handleBusinessException(
+            BusinessException exception,
+            HttpServletRequest request) {
+        ErrorCode effective = HttpErrorMapper.normalizeErrorCode(exception.getErrorCode());
+        String requestId = HttpErrorMapper.resolveRequestId(request);
+        if (effective == ErrorCode.SERVICE_UNAVAILABLE || effective == ErrorCode.INTERNAL_ERROR) {
+            log.warn("event=http_business_rejected requestId={} errorCode={}", requestId, effective.getCode());
+        } else {
+            log.debug("event=http_business_rejected requestId={} errorCode={}", requestId, effective.getCode());
+        }
+        return HttpErrorMapper.toResponse(effective, request);
     }
 
     /**
-     * 已认证主体越权操作统一返回 403。
+     * 已认证主体越权操作统一返回 403 与 1012。
      */
     @ExceptionHandler(ApiAuthorizationException.class)
-    public ResponseEntity<Map<String, Object>> handleAuthorization(ApiAuthorizationException exception) {
-        return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                .body(Map.of("code", 40300, "message", exception.getMessage()));
+    public ResponseEntity<ApiErrorResponse> handleAuthorization(
+            ApiAuthorizationException exception,
+            HttpServletRequest request) {
+        ErrorCode effective = HttpErrorMapper.normalizeErrorCode(exception.getErrorCode());
+        log.debug("event=http_authz_denied requestId={} errorCode={}",
+                HttpErrorMapper.resolveRequestId(request), effective.getCode());
+        return HttpErrorMapper.toResponse(effective, request);
+    }
+
+    private static List<ApiErrorResponse.FieldError> toFieldErrors(List<FieldError> fieldErrors) {
+        List<ApiErrorResponse.FieldError> result = new ArrayList<>(fieldErrors.size());
+        for (FieldError fieldError : fieldErrors) {
+            result.add(new ApiErrorResponse.FieldError(
+                    fieldError.getField(),
+                    HttpErrorMapper.resolveFieldErrorCode(fieldError)));
+        }
+        return result;
     }
 }

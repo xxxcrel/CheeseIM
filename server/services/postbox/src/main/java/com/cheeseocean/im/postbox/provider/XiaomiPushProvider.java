@@ -2,6 +2,7 @@ package com.cheeseocean.im.postbox.provider;
 
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.postbox.entity.PushMessage;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -55,21 +56,22 @@ public class XiaomiPushProvider implements PushProvider {
     @PostConstruct
     public void init() {
         if (!enabled) {
-            logger.info("小米推送服务已禁用");
+            logger.info("event=push_provider_disabled provider=Xiaomi");
             return;
         }
 
         try {
             if (appSecret == null || appSecret.trim().isEmpty() ||
                     packageName == null || packageName.trim().isEmpty()) {
-                logger.warn("小米推送配置不完整，跳过初始化");
+                logger.warn("event=push_provider_config_incomplete provider=Xiaomi");
                 return;
             }
 
-            logger.info("小米推送服务初始化成功: packageName={}", packageName);
+            logger.info("event=push_provider_initialized provider=Xiaomi packageName={}", packageName);
 
         } catch (Exception e) {
-            logger.error("小米推送服务初始化失败", e);
+            logger.error("event=push_provider_init_failed provider=Xiaomi",
+                    SafeLogSanitizer.sanitizeThrowable(e));
             enabled = false;
         }
     }
@@ -103,36 +105,36 @@ public class XiaomiPushProvider implements PushProvider {
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
 
-                logger.debug("小米推送成功: userID={}, deviceToken={}, messageId={}, responseTime={}ms",
+                logger.debug("event=push_provider_sent provider=Xiaomi userId={} deviceToken={} messageId={} durationMs={}",
                         pushMessage.getUserID(),
-                        maskToken(deviceToken),
+                        SafeLogSanitizer.maskToken(deviceToken),
                         messageId,
                         responseTime);
 
                 return pushResult;
             } else {
-                String description = responseMap.get("description") != null ?
-                        responseMap.get("description").toString() : "未知错误";
                 String code = responseMap.get("code") != null ? responseMap.get("code").toString() : "";
-                String errorDetail = "小米推送失败: " + code + " - " + result + " - " + description;
+                String errorDetail = "Xiaomi push failed: " + code + " - " + result;
                 PushResult pushResult = isRetryableXiaomiError(code)
                         ? PushResult.retryableFailure(errorDetail, getProviderName())
                         : PushResult.terminalFailure(errorDetail, getProviderName());
                 pushResult.setResponseTime(responseTime);
                 pushResult.setMessageID(pushMessage.getMessageID());
 
-                logger.warn("小米推送失败: userID={}, deviceToken={}, result={}, description={}",
+                logger.warn("event=push_provider_rejected provider=Xiaomi userId={} deviceToken={} errorCode={} result={} durationMs={}",
                         pushMessage.getUserID(),
-                        maskToken(deviceToken),
+                        SafeLogSanitizer.maskToken(deviceToken),
+                        code,
                         result,
-                        description);
+                        responseTime);
 
                 return pushResult;
             }
 
         } catch (Exception e) {
-            logger.error("小米推送异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.fromException("小米推送异常: ", e, getProviderName());
+            logger.error("event=push_provider_failed provider=Xiaomi userId={}",
+                    pushMessage.getUserID(), SafeLogSanitizer.sanitizeThrowable(e));
+            return PushResult.fromException("Xiaomi push failed: ", e, getProviderName());
         }
     }
 
@@ -237,12 +239,5 @@ public class XiaomiPushProvider implements PushProvider {
     @Override
     public boolean isAvailable() {
         return enabled && appSecret != null && packageName != null;
-    }
-
-    private String maskToken(String token) {
-        if (token == null || token.length() < 10) {
-            return "***";
-        }
-        return token.substring(0, 6) + "***" + token.substring(token.length() - 4);
     }
 }

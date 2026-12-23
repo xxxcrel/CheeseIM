@@ -13,6 +13,7 @@ import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
@@ -273,8 +274,8 @@ public class SuperGroupSeqNudgeService {
             }
         } catch (RuntimeException exception) {
             ImMetrics.superGroupNudge("error");
-            log.warn("超级大群轻量水位提示派发失败，忽略以免影响主链路: groupId={}, maxSeq={}",
-                    groupId, maxSeq, exception);
+            log.warn("event=super_group_nudge_dispatch_failed groupId={} maxSeq={}",
+                    groupId, maxSeq, SafeLogSanitizer.sanitizeThrowable(exception));
         }
     }
 

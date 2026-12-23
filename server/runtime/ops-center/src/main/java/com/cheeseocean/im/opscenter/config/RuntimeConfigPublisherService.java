@@ -1,7 +1,9 @@
 package com.cheeseocean.im.opscenter.config;
 
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.PublishStatusEnum;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.ops.OpsCapabilities;
 import com.cheeseocean.im.common.ops.dto.OpsRuntimeConfigItemDTO;
@@ -10,6 +12,8 @@ import com.cheeseocean.im.common.ops.dto.OpsRuntimeConfigVersionDTO;
 import com.cheeseocean.im.opscenter.audit.OpsAuditRepository;
 import com.cheeseocean.im.opscenter.node.NodeDiscoveryService;
 import com.cheeseocean.im.opscenter.node.OpsAgentClient;
+import com.cheeseocean.im.opscenter.web.OpsApiException;
+import com.cheeseocean.im.opscenter.web.OpsErrorMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
@@ -17,7 +21,6 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -49,8 +52,8 @@ public class RuntimeConfigPublisherService {
                 log.warn("Reconciled {} stuck PUBLISHING runtime config versions to FAILED on startup", reconciled);
             }
         } catch (RuntimeException ex) {
-            log.warn("Failed to reconcile stuck runtime config versions on startup (verify schema-ops.sql is applied): {}",
-                    ex.getMessage());
+            log.warn("event=runtime_config_reconcile_failed exception={}",
+                    SafeLogSanitizer.exceptionSummary(ex));
         }
     }
 
@@ -78,7 +81,7 @@ public class RuntimeConfigPublisherService {
             String operator,
             String reason) {
         if (values == null || values.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "values must not be empty");
+            throw new OpsApiException(HttpStatus.BAD_REQUEST, ErrorCode.INVALID_PARAM);
         }
         String snapshotJson = writeJson(values);
         String auditId = auditRepository.recordPending(
@@ -118,8 +121,9 @@ public class RuntimeConfigPublisherService {
             return versionDto;
         } catch (Exception ex) {
             repository.updatePublishStatus(moduleKey, versionDto.getVersion(), PublishStatusEnum.FAILED);
-            auditRepository.markCompleted(auditId, false, ex.getMessage());
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, ex.getMessage(), ex);
+            auditRepository.markCompleted(auditId, false,
+                    OpsErrorMapper.safeFailureSummary(ErrorCode.SERVICE_UNAVAILABLE, ex));
+            throw new OpsApiException(HttpStatus.BAD_GATEWAY, ErrorCode.SERVICE_UNAVAILABLE, ex);
         }
     }
 
@@ -130,16 +134,14 @@ public class RuntimeConfigPublisherService {
             String reason) {
         OpsRuntimeConfigVersionDTO historical = repository.findVersion(moduleKey, targetVersion);
         if (historical == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_FOUND,
-                    "Runtime config version not found: " + moduleKey + "@" + targetVersion);
+            throw new OpsApiException(HttpStatus.NOT_FOUND, ErrorCode.INVALID_PARAM);
         }
         Map<String, Object> values;
         try {
             values = objectMapper.readValue(historical.getSnapshotJson(), new TypeReference<>() {
             });
         } catch (Exception ex) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Corrupted snapshot_json", ex);
+            throw new OpsApiException(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCode.INTERNAL_ERROR, ex);
         }
         String effectiveReason = (reason == null || reason.isBlank())
                 ? "回滚至版本 v" + targetVersion

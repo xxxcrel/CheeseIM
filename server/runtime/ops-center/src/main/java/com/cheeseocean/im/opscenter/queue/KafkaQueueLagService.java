@@ -1,6 +1,8 @@
 package com.cheeseocean.im.opscenter.queue;
 
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.core.constants.TopicNames;
+import com.cheeseocean.im.common.core.i18n.ErrorMessageResolver;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import jakarta.annotation.PreDestroy;
@@ -99,8 +101,10 @@ public class KafkaQueueLagService {
                     groupView.put("partitions", parts);
                 }
             } catch (Exception ex) {
-                log.warn("Failed to query Kafka lag for group={}: {}", groupId, ex.getMessage());
-                groupView.put("error", ex.getMessage());
+                log.warn("event=kafka_lag_query_failed group={} errorCode={} exception={}",
+                        groupId, ErrorCode.SERVICE_UNAVAILABLE.getCode(), ex.getClass().getSimpleName());
+                groupView.put("errorCode", ErrorCode.SERVICE_UNAVAILABLE.getCode());
+                groupView.put("error", ErrorMessageResolver.defaultResolver().resolve(ErrorCode.SERVICE_UNAVAILABLE));
             }
             groupViews.add(groupView);
         }

@@ -1,6 +1,8 @@
 package com.cheeseocean.im.postdesk.interceptor;
 
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver;
+import com.cheeseocean.im.postdesk.exception.HttpErrorMapper;
 import com.cheeseocean.im.postdesk.filter.ApiIdempotencyProperties;
 import com.cheeseocean.im.postdesk.filter.RedisFixedWindowRateLimiter;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
@@ -73,9 +75,7 @@ public class ApiIdempotencyInterceptor implements HandlerInterceptor {
             return true;
         }
 
-        response.setStatus(HttpServletResponse.SC_CONFLICT);
-        response.setContentType("application/json;charset=UTF-8");
-        response.getWriter().write("{\"code\":40901,\"message\":\"请求正在处理或已处理\"}");
+        HttpErrorMapper.writeJsonResponse(request, response, ErrorCode.REQUEST_ALREADY_SUBMITTED);
         return false;
     }
 

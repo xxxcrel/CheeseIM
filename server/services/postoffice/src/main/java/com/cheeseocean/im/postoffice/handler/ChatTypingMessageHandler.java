@@ -3,12 +3,15 @@ package com.cheeseocean.im.postoffice.handler;
 import com.cheeseocean.im.common.api.conversation.TypingStateService;
 import com.cheeseocean.im.common.api.dto.conversation.TypingSignal;
 import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.TypingActionEnum;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatTypingCommand;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
+import com.google.protobuf.InvalidProtocolBufferException;
 import lombok.RequiredArgsConstructor;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.stereotype.Component;
@@ -36,30 +39,35 @@ public class ChatTypingMessageHandler implements MessageHandler {
         String requestId = envelope.getRequestId();
         try {
             if (!connection.isAuthenticated()) {
-                return HandleResult.failure("连接未认证", ServerEnvelope.error(requestId, 403, "连接未认证"));
+                return GatewayErrorMapper.failure(requestId, ErrorCode.CONNECTION_NOT_AUTHENTICATED);
             }
-            connectionSessionGuard.ensureSessionActive(connection);
+            try {
+                connectionSessionGuard.ensureSessionActive(connection);
+            } catch (BusinessException e) {
+                return GatewayErrorMapper.sessionFailure(requestId, e);
+            }
+
             ProtoChatTypingCommand command = ProtoChatTypingCommand.parseFrom(envelope.getBody());
             TypingActionEnum action = TypingActionEnum.fromCode(command.getAction());
             if (command.getConversationId().isBlank()) {
-                return HandleResult.failure("输入中参数无效", ServerEnvelope.error(requestId, 400, "输入中参数无效"));
+                return GatewayErrorMapper.failure(requestId, ErrorCode.INVALID_PARAM);
             }
             TypingSignal signal = typingStateService.publish(
                     connection.getUserID(), command.getConversationId(), action, command.getTtlSeconds());
             if (signal == null) {
-                return HandleResult.failure("无会话访问权限", ServerEnvelope.error(requestId, 403, "无会话访问权限"));
+                return GatewayErrorMapper.failure(requestId, ErrorCode.CONVERSATION_ACCESS_DENIED);
             }
             return HandleResult.success(ServerEnvelope.of(CommandType.CHAT_TYPING, requestId, Map.of(
                     "conversationId", signal.getConversationId(),
                     "senderId", signal.getSenderId(),
                     "action", signal.getAction().getCode(),
                     "expiresAt", signal.getExpiresAt())));
-        } catch (IllegalArgumentException exception) {
-            return HandleResult.failure("输入中参数无效", ServerEnvelope.error(requestId, 400, "输入中参数无效"));
+        } catch (InvalidProtocolBufferException | IllegalArgumentException exception) {
+            return GatewayErrorMapper.failure(requestId, ErrorCode.INVALID_PARAM);
         } catch (IllegalStateException exception) {
-            return HandleResult.failureAndClose(exception.getMessage(), ServerEnvelope.error(requestId, 403, exception.getMessage()));
+            return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.INTERNAL_ERROR);
         } catch (Exception exception) {
-            return HandleResult.failure("输入中处理失败", ServerEnvelope.error(requestId, 400, "输入中处理失败"));
+            return GatewayErrorMapper.failure(requestId, GatewayErrorMapper.mapException(exception));
         }
     }
 

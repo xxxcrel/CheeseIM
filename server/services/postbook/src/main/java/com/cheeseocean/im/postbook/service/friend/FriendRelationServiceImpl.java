@@ -2,7 +2,9 @@ package com.cheeseocean.im.postbook.service.friend;
 
 import com.cheeseocean.im.common.api.business.domain.FriendRequest;
 import com.cheeseocean.im.common.api.business.domain.Friendship;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.HandleResultEnum;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.friend.FriendRelationService;
 import com.cheeseocean.im.common.core.business.repository.BlacklistRepository;
 import com.cheeseocean.im.common.core.business.repository.FriendRequestRepository;
@@ -133,17 +135,17 @@ public class FriendRelationServiceImpl implements FriendRelationService {
     @Override
     public FriendRequest sendFriendRequest(String userId, String friendUserId, String requestMessage) {
         if (userId == null || userId.isBlank() || friendUserId == null || friendUserId.isBlank()) {
-            throw new IllegalStateException("friend user required");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         if (userId.equals(friendUserId)) {
-            throw new IllegalStateException("cannot add self as friend");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         if (friendshipRepository.find(userId, friendUserId) != null) {
-            throw new IllegalStateException("friend already added");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         FriendRequest incoming = friendRequestRepository.find(friendUserId, userId);
         if (incoming != null && incoming.isPending()) {
-            throw new IllegalStateException("incoming friend request pending; accept instead");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         FriendRequest existing = friendRequestRepository.find(userId, friendUserId);
         FriendRequest result;
@@ -185,7 +187,7 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         persistenceTransactionExecutor.execute(() -> {
             FriendRequest incoming = friendRequestRepository.find(friendUserId, userId);
             if (incoming == null || !incoming.isPending()) {
-                throw new IllegalStateException("friend request not found");
+                throw new BusinessException(ErrorCode.INVALID_PARAM);
             }
             incoming.setHandleResult(HandleResultEnum.ACCEPTED);
             incoming.setUpdatedAt(now);
@@ -207,7 +209,7 @@ public class FriendRelationServiceImpl implements FriendRelationService {
     public FriendRequest rejectFriendRequest(String userId, String friendUserId) {
         FriendRequest incoming = friendRequestRepository.find(friendUserId, userId);
         if (incoming == null || !incoming.isPending()) {
-            throw new IllegalStateException("friend request not found");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         long now = System.currentTimeMillis();
         Map<String, Object> fields = new LinkedHashMap<>();
@@ -225,7 +227,7 @@ public class FriendRelationServiceImpl implements FriendRelationService {
     public FriendRequest cancelFriendRequest(String userId, String friendUserId) {
         FriendRequest outgoing = friendRequestRepository.find(userId, friendUserId);
         if (outgoing == null || !outgoing.isPending()) {
-            throw new IllegalStateException("friend request not found");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         long now = System.currentTimeMillis();
         Map<String, Object> fields = new LinkedHashMap<>();
@@ -277,10 +279,10 @@ public class FriendRelationServiceImpl implements FriendRelationService {
     @Override
     public void blockUser(String userId, String targetUserId) {
         if (userId == null || userId.isBlank() || targetUserId == null || targetUserId.isBlank()) {
-            throw new IllegalArgumentException("userId and targetUserId required");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         if (userId.equals(targetUserId)) {
-            throw new IllegalArgumentException("cannot block self");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         blacklistRepository.blockUser(userId, targetUserId);
         evictBlacklistCache(userId, targetUserId);

@@ -2,6 +2,7 @@ package com.cheeseocean.im.postbox.provider;
 
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.postbox.entity.PushMessage;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -66,23 +67,24 @@ public class HuaweiPushProvider implements PushProvider {
     @PostConstruct
     public void init() {
         if (!enabled) {
-            logger.info("华为推送服务已禁用");
+            logger.info("event=push_provider_disabled provider=Huawei");
             return;
         }
 
         try {
             if (appId == null || appId.trim().isEmpty() ||
                     appSecret == null || appSecret.trim().isEmpty()) {
-                logger.warn("华为推送配置不完整，跳过初始化");
+                logger.warn("event=push_provider_config_incomplete provider=Huawei");
                 return;
             }
 
             refreshAccessToken();
 
-            logger.info("华为推送服务初始化成功: appId={}", appId);
+            logger.info("event=push_provider_initialized provider=Huawei appId={}", appId);
 
         } catch (Exception e) {
-            logger.error("华为推送服务初始化失败", e);
+            logger.error("event=push_provider_init_failed provider=Huawei",
+                    SafeLogSanitizer.sanitizeThrowable(e));
             enabled = false;
         }
     }
@@ -118,9 +120,9 @@ public class HuaweiPushProvider implements PushProvider {
                 result.setResponseTime(responseTime);
                 result.setMessageID(pushMessage.getMessageID());
 
-                logger.debug("华为推送成功: userID={}, deviceToken={}, requestId={}, responseTime={}ms",
+                logger.debug("event=push_provider_sent provider=Huawei userId={} deviceToken={} requestId={} durationMs={}",
                         pushMessage.getUserID(),
-                        maskToken(deviceToken),
+                        SafeLogSanitizer.maskToken(deviceToken),
                         requestId,
                         responseTime);
 
@@ -130,25 +132,25 @@ public class HuaweiPushProvider implements PushProvider {
                     // 仅当当前缓存仍为本次失败的旧令牌时才在锁内失效，防止并发覆盖刚刷新的有效令牌。
                     invalidateAccessTokenIfMatches(bearerToken);
                 }
-                String msg = responseMap.get("msg") != null ? responseMap.get("msg").toString() : "未知错误";
                 PushResult result = isRetryableHuaweiCode(code)
-                        ? PushResult.retryableFailure("华为推送失败: " + code + " - " + msg, getProviderName())
-                        : PushResult.terminalFailure("华为推送失败: " + code + " - " + msg, getProviderName());
+                        ? PushResult.retryableFailure("Huawei push failed: " + code, getProviderName())
+                        : PushResult.terminalFailure("Huawei push failed: " + code, getProviderName());
                 result.setResponseTime(responseTime);
                 result.setMessageID(pushMessage.getMessageID());
 
-                logger.warn("华为推送失败: userID={}, deviceToken={}, code={}, msg={}",
+                logger.warn("event=push_provider_rejected provider=Huawei userId={} deviceToken={} errorCode={} durationMs={}",
                         pushMessage.getUserID(),
-                        maskToken(deviceToken),
+                        SafeLogSanitizer.maskToken(deviceToken),
                         code,
-                        msg);
+                        responseTime);
 
                 return result;
             }
 
         } catch (Exception e) {
-            logger.error("华为推送异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.fromException("华为推送异常: ", e, getProviderName());
+            logger.error("event=push_provider_failed provider=Huawei userId={}",
+                    pushMessage.getUserID(), SafeLogSanitizer.sanitizeThrowable(e));
+            return PushResult.fromException("Huawei push failed: ", e, getProviderName());
         }
     }
 
@@ -271,10 +273,10 @@ public class HuaweiPushProvider implements PushProvider {
                 // 提前 5 分钟触发令牌刷新。
                 this.tokenExpireTime = System.currentTimeMillis() + (expiresIn - 300) * 1000L;
 
-                logger.info("华为推送访问令牌已刷新: expiresIn={}", expiresIn);
+                logger.info("event=push_provider_token_refreshed provider=Huawei expiresIn={}", expiresIn);
                 return refreshed;
             } else {
-                throw new RuntimeException("获取华为推送访问令牌失败: " + response.getStatusCode());
+                throw new RuntimeException("Huawei token refresh failed: " + response.getStatusCode());
             }
         }
     }
@@ -292,12 +294,5 @@ public class HuaweiPushProvider implements PushProvider {
     @Override
     public boolean isAvailable() {
         return enabled && appId != null && appSecret != null;
-    }
-
-    private String maskToken(String token) {
-        if (token == null || token.length() < 10) {
-            return "***";
-        }
-        return token.substring(0, 6) + "***" + token.substring(token.length() - 4);
     }
 }

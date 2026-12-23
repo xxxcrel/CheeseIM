@@ -4,7 +4,9 @@ import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.group.GroupMembershipChangeResult;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
@@ -213,7 +215,7 @@ public class GroupController {
 
     private GroupFacade requireFacade() {
         if (groupFacade == null) {
-            throw new IllegalStateException("GroupFacade is not configured");
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE);
         }
         return groupFacade;
     }

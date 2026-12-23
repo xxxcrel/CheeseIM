@@ -1,5 +1,7 @@
 package com.cheeseocean.im.opscenter.web;
 
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.core.i18n.ErrorMessageResolver;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.queue.dlt.DltOperations;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveCommand;
@@ -43,7 +45,6 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -121,7 +122,7 @@ public class OpsCenterController {
     public OpsNodeViewDTO getNode(@PathVariable String nodeId) {
         NodeDiscoveryService.DiscoveredNode node = discoveryService.findByNodeId(nodeId);
         if (node == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Node not found: " + nodeId);
+            throw new OpsApiException(HttpStatus.NOT_FOUND, ErrorCode.INVALID_PARAM);
         }
         return probeNode(node);
     }
@@ -134,7 +135,7 @@ public class OpsCenterController {
             @RequestHeader(value = OpsAgentHeaders.OPERATOR, defaultValue = "dev") String operator) {
         NodeDiscoveryService.DiscoveredNode node = discoveryService.findByNodeId(nodeId);
         if (node == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Node not found: " + nodeId);
+            throw new OpsApiException(HttpStatus.NOT_FOUND, ErrorCode.INVALID_PARAM);
         }
         String paramsJson = serializeQuietly(request);
         String auditId = auditRepository.recordPending(
@@ -144,8 +145,9 @@ public class OpsCenterController {
             auditRepository.markCompleted(auditId, true, null);
             return response;
         } catch (Exception ex) {
-            auditRepository.markCompleted(auditId, false, ex.getMessage());
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, ex.getMessage(), ex);
+            auditRepository.markCompleted(auditId, false,
+                    OpsErrorMapper.safeFailureSummary(ErrorCode.SERVICE_UNAVAILABLE, ex));
+            throw new OpsApiException(HttpStatus.BAD_GATEWAY, ErrorCode.SERVICE_UNAVAILABLE, ex);
         }
     }
 
@@ -157,7 +159,7 @@ public class OpsCenterController {
             @RequestHeader(value = OpsAgentHeaders.OPERATOR, defaultValue = "dev") String operator) {
         NodeDiscoveryService.DiscoveredNode node = discoveryService.findByNodeId(nodeId);
         if (node == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Node not found: " + nodeId);
+            throw new OpsApiException(HttpStatus.NOT_FOUND, ErrorCode.INVALID_PARAM);
         }
         String auditId = auditRepository.recordPending(
                 operator, OpsCapabilities.NODE_DRAIN, "NODE", nodeId, serializeQuietly(request), request.getReason());
@@ -166,8 +168,9 @@ public class OpsCenterController {
             auditRepository.markCompleted(auditId, true, null);
             return response;
         } catch (Exception ex) {
-            auditRepository.markCompleted(auditId, false, ex.getMessage());
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, ex.getMessage(), ex);
+            auditRepository.markCompleted(auditId, false,
+                    OpsErrorMapper.safeFailureSummary(ErrorCode.SERVICE_UNAVAILABLE, ex));
+            throw new OpsApiException(HttpStatus.BAD_GATEWAY, ErrorCode.SERVICE_UNAVAILABLE, ex);
         }
     }
 
@@ -200,7 +203,7 @@ public class OpsCenterController {
             @RequestHeader(value = OpsAgentHeaders.OPERATOR, defaultValue = "dev") String operator) {
         NodeDiscoveryService.DiscoveredNode node = discoveryService.findByNodeId(nodeId);
         if (node == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Node not found: " + nodeId);
+            throw new OpsApiException(HttpStatus.NOT_FOUND, ErrorCode.INVALID_PARAM);
         }
         String target = nodeId + "/" + listenerId;
         String auditId = auditRepository.recordPending(
@@ -211,8 +214,9 @@ public class OpsCenterController {
             auditRepository.markCompleted(auditId, true, null);
             return response;
         } catch (Exception ex) {
-            auditRepository.markCompleted(auditId, false, ex.getMessage());
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, ex.getMessage(), ex);
+            auditRepository.markCompleted(auditId, false,
+                    OpsErrorMapper.safeFailureSummary(ErrorCode.SERVICE_UNAVAILABLE, ex));
+            throw new OpsApiException(HttpStatus.BAD_GATEWAY, ErrorCode.SERVICE_UNAVAILABLE, ex);
         }
     }
 
@@ -360,9 +364,7 @@ public class OpsCenterController {
             @RequestParam(defaultValue = "50") int limit) {
         DltOperations dltOperations = dltOperationsProvider.getIfAvailable();
         if (dltOperations == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_IMPLEMENTED,
-                    "QUEUE_BACKEND_UNSUPPORTED: DLT 查询仅在 Kafka 模式可用");
+            throw new OpsApiException(HttpStatus.NOT_IMPLEMENTED, ErrorCode.SERVICE_UNAVAILABLE);
         }
         return dltOperations.list(topic, partition, after, Math.max(1, Math.min(200, limit)));
     }
@@ -377,14 +379,12 @@ public class OpsCenterController {
             @RequestHeader(value = OpsAgentHeaders.OPERATOR, defaultValue = "dev") String operator) {
         DltOperations dltOperations = dltOperationsProvider.getIfAvailable();
         if (dltOperations == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_IMPLEMENTED,
-                    "QUEUE_BACKEND_UNSUPPORTED: DLT 重放仅在 Kafka 模式可用");
+            throw new OpsApiException(HttpStatus.NOT_IMPLEMENTED, ErrorCode.SERVICE_UNAVAILABLE);
         }
         String reason = body == null ? "" : body.getOrDefault("reason", "").trim();
         String expectedChecksum = body == null ? "" : body.getOrDefault("expectedChecksum", "").trim();
         if (reason.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "reason must not be blank for DLT redrive");
+            throw new OpsApiException(HttpStatus.BAD_REQUEST, ErrorCode.INVALID_PARAM);
         }
         String target = topic + "#" + partition + "@" + offset;
         String auditId = auditRepository.recordPending(
@@ -396,8 +396,9 @@ public class OpsCenterController {
             auditRepository.markCompleted(auditId, true, null);
             return result;
         } catch (Exception ex) {
-            auditRepository.markCompleted(auditId, false, ex.getMessage());
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, ex.getMessage(), ex);
+            auditRepository.markCompleted(auditId, false,
+                    OpsErrorMapper.safeFailureSummary(ErrorCode.SERVICE_UNAVAILABLE, ex));
+            throw new OpsApiException(HttpStatus.BAD_GATEWAY, ErrorCode.SERVICE_UNAVAILABLE, ex);
         }
     }
 
@@ -409,7 +410,7 @@ public class OpsCenterController {
         if (!OpsConstants.DIAG_KIND_USER.equals(kind)
                 && !OpsConstants.DIAG_KIND_CONVERSATION.equals(kind)
                 && !OpsConstants.DIAG_KIND_MESSAGE.equals(kind)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported diagnostic kind: " + kind);
+            throw new OpsApiException(HttpStatus.BAD_REQUEST, ErrorCode.INVALID_PARAM);
         }
         List<Map<String, Object>> nodeResults = new ArrayList<>();
         for (NodeDiscoveryService.DiscoveredNode node : discoveryService.discoverNodes()) {
@@ -443,13 +444,15 @@ public class OpsCenterController {
                     return res;
                 }
             }
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No reachable postmaster/all node found");
-        } catch (ResponseStatusException ex) {
-            auditRepository.markCompleted(auditId, false, ex.getReason());
+            throw new OpsApiException(HttpStatus.NOT_FOUND, ErrorCode.INVALID_PARAM);
+        } catch (OpsApiException ex) {
+            auditRepository.markCompleted(auditId, false,
+                    OpsErrorMapper.safeFailureSummary(ex.getErrorCode(), ex));
             throw ex;
         } catch (Exception ex) {
-            auditRepository.markCompleted(auditId, false, ex.getMessage());
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, ex.getMessage(), ex);
+            auditRepository.markCompleted(auditId, false,
+                    OpsErrorMapper.safeFailureSummary(ErrorCode.SERVICE_UNAVAILABLE, ex));
+            throw new OpsApiException(HttpStatus.BAD_GATEWAY, ErrorCode.SERVICE_UNAVAILABLE, ex);
         }
     }
 
@@ -480,7 +483,7 @@ public class OpsCenterController {
             view.setClusterId(info.getClusterId());
         } catch (Exception ex) {
             view.setReachable(false);
-            view.setProbeError(ex.getMessage());
+            view.setProbeError(ErrorMessageResolver.defaultResolver().resolve(ErrorCode.SERVICE_UNAVAILABLE));
         }
         return view;
     }

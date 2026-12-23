@@ -34,6 +34,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -251,6 +252,20 @@ class ConversationControllerTest {
                 .andExpect(jsonPath("$.delete[0]").value("c0"));
 
         verify(conversationFacade).syncConversations(any(SessionPrincipal.class), any(), any(Long.class), any(Long.class));
+    }
+
+    @Test
+    void revokeWindowExpiredShouldReturnConflictWithNumeric1501Code() throws Exception {
+        ConversationFacade facade = mock(ConversationFacade.class);
+        when(facade.revokeMessage(any(SessionPrincipal.class), any(String.class), any()))
+                .thenThrow(new BusinessException(ErrorCode.MESSAGE_REVOKE_WINDOW_EXPIRED));
+
+        mockMvc(facade).perform(post("/api/im/conversations/s:u1:u2/messages/revoke")
+                        .contentType("application/json")
+                        .content("{\"serverMsgId\":\"srv-1\"}")
+                        .header("Authorization", "Bearer token"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCode.MESSAGE_REVOKE_WINDOW_EXPIRED.getCode()));
     }
 
     private static MockMvc mockMvc(ConversationFacade conversationFacade) {

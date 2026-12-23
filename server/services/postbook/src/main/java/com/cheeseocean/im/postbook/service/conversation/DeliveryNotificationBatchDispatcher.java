@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.concurrent.ShardedAsyncBatchWriter;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -146,7 +147,8 @@ public class DeliveryNotificationBatchDispatcher {
                 toInsert.add(event);
                 dispatchByEventId.put(eventId, new DispatchEntry(item, body));
             } catch (Exception exception) {
-                log.warn("序列化送达控制事件失败，eventId={}", eventId, exception);
+                log.warn("event=delivery_control_event_serialize_failed eventId={}",
+                        eventId, SafeLogSanitizer.sanitizeThrowable(exception));
             }
         }
         List<ConversationControlEvent> persisted = List.of();
@@ -215,8 +217,8 @@ public class DeliveryNotificationBatchDispatcher {
                     }
                 } catch (RuntimeException exception) {
                     // 批量 RPC 异常时快速放弃本批在线直推（保留 PENDING 由补偿调度器收口），绝不退化为 200 次串行 RPC 挂起工作线程。
-                    log.warn("批量派发送达控制通知失败，保留 PENDING 交由补偿调度器收口，batchSize={}",
-                            requests.size(), exception);
+                    log.warn("event=delivery_control_batch_dispatch_failed batchSize={}",
+                            requests.size(), SafeLogSanitizer.sanitizeThrowable(exception));
                     continue;
                 }
             }

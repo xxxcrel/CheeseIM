@@ -120,13 +120,13 @@ public class MediaServiceImpl implements MediaService {
         }
         long maxBytes = mediaProperties.maxBytesFor(command.getMediaType());
         if (command.getFileSize() <= 0L) {
-            CommonLoggers.POSTDEPOT.warn("Rejecting empty media upload: mediaType={}, fileName={}",
-                    command.getMediaType(), command.getFileName());
+            CommonLoggers.POSTDEPOT.debug("event=media_upload_rejected reason=empty mediaType={}",
+                    command.getMediaType());
             throw new BusinessException(ErrorCode.MEDIA_UPLOAD_INVALID);
         }
         if (command.getFileSize() > maxBytes) {
-            CommonLoggers.POSTDEPOT.warn("Rejecting oversized media upload: mediaType={}, fileName={}, size={}, maxBytes={}",
-                    command.getMediaType(), command.getFileName(), command.getFileSize(), maxBytes);
+            CommonLoggers.POSTDEPOT.debug("event=media_upload_rejected reason=oversized mediaType={} size={} maxBytes={}",
+                    command.getMediaType(), command.getFileSize(), maxBytes);
             throw new BusinessException(ErrorCode.MEDIA_FILE_TOO_LARGE);
         }
 
@@ -429,7 +429,7 @@ public class MediaServiceImpl implements MediaService {
         }
         Map<String, Boolean> decisions = accessAuthorizer.authorizeBatch(
                 normalizedTenant, requesterUserId.trim(), List.of(mediaObject));
-        if (!Boolean.TRUE.equals(decisions.get(mediaObject.getMediaId()))) {
+        if (decisions == null || !Boolean.TRUE.equals(decisions.get(mediaObject.getMediaId()))) {
             throw new BusinessException(ErrorCode.MEDIA_ACCESS_DENIED);
         }
         MediaObjectInfo info = toInfo(mediaObject);
@@ -457,7 +457,7 @@ public class MediaServiceImpl implements MediaService {
         if (!single.isAllowed()) {
             ErrorCode code = single.getErrorCode() == null
                     ? ErrorCode.MEDIA_ACCESS_DENIED
-                    : ErrorCode.fromCode(single.getErrorCode());
+                    : ErrorCode.findByCode(single.getErrorCode()).orElse(ErrorCode.INTERNAL_ERROR);
             throw new BusinessException(code);
         }
         return single;
@@ -503,9 +503,10 @@ public class MediaServiceImpl implements MediaService {
             }
         }
 
-        Map<String, Boolean> authDecisions = authCandidates.isEmpty()
+        Map<String, Boolean> rawAuthDecisions = authCandidates.isEmpty()
                 ? Map.of()
                 : accessAuthorizer.authorizeBatch(normalizedTenant, normalizedUser, authCandidates);
+        Map<String, Boolean> authDecisions = rawAuthDecisions == null ? Map.of() : rawAuthDecisions;
 
         Map<String, MediaVariant> availableVariants = Map.of();
         if (requestedVariant != MediaVariantType.ORIGINAL && !authCandidates.isEmpty()) {
@@ -531,22 +532,22 @@ public class MediaServiceImpl implements MediaService {
             MediaObject obj = byId.get(mediaId);
             if (obj == null) {
                 recordDownloadMetric("not_found");
-                results.add(deniedGrant(mediaId, ErrorCode.MEDIA_NOT_FOUND, ErrorCode.MEDIA_NOT_FOUND.getDesc()));
+                results.add(deniedGrant(mediaId, ErrorCode.MEDIA_NOT_FOUND));
                 continue;
             }
             if (!normalizedTenant.equals(normalizeTenant(obj.getTenantId()))) {
                 recordDownloadMetric("denied");
-                results.add(deniedGrant(mediaId, ErrorCode.MEDIA_ACCESS_DENIED, ErrorCode.MEDIA_ACCESS_DENIED.getDesc()));
+                results.add(deniedGrant(mediaId, ErrorCode.MEDIA_ACCESS_DENIED));
                 continue;
             }
             if (obj.getStatus() != MediaObjectStatus.AVAILABLE) {
                 recordDownloadMetric("unavailable");
-                results.add(deniedGrant(mediaId, ErrorCode.MEDIA_UNAVAILABLE, "Media status is " + obj.getStatus()));
+                results.add(deniedGrant(mediaId, ErrorCode.MEDIA_UNAVAILABLE));
                 continue;
             }
             if (!Boolean.TRUE.equals(authDecisions.get(mediaId))) {
                 recordDownloadMetric("denied");
-                results.add(deniedGrant(mediaId, ErrorCode.MEDIA_ACCESS_DENIED, ErrorCode.MEDIA_ACCESS_DENIED.getDesc()));
+                results.add(deniedGrant(mediaId, ErrorCode.MEDIA_ACCESS_DENIED));
                 continue;
             }
             try {
@@ -556,7 +557,9 @@ public class MediaServiceImpl implements MediaService {
                 recordDownloadMetric("allowed");
             } catch (ObjectStorageException ex) {
                 recordDownloadMetric("storage_error");
-                results.add(deniedGrant(mediaId, ErrorCode.MEDIA_STORAGE_ERROR, ex.getMessage()));
+                CommonLoggers.POSTDEPOT.warn("Failed to create download grant: mediaId={}, storageError={}",
+                        mediaId, ex.getErrorCode());
+                results.add(deniedGrant(mediaId, mapDownloadStorageErrorCode(ex)));
             }
         }
         return results;
@@ -682,13 +685,11 @@ public class MediaServiceImpl implements MediaService {
                     ? avatarPublicBaseUrl.substring(0, avatarPublicBaseUrl.length() - 1)
                     : avatarPublicBaseUrl;
             long publicTtlSeconds = Math.max(60L, mediaProperties.getStorage().getAvatarPublicUrlTtlSeconds());
-            MediaDownloadGrantResult item = new MediaDownloadGrantResult();
-            item.setMediaId(obj.getMediaId());
-            item.setAllowed(true);
-            item.setDownloadUrl(normalizedBase + "/" + objectKeyValue);
-            item.setHeaders(new LinkedHashMap<>());
-            item.setExpiresAtMs(System.currentTimeMillis() + publicTtlSeconds * 1000L);
-            return item;
+            return MediaDownloadGrantResult.allowed(
+                    obj.getMediaId(),
+                    normalizedBase + "/" + objectKeyValue,
+                    Map.of(),
+                    System.currentTimeMillis() + publicTtlSeconds * 1000L);
         }
         ObjectStorageProvider provider = providerRegistry.getProvider(storageProfile);
         String disposition = variant != null ? "inline" : buildContentDisposition(obj);
@@ -697,13 +698,11 @@ public class MediaServiceImpl implements MediaService {
                 downloadTtl,
                 mimeType,
                 disposition));
-        MediaDownloadGrantResult item = new MediaDownloadGrantResult();
-        item.setMediaId(obj.getMediaId());
-        item.setAllowed(true);
-        item.setDownloadUrl(grant.downloadUrl());
-        item.setHeaders(new LinkedHashMap<>(grant.headers()));
-        item.setExpiresAtMs(grant.expiresAt().toEpochMilli());
-        return item;
+        return MediaDownloadGrantResult.allowed(
+                obj.getMediaId(),
+                grant.downloadUrl(),
+                grant.headers(),
+                grant.expiresAt().toEpochMilli());
     }
 
     private List<MediaVariantInfo> loadVisibleVariants(String mediaId) {
@@ -838,13 +837,15 @@ public class MediaServiceImpl implements MediaService {
         return "attachment; filename*=UTF-8''" + encoded;
     }
 
-    private static MediaDownloadGrantResult deniedGrant(String mediaId, ErrorCode code, String message) {
-        MediaDownloadGrantResult item = new MediaDownloadGrantResult();
-        item.setMediaId(mediaId);
-        item.setAllowed(false);
-        item.setErrorCode(code.getCode());
-        item.setErrorMessage(message);
-        return item;
+    private static MediaDownloadGrantResult deniedGrant(String mediaId, ErrorCode code) {
+        return MediaDownloadGrantResult.rejected(mediaId, code);
+    }
+
+    private static ErrorCode mapDownloadStorageErrorCode(ObjectStorageException ex) {
+        if (ex != null && ex.getErrorCode() == ObjectStorageErrorCode.OBJECT_NOT_FOUND) {
+            return ErrorCode.MEDIA_NOT_FOUND;
+        }
+        return ErrorCode.MEDIA_STORAGE_ERROR;
     }
 
     private static MediaObjectInfo toInfo(MediaObject obj) {

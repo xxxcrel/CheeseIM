@@ -12,6 +12,7 @@ import com.cheeseocean.im.common.core.business.repository.ConversationControlEve
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.concurrent.ShardedAsyncBatchWriter;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
@@ -185,8 +186,9 @@ public class ReadStateAsyncEventWriter {
             } catch (RuntimeException ex) {
                 lastDbFailure = ex;
                 failedTasks.add(task);
-                log.warn("异步已读版本日志落库失败，单条隔离不阻塞同批其余用户: userId={}, conversationId={}, readSeq={}, attempt={}",
-                        task.readerUserId(), task.conversationId(), task.readSeq(), task.retryAttempt(), ex);
+                log.warn("event=read_version_log_persist_failed userId={} conversationId={} readSeq={} attempt={}",
+                        task.readerUserId(), task.conversationId(), task.readSeq(), task.retryAttempt(),
+                        SafeLogSanitizer.sanitizeThrowable(ex));
             }
         }
 
@@ -228,8 +230,9 @@ public class ReadStateAsyncEventWriter {
             } catch (RuntimeException ex) {
                 lastDbFailure = ex;
                 failedTasks.add(task);
-                log.warn("异步已读事件落库失败，单条隔离不阻塞同批其余用户: userId={}, conversationId={}, readSeq={}, attempt={}",
-                        task.readerUserId(), task.conversationId(), task.readSeq(), task.retryAttempt(), ex);
+                log.warn("event=read_control_event_persist_failed userId={} conversationId={} readSeq={} attempt={}",
+                        task.readerUserId(), task.conversationId(), task.readSeq(), task.retryAttempt(),
+                        SafeLogSanitizer.sanitizeThrowable(ex));
             }
         }
 
@@ -250,7 +253,8 @@ public class ReadStateAsyncEventWriter {
                 }
             } catch (RuntimeException ex) {
                 // 在线派发失败保留 outbox PENDING，由 ControlEventDeliveryScheduler 补偿，不触发 DB 重放。
-                log.debug("异步已读批量在线通知派发失败，交由补偿调度器收口: batchRequests={}", allRequests.size(), ex);
+                log.debug("event=read_control_batch_dispatch_failed batchRequests={}",
+                        allRequests.size(), SafeLogSanitizer.sanitizeThrowable(ex));
             }
         }
 

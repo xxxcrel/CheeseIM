@@ -286,6 +286,30 @@ class GroupMembershipCommandServiceImplTest {
                 Map.of("roleLevel", GroupMemberRoleEnum.OWNER.getCode(), "operatorUserId", "owner1"));
     }
 
+    @Test
+    void missingGroupAndBlankGroupIdShouldThrowTypedBusinessException() {
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
+        GroupMembershipSnapshotInitializer initializer = mock(GroupMembershipSnapshotInitializer.class);
+        GroupPermissionMetadataCache cache = mock(GroupPermissionMetadataCache.class);
+
+        when(groupRepo.findById("g_missing")).thenReturn(Optional.empty());
+
+        GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache,
+                mock(ConversationSettingsMutationService.class), mock(ConversationViewCache.class),
+                mock(GroupRealtimeNotifier.class), 500);
+
+        BusinessException missing = assertThrows(BusinessException.class,
+                () -> service.addMembers("g_missing", List.of(member("g_missing", "u1", GroupMemberRoleEnum.MEMBER))));
+        assertEquals(ErrorCode.GROUP_NOT_FOUND, missing.getErrorCode());
+
+        BusinessException blank = assertThrows(BusinessException.class,
+                () -> service.removeMembers(" ", List.of("u1")));
+        assertEquals(ErrorCode.INVALID_PARAM, blank.getErrorCode());
+    }
+
     private static Group activeGroup(String groupId) {
         Group group = new Group();
         group.setGroupId(groupId);

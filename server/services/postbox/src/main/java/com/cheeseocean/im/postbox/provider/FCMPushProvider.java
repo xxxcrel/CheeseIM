@@ -2,6 +2,7 @@ package com.cheeseocean.im.postbox.provider;
 
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.postbox.entity.PushMessage;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.firebase.FirebaseApp;
@@ -49,13 +50,13 @@ public class FCMPushProvider implements PushProvider {
     @PostConstruct
     public void init() {
         if (!enabled) {
-            logger.info("FCM推送服务已禁用");
+            logger.info("event=push_provider_disabled provider=FCM");
             return;
         }
 
         try {
             if (serviceAccountKeyPath == null || serviceAccountKeyPath.trim().isEmpty()) {
-                logger.warn("FCM服务账号密钥路径未配置，跳过初始化");
+                logger.warn("event=push_provider_config_incomplete provider=FCM");
                 return;
             }
 
@@ -82,13 +83,15 @@ public class FCMPushProvider implements PushProvider {
 
             firebaseMessaging = FirebaseMessaging.getInstance(FirebaseApp.getInstance(appName));
 
-            logger.info("FCM推送服务初始化成功: projectId={}, appName={}", projectId, appName);
+            logger.info("event=push_provider_initialized provider=FCM projectId={} appName={}", projectId, appName);
 
         } catch (IOException e) {
-            logger.error("FCM推送服务初始化失败: 无法读取服务账号密钥文件", e);
+            logger.error("event=push_provider_key_read_failed provider=FCM",
+                    SafeLogSanitizer.sanitizeThrowable(e));
             enabled = false;
         } catch (Exception e) {
-            logger.error("FCM推送服务初始化失败", e);
+            logger.error("event=push_provider_init_failed provider=FCM",
+                    SafeLogSanitizer.sanitizeThrowable(e));
             enabled = false;
         }
     }
@@ -178,9 +181,9 @@ public class FCMPushProvider implements PushProvider {
             result.setResponseTime(responseTime);
             result.setMessageID(pushMessage.getMessageID());
 
-            logger.debug("FCM推送成功: userID={}, deviceToken={}, response={}, responseTime={}ms",
+            logger.debug("event=push_provider_sent provider=FCM userId={} deviceToken={} messageId={} durationMs={}",
                     pushMessage.getUserID(),
-                    maskToken(deviceToken),
+                    SafeLogSanitizer.maskToken(deviceToken),
                     response,
                     responseTime);
 
@@ -189,24 +192,25 @@ public class FCMPushProvider implements PushProvider {
         } catch (FirebaseMessagingException e) {
             MessagingErrorCode messagingErrorCode = e.getMessagingErrorCode();
             String errorCode = messagingErrorCode != null ? messagingErrorCode.name() : String.valueOf(e.getErrorCode());
-            String errorMessage = "FCM推送失败: " + errorCode + " - " + e.getMessage();
+            String errorMessage = "FCM push failed: " + errorCode;
 
             PushResult result = isRetryableFcmError(messagingErrorCode)
                     ? PushResult.retryableFailure(errorMessage, getProviderName())
                     : PushResult.terminalFailure(errorMessage, getProviderName());
             result.setMessageID(pushMessage.getMessageID());
 
-            logger.warn("FCM推送失败: userID={}, deviceToken={}, errorCode={}, message={}",
+            logger.warn("event=push_provider_rejected provider=FCM userId={} deviceToken={} errorCode={} exception={}",
                     pushMessage.getUserID(),
-                    maskToken(pushMessage.getDeviceToken()),
+                    SafeLogSanitizer.maskToken(pushMessage.getDeviceToken()),
                     errorCode,
-                    e.getMessage());
+                    SafeLogSanitizer.exceptionSummary(e));
 
             return result;
 
         } catch (Exception e) {
-            logger.error("FCM推送异常: userID={}", pushMessage.getUserID(), e);
-            return PushResult.fromException("FCM推送异常: ", e, getProviderName());
+            logger.error("event=push_provider_failed provider=FCM userId={}",
+                    pushMessage.getUserID(), SafeLogSanitizer.sanitizeThrowable(e));
+            return PushResult.fromException("FCM push failed: ", e, getProviderName());
         }
     }
 
@@ -234,12 +238,5 @@ public class FCMPushProvider implements PushProvider {
     @Override
     public boolean isAvailable() {
         return enabled && firebaseMessaging != null;
-    }
-
-    private String maskToken(String token) {
-        if (token == null || token.length() < 10) {
-            return "***";
-        }
-        return token.substring(0, 6) + "***" + token.substring(token.length() - 4);
     }
 }

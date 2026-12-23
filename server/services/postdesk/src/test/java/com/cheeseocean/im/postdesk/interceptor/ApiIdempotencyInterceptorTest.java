@@ -1,9 +1,12 @@
 package com.cheeseocean.im.postdesk.interceptor;
 
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.postdesk.auth.AccessTokenSessionResolver;
 import com.cheeseocean.im.postdesk.filter.ApiIdempotencyProperties;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.store.idempotency.IdempotencyStore;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -82,9 +85,14 @@ class ApiIdempotencyInterceptorTest {
 
         MockHttpServletRequest dupReq = new MockHttpServletRequest("POST", "/api/im/conversations");
         dupReq.addHeader("Idempotency-Key", "req-ok");
+        dupReq.addHeader("X-Request-Id", "req-idem-409");
         MockHttpServletResponse dupResp = new MockHttpServletResponse();
         assertFalse(interceptor.preHandle(dupReq, dupResp, handler));
         assertEquals(409, dupResp.getStatus());
+        JsonNode json = new ObjectMapper().readTree(dupResp.getContentAsString());
+        assertEquals(ErrorCode.REQUEST_ALREADY_SUBMITTED.getCode(), json.get("code").asInt());
+        assertEquals("Request has already been submitted.", json.get("message").asText());
+        assertEquals("req-idem-409", json.get("requestId").asText());
     }
 
     private static ApiIdempotencyProperties properties(boolean enabled, long ttlSeconds) {

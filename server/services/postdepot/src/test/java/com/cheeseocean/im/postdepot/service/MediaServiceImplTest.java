@@ -15,7 +15,10 @@ import com.cheeseocean.im.common.api.media.MediaUploadSessionStatus;
 import com.cheeseocean.im.common.core.business.model.MediaObject;
 import com.cheeseocean.im.common.core.business.model.MediaUploadSession;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
+import com.cheeseocean.im.common.core.objectstorage.ObjectStorageErrorCode;
+import com.cheeseocean.im.common.core.objectstorage.ObjectStorageException;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProperties;
+import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProvider;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProviderProperties;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProviderRegistry;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenClaims;
@@ -50,7 +53,9 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class MediaServiceImplTest {
 
@@ -534,5 +539,98 @@ class MediaServiceImplTest {
                 new SimpleMeterRegistry()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("nonexistent-avatar-profile");
+    }
+
+    @Test
+    void batchDownloadShouldNotLeakStorageExceptionTextAndShouldFailClosedOnNullAuthMap() {
+        byte[] pngBytes = new byte[]{
+                (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4
+        };
+
+        MediaCreateUploadCommand cmd1 = new MediaCreateUploadCommand();
+        cmd1.setOwnerId("alice");
+        cmd1.setMediaType(MediaType.IMAGE);
+        cmd1.setFileName("ok.png");
+        cmd1.setMimeType("image/png");
+        cmd1.setFileSize(pngBytes.length);
+        MediaUploadPlanResult planOk = mediaService.createUpload(cmd1);
+        localProvider.executePut(LocalObjectStorageProvider.extractTokenFromUrl(planOk.getUploadUrl()), pngBytes);
+        mediaService.completeUpload(null, "alice", planOk.getUploadId(), List.of());
+
+        MediaCreateUploadCommand cmd2 = new MediaCreateUploadCommand();
+        cmd2.setOwnerId("alice");
+        cmd2.setMediaType(MediaType.IMAGE);
+        cmd2.setFileName("broken-storage.png");
+        cmd2.setMimeType("image/png");
+        cmd2.setFileSize(pngBytes.length);
+        MediaUploadPlanResult planErr = mediaService.createUpload(cmd2);
+        localProvider.executePut(LocalObjectStorageProvider.extractTokenFromUrl(planErr.getUploadUrl()), pngBytes);
+        mediaService.completeUpload(null, "alice", planErr.getUploadId(), List.of());
+
+        ObjectStorageProviderRegistry failingRegistry = mock(ObjectStorageProviderRegistry.class);
+        when(failingRegistry.hasProfile(any())).thenReturn(true);
+        when(failingRegistry.getDefaultProfile()).thenReturn("primary");
+        ObjectStorageProperties osProps = new ObjectStorageProperties();
+        osProps.setDefaultProfile("primary");
+        ObjectStorageProvider conditionalProvider = mock(ObjectStorageProvider.class);
+        when(conditionalProvider.createDownloadGrant(any())).thenAnswer(invocation -> {
+            com.cheeseocean.im.common.core.objectstorage.model.DownloadRequest req = invocation.getArgument(0);
+            if (req.objectKey().key().contains(planErr.getMediaId())) {
+                throw new ObjectStorageException(
+                        ObjectStorageErrorCode.IO_ERROR,
+                        "s3://secret-bucket/internal-endpoint-10.0.0.1");
+            }
+            return localProvider.createDownloadGrant(req);
+        });
+        when(failingRegistry.getProvider("primary")).thenReturn(conditionalProvider);
+
+        MediaServiceImpl isolatedService = new MediaServiceImpl(
+                mediaRepository,
+                Runnable::run,
+                failingRegistry,
+                osProps,
+                mediaProperties,
+                new MagicBytesDetector(),
+                tokenSigner,
+                (tenantId, userId, objs) -> {
+                    Map<String, Boolean> map = new LinkedHashMap<>();
+                    for (MediaObject obj : objs) {
+                        map.put(obj.getMediaId(), true);
+                    }
+                    return map;
+                },
+                null,
+                new SimpleMeterRegistry());
+
+        List<MediaDownloadGrantResult> grants = isolatedService.createDownloadGrants(
+                null, "alice", List.of(planOk.getMediaId(), planErr.getMediaId(), "med_missing"));
+        assertThat(grants).hasSize(3);
+        assertThat(grants.get(0).isAllowed()).isTrue();
+        assertThat(grants.get(0).getDownloadUrl()).isNotBlank();
+        assertThat(grants.get(1).isAllowed()).isFalse();
+        assertThat(grants.get(1).getErrorCode()).isEqualTo(ErrorCode.MEDIA_STORAGE_ERROR.getCode());
+        assertThat(grants.get(1).getDownloadUrl()).isNull();
+        assertThat(grants.get(2).isAllowed()).isFalse();
+        assertThat(grants.get(2).getErrorCode()).isEqualTo(ErrorCode.MEDIA_NOT_FOUND.getCode());
+        assertThat(grants.get(2).getDownloadUrl()).isNull();
+
+        MediaServiceImpl nullAuthService = new MediaServiceImpl(
+                mediaRepository,
+                Runnable::run,
+                failingRegistry,
+                osProps,
+                mediaProperties,
+                new MagicBytesDetector(),
+                tokenSigner,
+                (tenantId, userId, objs) -> null,
+                null,
+                new SimpleMeterRegistry());
+
+        List<MediaDownloadGrantResult> deniedOnNullMap = nullAuthService.createDownloadGrants(
+                null, "alice", List.of(planOk.getMediaId()));
+        assertThat(deniedOnNullMap).hasSize(1);
+        assertThat(deniedOnNullMap.get(0).isAllowed()).isFalse();
+        assertThat(deniedOnNullMap.get(0).getErrorCode()).isEqualTo(ErrorCode.MEDIA_ACCESS_DENIED.getCode());
+        assertThat(deniedOnNullMap.get(0).getDownloadUrl()).isNull();
     }
 }

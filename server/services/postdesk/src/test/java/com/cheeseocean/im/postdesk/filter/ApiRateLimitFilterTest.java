@@ -1,7 +1,10 @@
 package com.cheeseocean.im.postdesk.filter;
 
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.core.auth.ImTokenService;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -45,10 +48,15 @@ class ApiRateLimitFilterTest {
         assertEquals(200, bearerResp.getStatus());
 
         MockHttpServletRequest anonReq = new MockHttpServletRequest("POST", "/api/auth/login");
+        anonReq.addHeader("X-Request-Id", "req-rl-ip");
         MockHttpServletResponse anonResp = new MockHttpServletResponse();
         filter.doFilter(anonReq, anonResp, new MockFilterChain());
         assertEquals(429, anonResp.getStatus());
         assertEquals("60", anonResp.getHeader("Retry-After"));
+        JsonNode json = new ObjectMapper().readTree(anonResp.getContentAsString());
+        assertEquals(ErrorCode.RATE_LIMITED.getCode(), json.get("code").asInt());
+        assertEquals("Too many requests. Please try again later.", json.get("message").asText());
+        assertEquals("req-rl-ip", json.get("requestId").asText());
     }
 
     @SuppressWarnings("unchecked")

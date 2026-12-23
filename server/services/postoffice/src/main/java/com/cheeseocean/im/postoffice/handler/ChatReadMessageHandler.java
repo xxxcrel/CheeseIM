@@ -3,11 +3,14 @@ package com.cheeseocean.im.postoffice.handler;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatReadCommand;
 import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
+import com.google.protobuf.InvalidProtocolBufferException;
 import lombok.RequiredArgsConstructor;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.stereotype.Component;
@@ -33,27 +36,34 @@ public class ChatReadMessageHandler implements MessageHandler {
         String requestId = envelope.getRequestId();
         try {
             if (!connection.isAuthenticated()) {
-                return HandleResult.failure("连接未认证", ServerEnvelope.error(requestId, 403, "连接未认证"));
+                return GatewayErrorMapper.failure(requestId, ErrorCode.CONNECTION_NOT_AUTHENTICATED);
             }
-            connectionSessionGuard.ensureSessionActive(connection);
+            try {
+                connectionSessionGuard.ensureSessionActive(connection);
+            } catch (BusinessException e) {
+                return GatewayErrorMapper.sessionFailure(requestId, e);
+            }
+
             ProtoChatReadCommand command = ProtoChatReadCommand.parseFrom(envelope.getBody());
             if (command.getConversationId().isBlank() || command.getReadSeq() < 0) {
-                return HandleResult.failure("已读参数无效", ServerEnvelope.error(requestId, 400, "已读参数无效"));
+                return GatewayErrorMapper.failure(requestId, ErrorCode.INVALID_PARAM);
             }
             ReadSeqUpdate update = readStateService.acknowledge(
                     connection.getUserID(), command.getConversationId(), command.getReadSeq());
             if (update == null) {
-                return HandleResult.failure("已读位点无效", ServerEnvelope.error(requestId, 400, "已读位点无效"));
+                return GatewayErrorMapper.failure(requestId, ErrorCode.INVALID_PARAM);
             }
             return HandleResult.success(ServerEnvelope.of(CommandType.CHAT_READ, requestId, Map.of(
                     "conversationId", update.getConversationId(),
                     "readerId", update.getReaderUserId(),
                     "readSeq", update.getReadSeq(),
                     "updatedAt", System.currentTimeMillis())));
+        } catch (InvalidProtocolBufferException | IllegalArgumentException exception) {
+            return GatewayErrorMapper.failure(requestId, ErrorCode.INVALID_PARAM);
         } catch (IllegalStateException exception) {
-            return HandleResult.failureAndClose(exception.getMessage(), ServerEnvelope.error(requestId, 403, exception.getMessage()));
+            return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.INTERNAL_ERROR);
         } catch (Exception exception) {
-            return HandleResult.failure("已读处理失败", ServerEnvelope.error(requestId, 400, "已读处理失败"));
+            return GatewayErrorMapper.failure(requestId, GatewayErrorMapper.mapException(exception));
         }
     }
 

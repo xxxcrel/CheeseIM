@@ -1,12 +1,15 @@
 package com.cheeseocean.im.postdesk.facade;
 
+import com.cheeseocean.im.postdesk.exception.ApiAuthenticationException;
 import com.cheeseocean.im.postdesk.model.request.UpdateUserProfileRequest;
 import com.cheeseocean.im.postdesk.model.request.UpdateUserSettingsRequest;
 import com.cheeseocean.im.postdesk.model.response.UserProfileResponse;
 import com.cheeseocean.im.postdesk.model.response.UserSettingsResponse;
 import com.cheeseocean.im.common.api.business.domain.User;
 import com.cheeseocean.im.common.api.dto.user.UpdateUserInfoRequest;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import lombok.RequiredArgsConstructor;
@@ -47,16 +50,16 @@ public class UserFacade {
     /** 当前登录用户自助更新昵称与头像并返回最新公开资料。 */
     public UserProfileResponse updateCurrentUserProfile(SessionPrincipal session, UpdateUserProfileRequest request) {
         if (session == null || session.getUserId() == null || session.getUserId().isBlank()) {
-            throw new IllegalStateException("session invalid");
+            throw new ApiAuthenticationException(ErrorCode.TOKEN_INVALID, "session invalid");
         }
         if (request == null || (request.getNickname() == null && request.getAvatarUrl() == null)) {
-            throw new IllegalArgumentException("nickname or avatarUrl required");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         UpdateUserInfoRequest update = new UpdateUserInfoRequest();
         if (request.getNickname() != null) {
             String nickname = request.getNickname().trim();
             if (nickname.isEmpty()) {
-                throw new IllegalArgumentException("nickname must not be blank");
+                throw new BusinessException(ErrorCode.INVALID_PARAM);
             }
             update.setNickname(nickname);
         }
@@ -102,13 +105,22 @@ public class UserFacade {
 
     public void updateUserSettings(SessionPrincipal session, UpdateUserSettingsRequest request) {
         if (session == null || session.getUserId() == null || session.getUserId().isBlank()) {
-            throw new IllegalStateException("session invalid");
+            throw new ApiAuthenticationException(ErrorCode.TOKEN_INVALID, "session invalid");
         }
         if (request == null || request.getReceiveOpt() == null) {
-            throw new IllegalArgumentException("receiveOpt required");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
-        ReceiveOption option = ReceiveOption.fromCode(request.getReceiveOpt());
-        userInfoService.updateReceiveOptions(session.getUserId(), option.getCode());
+        ReceiveOption option;
+        try {
+            option = ReceiveOption.fromCode(request.getReceiveOpt());
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
+        try {
+            userInfoService.updateReceiveOptions(session.getUserId(), option.getCode());
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
     }
 
     private UserProfileResponse toProfileResponse(User user) {

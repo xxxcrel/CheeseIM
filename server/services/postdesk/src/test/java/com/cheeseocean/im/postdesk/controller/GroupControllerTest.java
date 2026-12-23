@@ -110,12 +110,13 @@ class GroupControllerTest {
                 .thenThrow(new RpcException("conversation query unavailable"));
 
         mockMvc.perform(get("/api/im/groups")
-                .header("Authorization", "Bearer token"))
+                .header("Authorization", "Bearer token")
+                .header("X-Request-Id", "req-grp-1"))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$").isMap())
-                .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.errorCode").value("RUNTIME_ERROR"))
-                .andExpect(jsonPath("$.path").value("/api/im/groups"));
+                .andExpect(jsonPath("$.code").value(ErrorCode.INTERNAL_ERROR.getCode()))
+                .andExpect(jsonPath("$.message").value("Internal server error."))
+                .andExpect(jsonPath("$.requestId").value("req-grp-1"));
 
         verify(conversationService).getAllConversations("userB");
         verifyNoInteractions(groupMembershipQueryService);
@@ -132,9 +133,9 @@ class GroupControllerTest {
                 .header("Authorization", "Bearer token"))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$").isMap())
-                .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.errorCode").value("RUNTIME_ERROR"))
-                .andExpect(jsonPath("$.path").value("/api/im/groups"));
+                .andExpect(jsonPath("$.code").value(ErrorCode.INTERNAL_ERROR.getCode()))
+                .andExpect(jsonPath("$.message").value("Internal server error."))
+                .andExpect(jsonPath("$.requestId").isNotEmpty());
 
         verify(groupMembershipQueryService).queryMemberGroups("userB", List.of("crew", "design"));
     }
@@ -148,7 +149,8 @@ class GroupControllerTest {
                         .header("Authorization", "Bearer token"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(ErrorCode.GROUP_PERMISSION_DENIED.getCode()))
-                .andExpect(jsonPath("$.message").value("仅群主可解散群聊"));
+                .andExpect(jsonPath("$.message").value("You do not have permission to perform this group action."))
+                .andExpect(jsonPath("$.requestId").isNotEmpty());
     }
 
     @Test

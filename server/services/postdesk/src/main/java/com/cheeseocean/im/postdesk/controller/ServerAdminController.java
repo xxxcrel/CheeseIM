@@ -358,11 +358,11 @@ public class ServerAdminController {
 
     private static String requireText(Map<String, Object> body, String field) {
         if (body == null) {
-            throw new IllegalArgumentException(field + " required");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         String val = stringValue(body.get(field));
         if (!StringUtils.hasText(val)) {
-            throw new IllegalArgumentException(field + " required");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         return val.trim();
     }

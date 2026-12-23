@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postoffice.auth;
 
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
@@ -36,10 +37,10 @@ public class ConnectionSessionGuard {
     /** 仅校验连接本地状态是否已完成认证且会话标识完整。 */
     public void ensureAuthenticated(UserConnection connection) {
         if (connection == null || !connection.isAuthenticated()) {
-            throw new IllegalStateException("connection unauthenticated");
+            throw new BusinessException(ErrorCode.CONNECTION_NOT_AUTHENTICATED);
         }
         if (connection.getSessionId() == null || connection.getSessionId().isBlank()) {
-            throw new IllegalStateException("connection context invalid");
+            throw new BusinessException(ErrorCode.TOKEN_INVALID);
         }
     }
 
@@ -68,7 +69,7 @@ public class ConnectionSessionGuard {
         long now = System.currentTimeMillis();
         long expiresAt = connection.getTokenExpiresAtMs();
         if (expiresAt > 0L && now >= expiresAt) {
-            throw new IllegalStateException("token expired");
+            throw new BusinessException(ErrorCode.TOKEN_INVALID);
         }
         long intervalMillis = effectiveIntervalMillis(connection);
         if (now - connection.getSessionValidatedAt() < intervalMillis) {
@@ -79,7 +80,7 @@ public class ConnectionSessionGuard {
             now = System.currentTimeMillis();
             expiresAt = connection.getTokenExpiresAtMs();
             if (expiresAt > 0L && now >= expiresAt) {
-                throw new IllegalStateException("token expired");
+                throw new BusinessException(ErrorCode.TOKEN_INVALID);
             }
             if (now - connection.getSessionValidatedAt() < intervalMillis) {
                 return;
@@ -100,8 +101,9 @@ public class ConnectionSessionGuard {
                 try {
                     imTokenAuthenticator.verifyNotRevoked(principal);
                 } catch (BusinessException e) {
-                    String reason = e.getErrorCode() != null ? e.getErrorCode().getDesc() : "session invalid";
-                    throw new IllegalStateException(reason, e);
+                    throw e;
+                } catch (RuntimeException e) {
+                    throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE);
                 }
             }
             connection.setSessionValidatedAt(now);

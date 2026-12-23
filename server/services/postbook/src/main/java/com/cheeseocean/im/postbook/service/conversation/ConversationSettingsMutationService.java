@@ -22,6 +22,7 @@ import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPo
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
@@ -772,8 +773,8 @@ public class ConversationSettingsMutationService {
                 progress = hotUserRead;
             }
         } catch (RuntimeException ex) {
-            log.warn("读取用户删除边界热状态失败，回退持久同步位点: ownerUserId={} conversationId={}",
-                    ownerUserId, conversationId, ex);
+            log.warn("event=conversation_delete_boundary_hot_read_failed ownerUserId={} conversationId={}",
+                    ownerUserId, conversationId, SafeLogSanitizer.sanitizeThrowable(ex));
         }
         return progress;
     }
@@ -801,8 +802,8 @@ public class ConversationSettingsMutationService {
         try {
             conversationStateStore.markConversationViewDeletePending(conversationId);
         } catch (RuntimeException ex) {
-            log.warn("删除会话前预写视图就绪失效占位失败（不阻塞删除事务）: conversationId={}",
-                    conversationId, ex);
+            log.warn("event=conversation_delete_pending_mark_failed conversationId={}",
+                    conversationId, SafeLogSanitizer.sanitizeThrowable(ex));
         }
     }
 
@@ -810,8 +811,8 @@ public class ConversationSettingsMutationService {
         try {
             conversationStateStore.invalidateConversationViewReady(conversationId);
         } catch (RuntimeException ex) {
-            log.warn("删除会话回滚后清理预占位失败，等待短 TTL 自然收敛: conversationId={}",
-                    conversationId, ex);
+            log.warn("event=conversation_delete_pending_cleanup_failed conversationId={}",
+                    conversationId, SafeLogSanitizer.sanitizeThrowable(ex));
         }
     }
 

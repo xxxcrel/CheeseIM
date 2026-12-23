@@ -52,6 +52,51 @@ CheeseIM 的 TCP 与 WebSocket 长连接协议统一使用 Protobuf envelope。�
 | `force_logout` | 强制下线通知，含 reason/session/device/occurred_at。 |
 | `server_goaway` | 网关节点优雅排空通知（`CommandType.SERVER_GOAWAY(38)`），含 reason 与建议重连抖动区间；客户端收到后应主动切换并重连其他健康网关节点。 |
 
+## Error
+
+TCP 与 WebSocket 网关统一通过 `GatewayErrorMapper` 输出公共业务数字码与安全英文提示，不再返回 HTTP 样式数字（如 `400`/`401`/`403`/`500`/`503`）或透传内部异常原文。
+
+- **TCP 命令 `90`（`TCP_ERROR_RESP`）**：32 字节固定帧头携带 `msgType = 90` 与 16 字节 `requestId`（协议解码前无法提取请求 ID 时保持全零空值，不伪造客户端请求），payload 为 `ProtoErrorResponse` 字节（`int32 code = 1; string message = 2;`）。
+- **WebSocket**：发送 `BinaryWebSocketFrame`，payload 为 `ProtoServerEnvelope`（`command = 90`、`request_id` 沿用客户端请求外层 `request_id`、`error = ProtoErrorResponse(code, message)`）。
+
+### 常见网关与业务错误码
+
+| 业务码 | 枚举名 | 动作建议 | 连接语义 | 典型场景 |
+| --- | --- | --- | --- | --- |
+| `1001` | `INVALID_PARAM` | `REJECT` | 保持连接 | 请求体缺失、Protobuf 解析失败、参数校验不合法 |
+| `1003` | `TOKEN_INVALID` | `REAUTHENTICATE` | 关闭连接 | `AUTH` 或会话复核发现令牌无效或已过期 |
+| `1004` | `MSG_SEND_FAILED` | `REJECT` | 保持连接 | 单聊拉黑或拒收 |
+| `1005` | `INTERNAL_ERROR` | `UNKNOWN` | 视阶段而定 | 网关内部或下游返回未知/空结果 |
+| `1006` | `RATE_LIMITED` | `BACKOFF` | 认证阶段关闭；发送阶段保持 | `AUTH` 准入限流；`CHAT_SEND` 单连接在途并发超限 |
+| `1009` | `AUTHENTICATION_FAILED` | `REJECT` | 关闭连接 | 令牌已被撤销或登录态失效 |
+| `1010` | `USER_BANNED` | `REJECT` | 关闭连接 | 账号已被封禁 |
+| `1501` | `MESSAGE_REVOKE_WINDOW_EXPIRED` | `REJECT` | 保持连接 | `CHAT_REVOKE` 超出撤回时间窗口 |
+| `1502` | `MESSAGE_NOT_FOUND` | `REJECT` | 保持连接 | 目标消息不存在或会话内不可见 |
+| `1503` | `MESSAGE_REVOKE_FORBIDDEN` | `REJECT` | 保持连接 | 无权撤回目标消息 |
+| `1504` | `MESSAGE_MUTATION_CONFLICT` | `BACKOFF` | 保持连接 | 撤回并发冲突 |
+| `1701` | `CONNECTION_NOT_AUTHENTICATED` | `RECONNECT` | 保持连接 | 未认证连接发送受保护业务命令 |
+| `1702` | `FRAME_TOO_LARGE` | `REJECT` | 保持连接 | `CHAT_SEND` 信封体或消息内容超过长度上限 |
+| `1703` | `NODE_DRAINING` | `RECONNECT` | 关闭连接 | 节点正在排空期间收到 `AUTH` |
+| `1901` | `SERVICE_MAINTENANCE` | `BACKOFF` | 保持连接 | 维护只读或群发送关闭 |
+| `1902` | `SERVICE_UNAVAILABLE` | `BACKOFF` | 保持连接 | 业务队列满载或下游依赖暂不可用 |
+
+### 协议错误示例
+
+1. **撤回超时限（`CHAT_REVOKE`，`request_id = "req-revoke-1501"`）**
+   - 服务端不关闭连接，返回 `command = 90`、`request_id = "req-revoke-1501"`：
+   - `error.code = 1501`
+   - `error.message = "Message can no longer be recalled because the time limit has expired."`
+2. **未认证命令（`CHAT_SEND`，`request_id = "req-unauth-1701"`）**
+   - `error.code = 1701`
+   - `error.message = "Connection is not authenticated."`
+3. **帧超限（`CHAT_SEND`，`request_id = "req-large-1702"`）**
+   - `error.code = 1702`
+   - `error.message = "Message frame exceeds the maximum allowed size."`
+4. **节点排空认证拒绝（`AUTH`，`request_id = "req-drain-1703"`）**
+   - 服务端回写错误后主动关闭连接：
+   - `error.code = 1703`
+   - `error.message = "Server is temporarily unavailable. Please reconnect."`
+
 ## Message
 
 消息 `options` 的逐字段支持矩阵见 `docs/PROTOCOL.md`：网关接收客户端 `CHAT_SEND` 时会清除客户端传入的 `options`；服务端侧支持 `needHistory`、`needUnreadCount`、`needOnlinePush`、`needOfflinePush`、`notification` 五个策略位。
