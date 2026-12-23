@@ -90,7 +90,7 @@ class OnlineDispatcherImplTest {
 
         EmbeddedChannel activeChannel = new EmbeddedChannel();
         UserConnection activeConnection = new UserConnection("conn-1", "userB", 1, activeChannel);
-        activeConnection.setAuthenticated("token");
+        activeConnection.markAuthenticated();
         activeConnection.setProtocol("WebSocket");
 
         seedActiveConnection(connectionManager, activeConnection);
@@ -121,7 +121,7 @@ class OnlineDispatcherImplTest {
 
         EmbeddedChannel activeChannel = new EmbeddedChannel();
         UserConnection activeConnection = new UserConnection("conn-2", "userB", 2, activeChannel);
-        activeConnection.setAuthenticated("token");
+        activeConnection.markAuthenticated();
         activeConnection.setProtocol("TCP");
 
         seedActiveConnection(connectionManager, activeConnection);
@@ -170,7 +170,7 @@ class OnlineDispatcherImplTest {
 
         EmbeddedChannel activeChannel = new EmbeddedChannel();
         UserConnection activeConnection = new UserConnection("conn-3", "userB", 1, activeChannel);
-        activeConnection.setAuthenticated("token");
+        activeConnection.markAuthenticated();
         activeConnection.setProtocol("WebSocket");
 
         seedActiveConnection(connectionManager, activeConnection);
@@ -310,8 +310,8 @@ class OnlineDispatcherImplTest {
                 (Map<String, UserConnection>) ReflectionTestUtils.getField(registry, "connectionMap");
         Map<String, Set<String>> userConnectionMap =
                 (Map<String, Set<String>>) ReflectionTestUtils.getField(registry, "userConnectionMap");
-        connectionMap.put(connection.getConnectionID(), connection);
-        userConnectionMap.put(connection.getUserID(), Set.of(connection.getConnectionID()));
+        connectionMap.put(connection.getConnectionId(), connection);
+        userConnectionMap.put(connection.getUserId(), Set.of(connection.getConnectionId()));
     }
 
     private static DispatchPayload payload(String serverMsgId, String content) {

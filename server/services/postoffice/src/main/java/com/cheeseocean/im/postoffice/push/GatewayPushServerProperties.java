@@ -1,6 +1,7 @@
 package com.cheeseocean.im.postoffice.push;
 
 import lombok.Data;
+import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
@@ -10,6 +11,7 @@ import org.springframework.stereotype.Component;
  * @author xxxcrel
  */
 @Data
+@ToString(exclude = "authToken")
 @Component
 @ConfigurationProperties(prefix = "cheeseim.postoffice.direct-push")
 public class GatewayPushServerProperties {

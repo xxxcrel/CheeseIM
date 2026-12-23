@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.api.enums.ConnectionState;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import io.netty.channel.Channel;
 import lombok.Data;
+import lombok.ToString;
 
 import java.io.Serializable;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -15,6 +16,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * @author xxxcrel
  */
 @Data
+@ToString(exclude = "channel")
 public class UserConnection implements Serializable {
 
     private static final long serialVersionUID = 1L;
@@ -27,9 +29,9 @@ public class UserConnection implements Serializable {
     /** 当前在途异步 CHAT_SEND 计数，用于单连接背压限流。 */
     private final AtomicInteger inflightSends = new AtomicInteger(0);
     /** 连接全局唯一标识。 */
-    private String connectionID;
+    private String connectionId;
     /** 已认证归属用户 ID；未完成认证前为 null。 */
-    private String userID;
+    private String userId;
     /** 终端平台枚举（1:iOS 2:Android 3:Windows 4:OSX 5:Web 6:MiniWeb 7:Linux 8:CLI）。 */
     private PlatformType platformType;
     /** 当前连接绑定的服务端会话 ID（对应 IM Token jti）。 */
@@ -50,8 +52,6 @@ public class UserConnection implements Serializable {
     private String protocol;
     /** 底层 Netty 物理通道句柄，不参与序列化。 */
     private transient Channel channel;
-    /** 认证凭证标记（IM Token 认证态）。 */
-    private String token;
     /** 物理连接建立时间戳（毫秒）。 */
     private Long connectTime;
     /** 最近一次收发消息或心跳活跃时间戳（毫秒）。 */
@@ -63,7 +63,7 @@ public class UserConnection implements Serializable {
     /** 最近一次服务端撤销态检查成功时间；volatile 保障 EventLoop 心跳快速路径跨线程可见。 */
     private volatile long sessionValidatedAt;
     /** 客户端远端 IP 地址。 */
-    private String clientIP;
+    private String clientIp;
     /** 客户端 User-Agent（WebSocket 握手时采集）。 */
     private String userAgent;
     /** 连接生命周期状态（PENDING / AUTHENTICATED / CLOSING / CLOSED）。 */
@@ -74,10 +74,10 @@ public class UserConnection implements Serializable {
         this.lastActiveTime = System.currentTimeMillis();
     }
 
-    public UserConnection(String connectionID, String userID, Integer platformType, Channel channel) {
+    public UserConnection(String connectionId, String userId, Integer platformType, Channel channel) {
         this();
-        this.connectionID = connectionID;
-        this.userID = userID;
+        this.connectionId = connectionId;
+        this.userId = userId;
         this.platformType = PlatformType.fromCode(platformType);
         this.channel = channel;
     }
@@ -94,8 +94,8 @@ public class UserConnection implements Serializable {
         this.lastActiveTime = System.currentTimeMillis();
     }
 
-    public void setAuthenticated(String token) {
-        this.token = token;
+    /** 标记连接已完成认证并刷新最近活跃时间。 */
+    public void markAuthenticated() {
         this.state = ConnectionState.AUTHENTICATED;
         updateLastActiveTime();
     }

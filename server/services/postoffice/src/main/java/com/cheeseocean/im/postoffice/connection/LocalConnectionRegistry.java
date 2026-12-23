@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.IntSupplier;
 
 /**
  * 网关节点本地连接索引与分片锁注册表。
@@ -27,7 +28,7 @@ public class LocalConnectionRegistry {
     /** 未认证连接按 connectionId 分片加锁，保护 pending 索引。 */
     static final int CONNECTION_LOCK_SHARDS = 1024;
 
-    private final int maxConnections;
+    private final IntSupplier maxConnectionsSupplier;
 
     /** connectionId -> 连接元数据。 */
     private final Map<String, UserConnection> connectionMap = new ConcurrentHashMap<>();
@@ -41,7 +42,7 @@ public class LocalConnectionRegistry {
     /** userId:deviceId -> 已认证活跃连接 ID 集合。 */
     private final Map<String, Set<String>> deviceConnectionMap = new ConcurrentHashMap<>();
 
-    /** Netty Channel -> connectionId。 */
+    /** Netty 通道 -> 连接 ID 映射。 */
     private final Map<Channel, String> channelConnectionMap = new ConcurrentHashMap<>();
 
     /** 当前在线去重用户数。 */
@@ -54,9 +55,16 @@ public class LocalConnectionRegistry {
     private final ReentrantLock[] connectionLocks = createLocks(CONNECTION_LOCK_SHARDS);
 
     public LocalConnectionRegistry(int maxConnections) {
-        this.maxConnections = Math.max(1, maxConnections);
+        this(() -> Math.max(1, maxConnections));
     }
 
+    public LocalConnectionRegistry(IntSupplier maxConnectionsSupplier) {
+        this.maxConnectionsSupplier = maxConnectionsSupplier == null
+                ? () -> 1
+                : maxConnectionsSupplier;
+    }
+
+    /** 本地待认证连接注册结果（本地状态枚举，不作为持久化或 wire code）。 */
     public enum PendingRegisterResult {
         REGISTERED,
         ALREADY_REGISTERED,
@@ -64,6 +72,7 @@ public class LocalConnectionRegistry {
         LIMIT_REACHED
     }
 
+    /** 本地连接摘除结果状态（本地状态枚举，不作为持久化或 wire code）。 */
     public enum LocalDetachStatus {
         REMOVED,
         NOT_FOUND,
@@ -73,23 +82,23 @@ public class LocalConnectionRegistry {
     public record LocalDetachResult(LocalDetachStatus status, UserConnection connection) {
     }
 
-    public ReentrantLock userLock(String userID) {
-        return lockFor(userLocks, userID);
+    public ReentrantLock userLock(String userId) {
+        return lockFor(userLocks, userId);
     }
 
-    public ReentrantLock connectionLock(String connectionID) {
-        return lockFor(connectionLocks, connectionID);
+    public ReentrantLock connectionLock(String connectionId) {
+        return lockFor(connectionLocks, connectionId);
     }
 
     /**
      * 注册未认证连接的 connectionId 与 Channel 索引，并在容量上限内原子预占连接槽位。
      */
     public PendingRegisterResult registerPending(UserConnection connection) {
-        String connectionID = connection.getConnectionID();
-        ReentrantLock lock = connectionLock(connectionID);
+        String connectionId = connection.getConnectionId();
+        ReentrantLock lock = connectionLock(connectionId);
         lock.lock();
         try {
-            UserConnection existing = connectionMap.get(connectionID);
+            UserConnection existing = connectionMap.get(connectionId);
             if (existing != null && existing != connection) {
                 return PendingRegisterResult.DUPLICATE_ID;
             }
@@ -100,8 +109,8 @@ public class LocalConnectionRegistry {
                 return PendingRegisterResult.LIMIT_REACHED;
             }
             try {
-                connectionMap.put(connectionID, connection);
-                channelConnectionMap.put(connection.getChannel(), connectionID);
+                connectionMap.put(connectionId, connection);
+                channelConnectionMap.put(connection.getChannel(), connectionId);
                 return PendingRegisterResult.REGISTERED;
             } catch (RuntimeException exception) {
                 totalConnectionCount.decrementAndGet();
@@ -116,22 +125,22 @@ public class LocalConnectionRegistry {
      * 调用方持有 {@code connectionLock -> userLock} 时提交认证后索引。
      */
     public void bindAuthenticatedIndexesLocked(UserConnection connection) {
-        String connectionID = connection.getConnectionID();
-        String userID = connection.getUserID();
-        connectionMap.put(connectionID, connection);
-        channelConnectionMap.put(connection.getChannel(), connectionID);
-        userConnectionMap.computeIfAbsent(userID, k -> ConcurrentHashMap.newKeySet())
-                .add(connectionID);
+        String connectionId = connection.getConnectionId();
+        String userId = connection.getUserId();
+        connectionMap.put(connectionId, connection);
+        channelConnectionMap.put(connection.getChannel(), connectionId);
+        userConnectionMap.computeIfAbsent(userId, k -> ConcurrentHashMap.newKeySet())
+                .add(connectionId);
         if (connection.getSessionId() != null && !connection.getSessionId().isBlank()) {
             sessionConnectionMap.computeIfAbsent(connection.getSessionId(), k -> ConcurrentHashMap.newKeySet())
-                    .add(connectionID);
+                    .add(connectionId);
         }
-        String deviceKey = buildDeviceKey(userID, connection.getDeviceId());
+        String deviceKey = buildDeviceKey(userId, connection.getDeviceId());
         if (deviceKey != null) {
             deviceConnectionMap.computeIfAbsent(deviceKey, k -> ConcurrentHashMap.newKeySet())
-                    .add(connectionID);
+                    .add(connectionId);
         }
-        if (getUserConnections(userID).size() == 1) {
+        if (getUserConnections(userId).size() == 1) {
             onlineUserCount.incrementAndGet();
         }
     }
@@ -139,33 +148,33 @@ public class LocalConnectionRegistry {
     /**
      * 调用方持有 {@code connectionLock -> userLock} 时更新同连接重认证后的会话索引。
      */
-    public void rebindSessionLocked(String connectionID, String oldSessionId, String newSessionId) {
+    public void rebindSessionLocked(String connectionId, String oldSessionId, String newSessionId) {
         if (oldSessionId != null && !oldSessionId.isBlank()) {
-            removeIndex(sessionConnectionMap, oldSessionId, connectionID);
+            removeIndex(sessionConnectionMap, oldSessionId, connectionId);
         }
         if (newSessionId != null && !newSessionId.isBlank()) {
             sessionConnectionMap.computeIfAbsent(newSessionId, k -> ConcurrentHashMap.newKeySet())
-                    .add(connectionID);
+                    .add(connectionId);
         }
     }
 
     /**
      * 阻塞获取分片锁后摘除连接本地索引并释放连接配额。
      */
-    public UserConnection detachLocal(String connectionID) {
-        ReentrantLock connLock = connectionLock(connectionID);
+    public UserConnection detachLocal(String connectionId) {
+        ReentrantLock connLock = connectionLock(connectionId);
         connLock.lock();
         try {
-            UserConnection current = connectionMap.get(connectionID);
+            UserConnection current = connectionMap.get(connectionId);
             if (current == null) {
                 return null;
             }
-            ReentrantLock uLock = current.getUserID() == null ? null : userLock(current.getUserID());
+            ReentrantLock uLock = current.getUserId() == null ? null : userLock(current.getUserId());
             if (uLock != null) {
                 uLock.lock();
             }
             try {
-                return detachLocalLocked(connectionID);
+                return detachLocalLocked(connectionId);
             } finally {
                 if (uLock != null) {
                     uLock.unlock();
@@ -179,22 +188,22 @@ public class LocalConnectionRegistry {
     /**
      * 非阻塞尝试获取分片锁并摘除连接本地索引，供 Netty EventLoop 回调使用，绝不阻塞 I/O 线程。
      */
-    public LocalDetachResult tryDetachLocalNonBlocking(String connectionID) {
-        ReentrantLock connLock = connectionLock(connectionID);
+    public LocalDetachResult tryDetachLocalNonBlocking(String connectionId) {
+        ReentrantLock connLock = connectionLock(connectionId);
         if (!connLock.tryLock()) {
             return new LocalDetachResult(LocalDetachStatus.LOCK_BUSY, null);
         }
         try {
-            UserConnection current = connectionMap.get(connectionID);
+            UserConnection current = connectionMap.get(connectionId);
             if (current == null) {
                 return new LocalDetachResult(LocalDetachStatus.NOT_FOUND, null);
             }
-            ReentrantLock uLock = current.getUserID() == null ? null : userLock(current.getUserID());
+            ReentrantLock uLock = current.getUserId() == null ? null : userLock(current.getUserId());
             if (uLock != null && !uLock.tryLock()) {
                 return new LocalDetachResult(LocalDetachStatus.LOCK_BUSY, null);
             }
             try {
-                UserConnection removed = detachLocalLocked(connectionID);
+                UserConnection removed = detachLocalLocked(connectionId);
                 return removed == null
                         ? new LocalDetachResult(LocalDetachStatus.NOT_FOUND, null)
                         : new LocalDetachResult(LocalDetachStatus.REMOVED, removed);
@@ -211,63 +220,63 @@ public class LocalConnectionRegistry {
     /**
      * 调用方已持有对应分片锁时摘除全部本地索引并递减在线/总连接计数。
      */
-    public UserConnection detachLocalLocked(String connectionID) {
-        UserConnection connection = connectionMap.remove(connectionID);
+    public UserConnection detachLocalLocked(String connectionId) {
+        UserConnection connection = connectionMap.remove(connectionId);
         if (connection == null) {
             return null;
         }
-        String userID = connection.getUserID();
+        String userId = connection.getUserId();
         connection.markClosed();
         channelConnectionMap.remove(connection.getChannel());
 
-        if (userID != null) {
-            Set<String> userConnections = userConnectionMap.get(userID);
+        if (userId != null) {
+            Set<String> userConnections = userConnectionMap.get(userId);
             if (userConnections != null) {
-                userConnections.remove(connectionID);
+                userConnections.remove(connectionId);
                 if (userConnections.isEmpty()) {
-                    userConnectionMap.remove(userID);
+                    userConnectionMap.remove(userId);
                     onlineUserCount.decrementAndGet();
                 }
             }
         }
         if (connection.getSessionId() != null) {
-            removeIndex(sessionConnectionMap, connection.getSessionId(), connectionID);
+            removeIndex(sessionConnectionMap, connection.getSessionId(), connectionId);
         }
-        String deviceKey = buildDeviceKey(userID, connection.getDeviceId());
+        String deviceKey = buildDeviceKey(userId, connection.getDeviceId());
         if (deviceKey != null) {
-            removeIndex(deviceConnectionMap, deviceKey, connectionID);
+            removeIndex(deviceConnectionMap, deviceKey, connectionId);
         }
         totalConnectionCount.decrementAndGet();
         return connection;
     }
 
-    public UserConnection getConnection(String connectionID) {
-        return connectionMap.get(connectionID);
+    public UserConnection getConnection(String connectionId) {
+        return connectionMap.get(connectionId);
     }
 
     public String getConnectionIdByChannel(Channel channel) {
         return channelConnectionMap.get(channel);
     }
 
-    public void removeChannelMapping(Channel channel, String connectionID) {
-        channelConnectionMap.remove(channel, connectionID);
+    public void removeChannelMapping(Channel channel, String connectionId) {
+        channelConnectionMap.remove(channel, connectionId);
     }
 
     public UserConnection getConnectionByChannel(Channel channel) {
-        String connectionID = channelConnectionMap.get(channel);
-        return connectionID != null ? connectionMap.get(connectionID) : null;
+        String connectionId = channelConnectionMap.get(channel);
+        return connectionId != null ? connectionMap.get(connectionId) : null;
     }
 
-    public List<UserConnection> getUserConnections(String userID) {
-        return getIndexedConnections(userConnectionMap.get(userID));
+    public List<UserConnection> getUserConnections(String userId) {
+        return getIndexedConnections(userConnectionMap.get(userId));
     }
 
-    public List<UserConnection> getSessionConnections(String sessionID) {
-        return getIndexedConnections(sessionConnectionMap.get(sessionID));
+    public List<UserConnection> getSessionConnections(String sessionId) {
+        return getIndexedConnections(sessionConnectionMap.get(sessionId));
     }
 
-    public List<UserConnection> getDeviceConnections(String userID, String deviceID) {
-        String deviceKey = buildDeviceKey(userID, deviceID);
+    public List<UserConnection> getDeviceConnections(String userId, String deviceId) {
+        String deviceKey = buildDeviceKey(userId, deviceId);
         return deviceKey == null ? new ArrayList<>() : getIndexedConnections(deviceConnectionMap.get(deviceKey));
     }
 
@@ -288,7 +297,7 @@ public class LocalConnectionRegistry {
     }
 
     public int getMaxConnections() {
-        return maxConnections;
+        return Math.max(1, maxConnectionsSupplier.getAsInt());
     }
 
     public void clear() {
@@ -300,22 +309,23 @@ public class LocalConnectionRegistry {
     }
 
     private boolean tryAcquireConnectionSlot() {
+        int limit = getMaxConnections();
         long current;
         do {
             current = totalConnectionCount.get();
-            if (current >= maxConnections) {
+            if (current >= limit) {
                 return false;
             }
         } while (!totalConnectionCount.compareAndSet(current, current + 1));
         return true;
     }
 
-    private List<UserConnection> getIndexedConnections(Set<String> connectionIDs) {
-        if (connectionIDs == null || connectionIDs.isEmpty()) {
+    private List<UserConnection> getIndexedConnections(Set<String> connectionIds) {
+        if (connectionIds == null || connectionIds.isEmpty()) {
             return new ArrayList<>();
         }
-        List<UserConnection> result = new ArrayList<>(connectionIDs.size());
-        for (String id : connectionIDs) {
+        List<UserConnection> result = new ArrayList<>(connectionIds.size());
+        for (String id : connectionIds) {
             UserConnection conn = connectionMap.get(id);
             if (conn != null) {
                 result.add(conn);
@@ -324,22 +334,22 @@ public class LocalConnectionRegistry {
         return result;
     }
 
-    private static void removeIndex(Map<String, Set<String>> indexMap, String key, String connectionID) {
+    private static void removeIndex(Map<String, Set<String>> indexMap, String key, String connectionId) {
         Set<String> ids = indexMap.get(key);
         if (ids == null) {
             return;
         }
-        ids.remove(connectionID);
+        ids.remove(connectionId);
         if (ids.isEmpty()) {
             indexMap.remove(key);
         }
     }
 
-    private static String buildDeviceKey(String userID, String deviceID) {
-        if (userID == null || userID.isBlank() || deviceID == null || deviceID.isBlank()) {
+    private static String buildDeviceKey(String userId, String deviceId) {
+        if (userId == null || userId.isBlank() || deviceId == null || deviceId.isBlank()) {
             return null;
         }
-        return userID + ":" + deviceID;
+        return userId + ":" + deviceId;
     }
 
     private static ReentrantLock[] createLocks(int shardCount) {

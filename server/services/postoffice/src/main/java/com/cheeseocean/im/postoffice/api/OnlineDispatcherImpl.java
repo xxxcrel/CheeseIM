@@ -60,7 +60,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
         if (req.getConnectionIds() != null && !req.getConnectionIds().isEmpty()) {
             for (String connectionId : req.getConnectionIds()) {
                 UserConnection connection = connectionManager.getConnection(connectionId);
-                if (connection == null || !req.getUserId().equals(connection.getUserID())) {
+                if (connection == null || !req.getUserId().equals(connection.getUserId())) {
                     results.add(result(connectionId, false, DispatchResultCode.CONNECTION_NOT_FOUND));
                     continue;
                 }
@@ -94,7 +94,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
         if (req.getConnectionIds() != null && !req.getConnectionIds().isEmpty()) {
             for (String connectionId : req.getConnectionIds()) {
                 UserConnection connection = connectionManager.getConnection(connectionId);
-                if (connection == null || !req.getUserId().equals(connection.getUserID())) {
+                if (connection == null || !req.getUserId().equals(connection.getUserId())) {
                     futures.add(CompletableFuture.completedFuture(
                             result(connectionId, false, DispatchResultCode.CONNECTION_NOT_FOUND)));
                     continue;
@@ -168,7 +168,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
             UserConnection connection,
             String userId,
             DispatchPayload payload) {
-        String connectionId = connection.getConnectionID();
+        String connectionId = connection.getConnectionId();
         // 兜底：若未显式携带 deliveryId，则退化为 serverMsgId 作为投递去重键。
         String deliveryId = payload.getDeliveryId();
         if (deliveryId == null && payload.getMsg() != null) {
@@ -243,7 +243,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
             String userId,
             DispatchPayload payload,
             long deadlineNanos) {
-        String connectionId = connection.getConnectionID();
+        String connectionId = connection.getConnectionId();
         String deliveryId = payload.getDeliveryId();
         if (deliveryId == null && payload.getMsg() != null) {
             deliveryId = payload.getMsg().getServerMsgId();

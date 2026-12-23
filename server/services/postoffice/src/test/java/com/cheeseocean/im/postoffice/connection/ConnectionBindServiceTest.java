@@ -95,7 +95,7 @@ class ConnectionBindServiceTest {
         }
         assertFalse(result.get(5, TimeUnit.SECONDS).isSuccess());
         assertFalse(stale.isAuthenticated());
-        assertNull(stale.getUserID());
+        assertNull(stale.getUserId());
         assertEquals(ConnectionState.CLOSED, stale.getState());
         assertNull(manager.getConnection("stale"));
         assertNull(manager.getConnectionByChannel(stale.getChannel()));
@@ -116,7 +116,7 @@ class ConnectionBindServiceTest {
         setup(true);
         UserConnection stale = pending("reused-id");
         LocalConnectionRegistry registry = (LocalConnectionRegistry) ReflectionTestUtils.getField(manager, "registry");
-        ReentrantLock lock = registry.connectionLock(stale.getConnectionID());
+        ReentrantLock lock = registry.connectionLock(stale.getConnectionId());
         CountDownLatch started = new CountDownLatch(1);
         lock.lock();
         Future<Boolean> binding;
@@ -134,7 +134,7 @@ class ConnectionBindServiceTest {
         }
         assertFalse(binding.get(5, TimeUnit.SECONDS));
         assertSame(replacement, manager.getConnection("reused-id"));
-        assertNull(stale.getUserID());
+        assertNull(stale.getUserId());
         assertFalse(stale.isAuthenticated());
         assertEquals(1, manager.getTotalConnectionCount());
         verifyNoInteractions(routes, leases, publisher);
@@ -152,7 +152,7 @@ class ConnectionBindServiceTest {
             default -> fail("unknown test state");
         }
         assertFalse(manager.addConnection(connection, session("session-1")));
-        assertNull(connection.getUserID());
+        assertNull(connection.getUserId());
         assertFalse(connection.isAuthenticated());
         assertEquals(1, manager.getTotalConnectionCount());
         assertTrue(manager.removeConnection("conn-1"));
@@ -236,7 +236,7 @@ class ConnectionBindServiceTest {
         SessionPrincipal otherUser = session("session-3");
         otherUser.setUserId("userB");
         assertFalse(manager.addConnection(connection, otherUser));
-        assertEquals("userA", connection.getUserID());
+        assertEquals("userA", connection.getUserId());
         assertEquals("session-2", connection.getSessionId());
     }
 
@@ -270,6 +270,41 @@ class ConnectionBindServiceTest {
         verify(leases, times(1)).release(any());
     }
 
+    @Test
+    void runtimeMaxConnectionsUpdateShouldTakeEffectImmediately() {
+        ServerProperties properties = new ServerProperties();
+        properties.getConnection().setMaxConnections(1);
+        NodeIdentityProvider nodeIdentity = new NodeIdentityProvider(
+                "test-node", "cheese-im-postoffice", "default", "dev", "unknown", "", "");
+        manager = new ConnectionManager(provider(routes), provider(null), nodeIdentity,
+                properties, provider(leases), provider(publisher));
+
+        Channel ch1 = mock(Channel.class);
+        when(ch1.isActive()).thenReturn(true);
+        UserConnection c1 = new UserConnection();
+        c1.setConnectionId("conn-limit-1");
+        c1.setChannel(ch1);
+        assertTrue(manager.registerPendingConnection(c1));
+
+        Channel ch2 = mock(Channel.class);
+        when(ch2.isActive()).thenReturn(true);
+        UserConnection c2 = new UserConnection();
+        c2.setConnectionId("conn-limit-2");
+        c2.setChannel(ch2);
+        assertFalse(manager.registerPendingConnection(c2), "达到初始连接上限时应拒绝注册");
+
+        properties.getConnection().setMaxConnections(2);
+        assertTrue(manager.registerPendingConnection(c2), "上调 maxConnections 后应立即允许新连接");
+
+        properties.getConnection().setMaxConnections(1);
+        Channel ch3 = mock(Channel.class);
+        when(ch3.isActive()).thenReturn(true);
+        UserConnection c3 = new UserConnection();
+        c3.setConnectionId("conn-limit-3");
+        c3.setChannel(ch3);
+        assertFalse(manager.registerPendingConnection(c3), "下调 maxConnections 后应立即收紧准入");
+    }
+
     private void setup(boolean enforceLease) {
         ServerProperties properties = new ServerProperties();
         properties.getLoginLease().setEnforce(enforceLease);
@@ -285,7 +320,7 @@ class ConnectionBindServiceTest {
         Channel channel = mock(Channel.class);
         when(channel.isActive()).thenReturn(true);
         UserConnection connection = new UserConnection();
-        connection.setConnectionID(id);
+        connection.setConnectionId(id);
         connection.setChannel(channel);
         connection.setState(ConnectionState.PENDING);
         assertTrue(manager.registerPendingConnection(connection));

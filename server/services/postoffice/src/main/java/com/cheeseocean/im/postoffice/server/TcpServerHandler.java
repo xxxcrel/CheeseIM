@@ -2,6 +2,7 @@ package com.cheeseocean.im.postoffice.server;
 
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.util.IdGenerator;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
@@ -26,7 +27,7 @@ public class TcpServerHandler extends AbstractGatewayChannelHandler<ClientEnvelo
             BusinessMessageExecutor businessMessageExecutor,
             ServerProperties serverProperties) {
         super(connectionManager, messageHandlerFactory, businessMessageExecutor,
-                serverProperties.getTcp().getAuthTimeoutSeconds());
+                () -> serverProperties.getTcp().getAuthTimeoutSeconds());
     }
 
     @Override
@@ -36,36 +37,37 @@ public class TcpServerHandler extends AbstractGatewayChannelHandler<ClientEnvelo
 
     @Override
     public void channelActive(ChannelHandlerContext ctx) throws Exception {
-        logger.debug("TCP connection established: {}", ctx.channel().remoteAddress());
+        log.debug("event=tcp_channel_active remote={}", ctx.channel().remoteAddress());
         try {
-            String connectionID = IdGenerator.generateUUID();
-            String clientIP = getClientIP(ctx);
+            String connectionId = IdGenerator.generateUUID();
+            String clientIp = getClientIp(ctx);
 
             UserConnection connection = new UserConnection();
-            connection.setConnectionID(connectionID);
+            connection.setConnectionId(connectionId);
             connection.setChannel(ctx.channel());
-            connection.setClientIP(clientIP);
+            connection.setClientIp(clientIp);
             connection.setProtocol("TCP");
 
             if (!connectionManager.registerPendingConnection(connection)) {
-                logger.warn("Failed to register pending TCP connection: connectionID={}, remoteAddress={}",
-                        connectionID, ctx.channel().remoteAddress());
+                log.warn("event=tcp_pending_register_failed connectionId={} remote={}",
+                        connectionId, ctx.channel().remoteAddress());
                 ctx.close();
                 return;
             }
 
-            logger.debug("TCP connection created: connectionID={}, clientIP={}", connectionID, clientIP);
+            log.debug("event=tcp_connection_created connectionId={} clientIp={}", connectionId, clientIp);
             scheduleAuthTimeoutCheck(ctx, connection);
             sendMessage(ctx, ServerEnvelope.connect("system", "连接成功"));
         } catch (Exception e) {
-            logger.error("Failed to handle TCP connection active", e);
+            log.error("event=tcp_channel_active_failed", SafeLogSanitizer.sanitizeThrowable(e));
             ctx.close();
         }
     }
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
-        logger.error("Exception in TCP connection: {}", ctx.channel().remoteAddress(), cause);
+        log.error("event=tcp_channel_exception remote={}",
+                ctx.channel().remoteAddress(), SafeLogSanitizer.sanitizeThrowable(cause));
         ctx.close();
     }
 

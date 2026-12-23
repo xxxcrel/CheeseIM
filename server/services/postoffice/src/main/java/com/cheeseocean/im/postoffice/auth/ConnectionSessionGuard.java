@@ -91,7 +91,7 @@ public class ConnectionSessionGuard {
                         : PlatformType.UNKNOWN;
                 long effectiveExpiresAt = expiresAt > 0L ? expiresAt : Long.MAX_VALUE;
                 ImTokenPrincipal principal = new ImTokenPrincipal(
-                        connection.getUserID(),
+                        connection.getUserId(),
                         connection.getDeviceId(),
                         platform.getCode(),
                         platform.getWireName(),
@@ -114,7 +114,7 @@ public class ConnectionSessionGuard {
      * 按连接 ID 施加确定性 [-8%, 0%] 向下校验周期抖动，在不突破撤销 SLA 上界的前提下打散重连风暴后的固定周期回波。
      */
     private long effectiveIntervalMillis(UserConnection connection) {
-        String connId = connection == null ? null : connection.getConnectionID();
+        String connId = connection == null ? null : connection.getConnectionId();
         if (connId == null || connId.isBlank() || validationIntervalMillis <= 5_000L) {
             return validationIntervalMillis;
         }

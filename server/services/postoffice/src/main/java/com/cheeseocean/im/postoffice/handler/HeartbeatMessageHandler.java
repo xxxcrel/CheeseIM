@@ -25,7 +25,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class HeartbeatMessageHandler implements MessageHandler {
 
-    private static final Logger logger = CommonLoggers.POSTOFFICE;
+    private static final Logger log = CommonLoggers.POSTOFFICE;
 
     private final RouteHeartbeatBuffer routeHeartbeatBuffer;
     private final ConnectionSessionGuard connectionSessionGuard;
@@ -66,14 +66,14 @@ public class HeartbeatMessageHandler implements MessageHandler {
             loginLeaseHeartbeatBuffer.record(connection);
 
             ServerEnvelope heartbeatResp = ServerEnvelope.heartbeat(requestId, "pong");
-            logger.debug("event=heartbeat_processed requestId={} userId={} connectionId={} count={}",
-                    requestId, connection.getUserID(), connection.getConnectionID(), connection.getHeartbeatCount());
+            log.debug("event=heartbeat_processed requestId={} userId={} connectionId={} count={}",
+                    requestId, connection.getUserId(), connection.getConnectionId(), connection.getHeartbeatCount());
             return HandleResult.success(heartbeatResp);
         } catch (IllegalStateException e) {
             return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.INTERNAL_ERROR);
         } catch (Exception e) {
-            logger.error("event=heartbeat_failed requestId={} connectionId={}",
-                    requestId, connection.getConnectionID(), SafeLogSanitizer.sanitizeThrowable(e));
+            log.error("event=heartbeat_failed requestId={} connectionId={}",
+                    requestId, connection.getConnectionId(), SafeLogSanitizer.sanitizeThrowable(e));
             return GatewayErrorMapper.failure(requestId, GatewayErrorMapper.mapException(e));
         }
     }

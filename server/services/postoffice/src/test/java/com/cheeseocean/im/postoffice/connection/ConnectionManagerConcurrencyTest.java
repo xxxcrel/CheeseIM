@@ -96,7 +96,7 @@ class ConnectionManagerConcurrencyTest {
         Channel channel = mock(Channel.class);
         when(channel.isActive()).thenReturn(true);
         UserConnection conn = new UserConnection();
-        conn.setConnectionID(connId);
+        conn.setConnectionId(connId);
         conn.setChannel(channel);
         assertTrue(manager.registerPendingConnection(conn));
         return conn;

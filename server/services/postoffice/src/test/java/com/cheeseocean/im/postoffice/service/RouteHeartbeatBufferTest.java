@@ -37,13 +37,13 @@ class RouteHeartbeatBufferTest {
         buffer.record(null);
 
         UserConnection missingUser = new UserConnection();
-        missingUser.setConnectionID("conn-1");
+        missingUser.setConnectionId("conn-1");
         missingUser.setDeviceId("dev-1");
         buffer.record(missingUser);
 
         UserConnection missingDevice = new UserConnection();
-        missingDevice.setConnectionID("conn-2");
-        missingDevice.setUserID("u1");
+        missingDevice.setConnectionId("conn-2");
+        missingDevice.setUserId("u1");
         buffer.record(missingDevice);
 
         buffer.flushDue();
@@ -65,25 +65,25 @@ class RouteHeartbeatBufferTest {
 
         EmbeddedChannel activeChannel = new EmbeddedChannel();
         UserConnection activeConn = new UserConnection();
-        activeConn.setConnectionID("conn-active");
-        activeConn.setUserID("u1");
+        activeConn.setConnectionId("conn-active");
+        activeConn.setUserId("u1");
         activeConn.setDeviceId("dev-1");
         activeConn.setSessionId("sess-1");
-        activeConn.setAuthenticated("token-1");
+        activeConn.markAuthenticated();
         activeConn.setChannel(activeChannel);
         activeConn.setLastActiveTime(123456L);
 
         UserConnection unauthenticatedConn = new UserConnection();
-        unauthenticatedConn.setConnectionID("conn-unauth");
-        unauthenticatedConn.setUserID("u2");
+        unauthenticatedConn.setConnectionId("conn-unauth");
+        unauthenticatedConn.setUserId("u2");
         unauthenticatedConn.setDeviceId("dev-2");
         unauthenticatedConn.setChannel(new EmbeddedChannel());
 
         UserConnection closedConn = new UserConnection();
-        closedConn.setConnectionID("conn-closed");
-        closedConn.setUserID("u3");
+        closedConn.setConnectionId("conn-closed");
+        closedConn.setUserId("u3");
         closedConn.setDeviceId("dev-3");
-        closedConn.setAuthenticated("token-3");
+        closedConn.markAuthenticated();
 
         when(connectionManager.activeConnections())
                 .thenReturn(List.of(activeConn, unauthenticatedConn, closedConn));
@@ -116,8 +116,8 @@ class RouteHeartbeatBufferTest {
         RouteHeartbeatBuffer buffer = new RouteHeartbeatBuffer(writer, properties, provider);
 
         UserConnection conn = new UserConnection();
-        conn.setConnectionID("conn-1");
-        conn.setUserID("u1");
+        conn.setConnectionId("conn-1");
+        conn.setUserId("u1");
         conn.setDeviceId("dev-1");
         conn.setSessionId("sess-1");
         conn.setLastActiveTime(1000L);

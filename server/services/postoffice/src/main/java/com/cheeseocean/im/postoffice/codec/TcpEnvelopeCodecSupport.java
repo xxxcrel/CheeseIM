@@ -124,6 +124,7 @@ final class TcpEnvelopeCodecSupport {
             case TCP_REVOKE_MSG_NOTIFY -> ProtoEnvelopeMapper.toProto(envelope).getChatRevokeNotify().toByteArray();
             case TCP_TYPING_NOTIFY -> ProtoEnvelopeMapper.toProto(envelope).getChatTypingNotify().toByteArray();
             case TCP_DELIVERY_NOTIFY -> ProtoEnvelopeMapper.toProto(envelope).getChatDeliveryNotify().toByteArray();
+            case TCP_FORCE_LOGOUT_NOTIFY -> ProtoEnvelopeMapper.toProto(envelope).getForceLogout().toByteArray();
             case TCP_SERVER_GOAWAY_NOTIFY -> ProtoEnvelopeMapper.toProto(envelope).getServerGoaway().toByteArray();
             case TCP_RECV_MSG_NOTIFY,
                     TCP_FRIEND_APPLICATION_NOTIFY,

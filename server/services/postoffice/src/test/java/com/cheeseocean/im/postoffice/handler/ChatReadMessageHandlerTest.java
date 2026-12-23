@@ -59,10 +59,10 @@ class ChatReadMessageHandlerTest {
 
     private static UserConnection connection() {
         UserConnection connection = new UserConnection();
-        connection.setConnectionID("conn-1");
-        connection.setUserID("user-1");
-        connection.setAuthenticated("token");
-        connection.setUserID("user-1");
+        connection.setConnectionId("conn-1");
+        connection.setUserId("user-1");
+        connection.markAuthenticated();
+        connection.setUserId("user-1");
         connection.setState(ConnectionState.AUTHENTICATED);
         return connection;
     }

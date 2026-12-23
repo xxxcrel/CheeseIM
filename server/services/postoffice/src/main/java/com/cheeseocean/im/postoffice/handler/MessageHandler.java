@@ -64,9 +64,5 @@ public interface MessageHandler {
             result.setShouldClose(true);
             return result;
         }
-
-        public boolean isCloseConnection() {
-            return shouldClose;
-        }
     }
 }

@@ -141,11 +141,11 @@ class BusinessExecutorIsolationTest {
 
     private static UserConnection authenticatedConnection() {
         UserConnection connection = new UserConnection();
-        connection.setConnectionID("conn-iso-1");
-        connection.setUserID("u1");
+        connection.setConnectionId("conn-iso-1");
+        connection.setUserId("u1");
         connection.setDeviceId("dev-1");
-        connection.setAuthenticated("ticket");
-        connection.setUserID("u1");
+        connection.markAuthenticated();
+        connection.setUserId("u1");
         connection.setState(ConnectionState.AUTHENTICATED);
         return connection;
     }

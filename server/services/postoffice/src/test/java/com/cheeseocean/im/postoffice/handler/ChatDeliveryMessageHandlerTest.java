@@ -28,8 +28,8 @@ class ChatDeliveryMessageHandlerTest {
         when(service.acknowledge("u2", "ios-1", "s:u1:u2", 9L, "op-1")).thenReturn(update);
         ChatDeliveryMessageHandler handler = new ChatDeliveryMessageHandler(mock(ConnectionSessionGuard.class));
         ReflectionTestUtils.setField(handler, "deliveryStateService", service);
-        UserConnection connection = new UserConnection(); connection.setUserID("u2"); connection.setDeviceId("ios-1");
-        connection.setAuthenticated("token");
+        UserConnection connection = new UserConnection(); connection.setUserId("u2"); connection.setDeviceId("ios-1");
+        connection.markAuthenticated();
         ClientEnvelope envelope = new ClientEnvelope(); envelope.setCommand(CommandType.CHAT_DELIVERY); envelope.setRequestId("op-1");
         envelope.setBody(ProtoChatDeliveryAckCommand.newBuilder().setConversationId("s:u1:u2")
                 .setMaxDeliveredSeq(9L).setDeviceId("ios-1").setOpId("op-1").build().toByteArray());

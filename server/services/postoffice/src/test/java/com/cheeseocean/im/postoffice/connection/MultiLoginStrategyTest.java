@@ -54,9 +54,21 @@ class MultiLoginStrategyTest {
                 MultiLoginStrategy.SAME_CLASS_KICK.getConnectionsToKick(newMiniWeb, existing));
     }
 
+    @Test
+    void platformClassNameShouldClassifyAllPlatformCategories() {
+        assertEquals("MOBILE", MultiLoginStrategy.platformClassName(PlatformType.IOS));
+        assertEquals("MOBILE", MultiLoginStrategy.platformClassName(PlatformType.ANDROID));
+        assertEquals("PC", MultiLoginStrategy.platformClassName(PlatformType.WINDOWS));
+        assertEquals("PC", MultiLoginStrategy.platformClassName(PlatformType.OSX));
+        assertEquals("WEB", MultiLoginStrategy.platformClassName(PlatformType.WEB));
+        assertEquals("WEB", MultiLoginStrategy.platformClassName(PlatformType.MINI_WEB));
+        assertEquals("UNKNOWN", MultiLoginStrategy.platformClassName(PlatformType.UNKNOWN));
+        assertEquals("UNKNOWN", MultiLoginStrategy.platformClassName(null));
+    }
+
     private static UserConnection conn(String id, PlatformType platformType) {
         UserConnection conn = new UserConnection();
-        conn.setConnectionID(id);
+        conn.setConnectionId(id);
         conn.setPlatformType(platformType);
         return conn;
     }

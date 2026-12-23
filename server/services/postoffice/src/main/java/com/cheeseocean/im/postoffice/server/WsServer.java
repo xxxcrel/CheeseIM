@@ -1,31 +1,17 @@
 package com.cheeseocean.im.postoffice.server;
 
-import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import io.netty.bootstrap.ServerBootstrap;
-import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInitializer;
-import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
-import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 import io.netty.handler.codec.http.websocketx.extensions.compression.WebSocketServerCompressionHandler;
 import io.netty.handler.ssl.SslContext;
-import io.netty.handler.ssl.SslContextBuilder;
-import io.netty.handler.ssl.util.SelfSignedCertificate;
 import io.netty.handler.timeout.IdleStateHandler;
-import lombok.RequiredArgsConstructor;
-import org.slf4j.Logger;
-import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 
-import jakarta.annotation.PreDestroy;
-import javax.net.ssl.SSLException;
-import java.io.File;
-import java.security.cert.CertificateException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -34,120 +20,62 @@ import java.util.concurrent.TimeUnit;
  * @author xxxcrel
  */
 @Component
-@RequiredArgsConstructor
-public class WsServer implements CommandLineRunner, Server {
+public class WsServer extends AbstractNettyGatewayServer {
 
-    private static final Logger logger = CommonLoggers.POSTOFFICE;
-
-    private final ServerProperties serverProperties;
     private final WsServerHandler wsServerHandler;
-    private final NettyTransportSupport transportSupport;
-    private final OutboundBackpressureHandler sharedBackpressureHandler = new OutboundBackpressureHandler();
-    private ServerProperties.WebSocketConfig websocketConfig;
-    private ChannelFuture channelFuture;
+
+    public WsServer(
+            ServerProperties serverProperties,
+            WsServerHandler wsServerHandler,
+            NettyTransportSupport transportSupport) {
+        super(serverProperties, transportSupport);
+        this.wsServerHandler = wsServerHandler;
+    }
 
     @Override
-    public void run(String... args) throws Exception {
-        websocketConfig = serverProperties.getWebsocket();
-        if (websocketConfig.isEnabled()) {
-            start();
-        } else {
-            logger.info("WebSocket Server is disabled");
-        }
+    protected String serverName() {
+        return "WebSocket";
     }
 
-    public void start() throws Exception {
-        logger.debug("Starting WebSocket Server with config: {}", websocketConfig);
-
-        WsChannelInitializer channelInitializer = new WsChannelInitializer();
-        channelInitializer.initSslContext();
-
-        try {
-            ServerBootstrap bootstrap = new ServerBootstrap();
-            bootstrap.group(transportSupport.bossGroup(), transportSupport.workerGroup())
-                    .channel(transportSupport.serverChannelClass())
-                    .childHandler(channelInitializer)
-                    .option(ChannelOption.SO_BACKLOG, websocketConfig.getBacklog())
-                    .option(ChannelOption.SO_REUSEADDR, true)
-                    .childOption(ChannelOption.TCP_NODELAY, websocketConfig.isTcpNoDelay())
-                    .childOption(ChannelOption.SO_KEEPALIVE, websocketConfig.isKeepAlive())
-                    .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(
-                            websocketConfig.getWriteBufferLowWaterMark(),
-                            websocketConfig.getWriteBufferHighWaterMark()));
-            transportSupport.configureNativeOptions(bootstrap);
-            if (websocketConfig.getReceiveBufferSize() > 0) {
-                bootstrap.childOption(ChannelOption.SO_RCVBUF, websocketConfig.getReceiveBufferSize());
-            }
-            if (websocketConfig.getSendBufferSize() > 0) {
-                bootstrap.childOption(ChannelOption.SO_SNDBUF, websocketConfig.getSendBufferSize());
-            }
-
-            channelFuture = bootstrap.bind(websocketConfig.getPort()).sync();
-
-            logger.info("WebSocket listening on {}://localhost:{}{} (transport={}, workers={}, maxConn={})",
-                    websocketConfig.getSsl().isEnabled() ? "wss" : "ws",
-                    websocketConfig.getPort(),
-                    websocketConfig.getPath(),
-                    transportSupport.transportMode(),
-                    websocketConfig.getActualWorkerThreads(),
-                    serverProperties.getConnection().getMaxConnections());
-
-        } catch (Exception e) {
-            logger.error("Failed to start WebSocket Server", e);
-            shutdown();
-            throw e;
-        }
+    @Override
+    protected boolean isEnabled() {
+        return serverProperties.getWebsocket().isEnabled();
     }
 
-    @PreDestroy
-    public void shutdown() {
-        logger.info("Shutting down WebSocket Server...");
-
-        try {
-            if (channelFuture != null) {
-                channelFuture.channel().close().sync();
-            }
-
-        } catch (Exception e) {
-            logger.error("Error during server shutdown", e);
-        }
-
-        logger.info("WebSocket Server shutdown completed");
+    @Override
+    protected ServerProperties.BaseTransportConfig transportConfig() {
+        return serverProperties.getWebsocket();
     }
 
-    public boolean isRunning() {
-        return channelFuture != null && channelFuture.channel().isActive();
+    @Override
+    protected ChannelInitializer<SocketChannel> createChannelInitializer(SslContext sslContext) {
+        return new WsChannelInitializer(sslContext);
+    }
+
+    @Override
+    protected void logStarted() {
+        ServerProperties.WebSocketConfig websocketConfig = serverProperties.getWebsocket();
+        log.info("event=ws_server_listening scheme={} port={} path={} transport={} workers={} maxConn={}",
+                websocketConfig.getSsl().isEnabled() ? "wss" : "ws",
+                websocketConfig.getPort(),
+                websocketConfig.getPath(),
+                transportSupport.transportMode(),
+                websocketConfig.getActualWorkerThreads(),
+                serverProperties.getConnection().getMaxConnections());
     }
 
     class WsChannelInitializer extends ChannelInitializer<SocketChannel> {
 
-        private SslContext sslContext;
+        private final SslContext sslContext;
 
-        public void initSslContext() throws CertificateException, SSLException {
-            ServerProperties.WebSocketConfig websocketConfig = serverProperties.getWebsocket();
-            ServerProperties.SslConfig       sslConfig       = websocketConfig.getSsl();
-
-            if (sslConfig.isEnabled()) {
-                if (!sslConfig.getCertPath().isEmpty() && !sslConfig.getKeyPath().isEmpty()) {
-                    File certFile = new File(sslConfig.getCertPath());
-                    File keyFile  = new File(sslConfig.getKeyPath());
-                    sslContext = SslContextBuilder.forServer(certFile, keyFile).build();
-                    logger.info("SSL enabled with custom certificate: cert={}, key={}",
-                            sslConfig.getCertPath(), sslConfig.getKeyPath());
-                } else {
-                    @SuppressWarnings("deprecation")
-                    SelfSignedCertificate ssc = new SelfSignedCertificate();
-                    // 未配置证书路径时生成自签名证书，仅限开发测试环境使用。
-                    sslContext = SslContextBuilder.forServer(ssc.certificate(), ssc.privateKey()).build();
-                    logger.warn("SSL enabled with self-signed certificate (development only)");
-                }
-            }
+        WsChannelInitializer(SslContext sslContext) {
+            this.sslContext = sslContext;
         }
 
         @Override
         protected void initChannel(SocketChannel ch) throws Exception {
             ServerProperties.WebSocketConfig websocketConfig = serverProperties.getWebsocket();
-            ChannelPipeline                  pipeline        = ch.pipeline();
+            ChannelPipeline pipeline = ch.pipeline();
 
             if (sslContext != null) {
                 pipeline.addLast("ssl", sslContext.newHandler(ch.alloc()));
@@ -178,7 +106,7 @@ public class WsServer implements CommandLineRunner, Server {
             pipeline.addLast("outbound-backpressure", sharedBackpressureHandler);
             pipeline.addLast("websocket-handler", wsServerHandler);
 
-            logger.debug("Channel initialized: {}", ch.remoteAddress());
+            log.debug("event=ws_pipeline_initialized remote={}", ch.remoteAddress());
         }
     }
 }

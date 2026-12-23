@@ -10,7 +10,7 @@ import java.util.function.LongSupplier;
  * 网关单节点 AUTH 准入令牌桶限流器。
  *
  * <p>用于在断网重连风暴场景下平滑削峰，保护 Redis 撤销检查与路由注册不被瞬时打垮；
- * 触发限流时在调用 {@code ImTokenAuthenticator.authenticate} 之前快速返回 429，
+ * 触发限流时在调用 {@code ImTokenAuthenticator.authenticate} 之前快速返回 {@code ErrorCode.RATE_LIMITED}，
  * 便于客户端按退避策略携带原 IM Token 重试。</p>
  *
  * @author xxxcrel
@@ -20,57 +20,90 @@ public class AuthAdmissionLimiter {
 
     private static final double NANOS_PER_SECOND = 1_000_000_000.0;
 
-    private final int ratePerSecond;
-    private final int burstCapacity;
+    private final ServerProperties.ConnectionConfig connectionConfig;
     private final LongSupplier nanoClock;
+    private volatile int lastRatePerSecond;
+    private int lastBurstCapacity;
     private double availableTokens;
     private long lastRefillNanos;
 
     @Autowired
     public AuthAdmissionLimiter(ServerProperties serverProperties) {
-        this(
-                serverProperties == null || serverProperties.getConnection() == null
-                        ? 0
-                        : serverProperties.getConnection().getAuthRateLimitPerSecond(),
-                serverProperties == null || serverProperties.getConnection() == null
-                        ? 0
-                        : serverProperties.getConnection().getActualAuthRateLimitBurst(),
-                System::nanoTime
-        );
+        this(serverProperties, System::nanoTime);
     }
 
-    AuthAdmissionLimiter(int ratePerSecond, int burstCapacity, LongSupplier nanoClock) {
-        this.ratePerSecond = Math.max(0, ratePerSecond);
-        this.burstCapacity = this.ratePerSecond <= 0 ? 0 : Math.max(1, burstCapacity);
+    private AuthAdmissionLimiter(ServerProperties serverProperties, LongSupplier nanoClock) {
+        this.connectionConfig = serverProperties == null ? null : serverProperties.getConnection();
         this.nanoClock = nanoClock == null ? System::nanoTime : nanoClock;
-        this.availableTokens = this.burstCapacity;
+        int initialRate = currentRatePerSecond();
+        int initialBurst = currentBurstCapacity(initialRate);
+        this.lastRatePerSecond = initialRate;
+        this.lastBurstCapacity = initialBurst;
+        this.availableTokens = initialBurst;
         this.lastRefillNanos = this.nanoClock.getAsLong();
     }
 
+    static AuthAdmissionLimiter withClock(ServerProperties serverProperties, LongSupplier nanoClock) {
+        return new AuthAdmissionLimiter(serverProperties, nanoClock);
+    }
+
     public boolean isEnabled() {
-        return ratePerSecond > 0;
+        return currentRatePerSecond() > 0;
     }
 
     /**
      * 尝试消耗 1 枚准入令牌；未开启限流时恒返回 {@code true}。
      */
     public boolean tryAcquire() {
-        if (ratePerSecond <= 0) {
+        int rate = currentRatePerSecond();
+        if (rate <= 0) {
+            if (lastRatePerSecond > 0) {
+                synchronized (this) {
+                    if (currentRatePerSecond() <= 0) {
+                        lastRatePerSecond = 0;
+                        lastBurstCapacity = 0;
+                        availableTokens = 0.0;
+                    }
+                }
+            }
             return true;
         }
+        int burst = currentBurstCapacity(rate);
         synchronized (this) {
             long now = nanoClock.getAsLong();
-            long elapsedNanos = Math.max(0L, now - lastRefillNanos);
-            if (elapsedNanos > 0L) {
-                double added = (elapsedNanos / NANOS_PER_SECOND) * ratePerSecond;
-                availableTokens = Math.min(burstCapacity, availableTokens + added);
+            if (lastRatePerSecond <= 0) {
+                // 从不限流切换为开启限流时，按当前突发容量初始化可用令牌并重置时间基线。
+                availableTokens = burst;
                 lastRefillNanos = now;
+            } else {
+                long elapsedNanos = Math.max(0L, now - lastRefillNanos);
+                if (elapsedNanos > 0L) {
+                    double added = (elapsedNanos / NANOS_PER_SECOND) * rate;
+                    availableTokens = Math.min(burst, availableTokens + added);
+                    lastRefillNanos = now;
+                }
+                if (rate != lastRatePerSecond || burst != lastBurstCapacity) {
+                    availableTokens = Math.min(burst, availableTokens);
+                }
             }
+            lastRatePerSecond = rate;
+            lastBurstCapacity = burst;
             if (availableTokens >= 1.0) {
                 availableTokens -= 1.0;
                 return true;
             }
             return false;
         }
+    }
+
+    private int currentRatePerSecond() {
+        return connectionConfig == null ? 0 : Math.max(0, connectionConfig.getAuthRateLimitPerSecond());
+    }
+
+    private int currentBurstCapacity(int rate) {
+        if (rate <= 0 || connectionConfig == null) {
+            return 0;
+        }
+        return Math.max(1, connectionConfig.getActualAuthRateLimitBurst());
     }
 }

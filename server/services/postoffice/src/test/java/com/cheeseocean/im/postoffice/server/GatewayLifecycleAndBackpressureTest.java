@@ -185,13 +185,13 @@ class GatewayLifecycleAndBackpressureTest {
             assertTrue(bothAccepted.await(3, TimeUnit.SECONDS));
             UserConnection connA = manager.getConnectionByChannel(serverConnA.get());
             assertNotNull(connA);
-            manager.removeConnection(connA.getConnectionID());
+            manager.removeConnection(connA.getConnectionId());
             UserConnection boundA = authenticatedConnection(manager, serverConnA.get(), "conn-a", "user-a", "dev-a", "sess-a");
             assertNotNull(boundA);
 
             UserConnection connB = manager.getConnectionByChannel(serverConnB.get());
             assertNotNull(connB);
-            manager.removeConnection(connB.getConnectionID());
+            manager.removeConnection(connB.getConnectionId());
             UserConnection boundB = authenticatedConnection(manager, serverConnB.get(), "conn-b", "user-b", "dev-b", "sess-b");
             assertNotNull(boundB);
 
@@ -516,7 +516,7 @@ class GatewayLifecycleAndBackpressureTest {
             String deviceId,
             String sessionId) {
         UserConnection conn = new UserConnection();
-        conn.setConnectionID(connId);
+        conn.setConnectionId(connId);
         conn.setChannel(channel);
         conn.setProtocol("TCP");
         conn.setState(ConnectionState.PENDING);

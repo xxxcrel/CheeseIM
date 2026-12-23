@@ -57,15 +57,6 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             ConnectionManager connectionManager,
             ExecutorService controlExecutor,
             ExecutorService[] deliveryShards,
-            String authToken) {
-        this(onlineDispatcher, connectionManager, controlExecutor, deliveryShards, authToken, null);
-    }
-
-    public GatewayPushServerHandler(
-            OnlineDispatcher onlineDispatcher,
-            ConnectionManager connectionManager,
-            ExecutorService controlExecutor,
-            ExecutorService[] deliveryShards,
             String authToken,
             LifecycleStateProvider lifecycleStateProvider) {
         this.onlineDispatcher = onlineDispatcher;
@@ -143,7 +134,15 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             itemFutures.add(itemFuture);
             ExecutorService shard = selectDeliveryShard(req);
             try {
-                shard.execute(() -> dispatchSingleItem(req, itemFuture));
+                shard.execute(() -> dispatchDelivery(req, "gateway_push_batch")
+                        .whenComplete((result, throwable) -> {
+                            if (throwable != null) {
+                                itemFuture.complete(new GatewayPushFrame.BatchItemResult(
+                                        GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(throwable)));
+                            } else {
+                                itemFuture.complete(result);
+                            }
+                        }));
             } catch (RejectedExecutionException exception) {
                 itemFuture.complete(
                         new GatewayPushFrame.BatchItemResult(GatewayPushStatus.REJECTED, "executor overloaded"));
@@ -160,35 +159,6 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
                 });
     }
 
-    private void dispatchSingleItem(
-            DispatchMessageReq req,
-            CompletableFuture<GatewayPushFrame.BatchItemResult> itemFuture) {
-        try {
-            if (onlineDispatcher instanceof AsyncOnlineDispatcher asyncDispatcher) {
-                asyncDispatcher.dispatchMessageAsync(req).whenComplete((resp, throwable) -> {
-                    if (throwable != null) {
-                        log.warn("event=gateway_push_batch_async_failed userId={}",
-                                req.getUserId(), SafeLogSanitizer.sanitizeThrowable(throwable));
-                        itemFuture.complete(new GatewayPushFrame.BatchItemResult(
-                                GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(throwable)));
-                        return;
-                    }
-                    GatewayPushStatus status = classifyForCurrentLifecycle(resp);
-                    itemFuture.complete(new GatewayPushFrame.BatchItemResult(status, status.getDesc()));
-                });
-                return;
-            }
-            DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
-            GatewayPushStatus status = classifyForCurrentLifecycle(resp);
-            itemFuture.complete(new GatewayPushFrame.BatchItemResult(status, status.getDesc()));
-        } catch (Exception exception) {
-            log.warn("event=gateway_push_batch_failed userId={}",
-                    req.getUserId(), SafeLogSanitizer.sanitizeThrowable(exception));
-            itemFuture.complete(new GatewayPushFrame.BatchItemResult(
-                    GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(exception)));
-        }
-    }
-
     private void handleDelivery(ChannelHandlerContext ctx, GatewayPushFrame frame) {
         long requestId = frame.getRequestId();
         DispatchMessageReq req = frame.getDeliveryReq();
@@ -196,29 +166,38 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
             writeFrame(ctx, GatewayPushFrame.response(requestId, GatewayPushStatus.REJECTED, "deliveryReq missing"));
             return;
         }
+        dispatchDelivery(req, "gateway_push").whenComplete((result, ignored) -> {
+            int code = result.getStatusCode() == null ? GatewayPushStatus.FAILED.getCode() : result.getStatusCode();
+            writeFrame(ctx, GatewayPushFrame.response(
+                    requestId, GatewayPushStatus.fromCode(code), result.getMessage()));
+        });
+    }
+
+    private CompletableFuture<GatewayPushFrame.BatchItemResult> dispatchDelivery(
+            DispatchMessageReq req,
+            String logPrefix) {
         try {
             if (onlineDispatcher instanceof AsyncOnlineDispatcher asyncDispatcher) {
-                asyncDispatcher.dispatchMessageAsync(req).whenComplete((resp, throwable) -> {
+                return asyncDispatcher.dispatchMessageAsync(req).handle((resp, throwable) -> {
                     if (throwable != null) {
-                        log.warn("event=gateway_push_async_failed userId={}",
-                                req.getUserId(), SafeLogSanitizer.sanitizeThrowable(throwable));
-                        writeFrame(ctx, GatewayPushFrame.response(
-                                requestId, GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(throwable)));
-                        return;
+                        log.warn("event={}_async_failed userId={}",
+                                logPrefix, req.getUserId(), SafeLogSanitizer.sanitizeThrowable(throwable));
+                        return new GatewayPushFrame.BatchItemResult(
+                                GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(throwable));
                     }
                     GatewayPushStatus status = classifyForCurrentLifecycle(resp);
-                    writeFrame(ctx, GatewayPushFrame.response(requestId, status, status.getDesc()));
+                    return new GatewayPushFrame.BatchItemResult(status, status.getDesc());
                 });
-                return;
             }
             DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
             GatewayPushStatus status = classifyForCurrentLifecycle(resp);
-            writeFrame(ctx, GatewayPushFrame.response(requestId, status, status.getDesc()));
+            return CompletableFuture.completedFuture(
+                    new GatewayPushFrame.BatchItemResult(status, status.getDesc()));
         } catch (Exception exception) {
-            log.warn("event=gateway_push_failed userId={}",
-                    req.getUserId(), SafeLogSanitizer.sanitizeThrowable(exception));
-            writeFrame(ctx, GatewayPushFrame.response(
-                    requestId, GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(exception)));
+            log.warn("event={}_failed userId={}",
+                    logPrefix, req.getUserId(), SafeLogSanitizer.sanitizeThrowable(exception));
+            return CompletableFuture.completedFuture(new GatewayPushFrame.BatchItemResult(
+                    GatewayPushStatus.FAILED, SafeLogSanitizer.exceptionSummary(exception)));
         }
     }
 

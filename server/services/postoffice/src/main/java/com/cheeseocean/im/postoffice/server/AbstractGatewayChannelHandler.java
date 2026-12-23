@@ -23,6 +23,7 @@ import org.slf4j.Logger;
 import java.net.InetSocketAddress;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntSupplier;
 
 /**
  * 网关长连接入站处理器公共基类，统一 TCP 与 WebSocket 的连接生命周期、心跳快路径、
@@ -33,22 +34,22 @@ import java.util.concurrent.TimeUnit;
  */
 public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInboundHandler<T> {
 
-    protected static final Logger logger = CommonLoggers.POSTOFFICE;
+    protected static final Logger log = CommonLoggers.POSTOFFICE;
 
     protected final ConnectionManager connectionManager;
     protected final MessageHandlerFactory messageHandlerFactory;
     protected final BusinessMessageExecutor businessMessageExecutor;
-    protected final int authTimeoutSeconds;
+    protected final IntSupplier authTimeoutSecondsSupplier;
 
     protected AbstractGatewayChannelHandler(
             ConnectionManager connectionManager,
             MessageHandlerFactory messageHandlerFactory,
             BusinessMessageExecutor businessMessageExecutor,
-            int authTimeoutSeconds) {
+            IntSupplier authTimeoutSecondsSupplier) {
         this.connectionManager = connectionManager;
         this.messageHandlerFactory = messageHandlerFactory;
         this.businessMessageExecutor = businessMessageExecutor;
-        this.authTimeoutSeconds = authTimeoutSeconds;
+        this.authTimeoutSecondsSupplier = authTimeoutSecondsSupplier;
     }
 
     /** 协议名称，用于日志与连接元数据标识。 */
@@ -92,7 +93,7 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
 
             UserConnection connection = connectionManager.getConnectionByChannel(ctx.channel());
             if (connection == null) {
-                logger.warn("event=connection_not_found protocol={} remote={}",
+                log.warn("event=connection_not_found protocol={} remote={}",
                         protocolName(), ctx.channel().remoteAddress());
                 sendErrorResponse(ctx, requestId, ErrorCode.CONNECTION_NOT_AUTHENTICATED);
                 return;
@@ -127,12 +128,12 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
                 accepted = businessMessageExecutor.submit(ctx.channel(), task);
             }
             if (!accepted) {
-                logger.warn("event=business_queue_full protocol={} connectionID={} command={}",
-                        protocolName(), connection.getConnectionID(), envelope.getCommand());
+                log.warn("event=business_queue_full protocol={} connectionId={} command={}",
+                        protocolName(), connection.getConnectionId(), envelope.getCommand());
                 sendErrorResponse(ctx, requestId, ErrorCode.SERVICE_UNAVAILABLE);
             }
         } catch (Exception e) {
-            logger.error("event=channel_read_failed protocol={} requestId={} remote={}",
+            log.error("event=channel_read_failed protocol={} requestId={} remote={}",
                     protocolName(), requestId, ctx.channel().remoteAddress(),
                     SafeLogSanitizer.sanitizeThrowable(e));
             sendErrorResponse(ctx, requestId, GatewayErrorMapper.mapException(e));
@@ -141,11 +142,12 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        logger.debug("{} channel inactive: {}", protocolName(), ctx.channel().remoteAddress());
+        log.debug("event=channel_inactive protocol={} remote={}", protocolName(), ctx.channel().remoteAddress());
         try {
             connectionManager.removeConnectionByChannelAsync(ctx.channel());
         } catch (Exception e) {
-            logger.error("Failed to handle {} connection inactive", protocolName(), e);
+            log.error("event=channel_inactive_handle_failed protocol={}",
+                    protocolName(), SafeLogSanitizer.sanitizeThrowable(e));
         } finally {
             super.channelInactive(ctx);
         }
@@ -161,7 +163,7 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
 
     protected void handleIdleStateEvent(ChannelHandlerContext ctx, IdleStateEvent evt) {
         if (evt.state() == IdleState.ALL_IDLE) {
-            logger.warn("event=connection_idle_timeout protocol={} remote={}",
+            log.warn("event=connection_idle_timeout protocol={} remote={}",
                     protocolName(), ctx.channel().remoteAddress());
             sendErrorResponse(ctx, null, ErrorCode.SERVICE_UNAVAILABLE);
             ctx.close();
@@ -183,7 +185,7 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
                     ? preloadedHandler
                     : messageHandlerFactory.getHandler(commandType);
             if (handler == null) {
-                logger.warn("event=unsupported_command command={} remote={}",
+                log.warn("event=unsupported_command command={} remote={}",
                         commandType, ctx.channel().remoteAddress());
                 sendErrorResponse(ctx, requestId, ErrorCode.INVALID_PARAM);
                 return;
@@ -217,7 +219,7 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
                 applyHandleOutcome(ctx, commandType, requestId, result, null);
             }
         } catch (Exception e) {
-            logger.error("event=message_handle_failed protocol={} command={} requestId={} remote={}",
+            log.error("event=message_handle_failed protocol={} command={} requestId={} remote={}",
                     protocolName(), commandType, requestId, ctx.channel().remoteAddress(),
                     SafeLogSanitizer.sanitizeThrowable(e));
             sendErrorResponse(ctx, requestId, GatewayErrorMapper.mapException(e));
@@ -231,7 +233,7 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
             MessageHandler.HandleResult result,
             Throwable throwable) {
         if (throwable != null) {
-            logger.error("event=message_handle_async_failed protocol={} command={} requestId={} remote={}",
+            log.error("event=message_handle_async_failed protocol={} command={} requestId={} remote={}",
                     protocolName(), commandType, requestId, ctx.channel().remoteAddress(),
                     SafeLogSanitizer.sanitizeThrowable(throwable));
             sendErrorResponse(ctx, requestId, GatewayErrorMapper.mapException(throwable));
@@ -244,11 +246,11 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
             sendMessage(ctx, result.getResponseEnvelope());
         }
         if (!result.isSuccess()) {
-            logger.debug("event=message_rejected command={} requestId={} error={} remote={}",
+            log.debug("event=message_rejected command={} requestId={} error={} remote={}",
                     commandType, requestId, result.getErrorMessage(), ctx.channel().remoteAddress());
         }
         if (result.isShouldClose()) {
-            logger.info("event=closing_channel_on_result protocol={} requestId={} remote={}",
+            log.info("event=closing_channel_on_result protocol={} requestId={} remote={}",
                     protocolName(), requestId, ctx.channel().remoteAddress());
             ctx.close();
         }
@@ -262,10 +264,10 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
                 return;
             }
             writeEnvelope(ctx, envelope);
-            logger.debug("event=outbound_sent protocol={} remote={} command={} requestId={}",
+            log.debug("event=outbound_sent protocol={} remote={} command={} requestId={}",
                     protocolName(), ctx.channel().remoteAddress(), envelope.getCommand(), envelope.getRequestId());
         } catch (Exception e) {
-            logger.error("event=outbound_send_failed protocol={} requestId={} remote={}",
+            log.error("event=outbound_send_failed protocol={} requestId={} remote={}",
                     protocolName(), envelope == null ? null : envelope.getRequestId(),
                     ctx.channel().remoteAddress(), SafeLogSanitizer.sanitizeThrowable(e));
         }
@@ -276,14 +278,15 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
     }
 
     protected void scheduleAuthTimeoutCheck(ChannelHandlerContext ctx, UserConnection connection) {
+        int authTimeoutSeconds = authTimeoutSecondsSupplier == null ? 0 : authTimeoutSecondsSupplier.getAsInt();
         if (authTimeoutSeconds <= 0 || ctx.executor() == null) {
             return;
         }
         ctx.executor().schedule(() -> {
             if (ctx.channel().isActive() && !connection.isAuthenticated()) {
                 ImMetrics.gatewayEvent("auth_timeout");
-                logger.debug("Closing unauthenticated {} connection after auth timeout: connectionID={}",
-                        protocolName(), connection.getConnectionID());
+                log.debug("event=auth_timeout_closing protocol={} connectionId={}",
+                        protocolName(), connection.getConnectionId());
                 ctx.close();
             }
         }, authTimeoutSeconds, TimeUnit.SECONDS);
@@ -295,12 +298,12 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
                 || commandType == CommandType.CHAT_TYPING;
     }
 
-    protected String getClientIP(ChannelHandlerContext ctx) {
+    protected String getClientIp(ChannelHandlerContext ctx) {
         try {
             InetSocketAddress socketAddress = (InetSocketAddress) ctx.channel().remoteAddress();
             return socketAddress.getAddress().getHostAddress();
         } catch (Exception e) {
-            logger.warn("Failed to get client IP", e);
+            log.warn("event=client_ip_resolve_failed", SafeLogSanitizer.sanitizeThrowable(e));
             return "unknown";
         }
     }

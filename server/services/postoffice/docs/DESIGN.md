@@ -18,9 +18,9 @@ flowchart LR
     DirectPush["内网 EventLoop\n(GatewayPushServer:5149)"] -->|DELIVER_BATCH / KICKOFF| DeliveryShards["deliveryShards + controlExecutor"]
 ```
 
-- **心跳快路径**：`HeartbeatMessageHandler.tryHandleFastPath` 校验本地认证态与 300s 撤销复核租约，命中时直接在 EventLoop 回写 `pong` 并投递至 `RouteHeartbeatBuffer`。
+- **心跳快路径**：`HeartbeatMessageHandler.tryHandleFastPath` 校验本地认证态与 60s 撤销复核租约，命中时直接在 EventLoop 回写 `pong` 并投递至 `RouteHeartbeatBuffer`。
 - **认证与发送解耦**：`AUTH` 走独立 `authExecutor` 并发池（配合 `AuthAdmissionLimiter` 令牌桶，cluster 默认 5,000/s），避免重连风暴下同步 Redis 撤销校验与路由注册阻塞已在线用户的 `CHAT_SEND`。
-- **状态命令解耦**：`CHAT_DELIVERY` / `CHAT_READ` / `CHAT_TYPING` 走 `statusExecutor`，消除同步业务 RPC 造成的同分片队头阻塞；任一队列满立即返回 `503`，禁止无界内存堆积。
+- **状态命令解耦**：`CHAT_DELIVERY` / `CHAT_READ` / `CHAT_TYPING` 走 `statusExecutor`，消除同步业务 RPC 造成的同分片队头阻塞；任一队列满立即返回 `ErrorCode.SERVICE_UNAVAILABLE(1902)`，禁止无界内存堆积。
 - **公/内网 I/O 隔离**：`GatewayPushServer`（`:5149`）使用独立 `gateway-push-io` EventLoopGroup 与 `1MB/4MB` 写水位，并通过 `requireAuthToken=true` 在集群模式强制鉴权。
 
 ---

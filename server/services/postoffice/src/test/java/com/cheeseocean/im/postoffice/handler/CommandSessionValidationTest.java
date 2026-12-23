@@ -293,16 +293,16 @@ class CommandSessionValidationTest {
 
     private static UserConnection connection() {
         UserConnection connection = new UserConnection();
-        connection.setConnectionID("conn-1");
-        connection.setUserID("user-1");
+        connection.setConnectionId("conn-1");
+        connection.setUserId("user-1");
         connection.setDeviceId("ios-1");
-        connection.setUserID("user-1");
+        connection.setUserId("user-1");
         connection.setDeviceId("ios-1");
         connection.setSessionId("session-1");
         connection.setPlatformType(PlatformType.IOS);
         connection.setTokenIssuedAtMs(System.currentTimeMillis() - 60_000L);
         connection.setTokenExpiresAtMs(System.currentTimeMillis() + 3_600_000L);
-        connection.setAuthenticated("im-token");
+        connection.markAuthenticated();
         assertEquals(ConnectionState.AUTHENTICATED, connection.getState());
         return connection;
     }

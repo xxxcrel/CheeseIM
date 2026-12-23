@@ -2,6 +2,7 @@ package com.cheeseocean.im.postoffice.delivery;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
 import com.cheeseocean.im.common.api.enums.DispatchResultCode;
+import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
@@ -16,11 +17,9 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 超出同步响应期限的 ChannelFuture 终态收口器。
@@ -50,7 +49,7 @@ public class DeliveryWriteFinalizer {
                 0L,
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(Math.max(1, config.getCompletionQueueCapacity())),
-                new CompletionThreadFactory(),
+                new DaemonThreadFactory("postoffice-delivery-finalizer-"),
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
@@ -64,7 +63,7 @@ public class DeliveryWriteFinalizer {
             try {
                 executor.execute(() -> finalizeClaim(writeFuture, claim));
             } catch (RejectedExecutionException exception) {
-                log.error("Delivery completion queue full, claim will recover by TTL, key={}", claim.key());
+                log.error("event=delivery_completion_queue_full key={}", claim.key());
             }
         });
     }
@@ -82,11 +81,7 @@ public class DeliveryWriteFinalizer {
         AtomicBoolean timedOut = new AtomicBoolean(false);
         ScheduledFuture<?> timeoutTask = writeFuture.channel().eventLoop().schedule(() -> {
             if (timedOut.compareAndSet(false, true)) {
-                resultFuture.complete(new DispatchResult(
-                        connectionId,
-                        false,
-                        DispatchResultCode.WRITE_PENDING.getCode(),
-                        DispatchResultCode.WRITE_PENDING.getDesc()));
+                resultFuture.complete(dispatchResult(connectionId, false, DispatchResultCode.WRITE_PENDING));
             }
         }, Math.max(1L, timeoutMs), TimeUnit.MILLISECONDS);
 
@@ -102,19 +97,13 @@ public class DeliveryWriteFinalizer {
                             boolean ok = throwable == null && Boolean.TRUE.equals(committed);
                             if (lateSettlement) {
                                 if (!ok) {
-                                    log.error("Failed to commit delayed delivery claim, key={}", claim.key());
+                                    log.error("event=delivery_delayed_commit_failed key={}", claim.key());
                                 }
                                 return;
                             }
-                            if (ok) {
-                                resultFuture.complete(new DispatchResult(
-                                        connectionId, true, DispatchResultCode.OK.getCode(), DispatchResultCode.OK.getDesc()));
-                            } else {
-                                resultFuture.complete(new DispatchResult(
-                                        connectionId, false,
-                                        DispatchResultCode.DEDUP_COMMIT_FAILED.getCode(),
-                                        DispatchResultCode.DEDUP_COMMIT_FAILED.getDesc()));
-                            }
+                            resultFuture.complete(ok
+                                    ? dispatchResult(connectionId, true, DispatchResultCode.OK)
+                                    : dispatchResult(connectionId, false, DispatchResultCode.DEDUP_COMMIT_FAILED));
                         });
                         return;
                     }
@@ -122,29 +111,20 @@ public class DeliveryWriteFinalizer {
                         finalizeClaim(writeFuture, claim);
                         return;
                     }
-                    if (connectionManager.commitDelivery(claim)) {
-                        resultFuture.complete(new DispatchResult(
-                                connectionId, true, DispatchResultCode.OK.getCode(), DispatchResultCode.OK.getDesc()));
-                    } else {
-                        resultFuture.complete(new DispatchResult(
-                                connectionId, false,
-                                DispatchResultCode.DEDUP_COMMIT_FAILED.getCode(),
-                                DispatchResultCode.DEDUP_COMMIT_FAILED.getDesc()));
-                    }
+                    resultFuture.complete(connectionManager.commitDelivery(claim)
+                            ? dispatchResult(connectionId, true, DispatchResultCode.OK)
+                            : dispatchResult(connectionId, false, DispatchResultCode.DEDUP_COMMIT_FAILED));
                 } else {
                     CompletableFuture<Boolean> abortFuture = connectionManager.abortDeliveryAsync(claim);
                     if (abortFuture != null) {
                         abortFuture.whenComplete((aborted, throwable) -> {
                             if (lateSettlement) {
                                 if (throwable != null || !Boolean.TRUE.equals(aborted)) {
-                                    log.warn("Failed to abort delayed delivery claim, key={}", claim.key());
+                                    log.warn("event=delivery_delayed_abort_failed key={}", claim.key());
                                 }
                                 return;
                             }
-                            resultFuture.complete(new DispatchResult(
-                                    connectionId, false,
-                                    DispatchResultCode.SEND_FAILED.getCode(),
-                                    DispatchResultCode.SEND_FAILED.getDesc()));
+                            resultFuture.complete(dispatchResult(connectionId, false, DispatchResultCode.SEND_FAILED));
                         });
                         return;
                     }
@@ -153,21 +133,15 @@ public class DeliveryWriteFinalizer {
                         return;
                     }
                     connectionManager.abortDelivery(claim);
-                    resultFuture.complete(new DispatchResult(
-                            connectionId, false,
-                            DispatchResultCode.SEND_FAILED.getCode(),
-                            DispatchResultCode.SEND_FAILED.getDesc()));
+                    resultFuture.complete(dispatchResult(connectionId, false, DispatchResultCode.SEND_FAILED));
                 }
             };
             try {
                 executor.execute(task);
             } catch (RejectedExecutionException exception) {
-                log.error("Delivery completion queue full, claim will recover by TTL, key={}", claim.key());
+                log.error("event=delivery_completion_queue_full key={}", claim.key());
                 if (!lateSettlement) {
-                    resultFuture.complete(new DispatchResult(
-                            connectionId, false,
-                            DispatchResultCode.WRITE_PENDING.getCode(),
-                            DispatchResultCode.WRITE_PENDING.getDesc()));
+                    resultFuture.complete(dispatchResult(connectionId, false, DispatchResultCode.WRITE_PENDING));
                 }
             }
         });
@@ -189,24 +163,16 @@ public class DeliveryWriteFinalizer {
     private void finalizeClaim(ChannelFuture writeFuture, DeliveryDedupStore.Claim claim) {
         if (writeFuture.isSuccess()) {
             if (!connectionManager.commitDelivery(claim)) {
-                log.error("Failed to commit delayed delivery claim, key={}", claim.key());
+                log.error("event=delivery_delayed_commit_failed key={}", claim.key());
             }
             return;
         }
         if (!connectionManager.abortDelivery(claim)) {
-            log.warn("Failed to abort delayed delivery claim, key={}", claim.key());
+            log.warn("event=delivery_delayed_abort_failed key={}", claim.key());
         }
     }
 
-    private static final class CompletionThreadFactory implements ThreadFactory {
-        private final AtomicInteger sequence = new AtomicInteger();
-
-        @Override
-        public Thread newThread(Runnable runnable) {
-            Thread thread = new Thread(runnable,
-                    "postoffice-delivery-finalizer-" + sequence.incrementAndGet());
-            thread.setDaemon(true);
-            return thread;
-        }
+    private static DispatchResult dispatchResult(String connectionId, boolean success, DispatchResultCode code) {
+        return new DispatchResult(connectionId, success, code.getCode(), code.getDesc());
     }
 }

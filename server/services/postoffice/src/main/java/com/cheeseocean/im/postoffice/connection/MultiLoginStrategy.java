@@ -5,7 +5,7 @@ import com.cheeseocean.im.common.api.enums.PlatformType;
 import java.util.List;
 
 /**
- * 网关多端登录冲突处理策略。
+ * 网关多端登录冲突处理策略（本地策略枚举，不作为持久化或 wire code）。
  *
  * @author xxxcrel
  */
@@ -49,10 +49,6 @@ public enum MultiLoginStrategy {
         return name;
     }
 
-    public String getDescription() {
-        return description;
-    }
-
     /**
      * 按策略编码解析对应枚举值，未命中时回退 {@link #DEFAULT_NOT_KICK}。
      */
@@ -68,8 +64,9 @@ public enum MultiLoginStrategy {
     /**
      * 计算新连接上线时需要踢下线的已有连接集合。
      */
-    public List<UserConnection> getConnectionsToKick(UserConnection newConnection,
-                                                    List<UserConnection> existingConnections) {
+    public List<UserConnection> getConnectionsToKick(
+            UserConnection newConnection,
+            List<UserConnection> existingConnections) {
         switch (this) {
             case DEFAULT_NOT_KICK:
                 return handleDefaultNotKick(newConnection, existingConnections);
@@ -112,19 +109,24 @@ public enum MultiLoginStrategy {
                 .toList();
     }
 
-    private List<UserConnection> handleSameClassKick(UserConnection newConnection,
-                                                    List<UserConnection> existingConnections) {
+    private List<UserConnection> handleSameClassKick(
+            UserConnection newConnection,
+            List<UserConnection> existingConnections) {
         PlatformClass newPlatformClass = getPlatformClass(newConnection.getPlatformType());
         return existingConnections.stream()
                 .filter(conn -> getPlatformClass(conn.getPlatformType()) == newPlatformClass)
                 .toList();
     }
 
+    static String platformClassName(PlatformType platformType) {
+        return getPlatformClass(platformType).name();
+    }
+
     private boolean isPCPlatform(PlatformType platformType) {
         return platformType != null && platformType.isPc();
     }
 
-    private PlatformClass getPlatformClass(PlatformType platformType) {
+    private static PlatformClass getPlatformClass(PlatformType platformType) {
         if (platformType == null) {
             return PlatformClass.UNKNOWN;
         }
@@ -140,6 +142,7 @@ public enum MultiLoginStrategy {
         return PlatformClass.UNKNOWN;
     }
 
+    /** 仅用于本地多端策略分类的内部枚举，不作为持久化或 wire code。 */
     private enum PlatformClass {
         MOBILE,
         PC,

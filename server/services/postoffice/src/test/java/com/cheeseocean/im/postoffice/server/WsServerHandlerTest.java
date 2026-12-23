@@ -87,10 +87,10 @@ class WsServerHandlerTest {
 
     private static UserConnection connection() {
         UserConnection connection = new UserConnection();
-        connection.setConnectionID("ws-conn");
-        connection.setUserID("u100");
-        connection.setAuthenticated("token");
-        connection.setUserID("u100");
+        connection.setConnectionId("ws-conn");
+        connection.setUserId("u100");
+        connection.markAuthenticated();
+        connection.setUserId("u100");
         connection.setState(ConnectionState.AUTHENTICATED);
         return connection;
     }

@@ -8,6 +8,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.ByteToMessageDecoder;
 import org.slf4j.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
@@ -27,7 +28,7 @@ import java.util.List;
  */
 public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
 
-    private static final Logger logger = CommonLoggers.POSTOFFICE;
+    private static final Logger log = CommonLoggers.POSTOFFICE;
     private final int maxDataLength;
 
     public TcpEnvelopeDecoder(int maxDataLength) {
@@ -45,7 +46,7 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
 
             short magic = in.readShort();
             if (magic != TcpEnvelopeCodecSupport.MAGIC) {
-                logger.warn("Invalid magic number: 0x{}, expected: 0x{}, closing channel {}",
+                log.warn("event=tcp_invalid_magic magic=0x{} expected=0x{} remote={}",
                         Integer.toHexString(magic & 0xFFFF),
                         Integer.toHexString(TcpEnvelopeCodecSupport.MAGIC & 0xFFFF),
                         ctx.channel().remoteAddress());
@@ -56,7 +57,7 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
 
             byte version = in.readByte();
             if (version != TcpEnvelopeCodecSupport.VERSION) {
-                logger.warn("Unsupported protocol version: {}, expected: {}, closing channel {}",
+                log.warn("event=tcp_unsupported_version version={} expected={} remote={}",
                         version, TcpEnvelopeCodecSupport.VERSION, ctx.channel().remoteAddress());
                 in.skipBytes(in.readableBytes());
                 ctx.close();
@@ -67,7 +68,7 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
             int dataLength = in.readInt();
 
             if (dataLength < 0 || dataLength > maxDataLength) {
-                logger.warn("Invalid data length: {}, max allowed: {}, closing channel {}",
+                log.warn("event=tcp_invalid_data_length length={} maxAllowed={} remote={}",
                         dataLength, maxDataLength, ctx.channel().remoteAddress());
                 in.skipBytes(in.readableBytes());
                 ctx.close();
@@ -81,25 +82,25 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
                 return;
             }
 
-            byte[] operationIDBytes = new byte[16];
-            in.readBytes(operationIDBytes);
-            String operationID = new String(operationIDBytes, "UTF-8").trim();
+            byte[] operationIdBytes = new byte[16];
+            in.readBytes(operationIdBytes);
+            String operationId = new String(operationIdBytes, StandardCharsets.UTF_8).trim();
 
-            long timestamp = in.readLong();
+            in.skipBytes(8);
 
             byte[] dataBytes = new byte[dataLength];
             if (dataLength > 0) {
                 in.readBytes(dataBytes);
             }
 
-            ClientEnvelope envelope = TcpEnvelopeCodecSupport.decode(msgType, operationID, dataBytes);
+            ClientEnvelope envelope = TcpEnvelopeCodecSupport.decode(msgType, operationId, dataBytes);
             out.add(envelope);
 
-            logger.debug("Decoded TCP message: msgType={}, operationID={}, command={}",
-                    msgType, operationID, envelope.getCommand());
+            log.debug("event=tcp_message_decoded msgType={} operationId={} command={}",
+                    msgType, operationId, envelope.getCommand());
 
         } catch (Exception e) {
-            logger.warn("event=tcp_frame_decode_failed remote={} exception={}",
+            log.warn("event=tcp_frame_decode_failed remote={} exception={}",
                     ctx.channel().remoteAddress(), SafeLogSanitizer.exceptionSummary(e));
 
             in.resetReaderIndex();
@@ -113,7 +114,7 @@ public class TcpEnvelopeDecoder extends ByteToMessageDecoder {
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
-        logger.error("event=tcp_decoder_exception remote={}",
+        log.error("event=tcp_decoder_exception remote={}",
                 ctx.channel().remoteAddress(), SafeLogSanitizer.sanitizeThrowable(cause));
         ctx.close();
     }

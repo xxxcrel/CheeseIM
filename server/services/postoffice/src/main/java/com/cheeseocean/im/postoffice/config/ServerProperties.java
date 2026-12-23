@@ -207,7 +207,7 @@ public class ServerProperties {
                 confirmRequired = true)
         private volatile int maxConnectionsPerUser = 10;
 
-        /** 断连后远端 Redis 路由/租约清理线程数；<=0 时按 CPU 核数（至少 4）自动取值。 */
+        /** 断连后远端 Redis 路由/租约清理线程数；<=0 时按 CPU 核数 * 2（至少 8）自动取值。 */
         private int cleanupThreads = 0;
         /** 断连清理队列容量，吸收弱网重连风暴。 */
         private int cleanupQueueCapacity = 50_000;

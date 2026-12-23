@@ -34,8 +34,11 @@ import org.springframework.stereotype.Component;
 @Component
 public class NettyTransportSupport {
 
-    private static final Logger logger = CommonLoggers.POSTOFFICE;
+    private static final Logger log = CommonLoggers.POSTOFFICE;
 
+    /**
+     * 网关 Netty 传输模式。本地枚举，不作为持久化或 wire code。
+     */
     public enum TransportMode {
         EPOLL,
         KQUEUE,
@@ -127,7 +130,7 @@ public class NettyTransportSupport {
         if (bossGroup != null) {
             bossGroup.shutdownGracefully();
         }
-        logger.info("Shared Netty EventLoopGroups shutdown initiated (mode={})", mode);
+        log.info("event=netty_event_loop_shutdown mode={}", mode);
     }
 
     private EventLoopGroup createEventLoopGroup(int threads, String poolName) {

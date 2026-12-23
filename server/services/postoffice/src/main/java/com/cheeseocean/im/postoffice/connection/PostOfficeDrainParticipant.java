@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.node.DrainParticipant;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -24,6 +25,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class PostOfficeDrainParticipant implements DrainParticipant {
 
+    private static final Logger log = CommonLoggers.POSTOFFICE;
     private static final int DEFAULT_BATCH_SIZE = 500;
     private static final long TICK_MS = 200L;
 
@@ -48,8 +50,7 @@ public class PostOfficeDrainParticipant implements DrainParticipant {
         if (snapshot.isEmpty()) {
             return;
         }
-        CommonLoggers.POSTOFFICE.info(
-                "Broadcasting SERVER_GOAWAY(38) to {} active connections (deadlineInMs={})",
+        log.info("event=gateway_drain_goaway_broadcast activeConnections={} deadlineInMs={}",
                 snapshot.size(), deadlineMs);
         int sent = 0;
         for (UserConnection conn : snapshot) {
@@ -82,7 +83,7 @@ public class PostOfficeDrainParticipant implements DrainParticipant {
         if (remaining.isEmpty()) {
             return;
         }
-        CommonLoggers.POSTOFFICE.info("Closing {} remaining connections on gateway stop", remaining.size());
+        log.info("event=gateway_stop_closing_connections remainingConnections={}", remaining.size());
         for (UserConnection conn : remaining) {
             if (conn != null) {
                 connectionManager.closeConnectionSilently(conn, "网关停机关闭残余连接");

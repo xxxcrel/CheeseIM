@@ -44,11 +44,11 @@ class LoginLeaseHeartbeatBufferTest {
         List<UserConnection> connections = new ArrayList<>(1_000);
         for (int i = 0; i < 1_000; i++) {
             UserConnection conn = new UserConnection();
-            conn.setConnectionID("conn-lease-" + i);
-            conn.setUserID("u-" + i);
+            conn.setConnectionId("conn-lease-" + i);
+            conn.setUserId("u-" + i);
             conn.setTenantId("default");
             conn.setLoginLeaseGeneration(1L);
-            conn.setAuthenticated("ticket");
+            conn.markAuthenticated();
             connections.add(conn);
         }
         when(connectionManager.snapshotConnections()).thenReturn(connections);
@@ -86,11 +86,11 @@ class LoginLeaseHeartbeatBufferTest {
         List<UserConnection> connections = new ArrayList<>(1_200);
         for (int i = 0; i < 1_200; i++) {
             UserConnection conn = new UserConnection();
-            conn.setConnectionID("conn-chunk-" + i);
-            conn.setUserID("u-" + i);
+            conn.setConnectionId("conn-chunk-" + i);
+            conn.setUserId("u-" + i);
             conn.setTenantId("default");
             conn.setLoginLeaseGeneration(1L);
-            conn.setAuthenticated("ticket");
+            conn.markAuthenticated();
             connections.add(conn);
         }
         when(connectionManager.snapshotConnections()).thenReturn(connections);

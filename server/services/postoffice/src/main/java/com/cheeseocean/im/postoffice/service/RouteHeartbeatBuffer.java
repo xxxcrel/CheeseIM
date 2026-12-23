@@ -58,20 +58,20 @@ public class RouteHeartbeatBuffer {
 
     public void record(UserConnection connection) {
         String deviceId = ConnectionManager.routeDeviceId(connection);
-        if (connection == null || connection.getUserID() == null || deviceId == null
-                || connection.getConnectionID() == null) {
+        if (connection == null || connection.getUserId() == null || deviceId == null
+                || connection.getConnectionId() == null) {
             return;
         }
-        String identity = connection.getConnectionID();
+        String identity = connection.getConnectionId();
         long jitterWindow = Math.max(1_000L, persistIntervalMillis / 5L);
         long jitterMs = Math.floorMod(HashMix.fmix32(identity.hashCode()), jitterWindow);
         buffer.upsertKeepExistingDueAt(
                 identity,
                 new RouteHeartbeat(
-                        connection.getUserID(),
+                        connection.getUserId(),
                         deviceId,
                         connection.getSessionId(),
-                        connection.getConnectionID(),
+                        connection.getConnectionId(),
                         connection.getLastActiveTime()),
                 System.currentTimeMillis() + persistIntervalMillis + jitterMs);
     }
@@ -110,15 +110,15 @@ public class RouteHeartbeatBuffer {
                 continue;
             }
             String deviceId = ConnectionManager.routeDeviceId(connection);
-            if (connection.getUserID() == null || deviceId == null || connection.getConnectionID() == null) {
+            if (connection.getUserId() == null || deviceId == null || connection.getConnectionId() == null) {
                 continue;
             }
-            String identity = connection.getConnectionID();
+            String identity = connection.getConnectionId();
             long jitterMs = Math.floorMod(HashMix.fmix32(identity.hashCode()), spreadWindowMs);
             buffer.upsertEarlierDueAt(
                     identity,
                     new RouteHeartbeat(
-                            connection.getUserID(),
+                            connection.getUserId(),
                             deviceId,
                             connection.getSessionId(),
                             identity,

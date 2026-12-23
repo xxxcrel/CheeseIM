@@ -31,16 +31,16 @@ TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析�
 | `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatSendMessageHandler` 实现以避免阻塞业务分片线程 |
 | `ConnectionManager` / `LocalConnectionRegistry` | `connection/ConnectionManager.java`<br>`connection/LocalConnectionRegistry.java` | `LocalConnectionRegistry` 持纯内存连接索引、节点连接配额与分片锁；`ConnectionManager` 编排连接认证提升、全局登录租约与跨节点异步驱逐、在线路由同步及下行写入 |
 | `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
-| `OnlineDispatcherImpl` | `api/OnlineDispatcherImpl.java:67` | Dubbo/本地投递入口，仅执行本节点本地 dispatch；`RedisDeliveryDedupStore` 具备本地 L1 终态短路缓存，集群默认去重 TTL 为 120s |
+| `OnlineDispatcherImpl` | `api/OnlineDispatcherImpl.java` | Dubbo/本地投递入口，仅执行本节点本地 dispatch；`RedisDeliveryDedupStore` 具备本地 L1 终态短路缓存，集群默认去重 TTL 为 120s |
 | `DeliveryWriteFinalizer` | `delivery/DeliveryWriteFinalizer.java` | 所有写入回执的 Redis dedup commit/abort 统一在有界专用线程池执行，禁止在公网 Netty EventLoop 上借连或同步阻塞 |
 | `LocalKickoffExecutor` | `kickoff/LocalKickoffExecutor.java` | 本节点踢线唯一执行器（精确 connectionId + generation 围栏、device/session/user 范围匹配与强制下线通知） |
 | `KickoffCommandServiceImpl` | `kickoff/KickoffCommandServiceImpl.java` | Dubbo 踢下线接口，本节点走 `LocalKickoffExecutor`，跨节点经 `NodeCommandPublisher` 通过 `GatewayPushTransport.pushKickoff` 直推目标网关 |
-| `HeartbeatMessageHandler` | `handler/HeartbeatMessageHandler.java:42` | 心跳处理 |
+| `HeartbeatMessageHandler` | `handler/HeartbeatMessageHandler.java` | 心跳处理 |
 | `ChatReadMessageHandler` | `handler/ChatReadMessageHandler.java` | 唯一已读命令入口：认证、payload 校验、调用共享 readSeq 状态服务并返回 typed ACK |
 | `ChatDeliveryMessageHandler` | `handler/ChatDeliveryMessageHandler.java` | 设备送达高水位入口：校验当前 device、调用 `DeliveryStateService`，不接受网关 write 结果冒充 ACK |
 | `ChatTypingMessageHandler` | `handler/ChatTypingMessageHandler.java` | 输入中命令入口：认证、payload 校验、调用短 TTL `TypingStateService`；不进入普通消息链路 |
-| `BusinessMessageExecutor` | `server/BusinessMessageExecutor.java` | 强序命令（AUTH/CHAT_SEND/CHAT_REVOKE）走 connection hash 单线程分片队列保序；送达/已读/输入态走独立 `statusExecutor` 并发池隔离同步状态 RPC，满载均返回 503 |
-| `AuthAdmissionLimiter` | `auth/AuthAdmissionLimiter.java` | 单节点 AUTH 令牌桶准入限流器（cluster 默认 5000/s），重连风暴下先于 `ImTokenAuthenticator.authenticate` 返回 429 并关闭连接 |
+| `BusinessMessageExecutor` | `server/BusinessMessageExecutor.java` | 强序命令（AUTH/CHAT_SEND/CHAT_REVOKE）走 connection hash 单线程分片队列保序；送达/已读/输入态走独立 `statusExecutor` 并发池隔离同步状态 RPC，满载均返回 `ErrorCode.SERVICE_UNAVAILABLE(1902)` |
+| `AuthAdmissionLimiter` | `auth/AuthAdmissionLimiter.java` | 单节点 AUTH 令牌桶准入限流器（cluster 默认 5000/s），重连风暴下先于 `ImTokenAuthenticator.authenticate` 返回 `ErrorCode.RATE_LIMITED(1006)` 并关闭连接 |
 | `ChatRevokeMessageHandler` | `handler/ChatRevokeMessageHandler.java` | typed 撤回入口：认证、调用 `MessageMutationService`、返回 ACK 并触发在线通知 |
 | `ControlNotificationDispatcher` | **在 postman** | 已读、撤回与输入中均经共享控制通知契约按 `gatewayNode` 跨节点投递；可靠补偿由 postman outbox scheduler 执行 |
 | `TcpEnvelopeEncoder` / `Decoder` | `codec/` | Protobuf wire 编解码 |
@@ -62,7 +62,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析�
 - 跨节点在线投递与踢线均通过 `GatewayPushServer`（默认端口 `5149`）直连推流执行：节点启动后注册 `gateway:push:node:{nodeId}` 地址心跳，服务端按 `requestId` 接收 `DELIVER` / `KICKOFF` 帧并在业务线程异步执行本地投递或 `LocalKickoffExecutor`，即时回写结果帧
 - 网关传输默认参数：`SO_RCVBUF`/`SO_SNDBUF=0`（交由 OS 动态调优）、`SO_BACKLOG=16384`、WS 默认关闭 zlib 压缩且不含 `ChunkedWriteHandler`、`TcpEnvelopeEncoder`/`OutboundBackpressureHandler` `@Sharable` 单例复用、建连/握手后未认证 15s 自动断连、`write-timeout-ms=100`、`cleanup-queue-capacity=50000`（cluster 默认 `120000`）
 - 已认证且本地租约有效的心跳经 `HeartbeatMessageHandler.tryHandleFastPath` 在 Netty EventLoop 内直返 `pong`（零线程池切换与 RPC）；`RouteHeartbeatBuffer` 与 `LoginLeaseHeartbeatBuffer` 均采用 Murmur3 确定性抖动并按 500 条分片批量刷写 Redis，集群默认配置 4 线程 `spring.task.scheduling.pool.size` 避免单线程互相阻塞
-- `OnlineDispatcherImpl.java:67` 只做本地连接查找；跨节点命中由 postman 按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直连目标 `GatewayPushServer` 保证
+- `OnlineDispatcherImpl` 只做本地连接查找；跨节点命中由 postman 按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直连目标 `GatewayPushServer` 保证
 
 ## 4. 多端登录策略
 
@@ -97,7 +97,7 @@ RENEW/RELEASE 必须携带 connectionId + generation。节点每 60 秒主动批
 
 `ConnectionState`：`PENDING → AUTHENTICATED → CLOSING → CLOSED`，本地内存维护，无持久化。
 
-已认证连接在 IM Token 验签通过时建立本地撤销复核租约（默认 300 秒）。租约内聊天、回执、控制命令和心跳仅校验本地上下文与 Token 过期时间；到期后同一连接单飞调用一次本地 `ImTokenAuthenticator.verifyNotRevoked` 查 Redis 撤销态。主动撤销仍以跨节点 kickoff 为主，周期复核只兜底丢通知，配置为 `cheeseim.postoffice.session-validation.interval-ms`。
+已认证连接在 IM Token 验签通过时建立本地撤销复核租约（默认 60 秒）。租约内聊天、回执、控制命令和心跳仅校验本地上下文与 Token 过期时间；到期后同一连接单飞调用一次本地 `ImTokenAuthenticator.verifyNotRevoked` 查 Redis 撤销态。主动撤销仍以跨节点 kickoff 为主，周期复核只兜底丢通知，配置为 `cheeseim.postoffice.session-validation.interval-ms`。
 
 `CHAT_SEND/CHAT_READ/CHAT_REVOKE/CHAT_TYPING/CHAT_DELIVERY` 与心跳统一调用
 `ConnectionSessionGuard.ensureSessionActive`。不发心跳但持续业务流量也会触发到期复核；invalid 或异常

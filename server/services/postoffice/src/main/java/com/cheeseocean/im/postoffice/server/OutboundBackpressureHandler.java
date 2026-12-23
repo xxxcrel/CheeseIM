@@ -14,7 +14,7 @@ import java.io.IOException;
  *
  * <p>无实例状态，标记 {@code @Sharable} 供所有连接共享单例，降低单节点十万连接对象开销。</p>
  *
- * @author wxc
+ * @author xxxcrel
  */
 @ChannelHandler.Sharable
 final class OutboundBackpressureHandler extends ChannelOutboundHandlerAdapter {

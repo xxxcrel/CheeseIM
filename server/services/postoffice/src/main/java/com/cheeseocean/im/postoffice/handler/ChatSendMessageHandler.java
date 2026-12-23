@@ -41,7 +41,7 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
 
     public static final String ATTR_ATTACHMENT_TOKEN = "attachmentToken";
 
-    private static final Logger logger = CommonLoggers.POSTOFFICE;
+    private static final Logger log = CommonLoggers.POSTOFFICE;
 
     private final ConnectionSessionGuard connectionSessionGuard;
     private final ServerProperties.MessageLimitsConfig messageLimits;
@@ -119,8 +119,8 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
             return sendFuture.handle((deliveryResult, throwable) -> {
                 try {
                     if (throwable != null) {
-                        logger.error("event=chat_send_async_failed requestId={} userId={} connectionId={}",
-                                requestId, connection.getUserID(), connection.getConnectionID(),
+                        log.error("event=chat_send_async_failed requestId={} userId={} connectionId={}",
+                                requestId, connection.getUserId(), connection.getConnectionId(),
                                 SafeLogSanitizer.sanitizeThrowable(throwable));
                         return GatewayErrorMapper.failure(requestId, GatewayErrorMapper.mapException(throwable));
                     }
@@ -139,8 +139,8 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
             if (acquiredInflight) {
                 connection.releaseInflightSend();
             }
-            logger.error("event=chat_send_failed requestId={} userId={} connectionId={}",
-                    requestId, connection.getUserID(), connection.getConnectionID(),
+            log.error("event=chat_send_failed requestId={} userId={} connectionId={}",
+                    requestId, connection.getUserId(), connection.getConnectionId(),
                     SafeLogSanitizer.sanitizeThrowable(e));
             return CompletableFuture.completedFuture(
                     GatewayErrorMapper.failure(requestId, GatewayErrorMapper.mapException(e)));
@@ -158,17 +158,17 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
             int rawCode = deliveryResult == null ? 0 : deliveryResult.getErrorCode();
             ErrorCode errorCode = GatewayErrorMapper.normalizeErrorCode(rawCode);
             if (errorCode == ErrorCode.SERVICE_UNAVAILABLE || errorCode == ErrorCode.INTERNAL_ERROR) {
-                logger.warn("event=chat_send_rejected requestId={} userId={} clientMsgId={} errorCode={}",
-                        requestId, connection.getUserID(), msgData.getClientMsgId(), errorCode.getCode());
+                log.warn("event=chat_send_rejected requestId={} userId={} clientMsgId={} errorCode={}",
+                        requestId, connection.getUserId(), msgData.getClientMsgId(), errorCode.getCode());
             } else {
-                logger.debug("event=chat_send_rejected requestId={} userId={} clientMsgId={} errorCode={}",
-                        requestId, connection.getUserID(), msgData.getClientMsgId(), errorCode.getCode());
+                log.debug("event=chat_send_rejected requestId={} userId={} clientMsgId={} errorCode={}",
+                        requestId, connection.getUserId(), msgData.getClientMsgId(), errorCode.getCode());
             }
             return GatewayErrorMapper.failure(requestId, errorCode);
         }
 
-        logger.debug("event=chat_send_accepted requestId={} userId={} clientMsgId={} serverMsgId={}",
-                requestId, connection.getUserID(), msgData.getClientMsgId(), deliveryResult.getServerMsgId());
+        log.debug("event=chat_send_accepted requestId={} userId={} clientMsgId={} serverMsgId={}",
+                requestId, connection.getUserId(), msgData.getClientMsgId(), deliveryResult.getServerMsgId());
 
         ServerEnvelope sendMsgRespMsg = ServerEnvelope.chatSendAck(requestId, Map.of(
                 "serverMsgID", deliveryResult.getServerMsgId(),
@@ -191,7 +191,7 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
             fillMessageContext(message, connection);
             return message;
         } catch (Exception e) {
-            logger.debug("event=chat_send_parse_failed requestId={} length={} exception={}",
+            log.debug("event=chat_send_parse_failed requestId={} length={} exception={}",
                     requestId, data == null ? 0 : data.length, SafeLogSanitizer.exceptionSummary(e));
             return null;
         }
@@ -202,7 +202,7 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
      */
     private void fillMessageContext(Message message, UserConnection connection) {
         message.setPlatformType(connection.getPlatformType());
-        message.setSenderId(connection.getUserID());
+        message.setSenderId(connection.getUserId());
         // 以下字段只允许可信服务端生成；客户端不能伪装系统消息或改变历史/投递策略。
         message.setSource(MessageSource.USER);
         message.setOptions(null);
@@ -232,7 +232,7 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
                 if (message.getReceiverId() == null || message.getReceiverId().trim().isEmpty()) {
                     return ErrorCode.INVALID_PARAM;
                 }
-                if (message.getReceiverId().equals(connection.getUserID())) {
+                if (message.getReceiverId().equals(connection.getUserId())) {
                     return ErrorCode.INVALID_PARAM;
                 }
             }
@@ -279,7 +279,7 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
         try {
             attachmentTokenSigner.verifyForSend(
                     token,
-                    connection.getUserID(),
+                    connection.getUserId(),
                     attachmentId,
                     message.getContentType());
             stripAttachmentTokenAttribute(message);

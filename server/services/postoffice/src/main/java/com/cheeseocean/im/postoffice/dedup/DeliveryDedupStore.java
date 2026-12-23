@@ -30,6 +30,7 @@ public interface DeliveryDedupStore {
         return CompletableFuture.completedFuture(abort(claim));
     }
 
+    /** 投递去重抢占结果状态（本地状态枚举，不作为持久化或 wire code）。 */
     enum ClaimStatus {
         ACQUIRED,
         DELIVERED,

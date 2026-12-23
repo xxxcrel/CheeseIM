@@ -70,19 +70,19 @@ public class LoginLeaseHeartbeatBuffer {
 
     public void record(UserConnection connection) {
         if (!enforce || connection == null || connection.getLoginLeaseGeneration() == null
-                || connection.getConnectionID() == null || connection.getUserID() == null) {
+                || connection.getConnectionId() == null || connection.getUserId() == null) {
             return;
         }
         LoginLeaseRenewal renewal = new LoginLeaseRenewal(
                 Objects.toString(connection.getTenantId(), "default"),
-                connection.getUserID(),
-                connection.getConnectionID(),
+                connection.getUserId(),
+                connection.getConnectionId(),
                 connection.getLoginLeaseGeneration());
         long jitterWindow = Math.max(1_000L, renewIntervalMs * 15L / 100L);
-        long jitterOffset = Math.floorMod(HashMix.fmix32(connection.getConnectionID().hashCode()), jitterWindow);
+        long jitterOffset = Math.floorMod(HashMix.fmix32(connection.getConnectionId().hashCode()), jitterWindow);
         long firstRenewDelay = Math.max(1_000L, renewIntervalMs - jitterOffset);
         buffer.upsertKeepExistingDueAt(
-                connection.getConnectionID(),
+                connection.getConnectionId(),
                 renewal,
                 System.currentTimeMillis() + firstRenewDelay);
     }
@@ -124,14 +124,14 @@ public class LoginLeaseHeartbeatBuffer {
         long spreadWindowMs = Math.max(1_000L, renewIntervalMs / 2L);
         for (UserConnection connection : connectionManager.snapshotConnections()) {
             if (connection.isAuthenticated() && connection.getLoginLeaseGeneration() != null
-                    && connection.getConnectionID() != null && connection.getUserID() != null) {
+                    && connection.getConnectionId() != null && connection.getUserId() != null) {
                 LoginLeaseRenewal renewal = new LoginLeaseRenewal(
                         Objects.toString(connection.getTenantId(), "default"),
-                        connection.getUserID(),
-                        connection.getConnectionID(),
+                        connection.getUserId(),
+                        connection.getConnectionId(),
                         connection.getLoginLeaseGeneration());
-                long jitterMs = Math.floorMod(HashMix.fmix32(connection.getConnectionID().hashCode()), spreadWindowMs);
-                buffer.upsertEarlierDueAt(connection.getConnectionID(), renewal, now + jitterMs);
+                long jitterMs = Math.floorMod(HashMix.fmix32(connection.getConnectionId().hashCode()), spreadWindowMs);
+                buffer.upsertEarlierDueAt(connection.getConnectionId(), renewal, now + jitterMs);
             }
         }
     }

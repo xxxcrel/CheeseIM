@@ -6,6 +6,7 @@ import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToByteEncoder;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import org.slf4j.Logger;
 
 /**
@@ -16,7 +17,7 @@ import org.slf4j.Logger;
 @ChannelHandler.Sharable
 public class TcpEnvelopeEncoder extends MessageToByteEncoder<ServerEnvelope> {
 
-    private static final Logger logger = CommonLoggers.POSTOFFICE;
+    private static final Logger log = CommonLoggers.POSTOFFICE;
 
     @Override
     protected void encode(ChannelHandlerContext ctx, ServerEnvelope msg, ByteBuf out) throws Exception {
@@ -24,11 +25,12 @@ public class TcpEnvelopeEncoder extends MessageToByteEncoder<ServerEnvelope> {
             byte[] messageBytes = TcpEnvelopeCodecSupport.encode(msg);
             out.writeBytes(messageBytes);
 
-            logger.debug("Encoded TCP message: command={}, requestId={}",
+            log.debug("event=tcp_message_encoded command={} requestId={}",
                     msg.getCommand(), msg.getRequestId());
 
         } catch (Exception e) {
-            logger.error("Failed to encode TCP message to {}", ctx.channel().remoteAddress(), e);
+            log.error("event=tcp_message_encode_failed remote={}",
+                    ctx.channel().remoteAddress(), SafeLogSanitizer.sanitizeThrowable(e));
             throw e;
         }
     }

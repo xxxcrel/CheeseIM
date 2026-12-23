@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoAuthRequest;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
+import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.AuthMessageHandler;
@@ -28,7 +29,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 验证网关 AUTH 重连风暴令牌桶限流语义：超限返回 429 并关闭连接，且不触发本地验签与 Redis 撤销查询。
+ * 验证网关 AUTH 重连风暴令牌桶限流语义：超限返回 {@code ErrorCode.RATE_LIMITED} 并关闭连接，且不触发本地验签与 Redis 撤销查询。
  *
  * @author xxxcrel
  */
@@ -37,7 +38,7 @@ class AuthAdmissionLimiterTest {
     @Test
     void tokenBucketShouldEnforceBurstAndRefillMonotonically() {
         AtomicLong clock = new AtomicLong(1_000_000_000L);
-        AuthAdmissionLimiter limiter = new AuthAdmissionLimiter(10, 2, clock::get);
+        AuthAdmissionLimiter limiter = limiter(10, 2, clock::get);
 
         assertTrue(limiter.isEnabled());
         assertTrue(limiter.tryAcquire());
@@ -51,7 +52,7 @@ class AuthAdmissionLimiterTest {
 
     @Test
     void disabledLimiterShouldAlwaysAllow() {
-        AuthAdmissionLimiter limiter = new AuthAdmissionLimiter(0, 0, System::nanoTime);
+        AuthAdmissionLimiter limiter = limiter(0, 0, System::nanoTime);
         assertFalse(limiter.isEnabled());
         for (int i = 0; i < 100; i++) {
             assertTrue(limiter.tryAcquire());
@@ -59,18 +60,54 @@ class AuthAdmissionLimiterTest {
     }
 
     @Test
-    void authHandlerShouldReturn429WithoutInvokingAuthenticatorWhenRateLimited() {
+    void runtimeAuthRateLimitUpdatesShouldTakeEffectImmediately() {
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        ServerProperties properties = new ServerProperties();
+        properties.getConnection().setAuthRateLimitPerSecond(10);
+        properties.getConnection().setAuthRateLimitBurst(5);
+        AuthAdmissionLimiter limiter = AuthAdmissionLimiter.withClock(properties, clock::get);
+
+        assertTrue(limiter.tryAcquire());
+        assertTrue(limiter.tryAcquire());
+        // 当前剩余 3 枚令牌；将突发上限缩减至 1 时应平滑收敛到 1 枚，不被旧余量穿透
+        properties.getConnection().setAuthRateLimitBurst(1);
+        assertTrue(limiter.tryAcquire());
+        assertFalse(limiter.tryAcquire(), "突发上限下调后应立即收敛剩余令牌");
+
+        // 提高速率到 100/s（突发 2）并推进 20ms，应按新速率补充 2 枚令牌
+        properties.getConnection().setAuthRateLimitPerSecond(100);
+        properties.getConnection().setAuthRateLimitBurst(2);
+        clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(20));
+        assertTrue(limiter.tryAcquire());
+        assertTrue(limiter.tryAcquire());
+        assertFalse(limiter.tryAcquire());
+
+        // 动态关闭限流（0）应立即放行，再重新开启应恢复限流
+        properties.getConnection().setAuthRateLimitPerSecond(0);
+        assertFalse(limiter.isEnabled());
+        assertTrue(limiter.tryAcquire());
+        assertTrue(limiter.tryAcquire());
+
+        properties.getConnection().setAuthRateLimitPerSecond(10);
+        properties.getConnection().setAuthRateLimitBurst(1);
+        assertTrue(limiter.isEnabled());
+        assertTrue(limiter.tryAcquire());
+        assertFalse(limiter.tryAcquire());
+    }
+
+    @Test
+    void authHandlerShouldReturnRateLimitedWithoutInvokingAuthenticatorWhenRateLimited() {
         ConnectionManager connectionManager = mock(ConnectionManager.class);
         ImTokenAuthenticator authenticator = mock(ImTokenAuthenticator.class);
         AtomicLong clock = new AtomicLong(1_000_000_000L);
-        AuthAdmissionLimiter limiter = new AuthAdmissionLimiter(1, 1, clock::get);
+        AuthAdmissionLimiter limiter = limiter(1, 1, clock::get);
         assertTrue(limiter.tryAcquire());
 
         AuthMessageHandler handler = new AuthMessageHandler(
                 connectionManager, provider(authenticator), provider(limiter), null);
 
         UserConnection connection = new UserConnection();
-        connection.setConnectionID("conn-rl-1");
+        connection.setConnectionId("conn-rl-1");
         ClientEnvelope envelope = new ClientEnvelope();
         envelope.setCommand(CommandType.AUTH);
         envelope.setRequestId("auth-rl-1");
@@ -91,7 +128,7 @@ class AuthAdmissionLimiterTest {
         ConnectionManager connectionManager = mock(ConnectionManager.class);
         ImTokenAuthenticator authenticator = mock(ImTokenAuthenticator.class);
         AtomicLong clock = new AtomicLong(1_000_000_000L);
-        AuthAdmissionLimiter limiter = new AuthAdmissionLimiter(1, 1, clock::get);
+        AuthAdmissionLimiter limiter = limiter(1, 1, clock::get);
         AuthMessageHandler handler = new AuthMessageHandler(
                 connectionManager, provider(authenticator), provider(limiter), null);
 
@@ -109,6 +146,13 @@ class AuthAdmissionLimiterTest {
         assertFalse(result.isSuccess());
         verify(authenticator, never()).authenticate(anyString());
         assertTrue(limiter.tryAcquire(), "已关闭连接不应消耗限流令牌");
+    }
+
+    private static AuthAdmissionLimiter limiter(int ratePerSecond, int burst, java.util.function.LongSupplier clock) {
+        ServerProperties properties = new ServerProperties();
+        properties.getConnection().setAuthRateLimitPerSecond(ratePerSecond);
+        properties.getConnection().setAuthRateLimitBurst(burst);
+        return AuthAdmissionLimiter.withClock(properties, clock);
     }
 
     @SuppressWarnings("unchecked")

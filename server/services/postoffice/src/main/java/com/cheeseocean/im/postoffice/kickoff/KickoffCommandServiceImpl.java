@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.api.connection.KickoffCommandService;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.dto.user.KickoffCommand;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
@@ -88,7 +89,8 @@ public class KickoffCommandServiceImpl implements KickoffCommandService {
         try {
             return collectGatewayNodes(onlineRouteService.findBySession(sessionId), null);
         } catch (Exception e) {
-            log.warn("Kickoff route lookup by session failed, sessionId={}", sessionId, e);
+            log.warn("event=kickoff_route_lookup_failed scope=session sessionId={}",
+                    sessionId, SafeLogSanitizer.sanitizeThrowable(e));
             return Set.of();
         }
     }
@@ -100,7 +102,8 @@ public class KickoffCommandServiceImpl implements KickoffCommandService {
         try {
             return collectGatewayNodes(onlineRouteService.findByUser(userId), deviceId);
         } catch (Exception e) {
-            log.warn("Kickoff route lookup by user failed, userId={}, deviceId={}", userId, deviceId, e);
+            log.warn("event=kickoff_route_lookup_failed scope=user userId={} deviceId={}",
+                    userId, deviceId, SafeLogSanitizer.sanitizeThrowable(e));
             return Set.of();
         }
     }
@@ -127,7 +130,7 @@ public class KickoffCommandServiceImpl implements KickoffCommandService {
             boolean routed = routeToNode(gatewayNode, command);
             if (!routed) {
                 failedNodes.add(gatewayNode);
-                log.warn("Kickoff route failed for nodeId={}, userId={}, sessionId={}, deviceId={}",
+                log.warn("event=kickoff_route_failed nodeId={} userId={} sessionId={} deviceId={}",
                         gatewayNode, command.getUserId(), command.getSessionId(), command.getDeviceId());
             }
         }
@@ -146,7 +149,7 @@ public class KickoffCommandServiceImpl implements KickoffCommandService {
             return true;
         }
         if (nodeCommandPublisher == null) {
-            log.warn("NodeCommandPublisher unavailable, cannot route kickoff to nodeId={}, userId={}, sessionId={}",
+            log.warn("event=kickoff_publisher_unavailable nodeId={} userId={} sessionId={}",
                     gatewayNode, command.getUserId(), command.getSessionId());
             return false;
         }

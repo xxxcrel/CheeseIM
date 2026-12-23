@@ -181,10 +181,6 @@ public class GatewayPushServer {
         return boundPort;
     }
 
-    public String getAdvertisedEndpoint() {
-        return advertisedEndpoint;
-    }
-
     private void registerEndpoint() {
         if (redisTemplate == null || advertisedEndpoint == null) {
             return;

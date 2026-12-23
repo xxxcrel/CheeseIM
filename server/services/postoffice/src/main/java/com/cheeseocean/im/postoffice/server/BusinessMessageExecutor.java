@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postoffice.server;
 
+import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import io.netty.channel.Channel;
@@ -8,10 +9,8 @@ import org.springframework.stereotype.Component;
 
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 网关业务命令执行器。
@@ -19,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>Netty EventLoop 只负责收发和编解码。需要保持单连接 FIFO 顺序的命令（AUTH / CHAT_SEND / CHAT_REVOKE 等）
  * 按连接哈希投递到固定单线程分片；送达回执、已读回执与输入态等幂等/单调状态命令走独立并发池
  * {@code statusExecutor}，避免同步状态 RPC 在热分片上造成 {@code CHAT_SEND} 队头阻塞。队列满时拒绝新任务，
- * 由调用方立即回复 503，避免在内存中无界堆积。</p>
+ * 由调用方立即回复 {@code ErrorCode.SERVICE_UNAVAILABLE}，避免在内存中无界堆积。</p>
  *
  * @author xxxcrel
  */
@@ -48,7 +47,7 @@ public class BusinessMessageExecutor {
                     0L,
                     TimeUnit.MILLISECONDS,
                     new ArrayBlockingQueue<>(queueCapacityPerShard),
-                    new BusinessThreadFactory(shard),
+                    new DaemonThreadFactory("postoffice-business-" + shard + "-"),
                     new ThreadPoolExecutor.AbortPolicy()
             );
         }
@@ -61,7 +60,7 @@ public class BusinessMessageExecutor {
                 0L,
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(this.statusCapacity),
-                new StatusThreadFactory(),
+                new DaemonThreadFactory("postoffice-status-"),
                 new ThreadPoolExecutor.AbortPolicy()
         );
         // AUTH 含同步 Token 撤销与路由/租约 Redis 往返，必须与有序分片池隔离，防止重连风暴阻塞 CHAT_SEND。
@@ -73,7 +72,7 @@ public class BusinessMessageExecutor {
                 0L,
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(this.authCapacity),
-                new AuthThreadFactory(),
+                new DaemonThreadFactory("postoffice-auth-"),
                 new ThreadPoolExecutor.AbortPolicy()
         );
         ImMetrics.registerBusinessExecutorGauges(this::totalQueued, this::maxShardQueued, () -> totalCapacity);
@@ -97,10 +96,6 @@ public class BusinessMessageExecutor {
 
     public int totalCapacity() {
         return totalCapacity;
-    }
-
-    public int statusQueued() {
-        return statusExecutor.getQueue().size();
     }
 
     public int statusCapacity() {
@@ -175,49 +170,5 @@ public class BusinessMessageExecutor {
         int hash = channel.id().hashCode();
         hash ^= hash >>> 16;
         return (hash & Integer.MAX_VALUE) % executors.length;
-    }
-
-    private static final class BusinessThreadFactory implements ThreadFactory {
-
-        private final int shard;
-        private final AtomicInteger sequence = new AtomicInteger();
-
-        private BusinessThreadFactory(int shard) {
-            this.shard = shard;
-        }
-
-        @Override
-        public Thread newThread(Runnable runnable) {
-            Thread thread = new Thread(runnable,
-                    "postoffice-business-" + shard + "-" + sequence.incrementAndGet());
-            thread.setDaemon(true);
-            return thread;
-        }
-    }
-
-    private static final class StatusThreadFactory implements ThreadFactory {
-
-        private final AtomicInteger sequence = new AtomicInteger();
-
-        @Override
-        public Thread newThread(Runnable runnable) {
-            Thread thread = new Thread(runnable,
-                    "postoffice-status-" + sequence.incrementAndGet());
-            thread.setDaemon(true);
-            return thread;
-        }
-    }
-
-    private static final class AuthThreadFactory implements ThreadFactory {
-
-        private final AtomicInteger sequence = new AtomicInteger();
-
-        @Override
-        public Thread newThread(Runnable runnable) {
-            Thread thread = new Thread(runnable,
-                    "postoffice-auth-" + sequence.incrementAndGet());
-            thread.setDaemon(true);
-            return thread;
-        }
     }
 }

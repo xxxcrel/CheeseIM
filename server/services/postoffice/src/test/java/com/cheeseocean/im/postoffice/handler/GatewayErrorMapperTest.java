@@ -66,7 +66,7 @@ class GatewayErrorMapperTest {
                 provider(lifecycle));
 
         UserConnection conn = new UserConnection();
-        conn.setConnectionID("conn-drain");
+        conn.setConnectionId("conn-drain");
         ClientEnvelope env = new ClientEnvelope();
         env.setCommand(CommandType.AUTH);
         env.setRequestId("req-drain-1703");
@@ -82,7 +82,7 @@ class GatewayErrorMapperTest {
     @Test
     void unauthenticatedCommandsShouldReturn1701WithoutClosingConnection() {
         UserConnection unauth = new UserConnection();
-        unauth.setConnectionID("conn-unauth");
+        unauth.setConnectionId("conn-unauth");
         unauth.setState(ConnectionState.PENDING);
 
         ConnectionSessionGuard guard = new ConnectionSessionGuard(new ServerProperties(), null);
@@ -268,11 +268,11 @@ class GatewayErrorMapperTest {
 
     private static UserConnection authenticatedConnection() {
         UserConnection conn = new UserConnection();
-        conn.setConnectionID("conn-1");
-        conn.setUserID("u1");
+        conn.setConnectionId("conn-1");
+        conn.setUserId("u1");
         conn.setDeviceId("dev-1");
         conn.setSessionId("sess-1");
-        conn.setAuthenticated("token");
+        conn.markAuthenticated();
         conn.setState(ConnectionState.AUTHENTICATED);
         return conn;
     }

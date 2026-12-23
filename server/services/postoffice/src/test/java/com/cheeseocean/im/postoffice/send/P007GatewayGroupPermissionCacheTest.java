@@ -6,8 +6,11 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecisi
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionRequest;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionService;
+import com.cheeseocean.im.common.api.permission.MessageSendPermissionRequest;
+import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
+import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
+import com.cheeseocean.im.postoffice.config.ServerProperties;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Constructor;
 import java.util.List;
@@ -16,8 +19,11 @@ import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -61,12 +67,11 @@ class P007GatewayGroupPermissionCacheTest {
         when(remote.check(argThat(req -> req != null && List.of("A", "B").equals(req.getSenderIds()))))
                 .thenReturn(v11Full);
 
-        Class<?> proxyClass = Class.forName(
-                "com.cheeseocean.im.postoffice.send.LocalMessageSendService$ShortTtlGroupChatPermissionProxy");
-        Constructor<?> ctor = proxyClass.getDeclaredConstructor(Supplier.class, long.class, int.class);
-        ctor.setAccessible(true);
-        GroupMessageSendPermissionService proxy = (GroupMessageSendPermissionService) ctor.newInstance(
-                (Supplier<GroupMessageSendPermissionService>) () -> remote, 5_000L, 1_000);
+        ServerProperties.SendPermissionCacheConfig config = new ServerProperties.SendPermissionCacheConfig();
+        config.setEnabled(true);
+        config.setTtlMs(5_000L);
+        config.setMaxEntries(1_000);
+        GroupMessageSendPermissionService proxy = newGroupProxy(remote, config);
 
         // 1. 先缓存 A（版本 10，允许）
         GroupMessageSendPermissionRequest r1 = new GroupMessageSendPermissionRequest();
@@ -84,5 +89,92 @@ class P007GatewayGroupPermissionCacheTest {
         assertFalse(merged.decisionFor("A").isAllowed(), "版本变更后不得保留旧版本缓存的 A 允许结论");
         assertEquals(GroupSendPermissionCode.NOT_MEMBER, merged.decisionFor("A").permission());
         assertTrue(merged.decisionFor("B").isAllowed());
+    }
+
+    @Test
+    void runtimeEnabledAndTtlChangesShouldTakeEffectWithoutRebuild() throws Exception {
+        GroupMessageSendPermissionService groupRemote = mock(GroupMessageSendPermissionService.class);
+        GroupMessageSendPermissionResult groupAllowed = new GroupMessageSendPermissionResult();
+        groupAllowed.setGroupId("crew");
+        groupAllowed.setGroupType(GroupTypeEnum.NORMAL_GROUP);
+        groupAllowed.setMembershipVersion(1L);
+        groupAllowed.setDecisions(List.of(
+                GroupMessageSendPermissionDecision.of("A", GroupSendPermissionCode.ALLOWED, 0L)));
+        when(groupRemote.check(any())).thenReturn(groupAllowed);
+
+        ServerProperties.SendPermissionCacheConfig config = new ServerProperties.SendPermissionCacheConfig();
+        config.setEnabled(true);
+        config.setTtlMs(5_000L);
+        config.setMaxEntries(1_000);
+
+        GroupMessageSendPermissionService groupProxy = newGroupProxy(groupRemote, config);
+        GroupMessageSendPermissionRequest groupReq = new GroupMessageSendPermissionRequest();
+        groupReq.setGroupId("crew");
+        groupReq.setSenderIds(List.of("A"));
+
+        groupProxy.check(groupReq);
+        groupProxy.check(groupReq);
+        verify(groupRemote, times(1)).check(any());
+
+        // 关闭开关应立即穿透到远端
+        config.setEnabled(false);
+        groupProxy.check(groupReq);
+        verify(groupRemote, times(2)).check(any());
+
+        // 重新开启但 ttlMs <= 0 仍应穿透到远端
+        config.setEnabled(true);
+        config.setTtlMs(0L);
+        groupProxy.check(groupReq);
+        verify(groupRemote, times(3)).check(any());
+
+        // 单聊代理同步验证：调整短 TTL 后写入并按新 TTL 过期回源
+        MessageSendPermissionService singleRemote = mock(MessageSendPermissionService.class);
+        MessageSendPermissionResult singleAllowed = new MessageSendPermissionResult();
+        when(singleRemote.check(any())).thenReturn(singleAllowed);
+        MessageSendPermissionService singleProxy = newSingleProxy(singleRemote, config);
+
+        MessageSendPermissionRequest singleReq = new MessageSendPermissionRequest();
+        singleReq.setSenderId("u1");
+        singleReq.setReceiverId("u2");
+        singleReq.setConversationId("s:u1:u2");
+
+        config.setEnabled(false);
+        singleProxy.check(singleReq);
+        singleProxy.check(singleReq);
+        verify(singleRemote, times(2)).check(any());
+
+        config.setEnabled(true);
+        config.setTtlMs(20L);
+        singleProxy.check(singleReq);
+        singleProxy.check(singleReq);
+        verify(singleRemote, times(3)).check(any());
+
+        Thread.sleep(40L);
+        singleProxy.check(singleReq);
+        verify(singleRemote, times(4)).check(any());
+    }
+
+    private static GroupMessageSendPermissionService newGroupProxy(
+            GroupMessageSendPermissionService remote,
+            ServerProperties.SendPermissionCacheConfig config) throws Exception {
+        Class<?> proxyClass = Class.forName(
+                "com.cheeseocean.im.postoffice.send.LocalMessageSendService$ShortTtlGroupChatPermissionProxy");
+        Constructor<?> ctor = proxyClass.getDeclaredConstructor(
+                Supplier.class, ServerProperties.SendPermissionCacheConfig.class);
+        ctor.setAccessible(true);
+        return (GroupMessageSendPermissionService) ctor.newInstance(
+                (Supplier<GroupMessageSendPermissionService>) () -> remote, config);
+    }
+
+    private static MessageSendPermissionService newSingleProxy(
+            MessageSendPermissionService remote,
+            ServerProperties.SendPermissionCacheConfig config) throws Exception {
+        Class<?> proxyClass = Class.forName(
+                "com.cheeseocean.im.postoffice.send.LocalMessageSendService$ShortTtlSingleChatPermissionProxy");
+        Constructor<?> ctor = proxyClass.getDeclaredConstructor(
+                Supplier.class, ServerProperties.SendPermissionCacheConfig.class);
+        ctor.setAccessible(true);
+        return (MessageSendPermissionService) ctor.newInstance(
+                (Supplier<MessageSendPermissionService>) () -> remote, config);
     }
 }

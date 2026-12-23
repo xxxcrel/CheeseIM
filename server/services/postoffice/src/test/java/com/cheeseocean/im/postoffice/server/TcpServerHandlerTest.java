@@ -66,10 +66,10 @@ class TcpServerHandlerTest {
 
     private static UserConnection connection() {
         UserConnection connection = new UserConnection();
-        connection.setConnectionID("tcp-conn");
-        connection.setUserID("u100");
-        connection.setAuthenticated("token");
-        connection.setUserID("u100");
+        connection.setConnectionId("tcp-conn");
+        connection.setUserId("u100");
+        connection.markAuthenticated();
+        connection.setUserId("u100");
         connection.setState(ConnectionState.AUTHENTICATED);
         return connection;
     }

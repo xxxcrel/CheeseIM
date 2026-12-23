@@ -3,6 +3,7 @@ package com.cheeseocean.im.postoffice.codec;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoForceLogoutNotify;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -88,5 +89,16 @@ class TcpEnvelopeCodecSupportTest {
 
         assertTrue(!channel.isActive());
         assertEquals(0, buf.readableBytes());
+    }
+
+    @Test
+    void shouldEncodeForceLogoutNotifyWithTypedProtoBody() throws Exception {
+        byte[] frame = TcpEnvelopeCodecSupport.encode(ServerEnvelope.forceLogout("req-kick-1", "replaced"));
+
+        assertTrue(frame.length > TcpEnvelopeCodecSupport.HEADER_LENGTH);
+        assertEquals(TcpEnvelopeCodecSupport.TCP_FORCE_LOGOUT_NOTIFY, frame[3]);
+        byte[] body = Arrays.copyOfRange(frame, TcpEnvelopeCodecSupport.HEADER_LENGTH, frame.length);
+        ProtoForceLogoutNotify notify = ProtoForceLogoutNotify.parseFrom(body);
+        assertEquals("replaced", notify.getReason());
     }
 }

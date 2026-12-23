@@ -34,7 +34,7 @@ import java.util.Map;
 @Component
 public class AuthMessageHandler implements MessageHandler {
 
-    private static final Logger logger = CommonLoggers.POSTOFFICE;
+    private static final Logger log = CommonLoggers.POSTOFFICE;
 
     private final ConnectionManager connectionManager;
     private final ImTokenAuthenticator imTokenAuthenticator;
@@ -88,8 +88,8 @@ public class AuthMessageHandler implements MessageHandler {
             if (authAdmissionLimiter != null && !authAdmissionLimiter.tryAcquire()) {
                 ImMetrics.gatewayEvent("auth_rate_limited");
                 ImMetrics.gatewayAuth(OpsConstants.TAG_UNKNOWN, OpsConstants.RESULT_RATE_LIMITED);
-                logger.warn("event=auth_rate_limited requestId={} connectionId={}",
-                        requestId, connection.getConnectionID());
+                log.warn("event=auth_rate_limited requestId={} connectionId={}",
+                        requestId, connection.getConnectionId());
                 return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.RATE_LIMITED);
             }
 
@@ -102,14 +102,14 @@ public class AuthMessageHandler implements MessageHandler {
 
             boolean bound = connectionManager.addConnection(connection, session);
             if (!bound) {
-                logger.warn("event=auth_bind_failed requestId={} userId={} connectionId={}",
-                        requestId, session.getUserId(), connection.getConnectionID());
+                log.warn("event=auth_bind_failed requestId={} userId={} connectionId={}",
+                        requestId, session.getUserId(), connection.getConnectionId());
                 return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.INTERNAL_ERROR);
             }
 
-            logger.debug("event=auth_success requestId={} userId={} sessionId={} deviceId={} connectionId={}",
+            log.debug("event=auth_success requestId={} userId={} sessionId={} deviceId={} connectionId={}",
                     requestId, session.getUserId(), session.getSessionId(), session.getDeviceId(),
-                    connection.getConnectionID());
+                    connection.getConnectionId());
 
             ImMetrics.gatewayAuth(session.getPlatform(), OpsConstants.RESULT_SUCCESS);
             ServerEnvelope successResp = ServerEnvelope.auth(requestId,
@@ -122,13 +122,13 @@ public class AuthMessageHandler implements MessageHandler {
             ImMetrics.gatewayAuth(
                     OpsConstants.TAG_UNKNOWN,
                     errorCode == ErrorCode.USER_BANNED ? OpsConstants.RESULT_BANNED : OpsConstants.RESULT_REJECTED);
-            logger.warn("event=auth_rejected requestId={} connectionId={} errorCode={}",
-                    requestId, connection.getConnectionID(), errorCode.getCode());
+            log.warn("event=auth_rejected requestId={} connectionId={} errorCode={}",
+                    requestId, connection.getConnectionId(), errorCode.getCode());
             return GatewayErrorMapper.failureAndClose(requestId, errorCode);
         } catch (Exception e) {
-            logger.error("event=auth_unexpected_error requestId={} connectionId={}",
+            log.error("event=auth_unexpected_error requestId={} connectionId={}",
                     requestId,
-                    connection == null ? "unknown" : connection.getConnectionID(),
+                    connection == null ? "unknown" : connection.getConnectionId(),
                     SafeLogSanitizer.sanitizeThrowable(e));
             return GatewayErrorMapper.failureAndClose(requestId, ErrorCode.INTERNAL_ERROR);
         }
@@ -143,7 +143,7 @@ public class AuthMessageHandler implements MessageHandler {
         try {
             return ProtoEnvelopeMapper.parseAuthRequest(data).getToken();
         } catch (Exception e) {
-            logger.debug("event=auth_parse_failed requestId={} length={} exception={}",
+            log.debug("event=auth_parse_failed requestId={} length={} exception={}",
                     requestId, data == null ? 0 : data.length, SafeLogSanitizer.exceptionSummary(e));
             return null;
         }

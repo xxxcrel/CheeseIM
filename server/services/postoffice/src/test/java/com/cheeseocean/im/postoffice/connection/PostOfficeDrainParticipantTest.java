@@ -33,11 +33,11 @@ class PostOfficeDrainParticipantTest {
 
         EmbeddedChannel activeChannel = new EmbeddedChannel();
         UserConnection activeConn = new UserConnection();
-        activeConn.setConnectionID("c-active");
+        activeConn.setConnectionId("c-active");
         activeConn.setChannel(activeChannel);
 
         UserConnection inactiveConn = new UserConnection();
-        inactiveConn.setConnectionID("c-inactive");
+        inactiveConn.setConnectionId("c-inactive");
 
         when(connectionManager.snapshotConnections()).thenReturn(List.of(activeConn, inactiveConn));
 

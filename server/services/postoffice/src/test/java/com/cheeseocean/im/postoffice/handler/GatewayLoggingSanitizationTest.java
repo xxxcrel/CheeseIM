@@ -34,7 +34,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -83,7 +82,7 @@ class GatewayLoggingSanitizationTest {
                 null,
                 null);
         UserConnection pendingConn = new UserConnection();
-        pendingConn.setConnectionID("conn-parse-1");
+        pendingConn.setConnectionId("conn-parse-1");
 
         ClientEnvelope badAuth = new ClientEnvelope();
         badAuth.setCommand(CommandType.AUTH);
@@ -203,8 +202,8 @@ class GatewayLoggingSanitizationTest {
 
     private static UserConnection authenticatedConn(String userId, String connId) {
         UserConnection conn = new UserConnection();
-        conn.setUserID(userId);
-        conn.setConnectionID(connId);
+        conn.setUserId(userId);
+        conn.setConnectionId(connId);
         conn.setPlatformType(PlatformType.WEB);
         conn.setState(ConnectionState.AUTHENTICATED);
         return conn;

@@ -2,7 +2,6 @@ package com.cheeseocean.im.postoffice.server;
 
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ConnectionState;
-import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoEnvelopeMapper;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
@@ -38,7 +37,7 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
             BusinessMessageExecutor businessMessageExecutor,
             ServerProperties serverProperties) {
         super(connectionManager, messageHandlerFactory, businessMessageExecutor,
-                serverProperties.getWebsocket().getAuthTimeoutSeconds());
+                () -> serverProperties.getWebsocket().getAuthTimeoutSeconds());
     }
 
     @Override
@@ -48,13 +47,13 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
 
     @Override
     public void channelActive(ChannelHandlerContext ctx) throws Exception {
-        logger.debug("Channel active: {}", ctx.channel().remoteAddress());
+        log.debug("event=ws_channel_active remote={}", ctx.channel().remoteAddress());
         try {
             if (!registerPendingChannel(ctx, null)) {
                 return;
             }
         } catch (Exception e) {
-            logger.error("Failed to register pending WebSocket connection on channelActive", e);
+            log.error("event=ws_channel_active_failed", SafeLogSanitizer.sanitizeThrowable(e));
             ctx.close();
             return;
         }
@@ -73,7 +72,7 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
-        logger.error("event=ws_channel_exception remote={}",
+        log.error("event=ws_channel_exception remote={}",
                 ctx.channel().remoteAddress(), SafeLogSanitizer.sanitizeThrowable(cause));
         sendErrorResponse(ctx, null, GatewayErrorMapper.mapException(cause));
         ctx.close();
@@ -89,7 +88,7 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
             content.getBytes(content.readerIndex(), payload);
             return ProtoEnvelopeMapper.fromProto(ProtoClientEnvelope.parseFrom(payload));
         } catch (Exception e) {
-            logger.debug("event=ws_frame_parse_failed length={} exception={}",
+            log.debug("event=ws_frame_parse_failed length={} exception={}",
                     length, SafeLogSanitizer.exceptionSummary(e));
             return null;
         }
@@ -111,7 +110,7 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
             sendMessage(ctx, ServerEnvelope.connect(
                     requestId == null || requestId.isBlank() ? "system" : requestId,
                     Map.of(
-                            "connId", connection.getConnectionID(),
+                            "connId", connection.getConnectionId(),
                             "message", "连接成功")));
             return true;
         }
@@ -127,39 +126,39 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
             if (existing != null) {
                 existing.setUserAgent(userAgent);
                 existing.updateLastActiveTime();
-                logger.debug("WebSocket handshake complete: connectionID={}, clientIP={}, userAgent={}",
-                        existing.getConnectionID(), existing.getClientIP(), userAgent);
+                log.debug("event=ws_handshake_complete connectionId={} clientIp={} userAgent={}",
+                        existing.getConnectionId(), existing.getClientIp(), userAgent);
                 return;
             }
             registerPendingChannel(ctx, userAgent);
         } catch (Exception e) {
-            logger.error("Failed to handle handshake complete", e);
+            log.error("event=ws_handshake_complete_failed", SafeLogSanitizer.sanitizeThrowable(e));
             ctx.close();
         }
     }
 
     private boolean registerPendingChannel(ChannelHandlerContext ctx, String userAgent) {
-        String connectionID = IdGenerator.generateUUID();
-        String clientIP = getClientIP(ctx);
+        String connectionId = IdGenerator.generateUUID();
+        String clientIp = getClientIp(ctx);
 
         UserConnection connection = new UserConnection();
-        connection.setConnectionID(connectionID);
+        connection.setConnectionId(connectionId);
         connection.setChannel(ctx.channel());
-        connection.setClientIP(clientIP);
+        connection.setClientIp(clientIp);
         connection.setUserAgent(userAgent);
         connection.setProtocol("WebSocket");
         connection.setState(ConnectionState.PENDING);
 
         if (!connectionManager.registerPendingConnection(connection)) {
-            logger.warn("Failed to register pending connection: connectionID={}, remoteAddress={}",
-                    connectionID, ctx.channel().remoteAddress());
+            log.warn("event=ws_pending_register_failed connectionId={} remote={}",
+                    connectionId, ctx.channel().remoteAddress());
             ctx.close();
             return false;
         }
 
         scheduleAuthTimeoutCheck(ctx, connection);
-        logger.debug("WebSocket pending connection registered: connectionID={}, clientIP={}, userAgent={}",
-                connectionID, clientIP, userAgent);
+        log.debug("event=ws_pending_connection_registered connectionId={} clientIp={} userAgent={}",
+                connectionId, clientIp, userAgent);
         return true;
     }
 }

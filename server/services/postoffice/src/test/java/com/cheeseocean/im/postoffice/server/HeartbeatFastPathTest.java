@@ -139,13 +139,13 @@ class HeartbeatFastPathTest {
 
     private static UserConnection authenticatedConnection(long sessionValidatedAt) {
         UserConnection conn = new UserConnection();
-        conn.setConnectionID("conn-fast-1");
-        conn.setUserID("u1");
-        conn.setUserID("u1");
+        conn.setConnectionId("conn-fast-1");
+        conn.setUserId("u1");
+        conn.setUserId("u1");
         conn.setSessionId("sess-1");
         conn.setState(ConnectionState.AUTHENTICATED);
         conn.setSessionValidatedAt(sessionValidatedAt);
-        conn.setAuthenticated("ticket");
+        conn.markAuthenticated();
         return conn;
     }
 }

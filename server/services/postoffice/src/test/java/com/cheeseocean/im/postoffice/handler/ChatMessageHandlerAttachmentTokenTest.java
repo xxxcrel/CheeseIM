@@ -137,10 +137,10 @@ class ChatMessageHandlerAttachmentTokenTest {
 
     private static UserConnection connection(String userId) {
         UserConnection conn = new UserConnection();
-        conn.setConnectionID("conn-1");
-        conn.setUserID(userId);
-        conn.setAuthenticated("token");
-        conn.setUserID(userId);
+        conn.setConnectionId("conn-1");
+        conn.setUserId(userId);
+        conn.markAuthenticated();
+        conn.setUserId(userId);
         conn.setSessionId("sess-1");
         conn.setPlatformType(PlatformType.IOS);
         conn.setState(ConnectionState.AUTHENTICATED);

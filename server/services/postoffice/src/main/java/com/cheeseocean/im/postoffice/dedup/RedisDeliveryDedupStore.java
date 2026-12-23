@@ -3,6 +3,7 @@ package com.cheeseocean.im.postoffice.dedup;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import io.lettuce.core.RedisFuture;
 import io.lettuce.core.RedisNoScriptException;
@@ -30,7 +31,7 @@ import java.util.concurrent.CompletionException;
 @Service
 public class RedisDeliveryDedupStore implements DeliveryDedupStore {
 
-    private static final Logger logger = CommonLoggers.POSTOFFICE;
+    private static final Logger log = CommonLoggers.POSTOFFICE;
     private static final String CLAIM_PREFIX = "claim:";
     private static final int LOCAL_DELIVERED_MAX_ENTRIES = 100_000;
     private static final long LOCAL_DELIVERED_MAX_TTL_MS = 60_000L;
@@ -38,22 +39,22 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
     private static final DefaultRedisScript<Long> CLAIM_SCRIPT = new DefaultRedisScript<>("""
             local current = redis.call('GET', KEYS[1])
             if not current then
-              redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2], 'NX')
-              return 1
+                redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2], 'NX')
+                return 1
             end
             if current == 'delivered' then return 2 end
             return 3
             """, Long.class);
     private static final DefaultRedisScript<Long> COMMIT_SCRIPT = new DefaultRedisScript<>("""
             if redis.call('GET', KEYS[1]) == ARGV[1] then
-              redis.call('SET', KEYS[1], 'delivered', 'EX', ARGV[2])
-              return 1
+                redis.call('SET', KEYS[1], 'delivered', 'EX', ARGV[2])
+                return 1
             end
             return 0
             """, Long.class);
     private static final DefaultRedisScript<Long> ABORT_SCRIPT = new DefaultRedisScript<>("""
             if redis.call('GET', KEYS[1]) == ARGV[1] then
-              return redis.call('DEL', KEYS[1])
+                return redis.call('DEL', KEYS[1])
             end
             return 0
             """, Long.class);
@@ -92,7 +93,7 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
             Long result = redisTemplate.execute(CLAIM_SCRIPT, List.of(key),
                     CLAIM_PREFIX + token, Long.toString(claimTtlSeconds));
             if (result == null) {
-                logger.warn("Redis delivery claim returned null for key={}", key);
+                log.warn("event=delivery_dedup_claim_null key={}", key);
                 return Claim.status(ClaimStatus.UNAVAILABLE);
             }
             Claim claim = switch (result.intValue()) {
@@ -107,7 +108,7 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
             ImMetrics.dedup(claim.status().name().toLowerCase());
             return claim;
         } catch (RuntimeException e) {
-            logger.error("Redis delivery claim failed for key={}", key, e);
+            log.error("event=delivery_dedup_claim_failed key={}", key, SafeLogSanitizer.sanitizeThrowable(e));
             ImMetrics.dedup("unavailable");
             return Claim.status(ClaimStatus.UNAVAILABLE);
         }
@@ -146,13 +147,14 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
         }
         return evalFuture.handle((raw, throwable) -> {
             if (throwable != null) {
-                logger.error("Redis async delivery claim failed for key={}", key, unwrap(throwable));
+                log.error("event=delivery_dedup_async_claim_failed key={}",
+                        key, SafeLogSanitizer.sanitizeThrowable(unwrap(throwable)));
                 ImMetrics.dedup("unavailable");
                 return Claim.status(ClaimStatus.UNAVAILABLE);
             }
             Long result = toLong(raw);
             if (result == null) {
-                logger.warn("Redis async delivery claim returned null for key={}", key);
+                log.warn("event=delivery_dedup_async_claim_null key={}", key);
                 return Claim.status(ClaimStatus.UNAVAILABLE);
             }
             Claim claim = switch (result.intValue()) {
@@ -209,7 +211,8 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
         }
         return evalFuture.handle((raw, throwable) -> {
             if (throwable != null) {
-                logger.error("Redis async delivery {} failed for key={}", operation, claim.key(), unwrap(throwable));
+                log.error("event=delivery_dedup_async_transition_failed operation={} key={}",
+                        operation, claim.key(), SafeLogSanitizer.sanitizeThrowable(unwrap(throwable)));
                 return false;
             }
             return Long.valueOf(1L).equals(toLong(raw));
@@ -322,7 +325,8 @@ public class RedisDeliveryDedupStore implements DeliveryDedupStore {
                     : redisTemplate.execute(script, List.of(claim.key()), claimValue, ttl);
             return Long.valueOf(1L).equals(result);
         } catch (RuntimeException e) {
-            logger.error("Redis delivery {} failed for key={}", operation, claim.key(), e);
+            log.error("event=delivery_dedup_transition_failed operation={} key={}",
+                    operation, claim.key(), SafeLogSanitizer.sanitizeThrowable(e));
             return false;
         }
     }

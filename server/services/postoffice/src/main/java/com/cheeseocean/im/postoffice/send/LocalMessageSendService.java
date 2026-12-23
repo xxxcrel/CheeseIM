@@ -33,8 +33,6 @@ import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -53,10 +51,8 @@ import java.util.function.Supplier;
 public class LocalMessageSendService {
 
     private final MessageSendPipeline pipeline;
-    private final Executor prepareExecutor;
-    private final Executor completionExecutor;
-    private final ExecutorService ownedPreparePool;
-    private final ExecutorService ownedCompletionPool;
+    private final ThreadPoolExecutor prepareExecutor;
+    private final ThreadPoolExecutor completionExecutor;
 
     @DubboReference(check = false, retries = 0)
     private MessageSendPermissionService messageSendPermissionService;
@@ -71,10 +67,15 @@ public class LocalMessageSendService {
             ServerProperties serverProperties,
             ObjectProvider<MessageContentFilter> messageContentFilterProvider,
             ObjectProvider<OpsEmergencyGuard> emergencyGuardProvider) {
-        MessageSendPermissionService cachedPermissionProxy = createPermissionProxy(
-                serverProperties == null ? null : serverProperties.getSendPermissionCache());
-        GroupMessageSendPermissionService cachedGroupPermissionProxy =
-                createGroupPermissionProxy(serverProperties == null ? null : serverProperties.getSendPermissionCache());
+        ServerProperties.SendPermissionCacheConfig cacheConfig = serverProperties == null
+                ? null
+                : serverProperties.getSendPermissionCache();
+        MessageSendPermissionService cachedPermissionProxy = new ShortTtlSingleChatPermissionProxy(
+                () -> this.messageSendPermissionService,
+                cacheConfig);
+        GroupMessageSendPermissionService cachedGroupPermissionProxy = new ShortTtlGroupChatPermissionProxy(
+                () -> this.groupMessageSendPermissionService,
+                cacheConfig);
         this.pipeline = new MessageSendPipeline(
                 new IngressMessagePublisher(queueAdapter),
                 messageSendInboxStore,
@@ -85,8 +86,6 @@ public class LocalMessageSendService {
                 emergencyGuardProvider == null ? null : emergencyGuardProvider.getIfAvailable());
         this.prepareExecutor = createPreparePool(serverProperties);
         this.completionExecutor = createCompletionPool(serverProperties);
-        this.ownedPreparePool = this.prepareExecutor instanceof ExecutorService pool ? pool : null;
-        this.ownedCompletionPool = this.completionExecutor instanceof ExecutorService pool ? pool : null;
     }
 
     public SendMessageResp sendMessage(SendMessageReq req) {
@@ -102,40 +101,8 @@ public class LocalMessageSendService {
 
     @PreDestroy
     public void shutdown() {
-        if (ownedPreparePool != null) {
-            ownedPreparePool.shutdown();
-        }
-        if (ownedCompletionPool != null) {
-            ownedCompletionPool.shutdown();
-        }
-    }
-
-    private MessageSendPermissionService createPermissionProxy(
-            ServerProperties.SendPermissionCacheConfig config) {
-        if (config == null || !config.isEnabled() || config.getTtlMs() <= 0L || config.getMaxEntries() <= 0) {
-            return request -> {
-                MessageSendPermissionService delegate = this.messageSendPermissionService;
-                return delegate == null ? null : delegate.check(request);
-            };
-        }
-        return new ShortTtlSingleChatPermissionProxy(
-                () -> this.messageSendPermissionService,
-                config.getTtlMs(),
-                config.getMaxEntries());
-    }
-
-    private GroupMessageSendPermissionService createGroupPermissionProxy(
-            ServerProperties.SendPermissionCacheConfig config) {
-        if (config == null || !config.isEnabled() || config.getTtlMs() <= 0L || config.getMaxEntries() <= 0) {
-            return request -> {
-                GroupMessageSendPermissionService delegate = this.groupMessageSendPermissionService;
-                return delegate == null ? null : delegate.check(request);
-            };
-        }
-        return new ShortTtlGroupChatPermissionProxy(
-                () -> this.groupMessageSendPermissionService,
-                config.getTtlMs(),
-                config.getMaxEntries());
+        prepareExecutor.shutdown();
+        completionExecutor.shutdown();
     }
 
     private static ThreadPoolExecutor createPreparePool(ServerProperties serverProperties) {
@@ -176,17 +143,17 @@ public class LocalMessageSendService {
     private static final class ShortTtlSingleChatPermissionProxy implements MessageSendPermissionService {
 
         private final Supplier<MessageSendPermissionService> delegateSupplier;
-        private final long ttlMs;
+        private final ServerProperties.SendPermissionCacheConfig config;
         private final BoundedLocalCache<String, MessageSendPermissionResult> cache;
         private final ConcurrentHashMap<String, CompletableFuture<MessageSendPermissionResult>> inFlight =
                 new ConcurrentHashMap<>();
 
         private ShortTtlSingleChatPermissionProxy(
                 Supplier<MessageSendPermissionService> delegateSupplier,
-                long ttlMs,
-                int maxEntries) {
+                ServerProperties.SendPermissionCacheConfig config) {
             this.delegateSupplier = delegateSupplier;
-            this.ttlMs = ttlMs;
+            this.config = config;
+            int maxEntries = config != null && config.getMaxEntries() > 0 ? config.getMaxEntries() : 100_000;
             this.cache = new BoundedLocalCache<>(maxEntries);
         }
 
@@ -196,7 +163,8 @@ public class LocalMessageSendService {
             if (delegate == null) {
                 return null;
             }
-            if (request == null || request.getSenderId() == null || request.getReceiverId() == null) {
+            if (isCacheDisabled(config)
+                    || request == null || request.getSenderId() == null || request.getReceiverId() == null) {
                 return delegate.check(request);
             }
             String key = request.getSenderId() + "|" + request.getReceiverId() + "|"
@@ -213,8 +181,9 @@ public class LocalMessageSendService {
             }
             try {
                 MessageSendPermissionResult fresh = delegate.check(request);
-                if (isCacheableAllowedResult(fresh)) {
-                    cache.put(key, fresh, jitteredTtl(ttlMs), System.currentTimeMillis());
+                long activeTtlMs = activeTtlMillis(config);
+                if (activeTtlMs > 0L && isCacheableAllowedResult(fresh)) {
+                    cache.put(key, fresh, jitteredTtl(activeTtlMs), System.currentTimeMillis());
                 } else {
                     cache.invalidate(key);
                 }
@@ -244,15 +213,15 @@ public class LocalMessageSendService {
     private static final class ShortTtlGroupChatPermissionProxy implements GroupMessageSendPermissionService {
 
         private final Supplier<GroupMessageSendPermissionService> delegateSupplier;
-        private final long ttlMs;
+        private final ServerProperties.SendPermissionCacheConfig config;
         private final BoundedLocalCache<String, CachedGroupPermission> cache;
 
         private ShortTtlGroupChatPermissionProxy(
                 Supplier<GroupMessageSendPermissionService> delegateSupplier,
-                long ttlMs,
-                int maxEntries) {
+                ServerProperties.SendPermissionCacheConfig config) {
             this.delegateSupplier = delegateSupplier;
-            this.ttlMs = ttlMs;
+            this.config = config;
+            int maxEntries = config != null && config.getMaxEntries() > 0 ? config.getMaxEntries() : 100_000;
             this.cache = new BoundedLocalCache<>(maxEntries);
         }
 
@@ -262,7 +231,8 @@ public class LocalMessageSendService {
             if (delegate == null) {
                 return null;
             }
-            if (request == null || request.getGroupId() == null || request.getGroupId().isBlank()
+            if (isCacheDisabled(config)
+                    || request == null || request.getGroupId() == null || request.getGroupId().isBlank()
                     || request.getSenderIds() == null || request.getSenderIds().isEmpty()) {
                 return delegate.check(request);
             }
@@ -329,13 +299,15 @@ public class LocalMessageSendService {
                     resolved.clear();
                     querySenders = senderIds;
                 }
-                long ttl = jitteredTtl(ttlMs);
+                long activeTtlMs = activeTtlMillis(config);
+                long ttl = activeTtlMs > 0L ? jitteredTtl(activeTtlMs) : 0L;
+                long writeTime = System.currentTimeMillis();
                 for (String senderId : querySenders) {
                     GroupMessageSendPermissionDecision decision = fresh.decisionFor(senderId);
                     String key = cacheKey(groupId, senderId);
-                    if (decision != null && decision.isAllowed()) {
+                    if (ttl > 0L && decision != null && decision.isAllowed()) {
                         cache.put(key, new CachedGroupPermission(
-                                fresh.getGroupType(), fresh.getMembershipVersion(), decision), ttl, now);
+                                fresh.getGroupType(), fresh.getMembershipVersion(), decision), ttl, writeTime);
                     } else {
                         cache.invalidate(key);
                     }
@@ -374,6 +346,14 @@ public class LocalMessageSendService {
                 long membershipVersion,
                 GroupMessageSendPermissionDecision decision) {
         }
+    }
+
+    private static boolean isCacheDisabled(ServerProperties.SendPermissionCacheConfig config) {
+        return config == null || !config.isEnabled() || config.getTtlMs() <= 0L || config.getMaxEntries() <= 0;
+    }
+
+    private static long activeTtlMillis(ServerProperties.SendPermissionCacheConfig config) {
+        return isCacheDisabled(config) ? 0L : config.getTtlMs();
     }
 
     private static long jitteredTtl(long baseTtlMs) {

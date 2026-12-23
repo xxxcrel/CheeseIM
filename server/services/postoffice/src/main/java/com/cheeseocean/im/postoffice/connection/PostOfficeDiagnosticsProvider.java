@@ -26,7 +26,7 @@ public class PostOfficeDiagnosticsProvider implements OpsDiagnosticsProvider {
         List<Map<String, Object>> connViews = new ArrayList<>(connections.size());
         for (UserConnection conn : connections) {
             Map<String, Object> item = new LinkedHashMap<>();
-            item.put("connectionId", conn.getConnectionID());
+            item.put("connectionId", conn.getConnectionId());
             item.put("platform", conn.getPlatformName());
             item.put("deviceId", conn.getDeviceId());
             item.put("sessionId", conn.getSessionId());
