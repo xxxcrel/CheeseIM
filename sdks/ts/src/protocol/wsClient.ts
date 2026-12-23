@@ -1,6 +1,10 @@
 import {
   CommandType,
   type ConnectionStatus,
+  ErrorAction,
+  type ErrorActionName,
+  getErrorAction,
+  lookupErrorSpec,
   PlatformType,
   type TypingActionCode,
   type WebSocketLike,
@@ -39,18 +43,41 @@ export interface WsGatewayCallbacks {
   onChatDeliveryNotify?: (notify: ProtoChatDeliveryNotifyPayload) => void;
   onForceLogout?: (notify: ProtoForceLogoutNotifyPayload) => void;
   onServerGoaway?: (notify: ProtoServerGoawayNotifyPayload) => void;
-  onError?: (err: ProtoErrorResponsePayload) => void;
+  onReauthenticate?: (err: WsCommandError) => void;
+  onAuthRejected?: (err: WsCommandError) => void;
+  onError?: (err: WsCommandError) => void;
   onLatency?: (latencyMs: number) => void;
 }
 
+export interface WsCommandErrorOptions {
+  status?: number;
+  errorName?: string;
+  action?: ErrorActionName;
+}
+
 export class WsCommandError extends Error {
+  readonly status?: number;
   readonly code: number;
+  readonly errorName: string;
+  readonly action: ErrorActionName;
   readonly requestId: string;
 
-  constructor(code: number, message: string, requestId = "") {
-    super(message || `协议错误 (${code})`);
+  constructor(
+    code: number,
+    message: string,
+    requestId = "",
+    options: WsCommandErrorOptions = {},
+  ) {
+    super(message || `Protocol error (${code})`);
     this.name = "WsCommandError";
-    this.code = code;
+    this.status = options.status;
+    const normalizedCode = Number.isInteger(code) ? code : 0;
+    this.code = normalizedCode;
+    const spec = normalizedCode !== 0 ? lookupErrorSpec(normalizedCode) : undefined;
+    this.errorName = options.errorName ?? spec?.name ?? "";
+    this.action =
+      options.action ??
+      (normalizedCode !== 0 ? getErrorAction(normalizedCode) : ErrorAction.UNKNOWN);
     this.requestId = requestId;
   }
 }
@@ -299,6 +326,11 @@ export class CheeseWsClient {
     try {
       envelope = decodeServerEnvelope(bytes);
     } catch {
+      this.callbacks.onError?.(
+        new WsCommandError(0, "Malformed protocol frame", "", {
+          action: ErrorAction.UNKNOWN,
+        }),
+      );
       return;
     }
 
@@ -383,47 +415,89 @@ export class CheeseWsClient {
         break;
 
       case CommandType.ERROR:
-        if (envelope.error) {
-          const isAuthFailure =
-            this.state === "authenticating" &&
-            (envelope.error.code === 401 || /token|认证失败|鉴权/i.test(envelope.error.message || ""));
-          if (isAuthFailure) {
-            this.manualClose = true;
-            this.clearReconnectTimer();
-            this.stopHeartbeat();
-            this.closeSocketInternal();
-            this.setState("disconnected");
-            this.callbacks.onForceLogout?.({
-              reason: envelope.error.message || "登录凭证已失效，请重新登录",
-              sessionId: "",
-              deviceId: this.deviceId,
-              occurredAt: Date.now(),
-            });
-          } else {
-            const pending = envelope.requestId
-              ? this.pendingSendsByRequestId.get(envelope.requestId)
-              : undefined;
-            if (pending) {
-              clearTimeout(pending.timer);
-              this.pendingSends.delete(pending.clientMsgId);
-              this.pendingSendsByRequestId.delete(pending.requestId);
-              pending.reject(
-                new WsCommandError(
-                  envelope.error.code,
-                  envelope.error.message || `协议错误 (${envelope.error.code})`,
-                  envelope.requestId,
-                ),
-              );
-            } else {
-              this.callbacks.onError?.(envelope.error);
-            }
-          }
-        }
+        this.handleCommandError(envelope.requestId, envelope.error);
         break;
 
       default:
         break;
     }
+  }
+
+  private handleCommandError(
+    requestId: string,
+    errorPayload?: ProtoErrorResponsePayload,
+  ): void {
+    if (!errorPayload || errorPayload.code === 0) {
+      const protocolErr = new WsCommandError(0, "Invalid protocol error payload", requestId, {
+        action: ErrorAction.UNKNOWN,
+      });
+      this.rejectPendingOrNotify(requestId, protocolErr);
+      return;
+    }
+
+    const cmdError = new WsCommandError(errorPayload.code, errorPayload.message, requestId);
+
+    if (this.state === "authenticating") {
+      switch (cmdError.action) {
+        case ErrorAction.REAUTHENTICATE:
+          this.stopConnectionPermanently();
+          this.callbacks.onReauthenticate?.(cmdError);
+          this.callbacks.onError?.(cmdError);
+          if (!this.callbacks.onReauthenticate) {
+            this.callbacks.onForceLogout?.({
+              reason: cmdError.message,
+              sessionId: "",
+              deviceId: this.deviceId,
+              occurredAt: Date.now(),
+            });
+          }
+          return;
+
+        case ErrorAction.REJECT:
+          this.stopConnectionPermanently();
+          this.callbacks.onAuthRejected?.(cmdError);
+          this.callbacks.onError?.(cmdError);
+          return;
+
+        case ErrorAction.RECONNECT:
+        case ErrorAction.BACKOFF:
+          this.stopHeartbeat();
+          this.closeSocketInternal();
+          this.callbacks.onError?.(cmdError);
+          if (!this.manualClose) {
+            this.scheduleReconnect();
+          }
+          return;
+
+        default:
+          this.stopConnectionPermanently();
+          this.callbacks.onError?.(cmdError);
+          return;
+      }
+    }
+
+    this.rejectPendingOrNotify(requestId, cmdError);
+  }
+
+  private rejectPendingOrNotify(requestId: string, cmdError: WsCommandError): void {
+    const pending = requestId ? this.pendingSendsByRequestId.get(requestId) : undefined;
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.pendingSends.delete(pending.clientMsgId);
+      this.pendingSendsByRequestId.delete(pending.requestId);
+      pending.reject(cmdError);
+      return;
+    }
+    this.callbacks.onError?.(cmdError);
+  }
+
+  private stopConnectionPermanently(): void {
+    this.manualClose = true;
+    this.clearReconnectTimer();
+    this.clearGoawayTimer();
+    this.stopHeartbeat();
+    this.closeSocketInternal();
+    this.setState("disconnected");
   }
 
   private startHeartbeat(): void {

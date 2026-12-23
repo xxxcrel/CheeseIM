@@ -1,6 +1,10 @@
 import {
   ChatType,
   ControlEventType,
+  ErrorAction,
+  type ErrorActionName,
+  getErrorAction,
+  lookupErrorSpec,
   type ControlEventRecord,
   type ConversationRecord,
   type ConversationSyncCursor,
@@ -104,13 +108,42 @@ export interface MediaCompleteUploadResponse {
   attachmentTokenExpiresAtMs?: number;
 }
 
+export interface HttpFieldError {
+  field: string;
+  code: string;
+}
+
+export interface HttpApiErrorOptions {
+  code?: number;
+  errorName?: string;
+  action?: ErrorActionName;
+  requestId?: string;
+  retryAfterSeconds?: number;
+  fieldErrors?: HttpFieldError[];
+}
+
 export class HttpApiError extends Error {
   readonly status: number;
+  readonly code: number;
+  readonly errorName: string;
+  readonly action: ErrorActionName;
+  readonly requestId: string;
+  readonly retryAfterSeconds?: number;
+  readonly fieldErrors?: HttpFieldError[];
 
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(status: number, message: string, options: HttpApiErrorOptions = {}) {
+    super(message || `HTTP ${status}`);
     this.name = "HttpApiError";
     this.status = status;
+    const code =
+      typeof options.code === "number" && Number.isInteger(options.code) ? options.code : 0;
+    this.code = code;
+    const spec = code !== 0 ? lookupErrorSpec(code) : undefined;
+    this.errorName = options.errorName ?? spec?.name ?? "";
+    this.action = options.action ?? (code !== 0 ? getErrorAction(code) : ErrorAction.UNKNOWN);
+    this.requestId = options.requestId ?? "";
+    this.retryAfterSeconds = options.retryAfterSeconds;
+    this.fieldErrors = options.fieldErrors;
   }
 }
 
@@ -1044,7 +1077,11 @@ export class CheeseHttpClient {
       body,
     });
     if (!resp.ok) {
-      throw new HttpApiError(resp.status, `对象存储上传失败 (HTTP ${resp.status})`);
+      throw new HttpApiError(resp.status, `Object storage upload failed (HTTP ${resp.status})`, {
+        code: 0,
+        action: ErrorAction.UNKNOWN,
+        requestId: resp.headers?.get?.("X-Request-Id")?.trim() || "",
+      });
     }
     const rawEtag = resp.headers.get("ETag") || resp.headers.get("etag") || "";
     return rawEtag.replace(/^"+|"+$/g, "");
@@ -1092,21 +1129,7 @@ export class CheeseHttpClient {
 
   private async handleResponse<T>(resp: Response): Promise<T> {
     if (!resp.ok) {
-      let detail = "";
-      try {
-        const text = await resp.text();
-        if (text) {
-          try {
-            const parsed = JSON.parse(text) as { message?: string; error?: string };
-            detail = parsed.message || parsed.error || text;
-          } catch {
-            detail = text;
-          }
-        }
-      } catch {
-        // 忽略读取错误
-      }
-      throw new HttpApiError(resp.status, detail || `HTTP ${resp.status}`);
+      throw await parsePlatformHttpError(resp);
     }
     if (resp.status === 204) {
       return undefined as T;
@@ -1117,6 +1140,100 @@ export class CheeseHttpClient {
     }
     return JSON.parse(text) as T;
   }
+}
+
+const MAX_ERROR_BODY_CHARS = 64 * 1024;
+
+function parseRetryAfterHeader(raw: string | null): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const secs = Number(trimmed);
+  return Number.isFinite(secs) && secs > 0 ? secs : undefined;
+}
+
+async function parsePlatformHttpError(resp: Response): Promise<HttpApiError> {
+  const headerRequestId = resp.headers?.get?.("X-Request-Id")?.trim() || "";
+  const retryAfterSeconds = parseRetryAfterHeader(resp.headers?.get?.("Retry-After") ?? null);
+
+  let text = "";
+  try {
+    text = await resp.text();
+  } catch {
+    return new HttpApiError(resp.status, `HTTP ${resp.status}`, {
+      code: 0,
+      action: ErrorAction.UNKNOWN,
+      requestId: headerRequestId,
+      retryAfterSeconds,
+    });
+  }
+
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > MAX_ERROR_BODY_CHARS) {
+    return new HttpApiError(resp.status, `HTTP ${resp.status}`, {
+      code: 0,
+      action: ErrorAction.UNKNOWN,
+      requestId: headerRequestId,
+      retryAfterSeconds,
+    });
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    // 非 JSON 代理错误（如 HTML 错误页）禁止透传原始响应体文案。
+    return new HttpApiError(resp.status, `HTTP ${resp.status}`, {
+      code: 0,
+      action: ErrorAction.UNKNOWN,
+      requestId: headerRequestId,
+      retryAfterSeconds,
+    });
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return new HttpApiError(resp.status, `HTTP ${resp.status}`, {
+      code: 0,
+      action: ErrorAction.UNKNOWN,
+      requestId: headerRequestId,
+      retryAfterSeconds,
+    });
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const code = typeof obj.code === "number" && Number.isInteger(obj.code) ? obj.code : 0;
+  if (code === 0) {
+    return new HttpApiError(resp.status, `HTTP ${resp.status}`, {
+      code: 0,
+      action: ErrorAction.UNKNOWN,
+      requestId: headerRequestId,
+      retryAfterSeconds,
+    });
+  }
+
+  const requestId =
+    typeof obj.requestId === "string" && obj.requestId.trim()
+      ? obj.requestId.trim()
+      : headerRequestId;
+  const message = typeof obj.message === "string" ? obj.message : "";
+  const fieldErrors = Array.isArray(obj.fieldErrors)
+    ? obj.fieldErrors
+        .filter(
+          (item): item is Record<string, unknown> =>
+            Boolean(item) && typeof item === "object" && !Array.isArray(item),
+        )
+        .map((item) => ({
+          field: typeof item.field === "string" ? item.field : "",
+          code: typeof item.code === "string" ? item.code : "",
+        }))
+    : undefined;
+
+  return new HttpApiError(resp.status, message || `HTTP ${resp.status}`, {
+    code,
+    requestId,
+    retryAfterSeconds,
+    fieldErrors: fieldErrors && fieldErrors.length > 0 ? fieldErrors : undefined,
+  });
 }
 
 interface RawConversation {

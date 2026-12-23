@@ -36,6 +36,8 @@
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "generate:errors": "node ../../scripts/generate-error-catalog.mjs",
+    "verify:errors": "node ../../scripts/generate-error-catalog.mjs --verify",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {

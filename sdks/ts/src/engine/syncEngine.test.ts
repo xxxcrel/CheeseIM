@@ -1,14 +1,25 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ChatType,
+  CommandType,
   ContentType,
   ControlEventType,
+  ErrorCode,
   MessageStatus,
+  PlatformType,
   type ConversationRecord,
   type EndpointConfig,
   type MessageRecord,
+  type SessionState,
+  type WebSocketLike,
 } from "../types/im.js";
+import { MemoryUserCacheStore } from "./cache.js";
 import { CheeseSyncEngine, mergeConversationMessages, sortConversations } from "./syncEngine.js";
+import {
+  decodeProtoMessage,
+  encodeServerEnvelopeForTest,
+  type ProtoMessagePayload,
+} from "../protocol/protoCodec.js";
 import { WsCommandError } from "../protocol/wsClient.js";
 
 const defaultEndpoints: EndpointConfig = {
@@ -334,7 +345,7 @@ describe("syncEngine reconciliation", () => {
     expect(offlineConv?.lastMessagePreview).toBe("该群聊已解散");
   });
 
-  it("marks group dismissed when send fails with 群当前不可用", async () => {
+  it("marks group dismissed when send fails with GROUP_UNAVAILABLE code regardless of message text", async () => {
     const engine = new CheeseSyncEngine(defaultEndpoints);
     (engine as unknown as { session: { userId: string; token: string; nickname: string; platformId: number } }).session = {
       userId: "u2",
@@ -349,13 +360,126 @@ describe("syncEngine reconciliation", () => {
 
     engine.ensureConversationRecord("g:g_stale", "缓存旧群");
     (engine as unknown as { ws: { sendChatMessage: () => Promise<never> } }).ws.sendChatMessage = async () => {
-      throw new Error("群当前不可用");
+      throw new WsCommandError(ErrorCode.GROUP_UNAVAILABLE, "unrelated english", "send-stale");
     };
 
-    await expect(engine.sendTextMessage("g:g_stale", "hello")).rejects.toThrow("群当前不可用");
+    await expect(engine.sendTextMessage("g:g_stale", "hello")).rejects.toThrow("unrelated english");
     const staleConv = engine.getConversations().find((c) => c.conversationId === "g:g_stale");
     expect(staleConv?.dismissed).toBe(true);
     expect(staleConv?.lastMessagePreview).toBe("该群聊已解散");
+  });
+
+  it("handles 1004 REJECT without retry and 1901 BACKOFF with bounded idempotent retry preserving clientMsgId", async () => {
+    const mutatedMessages = ["", "english text", "无关中文包含禁言字样"];
+
+    // 1. 1004 MSG_SEND_FAILED: 立即停止自动重试（仅调用 1 次）且不保留失败草稿，不受文案影响
+    for (const text of mutatedMessages) {
+      const engine = new CheeseSyncEngine(
+        defaultEndpoints,
+        {},
+        { sendBackoffMaxRetries: 2, sendBackoffBaseDelayMs: 0 },
+      );
+      (engine as unknown as { session: { userId: string; token: string; nickname: string; platformId: number } }).session = {
+        userId: "u1",
+        token: "t",
+        nickname: "u1",
+        platformId: 5,
+      };
+      engine.ensureConversationRecord("s:u1:u2", "u2");
+
+      let calls = 0;
+      (engine as unknown as { ws: { sendChatMessage: () => Promise<never> } }).ws.sendChatMessage = async () => {
+        calls += 1;
+        throw new WsCommandError(ErrorCode.MSG_SEND_FAILED, text, "send-1004");
+      };
+
+      await expect(engine.sendTextMessage("s:u1:u2", "hi")).rejects.toBeInstanceOf(WsCommandError);
+      expect(calls).toBe(1);
+      expect(engine.getMessages("s:u1:u2")).toHaveLength(0);
+    }
+
+    // 2. 1901 SERVICE_MAINTENANCE: 退避预算内沿用同一个 clientMsgId，预算耗尽后保留可重试消息（即使文案含“禁言”）
+    for (const text of mutatedMessages) {
+      const engine = new CheeseSyncEngine(
+        defaultEndpoints,
+        {},
+        { sendBackoffMaxRetries: 2, sendBackoffBaseDelayMs: 0 },
+      );
+      (engine as unknown as { session: { userId: string; token: string; nickname: string; platformId: number } }).session = {
+        userId: "u1",
+        token: "t",
+        nickname: "u1",
+        platformId: 5,
+      };
+      engine.ensureConversationRecord("s:u1:u2", "u2");
+
+      const seenClientMsgIds: string[] = [];
+      (engine as unknown as { ws: { sendChatMessage: (msg: { clientMsgId?: string }) => Promise<unknown> } }).ws.sendChatMessage =
+        async (msg) => {
+          seenClientMsgIds.push(msg.clientMsgId ?? "");
+          throw new WsCommandError(ErrorCode.SERVICE_MAINTENANCE, text, "send-1901");
+        };
+
+      await expect(engine.sendTextMessage("s:u1:u2", "maintenance msg")).rejects.toBeInstanceOf(WsCommandError);
+      expect(seenClientMsgIds).toHaveLength(3);
+      expect(new Set(seenClientMsgIds).size).toBe(1);
+
+      const msgs = engine.getMessages("s:u1:u2");
+      expect(msgs).toHaveLength(1);
+      expect(msgs[0].deliveryState).toBe("failed");
+      expect(msgs[0].clientMsgId).toBe(seenClientMsgIds[0]);
+
+      // 恢复后手工调用 retryFailedMessage 仍沿用原 clientMsgId
+      (engine as unknown as { ws: { sendChatMessage: (msg: { clientMsgId?: string }) => Promise<unknown> } }).ws.sendChatMessage =
+        async (msg) => {
+          seenClientMsgIds.push(msg.clientMsgId ?? "");
+          return {
+            serverMsgId: "srv-recovered",
+            clientMsgId: msg.clientMsgId ?? "",
+            sendTime: 123,
+            acceptedAt: 124,
+            acceptedState: 1,
+          };
+        };
+      await engine.retryFailedMessage("s:u1:u2", msgs[0].clientMsgId);
+      expect(new Set(seenClientMsgIds).size).toBe(1);
+      expect(engine.getMessages("s:u1:u2")[0].deliveryState).toBe("broker_accepted");
+    }
+
+    // 3. 1006 / 1902 在幂等预算内自动恢复并保留原 clientMsgId
+    const recoveringEngine = new CheeseSyncEngine(
+      defaultEndpoints,
+      {},
+      { sendBackoffMaxRetries: 2, sendBackoffBaseDelayMs: 0 },
+    );
+    (recoveringEngine as unknown as { session: { userId: string; token: string; nickname: string; platformId: number } }).session = {
+      userId: "u1",
+      token: "t",
+      nickname: "u1",
+      platformId: 5,
+    };
+    recoveringEngine.ensureConversationRecord("s:u1:u2", "u2");
+    const ids: string[] = [];
+    let attempt = 0;
+    (recoveringEngine as unknown as { ws: { sendChatMessage: (msg: { clientMsgId?: string }) => Promise<unknown> } }).ws.sendChatMessage =
+      async (msg) => {
+        attempt += 1;
+        ids.push(msg.clientMsgId ?? "");
+        if (attempt === 1) {
+          throw new WsCommandError(ErrorCode.RATE_LIMITED, "禁言无关文案", "send-1006");
+        }
+        return {
+          serverMsgId: "srv-ok-1006",
+          clientMsgId: msg.clientMsgId ?? "",
+          sendTime: 200,
+          acceptedAt: 201,
+          acceptedState: 1,
+        };
+      };
+    await recoveringEngine.sendTextMessage("s:u1:u2", "recover");
+    expect(attempt).toBe(2);
+    expect(new Set(ids).size).toBe(1);
+    expect(recoveringEngine.getMessages("s:u1:u2")[0].deliveryState).toBe("broker_accepted");
   });
 
   it("removes optimistic bubble and restores preview when server rejects muted group send", async () => {
@@ -412,5 +536,602 @@ describe("syncEngine reconciliation", () => {
 
     const merged = mergeConversationMessages([earlierFailed], [laterOk], "u1", 0, 0);
     expect(merged.map((m) => m.text)).toEqual(["failed earlier", "sent later"]);
+  });
+});
+
+class MockEngineWebSocket implements WebSocketLike {
+  static instances: MockEngineWebSocket[] = [];
+  binaryType = "arraybuffer";
+  readyState = 1;
+  readonly url: string;
+  readonly sent: Uint8Array[] = [];
+  closed = false;
+  onopen: ((ev?: unknown) => void) | null = null;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onerror: ((ev?: unknown) => void) | null = null;
+  onclose: ((ev?: unknown) => void) | null = null;
+
+  constructor(url: string) {
+    this.url = url;
+    MockEngineWebSocket.instances.push(this);
+  }
+
+  send(data: ArrayBufferLike | ArrayBufferView): void {
+    const view = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data);
+    this.sent.push(view);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = 3;
+  }
+
+  emitServerFrame(bytes: Uint8Array): void {
+    this.onmessage?.({ data: bytes });
+  }
+}
+
+interface DecodedClientFrame {
+  command: number;
+  requestId: string;
+  authToken?: string;
+  chatMessage?: ProtoMessagePayload;
+}
+
+function decodeClientFrame(bytes: Uint8Array): DecodedClientFrame {
+  let pos = 0;
+  const decoder = new TextDecoder();
+  const readVarint = () => {
+    let v = 0;
+    let shift = 0;
+    while (pos < bytes.length) {
+      const b = bytes[pos++];
+      v |= (b & 0x7f) << shift;
+      if ((b & 0x80) === 0) return v;
+      shift += 7;
+    }
+    throw new Error("Unexpected EOF");
+  };
+
+  let command = 0;
+  let requestId = "";
+  let authToken: string | undefined;
+  let chatMessage: ProtoMessagePayload | undefined;
+
+  while (pos < bytes.length) {
+    const tag = readVarint();
+    const field = tag >>> 3;
+    const wire = tag & 0x07;
+    if (wire === 0) {
+      const val = readVarint();
+      if (field === 1) command = val;
+    } else if (wire === 2) {
+      const len = readVarint();
+      const slice = bytes.slice(pos, pos + len);
+      pos += len;
+      if (field === 2) {
+        requestId = decoder.decode(slice);
+      } else if (field === 10) {
+        let subPos = 0;
+        while (subPos < slice.length) {
+          const subTag = slice[subPos++];
+          const subField = subTag >>> 3;
+          const subWire = subTag & 0x07;
+          if (subWire === 2) {
+            let subLen = 0;
+            let sShift = 0;
+            while (subPos < slice.length) {
+              const b = slice[subPos++];
+              subLen |= (b & 0x7f) << sShift;
+              if ((b & 0x80) === 0) break;
+              sShift += 7;
+            }
+            const subSlice = slice.slice(subPos, subPos + subLen);
+            subPos += subLen;
+            if (subField === 1) authToken = decoder.decode(subSlice);
+          }
+        }
+      } else if (field === 11) {
+        chatMessage = decodeProtoMessage(slice);
+      }
+    } else {
+      break;
+    }
+  }
+  return { command, requestId, authToken, chatMessage };
+}
+
+function makeOkFetchMock(): typeof fetch {
+  return (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/im/conversations/sync/incremental")) {
+      return new Response(
+        JSON.stringify({
+          versionId: "v1",
+          version: 1,
+          idHash: 1,
+          full: false,
+          insert: [],
+          update: [],
+          delete: [],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/api/im/conversations/control-events")) {
+      return new Response(JSON.stringify({ events: [], nextCursor: 0, hasMore: false }), {
+        status: 200,
+      });
+    }
+    if (url.includes("/api/im/user/settings")) {
+      return new Response(JSON.stringify({ receiveOpt: 0 }), { status: 200 });
+    }
+    if (url.includes("/api/im/user/profile")) {
+      return new Response(JSON.stringify({ userId: "", nickname: "", avatarUrl: "" }), {
+        status: 200,
+      });
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  }) as typeof fetch;
+}
+
+function makeSession(userId: string, token: string): SessionState {
+  return {
+    token,
+    userId,
+    deviceId: `dev-${userId}`,
+    platformId: PlatformType.WEB,
+    nickname: userId,
+    loginMode: "token",
+  };
+}
+
+describe("syncEngine send session isolation, reauthentication & media retry", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    MockEngineWebSocket.instances = [];
+  });
+
+  it("cancels pending backoff retries when switching accounts so account B connection never sends A's message", async () => {
+    vi.useFakeTimers();
+    MockEngineWebSocket.instances = [];
+
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local", wsUrl: "ws://gw.local/ws" },
+      {},
+      {
+        cacheStore: new MemoryUserCacheStore(),
+        fetch: makeOkFetchMock(),
+        webSocket: MockEngineWebSocket,
+        sendBackoffMaxRetries: 2,
+        sendBackoffBaseDelayMs: 500,
+      },
+    );
+
+    // 1. 账号 A 登录并建连
+    await engine.start(makeSession("user-A", "tok-A"));
+    expect(MockEngineWebSocket.instances).toHaveLength(1);
+    const wsA = MockEngineWebSocket.instances[0];
+    wsA.onopen?.();
+    wsA.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.AUTH,
+        requestId: "auth-A",
+        auth: { userId: "user-A", message: "ok" },
+      }),
+    );
+
+    // 2. 账号 A 发送消息，首次遭遇 RATE_LIMITED (1006) 进入退避等待
+    const sendPromiseA = engine.sendTextMessage("s:user-A:peer-1", "from A during backoff");
+    const catchPromiseA = sendPromiseA.catch((e) => e);
+    await Promise.resolve();
+    const sentA = wsA.sent.map(decodeClientFrame).filter((f) => f.command === CommandType.CHAT_SEND);
+    expect(sentA).toHaveLength(1);
+    wsA.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.ERROR,
+        requestId: sentA[0].requestId,
+        error: { code: ErrorCode.RATE_LIMITED, message: "rate limited" },
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 3. 退避定时器等待期间切换到账号 B 并建立 B 的连接
+    await engine.start(makeSession("user-B", "tok-B"));
+    expect(MockEngineWebSocket.instances).toHaveLength(2);
+    const wsB = MockEngineWebSocket.instances[1];
+    wsB.onopen?.();
+    wsB.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.AUTH,
+        requestId: "auth-B",
+        auth: { userId: "user-B", message: "ok" },
+      }),
+    );
+
+    // 4. 推进假时钟越过所有退避间隔，验证 B 连接从未发出任何 CHAT_SEND 帧
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    const errA = await catchPromiseA;
+    expect(errA).toBeInstanceOf(WsCommandError);
+    const sentB = wsB.sent.map(decodeClientFrame).filter((f) => f.command === CommandType.CHAT_SEND);
+    expect(sentB).toHaveLength(0);
+    expect(engine.getMessages("s:user-A:peer-1")).toHaveLength(0);
+
+    // 5. 同理验证 B 收到 1901 后先 stop 再切换账号 C，C 的连接发送次数仍为 0
+    const sendPromiseB = engine.sendTextMessage("s:user-B:peer-2", "from B during 1901 backoff");
+    const catchPromiseB = sendPromiseB.catch((e) => e);
+    await Promise.resolve();
+    const sentB1 = wsB.sent.map(decodeClientFrame).filter((f) => f.command === CommandType.CHAT_SEND);
+    expect(sentB1).toHaveLength(1);
+    wsB.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.ERROR,
+        requestId: sentB1[0].requestId,
+        error: { code: ErrorCode.SERVICE_MAINTENANCE, message: "maintenance" },
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await engine.stop();
+    await engine.start(makeSession("user-C", "tok-C"));
+    expect(MockEngineWebSocket.instances).toHaveLength(3);
+    const wsC = MockEngineWebSocket.instances[2];
+    wsC.onopen?.();
+    wsC.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.AUTH,
+        requestId: "auth-C",
+        auth: { userId: "user-C", message: "ok" },
+      }),
+    );
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    const errB = await catchPromiseB;
+    expect(errB).toBeInstanceOf(WsCommandError);
+    const sentC = wsC.sent.map(decodeClientFrame).filter((f) => f.command === CommandType.CHAT_SEND);
+    expect(sentC).toHaveLength(0);
+
+    await engine.stop();
+  });
+
+  it("coalesces concurrent TOKEN_INVALID (1003) recovery via onReauthenticate and reconnects without forceLogout", async () => {
+    MockEngineWebSocket.instances = [];
+    let resolveRefresh!: (token: string) => void;
+    const refreshAuth = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    const onForceLogout = vi.fn();
+    const onSessionRefreshed = vi.fn();
+
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local", wsUrl: "ws://gw.local/ws" },
+      { onForceLogout, onSessionRefreshed },
+      {
+        cacheStore: new MemoryUserCacheStore(),
+        fetch: makeOkFetchMock(),
+        webSocket: MockEngineWebSocket,
+        refreshAuth,
+      },
+    );
+
+    await engine.start(makeSession("user-1", "expired-tok"));
+    expect(MockEngineWebSocket.instances).toHaveLength(1);
+    const ws1 = MockEngineWebSocket.instances[0];
+    ws1.onopen?.();
+
+    // 认证阶段收到 TOKEN_INVALID (1003)，触发单飞恢复
+    ws1.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.ERROR,
+        requestId: "auth-1",
+        error: { code: ErrorCode.TOKEN_INVALID, message: "token expired" },
+      }),
+    );
+
+    // 并发触发第二次恢复请求，应合并到同一次 refreshAuth 调用
+    const concurrentReauth = engine.reauthenticate(
+      new WsCommandError(ErrorCode.TOKEN_INVALID, "concurrent 1003", "req-2"),
+    );
+    expect(refreshAuth).toHaveBeenCalledTimes(1);
+
+    resolveRefresh("fresh-tok-2");
+    await expect(concurrentReauth).resolves.toBe(true);
+    expect(refreshAuth).toHaveBeenCalledTimes(1);
+    expect(onForceLogout).not.toHaveBeenCalled();
+    expect(onSessionRefreshed).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: "user-1", token: "fresh-tok-2" }),
+    );
+
+    // 应使用新凭证建立新连接并完成认证
+    expect(MockEngineWebSocket.instances).toHaveLength(2);
+    const ws2 = MockEngineWebSocket.instances[1];
+    ws2.onopen?.();
+    const authFrame2 = ws2.sent.map(decodeClientFrame).find((f) => f.command === CommandType.AUTH);
+    expect(authFrame2?.authToken).toBe("fresh-tok-2");
+
+    ws2.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.AUTH,
+        requestId: authFrame2?.requestId ?? "auth-2",
+        auth: { userId: "user-1", message: "ok" },
+      }),
+    );
+    expect(engine.getDiagnostics().connectionState).toBe("connected");
+    expect(onForceLogout).not.toHaveBeenCalled();
+
+    await engine.stop();
+  });
+
+  it("triggers onForceLogout when credential recovery fails or is unconfigured", async () => {
+    MockEngineWebSocket.instances = [];
+    const onForceLogout = vi.fn();
+    const refreshAuth = vi.fn(async () => {
+      throw new Error("refresh token expired");
+    });
+
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local", wsUrl: "ws://gw.local/ws" },
+      { onForceLogout },
+      {
+        cacheStore: new MemoryUserCacheStore(),
+        fetch: makeOkFetchMock(),
+        webSocket: MockEngineWebSocket,
+        refreshAuth,
+      },
+    );
+
+    await engine.start(makeSession("user-1", "expired-tok"));
+    const ws1 = MockEngineWebSocket.instances[0];
+    ws1.onopen?.();
+    ws1.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.ERROR,
+        requestId: "auth-1",
+        error: { code: ErrorCode.TOKEN_INVALID, message: "token expired" },
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(onForceLogout).toHaveBeenCalledTimes(1);
+    });
+    expect(refreshAuth).toHaveBeenCalledTimes(1);
+    expect(engine.getDiagnostics().connectionState).toBe("disconnected");
+    expect(MockEngineWebSocket.instances).toHaveLength(1);
+
+    // 未配置 refreshAuth 时收到 1003 也直接触发 onForceLogout
+    const unconfiguredForceLogout = vi.fn();
+    const unconfiguredEngine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local", wsUrl: "ws://gw.local/ws" },
+      { onForceLogout: unconfiguredForceLogout },
+      {
+        cacheStore: new MemoryUserCacheStore(),
+        fetch: makeOkFetchMock(),
+        webSocket: MockEngineWebSocket,
+      },
+    );
+    await unconfiguredEngine.start(makeSession("user-2", "expired-tok-2"));
+    const wsUnconf = MockEngineWebSocket.instances[1];
+    wsUnconf.onopen?.();
+    wsUnconf.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.ERROR,
+        requestId: "auth-unconf",
+        error: { code: ErrorCode.TOKEN_INVALID, message: "token expired" },
+      }),
+    );
+    expect(unconfiguredForceLogout).toHaveBeenCalledTimes(1);
+    await unconfiguredEngine.stop();
+  });
+
+  it("triggers onForceLogout directly without recovery on USER_BANNED (1010) or FORCE_LOGOUT", async () => {
+    MockEngineWebSocket.instances = [];
+    const onForceLogout = vi.fn();
+    const refreshAuth = vi.fn(async () => "should-not-be-called");
+
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local", wsUrl: "ws://gw.local/ws" },
+      { onForceLogout },
+      {
+        cacheStore: new MemoryUserCacheStore(),
+        fetch: makeOkFetchMock(),
+        webSocket: MockEngineWebSocket,
+        refreshAuth,
+      },
+    );
+
+    // 1. 认证阶段收到 USER_BANNED (1010) 永久拒绝
+    await engine.start(makeSession("user-banned", "tok-1"));
+    const ws1 = MockEngineWebSocket.instances[0];
+    ws1.onopen?.();
+    ws1.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.ERROR,
+        requestId: "auth-ban",
+        error: { code: ErrorCode.USER_BANNED, message: "account banned" },
+      }),
+    );
+
+    expect(refreshAuth).not.toHaveBeenCalled();
+    expect(onForceLogout).toHaveBeenCalledTimes(1);
+    expect(onForceLogout).toHaveBeenLastCalledWith("account banned");
+    expect(engine.getDiagnostics().connectionState).toBe("disconnected");
+
+    // 2. 服务端主动下发 FORCE_LOGOUT
+    await engine.start(makeSession("user-kicked", "tok-2"));
+    const ws2 = MockEngineWebSocket.instances[1];
+    ws2.onopen?.();
+    ws2.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.AUTH,
+        requestId: "auth-ok",
+        auth: { userId: "user-kicked", message: "ok" },
+      }),
+    );
+    ws2.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.FORCE_LOGOUT,
+        requestId: "kick-1",
+        forceLogout: {
+          reason: "kicked by server",
+          sessionId: "sess-1",
+          deviceId: "dev-user-kicked",
+          occurredAt: Date.now(),
+        },
+      }),
+    );
+
+    expect(refreshAuth).not.toHaveBeenCalled();
+    expect(onForceLogout).toHaveBeenCalledTimes(2);
+    expect(onForceLogout).toHaveBeenLastCalledWith("kicked by server");
+  });
+
+  it("keeps media attachmentToken out of persisted chat history while restoring it on manual retryFailedMessage", async () => {
+    MockEngineWebSocket.instances = [];
+    const cacheStore = new MemoryUserCacheStore();
+    const secretAttachmentToken = "att-secret-token-xyz";
+
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local", wsUrl: "ws://gw.local/ws" },
+      {},
+      {
+        cacheStore,
+        fetch: makeOkFetchMock(),
+        webSocket: MockEngineWebSocket,
+        sendBackoffMaxRetries: 1,
+        sendBackoffBaseDelayMs: 0,
+      },
+    );
+
+    await engine.start(makeSession("user-media", "tok-media"));
+    const ws = MockEngineWebSocket.instances[0];
+    ws.onopen?.();
+    ws.emitServerFrame(
+      encodeServerEnvelopeForTest({
+        command: CommandType.AUTH,
+        requestId: "auth-media",
+        auth: { userId: "user-media", message: "ok" },
+      }),
+    );
+
+    engine.http.uploadMediaFile = async () => ({
+      media: {
+        mediaId: "media-001",
+        ownerId: "user-media",
+        mediaType: "IMAGE",
+        fileName: "photo.png",
+        mimeType: "image/png",
+        fileSize: 1024,
+        width: 800,
+        height: 600,
+        status: "COMPLETED",
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+      attachmentToken: secretAttachmentToken,
+    });
+
+    // 拦截 WS 发送：前 2 次（首次 + 1 次退避重试）返回 SERVICE_MAINTENANCE (1901)
+    let sendCount = 0;
+    const origSend = ws.send.bind(ws);
+    ws.send = (data: ArrayBufferLike | ArrayBufferView) => {
+      origSend(data);
+      const view = ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : new Uint8Array(data);
+      const frame = decodeClientFrame(view);
+      if (frame.command === CommandType.CHAT_SEND) {
+        sendCount += 1;
+        if (sendCount <= 2) {
+          queueMicrotask(() => {
+            ws.emitServerFrame(
+              encodeServerEnvelopeForTest({
+                command: CommandType.ERROR,
+                requestId: frame.requestId,
+                error: { code: ErrorCode.SERVICE_MAINTENANCE, message: "maintenance" },
+              }),
+            );
+          });
+        } else {
+          queueMicrotask(() => {
+            ws.emitServerFrame(
+              encodeServerEnvelopeForTest({
+                command: CommandType.CHAT_SEND_ACK,
+                requestId: frame.requestId,
+                chatSendAck: {
+                  serverMsgId: "srv-media-1",
+                  clientMsgId: frame.chatMessage?.clientMsgId ?? "",
+                  sendTime: 2000,
+                  acceptedAt: 2001,
+                  acceptedState: 1,
+                },
+              }),
+            );
+          });
+        }
+      }
+    };
+
+    const blob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: "image/png" }) as Blob & {
+      name?: string;
+    };
+    blob.name = "photo.png";
+
+    await expect(
+      engine.sendMediaFile("s:user-media:peer-2", blob, "IMAGE", {
+        serverMsgId: "srv-reply-0",
+        preview: "reply preview",
+      }),
+    ).rejects.toMatchObject({
+      code: ErrorCode.SERVICE_MAINTENANCE,
+    });
+
+    const failedMsgs = engine.getMessages("s:user-media:peer-2");
+    expect(failedMsgs).toHaveLength(1);
+    const failedMsg = failedMsgs[0];
+    expect(failedMsg.deliveryState).toBe("failed");
+    expect(failedMsg.attributes?.attachmentToken).toBeUndefined();
+    expect(failedMsg.attributes).toEqual({
+      replyToMsgId: "srv-reply-0",
+      replyToPreview: "reply preview",
+    });
+
+    // 验证内存缓存快照与持久化存储中均不含 attachmentToken
+    expect(JSON.stringify(engine.getAllCachedMessages())).not.toContain(secretAttachmentToken);
+    const persistedBeforeRetry = await cacheStore.load("user-media");
+    expect(JSON.stringify(persistedBeforeRetry ?? {})).not.toContain(secretAttachmentToken);
+
+    // 服务恢复后手动调用 retryFailedMessage，验证仍携带原 clientMsgId 与 attachmentToken 并成功
+    await engine.retryFailedMessage("s:user-media:peer-2", failedMsg.clientMsgId);
+
+    const chatSendFrames = ws.sent
+      .map(decodeClientFrame)
+      .filter((f) => f.command === CommandType.CHAT_SEND);
+    expect(chatSendFrames).toHaveLength(3);
+    const retriedWire = chatSendFrames[2].chatMessage;
+    expect(retriedWire?.clientMsgId).toBe(failedMsg.clientMsgId);
+    expect(retriedWire?.attributes?.attachmentToken).toBe(secretAttachmentToken);
+    expect(retriedWire?.attributes?.replyToMsgId).toBe("srv-reply-0");
+
+    const updatedMsgs = engine.getMessages("s:user-media:peer-2");
+    expect(updatedMsgs).toHaveLength(1);
+    expect(updatedMsgs[0].deliveryState).toBe("broker_accepted");
+    expect(updatedMsgs[0].attributes?.attachmentToken).toBeUndefined();
+
+    // 发送成功后清理对应内存临时发送参数
+    expect(
+      (engine as unknown as { pendingRetrySendParams: Map<string, unknown> }).pendingRetrySendParams.has(
+        failedMsg.clientMsgId,
+      ),
+    ).toBe(false);
+
+    await engine.stop();
   });
 });

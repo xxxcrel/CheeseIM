@@ -1,4 +1,4 @@
-import { CheeseHttpClient } from "../protocol/httpClient.js";
+import { CheeseHttpClient, HttpApiError } from "../protocol/httpClient.js";
 import type {
   ProtoChatDeliveryNotifyPayload,
   ProtoChatReadNotifyPayload,
@@ -13,6 +13,9 @@ import {
   ChatType,
   ContentType,
   ControlEventType,
+  ErrorAction,
+  type ErrorActionName,
+  ErrorCode,
   MessageStatus,
   PlatformType,
   TypingAction,
@@ -60,9 +63,12 @@ export interface SyncEngineListener {
   onIncomingMessage?: (conversationId: string, message: MessageRecord) => void;
   onGroupDismissed?: (groupId: string, groupName?: string) => void;
   onForceLogout?: (reason: string) => void;
+  /** 凭证恢复并更新会话 token 后回调，供上层同步持久化新会话。 */
+  onSessionRefreshed?: (session: SessionState) => void;
   onProfileUpdated?: (nickname: string, avatarUrl?: string) => void;
   onUserAvatarsChanged?: (avatars: Record<string, string>) => void;
   onError?: (message: string) => void;
+  onCommandError?: (err: WsCommandError) => void;
   onLatencyChanged?: (latencyMs: number) => void;
   /** 判断目标会话当前是否正处于用户可见且聚焦的聊天界面中，用于决定是否自动发送已读回执 */
   isConversationActivelyViewed?: (conversationId: string) => boolean;
@@ -154,6 +160,12 @@ export function mergeConversationMessages(
   return sorted.slice(-MAX_MESSAGES_PER_CONV);
 }
 
+export interface AuthRefreshResult {
+  token: string;
+  sessionId?: string;
+  expireAt?: number;
+}
+
 export interface CheeseSyncEngineOptions {
   /** 可选本地缓存实现；默认浏览器使用 IndexedDB，Node.js 自动降级为内存缓存。 */
   cacheStore?: UserCacheStoreLike;
@@ -163,6 +175,15 @@ export interface CheeseSyncEngineOptions {
   webSocket?: WebSocketLikeConstructor;
   /** 可选图片尺寸探测函数（浏览器端可传入基于 Image/URL.createObjectURL 的读取器）。 */
   readImageDimensions?: ImageDimensionsReader;
+  /** 发送遇到 BACKOFF 类错误时的最大幂等重试次数（默认 2 次）。 */
+  sendBackoffMaxRetries?: number;
+  /** 发送遇到 BACKOFF 类错误时的基础退避毫秒数（默认 150ms）。 */
+  sendBackoffBaseDelayMs?: number;
+  /** 可选凭证恢复回调；收到 REAUTHENTICATE (1003) 时由引擎合并并发调用以刷新凭证并重连。 */
+  refreshAuth?: (
+    session: SessionState,
+    err: WsCommandError | HttpApiError,
+  ) => Promise<string | AuthRefreshResult | null | undefined>;
 }
 
 /**
@@ -175,8 +196,18 @@ export class CheeseSyncEngine {
   private readonly cache: UserCacheStoreLike;
   private readonly listener: SyncEngineListener;
   private readonly readImageDimensions?: ImageDimensionsReader;
+  private readonly sendBackoffMaxRetries: number;
+  private readonly sendBackoffBaseDelayMs: number;
+  private readonly refreshAuth?: CheeseSyncEngineOptions["refreshAuth"];
 
   private session: SessionState | null = null;
+  private sessionEpoch = 0;
+  private pendingBackoffCancellers = new Set<() => void>();
+  /** 仅保存在当前登录会话内存中的待重试发送参数（含 attachmentToken），禁止写入本地持久化聊天记录。 */
+  private pendingRetrySendParams = new Map<string, ProtoMessagePayload>();
+  private reauthPromise: Promise<boolean> | null = null;
+  private reauthAttemptedWithoutSuccess = false;
+  private httpReauthBlockedForToken: string | null = null;
   private endpoints: EndpointConfig;
   private conversations = new Map<string, ConversationRecord>();
   private messagesByConv = new Map<string, MessageRecord[]>();
@@ -208,11 +239,15 @@ export class CheeseSyncEngine {
     this.listener = listener;
     this.cache = options.cacheStore ?? new IndexedDBUserCacheStore();
     this.readImageDimensions = options.readImageDimensions;
+    this.sendBackoffMaxRetries = Math.max(0, options.sendBackoffMaxRetries ?? 2);
+    this.sendBackoffBaseDelayMs = Math.max(0, options.sendBackoffBaseDelayMs ?? 150);
+    this.refreshAuth = options.refreshAuth;
     this.http = new CheeseHttpClient(endpoints.apiBaseUrl, { fetch: options.fetch });
     this.ws = new CheeseWsClient(
       {
         onStateChange: (state, attempts) => this.listener.onConnectionChanged?.(state, attempts),
         onAuthenticated: () => {
+          this.reauthAttemptedWithoutSuccess = false;
           void this.syncAfterConnected();
         },
         onChatMessage: (msg) => this.handleIncomingWsMessage(msg),
@@ -222,7 +257,19 @@ export class CheeseSyncEngine {
         onChatTypingNotify: (notify) => this.handleTypingNotify(notify),
         onChatDeliveryNotify: (notify) => this.handleDeliveryNotify(notify),
         onForceLogout: (notify) => this.handleForceLogout(notify),
-        onError: (err) => this.listener.onError?.(err.message || `协议错误 (${err.code})`),
+        onReauthenticate: (err) => {
+          void this.handleReauthenticate(err);
+        },
+        onAuthRejected: (err) => {
+          this.triggerForceLogout(err.message || "账号认证被拒绝，请重新登录");
+        },
+        onError: (err) => {
+          this.listener.onCommandError?.(err);
+          this.listener.onError?.(err.message || `Protocol error (${err.code})`);
+          if (err.action === ErrorAction.REAUTHENTICATE && this.ws.getState() === "connected") {
+            void this.handleReauthenticate(err);
+          }
+        },
         onLatency: (ms) => {
           this.latencyMs = ms;
           this.listener.onLatencyChanged?.(ms);
@@ -280,6 +327,19 @@ export class CheeseSyncEngine {
   }
 
   async start(session: SessionState): Promise<void> {
+    const startEpoch = ++this.sessionEpoch;
+    this.cancelPendingSendBackoffs();
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    this.pendingRetrySendParams.clear();
+    this.reauthPromise = null;
+    this.reauthAttemptedWithoutSuccess = false;
+    this.httpReauthBlockedForToken = null;
+    if (this.session && typeof this.ws.disconnect === "function") {
+      this.ws.disconnect();
+    }
     this.session = session;
     this.conversations.clear();
     this.messagesByConv.clear();
@@ -298,6 +358,9 @@ export class CheeseSyncEngine {
 
     // 1. 优先从本地缓存恢复，并清洗历史缓存中可能残留的通知会话/通知 JSON 脏消息
     const cached = await this.cache.load(session.userId);
+    if (this.sessionEpoch !== startEpoch) {
+      return;
+    }
     if (cached) {
       for (const conv of cached.conversations) {
         if (isNotificationConversation(conv)) continue;
@@ -338,7 +401,15 @@ export class CheeseSyncEngine {
   }
 
   async stop(clearUserCache = false): Promise<void> {
-    this.ws.disconnect();
+    this.sessionEpoch += 1;
+    this.cancelPendingSendBackoffs();
+    this.pendingRetrySendParams.clear();
+    this.reauthPromise = null;
+    this.reauthAttemptedWithoutSuccess = false;
+    this.httpReauthBlockedForToken = null;
+    if (typeof this.ws.disconnect === "function") {
+      this.ws.disconnect();
+    }
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
@@ -363,22 +434,59 @@ export class CheeseSyncEngine {
     this.ws.reconnectNow();
   }
 
+  /**
+   * 触发单飞（single-flight）凭证恢复流程；并发调用会合并到同一次刷新请求。
+   */
+  reauthenticate(err?: WsCommandError | HttpApiError): Promise<boolean> {
+    return this.handleReauthenticate(
+      err ?? new WsCommandError(ErrorCode.TOKEN_INVALID, "Token invalid", ""),
+    );
+  }
+
   async bootstrapHttp(): Promise<void> {
     if (!this.session) return;
+    const originEpoch = this.sessionEpoch;
     const { token, userId } = this.session;
 
     // 会话增量/全量同步
     try {
       const syncRes = await this.http.syncConversationsIncremental(token, userId, this.conversationCursor);
+      if (!this.isSameLoginSession(originEpoch, userId)) return;
+      this.httpReauthBlockedForToken = null;
       this.applyConversationSyncResult(syncRes);
-    } catch {
+    } catch (incErr) {
+      if (!this.isSameLoginSession(originEpoch, userId)) return;
+      if (getStructuredErrorAction(incErr) === ErrorAction.REAUTHENTICATE) {
+        if (this.httpReauthBlockedForToken === token) {
+          this.triggerForceLogout(
+            incErr instanceof Error ? incErr.message : "登录凭证已失效，请重新登录",
+          );
+        } else {
+          this.httpReauthBlockedForToken = token;
+          void this.handleReauthenticate(incErr as HttpApiError);
+        }
+        return;
+      }
       try {
         const all = await this.http.listAllConversations(token, userId);
+        if (!this.isSameLoginSession(originEpoch, userId)) return;
         for (const c of all) {
           this.mergeConversation(c);
         }
         this.emitConversations();
       } catch (err) {
+        if (!this.isSameLoginSession(originEpoch, userId)) return;
+        if (getStructuredErrorAction(err) === ErrorAction.REAUTHENTICATE) {
+          if (this.httpReauthBlockedForToken === token) {
+            this.triggerForceLogout(
+              err instanceof Error ? err.message : "登录凭证已失效，请重新登录",
+            );
+          } else {
+            this.httpReauthBlockedForToken = token;
+            void this.handleReauthenticate(err as HttpApiError);
+          }
+          return;
+        }
         this.listener.onError?.(err instanceof Error ? err.message : "加载会话列表失败");
       }
     }
@@ -610,6 +718,8 @@ export class CheeseSyncEngine {
     replyTo?: { serverMsgId: string; preview: string },
   ): Promise<MessageRecord> {
     if (!this.session) throw new Error("当前未登录");
+    const originEpoch = this.sessionEpoch;
+    const originUserId = this.session.userId;
     const trimmed = text.trim();
     if (!trimmed) throw new Error("消息内容不能为空");
 
@@ -631,8 +741,8 @@ export class CheeseSyncEngine {
       seq: 0,
       clientMsgId,
       serverMsgId: "",
-      senderId: this.session.userId,
-      senderName: this.session.nickname || this.session.userId,
+      senderId: originUserId,
+      senderName: this.session.nickname || originUserId,
       receiverId: conv.kind === "group" ? "" : conv.targetId,
       groupId: conv.kind === "group" ? conv.targetId : "",
       contentType: ContentType.TEXT,
@@ -648,16 +758,14 @@ export class CheeseSyncEngine {
       attributes: Object.keys(attributes).length > 0 ? attributes : undefined,
     };
 
-    this.appendMessages(conversationId, [optimistic]);
-    conv.lastMessagePreview = trimmed;
-    conv.lastMessageTime = now;
-    conv.updatedAt = now;
-    this.emitConversations();
-
-    try {
-      const ack = await this.ws.sendChatMessage({
+    await this.dispatchOptimisticSend(
+      conversationId,
+      conv,
+      optimistic,
+      trimmed,
+      {
         clientMsgId,
-        senderId: this.session.userId,
+        senderId: originUserId,
         receiverId: conv.kind === "group" ? "" : conv.targetId,
         groupId: conv.kind === "group" ? conv.targetId : "",
         content: encodeUtf8(trimmed),
@@ -667,20 +775,10 @@ export class CheeseSyncEngine {
         createTime: now,
         platformCode: this.session.platformId,
         attributes: Object.keys(attributes).length > 0 ? attributes : undefined,
-      });
-      this.handleSendAck(ack);
-    } catch (err) {
-      if (isPermanentSendRejection(err)) {
-        this.removeOptimisticMessage(conversationId, clientMsgId);
-      } else {
-        this.markOptimisticFailed(conversationId, clientMsgId);
-      }
-      if (conv.kind === "group" && isGroupUnavailableError(err)) {
-        this.markGroupDismissed(conv.targetId, conv.title);
-        void this.refreshRoster();
-      }
-      throw err;
-    }
+      },
+      originEpoch,
+      originUserId,
+    );
 
     return optimistic;
   }
@@ -693,6 +791,8 @@ export class CheeseSyncEngine {
     dimensionsOverride?: { width?: number; height?: number; durationMs?: number },
   ): Promise<MessageRecord> {
     if (!this.session) throw new Error("当前未登录");
+    const originEpoch = this.sessionEpoch;
+    const originUserId = this.session.userId;
     const existingConv = this.conversations.get(conversationId);
     if (existingConv?.kind === "group" && existingConv.dismissed) {
       throw new Error("该群聊已解散，无法发送消息");
@@ -706,13 +806,19 @@ export class CheeseSyncEngine {
       !dimensionsOverride && resolvedType === "IMAGE" && this.readImageDimensions
         ? await this.readImageDimensions(file)
         : null;
+    if (!this.isSameLoginSession(originEpoch, originUserId)) {
+      throw new Error("登录会话已变更，已取消发送");
+    }
     const dimensions = dimensionsOverride ?? probedDimensions ?? undefined;
     const completed = await this.http.uploadMediaFile(
-      this.session.token,
+      this.session!.token,
       file,
       resolvedType,
       dimensions,
     );
+    if (!this.isSameLoginSession(originEpoch, originUserId)) {
+      throw new Error("登录会话已变更，已取消发送");
+    }
     if (!completed.attachmentToken) {
       throw new Error("服务端未签发附件发送令牌，无法发送富媒体消息");
     }
@@ -748,8 +854,8 @@ export class CheeseSyncEngine {
       seq: 0,
       clientMsgId,
       serverMsgId: "",
-      senderId: this.session.userId,
-      senderName: this.session.nickname || this.session.userId,
+      senderId: originUserId,
+      senderName: this.session!.nickname || originUserId,
       receiverId: conv.kind === "group" ? "" : conv.targetId,
       groupId: conv.kind === "group" ? conv.targetId : "",
       contentType,
@@ -765,16 +871,14 @@ export class CheeseSyncEngine {
       attributes: Object.keys(localAttrs).length > 0 ? localAttrs : undefined,
     };
 
-    this.appendMessages(conversationId, [optimistic]);
-    conv.lastMessagePreview = formatMediaPreview(contentType, serialized);
-    conv.lastMessageTime = now;
-    conv.updatedAt = now;
-    this.emitConversations();
-
-    try {
-      const ack = await this.ws.sendChatMessage({
+    await this.dispatchOptimisticSend(
+      conversationId,
+      conv,
+      optimistic,
+      formatMediaPreview(contentType, serialized),
+      {
         clientMsgId,
-        senderId: this.session.userId,
+        senderId: originUserId,
         receiverId: conv.kind === "group" ? "" : conv.targetId,
         groupId: conv.kind === "group" ? conv.targetId : "",
         content: encodeUtf8(serialized),
@@ -782,24 +886,214 @@ export class CheeseSyncEngine {
         chatType: conv.conversationType,
         sendTime: now,
         createTime: now,
-        platformCode: this.session.platformId,
+        platformCode: this.session!.platformId,
         attributes: wireAttrs,
-      });
+      },
+      originEpoch,
+      originUserId,
+    );
+
+    return optimistic;
+  }
+
+  /**
+   * 保留原始 clientMsgId 重试已失败的本地发送消息，避免生成新的幂等身份导致重复投递。
+   * 媒体消息从当前会话内存映射恢复包含 attachmentToken 在内的发送参数。
+   */
+  async retryFailedMessage(conversationId: string, clientMsgId: string): Promise<MessageRecord> {
+    if (!this.session) throw new Error("当前未登录");
+    const originEpoch = this.sessionEpoch;
+    const originUserId = this.session.userId;
+    const list = this.messagesByConv.get(conversationId) ?? [];
+    const target = list.find((m) => m.clientMsgId === clientMsgId);
+    if (!target) {
+      throw new Error("未找到可重试的消息");
+    }
+    const conv = this.ensureConversationRecord(conversationId);
+    if (conv.kind === "group" && conv.dismissed) {
+      throw new Error("该群聊已解散，无法发送消息");
+    }
+    const retried: MessageRecord = {
+      ...target,
+      status: MessageStatus.CREATED,
+      deliveryState: "sending",
+    };
+    const preview =
+      target.contentType === ContentType.TEXT
+        ? target.text
+        : formatMediaPreview(target.contentType, target.text);
+    const savedWire = this.pendingRetrySendParams.get(clientMsgId);
+    const wireMessage: ProtoMessagePayload = savedWire
+      ? {
+          ...savedWire,
+          clientMsgId: target.clientMsgId,
+          senderId: originUserId,
+          platformCode: this.session.platformId,
+          attributes: savedWire.attributes ? { ...savedWire.attributes } : undefined,
+        }
+      : {
+          clientMsgId: target.clientMsgId,
+          senderId: originUserId,
+          receiverId: target.receiverId,
+          groupId: target.groupId,
+          content: encodeUtf8(target.text),
+          contentType: target.contentType,
+          chatType: target.chatType,
+          sendTime: target.sendTime,
+          createTime: target.createTime,
+          platformCode: this.session.platformId,
+          attributes: target.attributes,
+        };
+    await this.dispatchOptimisticSend(
+      conversationId,
+      conv,
+      retried,
+      preview,
+      wireMessage,
+      originEpoch,
+      originUserId,
+    );
+    return retried;
+  }
+
+  private async dispatchOptimisticSend(
+    conversationId: string,
+    conv: ConversationRecord,
+    optimistic: MessageRecord,
+    preview: string,
+    wireMessage: ProtoMessagePayload,
+    originEpoch = this.sessionEpoch,
+    originUserId = this.session?.userId ?? "",
+  ): Promise<void> {
+    const clientMsgId = optimistic.clientMsgId;
+    const wireToSend: ProtoMessagePayload = {
+      ...wireMessage,
+      clientMsgId,
+      attributes: wireMessage.attributes ? { ...wireMessage.attributes } : undefined,
+    };
+    this.pendingRetrySendParams.set(clientMsgId, {
+      ...wireToSend,
+      attributes: wireToSend.attributes ? { ...wireToSend.attributes } : undefined,
+    });
+    this.appendMessages(conversationId, [optimistic]);
+    conv.lastMessagePreview = preview;
+    conv.lastMessageTime = optimistic.sendTime;
+    conv.updatedAt = optimistic.sendTime;
+    this.emitConversations();
+
+    try {
+      const ack = await this.sendChatWithBackoff(wireToSend, originEpoch, originUserId);
+      if (!this.isSameLoginSession(originEpoch, originUserId)) {
+        return;
+      }
+      this.pendingRetrySendParams.delete(clientMsgId);
       this.handleSendAck(ack);
     } catch (err) {
-      if (isPermanentSendRejection(err)) {
+      if (!this.isSameLoginSession(originEpoch, originUserId)) {
+        throw err;
+      }
+      const action = getStructuredErrorAction(err);
+      if (action === ErrorAction.REJECT) {
+        this.pendingRetrySendParams.delete(clientMsgId);
         this.removeOptimisticMessage(conversationId, clientMsgId);
       } else {
         this.markOptimisticFailed(conversationId, clientMsgId);
       }
-      if (conv.kind === "group" && isGroupUnavailableError(err)) {
+      if (conv.kind === "group" && isGroupUnavailableCode(err)) {
         this.markGroupDismissed(conv.targetId, conv.title);
         void this.refreshRoster();
       }
       throw err;
     }
+  }
 
-    return optimistic;
+  private async sendChatWithBackoff(
+    wireMessage: ProtoMessagePayload,
+    originEpoch: number,
+    originUserId: string,
+  ): Promise<ProtoChatSendAckPayload> {
+    let attempt = 0;
+    while (true) {
+      if (!this.isSameLoginSession(originEpoch, originUserId)) {
+        throw new Error("登录会话已变更，发送已中止");
+      }
+      try {
+        return await this.ws.sendChatMessage(wireMessage);
+      } catch (err) {
+        const action = getStructuredErrorAction(err);
+        if (
+          action !== ErrorAction.BACKOFF ||
+          attempt >= this.sendBackoffMaxRetries ||
+          !this.isSameLoginSession(originEpoch, originUserId)
+        ) {
+          throw err;
+        }
+        attempt += 1;
+        const delayMs = this.sendBackoffBaseDelayMs * attempt;
+        await this.waitForBackoffDelay(delayMs, originEpoch, originUserId, err);
+        if (!this.isSameLoginSession(originEpoch, originUserId)) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  private isSameLoginSession(originEpoch: number, originUserId: string): boolean {
+    return (
+      this.session !== null &&
+      this.sessionEpoch === originEpoch &&
+      this.session.userId === originUserId
+    );
+  }
+
+  private cancelPendingSendBackoffs(): void {
+    for (const cancel of Array.from(this.pendingBackoffCancellers)) {
+      cancel();
+    }
+    this.pendingBackoffCancellers.clear();
+  }
+
+  private waitForBackoffDelay(
+    delayMs: number,
+    originEpoch: number,
+    originUserId: string,
+    abortErr: unknown,
+  ): Promise<void> {
+    if (delayMs <= 0) {
+      return this.isSameLoginSession(originEpoch, originUserId)
+        ? Promise.resolve()
+        : Promise.reject(abortErr);
+    }
+    return new Promise<void>((resolve, reject) => {
+      if (!this.isSameLoginSession(originEpoch, originUserId)) {
+        reject(abortErr);
+        return;
+      }
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cancel = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        this.pendingBackoffCancellers.delete(cancel);
+        reject(abortErr);
+      };
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        timer = null;
+        this.pendingBackoffCancellers.delete(cancel);
+        if (!this.isSameLoginSession(originEpoch, originUserId)) {
+          reject(abortErr);
+          return;
+        }
+        resolve();
+      }, delayMs);
+      this.pendingBackoffCancellers.add(cancel);
+    });
   }
 
   /**
@@ -1351,6 +1645,9 @@ export class CheeseSyncEngine {
   }
 
   handleSendAck(ack: ProtoChatSendAckPayload): void {
+    if (ack.clientMsgId) {
+      this.pendingRetrySendParams.delete(ack.clientMsgId);
+    }
     for (const [convId, list] of this.messagesByConv.entries()) {
       const idx = list.findIndex((m) => m.clientMsgId && m.clientMsgId === ack.clientMsgId);
       if (idx >= 0) {
@@ -1450,7 +1747,95 @@ export class CheeseSyncEngine {
   }
 
   private handleForceLogout(notify: ProtoForceLogoutNotifyPayload): void {
-    this.listener.onForceLogout?.(notify.reason || "您的账号已在其他终端下线");
+    this.triggerForceLogout(notify.reason || "您的账号已在其他终端下线");
+  }
+
+  private handleReauthenticate(err: WsCommandError | HttpApiError): Promise<boolean> {
+    if (this.reauthPromise) {
+      return this.reauthPromise;
+    }
+    if (!this.session) {
+      return Promise.resolve(false);
+    }
+    if (!this.refreshAuth || this.reauthAttemptedWithoutSuccess) {
+      this.triggerForceLogout(err.message || "登录凭证已失效，请重新登录");
+      return Promise.resolve(false);
+    }
+
+    const originEpoch = this.sessionEpoch;
+    const originUserId = this.session.userId;
+    const sessionSnapshot = this.session;
+    this.reauthAttemptedWithoutSuccess = true;
+
+    let task!: Promise<boolean>;
+    task = (async (): Promise<boolean> => {
+      try {
+        const refreshed = await this.refreshAuth!(sessionSnapshot, err);
+        if (!this.isSameLoginSession(originEpoch, originUserId)) {
+          return false;
+        }
+        const nextToken =
+          typeof refreshed === "string"
+            ? refreshed.trim()
+            : refreshed && typeof refreshed === "object"
+              ? refreshed.token?.trim() ?? ""
+              : "";
+        if (!nextToken) {
+          this.triggerForceLogout(err.message || "登录凭证已失效，请重新登录");
+          return false;
+        }
+        const nextSession: SessionState = {
+          ...this.session!,
+          token: nextToken,
+          ...(typeof refreshed === "object" && refreshed
+            ? {
+                sessionId: refreshed.sessionId ?? this.session!.sessionId,
+                expireAt: refreshed.expireAt ?? this.session!.expireAt,
+              }
+            : {}),
+        };
+        this.session = nextSession;
+        this.httpReauthBlockedForToken = null;
+        this.listener.onSessionRefreshed?.(nextSession);
+        const targetWsUrl = this.endpoints.wsUrl || this.ws.getResolvedWsUrl() || "";
+        this.ws.connect(targetWsUrl, nextSession.token, nextSession.deviceId);
+        return true;
+      } catch (refreshErr) {
+        if (this.isSameLoginSession(originEpoch, originUserId)) {
+          const reason =
+            refreshErr instanceof Error && refreshErr.message
+              ? refreshErr.message
+              : err.message || "登录凭证恢复失败，请重新登录";
+          this.triggerForceLogout(reason);
+        }
+        return false;
+      } finally {
+        if (this.reauthPromise === task) {
+          this.reauthPromise = null;
+        }
+      }
+    })();
+
+    this.reauthPromise = task;
+    return task;
+  }
+
+  private triggerForceLogout(reason: string): void {
+    this.sessionEpoch += 1;
+    this.cancelPendingSendBackoffs();
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    this.pendingRetrySendParams.clear();
+    this.reauthPromise = null;
+    this.reauthAttemptedWithoutSuccess = false;
+    this.httpReauthBlockedForToken = null;
+    this.session = null;
+    if (typeof this.ws.getState === "function" && this.ws.getState() !== "disconnected") {
+      this.ws.disconnect();
+    }
+    this.listener.onForceLogout?.(reason);
   }
 
   // ==================== 内部辅助 ====================
@@ -1651,9 +2036,11 @@ export class CheeseSyncEngine {
   private getPersistableMessages(): Record<string, MessageRecord[]> {
     const out: Record<string, MessageRecord[]> = {};
     for (const [k, v] of this.messagesByConv.entries()) {
-      out[k] = v.filter(
-        (m) => !(m.seq <= 0 && (m.deliveryState === "failed" || m.deliveryState === "sending")),
-      );
+      out[k] = v
+        .filter(
+          (m) => !(m.seq <= 0 && (m.deliveryState === "failed" || m.deliveryState === "sending")),
+        )
+        .map(stripSensitiveWireAttributes);
     }
     return out;
   }
@@ -1746,37 +2133,37 @@ function parseGroupDismissedNotification(
   return { groupId, groupName };
 }
 
-function isGroupUnavailableError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  return (
-    msg.includes("群当前不可用") ||
-    msg.includes("GROUP_UNAVAILABLE") ||
-    msg.includes("群不存在") ||
-    msg.includes("GROUP_NOT_FOUND") ||
-    msg.includes("你不在该群中") ||
-    msg.includes("发送者不是群成员") ||
-    msg.includes("GROUP_NOT_MEMBER")
-  );
+function stripSensitiveWireAttributes(record: MessageRecord): MessageRecord {
+  if (!record.attributes || !("attachmentToken" in record.attributes)) {
+    return record;
+  }
+  const rest = { ...record.attributes };
+  delete rest.attachmentToken;
+  return {
+    ...record,
+    attributes: Object.keys(rest).length > 0 ? rest : undefined,
+  };
 }
 
-const PERMANENT_SEND_REJECTION_CODES = new Set([
-  400,
-  403,
-  1001, // INVALID_PARAM
-  1004, // MSG_SEND_FAILED (业务拒绝如屏蔽/拉黑)
-  1010, // USER_BANNED
-  1101, // GROUP_NOT_FOUND
-  1102, // GROUP_UNAVAILABLE
-  1103, // GROUP_NOT_MEMBER
-  1104, // GROUP_MEMBER_MUTED
-  1105, // GROUP_PERMISSION_DENIED
-  1201, // CONVERSATION_ACCESS_DENIED
-]);
-
-function isPermanentSendRejection(err: unknown): boolean {
-  if (err instanceof WsCommandError && PERMANENT_SEND_REJECTION_CODES.has(err.code)) {
-    return true;
+function getStructuredErrorAction(err: unknown): ErrorActionName | null {
+  if (err instanceof WsCommandError || err instanceof HttpApiError) {
+    return err.action;
   }
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  return /禁言|不是群成员|群当前不可用|群不存在|已解散|拉黑|屏蔽|封禁|无权/.test(msg);
+  return null;
+}
+
+function getStructuredErrorCode(err: unknown): number | null {
+  if (err instanceof WsCommandError || err instanceof HttpApiError) {
+    return err.code;
+  }
+  return null;
+}
+
+function isGroupUnavailableCode(err: unknown): boolean {
+  const code = getStructuredErrorCode(err);
+  return (
+    code === ErrorCode.GROUP_NOT_FOUND ||
+    code === ErrorCode.GROUP_UNAVAILABLE ||
+    code === ErrorCode.GROUP_NOT_MEMBER
+  );
 }

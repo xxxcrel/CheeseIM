@@ -3,6 +3,8 @@
  * 数值编码与 server/common/common-api/src/main/java/com/cheeseocean/im/common/api/enums/* 保持一致。
  */
 
+export * from "./errorCatalog.generated.js";
+
 export const CommandType = {
   CONNECT: 1,
   AUTH: 10,
