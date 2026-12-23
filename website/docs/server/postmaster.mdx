@@ -1,28 +1,145 @@
 ---
 title: postmaster
-description: 消息定序、批量历史落库与群聊分级扩散中心。
+description: 消息编排中心深度设计：Ingress 批处理与历史事务定序、一致读视图、视图就绪 ABA 防护、群分级扩散与热状态写后缓冲。
 ---
 
-# postmaster <StatusBadge status="implemented" />
+# postmaster <StatusBadge status="validated" />
 
 <Intro>
-`postmaster` 消费 `INGRESS` 和 `GROUP_FANOUT`。它负责历史事务、历史查询和群扩散。在线投递由 `postman` 执行。
+`postmaster` 是 CheeseIM 的核心消息编排与历史裁决服务，负责消费 `INGRESS` 与 `GROUP_FANOUT` 队列，在历史存储本地事务内完成**会话定序、消息持久化、附件元数据与业务指纹映射**，并在提交成功后编排单聊投递、普通群写扩散、超级群读扩散提示及只读历史查询。
 </Intro>
 
-## 从入站到投递
+---
 
-1. 批量认领 inbox，复核群发送权限。持久消息进入 `commitBatch`，瞬时消息按策略跳过历史写入。
-2. 在历史事务内核对身份与指纹，按会话定序并提交消息、上界、映射和附件元数据。
-3. 提交后准备单聊会话、更新热水位并发布 `DELIVERY`。普通群发布 `GROUP_FANOUT`，由独立消费者按原成员版本与现行权限分页生成投递。超级群采用读扩散和 `SEQ_NUDGE` 提示。
-4. 对需要发布的批次，收到下游队列确认后才完成对应 inbox。若提交后进程中断，重放恢复原消息快照、序号和成员版本。
+## 1. 架构定位与协作者划分
 
-## 依赖与探针
+在七服务分工中，`postmaster` 承接“Broker 受理 ACK 之后、在线投递之前”的持久态裁决：
 
-- 存储域：`cheeseim.storage.enabled-domains: business,history`
-- 队列监听组：`postmaster-ingress`、`postmaster-group-fanout`
-- Dubbo 与管理探针端口均可配置，`readiness` 检查 `readinessState,storage,redis`
+| 核心组件 | 职责边界 |
+| --- | --- |
+| `IngressEventListener` | 消费 `INGRESS`（`batchSize=500, groupByKey=false`），串联去重、群权限聚合、策略路由、`commitBatch` 与确定性失败下标收敛 |
+| `IngressInboxCoordinator` | 收口 `IngressMessageInboxStore` 批量 `claim`、`CONFLICT` 前缀保留与尾项释放、活跃租约等待重入及异常安全清理 |
+| `ConversationViewReadyCoordinator` | 统一单聊批量与普通群 `conv:view_ready` 探针占位（`P:*`）、`DEL:*` 并发删除防护及 CAS 就绪写回 |
+| `IngressHotStateUpdater` | 维护单聊 seq 感知热未读增量、触发 `UserMaxSeqPersistenceWriter` 异步落库及群会话发布进度推进 |
+| `IngressPostCommitFanoutCoordinator` | 事务提交后聚合发布 `DELIVERY`（单聊/通知）、`GROUP_FANOUT`（普通群）或触发 `SuperGroupSeqNudgeService`（超级群） |
+| `GroupFanoutEventListener` | 消费 `GROUP_FANOUT`，按消息原 `membershipVersion` 与现行权限交集分页扩散至 `DELIVERY` |
+| `MessageHistoryQueryServiceImpl` | 基于 `findCommittedMaxSeq` 一致读视图上界钳制，提供历史分页、附件鉴权、有界补拉与精确未读计数 |
+| `MessageMutationServiceImpl` | 处理 `CHAT_REVOKE` 两分钟时间窗校验、幂等变更落库、热未读失效与 `conversation_control_event` 增量同步 |
+
+```mermaid
+flowchart LR
+    MQ["Kafka INGRESS\n(batchSize=500, groupByKey=false)"] --> IEL["IngressEventListener"]
+    IEL --> INBOX["IngressInboxCoordinator\n(claim / wait / release)"]
+    IEL --> HIST["MessageHistoryRepository.commitBatch\n(本地事务锁行 + ConversationSeqAllocator)"]
+    HIST --> VIEW["ConversationViewReadyCoordinator\n(P:* 探针 + DEL:* 防护 + CAS)"]
+    HIST --> HOT["IngressHotStateUpdater\n(热未读 Lua + UserMaxSeqPersistenceWriter)"]
+    HIST --> FANOUT["IngressPostCommitFanoutCoordinator"]
+    FANOUT -->|"单聊 / 通知"| DEL["Kafka DELIVERY"]
+    FANOUT -->|"普通群 (<= 500)"| GF["Kafka GROUP_FANOUT"]
+    FANOUT -->|"超级群 (> 500)"| NUDGE["SuperGroupSeqNudgeService\n(轻量 SEQ_NUDGE)"]
+    GF --> GFEL["GroupFanoutEventListener\n(group_member_epoch 分页)"]
+    GFEL --> VIEW
+    GFEL --> DEL
+```
+
+---
+
+## 2. `INGRESS` 批处理与历史事务原子定序
+
+`IngressEventListener` 设置 `groupByKey=false` 整批消费，以尽量合并跨会话历史提交与权限查询，同时严格保留每条消息的原始批内下标（`originalIndex`）：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant K as Kafka INGRESS
+    participant IEL as IngressEventListener
+    participant IB as IngressInboxCoordinator
+    participant PB as postbook (权限 / 会话)
+    participant DB as 历史库 (commitBatch)
+    participant CV as ConversationViewReadyCoordinator
+    participant FC as IngressPostCommitFanoutCoordinator
+
+    K->>IEL: 投递整批消息 (过滤 null，按 serverMsgId 单遍去重)
+    IEL->>IB: 批量 claim ingress inbox
+    Note over IB: 已完成跳过；冲突定位最早下标并释放后缀；活跃租约等待重入
+    IEL->>PB: 按 (groupId, unique senderIds) 单次批量鉴权
+    Note over IEL: 被现行权限拒绝但命中同指纹已提交映射 -> 标 replayOnly 恢复原快照
+    IEL->>DB: 构造 HistoryCommitInput 批量 commitBatch
+    Note over DB: 历史事务内按会话升序锁行 -> ConversationSeqAllocator 分号 -> 原子提交历史/映射/附件
+    alt 发生 HistoryIdentityConflictException(originalIndex)
+        IEL->>IEL: 先完成冲突下标之前的健康前缀，再隔离冲突项并释放后缀租约
+    end
+    IEL->>CV: 检查并按需创建未就绪会话视图 (Strictly before hot state / delivery)
+    IEL->>IEL: IngressHotStateUpdater 更新 seq 感知热未读并触发异步水位落库
+    IEL->>FC: 发布 DELIVERY / GROUP_FANOUT (或超级群 SEQ_NUDGE)
+    FC-->>IB: 取得队列 ACK 后完成对应执行段 inbox
+```
+
+### 核心不变量
+
+1. **会话序号唯一分配路径**：`ConversationSeqAllocator` 仅作为无状态计算器运行在 `MessageHistoryRepository.commitBatch` 的历史存储本地事务内。事务按会话升序获取行锁后依据已锁定上界批量分号，并随消息历史、附件元数据与 `MessageIdMapping` 原子提交；不存在独立的 Redis 号段预分配或跨事务暴露未提交号。
+2. **故障收敛与无静默丢消息**：
+   - 进程在 `commitBatch` 成功后、`inbox` 标记完成前崩溃，队列重放会再次进入 `commitBatch` 并命中已有同指纹映射，直接恢复原 `serverMsgId`、时间、`seq` 与 `membershipVersion`，绝不分配第二个 `seq`；下游重复投递由 `postoffice` `DeliveryDedupStore` 幂等吸收。
+   - 若群权限拒绝早于批内冲突下标，先收敛到更早原始位置完成健康前缀，再抛出 `BatchMessageProcessingException.nonRetryable(originalIndex, ...)` 隔离毒消息。
+
+---
+
+## 3. 会话视图懒初始化与 `DEL:*` ABA 防护
+
+会话视图的补建与 `seq == 1` 解耦，由 `ConversationViewReadyCoordinator` 通过 Redis `conv:view_ready:{conversationId}` 令牌（默认 TTL 600s）协同防护：
+
+```mermaid
+flowchart TD
+    CHK["批查 conv:view_ready:{convId}"] --> HIT{"是否命中就绪态 ?"}
+    HIT -->|"单聊 R / 普通群 R:ver"| SKIP["零 Dubbo RPC 直接跳过"]
+    HIT -->|"观测到 DEL:* (删除进行中)"| BLOCK["禁止回写就绪态，按需跳过"]
+    HIT -->|"冷未命中 (null)"| PROBE["原子占位短 TTL 探针 P:<uuid>\n消除删除令牌淘汰后的 null->R ABA"]
+    PROBE --> RPC["单聊批量 ensureSingleChatConversations\n或普通群由 GroupFanoutEventListener 全页确认"]
+    RPC --> CAS["Lua CAS：仅在令牌仍为 P:<uuid> 且非 DEL:*\n(普通群不以低版本覆盖高版本) 时写入 R / R:ver"]
+```
+
+- **热会话零 RPC**：绝大多数消息命中 `R` 或 `R:<membershipVersion>`，完全免去 `postbook` 建会话 RPC。
+- **独立计态与断页约束**：`g:` 与 `ng:` 各自独立计态；普通群仅当 `GroupFanoutEventListener` 自首页起全页确认成员视图且无异常缺失时才写入 `R:<membershipVersion>`，分页断点续跑禁止标记就绪。`SUPER_GROUP`、`NOTIFICATION`（`n:`）与瞬时消息不触发视图创建。
+
+---
+
+## 4. 群扩散分级模型：`NORMAL_GROUP` vs `SUPER_GROUP`
+
+群消息在权限聚合时根据 `GroupTypeEnum` 分流，避免大群写扩散拖垮 `INGRESS` 消费线程：
+
+```mermaid
+flowchart LR
+    IN["IngressEventListener\n(按 canonicalId + membershipVersion 拆分)"] --> TYPE{"GroupTypeEnum ?"}
+    TYPE -->|"NORMAL_GROUP (<= 500 人)"| JOB["发布 GROUP_FANOUT (key=g:{groupId})\n单任务 <= 50 条 / 512 KiB (wire 上限 768 KiB)"]
+    JOB --> WORKER["GroupFanoutEventListener\n按原 membershipVersion 分页 group_member_epoch\n并与现行授权取交集"]
+    WORKER -->|"<= 1 页 (默认 200/500 人)"| FAST["内存直发快路径，零 DB 作业状态写入"]
+    WORKER -->|"> 1 页"| LEASE["group_fanout_job lease + generation fencing\n三元页游标 checkpoint 断点续跑"]
+    FAST --> DEL["MessageProducer.publishForTargets\n按 1,000 条合批投递 DELIVERY (key=g:{groupId}:{memberId})"]
+    LEASE --> DEL
+
+    TYPE -->|"SUPER_GROUP (> 500 人)"| READ["仅落历史 + 推进会话 maxSeq (读扩散)"]
+    READ --> NUDGE["SuperGroupSeqNudgeService\n按群合并最高 seq + 受控窗口切片推送 SEQ_NUDGE"]
+```
+
+- **写扩散（`NORMAL_GROUP`）**：`INGRESS` 不加载群成员列表、不执行 $O(N)$ 水位更新；`GroupFanoutEventListener` 对 `(groupId, membershipVersion, cursor, pageSize)` 不可变成员页快照提供进程内短 TTL 缓存，`MessageProducer.publishForTargets` 仅通过 Protobuf builder 替换 `receiverId` 避免深拷贝，投递键 `g:{groupId}:{memberId}` 确保同群同成员严格有序。
+- **读扩散（`SUPER_GROUP`）**：不进入 `GROUP_FANOUT` 或 `DELIVERY`，而是由 `SuperGroupSeqNudgeService` 按群合并窗口内最高序号并受控续跑至尾部成员；即使在线提示丢失，客户端也可由会话同步水位兜底发现末条消息。
+
+---
+
+## 5. 一致读视图、热状态写后缓冲与控制变更
+
+1. **一致读视图（`MessageHistoryQueryServiceImpl`）**：
+   `pullMessagesPageBySeqRange` 直接读取同一历史库的 `findCommittedMaxSeq` 作为可靠上界钳制 `endSeq`（请求超前时返回 `completed=false`），结合 `max(minSeq, deletedSeq)`、`visibleVersionRanges`（空集合 fail-closed）以及撤回覆盖态，确保跨客户端分页既不漏读也不提前暴露未提交空洞。
+2. **seq 感知热未读与异步落库（`IngressHotStateUpdater` + `UserMaxSeqPersistenceWriter`）**：
+   - Redis 热状态推进传入 `minBatchSeq` 与排除自身及 `needUnreadCount=false` 后的收件 `unreadSeqs`，Lua 仅统计 `seq > currentMaxSeq` 的新收件消息以抵御重放，冷未读仅在 `minBatchSeq == 1` 时初始化，否则交由历史回算。
+   - `UserMaxSeqPersistenceWriter` 基于 `ShardedAsyncBatchWriter` 按 `userId` 分桶聚合最大水位并单调批量 upsert（`GREATEST` / `$max`），停机排空等待上限 5s 匹配 K8s 优雅退出窗口。
+3. **消息变更与输入态边界**：
+   - 撤回（`MessageMutationServiceImpl`）校验 120s 时间窗后幂等写入 `message_mutation(REVOKED)`、批量失效热未读并追加 7 天保留的 `conversation_control_event`（详见 [消息撤回流程](/docs/concepts/message-revoke-flow)）。
+   - 输入中（`TypingStateServiceImpl`）走纯 Redis `SET NX EX` 节流广播，普通群人数上限默认 100、超级群禁用（详见 [输入中状态流程](/docs/concepts/typing-indicator-flow)）。
+
+---
 
 ## 相关文档
 
 - 权威设计源：`server/services/postmaster/ARCH.md` 与 `server/services/postmaster/docs/DESIGN.md`
-- 序列机制：[消息生命周期、定序与 ACK](/docs/concepts/message-lifecycle)
+- 关联机制：[消息发送管线](/docs/concepts/message-send-pipeline) · [消息生命周期与定序](/docs/concepts/message-lifecycle) · [消息撤回流程](/docs/concepts/message-revoke-flow)
