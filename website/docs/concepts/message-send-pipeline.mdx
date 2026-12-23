@@ -11,10 +11,10 @@ description: 深入拆解无状态消息发送编排管线的幂等抢占、远�
 
 <YouWillLearn>
 - `postoffice` 与 `postmaster` 如何共用同一套无状态发送管线
-- 为什么需要 `send-inbox` 原子 `claim` 与 `ownerToken` 租约围栏
-- Redis 租约过期后的远期持久映射恢复要防止什么问题
-- 为什么要在 Broker ACK 后才标记 `accepted`，以及内联策略绑定如何省去 RTT
-- 全链路异步三分段（Prepare / MQ IO / Completion）各自隔离了什么阻塞
+- `send-inbox` 原子 `claim` 与 `ownerToken` 租约围栏的并发控制模型
+- Redis 租约过期后的远期持久映射恢复边界
+- Broker ACK 后置 `accepted` 语义与内联策略绑定的 RTT 优化
+- 全链路异步三分段（Prepare / MQ IO / Completion）的线程隔离模型
 </YouWillLearn>
 
 ## 1. 定位与双入口复用
@@ -87,9 +87,9 @@ flowchart TD
 | `IN_PROGRESS` | 同一请求正在由其他并发线程处理中 | 返回 `MESSAGE_IN_PROGRESS`，不放行也不抢删 | 防止客户端并发连发两条相同重试时同时穿过权限校验并双写 `INGRESS` |
 | `CLAIMED` | 首次抢占成功或前次租约过期后接管成功 | 进入持久映射恢复与权限/入队阶段 | 在保证单飞互斥的同时，允许前次异常崩溃后由后续重试接管继续完成 |
 
-**为什么 `claim` 要带 `ownerToken` 租约与围栏？**
-- **防止并发释放误伤**：假设请求 A 抢占成功但在权限 RPC 处卡顿直到 Redis 租约过期，请求 B 随后接管同一 `inboxKey` 并拿到了新 `ownerToken`；此时请求 A 醒来失败并执行清理，由于 `release(inboxKey, ownerToken)` 必须校验 token 一致，A **不会误删 B 正在进行中的租约**。
-- **为什么固定首次 `claim` 服务端时间？** 客户端时钟可能漂移甚至被恶意调快/调慢；若每次重试都刷新时间，会导致历史消息排序抖动或绕过“2 分钟撤回窗口”。
+**`ownerToken` 租约与首次时间戳语义**：
+- **并发释放防误伤**：请求 A 抢占成功但在权限 RPC 处卡顿直到 Redis 租约过期，请求 B 随后接管同一 `inboxKey` 并取得新 `ownerToken`；A 醒来失败并执行清理时，`release(inboxKey, ownerToken)` 通过校验 token 一致性，阻止 A 误删 B 正在进行中的租约。
+- **固定首次 `claim` 服务端时间**：客户端时钟可能漂移或被篡改，若每次重试都刷新时间，会导致历史消息排序抖动或绕过“2 分钟撤回窗口”。因此首次 `claim` 即固化服务端时间戳并随重放沿用。
 
 ### 3.4 Redis 过期后的远期重放恢复
 
@@ -100,8 +100,7 @@ flowchart TD
    - 指纹冲突：释放当前 `ownerToken` 租约并返回 `IDEMPOTENCY_CONFLICT`。
    - 指纹一致：恢复历史 `serverMsgId` 与 `sendTime`，回填 Redis `markAccepted` 并直接返回成功，不再重复写入 `INGRESS` 队列。
 
-**为什么要多这一步？**
-Redis `send-inbox` 存在 TTL（避免内存无限膨胀）。如果客户端发送成功后没收到 ACK 就离线，几小时后重连并重发同一 `clientMsgId`：此时 Redis 键已过期，`claim` 会返回 `CLAIMED`。如果没有持久映射恢复，这条旧消息就会被当成新消息重新分配 `seq` 并再次落盘，造成**跨时间窗口的重复历史消息**。
+**跨 TTL 窗口的幂等兜底**：Redis `send-inbox` 存在 TTL 以控制内存占用。若客户端发送成功后未收到 ACK 即离线，数小时后重连并重发同一 `clientMsgId` 时，Redis 键已过期导致 `claim` 返回 `CLAIMED`。持久映射恢复直接命中历史 `MessageIdMapping`，避免旧消息被重新分配 `seq` 并再次落盘。
 
 ### 3.5 权限校验与内联离线推送优化（省去第二次 Redis RTT）
 
@@ -121,14 +120,11 @@ flowchart TD
     CHK -->|"否 (如免打扰改写为 false)"| BIND["发第二次 bindOfflinePushLua<br/>校验 ownerToken 围栏后<br/>覆写 offlinePush 并置 offlinePushBound = 1"]
 ```
 
-**为什么要这样设计，内部原理是什么？**
-- **解决什么痛点**：如果不在 `claim` 时预设默认值，那么**每一条消息**在权限校验之后都必须再发一次 `bindEffectiveOfflinePush` Redis Lua 往返，高并发下 Redis QPS 与单条消息延迟（RTT）直接翻倍。
-- **为什么绝大多数消息能省掉第二次 RTT**：大多数消息并不会触发免打扰改写（`resolvedOfflinePush == defaultOfflinePush`）。`RedisMessageSendInboxStore` 在首次 `claimLua` 时已经顺手把 `defaultOfflinePush` 写进了 HASH 的 `offlinePush` 字段，因此只要权限校验没改写它，Java 侧就可以直接进入 MQ 发布，省下一次 Redis 交互。
-- **为什么还要 `offlinePushBound` 标记？**
-  - `claim` 时虽然预写了默认值，但此时还没经过权限校验，所以 `offlinePushBound = 0`。如果请求在权限校验前就崩溃、租约过期被重试接管，`claimLua` 检查 `offlinePushBound == 0` 仍会返回 `null`，强制接管请求重新执行权限校验，**防止把未校验的默认值当成最终策略**。
-  - 只有经过 `bindOfflinePushLua` 显式改写并置 `offlinePushBound = 1` 后，租约恢复才会收到非空策略并跳过重算。
-- **为什么要把静态指纹与动态 `needOfflinePush` 分离？**
-  - 接收方可能在消息重试的几秒内切换“免打扰”。若把 `needOfflinePush` 算进载荷指纹，重试就会被误判为 `IDEMPOTENCY_CONFLICT`。
+**优化原理与约束边界**：
+- **消除常规路径的第二次 RTT**：若不在 `claim` 时预设默认值，每条消息在权限校验后都必须再执行一次 `bindEffectiveOfflinePush` Redis Lua 往返，高并发下 Redis QPS 与单条延迟直接翻倍。
+- **绝大多数消息直通免写**：大多数消息不会触发免打扰改写（`resolvedOfflinePush == defaultOfflinePush`）。`RedisMessageSendInboxStore` 在首次 `claimLua` 时已将 `defaultOfflinePush` 写入 HASH 的 `offlinePush` 字段；权限校验未改写时，Java 侧直接进入 MQ 发布，省去第二次 Redis 交互。
+- **`offlinePushBound` 状态位校验**：`claim` 预写默认值时尚未经过权限校验，因此置 `offlinePushBound = 0`。若请求在权限校验前崩溃、租约过期后被重试接管，`claimLua` 检测到 `offlinePushBound == 0` 仍返回 `null`，强制接管方重算权限，防止未校验的默认值生效；只有经 `bindOfflinePushLua` 显式改写并置 `offlinePushBound = 1` 后，租约恢复才直接复用。
+- **静动态字段正交拆分**：接收方可能在消息重试窗口内切换“免打扰”。将 `needOfflinePush` 从静态载荷指纹中剥离，可避免合法重试被误判为 `IDEMPOTENCY_CONFLICT`。
 
 ### 3.6 全链路异步三分段与 Broker ACK 收口
 
@@ -142,13 +138,10 @@ flowchart LR
     D -->|inEventLoop 切回| E["Netty EventLoop<br/>回写 CHAT_SEND_ACK / ERROR"]
 ```
 
-**为什么要分成这三段，分别防止什么？**
-1. **为什么 `Prepare` 要从网关分片线程卸到 `prepareExecutor`？**
-   一个分片线程对应多个连接。如果直接在分片线程同步等待 Redis `claim` 和 `postbook` 权限 RPC，一旦下游慢 50ms，同一分片上的所有其他连接都会被卡死（**跨连接队头阻塞**）。
-2. **为什么 `Completion` 要从 Kafka Producer 回调线程卸到 `completionExecutor`？**
-   `QueueAdapter.sendAsync` 的回调默认运行在 Kafka `NetworkClient` I/O 线程上。如果直接在回调里调用 Redis `markAccepted` / `release`，Redis 抖动会直接卡住整个 Producer I/O 线程，导致**整台网关节点所有连接的 MQ 发送吞吐骤降**。
-3. **为什么必须拿到 Broker ACK 后才 `markAccepted`？**
-   如果抢占完或发送前就提前 `markAccepted`，一旦随后 MQ 写入失败或网关宕机，Redis 里已经记为“已受理”，客户端重发会直接命中 `ACCEPTED` 返回成功，导致**消息静默丢失（客户端以为发成功了，但消息从未进入队列）**。只有确认 Broker 落盘后再 `markAccepted`，失败则通过 `releaseAfterFailure(inboxKey, ownerToken, failure)` 精确释放租约（且用 `addSuppressed` 保留原始故障，避免清理异常掩盖真实错误）。
+**三段隔离的防阻塞边界**：
+1. **卸载 `Prepare` 至 `prepareExecutor`**：单个网关分片线程对应多个连接。若直接在分片线程同步等待 Redis `claim` 与 `postbook` 权限 RPC，下游短暂 50ms 抖动即可引发跨连接队头阻塞。
+2. **卸载 `Completion` 至 `completionExecutor`**：`QueueAdapter.sendAsync` 回调默认运行在 Kafka `NetworkClient` I/O 线程上。将 Redis `markAccepted` / `release` 切离 Producer I/O 线程，可防止 Redis 抖动拖垮整台网关节点的 MQ 发送吞吐。
+3. **Broker ACK 后置 `markAccepted`**：若抢占后或发送前提前标记 `accepted`，一旦 MQ 写入失败或网关宕机，客户端重发会直接命中 `ACCEPTED` 返回成功并导致消息静默丢失。因此必须确认 Broker 落盘后再 `markAccepted`；失败时通过 `releaseAfterFailure(inboxKey, ownerToken, failure)` 精确释放租约，并以 `addSuppressed` 保留原始故障。
 
 ### 3.7 租约异常场景与恢复流程图
 

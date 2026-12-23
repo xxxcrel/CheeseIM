@@ -59,13 +59,13 @@ sequenceDiagram
     PM->>PB: 1. ConversationPermissionService.check(senderId, conversationId)
     alt 非会话成员
         PM-->>PO: null (metrics: rejected)
-        PO-->>C: ERROR 403 无会话访问权限
+        PO-->>C: ERROR 1201 CONVERSATION_ACCESS_DENIED
     end
 
     PM->>PB: 2. 解析通知目标（群聊校验类型与成员数 ≤ 100）
     alt 超级群 / 普通群超人数上限 / 通知会话
         PM-->>PO: null (metrics: disabled)
-        PO-->>C: ERROR 403
+        PO-->>C: ERROR 1201 CONVERSATION_ACCESS_DENIED
     end
 
     PM->>PM: 3. 钳制 TTL ∈ [3s, 5s] 并计算 expiresAt
@@ -115,7 +115,7 @@ message ProtoChatTypingNotify {
 
 `TypingStateServiceImpl.publish` 负责权限校验与目标裁剪：
 
-1. **会话成员校验**：调用 `postbook` 的 `ConversationPermissionService.check`，非会话成员直接返回 `null`（网关回 `403`）。
+1. **会话成员校验**：调用 `postbook` 的 `ConversationPermissionService.check`，非会话成员直接返回 `null`（网关经 `GatewayErrorMapper` 返回 `1201 CONVERSATION_ACCESS_DENIED`）。
 2. **通知目标与规模硬限制**：
    - **单聊（`s:{u1}:{u2}`）**：仅通知对端用户（不回推给发送者自己）。
    - **普通群（`g:{groupId}`）**：通过 `GroupMembershipFacade` 校验群类型并加载成员列表；若成员数超过 `maxNormalGroupMembers`（默认 `100`），直接禁用并返回 `null`，避免大群输入态引发在线路由查询与推流放大；满足上限时通知除发送者外的其余成员。

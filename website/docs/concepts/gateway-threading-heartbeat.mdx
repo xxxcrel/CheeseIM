@@ -11,9 +11,9 @@ description: 整合 CheeseIM 长连接网关的安全信任模型（HS256 IM Tok
 
 <YouWillLearn>
 - 业务后端、客户端与 `postoffice` 之间的 IM Token 信任边界与单槽撤销水位
-- 为什么要把网关命令拆成五类隔离池，以及各池分别防止什么雪崩
-- 异步回调中检查 `ctx.executor().inEventLoop()` 的真实意图
-- EventLoop 无锁快心跳、三层续约/租约机制与异常处理流程
+- 五类线程隔离池的职责划分与各类雪崩防护边界
+- `maxInflightSendsPerConn` 与 `inEventLoop()` 线程切换的防阻塞机制
+- EventLoop 无锁快心跳、三层租约机制与异常恢复边界
 </YouWillLearn>
 
 ## 1. 无状态认证与实时吊销模型
@@ -75,28 +75,25 @@ flowchart TD
     IO -->|CHAT_SEND / CHAT_REVOKE 等| SHARD
 
     SHARD -->|ChatSendMessageHandler| INFLIGHT{"in-flight <= maxInflightSendsPerConn (16)?"}
-    INFLIGHT -->|超限| R429["立即回包 429"]
+    INFLIGHT -->|超限| R429["立即回包 1006 RATE_LIMITED"]
     INFLIGHT -->|通过| PREP["prepareExecutor<br/>(postoffice-send-prepare-*)"]
     PREP -->|QueueAdapter.sendAsync| MQ["INGRESS 队列 IO"]
     MQ -->|Broker ACK| COMP["completionExecutor<br/>(postoffice-send-completion-*)"]
     COMP -->|inEventLoop 切换| IO
 ```
 
-### 2.1 `BusinessMessageExecutor` 三池隔离与设计意图
+### 2.1 `BusinessMessageExecutor` 三池隔离与职责划分
 
 | 执行池 | 路由命令 | 队列模型与默认线程数 | 默认队列容量 | 满载策略 |
 | --- | --- | --- | --- | --- |
-| `authExecutor` | `AUTH` | 并发池；默认 `max(8, CPU * 4)` | `8,000` | `AbortPolicy`，立即返回 `503` |
-| `statusExecutor` | `CHAT_DELIVERY`、`CHAT_READ`、`CHAT_TYPING` | 并发池；默认 `max(4, CPU * 2)` | `20,000` | `AbortPolicy`，立即返回 `503` |
-| `executors[shard]` | `CHAT_SEND`、`CHAT_REVOKE`、回退 `HEARTBEAT` 等 | 固定单线程分片数组；总线程数默认 `max(2, CPU * 2)` | 总容量默认 `40,000`（均分到各 shard） | `AbortPolicy`，立即返回 `503` |
+| `authExecutor` | `AUTH` | 并发池；默认 `max(8, CPU * 4)` | `8,000` | `AbortPolicy`，立即返回 `1902` |
+| `statusExecutor` | `CHAT_DELIVERY`、`CHAT_READ`、`CHAT_TYPING` | 并发池；默认 `max(4, CPU * 2)` | `20,000` | `AbortPolicy`，立即返回 `1902` |
+| `executors[shard]` | `CHAT_SEND`、`CHAT_REVOKE`、回退 `HEARTBEAT` 等 | 固定单线程分片数组；总线程数默认 `max(2, CPU * 2)` | 总容量默认 `40,000`（均分到各 shard） | `AbortPolicy`，立即返回 `1902` |
 
-**为什么要拆成这三个池，而不是共用一个业务线程池？**
-- **为什么 `AUTH` 要独立（`authExecutor`）？**
-  `AUTH` 需要执行 Token 撤销校验、在线路由写入和跨节点登录租约操作。一旦发生网络闪断引发**重连风暴**，海量 `AUTH` 请求如果和已在线用户的 `CHAT_SEND` 共用分片池，会导致**已经在线的正常用户发不出消息（被重连请求排队饿死）**。
-- **为什么送达/已读/输入态要独立（`statusExecutor`）？**
-  `CHAT_DELIVERY`、`CHAT_READ`、`CHAT_TYPING` 属于高水位单调状态或短 TTL 状态，幂等且无需严格 FIFO 保序，但会触发同步状态 RPC。拆出后可**避免同连接上的已读/送达回执阻塞后续 `CHAT_SEND` 聊天消息**。
-- **为什么 `CHAT_SEND` / `CHAT_REVOKE` 走固定单线程分片（`executors[shard]`）？**
-  这两类命令强依赖单连接接收顺序（FIFO）。分片索引直接使用 `channel.id().hashCode()` 经高位扰动取模（`hash ^ (hash >>> 16)`），以 $O(1)$ 开销避免每次命令分配 `asLongText()` 长字符串产生 GC 压力。
+三类执行池按语义与阻塞特征隔离，互不抢占资源：
+- **认证隔离（`authExecutor`）**：`AUTH` 需要执行 Token 撤销校验、在线路由写入和跨节点登录租约操作。独立线程池可将网络闪断引发的**重连风暴**隔离在业务发送路径之外，避免已在线用户的 `CHAT_SEND` 被新连接排队饿死。
+- **状态信令隔离（`statusExecutor`）**：`CHAT_DELIVERY`、`CHAT_READ`、`CHAT_TYPING` 属于高水位单调状态或短 TTL 状态，幂等且无需严格 FIFO 保序，但会触发同步状态 RPC。独立执行可消除同连接上的已读/送达回执对后续 `CHAT_SEND` 的队头阻塞。
+- **强序消息分片（`executors[shard]`）**：`CHAT_SEND` 与 `CHAT_REVOKE` 强依赖单连接接收顺序（FIFO）。分片索引直接使用 `channel.id().hashCode()` 经高位扰动取模（`hash ^ (hash >>> 16)`），以 $O(1)$ 开销避免每次命令分配 `asLongText()` 长字符串产生 GC 压力。
 
 ### 2.2 异步发送与投递完成池
 
@@ -108,10 +105,8 @@ flowchart TD
 
 ### 2.3 连接级背压与 `inEventLoop` 线程切回
 
-- **为什么单连接要有 `maxInflightSendsPerConn`（默认 `16`，超限回 `429`）和有界队列（满载回 `503`）？**
-  防止**慢下游拖垮网关 JVM 内存（OOM）**：宁可快速返回 `429` / `503` 让客户端退避，也绝不在内存里无界堆积请求。
-- **为什么异步回调必须检查 `ctx.executor().inEventLoop()`？**
-  `AsyncMessageHandler.handleAsync` 的 `CompletableFuture` 在 `completionExecutor` 线程上完成。通过 `if (!ctx.executor().inEventLoop()) ctx.executor().execute(finish)` 将回包动作切回通道所属 EventLoop，防止多线程并发操作同一 `Channel` 引发帧写入时序与 `isWritable()`/`ctx.close()` 状态竞争，同时不让业务池承担网络写入。
+- **有界并发与快速失败**：单连接限制 `maxInflightSendsPerConn`（默认 `16`，超限返回 `1006 RATE_LIMITED`）且三池均使用有界队列（满载返回 `1902 SERVICE_UNAVAILABLE`），在下游降速时通过快速失败促使客户端退避，防止网关 JVM 内存无界堆积引发 OOM。
+- **EventLoop 线程模型收敛**：`AsyncMessageHandler.handleAsync` 的 `CompletableFuture` 在 `completionExecutor` 线程上完成。通过 `if (!ctx.executor().inEventLoop()) ctx.executor().execute(finish)` 将回包动作切回通道所属 EventLoop，既消除多线程并发操作同一 `Channel` 引发的帧写入时序与 `isWritable()`/`ctx.close()` 状态竞争，也避免业务池承担网络写入开销。
 
 ---
 
@@ -138,7 +133,7 @@ flowchart TD
     POOL --> GUARD["ConnectionSessionGuard.ensureSessionActive<br/>synchronized(connection) 单飞加锁"]
     GUARD -->|Double-Check 已被并发命令刷新| RECORD
     GUARD -->|Token 有效且未被撤销| REFRESH["更新 sessionValidatedAt"] --> RECORD
-    GUARD -->|Token 过期 或 Redis 标记已撤销/封禁| KICK1["回包 403 并立即关闭连接"]
+    GUARD -->|Token 过期 或 Redis 标记已撤销/封禁| KICK1["回包 1003 / 1010 并立即关闭连接"]
 
     subgraph "后台定时批刷 (每 1s 扫描到期项，4 分片并行，每批 <= 500)"
         RECORD --> FLUSH["ShardedPeriodicBatchBuffer.flushDueAt"]
@@ -149,12 +144,12 @@ flowchart TD
     end
 ```
 
-### 3.1 为什么续约要经过“分片缓冲 + 抖动打散 + 全量扫描”？
+### 3.1 分片缓冲、抖动打散与全量兜底
 
-1. **只保留最早到期时间（`upsertKeepExistingDueAt`）**：连接每 30 秒发一次心跳，不会无限推迟已排队的续约任务；只有首次入队时按 `connectionId` 哈希计算抖动偏移（`HashMix.fmix32`），把大量连接均匀摊平在时间窗口内，**避免惊群脉冲**。
-2. **4 分片并行 + 单批上限 500（`MAX_REDIS_CHUNK_SIZE = 500`）**：后台 `@Scheduled` 每秒扫描到期项，按 `connectionId` 路由到 4 个独立线程并行刷写 Redis，防止大包阻塞 Redis 单线程。
-3. **强制容错比例（`ttlMs >= renewIntervalMs * 2`）**：确保单次 Redis 抖动或 GC 停顿不会直接导致在线连接租约失效。
-4. **周期全量兜底扫描（`stageFullRefreshIfDue` / `stageFullRenewalIfDue`）**：针对活跃发消息但抑制心跳包的静默连接定期补充排期，防止路由或 Lease 静默过期。
+1. **首次入队固定抖动（`upsertKeepExistingDueAt`）**：连接每 30 秒发送一次心跳，不会推迟已排队的续约任务；首次入队时按 `connectionId` 哈希计算抖动偏移（`HashMix.fmix32`），将海量连接均匀分散在时间窗口内，消除集中到期脉冲。
+2. **4 分片并行与 500 条切片（`MAX_REDIS_CHUNK_SIZE = 500`）**：后台 `@Scheduled` 每秒扫描到期项，按 `connectionId` 路由到 4 个独立线程并行刷写 Redis，控制单次 Lua 批刷体积以防阻塞 Redis 单线程。
+3. **容错时间比例（`ttlMs >= renewIntervalMs * 2`）**：确保单次 Redis 抖动或 GC 停顿不会直接导致在线连接租约失效。
+4. **周期全量兜底扫描（`stageFullRefreshIfDue` / `stageFullRenewalIfDue`）**：针对活跃发消息但客户端抑制心跳包的静默连接定期补充排期，防止路由或 Lease 静默过期。
 
 ### 3.2 续约与租约的异常场景处理
 

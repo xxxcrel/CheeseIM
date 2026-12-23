@@ -70,7 +70,7 @@ sequenceDiagram
 
 ## 4. 关键机制说明
 
-- **为什么撤回走强序分片池而非 `statusExecutor`？**
+- **强序分片池保障本地因果顺序**：
   撤回通常紧随 `CHAT_SEND` 发生，在 `BusinessMessageExecutor` 按 `channel.id()` 分片串行执行，可保证同一客户端连续发消息后立即撤回的本地入站顺序不被打乱。
 - **7 天控制事件保留与游标增量同步**：
   撤回事件在 `conversation_control_event` 保留 7 天，客户端离线重连后经 `(createdAt, mutationId)` 复合游标增量拉取撤回变更（同时校验会话成员权限），弥补在线通知丢失；超过保留期的历史再由历史查询直接返回撤回覆盖态（`MessageHistoryRepository` 查询结果已内建撤回覆盖）。

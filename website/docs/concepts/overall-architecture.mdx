@@ -83,7 +83,7 @@ flowchart LR
 | **内网邮差** | `postman` | 消费 `DELIVERY`：批量查询收件人所在网关（`RouteSnapshot.gatewayNode`），走内网合帧直推；联系不到时转交信箱 | Redis + 业务存储（控制事件补偿） |
 | **离线信箱** | `postbox` | 消费 `OFFLINE_PUSH`：对离线用户按多端设备与厂商（APNs / FCM / 华为 / 小米 / 极光）发离线提醒 | 纯 Redis（**零 DB 依赖**） |
 
-### 为什么这样拆分？
+### 拆分收益与职责隔离
 
 1. **故障隔离**：厂商推送网络抖动只影响 `postbox` 的单厂商并发舱壁；对象存储抖动仅限于 `postdepot`；绝不拖慢 `postoffice` 长连接或 `postmaster` 定序。
 2. **无 DB 边缘层**：`postdesk`、`postoffice`、`postbox` 均不持有数据库连接池，彻底消除边缘水平扩容导致数据库连接耗尽的风险。

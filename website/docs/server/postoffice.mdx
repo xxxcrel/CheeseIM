@@ -11,7 +11,7 @@ description: Netty TCP/WS 长连接网关深度设计：6 域线程隔离、连�
 
 ---
 
-## 1. 为什么网关必须这样设计
+## 1. 十万级连接下的架构约束与解法
 
 单台网关节点承载 10 万级长连接时，如果沿用传统的“收到帧直接同步查 Redis / 调 Dubbo + 全局大锁 + 每次心跳直写 Redis”，会触发四类典型线上故障：
 
@@ -112,7 +112,7 @@ sequenceDiagram
 
 ### 各类“租约”与“围栏”究竟预防了什么？
 
-| 机制 | 存储位置与 TTL | 预防了什么问题？ | 为什么必须有围栏（Fencing）？ |
+| 机制 | 存储位置与 TTL | 保护目标与防错边界 | 围栏（Fencing）机制 |
 | --- | --- | --- | --- |
 | **`LoginLeaseStore` 全局登录租约** | Redis `online:lease:v3:{hashTag}:active/meta` | 1. 同端互踢/多端上限并发登录脑裂；<br/>2. 跨节点踢人消息乱序到达 | 每次认证生成递增 **`generation`**，踢人和清理只允许删除 `<=` 指定代际的旧连接，绝不误杀刚重连成功的新连接 |
 | **`RouteHeartbeat` 在线路由** | Redis `online:user:v2:{userId}` HASH，TTL **600s** | 1. 静默长连接路由提前过期导致消息误走离线推送；<br/>2. 节点宕机后永久残留“幽灵在线态” | Lua 续期与断连删除均校验 **`connectionId`**，防止旧连接的延迟清理误删同设备新连接的路由 |
@@ -123,7 +123,7 @@ sequenceDiagram
 
 ## 5. Redis 4 分片抖动批刷引擎（`ShardedPeriodicBatchBuffer`）
 
-`RouteHeartbeatBuffer`（路由续期）与 `LoginLeaseHeartbeatBuffer`（租约续期）共同底层复用 `ShardedPeriodicBatchBuffer`。很多开发者会疑问：**为什么不能在收到心跳时直接调 Redis `EXPIRE`？或者用一个全局 `ConcurrentHashMap` 定时遍历不就行了吗？**
+`RouteHeartbeatBuffer`（路由续期）与 `LoginLeaseHeartbeatBuffer`（租约续期）共同基于 `ShardedPeriodicBatchBuffer` 实现。在十万级连接下，若采用“每次心跳直写 Redis `EXPIRE`”（每 30s 产生 3,333+ QPS 小包冲击）或“单全局容器定时遍历”（周期边界集中脉冲且读写争抢同一把锁），均会导致毛刺与连接池抖动。`ShardedPeriodicBatchBuffer` 通过以下四级流水线收敛写放大：
 
 ### 5.1 不做分片抖动批刷会怎样？
 
@@ -216,7 +216,7 @@ sequenceDiagram
     DRAIN->>C: 强制关闭仍未迁移的残余连接
 ```
 
-> **为什么需要 200ms 分批 + 客户端随机抖动窗口？** 如果在摘流瞬间直接 `close()` 10 万条连接，所有客户端会在同一毫秒内重连其他节点，瞬间打爆健康节点的 `AuthAdmissionLimiter` 与 `authExecutor` 队列，形成**雪崩式级联摘流**。
+> **防重连雪崩设计**：若在摘流瞬间直接 `close()` 10 万条连接，所有客户端会在同一毫秒内重连其他节点并击穿 `AuthAdmissionLimiter` 与 `authExecutor` 队列，形成雪崩式级联摘流。因此网关按 200ms 节拍分批发送 `SERVER_GOAWAY(38)`，将重连流量打散到秒级抖动窗口内。
 
 ---
 
@@ -266,8 +266,8 @@ sequenceDiagram
     end
 ```
 
-- **为什么不能在写 Socket 前直接标已投递？** 如果先写死 `DELIVERED`，随后 TCP 写缓冲区满或对端半开断连导致写入失败，这条消息就既不会再重投也不会走离线推送，造成**静默丢消息**。
-- **为什么 `DeliveryWriteFinalizer` 必须有独立有界线程池？** `writeFuture` 回调运行在 Netty EventLoop 上，而 `commitAsync` 回调运行在 Lettuce I/O 线程上；若在回调里直接同步操作或阻塞，会引发跨框架 I/O 线程死锁或连接池耗尽。
+- **两阶段提交语义（先写 Socket 后置 `commit`）**：先写死 `DELIVERED` 再写 Socket 时，一旦 TCP 写缓冲区满或对端半开断连导致写入失败，消息将既不重投也不触发离线推送，造成静默丢消息。先异步写入再根据 `ChannelFuture` 终态执行 `commit` 或 `abort`，才能保证失败可恢复。
+- **独立完成池隔离**：`writeFuture` 回调运行在 Netty EventLoop 上，而 `commitAsync` 回调运行在 Lettuce I/O 线程上；将收口动作投递至 `DeliveryWriteFinalizer` 专用有界线程池，可彻底避免跨框架 I/O 线程死锁与连接池耗尽。
 - **唯一网关错误出口**：所有协议错误统一经 `GatewayErrorMapper` 构造 TCP 命令 `90`（`ProtoErrorResponse`）或 WS `ProtoServerEnvelope.error`，由 `ErrorMessageResolver` 填充安全英文默认提示。
 
 ---
