@@ -48,7 +48,7 @@ public class GroupFacade {
     public GroupDetailResponse createGroup(SessionPrincipal session, CreateGroupRequest request) {
         String creatorUserId = requireUserId(session);
         if (request == null || request.getGroupName() == null || request.getGroupName().isBlank()) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "群名称不能为空");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         Set<String> uniqueMemberIds = new LinkedHashSet<>();
         uniqueMemberIds.add(creatorUserId);
@@ -60,7 +60,7 @@ public class GroupFacade {
             }
         }
         if (uniqueMemberIds.size() > MAX_CREATE_MEMBERS) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "单次建群初始成员数超过上限");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
 
         Group group = new Group();
@@ -99,7 +99,7 @@ public class GroupFacade {
         }
         GroupMember self = groupMembershipQueryService.queryGroupMember(groupId, userId);
         if (self == null) {
-            throw new BusinessException(ErrorCode.GROUP_NOT_MEMBER, "当前用户不是该群成员");
+            throw new BusinessException(ErrorCode.GROUP_NOT_MEMBER);
         }
         List<GroupMember> members = groupMembershipQueryService.queryGroupMemberDetails(groupId);
         String ownerUserId = resolveOwnerUserId(group, members);
@@ -129,7 +129,7 @@ public class GroupFacade {
     public List<GroupMemberResponse> listMembers(SessionPrincipal session, String groupId) {
         String userId = requireUserId(session);
         if (!groupMembershipQueryService.isGroupMember(groupId, userId)) {
-            throw new BusinessException(ErrorCode.GROUP_NOT_MEMBER, "当前用户不是该群成员");
+            throw new BusinessException(ErrorCode.GROUP_NOT_MEMBER);
         }
         List<GroupMember> members = groupMembershipQueryService.queryGroupMemberDetails(groupId);
         if (members.isEmpty()) {
@@ -174,7 +174,7 @@ public class GroupFacade {
         String operatorUserId = requireUserId(session);
         List<String> cleaned = sanitizeUserIds(userIds);
         if (cleaned.isEmpty() || cleaned.size() > MAX_BATCH_MEMBERS) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "邀请成员列表为空或超出上限");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         long now = System.currentTimeMillis();
         List<GroupMember> members = new ArrayList<>(cleaned.size());
@@ -194,7 +194,7 @@ public class GroupFacade {
         String operatorUserId = requireUserId(session);
         List<String> cleaned = sanitizeUserIds(userIds);
         if (cleaned.isEmpty() || cleaned.size() > MAX_BATCH_MEMBERS) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "移除成员列表为空或超出上限");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         return groupMembershipCommandService.kickMembers(groupId, operatorUserId, cleaned);
     }
@@ -218,7 +218,7 @@ public class GroupFacade {
         try {
             role = GroupMemberRoleEnum.fromCode(roleLevel);
         } catch (IllegalArgumentException ex) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "非法群成员角色");
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         groupMembershipCommandService.updateMemberRole(groupId, operatorUserId, targetUserId, role);
     }
@@ -323,7 +323,7 @@ public class GroupFacade {
 
     private static String requireUserId(SessionPrincipal session) {
         if (session == null || session.getUserId() == null || session.getUserId().isBlank()) {
-            throw new BusinessException(ErrorCode.AUTHENTICATION_FAILED, "未登录");
+            throw new BusinessException(ErrorCode.AUTHENTICATION_FAILED);
         }
         return session.getUserId().trim();
     }

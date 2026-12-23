@@ -21,31 +21,31 @@ class OfflinePushEventFactoryTest {
                 "bob",
                 message(ContentType.IMAGE, "{\"attachmentId\":\"med_1\",\"mimeType\":\"image/png\"}"),
                 OfflinePushTriggerReason.ROUTE_ABSENT);
-        assertThat(imageEvent.getContent()).isEqualTo("[图片]");
+        assertThat(imageEvent.getContent()).isEqualTo("[Image]");
 
         OfflinePushEvent voiceEvent = factory.create(
                 "bob",
                 message(ContentType.VOICE, "{\"attachmentId\":\"med_2\"}"),
                 OfflinePushTriggerReason.ROUTE_ABSENT);
-        assertThat(voiceEvent.getContent()).isEqualTo("[语音]");
+        assertThat(voiceEvent.getContent()).isEqualTo("[Voice]");
 
         OfflinePushEvent videoEvent = factory.create(
                 "bob",
                 message(ContentType.VIDEO, "{\"attachmentId\":\"med_3\"}"),
                 OfflinePushTriggerReason.ROUTE_ABSENT);
-        assertThat(videoEvent.getContent()).isEqualTo("[视频]");
+        assertThat(videoEvent.getContent()).isEqualTo("[Video]");
 
         OfflinePushEvent fileEvent = factory.create(
                 "bob",
                 message(ContentType.FILE, "{\"attachmentId\":\"med_4\",\"fileName\":\"quarterly-report.pdf\"}"),
                 OfflinePushTriggerReason.ROUTE_ABSENT);
-        assertThat(fileEvent.getContent()).isEqualTo("[文件] quarterly-report.pdf");
+        assertThat(fileEvent.getContent()).isEqualTo("[File] quarterly-report.pdf");
 
         OfflinePushEvent plainFileEvent = factory.create(
                 "bob",
                 message(ContentType.FILE, "{\"attachmentId\":\"med_5\"}"),
                 OfflinePushTriggerReason.ROUTE_ABSENT);
-        assertThat(plainFileEvent.getContent()).isEqualTo("[文件]");
+        assertThat(plainFileEvent.getContent()).isEqualTo("[File]");
 
         OfflinePushEvent textEvent = factory.create(
                 "bob",

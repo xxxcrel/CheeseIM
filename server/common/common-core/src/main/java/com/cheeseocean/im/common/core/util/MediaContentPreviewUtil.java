@@ -2,6 +2,7 @@ package com.cheeseocean.im.common.core.util;
 
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.MessagePreviewType;
+import com.cheeseocean.im.common.core.i18n.DisplayMessageResolver;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -15,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 public final class MediaContentPreviewUtil {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final DisplayMessageResolver RESOLVER = DisplayMessageResolver.defaultResolver();
     private static final int MAX_PREVIEW_FILENAME_LENGTH = 48;
 
     private MediaContentPreviewUtil() {
@@ -28,9 +30,9 @@ public final class MediaContentPreviewUtil {
             return null;
         }
         return switch (contentType) {
-            case IMAGE -> "[图片]";
-            case VOICE -> "[语音]";
-            case VIDEO -> "[视频]";
+            case IMAGE -> RESOLVER.resolve(DisplayMessageResolver.KEY_PREVIEW_IMAGE, "[Image]");
+            case VOICE -> RESOLVER.resolve(DisplayMessageResolver.KEY_PREVIEW_VOICE, "[Voice]");
+            case VIDEO -> RESOLVER.resolve(DisplayMessageResolver.KEY_PREVIEW_VIDEO, "[Video]");
             case FILE -> formatFileSummary(extractJsonField(rawContent, "fileName"));
             default -> null;
         };
@@ -89,16 +91,17 @@ public final class MediaContentPreviewUtil {
     }
 
     private static String formatFileSummary(String fileName) {
+        String fileLabel = RESOLVER.resolve(DisplayMessageResolver.KEY_PREVIEW_FILE, "[File]");
         if (fileName == null || fileName.isBlank()) {
-            return "[文件]";
+            return fileLabel;
         }
         String sanitized = fileName.replaceAll("[\\r\\n\\t\\p{Cntrl}]", "").trim();
         if (sanitized.isEmpty()) {
-            return "[文件]";
+            return fileLabel;
         }
         if (sanitized.length() > MAX_PREVIEW_FILENAME_LENGTH) {
             sanitized = sanitized.substring(0, MAX_PREVIEW_FILENAME_LENGTH) + "...";
         }
-        return "[文件] " + sanitized;
+        return fileLabel + " " + sanitized;
     }
 }

@@ -64,7 +64,7 @@ public class ServerEnvelope implements Serializable {
     public static ServerEnvelope forceLogout(String requestId, String reason) {
         return of(CommandType.FORCE_LOGOUT, requestId, Map.of(
                 "reason", reason,
-                "message", "您的账号在其他设备登录，已被强制下线"));
+                "message", "Your account was signed in on another device."));
     }
 
     public static ServerEnvelope serverGoaway(

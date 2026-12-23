@@ -27,4 +27,13 @@ class ServerEnvelopeTest {
         assertEquals("s:user-1:user-2", body.get("conversationId"));
         assertInstanceOf(ArrayList.class, body.get("targets"));
     }
+
+    @Test
+    void forceLogoutShouldUseSafeEnglishDefaultMessage() {
+        ServerEnvelope envelope = ServerEnvelope.forceLogout("logout-1", "kicked");
+
+        Map<?, ?> body = assertInstanceOf(LinkedHashMap.class, envelope.getBody());
+        assertEquals("kicked", body.get("reason"));
+        assertEquals("Your account was signed in on another device.", body.get("message"));
+    }
 }

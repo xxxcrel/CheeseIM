@@ -3,7 +3,9 @@ package com.cheeseocean.im.postbook.service.user;
 import com.cheeseocean.im.common.api.business.domain.User;
 import com.cheeseocean.im.common.api.dto.user.RegisterUserRequest;
 import com.cheeseocean.im.common.api.dto.user.UpdateUserInfoRequest;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
@@ -148,7 +150,7 @@ public class UserServiceImpl implements UserInfoService {
                 .collect(Collectors.toCollection(ArrayList::new));
         Set<String> existing = new HashSet<>(userRepository.findExistingUserIds(userIds));
         if (!existing.isEmpty()) {
-            throw new IllegalArgumentException("以下 userId 已注册：" + existing);
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         long now = System.currentTimeMillis();
         List<User> users = requests.stream()
@@ -193,11 +195,11 @@ public class UserServiceImpl implements UserInfoService {
     @Override
     public String addNotificationAccount(String userId, String nickname, String faceUrl, int appManagerLevel) {
         if (appManagerLevel < NOTIFICATION_ACCOUNT_MIN_LEVEL) {
-            throw new IllegalArgumentException("appManagerLevel 须 >= " + NOTIFICATION_ACCOUNT_MIN_LEVEL);
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         String actualUserId = StringUtils.hasText(userId) ? userId : generateUserId();
         if (userRepository.exists(actualUserId)) {
-            throw new IllegalArgumentException("userId 已被占用：" + actualUserId);
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
         }
         User user = new User();
         user.setUserId(actualUserId);

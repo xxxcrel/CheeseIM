@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.api.protocol.ProtoEnvelopeMapper;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
+import com.cheeseocean.im.common.core.i18n.DisplayMessageResolver;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
@@ -350,7 +351,9 @@ public class ConnectionManager {
             }
         }
         for (UserConnection connToKick : connectionsToKick) {
-            kickConnection(connToKick, "新设备登录，当前连接被踢下线");
+            kickConnection(connToKick, DisplayMessageResolver.defaultResolver().resolve(
+                    DisplayMessageResolver.KEY_GATEWAY_KICKED_OTHER_DEVICE,
+                    "Your account was signed in on another device"));
         }
         return true;
     }

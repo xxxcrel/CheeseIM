@@ -3,6 +3,7 @@ package com.cheeseocean.im.postmaster.history;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.MessagePreviewType;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
+import com.cheeseocean.im.common.core.i18n.DisplayMessageResolver;
 import com.cheeseocean.im.common.core.util.MediaContentPreviewUtil;
 import org.springframework.stereotype.Component;
 
@@ -16,6 +17,8 @@ import java.nio.charset.StandardCharsets;
 @Component
 public class MessagePreviewResolver {
 
+    private static final DisplayMessageResolver RESOLVER = DisplayMessageResolver.defaultResolver();
+
     public Preview resolve(MessageSlot slot, String viewerUserId) {
         if (slot == null) {
             return new Preview(null, null);
@@ -23,12 +26,14 @@ public class MessagePreviewResolver {
         Integer contentType = slot.getContentType();
         if (contentType != null) {
             if (contentType == ContentType.SYSTEM_NOTIFY.getCode()) {
-                return new Preview("系统通知", MessagePreviewType.SYSTEM);
+                return new Preview(
+                        RESOLVER.resolve(DisplayMessageResolver.KEY_PREVIEW_SYSTEM, "System notification"),
+                        MessagePreviewType.SYSTEM);
             }
             if (contentType == ContentType.REVOKE_NOTIFY.getCode()) {
                 String text = viewerUserId != null && viewerUserId.equals(slot.getSenderId())
-                        ? "你撤回了一条消息"
-                        : "对方撤回了一条消息";
+                        ? RESOLVER.resolve(DisplayMessageResolver.KEY_PREVIEW_REVOKE_SELF, "You recalled a message")
+                        : RESOLVER.resolve(DisplayMessageResolver.KEY_PREVIEW_REVOKE_PEER, "Recalled a message");
                 return new Preview(text, MessagePreviewType.REVOKE);
             }
             ContentType resolvedType = tryResolveContentType(contentType);

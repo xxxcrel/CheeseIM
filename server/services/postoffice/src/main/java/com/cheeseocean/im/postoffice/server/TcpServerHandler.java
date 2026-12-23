@@ -2,6 +2,7 @@ package com.cheeseocean.im.postoffice.server;
 
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
+import com.cheeseocean.im.common.core.i18n.DisplayMessageResolver;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.util.IdGenerator;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
@@ -57,7 +58,10 @@ public class TcpServerHandler extends AbstractGatewayChannelHandler<ClientEnvelo
 
             log.debug("event=tcp_connection_created connectionId={} clientIp={}", connectionId, clientIp);
             scheduleAuthTimeoutCheck(ctx, connection);
-            sendMessage(ctx, ServerEnvelope.connect("system", "连接成功"));
+            sendMessage(ctx, ServerEnvelope.connect(
+                    "system",
+                    DisplayMessageResolver.defaultResolver().resolve(
+                            DisplayMessageResolver.KEY_GATEWAY_CONNECTED, "Connected")));
         } catch (Exception e) {
             log.error("event=tcp_channel_active_failed", SafeLogSanitizer.sanitizeThrowable(e));
             ctx.close();

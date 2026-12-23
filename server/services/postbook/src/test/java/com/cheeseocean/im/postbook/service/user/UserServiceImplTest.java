@@ -1,7 +1,10 @@
 package com.cheeseocean.im.postbook.service.user;
 
 import com.cheeseocean.im.common.api.business.domain.User;
+import com.cheeseocean.im.common.api.dto.user.RegisterUserRequest;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.core.business.repository.UserRepository;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
@@ -84,6 +87,28 @@ class UserServiceImplTest {
                 () -> service.updateReceiveOptions("missing", ReceiveOption.BLOCK.getCode()));
 
         verify(repo, never()).updateFields(anyString(), any());
+    }
+
+    @Test
+    void registerUsersAndAddNotificationAccountShouldThrowInvalidParamBusinessException() {
+        UserRepository repo = mock(UserRepository.class);
+        when(repo.findExistingUserIds(List.of("u100"))).thenReturn(List.of("u100"));
+        when(repo.exists("u100")).thenReturn(true);
+        UserServiceImpl service = new UserServiceImpl(repo, new InMemoryCacheStore(), PostCommitCacheInvalidator.manual());
+
+        RegisterUserRequest req = new RegisterUserRequest();
+        req.setUserId("u100");
+        BusinessException duplicateRegister = assertThrows(BusinessException.class,
+                () -> service.registerUsers(List.of(req)));
+        assertEquals(ErrorCode.INVALID_PARAM, duplicateRegister.getErrorCode());
+
+        BusinessException lowLevel = assertThrows(BusinessException.class,
+                () -> service.addNotificationAccount("u200", "Notice", null, 1));
+        assertEquals(ErrorCode.INVALID_PARAM, lowLevel.getErrorCode());
+
+        BusinessException duplicateNotify = assertThrows(BusinessException.class,
+                () -> service.addNotificationAccount("u100", "Notice", null, 2));
+        assertEquals(ErrorCode.INVALID_PARAM, duplicateNotify.getErrorCode());
     }
 
     private static final class InMemoryCacheStore implements CacheStore {

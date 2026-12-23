@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoEnvelopeMapper;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
+import com.cheeseocean.im.common.core.i18n.DisplayMessageResolver;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.util.IdGenerator;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
@@ -111,7 +112,8 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
                     requestId == null || requestId.isBlank() ? "system" : requestId,
                     Map.of(
                             "connId", connection.getConnectionId(),
-                            "message", "连接成功")));
+                            "message", DisplayMessageResolver.defaultResolver().resolve(
+                                    DisplayMessageResolver.KEY_GATEWAY_CONNECTED, "Connected"))));
             return true;
         }
         return false;

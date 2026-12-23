@@ -37,7 +37,7 @@ class OutboundBackpressureHandlerTest {
         EmbeddedChannel channel = new EmbeddedChannel(new OutboundBackpressureHandler());
         try {
             channel.unsafe().outboundBuffer().setUserDefinedWritability(1, false);
-            ChannelFuture future = channel.writeAndFlush(ServerEnvelope.connect("request", "连接成功"));
+            ChannelFuture future = channel.writeAndFlush(ServerEnvelope.connect("request", "Connected"));
             assertTrue(future.isDone());
             assertFalse(future.isSuccess());
             assertFalse(channel.isActive());

@@ -28,26 +28,39 @@ class MediaHistoryIntegrationTest {
         imgSlot.setContent("{\"attachmentId\":\"med_1\"}".getBytes(StandardCharsets.UTF_8));
         MessagePreviewResolver.Preview imgPreview = resolver.resolve(imgSlot, "bob");
         assertThat(imgPreview.type()).isEqualTo(MessagePreviewType.IMAGE);
-        assertThat(imgPreview.text()).isEqualTo("[图片]");
+        assertThat(imgPreview.text()).isEqualTo("[Image]");
 
         MessageSlot fileSlot = new MessageSlot();
         fileSlot.setContentType(ContentType.FILE.getCode());
         fileSlot.setContent("{\"attachmentId\":\"med_2\",\"fileName\":\"architecture-v1.pdf\"}".getBytes(StandardCharsets.UTF_8));
         MessagePreviewResolver.Preview filePreview = resolver.resolve(fileSlot, "bob");
         assertThat(filePreview.type()).isEqualTo(MessagePreviewType.FILE);
-        assertThat(filePreview.text()).isEqualTo("[文件] architecture-v1.pdf");
+        assertThat(filePreview.text()).isEqualTo("[File] architecture-v1.pdf");
 
         MessageSlot voiceSlot = new MessageSlot();
         voiceSlot.setContentType(ContentType.VOICE.getCode());
         voiceSlot.setContent("{\"attachmentId\":\"med_3\"}".getBytes(StandardCharsets.UTF_8));
         assertThat(resolver.resolve(voiceSlot, "bob"))
-                .isEqualTo(new MessagePreviewResolver.Preview("[语音]", MessagePreviewType.VOICE));
+                .isEqualTo(new MessagePreviewResolver.Preview("[Voice]", MessagePreviewType.VOICE));
 
         MessageSlot videoSlot = new MessageSlot();
         videoSlot.setContentType(ContentType.VIDEO.getCode());
         videoSlot.setContent("{\"attachmentId\":\"med_4\"}".getBytes(StandardCharsets.UTF_8));
         assertThat(resolver.resolve(videoSlot, "bob"))
-                .isEqualTo(new MessagePreviewResolver.Preview("[视频]", MessagePreviewType.VIDEO));
+                .isEqualTo(new MessagePreviewResolver.Preview("[Video]", MessagePreviewType.VIDEO));
+
+        MessageSlot systemSlot = new MessageSlot();
+        systemSlot.setContentType(ContentType.SYSTEM_NOTIFY.getCode());
+        assertThat(resolver.resolve(systemSlot, "bob"))
+                .isEqualTo(new MessagePreviewResolver.Preview("System notification", MessagePreviewType.SYSTEM));
+
+        MessageSlot revokeSlot = new MessageSlot();
+        revokeSlot.setContentType(ContentType.REVOKE_NOTIFY.getCode());
+        revokeSlot.setSenderId("alice");
+        assertThat(resolver.resolve(revokeSlot, "alice"))
+                .isEqualTo(new MessagePreviewResolver.Preview("You recalled a message", MessagePreviewType.REVOKE));
+        assertThat(resolver.resolve(revokeSlot, "bob"))
+                .isEqualTo(new MessagePreviewResolver.Preview("Recalled a message", MessagePreviewType.REVOKE));
     }
 
     @Test
