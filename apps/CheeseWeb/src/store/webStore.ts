@@ -5,6 +5,7 @@ import {
   formatErrorDisplay,
   normalizeAppLocale,
   readImageDimensions,
+  resolveMessagePreview,
 } from "@cheeseim/ui";
 import {
   getOrCreateWebDeviceId,
@@ -889,6 +890,8 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
     if (!q) return [];
     const cached = get().getAllCachedMessages();
     const convMap = new Map(get().conversations.map((c) => [c.conversationId, c]));
+    const locale = normalizeAppLocale(get().preferences.locale);
+    const selfId = get().session?.userId || "";
     const out: SearchMessageHit[] = [];
 
     for (const [convId, msgs] of Object.entries(cached)) {
@@ -896,12 +899,13 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
       for (let i = msgs.length - 1; i >= 0; i--) {
         const m = msgs[i];
         if (m.revoked || !m.text) continue;
-        if (m.text.toLowerCase().includes(q)) {
+        const displayText = resolveMessagePreview(m, locale, selfId) || m.text;
+        if (m.text.toLowerCase().includes(q) || displayText.toLowerCase().includes(q)) {
           out.push({
             key: `msg-${m.localId}`,
             conversationId: convId,
             title: conv?.title || convId,
-            snippet: `${m.senderName || m.senderId}: ${m.text}`,
+            snippet: `${m.senderName || m.senderId}: ${displayText}`,
             timestamp: m.sendTime,
             isGroup: conv?.kind === "group",
           });

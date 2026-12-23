@@ -1,11 +1,20 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { HttpApiError, WsCommandError } from "@cheeseim/sdk";
 import {
+  ChatType,
+  ContentType,
   DEFAULT_ERROR_TABLES,
   extractStructuredError,
   formatErrorDisplay,
   lookupErrorKeyByCode,
+  MessageStatus,
+  ReceiveOption,
+  resolveConversationPreview,
   resolveErrorMessage,
+  resolveMessagePreview,
+  resolvePreviewText,
+  type ConversationRecord,
+  type MessageRecord,
 } from "@cheeseim/ui";
 import errorCatalog from "../../../../contracts/errors/error-codes.json";
 import enUS from "../../../../apps/shared/i18n/errors/en-US.json";
@@ -118,6 +127,108 @@ describe("T9 shared error i18n & CheeseWeb adaptation", () => {
     );
     expect(resolveErrorMessage("en-US", { fallbackKey: "FAILED_MESSAGE_GENERIC" })).toBe(
       DEFAULT_ERROR_TABLES["en-US"].FAILED_MESSAGE_GENERIC,
+    );
+  });
+
+  it("resolves MessagePreviewType across zh-CN and en-US and re-renders conversation/message previews on locale toggle without reconnecting", () => {
+    const types = [
+      { type: "SYSTEM", zh: "系统通知", en: "System notification" },
+      { type: "IMAGE", zh: "[图片]", en: "[Image]" },
+      { type: "VOICE", zh: "[语音]", en: "[Voice]" },
+      { type: "VIDEO", zh: "[视频]", en: "[Video]" },
+      { type: "LOCATION", zh: "[位置]", en: "[Location]" },
+    ];
+    for (const item of types) {
+      expect(resolvePreviewText({ previewType: item.type, locale: "zh-CN" })).toBe(item.zh);
+      expect(resolvePreviewText({ previewType: item.type, locale: "en-US" })).toBe(item.en);
+    }
+
+    // FILE 保留文件名
+    expect(
+      resolvePreviewText({ previewType: "FILE", locale: "zh-CN", fallbackText: "[File] report.pdf" }),
+    ).toBe("[文件] report.pdf");
+    expect(
+      resolvePreviewText({ previewType: "FILE", locale: "en-US", fallbackText: "[文件] report.pdf" }),
+    ).toBe("[File] report.pdf");
+
+    // REVOKE 区分己方与对方
+    expect(resolvePreviewText({ previewType: "REVOKE", isSelf: true, locale: "zh-CN" })).toBe("你撤回了一条消息");
+    expect(resolvePreviewText({ previewType: "REVOKE", isSelf: true, locale: "en-US" })).toBe("You recalled a message");
+    expect(resolvePreviewText({ previewType: "REVOKE", isSelf: false, locale: "zh-CN" })).toBe("对方撤回了一条消息");
+    expect(resolvePreviewText({ previewType: "REVOKE", isSelf: false, locale: "en-US" })).toBe("Recalled a message");
+
+    const convSelfRevoke: ConversationRecord = {
+      conversationId: "s:u1:u2",
+      conversationType: ChatType.PRIVATE,
+      targetId: "u2",
+      kind: "direct",
+      title: "Alice",
+      subtitle: "",
+      lastMessagePreview: "你撤回了一条消息",
+      lastMessagePreviewType: "REVOKE",
+      lastMessageSenderId: "u1",
+      lastMessageTime: 1000,
+      unreadCount: 0,
+      pinned: false,
+      receiveOpt: ReceiveOption.RECEIVE,
+      notification: false,
+      readSeq: 1,
+      maxSeq: 1,
+      peerReadSeq: 1,
+      peerDeliveredSeq: 1,
+      updatedAt: 1000,
+    };
+    const msgFile: MessageRecord = {
+      localId: "m-file",
+      conversationId: "s:u1:u2",
+      seq: 2,
+      clientMsgId: "c-2",
+      serverMsgId: "s-2",
+      senderId: "u2",
+      senderName: "Alice",
+      receiverId: "u1",
+      groupId: "",
+      contentType: ContentType.FILE,
+      chatType: ChatType.PRIVATE,
+      text: JSON.stringify({ attachmentId: "att-1", fileName: "spec.pdf" }),
+      previewType: "FILE",
+      sendTime: 2000,
+      createTime: 2000,
+      status: MessageStatus.DELIVERED,
+      deliveryState: "delivered",
+      revoked: false,
+    };
+
+    useWebStore.setState({
+      session: {
+        token: "t",
+        userId: "u1",
+        deviceId: "d1",
+        platformId: 5,
+        nickname: "Me",
+        loginMode: "token",
+      },
+      conversations: [convSelfRevoke],
+      activeMessages: [msgFile],
+    });
+
+    let state = useWebStore.getState();
+    expect(resolveConversationPreview(state.conversations[0], state.preferences.locale, state.session?.userId)).toBe(
+      "你撤回了一条消息",
+    );
+    expect(resolveMessagePreview(state.activeMessages[0], state.preferences.locale, state.session?.userId)).toBe(
+      "[文件] spec.pdf",
+    );
+
+    useWebStore.getState().updatePreferences({ locale: "en-US" });
+    state = useWebStore.getState();
+    expect(state.connectionState).toBe("connected");
+    expect(state.reconnectAttempts).toBe(0);
+    expect(resolveConversationPreview(state.conversations[0], state.preferences.locale, state.session?.userId)).toBe(
+      "You recalled a message",
+    );
+    expect(resolveMessagePreview(state.activeMessages[0], state.preferences.locale, state.session?.userId)).toBe(
+      "[File] spec.pdf",
     );
   });
 });

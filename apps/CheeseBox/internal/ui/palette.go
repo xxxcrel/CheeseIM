@@ -44,7 +44,7 @@ func buildPaletteItems(appStore *store.AppStore, query string, locale LocaleName
 	for _, convID := range appStore.ConversationOrder {
 		conv := appStore.Conversations[convID]
 		title := displayConversationTitle(appStore, convID)
-		sub := strings.TrimSpace(conv.LastMessagePreview)
+		sub := resolveConversationPreview(conv, locale, appStore.CurrentUserID)
 		if sub == "" {
 			sub = convID
 		}

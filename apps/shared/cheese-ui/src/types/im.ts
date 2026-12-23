@@ -1,13 +1,13 @@
 import type { ReactNode } from "react";
 import type {
   ConnectionStatus,
-  ConversationRecord,
+  ConversationRecord as SdkConversationRecord,
   EndpointConfig,
   GroupDetailRecord,
   GroupMemberRecord,
   MediaTypeName,
   MediaVariantName,
-  MessageRecord,
+  MessageRecord as SdkMessageRecord,
   OnlineDeviceRecord,
   RosterSnapshot,
   SessionState,
@@ -40,7 +40,6 @@ export {
   type CommandTypeCode,
   type ConnectionStatus,
   type ControlEventTypeCode,
-  type ConversationRecord,
   type EndpointConfig,
   type FriendRecord,
   type FriendRequestRecord,
@@ -52,7 +51,6 @@ export {
   type MediaTypeName,
   type MediaVariantName,
   type MessageDeliveryState,
-  type MessageRecord,
   type OnlineDeviceRecord,
   type ReceiveOptionCode,
   type RosterSnapshot,
@@ -60,6 +58,18 @@ export {
   type TypingActionCode,
   type TypingState,
 } from "@cheeseim/sdk/types";
+
+export interface ConversationRecord extends SdkConversationRecord {
+  /** 结构化最后一条消息预览类型（SYSTEM/REVOKE/IMAGE/VOICE/VIDEO/FILE/LOCATION/TEXT 等） */
+  lastMessagePreviewType?: string;
+  /** 最后一条消息发送者 ID，用于在 REVOKE 预览中区分己方与对方 */
+  lastMessageSenderId?: string;
+}
+
+export interface MessageRecord extends SdkMessageRecord {
+  /** 结构化消息预览类型（来自服务端历史响应或本地按 contentType/revoked 推断） */
+  previewType?: string;
+}
 
 export type NavTab = "chats" | "contacts" | "settings";
 export type ThemeMode = "light" | "dark" | "system";

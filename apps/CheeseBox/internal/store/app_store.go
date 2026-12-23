@@ -334,6 +334,7 @@ func toDomainMessageItem(rec engine.MessageRecord) domain.MessageItem {
 		ServerMsgID:     rec.ServerMsgID,
 		SenderID:        rec.SenderID,
 		SenderLabel:     firstNonEmptyStore(rec.SenderLabel, rec.SenderID),
+		ContentType:     rec.ContentType,
 		Content:         rec.Content,
 		Self:            rec.Self,
 		SendTime:        rec.SendTime,

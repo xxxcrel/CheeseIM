@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
 import { BellOff, Pin, Plus, Search, ShieldBan } from "lucide-react";
+import { normalizeAppLocale } from "../../../i18n/errors/index";
 import { useIMStore } from "../context/IMStoreContext";
 import { ReceiveOption, type ConversationRecord } from "../types/im";
 import { formatListTimestamp } from "../utils/format";
+import { resolveConversationPreview } from "../utils/preview";
 import { Avatar } from "./ui/Avatar";
 import {
   AdaptiveButton,
@@ -15,11 +17,13 @@ type ConvFilter = "all" | "unread" | "groups";
 export function ConversationList() {
   const conversations = useIMStore((s) => s.conversations);
   const activeConversationId = useIMStore((s) => s.activeConversationId);
+  const session = useIMStore((s) => s.session);
   const roster = useIMStore((s) => s.roster);
   const userAvatars = useIMStore((s) => s.userAvatars);
   const draftsByConv = useIMStore((s) => s.draftsByConv);
   const typingByConv = useIMStore((s) => s.typingByConv);
   const density = useIMStore((s) => s.preferences.density);
+  const locale = normalizeAppLocale(useIMStore((s) => s.preferences.locale));
   const selectConversation = useIMStore((s) => s.selectConversation);
   const setConversationPinned = useIMStore((s) => s.setConversationPinned);
   const setSearchOpen = useIMStore((s) => s.setSearchOpen);
@@ -49,6 +53,7 @@ export function ConversationList() {
     const isMuted = conv.receiveOpt === ReceiveOption.DO_NOT_DISTURB;
     const isBlocked = conv.receiveOpt === ReceiveOption.BLOCK;
     const isDismissed = conv.kind === "group" && Boolean(conv.dismissed);
+    const previewText = resolveConversationPreview(conv, locale, session?.userId);
 
     return (
       <div
@@ -126,12 +131,14 @@ export function ConversationList() {
               }}
             >
               {isDismissed
-                ? conv.lastMessagePreview || "该群聊已解散"
+                ? previewText || (locale === "en-US" ? "Group dismissed" : "该群聊已解散")
                 : typing
-                  ? "对方正在输入..."
+                  ? locale === "en-US"
+                    ? "Typing..."
+                    : "对方正在输入..."
                   : draft
-                    ? `[草稿] ${draft}`
-                    : conv.lastMessagePreview || "暂无消息"}
+                    ? `${locale === "en-US" ? "[Draft]" : "[草稿]"} ${draft}`
+                    : previewText || (locale === "en-US" ? "No messages yet" : "暂无消息")}
             </span>
 
             <div className="flex items-center gap-1.5 shrink-0">

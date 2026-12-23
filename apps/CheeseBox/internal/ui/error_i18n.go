@@ -199,3 +199,91 @@ func FormatErrorDisplay(locale LocaleName, meta domain.ErrorMeta, customTables .
 	}
 	return fmt.Sprintf("%s (%s)", msg, strings.Join(metaParts, ", "))
 }
+
+var previewI18nCatalog = map[LocaleName]map[string]string{
+	LocaleEnUS: {
+		"SYSTEM":      "System notification",
+		"REVOKE_SELF": "You recalled a message",
+		"REVOKE_PEER": "Recalled a message",
+		"IMAGE":       "[Image]",
+		"VOICE":       "[Voice]",
+		"VIDEO":       "[Video]",
+		"FILE":        "[File]",
+		"LOCATION":    "[Location]",
+	},
+	LocaleZhCN: {
+		"SYSTEM":      "系统通知",
+		"REVOKE_SELF": "你撤回了一条消息",
+		"REVOKE_PEER": "对方撤回了一条消息",
+		"IMAGE":       "[图片]",
+		"VOICE":       "[语音]",
+		"VIDEO":       "[视频]",
+		"FILE":        "[文件]",
+		"LOCATION":    "[位置]",
+	},
+}
+
+// ResolvePreviewText 按结构化 MessagePreviewType 渲染多语言预览文案；
+// 对于 FILE 类型保留服务端附带的文件名，仅本地化前缀。
+func ResolvePreviewText(locale LocaleName, previewType string, isSelf bool, fallbackText string) string {
+	rawType := strings.ToUpper(strings.TrimSpace(previewType))
+	fallback := strings.TrimSpace(fallbackText)
+	if rawType == "" || rawType == "TEXT" {
+		return fallback
+	}
+	if locale != LocaleZhCN && locale != LocaleEnUS {
+		locale = LocaleEnUS
+	}
+
+	if rawType == "REVOKE" {
+		key := "REVOKE_PEER"
+		if isSelf {
+			key = "REVOKE_SELF"
+		}
+		if val, ok := lookupErrorTableValue(previewI18nCatalog, locale, key); ok {
+			return val
+		}
+		if val, ok := lookupErrorTableValue(previewI18nCatalog, LocaleEnUS, key); ok {
+			return val
+		}
+		return fallback
+	}
+
+	if rawType == "FILE" {
+		fileLabel, ok := lookupErrorTableValue(previewI18nCatalog, locale, "FILE")
+		if !ok {
+			fileLabel = "[File]"
+		}
+		for _, prefix := range []string{"[File]", "[文件]"} {
+			if strings.HasPrefix(fallback, prefix) {
+				rest := strings.TrimSpace(strings.TrimPrefix(fallback, prefix))
+				if rest != "" {
+					return fileLabel + " " + rest
+				}
+			}
+		}
+		return fileLabel
+	}
+
+	if val, ok := lookupErrorTableValue(previewI18nCatalog, locale, rawType); ok {
+		return val
+	}
+	if val, ok := lookupErrorTableValue(previewI18nCatalog, LocaleEnUS, rawType); ok {
+		return val
+	}
+	return fallback
+}
+
+func resolveConversationPreview(conv domain.ConversationSummary, locale LocaleName, selfUserID string) string {
+	fallback := strings.TrimSpace(conv.LastMessagePreview)
+	if strings.TrimSpace(conv.LastMessagePreviewType) == "" {
+		return fallback
+	}
+	isSelf := false
+	if strings.TrimSpace(conv.LastMessageSenderID) != "" {
+		isSelf = selfUserID != "" && conv.LastMessageSenderID == selfUserID
+	} else {
+		isSelf = fallback == "你撤回了一条消息" || fallback == "You recalled a message"
+	}
+	return ResolvePreviewText(locale, conv.LastMessagePreviewType, isSelf, fallback)
+}

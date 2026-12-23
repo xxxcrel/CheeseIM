@@ -1,9 +1,18 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  ChatType,
+  ContentType,
   DEFAULT_ERROR_TABLES,
   extractStructuredError,
   formatErrorDisplay,
-} from "../../../../shared/i18n/errors/index";
+  MessageStatus,
+  ReceiveOption,
+  resolveConversationPreview,
+  resolveMessagePreview,
+  resolvePreviewText,
+  type ConversationRecord,
+  type MessageRecord,
+} from "@cheeseim/ui";
 import { useDeskStore } from "./deskStore";
 
 describe("T9 CheeseDesk Go-to-frontend error bridge & locale switching", () => {
@@ -70,5 +79,101 @@ describe("T9 CheeseDesk Go-to-frontend error bridge & locale switching", () => {
     });
     expect(formatErrorDisplay("zh-CN", nonJson)).toContain(DEFAULT_ERROR_TABLES["zh-CN"].PROXY_ERROR);
     expect(formatErrorDisplay("en-US", nonJson)).toContain("HTTP 502");
+  });
+
+  it("renders MessagePreviewType previews in zh-CN and en-US and switches locale without reconnecting", () => {
+    expect(resolvePreviewText({ previewType: "SYSTEM", locale: "zh-CN" })).toBe("系统通知");
+    expect(resolvePreviewText({ previewType: "SYSTEM", locale: "en-US" })).toBe("System notification");
+    expect(resolvePreviewText({ previewType: "IMAGE", locale: "zh-CN" })).toBe("[图片]");
+    expect(resolvePreviewText({ previewType: "IMAGE", locale: "en-US" })).toBe("[Image]");
+    expect(resolvePreviewText({ previewType: "VOICE", locale: "zh-CN" })).toBe("[语音]");
+    expect(resolvePreviewText({ previewType: "VOICE", locale: "en-US" })).toBe("[Voice]");
+    expect(resolvePreviewText({ previewType: "VIDEO", locale: "zh-CN" })).toBe("[视频]");
+    expect(resolvePreviewText({ previewType: "VIDEO", locale: "en-US" })).toBe("[Video]");
+    expect(resolvePreviewText({ previewType: "LOCATION", locale: "zh-CN" })).toBe("[位置]");
+    expect(resolvePreviewText({ previewType: "LOCATION", locale: "en-US" })).toBe("[Location]");
+    expect(
+      resolvePreviewText({ previewType: "FILE", locale: "en-US", fallbackText: "[文件] design.zip" }),
+    ).toBe("[File] design.zip");
+
+    const peerRevokeConv: ConversationRecord = {
+      conversationId: "s:u1:u2",
+      conversationType: ChatType.PRIVATE,
+      targetId: "u2",
+      kind: "direct",
+      title: "Bob",
+      subtitle: "",
+      lastMessagePreview: "对方撤回了一条消息",
+      lastMessagePreviewType: "REVOKE",
+      lastMessageSenderId: "u2",
+      lastMessageTime: 1000,
+      unreadCount: 0,
+      pinned: false,
+      receiveOpt: ReceiveOption.RECEIVE,
+      notification: false,
+      readSeq: 1,
+      maxSeq: 1,
+      peerReadSeq: 1,
+      peerDeliveredSeq: 1,
+      updatedAt: 1000,
+    };
+    const selfRevokeMsg: MessageRecord = {
+      localId: "m-rev",
+      conversationId: "s:u1:u2",
+      seq: 2,
+      clientMsgId: "c-rev",
+      serverMsgId: "s-rev",
+      senderId: "u1",
+      senderName: "Me",
+      receiverId: "u2",
+      groupId: "",
+      contentType: ContentType.REVOKE_NOTIFY,
+      chatType: ChatType.PRIVATE,
+      text: "",
+      previewType: "REVOKE",
+      sendTime: 2000,
+      createTime: 2000,
+      status: MessageStatus.REVOKED,
+      deliveryState: "delivered",
+      revoked: true,
+      revokeOperatorUserId: "u1",
+    };
+
+    useDeskStore.setState({
+      session: {
+        token: "",
+        userId: "u1",
+        deviceId: "desk-1",
+        platformId: 3,
+        nickname: "Me",
+        loginMode: "phone",
+      },
+      conversations: [peerRevokeConv],
+      activeMessages: [selfRevokeMsg],
+    });
+
+    let state = useDeskStore.getState();
+    expect(resolveConversationPreview(state.conversations[0], state.preferences.locale, state.session?.userId)).toBe(
+      "对方撤回了一条消息",
+    );
+    expect(resolveMessagePreview(state.activeMessages[0], state.preferences.locale, state.session?.userId)).toBe(
+      "你撤回了一条消息",
+    );
+
+    useDeskStore.setState({
+      preferences: {
+        ...state.preferences,
+        locale: "en-US",
+      },
+    });
+    state = useDeskStore.getState();
+    expect(state.connectionState).toBe("connected");
+    expect(state.reconnectAttempts).toBe(0);
+    expect(resolveConversationPreview(state.conversations[0], state.preferences.locale, state.session?.userId)).toBe(
+      "Recalled a message",
+    );
+    expect(resolveMessagePreview(state.activeMessages[0], state.preferences.locale, state.session?.userId)).toBe(
+      "You recalled a message",
+    );
   });
 });

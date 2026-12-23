@@ -36,7 +36,9 @@ type MessageItem struct {
 	ServerMsgID     string
 	SenderID        string
 	SenderLabel     string
+	ContentType     int32
 	Content         string
+	PreviewType     string
 	Self            bool
 	SendTime        int64
 	CreateTime      int64
@@ -141,18 +143,20 @@ type GroupSummary struct {
 }
 
 type ConversationSummary struct {
-	ConversationID     string
-	Title              string
-	Subtitle           string
-	Kind               ConversationKind
-	LastMessagePreview string
-	LastMessageTime    int64
-	UnreadCount        int
-	Pinned             bool
-	NotNotify          bool
-	ReceiveOpt         int
-	PeerDeliveredSeq   int64
-	PeerReadSeq        int64
-	SyncedMaxSeq       int64
-	ServerMaxSeq       int64
+	ConversationID         string
+	Title                  string
+	Subtitle               string
+	Kind                   ConversationKind
+	LastMessagePreview     string
+	LastMessagePreviewType string
+	LastMessageSenderID    string
+	LastMessageTime        int64
+	UnreadCount            int
+	Pinned                 bool
+	NotNotify              bool
+	ReceiveOpt             int
+	PeerDeliveredSeq       int64
+	PeerReadSeq            int64
+	SyncedMaxSeq           int64
+	ServerMaxSeq           int64
 }

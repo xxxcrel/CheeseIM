@@ -9,6 +9,7 @@ import {
   formatBytes,
   formatErrorDisplay,
   inferMediaTypeFromFile,
+  inferPreviewTypeFromContentType,
   isNotificationConversation,
   MessageStatus,
   normalizeAppLocale,
@@ -17,6 +18,7 @@ import {
   readImageDimensions,
   ReceiveOption,
   resolveEffectiveTheme,
+  resolvePreviewText,
   type ConnectionStatus,
   type ConversationRecord,
   type EndpointConfig,
@@ -199,6 +201,10 @@ function mapConversation(
   selfUserId: string,
   roster?: RosterSnapshot | null,
 ): ConversationRecord {
+  const rawWithPreview = raw as GoConversationRecord & {
+    lastMessagePreviewType?: string;
+    lastMessageSenderId?: string;
+  };
   const derived = deriveTargetFromConversationId(raw.conversationId, selfUserId);
   const kind = raw.kind === 1 ? "group" : derived.kind;
   const conversationType =
@@ -225,6 +231,8 @@ function mapConversation(
     title: resolveConversationDisplayTitle(raw.title, raw.conversationId, derived.targetId, kind, roster),
     subtitle: raw.subtitle || "",
     lastMessagePreview: raw.lastMessagePreview || "",
+    lastMessagePreviewType: rawWithPreview.lastMessagePreviewType,
+    lastMessageSenderId: rawWithPreview.lastMessageSenderId,
     lastMessageTime: raw.lastMessageTime || 0,
     unreadCount,
     pinned: Boolean(raw.pinned),
@@ -239,11 +247,16 @@ function mapConversation(
 }
 
 function mapMessage(raw: GoMessageRecord, selfUserId: string): MessageRecord {
+  const rawWithPreview = raw as GoMessageRecord & {
+    previewType?: string;
+  };
   const derived = deriveTargetFromConversationId(raw.conversationId, selfUserId);
   const senderId = raw.senderId || (raw.self ? selfUserId : "");
   const isGroup = derived.kind === "group";
   const localId =
     raw.serverMsgId || raw.clientMsgId || raw.id || `seq-${raw.seq}-${raw.sendTime || 0}`;
+  const contentType = raw.contentType || 101;
+  const revoked = Boolean(raw.revoked);
 
   return {
     localId,
@@ -255,14 +268,15 @@ function mapMessage(raw: GoMessageRecord, selfUserId: string): MessageRecord {
     senderName: raw.senderLabel || senderId,
     receiverId: isGroup ? "" : raw.self ? derived.targetId : selfUserId,
     groupId: isGroup ? derived.targetId : "",
-    contentType: raw.contentType || 101,
+    contentType,
     chatType: isGroup ? ChatType.GROUP : ChatType.PRIVATE,
     text: raw.content || "",
+    previewType: rawWithPreview.previewType || inferPreviewTypeFromContentType(contentType, revoked),
     sendTime: raw.sendTime || raw.createTime || Date.now(),
     createTime: raw.createTime || raw.sendTime || Date.now(),
-    status: raw.revoked ? MessageStatus.REVOKED : MessageStatus.DELIVERED,
+    status: revoked ? MessageStatus.REVOKED : MessageStatus.DELIVERED,
     deliveryState: normalizeDeliveryState(raw.deliveryState, raw.seq),
-    revoked: Boolean(raw.revoked),
+    revoked,
     revokeOperatorUserId: raw.revokedBy || undefined,
     revokeOperatorName: raw.revokedBy || undefined,
     revokedAt: raw.revokedAt || undefined,
@@ -1206,13 +1220,23 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
     if (!clean) return [];
     const hits = (await SearchService.SearchMessages(clean, "", 30)) ?? [];
     const convMap = new Map(get().conversations.map((c) => [c.conversationId, c]));
+    const locale = normalizeAppLocale(get().preferences.locale);
+    const selfId = get().session?.userId || "";
     return hits.map((h, idx) => {
       const conv = convMap.get(h.conversationId);
+      const previewType = (h as { previewType?: string }).previewType;
+      const displayText =
+        resolvePreviewText({
+          previewType,
+          isSelf: Boolean(selfId && h.senderId === selfId),
+          locale,
+          fallbackText: h.content,
+        }) || h.content;
       return {
         key: `fts-${h.conversationId}-${h.seq}-${h.serverMsgId || idx}`,
         conversationId: h.conversationId,
         title: conv?.title || h.conversationId,
-        snippet: `${h.senderLabel || h.senderId}: ${h.content}`,
+        snippet: `${h.senderLabel || h.senderId}: ${displayText}`,
         timestamp: h.sendTime || 0,
         isGroup: conv?.kind === "group" || h.conversationId.startsWith("g:"),
       };

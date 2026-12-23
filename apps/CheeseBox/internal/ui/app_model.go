@@ -914,7 +914,7 @@ func (m AppModel) conversationsListView(theme Theme, innerW, height int) string 
 		lines = append(lines, styledRow)
 
 		if twoLine {
-			preview := strings.TrimSpace(conv.LastMessagePreview)
+			preview := resolveConversationPreview(conv, m.locale, m.store.CurrentUserID)
 			if preview == "" {
 				preview = conv.ConversationID
 			}
@@ -1207,15 +1207,19 @@ func (m AppModel) renderMessageLines(items []domain.MessageItem, theme Theme, in
 
 			bar := theme.senderSelfStyle().Render("┃")
 			if item.Revoked {
-				label := labelByLocale(m.locale, "[已撤回]", "[revoked]")
+				label := ResolvePreviewText(m.locale, "REVOKE", item.Self, item.Content)
 				if item.RevokedBy != "" {
 					label = fmt.Sprintf("[revoked by %s]", item.RevokedBy)
 				}
 				revLine := theme.revokedStyle().Render(label) + " " + bar
 				lines = append(lines, alignRight(revLine, innerW))
 			} else {
+				contentText := item.Content
+				if pt := strings.ToUpper(strings.TrimSpace(item.PreviewType)); pt != "" && pt != "TEXT" {
+					contentText = ResolvePreviewText(m.locale, pt, item.Self, item.Content)
+				}
 				statusMark := renderDeliveryCheckmark(item, theme)
-				wrapped := lipgloss.NewStyle().MaxWidth(maxBubbleW).Render(item.Content)
+				wrapped := lipgloss.NewStyle().MaxWidth(maxBubbleW).Render(contentText)
 				textLines := strings.Split(wrapped, "\n")
 				for i, tl := range textLines {
 					row := theme.chatContentSelf().Render(tl)
@@ -1234,13 +1238,17 @@ func (m AppModel) renderMessageLines(items []domain.MessageItem, theme Theme, in
 
 			bar := theme.dividerStyle().Render("│")
 			if item.Revoked {
-				label := labelByLocale(m.locale, "[已撤回]", "[revoked]")
+				label := ResolvePreviewText(m.locale, "REVOKE", item.Self, item.Content)
 				if item.RevokedBy != "" {
 					label = fmt.Sprintf("[revoked by %s]", item.RevokedBy)
 				}
 				lines = append(lines, bar+" "+theme.revokedStyle().Render(label))
 			} else {
-				wrapped := lipgloss.NewStyle().MaxWidth(maxBubbleW).Render(item.Content)
+				contentText := item.Content
+				if pt := strings.ToUpper(strings.TrimSpace(item.PreviewType)); pt != "" && pt != "TEXT" {
+					contentText = ResolvePreviewText(m.locale, pt, item.Self, item.Content)
+				}
+				wrapped := lipgloss.NewStyle().MaxWidth(maxBubbleW).Render(contentText)
 				textLines := strings.Split(wrapped, "\n")
 				for _, tl := range textLines {
 					lines = append(lines, bar+" "+theme.chatContentOther().Render(tl))

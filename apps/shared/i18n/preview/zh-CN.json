@@ -1,0 +1,10 @@
+{
+  "SYSTEM": "系统通知",
+  "REVOKE_SELF": "你撤回了一条消息",
+  "REVOKE_PEER": "对方撤回了一条消息",
+  "IMAGE": "[图片]",
+  "VOICE": "[语音]",
+  "VIDEO": "[视频]",
+  "FILE": "[文件]",
+  "LOCATION": "[位置]"
+}

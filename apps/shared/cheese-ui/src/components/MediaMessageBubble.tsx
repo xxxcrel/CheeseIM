@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import {
   ContentType,
+  type AppLocale,
   type AttachmentPayload,
   type MediaVariantName,
 } from "../types/im";
@@ -25,6 +26,7 @@ export interface MediaMessageBubbleProps {
   contentType: number;
   payload: AttachmentPayload;
   isSelf: boolean;
+  locale?: AppLocale;
   /** 外部批量预解析好的缩略图或原始下载 URL */
   resolvedThumbUrl?: string;
   onResolveUrl?: (mediaId: string, variant?: MediaVariantName) => Promise<string | null>;
@@ -80,11 +82,13 @@ function resolvePlayableAudioMime(
 function VoiceMessagePlayer({
   payload,
   isSelf,
+  isEn,
   onResolveUrl,
   onErrorToast,
 }: {
   payload: AttachmentPayload;
   isSelf: boolean;
+  isEn: boolean;
   onResolveUrl?: (mediaId: string, variant?: MediaVariantName) => Promise<string | null>;
   onErrorToast?: (text: string) => void;
 }) {
@@ -317,7 +321,7 @@ function VoiceMessagePlayer({
         className="text-[11.5px] font-mono-tabular shrink-0 min-w-[24px] text-right"
         style={{ opacity: 0.85 }}
       >
-        {displaySeconds > 0 ? `${displaySeconds}″` : "语音"}
+        {displaySeconds > 0 ? `${displaySeconds}″` : isEn ? "Voice" : "语音"}
       </span>
     </div>
   );
@@ -332,10 +336,12 @@ export function MediaMessageBubble({
   contentType,
   payload,
   isSelf,
+  locale = "zh-CN",
   resolvedThumbUrl,
   onResolveUrl,
   onErrorToast,
 }: MediaMessageBubbleProps) {
+  const isEn = locale === "en-US";
   const [thumbUrl, setThumbUrl] = useState<string | null>(resolvedThumbUrl ?? null);
   const [loadingThumb, setLoadingThumb] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -679,7 +685,7 @@ export function MediaMessageBubble({
               ) : (
                 <ImageIcon size={20} />
               )}
-              <span>{loadingThumb ? "加载图片..." : "点击查看图片"}</span>
+              <span>{loadingThumb ? (isEn ? "Loading image..." : "加载图片...") : isEn ? "View image" : "点击查看图片"}</span>
             </div>
           )}
         </button>
@@ -694,6 +700,7 @@ export function MediaMessageBubble({
       <VoiceMessagePlayer
         payload={payload}
         isSelf={isSelf}
+        isEn={isEn}
         onResolveUrl={onResolveUrl}
         onErrorToast={onErrorToast}
       />
@@ -729,10 +736,10 @@ export function MediaMessageBubble({
             </span>
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-medium truncate">
-                {payload.fileName || "视频消息"}
+                {payload.fileName || (isEn ? "Video message" : "视频消息")}
               </div>
               <div className="text-[11px]" style={{ opacity: 0.78 }}>
-                {formatFileSize(payload.fileSize) || "点击播放视频"}
+                {formatFileSize(payload.fileSize) || (isEn ? "Click to play video" : "点击播放视频")}
               </div>
             </div>
           </button>
@@ -753,11 +760,11 @@ export function MediaMessageBubble({
         <FileText size={17} />
       </span>
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium truncate" title={payload.fileName || "附件文件"}>
-          {payload.fileName || "附件文件"}
+        <div className="text-[13px] font-medium truncate" title={payload.fileName || (isEn ? "Attachment" : "附件文件")}>
+          {payload.fileName || (isEn ? "Attachment" : "附件文件")}
         </div>
         <div className="text-[11px] truncate" style={{ opacity: 0.78 }}>
-          {formatFileSize(payload.fileSize) || payload.mimeType || "文件"}
+          {formatFileSize(payload.fileSize) || payload.mimeType || (isEn ? "File" : "文件")}
         </div>
       </div>
       <button

@@ -21,6 +21,7 @@ import {
   normalizeAppLocale,
   resolveErrorMessage,
 } from "../../../i18n/errors/index";
+import { resolvePreviewText } from "../../../i18n/preview/index";
 import { useIMPlatform, useIMStore } from "../context/IMStoreContext";
 import { ContentType, type MessageRecord } from "../types/im";
 import {
@@ -30,6 +31,7 @@ import {
   resolveEffectiveTheme,
 } from "../utils/format";
 import { formatMediaPreview, parseAttachmentPayload } from "../utils/media";
+import { resolveMessagePreview } from "../utils/preview";
 import { ChatComposer } from "./ChatComposer";
 import { MediaMessageBubble } from "./MediaMessageBubble";
 import { StageBackdrop } from "./StageBackdrop";
@@ -569,7 +571,9 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                         {row.label}
                       </span>
                     </div>
-                  ) : row.msg.revoked ? (
+                  ) : row.msg.revoked ||
+                    row.msg.previewType?.trim().toUpperCase() === "REVOKE" ||
+                    row.msg.contentType === ContentType.REVOKE_NOTIFY ? (
                     <div className="flex justify-center py-2">
                       <span
                         className="text-xs px-3 py-1 rounded-full"
@@ -580,19 +584,20 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                       >
                         {(() => {
                           const operatorId = row.msg.revokeOperatorUserId || row.msg.senderId;
-                          if (operatorId && operatorId === session?.userId) {
-                            return "你撤回了一条消息";
+                          const isSelfRevoke = Boolean(
+                            operatorId && session?.userId && operatorId === session.userId,
+                          );
+                          if (isSelfRevoke || row.msg.previewType?.trim().toUpperCase() === "REVOKE" || activeConv.kind === "direct") {
+                            return resolvePreviewText({
+                              previewType: "REVOKE",
+                              isSelf: isSelfRevoke,
+                              locale,
+                              fallbackText: row.msg.text,
+                            });
                           }
                           const friendDisplay = operatorId
                             ? roster.friends.find((f) => f.userId === operatorId)?.displayName
                             : undefined;
-                          const convPeerTitle =
-                            activeConv.kind === "direct" &&
-                            operatorId === activeConv.targetId &&
-                            activeConv.title &&
-                            activeConv.title !== operatorId
-                              ? activeConv.title
-                              : undefined;
                           const explicitOperatorName =
                             row.msg.revokeOperatorName && row.msg.revokeOperatorName !== operatorId
                               ? row.msg.revokeOperatorName
@@ -605,14 +610,40 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                               : undefined;
                           const label =
                             friendDisplay ||
-                            convPeerTitle ||
                             explicitOperatorName ||
                             explicitSenderName ||
                             row.msg.revokeOperatorName ||
-                            row.msg.senderName ||
-                            "对方";
-                          return `${label} 撤回了一条消息`;
+                            row.msg.senderName;
+                          if (!label) {
+                            return resolvePreviewText({
+                              previewType: "REVOKE",
+                              isSelf: false,
+                              locale,
+                              fallbackText: row.msg.text,
+                            });
+                          }
+                          return locale === "en-US"
+                            ? `${label} recalled a message`
+                            : `${label} 撤回了一条消息`;
                         })()}
+                      </span>
+                    </div>
+                  ) : row.msg.previewType?.trim().toUpperCase() === "SYSTEM" ||
+                    row.msg.contentType === ContentType.SYSTEM_NOTIFY ? (
+                    <div className="flex justify-center py-2">
+                      <span
+                        className="text-xs px-3 py-1 rounded-full"
+                        style={{
+                          background: "var(--bg-surface)",
+                          color: "var(--ink-tertiary)",
+                        }}
+                      >
+                        {resolvePreviewText({
+                          previewType: "SYSTEM",
+                          isSelf: row.isSelf,
+                          locale,
+                          fallbackText: row.msg.text,
+                        })}
                       </span>
                     </div>
                   ) : (
@@ -649,7 +680,9 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                   setReplyTarget({
                                     serverMsgId: row.msg.serverMsgId,
                                     senderName: row.msg.senderName || row.msg.senderId,
-                                    preview: formatMediaPreview(row.msg.contentType, row.msg.text),
+                                    preview:
+                                      resolveMessagePreview(row.msg, locale, session?.userId) ||
+                                      formatMediaPreview(row.msg.contentType, row.msg.text),
                                   });
                                   setComposerFocusTick((n) => n + 1);
                                 },
@@ -796,11 +829,19 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                         contentType={row.msg.contentType}
                                         payload={attachment}
                                         isSelf={row.isSelf}
+                                        locale={locale}
                                         resolvedThumbUrl={thumbUrlsByMediaId[attachment.attachmentId]}
                                         onResolveUrl={getMediaDownloadUrl}
                                         onErrorToast={(text) => showToast("error", text)}
                                       />
                                     );
+                                  }
+                                  const rawPreviewType = row.msg.previewType?.trim().toUpperCase();
+                                  if (
+                                    (rawPreviewType && rawPreviewType !== "TEXT") ||
+                                    row.msg.contentType === ContentType.LOCATION
+                                  ) {
+                                    return resolveMessagePreview(row.msg, locale, session?.userId);
                                   }
                                   return row.msg.text;
                                 })()}

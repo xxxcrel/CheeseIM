@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Loader2, MessageSquare, Search, UsersRound, X } from "lucide-react";
+import { normalizeAppLocale } from "../../../i18n/errors/index";
 import { useIMStore } from "../context/IMStoreContext";
 import type { SearchMessageHit } from "../types/im";
 import { formatListTimestamp } from "../utils/format";
+import { resolveConversationPreview } from "../utils/preview";
 import { ModalShell } from "./ui/ModalShell";
 import { AdaptiveButton } from "./ui/glass/AdaptiveControls";
 
@@ -23,6 +25,8 @@ export function SearchModal() {
   const open = useIMStore((s) => s.searchOpen);
   const setOpen = useIMStore((s) => s.setSearchOpen);
   const conversations = useIMStore((s) => s.conversations);
+  const session = useIMStore((s) => s.session);
+  const locale = normalizeAppLocale(useIMStore((s) => s.preferences.locale));
   const searchMessages = useIMStore((s) => s.searchMessages);
   const selectConversation = useIMStore((s) => s.selectConversation);
 
@@ -79,14 +83,15 @@ export function SearchModal() {
     const out: SearchHit[] = [];
 
     for (const c of conversations) {
-      const hay = `${c.title} ${c.targetId} ${c.conversationId} ${c.lastMessagePreview}`.toLowerCase();
+      const preview = resolveConversationPreview(c, locale, session?.userId);
+      const hay = `${c.title} ${c.targetId} ${c.conversationId} ${c.lastMessagePreview} ${preview}`.toLowerCase();
       if (!q || hay.includes(q)) {
         out.push({
           key: `conv-${c.conversationId}`,
           kind: "conversation",
           conversationId: c.conversationId,
           title: c.title || c.targetId,
-          snippet: c.lastMessagePreview || c.conversationId,
+          snippet: preview || c.conversationId,
           timestamp: c.lastMessageTime,
           isGroup: c.kind === "group",
         });
@@ -108,7 +113,7 @@ export function SearchModal() {
     }
 
     return out.slice(0, 40);
-  }, [open, query, conversations, messageHits]);
+  }, [open, query, conversations, messageHits, locale, session?.userId]);
 
   if (!open) return null;
 

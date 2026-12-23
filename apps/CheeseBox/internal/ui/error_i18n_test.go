@@ -159,3 +159,69 @@ func TestRootModelLocaleSwitchRerendersErrorWithoutReconnect(t *testing.T) {
 		t.Fatalf("toast zh after toggle = %q", model.appStore.Toast.Message)
 	}
 }
+
+func TestPreviewI18nCatalogAndAppModelLocaleSwitch(t *testing.T) {
+	cases := []struct {
+		previewType string
+		isSelf      bool
+		fallback    string
+		wantZh      string
+		wantEn      string
+	}{
+		{"SYSTEM", false, "", "系统通知", "System notification"},
+		{"REVOKE", true, "", "你撤回了一条消息", "You recalled a message"},
+		{"REVOKE", false, "", "对方撤回了一条消息", "Recalled a message"},
+		{"IMAGE", false, "", "[图片]", "[Image]"},
+		{"VOICE", false, "", "[语音]", "[Voice]"},
+		{"VIDEO", false, "", "[视频]", "[Video]"},
+		{"FILE", false, "[File] report.pdf", "[文件] report.pdf", "[File] report.pdf"},
+		{"FILE", false, "[文件] design.zip", "[文件] design.zip", "[File] design.zip"},
+		{"LOCATION", false, "", "[位置]", "[Location]"},
+	}
+
+	for _, tc := range cases {
+		if gotZh := ResolvePreviewText(LocaleZhCN, tc.previewType, tc.isSelf, tc.fallback); gotZh != tc.wantZh {
+			t.Fatalf("ResolvePreviewText(zh-CN, %q, isSelf=%v) = %q, want %q", tc.previewType, tc.isSelf, gotZh, tc.wantZh)
+		}
+		if gotEn := ResolvePreviewText(LocaleEnUS, tc.previewType, tc.isSelf, tc.fallback); gotEn != tc.wantEn {
+			t.Fatalf("ResolvePreviewText(en-US, %q, isSelf=%v) = %q, want %q", tc.previewType, tc.isSelf, gotEn, tc.wantEn)
+		}
+	}
+
+	appStore := store.New()
+	appStore.SetCurrentUserID("u100")
+	appStore.SetActiveConversation("s:u100:u200")
+	appStore.UpsertConversation(domain.ConversationSummary{
+		ConversationID:         "s:u100:u200",
+		Title:                  "Bob",
+		LastMessagePreview:     "[文件] spec.pdf",
+		LastMessagePreviewType: "FILE",
+		LastMessageSenderID:    "u200",
+		LastMessageTime:        1700000100000,
+	})
+	appStore.SetMessages("s:u100:u200", []domain.MessageItem{
+		{ID: "m1", SenderID: "u100", Content: "", PreviewType: "REVOKE", Revoked: true, Self: true, SendTime: 1700000000000},
+		{ID: "m2", SenderID: "u200", Content: "", PreviewType: "SYSTEM", Self: false, SendTime: 1700000060000},
+	})
+
+	model := NewAppModel(appStore, config.RuntimeConfig{})
+
+	listZh := model.conversationsListView(defaultTheme(), 32, 10)
+	chatZh := model.chatView(defaultTheme(), 70, 20)
+	if !strings.Contains(listZh, "[文件] spec.pdf") {
+		t.Fatalf("zh conv list missing file preview:\n%s", listZh)
+	}
+	if !strings.Contains(chatZh, "你撤回了一条消息") || !strings.Contains(chatZh, "系统通知") {
+		t.Fatalf("zh chat view missing preview text:\n%s", chatZh)
+	}
+
+	model.locale = LocaleEnUS
+	listEn := model.conversationsListView(defaultTheme(), 32, 10)
+	chatEn := model.chatView(defaultTheme(), 70, 20)
+	if !strings.Contains(listEn, "[File] spec.pdf") {
+		t.Fatalf("en conv list missing file preview:\n%s", listEn)
+	}
+	if !strings.Contains(chatEn, "You recalled a message") || !strings.Contains(chatEn, "System notification") {
+		t.Fatalf("en chat view missing preview text:\n%s", chatEn)
+	}
+}

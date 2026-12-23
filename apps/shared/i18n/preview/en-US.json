@@ -1,0 +1,10 @@
+{
+  "SYSTEM": "System notification",
+  "REVOKE_SELF": "You recalled a message",
+  "REVOKE_PEER": "Recalled a message",
+  "IMAGE": "[Image]",
+  "VOICE": "[Voice]",
+  "VIDEO": "[Video]",
+  "FILE": "[File]",
+  "LOCATION": "[Location]"
+}

@@ -1,6 +1,7 @@
 export * from "./types/im";
 export * from "./utils/format";
 export * from "./utils/media";
+export * from "./utils/preview";
 export * from "./utils/wallpapers";
 export {
   DEFAULT_ERROR_TABLES,
@@ -16,6 +17,11 @@ export {
   type ErrorTransportKind,
   type StructuredErrorInfo,
 } from "../../i18n/errors/index";
+export {
+  resolvePreviewText,
+  type PreviewDict,
+  type PreviewRenderOptions,
+} from "../../i18n/preview/index";
 export {
   IMStoreProvider,
   useIMPlatform,
