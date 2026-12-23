@@ -108,6 +108,7 @@ const sidebars: SidebarsConfig = {
         'reference/http-api',
         'reference/tcp-websocket',
         'reference/protobuf',
+        'reference/error-codes',
         'reference/configuration-ports',
         'reference/database-schema',
       ],

@@ -1,0 +1,147 @@
+---
+title: 错误码与恢复契约
+sidebar_position: 6
+---
+
+# 错误码与恢复契约
+
+CheeseIM 采用 **“内部传稳定数字码、边缘层按契约映射、客户端按动作恢复与本地化展示”** 的统一错误处理模型。公共错误码唯一真源位于 `common-api` 的 `ErrorCode` 与 `ErrorAction`，并通过离线契约 `contracts/errors/error-codes.json` 同步至服务端、Go SDK、TypeScript SDK 与四端应用。
+
+---
+
+## 1. 分层职责
+
+```mermaid
+flowchart LR
+    Internal["内部服务 (postbook/postmaster/postdepot)"] -->|"BusinessException / 数字码结果"| Edge["协议出口 (postdesk / postoffice / ops-center)"]
+    Edge -->|"HTTP JSON / TCP Cmd 90 / WS Error"| SDK["Go & TS SDK"]
+    SDK -->|"按 ErrorAction 决策重试或认证恢复"| App["多端应用 (Web/Desk/Box/Ops)"]
+    App -->|"按 code 查本地语言包渲染"| UI["用户界面"]
+```
+
+- **内部服务**：只识别业务事实并返回稳定数字 `ErrorCode`，不感知终端语言，不透传底层技术异常原文。
+- **协议出口**：
+  - HTTP（`postdesk` / `ops-center`）：统一映射 HTTP 状态码，返回 `{ code, message, requestId, fieldErrors? }`，其中 `message` 由 `ErrorMessageResolver` 从固定英文资源填充安全提示。
+  - TCP / WebSocket（`postoffice`）：由 `GatewayErrorMapper` 唯一收口，TCP 命令 `90` 携带 `ProtoErrorResponse` 字节与帧头 `requestId`，WS 使用 `ProtoServerEnvelope.error` 与外层 `request_id`。
+- **SDK**：严格按 `ErrorAction` 驱动重试、退避、重新认证或重连，禁止依赖 `message` 文本做业务分支判断。
+- **多端应用**：保留数字 `code` 与 `requestId`，按 `当前语言 -> en-US -> 可信平台安全提示 -> 本地通用错误` 顺序渲染，切换语言无需重连。
+
+---
+
+## 2. 恢复动作（ErrorAction）
+
+`ErrorAction` 定义了 SDK 收到对应错误码后的标准客户端动作（禁止按枚举序号序列化）：
+
+| 枚举名 | code | 允许操作 | 禁止操作 |
+| --- | --- | --- | --- |
+| `NONE` | `0` | 已确认成功 | 失败响应携带 `0` |
+| `REJECT` | `1` | 结束本次自动重试，保留手动重试入口 | 将同会话其他消息标为失败 |
+| `BACKOFF` | `2` | 幂等读或有稳定 `clientMsgId` 的写按退避与上限恢复；HTTP 尊重 `Retry-After` | 新建 `clientMsgId`、无限重试 |
+| `REAUTHENTICATE` | `3` | 凭证失效时合并一次凭证恢复（single-flight），失败转登录 | 密码错误循环刷新、普通命令直接强退 |
+| `RECONNECT` | `4` | 按连接状态机与 `SERVER_GOAWAY` 提示重连 | 无条件清空本地凭证或绕过退避 |
+| `RESYNC` | `5` | 同步游标失效时触发既有同步入口（预留） | 清空本地历史或回退水位 |
+| `UNKNOWN` | `6` | 保留未知数字码与 `requestId`，提示用户核对结果 | 推断成功、强退或盲目重放 |
+
+---
+
+## 3. 公共错误码表（36 项）
+
+### 3.1 成功与通用错误（0 / 1001–1013）
+
+| 数字码 | 枚举名 | HTTP 状态 | ErrorAction | 语义说明 |
+| --- | --- | --- | --- | --- |
+| `0` | `SUCCESS` | 现有成功状态 | `NONE` | 请求成功 |
+| `1001` | `INVALID_PARAM` | `400` | `REJECT` | 参数校验、绑定、类型或协议结构非法 |
+| `1002` | `USER_NOT_FOUND` | `404` | `REJECT` | 目标用户不存在 |
+| `1003` | `TOKEN_INVALID` | `401` | `REAUTHENTICATE` | 已持有的 IM Token 无效或已过期 |
+| `1004` | `MSG_SEND_FAILED` | `403` | `REJECT` | 拉黑、全局拒收或会话拒收（对外不披露具体关系） |
+| `1005` | `INTERNAL_ERROR` | `500` | `UNKNOWN` | 系统内部错误、未分类异常或内部矛盾结果 |
+| `1006` | `RATE_LIMITED` | `429` | `BACKOFF` | 请求或发送频率超过保护阈值 |
+| `1007` | `IDEMPOTENCY_CONFLICT` | `409` | `REJECT` | 同一 `clientMsgId` 提交了不同业务指纹的内容 |
+| `1008` | `MESSAGE_IN_PROGRESS` | `409` | `BACKOFF` | 相同幂等请求正在由其他执行者处理，需沿用原身份 |
+| `1009` | `AUTHENTICATION_FAILED` | `401` | `REJECT` | 登录凭据缺失、错误或已被重放 |
+| `1010` | `USER_BANNED` | `403` | `REJECT` | 账号已被封禁 |
+| `1011` | `MSG_CONTENT_BLOCKED` | `403` | `REJECT` | 消息内容命中安全风控策略 |
+| `1012` | `ACCESS_DENIED` | `403` | `REJECT` | 无权执行目标操作（通用权限拒绝） |
+| `1013` | `REQUEST_ALREADY_SUBMITTED` | `409` | `UNKNOWN` | 幂等键已被占用，无法确认前序请求终态 |
+
+### 3.2 群聊与会话域（1101–1201）
+
+| 数字码 | 枚举名 | HTTP 状态 | ErrorAction | 语义说明 |
+| --- | --- | --- | --- | --- |
+| `1101` | `GROUP_NOT_FOUND` | `404` | `REJECT` | 群聊不存在 |
+| `1102` | `GROUP_UNAVAILABLE` | `409` | `REJECT` | 群聊已解散或被封禁 |
+| `1103` | `GROUP_NOT_MEMBER` | `403` | `REJECT` | 发送者不是群成员 |
+| `1104` | `GROUP_MEMBER_MUTED` | `403` | `REJECT` | 发送者或全员处于禁言状态 |
+| `1105` | `GROUP_PERMISSION_DENIED` | `403` | `REJECT` | 无权执行该群管理操作 |
+| `1201` | `CONVERSATION_ACCESS_DENIED` | `403` | `REJECT` | 当前主体不属于目标会话或访问关系已失效 |
+
+### 3.3 媒体域（1301–1307）
+
+| 数字码 | 枚举名 | HTTP 状态 | ErrorAction | 语义说明 |
+| --- | --- | --- | --- | --- |
+| `1301` | `MEDIA_NOT_FOUND` | `404` | `REJECT` | 媒体对象不存在 |
+| `1302` | `MEDIA_ACCESS_DENIED` | `403` | `REJECT` | 无权访问该媒体对象 |
+| `1303` | `MEDIA_UNAVAILABLE` | `409` | `UNKNOWN` | 媒体对象当前状态不可用 |
+| `1304` | `MEDIA_UPLOAD_SESSION_NOT_FOUND` | `404` | `REJECT` | 上传会话不存在或已过期 |
+| `1305` | `MEDIA_UPLOAD_INVALID` | `400` | `REJECT` | 上传媒体类型、分片或校验参数不合法 |
+| `1306` | `MEDIA_STORAGE_ERROR` | `503` | `BACKOFF` | 底层对象存储暂时不可用 |
+| `1307` | `MEDIA_FILE_TOO_LARGE` | `413` | `REJECT` | 上传文件超过大小上限 |
+
+### 3.4 消息变更域（1501–1504）
+
+| 数字码 | 枚举名 | HTTP 状态 | ErrorAction | 语义说明 |
+| --- | --- | --- | --- | --- |
+| `1501` | `MESSAGE_REVOKE_WINDOW_EXPIRED` | `409` | `REJECT` | 超出允许撤回的时间窗口 |
+| `1502` | `MESSAGE_NOT_FOUND` | `404` | `REJECT` | 目标消息不存在或与已授权会话不匹配 |
+| `1503` | `MESSAGE_REVOKE_FORBIDDEN` | `403` | `REJECT` | 无权撤回该消息 |
+| `1504` | `MESSAGE_MUTATION_CONFLICT` | `409` | `BACKOFF` | 变更操作存在并发冲突，需沿用原操作 ID 重试 |
+
+### 3.5 长连接网关与服务治理域（1701–1902）
+
+| 数字码 | 枚举名 | HTTP 状态 | ErrorAction | 语义说明 |
+| --- | --- | --- | --- | --- |
+| `1701` | `CONNECTION_NOT_AUTHENTICATED` | `401` | `RECONNECT` | 未认证连接执行业务命令，需重连并完成认证 |
+| `1702` | `FRAME_TOO_LARGE` | `413` | `REJECT` | 上行协议帧长度超过网关上限 |
+| `1703` | `NODE_DRAINING` | `503` | `RECONNECT` | 网关节点正在排空维护，客户端应重连其他健康节点 |
+| `1901` | `SERVICE_MAINTENANCE` | `503` | `BACKOFF` | 服务处于维护只读状态或发送总开关已关闭 |
+| `1902` | `SERVICE_UNAVAILABLE` | `503` | `BACKOFF` | 下游核心依赖暂时不可用 |
+
+---
+
+## 4. 协议响应示例
+
+### HTTP（`postdesk` / `ops-center`）
+
+```json
+{
+  "code": 1001,
+  "message": "Invalid request parameters.",
+  "requestId": "req-7f3a9c12",
+  "fieldErrors": [
+    {
+      "field": "groupId",
+      "code": "REQUIRED"
+    }
+  ]
+}
+```
+
+- `fieldErrors` 仅用于参数校验错误，固定为 `{ field, code }`，不返回 `rejectedValue`、用户输入或异常堆栈。
+- 限流（`1006`）响应保留 `Retry-After` 响应头；批量媒体授权保留单条成功的 URL，仅对失败项填充安全 `errorCode` 与 `errorMessage`。
+
+### TCP / WebSocket（`postoffice`）
+
+- 同一撤回超时请求（`1501`）：
+  - HTTP 返回状态 `409`，`code = 1501`；
+  - TCP 命令 `90` 与 WS `ProtoServerEnvelope.error` 同样返回 `code = 1501`，沿用原 `requestId`，且正常业务拒绝**不关闭长连接**。
+
+---
+
+## 5. 契约生成与工程门禁
+
+- **契约导出与校验**：
+  - `cd server && ./gradlew :common-api:exportErrorCatalog :common-api:verifyErrorCatalog`
+  - `node scripts/verify-error-gates.mjs`（校验 `contracts/errors/error-codes.json`、Go/TS 生成物、`apps/shared/i18n/errors/{en-US,zh-CN}.json` 完整性，以及 Go/TS SDK 无中文错误分支）
+- **服务端静态门禁**（挂载于 `:compileJava` 与 `:check`）：
+  - `verifyErrorHandlingGates` 校验 `postoffice` 仅 `GatewayErrorMapper` 调用 `ServerEnvelope.error`、`postdesk`/`ops-center` 边界禁止透传 `.getMessage()`、生产日志模板禁止中文字符。
