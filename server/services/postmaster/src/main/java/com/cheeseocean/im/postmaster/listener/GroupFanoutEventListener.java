@@ -9,7 +9,6 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecisi
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.TopicNames;
-import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
@@ -24,7 +23,7 @@ import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.dubbo.config.annotation.DubboReference;
-import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -40,7 +39,6 @@ import java.util.UUID;
 @Component
 public class GroupFanoutEventListener {
 
-    private static final Logger log = CommonLoggers.POSTMASTER;
     private static final long MEMBER_PAGE_CACHE_TTL_MS = 30_000L;
     private static final int MEMBER_PAGE_CACHE_MAX_ENTRIES = 10_000;
 
@@ -49,6 +47,7 @@ public class GroupFanoutEventListener {
     private final GroupFanoutPlanner planner;
     private final MessageProducer messageProducer;
     private final ConversationStateStore conversationStateStore;
+    private final ConversationViewReadyCoordinator viewReadyCoordinator;
     private final UserMaxSeqPersistenceWriter persistenceWriter;
     private final GroupFanoutJobStore fanoutJobStore;
     private final int memberPageSize;
@@ -60,12 +59,17 @@ public class GroupFanoutEventListener {
     @DubboReference(check = false, retries = 0)
     private ConversationService conversationService;
 
+    /**
+     * Spring 主注入构造器。
+     */
+    @Autowired
     public GroupFanoutEventListener(
             ObjectMapper objectMapper,
             GroupMembershipFacade groupMembershipFacade,
             GroupFanoutPlanner planner,
             MessageProducer messageProducer,
             ConversationStateStore conversationStateStore,
+            ConversationViewReadyCoordinator viewReadyCoordinator,
             UserMaxSeqPersistenceWriter persistenceWriter,
             GroupFanoutJobStore fanoutJobStore,
             @Value("${cheeseim.delivery.group-fanout.member-page-size:500}")
@@ -77,10 +81,37 @@ public class GroupFanoutEventListener {
         this.planner = planner;
         this.messageProducer = messageProducer;
         this.conversationStateStore = conversationStateStore;
+        this.viewReadyCoordinator = viewReadyCoordinator;
         this.persistenceWriter = persistenceWriter;
         this.fanoutJobStore = fanoutJobStore;
         this.memberPageSize = Math.min(2_000, Math.max(planner.batchSize(), memberPageSize));
         this.jobLeaseMillis = Math.min(60L, Math.max(10L, jobLeaseSeconds)) * 1_000L;
+    }
+
+    /**
+     * 兼容未显式装配 {@link ConversationViewReadyCoordinator} 的测试构造器。
+     */
+    public GroupFanoutEventListener(
+            ObjectMapper objectMapper,
+            GroupMembershipFacade groupMembershipFacade,
+            GroupFanoutPlanner planner,
+            MessageProducer messageProducer,
+            ConversationStateStore conversationStateStore,
+            UserMaxSeqPersistenceWriter persistenceWriter,
+            GroupFanoutJobStore fanoutJobStore,
+            int memberPageSize,
+            long jobLeaseSeconds) {
+        this(
+                objectMapper,
+                groupMembershipFacade,
+                planner,
+                messageProducer,
+                conversationStateStore,
+                new ConversationViewReadyCoordinator(conversationStateStore),
+                persistenceWriter,
+                fanoutJobStore,
+                memberPageSize,
+                jobLeaseSeconds);
     }
 
     @QueueListener(
@@ -100,7 +131,7 @@ public class GroupFanoutEventListener {
             } catch (BatchMessageProcessingException exception) {
                 throw exception;
             } catch (RuntimeException exception) {
-                throw new BatchMessageProcessingException(i, exception.getMessage(), exception);
+                throw new BatchMessageProcessingException(i, SafeLogSanitizer.exceptionSummary(exception), exception);
             }
         }
     }
@@ -130,8 +161,8 @@ public class GroupFanoutEventListener {
                     "Group membership version is required: jobId=" + event.getJobId());
         }
         String targetViewReadyValue = ConversationStateStore.groupViewReadyValue(event.getMembershipVersion());
-        String expectedViewReadyToken = event.isCreateConversation()
-                ? resolveGroupExpectedReadyToken(event.getConversationId())
+        ConversationViewReadyCoordinator.ProbeClaimResult expectedViewReadyClaim = event.isCreateConversation()
+                ? viewReadyCoordinator.resolveGroupExpectedReadyToken(event.getConversationId())
                 : null;
         GroupMemberPage firstPage = loadMemberPageCached(
                 event.getGroupId(),
@@ -143,7 +174,8 @@ public class GroupFanoutEventListener {
         if (firstPage == null || !firstPage.isHasMore()) {
             PageOutcome outcome = processPage(event, messages, minSeq, maxSeq, firstPage);
             if (event.isCreateConversation() && outcome.allMembersReadyForEventVersion()) {
-                markViewReadySafely(event.getConversationId(), expectedViewReadyToken, targetViewReadyValue);
+                viewReadyCoordinator.markGroupViewReadySafely(
+                        event.getConversationId(), expectedViewReadyClaim, targetViewReadyValue);
             }
             return;
         }
@@ -193,7 +225,8 @@ public class GroupFanoutEventListener {
                     }
                     requireCompleted(event.getJobId(), ownerToken, claim.generation());
                     if (event.isCreateConversation() && startedFromBeginning && allPagesReady) {
-                        markViewReadySafely(event.getConversationId(), expectedViewReadyToken, claimReadyValue);
+                        viewReadyCoordinator.markGroupViewReadySafely(
+                                event.getConversationId(), expectedViewReadyClaim, claimReadyValue);
                     }
                     return;
                 }
@@ -202,7 +235,8 @@ public class GroupFanoutEventListener {
                 if (!page.isHasMore()) {
                     requireCompleted(event.getJobId(), ownerToken, claim.generation());
                     if (event.isCreateConversation() && startedFromBeginning && allPagesReady) {
-                        markViewReadySafely(event.getConversationId(), expectedViewReadyToken, claimReadyValue);
+                        viewReadyCoordinator.markGroupViewReadySafely(
+                                event.getConversationId(), expectedViewReadyClaim, claimReadyValue);
                     }
                     return;
                 }
@@ -291,44 +325,6 @@ public class GroupFanoutEventListener {
     }
 
     private record PageOutcome(boolean allMembersReadyForEventVersion) {
-    }
-
-    private static final String PROBE_CLAIM_FAILED_SENTINEL = "__PROBE_CLAIM_FAILED__";
-
-    private String resolveGroupExpectedReadyToken(String conversationId) {
-        if (conversationStateStore == null || conversationId == null || conversationId.isBlank()) {
-            return null;
-        }
-        try {
-            String token = conversationStateStore.getConversationViewReadyToken(conversationId);
-            if (token != null) {
-                return token;
-            }
-            return conversationStateStore.claimConversationViewProbeTokenIfAbsent(conversationId);
-        } catch (RuntimeException ex) {
-            log.warn("event=group_view_probe_claim_failed conversationId={}",
-                    conversationId, SafeLogSanitizer.sanitizeThrowable(ex));
-            return PROBE_CLAIM_FAILED_SENTINEL;
-        }
-    }
-
-    private void markViewReadySafely(String conversationId, String expectedToken, String readyValue) {
-        if (conversationStateStore == null || conversationId == null || conversationId.isBlank()
-                || readyValue == null || readyValue.isBlank()) {
-            return;
-        }
-        if (PROBE_CLAIM_FAILED_SENTINEL.equals(expectedToken)) {
-            return;
-        }
-        if (expectedToken != null && expectedToken.startsWith(ConversationStateStore.VIEW_DELETE_PENDING_PREFIX)) {
-            return;
-        }
-        try {
-            conversationStateStore.markConversationViewReadyIfUnchanged(conversationId, expectedToken, readyValue);
-        } catch (RuntimeException ex) {
-            log.warn("event=group_view_ready_cache_write_failed conversationId={} readyValue={}",
-                    conversationId, readyValue, SafeLogSanitizer.sanitizeThrowable(ex));
-        }
     }
 
     private GroupFanoutJobStore.Claim claimWithWait(

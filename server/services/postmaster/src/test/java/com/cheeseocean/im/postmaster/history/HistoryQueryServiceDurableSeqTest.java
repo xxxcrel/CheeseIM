@@ -38,7 +38,7 @@ class HistoryQueryServiceDurableSeqTest {
                 .thenReturn(new MessageHistoryRepository.MessageRangeSlice(List.of(slot5), 5L, true, 1));
         when(historyRepo.findRevokedMutations(List.of("msg-5"))).thenReturn(List.of());
 
-        HistoryQueryService service = new HistoryQueryService(historyRepo, previewResolver);
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(historyRepo, previewResolver);
         SeqRangePage page = service.pullMessagesPageBySeqRange("s:u1:u2", 1L, 10L, 100);
 
         assertEquals(5L, page.getCoveredEndSeq());
@@ -54,7 +54,7 @@ class HistoryQueryServiceDurableSeqTest {
         MessagePreviewResolver previewResolver = mock(MessagePreviewResolver.class);
         when(historyRepo.findCommittedMaxSeq("s:u1:u2")).thenReturn(5L);
 
-        HistoryQueryService service = new HistoryQueryService(historyRepo, previewResolver);
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(historyRepo, previewResolver);
         SeqRangePage page = service.pullMessagesPageBySeqRange("s:u1:u2", 6L, 10L, 100);
 
         assertEquals(5L, page.getCoveredEndSeq());

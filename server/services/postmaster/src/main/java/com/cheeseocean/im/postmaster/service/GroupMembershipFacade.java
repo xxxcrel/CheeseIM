@@ -7,7 +7,6 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionReques
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionService;
 import org.apache.dubbo.config.annotation.DubboReference;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -26,12 +25,7 @@ public class GroupMembershipFacade {
     @DubboReference(check = false, retries = 0)
     private GroupMessageSendPermissionService groupMessageSendPermissionService;
 
-    @Autowired
     public GroupMembershipFacade() {
-    }
-
-    GroupMembershipFacade(GroupMembershipQueryService groupMembershipQueryService) {
-        this.groupMembershipQueryService = groupMembershipQueryService;
     }
 
     /**
@@ -40,21 +34,15 @@ public class GroupMembershipFacade {
     public GroupMessageSendPermissionResult checkSendPermissions(
             String groupId,
             List<String> senderIds) {
-        if (groupMessageSendPermissionService == null) {
-            throw new IllegalStateException("GroupMessageSendPermissionService is not configured");
-        }
         GroupMessageSendPermissionRequest request = new GroupMessageSendPermissionRequest();
         request.setGroupId(groupId);
         request.setSenderIds(senderIds);
-        return groupMessageSendPermissionService.check(request);
+        return requirePermissionService().check(request);
     }
 
     /** 查询群成员 userId 列表，供群扩散或成员校验按 groupId 读取。 */
     public List<String> loadGroupMembers(String groupId) {
-        if (groupMembershipQueryService == null) {
-            throw new IllegalStateException("GroupMembershipQueryDubboService is not configured");
-        }
-        return groupMembershipQueryService.queryGroupMembers(groupId);
+        return requireQueryService().queryGroupMembers(groupId);
     }
 
     /** 供 fanout worker 使用的稳定 keyset 分页入口。 */
@@ -65,19 +53,13 @@ public class GroupMembershipFacade {
             String afterUserId,
             String afterEpochId,
             int limit) {
-        if (groupMembershipQueryService == null) {
-            throw new IllegalStateException("GroupMembershipQueryDubboService is not configured");
-        }
-        return groupMembershipQueryService.queryGroupMembersPage(
+        return requireQueryService().queryGroupMembersPage(
                 groupId, snapshotVersion, afterJoinedVersion, afterUserId, afterEpochId, limit);
     }
 
     /** 判断用户是否仍为群成员，供历史与 mutation 读路径做权限校验。 */
     public boolean isGroupMember(String groupId, String userId) {
-        if (groupMembershipQueryService == null) {
-            throw new IllegalStateException("GroupMembershipQueryDubboService is not configured");
-        }
-        return groupMembershipQueryService.isGroupMember(groupId, userId);
+        return requireQueryService().isGroupMember(groupId, userId);
     }
 
     /**
@@ -89,9 +71,20 @@ public class GroupMembershipFacade {
      * </ul>
      */
     public GroupTypeEnum loadGroupType(String groupId) {
-        if (groupMembershipQueryService == null) {
-            throw new IllegalStateException("GroupMembershipQueryDubboService is not configured");
+        return requireQueryService().queryGroupType(groupId);
+    }
+
+    private GroupMessageSendPermissionService requirePermissionService() {
+        if (groupMessageSendPermissionService == null) {
+            throw new IllegalStateException("GroupMessageSendPermissionService is not configured");
         }
-        return groupMembershipQueryService.queryGroupType(groupId);
+        return groupMessageSendPermissionService;
+    }
+
+    private GroupMembershipQueryService requireQueryService() {
+        if (groupMembershipQueryService == null) {
+            throw new IllegalStateException("GroupMembershipQueryService is not configured");
+        }
+        return groupMembershipQueryService;
     }
 }

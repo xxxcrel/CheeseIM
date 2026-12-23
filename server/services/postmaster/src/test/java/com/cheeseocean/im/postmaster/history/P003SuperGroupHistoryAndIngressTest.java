@@ -77,7 +77,7 @@ class P003SuperGroupHistoryAndIngressTest {
         when(historyRepo.findRecentMessages("g:super", 20, 100L, ranges)).thenReturn(List.of(slot103));
         when(historyRepo.findRevokedMutations(List.of("srv-103"))).thenReturn(List.of());
 
-        HistoryQueryService service = new HistoryQueryService(historyRepo, previewResolver);
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(historyRepo, previewResolver);
         ReflectionTestUtils.setField(service, "conversationPermissionService", permissionService);
 
         SessionPrincipal session = new SessionPrincipal();
@@ -95,7 +95,7 @@ class P003SuperGroupHistoryAndIngressTest {
         when(historyRepo.findCommittedMaxSeq("g:super")).thenReturn(100L);
 
         List<MemberVersionRange> ranges = List.of(new MemberVersionRange(1L, Long.MAX_VALUE));
-        HistoryQueryService service = new HistoryQueryService(
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(
                 historyRepo, mock(MessagePreviewResolver.class));
 
         SeqRangePage page = service.pullMessagesPageBySeqRange("g:super", 101L, 101L, 50, ranges);
@@ -111,7 +111,7 @@ class P003SuperGroupHistoryAndIngressTest {
     @Test
     void pullMessagesPageShouldFailClosedWhenVersionRangesIsEmptyList() {
         MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
-        HistoryQueryService service = new HistoryQueryService(historyRepo, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(historyRepo, mock(MessagePreviewResolver.class));
 
         SeqRangePage page = service.pullMessagesPageBySeqRange("g:super", 1L, 100L, 50, List.of());
 
@@ -134,7 +134,7 @@ class P003SuperGroupHistoryAndIngressTest {
                         List.of(groupSlot(100L, 1L), groupSlot(103L, 4L)), 103L, true, 1));
         when(historyRepo.findRevokedMutations(anyList())).thenReturn(List.of());
 
-        HistoryQueryService service = new HistoryQueryService(historyRepo, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(historyRepo, mock(MessagePreviewResolver.class));
         SeqRangePage page = service.pullMessagesPageBySeqRange("g:super", 100L, 103L, 50, ranges);
 
         assertEquals(List.of(100L, 103L), page.getMessages().stream().map(Message::getSeq).toList());

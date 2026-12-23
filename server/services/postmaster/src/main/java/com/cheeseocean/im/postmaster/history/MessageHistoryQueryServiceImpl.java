@@ -47,7 +47,7 @@ import java.util.function.IntFunction;
 @Service
 @DubboService
 @RequiredArgsConstructor
-public class HistoryQueryService implements MessageHistoryQueryService {
+public class MessageHistoryQueryServiceImpl implements MessageHistoryQueryService {
 
     private static final int DEFAULT_HISTORY_LIMIT = 50;
     private static final int MAX_HISTORY_LIMIT = 200;

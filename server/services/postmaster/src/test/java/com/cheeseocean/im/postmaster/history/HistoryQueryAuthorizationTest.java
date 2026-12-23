@@ -31,7 +31,7 @@ class HistoryQueryAuthorizationTest {
         ConversationPermissionService permission = mock(ConversationPermissionService.class);
         when(permission.check(any())).thenReturn(PermissionCheckResult.allow())
                 .thenThrow(new RpcException("permission unavailable"));
-        HistoryQueryService service = new HistoryQueryService(history, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(history, mock(MessagePreviewResolver.class));
         ReflectionTestUtils.setField(service, "conversationPermissionService", permission);
         SessionPrincipal session = new SessionPrincipal();
         session.setUserId("A");
@@ -45,7 +45,7 @@ class HistoryQueryAuthorizationTest {
     @Test
     void missingOrDeniedPermissionShouldNotAccessPersistence() {
         MessageHistoryRepository history = mock(MessageHistoryRepository.class);
-        HistoryQueryService service = new HistoryQueryService(history, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(history, mock(MessagePreviewResolver.class));
         SessionPrincipal session = new SessionPrincipal();
         session.setUserId("C");
         assertThat(service.getConversationMessages(session, "s:A:B", 10)).isEmpty();
@@ -67,7 +67,7 @@ class HistoryQueryAuthorizationTest {
         MessageHistoryRepository history = mock(MessageHistoryRepository.class);
         ConversationPermissionService permission = mock(ConversationPermissionService.class);
         when(permission.check(any())).thenReturn(PermissionCheckResult.allow(0L, List.of()));
-        HistoryQueryService service = new HistoryQueryService(history, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(history, mock(MessagePreviewResolver.class));
         ReflectionTestUtils.setField(service, "conversationPermissionService", permission);
         SessionPrincipal session = new SessionPrincipal();
         session.setUserId("A");

@@ -8,8 +8,11 @@
 
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
-| `IngressEventListener` | `listener/IngressEventListener.java` | 消费 ingress topic，批处理 `batchSize=500, groupByKey=false`，负责批量 claim inbox、群权限聚合（含重放识别）、调用 `MessageHistoryRepository.commitBatch` 事务定序落盘并推进视图/热状态与投递事件 |
-| `HistoryQueryService` / `MessagePreviewResolver` | `history/` | 基于同一历史读视图 `findCommittedMaxSeq` 钳制分页上界，提供历史消息查询、附件鉴权、有界 seq-range 补拉与单会话/批量（上限 50 会话）精确未读计数（导出 `@DubboService MessageHistoryQueryService`，与历史写同源） |
+| `IngressEventListener` | `listener/IngressEventListener.java` | 消费 ingress topic，批处理 `batchSize=500, groupByKey=false`，协同 `IngressInboxCoordinator`、`ConversationViewReadyCoordinator`、`IngressHotStateUpdater` 与 `IngressPostCommitFanoutCoordinator` 完成批量 claim、群权限聚合、事务定序落盘与后置投递 |
+| `IngressInboxCoordinator` | `listener/IngressInboxCoordinator.java` | 收口 ingress inbox 批量 claim、冲突前缀保留/尾项释放、活跃租约等待重入与异常安全释放 |
+| `ConversationViewReadyCoordinator` | `listener/ConversationViewReadyCoordinator.java` | 统一单聊批量与普通群 `conv:view_ready` 探针占位（`P:*`）、`DEL:*` 并发删除防护与 CAS 写回 |
+| `IngressHotStateUpdater` | `listener/IngressHotStateUpdater.java` | 收口历史提交后的热未读增量、`UserMaxSeqPersistenceWriter` 异步落库触发与群发布进度推进 |
+| `MessageHistoryQueryServiceImpl` / `MessagePreviewResolver` | `history/` | 基于同一历史读视图 `findCommittedMaxSeq` 钳制分页上界，提供历史消息查询、附件鉴权、有界 seq-range 补拉与单会话/批量（上限 50 会话）精确未读计数（导出 `@DubboService MessageHistoryQueryService`，与历史写同源） |
 | `MessageSenderImpl` | `service/MessageSenderImpl.java` | 基于 `common-core` `MessageSendPipeline` 导出 `@DubboService MessageSender`，承接 `postdesk` S2S 代发与 `NotificationSender` 系统通知 |
 | `DefaultMessagePolicyEngine` | `service/DefaultMessagePolicyEngine.java` | 仅输出实际消费的 `persistHistory`/`notification`/`sendDelivery` |
 | `GroupFanoutPlanner` | `service/GroupFanoutPlanner.java` | 群扩散规划器：成员切片 + delivery key 生成（`g:{groupId}:{memberId}`） |

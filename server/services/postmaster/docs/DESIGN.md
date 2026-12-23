@@ -38,7 +38,7 @@ flowchart TD
 ## 三、已提交历史读视图
 
 - **`commitBatch` 原子提交**：关系型实现（`JdbcMessageHistoryRepository`）按表主键升序分块批写（100 条/块），Mongo 实现（`MongoMessageHistoryRepository`）在副本集多文档事务内写序列、块、映射与附件并重试 WriteConflict；发现同身份异指纹或映射与槽位不一致时回滚整笔事务并抛出对应异常。
-- **`findCommittedMaxSeq` 读视图钳制**：客户端经 `HistoryQueryService.pullMessagesPageBySeqRange(startSeq, endSeq)` 拉取历史时，服务端从同一历史存储读取 `findCommittedMaxSeq` 作为已提交上界，将请求钳制为 `queryEndSeq = min(endSeq, committedMaxSeq)`（被钳制时返回 `completed = false`），杜绝跨库/慢副本视角的跳消息与伪缺口猜测。
+- **`findCommittedMaxSeq` 读视图钳制**：客户端经 `MessageHistoryQueryServiceImpl.pullMessagesPageBySeqRange(startSeq, endSeq)` 拉取历史时，服务端从同一历史存储读取 `findCommittedMaxSeq` 作为已提交上界，将请求钳制为 `queryEndSeq = min(endSeq, committedMaxSeq)`（被钳制时返回 `completed = false`），杜绝跨库/慢副本视角的跳消息与伪缺口猜测。
 
 ---
 

@@ -53,7 +53,7 @@ class MediaHistoryIntegrationTest {
     @Test
     void historyQueryServiceShouldBatchLookupAttachmentAccessAndRevokeStatus() {
         MessageHistoryRepository repo = mock(MessageHistoryRepository.class);
-        HistoryQueryService service = new HistoryQueryService(repo, new MessagePreviewResolver());
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(repo, new MessagePreviewResolver());
 
         AttachmentMetadata activeMeta = new AttachmentMetadata();
         activeMeta.setId("med_active");

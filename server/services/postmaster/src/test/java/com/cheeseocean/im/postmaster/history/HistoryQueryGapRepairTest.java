@@ -51,7 +51,7 @@ class HistoryQueryGapRepairTest {
                 });
         when(repository.findRevokedMutations(ArgumentMatchers.anyList())).thenReturn(List.of());
 
-        HistoryQueryService service = new HistoryQueryService(repository, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(repository, mock(MessagePreviewResolver.class));
         List<Long> collectedSeqs = new ArrayList<>();
         long cursor = 1L;
         long targetEnd = 1_000_000L;
@@ -98,11 +98,11 @@ class HistoryQueryGapRepairTest {
                 });
         when(repository.findRevokedMutations(ArgumentMatchers.anyList())).thenReturn(List.of());
 
-        HistoryQueryService service = new HistoryQueryService(repository, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(repository, mock(MessagePreviewResolver.class));
         SeqRangePage page = service.pullMessagesPageBySeqRange("s:u1:u2", 1L, 250L, 10_000);
 
-        assertEquals(HistoryQueryService.MAX_PULL_LIMIT, capturedLimit.get());
-        assertEquals(HistoryQueryService.MAX_PULL_LIMIT, page.getMessages().size());
+        assertEquals(MessageHistoryQueryServiceImpl.MAX_PULL_LIMIT, capturedLimit.get());
+        assertEquals(MessageHistoryQueryServiceImpl.MAX_PULL_LIMIT, page.getMessages().size());
         assertEquals(200L, page.getCoveredEndSeq());
         assertEquals(201L, page.getNextBeginSeq());
         assertFalse(page.isCompleted());
@@ -113,7 +113,7 @@ class HistoryQueryGapRepairTest {
     void countUnreadMessagesShouldShortCircuitWhenCaughtUpAndDelegateOtherwise() {
         MessageHistoryRepository repository = mock(MessageHistoryRepository.class);
         when(repository.countUnreadMessages("g:crew", "u1", 5L, 20L)).thenReturn(4L);
-        HistoryQueryService service = new HistoryQueryService(repository, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(repository, mock(MessagePreviewResolver.class));
 
         assertEquals(0L, service.countUnreadMessages("g:crew", "u1", 20L, 20L));
         verify(repository, never()).countUnreadMessages("g:crew", "u1", 20L, 20L);

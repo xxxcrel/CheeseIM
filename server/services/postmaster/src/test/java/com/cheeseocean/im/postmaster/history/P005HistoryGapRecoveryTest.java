@@ -43,7 +43,7 @@ class P005HistoryGapRecoveryTest {
         MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
         when(historyRepo.findRevokedMutations(any())).thenReturn(List.of());
 
-        HistoryQueryService queryService = new HistoryQueryService(historyRepo, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl queryService = new MessageHistoryQueryServiceImpl(historyRepo, mock(MessagePreviewResolver.class));
 
         // 慢从库/未提交保护：客户端请求 [101, 104]，但同源历史存储 committedMaxSeq=101
         when(historyRepo.findCommittedMaxSeq("s:u1:u2")).thenReturn(101L);
@@ -83,7 +83,7 @@ class P005HistoryGapRecoveryTest {
     void emptyVisiblePageShouldAdvanceOnlyByActualCoveredEndSeqAndLimitTruncatedPageShouldStayIncomplete() {
         MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
         when(historyRepo.findRevokedMutations(any())).thenReturn(List.of());
-        HistoryQueryService queryService = new HistoryQueryService(historyRepo, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl queryService = new MessageHistoryQueryServiceImpl(historyRepo, mock(MessagePreviewResolver.class));
 
         // 1. 权限过滤导致可见页为空时，仅按 slice.coveredEndSeq() 推进，不得盲目跳到 endSeq=100
         List<MemberVersionRange> ranges = List.of(new MemberVersionRange(5L, Long.MAX_VALUE));
@@ -114,7 +114,7 @@ class P005HistoryGapRecoveryTest {
     @Test
     void emptyPermissionSetShouldFailClosedWithoutScanAndNullSliceShouldThrow() {
         MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
-        HistoryQueryService queryService = new HistoryQueryService(historyRepo, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl queryService = new MessageHistoryQueryServiceImpl(historyRepo, mock(MessagePreviewResolver.class));
 
         SeqRangePage denied = queryService.pullMessagesPageBySeqRange("g:sg1", 1L, 50L, 100, List.of());
         assertTrue(denied.getMessages().isEmpty());
@@ -143,7 +143,7 @@ class P005HistoryGapRecoveryTest {
         revoked.setCreatedAt(Instant.ofEpochMilli(2_000L));
         when(historyRepo.findRevokedMutations(List.of("srv-102"))).thenReturn(List.of(revoked));
 
-        HistoryQueryService queryService = new HistoryQueryService(historyRepo, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl queryService = new MessageHistoryQueryServiceImpl(historyRepo, mock(MessagePreviewResolver.class));
         SeqRangePage page = queryService.pullMessagesPageBySeqRange("s:u1:u2", 102L, 102L, 100);
 
         assertEquals(1, page.getMessages().size());

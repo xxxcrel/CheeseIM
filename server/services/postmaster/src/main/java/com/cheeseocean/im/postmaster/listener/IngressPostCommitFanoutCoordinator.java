@@ -87,12 +87,12 @@ public class IngressPostCommitFanoutCoordinator {
             boolean createConversation) {
         Message sample = groupMessages == null || groupMessages.isEmpty() ? null : groupMessages.get(0);
         if (groupId == null || groupId.isBlank()) {
-            log.warn("Group delivery skipped: groupId is missing, serverMsgId={}",
+            log.warn("event=group_delivery_skipped_missing_group_id serverMsgId={}",
                     sample == null ? null : sample.getServerMsgId());
             return;
         }
         if (groupType == GroupTypeEnum.SUPER_GROUP) {
-            log.debug("Group messages sent in read-fanout mode (SUPER_GROUP): groupId={}, messages={}",
+            log.debug("event=super_group_read_fanout_nudged groupId={} messageCount={}",
                     groupId, groupMessages == null ? 0 : groupMessages.size());
             triggerSuperGroupNudge(groupId, conversationId, groupMessages, membershipVersion);
             return;

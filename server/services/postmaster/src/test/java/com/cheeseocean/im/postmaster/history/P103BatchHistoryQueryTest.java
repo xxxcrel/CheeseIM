@@ -36,7 +36,7 @@ class P103BatchHistoryQueryTest {
                 .thenReturn(new MessageHistoryRepository.MessageRangeSlice(
                         List.of(slot(1L, 1200), slot(2L, 1200)), 10L, true, 1));
 
-        HistoryQueryService service = new HistoryQueryService(repo, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(repo, mock(MessagePreviewResolver.class));
 
         SeqRangeRequest r1 = range("s:u1:c1", 1L, 10L);
         SeqRangeRequest r2 = range("s:u1:c2", 5L, 20L);
@@ -63,7 +63,7 @@ class P103BatchHistoryQueryTest {
         when(repo.countUnreadMessagesBatch(eq("u1"), anyList()))
                 .thenReturn(Map.of("s:u1:c1", 3L, "s:u1:c2", 0L));
 
-        HistoryQueryService service = new HistoryQueryService(repo, mock(MessagePreviewResolver.class));
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(repo, mock(MessagePreviewResolver.class));
 
         SeqRangeRequest r1 = range("s:u1:c1", 2L, 10L);
         SeqRangeRequest r2 = range("s:u1:c2", 5L, 8L);
