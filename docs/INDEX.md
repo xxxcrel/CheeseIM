@@ -27,6 +27,9 @@
 | 路径 | 说明 |
 | --- | --- |
 | `server/docs/architecture/ASSESSMENT.md` | [七服务边界、消息确认与恢复、容量目标及待验项](../server/docs/architecture/ASSESSMENT.md) |
+| `server/docs/architecture/ERROR_HANDLING_PLAN.md` | [错误码、客户端国际化与日志实施单](../server/docs/architecture/ERROR_HANDLING_PLAN.md)（已落地，保留契约表与验收证据） |
+| `contracts/errors/error-codes.json` | 跨语言公共错误码契约真源（由 `:common-api:exportErrorCatalog` 导出，同步至 Go/TS SDK 与四端应用） |
+| `website/docs/reference/error-codes.mdx` | 公共错误码、HTTP 状态映射与 `ErrorAction` 恢复契约参考手册 |
 | `formal/README.md` | [TLA+ 运行入口](../formal/README.md) · [单聊入站提交、重放与发布模型及反例](../formal/ingress/README.md) |
 | `server/docs/architecture/STORAGE.md` | 存储扩展架构（SPI 与端口边界）、PostgreSQL 主实现（分区/Citus/PgBouncer）及 MySQL/Mongo 扩展 |
 | `server/docs/architecture/MEDIA_STORAGE.md` | 媒体与对象存储架构设计（`ObjectStorageProvider` SPI、`postdepot`、零 RPC 网关验签与下载鉴权） |

@@ -3,7 +3,7 @@
 > 服务端所有模块的共享契约层。任何字段变更需评估对各服务与基础设施模块的影响。
 > 详细评估见 `server/docs/architecture/ASSESSMENT.md`。
 
-跨模块业务失败使用稳定 `ErrorCode` + `BusinessException`；不得把底层异常文本当作 RPC/HTTP 契约。
+跨模块业务失败使用稳定 `ErrorCode`（绑定 `ErrorAction` 恢复策略）+ `BusinessException`；不得把底层异常文本当作 RPC/HTTP 契约。`:common-api:exportErrorCatalog` 按数字升序导出 `contracts/errors/error-codes.json`，`:common-api:verifyErrorCatalog` 在临时目录重生成并校验零漂移。
 
 构建使用 Java 与 Protobuf 插件，产出普通 JAR；依赖版本由根构建的 BOM 与约束管理，不应用 Spring Boot Gradle 插件。`protoc` 与 Protobuf runtime 均使用 `protobufVersion`。
 

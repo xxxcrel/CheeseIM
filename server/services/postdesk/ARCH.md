@@ -44,7 +44,7 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 - `RedisFixedWindowRateLimiter`：共享固定窗口 Lua 计数、独立 fail-open 熔断器、429 响应输出与 `sha256Hex` 工具；由 `ApiRateLimitFilter`（IP 维度）与 `ApiUserRateLimitInterceptor`（用户维度）各自持独立实例复用
 - `ApiUserRateLimitInterceptor`（order `-90`）：位于鉴权之后，复用 `SessionPrincipal` 按 `rate:api:user:{userId}:{bucket}` 执行固定窗口限流（默认 120 请求/60 秒）
 - `CurrentPrincipalArgumentResolver`：解析 `SessionPrincipal` 参数
-- `ApiExceptionHandler`：统一异常处理
+- `ApiExceptionHandler` + `HttpErrorMapper`：统一 HTTP 错误出口，返回 `{code, message, requestId, fieldErrors?}`；参数校验、认证/授权、限流（`1006`）与幂等冲突（`1013`）共用同一序列化入口，不透传底层异常原文
 - `ApiRateLimitFilter`：`/api/**`（排除 `/api/server/**` S2S 管理面）边缘固定窗口限流，未认证及伪造 `Bearer` 请求按匿名 IP 限额（120 请求/60 秒）拦截，仅通过本地 HS256 验签的 `Bearer` 请求享受共享出口 IP 配额（单机默认 1,200、集群默认 60,000 请求/60 秒，避免 CGNAT 出口互相误伤）；Redis 不可用时短熔断 fail-open。
 - 展示聚合与入参防护：`ConversationDisplayEnricher`、`FriendFacade`、`GroupController` 批量回填用户/群资料按 200 条/片分片调用 RPC；`listConversations` 强制 `limit <= 500`，`/batch` 强制 `<= 200`，`ServerAdminController` 批量接口均设硬上限。
 - 限流来源默认只取 socket peer；只有受控代理会覆盖转发头时才设置

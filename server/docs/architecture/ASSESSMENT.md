@@ -2,6 +2,7 @@
 
 > 范围：`server/` 全模块（23 个子模块，Java 25 + Spring Boot 4.2 + Dubbo 3 + Gradle 9 + PostgreSQL 主存储（可扩展 MySQL / MongoDB）+ S3 / Local 对象存储 + Redis + Kafka + Consul）
 > 专题入口：存储与分片运维见 [STORAGE.md](STORAGE.md)，媒体与对象存储架构见 [MEDIA_STORAGE.md](MEDIA_STORAGE.md)，实测压测基线见 [BENCHMARKS.md](BENCHMARKS.md)，各模块边界见对应 `ARCH.md`，核心机制深度设计见各模块 `docs/DESIGN.md`。
+> 错误码与恢复契约：公共错误码真源位于 `common-api` `ErrorCode` / `ErrorAction`（导出至 `contracts/errors/error-codes.json`），边缘层经 `HttpErrorMapper` / `GatewayErrorMapper` / `OpsErrorMapper` 统一映射并填充安全英文默认提示，客户端按 `ErrorAction` 恢复并本地化展示；验收证据见 [ERROR_HANDLING_PLAN.md](ERROR_HANDLING_PLAN.md)。
 
 ---
 
