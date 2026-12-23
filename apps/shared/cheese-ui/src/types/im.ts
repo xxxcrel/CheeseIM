@@ -13,6 +13,9 @@ import type {
   SessionState,
   TypingState,
 } from "@cheeseim/sdk/types";
+import type { AppLocale, StructuredErrorInfo } from "../../../i18n/errors/index";
+
+export type { AppLocale, StructuredErrorInfo } from "../../../i18n/errors/index";
 
 /**
  * CheeseIM 共享前端领域类型、协议枚举与跨端 UI Store 契约。
@@ -83,6 +86,7 @@ export type WallpaperMode =
 
 export interface UIPreferences {
   theme: ThemeMode;
+  locale?: AppLocale;
   density: DensityMode;
   sendKey: SendKeyMode;
   soundEnabled: boolean;
@@ -120,6 +124,7 @@ export interface ToastNotice {
   id: number;
   kind: "info" | "warn" | "error";
   text: string;
+  error?: StructuredErrorInfo;
 }
 
 export interface ReplyTarget {
@@ -164,6 +169,7 @@ export interface IMUIStore {
   toast: ToastNotice | null;
   forceLogoutNotice: string | null;
   authBusy: boolean;
+  failedMessageErrors?: Record<string, StructuredErrorInfo>;
 
   updateEndpoints: (patch: Partial<EndpointConfig>) => void;
   updatePreferences: (patch: Partial<UIPreferences>) => void | Promise<void>;
@@ -180,7 +186,8 @@ export interface IMUIStore {
   setAddFriendOpen: (open: boolean) => void;
   setDraft: (conversationId: string, text: string) => void;
   setReplyTarget: (target: ReplyTarget | null) => void;
-  showToast: (kind: ToastNotice["kind"], text: string) => void;
+  showToast: (kind: ToastNotice["kind"], text: string, error?: StructuredErrorInfo) => void;
+  showErrorToast?: (err: unknown, fallbackKey?: string) => void;
   clearToast: () => void;
   clearForceLogoutNotice: () => void;
 

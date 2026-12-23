@@ -431,9 +431,22 @@ func (r *Runtime) forwardEngineEvents(stop <-chan struct{}, eng *engine.Engine) 
 				r.publish(EventRosterUpdated, eng.Roster())
 			case engine.EventError:
 				if ev.Err != nil {
+					bridgeErr := ExtractBridgeError(ev.Err)
+					if bridgeErr.RequestID == "" && ev.RequestID != "" {
+						bridgeErr.RequestID = ev.RequestID
+					}
+					msg := bridgeErr.Message
+					if msg == "" {
+						msg = ev.Err.Error()
+					}
 					r.publish(EventAppError, AppErrorEvent{
 						ConversationID: ev.ConversationID,
-						Message:        ev.Err.Error(),
+						Code:           bridgeErr.Code,
+						ErrorName:      bridgeErr.ErrorName,
+						RequestID:      bridgeErr.RequestID,
+						HTTPStatus:     bridgeErr.HTTPStatus,
+						Kind:           bridgeErr.Kind,
+						Message:        msg,
 					})
 				}
 			}

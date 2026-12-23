@@ -12,6 +12,7 @@ import (
 
 	"github.com/cheeseim/cheesedesk/internal/config"
 	"github.com/cheeseim/cheesedesk/internal/core"
+	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
 func TestServerPingDefaultsPreferencesAndUnknownMethod(t *testing.T) {
@@ -94,6 +95,7 @@ func TestServerPingDefaultsPreferencesAndUnknownMethod(t *testing.T) {
 	// 3. settings.savePreferences + settings.getPreferences
 	saved := call(3, "settings.savePreferences", map[string]any{
 		"theme":                "dark",
+		"locale":               "en-US",
 		"density":              "compact",
 		"fontSize":             "lg",
 		"sendKey":              "mod_enter",
@@ -101,7 +103,7 @@ func TestServerPingDefaultsPreferencesAndUnknownMethod(t *testing.T) {
 		"soundEnabled":         false,
 	})
 	savedMap, _ := saved["result"].(map[string]any)
-	if savedMap["theme"] != "dark" || savedMap["density"] != "compact" || savedMap["fontSize"] != "lg" {
+	if savedMap["theme"] != "dark" || savedMap["locale"] != "en-US" || savedMap["density"] != "compact" || savedMap["fontSize"] != "lg" {
 		t.Fatalf("unexpected saved preferences: %#v", saved)
 	}
 
@@ -124,5 +126,20 @@ func TestServerPingDefaultsPreferencesAndUnknownMethod(t *testing.T) {
 	respBytes, err := json.Marshal(Response{ID: 99, Result: rawEmptySlice})
 	if err != nil || string(respBytes) != `{"id":99,"result":[]}` {
 		t.Fatalf("expected result field preserved for empty slice, got %s err=%v", string(respBytes), err)
+	}
+
+	// 6. RPCError 透传结构化数字错误码与 requestId
+	bridgeErr := core.ExtractBridgeError(sdktypes.NewIMError(sdktypes.ErrorCodeRateLimited, "too many", "ipc-req-1006", 429))
+	rpcErr := RPCError{
+		Code:       "chat_error",
+		ErrorCode:  bridgeErr.Code,
+		ErrorName:  bridgeErr.ErrorName,
+		RequestID:  bridgeErr.RequestID,
+		HTTPStatus: bridgeErr.HTTPStatus,
+		Kind:       bridgeErr.Kind,
+		Message:    bridgeErr.Message,
+	}
+	if rpcErr.ErrorCode != 1006 || rpcErr.RequestID != "ipc-req-1006" || rpcErr.HTTPStatus != 429 {
+		t.Fatalf("unexpected RPCError metadata: %+v", rpcErr)
 	}
 }

@@ -108,6 +108,11 @@ func (r *DeskRuntime) bridgeCoreEvents(ch <-chan core.Event, app *application.Ap
 			if p, ok := ev.Data.(core.AppErrorEvent); ok {
 				app.Event.Emit(EventAppError, AppErrorEvent{
 					ConversationID: p.ConversationID,
+					Code:           p.Code,
+					ErrorName:      p.ErrorName,
+					RequestID:      p.RequestID,
+					HTTPStatus:     p.HTTPStatus,
+					Kind:           p.Kind,
 					Message:        p.Message,
 				})
 			}

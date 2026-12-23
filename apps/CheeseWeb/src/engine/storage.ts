@@ -1,3 +1,4 @@
+import { normalizeAppLocale } from "@cheeseim/ui";
 import type {
   EndpointConfig,
   Preferences,
@@ -21,6 +22,7 @@ export const defaultEndpoints: EndpointConfig = {
 
 export const defaultPreferences: Preferences = {
   theme: "dark",
+  locale: "zh-CN",
   density: "comfortable",
   sendKey: "enter",
   soundEnabled: true,
@@ -74,6 +76,7 @@ export function loadPreferences(): Preferences {
     const parsed = JSON.parse(raw) as Partial<Preferences>;
     return {
       theme: parsed.theme ?? defaultPreferences.theme,
+      locale: normalizeAppLocale(parsed.locale),
       density: parsed.density ?? defaultPreferences.density,
       sendKey: parsed.sendKey ?? defaultPreferences.sendKey,
       soundEnabled: parsed.soundEnabled ?? defaultPreferences.soundEnabled,

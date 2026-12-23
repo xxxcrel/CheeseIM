@@ -56,5 +56,10 @@ type ForceLogoutEvent struct {
 // AppErrorEvent 推送后台同步或实时通道错误提示。
 type AppErrorEvent struct {
 	ConversationID string `json:"conversationId,omitempty"`
+	Code           int    `json:"code,omitempty"`
+	ErrorName      string `json:"errorName,omitempty"`
+	RequestID      string `json:"requestId,omitempty"`
+	HTTPStatus     int    `json:"httpStatus,omitempty"`
+	Kind           string `json:"kind,omitempty"`
 	Message        string `json:"message"`
 }

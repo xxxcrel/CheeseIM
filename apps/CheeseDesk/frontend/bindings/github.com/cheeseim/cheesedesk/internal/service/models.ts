@@ -17,6 +17,11 @@ import * as types$0 from "../../../cheeseim-go-sdk/types/models.js";
  */
 export class AppErrorEvent {
     "conversationId"?: string;
+    "code"?: number;
+    "errorName"?: string;
+    "requestId"?: string;
+    "httpStatus"?: number;
+    "kind"?: string;
     "message": string;
 
     /** Creates a new AppErrorEvent instance. */

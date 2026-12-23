@@ -5,6 +5,7 @@ import {
   EyeOff,
   Image,
   KeyRound,
+  Languages,
   Lock,
   Moon,
   Phone,
@@ -13,6 +14,12 @@ import {
   Sun,
   UserRound,
 } from "lucide-react";
+import {
+  extractStructuredError,
+  formatErrorDisplay,
+  normalizeAppLocale,
+  type StructuredErrorInfo,
+} from "../../../i18n/errors/index";
 import { useIMPlatform, useIMStore } from "../context/IMStoreContext";
 import { resolveEffectiveTheme } from "../utils/format";
 import { getWallpaperPreset, nextWallpaperMode } from "../utils/wallpapers";
@@ -65,7 +72,9 @@ export function LoginView() {
   const [rememberAccount, setRememberAccount] = useState(initialAccount.remember);
   const [showPassword, setShowPassword] = useState(false);
   const [rawToken, setRawToken] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<StructuredErrorInfo | null>(null);
+  const locale = normalizeAppLocale(preferences.locale);
+  const error = errorInfo ? formatErrorDisplay(locale, errorInfo) : null;
 
   const effectiveTheme = resolveEffectiveTheme(preferences.theme);
   const wallpaper = preferences.wallpaper || "mist";
@@ -88,7 +97,7 @@ export function LoginView() {
 
   const handlePhoneSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setErrorInfo(null);
     clearForceLogoutNotice();
     try {
       try {
@@ -102,18 +111,18 @@ export function LoginView() {
       }
       await loginWithPhone(phone, password);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err || "登录失败"));
+      setErrorInfo(extractStructuredError(err));
     }
   };
 
   const handleTokenSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setErrorInfo(null);
     clearForceLogoutNotice();
     try {
       await loginWithToken(rawToken);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err || "Token 登录失败"));
+      setErrorInfo(extractStructuredError(err));
     }
   };
 
@@ -166,7 +175,7 @@ export function LoginView() {
                 glassSize="md"
                 glassIconOnly
                 onClick={() => {
-                  setError(null);
+                  setErrorInfo(null);
                   setView("config");
                 }}
                 aria-label="服务端点与高级配置"
@@ -180,7 +189,7 @@ export function LoginView() {
                 variant="subtle"
                 glassSize="sm"
                 onClick={() => {
-                  setError(null);
+                  setErrorInfo(null);
                   setView("login");
                 }}
                 aria-label="返回登录"
@@ -218,6 +227,16 @@ export function LoginView() {
                     icon: <Sparkles size={16} />,
                     onClick: () =>
                       void updatePreferences({ liquidGlass: !preferences.liquidGlass }),
+                  },
+                  {
+                    key: "locale",
+                    ariaLabel: locale === "zh-CN" ? "Switch to English" : "切换为中文",
+                    title: locale === "zh-CN" ? "Switch to English" : "切换为中文",
+                    icon: <Languages size={16} />,
+                    onClick: () =>
+                      void updatePreferences({
+                        locale: locale === "zh-CN" ? "en-US" : "zh-CN",
+                      }),
                   },
                   {
                     key: "theme",
@@ -353,7 +372,7 @@ export function LoginView() {
                   <button
                     type="button"
                     onClick={() => {
-                      setError(null);
+                      setErrorInfo(null);
                       setView("token");
                     }}
                     className="border-0 bg-transparent p-0 text-xs cursor-pointer transition-colors hover:underline"
@@ -375,7 +394,7 @@ export function LoginView() {
                   <button
                     type="button"
                     onClick={() => {
-                      setError(null);
+                      setErrorInfo(null);
                       setView("token");
                     }}
                     className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-[7px] border-0 cursor-pointer transition-colors"

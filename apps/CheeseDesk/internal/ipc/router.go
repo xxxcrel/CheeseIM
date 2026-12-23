@@ -15,9 +15,22 @@ func (s *Server) dispatch(req Request) Response {
 		if code == "" {
 			code = "internal"
 		}
+		bridgeErr := core.ExtractBridgeError(err)
+		msg := bridgeErr.Message
+		if msg == "" {
+			msg = err.Error()
+		}
 		return Response{
-			ID:    req.ID,
-			Error: &RPCError{Code: code, Message: err.Error()},
+			ID: req.ID,
+			Error: &RPCError{
+				Code:       code,
+				ErrorCode:  bridgeErr.Code,
+				ErrorName:  bridgeErr.ErrorName,
+				RequestID:  bridgeErr.RequestID,
+				HTTPStatus: bridgeErr.HTTPStatus,
+				Kind:       bridgeErr.Kind,
+				Message:    msg,
+			},
 		}
 	}
 	encoded, encErr := encodeResult(result)

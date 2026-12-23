@@ -103,9 +103,21 @@ const (
 	ToastKindError   ToastKind = "error"
 )
 
+// ErrorMeta 保存用于 UI 多语言重渲染的结构化错误元数据。
+type ErrorMeta struct {
+	Code           int
+	ErrorName      string
+	ErrorKey       string
+	RequestID      string
+	HTTPStatus     int
+	Kind           string
+	TrustedMessage string
+}
+
 type Toast struct {
 	Kind    ToastKind
 	Message string
+	Error   *ErrorMeta
 	At      time.Time
 }
 

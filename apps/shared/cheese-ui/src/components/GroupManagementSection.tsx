@@ -17,6 +17,12 @@ import {
   UserPlus,
   Volume2,
 } from "lucide-react";
+import {
+  extractStructuredError,
+  formatErrorDisplay,
+  normalizeAppLocale,
+  type StructuredErrorInfo,
+} from "../../../i18n/errors/index";
 import { useIMStore } from "../context/IMStoreContext";
 import {
   canManageGroupMember,
@@ -80,11 +86,13 @@ export function GroupManagementSection({
   const updateMyGroupNickname = useIMStore((s) => s.updateMyGroupNickname);
   const uploadAvatar = useIMStore((s) => s.uploadAvatar);
   const showToast = useIMStore((s) => s.showToast);
+  const locale = normalizeAppLocale(useIMStore((s) => s.preferences.locale));
 
   const [detail, setDetail] = useState<GroupDetailRecord | null>(null);
   const [members, setMembers] = useState<GroupMemberRecord[]>([]);
   const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadErrorInfo, setLoadErrorInfo] = useState<StructuredErrorInfo | null>(null);
+  const loadError = loadErrorInfo ? formatErrorDisplay(locale, loadErrorInfo) : null;
   const [busy, setBusy] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [memberSearch, setMemberSearch] = useState("");
@@ -104,11 +112,11 @@ export function GroupManagementSection({
   const loadGroupState = useCallback(async () => {
     if (!groupId || dismissed) return;
     if (!getGroupDetail || !listGroupMembers) {
-      setLoadError("当前客户端版本尚未加载群详情接口，请刷新页面");
+      setLoadErrorInfo({ trustedMessage: "当前客户端版本尚未加载群详情接口，请刷新页面" });
       return;
     }
     setLoading(true);
-    setLoadError(null);
+    setLoadErrorInfo(null);
     try {
       const [d, m] = await Promise.all([
         getGroupDetail(groupId),
@@ -124,7 +132,7 @@ export function GroupManagementSection({
       const me = (m ?? []).find((item) => item.userId === session?.userId);
       setMyNickInput(me?.groupNickname || "");
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "加载群资料与成员失败");
+      setLoadErrorInfo(extractStructuredError(err));
     } finally {
       setLoading(false);
     }
@@ -170,7 +178,8 @@ export function GroupManagementSection({
         await loadGroupState();
       }
     } catch (err) {
-      showToast("error", err instanceof Error ? err.message : "群操作失败");
+      const info = extractStructuredError(err);
+      showToast("error", formatErrorDisplay(locale, info), info);
     } finally {
       setBusy(false);
     }

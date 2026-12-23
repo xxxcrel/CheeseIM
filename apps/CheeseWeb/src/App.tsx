@@ -7,9 +7,11 @@ import {
   ConversationInspector,
   ConversationList,
   CreateGroupModal,
+  formatErrorDisplay,
   IMStoreProvider,
   LoginView,
   NavRail,
+  normalizeAppLocale,
   SearchModal,
   SettingsPane,
   StageBackdrop,
@@ -100,6 +102,9 @@ export function App() {
 
   const showOfflineBanner =
     connectionState === "disconnected" || connectionState === "reconnecting";
+  const locale = normalizeAppLocale(preferences.locale);
+  const isEn = locale === "en-US";
+  const toastText = toast?.error ? formatErrorDisplay(locale, toast.error) : toast?.text;
 
   return (
     <IMStoreProvider store={useWebStore} platform={webPlatform}>
@@ -129,8 +134,12 @@ export function App() {
                 <span className="flex items-center gap-2">
                   <WifiOff size={14} />
                   {connectionState === "reconnecting"
-                    ? `实时网关连接中断，正在第 ${Math.max(1, reconnectAttempts)} 次自动重连...`
-                    : "实时网关已断开，消息发送与即时送达暂不可用"}
+                    ? isEn
+                      ? `Realtime gateway interrupted. Reconnecting (attempt ${Math.max(1, reconnectAttempts)})...`
+                      : `实时网关连接中断，正在第 ${Math.max(1, reconnectAttempts)} 次自动重连...`
+                    : isEn
+                      ? "Realtime gateway disconnected. Message sending and live delivery are unavailable."
+                      : "实时网关已断开，消息发送与即时送达暂不可用"}
                 </span>
                 <button
                   type="button"
@@ -143,7 +152,7 @@ export function App() {
                   }}
                 >
                   <RefreshCw size={12} />
-                  立即重连
+                  {isEn ? "Reconnect" : "立即重连"}
                 </button>
               </div>
             )}
@@ -198,7 +207,7 @@ export function App() {
                 ) : (
                   <CheckCircle2 size={15} style={{ color: "var(--status-ok)" }} />
                 )}
-                <span>{toast.text}</span>
+                <span>{toastText}</span>
               </div>
             </div>
           )}

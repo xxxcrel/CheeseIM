@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
 import { MessageSquare, UserPlus } from "lucide-react";
+import {
+  extractStructuredError,
+  formatErrorDisplay,
+  normalizeAppLocale,
+  type StructuredErrorInfo,
+} from "../../../i18n/errors/index";
 import { useIMStore } from "../context/IMStoreContext";
 import { ModalShell } from "./ui/ModalShell";
 import {
@@ -16,16 +22,20 @@ export function AddFriendModal() {
   const sendFriendRequest = useIMStore((s) => s.sendFriendRequest);
   const openDirectChat = useIMStore((s) => s.openDirectChat);
   const showToast = useIMStore((s) => s.showToast);
+  const locale = normalizeAppLocale(useIMStore((s) => s.preferences.locale));
 
   const [tab, setTab] = useState<ModalTab>("friend");
   const [targetUserId, setTargetUserId] = useState("");
   const [message, setMessage] = useState("你好，请通过好友验证");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<StructuredErrorInfo | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const error = errorInfo ? formatErrorDisplay(locale, errorInfo) : validationError;
 
   useEffect(() => {
     if (open) {
-      setError(null);
+      setErrorInfo(null);
+      setValidationError(null);
       setTargetUserId("");
       setTab("friend");
     }
@@ -37,10 +47,12 @@ export function AddFriendModal() {
     e.preventDefault();
     const uid = targetUserId.trim();
     if (!uid) {
-      setError("请输入对方 User ID");
+      setErrorInfo(null);
+      setValidationError(locale === "en-US" ? "Please enter a user ID." : "请输入对方 User ID");
       return;
     }
-    setError(null);
+    setErrorInfo(null);
+    setValidationError(null);
     setBusy(true);
     try {
       if (tab === "friend") {
@@ -51,9 +63,9 @@ export function AddFriendModal() {
         await openDirectChat(uid, uid);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "操作失败";
-      setError(msg);
-      showToast("error", msg);
+      const info = extractStructuredError(err);
+      setErrorInfo(info);
+      showToast("error", formatErrorDisplay(locale, info), info);
     } finally {
       setBusy(false);
     }
@@ -76,7 +88,8 @@ export function AddFriendModal() {
             value={tab}
             onValueChange={(next) => {
               setTab(next);
-              setError(null);
+              setErrorInfo(null);
+              setValidationError(null);
             }}
             options={[
               { value: "friend", label: "加为好友", icon: <UserPlus size={14} /> },

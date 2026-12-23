@@ -1,4 +1,5 @@
 import { WifiOff } from "lucide-react";
+import { normalizeAppLocale } from "../../../../i18n/errors/index";
 import { useIMStore } from "../../context/IMStoreContext";
 
 /**
@@ -8,8 +9,23 @@ export function OfflineBanner() {
   const connectionState = useIMStore((s) => s.connectionState);
   const reconnectAttempts = useIMStore((s) => s.reconnectAttempts);
   const reconnect = useIMStore((s) => s.reconnect);
+  const locale = normalizeAppLocale(useIMStore((s) => s.preferences.locale));
 
   if (connectionState === "connected") return null;
+
+  const isEn = locale === "en-US";
+  const statusText =
+    connectionState === "reconnecting"
+      ? isEn
+        ? `Disconnected. Reconnecting (attempt ${reconnectAttempts})...`
+        : `连接已断开，正在执行第 ${reconnectAttempts} 次自动重连...`
+      : connectionState === "connecting" || connectionState === "authenticating"
+        ? isEn
+          ? "Connecting to gateway and syncing conversations..."
+          : "正在连接网关并同步增量会话..."
+        : isEn
+          ? "Gateway connection disconnected"
+          : "网关连接已断开";
 
   return (
     <div
@@ -22,13 +38,7 @@ export function OfflineBanner() {
     >
       <div className="flex items-center gap-2">
         <WifiOff size={13} />
-        <span>
-          {connectionState === "reconnecting"
-            ? `连接已断开，正在执行第 ${reconnectAttempts} 次自动重连...`
-            : connectionState === "connecting" || connectionState === "authenticating"
-              ? "正在连接网关并同步增量会话..."
-              : "网关连接已断开"}
-        </span>
+        <span>{statusText}</span>
       </div>
       <button
         type="button"
@@ -36,7 +46,7 @@ export function OfflineBanner() {
         className="text-xs font-medium underline bg-transparent border-0 cursor-pointer"
         style={{ color: "var(--status-warn)" }}
       >
-        立即重连
+        {isEn ? "Reconnect" : "立即重连"}
       </button>
     </div>
   );

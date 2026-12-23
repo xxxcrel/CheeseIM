@@ -37,10 +37,15 @@ type Response struct {
 	Error  *RPCError       `json:"error,omitempty"`
 }
 
-// RPCError 描述标准化的本地 IPC 错误码与消息。
+// RPCError 描述标准化的本地 IPC 错误码与消息，并保留透传的业务数字码与 requestId。
 type RPCError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code       string `json:"code"`
+	ErrorCode  int    `json:"errorCode,omitempty"`
+	ErrorName  string `json:"errorName,omitempty"`
+	RequestID  string `json:"requestId,omitempty"`
+	HTTPStatus int    `json:"httpStatus,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Message    string `json:"message"`
 }
 
 // EventFrame 表示服务端向已连接 UI 壳推送的异步事件帧。

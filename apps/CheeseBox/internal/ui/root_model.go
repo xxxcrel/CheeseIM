@@ -337,13 +337,17 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleEngineEvent(msg.event)
 	case loginErrorMsg:
 		m.appStore.SetConnectionStatus(mapConnectionState(m.engine.Session().State))
-		m.login.SetError(msg.err.Error())
-		m.appStore.PushToast(domain.ToastKindError, msg.err.Error())
-		m.debugLog.AppendError("LOGIN " + msg.err.Error())
+		meta := ExtractErrorMeta(msg.err)
+		formatted := FormatErrorDisplay(m.locale, meta)
+		m.login.SetErrorMeta(meta)
+		m.appStore.PushErrorToast(formatted, meta)
+		m.debugLog.AppendError("LOGIN " + formatted)
 		return m, nil
 	case appErrorMsg:
-		m.appStore.PushToast(domain.ToastKindError, msg.err.Error())
-		m.debugLog.AppendError(msg.err.Error())
+		meta := ExtractErrorMeta(msg.err)
+		formatted := FormatErrorDisplay(m.locale, meta)
+		m.appStore.PushErrorToast(formatted, meta)
+		m.debugLog.AppendError(formatted)
 		return m, nil
 	case ReconnectMsg:
 		if m.engine.Session().UserID == "" {
@@ -357,7 +361,12 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		updated, cmd := m.login.Update(msg)
 		m.login = updated.(LoginModel)
 		m.theme = m.login.theme
-		m.locale = m.login.locale
+		if m.locale != m.login.locale {
+			m.locale = m.login.locale
+			if m.appStore.Toast.Error != nil {
+				m.appStore.Toast.Message = FormatErrorDisplay(m.locale, *m.appStore.Toast.Error)
+			}
+		}
 		m.app.SetTheme(m.theme)
 		m.app.SetLocale(m.locale)
 		return m, cmd
@@ -366,7 +375,12 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	updated, cmd := m.app.Update(msg)
 	m.app = updated.(AppModel)
 	m.theme = m.app.theme
-	m.locale = m.app.locale
+	if m.locale != m.app.locale {
+		m.locale = m.app.locale
+		if m.appStore.Toast.Error != nil {
+			m.appStore.Toast.Message = FormatErrorDisplay(m.locale, *m.appStore.Toast.Error)
+		}
+	}
 	return m, cmd
 }
 
@@ -1092,8 +1106,13 @@ func (m RootModel) handleEngineEvent(event engine.Event) (tea.Model, tea.Cmd) {
 		return m, nil
 	case engine.EventError:
 		if event.Err != nil {
-			m.appStore.PushToast(domain.ToastKindError, event.Err.Error())
-			m.debugLog.AppendError(event.Err.Error())
+			meta := ExtractErrorMeta(event.Err)
+			if meta.RequestID == "" && event.RequestID != "" {
+				meta.RequestID = event.RequestID
+			}
+			formatted := FormatErrorDisplay(m.locale, meta)
+			m.appStore.PushErrorToast(formatted, meta)
+			m.debugLog.AppendError(formatted)
 		}
 		return m, m.waitEngineEventCmd()
 	default:

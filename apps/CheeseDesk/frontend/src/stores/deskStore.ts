@@ -5,10 +5,13 @@ import {
   buildGroupConversationId,
   ChatType,
   deriveTargetFromConversationId,
+  extractStructuredError,
   formatBytes,
+  formatErrorDisplay,
   inferMediaTypeFromFile,
   isNotificationConversation,
   MessageStatus,
+  normalizeAppLocale,
   normalizeWallpaperMode,
   PlatformType,
   readImageDimensions,
@@ -87,6 +90,7 @@ const defaultEndpoints: EndpointConfig = {
 
 const defaultPreferences: UIPreferences = {
   theme: "dark",
+  locale: "zh-CN",
   wallpaper: "mist",
   liquidGlass: false,
   density: "comfortable",
@@ -316,6 +320,7 @@ function mapGoPreferences(raw?: GoPreferences | null, releaseOverride?: boolean)
 
   return {
     theme,
+    locale: normalizeAppLocale(raw?.locale),
     wallpaper: normalizeWallpaperMode(raw?.wallpaper, "mist"),
     liquidGlass: Boolean(raw?.liquidGlass ?? defaultPreferences.liquidGlass),
     density,
@@ -330,6 +335,7 @@ function mapGoPreferences(raw?: GoPreferences | null, releaseOverride?: boolean)
 function toGoPreferences(prefs: UIPreferences): GoPreferences {
   return {
     theme: prefs.theme,
+    locale: normalizeAppLocale(prefs.locale),
     wallpaper: prefs.wallpaper || "mist",
     liquidGlass: Boolean(prefs.liquidGlass),
     density: prefs.density,
@@ -463,6 +469,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
   forceLogoutNotice: null,
   authBusy: false,
   diagnostics: null,
+  failedMessageErrors: {},
 
   hydrateFromBackend: async () => {
     try {
@@ -533,7 +540,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
         });
       }
     } catch (err) {
-      get().showToast("error", String(err));
+      get().showErrorToast?.(err);
     }
   },
 
@@ -552,7 +559,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       lastGoPreferences = saved;
       set({ preferences: mapGoPreferences(saved) });
     } catch (err) {
-      get().showToast("error", `保存偏好失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 
@@ -624,7 +631,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
         get().showToast("info", "已重新连接并完成增量同步");
       } catch (err) {
         set({ connectionState: "disconnected" });
-        get().showToast("error", `重连失败: ${String(err)}`);
+        get().showErrorToast?.(err);
       } finally {
         reconnectInFlight = null;
       }
@@ -643,15 +650,21 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
     })),
   setReplyTarget: (target) => set({ replyTarget: target }),
 
-  showToast: (kind: ToastNotice["kind"], text: string) => {
+  showToast: (kind: ToastNotice["kind"], text: string, error) => {
     if (toastTimer) clearTimeout(toastTimer);
     const id = ++toastSeq;
-    set({ toast: { id, kind, text } });
+    set({ toast: { id, kind, text, error } });
     toastTimer = setTimeout(() => {
       if (get().toast?.id === id) {
         set({ toast: null });
       }
     }, 3200);
+  },
+
+  showErrorToast: (err, fallbackKey = "GENERIC_ERROR") => {
+    const locale = normalizeAppLocale(get().preferences.locale);
+    const info = extractStructuredError(err, fallbackKey);
+    get().showToast("error", formatErrorDisplay(locale, info), info);
   },
 
   clearToast: () => {
@@ -696,7 +709,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       }
     } catch (err) {
       set({ loadingMessages: false });
-      get().showToast("error", `加载会话失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 
@@ -802,7 +815,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       });
     } catch (err) {
       set({ loadingOlder: false });
-      get().showToast("error", `拉取历史消息失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 
@@ -818,7 +831,17 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
         replyTarget: null,
       }));
     } catch (err) {
-      get().showToast("error", `发送失败: ${String(err)}`);
+      const info = extractStructuredError(err);
+      const latestFailed = [...get().activeMessages]
+        .reverse()
+        .find((m) => m.conversationId === conversationId && m.deliveryState === "failed");
+      if (latestFailed) {
+        const key = latestFailed.clientMsgId || latestFailed.localId;
+        set((prev) => ({
+          failedMessageErrors: { ...prev.failedMessageErrors, [key]: info },
+        }));
+      }
+      get().showErrorToast?.(err);
     }
   },
 
@@ -841,7 +864,17 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       );
       set({ replyTarget: null });
     } catch (err) {
-      get().showToast("error", `发送附件失败: ${String(err)}`);
+      const info = extractStructuredError(err);
+      const latestFailed = [...get().activeMessages]
+        .reverse()
+        .find((m) => m.conversationId === conversationId && m.deliveryState === "failed");
+      if (latestFailed) {
+        const key = latestFailed.clientMsgId || latestFailed.localId;
+        set((prev) => ({
+          failedMessageErrors: { ...prev.failedMessageErrors, [key]: info },
+        }));
+      }
+      get().showErrorToast?.(err);
     }
   },
 
@@ -868,7 +901,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
     try {
       await ChatService.RevokeMessage(conversationId, serverMsgId, "user_revoke");
     } catch (err) {
-      get().showToast("error", `撤回失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 
@@ -887,7 +920,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       }));
       get().showToast("info", pinned ? "会话已置顶" : "已取消置顶");
     } catch (err) {
-      get().showToast("error", `置顶操作失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 
@@ -908,7 +941,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
             : "已屏蔽该会话消息",
       );
     } catch (err) {
-      get().showToast("error", `更新提醒设置失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 
@@ -925,7 +958,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       }));
       get().showToast("info", "已移除该会话");
     } catch (err) {
-      get().showToast("error", `删除会话失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 
@@ -944,7 +977,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
         ),
       }));
     } catch (err) {
-      get().showToast("error", `标记已读失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 
@@ -956,7 +989,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       ]);
       set({ roster: mapRoster(roster), blacklist: blacklist ?? [] });
     } catch (err) {
-      get().showToast("error", `刷新联系人失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 
@@ -994,7 +1027,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       set({ blacklist: list ?? [] });
       get().showToast("info", `已将 ${targetUserId} 加入黑名单`);
     } catch (err) {
-      get().showToast("error", `拉黑失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 
@@ -1007,7 +1040,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       set({ blacklist: list ?? [] });
       get().showToast("info", `已将 ${targetUserId} 移出黑名单`);
     } catch (err) {
-      get().showToast("error", `取消拉黑失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 
@@ -1127,7 +1160,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       set({ userReceiveOpt: receiveOpt });
       get().showToast("info", "全局消息接收策略已同步到服务端");
     } catch (err) {
-      get().showToast("error", `更新全局设置失败: ${String(err)}`);
+      get().showErrorToast?.(err);
     }
   },
 

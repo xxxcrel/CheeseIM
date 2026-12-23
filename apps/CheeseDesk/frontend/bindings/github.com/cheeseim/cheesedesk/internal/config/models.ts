@@ -15,6 +15,11 @@ export class Preferences {
     "theme": string;
 
     /**
+     * Locale 支持 zh-CN / en-US。
+     */
+    "locale": string;
+
+    /**
      * Wallpaper 控制登录页与聊天画布背景（none / mist / dune / forest / stone / fjord / arch / alpine / ocean / dyn-* / solid-*）。
      */
     "wallpaper": string;
@@ -58,6 +63,9 @@ export class Preferences {
     constructor($$source: Partial<Preferences> = {}) {
         if (!("theme" in $$source)) {
             this["theme"] = "";
+        }
+        if (!("locale" in $$source)) {
+            this["locale"] = "";
         }
         if (!("wallpaper" in $$source)) {
             this["wallpaper"] = "";

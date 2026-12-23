@@ -737,8 +737,12 @@ func (m AppModel) renderBottomBar(theme Theme, width int) string {
 
 	left := theme.hintStyle().Render(" " + hints)
 	right := ""
-	if m.store.Toast.Message != "" {
-		msg := truncateRunes(m.store.Toast.Message, max(20, width/2))
+	toastMsg := m.store.Toast.Message
+	if m.store.Toast.Error != nil {
+		toastMsg = FormatErrorDisplay(m.locale, *m.store.Toast.Error)
+	}
+	if toastMsg != "" {
+		msg := truncateRunes(toastMsg, max(20, width/2))
 		switch m.store.Toast.Kind {
 		case domain.ToastKindError:
 			right = theme.errorStyle().Render("× " + msg + " ")
@@ -1359,6 +1363,8 @@ func renderDeliveryCheckmark(item domain.MessageItem, theme Theme) string {
 		return theme.hintStyle().Render("✓✓")
 	case "read":
 		return theme.readCheckStyle().Render("✓✓")
+	case "failed":
+		return theme.errorStyle().Render("×")
 	default:
 		return ""
 	}

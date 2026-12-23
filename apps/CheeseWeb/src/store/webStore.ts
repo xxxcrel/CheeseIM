@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import { CheeseSyncEngine, decodeImTokenClaims } from "@cheeseim/sdk";
-import { readImageDimensions } from "@cheeseim/ui";
+import {
+  extractStructuredError,
+  formatErrorDisplay,
+  normalizeAppLocale,
+  readImageDimensions,
+} from "@cheeseim/ui";
 import {
   getOrCreateWebDeviceId,
   loadEndpoints,
@@ -40,6 +45,7 @@ const emptyRoster: RosterSnapshot = {
 
 let toastSeq = 1;
 const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let lastCommandErrorNotice: { message: string; at: number } | null = null;
 
 function playSubtleChime(): void {
   try {
@@ -197,8 +203,22 @@ function ensureEngine(get: () => WebStoreState, set: (partial: Partial<WebStoreS
     onUserAvatarsChanged: (userAvatars) => {
       set({ userAvatars });
     },
+    onCommandError: (err) => {
+      lastCommandErrorNotice = {
+        message: err.message || `Protocol error (${err.code})`,
+        at: Date.now(),
+      };
+      get().showErrorToast?.(err);
+    },
     onError: (msg) => {
-      get().showToast("error", msg);
+      if (
+        lastCommandErrorNotice &&
+        Date.now() - lastCommandErrorNotice.at < 200 &&
+        lastCommandErrorNotice.message === msg
+      ) {
+        return;
+      }
+      get().showErrorToast?.(new Error(msg));
     },
   }, { readImageDimensions });
   return engineInstance;
@@ -235,6 +255,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
   toast: null,
   forceLogoutNotice: null,
   authBusy: false,
+  failedMessageErrors: {},
 
   init: async () => {
     applyVisualPreferences(get().preferences);
@@ -376,14 +397,20 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
     set({ draftsByConv });
   },
 
-  showToast: (kind, text) => {
+  showToast: (kind, text, error) => {
     const id = toastSeq++;
-    set({ toast: { id, kind, text } });
+    set({ toast: { id, kind, text, error } });
     setTimeout(() => {
       if (get().toast?.id === id) {
         set({ toast: null });
       }
     }, 3600);
+  },
+
+  showErrorToast: (err, fallbackKey = "GENERIC_ERROR") => {
+    const locale = normalizeAppLocale(get().preferences.locale);
+    const info = extractStructuredError(err, fallbackKey);
+    get().showToast("error", formatErrorDisplay(locale, info), info);
   },
 
   clearToast: () => set({ toast: null }),
@@ -421,7 +448,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
         await engine.markConversationRead(conversationId);
       }
     } catch (err) {
-      get().showToast("error", err instanceof Error ? err.message : "拉取消息失败");
+      get().showErrorToast?.(err);
     } finally {
       if (get().activeConversationId === conversationId) {
         set({ loadingMessages: false });
@@ -466,7 +493,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
         set({ hasMoreOlder: res.hasMore });
       }
     } catch (err) {
-      get().showToast("error", err instanceof Error ? err.message : "加载历史消息失败");
+      get().showErrorToast?.(err);
     } finally {
       set({ loadingOlder: false });
     }
@@ -484,7 +511,20 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
         reply ? { serverMsgId: reply.serverMsgId, preview: reply.preview } : undefined,
       );
     } catch (err) {
-      get().showToast("error", err instanceof Error ? err.message : "发送失败");
+      const info = extractStructuredError(err);
+      const latestFailed = [...get().activeMessages]
+        .reverse()
+        .find((m) => m.conversationId === conversationId && m.deliveryState === "failed");
+      if (latestFailed) {
+        const key = latestFailed.clientMsgId || latestFailed.localId;
+        set({
+          failedMessageErrors: {
+            ...get().failedMessageErrors,
+            [key]: info,
+          },
+        });
+      }
+      get().showErrorToast?.(err);
     }
   },
 
@@ -501,7 +541,20 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
         meta?.durationMs ? { durationMs: meta.durationMs } : undefined,
       );
     } catch (err) {
-      get().showToast("error", err instanceof Error ? err.message : "发送附件失败");
+      const info = extractStructuredError(err);
+      const latestFailed = [...get().activeMessages]
+        .reverse()
+        .find((m) => m.conversationId === conversationId && m.deliveryState === "failed");
+      if (latestFailed) {
+        const key = latestFailed.clientMsgId || latestFailed.localId;
+        set({
+          failedMessageErrors: {
+            ...get().failedMessageErrors,
+            [key]: info,
+          },
+        });
+      }
+      get().showErrorToast?.(err);
     }
   },
 
@@ -521,7 +574,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
       await engine.revokeMessage(conversationId, serverMsgId);
       get().showToast("info", "已撤回消息");
     } catch (err) {
-      get().showToast("error", err instanceof Error ? err.message : "撤回失败");
+      get().showErrorToast?.(err);
     }
   },
 
@@ -536,7 +589,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
       await engine.setConversationPinned(conversationId, pinned);
       get().showToast("info", pinned ? "已置顶会话" : "已取消置顶");
     } catch (err) {
-      get().showToast("error", err instanceof Error ? err.message : "更新置顶失败");
+      get().showErrorToast?.(err);
     }
   },
 
@@ -546,7 +599,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
       await engine.setConversationReceiveOpt(conversationId, recvMsgOpt);
       get().showToast("info", "已更新会话接收设置");
     } catch (err) {
-      get().showToast("error", err instanceof Error ? err.message : "更新接收设置失败");
+      get().showErrorToast?.(err);
     }
   },
 
@@ -560,7 +613,7 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
       }
       get().showToast("info", "已删除会话");
     } catch (err) {
-      get().showToast("error", err instanceof Error ? err.message : "删除会话失败");
+      get().showErrorToast?.(err);
     }
   },
 

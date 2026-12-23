@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FileClock,
   Flame,
+  Languages,
   Layers,
   Network,
   Pause,
@@ -25,6 +26,13 @@ import {
   Workflow,
   Wrench,
 } from "lucide-react";
+import {
+  extractStructuredError,
+  formatErrorDisplay,
+  normalizeAppLocale,
+  type AppLocale,
+  type StructuredErrorInfo,
+} from "../../shared/i18n/errors/index";
 import {
   opsApi,
   type OpsAuditLog,
@@ -59,7 +67,18 @@ function formatTime(ms?: number): string {
   return new Date(ms).toLocaleString("zh-CN", { hour12: false });
 }
 
+const OPS_LOCALE_KEY = "cheeseops:locale:v1";
+
+function loadOpsLocale(): AppLocale {
+  try {
+    return normalizeAppLocale(localStorage.getItem(OPS_LOCALE_KEY));
+  } catch {
+    return "zh-CN";
+  }
+}
+
 export function App() {
+  const [locale, setLocale] = useState<AppLocale>(loadOpsLocale);
   const [tab, setTab] = useState<NavKey>("overview");
   const [overview, setOverview] = useState<OpsOverviewResponse | null>(null);
   const [connections, setConnections] = useState<OpsConnectionDistribution | null>(null);
@@ -84,8 +103,23 @@ export function App() {
   const [audits, setAudits] = useState<OpsAuditLog[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<StructuredErrorInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const error = useMemo(
+    () => (errorInfo ? formatErrorDisplay(locale, errorInfo) : null),
+    [errorInfo, locale],
+  );
+
+  const toggleLocale = () => {
+    const next: AppLocale = locale === "zh-CN" ? "en-US" : "zh-CN";
+    setLocale(next);
+    try {
+      localStorage.setItem(OPS_LOCALE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const [logTargetNode, setLogTargetNode] = useState<OpsNodeView | null>(null);
   const [loggerName, setLoggerName] = useState("postoffice");
@@ -96,7 +130,7 @@ export function App() {
 
   const refresh = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setErrorInfo(null);
     try {
       const [ov, conn, listenerList, lagResp, schemaList, versionList, ruleList, markedList, auditList] =
         await Promise.all([
@@ -125,7 +159,7 @@ export function App() {
       setMarkedHits(markedList);
       setAudits(auditList);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载 ops-center 数据失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setLoading(false);
     }
@@ -163,7 +197,7 @@ export function App() {
     );
     if (!confirmed) return;
     setBusyKey(`drain:${node.nodeId}`);
-    setError(null);
+    setErrorInfo(null);
     try {
       await opsApi.updateLifecycle(node.nodeId, {
         action: "DRAIN",
@@ -172,7 +206,7 @@ export function App() {
       });
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "节点排空失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -181,7 +215,7 @@ export function App() {
   const handleToggleListener = async (listener: OpsQueueListener) => {
     const nextPaused = !listener.paused;
     setBusyKey(`queue:${listener.nodeId}:${listener.listenerId}`);
-    setError(null);
+    setErrorInfo(null);
     try {
       await opsApi.updateQueueListenerState(listener.nodeId, listener.listenerId, {
         paused: nextPaused,
@@ -189,7 +223,7 @@ export function App() {
       });
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "切换队列监听状态失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -211,7 +245,7 @@ export function App() {
       parsedValue = Number(rawValue);
     }
     setBusyKey(`cfg:${draftKey}`);
-    setError(null);
+    setErrorInfo(null);
     setNotice(null);
     try {
       const ver = await opsApi.publishRuntimeConfig(item.module, {
@@ -221,7 +255,7 @@ export function App() {
       setNotice(`配置 ${item.key} 已发布生效（v${ver.version}）`);
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "发布动态配置失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -231,7 +265,7 @@ export function App() {
     const ok = window.confirm(`确认将模块 ${ver.moduleKey} 回滚至版本 v${ver.version}？`);
     if (!ok) return;
     setBusyKey(`rollback:${ver.moduleKey}:${ver.version}`);
-    setError(null);
+    setErrorInfo(null);
     setNotice(null);
     try {
       const next = await opsApi.rollbackRuntimeConfig(
@@ -242,7 +276,7 @@ export function App() {
       setNotice(`模块 ${ver.moduleKey} 已回滚并生成新版本 v${next.version}`);
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "配置回滚失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -251,7 +285,7 @@ export function App() {
   const handleCreateFilterRule = async () => {
     if (!newRulePattern.trim()) return;
     setBusyKey("filter:create");
-    setError(null);
+    setErrorInfo(null);
     setNotice(null);
     try {
       await opsApi.createFilterRule(
@@ -269,7 +303,7 @@ export function App() {
       setNotice("规则已保存，点击「发布规则快照」下发至网关生效");
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "新增过滤规则失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -278,7 +312,7 @@ export function App() {
   const handleToggleFilterRule = async (rule: OpsFilterRule) => {
     if (!rule.ruleId) return;
     setBusyKey(`filter:toggle:${rule.ruleId}`);
-    setError(null);
+    setErrorInfo(null);
     try {
       await opsApi.updateFilterRule(
         rule.ruleId,
@@ -287,7 +321,7 @@ export function App() {
       );
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "切换规则状态失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -296,12 +330,12 @@ export function App() {
   const handleDeleteFilterRule = async (ruleId: number) => {
     if (!window.confirm(`确认删除过滤规则 #${ruleId}？`)) return;
     setBusyKey(`filter:del:${ruleId}`);
-    setError(null);
+    setErrorInfo(null);
     try {
       await opsApi.deleteFilterRule(ruleId, "CheeseOps 删除过滤规则");
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "删除过滤规则失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -309,14 +343,14 @@ export function App() {
 
   const handlePublishFilterRules = async () => {
     setBusyKey("filter:publish");
-    setError(null);
+    setErrorInfo(null);
     setNotice(null);
     try {
       const res = await opsApi.publishFilterRules("CheeseOps 控制台发布内容过滤规则");
       setNotice(`规则快照 v${res.version} 已下发（生效规则 ${res.ruleCount} 条，节点 ${res.appliedNodes} 个）`);
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "发布过滤规则快照失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -325,13 +359,13 @@ export function App() {
   const handleDiagnose = async () => {
     if (!diagTargetId.trim()) return;
     setBusyKey("diag:run");
-    setError(null);
+    setErrorInfo(null);
     setNotice(null);
     try {
       const res = await opsApi.diagnoseEntity(diagKind, diagTargetId.trim());
       setDiagResult(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "实体诊断查询失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -344,14 +378,14 @@ export function App() {
       return;
     }
     setBusyKey("diag:repair");
-    setError(null);
+    setErrorInfo(null);
     setNotice(null);
     try {
       const res = await opsApi.repairSeqCache(cid, "CheeseOps 控制台手动驱逐会话 seq 缓存");
       setNotice(`已处理 ${res.redisKey}（evicted=${String(res.evicted)}）`);
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "驱逐 Seq 缓存失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -359,13 +393,13 @@ export function App() {
 
   const handleLoadDlt = async () => {
     setBusyKey("dlt:load");
-    setError(null);
+    setErrorInfo(null);
     setNotice(null);
     try {
       const page = await opsApi.listDltRecords(dltTopic, dltPartition, -1, 50);
       setDltRecords(page.records ?? []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "查询 DLT 死信失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -378,7 +412,7 @@ export function App() {
     );
     if (!reason || !reason.trim()) return;
     setBusyKey(`dlt:redrive:${rec.offset}`);
-    setError(null);
+    setErrorInfo(null);
     setNotice(null);
     try {
       await opsApi.redriveDltRecord(dltTopic, rec.partition, rec.offset, {
@@ -388,7 +422,7 @@ export function App() {
       setNotice(`已重放 ${dltTopic}#${rec.partition}@${rec.offset}`);
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "DLT 重放失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setBusyKey(null);
     }
@@ -397,7 +431,7 @@ export function App() {
   const handleApplyLogLevel = async () => {
     if (!logTargetNode || !loggerName.trim()) return;
     setLogSubmitting(true);
-    setError(null);
+    setErrorInfo(null);
     try {
       await opsApi.updateLogLevel(logTargetNode.nodeId, {
         loggerName: loggerName.trim(),
@@ -409,7 +443,7 @@ export function App() {
       setLogReason("");
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "日志调级失败");
+      setErrorInfo(extractStructuredError(err));
     } finally {
       setLogSubmitting(false);
     }
@@ -501,20 +535,46 @@ export function App() {
               内网回环模式 · 仅探测节点管理端口 /ops/**，控制面停机对业务零传导
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#161b26] border border-[#2a3344] text-[#e6edf3] hover:bg-[#1e2636] cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
-            刷新
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleLocale}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#161b26] border border-[#2a3344] text-[#e6edf3] hover:bg-[#1e2636] cursor-pointer"
+            >
+              <Languages size={13} />
+              {locale === "zh-CN" ? "中文" : "EN"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#161b26] border border-[#2a3344] text-[#e6edf3] hover:bg-[#1e2636] cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+              {locale === "en-US" ? "Refresh" : "刷新"}
+            </button>
+          </div>
         </header>
 
         {error && (
-          <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300">
-            {error}
+          <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300 space-y-1">
+            <div>{error}</div>
+            {errorInfo && (errorInfo.code || errorInfo.httpStatus || errorInfo.requestId) && (
+              <div className="text-[11px] font-mono text-red-200/80">
+                {[
+                  errorInfo.httpStatus ? `HTTP ${errorInfo.httpStatus}` : "",
+                  errorInfo.code ? `Code ${errorInfo.code}` : "",
+                  errorInfo.requestId ? `RequestId ${errorInfo.requestId}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </div>
+            )}
+            {errorInfo?.fieldErrors && errorInfo.fieldErrors.length > 0 && (
+              <div className="text-[11px] font-mono text-red-200/80">
+                {errorInfo.fieldErrors.map((f) => `${f.field}: ${f.code}`).join(", ")}
+              </div>
+            )}
           </div>
         )}
 

@@ -14,6 +14,12 @@ import {
   Terminal,
   User,
 } from "lucide-react";
+import {
+  extractStructuredError,
+  formatErrorDisplay,
+  normalizeAppLocale,
+  type AppLocale,
+} from "../../../i18n/errors/index";
 import { useIMPlatform, useIMStore } from "../context/IMStoreContext";
 import {
   PlatformType,
@@ -64,6 +70,7 @@ export function SettingsPane() {
   const getUIDiagnostics = useIMStore((s) => s.getUIDiagnostics);
   const refreshDiagnostics = useIMStore((s) => s.refreshDiagnostics);
   const showToast = useIMStore((s) => s.showToast);
+  const locale = normalizeAppLocale(preferences.locale);
 
   useIMStore((s) => s.connectionState);
   useIMStore((s) => s.latencyMs);
@@ -97,9 +104,10 @@ export function SettingsPane() {
       const devices = await listOnlineDevices();
       setOnlineDevices(devices ?? []);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "加载在线设备列表失败";
+      const info = extractStructuredError(err);
+      const msg = formatErrorDisplay(locale, info);
       setDevicesError(msg);
-      showToast("error", msg);
+      showToast("error", msg, info);
     } finally {
       setDevicesLoading(false);
     }
@@ -145,7 +153,8 @@ export function SettingsPane() {
         await updateNickname(clean);
       }
     } catch (err) {
-      showToast("error", err instanceof Error ? err.message : "更新昵称失败");
+      const info = extractStructuredError(err);
+      showToast("error", formatErrorDisplay(locale, info), info);
     } finally {
       setBusy(false);
     }
@@ -169,7 +178,8 @@ export function SettingsPane() {
       const avatarUrl = await uploadAvatar(file);
       await updateProfile({ avatarUrl });
     } catch (err) {
-      showToast("error", err instanceof Error ? err.message : "上传头像失败");
+      const info = extractStructuredError(err);
+      showToast("error", formatErrorDisplay(locale, info), info);
     } finally {
       setAvatarBusy(false);
     }
@@ -184,7 +194,8 @@ export function SettingsPane() {
       setKickDeviceId("");
       await refreshOnlineDevices();
     } catch (err) {
-      showToast("error", err instanceof Error ? err.message : "踢设备下线失败");
+      const info = extractStructuredError(err);
+      showToast("error", formatErrorDisplay(locale, info), info);
     } finally {
       setKickingDeviceId(null);
     }
@@ -333,6 +344,21 @@ export function SettingsPane() {
                       { value: "light", label: "浅色" },
                       { value: "dark", label: "深色" },
                       { value: "system", label: "跟随系统" },
+                    ]}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-[13px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                    {locale === "en-US" ? "Language" : "界面语言"}
+                  </span>
+                  <AdaptiveSegmentedControl<AppLocale>
+                    ariaLabel={locale === "en-US" ? "Language" : "界面语言"}
+                    value={locale}
+                    onValueChange={(nextLocale) => void updatePreferences({ locale: nextLocale })}
+                    options={[
+                      { value: "zh-CN", label: "中文" },
+                      { value: "en-US", label: "English" },
                     ]}
                   />
                 </div>

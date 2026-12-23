@@ -269,6 +269,16 @@ func (s *AppStore) PushToast(kind domain.ToastKind, message string) {
 	s.Toast = domain.Toast{Kind: kind, Message: message}
 }
 
+// PushErrorToast 写入保留结构化错误元数据的错误提示，支持切换语言后按码重渲染。
+func (s *AppStore) PushErrorToast(message string, meta domain.ErrorMeta) {
+	copied := meta
+	s.Toast = domain.Toast{
+		Kind:    domain.ToastKindError,
+		Message: message,
+		Error:   &copied,
+	}
+}
+
 func (s *AppStore) ClearToast() {
 	s.Toast = domain.Toast{}
 }

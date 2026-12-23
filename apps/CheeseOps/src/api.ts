@@ -177,6 +177,123 @@ export interface OpsAuditLog {
   completedAt?: number;
 }
 
+export interface OpsFieldError {
+  field: string;
+  code: string;
+}
+
+export interface OpsErrorResponse {
+  code: number;
+  message?: string;
+  requestId?: string;
+  fieldErrors?: OpsFieldError[];
+}
+
+export interface OpsApiErrorOptions {
+  code?: number;
+  requestId?: string;
+  fieldErrors?: OpsFieldError[];
+  nonJson?: boolean;
+}
+
+export class OpsApiError extends Error {
+  readonly status: number;
+  readonly code: number;
+  readonly requestId: string;
+  readonly fieldErrors?: OpsFieldError[];
+  readonly nonJson: boolean;
+
+  constructor(status: number, message: string, options: OpsApiErrorOptions = {}) {
+    super(message || `HTTP ${status}`);
+    this.name = "OpsApiError";
+    this.status = status;
+    this.code =
+      typeof options.code === "number" && Number.isInteger(options.code) ? options.code : 0;
+    this.requestId = options.requestId ?? "";
+    this.fieldErrors = options.fieldErrors;
+    this.nonJson = Boolean(options.nonJson);
+  }
+}
+
+const MAX_OPS_ERROR_BODY_CHARS = 16 * 1024;
+
+export async function parseOpsErrorResponse(resp: Response): Promise<OpsApiError> {
+  const headerRequestId = resp.headers?.get?.("X-Request-Id")?.trim() || "";
+  let text = "";
+  try {
+    text = await resp.text();
+  } catch {
+    return new OpsApiError(resp.status, `HTTP ${resp.status}`, {
+      code: 0,
+      requestId: headerRequestId,
+      nonJson: true,
+    });
+  }
+
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > MAX_OPS_ERROR_BODY_CHARS) {
+    return new OpsApiError(resp.status, `HTTP ${resp.status}`, {
+      code: 0,
+      requestId: headerRequestId,
+      nonJson: true,
+    });
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return new OpsApiError(resp.status, `HTTP ${resp.status}`, {
+      code: 0,
+      requestId: headerRequestId,
+      nonJson: true,
+    });
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return new OpsApiError(resp.status, `HTTP ${resp.status}`, {
+      code: 0,
+      requestId: headerRequestId,
+      nonJson: true,
+    });
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const code = typeof obj.code === "number" && Number.isInteger(obj.code) ? obj.code : 0;
+  const requestId =
+    typeof obj.requestId === "string" && obj.requestId.trim()
+      ? obj.requestId.trim()
+      : headerRequestId;
+  if (code === 0) {
+    return new OpsApiError(resp.status, `HTTP ${resp.status}`, {
+      code: 0,
+      requestId,
+      nonJson: true,
+    });
+  }
+
+  const message = typeof obj.message === "string" ? obj.message.trim() : "";
+  const fieldErrors = Array.isArray(obj.fieldErrors)
+    ? obj.fieldErrors
+        .filter(
+          (item): item is Record<string, unknown> =>
+            Boolean(item) && typeof item === "object" && !Array.isArray(item),
+        )
+        .map((item) => ({
+          field: typeof item.field === "string" ? item.field : "",
+          code: typeof item.code === "string" ? item.code : "",
+        }))
+        .filter((item) => item.field || item.code)
+    : undefined;
+
+  return new OpsApiError(resp.status, message || `HTTP ${resp.status}`, {
+    code,
+    requestId,
+    fieldErrors: fieldErrors && fieldErrors.length > 0 ? fieldErrors : undefined,
+    nonJson: false,
+  });
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(`/ops-api/v1${path}`, {
     ...init,
@@ -187,8 +304,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!resp.ok) {
-    const detail = await resp.text().catch(() => "");
-    throw new Error(detail || `HTTP ${resp.status}`);
+    throw await parseOpsErrorResponse(resp);
   }
   return (await resp.json()) as T;
 }

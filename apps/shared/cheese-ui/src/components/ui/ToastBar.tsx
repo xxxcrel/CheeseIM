@@ -1,4 +1,5 @@
 import { AlertCircle, AlertTriangle, Check } from "lucide-react";
+import { formatErrorDisplay, normalizeAppLocale } from "../../../../i18n/errors/index";
 import { useIMStore } from "../../context/IMStoreContext";
 
 /**
@@ -6,7 +7,10 @@ import { useIMStore } from "../../context/IMStoreContext";
  */
 export function ToastBar() {
   const toast = useIMStore((s) => s.toast);
+  const locale = normalizeAppLocale(useIMStore((s) => s.preferences.locale));
   if (!toast) return null;
+
+  const displayText = toast.error ? formatErrorDisplay(locale, toast.error) : toast.text;
 
   const isError = toast.kind === "error";
   const isWarn = toast.kind === "warn";
@@ -55,7 +59,7 @@ export function ToastBar() {
           <Check size={12} strokeWidth={2.5} />
         )}
       </span>
-      <span>{toast.text}</span>
+      <span>{displayText}</span>
     </div>
   );
 }

@@ -10,6 +10,8 @@ import (
 type Preferences struct {
 	// Theme 支持 light / dark / system。
 	Theme string `json:"theme"`
+	// Locale 支持 zh-CN / en-US。
+	Locale string `json:"locale"`
 	// Wallpaper 控制登录页与聊天画布背景（none / mist / dune / forest / stone / fjord / arch / alpine / ocean / dyn-* / solid-*）。
 	Wallpaper string `json:"wallpaper"`
 	// LiquidGlass 控制是否启用 WebGL2 液态玻璃交互控件（默认关闭）。
@@ -32,6 +34,7 @@ type Preferences struct {
 func DefaultPreferences() Preferences {
 	return Preferences{
 		Theme:                 "dark",
+		Locale:                "zh-CN",
 		Wallpaper:             "mist",
 		LiquidGlass:           false,
 		Density:               "comfortable",
@@ -50,6 +53,11 @@ func (p Preferences) Normalize() Preferences {
 	case "dark", "light", "system":
 	default:
 		p.Theme = d.Theme
+	}
+	switch p.Locale {
+	case "zh-CN", "en-US":
+	default:
+		p.Locale = d.Locale
 	}
 	if p.Wallpaper == "" {
 		p.Wallpaper = d.Wallpaper

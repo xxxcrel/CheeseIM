@@ -16,6 +16,11 @@ import {
   Undo2,
   Users,
 } from "lucide-react";
+import {
+  formatErrorDisplay,
+  normalizeAppLocale,
+  resolveErrorMessage,
+} from "../../../i18n/errors/index";
 import { useIMPlatform, useIMStore } from "../context/IMStoreContext";
 import { ContentType, type MessageRecord } from "../types/im";
 import {
@@ -65,11 +70,17 @@ function computeBubbleRadius(
   return `${tl} ${r} ${r} ${bl}`;
 }
 
-function DeliveryBadge({ state }: { state: MessageRecord["deliveryState"] }) {
+function DeliveryBadge({
+  state,
+  failedTitle,
+}: {
+  state: MessageRecord["deliveryState"];
+  failedTitle?: string;
+}) {
   if (state === "failed") {
     return (
       <span
-        title="发送失败"
+        title={failedTitle || "发送失败"}
         className="inline-flex items-center"
         style={{ color: "var(--status-danger)" }}
       >
@@ -146,6 +157,8 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
   const preferences = useIMStore((s) => s.preferences);
   const roster = useIMStore((s) => s.roster);
   const userAvatars = useIMStore((s) => s.userAvatars);
+  const failedMessageErrors = useIMStore((s) => s.failedMessageErrors);
+  const locale = normalizeAppLocale(preferences.locale);
 
   const setInspectorOpen = useIMStore((s) => s.setInspectorOpen);
   const setSearchOpen = useIMStore((s) => s.setSearchOpen);
@@ -795,7 +808,23 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
 
                               {row.isSelf && (
                                 <div className="shrink-0 pb-1">
-                                  <DeliveryBadge state={row.msg.deliveryState} />
+                                  <DeliveryBadge
+                                    state={row.msg.deliveryState}
+                                    failedTitle={
+                                      row.msg.deliveryState === "failed"
+                                        ? (() => {
+                                            const errInfo =
+                                              failedMessageErrors?.[row.msg.clientMsgId] ??
+                                              failedMessageErrors?.[row.msg.localId];
+                                            return errInfo
+                                              ? formatErrorDisplay(locale, errInfo)
+                                              : resolveErrorMessage(locale, {
+                                                  fallbackKey: "FAILED_MESSAGE_GENERIC",
+                                                });
+                                          })()
+                                        : undefined
+                                    }
+                                  />
                                 </div>
                               )}
 

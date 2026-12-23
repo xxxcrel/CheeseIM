@@ -1,4 +1,9 @@
 import { useState } from "react";
+import {
+  extractStructuredError,
+  formatErrorDisplay,
+  normalizeAppLocale,
+} from "../../../i18n/errors/index";
 import { useIMStore } from "../context/IMStoreContext";
 import { MemberPicker } from "./MemberPicker";
 import { Avatar } from "./ui/Avatar";
@@ -16,6 +21,7 @@ export function CreateGroupModal() {
   const userAvatars = useIMStore((s) => s.userAvatars);
   const createGroup = useIMStore((s) => s.createGroup);
   const showToast = useIMStore((s) => s.showToast);
+  const locale = normalizeAppLocale(useIMStore((s) => s.preferences.locale));
 
   const [groupName, setGroupName] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -38,7 +44,8 @@ export function CreateGroupModal() {
       setGroupName("");
       setSelectedIds([]);
     } catch (err) {
-      showToast("error", err instanceof Error ? err.message : "创建群聊失败");
+      const info = extractStructuredError(err);
+      showToast("error", formatErrorDisplay(locale, info), info);
     } finally {
       setBusy(false);
     }

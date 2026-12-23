@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/cheeseim/cheesebox/internal/config"
+	"github.com/cheeseim/cheesebox/internal/domain"
 )
 
 // LoginMode 区分直连 IM Token 登录与 S2S Quick Dev 联调登录。
@@ -28,6 +29,7 @@ type LoginModel struct {
 	settingFocus  int
 	cfg           config.RuntimeConfig
 	errMsg        string
+	errMeta       *domain.ErrorMeta
 	theme         ThemeName
 	locale        LocaleName
 }
@@ -112,6 +114,7 @@ func (m LoginModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "enter":
 			m.errMsg = ""
+			m.errMeta = nil
 			return m, func() tea.Msg { return LoginSubmittedMsg{} }
 		}
 	}
@@ -215,8 +218,12 @@ func (m LoginModel) View() string {
 		field1,
 	)
 
-	if m.errMsg != "" {
-		lines = append(lines, "", theme.errorStyle().Render("× "+m.errMsg))
+	displayErr := m.errMsg
+	if m.errMeta != nil {
+		displayErr = FormatErrorDisplay(m.locale, *m.errMeta)
+	}
+	if displayErr != "" {
+		lines = append(lines, "", theme.errorStyle().Render("× "+displayErr))
 	}
 
 	lines = append(lines,
@@ -255,6 +262,7 @@ func (m *LoginModel) ToggleMode() {
 		m.mode = LoginModeToken
 	}
 	m.errMsg = ""
+	m.errMeta = nil
 	m.applyText()
 }
 
@@ -269,6 +277,7 @@ func (m *LoginModel) ToggleSettings() {
 func (m *LoginModel) openSettings() {
 	m.settingsOpen = true
 	m.errMsg = ""
+	m.errMeta = nil
 	m.inputs[m.focus].Blur()
 	m.syncSettingInputs()
 	m.settingFocus = 0
@@ -304,6 +313,13 @@ func (m *LoginModel) SetConfig(cfg config.RuntimeConfig) {
 
 func (m *LoginModel) SetError(msg string) {
 	m.errMsg = strings.TrimSpace(msg)
+	m.errMeta = nil
+}
+
+func (m *LoginModel) SetErrorMeta(meta domain.ErrorMeta) {
+	copied := meta
+	m.errMeta = &copied
+	m.errMsg = FormatErrorDisplay(m.locale, copied)
 }
 
 func (m LoginModel) Focus() int {

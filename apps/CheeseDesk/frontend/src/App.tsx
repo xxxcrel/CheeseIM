@@ -8,9 +8,11 @@ import {
   ConversationInspector,
   ConversationList,
   CreateGroupModal,
+  formatErrorDisplay,
   IMStoreProvider,
   LoginView,
   NavRail,
+  normalizeAppLocale,
   ReceiveOption,
   SearchModal,
   SettingsPane,
@@ -62,6 +64,7 @@ export const App: React.FC = () => {
   const setCreateGroupOpen = useDeskStore((s) => s.setCreateGroupOpen);
   const setAddFriendOpen = useDeskStore((s) => s.setAddFriendOpen);
   const showToast = useDeskStore((s) => s.showToast);
+  const showErrorToast = useDeskStore((s) => s.showErrorToast);
   const clearToast = useDeskStore((s) => s.clearToast);
   const updatePreferences = useDeskStore((s) => s.updatePreferences);
   const setConversationPinned = useDeskStore((s) => s.setConversationPinned);
@@ -146,8 +149,8 @@ export const App: React.FC = () => {
         if (ev?.data) applyForceLogout(ev.data);
       }),
       Events.On(DeskEvents.AppError, (ev: { data: AppErrorEvent }) => {
-        if (ev?.data?.message) {
-          showToast("error", ev.data.message);
+        if (ev?.data && (ev.data.message || ev.data.code || ev.data.kind)) {
+          showErrorToast?.(ev.data);
         }
       }),
       Events.On(DeskEvents.DeskNativeAction, (ev: { data: NativeActionEvent }) => {
@@ -236,6 +239,7 @@ export const App: React.FC = () => {
     setInspectorOpen,
     setNavTab,
     setSearchOpen,
+    showErrorToast,
     showToast,
     updatePreferences,
   ]);
@@ -297,6 +301,9 @@ export const App: React.FC = () => {
 
   const showOfflineBanner =
     connectionState === "disconnected" || connectionState === "reconnecting";
+  const locale = normalizeAppLocale(preferences.locale);
+  const isEn = locale === "en-US";
+  const toastText = toast?.error ? formatErrorDisplay(locale, toast.error) : toast?.text;
 
   return (
     <IMStoreProvider store={useDeskStore} platform={deskPlatform}>
@@ -333,8 +340,12 @@ export const App: React.FC = () => {
                   <span className="flex items-center gap-2">
                     <WifiOff size={14} />
                     {connectionState === "reconnecting"
-                      ? "实时 TCP 网关正在重连..."
-                      : "实时 TCP 网关已断开，消息发送与即时送达暂不可用"}
+                      ? isEn
+                        ? "Reconnecting to realtime TCP gateway..."
+                        : "实时 TCP 网关正在重连..."
+                      : isEn
+                        ? "Realtime TCP gateway disconnected. Sending and live delivery are unavailable."
+                        : "实时 TCP 网关已断开，消息发送与即时送达暂不可用"}
                   </span>
                   <button
                     type="button"
@@ -347,7 +358,7 @@ export const App: React.FC = () => {
                     }}
                   >
                     <RefreshCw size={12} />
-                    立即重连
+                    {isEn ? "Reconnect" : "立即重连"}
                   </button>
                 </div>
               )}
@@ -401,7 +412,7 @@ export const App: React.FC = () => {
                 ) : (
                   <CheckCircle2 size={15} style={{ color: "var(--status-ok)" }} />
                 )}
-                <span>{toast.text}</span>
+                <span>{toastText}</span>
               </div>
             </div>
           )}

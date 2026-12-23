@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/cheeseim/cheesedesk/internal/core"
 	"github.com/cheeseim/cheeseim-go-sdk/engine"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -52,7 +53,17 @@ type ForceLogoutEvent struct {
 // AppErrorEvent 推送后台同步或实时通道错误提示。
 type AppErrorEvent struct {
 	ConversationID string `json:"conversationId,omitempty"`
+	Code           int    `json:"code,omitempty"`
+	ErrorName      string `json:"errorName,omitempty"`
+	RequestID      string `json:"requestId,omitempty"`
+	HTTPStatus     int    `json:"httpStatus,omitempty"`
+	Kind           string `json:"kind,omitempty"`
 	Message        string `json:"message"`
+}
+
+// MarshalWailsError 将 Go Service 返回的 error 序列化为保留数字码与 requestId 的结构化 JSON。
+func MarshalWailsError(err error) []byte {
+	return core.MarshalBridgeError(err)
 }
 
 // NativeActionEvent 将原生 macOS 菜单栏、右键菜单与系统通知点击动作路由回前端。

@@ -33,8 +33,9 @@ func main() {
 	notifySvc := notifications.New()
 
 	app := application.New(application.Options{
-		Name:        "CheeseDesk",
-		Description: "CheeseIM Lightweight Desktop Client",
+		Name:         "CheeseDesk",
+		Description:  "CheeseIM Lightweight Desktop Client",
+		MarshalError: service.MarshalWailsError,
 		Services: []application.Service{
 			application.NewService(dockSvc),
 			application.NewService(notifySvc),

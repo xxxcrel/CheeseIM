@@ -3,6 +3,20 @@ export * from "./utils/format";
 export * from "./utils/media";
 export * from "./utils/wallpapers";
 export {
+  DEFAULT_ERROR_TABLES,
+  extractStructuredError,
+  formatErrorDisplay,
+  lookupErrorKeyByCode,
+  normalizeAppLocale,
+  resolveErrorMessage,
+  type AppLocale,
+  type ErrorFieldDetail,
+  type ErrorMessageTable,
+  type ErrorMessageTables,
+  type ErrorTransportKind,
+  type StructuredErrorInfo,
+} from "../../i18n/errors/index";
+export {
   IMStoreProvider,
   useIMPlatform,
   useIMStore,
