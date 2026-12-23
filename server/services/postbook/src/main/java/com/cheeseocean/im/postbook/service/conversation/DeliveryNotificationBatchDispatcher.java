@@ -6,7 +6,7 @@ import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
-import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
+import com.cheeseocean.im.common.api.dispatch.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.concurrent.ShardedAsyncBatchWriter;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;

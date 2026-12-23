@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | `PostBox` | `PostBox.java` | 独立启动类（`application-postbox.yml`，Dubbo `20882` / mgmt `19082`），启用 `@EnableScheduling` |
 | `OfflinePushEventListener` | `listener/OfflinePushEventListener.java` | 消费 `TopicNames.OFFLINE_PUSH`（group=`push-offline`），批内按 `(serverMsgId, userId)` 去重抑制并发抢租约冲突（记录 `batch_dedup`），经 `OnlineRouteService` 做发送前在线复检（记录 `online_suppressed`），使用独立 `offlinePushBatchExecutor` 并发编排批次，单条失败携带批索引抛 `BatchMessageProcessingException` 避免连坐同批健康消息 |
-| `MessagePushServiceImpl` | `service/impl/MessagePushServiceImpl.java` | 实现 `OfflinePusher`，驱动 `PushStateStore` 租约状态机与去重收敛 |
+| `MessagePushServiceImpl` | `service/impl/MessagePushServiceImpl.java` | 离线推送编排入口，驱动 `PushStateStore` 租约状态机与去重收敛 |
 | `OfflinePushServiceImpl` | `service/impl/OfflinePushServiceImpl.java` | 五厂商 fan-out 编排，使用独立有界 `offlinePushExecutor`（与批编排池物理隔离）、按厂商独立 `Semaphore` 并发舱壁与日配额原子预占，支持按设备 `vendor` 标签精准路由 Android OEM 通道 |
 | `PushDecisionService` | `service/PushDecisionService.java` | 基于 `DeliveryState` 与尝试记录的推送抑制判定 |
 | `DeviceTokenServiceImpl` | `service/impl/DeviceTokenServiceImpl.java` | 设备推送 Token（含可选 `vendor` 厂商标识）管理与过期清理 |

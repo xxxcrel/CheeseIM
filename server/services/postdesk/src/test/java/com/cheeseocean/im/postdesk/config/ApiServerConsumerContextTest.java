@@ -12,7 +12,7 @@ import com.cheeseocean.im.common.api.media.MediaService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
-import com.cheeseocean.im.common.api.rpc.MessageSender;
+import com.cheeseocean.im.common.api.message.MessageSender;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import com.cheeseocean.im.common.api.user.UserSecurityService;
 import com.cheeseocean.im.postdesk.PostDesk;

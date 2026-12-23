@@ -6,7 +6,7 @@ import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
 import com.cheeseocean.im.common.api.enums.DispatchResultCode;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
-import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;

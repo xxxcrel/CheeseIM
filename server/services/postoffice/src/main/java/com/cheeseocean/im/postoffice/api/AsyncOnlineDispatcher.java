@@ -2,7 +2,7 @@ package com.cheeseocean.im.postoffice.api;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageResp;
-import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 
 import java.util.concurrent.CompletableFuture;
 

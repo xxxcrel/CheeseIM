@@ -7,7 +7,7 @@ import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
-import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;

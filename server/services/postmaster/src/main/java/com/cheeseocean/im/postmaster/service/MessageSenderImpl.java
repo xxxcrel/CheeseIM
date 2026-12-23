@@ -4,7 +4,7 @@ import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
 import com.cheeseocean.im.common.api.dto.message.SendMessageResp;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionService;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
-import com.cheeseocean.im.common.api.rpc.MessageSender;
+import com.cheeseocean.im.common.api.message.MessageSender;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.ops.OpsEmergencyGuard;

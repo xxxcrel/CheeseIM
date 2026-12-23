@@ -1,7 +1,7 @@
 package com.cheeseocean.im.postman.listener;
 
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
-import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
 import com.cheeseocean.im.postman.sender.OfflinePushEventProducer;

@@ -4,7 +4,7 @@ import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
-import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
+import com.cheeseocean.im.common.api.dispatch.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.util.ObjectMapperFactory;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;

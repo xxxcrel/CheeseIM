@@ -9,7 +9,7 @@ import com.cheeseocean.im.common.api.enums.DispatchResultCode;
 import com.cheeseocean.im.common.api.enums.GatewayPushFrameType;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
 import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
-import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;

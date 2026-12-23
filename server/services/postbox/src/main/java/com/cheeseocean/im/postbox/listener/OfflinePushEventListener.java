@@ -1,6 +1,5 @@
 package com.cheeseocean.im.postbox.listener;
 
-import com.cheeseocean.im.common.api.dto.push.PushResult;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.enums.OfflinePushTriggerReason;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
@@ -12,6 +11,7 @@ import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
+import com.cheeseocean.im.postbox.entity.PushResult;
 import com.cheeseocean.im.postbox.service.impl.MessagePushServiceImpl;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.beans.factory.ObjectProvider;

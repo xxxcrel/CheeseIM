@@ -3,7 +3,7 @@ package com.cheeseocean.im.postoffice.push;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageResp;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
-import com.cheeseocean.im.common.api.rpc.OnlineDispatcher;
+import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.gateway.GatewayPushClientProperties;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;

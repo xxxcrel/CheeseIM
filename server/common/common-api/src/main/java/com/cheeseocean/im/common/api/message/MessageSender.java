@@ -1,4 +1,4 @@
-package com.cheeseocean.im.common.api.rpc;
+package com.cheeseocean.im.common.api.message;
 
 import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
 import com.cheeseocean.im.common.api.dto.message.SendMessageResp;

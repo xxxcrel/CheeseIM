@@ -254,8 +254,8 @@ class P102OfflinePushSuppressionTest {
     }
 
     private static final class PushResultHelper {
-        private static com.cheeseocean.im.common.api.dto.push.PushResult ok(String userId) {
-            return com.cheeseocean.im.common.api.dto.push.PushResult.success(userId, "ok");
+        private static com.cheeseocean.im.postbox.entity.PushResult ok(String userId) {
+            return com.cheeseocean.im.postbox.entity.PushResult.success(userId, "ok");
         }
     }
 

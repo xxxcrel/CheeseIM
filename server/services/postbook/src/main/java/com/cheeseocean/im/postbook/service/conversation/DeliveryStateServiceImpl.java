@@ -6,7 +6,7 @@ import com.cheeseocean.im.common.api.conversation.DeliveryStateService;
 import com.cheeseocean.im.common.api.dto.conversation.DeliverySeqUpdate;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
-import com.cheeseocean.im.common.api.rpc.ControlNotificationDispatcher;
+import com.cheeseocean.im.common.api.dispatch.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;

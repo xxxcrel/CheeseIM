@@ -2,14 +2,14 @@ package com.cheeseocean.im.postbox.service;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
-import com.cheeseocean.im.common.api.dto.push.OfflinePushReq;
-import com.cheeseocean.im.common.api.dto.push.PushResult;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.DeliveryState;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
+import com.cheeseocean.im.postbox.entity.OfflinePushReq;
 import com.cheeseocean.im.postbox.entity.OfflinePushResult;
 import com.cheeseocean.im.postbox.entity.PushAttempt;
+import com.cheeseocean.im.postbox.entity.PushResult;
 import com.cheeseocean.im.postbox.service.impl.MessagePushServiceImpl;
 import com.cheeseocean.im.postbox.state.PushStateStore;
 import org.junit.jupiter.api.Test;

@@ -2,24 +2,22 @@ package com.cheeseocean.im.postbox.service.impl;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
-import com.cheeseocean.im.common.api.dto.push.OfflinePushReq;
-import com.cheeseocean.im.common.api.dto.push.PushResult;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.DeliveryState;
 import com.cheeseocean.im.common.api.enums.PushAttemptState;
 import com.cheeseocean.im.common.api.enums.PushOutcomeType;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
-import com.cheeseocean.im.common.api.rpc.OfflinePusher;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
+import com.cheeseocean.im.postbox.entity.OfflinePushReq;
 import com.cheeseocean.im.postbox.entity.OfflinePushResult;
 import com.cheeseocean.im.postbox.entity.PushAttempt;
+import com.cheeseocean.im.postbox.entity.PushResult;
 import com.cheeseocean.im.postbox.service.OfflinePushService;
 import com.cheeseocean.im.postbox.service.PushDecisionService;
 import com.cheeseocean.im.postbox.state.PushStateStore;
 import lombok.RequiredArgsConstructor;
-import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -35,9 +33,8 @@ import java.util.Optional;
  * @author xxxcrel
  */
 @Service
-@DubboService(interfaceClass = OfflinePusher.class)
 @RequiredArgsConstructor
-public class MessagePushServiceImpl implements OfflinePusher {
+public class MessagePushServiceImpl {
 
     private static final String INTERNAL_ATTRIBUTE_PREFIX = "_cheeseim_";
 
@@ -45,7 +42,6 @@ public class MessagePushServiceImpl implements OfflinePusher {
     private final PushDecisionService decisionService;
     private final PushStateStore pushStateStore;
 
-    @Override
     public PushResult pushOffline(OfflinePushReq req) {
         if (req == null || req.getUserId() == null || req.getServerMsgId() == null) {
             return PushResult.terminalFailed(req == null ? null : req.getUserId(), "invalid-request");
@@ -94,7 +90,6 @@ public class MessagePushServiceImpl implements OfflinePusher {
         return pushOffline(toRequest(event));
     }
 
-    @Override
     public void cancelPending(String serverMsgId, String userId) {
         pushStateStore.cancelAttempt(serverMsgId, userId);
         pushStateStore.recordDeliveryState(serverMsgId, userId, DeliveryState.READ);

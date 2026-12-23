@@ -1,4 +1,4 @@
-package com.cheeseocean.im.common.api.dto.push;
+package com.cheeseocean.im.postbox.entity;
 
 import com.cheeseocean.im.common.api.enums.PushOutcomeType;
 import lombok.Data;

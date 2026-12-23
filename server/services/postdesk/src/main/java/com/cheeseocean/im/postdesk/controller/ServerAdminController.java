@@ -18,7 +18,7 @@ import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.group.GroupMembershipChangeResult;
 import com.cheeseocean.im.common.api.group.GroupMembershipCommandService;
-import com.cheeseocean.im.common.api.rpc.MessageSender;
+import com.cheeseocean.im.common.api.message.MessageSender;
 import com.cheeseocean.im.common.api.session.UserSecurityState;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import com.cheeseocean.im.common.api.user.UserSecurityService;

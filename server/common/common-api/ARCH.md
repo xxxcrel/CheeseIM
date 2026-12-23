@@ -14,6 +14,9 @@
 | `business/domain/` | 领域 POJO：User/Friendship/FriendRequest/Blacklist/Group/GroupMember/GroupRequest/Conversation 系列，以及 `ConversationControlEvent` | 频繁 |
 | `dto/message/` | `Message` + `MessageOptions` + `OfflinePushInfo`（1:1 映射 `ProtoMessage`）；`SendMessageResp` 含稳定错误码 | 与 proto 同步 |
 | `permission/` | 单聊与群发送权限聚合契约；群权限支持同群多 sender 批查 | 稳定 |
+| `message/` | `MessageSender`（发送受理）、`MessageHistoryQueryService`、`MessageMutationService` 等消息域契约 | 稳定 |
+| `dispatch/` | `OnlineDispatcher`（直推不可用时降级通道）与 `ControlNotificationDispatcher`（跨节点在线控制通知） | 稳定 |
+| `route/` | `OnlineRouteQueryService`（用户在线路由查询契约） | 稳定 |
 | `dto/dispatch/` | `DispatchPayload`（聊天消息或 typed `ServerEnvelope` 控制通知，含统一 deliveryId） | 稳定 |
 | `event/` | 活跃事件含 `OfflinePushEvent` / `GroupFanoutEvent` / `FriendRelationEvent`；`DeliveryEvent` / `ConversationSettingsEvent` / `UserSettingsEvent` 为无仓库内生产引用的兼容保留模型 | 删除公共模型前评估外部消费者 |
 | `enums/` | `CommandType` `ChatType` `ContentType` `MessageStatus` `MessageSource` `PlatformType` `ConversationKind` `ConversationAction` `ConversationVersionOperation` `ReceiveOption` `DeliveryState` `SessionStatus` `ConnectionState` `DispatchResultCode` 等 | 稳定但会扩 |

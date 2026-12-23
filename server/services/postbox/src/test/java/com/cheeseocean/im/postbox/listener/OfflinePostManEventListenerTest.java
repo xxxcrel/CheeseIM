@@ -1,11 +1,11 @@
 package com.cheeseocean.im.postbox.listener;
 
-import com.cheeseocean.im.common.api.dto.push.PushResult;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
+import com.cheeseocean.im.postbox.entity.PushResult;
 import com.cheeseocean.im.postbox.service.impl.MessagePushServiceImpl;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
