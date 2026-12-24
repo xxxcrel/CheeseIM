@@ -182,6 +182,24 @@ const config: Config = {
     },
     mermaid: {
       theme: { light: 'neutral', dark: 'dark' },
+      options: {
+        fontFamily:
+          "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
+        fontSize: 14,
+        sequence: {
+          actorMargin: 44,
+          boxMargin: 10,
+          messageMargin: 38,
+          mirrorActors: true,
+          useMaxWidth: false,
+        },
+        flowchart: {
+          useMaxWidth: false,
+        },
+        state: {
+          useMaxWidth: false,
+        },
+      },
     },
   } satisfies Preset.ThemeConfig,
 };

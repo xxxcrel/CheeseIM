@@ -120,7 +120,7 @@ flowchart TD
 | **在线路由心跳续约** | `RouteHeartbeatBuffer` | Redis `online:user:v2:{userId}` | **路由存活续期**：维持设备所在网关节点路由 TTL，避免客户端在线却误走离线推送 | 4 分片批刷 + `stageFullRefreshIfDue` 全量兜底 |
 | **全局登录 Lease 续约** | `LoginLeaseHeartbeatBuffer` | Redis 全局登录 Lease（`generation` 围栏） | **登录排他租约**：证明该连接当前仍合法占有“某账号在某端的唯一登录权”，支持跨节点同端互斥 | 续租返回 `FENCED`/`MISSING` 时按 `generation` 物理踢线 |
 
-> **名词区分**：这里的三类连接级租约分别管**本地 Token 撤销缓存有效期**、**在线路由 TTL** 与**跨节点登录独占权**；发送管线中的 `send-inbox` 租约则是**单条消息在入队前的临时排他执行权**（详见 [MessageSendPipeline 详细设计](/docs/concepts/message-send-pipeline)）。
+> **名词区分**：这里的三类连接级租约分别管**本地 Token 撤销缓存有效期**、**在线路由 TTL** 与**跨节点登录独占权**；发送管线中的 `send-inbox` 租约则是**单条消息在入队前的临时排他执行权**（详见 [消息发送管道设计](/docs/concepts/message-send-pipeline)）。
 
 ```mermaid
 flowchart TD
@@ -164,5 +164,5 @@ flowchart TD
 
 ## 相关文档
 
-- 发送核心管线：[MessageSendPipeline 详细设计](/docs/concepts/message-send-pipeline)
+- 发送核心管线：[消息发送管道设计](/docs/concepts/message-send-pipeline)
 - 网关模块总览：[postoffice](/docs/server/postoffice)

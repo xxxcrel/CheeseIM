@@ -1,0 +1,180 @@
+.mermaidCard {
+  margin: 1.5rem 0;
+  border: 1px solid var(--cheese-card-border);
+  border-radius: 14px;
+  background: var(--cheese-card-bg);
+  overflow: hidden;
+  box-shadow: var(--cheese-code-shadow);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid var(--cheese-card-border);
+  background: var(--cheese-section-alt);
+  flex-wrap: wrap;
+}
+
+.toolbarGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-left: auto;
+}
+
+.hintText {
+  font-size: 0.76rem;
+  color: var(--cheese-muted);
+  user-select: none;
+}
+
+.toolBtn {
+  appearance: none;
+  border: 1px solid var(--cheese-card-border);
+  background: var(--cheese-card-bg);
+  color: var(--ifm-font-color-base);
+  border-radius: 7px;
+  padding: 0.22rem 0.55rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.toolBtn:hover {
+  border-color: var(--ifm-color-primary);
+  color: var(--ifm-color-primary);
+}
+
+.toolBtnActive {
+  border-color: var(--ifm-color-primary);
+  background: var(--cheese-pill-bg);
+  color: var(--cheese-pill-text);
+}
+
+.fullscreenBtn {
+  background: var(--cheese-pill-bg);
+  border-color: transparent;
+  color: var(--cheese-pill-text);
+}
+
+.fullscreenBtn:hover {
+  border-color: var(--ifm-color-primary);
+}
+
+.closeBtn {
+  min-width: 28px;
+}
+
+.zoomBadge {
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.75rem;
+  color: var(--cheese-muted);
+  min-width: 3.1rem;
+  text-align: center;
+  user-select: none;
+}
+
+.viewport {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 1.25rem 1rem;
+  text-align: center;
+  scrollbar-width: thin;
+}
+
+.scrollable {
+  text-align: left;
+  cursor: grab;
+}
+
+.dragging {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
+.svgHost {
+  display: inline-block;
+  line-height: 0;
+}
+
+.svgHost :global(svg) {
+  display: block;
+}
+
+/* Fullscreen lightbox modal */
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(8, 11, 18, 0.78);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+}
+
+.modalDialog {
+  width: min(96vw, 1800px);
+  height: 92vh;
+  background: var(--cheese-card-bg);
+  border: 1px solid var(--cheese-card-border);
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+}
+
+.modalToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 1rem;
+  border-bottom: 1px solid var(--cheese-card-border);
+  background: var(--cheese-section-alt);
+  flex-wrap: wrap;
+}
+
+.modalStage {
+  flex: 1 1 auto;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  background: var(--ifm-background-color);
+  touch-action: none;
+}
+
+.modalSvgHost {
+  display: inline-block;
+  line-height: 0;
+  will-change: transform;
+}
+
+.modalSvgHost :global(svg) {
+  display: block;
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .hintText {
+    display: none;
+  }
+
+  .modalBackdrop {
+    padding: 0.5rem;
+  }
+
+  .modalDialog {
+    width: 100%;
+    height: 95vh;
+  }
+}

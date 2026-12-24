@@ -1,9 +1,9 @@
 ---
-title: MessageSendPipeline 详细设计
+title: 消息发送管道设计
 description: 深入拆解无状态消息发送编排管线的幂等抢占、远期映射恢复、权限策略绑定与全异步线程卸载模型。
 ---
 
-# MessageSendPipeline 详细设计 <StatusBadge status="implemented" />
+# 消息发送管道设计 <StatusBadge status="implemented" />
 
 <Intro>
 `MessageSendPipeline` 是位于 `common-core` 的无状态消息发送核心编排管线，同时服务于 `postoffice` 客户端上行异步接入（`LocalMessageSendService`）与 `postmaster` S2S 代发及系统通知（`MessageSenderImpl`）。
