@@ -79,6 +79,18 @@ flowchart LR
 | **直连推流与离线信箱舱壁** | `NettyGatewayPushTransport` 支持多连接、64 条二进制合帧与断链、超时分离熔断。`DeliveryEventListener` 将可重试失败项按目标键重新追加到投递队列，重试项可能晚于后续消息到达。`postbox` 使用独立双池，按厂商限制并发，处理结果不确定的尝试并摘除失效 Token |
 | **队列与构建门禁** | Kafka 集群 `64/128` 分区、`CooperativeStickyAssignor`、`BatchMessageProcessingException(index)` 单条入 `.DLT`、`IdGenerator` 混入 Pod 熵；Gradle 依赖图、包所有权与边界门禁 |
 
+### 核心架构决策（ADR）
+
+| 决策 | 结论 | 理由与边界 |
+| --- | --- | --- |
+| 会话身份与分区路由 | **采用** | 复用规范 `ConversationId`（`s:`/`g:`/`n:`/`ng:`）作为逻辑流身份与 `INGRESS` 分区键，不另建独立 Channel 表或身份模型 |
+| Kafka 调度 + 历史事务定序 | **保留** | 分离可靠接入调度与最终持久化裁决；`commitBatch` 本地事务为唯一序号与内容真相源 |
+| `postmaster` 无状态部署 | **保留** | 无本地权威状态，简化水平扩缩、重启与故障切换 |
+| 物理 Channel Leader / 内存权威 `seq` / 自研 Raft | **不采用** | 与历史事务定序模型重复，显著增加选主、脑裂与一致性维护成本 |
+| 跨会话微批、分级群扩散与 Redis Inbox | **保留** | 兼顾常规吞吐与普通群/超级群差异化扩散，以实测瓶颈决定后续演进 |
+| Transactional Outbox / 热点隔离 | **条件性** | 先实测提交后耗时、锁等待与 `INGRESS` lag；缺乏瓶颈证据前不提前引入 |
+| 物理历史分片 / 在线 Logical Slot 扩分区 | **按需演进** | 优先验证 PostgreSQL 单集群与分区/Citus 容量，再决定是否实施跨分片路由或在线迁移协议 |
+
 ---
 
 ## 三、百万 DAU 容量模型与生产拓扑基线

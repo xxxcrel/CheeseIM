@@ -56,3 +56,28 @@ flowchart TD
 ## 五、消息撤回叠加层（Mutation Overlay）
 
 `MessageMutationServiceImpl` 遵循“原消息块不可变”原则：校验发送者、会话归属与 2 分钟撤回窗口后，幂等写入 `message_mutation(REVOKED)`；历史查询统一合并 `mutation_overlay` 替换展示内容，并支持客户端按 `(createdAt, mutationId)` 复合游标增量拉取撤回变更。大群撤回将控制事件写入、热未读失效（`invalidateUnreadBatch`）与在线通知派发（`dispatchBatch`）全面批量化，> 16 人群转异步派发。
+
+---
+
+## 六、故障窗口恢复矩阵与条件性 Outbox 边界
+
+### 6.1 故障窗口与恢复语义
+
+| 故障窗口 | 恢复策略与不变量 |
+| --- | --- |
+| Broker ACK 丢失 | 客户端沿用原 `clientMsgId` 重试；确定性 `serverMsgId` 与 `send-inbox` / 历史映射去重 |
+| 历史事务失败 | 事务回滚，不推进热水位、不发布持久投递；保留消费位点重试 |
+| 历史已提交、下游发布失败 | 释放未完成 inbox 租约并重放；`commitBatch` 命中原映射复用原 `seq`/快照/`membershipVersion`，下游按稳定身份幂等 |
+| 下游已发布、消费位点未提交 | 允许重放产生重复投递事件（由 `postoffice` 投递去重吸收），禁止重复历史或重复未读累加 |
+| 确定性毒消息（结构非法 / 异指纹冲突 / 权限拒绝） | 先完成健康前缀，再由 `VerifiedDeadLetterPublishingRecoverer` 确认写入 `.DLT` 后越过并回拨后缀 |
+| 系统性依赖故障（DB / Redis / Dubbo 不可用） | 有界重试后暂停受影响分区（`pausePartition`），保留精确恢复位点等待恢复 |
+| Redis 故障或 inbox 租约过期 | 不以 Redis 缓存作为历史事实；历史库唯一键与 `payloadFingerprint` 为最终裁决 |
+| Kafka 重平衡 | 旧消费者在途事务与新消费者重放交错时，依靠数据库序列表锁与映射唯一键防止重复分号 |
+| 历史库主从切换 | 读视图以同一存储 `findCommittedMaxSeq` 为上界，不回退已提交水位 |
+
+### 6.2 条件性 Outbox 演进门槛
+
+当前历史事务提交后仍在 `INGRESS` 消费路径内同步执行视图准备、热状态更新与下游队列发布；当提交后副作用变慢或依赖抖动时可能拖慢同分区消费。是否拆出独立 Transactional Outbox 遵循实测门槛：
+
+1. **先观测再演进**：优先测量提交后耗时（`postmaster_orchestrate` 减去 `history_persist`）、Redis/Dubbo 抖动影响与 `INGRESS` lag；未证实队头阻塞瓶颈前不引入 Outbox。
+2. **演进不变量**：若后续实施 Transactional Outbox，须在同一历史事务内持久化事件意图后才允许推进 `INGRESS` 位点；独立 dispatcher 使用稳定事件 ID 维护同会话必要顺序、按租约恢复并确认后标完成，同时配套积压告警与清理策略；瞬时消息继续保留独立处理契约。

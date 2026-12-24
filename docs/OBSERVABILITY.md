@@ -36,6 +36,12 @@
 | `cheeseim_content_filter_total` | `action`, `rule_type` | 网关侧消息内容过滤命中计数（`BLOCK` / `MARK`，Aho-Corasick 与 RE2J） |
 | `cheeseim_ops_node_drain_state` | `module` | 业务节点生命周期排空状态（`SERVING` / `DRAINING` / `STOPPING`） |
 
+### 标签基数约束与热点定位
+
+- **低基数原则**：Prometheus 指标标签仅限服务、主题、分段、消息类型、结果等低基数维度，严禁将 `conversationId`、`userId`、`messageId` 等高基数标识写入常规指标标签，防止时序基数爆炸。
+- **热点定位**：单会话锁竞争或热点群排查使用采样日志与内存有界 Top-K 统计，不靠高基数标签聚合。
+- **性能排障对照维度**：定位入站积压时联合观察 `gateway_ingress`、`history_persist`、`postmaster_orchestrate`（与 `history_persist` 的差值反映提交后副作用耗时）及 Kafka Partition Lag；如压测确认存在热点锁争用或租约等待瓶颈，再补齐 `inbox_lease_wait` 与历史库锁等待专项指标。
+
 ## Grafana 与 Prometheus 规则
 
 - **主链路基础面板**：导入 [`docs/grafana/cheeseim-server.json`](grafana/cheeseim-server.json)。
