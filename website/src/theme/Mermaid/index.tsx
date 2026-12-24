@@ -19,9 +19,7 @@ import type { RenderResult } from 'mermaid';
 import type { Props } from '@theme/Mermaid';
 import styles from './styles.module.css';
 
-const MIN_INLINE_READABLE_SCALE = 0.72;
-const WIDE_DIAGRAM_DEFAULT_SCALE = 0.86;
-const MIN_ZOOM = 0.35;
+const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 3;
 const ZOOM_STEP = 0.15;
 
@@ -385,18 +383,12 @@ function MermaidRenderResult({ renderResult }: { renderResult: RenderResult }): 
     return clampZoom(Math.min(1, containerWidth / svgSize.width));
   }, [svgSize, containerWidth]);
 
-  // 宽图（如多参与者时序图）若强行压缩至适应宽度会导致字体过小，默认保持可读比例并支持横向拖动与一键全屏。
-  const autoScale = useMemo(() => {
-    if (!svgSize || containerWidth <= 0) {
-      return 1;
-    }
-    if (fitScale < MIN_INLINE_READABLE_SCALE) {
-      return WIDE_DIAGRAM_DEFAULT_SCALE;
-    }
-    return fitScale;
-  }, [svgSize, containerWidth, fitScale]);
-
-  const effectiveScale = manualScale ?? autoScale;
+  const effectiveScale = manualScale ?? fitScale;
+  const isFitActive =
+    manualScale === null ||
+    (Math.abs(effectiveScale - fitScale) < 0.02 && Math.abs(fitScale - 1) >= 0.02);
+  const isActualSizeActive =
+    manualScale !== null && Math.abs(effectiveScale - 1) < 0.02;
   const isOverflowing = Boolean(
     svgSize && containerWidth > 0 && svgSize.width * effectiveScale > containerWidth + 4,
   );
@@ -466,17 +458,13 @@ function MermaidRenderResult({ renderResult }: { renderResult: RenderResult }): 
             </button>
             <button
               type="button"
-              className={`${styles.toolBtn} ${
-                Math.abs(effectiveScale - fitScale) < 0.02 ? styles.toolBtnActive : ''
-              }`}
-              onClick={() => setManualScale(fitScale)}>
+              className={`${styles.toolBtn} ${isFitActive ? styles.toolBtnActive : ''}`}
+              onClick={() => setManualScale(null)}>
               {labels.fit}
             </button>
             <button
               type="button"
-              className={`${styles.toolBtn} ${
-                Math.abs(effectiveScale - 1) < 0.02 ? styles.toolBtnActive : ''
-              }`}
+              className={`${styles.toolBtn} ${isActualSizeActive ? styles.toolBtnActive : ''}`}
               onClick={() => setManualScale(1)}>
               {labels.actualSize}
             </button>
@@ -528,7 +516,7 @@ function MermaidRenderer({ value }: Props): ReactNode {
 }
 
 /**
- * 增强版 Mermaid 渲染容器：宽图保持可读比例并支持内联缩放、横向拖拽与全屏无损缩放查看。
+ * 增强版 Mermaid 渲染容器：默认适应容器宽度，支持内联缩放、横向拖拽与全屏无损缩放查看。
  */
 export default function Mermaid(props: Props): ReactNode {
   return (
